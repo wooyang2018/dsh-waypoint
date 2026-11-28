@@ -534,6 +534,71 @@ export const VERBS = {
   },
 
   /**
+   * The model catalog a mirrored Session's menu is built from.
+   *
+   * The menu in the composer reads `modelDirectories`, which the plugin fills from
+   * the **remote** host's catalog rather than this machine's — otherwise a mirrored
+   * Session would offer models only the local side can route. Asserting the shape
+   * here catches the failure that matters: a catalog bridge that silently returns
+   * nothing and leaves an empty menu.
+   */
+  'model.catalog': async context => {
+    const api = requireApi(context)
+    const catalog = await api.call('host/model-catalog', { hostId: api.hostId })
+    const groups = Array.isArray(catalog.groups)
+      ? catalog.groups.filter(isRecord).map(group => ({
+        id: String(group.id ?? ''),
+        name: String(group.name ?? ''),
+        models: Array.isArray(group.models) ? group.models.filter(isRecord) : [],
+      }))
+      : []
+    const models = groups.flatMap(group => group.models)
+    const routable = Array.isArray(catalog.routableProviders) ? catalog.routableProviders.map(String) : []
+    const failures = Array.isArray(catalog.failures) ? catalog.failures : []
+    const defaultSelection = isRecord(catalog.default) ? catalog.default : {}
+    const firstModel = models[0]
+    const firstGroup = groups.find(group => group.models.length > 0)
+    const selection = firstGroup === undefined || firstModel === undefined
+      ? undefined
+      : { provider: firstGroup.id, model: String(firstModel.id ?? '') }
+    if (selection !== undefined) context.scratch.selection = selection
+    exact(context.checks, `${context.step}.core.models`, 'the remote catalog offers at least one model', models.length > 0, `${String(models.length)} model(s) in ${String(groups.length)} group(s)`)
+    exact(context.checks, `${context.step}.core.failures`, 'the catalog reports no provider failures', failures.length === 0, failures.length === 0 ? 'none' : JSON.stringify(failures).slice(0, 200))
+    return {
+      groupCount: groups.length,
+      modelCount: models.length,
+      providers: groups.map(group => group.id),
+      routableCount: routable.length,
+      failureCount: failures.length,
+      defaultProvider: String(defaultSelection.provider ?? ''),
+      defaultModel: String(defaultSelection.model ?? ''),
+      defaultRoutable: routable.includes(String(defaultSelection.provider ?? '')),
+      selection,
+    }
+  },
+
+  /**
+   * Record a model selection for one mirrored Session.
+   *
+   * The selection lives locally and is forwarded on the next prompt, so "accepted"
+   * is the observable here; the forwarded value is what `#sendPrompt` reads. That
+   * second half needs a real turn, which `session-prompt` owns.
+   */
+  'session.model': async context => {
+    const api = requireApi(context)
+    const localSessionId = String(context.args.localSessionId ?? context.scratch.localSessionId ?? '')
+    if (localSessionId === '') throw new Error('session.model needs args.localSessionId or a preceding session.create')
+    const selection = context.scratch.selection
+    const provider = String(context.args.provider ?? (isRecord(selection) ? selection.provider : '') ?? '')
+    const model = String(context.args.model ?? (isRecord(selection) ? selection.model : '') ?? '')
+    if (provider === '' || model === '') throw new Error('session.model needs a provider and model, or a preceding model.catalog')
+    const accepted = await api.call('host/session/model', { localSessionId, provider, model })
+    const ok = accepted.accepted === true
+    exact(context.checks, `${context.step}.core.stored`, 'the plugin accepted the model selection', ok, `${provider}/${model}`)
+    return { accepted: ok, provider, model }
+  },
+
+  /**
    * Send one prompt to the remote session.
    *
    * Only a scenario that declares `requires.model` reaches this: the remote

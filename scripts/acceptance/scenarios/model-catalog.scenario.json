@@ -1,0 +1,40 @@
+{
+  "id": "model-catalog",
+  "title": "A mirrored Session's model menu is the remote host's catalog, and a selection is recorded",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "host",
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest" }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "model.catalog",
+      "expect": {
+        "modelCount": { "min": 1 },
+        "failureCount": 0,
+        "defaultRoutable": true
+      }
+    },
+    {
+      "verb": "session.model",
+      "expect": { "accepted": true }
+    }
+  ]
+}
