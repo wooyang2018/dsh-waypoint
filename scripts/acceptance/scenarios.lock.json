@@ -5,6 +5,7 @@
     "forward-publish.scenario.json": "8fb64ff9a8b1fa3219982abb00d6cd4d6cde8d5445424e6447496b43aca1314a",
     "host-restart-recovery.scenario.json": "73b3609374bd4a183550f0022e3c811c5628845f70fab64c19d1e3ee07ff0ada",
     "model-catalog.scenario.json": "714501c8a98321a34f696aa40a1bd653b2728e956f00d920464cacaa64b3403c",
+    "session-archive.scenario.json": "6352aa7f776e5cfa4e67effa2a7c68ba497b14ecefbcdf11f82b96033edd7b4e",
     "session-create.scenario.json": "d4164059994f75c9551b6426b8c6b6ba0515d2450012ef10cb22eaf0d4f1db08",
     "session-lazy.scenario.json": "9518e52b15865604f7ac19dbada6b551c81d3c6e079fff7f4012a597c4f6149d",
     "session-prompt.scenario.json": "7345e304a49d64f548642789d678b63b9549ca220fd51cd31ddaf4009b0d1582",

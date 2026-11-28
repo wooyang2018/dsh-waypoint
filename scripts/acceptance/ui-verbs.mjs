@@ -171,6 +171,30 @@ export const UI_VERBS = {
   },
 
   /**
+   * Press a keyboard shortcut, optionally after focusing an element.
+   *
+   * Worth having on its own: a menu item that advertises `Ctrl+Alt+A` can be
+   * invoked without finding the row it belongs to, which is the difference between
+   * an assertion and a hunt through a re-rendering sidebar.
+   */
+  'ui.press': async context => {
+    if (context.page === undefined) throw new Error('ui.press needs the ui driver')
+    const combo = String(context.args.key ?? '')
+    if (combo === '') throw new Error('ui.press needs args.key, e.g. "Control+Alt+A"')
+    if (context.args.role !== undefined || context.args.selector !== undefined) {
+      await target(context, context.args).focus({ timeout: 10_000 }).catch(() => {})
+    }
+    /** @type {string} */
+    let failure = ''
+    const pressed = await context.page.keyboard.press(combo).then(() => true).catch((error) => {
+      failure = redact(String(error)).slice(0, 200)
+      return false
+    })
+    exact(context.checks, `${context.step}.core.pressed`, `the shortcut ${combo} was sent`, pressed, pressed ? combo : failure)
+    return { pressed, key: combo }
+  },
+
+  /**
    * Capture the page into the run's artifact directory.
    *
    * The path lands in `verdict.json`, which is what makes a judged check's

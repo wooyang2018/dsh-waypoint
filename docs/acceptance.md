@@ -96,6 +96,7 @@ the third is the boot path only, and each proves a different half:
 | `host-restart-recovery` | `host` | the remote `dsh web` is killed and restarted underneath a connected host; the plugin rediscovers the new port and reaches `connected` again |
 | `session-lazy` | `host` | opening a blank Session against a mirrored workspace creates a local Session and nothing on the remote, while the mirror lookup already attributes it to its host — which is what lets a dev-server link forward before the first message exists |
 | `terminal-remote` | `ui` | a terminal opened in a mirrored Session is a shell on the **remote** host: the panel is titled `Remote ·`, and its prompt sits at the remote workspace path |
+| `session-archive` | `ui` | `Ctrl+Alt+A` on an open mirrored Session removes it from the **remote** list, which is the local→remote archive promise of `docs/remote-workspace-mechanism.md` § 5.8 |
 
 ## Faults
 
@@ -311,24 +312,24 @@ owned, with what covers it **today** — not what is planned to.
 | an approval reaches the local UI and the decision returns | **not covered** | needs `ui` + a remote tool that asks |
 | a remote terminal opens on the remote host | covered | `terminal-remote` |
 | the tarball installs into a profile and registers as a bundle | **not covered** | needs an install verb on the `agent` driver |
-| archiving a mirrored Session archives the remote one | **blocked** — see below | — |
+| archiving a mirrored Session archives the remote one | covered | `session-archive` |
 | a file attached in the composer reaches the remote Session | **blocked** — see below | — |
 
-### The archive gap, as far as it was investigated
+### The archive interaction, and why the first attempt read it wrong
 
-A content-bearing mirrored Session does get a sidebar row, and its menu offers
-`归档会话` (`Ctrl+Alt+A`) beside pin/rename/fork/copy-id/open-in-app. In a throwaway
-profile, clicking it left the row in place and the remote `session.list` still
-returned the session, so the local→remote archive did not happen — the very promise
-`docs/remote-workspace-mechanism.md` §5.8 makes.
+Archiving a mirrored Session is driven by `Ctrl+Alt+A`, the shortcut its menu advertises,
+**on the Session that is currently open**. Two earlier attempts concluded the local→remote
+archive did not happen; both were wrong for the same reason — they clicked a row's action
+button and then counted rows, while the sidebar re-rendered between the two reads.
 
-That conclusion is **not** solid enough to call a defect: the probes were counting
-rows rather than tracking one identity, and the sidebar re-renders between actions.
-The `session-archive` scenario was removed rather than kept red, because a failing
-scenario that might be measuring its own selector is worse than a recorded question.
-Re-establishing it needs one run that tracks a single action label before and after,
-with the workspace row expanded first — and if it reproduces, the interposer in
-`remote/archive.ts` is the first suspect.
+What made it measurable was removing the hunt: open the Session, send the shortcut, and
+ask the **remote** whether it still lists the Session. `terminal-remote` had already
+established how to open a Session from the sidebar, so this scenario reuses it, and
+`session-archive` now passes: the remote list drops the id after the shortcut.
+
+The lesson is worth keeping: a probe that identifies its target by position rather than
+by identity can produce a confident wrong answer, and the fix was a better assertion,
+not a product change.
 
 ### The attachment gap, as far as it was investigated
 
