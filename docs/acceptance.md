@@ -45,6 +45,7 @@ suite loses its credibility.
 | 1 | `fail` | at least one check proved the product wrong |
 | 2 | `environment-invalid` | certification refused the host, SSH never answered, or the scenario's own preconditions are unmet (a `requires.model` scenario without `--allow-model`) |
 | 3 | `inconclusive` | a judged check is still open, or an answer was refused |
+| 4 | `awaiting-judgement` | a gated step stopped the run so a reader can look before the verdict is folded |
 
 `--force` continues past a failed certification, which is useful for diagnosing
 the certification itself and for nothing else.
@@ -90,6 +91,7 @@ the third is the boot path only, and each proves a different half:
 | `session-create` | `host` | a remote workspace and session are created, the plugin projects the session locally, and the mirror lookup agrees with the id the remote returned |
 | `session-prompt` | `host` | an accepted prompt reaches the remote log. `requires.model`, so it spends one real model call on the host and is refused without `--allow-model` |
 | `workspace-remove` | `ui` | removing a mirrored workspace through the sidebar's own menu drops the local mirror while the remote workspace stays, which is the contract the README states |
+| `settings-page` | `ui` | the Remote development panel renders the connected host. A gated step captures the page, a reader answers the rubric, and the verdict stays `awaiting-judgement` until a citation-backed answer arrives |
 
 Three things the `ui` driver learned the hard way, recorded here because each one
 presented as a missing control rather than as a UI detail:
@@ -151,15 +153,55 @@ prompt, attachment and forward verbs arrive with the drivers that need them.
 ## Judged checks, and why they are bounded
 
 A model may answer a judged check, and the answer set is closed: `met`,
-`not met`, or `cannot tell`. Two rules keep that from becoming a green suite on a
-broken product — both are pinned by
-[`checks.test.mjs`](../scripts/acceptance/checks.test.mjs):
+`not met`, or `cannot tell`. Three rules keep that from becoming a green suite on a
+broken product:
 
-- **`met` without evidence is refused.** An answer that cites no artifact (a
-  screenshot, a transcript sequence number) is downgraded to `inconclusive` and
-  the check id is reported as rejected.
-- **A failure outranks an open question.** A provable defect is not softened by
-  the existence of something nobody has judged yet.
+- **`met` without evidence is refused.** An answer that cites nothing is
+  downgraded to `inconclusive` and the check id is reported as rejected.
+- **The evidence has to exist.** A citation is a path inside the run directory,
+  optionally with an event pointer (`step7-session-await.json#seq=41`). A file the
+  run never produced, a sequence number the log never reached, an absolute path or
+  a URL is refused with the reason. The check is then `inconclusive`, never a pass
+  — an answer that sounds right and cites a screenshot that does not exist is the
+  exact shape of a confident invention.
+- **A failure outranks an open question.** A provable defect is not softened by the
+  existence of something nobody has judged yet.
+
+The first two are pinned by
+[`checks.test.mjs`](../scripts/acceptance/checks.test.mjs) and
+[`evidence.test.mjs`](../scripts/acceptance/evidence.test.mjs).
+
+### Gates
+
+A step marked `"gate": true` stops the run after it with exit 4 and writes
+`resume.json` beside the other artifacts. That is what lets a reader look at a
+screenshot while it is still fresh instead of at the end of a long run.
+
+```sh
+node scripts/acceptance/run.mjs --target <host> --scenario settings-page   # exit 4
+# read settings-page.png, write judgement.json
+node scripts/acceptance/run.mjs --resume test-results/acceptance/<run> --judge judgement.json
+```
+
+`--resume` **re-folds; it never re-runs.** The browser and the throwaway
+`DSH_HOME` are gone by the time the file exists, and a run that reported a step it
+did not execute would be worse than one that refused. A resumed run reads the
+scenario the original run used, so its rubric cannot come from a different file.
+
+## The scenario lock
+
+Scenarios state what "pass" means, which makes them the cheapest thing to edit
+when a run goes red — and an agent asked to make a suite pass will find that
+edit. `scripts/acceptance/scenarios.lock.json` records a hash per scenario file:
+
+```sh
+node scripts/acceptance/scenarios.lock.mjs            # report drift, exit 1
+node scripts/acceptance/scenarios.lock.mjs --update    # rewrite after a review
+```
+
+`scenarios.test.mjs` fails when the lock and the files disagree, so an expectation
+change cannot land silently. It runs in `pnpm test`, which means CI checks it
+without a host.
 
 A judgement file is a flat map of check id to answer:
 

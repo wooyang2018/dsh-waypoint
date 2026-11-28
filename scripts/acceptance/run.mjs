@@ -22,6 +22,7 @@
  * | 1 | `fail` — a check proved the product wrong |
  * | 2 | `environment-invalid` — the host, or the scenario's own preconditions |
  * | 3 | `inconclusive` — a judged check has no accepted answer |
+ * | 4 | `awaiting-judgement` — a gated step stopped the run for a reader |
  *
  * @module scripts/acceptance/run
  */
@@ -31,6 +32,7 @@ import { readManifest, repoRoot } from '../lib/paths.mjs'
 import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, tally } from './checks.mjs'
 import { hostApi, startHost } from './drivers/host.mjs'
 import { certify, probe, readAgentState } from './env.mjs'
+import { validateCitation } from './evidence.mjs'
 import { redact, redactDeep } from './redact.mjs'
 import { VERBS } from './verbs.mjs'
 
@@ -59,6 +61,7 @@ const DRIVERS = new Set(['agent', 'host', 'ui'])
  * @property {string} verb Verb name from the registry.
  * @property {Record<string, unknown>} [args] Per-step arguments the verb reads.
  * @property {Record<string, unknown>} [expect] Per-observation expectations.
+ * @property {boolean} [gate] Stop after this step and wait for a reader.
  */
 
 /**
@@ -78,7 +81,7 @@ const DRIVERS = new Set(['agent', 'host', 'ui'])
  * @property {string} scenario
  * @property {string} target
  * @property {string} driver
- * @property {'pass' | 'fail' | 'inconclusive' | 'environment-invalid'} verdict
+ * @property {'pass' | 'fail' | 'inconclusive' | 'environment-invalid' | 'awaiting-judgement'} verdict
  * @property {{ total: number, pass: number, fail: number, inconclusive: number, skipped: number }} tally
  * @property {Check[]} checks
  * @property {{ manifest: string, dshTarget: string, agent?: { agentVersion: string, dshVersion: string, pid: number } }} identity
@@ -131,11 +134,92 @@ if (args.help === true) {
 }
 
 const target = stringArg(args, 'target', '')
+const scenarioId = stringArg(args, 'scenario', 'env-certify')
+const resumeDir = stringArg(args, 'resume', '')
+
+// `--resume` finishes a run a gate stopped. It never re-executes steps: the
+// browser and the throwaway `DSH_HOME` are gone, and a run that reports a step it
+// did not perform is worse than one that refuses.
+if (resumeDir !== '') {
+  const dir = resolve(resumeDir)
+  /** @type {{ scenario?: string, target?: string, driver?: string, nextStep?: number, checks?: Check[] }} */
+  let saved
+  try {
+    saved = JSON.parse(readFileSync(join(dir, 'resume.json'), 'utf8'))
+  } catch (error) {
+    process.stderr.write(`run.mjs: no resumable run in ${dir}: ${String(error)}\n`)
+    process.exit(2)
+  }
+  const stepsRun = typeof saved.nextStep === 'number' ? saved.nextStep : 0
+  /** @type {Check[]} */
+  const restored = Array.isArray(saved.checks) ? saved.checks : []
+  // The open questions come from the scenario, and `--resume` names a run rather
+  // than a scenario: read the one the run actually used, so a resumed verdict
+  // cannot be folded against a different file's rubric.
+  const savedScenarioId = saved.scenario ?? scenarioId
+  /** @type {Scenario | undefined} */
+  let savedScenario
+  try {
+    savedScenario = JSON.parse(readFileSync(join(repoRoot, 'scripts', 'acceptance', 'scenarios', `${savedScenarioId}.scenario.json`), 'utf8'))
+  } catch {
+    savedScenario = undefined
+  }
+  for (const item of savedScenario?.judged ?? []) {
+    if (!restored.some(check => check.id === item.id)) judged(restored, item.id, item.assert, item.rubric)
+  }
+  const judgeFile = stringArg(args, 'judge', '')
+  if (judgeFile !== '') {
+    try {
+      /** @type {Record<string, Judgement>} */
+      const judgements = JSON.parse(readFileSync(resolve(judgeFile), 'utf8'))
+      applyJudgement(restored, judgements)
+    } catch (error) {
+      process.stderr.write(`run.mjs: cannot read ${judgeFile}: ${String(error)}\n`)
+      process.exit(3)
+    }
+  }
+  for (const check of restored) {
+    if (check.kind !== 'judged' || check.evidence === undefined) continue
+    for (const entry of check.evidence) {
+      const citation = validateCitation(entry, dir)
+      if (citation.ok) continue
+      check.status = 'inconclusive'
+      check.detail = `cited evidence does not hold: ${citation.reason ?? entry}`
+      break
+    }
+  }
+  const verdict = fold(restored)
+  const document = {
+    runId: `${saved.scenario ?? scenarioId} (resumed)`,
+    scenario: saved.scenario ?? scenarioId,
+    target: saved.target ?? target,
+    driver: saved.driver ?? 'agent',
+    verdict,
+    tally: tally(restored),
+    checks: restored,
+    identity: {},
+    environment: { status: 'ok', problems: [], warnings: [] },
+    evidence: [join(dir, 'run.log')],
+  }
+  writeFileSync(join(dir, 'verdict.json'), `${JSON.stringify(redactDeep(document), null, 2)}\n`)
+  writeFileSync(join(dir, 'checks.json'), `${JSON.stringify(redactDeep(restored), null, 2)}\n`)
+  if (args.json === true) {
+    process.stdout.write(`${JSON.stringify(redactDeep(document), null, 2)}\n`)
+  } else {
+    process.stdout.write(`scenario   ${document.scenario} (resumed after step ${String(stepsRun)})\n`)
+    for (const check of restored) {
+      const mark = check.status === 'pass' ? '✓' : check.status === 'fail' ? '✗' : check.status === 'skipped' ? '-' : '?'
+      process.stdout.write(`  ${mark} ${check.id}  ${check.assert}${check.detail === undefined ? '' : `  [${check.detail}]`}\n`)
+    }
+    process.stdout.write(`verdict    ${String(verdict).toUpperCase()}\nartifacts  ${dir}\n`)
+  }
+  process.exit(verdict === 'pass' ? 0 : verdict === 'fail' ? 1 : 3)
+}
+
 if (target === '') {
   process.stderr.write('run.mjs: --target is required (an ssh destination, e.g. the alias from ~/.ssh/config)\n')
   process.exit(2)
 }
-const scenarioId = stringArg(args, 'scenario', 'env-certify')
 const profile = stringArg(args, 'profile', 'web')
 const scenarioPath = join(repoRoot, 'scripts', 'acceptance', 'scenarios', `${scenarioId}.scenario.json`)
 
@@ -264,8 +348,8 @@ function report(document) {
 /**
  * Write the verdict and exit.
  *
- * @param {'pass' | 'fail' | 'inconclusive' | 'environment-invalid'} verdict
- * @param {Record<string, unknown>} [extra] Extra artifacts to flush first.
+ * @param {'pass' | 'fail' | 'inconclusive' | 'environment-invalid' | 'awaiting-judgement'} verdict
+ * @param {Record<string, unknown>} [extra] Extra artifacts, keyed by file name *with* its extension.
  * @returns {never}
  */
 function finish(verdict, extra = {}) {
@@ -287,7 +371,7 @@ function finish(verdict, extra = {}) {
   writeFileSync(join(outDir, 'checks.json'), `${JSON.stringify(redactDeep(checks), null, 2)}\n`)
   log(`verdict=${verdict}`)
   report(document)
-  process.exit(verdict === 'pass' ? 0 : verdict === 'fail' ? 1 : verdict === 'environment-invalid' ? 2 : 3)
+  process.exit(verdict === 'pass' ? 0 : verdict === 'fail' ? 1 : verdict === 'environment-invalid' ? 2 : verdict === 'awaiting-judgement' ? 4 : 3)
 }
 
 if (environment.status === 'invalid' && args.force !== true) finish('environment-invalid')
@@ -298,6 +382,11 @@ const host = driver === 'agent' ? undefined : await startHost({ target, pluginCo
 const api = host === undefined ? undefined : await hostApi(host.page)
 /** @type {Record<string, unknown>} */
 const scratch = {}
+
+// Declared before the steps, not after: a gate stops the run, and a resume can
+// only fold the checks it was given. Declaring them here is what makes
+// `resume.json` carry the open questions a reader is being asked.
+for (const item of scenario.judged ?? []) judged(checks, item.id, item.assert, item.rubric)
 
 try {
   for (const [index, step] of scenario.steps.entries()) {
@@ -338,6 +427,15 @@ try {
     writeArtifact(`${label}-${step.verb.replace(/\./gu, '-')}.json`, observations)
     log(`step ${label} observations=${JSON.stringify(redactDeep(observations)).slice(0, 400)}`)
     if (step.expect !== undefined) applyExpect(checks, `${label}.${step.verb}`, observations, step.expect, markers)
+    if (step.gate === true) {
+      // Stop while the evidence is fresh, so a reader can look before the verdict
+      // is folded. Resuming re-folds and never re-runs: the browser and the
+      // throwaway home are gone by then, and pretending otherwise would let a
+      // resumed run report a step it never executed.
+      finish('awaiting-judgement', {
+        'resume.json': { scenario: scenarioId, target, driver, nextStep: index + 1, checks, scratch },
+      })
+    }
   }
 } finally {
   await host?.close()
@@ -366,7 +464,9 @@ exact(
 
 // Judged checks the scenario declares. They stay open until a judgement file
 // answers them, which is why an unjudged run is `inconclusive`, never `pass`.
-for (const item of scenario.judged ?? []) judged(checks, item.id, item.assert, item.rubric)
+for (const item of scenario.judged ?? []) {
+  if (!checks.some(check => check.id === item.id)) judged(checks, item.id, item.assert, item.rubric)
+}
 
 /** @type {string[]} */
 const rejected = []
@@ -384,4 +484,21 @@ if (judgePath !== '') {
 }
 
 if (rejected.length > 0) log(`rejected judgements (no evidence or bad answer): ${rejected.join(', ')}`)
-finish(fold(checks), { scratch })
+
+// A citation has to exist. `applyJudgement` refuses an answer with no evidence;
+// this refuses an answer whose evidence names a screenshot the run never took or
+// a sequence number the log never reached — the shape of a confident invention.
+for (const check of checks) {
+  if (check.kind !== 'judged' || check.evidence === undefined) continue
+  for (const entry of check.evidence) {
+    const citation = validateCitation(entry, outDir)
+    if (citation.ok) continue
+    check.status = 'inconclusive'
+    check.detail = `cited evidence does not hold: ${citation.reason ?? entry}`
+    rejected.push(check.id)
+    log(`refused citation on ${check.id}: ${citation.reason ?? entry}`)
+    break
+  }
+}
+
+finish(fold(checks), { 'scratch.json': scratch })

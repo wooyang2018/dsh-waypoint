@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { scenarioDrift } from './scenarios.lock.mjs'
 import { VERBS } from './verbs.mjs'
 
 const SCENARIO_DIR = resolve(import.meta.dirname, 'scenarios')
@@ -77,4 +78,23 @@ test('every verb the registry implements is reachable from a scenario written in
     assert.equal(typeof verb, 'function', `${name} is not callable`)
     assert.ok(name.includes('.'), `${name} should be namespaced, e.g. agent.state`)
   }
+})
+
+test('no scenario changed what it asserts without the lock changing too', () => {
+  // The cheapest way to turn a red run green is to edit the expectation, and an
+  // agent asked to make a suite pass will find it. A hash per file turns that
+  // edit into a reviewable diff and, if forgotten, into this failure.
+  const drift = scenarioDrift()
+  const detail = [
+    ...drift.changed.map(name => `changed: ${name}`),
+    ...drift.added.map(name => `new: ${name}`),
+    ...drift.removed.map(name => `deleted: ${name}`),
+  ]
+  assert.deepEqual(
+    detail,
+    [],
+    `scripts/acceptance/scenarios.lock.json is out of date (${detail.join('; ')}). `
+    + 'Review each change with the scenario it belongs to, then run '
+    + '`node scripts/acceptance/scenarios.lock.mjs --update`.',
+  )
 })
