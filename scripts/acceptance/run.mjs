@@ -146,9 +146,17 @@ if (resumeDir !== '') {
   let saved
   try {
     saved = JSON.parse(readFileSync(join(dir, 'resume.json'), 'utf8'))
-  } catch (error) {
-    process.stderr.write(`run.mjs: no resumable run in ${dir}: ${String(error)}\n`)
-    process.exit(2)
+  } catch {
+    // A run that reached its end has no `resume.json`: it finished. Folding a
+    // judgement into a *completed* run is the ordinary path — the run ends
+    // `inconclusive`, a reader looks, and the verdict is finished here — so the
+    // saved checks are enough.
+    try {
+      saved = { checks: JSON.parse(readFileSync(join(dir, 'checks.json'), 'utf8')) }
+    } catch (error) {
+      process.stderr.write(`run.mjs: no resumable run in ${dir}: ${String(error)}\n`)
+      process.exit(2)
+    }
   }
   const stepsRun = typeof saved.nextStep === 'number' ? saved.nextStep : 0
   /** @type {Check[]} */

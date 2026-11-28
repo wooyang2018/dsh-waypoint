@@ -19,6 +19,7 @@
 import { exact } from './checks.mjs'
 import { readAgentState } from './env.mjs'
 import { sshRun } from './env.mjs'
+import { FORWARD_VERBS } from './forward-verbs.mjs'
 import { redact } from './redact.mjs'
 import { UI_VERBS } from './ui-verbs.mjs'
 
@@ -489,6 +490,8 @@ export const VERBS = {
   },
   // The browser half lives in its own module: same registry, different medium.
   ...UI_VERBS,
+  // The forwarding half: a real `ssh -L` carrying a real payload.
+  ...FORWARD_VERBS,
 }
 
 /**

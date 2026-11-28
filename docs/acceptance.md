@@ -92,6 +92,28 @@ the third is the boot path only, and each proves a different half:
 | `session-prompt` | `host` | an accepted prompt reaches the remote log. `requires.model`, so it spends one real model call on the host and is refused without `--allow-model` |
 | `workspace-remove` | `ui` | removing a mirrored workspace through the sidebar's own menu drops the local mirror while the remote workspace stays, which is the contract the README states |
 | `settings-page` | `ui` | the Remote development panel renders the connected host. A gated step captures the page, a reader answers the rubric, and the verdict stays `awaiting-judgement` until a citation-backed answer arrives |
+| `forward-publish` | `host` | a dev server on the remote loopback is published on this machine: the page arrives with its path intact, a WebSocket upgrade completes **and** its frame arrives, and republishing reuses the port instead of opening a second tunnel |
+
+## Forwarding
+
+`forward-publish` is the one scenario whose payload cannot be faked, which is why
+it drives a real `ssh -L` end to end. Three properties are asserted separately
+because they fail separately:
+
+- **the page arrives here**, from `http://127.0.0.1:<localPort>` with a deep path
+  intact — nothing else on this machine answers that port;
+- **a WebSocket upgrade completes and its frame arrives** — a `101` alone proves the
+  handshake crossed, and the frame proves the socket was not terminated or rewritten
+  afterwards, which is what an HMR client experiences as "the page loads and never
+  updates";
+- **republishing is idempotent** — the same local port comes back, so a click that
+  lands twice cannot leak an `ssh` child.
+
+The remote side is a single-socket Python fixture
+(`remote.serve-fixture`), because binding two servers to one port is impossible and
+the point of a forward is that it carries whatever protocol the dev server speaks.
+It needs `python3`, the same requirement the remote terminal already has, and it is
+stopped before the scenario ends so the next run does not inherit an occupied port.
 
 Three things the `ui` driver learned the hard way, recorded here because each one
 presented as a missing control rather than as a UI detail:
@@ -187,6 +209,11 @@ node scripts/acceptance/run.mjs --resume test-results/acceptance/<run> --judge j
 `DSH_HOME` are gone by the time the file exists, and a run that reported a step it
 did not execute would be worse than one that refused. A resumed run reads the
 scenario the original run used, so its rubric cannot come from a different file.
+
+A gate is not required to finish a verdict by hand. A run that reaches its end with
+an open judged check writes `checks.json` and exits 3; `--resume <run-dir>` with a
+judgement file folds it from there, using `resume.json` when a gate wrote one and
+`checks.json` when the run simply finished.
 
 ## The scenario lock
 

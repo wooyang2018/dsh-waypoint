@@ -1,0 +1,47 @@
+{
+  "id": "forward-publish",
+  "title": "A remote dev server's port is published on this machine, HMR transport included",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "python3": true,
+    "driver": "host",
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest" }
+    },
+    {
+      "verb": "remote.serve-fixture",
+      "args": { "port": 27701, "marker": "WP-FORWARD-OK" },
+      "expect": { "ready": true }
+    },
+    {
+      "verb": "forward.publish",
+      "args": { "remotePort": 27701 },
+      "expect": { "phase": "listening", "localPort": { "min": 1 } }
+    },
+    {
+      "verb": "forward.http",
+      "args": { "path": "/deep/path", "marker": "WP-FORWARD-OK" },
+      "expect": { "status": 200, "bodyHasMarker": true, "pathIntact": true }
+    },
+    { "verb": "forward.upgrade", "expect": { "upgraded": true, "framed": true } },
+    {
+      "verb": "forward.publish",
+      "args": { "remotePort": 27701 },
+      "expect": { "phase": "listening" }
+    },
+    { "verb": "remote.stop-fixture", "expect": { "stopped": true } }
+  ],
+  "judged": [
+    {
+      "id": "forward.single-tunnel",
+      "assert": "republishing reused the same local port instead of opening a second tunnel",
+      "rubric": "Comparing the two forward.publish observations for remotePort 27701, is the second localPort identical to the first? A different number means a click that lands twice would leak an ssh child."
+    }
+  ]
+}

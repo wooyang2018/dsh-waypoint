@@ -2,6 +2,7 @@
   "note": "Hashes of scripts/acceptance/scenarios. A change here means a scenario changed what it asserts; review it with the scenario.",
   "files": {
     "env-certify.scenario.json": "d4f78ec325a4d407c43c2cf2c0a64fc6934a08f84842367e3f8db974965dc1cc",
+    "forward-publish.scenario.json": "8fb64ff9a8b1fa3219982abb00d6cd4d6cde8d5445424e6447496b43aca1314a",
     "session-create.scenario.json": "d4164059994f75c9551b6426b8c6b6ba0515d2450012ef10cb22eaf0d4f1db08",
     "session-prompt.scenario.json": "7345e304a49d64f548642789d678b63b9549ca220fd51cd31ddaf4009b0d1582",
     "settings-page.scenario.json": "cb3ffe7808de5521b0aedf9f5c208aba5903884517c7fd9afc361992776c92b6",
