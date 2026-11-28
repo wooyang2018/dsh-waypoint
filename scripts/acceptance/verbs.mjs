@@ -398,7 +398,11 @@ export const VERBS = {
    */
   'mirror.lookup': async context => {
     const api = requireApi(context)
-    const localSessionId = String(context.args.localSessionId ?? context.scratch.localSessionId ?? '')
+    const localSessionId = String(
+      context.args.localSessionId
+      ?? (context.args.blank === true ? context.scratch.blankLocalSessionId : context.scratch.localSessionId)
+      ?? '',
+    )
     if (localSessionId === '') throw new Error('mirror.lookup needs args.localSessionId or a preceding session.create')
     const target = await api.mirrorFor(localSessionId)
     const mirrored = target !== null
@@ -470,6 +474,62 @@ export const VERBS = {
       found ? 'seen' : `saw [${seen.join(', ')}]`,
     )
     return { found, types: seen, wanted }
+  },
+
+  /**
+   * The remote session list, and whether one session is in it.
+   *
+   * Archived sessions are filtered out of this list by the remote agent itself
+   * (`#archivedSessionIds`), which makes "is it still listed?" the observable that
+   * separates "the local sidebar hid it" from "the host archived it".
+   */
+  'session.list': async context => {
+    const api = requireApi(context)
+    const workspaceId = typeof context.args.workspaceId === 'string' ? context.args.workspaceId : undefined
+    const rows = await api.sessions(workspaceId)
+    const ids = rows.map(row => String(row.sessionId ?? ''))
+    const wanted = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
+    exact(context.checks, `${context.step}.core.listed`, 'the host lists its sessions', true, `${String(ids.length)} session(s)`)
+    // `record` / `compare` are how a scenario states "this step added nothing"
+    // without the runner having to remember values between steps.
+    const recorded = typeof context.scratch.sessionCount === 'number' ? context.scratch.sessionCount : undefined
+    if (context.args.record === true) context.scratch.sessionCount = ids.length
+    return {
+      count: ids.length,
+      ids,
+      ...wanted === '' ? {} : { sessionId: wanted, contains: ids.includes(wanted) },
+      ...context.args.compare === true && recorded !== undefined ? { unchanged: recorded === ids.length, baseline: recorded } : {},
+    }
+  },
+
+  /**
+   * Open a blank Session against a mirrored workspace.
+   *
+   * The contract under test is *laziness*: `startBlankSession` creates a local
+   * Session and nothing on the remote, so the UI opens instantly and the remote
+   * Session appears only when the first prompt materialises it.
+   */
+  'session.blank': async context => {
+    const api = requireApi(context)
+    const workspaceId = String(context.args.workspaceId ?? context.scratch.workspaceId ?? '')
+    if (workspaceId === '') throw new Error('session.blank needs args.workspaceId or a preceding workspace.create')
+    const created = await api.call('host/session/blank', {
+      hostId: api.hostId,
+      workspaceId,
+      ...typeof context.args.localWorkspaceId === 'string' ? { localWorkspaceId: context.args.localWorkspaceId } : {},
+    })
+    const localSessionId = String(created.localSessionId ?? '')
+    const remoteSessionId = typeof created.sessionId === 'string' ? created.sessionId : ''
+    context.scratch.blankLocalSessionId = localSessionId
+    exact(context.checks, `${context.step}.core.local`, 'a local blank Session was created', localSessionId !== '', localSessionId)
+    exact(
+      context.checks,
+      `${context.step}.core.lazy`,
+      'the blank Session created no remote Session',
+      remoteSessionId === '',
+      remoteSessionId === '' ? 'no remote id' : `unexpected remote id ${remoteSessionId}`,
+    )
+    return { localSessionId, remoteSessionId, lazy: remoteSessionId === '' }
   },
 
   /**

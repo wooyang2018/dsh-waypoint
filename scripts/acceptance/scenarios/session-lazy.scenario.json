@@ -1,0 +1,47 @@
+{
+  "id": "session-lazy",
+  "title": "A blank Session against a mirrored workspace creates nothing on the remote until prompted",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "host",
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest" }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.list",
+      "args": { "record": true },
+      "expect": {}
+    },
+    {
+      "verb": "session.blank",
+      "expect": { "lazy": true }
+    },
+    {
+      "verb": "mirror.lookup",
+      "args": { "blank": true },
+      "expect": { "mirrored": true }
+    },
+    {
+      "verb": "session.list",
+      "args": { "compare": true },
+      "expect": { "unchanged": true }
+    }
+  ]
+}

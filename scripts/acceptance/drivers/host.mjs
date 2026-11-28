@@ -572,6 +572,7 @@ export async function readState(page) {
  * @property {(sessionId: string, limit?: number) => Promise<Record<string, unknown>>} snapshot
  * @property {(sessionId: string, text: string) => Promise<Record<string, unknown>>} prompt
  * @property {(localSessionId: string) => Promise<Record<string, unknown> | null>} mirrorFor
+ * @property {(endpoint: string, payload?: Record<string, unknown>) => Promise<Record<string, unknown>>} call
  */
 
 /**
@@ -608,6 +609,9 @@ export async function hostApi(page) {
       const value = await call('host/session/mirror', { localSessionId })
       return value === null || typeof value !== 'object' ? null : value
     },
+    // Escape hatch for an endpoint a verb needs and the facade has not grown a
+    // method for yet. Verbs still name the endpoint, so nothing is smuggled.
+    call: (endpoint, payload = {}) => call(endpoint, payload),
   }
 }
 

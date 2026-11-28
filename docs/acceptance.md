@@ -94,6 +94,7 @@ the third is the boot path only, and each proves a different half:
 | `settings-page` | `ui` | the Remote development panel renders the connected host. A gated step captures the page, a reader answers the rubric, and the verdict stays `awaiting-judgement` until a citation-backed answer arrives |
 | `forward-publish` | `host` | a dev server on the remote loopback is published on this machine: the page arrives with its path intact, a WebSocket upgrade completes **and** its frame arrives, and republishing reuses the port instead of opening a second tunnel |
 | `host-restart-recovery` | `host` | the remote `dsh web` is killed and restarted underneath a connected host; the plugin rediscovers the new port and reaches `connected` again |
+| `session-lazy` | `host` | opening a blank Session against a mirrored workspace creates a local Session and nothing on the remote, while the mirror lookup already attributes it to its host — which is what lets a dev-server link forward before the first message exists |
 
 ## Faults
 
@@ -297,7 +298,7 @@ owned, with what covers it **today** — not what is planned to.
 | removing a mirrored workspace keeps the remote workspace | covered | `workspace-remove` |
 | a prompt accepted by the plugin reaches the remote log | covered | `session-prompt` |
 | the remote DSH can restart and the host recovers | covered | `host-restart-recovery` |
-| a blank Session is lazy: no remote Session before the first prompt | **not covered** | needs a `host`-driver check on `host/session/blank` + the first prompt |
+| a blank Session is lazy: no remote Session before the first prompt | covered | `session-lazy` |
 | two workspaces keep isolated unsent drafts | **not covered** | needs `ui` |
 | a disconnected host refuses `+` without a local blank | **not covered** | needs `ui` + a fault |
 | a native blank created after a restart is promoted on its first prompt | **not covered** | needs `ui` + `restart()` |
