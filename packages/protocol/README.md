@@ -10,7 +10,7 @@ The shared wire contract for `dsh-waypoint` (reads and writes):
 - a validated `RemoteAgentClient` over `fetch`.
 
 It has no runtime dependencies and imports no DSH packages, so the same code is used by the local
-plugin (bundled), the installer, the testkit, and the contract tests.
+plugin (bundled), the installer, and the contract tests.
 
 ```ts
 const client = new RemoteAgentClient({

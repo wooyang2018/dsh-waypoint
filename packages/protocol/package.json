@@ -1,7 +1,7 @@
 {
   "name": "@dsh-waypoint/protocol",
   "version": "0.1.0",
-  "description": "Wire protocol shared by the DSH remote local plugin, remote agent, installer, and testkit.",
+  "description": "Wire protocol shared by the DSH remote local plugin, remote agent, and installer.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",

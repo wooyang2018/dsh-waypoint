@@ -2,7 +2,7 @@
  * Pure projections from DSH workspace/session records to wire values.
  *
  * These functions deliberately accept structural shapes instead of importing
- * DSH classes, so the testkit can exercise the exact projection the agent
+ * DSH classes, so the projection can be exercised against the exact code the agent
  * uses without booting Cordis.
  *
  * @module dsh-waypoint-agent/projection
