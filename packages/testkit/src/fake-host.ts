@@ -657,6 +657,11 @@ export class FakeRemoteHost {
         case 'web-url':
           sendJson(res, { path: '/?token=fake-browser-token' })
           return
+        // A mirrored Session's composer model seat offers the owning host's
+        // catalog; without this route it renders "No models available".
+        case 'model-catalog':
+          sendJson(res, this.#fixtures.modelCatalog)
+          return
         case 'terminals':
           sendJson(res, { terminals: [...this.#terminals.values()] })
           return

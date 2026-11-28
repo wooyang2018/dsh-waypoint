@@ -7,6 +7,7 @@
 import type {
   AgentCapability,
   HostInfo,
+  ModelCatalogResult,
   RemoteCommandDescriptor,
   RemoteFileReferenceCandidate,
   RemoteSessionEvent,
@@ -51,6 +52,14 @@ export interface Fixtures {
    * offers between two reads without rewriting the fixture.
    */
   fileReferences: RemoteFileReferenceCandidate[]
+  /**
+   * The catalog the fake host reports for `GET /llm/catalog`.
+   *
+   * A mirrored Session's composer model seat is built from the owning host's
+   * catalog; without the route the seat renders "No models available" and the
+   * mode-selection tests cannot pick a model at all.
+   */
+  modelCatalog: ModelCatalogResult
 }
 
 /** Build deterministic fixtures with two workspaces and three sessions. */
@@ -133,6 +142,9 @@ export function createFixtures(hostId = 'fake-host'): Fixtures {
     'approval.answer',
     'session.catalog',
     'session.command',
+    // The fake serves `GET /llm/catalog`; a mirrored Session's model seat is
+    // offered only from the owning host's catalog, so it must be advertised.
+    'llm.catalog',
     'file.references',
     // The fake serves `POST /sessions/:id/working-directory`, so it advertises
     // the route; a client that sees the capability missing must refuse instead.
@@ -164,6 +176,34 @@ export function createFixtures(hostId = 'fake-host'): Fixtures {
     commands: createCommands(),
     skills: createSkills(),
     fileReferences: createFileReferences(),
+    modelCatalog: createModelCatalog(),
+  }
+}
+
+/**
+ * The routable model catalog the fake host reports.
+ *
+ * Two models in one provider, and a default among them: the mode-selection
+ * tests pick a model on a blank mirror and assert the forwarded `provider/model`
+ * pair, so the ids and display names here are load-bearing.
+ */
+function createModelCatalog(): ModelCatalogResult {
+  return {
+    // A default that neither mode test clicks, so each click submits a real
+    // selection: choosing the model already in use closes the menu without
+    // recording one, and the forwarded prompt then carries no provider/model.
+    default: { provider: 'deepseek-official', model: 'deepseek-chat' },
+    routableProviders: ['deepseek-official'],
+    groups: [{
+      id: 'deepseek-official',
+      name: 'DeepSeek',
+      models: [
+        { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
+        { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' },
+        { id: 'deepseek-chat', name: 'DeepSeek-Chat' },
+      ],
+    }],
+    failures: [],
   }
 }
 
