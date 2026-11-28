@@ -152,13 +152,22 @@ export const UI_VERBS = {
    * Read the page's visible text.
    *
    * A cheap assertion for "the sidebar lists the run's workspace", and the
-   * artifact a reader needs when a ui check fails.
+   * artifact a reader needs when a ui check fails. With `args.contains` plus a
+   * timeout it becomes a wait: a terminal's banner arrives asynchronously, and
+   * asserting on the first frame would fail for a reason that is not the product's.
    */
   'ui.text': async context => {
     if (context.page === undefined) throw new Error('ui.text needs the ui driver')
     const limit = typeof context.args.limit === 'number' ? context.args.limit : 4_000
-    const text = (await context.page.innerText('body')).slice(0, limit)
-    return { text, containsWorkspace: text.includes(String(context.args.contains ?? '')) }
+    const contains = String(context.args.contains ?? '')
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    const deadline = Date.now() + timeoutMs
+    let text = (await context.page.innerText('body')).slice(0, limit)
+    while (contains !== '' && !text.includes(contains) && Date.now() < deadline) {
+      await new Promise(done => setTimeout(done, 500))
+      text = (await context.page.innerText('body')).slice(0, limit)
+    }
+    return { text, containsWorkspace: contains !== '' && text.includes(contains) }
   },
 
   /**

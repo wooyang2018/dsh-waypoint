@@ -95,6 +95,7 @@ the third is the boot path only, and each proves a different half:
 | `forward-publish` | `host` | a dev server on the remote loopback is published on this machine: the page arrives with its path intact, a WebSocket upgrade completes **and** its frame arrives, and republishing reuses the port instead of opening a second tunnel |
 | `host-restart-recovery` | `host` | the remote `dsh web` is killed and restarted underneath a connected host; the plugin rediscovers the new port and reaches `connected` again |
 | `session-lazy` | `host` | opening a blank Session against a mirrored workspace creates a local Session and nothing on the remote, while the mirror lookup already attributes it to its host — which is what lets a dev-server link forward before the first message exists |
+| `terminal-remote` | `ui` | a terminal opened in a mirrored Session is a shell on the **remote** host: the panel is titled `Remote ·`, and its prompt sits at the remote workspace path |
 
 ## Faults
 
@@ -308,7 +309,7 @@ owned, with what covers it **today** — not what is planned to.
 | a native blank created after a restart is promoted on its first prompt | **not covered** | needs `ui` + `restart()` |
 | the native model selection is forwarded on the first prompt | **not covered** | needs `host` + the model catalog |
 | an approval reaches the local UI and the decision returns | **not covered** | needs `ui` + a remote tool that asks |
-| a remote terminal opens on the remote host | **not covered** | needs `ui` + `python3` |
+| a remote terminal opens on the remote host | covered | `terminal-remote` |
 | the tarball installs into a profile and registers as a bundle | **not covered** | needs an install verb on the `agent` driver |
 | archiving a mirrored Session archives the remote one | **blocked** — see below | — |
 | a file attached in the composer reaches the remote Session | **blocked** — see below | — |
