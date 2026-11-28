@@ -59,10 +59,40 @@
  * @typedef {object} Markers
  * @property {string} manifest Version from the local plugin manifest.
  * @property {string} dshTarget The DSH release this build targets.
+ * @property {string} target The SSH destination under test, as the operator named it.
  */
 
 /** @type {Readonly<Record<string, keyof Markers>>} */
-const MARKER_NAMES = { $manifest: 'manifest', $dshTarget: 'dshTarget' }
+const MARKER_NAMES = { $manifest: 'manifest', $dshTarget: 'dshTarget', $target: 'target' }
+
+/**
+ * Substitute markers inside a scenario's arguments.
+ *
+ * `expect` compares through {@link applyExpect}; `args` reach verbs, which may
+ * need the host's own name — a sidebar control's accessible name contains it, and
+ * a scenario that hard-coded one machine's alias would be wrong on the next.
+ *
+ * @param {unknown} value Any JSON-shaped value.
+ * @param {Markers} markers Values to substitute.
+ * @returns {unknown} A copy with markers replaced.
+ */
+export function expandMarkers(value, markers) {
+  if (typeof value === 'string') {
+    let result = value
+    for (const [marker, name] of Object.entries(MARKER_NAMES)) {
+      if (result.includes(marker)) result = result.split(marker).join(markers[name])
+    }
+    return result
+  }
+  if (Array.isArray(value)) return value.map(entry => expandMarkers(entry, markers))
+  if (value !== null && typeof value === 'object') {
+    /** @type {Record<string, unknown>} */
+    const copy = {}
+    for (const [key, entry] of Object.entries(value)) copy[key] = expandMarkers(entry, markers)
+    return copy
+  }
+  return value
+}
 
 /**
  * Create an empty check list.

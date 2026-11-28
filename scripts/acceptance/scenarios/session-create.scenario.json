@@ -4,32 +4,58 @@
   "requires": {
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
-    "driver": "host"
+    "driver": "host",
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest", "dshVersion": "$dshTarget" }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": "$manifest",
+        "dshVersion": "$dshTarget"
+      }
     },
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-acceptance", "title": "acceptance" },
-      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance",
+        "title": "acceptance"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      }
     },
     {
       "verb": "session.create",
-      "expect": { "mirrored": true }
+      "expect": {
+        "mirrored": true
+      }
     },
     {
       "verb": "mirror.lookup",
-      "expect": { "mirrored": true, "matchesCreated": true }
+      "expect": {
+        "mirrored": true,
+        "matchesCreated": true
+      }
     },
-    { "verb": "session.snapshot" }
+    {
+      "verb": "session.snapshot"
+    }
   ]
 }

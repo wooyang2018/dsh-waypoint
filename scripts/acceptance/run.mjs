@@ -28,7 +28,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
-import { applyExpect, applyJudgement, createChecks, exact, fold, judged, tally } from './checks.mjs'
+import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, tally } from './checks.mjs'
 import { hostApi, startHost } from './drivers/host.mjs'
 import { certify, probe, readAgentState } from './env.mjs'
 import { redact, redactDeep } from './redact.mjs'
@@ -167,7 +167,7 @@ const dshTarget = requirements.dshVersion
   ?? String(manifest.devDependencies?.['@deepseek-ai/dsh-session'] ?? '')
 const stamp = new Date().toISOString().replace(/[:.]/gu, '-')
 const runId = `${stamp}-${scenarioId}`
-const markers = { manifest: String(manifest.version), dshTarget }
+const markers = { manifest: String(manifest.version), dshTarget, target }
 
 const outDir = resolve(stringArg(args, 'out', join(repoRoot, 'test-results', 'acceptance', runId)))
 mkdirSync(outDir, { recursive: true })
@@ -294,7 +294,7 @@ if (environment.status === 'invalid' && args.force !== true) finish('environment
 
 // A `host` or `ui` scenario mounts the plugin in a throwaway DSH home wired to the
 // same real host, and tears it down however the steps end.
-const host = driver === 'agent' ? undefined : await startHost({ target })
+const host = driver === 'agent' ? undefined : await startHost({ target, pluginConfig: requirements.pluginConfig })
 const api = host === undefined ? undefined : await hostApi(host.page)
 /** @type {Record<string, unknown>} */
 const scratch = {}
@@ -318,9 +318,11 @@ try {
         state,
         requirements,
         checks,
-        args: step.args ?? {},
+        args: /** @type {Record<string, unknown>} */ (expandMarkers(step.args ?? {}, markers)),
         scratch,
         api,
+        page: driver === 'ui' ? host?.page : undefined,
+        outDir,
       })
     } catch (error) {
       checks.push({

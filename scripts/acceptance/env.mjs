@@ -303,6 +303,7 @@ export async function readAgentState(destination, options = {}) {
  * @property {boolean} [singleProcess] At most one `dsh web` per `DSH_HOME`.
  * @property {'agent' | 'host' | 'ui'} [driver] Which driver must run the scenario.
  * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
+ * @property {Record<string, unknown>} [pluginConfig] Plugin settings the scenario needs.
  */
 
 /**

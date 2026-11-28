@@ -20,6 +20,7 @@ import { exact } from './checks.mjs'
 import { readAgentState } from './env.mjs'
 import { sshRun } from './env.mjs'
 import { redact } from './redact.mjs'
+import { UI_VERBS } from './ui-verbs.mjs'
 
 /**
  * @typedef {import('./checks.mjs').Check} Check
@@ -41,6 +42,8 @@ import { redact } from './redact.mjs'
  * @property {Record<string, unknown>} args Per-step arguments from the scenario.
  * @property {Record<string, unknown>} scratch Values one step hands to the next.
  * @property {import('./drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui` drivers.
+ * @property {import('@playwright/test').Page | undefined} page Present only under the `ui` driver.
+ * @property {string} outDir Where a ui verb writes its screenshots.
  */
 
 /**
@@ -324,10 +327,20 @@ export const VERBS = {
     const api = requireApi(context)
     const rows = await api.workspaces()
     exact(context.checks, `${context.step}.core.listed`, 'the host lists its workspaces', true, `${String(rows.length)} workspace(s)`)
+    const wanted = typeof context.args.path === 'string' ? context.args.path : ''
+    const row = wanted === '' ? undefined : rows.find(candidate => String(candidate.path ?? '') === wanted)
     return {
       count: rows.length,
-      paths: rows.map(row => String(row.path ?? '')),
-      ids: rows.map(row => String(row.workspaceId ?? '')),
+      paths: rows.map(candidate => String(candidate.path ?? '')),
+      ids: rows.map(candidate => String(candidate.workspaceId ?? '')),
+      // Which workspaces this Host has mirrored, so a scenario can assert the
+      // difference between "the remote still has it" and "the sidebar still shows it".
+      mirroredCount: rows.filter(candidate => typeof candidate.localWorkspaceId === 'string').length,
+      ...wanted === '' ? {} : {
+        path: wanted,
+        present: row !== undefined,
+        mirrored: row !== undefined && typeof row.localWorkspaceId === 'string',
+      },
     }
   },
 
@@ -474,6 +487,8 @@ export const VERBS = {
     exact(context.checks, `${context.step}.core.accepted`, 'the host accepted the prompt', answer.accepted === true, String(answer.accepted))
     return { accepted: answer.accepted === true, text }
   },
+  // The browser half lives in its own module: same registry, different medium.
+  ...UI_VERBS,
 }
 
 /**

@@ -89,6 +89,19 @@ the third is the boot path only, and each proves a different half:
 | `env-certify` | `agent` | the host is usable at all: SSH, toolchain, pnpm-managed profile, one `dsh web`, live agent state, capability list |
 | `session-create` | `host` | a remote workspace and session are created, the plugin projects the session locally, and the mirror lookup agrees with the id the remote returned |
 | `session-prompt` | `host` | an accepted prompt reaches the remote log. `requires.model`, so it spends one real model call on the host and is refused without `--allow-model` |
+| `workspace-remove` | `ui` | removing a mirrored workspace through the sidebar's own menu drops the local mirror while the remote workspace stays, which is the contract the README states |
+
+Three things the `ui` driver learned the hard way, recorded here because each one
+presented as a missing control rather than as a UI detail:
+
+- **Sidebar controls are hover-revealed.** A row's action buttons exist only while
+  the row is hovered, so a click without a `ui.hover` finds nothing.
+- **Accessible names, not text.** These buttons carry an `aria-label` and almost no
+  text, so a `hasText` filter matches nothing; `getByRole(role, { name })` is what
+  works.
+- **Overlays stack.** A welcome card sits on a preview notice, and dismissing one
+  leaves the other covering the page. `ui.dismiss-overlays` therefore loops until a
+  pass dismisses nothing.
 
 Every run ends with two checks the scenario does not write:
 
