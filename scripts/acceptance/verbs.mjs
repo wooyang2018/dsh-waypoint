@@ -424,8 +424,12 @@ export const VERBS = {
    */
   'session.snapshot': async context => {
     const api = requireApi(context)
-    const sessionId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
-    if (sessionId === '') throw new Error('session.snapshot needs args.sessionId or a preceding session.create')
+    const sessionId = String(
+      context.args.sessionId
+      ?? (context.args.useNew === true ? context.scratch.newSessionId : context.scratch.remoteSessionId)
+      ?? '',
+    )
+    if (sessionId === '') throw new Error('session.snapshot needs args.sessionId, args.useNew, or a preceding session.create')
     const limit = typeof context.args.limit === 'number' ? context.args.limit : undefined
     const snapshot = await api.snapshot(sessionId, limit)
     const events = Array.isArray(snapshot.events) ? snapshot.events : []
@@ -436,6 +440,10 @@ export const VERBS = {
       types,
       truncated: snapshot.truncated === true,
       lastSeq: events.reduce((last, event) => (isRecord(event) && typeof event.seq === 'number' && event.seq > last ? event.seq : last), -1),
+      // Attachments are what a prompt carries beyond text; counting them here is
+      // what lets a scenario assert "the file crossed the tunnel" without pinning
+      // the exact part shape, which is DSH's to change.
+      attachmentParts: countAttachments(events),
     }
   },
 
@@ -449,8 +457,12 @@ export const VERBS = {
    */
   'session.await': async context => {
     const api = requireApi(context)
-    const sessionId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
-    if (sessionId === '') throw new Error('session.await needs args.sessionId or a preceding session.create')
+    const sessionId = String(
+      context.args.sessionId
+      ?? (context.args.useNew === true ? context.scratch.newSessionId : context.scratch.remoteSessionId)
+      ?? '',
+    )
+    if (sessionId === '') throw new Error('session.await needs args.sessionId, args.useNew, or a preceding session.create')
     const wanted = Array.isArray(context.args.types) ? context.args.types.map(String) : []
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 60_000
     const deadline = Date.now() + timeoutMs
@@ -494,12 +506,21 @@ export const VERBS = {
     // `record` / `compare` are how a scenario states "this step added nothing"
     // without the runner having to remember values between steps.
     const recorded = typeof context.scratch.sessionCount === 'number' ? context.scratch.sessionCount : undefined
-    if (context.args.record === true) context.scratch.sessionCount = ids.length
+    const recordedIds = Array.isArray(context.scratch.sessionIds) ? context.scratch.sessionIds.map(String) : undefined
+    if (context.args.record === true) {
+      context.scratch.sessionCount = ids.length
+      context.scratch.sessionIds = ids
+    }
+    // A new session's id is how a scenario finds the one *it* caused: the workspace
+    // already holds sessions from earlier runs, so "the last one" is the wrong guess.
+    const newIds = recordedIds === undefined ? [] : ids.filter(candidate => !recordedIds.includes(candidate))
+    if (newIds.length > 0) context.scratch.newSessionId = newIds[0]
     return {
       count: ids.length,
       ids,
       ...wanted === '' ? {} : { sessionId: wanted, contains: ids.includes(wanted) },
       ...context.args.compare === true && recorded !== undefined ? { unchanged: recorded === ids.length, baseline: recorded } : {},
+      ...recordedIds === undefined ? {} : { newCount: newIds.length, newIds },
     }
   },
 
@@ -631,4 +652,30 @@ export const VERBS = {
  */
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Count file-like parts anywhere in a snapshot's events.
+ *
+ * Deliberately shape-agnostic: a part is "an attachment" if it carries a media
+ * type plus a name or bytes, or names itself `file`. Matching one exact DSH shape
+ * would make the scenario fail the day that shape gains a field, which is a change
+ * the plugin is supposed to survive.
+ *
+ * @param {unknown} value
+ * @param {number} [depth]
+ * @returns {number}
+ */
+function countAttachments(value, depth = 0) {
+  if (depth > 6) return 0
+  if (Array.isArray(value)) return value.reduce((total, entry) => total + countAttachments(entry, depth + 1), 0)
+  if (!isRecord(value)) return 0
+  let total = 0
+  const kind = String(value.kind ?? value.type ?? '')
+  const named = typeof value.name === 'string' && (typeof value.bytes === 'number' || typeof value.mimeType === 'string')
+  if (kind === 'file' || kind === 'attachment' || named) total += 1
+  for (const entry of Object.values(value)) {
+    if (isRecord(entry) || Array.isArray(entry)) total += countAttachments(entry, depth + 1)
+  }
+  return total
 }

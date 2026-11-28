@@ -311,6 +311,7 @@ owned, with what covers it **today** — not what is planned to.
 | a remote terminal opens on the remote host | **not covered** | needs `ui` + `python3` |
 | the tarball installs into a profile and registers as a bundle | **not covered** | needs an install verb on the `agent` driver |
 | archiving a mirrored Session archives the remote one | **blocked** — see below | — |
+| a file attached in the composer reaches the remote Session | **blocked** — see below | — |
 
 ### The archive gap, as far as it was investigated
 
@@ -327,6 +328,30 @@ scenario that might be measuring its own selector is worse than a recorded quest
 Re-establishing it needs one run that tracks a single action label before and after,
 with the workspace row expanded first — and if it reproduces, the interposer in
 `remote/archive.ts` is the first suspect.
+
+### The attachment gap, as far as it was investigated
+
+`host/session/prompt` carries no `content`, so an attachment can only enter through
+the composer. Three things were established; the entry point is still open:
+
+- **the composer works**: sending from it materialised a remote Session, whose
+  `user/message` reached the log — found by diffing the session list, not by guessing
+  "the newest";
+- **the `+` button is the command menu**, not an attachment picker — it offers
+  `文件`, `目标`, `计划`, `反馈`, `压缩`, `权限`, `模型`, `下载日志`, which are the `/`
+  commands. Its `文件` item opens no file chooser;
+- **a single `input[type="file"]` exists in the DOM**, but `setInputFiles` on it
+  produced no chip in the composer and no attachment part in the remote log, and no
+  `filechooser` event fired for any click — so that input belongs to another surface.
+
+What remains is finding the control the composer actually binds (drag-and-drop and
+paste are the obvious candidates), attaching, and asserting `attachmentParts >= 1`
+on the new Session: `session.snapshot` already counts file-like parts
+shape-agnostically, so the assertion side is ready.
+
+Both gaps are recorded rather than shipped as red scenarios. A failing scenario that
+may be measuring its own selector teaches the next reader to ignore the suite, which
+is worse than a documented unknown.
 
 ## The whole suite
 
