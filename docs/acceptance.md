@@ -288,21 +288,40 @@ Two mechanisms answer it, in this order:
 
 The fake-host Playwright suite was deleted rather than kept: it could only prove
 that the plugin was satisfied by a stand-in, and `scripts/e2e-review/` had already
-found two defects that every fake had passed. Each behaviour it owned is listed
-here with the scenario that must take it over. Until the row is checked off, that
-behaviour has **no automated coverage** — which is a real cost, recorded rather
-than hidden.
+found two defects that every fake had passed. This table tracks every behaviour it
+owned, with what covers it **today** — not what is planned to.
 
-| Behaviour the old suite owned | Scenario that will own it | Needs |
+| Behaviour the old suite owned | Today | Scenario |
 |---|---|---|
-| a blank Session is lazy: no remote Session until the first prompt | `session-first-prompt` | `host` |
-| two workspaces keep isolated unsent drafts | `session-draft-isolation` | `host` |
-| a disconnected host refuses `+` without a local blank | `host-disconnected` | `host` + fault injection |
-| a native blank created after a restart is promoted on its first prompt | `promotion-after-restart` | `host` + `restart()` |
-| the native model selection is forwarded on the first prompt | `model-forwarding` | `host` |
-| an approval reaches the local UI and the decision returns | `approval-bridge` | `ui` |
-| a remote terminal opens on the remote host | `terminal-remote` | `ui` + `python3` |
-| the tarball installs into a profile and registers as a bundle | `install-local` | `agent` |
+| a mirrored workspace row renders with the plugin's panel | covered | `settings-page` |
+| removing a mirrored workspace keeps the remote workspace | covered | `workspace-remove` |
+| a prompt accepted by the plugin reaches the remote log | covered | `session-prompt` |
+| the remote DSH can restart and the host recovers | covered | `host-restart-recovery` |
+| a blank Session is lazy: no remote Session before the first prompt | **not covered** | needs a `host`-driver check on `host/session/blank` + the first prompt |
+| two workspaces keep isolated unsent drafts | **not covered** | needs `ui` |
+| a disconnected host refuses `+` without a local blank | **not covered** | needs `ui` + a fault |
+| a native blank created after a restart is promoted on its first prompt | **not covered** | needs `ui` + `restart()` |
+| the native model selection is forwarded on the first prompt | **not covered** | needs `host` + the model catalog |
+| an approval reaches the local UI and the decision returns | **not covered** | needs `ui` + a remote tool that asks |
+| a remote terminal opens on the remote host | **not covered** | needs `ui` + `python3` |
+| the tarball installs into a profile and registers as a bundle | **not covered** | needs an install verb on the `agent` driver |
+| archiving a mirrored Session archives the remote one | **blocked** — see below | — |
+
+### The archive gap, as far as it was investigated
+
+A content-bearing mirrored Session does get a sidebar row, and its menu offers
+`归档会话` (`Ctrl+Alt+A`) beside pin/rename/fork/copy-id/open-in-app. In a throwaway
+profile, clicking it left the row in place and the remote `session.list` still
+returned the session, so the local→remote archive did not happen — the very promise
+`docs/remote-workspace-mechanism.md` §5.8 makes.
+
+That conclusion is **not** solid enough to call a defect: the probes were counting
+rows rather than tracking one identity, and the sidebar re-renders between actions.
+The `session-archive` scenario was removed rather than kept red, because a failing
+scenario that might be measuring its own selector is worse than a recorded question.
+Re-establishing it needs one run that tracks a single action label before and after,
+with the workspace row expanded first — and if it reproduces, the interposer in
+`remote/archive.ts` is the first suspect.
 
 ## What this layer does not do yet
 
