@@ -396,6 +396,42 @@ describe('compaction in a mirrored Session', () => {
     }
   })
 
+  it('drops the notice a forwarded directory change injects, but keeps the change', async () => {
+    // The remote `working-directory.set` appends `working-directory/change` and
+    // injects a user notice beside it. The notice is model context, not a human
+    // turn, so the mirror must drop it; the change itself is a projection fact
+    // the mirror keeps.
+    const events: RawEvent[] = [
+      start(1, 0), say(1, 1),
+      { seq: 2, type: 'working-directory/change', data: { cwd: '/srv/project/sub' } },
+      {
+        seq: 3,
+        type: 'user/message',
+        data: {
+          source: { kind: 'working-directory' },
+          content: [{ type: 'text', text: 'The working directory changed from "/srv/project" to "/srv/project/sub".' }],
+        },
+      },
+      end(1, 4),
+    ]
+    const test = await mounted(events)
+    try {
+      const userMessages = test.local.snapshotEvents().filter(event => event.type === 'user/message')
+      assert.deepEqual(
+        userMessages.map(event => (event.data as { source?: { kind?: string } }).source?.kind),
+        ['user'],
+        'the injected notice is not a transcript node',
+      )
+      assert.ok(
+        test.local.snapshotEvents().some(event => event.type === 'working-directory/change'),
+        'the committed directory still replays',
+      )
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
   it('keeps the command row when a compaction has no checkpoint at all', async () => {
     // A remote agent that predates the checkpoint, or a window that lost it: the
     // card degrades to the command's own settlement text, which is the behaviour

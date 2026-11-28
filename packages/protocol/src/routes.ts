@@ -56,6 +56,7 @@ export type AgentRoute =
   | { readonly kind: 'session-archive'; readonly sessionId: string }
   | { readonly kind: 'session-unarchive'; readonly sessionId: string }
   | { readonly kind: 'session-rename'; readonly sessionId: string }
+  | { readonly kind: 'session-working-directory'; readonly sessionId: string }
   | { readonly kind: 'session-goals'; readonly sessionId: string }
   | { readonly kind: 'session-team'; readonly sessionId: string }
   | { readonly kind: 'session-jobs'; readonly sessionId: string }
@@ -142,6 +143,17 @@ export function sessionUnarchivePath(sessionId: string): string {
  */
 export function sessionRenamePath(sessionId: string): string {
   return `${sessionPath(sessionId)}/rename`
+}
+
+/**
+ * Path that changes one Session's working directory on its owning host.
+ *
+ * The directory is a fact of the remote execution world: the process that runs
+ * the Agent commits `working-directory/change`, and the mirror replays it, so
+ * the change must be asked of that process rather than written locally.
+ */
+export function sessionWorkingDirectoryPath(sessionId: string): string {
+  return `${sessionPath(sessionId)}/working-directory`
 }
 
 /**
@@ -338,6 +350,7 @@ export function matchAgentRoute(pathname: string): AgentRoute | undefined {
       if (parts[1] === 'archive') return { kind: 'session-archive', sessionId }
       if (parts[1] === 'unarchive') return { kind: 'session-unarchive', sessionId }
       if (parts[1] === 'rename') return { kind: 'session-rename', sessionId }
+      if (parts[1] === 'working-directory') return { kind: 'session-working-directory', sessionId }
       if (parts[1] === 'goals') return { kind: 'session-goals', sessionId }
       if (parts[1] === 'team') return { kind: 'session-team', sessionId }
       if (parts[1] === 'jobs') return { kind: 'session-jobs', sessionId }

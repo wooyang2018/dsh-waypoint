@@ -22,7 +22,8 @@ export interface FakeWorkspace extends RemoteWorkspace {}
 export interface FakeSession {
   readonly sessionId: string
   readonly workspaceId: string | null
-  readonly cwd: string | null
+  /** Mutable: a committed `working-directory/change` moves this session. */
+  cwd: string | null
   readonly createdAt: string
   readonly live: boolean
   events: RemoteSessionEvent[]
@@ -133,6 +134,9 @@ export function createFixtures(hostId = 'fake-host'): Fixtures {
     'session.catalog',
     'session.command',
     'file.references',
+    // The fake serves `POST /sessions/:id/working-directory`, so it advertises
+    // the route; a client that sees the capability missing must refuse instead.
+    'session.working-directory',
     // The fake serves `/attachments/read`, so it must advertise it: the mirror
     // decides whether to ask from the capability, and a route that answers but
     // is not advertised would look like an older agent to every caller.

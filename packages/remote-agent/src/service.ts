@@ -69,6 +69,7 @@ import {
   type RemoteGoalView,
   type RemoteTeamModeRequest,
   type RemoteTeamModeResult,
+  type RemoteWorkingDirectoryResult,
   type RemoteJobFollowFrame,
   type RemoteJobListFrame,
 } from '@dsh-waypoint/protocol'
@@ -183,6 +184,17 @@ interface ForwardedGoalService {
 /** The slice of this Host's Team service a forwarded selection calls. */
 interface ForwardedTeamService {
   setEnabled(agent: unknown, enabled: boolean, signal?: AbortSignal): Promise<void>
+}
+
+/**
+ * The slice of this Host's working-directory service a forwarded change calls.
+ *
+ * `set` is the only entry point that matters here: the service resolves the
+ * path against the Session's current directory, validates it, and appends
+ * `working-directory/change`, which the mirror replays.
+ */
+interface ForwardedWorkingDirectoryService {
+  set(agent: unknown, path: string, signal?: AbortSignal): Promise<string>
 }
 
 /**
@@ -445,6 +457,10 @@ export class RemoteAgentService {
         ...this.#goalsService() === undefined ? [] : ['session.goals' as const],
         ...this.#jobController() === undefined ? [] : ['session.jobs' as const],
         ...this.#teamService() === undefined ? [] : ['session.team' as const],
+        // A directory change is a `working-directory/change` append owned by
+        // this process; a host without the service cannot serve it, so it must
+        // not claim the route and let the client forward into a failure.
+        ...this.#workingDirectoryService() === undefined ? [] : ['session.working-directory' as const],
       ],
       workspaceCount: this.ctx.workspaceRegistry.list().length,
       modelBaseUrl: process.env.DEEPSEEK_BASE_URL ?? null,
@@ -627,6 +643,21 @@ export class RemoteAgentService {
    */
   async renameSession(sessionId: string, request: { readonly title: string }): Promise<RenameSessionResult> {
     return renameForwardedSession(this.ctx, sessionId, request.title)
+  }
+
+  /**
+   * Change one Session's working directory on this host.
+   *
+   * The directory belongs to the execution world: this host resolves it,
+   * validates it, and appends `working-directory/change`, which the mirror
+   * replays. A change committed on the local side instead would rewrite that
+   * side's projection while this host kept running elsewhere.
+   * @param sessionId - Session whose directory changes.
+   * @param path - directory this host resolves and validates.
+   * @returns the canonical directory committed here.
+   */
+  setWorkingDirectory(sessionId: string, path: string): Promise<RemoteWorkingDirectoryResult> {
+    return setForwardedWorkingDirectory(this.ctx, sessionId, path)
   }
 
   /** Select and install the model/reasoning effort for one remote session. */
@@ -1263,35 +1294,15 @@ export class RemoteAgentService {
   /**
    * Resolve the live Agent behind one Session id.
    *
-   * Through `sessionController.resolveAgent` when this release offers it, which
-   * resumes a cold Session exactly as a prompt would; otherwise the registry
-   * lookup alone, because an older release has no resolver to call. Both answer
-   * with the *live* instance, which is what the goal and Team services check.
+   * Delegates to {@link resolveLiveAgent} so the forwarded working-directory
+   * change can share the exact resolution (including the cold-Session resume)
+   * and be exercised without booting Cordis.
    * @param sessionId - Session to resolve.
    * @returns the live Agent.
    * @throws RemoteProtocolError when the Session cannot be resolved.
    */
   async #agentFor(sessionId: string): Promise<unknown> {
-    const controller = (this.ctx as unknown as { get(name: string): unknown }).get('sessionController') as
-      | { resolveAgent?(id: SessionId): Promise<{ agent?: unknown; error?: unknown }> }
-      | undefined
-    if (controller?.resolveAgent !== undefined) {
-      const resolved = await controller.resolveAgent(sessionId as SessionId)
-      if (resolved.agent !== undefined) return resolved.agent
-      const failure = resolved.error
-      throw new RemoteProtocolError({
-        code: failure !== undefined && isSessionNotFound(failure) ? 'session/not-found' : 'session/not-live',
-        message: `session ${sessionId} could not be resolved on this host: ${messageOf(failure)}`,
-        details: { sessionId },
-      })
-    }
-    const live = (this.ctx.agents as unknown as { get(id: string): unknown }).get(sessionId)
-    if (live !== undefined) return live
-    throw new RemoteProtocolError({
-      code: 'session/not-live',
-      message: `session ${sessionId} is not live on this host`,
-      details: { sessionId },
-    })
+    return resolveLiveAgent(this.ctx, sessionId)
   }
 
   /** The goal service this profile composes, if any. */
@@ -1302,6 +1313,13 @@ export class RemoteAgentService {
   /** The Team service this profile composes, if any. */
   #teamService(): ForwardedTeamService | undefined {
     return (this.ctx as unknown as { get(name: string): unknown }).get('agentTeams') as ForwardedTeamService | undefined
+  }
+
+  /** The working-directory service this profile composes, if any. */
+  #workingDirectoryService(): ForwardedWorkingDirectoryService | undefined {
+    return (this.ctx as unknown as { get(name: string): unknown }).get('workingDirectory') as
+      | ForwardedWorkingDirectoryService
+      | undefined
   }
 
   /** The Host's `job` Remote owner, if this profile composes one. */
@@ -1753,6 +1771,104 @@ function translateRenameError(error: unknown, sessionId: string): unknown {
   }
   if (code === 'session/not-found') {
     return new RemoteProtocolError({ code: 'session/not-found', message, details: { sessionId } })
+  }
+  return error
+}
+
+/**
+ * Resolve the live Agent behind one Session id.
+ *
+ * Through `sessionController.resolveAgent` when this release offers it, which
+ * resumes a cold Session exactly as a prompt would; otherwise the registry
+ * lookup alone, because an older release has no resolver to call. Both answer
+ * with the *live* instance, which is what the goal, Team and working-directory
+ * services check.
+ *
+ * Module-level rather than a private method so a forwarded change shares the
+ * exact resolution and can be exercised without booting Cordis.
+ *
+ * @param ctx - host context carrying `sessionController` and `agents`.
+ * @param sessionId - Session to resolve.
+ * @returns the live Agent.
+ * @throws RemoteProtocolError when the Session cannot be resolved.
+ */
+export async function resolveLiveAgent(ctx: Context, sessionId: string): Promise<unknown> {
+  const controller = (ctx as unknown as { get(name: string): unknown }).get('sessionController') as
+    | { resolveAgent?(id: SessionId): Promise<{ agent?: unknown; error?: unknown }> }
+    | undefined
+  if (controller?.resolveAgent !== undefined) {
+    const resolved = await controller.resolveAgent(sessionId as SessionId)
+    if (resolved.agent !== undefined) return resolved.agent
+    const failure = resolved.error
+    throw new RemoteProtocolError({
+      code: failure !== undefined && isSessionNotFound(failure) ? 'session/not-found' : 'session/not-live',
+      message: `session ${sessionId} could not be resolved on this host: ${messageOf(failure)}`,
+      details: { sessionId },
+    })
+  }
+  const live = (ctx.agents as unknown as { get(id: string): unknown }).get(sessionId)
+  if (live !== undefined) return live
+  throw new RemoteProtocolError({
+    code: 'session/not-live',
+    message: `session ${sessionId} is not live on this host`,
+    details: { sessionId },
+  })
+}
+
+/**
+ * Change one Session's working directory on this host.
+ *
+ * The owning working-directory service resolves the path against the Session's
+ * current directory, validates it, and appends `working-directory/change` —
+ * which the mirror replays. Separated from the route so the forwarding and its
+ * translations can be exercised without booting Cordis.
+ *
+ * @param ctx - host context carrying `workingDirectory` and `sessionController`.
+ * @param sessionId - Session whose directory changes.
+ * @param path - directory this host resolves and validates.
+ * @returns the canonical directory committed here.
+ * @throws RemoteProtocolError for a rejected path or an unknown Session.
+ */
+export async function setForwardedWorkingDirectory(
+  ctx: Context,
+  sessionId: string,
+  path: string,
+): Promise<RemoteWorkingDirectoryResult> {
+  const directory = (ctx as unknown as { get(name: string): unknown }).get('workingDirectory') as
+    | ForwardedWorkingDirectoryService
+    | undefined
+  if (directory === undefined) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'this host composes no working-directory service',
+      details: { sessionId },
+    })
+  }
+  const agent = await resolveLiveAgent(ctx, sessionId)
+  try {
+    return { cwd: await directory.set(agent, path) }
+  } catch (error) {
+    throw translateWorkingDirectoryError(error, sessionId, path)
+  }
+}
+
+/**
+ * Translate the working-directory service's refusals into protocol codes.
+ *
+ * `WORKING_DIRECTORY_INVALID` and `WORKING_DIRECTORY_NOT_FOUND` are the two a
+ * caller can act on: the first is a malformed request, the second a path the
+ * owning host does not have. Everything else keeps its own reporting path.
+ */
+function translateWorkingDirectoryError(error: unknown, sessionId: string, path: string): unknown {
+  const code = remoteErrorCode(error)
+  const message = error instanceof Error && error.message !== ''
+    ? error.message
+    : `failed to change the working directory of session "${sessionId}"`
+  if (code === 'WORKING_DIRECTORY_INVALID') {
+    return new RemoteProtocolError({ code: 'working-directory/invalid', message, details: { sessionId, path } })
+  }
+  if (code === 'WORKING_DIRECTORY_NOT_FOUND') {
+    return new RemoteProtocolError({ code: 'working-directory/not-found', message, details: { sessionId, path } })
   }
   return error
 }

@@ -18,6 +18,7 @@ import {
   sessionEventsPath,
   sessionModelPath,
   sessionRenamePath,
+  sessionWorkingDirectoryPath,
   sessionSandboxModePath,
   sessionPath,
   sessionPromptPath,
@@ -82,7 +83,14 @@ import type {
   RemoteFileSearchResult,
 } from './files.ts'
 import type { RemoteFileReferenceRequest, RemoteFileReferenceResult } from './file-references.ts'
-import type { RemoteGoalRequest, RemoteGoalResult, RemoteTeamModeRequest, RemoteTeamModeResult } from './session-state.ts'
+import type {
+  RemoteGoalRequest,
+  RemoteGoalResult,
+  RemoteTeamModeRequest,
+  RemoteTeamModeResult,
+  RemoteWorkingDirectoryRequest,
+  RemoteWorkingDirectoryResult,
+} from './session-state.ts'
 import type { RemoteJobFollowFrame, RemoteJobListFrame } from './jobs.ts'
 import type {
   RemoteTerminalCreateRequest,
@@ -130,6 +138,7 @@ import {
   isRemoteFileReferenceResult,
   isRemoteGoalResult,
   isRemoteTeamModeResult,
+  isRemoteWorkingDirectoryResult,
   isRemoteJobListFrame,
   isRemoteJobFollowFrame,
   isRemoteTerminalFrame,
@@ -359,6 +368,30 @@ export class RemoteAgentClient {
     return this.#request(sessionTeamPath(sessionId), isRemoteTeamModeResult, {
       method: 'POST',
       body: { enabled } satisfies RemoteTeamModeRequest,
+    })
+  }
+
+  /**
+   * Commit one new working directory on the Session's owning host.
+   *
+   * The host resolves and validates the path and appends
+   * `working-directory/change`; the mirror replays that event, so this side
+   * writes nothing and a later projection read is the replayed value.
+   * @param sessionId - remote Session whose directory changes.
+   * @param path - directory the owner resolves; a relative one is resolved
+   *   against the owner's current directory.
+   * @param signal - caller cancellation, forwarded to the carrier.
+   * @returns the canonical directory the owner committed.
+   */
+  setWorkingDirectory(
+    sessionId: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<RemoteWorkingDirectoryResult> {
+    return this.#request(sessionWorkingDirectoryPath(sessionId), isRemoteWorkingDirectoryResult, {
+      method: 'POST',
+      body: { path } satisfies RemoteWorkingDirectoryRequest,
+      signal,
     })
   }
 

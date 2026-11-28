@@ -12,8 +12,10 @@ const REMOTE_CWD = '/srv/project/sub'
  *
  * @param options.ambiguous - report the remote path as claimed by two hosts but
  *   attributable to none, which is the shape the ambiguity guard has to see.
+ * @param options.remoteSessionId - the remote Session id the mirror record
+ *   answers; empty stands in for a draft that has none yet.
  */
-function fakeMirrors(options: { ambiguous?: boolean } = {}) {
+function fakeMirrors(options: { ambiguous?: boolean; remoteSessionId?: string } = {}) {
   return {
     remoteFileContext(path: string) {
       if (path === ANCHOR || path.startsWith(`${ANCHOR}/`)) {
@@ -38,7 +40,7 @@ function fakeMirrors(options: { ambiguous?: boolean } = {}) {
     },
     mirrorFor(localSessionId: string) {
       if (localSessionId !== 'mirror-1') return undefined
-      return { hostId: 'host-1', remoteSessionId: 'remote-1' }
+      return { hostId: 'host-1', remoteSessionId: options.remoteSessionId ?? 'remote-1' }
     },
   }
 }
@@ -49,17 +51,31 @@ function fakeMirrors(options: { ambiguous?: boolean } = {}) {
  * @param options.kind - the type `file.stat` reports.
  * @param options.cwd - what `session.snapshot` reports as the remote Session's cwd.
  * @param options.failure - make `file.stat` reject with this error instead.
+ * @param options.supports - what `supportsAgent` answers for any capability.
+ * @param options.commit - canonicalize the path a forwarded `set` commits.
+ * @param options.setFailure - make the forwarded `set` reject with this error.
  */
 function fakeHosts(options: {
   kind?: 'file' | 'directory' | 'other'
   cwd?: string | null
   failure?: unknown
+  supports?: boolean
+  commit?: (path: string) => string
+  setFailure?: unknown
 } = {}) {
   const calls: Array<{ op: string; path?: string; sessionId?: string }> = []
+  /** One forwarded directory change, as the hosts service received it. */
+  const setCalls: Array<{ hostId: string; sessionId: string; path: string }> = []
   const kind = options.kind ?? 'directory'
   const hosts = {
     calls,
-    supportsAgent(_id: string) { return true },
+    setCalls,
+    supportsAgent(_id: string, _capability?: string) { return options.supports ?? true },
+    setWorkingDirectory(hostId: string, sessionId: string, path: string) {
+      setCalls.push({ hostId, sessionId, path })
+      if (options.setFailure !== undefined) return Promise.reject(options.setFailure)
+      return Promise.resolve({ cwd: (options.commit ?? (value => value))(path) })
+    },
     agentFor(_id: string) {
       return {
         fileStat(path: string) {
@@ -248,20 +264,102 @@ describe('remote working directory routing', () => {
     restore()
   })
 
-  it('refuses set for a mirror instead of committing locally', async () => {
-    // The remote owns `/cd`. A local commit would fork the two logs, and nothing
-    // in this release forwards a directory change.
+  it('forwards set to the host that owns the Session and reports its committed directory', async () => {
+    // The remote owns `/cd`. A local commit would rewrite this side's projection
+    // while the remote Agent kept running elsewhere; the owner resolves and
+    // validates the path and appends `working-directory/change`, which the
+    // mirror replays.
     const service = fakeWorkingDirectory(REMOTE_CWD)
-    const { restore } = install(service, fakeMirrors(), fakeHosts())
+    const hosts = fakeHosts({ commit: path => `${path}/canonical` })
+    const { restore } = install(service, fakeMirrors(), hosts)
+    const committed = await service.set(agentOf(mirrorSession()), '/srv/project/new')
+    assert.equal(committed, '/srv/project/new/canonical')
+    assert.deepEqual(hosts.setCalls, [{ hostId: 'host-1', sessionId: 'remote-1', path: '/srv/project/new' }])
+    // Nothing is written locally: the projection follows the replayed event.
+    assert.deepEqual(service.calls, [])
+    restore()
+  })
+
+  it('refuses set for a draft mirror, which has no remote Session to change', async () => {
+    const service = fakeWorkingDirectory(REMOTE_CWD)
+    const hosts = fakeHosts()
+    const { restore } = install(service, fakeMirrors({ remoteSessionId: '' }), hosts)
     await assert.rejects(
       () => service.set(agentOf(mirrorSession()), 'elsewhere'),
       (error: any) => {
         assert.equal(error.code, 'WORKING_DIRECTORY_REMOTE')
-        assert.match(error.message, /host-1/)
+        assert.match(error.message, /no remote Session/iu)
         return true
       },
     )
+    assert.deepEqual(hosts.setCalls, [])
     assert.deepEqual(service.calls, [])
+    restore()
+  })
+
+  it('refuses set when the agent predates the route instead of falling back locally', async () => {
+    const service = fakeWorkingDirectory(REMOTE_CWD)
+    const hosts = fakeHosts({ supports: false })
+    const { restore } = install(service, fakeMirrors(), hosts)
+    await assert.rejects(
+      () => service.set(agentOf(mirrorSession()), '/srv/project/new'),
+      (error: any) => {
+        assert.equal(error.code, 'WORKING_DIRECTORY_UNAVAILABLE')
+        assert.match(error.message, /reinstall/iu)
+        return true
+      },
+    )
+    assert.deepEqual(hosts.setCalls, [])
+    assert.deepEqual(service.calls, [])
+    restore()
+  })
+
+  it('maps the host\'s not-found refusal onto WORKING_DIRECTORY_NOT_FOUND', async () => {
+    const service = fakeWorkingDirectory(REMOTE_CWD)
+    const hosts = fakeHosts({
+      setFailure: Object.assign(
+        new Error('remote agent: working-directory: directory does not exist: "/srv/gone"'),
+        { details: { remoteCode: 'working-directory/not-found' } },
+      ),
+    })
+    const { restore } = install(service, fakeMirrors(), hosts)
+    await assert.rejects(
+      () => service.set(agentOf(mirrorSession()), '/srv/gone'),
+      (error: any) => {
+        assert.equal(error.code, 'WORKING_DIRECTORY_NOT_FOUND')
+        assert.match(error.message, /does not exist/)
+        return true
+      },
+    )
+    restore()
+  })
+
+  it('maps an unrecognised forwarding failure onto WORKING_DIRECTORY_UNAVAILABLE', async () => {
+    const service = fakeWorkingDirectory(REMOTE_CWD)
+    const hosts = fakeHosts({ setFailure: new Error('host-1 is not connected') })
+    const { restore } = install(service, fakeMirrors(), hosts)
+    await assert.rejects(
+      () => service.set(agentOf(mirrorSession()), '/srv/project/new'),
+      (error: any) => {
+        assert.equal(error.code, 'WORKING_DIRECTORY_UNAVAILABLE')
+        assert.match(error.message, /not connected/)
+        return true
+      },
+    )
+    restore()
+  })
+
+  it('drops the cached remote cwd after a committed change', async () => {
+    const service = fakeWorkingDirectory(ANCHOR)
+    const hosts = fakeHosts({ cwd: REMOTE_CWD })
+    const { restore } = install(service, fakeMirrors(), hosts)
+    const agent = agentOf(mirrorSession())
+    await service.ensure(agent)
+    await service.set(agent, '/srv/project/new')
+    // The projection has not changed yet (the replayed event has not arrived),
+    // so without dropping the cache this would answer the old remote cwd.
+    await service.ensure(agent)
+    assert.deepEqual(hosts.calls.map(call => call.op), ['snapshot', 'stat', 'snapshot', 'stat'])
     restore()
   })
 

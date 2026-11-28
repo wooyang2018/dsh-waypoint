@@ -424,6 +424,33 @@ export class FakeRemoteHost {
             this.#getSession(route.sessionId)
             sendJson(res, { accepted: true })
             return
+          case 'session-working-directory': {
+            const record = body as { path?: unknown }
+            if (typeof record.path !== 'string' || record.path === '') {
+              throw new RemoteProtocolError({ code: 'request/invalid', message: 'path is required' })
+            }
+            const session = this.#getSession(route.sessionId)
+            // The fake host commits an absolute path verbatim, standing in for
+            // the real service's canonical answer; a non-absolute path is this
+            // double's way of producing the "not a directory" refusal.
+            if (!record.path.startsWith('/')) {
+              throw new RemoteProtocolError({
+                code: 'working-directory/not-found',
+                message: `working-directory: directory does not exist: ${JSON.stringify(record.path)}`,
+                details: { sessionId: route.sessionId, path: record.path },
+              })
+            }
+            session.cwd = record.path
+            const seq = session.events.length
+            this.appendEvent(route.sessionId, {
+              seq,
+              time: Date.now(),
+              type: 'working-directory/change',
+              data: { cwd: record.path },
+            })
+            sendJson(res, { cwd: record.path })
+            return
+          }
           case 'file-references': {
             const record = body as { sessionId?: unknown; query?: unknown }
             if (typeof record.sessionId !== 'string' || record.sessionId === '') {

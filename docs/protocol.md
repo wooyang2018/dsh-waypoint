@@ -114,6 +114,8 @@ Failure:
 | `session/not-live` | 409 | A live-only route (`/sessions/:id/events`, `/sessions/:id/assistant-events`, `/sessions/:id/sandbox`) was used on a cold session; cold resume is not implemented |
 | `session/model-unavailable` | 400 | The selected provider/model is absent from this host's catalog. `retryable: false`, `details: { provider, model }`; resending the same selection cannot succeed |
 | `session/title-invalid` | 400 | The host's title service refused the text (it normalizes to nothing visible). `details: { sessionId }`. A malformed body is `request/invalid` instead: this code means the *title* was unacceptable, not the request |
+| `working-directory/invalid` | 400 | The owning service classified the path as invalid (empty or otherwise malformed). The body guard answers `request/invalid` for an empty string first; this code exists so the service's own vocabulary travels intact. `details: { sessionId, path }` |
+| `working-directory/not-found` | 404 | The path the host resolved does not exist, or is not a directory. `details: { sessionId, path }` |
 | `agent/not-ready` | 503 | The agent has no bound web listener. Raised while mounting, so a client normally never observes it as a response |
 | `workspace-file/not-found` | 404 | A `files/*` target does not exist, or could not be stat-ed |
 | `workspace-file/not-regular-file` | 404 | Target exists but is a directory or another non-regular file. `details.kind` is `directory` or `other` |
@@ -166,6 +168,7 @@ Read routes use `GET`. Write routes use `POST` with a JSON body:
 | `POST` | `/sessions/:id/archive` | `{ "stopActivity"?: true }` (default `true`) | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/unarchive` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/rename` | `{ "title": "…" }` | `RenameSessionResult`: `{ "title": "…" }` — the title the host accepted, after its own normalization |
+| `POST` | `/sessions/:id/working-directory` | `{ "path": "/abs/dir" }` | `RemoteWorkingDirectoryResult`: `{ "cwd": "…" }` — the canonical directory the host resolved, validated, and committed |
 | `POST` | `/sessions/:id/goals` | `{ "op": "create" \| "edit" \| "pause" \| "resume" \| "complete" \| "clear" \| "block", "objective"?, "maxGoalRounds"?, "ref"? : { "id", "revision" }, "reason"? : { "code", "message" } }` | `{ "op", "view"? : RemoteGoalView, "cleared"? : RemoteGoalRef }`; the goal service's own rejection (`GOAL_*`) surfaces as `internal` with its message |
 | `POST` | `/sessions/:id/team` | `{ "enabled": true \| false }` | `{ "enabled": … }` |
 | `POST` | `/attachments/read` | `{ "kind": "image" \| "file", "ref": { … } }` | `AttachmentReadResult`; `attachment/not-found` when the object is gone |
@@ -490,24 +493,35 @@ never logged or stored by the local plugin.
   the archive trap — a title that stays local strands nothing, it is merely forgotten when the mirror
   is rebuilt — so the action is degraded rather than refused. The local plugin therefore checks this
   one capability by itself before forwarding.
+- `session.working-directory` is advertised alone, and its fallback is a refusal rather than a local
+  write: the owning host resolves the path, validates it, and appends `working-directory/change`, and
+  a client that cannot forward must fail the change instead of committing one locally. The committed
+  change also injects a `working-directory` user notice into the remote conversation; the mirror drops
+  it as model context (the `source.kind !== 'user'` rule), so neither side shows a duplicate bubble.
 
-## Mirrored Session state: goals, Team mode, jobs
+## Mirrored Session state: goals, Team mode, jobs, and the working directory
 
-Three session-scoped facts belong to the process that runs the conversation, and a mirrored Session
-holds only a replay of them: the current goal, the Team-mode selection, and the background-job roster.
-Each already exists on this host as a Remote namespace addressed by a Session (`goals`, `agentTeams`,
-`job`), and a mirrored Session's Agent is the local façade — so without these routes the local service
-answers, writes into the local projection, and the machine doing the work never hears about it.
+Four session-scoped facts belong to the process that runs the conversation, and a mirrored Session
+holds only a replay of them: the current goal, the Team-mode selection, the background-job roster,
+and the effective working directory. Each already exists on this host as a Remote namespace or
+service addressed by a Session (`goals`, `agentTeams`, `job`, `workingDirectory`), and a mirrored
+Session's Agent is the local façade — so without these routes the local service answers, writes into
+the local projection, and the machine doing the work never hears about it.
 
 | Route | Capability | Writer on the remote |
 |---|---|---|
 | `POST /sessions/:id/goals` | `session.goals` | `ctx.goals.<op>`, which appends `goal/change` |
 | `POST /sessions/:id/team` | `session.team` | `ctx.agentTeams.setEnabled`, which appends `team/mode` |
 | `GET /sessions/:id/jobs`, `GET /sessions/:id/jobs/:jobId` | `session.jobs` | `ctx.jobController.list`/`follow`, streamed from the remote registry |
+| `POST /sessions/:id/working-directory` | `session.working-directory` | `ctx.workingDirectory.set`, which appends `working-directory/change` |
 
 - **The point is the writer, not the value.** Every one of these routes ends in an append into the
   remote Session log; the mirror replays that append like any other event, so the local projection,
   the goal banner, and the job panel stay correct with no second writer to reconcile.
+- **A directory change is decided by its owner.** The host resolves the requested path against the
+  Session's own directory (a relative path is resolved there, not here), validates that it names an
+  existing directory, and only then commits. A path the host does not have answers
+  `working-directory/not-found`; nothing is written on either side.
 - **The Agent is resolved, not received.** Each handler takes a Session id and resolves the live Agent
   through `sessionController.resolveAgent` (falling back to `ctx.agents.get` on a release without it),
   because the goal and Team services check *instance identity*, which a value rebuilt from the wire
@@ -665,7 +679,7 @@ only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
 bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
 therefore carries two different kinds of export, and they should be read differently.
 
-`index.ts` exports 201 symbols in total. They split into 84 contract symbols and 117 symbols that no
+`index.ts` exports 205 symbols in total. They split into 84 contract symbols and 121 symbols that no
 other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
 explicitly, and `scripts/check/protocol-surface.mjs` recomputes these numbers from the source tree; run it
 whenever you add or remove an export, and a test fails if the two disagree.
@@ -708,13 +722,13 @@ build a URL does not make it part of the contract.
   `RemoteJobListFrame`, `RemoteJobFollowFrame`
 
 
-**Internal (117 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
+**Internal (121 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
 private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
 start importing them without promoting them to the contract above.
 
-*Used inside `packages/protocol/src` (115).*
+*Used inside `packages/protocol/src` (119).*
 
-- Guards (41): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
+- Guards (42): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
   `isCreateSessionResult`, `isCursor`, `isHostInfoValue`, `isListSessionsResult`,
   `isListWorkspacesResult`, `isModelCatalogResult`, `isProtocolSupported`, `isRecord`,
   `isRemoteApprovalFrame`, `isRemoteAssistantFrame`, `isRemoteChangesDiff`,
@@ -724,14 +738,16 @@ start importing them without promoting them to the contract above.
   `isRemoteFileWatchFrame`, `isRemoteGitResult`, `isRemoteGoalResult`, `isRemoteJobFollowFrame`,
   `isRemoteJobListFrame`, `isRemoteQuestionFrame`, `isRemoteSkillCatalogResult`,
   `isRemoteTeamModeResult`, `isRemoteTerminalFrame`, `isRemoteTerminalInfo`,
-  `isRemoteTerminalListResult`, `isRemoteWorkspace`, `isRenameSessionResult`, `isRetryableCode`,
-  `isSessionSnapshot`, `isSessionStreamFrame`, `isWebUrlResult`
-- Path builders (21): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
+  `isRemoteTerminalListResult`, `isRemoteWorkingDirectoryResult`, `isRemoteWorkspace`,
+  `isRenameSessionResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`,
+  `isWebUrlResult`
+- Path builders (22): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
   `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionGoalsPath`,
   `sessionJobFollowPath`, `sessionJobsPath`, `sessionModelPath`, `sessionPath`, `sessionPromptPath`,
-  `sessionRenamePath`, `sessionTeamPath`, `sessionUnarchivePath`, `terminalAttachPath`,
-  `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`, `workspaceSessionsPath`
-- Types, constants, and functions used inside the package (53): `AttachmentReadResult`,
+  `sessionRenamePath`, `sessionTeamPath`, `sessionUnarchivePath`, `sessionWorkingDirectoryPath`,
+  `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`,
+  `workspaceSessionsPath`
+- Types, constants, and functions used inside the package (55): `AttachmentReadResult`,
   `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `JsonPrimitive`,
   `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`, `PROTOCOL_ERROR_CODES`,
   `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`, `RemoteAgentClientOptions`,
@@ -744,9 +760,9 @@ start importing them without promoting them to the contract above.
   `RemoteJobView`, `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionFrame`,
   `RemoteQuestionItem`, `RemoteQuestionOption`, `RemoteReasoningEffort`, `RemoteSandboxMode`,
   `RemoteTeamModeRequest`, `RemoteTeamModeResult`, `RemoteTerminalListResult`,
-  `RemoteTerminalShell`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`,
-  `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetSandboxModeRequest`, `SseMessage`,
-  `parseSseStream`
+  `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`, `RemoteWorkingDirectoryResult`,
+  `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`, `SessionSnapshotOptions`,
+  `SessionStreamEndReason`, `SetSandboxModeRequest`, `SseMessage`, `parseSseStream`
 
 *Referenced nowhere (2).*
 

@@ -12,6 +12,7 @@ import {
   sessionPath,
   sessionRenamePath,
   sessionUnarchivePath,
+  sessionWorkingDirectoryPath,
 } from '../src/index.ts'
 import type { AgentCapability } from '../src/index.ts'
 
@@ -139,6 +140,115 @@ describe('RemoteAgentClient.renameSession', () => {
       })
     } finally {
       unsupported = false
+    }
+  })
+})
+
+/**
+ * The `session.working-directory` route and its client method.
+ *
+ * The directory is committed by the host that executes in it; a local commit
+ * would rewrite the mirror's projection while the remote keeps running
+ * elsewhere. These cases pin the wire shape and the code the host answers when
+ * the path it resolved is not a directory.
+ */
+describe('session.working-directory route', () => {
+  it('routes a directory path to its own route, not the snapshot route', () => {
+    assert.deepEqual(matchAgentRoute(sessionWorkingDirectoryPath('s1')), {
+      kind: 'session-working-directory',
+      sessionId: 's1',
+    })
+    assert.deepEqual(matchAgentRoute(sessionPath('s1')), { kind: 'session', sessionId: 's1' })
+    assert.equal(matchAgentRoute('/dsh-waypoint-agent/api/v1/sessions/%E0%A4%A/working-directory'), undefined)
+  })
+
+  it('names a capability a client can require before offering a directory change', () => {
+    const capability: AgentCapability = 'session.working-directory'
+    assert.equal(capability, 'session.working-directory')
+  })
+})
+
+describe('RemoteAgentClient.setWorkingDirectory', () => {
+  let server: Server
+  let baseUrl: string
+  const token = 'working-directory-token'
+  /** Bodies the server received on the route, in order. */
+  const bodies: unknown[] = []
+  /** Paths the server received on the route, in order. */
+  const paths: string[] = []
+  /** When set, the next answer is this refusal instead of a committed cwd. */
+  let failure: { code: string; status: number } | undefined
+  /** Directory the server reports as committed. */
+  const committed = '/srv/project/sub'
+
+  before(async () => {
+    server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const send = (status: number, body: unknown): void => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(body))
+      }
+      if (url.pathname !== sessionWorkingDirectoryPath('s1')) {
+        send(404, {
+          ok: false,
+          protocolVersion: PROTOCOL_VERSION,
+          serverTime: new Date().toISOString(),
+          error: { code: 'route/not-found', message: 'not found', retryable: false },
+        })
+        return
+      }
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(chunk as Buffer))
+      req.on('end', () => {
+        paths.push(url.pathname)
+        bodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+        if (failure !== undefined) {
+          send(failure.status, {
+            ok: false,
+            protocolVersion: PROTOCOL_VERSION,
+            serverTime: new Date().toISOString(),
+            error: { code: failure.code, message: `working-directory: ${failure.code}`, retryable: false },
+          })
+          return
+        }
+        send(200, {
+          ok: true,
+          protocolVersion: PROTOCOL_VERSION,
+          serverTime: new Date().toISOString(),
+          data: { cwd: committed },
+        })
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  })
+
+  after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  })
+
+  it('posts the path verbatim and reports the directory the host committed', async () => {
+    failure = undefined
+    const client = new RemoteAgentClient({ baseUrl, token })
+    const result = await client.setWorkingDirectory('s1', '/srv/project/sub')
+    assert.equal(paths.at(-1), sessionWorkingDirectoryPath('s1'))
+    // The raw path travels; whether it resolves belongs to the host.
+    assert.deepEqual(bodies.at(-1), { path: '/srv/project/sub' })
+    assert.equal(result.cwd, committed)
+  })
+
+  it('surfaces the not-found code when the path does not resolve on the host', async () => {
+    failure = { code: 'working-directory/not-found', status: 404 }
+    try {
+      const client = new RemoteAgentClient({ baseUrl, token })
+      await assert.rejects(client.setWorkingDirectory('s1', 'relative-name'), (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError)
+        assert.equal(error.code, 'working-directory/not-found')
+        return true
+      })
+      assert.deepEqual(bodies.at(-1), { path: 'relative-name' })
+    } finally {
+      failure = undefined
     }
   })
 })

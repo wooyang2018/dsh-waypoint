@@ -144,8 +144,10 @@ if (info?.type === 'directory') { ... return current }
   消费方已处理的词汇内，而不是原始协议错误（见 §7）。
 - **R5** 镜像会话调用 `workingDirectory.ensure(agent)` 返回远端 cwd，且**不做任何本地文件系统 I/O**。
 - **R6** `workingDirectory.get(session)` 原样返回投影（无 I/O，语义不变）。
-- **R7** 镜像会话调用 `workingDirectory.set(agent, path)` 以具名原因拒绝，因为该目录属于远端执行世界
-  （见 §7 与 §11 的取舍说明）。
+- **R7** 镜像会话调用 `workingDirectory.set(agent, path)` 转发给拥有会话的主机
+  （`POST /sessions/:id/working-directory`）：远端用真实 Agent 校验路径并 append
+  `working-directory/change`，镜像回放后投影收敛。草稿镜像（尚无远端会话）与缺少
+  `session.working-directory` 的旧 agent 以具名原因拒绝（见 §7 与 §11）。
 - **R8** 非镜像会话的三个方法委托原实现，行为与之前完全一致。
 - **R9** 不上报 `type` 的旧 agent 退化为今天的现行为，且不报错。
 
@@ -276,6 +278,12 @@ workingDirectory.ensure = (agent, signal) => {
 - **不写投影。** 原生服务的 `ensure()` 在投影为 `null` 时会追加 `working-directory/change`，
   校验失败时还会提交一次「恢复」。适配器两种情况都不写：远端已经拥有那个事件，第二个写入方
   会让本地日志与远端不一致。
+- **`set()` 转发给拥有会话的主机。** 适配器调用
+  `hosts.setWorkingDirectory(hostId, remoteSessionId, path)`（`POST /sessions/:id/working-directory`）；
+  远端用真实 Agent 调自己的 `workingDirectory.set`，解析并校验路径、append
+  `working-directory/change`，镜像回放后投影收敛。适配器不写本地日志；草稿镜像（没有远端会话）与
+  缺 `session.working-directory` 的旧 agent 以具名原因拒绝，**不**回退本地实现。提交成功后清掉该
+  会话的远端 cwd 缓存，避免回放到达前的 `ensure()` 答出旧目录。
 
 对投影仍为 `null` 的会话（镜像建立后还没跑过工具，因而只有 header 锚点可用），适配器需要**远端**路径。
 这种情形解析为远端工作区根目录，而这正是远端 DSH 用该 `cwd` 建会话时会用的目录——
@@ -304,6 +312,10 @@ ctx.inject(['workingDirectory'], child => {
 加一个能力名反而意味着适配器拒绝路由到任何尚未重装的 agent，把一个能用的文件面板变成拒绝。
 字段的缺席本身就是协商，R9 把它钉住。
 
+`set` 的转发是这条规则的例外：它需要一条新路由，所以用 `session.working-directory` 能力门禁。
+旧 agent 上没有这条路由，转发会以 404 失败；而「本地回退」正是本设计要消灭的第二权威，所以适配器
+对缺能力的 agent 直接具名拒绝。文件面板的 `type` 不走能力，`set` 走——两者的失败方向不同。
+
 ### 6.7 契约检查
 
 `remote/patch-contract.ts` 的 `REQUIRED_WORKING_DIRECTORY_METHODS` 沿用既有模式
@@ -320,7 +332,7 @@ ctx.inject(['workingDirectory'], child => {
 | 主机不确定（两台上报同一路径） | 拒绝，绝不猜——复用 `resolveHostForRemotePath` 既有契约（多个归属方时返回 `undefined`）。适配器抛错而不是落到本地服务，与 `remote/fs.ts` 的 `remoteOwnerOf` 一致。 |
 | agent 早于本次改动 | `type` 缺席 → 当作文件（R9）。不报错。 |
 | 校验途中主机断开 | 适配器的调用 reject；`ensure()` 像遇到任何不可用目录一样上报。**绝不能**回落到 `original.ensure`，那样会拿本地磁盘校验远端路径，并提交一次会改写投影的「恢复」。 |
-| 镜像上调用 `workingDirectory.set` | R7：以具名原因拒绝。`/cd` 归远端所有，本地提交会让两份日志分叉。 |
+| 镜像上调用 `workingDirectory.set` | 已落地镜像：转发给拥有会话的主机（R7），远端校验后 append、镜像回放；草稿镜像与缺能力的旧 agent 具名拒绝。 |
 | 锚点已被移除的会话调用 `ensure()` | 委托原实现，由它自己的路径上报不可用。 |
 
 ## 8. 质量属性
@@ -351,7 +363,8 @@ ctx.inject(['workingDirectory'], child => {
   不带 `type` 的 agent 响应产出 `file`；目录上的 `readText` 抛出带 `FS_NOT_REGULAR_FILE` 的 `FsError`。
 - `packages/local-plugin/test/remote-working-directory.test.ts`（新增）—— 镜像会话经 agent 解析，
   且**不产生**任何本地 `fs` 调用（断言本地服务从未被进入）；非镜像委托；路径不存在抛
-  `WORKING_DIRECTORY_UNAVAILABLE`；主机不确定时拒绝；镜像上的 `set` 拒绝；主机断开时不回落。
+  `WORKING_DIRECTORY_UNAVAILABLE`；主机不确定时拒绝；`set` 转发并返回远端提交的目录、本地不写；
+  草稿镜像与旧 agent 具名拒绝；主机断开时不回落。
 - `packages/testkit/src/fake-host.ts` —— stat 响应实现 `type`，并支持工作目录查询。
 
 **验收**
@@ -372,8 +385,10 @@ ctx.inject(['workingDirectory'], child => {
 - **`ensure()` 不写投影。** 原生服务首次使用时会追加 `working-directory/change`。镜像跳过它，
   以维持该事件只有一个写入方。代价是：远端日志里还没有该事件的镜像，`get()` 会一直答 `null`
   → 锚点，直到远端写出一个；`@` 与技能仍然可用，因为它们走 `ensure()`，而 `ensure()` 解析远端根目录。
-- **镜像上的 `set()` 选择拒绝而非转发。** 转发需要一条 `session.cd` 路由，以及一个「先写哪份日志」的决定。
-  以具名原因拒绝是诚实的，也正是 `/cd` 入口应当呈现的东西；后续改动再加路由。
+- **`set()` 后来改为转发，而不是拒绝。** 初稿的理由是「转发需要一条 `session.cd` 路由，以及一个
+  『先写哪份日志』的决定」；后者由「远端写、镜像回放」回答，前者就是本次新增的
+  `POST /sessions/:id/working-directory`。拒绝保留了诚实，但也让 Forge/worktree 的
+  `continueInProject` 在镜像会话上永远走不完；转发把这条路补上，草稿与旧 agent 仍然拒绝。
 - **「不是普通文件」用 `FS_NOT_REGULAR_FILE`。** 本文初稿写的是 `FS_IO_ERROR`，实现时改掉了：
   `@deepseek-ai/dsh-fs` 的 `FS_ERROR_CODES` 里本来就有这个码，翻译不需要发明词汇，也不丢信息。
   另外两个候选按 §6.3 的理由被否——路径明明存在，`FS_NOT_FOUND` 会把读者指向正确的路径去核对；
@@ -381,8 +396,10 @@ ctx.inject(['workingDirectory'], child => {
 - **`set()` 的拒绝码不是原生的那个。** 适配器抛的是 `RemoteWorkingDirectoryError`，而不是 import
   `WorkingDirectoryError`：`@deepseek-ai/dsh-working-directory` 在无头组合里是可选的，静态值 import
   会在缺包的地方让模块加载直接失败，并把文件与终端适配器一起拖下水。`ensure()` 保留原生的
-  `WORKING_DIRECTORY_UNAVAILABLE`，已按该码分支的调用方行为不变；`set()` 用 `WORKING_DIRECTORY_REMOTE`，
-  原生分支不会匹配，所以呈现给用户的是消息本身。
+  `WORKING_DIRECTORY_UNAVAILABLE`，已按该码分支的调用方行为不变；`set()` 在草稿与旧 agent 时用
+  `WORKING_DIRECTORY_REMOTE` / `WORKING_DIRECTORY_UNAVAILABLE`，远端拒绝时映射回原生的
+  `WORKING_DIRECTORY_INVALID` / `WORKING_DIRECTORY_NOT_FOUND`，所以按原生码分支的调用方
+  （例如挑另一个路径的 UI）在镜像上行为一致。
 - **镜像不触发 `working-directory/access` 瀑布。** 那个事件用于把一次目录访问与**本地**资源操作
   （例如删除一个 checkout）协调起来。远端目录没有对应的本地资源，而它的事件监听方会按本机命名空间
   去读那条路径。
@@ -395,7 +412,7 @@ ctx.inject(['workingDirectory'], child => {
 | 1 | 协议：`RemoteFileStat.type`（可选），校验接受它 | `pnpm -F @dsh-waypoint/protocol test` |
 | 2 | Agent：`fileStat` 上报类型；`readText`/`readBytes` 补上显式非文件守卫 | `packages/remote-agent/test/files-terminal.test.ts` |
 | 3 | 本地 `fs`：透传类型；翻译 `not-regular-file` | `remote-fs.test.ts` |
-| 4 | 本地插件：`remote/working-directory.ts`、基于 `fs.stat` 的 `ensure`、`set` 的拒绝、`REQUIRED_WORKING_DIRECTORY_METHODS`、`ctx.inject` 块 | `remote-working-directory.test.ts` |
+| 4 | 本地插件：`remote/working-directory.ts`、基于 `fs.stat` 的 `ensure`、`set` 的转发（含草稿/旧 agent 拒绝）、`REQUIRED_WORKING_DIRECTORY_METHODS`、`ctx.inject` 块 | `remote-working-directory.test.ts` |
 | 5 | Testkit fake-host 支持以上两者 | 既有测试套件转绿 |
 | 6 | 文档：`docs/protocol.md` 的 stat 说明、`docs/remote-workspace-mechanism.md` §6.1 与 Known limits、CHANGELOG 的 Unreleased 条目 | 文档自检 |
 

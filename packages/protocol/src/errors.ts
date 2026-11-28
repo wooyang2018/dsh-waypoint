@@ -33,6 +33,19 @@ export const PROTOCOL_ERROR_CODES = [
    * when the host simply will not store that text.
    */
   'session/title-invalid',
+  /**
+   * The remote rejected a working-directory change: the path is empty or
+   * otherwise malformed.
+   */
+  'working-directory/invalid',
+  /**
+   * The directory the remote resolved does not exist, or is not a directory.
+   *
+   * Its own code rather than `request/invalid`: a malformed body is this
+   * plugin's bug, while a missing directory is the caller's path naming a
+   * directory the owning host does not have.
+   */
+  'working-directory/not-found',
   'agent/not-ready',
   'workspace-file/not-found',
   'workspace-file/not-regular-file',
@@ -73,6 +86,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'request/invalid':
     case 'session/model-unavailable':
     case 'session/title-invalid':
+    case 'working-directory/invalid':
     case 'git/rejected':
       return 400
     case 'request/too-large':
@@ -83,6 +97,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'workspace-file/not-found':
     case 'workspace-file/not-regular-file':
     case 'workspace-file/not-text':
+    case 'working-directory/not-found':
     case 'attachment/not-found':
     case 'directory/unreadable':
       return 404

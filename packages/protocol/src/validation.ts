@@ -54,6 +54,7 @@ import type { RemoteFileReferenceResult } from './file-references.ts'
 import type {
   RemoteGoalResult,
   RemoteTeamModeResult,
+  RemoteWorkingDirectoryResult,
 } from './session-state.ts'
 import type { RemoteJobFollowFrame, RemoteJobListFrame } from './jobs.ts'
 import type {
@@ -596,6 +597,16 @@ export function isRemoteGoalResult(value: unknown): value is RemoteGoalResult {
 /** Guard for one Team mode acknowledgement. */
 export function isRemoteTeamModeResult(value: unknown): value is RemoteTeamModeResult {
   return isRecord(value) && typeof value.enabled === 'boolean'
+}
+
+/**
+ * Guard for one committed working directory.
+ *
+ * The value is the directory the owning host resolved; a blank one would name
+ * no directory at all, so it is refused rather than echoed.
+ */
+export function isRemoteWorkingDirectoryResult(value: unknown): value is RemoteWorkingDirectoryResult {
+  return isRecord(value) && isString(value.cwd) && value.cwd.trim() !== ''
 }
 
 /** One job's output-ring coordinates. */

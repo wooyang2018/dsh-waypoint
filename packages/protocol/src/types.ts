@@ -129,6 +129,18 @@ export type AgentCapability =
    * remote's Team machinery untouched while this side's UI claimed otherwise.
    */
   | 'session.team'
+  /**
+   * The agent serves `/sessions/:id/working-directory`, committing a new
+   * directory on the host that runs the Session.
+   *
+   * A working directory is a fact of the execution world: the process that
+   * runs the Agent commits `working-directory/change`, and the mirror replays
+   * it. Its own capability because the fallback is a refusal rather than the
+   * pre-fix behaviour: a local commit would rewrite this side's projection
+   * while the remote Agent keeps executing elsewhere, so an agent that
+   * predates this route must fail the change loudly.
+   */
+  | 'session.working-directory'
 
 /** Identity and environment of the remote DSH host serving the agent API. */
 export interface HostInfo {
