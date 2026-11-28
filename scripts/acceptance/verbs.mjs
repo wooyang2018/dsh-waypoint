@@ -38,11 +38,56 @@ import { redact } from './redact.mjs'
  * @property {AgentState} state
  * @property {Requirements} requirements
  * @property {Check[]} checks
+ * @property {Record<string, unknown>} args Per-step arguments from the scenario.
+ * @property {Record<string, unknown>} scratch Values one step hands to the next.
+ * @property {import('./drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui` drivers.
  */
 
 /**
  * @typedef {(context: VerbContext) => Promise<Record<string, unknown>>} Verb
  */
+
+/**
+ * The host API, or a failure naming why it is missing.
+ *
+ * A scenario that needs the plugin mounted cannot run under the `agent` driver,
+ * and saying so beats an `undefined` that reads as a plugin bug.
+ *
+ * @param {VerbContext} context
+ * @returns {import('./drivers/host.mjs').HostApi}
+ */
+function requireApi(context) {
+  if (context.api === undefined) {
+    throw new Error(`verb needs the host driver; this scenario declares requires.driver = ${context.requirements.driver ?? 'agent'}`)
+  }
+  return context.api
+}
+
+/**
+ * A step argument as a non-empty string.
+ *
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {string}
+ */
+function requireArg(value, label) {
+  if (typeof value !== 'string' || value === '') throw new Error(`scenario is missing ${label}`)
+  return value
+}
+
+/**
+ * A remote absolute path safe to place in a shell word.
+ *
+ * The paths come from the runner, but this is the one place a scenario string
+ * reaches a remote shell, so the shape is checked rather than trusted.
+ *
+ * @param {string} path
+ * @returns {string}
+ */
+function safeRemotePath(path) {
+  if (!/^\/[A-Za-z0-9._/-]{1,200}$/u.test(path)) throw new Error(`refusing an unsafe remote path: ${JSON.stringify(path)}`)
+  return path
+}
 
 /**
  * Ask the agent's own routes for its identity.
@@ -253,6 +298,181 @@ export const VERBS = {
       capabilities,
       capabilityCount: capabilities.length,
     }
+  },
+
+  /**
+   * Prepare a directory on the remote host.
+   *
+   * `workspaceRegistry.create` registers an existing path rather than making
+   * one, so a scenario that wants a workspace of its own has to create it first.
+   * Idempotent by design: runs reuse one directory instead of accumulating.
+   */
+  'remote.mkdir': async context => {
+    const path = safeRemotePath(requireArg(context.args.path, 'args.path'))
+    await sshRun(context.destination, `mkdir -p '${path}' && test -d '${path}'`, { timeoutMs: 20_000 })
+    exact(context.checks, `${context.step}.core.created`, 'the remote directory exists', true, path)
+    return { path, exists: true }
+  },
+
+  /**
+   * The workspaces the remote host already has.
+   *
+   * Answers for the remote registry, not the local sidebar: `localWorkspaceId`
+   * appears only for a workspace this run has already mirrored.
+   */
+  'workspace.list': async context => {
+    const api = requireApi(context)
+    const rows = await api.workspaces()
+    exact(context.checks, `${context.step}.core.listed`, 'the host lists its workspaces', true, `${String(rows.length)} workspace(s)`)
+    return {
+      count: rows.length,
+      paths: rows.map(row => String(row.path ?? '')),
+      ids: rows.map(row => String(row.workspaceId ?? '')),
+    }
+  },
+
+  /**
+   * Register a workspace remotely, reusing it when the path is already known.
+   *
+   * Reuse rather than re-create is what keeps repeated runs from filling the
+   * remote registry with one entry per invocation.
+   */
+  'workspace.create': async context => {
+    const api = requireApi(context)
+    const path = requireArg(context.args.path, 'args.path')
+    const existing = (await api.workspaces()).find(row => String(row.path ?? '') === path)
+    if (existing !== undefined) {
+      const workspaceId = String(existing.workspaceId ?? '')
+      context.scratch.workspaceId = workspaceId
+      exact(context.checks, `${context.step}.core.registered`, 'a workspace for the run path exists', true, `reused ${workspaceId}`)
+      return { path, created: false, workspaceId, reused: true }
+    }
+    const created = await api.createWorkspace(path)
+    const workspaceId = String(created.workspaceId ?? '')
+    context.scratch.workspaceId = workspaceId
+    exact(context.checks, `${context.step}.core.registered`, 'a workspace for the run path exists', workspaceId !== '', workspaceId)
+    return { path, created: true, workspaceId, reused: false }
+  },
+
+  /**
+   * Create a remote session and let the plugin mirror it.
+   *
+   * The route is `host/session/create`, which runs the remote create and then
+   * asks the mirror for a local projection — the "remote first, local added"
+   * path, not the lazy one a blank Session takes on its first prompt.
+   */
+  'session.create': async context => {
+    const api = requireApi(context)
+    const workspaceId = String(context.args.workspaceId ?? context.scratch.workspaceId ?? '')
+    if (workspaceId === '') throw new Error('session.create needs args.workspaceId or a preceding workspace.create')
+    const created = await api.createSession({ workspaceId })
+    const remoteSessionId = String(created.sessionId ?? '')
+    const localSessionId = typeof created.localSessionId === 'string' ? created.localSessionId : ''
+    context.scratch.remoteSessionId = remoteSessionId
+    context.scratch.localSessionId = localSessionId
+    exact(context.checks, `${context.step}.core.remote`, 'the host created a remote session', remoteSessionId !== '', remoteSessionId)
+    exact(context.checks, `${context.step}.core.local`, 'the plugin projected it into a local Session', localSessionId !== '', localSessionId)
+    return { remoteSessionId, localSessionId, mirrored: localSessionId !== '' }
+  },
+
+  /**
+   * Ask the plugin which remote session a local Session follows.
+   *
+   * This is the lookup the dev-server click uses, so it answers the question a
+   * caller actually asks: given what the sidebar shows, which machine owns it.
+   */
+  'mirror.lookup': async context => {
+    const api = requireApi(context)
+    const localSessionId = String(context.args.localSessionId ?? context.scratch.localSessionId ?? '')
+    if (localSessionId === '') throw new Error('mirror.lookup needs args.localSessionId or a preceding session.create')
+    const target = await api.mirrorFor(localSessionId)
+    const mirrored = target !== null
+    exact(context.checks, `${context.step}.core.mirrored`, 'the local Session maps to a remote one', mirrored, mirrored ? String(target.remoteSessionId) : 'no mirror record')
+    return {
+      mirrored,
+      hostId: mirrored ? String(target.hostId) : '',
+      remoteSessionId: mirrored ? String(target.remoteSessionId) : '',
+      matchesCreated: mirrored && String(target.remoteSessionId) === String(context.scratch.remoteSessionId ?? ''),
+    }
+  },
+
+  /**
+   * Read the remote session's committed log.
+   *
+   * The counts are what a mirror has to keep up with, so they are reported
+   * separately from the events themselves.
+   */
+  'session.snapshot': async context => {
+    const api = requireApi(context)
+    const sessionId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
+    if (sessionId === '') throw new Error('session.snapshot needs args.sessionId or a preceding session.create')
+    const limit = typeof context.args.limit === 'number' ? context.args.limit : undefined
+    const snapshot = await api.snapshot(sessionId, limit)
+    const events = Array.isArray(snapshot.events) ? snapshot.events : []
+    const types = [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
+    exact(context.checks, `${context.step}.core.readable`, 'the remote log answers', true, `${String(events.length)} event(s)`)
+    return {
+      eventCount: events.length,
+      types,
+      truncated: snapshot.truncated === true,
+      lastSeq: events.reduce((last, event) => (isRecord(event) && typeof event.seq === 'number' && event.seq > last ? event.seq : last), -1),
+    }
+  },
+
+  /**
+   * Poll the remote log until it contains the event types a step is waiting for.
+   *
+   * A prompt is accepted before the event it produces is committed, so "the host
+   * said yes" and "the log holds the message" are different claims. This verb is
+   * the second one, and it fails with what it did see rather than with a timeout
+   * and no evidence.
+   */
+  'session.await': async context => {
+    const api = requireApi(context)
+    const sessionId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
+    if (sessionId === '') throw new Error('session.await needs args.sessionId or a preceding session.create')
+    const wanted = Array.isArray(context.args.types) ? context.args.types.map(String) : []
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 60_000
+    const deadline = Date.now() + timeoutMs
+    /** @type {string[]} */
+    let seen = []
+    let found = false
+    while (Date.now() < deadline) {
+      const snapshot = await api.snapshot(sessionId, 80)
+      const events = Array.isArray(snapshot.events) ? snapshot.events : []
+      seen = [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
+      if (wanted.every(type => seen.includes(type))) {
+        found = true
+        break
+      }
+      await new Promise(done => setTimeout(done, 500))
+    }
+    exact(
+      context.checks,
+      `${context.step}.core.appeared`,
+      `the remote log contains [${wanted.join(', ')}]`,
+      found,
+      found ? 'seen' : `saw [${seen.join(', ')}]`,
+    )
+    return { found, types: seen, wanted }
+  },
+
+  /**
+   * Send one prompt to the remote session.
+   *
+   * Only a scenario that declares `requires.model` reaches this: the remote
+   * calls its own model with its own credentials, so it spends real tokens on
+   * somebody's machine. `run.mjs` refuses such a scenario without
+   * `--allow-model`.
+   */
+  'session.prompt': async context => {
+    const api = requireApi(context)
+    const sessionId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
+    if (sessionId === '') throw new Error('session.prompt needs args.sessionId or a preceding session.create')
+    const text = requireArg(context.args.text, 'args.text')
+    const answer = await api.prompt(sessionId, text)
+    exact(context.checks, `${context.step}.core.accepted`, 'the host accepted the prompt', answer.accepted === true, String(answer.accepted))
+    return { accepted: answer.accepted === true, text }
   },
 }
 

@@ -150,7 +150,13 @@ if (!existsSync(tarball)) {
 const before = await agentIdentity(target)
 mkdirSync(OUT, { recursive: true })
 
-const host = await startHost({ target, pluginSpec: resolve(tarball) })
+const host = await startHost({
+  target,
+  pluginSpec: resolve(tarball),
+  // A screenshot needs the panel and nothing else: no mirrored workspace rows
+  // accumulating in a throwaway profile.
+  pluginConfig: { mirrorSessions: false },
+})
 try {
   const { page } = host
   await page.setViewportSize({ width: 1440, height: 900 })

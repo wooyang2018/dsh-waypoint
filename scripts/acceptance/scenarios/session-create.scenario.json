@@ -1,0 +1,35 @@
+{
+  "id": "session-create",
+  "title": "A remote Session created on a real host is mirrored into the local Host",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "host"
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest", "dshVersion": "$dshTarget" }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance", "title": "acceptance" },
+      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+    },
+    {
+      "verb": "session.create",
+      "expect": { "mirrored": true }
+    },
+    {
+      "verb": "mirror.lookup",
+      "expect": { "mirrored": true, "matchesCreated": true }
+    },
+    { "verb": "session.snapshot" }
+  ]
+}

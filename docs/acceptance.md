@@ -43,7 +43,7 @@ suite loses its credibility.
 |---|---|---|
 | 0 | `pass` | every exact check held, and every judged check was answered with evidence |
 | 1 | `fail` | at least one check proved the product wrong |
-| 2 | `environment-invalid` | certification refused the host, or SSH never answered |
+| 2 | `environment-invalid` | certification refused the host, SSH never answered, or the scenario's own preconditions are unmet (a `requires.model` scenario without `--allow-model`) |
 | 3 | `inconclusive` | a judged check is still open, or an answer was refused |
 
 `--force` continues past a failed certification, which is useful for diagnosing
@@ -68,24 +68,47 @@ and no running `dsh web` when the scenario does not require the agent.
 
 ## Drivers
 
-A scenario says what to do; a driver says who is running. Three exist or are
-planned, and each proves a different half:
+A scenario says what to do; a driver says who is running. Two are implemented and
+the third is the boot path only, and each proves a different half:
 
-| Driver | What it is | What it can prove |
-|---|---|---|
-| `agent` | the remote agent's own routes, called on the host | installation, identity, capability negotiation |
-| `host` | an isolated `dsh web` with this plugin installed, driven through `/api/dsh-waypoint` | the mirror, the workspace registry, the session controller — no browser needed, so it is the most deterministic |
-| `ui` | the same host plus Chromium | only what pixels show: cards, toasts, dialogs, the dev-server click |
+| Driver | What it is | What it can prove | State |
+|---|---|---|---|
+| `agent` | the remote agent's own routes, called on the host | installation, identity, capability negotiation | implemented |
+| `host` | an isolated `dsh web` with this plugin installed, driven through `/api/dsh-waypoint` | the mirror, the workspace registry, the session controller — no browser needed, so it is the most deterministic | implemented |
+| `ui` | the same host plus Chromium | only what pixels show: cards, toasts, dialogs, the dev-server click | boot path only |
 
 `scripts/acceptance/drivers/host.mjs` is the `host`/`ui` boot path: a throwaway
 `DSH_HOME`, the freshly packed plugin, one `Host` block in a temporary SSH config
 (so a picture of one host does not carry the operator's whole alias list), and
 `autoProvision: false` / `copyModelKey: false` so the remote is never touched.
 
-## Scenarios
+## Scenarios that exist
 
-A scenario is data, not a script, so the same file can be replayed against a
-fake host, a container and a real machine as drivers arrive:
+| Scenario | Driver | Proves |
+|---|---|---|
+| `env-certify` | `agent` | the host is usable at all: SSH, toolchain, pnpm-managed profile, one `dsh web`, live agent state, capability list |
+| `session-create` | `host` | a remote workspace and session are created, the plugin projects the session locally, and the mirror lookup agrees with the id the remote returned |
+| `session-prompt` | `host` | an accepted prompt reaches the remote log. `requires.model`, so it spends one real model call on the host and is refused without `--allow-model` |
+
+Every run ends with two checks the scenario does not write:
+
+- **`run.identity-stable`** — the remote agent is still the build this run measured.
+  A connection can reinstall an agent whose version differs, and the desktop app
+  pushes its own bundle on every connect, so a changed pid means the next run
+  would measure something else.
+- **`run.process-hygiene`** — the run left no extra `dsh web` on the host. Two
+  processes sharing one `DSH_HOME` overwrite each other's `agent.json`, which is
+  how the first host this harness touched ended up recording a dead pid.
+
+Scenarios create their remote workspace at a fixed path (`/tmp/dsh-waypoint-acceptance`)
+and reuse it when it already exists, so repeated runs do not accumulate registry
+entries. Sessions are not deleted: a run reports their ids rather than removing
+data it did not create.
+
+## Writing a scenario
+
+A scenario is data, not a script, so the same file can be replayed against a fake
+host, a container and a real machine as drivers arrive:
 
 ```json
 {

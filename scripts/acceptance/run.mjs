@@ -4,14 +4,15 @@
  * ```sh
  * node scripts/acceptance/run.mjs --target <ssh-alias>
  * node scripts/acceptance/run.mjs --target <ssh-alias> --scenario env-certify --json
+ * node scripts/acceptance/run.mjs --target <ssh-alias> --driver host --scenario session-create
  * node scripts/acceptance/run.mjs --target <ssh-alias> --judge test-results/.../judgement.json
  * ```
  *
- * The shape is deliberately the one an agent driving this repository needs:
- * one command, a machine-readable JSON verdict on stdout, every human-readable
- * detail in artifacts beside it, and an exit code that says which *kind* of
- * failure happened. An agent that cannot tell "the build is broken" from "the
- * host has no systemd" will report the second as the first.
+ * The shape is deliberately the one an agent driving this repository needs: one
+ * command, a machine-readable JSON verdict on stdout, every human-readable detail
+ * in artifacts beside it, and an exit code that says which *kind* of failure
+ * happened. An agent that cannot tell "the build is broken" from "the host has no
+ * systemd" will report the second as the first.
  *
  * Exit codes:
  *
@@ -19,7 +20,7 @@
  * |---|---|
  * | 0 | `pass` |
  * | 1 | `fail` — a check proved the product wrong |
- * | 2 | `environment-invalid` — the host cannot support this scenario |
+ * | 2 | `environment-invalid` — the host, or the scenario's own preconditions |
  * | 3 | `inconclusive` — a judged check has no accepted answer |
  *
  * @module scripts/acceptance/run
@@ -27,7 +28,8 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
-import { applyExpect, applyJudgement, createChecks, fold, judged, tally } from './checks.mjs'
+import { applyExpect, applyJudgement, createChecks, exact, fold, judged, tally } from './checks.mjs'
+import { hostApi, startHost } from './drivers/host.mjs'
 import { certify, probe, readAgentState } from './env.mjs'
 import { redact, redactDeep } from './redact.mjs'
 import { VERBS } from './verbs.mjs'
@@ -35,15 +37,27 @@ import { VERBS } from './verbs.mjs'
 /**
  * @typedef {import('./checks.mjs').Check} Check
  * @typedef {import('./checks.mjs').Judgement} Judgement
+ * @typedef {import('./env.mjs').AgentState} AgentState
  * @typedef {import('./env.mjs').EnvFacts} EnvFacts
  * @typedef {import('./env.mjs').Requirements} Requirements
  */
+
+/**
+ * Drivers the harness implements.
+ *
+ * `agent` speaks to the remote agent only; `host` adds a real `dsh web` with the
+ * plugin mounted; `ui` adds a browser on top of `host`.
+ *
+ * @type {ReadonlySet<string>}
+ */
+const DRIVERS = new Set(['agent', 'host', 'ui'])
 
 /**
  * One declarative assertion block.
  *
  * @typedef {object} ScenarioStep
  * @property {string} verb Verb name from the registry.
+ * @property {Record<string, unknown>} [args] Per-step arguments the verb reads.
  * @property {Record<string, unknown>} [expect] Per-observation expectations.
  */
 
@@ -63,6 +77,7 @@ import { VERBS } from './verbs.mjs'
  * @property {string} runId
  * @property {string} scenario
  * @property {string} target
+ * @property {string} driver
  * @property {'pass' | 'fail' | 'inconclusive' | 'environment-invalid'} verdict
  * @property {{ total: number, pass: number, fail: number, inconclusive: number, skipped: number }} tally
  * @property {Check[]} checks
@@ -108,7 +123,10 @@ function stringArg(args, name, fallback) {
 
 const args = parseArgs(process.argv.slice(2))
 if (args.help === true) {
-  process.stdout.write('usage: run.mjs --target <ssh-destination> [--scenario <id>] [--profile web] [--out <dir>] [--json] [--force] [--judge <file>]\n')
+  process.stdout.write(
+    'usage: run.mjs --target <ssh-destination> [--scenario <id>] [--driver agent|host|ui] [--profile web]\n'
+    + '                     [--out <dir>] [--json] [--force] [--judge <file>] [--allow-model]\n',
+  )
   process.exit(0)
 }
 
@@ -130,13 +148,27 @@ try {
   process.exit(2)
 }
 
-const manifest = readManifest(join(repoRoot, 'packages', 'local-plugin'))
-const dshTarget = scenario.requires?.dshVersion
-  ?? String(manifest.devDependencies?.['@deepseek-ai/dsh-session'] ?? '')
-const markers = { manifest: String(manifest.version), dshTarget }
+const requirements = scenario.requires ?? {}
+const driver = stringArg(args, 'driver', requirements.driver ?? 'agent')
+if (!DRIVERS.has(driver)) {
+  process.stderr.write(`run.mjs: unknown driver ${JSON.stringify(driver)} (known: ${[...DRIVERS].join(', ')})\n`)
+  process.exit(2)
+}
+if (requirements.model === true && args['allow-model'] !== true) {
+  process.stderr.write(
+    `run.mjs: ${scenarioId} sends a prompt, so the remote spends its own model call. `
+    + 'Re-run with --allow-model when that is intended.\n',
+  )
+  process.exit(2)
+}
 
+const manifest = readManifest(join(repoRoot, 'packages', 'local-plugin'))
+const dshTarget = requirements.dshVersion
+  ?? String(manifest.devDependencies?.['@deepseek-ai/dsh-session'] ?? '')
 const stamp = new Date().toISOString().replace(/[:.]/gu, '-')
 const runId = `${stamp}-${scenarioId}`
+const markers = { manifest: String(manifest.version), dshTarget }
+
 const outDir = resolve(stringArg(args, 'out', join(repoRoot, 'test-results', 'acceptance', runId)))
 mkdirSync(outDir, { recursive: true })
 const logPath = join(outDir, 'run.log')
@@ -162,7 +194,7 @@ function writeArtifact(name, value) {
   writeFileSync(join(outDir, name), `${JSON.stringify(redactDeep(value), null, 2)}\n`)
 }
 
-log(`scenario=${scenarioId} target=${target} profile=${profile}`)
+log(`scenario=${scenarioId} driver=${driver} target=${target} profile=${profile}`)
 log(`identity manifest=${markers.manifest} dshTarget=${markers.dshTarget}`)
 
 /** @type {EnvFacts} */
@@ -174,6 +206,7 @@ try {
     runId,
     scenario: scenarioId,
     target,
+    driver,
     verdict: 'environment-invalid',
     tally: { total: 0, pass: 0, fail: 0, inconclusive: 0, skipped: 0 },
     checks: [],
@@ -191,7 +224,6 @@ const state = await readAgentState(target, {})
 writeArtifact('agent-state.json', state)
 log(`agent present=${String(state.present)} version=${state.agentVersion} dsh=${state.dshVersion} pid=${String(state.pid)}`)
 
-const requirements = scenario.requires ?? {}
 const environment = certify(facts, state, requirements)
 log(`environment status=${environment.status} problems=${environment.problems.join('; ') || 'none'}`)
 for (const warning of environment.warnings) log(`environment warning: ${warning}`)
@@ -199,13 +231,52 @@ for (const warning of environment.warnings) log(`environment warning: ${warning}
 /** @type {Check[]} */
 const checks = createChecks()
 
-if (environment.status === 'invalid' && args.force !== true) {
+/**
+ * Print the run: JSON when asked, a readable summary otherwise.
+ *
+ * @param {VerdictDocument} document
+ * @returns {void}
+ */
+function report(document) {
+  if (args.json === true) {
+    process.stdout.write(`${JSON.stringify(redactDeep(document), null, 2)}\n`)
+    return
+  }
+  const lines = [
+    `scenario   ${document.scenario}  (driver ${document.driver})`,
+    `target     ${document.target}`,
+    `identity   plugin ${document.identity.manifest}, dsh ${document.identity.dshTarget}` +
+      `${document.identity.agent === undefined ? '' : `, agent ${document.identity.agent.agentVersion} (pid ${String(document.identity.agent.pid)})`}`,
+    `checks     ${String(document.tally.pass)} pass, ${String(document.tally.fail)} fail, ` +
+      `${String(document.tally.inconclusive)} inconclusive, ${String(document.tally.skipped)} skipped`,
+  ]
+  for (const problem of document.environment.problems) lines.push(`env  ✗   ${problem}`)
+  for (const warning of document.environment.warnings) lines.push(`env  !   ${warning}`)
+  for (const check of document.checks) {
+    const mark = check.status === 'pass' ? '✓' : check.status === 'fail' ? '✗' : check.status === 'skipped' ? '-' : '?'
+    lines.push(`  ${mark} ${check.id}  ${check.assert}${check.detail === undefined ? '' : `  [${check.detail}]`}`)
+  }
+  lines.push(`verdict    ${document.verdict.toUpperCase()}`)
+  lines.push(`artifacts  ${outDir}`)
+  process.stdout.write(`${lines.join('\n')}\n`)
+}
+
+/**
+ * Write the verdict and exit.
+ *
+ * @param {'pass' | 'fail' | 'inconclusive' | 'environment-invalid'} verdict
+ * @param {Record<string, unknown>} [extra] Extra artifacts to flush first.
+ * @returns {never}
+ */
+function finish(verdict, extra = {}) {
+  for (const [name, value] of Object.entries(extra)) writeArtifact(name, value)
   /** @type {VerdictDocument} */
   const document = {
     runId,
     scenario: scenarioId,
     target,
-    verdict: 'environment-invalid',
+    driver,
+    verdict,
     tally: tally(checks),
     checks,
     identity: { ...markers, agent: { agentVersion: state.agentVersion, dshVersion: state.dshVersion, pid: state.pid } },
@@ -214,45 +285,82 @@ if (environment.status === 'invalid' && args.force !== true) {
   }
   writeArtifact('verdict.json', document)
   writeFileSync(join(outDir, 'checks.json'), `${JSON.stringify(redactDeep(checks), null, 2)}\n`)
+  log(`verdict=${verdict}`)
   report(document)
-  process.exit(2)
+  process.exit(verdict === 'pass' ? 0 : verdict === 'fail' ? 1 : verdict === 'environment-invalid' ? 2 : 3)
 }
 
-// ── steps ────────────────────────────────────────────────────────────────────
-for (const [index, step] of scenario.steps.entries()) {
-  const label = `step${String(index + 1)}`
-  const verb = VERBS[step.verb]
-  log(`step ${label} verb=${step.verb}`)
-  if (verb === undefined) {
-    process.stderr.write(`run.mjs: unknown verb ${JSON.stringify(step.verb)} in ${scenarioId}\n`)
-    process.exit(2)
+if (environment.status === 'invalid' && args.force !== true) finish('environment-invalid')
+
+// A `host` or `ui` scenario mounts the plugin in a throwaway DSH home wired to the
+// same real host, and tears it down however the steps end.
+const host = driver === 'agent' ? undefined : await startHost({ target })
+const api = host === undefined ? undefined : await hostApi(host.page)
+/** @type {Record<string, unknown>} */
+const scratch = {}
+
+try {
+  for (const [index, step] of scenario.steps.entries()) {
+    const label = `step${String(index + 1)}`
+    const verb = VERBS[step.verb]
+    log(`step ${label} verb=${step.verb}`)
+    if (verb === undefined) {
+      process.stderr.write(`run.mjs: unknown verb ${JSON.stringify(step.verb)} in ${scenarioId}\n`)
+      process.exit(2)
+    }
+    /** @type {Record<string, unknown>} */
+    let observations
+    try {
+      observations = await verb({
+        step: `${label}.${step.verb}`,
+        destination: target,
+        facts,
+        state,
+        requirements,
+        checks,
+        args: step.args ?? {},
+        scratch,
+        api,
+      })
+    } catch (error) {
+      checks.push({
+        id: `${label}.${step.verb}.threw`,
+        kind: 'exact',
+        assert: `${step.verb} completes`,
+        status: 'fail',
+        detail: redact(String(error)),
+      })
+      log(`step ${label} threw: ${redact(String(error))}`)
+      break
+    }
+    writeArtifact(`${label}-${step.verb.replace(/\./gu, '-')}.json`, observations)
+    log(`step ${label} observations=${JSON.stringify(redactDeep(observations)).slice(0, 400)}`)
+    if (step.expect !== undefined) applyExpect(checks, `${label}.${step.verb}`, observations, step.expect, markers)
   }
-  /** @type {Record<string, unknown>} */
-  let observations
-  try {
-    observations = await verb({
-      step: `${label}.${step.verb}`,
-      destination: target,
-      facts,
-      state,
-      requirements,
-      checks,
-    })
-  } catch (error) {
-    checks.push({
-      id: `${label}.${step.verb}.threw`,
-      kind: 'exact',
-      assert: `${step.verb} completes`,
-      status: 'fail',
-      detail: redact(String(error)),
-    })
-    log(`step ${label} threw: ${redact(String(error))}`)
-    break
-  }
-  writeArtifact(`${label}-${step.verb.replace(/\./gu, '-')}.json`, observations)
-  log(`step ${label} observations=${JSON.stringify(redactDeep(observations)).slice(0, 400)}`)
-  if (step.expect !== undefined) applyExpect(checks, `${label}.${step.verb}`, observations, step.expect, markers)
+} finally {
+  await host?.close()
 }
+
+// ── after the scenario ───────────────────────────────────────────────────────
+// The remote must still be the build this run measured. A connection can reinstall
+// the agent when versions disagree, and the desktop app pushes its own build on
+// every connect, so a changed pid means the next run would measure something else.
+const afterState = await readAgentState(target, {})
+exact(
+  checks,
+  'run.identity-stable',
+  'the remote agent was not replaced during the run',
+  afterState.agentVersion === state.agentVersion && afterState.pid === state.pid,
+  `${state.agentVersion}/${String(state.pid)} -> ${afterState.agentVersion}/${String(afterState.pid)}`,
+)
+const afterFacts = await probe(target, { profile })
+exact(
+  checks,
+  'run.process-hygiene',
+  'the run left no extra dsh web process on the host',
+  afterFacts.processes.length <= facts.processes.length,
+  `${String(facts.processes.length)} -> ${String(afterFacts.processes.length)}`,
+)
 
 // Judged checks the scenario declares. They stay open until a judgement file
 // answers them, which is why an unjudged run is `inconclusive`, never `pass`.
@@ -273,52 +381,5 @@ if (judgePath !== '') {
   }
 }
 
-const verdict = fold(checks)
-/** @type {VerdictDocument} */
-const document = {
-  runId,
-  scenario: scenarioId,
-  target,
-  verdict,
-  tally: tally(checks),
-  checks,
-  identity: { ...markers, agent: { agentVersion: state.agentVersion, dshVersion: state.dshVersion, pid: state.pid } },
-  environment,
-  evidence: [logPath, join(outDir, 'env.json'), join(outDir, 'agent-state.json')],
-}
-writeArtifact('verdict.json', document)
-writeFileSync(join(outDir, 'checks.json'), `${JSON.stringify(redactDeep(checks), null, 2)}\n`)
 if (rejected.length > 0) log(`rejected judgements (no evidence or bad answer): ${rejected.join(', ')}`)
-log(`verdict=${verdict}`)
-report(document)
-process.exit(verdict === 'pass' ? 0 : verdict === 'fail' ? 1 : 3)
-
-/**
- * Print the run: JSON when asked, a readable summary otherwise.
- *
- * @param {VerdictDocument} document
- * @returns {void}
- */
-function report(document) {
-  if (args.json === true) {
-    process.stdout.write(`${JSON.stringify(redactDeep(document), null, 2)}\n`)
-    return
-  }
-  const lines = [
-    `scenario   ${document.scenario}`,
-    `target     ${document.target}`,
-    `identity   plugin ${document.identity.manifest}, dsh ${document.identity.dshTarget}` +
-      `${document.identity.agent === undefined ? '' : `, agent ${document.identity.agent.agentVersion} (pid ${String(document.identity.agent.pid)})`}`,
-    `checks     ${String(document.tally.pass)} pass, ${String(document.tally.fail)} fail, ` +
-      `${String(document.tally.inconclusive)} inconclusive, ${String(document.tally.skipped)} skipped`,
-  ]
-  for (const problem of document.environment.problems) lines.push(`env  ✗   ${problem}`)
-  for (const warning of document.environment.warnings) lines.push(`env  !   ${warning}`)
-  for (const check of document.checks) {
-    const mark = check.status === 'pass' ? '✓' : check.status === 'fail' ? '✗' : check.status === 'skipped' ? '-' : '?'
-    lines.push(`  ${mark} ${check.id}  ${check.assert}${check.detail === undefined ? '' : `  [${check.detail}]`}`)
-  }
-  lines.push(`verdict    ${document.verdict.toUpperCase()}`)
-  lines.push(`artifacts  ${outDir}`)
-  process.stdout.write(`${lines.join('\n')}\n`)
-}
+finish(fold(checks), { scratch })

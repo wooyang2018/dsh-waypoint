@@ -283,9 +283,6 @@ function patchYaml(sshConfigPath, extra) {
     // machine's key would make the run rewrite it.
     copyModelKey: false,
     credentialProxy: false,
-    // Consecutive runs should not accumulate mirrored workspaces in the
-    // throwaway profile.
-    mirrorSessions: false,
     ...extra,
   }
   return [
@@ -554,6 +551,64 @@ export async function apiCall(page, endpoint, payload = {}) {
 export async function readState(page) {
   const value = await apiCall(page, 'state')
   return /** @type {{ hosts: HostRow[], fileRouting?: { status: string } }} */ (value)
+}
+
+/**
+ * The plugin's own API, bound to the one host this run added.
+ *
+ * Every method is the route the Settings page or the composer calls, so a scenario
+ * that uses them exercises the same plugin code a user does — not a test-only
+ * path. Session operations take **remote** ids; `mirrorFor` takes the local one,
+ * because that is how the two identities are used in the product.
+ *
+ * @typedef {object} HostApi
+ * @property {Page} page
+ * @property {string} hostId
+ * @property {() => Promise<{ hosts: HostRow[], fileRouting?: { status: string } }>} state
+ * @property {() => Promise<Record<string, unknown>[]>} workspaces
+ * @property {(path: string, title?: string) => Promise<Record<string, unknown>>} createWorkspace
+ * @property {(request: Record<string, unknown>) => Promise<Record<string, unknown>>} createSession
+ * @property {(workspaceId?: string) => Promise<Record<string, unknown>[]>} sessions
+ * @property {(sessionId: string, limit?: number) => Promise<Record<string, unknown>>} snapshot
+ * @property {(sessionId: string, text: string) => Promise<Record<string, unknown>>} prompt
+ * @property {(localSessionId: string) => Promise<Record<string, unknown> | null>} mirrorFor
+ */
+
+/**
+ * Bind the plugin API to the run's host.
+ *
+ * @param {Page} page
+ * @returns {Promise<HostApi>}
+ */
+export async function hostApi(page) {
+  const state = await readState(page)
+  const host = state.hosts[0]
+  if (host === undefined) throw new Error('hostApi: the run has no registered host')
+  const hostId = host.id
+  /** @param {string} endpoint @param {Record<string, unknown>} [payload] */
+  const call = (endpoint, payload = {}) => apiCall(page, endpoint, payload)
+  return {
+    page,
+    hostId,
+    state: () => readState(page),
+    workspaces: async () => {
+      const value = await call('host/workspaces', { hostId })
+      return Array.isArray(value.workspaces) ? /** @type {Record<string, unknown>[]} */ (value.workspaces) : []
+    },
+    createWorkspace: (path, title) =>
+      call('host/workspace/create', { hostId, path, ...title === undefined ? {} : { title } }),
+    createSession: (request) => call('host/session/create', { hostId, ...request }),
+    sessions: async (workspaceId) => {
+      const value = await call('host/sessions', { hostId, ...workspaceId === undefined ? {} : { workspaceId } })
+      return Array.isArray(value.sessions) ? /** @type {Record<string, unknown>[]} */ (value.sessions) : []
+    },
+    snapshot: (sessionId, limit) => call('host/session', { hostId, sessionId, ...limit === undefined ? {} : { limit } }),
+    prompt: (sessionId, text) => call('host/session/prompt', { hostId, sessionId, text }),
+    mirrorFor: async (localSessionId) => {
+      const value = await call('host/session/mirror', { localSessionId })
+      return value === null || typeof value !== 'object' ? null : value
+    },
+  }
 }
 
 /**

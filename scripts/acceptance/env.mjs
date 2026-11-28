@@ -301,6 +301,8 @@ export async function readAgentState(destination, options = {}) {
  * @property {boolean} [agent] The remote agent must be installed and live.
  * @property {boolean} [python3] A terminal scenario needs the PTY helper.
  * @property {boolean} [singleProcess] At most one `dsh web` per `DSH_HOME`.
+ * @property {'agent' | 'host' | 'ui'} [driver] Which driver must run the scenario.
+ * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
  */
 
 /**
