@@ -930,11 +930,18 @@ failed together. `installRemoteWorkingDirectory` (`src/remote/working-directory.
 be a second writer for an event the remote already owns, and its "recovery" would rewrite a healthy
 remote cwd to a local default. While the projection is still the local anchor, the remote Session is
 asked for its cwd once (`session.snapshot`) and kept per projection, so the warm path stays one call.
-`set()` is refused with `WORKING_DIRECTORY_REMOTE` rather than forwarded — the remote owns `/cd`, and a
-local commit would fork the two logs — and a path two hosts claim is refused instead of guessed, the
-rule §3 of [host resolution](mirror-host-resolution.md) applies to every adapter. A remote `/cd` outside
-every mirrored workspace is answered truthfully too, but the local file menu cannot follow it there: the
-`fs` adapter names a host through its workspace roots and will not invent one (see §9).
+`set()` is forwarded to the owning host (`POST /sessions/:id/working-directory`): that host resolves the
+requested path against its own current directory, validates it, and appends `working-directory/change`
+itself — the change therefore stays a fact of the execution world, and nothing is written locally. A
+draft mirror (no remote Session yet) and an agent too old to serve the route are refused with
+`WORKING_DIRECTORY_REMOTE` / `WORKING_DIRECTORY_UNAVAILABLE` instead of falling back to a local commit,
+and a path two hosts claim is refused instead of guessed, the rule §3 of
+[host resolution](mirror-host-resolution.md) applies to every adapter. The committed directory is
+returned immediately, while the local projection follows the replayed event; the per-Session snapshot
+cache is dropped on success so a later `ensure` does not answer the old cwd during that window. A
+remote `/cd` outside every mirrored workspace is answered truthfully too, but the local file menu
+cannot follow it there: the `fs` adapter names a host through its workspace roots and will not invent
+one (see §9).
 
 That `file.stat` is also why the type belongs on the wire: stat-ing a directory used to be an error, so
 nothing could ask a remote path whether it *was* one. `RemoteFileStat.type` is optional so an older

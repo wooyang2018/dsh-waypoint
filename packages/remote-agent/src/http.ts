@@ -178,6 +178,9 @@ export async function handleAgentRequest(
         case 'session-rename':
           sendJson(res, await service.renameSession(route.sessionId, asRenameRequest(body)))
           return
+        case 'session-working-directory':
+          sendJson(res, await service.setWorkingDirectory(route.sessionId, asWorkingDirectoryRequest(body)))
+          return
         case 'approval-answer':
           sendJson(res, asApprovalAnswer(body, service))
           return
@@ -678,6 +681,29 @@ function asRenameRequest(value: unknown): { title: string } {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'title must be a non-empty string' })
   }
   return { title }
+}
+
+/**
+ * Validate one forwarded working-directory change.
+ *
+ * Only the framing is checked here: whether the path resolves to a directory
+ * is the owning service's decision, and duplicating its rules would let the two
+ * disagree about what the host accepts. A blank path is different — it is not a
+ * path at all, and answering `request/invalid` keeps a caller from blaming the
+ * directory service for a request that never had a subject.
+ *
+ * @param value - parsed JSON body.
+ * @returns the requested path, verbatim.
+ */
+function asWorkingDirectoryRequest(value: unknown): string {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const path = (value as Record<string, unknown>).path
+  if (typeof path !== 'string' || path === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'path must be a non-empty string' })
+  }
+  return path
 }
 
 /**

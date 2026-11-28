@@ -166,6 +166,18 @@
   the one state a user could not diagnose. The missing route is now named with the host and object,
   at the same level the pruned-object case uses.
 
+- **A working-directory change on a mirrored Session now reaches the host that owns it.** Forge's
+  worktree flow (and `dsh-experimental-worktree`'s `continueInProject`) creates the checkout and then
+  commits the new directory through `workingDirectory.set`. On a mirrored Session that call was refused
+  with `WORKING_DIRECTORY_REMOTE`, because a local commit would rewrite this side's projection while the
+  remote Agent kept executing elsewhere — honest, but it left the flow unusable and the checkout
+  stranded. The call is now forwarded over `POST /sessions/:id/working-directory`: the owning host
+  resolves the path against its own directory, validates it, and appends `working-directory/change`,
+  which the mirror replays, so the projection converges with no second writer. A draft mirror (no
+  remote Session yet) and an agent that predates the route are still refused rather than fallen back to
+  a local commit. The commit also injects a `working-directory` notice into the remote conversation;
+  the mirror drops it as model context, so no duplicate bubble appears.
+
 ### Added
 
 - `workingDirectoryRouting` in the state the Settings page reads, alongside `fileRouting`, so a DSH

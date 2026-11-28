@@ -1074,6 +1074,33 @@ export class RemoteHostsService {
   }
 
   /**
+   * Change one remote Session's working directory on its owning host.
+   *
+   * The host resolves and validates the path and appends
+   * `working-directory/change`; the mirror replays that event, so nothing is
+   * written locally. The returned directory is the owner's canonical value,
+   * suitable for the caller's immediate answer.
+   * @param id - host id.
+   * @param sessionId - remote Session whose directory changes.
+   * @param path - directory the owner resolves.
+   * @param signal - caller cancellation.
+   * @returns the directory the owner committed.
+   */
+  async setWorkingDirectory(
+    id: string,
+    sessionId: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<import('@dsh-waypoint/protocol').RemoteWorkingDirectoryResult> {
+    const client = this.#requireClient(id)
+    try {
+      return await client.setWorkingDirectory(sessionId, path, signal)
+    } catch (error) {
+      throw this.#remoteFailure(id, error)
+    }
+  }
+
+  /**
    * Follow one remote Session's job roster.
    *
    * A stream rather than a snapshot because the remote panel's roster is a

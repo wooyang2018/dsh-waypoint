@@ -83,6 +83,8 @@ export type {
   RemoteGoalView,
   RemoteTeamModeRequest,
   RemoteTeamModeResult,
+  RemoteWorkingDirectoryRequest,
+  RemoteWorkingDirectoryResult,
 } from './session-state.ts'
 export type {
   RemoteJobChannel,
@@ -178,6 +180,7 @@ export {
   sessionPromptPath,
   sessionRenamePath,
   sessionUnarchivePath,
+  sessionWorkingDirectoryPath,
   sessionGoalsPath,
   sessionJobsPath,
   sessionJobFollowPath,
@@ -227,6 +230,7 @@ export {
   isRemoteFileReferenceResult,
   isRemoteGoalResult,
   isRemoteTeamModeResult,
+  isRemoteWorkingDirectoryResult,
   isRemoteJobListFrame,
   isRemoteJobFollowFrame,
   isRemoteTerminalFrame,

@@ -23,7 +23,7 @@ import {
   toWireEvent,
 } from '../src/projection.ts'
 import { AsyncQueue } from '../src/queue.ts'
-import { renameForwardedSession } from '../src/service.ts'
+import { renameForwardedSession, setForwardedWorkingDirectory } from '../src/service.ts'
 import {
   openState,
   parseState,
@@ -303,6 +303,137 @@ describe('forwarded session rename', () => {
     await assert.rejects(renameForwardedSession(host.ctx, 'session-remote', 'Name'), (error: unknown) => {
       assert.equal(error instanceof RemoteProtocolError, false)
       assert.match((error as Error).message, /session store is closed/u)
+      return true
+    })
+  })
+})
+
+/**
+ * A Host composed of exactly the services a forwarded directory change touches.
+ *
+ * The working-directory double records the path it received and answers like
+ * the real service: the canonical directory, or one of its stable refusal
+ * codes. `sessionController.resolveAgent` stands in for the controller's
+ * cold-Session resume, which is where `session/not-found` and
+ * `session/not-live` come from.
+ */
+function workingDirectoryHost(options: {
+  readonly commit?: (path: string) => string
+  readonly refuse?: 'invalid' | 'not-found' | 'unavailable' | 'unknown'
+  readonly resolution?: { readonly agent?: unknown; readonly error?: { readonly code: string } }
+} = {}) {
+  /** One call as the working-directory service received it. */
+  const setCalls: Array<{ readonly agent: unknown; readonly path: string }> = []
+  const workingDirectory = {
+    async set(agent: unknown, path: string) {
+      setCalls.push({ agent, path })
+      if (options.refuse === 'invalid') {
+        throw Object.assign(new Error('working-directory: cd must not be empty'), {
+          code: 'WORKING_DIRECTORY_INVALID',
+        })
+      }
+      if (options.refuse === 'not-found') {
+        throw Object.assign(new Error(`working-directory: directory does not exist: ${JSON.stringify(path)}`), {
+          code: 'WORKING_DIRECTORY_NOT_FOUND',
+        })
+      }
+      if (options.refuse === 'unavailable') {
+        throw Object.assign(new Error('working-directory service disposed'), {
+          code: 'WORKING_DIRECTORY_UNAVAILABLE',
+        })
+      }
+      if (options.refuse === 'unknown') throw new Error('directory store is closed')
+      return (options.commit ?? (value => value))(path)
+    },
+  }
+  const services = new Map<string, unknown>([
+    ['workingDirectory', workingDirectory],
+    ['sessionController', {
+      resolveAgent: async () => options.resolution ?? { agent: { id: 'agent-remote' } },
+    }],
+  ])
+  return { ctx: { get: (name: string) => services.get(name) } as unknown as Context, setCalls }
+}
+
+describe('forwarded working-directory change', () => {
+  it('reaches the owning service with the live Agent and reports the committed directory', async () => {
+    const host = workingDirectoryHost({ commit: path => `${path}/canonical` })
+    const result = await setForwardedWorkingDirectory(host.ctx, 'session-remote', '/srv/project/new')
+    assert.deepEqual(host.setCalls, [{ agent: { id: 'agent-remote' }, path: '/srv/project/new' }])
+    // The owner's canonical answer is what the caller shows; the mirrored copy
+    // of the log follows through the replayed event, not through this value.
+    assert.deepEqual(result, { cwd: '/srv/project/new/canonical' })
+  })
+
+  it('forwards a relative path verbatim instead of resolving it here', async () => {
+    const host = workingDirectoryHost()
+    await setForwardedWorkingDirectory(host.ctx, 'session-remote', 'sub')
+    assert.deepEqual(host.setCalls, [{ agent: { id: 'agent-remote' }, path: 'sub' }])
+  })
+
+  it('maps a malformed path onto working-directory/invalid', async () => {
+    const host = workingDirectoryHost({ refuse: 'invalid' })
+    await assert.rejects(setForwardedWorkingDirectory(host.ctx, 'session-remote', ''), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'working-directory/invalid')
+      assert.equal(error.httpStatus, 400)
+      assert.deepEqual(error.details, { sessionId: 'session-remote', path: '' })
+      return true
+    })
+  })
+
+  it('maps a missing directory onto working-directory/not-found', async () => {
+    const host = workingDirectoryHost({ refuse: 'not-found' })
+    await assert.rejects(setForwardedWorkingDirectory(host.ctx, 'session-remote', '/srv/gone'), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'working-directory/not-found')
+      assert.equal(error.httpStatus, 404)
+      assert.deepEqual(error.details, { sessionId: 'session-remote', path: '/srv/gone' })
+      return true
+    })
+  })
+
+  it('leaves an unavailable service and a genuine fault to their own reporting', async () => {
+    const unavailable = workingDirectoryHost({ refuse: 'unavailable' })
+    await assert.rejects(setForwardedWorkingDirectory(unavailable.ctx, 'session-remote', '/srv'), (error: unknown) => {
+      assert.equal(error instanceof RemoteProtocolError, false)
+      assert.match((error as Error).message, /disposed/u)
+      return true
+    })
+    const unknown = workingDirectoryHost({ refuse: 'unknown' })
+    await assert.rejects(setForwardedWorkingDirectory(unknown.ctx, 'session-remote', '/srv'), (error: unknown) => {
+      assert.equal(error instanceof RemoteProtocolError, false)
+      assert.match((error as Error).message, /store is closed/u)
+      return true
+    })
+  })
+
+  it('reports a Session the host cannot resolve instead of changing anything', async () => {
+    const missing = workingDirectoryHost({ resolution: { error: { code: 'session/not-found' } } })
+    await assert.rejects(setForwardedWorkingDirectory(missing.ctx, 'session-gone', '/srv'), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'session/not-found')
+      return true
+    })
+    assert.deepEqual(missing.setCalls, [], 'an unresolvable Session never reaches the directory service')
+
+    const cold = workingDirectoryHost({ resolution: { error: { code: 'session/not-live' } } })
+    await assert.rejects(setForwardedWorkingDirectory(cold.ctx, 'session-cold', '/srv'), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'session/not-live')
+      return true
+    })
+  })
+
+  it('refuses a host that composes no working-directory service', async () => {
+    const ctx = {
+      get: (name: string) => (name === 'sessionController'
+        ? { resolveAgent: async () => ({ agent: { id: 'agent-remote' } }) }
+        : undefined),
+    } as unknown as Context
+    await assert.rejects(setForwardedWorkingDirectory(ctx, 'session-remote', '/srv'), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'request/invalid')
       return true
     })
   })

@@ -12,7 +12,10 @@
  * skill list, so the failure reached all of them at once.
  *
  * This adapter answers `ensure()` from the host that owns the directory, and
- * refuses `set()`, which belongs to the remote execution world.
+ * forwards `set()` to that host — the owner resolves and validates the path and
+ * appends `working-directory/change` itself, so the change stays a fact of the
+ * execution world. A draft mirror (no remote Session yet) and an agent too old
+ * to serve the route are refused instead.
  *
  * WHY IT WRITES NO PROJECTION
  * The stock `ensure()` appends `working-directory/change` when the projection is
@@ -46,10 +49,17 @@ type MirrorWorkspace = { hostId: string; remoteRoot: string; anchor: string }
  *
  * `WORKING_DIRECTORY_UNAVAILABLE` matches the stock service's code for "this
  * directory cannot be used", so a caller already handling that case keeps
- * working. `WORKING_DIRECTORY_REMOTE` is the distinct answer `set()` gives: the
- * directory is fine, but it can only be changed on the host that owns it.
+ * working. `WORKING_DIRECTORY_REMOTE` answers a change this adapter cannot
+ * forward (a draft mirror has no remote Session to change). The remaining two
+ * are the stock service's own refusal codes forwarded unchanged, so a caller
+ * that picks another path on `WORKING_DIRECTORY_NOT_FOUND` behaves the same on
+ * a mirrored Session.
  */
-export type RemoteWorkingDirectoryCode = 'WORKING_DIRECTORY_UNAVAILABLE' | 'WORKING_DIRECTORY_REMOTE'
+export type RemoteWorkingDirectoryCode =
+  | 'WORKING_DIRECTORY_UNAVAILABLE'
+  | 'WORKING_DIRECTORY_REMOTE'
+  | 'WORKING_DIRECTORY_INVALID'
+  | 'WORKING_DIRECTORY_NOT_FOUND'
 
 /** One working-directory failure raised by this adapter. */
 export class RemoteWorkingDirectoryError extends Error {
@@ -239,20 +249,40 @@ export function installRemoteWorkingDirectory(
   }
 
   /**
-   * Refuse a local `/cd` for a mirror.
+   * Change a mirrored Session's directory on the host that owns it.
    *
-   * The directory belongs to the remote execution world: a local commit would
-   * fork the two logs, and forwarding would need a route of its own plus a
-   * decision about which log records the change first. The refusal names the
-   * host so the message says where the change has to happen.
+   * The directory belongs to the remote execution world: the owner resolves the
+   * path against its own current directory, validates it, and appends
+   * `working-directory/change`, which the mirror replays. A local commit would
+   * fork the two logs, so this adapter forwards and writes nothing. A draft
+   * mirror has no remote Session to change yet, and an agent too old to serve
+   * the route is refused rather than fallen back to a local write.
+   *
+   * The committed directory is returned immediately; the local projection
+   * follows when the replayed event arrives. The per-Session snapshot cache is
+   * dropped so a later `ensure` asks the owner again instead of answering the
+   * old cwd.
    */
   const set = async (agent: Agent, path: string, signal?: AbortSignal): Promise<string> => {
     const workspace = workspaceOf(agent.session)
     if (workspace === undefined) return await original.set(agent, path, signal)
-    throw new RemoteWorkingDirectoryError(
-      `working-directory: a mirrored Session's directory is owned by ${workspace.hostId}; change it on that host`,
-      'WORKING_DIRECTORY_REMOTE',
-    )
+    const mirror = mirrors.mirrorFor(agent.session.id)
+    if (mirror === undefined || mirror.remoteSessionId === '') {
+      throw new RemoteWorkingDirectoryError(
+        `working-directory: the mirrored Session has no remote Session yet; change its directory after the first message`,
+        'WORKING_DIRECTORY_REMOTE',
+      )
+    }
+    // Capability first: an agent that predates the route must fail the change
+    // loudly rather than let a local commit stand in for it.
+    agentFor(hosts, mirror.hostId, 'session.working-directory')
+    try {
+      const committed = await hosts.setWorkingDirectory(mirror.hostId, mirror.remoteSessionId, path, signal)
+      remoteCwds.delete(agent.session.id)
+      return committed.cwd
+    } catch (error) {
+      throw translateSetFailure(error, path)
+    }
   }
 
   return replaceMethods(service as unknown as object, {
@@ -270,4 +300,28 @@ export function installRemoteWorkingDirectory(
 /** One error's message, for a wrapper that must keep the original as its cause. */
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Translate a forwarded change's failure into this adapter's vocabulary.
+ *
+ * The hosts service wraps a remote protocol error in a `LocalError` whose
+ * `details.remoteCode` carries the owning host's stable code. Invalid and
+ * missing directories are reported as the stock service reports them, so a
+ * caller that picks another path on `WORKING_DIRECTORY_NOT_FOUND` behaves the
+ * same here. Everything else — a disconnected host, a resolved-away Session, a
+ * disposed service — is "the directory cannot be used from here".
+ */
+function translateSetFailure(error: unknown, path: string): RemoteWorkingDirectoryError {
+  const code = (error as { details?: { remoteCode?: unknown } }).details?.remoteCode
+  const message = error instanceof Error && error.message !== ''
+    ? error.message
+    : `working-directory: failed to change to ${JSON.stringify(path)}`
+  if (code === 'working-directory/invalid') {
+    return new RemoteWorkingDirectoryError(message, 'WORKING_DIRECTORY_INVALID', { cause: error })
+  }
+  if (code === 'working-directory/not-found') {
+    return new RemoteWorkingDirectoryError(message, 'WORKING_DIRECTORY_NOT_FOUND', { cause: error })
+  }
+  return new RemoteWorkingDirectoryError(message, 'WORKING_DIRECTORY_UNAVAILABLE', { cause: error })
 }
