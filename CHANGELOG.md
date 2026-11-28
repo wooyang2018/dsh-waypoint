@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- **`/export` and `/feedback` no longer pretend a mirrored Session can answer them.** Both act on the
+  Session log, and a mirrored Session's log is a local projection: `/export`'s browser half downloads
+  from the local Host's ZIP route, which reads a *persisted* log — a seeded mirror has none, so the
+  download answered `session not found`, and where one existed it shipped the projection rather than
+  the remote's authoritative log. `/feedback` appended `feedback/record` to the projection only, so
+  the remark never reached the remote and the next rebuild (workspace re-add, prune, another
+  machine) discarded it. Both now answer with a named refusal whose text points at the remote DSH web
+  UI, and the browser half intercepts the header menu's Download and Feedback items plus the bare
+  `/feedback` dialog with the same hint, because none of those reach the command executor. A draft
+  mirror keeps the local behaviour: its log really is this machine's.
+
 - **Restoring an archived mirror puts its Agent back, so the conversation can be reopened.** Archiving a
   mirrored Session detached the façade Agent this plugin registers, and a mirrored Session carries no
   persisted log — `#ensureMirrorOnce` seeds it in memory from the remote snapshot. A restored Session

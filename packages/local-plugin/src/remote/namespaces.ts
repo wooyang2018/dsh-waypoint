@@ -40,6 +40,7 @@ import {
   REQUIRED_GOAL_METHODS,
   REQUIRED_JOB_CONTROLLER_METHODS,
   REQUIRED_MESSAGE_FEEDBACK_METHODS,
+  REQUIRED_SESSION_FEEDBACK_METHODS,
   REQUIRED_SESSION_FORK_METHODS,
   REQUIRED_SUBAGENT_METHODS,
   REQUIRED_TOOL_RESULT_METHODS,
@@ -94,6 +95,21 @@ interface SubagentRuntimeLike {
 interface MessageFeedbackServiceLike {
   put(request: { readonly sessionId: string }): unknown
   delete(request: { readonly sessionId: string }): unknown
+}
+
+/**
+ * The Session-level feedback surface (`/feedback` and the header dialog).
+ *
+ * It is Session-addressed rather than Agent-addressed, so it is not part of the
+ * façade classification that motivates the other adapters — but it appends to
+ * the same log, and for a mirror that log is a local projection.
+ */
+interface SessionFeedbackServiceLike {
+  record(request: {
+    readonly sessionId: string
+    readonly text?: string
+    readonly category?: string
+  }): unknown
 }
 
 /** The trajectory inspector's live tool-value stream. */
@@ -402,6 +418,51 @@ export function installMirroredMessageFeedback(ctx: Context, mirrors: RemoteMirr
         namespace: 'messageFeedback',
         method: 'delete',
         localSessionId: String(request.sessionId),
+      })
+    },
+  })
+}
+
+/**
+ * Refuse Session-level feedback on a materialized mirror.
+ *
+ * `sessionFeedback.record` appends a `feedback/record` event through the live
+ * Session store, so it *can* write — into this machine's projection of a log
+ * whose owner is elsewhere. The record would then exist only here, vanish on the
+ * next rebuild, and never reach the remote telemetry it exists to authorize.
+ *
+ * The answer is a business failure rather than a thrown `LocalError`: the Web
+ * feedback dialog publishes a business failure as its failure toast and keeps the
+ * draft, while a rejected Remote call would leave the form stuck submitting. A
+ * draft mirror has no remote Session yet and its log is this machine's, so it
+ * keeps the local record.
+ *
+ * @param ctx - host context owning the service.
+ * @param mirrors - mirror registry.
+ * @returns a restorer; calling it twice is safe.
+ */
+export function installMirroredSessionFeedback(ctx: Context, mirrors: RemoteMirrorService): () => void {
+  const feedback = ctx.get('sessionFeedback') as unknown as SessionFeedbackServiceLike | undefined
+  if (feedback === undefined) return () => {}
+  const report = checkPatchContract(feedback, REQUIRED_SESSION_FEEDBACK_METHODS)
+  if (!report.active) {
+    ctx.logger.warn(
+      'dsh-waypoint: session-feedback refusal is inactive (%s); a mirrored Session writes feedback into the local log',
+      report.missing.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
+  const original = feedback.record.bind(feedback)
+  return replaceMethods(feedback as unknown as object, {
+    record: (request: { readonly sessionId: string; readonly text?: string; readonly category?: string }) => {
+      const sessionId = String(request.sessionId)
+      const target = mirrors.mirrorFor(sessionId)
+      if (target === undefined || target.remoteSessionId === '') return original(request)
+      // The service's own failure shape for a missing Session, reused for a
+      // Session whose log this process does not own.
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'mirror/unsupported', sessionId },
       })
     },
   })

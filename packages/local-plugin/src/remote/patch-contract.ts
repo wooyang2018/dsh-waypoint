@@ -222,6 +222,16 @@ export const REQUIRED_SUBAGENT_METHODS = ['prompt', 'interruptByUser'] as const
 export const REQUIRED_MESSAGE_FEEDBACK_METHODS = ['put', 'delete'] as const
 
 /**
+ * The `sessionFeedback` method refused for a mirrored Session.
+ *
+ * `/feedback` and the header feedback dialog record through this one operation.
+ * It appends `feedback/record` to the Session log — this machine's projection for
+ * a mirror — so the refusal is what keeps a remark from being silently lost to
+ * the next rebuild.
+ */
+export const REQUIRED_SESSION_FEEDBACK_METHODS = ['record'] as const
+
+/**
  * The `sessionToolResults` method answered with an empty stream.
  *
  * The trajectory inspector's live tool values exist only in the process that ran

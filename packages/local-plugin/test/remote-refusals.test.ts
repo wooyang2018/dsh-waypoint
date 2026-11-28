@@ -97,6 +97,39 @@ describe('mirrored Session refusals', () => {
     }
   })
 
+  it('refuses session-level feedback on a mirrored Session', async () => {
+    // `/feedback` and the header dialog record through `sessionFeedback.record`,
+    // which appends to the Session log. On a mirror that log is a projection, so
+    // recording here would acknowledge a remark the remote never sees and the
+    // next rebuild discards. A business failure (not a throw) is the shape the
+    // Web dialog renders as its failure toast while keeping the draft.
+    const f = await mirroredNamespaceFixture()
+    try {
+      const result = await f.services.sessionFeedback.record({
+        sessionId: f.localSessionId,
+        text: 'the remote is slow',
+      }) as { ok: boolean; error?: { code: string } }
+      assert.equal(result.ok, false)
+      assert.equal(result.error?.code, 'mirror/unsupported')
+      assert.deepEqual(f.services.sessionFeedback.calls, [], 'no feedback event reaches the local log')
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('records session-level feedback for a Session that is not mirrored', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const result = await f.services.sessionFeedback.record({ sessionId: 'session-native' }) as
+        { ok: boolean; value?: { recorded: boolean } }
+      assert.equal(result.ok, true)
+      assert.equal(result.value?.recorded, true)
+      assert.deepEqual(f.services.sessionFeedback.calls, ['record'])
+    } finally {
+      await f.teardown()
+    }
+  })
+
   it('ends the live tool-result stream for a mirrored Session without a frame', async () => {
     const f = await mirroredNamespaceFixture()
     try {

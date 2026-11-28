@@ -44,17 +44,31 @@ import type { RemoteMirrorService } from '../mirror/service.ts'
 import { replaceMethods } from './install.ts'
 
 /**
- * Commands that stay on this machine even for a mirrored Session.
+ * Commands that must not run for a materialized mirror: they act on the Session
+ * log itself, which lives on the machine that owns the conversation.
  *
  * `/export` downloads *this* Session's log: its browser half listens on
- * `command/executed` and fetches by the local session id, while the remote
- * handler only answers `REQUESTED`. Forwarding it would log the command on the
- * remote and then download the wrong log locally. `/feedback` records a remark
- * about the Session the user is looking at, which is this one. Both are actions
- * about the local conversation rather than about remote agent state, so they are
- * the two names that must not be redirected.
+ * `command/executed` and fetches by the local session id, while the local Host's
+ * ZIP route reads a *persisted* log. A seeded mirror has none, so the download
+ * fails with `session not found` — and where one exists it ships this machine's
+ * projection rather than the remote's authoritative log. `/feedback` appends a
+ * `feedback/record` event to the local projection only: the remote never sees it
+ * and a rebuild (workspace re-add, prune, another machine) discards it.
+ *
+ * Both are refused with a message naming the remote DSH web UI, the one place
+ * where the action can actually be performed. A draft mirror has no remote
+ * Session yet and its log belongs to this machine, so it keeps the local
+ * behaviour.
  */
-const LOCAL_COMMANDS: ReadonlySet<string> = new Set(['export', 'feedback'])
+const MIRROR_REFUSED_COMMANDS: ReadonlySet<string> = new Set(['export', 'feedback'])
+
+/** Why one refused command cannot run here, phrased as the next action. */
+const MIRROR_REFUSED_TEXT: Readonly<Record<'export' | 'feedback', string>> = {
+  export: 'the Session log download reads the log from the machine that owns this Session, '
+    + 'and a mirrored Session does not keep one here; open this Session in the remote DSH web UI to export it',
+  feedback: 'session feedback is written into the Session log on the machine that owns this '
+    + 'Session, which a mirrored Session does not have here; submit it in the remote DSH web UI',
+}
 
 /** How long one resolved catalog answer is reused, in milliseconds. */
 const CATALOG_TTL_MS = 5_000
@@ -226,11 +240,13 @@ export function installRemoteCatalog(
       /**
        * Execute a command on the remote Session.
        *
-       * Two shapes settle locally without a round trip, and both matter: a
-       * whitelisted command belongs to this machine, and a command the remote
-       * never registered must degrade to the plain-text prompt it would have
-       * been — the browser decides that from an `undefined` answer, so it is
-       * returned rather than thrown.
+       * Three shapes settle locally without a round trip, and each matters:
+       * a command that acts on the Session log is refused for a materialized
+       * mirror (the log lives elsewhere), a command the remote never registered
+       * must degrade to the plain-text prompt it would have been — the browser
+       * decides that from an `undefined` answer, so it is returned rather than
+       * thrown — and a draft's own commands stay local because the draft's log
+       * is this machine's.
        */
       execute: async (
         agent: unknown,
@@ -240,12 +256,21 @@ export function installRemoteCatalog(
       ) => {
         const sessionId = sessionIdOf(agent)
         if (sessionId === undefined) return originalExecute(agent, line, attachments, signal)
-        const address = addressOf(sessionId, 'session.command')
-        if (address === undefined) return originalExecute(agent, line, attachments, signal)
         const name = submittedCommandName(line)
-        if (name !== undefined && LOCAL_COMMANDS.has(name)) {
+        if (name !== undefined && MIRROR_REFUSED_COMMANDS.has(name)) {
+          // The refusal is gated on a *materialized* mirror, not on the catalog
+          // toggle or the agent capability: the wrong log is a local fact about
+          // this Session, not something a negotiation can make right. A draft
+          // has no remote Session yet, so its own log is the one these commands
+          // describe and it keeps the local behaviour.
+          const mirror = mirrors.mirrorFor(sessionId)
+          if (mirror !== undefined && mirror.remoteSessionId !== '') {
+            return refuseMirroredCommand(name as 'export' | 'feedback')
+          }
           return originalExecute(agent, line, attachments, signal)
         }
+        const address = addressOf(sessionId, 'session.command')
+        if (address === undefined) return originalExecute(agent, line, attachments, signal)
         if (attachments.length > 0 && name !== undefined) {
           // Refuse a submission the command cannot use before reading any bytes:
           // the remote would answer the same way, but only after the attachment
@@ -340,6 +365,25 @@ export function installRemoteCatalog(
 
   return () => {
     for (const restore of restorers) restore()
+  }
+}
+
+/**
+ * Build the refusal result for one Session-log command on a mirrored Session.
+ *
+ * The shape matches `dsh-commands`' own error outcome: the composer keeps the
+ * draft and shows the text, and nothing is logged locally. No lifecycle event is
+ * invented, because nothing ran.
+ *
+ * @param name - the refused command, without the leading slash.
+ * @returns the execution result to answer with.
+ */
+function refuseMirroredCommand(
+  name: 'export' | 'feedback',
+): { readonly commandId: string; readonly result: { readonly kind: 'error'; readonly text: string } } {
+  return {
+    commandId: `refused-${name}`,
+    result: { kind: 'error' as const, text: `/${name}: ${MIRROR_REFUSED_TEXT[name]}` },
   }
 }
 

@@ -141,10 +141,14 @@ interface CatalogRequest {
   客户端因此增加按调用的 `timeoutMs`（客户端选项；线上不变），并新增
   `mirrorCommandTimeoutMs` 设置，默认 `120000`。超时不会丢失结果：远端继续运行，
   它的 `command/done` 随后经镜像日志抵达。本地在此期间报 `success`，这会像已结算的命令一样消费掉草稿。
-- **本地白名单。** 镜像会话上的 `export` 与 `feedback` 在本地运行。`/export` 的客户端钩子监听
-  `command/executed` 并用本地会话 id 下载，而远端处理器只答 `REQUESTED`，
-  转发会让下载去读错误的日志；`/feedback` 记录的是关于这个浏览器会话的备注。
-  两者都是关于本地会话的动作，不是远端 agent 的状态。
+- **`/export` 与 `/feedback` 在已落地的镜像会话上具名拒绝，而不是本地运行。** 两者都作用于
+  「这段会话自己的日志」，而镜像会话的日志是本地投影：`/export` 的 ZIP 路由读**持久化**日志
+  （种子镜像没有，`sessions.create` 不写一份），下载会以 `session not found` 失败；`/feedback`
+  把 `feedback/record` 只 append 进内存投影，远端永远收不到、重建即丢。所以执行适配器在能力与
+  开关门禁**之前**返回错误结果，文本点名远端 DSH 网页；客户端还把 header 菜单的 Download、
+  Feedback 项和裸 `/feedback` 的对话框拦下来提示同一件事。**草稿镜像**（尚无远端会话，日志仍是
+  本机的）保持本地行为——拒绝的理由只对「日志在远端」成立。
+  两端都不写本地、不发远端调用，也不发明生命周期事件。
 
 ### 6.4 命令附件
 
@@ -230,8 +234,8 @@ type SubmitAttachment =
 | 条件 | 行为 |
 |---|---|
 | 远端缺 `session.catalog` | 三个适配器全部委托；今天的现行为，不报错 |
-| 远端缺 `session.command` | `execute` 委托：`/export` 与 `/feedback` 仍可用；其他命令降级为普通提示词文本，与今天一致 |
-| `mirrorRemoteCatalog: false` | 全部委托 |
+| 远端缺 `session.command` | `execute` 委托：其他命令降级为普通提示词文本；`/export` 与 `/feedback` 仍在能力门禁之前被具名拒绝（拒绝不依赖远端能力） |
+| `mirrorRemoteCatalog: false` | 目录与执行全部委托；已落地的镜像上 `/export` 与 `/feedback` 仍被拒绝（§6.3） |
 | 目录请求被丢弃或超时 | 返回原本的本地答案并记一条警告；菜单绝不会变成错误 |
 | 执行超时 | 草稿按成功消费；结果随后经镜像日志抵达 |
 | 草稿镜像的远端预设未知 | 远端答 `agent-preset/not-found`；本地委托 |
@@ -240,13 +244,15 @@ type SubmitAttachment =
 | 文件凭据已无法解析 | 错误结果；草稿保留 |
 | 超过内联上限的文件 | 提示词路径既有的「太大」错误 |
 | 镜像会话被并发归档 | 远端自己的错误码浮现（`session/not-live` 等） |
+| 已落地镜像上执行 `/export` 或 `/feedback` | 错误结果，文本点名远端 DSH 网页；本地与远端都不写，草稿保留（§6.3） |
+| 草稿镜像上执行 `/export` 或 `/feedback` | 按本地会话运行——草稿的日志仍是本机的 |
 
 ## 8. 质量属性
 
 - **兼容性。** `PROTOCOL_VERSION` 保持 `1`。两个新能力只在 agent 能服务它们时才上报，
   与今天 `session.file-attachment`、`attachment.read` 的判定方式一致。
 - **安全性。** 转发只针对用户已经配对过的主机；远端执行它自己的命令定义，本地不编写任何命令语义。
-- **可观测性。** 委托的目录、一次超时、一次白名单命中，各自记一条日志，所以用户报告仅凭日志即可定位。
+- **可观测性。** 委托的目录、一次超时、一次 Session-log 命令的拒绝，各自记一条日志，所以用户报告仅凭日志即可定位。
 - **性能。** 目录按会话缓存并带 TTL，并置于单飞（single-flight）获取之后，
   所以一次按键不会花掉一次隧道往返。客户端同样按会话缓存。
 
@@ -267,8 +273,10 @@ type SubmitAttachment =
 - `packages/remote-agent/test/catalog.test.ts` —— 活跃地址、带租约释放的草稿地址、执行转发、
   文件部分凭据重铸，以及主机无法服务时能力被省略。
 - `packages/local-plugin/test/remote-catalog.test.ts` —— 非镜像的委托、镜像的转发、草稿路由、
-  旧 agent 的降级、`mirrorRemoteCatalog: false`、本地白名单，以及附件的快速失败 / 超上限 /
-  凭据缺失用例。
+  旧 agent 的降级、`mirrorRemoteCatalog: false`、Session-log 命令的拒绝（含「草稿保持本地」
+  与「拒绝先于能力/开关门禁」），以及附件的快速失败 / 超上限 / 凭据缺失用例。
+- `packages/local-plugin/test/mirror-command-refusals.test.ts` —— 客户端拦截：header 的导出与反馈、
+  裸 `/feedback` 的对话框在已落地镜像上只提示、不打开也不下载；本地会话与草稿仍走原路径。
 - `packages/testkit/src/fake-host.ts` —— 为上述测试实现三条新路由。
 - `packages/local-plugin/test/mirror-lifecycle.test.ts` —— `command/done.sourceEventSeq` 的重映射，
   以及无法映射的值被丢弃。
@@ -289,10 +297,16 @@ type SubmitAttachment =
 7. *给定*一个非镜像的本地会话；*则*三个被适配的方法返回值与改动前完全一致。
 8. *给定*一条携带附件的命令；*则*不接受附件的命令在本地失败并保留草稿，
    接受附件的命令在远端收到图片与文件块，其中文件经重铸的远端凭据。
+9. *给定*一个已落地的镜像会话；*当*用户执行 `/export` 或 `/feedback`，或从 header 菜单触发
+   导出与反馈；*则*两端都以「去远端 DSH 网页」拒绝，本地日志不新增 `feedback/record`，
+   也不发起下载。*给定*一个草稿镜像；*则*两者仍按本地会话工作。
 
 ## 11. 已接受的取舍
 
-- `/export` 与 `/feedback` 在镜像会话上本地运行。转发它们需要改动客户端的下载钩子，本次工作不含此项。
+- **`/export` 与 `/feedback` 在已落地的镜像会话上被拒绝，而不是转发或本地运行。** 转发拿不到
+  远端下载通道（客户端钩子固定读本机 `/api/session.export`），本地运行又落到一份会丢的投影上
+  （ZIP 直接 404；`feedback/record` 重建即丢）；指向远端 DSH 网页是唯一既诚实又能做到的动作。
+  草稿镜像保持本地，是因为它的日志确实属于本机。
 - 菜单通过 `commands/change` 自愈。若复用其他特性的事件名被否决，省掉这一步的代价是：
   在会话中途远端安装插件后需要刷新页面。
 - 命令附件与提示词路径共用内联上限；流式上传路由是另一项独立工作。

@@ -1225,9 +1225,13 @@ draft first, which is the same act as sending its first message.
 its own log; both events return through §5.5 and `dsh-client-ui-chat`'s command node renders them, so
 the local side synthesizes nothing. Two local rules apply:
 
-- `export` and `feedback` stay local. `/export`'s browser half listens on `command/executed` and
-  downloads by the **local** session id, while the remote handler only answers `REQUESTED`; forwarding
-  it would log the command on the remote and then download the wrong log.
+- `export` and `feedback` are refused for a **materialized** mirror. Both act on the Session log,
+  and this side's copy is a projection with no persisted log behind it: `/export`'s browser half
+  downloads by the **local** session id from a route that reads persistence (`session not found` for
+  a seeded mirror), and a `feedback/record` here would never reach the remote and would vanish on
+  the next rebuild. The refusal names the remote DSH web UI; the browser half also intercepts the
+  header menu's Download and Feedback items and the bare `/feedback` dialog. A draft's log is still
+  this machine's, so both keep working there.
 - A `command/done`'s `sourceEventSeq` is in the *remote* numbering, and the command node adopts it as
   the event it follows, so `remapRemoteEvent` rewrites it into this log and drops it when the target is
   unknown (`commandDoneData` in `mirror/service.ts`). Passing it through unchanged made a command cite
@@ -1239,8 +1243,10 @@ travel and the remote re-stages them with its own receipt before `commands.execu
 
 **What degrades, and how.** A remote agent without `session.catalog` leaves all three methods
 answering locally — the old behaviour, not an empty menu or an error. Without `session.command`,
-execution delegates, so `/export` and `/feedback` still work. `mirrorRemoteCatalog: false` disables the
-forwarding entirely. A failed catalog read also falls back rather than turning a discovery surface into
+execution delegates, so every command except `/export` and `/feedback` degrades to plain-text prompt
+behaviour; those two are still refused before the capability gate, because the wrong log is a local
+fact rather than a negotiation. `mirrorRemoteCatalog: false` disables forwarding entirely, with the
+same exception. A failed catalog read also falls back rather than turning a discovery surface into
 an error popup.
 
 ### 6.5 Ports: making a remote dev server reachable
@@ -1475,7 +1481,8 @@ patch layer replaces the row, a proxied host no longer offers providers configur
 | A remote `/cd` outside every mirrored workspace is treated as a local path on a POSIX client | No workspace root claims it, so nothing distinguishes it from a local path; the same boundary the file menu has (6.1) |
 | A remote host with no `fileReferences` provider is indistinguishable from an empty project | The capability is a property of the agent build, not a runtime probe; the delegated fallback and its warning are what stay visible (6.1) |
 | A mirrored Session's goal, Team-mode, and job-roster routing needs a current remote agent | Each route is negotiated by capability (`session.goals`, `session.team`, `session.jobs`); an older agent is refused like a disconnected host rather than falling back to a local write or an empty roster (5.3) |
-| A mirrored Session refuses `jobs.kill`, subagent prompt/interrupt, message feedback, and `session.fork` | Each writes state the remote process owns: task control and child-Session control need routes this version does not have, feedback and a fork would land in a log nobody reconciles (5.3) |
+| A mirrored Session refuses `jobs.kill`, subagent prompt/interrupt, message feedback, session feedback and `session.fork` | Each writes state the remote process owns: task control and child-Session control need routes this version does not have, feedback and a fork would land in a log nobody reconciles (5.3) |
+| `/export` is refused on a mirrored Session, and its header download shows the remote-UI hint | The ZIP route reads a *persisted* log, and a seeded mirror has none, so the download would answer `session not found`; exporting the remote's own log needs a download channel this version does not have (6.3) |
 | Live tool values are unavailable in a mirrored Session's inspector | They exist only in the memory of the process that ran the tool; the stream ends rather than waiting on something it cannot fill (5.3) |
 | `schedule` is not mirrored | `remote.schedule.*` is one host-global registry, not Session state; mirroring the catalog and its `schedule/changed` stream is a feature of its own (5.3, 6.5) |
 | A remote job's `spillPaths` name files on the remote host | The roster frame is the remote's own projection, forwarded unchanged; a local reader cannot open those paths (5.3) |

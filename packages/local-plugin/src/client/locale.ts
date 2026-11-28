@@ -83,6 +83,10 @@ export const zh = {
     '子会话由远端进程管理，这个版本还不能从镜像会话向它发消息或中断它；请到远端 DSH 网页里操作。',
   'error.mirrorFeedbackUnsupported':
     '这条消息的评价会写在远端会话日志里，而当前版本还不能把反馈转发过去，所以没有记录；请在远端 DSH 网页里提交评价。',
+  'error.mirrorSessionFeedbackUnsupported':
+    '会话反馈会写进远端会话日志，而镜像会话的日志只是本地投影，重建就会丢；请在远端 DSH 网页（{host}）里提交反馈。',
+  'error.mirrorExportUnsupported':
+    '导出读取的是远端会话日志，镜像会话在本地没有这份日志；请在远端 DSH 网页（{host}）里导出这个会话。',
   'error.mirrorForkUnsupported':
     '镜像会话不能在本地分叉：分支只会得到一份本地回放，没有对应的远端会话。请在远端 DSH 网页里分叉。',
   'error.operationFailed': '操作失败',
@@ -286,6 +290,10 @@ export const en: Record<CopyKey, string> = {
     'Child Sessions are managed by the remote process, and this version cannot message or interrupt one from a mirrored Session yet. Use the remote DSH web UI.',
   'error.mirrorFeedbackUnsupported':
     'Feedback on this message is stored in the remote Session log, which this version cannot write to from here, so nothing was recorded. Send the feedback in the remote DSH web UI.',
+  'error.mirrorSessionFeedbackUnsupported':
+    'Session feedback is written into the remote Session log, and a mirrored Session only has a local projection that a rebuild discards. Submit it in the remote DSH web UI ({host}).',
+  'error.mirrorExportUnsupported':
+    'Export reads the Session log on the machine that owns the Session, which a mirrored Session does not have here. Open the Session in the remote DSH web UI ({host}) to export it.',
   'error.mirrorForkUnsupported':
     'A mirrored Session cannot be forked here: the branch would only inherit this local replay, with no remote Session behind it. Fork it in the remote DSH web UI.',
   'error.operationFailed': 'Operation failed',

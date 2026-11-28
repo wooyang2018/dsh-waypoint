@@ -72,6 +72,8 @@ export const UI_TEXT_KEYS = [
   'error.mirrorJobKillUnsupported',
   'error.mirrorSubagentControlUnsupported',
   'error.mirrorFeedbackUnsupported',
+  'error.mirrorSessionFeedbackUnsupported',
+  'error.mirrorExportUnsupported',
   'error.mirrorForkUnsupported',
   'error.agentVersionMismatch',
   'error.agentStartTimeout',

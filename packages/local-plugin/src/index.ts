@@ -32,6 +32,7 @@ import {
   installMirroredGoals,
   installMirroredJobs,
   installMirroredMessageFeedback,
+  installMirroredSessionFeedback,
   installMirroredSessionFork,
   installMirroredSubagentControl,
   installMirroredTeamMode,
@@ -277,6 +278,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     ['jobController', installMirroredJobs, 'job forwarding'],
     ['subagents', installMirroredSubagentControl, 'subagent control refusal'],
     ['messageFeedback', installMirroredMessageFeedback, 'feedback refusal'],
+    ['sessionFeedback', installMirroredSessionFeedback, 'session feedback refusal'],
     ['sessionToolResults', installMirroredToolResultStream, 'live tool-result refusal'],
     ['sessionController', installMirroredSessionFork, 'fork refusal'],
   ] as const) {

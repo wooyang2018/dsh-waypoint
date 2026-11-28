@@ -450,7 +450,7 @@ The mirror fixture uses real Cordis contexts and scope disposal with in-memory r
 
 `mirror-commands.test.ts` covers the one thing a command lifecycle needs beyond replay: `command/done`'s `sourceEventSeq` arrives in the remote numbering, and the chat command node adopts it as the event it follows, so the mirror rewrites it into its own log and drops it when the target is unknown. Its first case opens the remote log with an event the mirror does not reproduce, which makes the two numberings genuinely differ — with an identity mapping the unremapped bug would pass.
 
-`remote-catalog.test.ts` drives the local adapter over fakes, because the decision under test is which implementation answers: forward to the host that owns the Session, or delegate. It covers a live mirror, a draft (which must not materialize a Session), an agent without the capability, the config toggle, the local `export`/`feedback` whitelist, and the attachment paths (image verbatim, file read from the local store, unresolvable receipt, missing capability).
+`remote-catalog.test.ts` drives the local adapter over fakes, because the decision under test is which implementation answers: forward to the host that owns the Session, or delegate. It covers a live mirror, a draft (which must not materialize a Session), an agent without the capability, the config toggle, the `/export`/`/feedback` refusal (including the draft exception and that it precedes the capability gate), and the attachment paths (image verbatim, file read from the local store, unresolvable receipt, missing capability).
 
 ### Command attachments across the boundary, end to end
 

@@ -6,6 +6,7 @@ import {
   installMirroredGoals,
   installMirroredJobs,
   installMirroredMessageFeedback,
+  installMirroredSessionFeedback,
   installMirroredSessionFork,
   installMirroredSubagentControl,
   installMirroredTeamMode,
@@ -115,6 +116,10 @@ export interface MirroredNamespaceFixture {
       calls: string[]
       put(request: { sessionId: string }): unknown
       delete(request: { sessionId: string }): unknown
+    }
+    readonly sessionFeedback: {
+      calls: string[]
+      record(request: { sessionId: string; text?: string }): unknown
     }
     readonly toolResults: {
       calls: number
@@ -226,6 +231,17 @@ export async function mirroredNamespaceFixture(
     delete: (request: { sessionId: string }) => { feedbackCalls.push('delete'); return { ok: true, session: request.sessionId } },
   }
 
+  // The Session-level feedback surface (`/feedback`, the header dialog) is
+  // Session-addressed rather than Agent-addressed, so it has its own recorder.
+  const sessionFeedbackCalls: string[] = []
+  const sessionFeedback = {
+    calls: sessionFeedbackCalls,
+    record: (request: { sessionId: string }) => {
+      sessionFeedbackCalls.push('record')
+      return { ok: true, value: { recorded: true } }
+    },
+  }
+
   const toolResultCalls = { count: 0 }
   const toolResults = {
     get calls() { return toolResultCalls.count },
@@ -260,6 +276,7 @@ export async function mirroredNamespaceFixture(
   f.ctx.provide('jobController', jobs as never)
   f.ctx.provide('subagents', subagents as never)
   f.ctx.provide('messageFeedback', feedback as never)
+  f.ctx.provide('sessionFeedback', sessionFeedback as never)
   f.ctx.provide('sessionToolResults', toolResults as never)
   f.ctx.provide('sessionController', sessionController as never)
   f.ctx.provide('workspaceController', pinnedSessions as never)
@@ -302,6 +319,7 @@ export async function mirroredNamespaceFixture(
     installMirroredJobs(f.ctx, f.service),
     installMirroredSubagentControl(f.ctx, f.service),
     installMirroredMessageFeedback(f.ctx, f.service),
+    installMirroredSessionFeedback(f.ctx, f.service),
     installMirroredToolResultStream(f.ctx, f.service),
     installMirroredSessionFork(f.ctx, f.service),
   ]
@@ -319,6 +337,7 @@ export async function mirroredNamespaceFixture(
       jobs,
       subagents,
       feedback,
+      sessionFeedback,
       toolResults,
       sessionController,
       pins: pinnedSessions,

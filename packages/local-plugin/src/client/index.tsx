@@ -18,6 +18,7 @@ import { RemoteDevelopmentPanel } from './RemoteDevelopmentPanel.tsx'
 import { installNativeWorkspaceRouting } from './routing.ts'
 import { installModelCatalogMerge } from './model-catalog-merge.ts'
 import { installLoopbackLinkRouting } from './link-forwarding.ts'
+import { installMirrorCommandRefusals } from './mirror-command-refusals.ts'
 import { NS, en, zh, type LocaleFace } from './locale.ts'
 import { formatUiText } from './errors.ts'
 import { showToast } from './toast.ts'
@@ -118,6 +119,7 @@ export function apply(ctx: Context): void {
   installNativeWorkspaceRouting(ctx, api, t)
   installWorkspaceAddMenu(ctx, api, t)
   installLoopbackLinkRouting(ctx, api, t)
+  installMirrorCommandRefusals(ctx, api, t)
   ctx.effect(() => installWorkspaceDeleteCopy(api), 'dsh-waypoint: mirrored workspace delete copy')
   // No client-side workspace-files proxy: the Host's Typert Gateway resolves a
   // Remote method with `Reflect.get(receiver, method)` on every call, so the

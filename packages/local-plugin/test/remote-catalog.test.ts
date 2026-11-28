@@ -114,6 +114,16 @@ function harness(options: {
       }
       return undefined
     },
+    mirrorFor(sessionId: string) {
+      if (sessionId !== 'local-mirror') return undefined
+      if ((options.mirror ?? 'live') === 'live') {
+        return { hostId: 'host-1', remoteSessionId: options.remoteSession ?? 'remote-1' }
+      }
+      // A draft's remote Session does not exist yet: the record names its host
+      // but no remote id, and its log is still this machine's.
+      if (options.mirror === 'draft') return { hostId: 'host-1', remoteSessionId: '' }
+      return undefined
+    },
     async remoteSessionForCommand(sessionId: string) {
       materialized.push(sessionId)
       return options.remoteSession ?? 'remote-1'
@@ -267,13 +277,55 @@ describe('remote command execution', () => {
     }
   })
 
-  it('keeps the whitelisted commands local on a mirrored Session', async () => {
+  it('refuses the Session-log commands on a materialized mirror', async () => {
+    // Both commands act on the Session log, and this machine's copy is a
+    // projection: `/export` would 404 on the missing persisted log and
+    // `/feedback` would append an event the next rebuild discards. Refusing with
+    // the remote UI named is the only answer that neither lies nor loses data.
     const h = harness()
     try {
+      const exported = await h.commands.execute(h.agent, '/export', [], new AbortController().signal) as
+        | { commandId: string; result: { kind: string; text?: string } }
+        | undefined
+      const feedback = await h.commands.execute(h.agent, '/feedback nice', [], new AbortController().signal) as
+        | { commandId: string; result: { kind: string; text?: string } }
+        | undefined
+      assert.equal(exported?.result.kind, 'error')
+      assert.match(exported?.result.text ?? '', /remote DSH web UI/)
+      assert.equal(feedback?.result.kind, 'error')
+      assert.match(feedback?.result.text ?? '', /remote DSH web UI/)
+      assert.deepEqual(h.localExecuteCalls, [], 'neither command may run locally for a mirror')
+      assert.equal(h.host.executions.length, 0, 'neither command may be forwarded either')
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('refuses the Session-log commands before the toggle and capability gates', async () => {
+    // The wrong log is a local fact, not a negotiation: an old agent or a
+    // disabled catalog must not turn either command back into a local run.
+    for (const options of [{ capability: false }, { config: { mirrorRemoteCatalog: false } }] as const) {
+      const h = harness(options)
+      try {
+        const settled = await h.commands.execute(h.agent, '/export', [], new AbortController().signal) as
+          | { commandId: string; result: { kind: string; text?: string } }
+          | undefined
+        assert.equal(settled?.result.kind, 'error')
+        assert.match(settled?.result.text ?? '', /remote DSH web UI/)
+        assert.deepEqual(h.localExecuteCalls, [])
+      } finally {
+        h.restore()
+      }
+    }
+  })
+
+  it('keeps a draft\'s own /export local, because its log is this machine\'s', async () => {
+    // A draft has no remote Session yet: its log is the one the user is growing,
+    // so exporting it here is correct. The refusal is for a *materialized* mirror.
+    const h = harness({ mirror: 'draft' })
+    try {
       await h.commands.execute(h.agent, '/export', [], new AbortController().signal)
-      await h.commands.execute(h.agent, '/feedback nice', [], new AbortController().signal)
-      assert.deepEqual(h.localExecuteCalls, ['/export', '/feedback nice'])
-      assert.equal(h.host.executions.length, 0)
+      assert.deepEqual(h.localExecuteCalls, ['/export'])
       assert.deepEqual(h.materialized, [], 'a local command must not materialize the remote Session')
     } finally {
       h.restore()

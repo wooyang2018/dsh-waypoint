@@ -173,6 +173,12 @@ export const MIRRORED_METHOD_POLICY = {
   'messageFeedback/delete': 'refuse',
   /** …while reading the local log answers honestly ("none recorded here"). */
   'messageFeedback/list': 'delegate',
+  /**
+   * Session-level feedback (`/feedback`, the header dialog) appends
+   * `feedback/record` to the Session log the remote owns; on a mirror that log is
+   * a projection a rebuild discards.
+   */
+  'sessionFeedback/record': 'refuse',
   /** Live tool values exist only in the process that ran the tool. */
   'toolResults/watch': 'refuse',
   /** A fork of a replay has no remote counterpart. */
@@ -304,6 +310,15 @@ export const MIRRORED_REFUSALS = {
     message: 'message feedback is written into the Session log, which only the process '
       + 'running the conversation can append to; nothing was removed',
     ui: 'error.mirrorFeedbackUnsupported',
+  },
+  // Returned by the `sessionFeedback.record` adapter as a business failure rather
+  // than thrown: the Web feedback dialog renders that as its failure toast and
+  // keeps the draft, which a rejected Remote call would not.
+  'sessionFeedback/record': {
+    reason: 'session-feedback',
+    message: 'session feedback is written into the Session log, which only the process '
+      + 'running the conversation can append to; submit it in the remote DSH web UI',
+    ui: 'error.mirrorSessionFeedbackUnsupported',
   },
   'session/fork': {
     reason: 'structural',
