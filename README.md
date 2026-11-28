@@ -474,6 +474,8 @@ then follow `docs/operations.md` for moving the host registry and cleaning up th
 - [Operations guide](docs/operations.md)
 - [Development](docs/development.md)
 - [Testing](docs/testing.md)
+- [Acceptance runs](docs/acceptance.md) — certifying a real host before a run, and why an
+  environment failure must not be reported as a product failure
 - [Adapting to a new DSH release](docs/adapting-to-dsh-releases.md)
 - [Releasing](RELEASING.md)
 - [Security policy](SECURITY.md)

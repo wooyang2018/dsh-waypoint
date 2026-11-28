@@ -358,6 +358,8 @@ dsh-remote-local-plugin`），避免同时出现两个设置分区；再按 `doc
 - [Operations guide](docs/operations.md)
 - [Development](docs/development.md)
 - [Testing](docs/testing.md)
+- [Acceptance runs](docs/acceptance.md)
+  在真实主机上跑验收之前如何先认证环境，以及为什么环境失败不能被报告成产品缺陷
 - [Adapting to a new DSH release](docs/adapting-to-dsh-releases.md)
 - [Releasing](RELEASING.md)
 - [Security policy](SECURITY.md)
