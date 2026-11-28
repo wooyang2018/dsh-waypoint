@@ -29,7 +29,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
-import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, tally } from './checks.mjs'
+import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, skipped, tally } from './checks.mjs'
 import { hostApi, startHost } from './drivers/host.mjs'
 import { certify, probe, readAgentState } from './env.mjs'
 import { validateCitation } from './evidence.mjs'
@@ -454,13 +454,20 @@ try {
 // the agent when versions disagree, and the desktop app pushes its own build on
 // every connect, so a changed pid means the next run would measure something else.
 const afterState = await readAgentState(target, {})
-exact(
-  checks,
-  'run.identity-stable',
-  'the remote agent was not replaced during the run',
-  afterState.agentVersion === state.agentVersion && afterState.pid === state.pid,
-  `${state.agentVersion}/${String(state.pid)} -> ${afterState.agentVersion}/${String(afterState.pid)}`,
-)
+if (requirements.fault === true) {
+  // A fault scenario restarts the agent deliberately. Reporting `skipped` rather
+  // than dropping the check keeps it visible: the scenario itself asserts the new
+  // identity, and a run that restarted nothing would fail its own fault step.
+  skipped(checks, 'run.identity-stable', 'the remote agent was not replaced during the run', 'the scenario replaces it on purpose (requires.fault)')
+} else {
+  exact(
+    checks,
+    'run.identity-stable',
+    'the remote agent was not replaced during the run',
+    afterState.agentVersion === state.agentVersion && afterState.pid === state.pid,
+    `${state.agentVersion}/${String(state.pid)} -> ${afterState.agentVersion}/${String(afterState.pid)}`,
+  )
+}
 const afterFacts = await probe(target, { profile })
 exact(
   checks,

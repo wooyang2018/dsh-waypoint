@@ -93,6 +93,37 @@ the third is the boot path only, and each proves a different half:
 | `workspace-remove` | `ui` | removing a mirrored workspace through the sidebar's own menu drops the local mirror while the remote workspace stays, which is the contract the README states |
 | `settings-page` | `ui` | the Remote development panel renders the connected host. A gated step captures the page, a reader answers the rubric, and the verdict stays `awaiting-judgement` until a citation-backed answer arrives |
 | `forward-publish` | `host` | a dev server on the remote loopback is published on this machine: the page arrives with its path intact, a WebSocket upgrade completes **and** its frame arrives, and republishing reuses the port instead of opening a second tunnel |
+| `host-restart-recovery` | `host` | the remote `dsh web` is killed and restarted underneath a connected host; the plugin rediscovers the new port and reaches `connected` again |
+
+## Faults
+
+`host-restart-recovery` is the first scenario that changes the host on purpose, and
+it is declared as such: `requires.fault` makes `run.identity-stable` report
+`skipped` instead of failing, because the agent pid is *supposed* to change.
+
+The restart preserves the environment it inherited (`/proc/<pid>/environ`, model key
+included) and replays it into the new process. A restart that dropped it would leave
+the remote unable to answer a prompt, and every later scenario would fail for a
+reason the fault never caused.
+
+Two things this scenario found, both recorded here because neither is obvious from
+the code:
+
+- **A graceful stop can poison the next connection attempts.** `SIGTERM` lets the
+  dying process rewrite `agent.json` on its way out — with `port: null`, because it
+  no longer holds a listener. Discovery then reads a state file that describes
+  nothing, and the plugin can spend every reconnect attempt on it and stop in
+  `error`. This was observed once in three runs against a real host. The scenario
+  therefore uses `SIGKILL`, which leaves the old state intact until the new process
+  overwrites it; the graceful-stop race deserves its own scenario rather than
+  making a recovery test flaky.
+- **Another DSH client will fight the fault.** A desktop app with
+  `autoProvision: true` sees the host die and starts its **own** `dsh web`, which is
+  the two-processes-one-`agent.json` condition this harness exists to prevent. It
+  happened while this verb was being written. The verb therefore waits twelve
+  seconds after restarting and fails with that explanation if a second process
+  sharing the `DSH_HOME` appears. A fault scenario needs a host nothing else is
+  managing — close the other client, or set `autoConnect: false` for that host.
 
 ## Forwarding
 
