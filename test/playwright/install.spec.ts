@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
@@ -70,9 +71,15 @@ test.describe('plugin install and upgrade', () => {
       // by patching the service the stock terminal-controller provides. A
       // bundled fork would also have to carry the stock package's own
       // dependencies, which does not resolve from a profile.
-      const bundledFork = join(host.home,
-        'profiles/web/node_modules/dsh-waypoint/node_modules/dsh-waypoint-terminal-controller')
-      expect(existsSync(bundledFork)).toBe(false)
+      //
+      // The artifact is what this property is about, not the installed tree:
+      // the 1.0.0 baseline bundles the fork, and pnpm's upgrade on some
+      // machines leaves the baseline's nested `node_modules/` behind inside the
+      // replaced package directory. Checking the installed tree would then
+      // report pnpm's cleanup as this build bundling a fork. A dev-only install
+      // of the same tarball is clean, so the packer is the thing to pin.
+      const entries = execFileSync('tar', ['-tzf', devTarball], { encoding: 'utf8' }).split('\n')
+      expect(entries.some(entry => entry.includes('/node_modules/'))).toBe(false)
 
       const log = readFileSync(host.logPath, 'utf8')
       expect(log).not.toContain('disabling profile plugin')

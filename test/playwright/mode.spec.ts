@@ -36,20 +36,17 @@ test.describe('remote new-session mode selection', () => {
   async function openModelMenu(): Promise<void> {
     const page = host.page
     const trigger = page.getByRole('button', { name: 'Select model' })
-    const modelItem = page.getByRole('menuitem', { name: /^Model/ })
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (!await modelItem.isVisible().catch(() => false)) {
-        await trigger.click()
-        try {
-          await modelItem.waitFor({ state: 'visible', timeout: 5_000 })
-        } catch {
-          continue
-        }
-      }
-      await modelItem.click()
-      return
+    const rootRow = page.getByRole('menuitem', { name: /^Model/ })
+    const modelRows = page.getByRole('menuitemradio')
+    await trigger.click()
+    // The menu opens on the model list when the Session has no model yet, and
+    // on the Model/Effort root pane once one is current. Accept either, and
+    // drill into the Model row only when the root pane came up.
+    await expect(rootRow.or(modelRows.first())).toBeVisible({ timeout: 15_000 })
+    if (await rootRow.isVisible()) {
+      await rootRow.click()
+      await expect(modelRows.first()).toBeVisible({ timeout: 10_000 })
     }
-    await modelItem.click()
   }
 
   async function selectMode(name: string): Promise<void> {
@@ -72,7 +69,9 @@ test.describe('remote new-session mode selection', () => {
     await openBlank(/Playwright Remote · Alpha/)
     await expect(page.getByRole('button', { name: 'Select model' })).toBeVisible()
     await openModelMenu()
-    await page.getByText('DeepSeek-V4-Pro', { exact: true }).click()
+    // The model row, not the composer trigger: the trigger also renders the
+    // selected model's name once the directory settles on the remote default.
+    await page.getByRole('menuitemradio', { name: /DeepSeek-V4-Pro/ }).click()
     await selectMode('PTC')
     expect(host.fake.createRequests).toHaveLength(0)
 
