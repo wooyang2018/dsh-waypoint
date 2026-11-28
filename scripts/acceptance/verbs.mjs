@@ -45,6 +45,7 @@ import { UI_VERBS } from './ui-verbs.mjs'
  * @property {Record<string, unknown>} scratch Values one step hands to the next.
  * @property {import('./drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui` drivers.
  * @property {import('@playwright/test').Page | undefined} page Present only under the `ui` driver.
+ * @property {string | undefined} hostLogPath The DSH host's own log, for diagnosing a failure.
  * @property {string} outDir Where a ui verb writes its screenshots.
  */
 

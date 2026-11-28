@@ -19,12 +19,32 @@
  *
  * @module scripts/acceptance/fault-verbs
  */
+import { readFileSync } from 'node:fs'
 import { exact } from './checks.mjs'
 import { sshRun } from './env.mjs'
+import { redact } from './redact.mjs'
 
 /**
  * @typedef {import('./verbs.mjs').VerbContext} VerbContext
  */
+
+/**
+ * The host log's last few error lines, redacted.
+ *
+ * The Web UI's `?token=` lives in this log, so nothing here reaches a report
+ * without passing through `redact`.
+ *
+ * @param {string} path
+ * @returns {string}
+ */
+function readTail(path) {
+  try {
+    const lines = readFileSync(path, 'utf8').split('\n').filter(line => /error|fail|refus|ECONN|timeout/iu.test(line))
+    return redact(lines.slice(-3).join(' / ')).slice(0, 300)
+  } catch {
+    return ''
+  }
+}
 
 /**
  * Read one `key=value` line.
@@ -53,18 +73,32 @@ export const FAULT_VERBS = {
     /** @type {string[]} */
     const phases = []
     let connected = false
+    /** @type {string} */
+    let lastDetail = ''
     while (Date.now() < deadline) {
       const state = await context.api.state()
-      const phase = state.hosts[0]?.phase ?? 'absent'
-      if (phases.at(-1) !== phase) phases.push(phase)
+      const host = state.hosts[0]
+      const phase = host?.phase ?? 'absent'
+      const detail = host?.detail === undefined ? '' : JSON.stringify(host.detail).slice(0, 120)
+      if (phases.at(-1) !== phase || (detail !== '' && detail !== lastDetail)) phases.push(detail === '' ? phase : `${phase}:${detail}`)
+      lastDetail = detail
       if (phase === 'connected') {
         connected = true
         break
       }
       await new Promise(done => setTimeout(done, 500))
     }
-    exact(context.checks, `${context.step}.core.connected`, 'the host reports connected', connected, phases.join(' -> ') || 'never polled')
-    return { connected, phases, waitedMs: timeoutMs - Math.max(0, deadline - Date.now()) }
+    // A failed recovery is worth the host's own words: the phase alone says
+    // "error", and the log line is what makes it a finding instead of a mystery.
+    const logTail = connected || context.hostLogPath === undefined ? '' : readTail(context.hostLogPath)
+    exact(
+      context.checks,
+      `${context.step}.core.connected`,
+      'the host reports connected',
+      connected,
+      connected ? 'connected' : `${phases.join(' -> ')}${logTail === '' ? '' : ` | log: ${logTail}`}`,
+    )
+    return { connected, phases, logTail, waitedMs: timeoutMs - Math.max(0, deadline - Date.now()) }
   },
 
   /**

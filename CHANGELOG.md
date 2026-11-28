@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Added
+
+- **A real-host acceptance harness under `scripts/acceptance/`.** It certifies a host
+  before a scenario runs (pnpm-managed profile, one `dsh web` per `DSH_HOME`, a live
+  agent whose pid still exists), then drives three drivers against it: the remote
+  agent's own routes, a real `dsh web` with this plugin mounted, and that host plus a
+  browser. Eight scenarios cover environment certification, session creation and
+  prompting, lazy blank Sessions, dev-server forwarding over a real `ssh -L`,
+  workspace removal through the sidebar, the Settings panel, and a remote restart the
+  plugin has to recover from. `suite.mjs` runs them all and folds the verdicts into one
+  exit code.
+  
+  Two properties make its answers worth trusting rather than convenient: a judged
+  check needs a citation to an artifact that **exists** (a screenshot the run never
+  took is refused), and `scenarios.lock.json` turns an expectation change into a
+  reviewable diff that `pnpm test` enforces with no host.
+
 ### Removed
 
 - **The fake-host Playwright suite and `packages/testkit` are gone; the real-host acceptance harness

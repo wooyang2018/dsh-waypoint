@@ -419,6 +419,7 @@ try {
         scratch,
         api,
         page: driver === 'ui' ? host?.page : undefined,
+        hostLogPath: host?.logPath,
         outDir,
       })
     } catch (error) {

@@ -110,14 +110,18 @@ reason the fault never caused.
 Two things this scenario found, both recorded here because neither is obvious from
 the code:
 
+- **Recovery is intermittent.** With `SIGKILL` — so no dying process rewrites the
+  state file — the same scenario reached `connected` three times and landed in
+  `error` twice, with no second client involved (`duplicates: 0`). The cause is not
+  isolated yet. What the harness does about it is make the failure usable:
+  `host.wait-connected` reports the phase trail and the host log's last error lines,
+  so the next occurrence is a finding with evidence rather than a bare timeout.
 - **A graceful stop can poison the next connection attempts.** `SIGTERM` lets the
   dying process rewrite `agent.json` on its way out — with `port: null`, because it
   no longer holds a listener. Discovery then reads a state file that describes
-  nothing, and the plugin can spend every reconnect attempt on it and stop in
-  `error`. This was observed once in three runs against a real host. The scenario
-  therefore uses `SIGKILL`, which leaves the old state intact until the new process
-  overwrites it; the graceful-stop race deserves its own scenario rather than
-  making a recovery test flaky.
+  nothing, and the plugin can spend every reconnect attempt on it. That is the path
+  the scenario deliberately avoids by killing hard, so a recovery test is not
+  measuring a different bug.
 - **Another DSH client will fight the fault.** A desktop app with
   `autoProvision: true` sees the host die and starts its **own** `dsh web`, which is
   the two-processes-one-`agent.json` condition this harness exists to prevent. It
@@ -323,6 +327,34 @@ scenario that might be measuring its own selector is worse than a recorded quest
 Re-establishing it needs one run that tracks a single action label before and after,
 with the workspace row expanded first — and if it reproduces, the interposer in
 `remote/archive.ts` is the first suspect.
+
+## The whole suite
+
+```sh
+node scripts/acceptance/suite.mjs --target <host>
+node scripts/acceptance/suite.mjs --target <host> --allow-model --judge-dir .e2e/judgements
+node scripts/acceptance/suite.mjs --target <host> --only env-certify,session-lazy
+```
+
+Running eight scenarios by hand is how this was built and the wrong shape for what it
+is for: an agent asked "is this build acceptable?" needs one command, one exit code
+and one table.
+
+Each scenario still runs in **its own process with its own throwaway host home**, so
+no scenario can depend on another's order — which is how a suite starts passing for
+the wrong reason. The suite writes `suite.json` beside the per-scenario artifacts and
+prints a matrix; its exit code is the worst verdict in it (`fail` > `environment-invalid`
+> `inconclusive` > `pass`).
+
+Two flags exist because the harness cannot answer two questions by itself:
+
+- `--allow-model` lets a `requires.model` scenario run. Without it those are reported
+  `skipped (needs --allow-model)` rather than silently omitted, so a shrinking suite
+  is visible.
+- `--judge-dir <dir>` closes the loop for judged checks: a scenario that ends
+  `inconclusive` is folded with `<dir>/<scenario>.json` through the same `--resume`
+  path a person would use by hand. Without it a suite run can never be green, because
+  a judged check has no automated answer by design.
 
 ## What this layer does not do yet
 

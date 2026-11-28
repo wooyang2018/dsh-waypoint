@@ -540,6 +540,7 @@ export async function apiCall(page, endpoint, payload = {}) {
  * @typedef {object} HostRow
  * @property {string} id
  * @property {string} phase
+ * @property {unknown} [detail] Why a phase is what it is; present on failures.
  */
 
 /**

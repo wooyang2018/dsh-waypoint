@@ -1,0 +1,199 @@
+/**
+ * Run every acceptance scenario and fold the verdicts into one answer.
+ *
+ * Running them one at a time is how the suite was built, and it is the wrong shape
+ * for the job it exists for: an agent asked "is this build acceptable?" needs one
+ * command, one exit code and one table, not eight invocations it might omit one of.
+ *
+ * Each scenario still runs in its own process, because each boots its own DSH host
+ * and throwaway home — sharing them would make the scenarios depend on each other's
+ * order, which is exactly how a suite starts passing for the wrong reason.
+ *
+ * Usage:
+ *   node scripts/acceptance/suite.mjs --target <ssh-alias>
+ *   node scripts/acceptance/suite.mjs --target <ssh-alias> --only env-certify,session-lazy
+ *   node scripts/acceptance/suite.mjs --target <ssh-alias> --skip forward-publish --allow-model
+ *
+ * Exit codes follow `run.mjs`: 0 all pass, 1 any failure, 2 any environment-invalid
+ * (with no failure), 3 anything inconclusive (with no failure or invalid host).
+ *
+ * @module scripts/acceptance/suite
+ */
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { repoRoot } from '../lib/paths.mjs'
+import { redact } from './redact.mjs'
+
+/** Where the scenarios live. */
+const SCENARIO_DIR = join(repoRoot, 'scripts', 'acceptance', 'scenarios')
+
+/**
+ * @typedef {object} ScenarioFile
+ * @property {string} id
+ * @property {string} title
+ * @property {{ driver?: string, model?: boolean }} [requires]
+ */
+
+/**
+ * One `--flag value` pair parser, same shape as the runner's.
+ *
+ * @param {readonly string[]} argv
+ * @returns {Record<string, string | boolean>}
+ */
+function parseArgs(argv) {
+  /** @type {Record<string, string | boolean>} */
+  const parsed = {}
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index]
+    if (token === undefined || !token.startsWith('--')) continue
+    const next = argv[index + 1]
+    if (next === undefined || next.startsWith('--')) {
+      parsed[token.slice(2)] = true
+      continue
+    }
+    parsed[token.slice(2)] = next
+    index += 1
+  }
+  return parsed
+}
+
+/**
+ * Every scenario on disk, by id.
+ *
+ * @returns {ScenarioFile[]}
+ */
+function loadScenarios() {
+  return readdirSync(SCENARIO_DIR)
+    .filter(name => name.endsWith('.scenario.json'))
+    .map(name => JSON.parse(readFileSync(join(SCENARIO_DIR, name), 'utf8')))
+    .sort((left, right) => String(left.id).localeCompare(String(right.id)))
+}
+
+/**
+ * @param {string} value
+ * @returns {Set<string>}
+ */
+function splitList(value) {
+  return new Set(String(value).split(',').map(entry => entry.trim()).filter(entry => entry !== ''))
+}
+
+const args = parseArgs(process.argv.slice(2))
+if (args.help === true) {
+  process.stdout.write('usage: suite.mjs --target <ssh-alias> [--only a,b] [--skip c] [--allow-model] [--json]\n')
+  process.exit(0)
+}
+const target = typeof args.target === 'string' ? args.target : ''
+if (target === '') {
+  process.stderr.write('suite.mjs: --target is required\n')
+  process.exit(2)
+}
+const only = typeof args.only === 'string' ? splitList(args.only) : undefined
+const skip = typeof args.skip === 'string' ? splitList(args.skip) : new Set()
+const allowModel = args['allow-model'] === true
+// A judged check cannot be answered by the runner, so a suite would always end
+// `inconclusive` without this: the reader writes `<scenario>.json` per scenario and
+// the suite folds it with the same `--resume` path a person would use by hand.
+const judgeDir = typeof args['judge-dir'] === 'string' ? resolve(args['judge-dir']) : ''
+
+const stamp = new Date().toISOString().replace(/[:.]/gu, '-')
+const suiteDir = resolve(typeof args.out === 'string' ? args.out : join(repoRoot, 'test-results', 'acceptance', `suite-${stamp}`))
+mkdirSync(suiteDir, { recursive: true })
+
+/**
+ * @typedef {object} Row
+ * @property {string} id
+ * @property {'pass' | 'fail' | 'inconclusive' | 'environment-invalid' | 'awaiting-judgement' | 'skipped' | 'error'} verdict
+ * @property {number} code Process exit code.
+ * @property {string} [detail]
+ * @property {string} [runDir]
+ */
+
+/** @type {Row[]} */
+const rows = []
+
+for (const scenario of loadScenarios()) {
+  const id = String(scenario.id)
+  if (only !== undefined && !only.has(id)) continue
+  if (skip.has(id)) {
+    rows.push({ id, verdict: 'skipped', code: 0, detail: 'excluded by --skip' })
+    continue
+  }
+  if (scenario.requires?.model === true && !allowModel) {
+    rows.push({ id, verdict: 'skipped', code: 0, detail: 'needs --allow-model (it spends a model call on the host)' })
+    continue
+  }
+
+  const runDir = join(suiteDir, id)
+  const argv = [join(repoRoot, 'scripts', 'acceptance', 'run.mjs'), '--target', target, '--scenario', id, '--out', runDir]
+  if (allowModel && scenario.requires?.model === true) argv.push('--allow-model')
+  process.stdout.write(`\n=== ${id} ===\n`)
+  const code = await new Promise((resolveCode) => {
+    const child = spawn(process.execPath, argv, { cwd: repoRoot, stdio: 'inherit' })
+    child.once('error', () => resolveCode(1))
+    child.once('close', exitCode => resolveCode(exitCode ?? 1))
+  })
+  /** @type {Row['verdict']} */
+  let verdict = code === 0 ? 'pass' : code === 1 ? 'fail' : code === 2 ? 'environment-invalid' : code === 3 ? 'inconclusive' : code === 4 ? 'awaiting-judgement' : 'error'
+  /** @type {string} */
+  let detail = ''
+
+  // A reader's answers for this scenario, if one was written. A gated run stops
+  // before folding, so `awaiting-judgement` counts as open here too.
+  const judgement = judgeDir === '' ? '' : join(judgeDir, `${id}.json`)
+  if ((verdict === 'inconclusive' || verdict === 'awaiting-judgement') && judgement !== '' && existsSync(judgement)) {
+    process.stdout.write(`--- ${id}: folding ${judgement} ---\n`)
+    const folded = await new Promise((resolveCode) => {
+      const child = spawn(process.execPath, [join(repoRoot, 'scripts', 'acceptance', 'run.mjs'), '--resume', runDir, '--judge', judgement], {
+        cwd: repoRoot,
+        stdio: 'inherit',
+      })
+      child.once('error', () => resolveCode(1))
+      child.once('close', exitCode => resolveCode(exitCode ?? 1))
+    })
+    verdict = folded === 0 ? 'pass' : folded === 1 ? 'fail' : 'inconclusive'
+  }
+
+  try {
+    const document = JSON.parse(readFileSync(join(runDir, 'verdict.json'), 'utf8'))
+    verdict = document.verdict
+    detail = Array.isArray(document.environment?.problems) ? document.environment.problems.join('; ') : ''
+  } catch {
+    detail = 'no verdict.json was written'
+  }
+  rows.push({ id, verdict, code, detail, runDir })
+}
+
+const failures = rows.filter(row => row.verdict === 'fail' || row.verdict === 'error')
+const invalid = rows.filter(row => row.verdict === 'environment-invalid')
+const open = rows.filter(row => row.verdict === 'inconclusive' || row.verdict === 'awaiting-judgement')
+const exitCode = failures.length > 0 ? 1 : invalid.length > 0 ? 2 : open.length > 0 ? 3 : 0
+
+/** @type {{ target: string, generated: string, verdict: string, exitCode: number, rows: Row[] }} */
+const summary = {
+  target,
+  generated: new Date().toISOString(),
+  verdict: exitCode === 0 ? 'pass' : exitCode === 1 ? 'fail' : exitCode === 2 ? 'environment-invalid' : 'inconclusive',
+  exitCode,
+  rows,
+}
+writeFileSync(join(suiteDir, 'suite.json'), `${JSON.stringify(summary, null, 2)}\n`)
+
+if (args.json === true) {
+  process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
+} else {
+  const width = Math.max(...rows.map(row => row.id.length), 8)
+  process.stdout.write(`\n${'scenario'.padEnd(width)}  verdict              detail\n`)
+  process.stdout.write(`${'-'.repeat(width)}  -------------------  ------\n`)
+  for (const row of rows) {
+    const mark = row.verdict === 'pass' ? '✓' : row.verdict === 'skipped' ? '-' : '✗'
+    process.stdout.write(`${mark} ${row.id.padEnd(width - 2)}  ${row.verdict.padEnd(19)}  ${redact(row.detail ?? '').slice(0, 70)}\n`)
+  }
+  const passed = rows.filter(row => row.verdict === 'pass').length
+  process.stdout.write(
+    `\n${String(passed)}/${String(rows.length)} pass, ${String(failures.length)} fail, `
+    + `${String(invalid.length)} environment-invalid, ${String(open.length)} awaiting judgement\n`
+    + `suite      ${summary.verdict.toUpperCase()}\nartifacts  ${suiteDir}\n`,
+  )
+}
+process.exit(exitCode)
