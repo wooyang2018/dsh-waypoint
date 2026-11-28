@@ -189,6 +189,13 @@ The documents an agent reaches for while working in this repository:
   [Running against a real host](docs/testing.md#running-against-a-real-host) before an end-to-end run:
   the desktop's own provisioning and the tunnel-only credentials both fail in ways that look like bugs
   in this plugin.
+- `docs/acceptance.md` — the real-host acceptance harness: how a host is certified before a scenario
+  runs, what the `agent`/`host`/`ui` drivers can prove, why a judged check needs a citation to an
+  artifact that exists, and which behaviours the deleted Playwright suite owned that still have **no**
+  automated coverage. An acceptance run is
+  `node scripts/acceptance/suite.mjs --target <ssh-alias>` (or `pnpm acceptance:suite`); it needs a
+  reachable host, never runs in CI, and the scenario files are hash-locked so an expectation change
+  shows up as a reviewable diff.
 - `docs/development.md` — workspace layout, build scripts, the Windows
   package-manager shims this repository has to work around.
 
