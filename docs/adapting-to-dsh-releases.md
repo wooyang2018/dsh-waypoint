@@ -105,8 +105,9 @@ Only two of the eight are checked, and each at a different strength:
   *silently*.
 
 Hence one manual pass after a baseline move — file panel, a remote terminal, the Forge panel, and one
-archive/unarchive round trip on a mirrored Session — rather than a green unit suite. Playwright covers
-this; CI does not.
+archive/unarchive round trip on a mirrored Session — rather than a green unit suite. The real-host
+acceptance harness (`scripts/acceptance/`, see [acceptance.md](acceptance.md)) is the layer meant to
+own this; until its `ui` scenarios land, part of that pass is still manual, and CI covers none of it.
 
 ## 4. Leave the peer range alone until the line is the baseline
 
@@ -154,7 +155,7 @@ an unpushed target is the signal to continue. Four places carry an exact version
 Three tests assert a version and must change with it: `installer.test.ts` (parsed default),
 `provisioner.test.ts` (`FALLBACK_REMOTE_DSH_VERSION`), `peer-range.test.ts` (the supported tuple, when
 the minor line moves). `errors.test.ts`, `progress-needles.test.ts`, `host-discovery.test.ts`,
-`remote-forward.e2e.ts` and `dsh-fixture.ts` only need to stay coherent.
+`remote-forward.e2e.ts` and `scripts/acceptance/drivers/host.mjs` only need to stay coherent.
 
 ```sh
 pnpm -r build && pnpm -r typecheck && pnpm -r test && node scripts/release/release-plugin.mjs
@@ -166,8 +167,9 @@ Each compatibility failure names what moved:
   the call site; do not widen the type or add a cast.
 - **A client bundle test fails.** `client-bundle.test.ts` pins the registration face the stock UI calls:
   the `settings.section` id, locale, order, and the `api.state` it injects.
-- **A Playwright case fails.** Run `DSH_WAYPOINT_E2E_DSH_VERSION=<new-version> pnpm test:e2e` locally;
-  it is not in CI and defaults to the newest tested release.
+- **An acceptance scenario fails.** Run `node scripts/acceptance/run.mjs --target <ssh-alias>` against a
+  host you control; the harness is local-only, like the suite it replaced. A `environment-invalid`
+  verdict (exit 2) means the host, not the release, is the problem — read its `problems` list first.
 - **Remote approvals stop reaching the local UI.** `cordis.patch.yml` keeps `dsh-api-remotes` enabled and
   the approval bridge registers with `{ prepend: true }` to win the `approval/request` waterfall; that
   ordering is the first suspect.

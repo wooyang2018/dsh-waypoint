@@ -491,7 +491,6 @@ then follow `docs/operations.md` for moving the host registry and cleaning up th
 | [`dsh-waypoint`](packages/local-plugin) | Provisioning, tunnel, proxy, **native session mirror**, tools, Settings |
 | [`dsh-waypoint-agent`](packages/remote-agent) | Remote host plugin for workspaces, sessions, prompts, SSE |
 | [`@dsh-waypoint/installer`](packages/installer) | Bootstrap library/CLI used by the plugin |
-| [`@dsh-waypoint/testkit`](packages/testkit) | Fake host and wire contract tests |
 
 ## License
 

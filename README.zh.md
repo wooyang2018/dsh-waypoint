@@ -375,7 +375,6 @@ dsh-remote-local-plugin`），避免同时出现两个设置分区；再按 `doc
 | [`dsh-waypoint`](packages/local-plugin) | 自动安装、隧道、proxy、**原生 Session 镜像**、工具、Settings |
 | [`dsh-waypoint-agent`](packages/remote-agent) | 远端 DSH 插件：workspace、session、prompt、SSE |
 | [`@dsh-waypoint/installer`](packages/installer) | 插件使用的 bootstrap 库/CLI |
-| [`@dsh-waypoint/testkit`](packages/testkit) | Fake host 和 wire 契约测试 |
 
 ## License
 

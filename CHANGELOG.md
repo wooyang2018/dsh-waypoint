@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Removed
+
+- **The fake-host Playwright suite and `packages/testkit` are gone; the real-host acceptance harness
+  replaces them.** The suite booted an isolated DSH Web host wired to an in-memory fake agent through a
+  fake `ssh` binary, so what it measured was the plugin's agreement with a stand-in rather than with a
+  machine a user has. `scripts/e2e-review/` exists precisely because that class of test had already
+  passed two real defects, and a second fake layer means maintaining a description of the wire contract
+  that drifts from the contract. `scripts/acceptance/` now boots the same isolated host against a
+  **real** SSH destination (`drivers/host.mjs`); `pnpm test:e2e`, `playwright.config.ts`,
+  `scripts/test/test-e2e.mjs` and the `@dsh-waypoint/testkit` package are deleted.
+
+  The cost is real and is not hidden: until the `ui` scenarios land, the behaviours that suite covered —
+  lazy session creation, draft isolation, disconnected-host refusal, restart promotion, approval
+  bridging, the remote terminal — have **no automated coverage**. `docs/acceptance.md` lists each one
+  against the scenario that will take it over.
+
+- `scripts/release/screenshots.mjs` now captures against a real host and needs `--target <ssh-alias>`:
+  a machine whose remote agent is already installed and live, plus Chrome or Edge. It cannot be
+  regenerated offline, so the four committed images stand until the next run. The guard that refuses to
+  capture unless discovery read only the run's own temporary SSH config is unchanged, for the same
+  reason: a host falling back to `~/.ssh/config` would render every alias the operator owns into a
+  published picture of one host.
 ## 1.1.4
 
 ### Added

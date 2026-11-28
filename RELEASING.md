@@ -146,12 +146,16 @@ If the Settings page changed visibly since the last release, regenerate the mark
 before tagging:
 
 ```sh
-node scripts/release/screenshots.mjs
+node scripts/release/screenshots.mjs --target <ssh-alias>
 ```
 
-It writes the four images `screenshots.json` lists. The script refuses to capture unless the fixture
-read only its own temporary SSH config — a screenshot of the host list is the one place a real host
-alias could be published by accident.
+It writes the four images `screenshots.json` lists. It boots an isolated DSH Web host wired to that
+**real** host, so the run needs a reachable machine whose remote agent is already installed and live,
+plus Chrome or Edge. Nothing on the remote is installed or reconfigured.
+
+The script refuses to capture unless discovery read only its own temporary SSH config. That host
+silently falling back to `~/.ssh/config` would render every alias the operator owns into a published
+image of a single host, and the picture would look entirely correct.
 
 ## If a published version is broken
 

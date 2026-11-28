@@ -1,11 +1,10 @@
 # Acceptance runs against a real host
 
 Everything below the top of this page is already covered by cheaper layers: unit
-tests prove the contract, `test-e2e/` proves the in-process wiring, and the
-Playwright suite proves the Host/client integration against a fake agent. What
-none of them proves is the thing a release decision actually rests on: that a
-**real** remote machine, reached over the operator's own SSH configuration, with
-a **real** agent installed by this plugin, produces the behaviour a user sees.
+tests prove the contract and `test-e2e/` proves the in-process wiring. What none of
+them proves is the thing a release decision actually rests on: that a **real**
+remote machine, reached over the operator's own SSH configuration, with a **real**
+agent installed by this plugin, produces the behaviour a user sees.
 
 This page describes the layer that answers that, and — more importantly — how it
 keeps an answer from being wrong in the expensive direction.
@@ -66,6 +65,22 @@ judged by `certify()` in [`scripts/acceptance/env.mjs`](../scripts/acceptance/en
 Reported but not blocking: a missing `systemd --user` bus (the deployment is
 `nohup`), a missing `python3` when no scenario needs a terminal, low `/tmp` space,
 and no running `dsh web` when the scenario does not require the agent.
+
+## Drivers
+
+A scenario says what to do; a driver says who is running. Three exist or are
+planned, and each proves a different half:
+
+| Driver | What it is | What it can prove |
+|---|---|---|
+| `agent` | the remote agent's own routes, called on the host | installation, identity, capability negotiation |
+| `host` | an isolated `dsh web` with this plugin installed, driven through `/api/dsh-waypoint` | the mirror, the workspace registry, the session controller — no browser needed, so it is the most deterministic |
+| `ui` | the same host plus Chromium | only what pixels show: cards, toasts, dialogs, the dev-server click |
+
+`scripts/acceptance/drivers/host.mjs` is the `host`/`ui` boot path: a throwaway
+`DSH_HOME`, the freshly packed plugin, one `Host` block in a temporary SSH config
+(so a picture of one host does not carry the operator's whole alias list), and
+`autoProvision: false` / `copyModelKey: false` so the remote is never touched.
 
 ## Scenarios
 
@@ -133,14 +148,32 @@ Two mechanisms answer it, in this order:
    printed or persisted, including by key name — `{ "token": "…" }` looks like an
    ordinary word once destructured, so the key alone is the evidence.
 
+## Migrated coverage
+
+The fake-host Playwright suite was deleted rather than kept: it could only prove
+that the plugin was satisfied by a stand-in, and `scripts/e2e-review/` had already
+found two defects that every fake had passed. Each behaviour it owned is listed
+here with the scenario that must take it over. Until the row is checked off, that
+behaviour has **no automated coverage** — which is a real cost, recorded rather
+than hidden.
+
+| Behaviour the old suite owned | Scenario that will own it | Needs |
+|---|---|---|
+| a blank Session is lazy: no remote Session until the first prompt | `session-first-prompt` | `host` |
+| two workspaces keep isolated unsent drafts | `session-draft-isolation` | `host` |
+| a disconnected host refuses `+` without a local blank | `host-disconnected` | `host` + fault injection |
+| a native blank created after a restart is promoted on its first prompt | `promotion-after-restart` | `host` + `restart()` |
+| the native model selection is forwarded on the first prompt | `model-forwarding` | `host` |
+| an approval reaches the local UI and the decision returns | `approval-bridge` | `ui` |
+| a remote terminal opens on the remote host | `terminal-remote` | `ui` + `python3` |
+| the tarball installs into a profile and registers as a bundle | `install-local` | `agent` |
+
 ## What this layer does not do yet
 
-- It runs one scenario against one host. Container/fake environments, fault
-  injection (drop the tunnel, restart the remote mid-turn, occupy a port) and the
-  desktop-GUI driver are the next slices.
-- It does not drive the UI. Every check in S1 is answered by the agent's own
-  routes; a browser-driven scenario needs the Playwright driver and, for
-  Desktop-only behaviour such as `@<path>` attachment rewriting, the Electron
-  carrier.
+- It runs one scenario against one host. Fault injection (drop the tunnel,
+  restart the remote mid-turn, occupy a port) and the desktop carrier are the
+  remaining slices.
+- The `ui` driver is the boot path only — no Chromium-driven scenario exists yet,
+  so every check so far is answered by a route rather than a pixel.
 - It cannot run in CI: it needs a reachable host and, once scenarios call a
-  model, a key. Like the Playwright suite, it is local-only by design.
+  model, a key. It is local-only by design, like the suite it replaced.

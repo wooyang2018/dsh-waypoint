@@ -65,13 +65,16 @@ It stays in the foreground until `Ctrl-C`: it owns the `dsh web` child it starte
 would keep the profile's ports and state files alive, which is the "two `dsh web` processes writing one
 `agent.json`" condition the troubleshooting section warns about.
 
-The Playwright suite (`pnpm test:e2e`) runs locally only, on macOS or Windows — no CI job runs it. It
-defaults to the DSH version in `DSH_WAYPOINT_E2E_DSH_VERSION`; see
-[test/playwright/README.md](../test/playwright/README.md). The fixture resolves the DSH CLI and a
-Chromium-family browser from the platform's standard install locations rather than hard-coding macOS
-paths, and it starts the Windows launcher by resolving what `dsh.cmd` runs (the Electron binary with
-`ELECTRON_RUN_AS_NODE` plus the CLI entry inside `app.asar`). `child_process` cannot start a `.cmd`,
-and going through a shell changes stdio, so the launcher path must not be spawned directly on Windows.
+The Playwright suite that used to live in `test/playwright` ran a real DSH Web host against a **fake**
+remote agent and a fake `ssh`, in CI's absence. It is gone. It could only prove that the plugin was
+satisfied by a stand-in — the same blind spot `scripts/e2e-review/` was written to close, and that
+harness found two defects the fakes had passed. Its job moved to [acceptance.md](acceptance.md), whose
+`host` and `ui` drivers boot the same isolated host against a **real** SSH destination.
+
+The consequence is stated plainly rather than hidden: until the `ui` scenarios land, the behaviours
+that suite covered — lazy session creation, draft isolation, disconnected-host refusal, restart
+promotion, approval bridging, the remote terminal — have **no automated coverage**. The migration list
+in `docs/acceptance.md` names each one and the scenario that will own it.
 
 ### What CI runs
 
@@ -333,7 +336,7 @@ node .e2e/ws-check.mjs 27123
 After `pnpm -r build`, run the focused checks from the repository root:
 
 ```sh
-pnpm --filter dsh-waypoint exec node --import tsx --test test/mirror-lifecycle.test.ts test/mirror-subagents.test.ts test/client-workspace-loading.test.ts
+pnpm --filter dsh-waypoint exec node --import tsx --test test/mirror-lifecycle.test.ts test/mirror-subagents.test.ts test/mirror-commands.test.ts test/remote-catalog.test.ts test/client-workspace-loading.test.ts
 ```
 
 The mirror fixture uses real Cordis contexts and scope disposal with in-memory remote services. It
@@ -438,15 +441,7 @@ This is not part of `pnpm test`: it needs a reachable host and a DSH runtime. Ru
 it after changing anything in `remote/fs.ts`, `remote/subprocess.ts`,
 `remote/sandbox.ts` or the agent's `/git` route.
 
-## Mirror regression checks
-
-After `pnpm -r build`, run the focused checks from the repository root:
-
-```sh
-pnpm --filter dsh-waypoint exec node --import tsx --test test/mirror-lifecycle.test.ts test/mirror-subagents.test.ts test/mirror-commands.test.ts test/remote-catalog.test.ts test/client-workspace-loading.test.ts
-```
-
-The mirror fixture uses real Cordis contexts and scope disposal with in-memory remote services. It covers model selection and forwarding, explicit choices matching deployment defaults, recorded-model precedence, asynchronous shutdown and subagent pruning, and native resume attempted before persisted mirror mappings finish loading. Ordinary local Agents and the remote façade remain admissible.
+### Command lifecycle and catalog checks
 
 `mirror-commands.test.ts` covers the one thing a command lifecycle needs beyond replay: `command/done`'s `sourceEventSeq` arrives in the remote numbering, and the chat command node adopts it as the event it follows, so the mirror rewrites it into its own log and drops it when the target is unknown. Its first case opens the remote log with an event the mirror does not reproduce, which makes the two numberings genuinely differ — with an identity mapping the unremapped bug would pass.
 
@@ -496,33 +491,6 @@ missed: a browser's file part carries only a receipt, so the name has to be read
 receipt names. `remote-catalog.test.ts` now submits the same shape the browser does, with no `name`.
 
 
-The client tests render the built Settings component with React's test renderer. They keep a workspace request pending while host polling rerenders the component, then exercise completion, failure, reopening the host, and creating a workspace while an older listing is pending. A request limit makes a reintroduced render loop fail instead of hanging the suite.
-
-CI runs one job, `verify`, against the current target in the workflow's `DSH_TARGET` environment value:
-
-1. `pnpm install --frozen-lockfile` — the committed lockfile must install cleanly. This is what a fresh
-   clone gets, and it is currently pinned to the same `0.2.2-rc.5` release as `DSH_TARGET`.
-2. `node scripts/dev/select_dsh_version.mjs "$DSH_TARGET"` — re-pin every installed DSH package and peer.
-   The script discovers packages through `pnpm list`, so it needs step 1's tree first.
-3. `pnpm install --no-frozen-lockfile` — resolve the re-pinned tree; deliberately outside the lockfile.
-4. Assert the resolved `@deepseek-ai/dsh-session` version equals `DSH_TARGET`, so an override that
-   silently failed does not pass the job against the wrong tree.
-5. `pnpm -r build`, then the **root** `pnpm typecheck` and `pnpm test`. The root forms are not
-   `pnpm -r`: `-r` skips the root package, which is where `scripts/`'s `checkJs` pass and the
-   `scripts/**/*.test.mjs` live (the root `pretypecheck` also runs `scripts/check/check-workspace-libs.mjs`).
-   Then the secret scan and the installable bundle.
-6. Upload both tarballs as the `dsh-waypoint-<DSH_TARGET>` artifact: the plugin bundle and the standalone
-   remote-agent bundle, kept for 30 days. The target version is in the artifact name, so a run against
-   a newer DSH release is distinguishable from the committed lockfile's tree.
-
-Bumping a DSH release means changing `DSH_TARGET` and moving the committed baseline (see
-[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)); there is no separate baseline job, and the
-artifact name follows the value automatically.
-The job installs into no DSH profile and calls no model provider. The Playwright suite is not part of
-CI: `test/playwright` defaults to DSH `0.2.2-rc.5` through `DSH_WAYPOINT_E2E_DSH_VERSION` and runs
-locally; see [test/playwright/README.md](../test/playwright/README.md). Changes to the mirror's Agent
-interface must pass CI and the Playwright suite locally.
-
 ### Compaction in a mirrored Session
 
 `compaction-replay.test.ts` covers the two defects that made a mirrored `/compact` show a command row
@@ -554,16 +522,3 @@ node --import tsx --test packages/local-plugin/test-e2e/compaction-card.e2e.ts
 would have read an appended event and passed vacuously. Both now carry `surfaceOp` and
 `sourceEventSeqs`, which is the shape the real `Session.append` accepts.
 
-### Local workspace removal regressions
-
-`workspace-removal.test.ts` covers persistent removal, restart/reconnect discovery, explicit re-add,
-in-flight snapshots/polls/stream frames, unregistered session directories, subagent placement,
-host isolation, and rejection before remote session creation. It asserts that local removal never
-cancels remote work or deletes cached Sessions. It also covers approvals arriving during or after
-removal, legacy test-hidden mappings, and explicit re-add with a new remote id at the same path.
-
-`workspace-removal-native.test.ts` runs the published DSH workspace registry and storage domain over
-an isolated in-memory backend. It exercises durable deletion, rollback of a failed delete, and a
-plugin starting during a pending delete. No primary local or remote profile is used.
-This is not part of `pnpm test`: it needs a reachable host and a DSH runtime. Run it after changing
-anything in `remote/fs.ts`, `remote/subprocess.ts`, `remote/sandbox.ts` or the agent's `/git` route.
