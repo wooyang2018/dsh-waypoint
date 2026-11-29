@@ -125,13 +125,11 @@ The job installs into no DSH profile and calls no model provider. Bumping a DSH 
 `DSH_TARGET` and moving the committed baseline (see
 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)).
 
-**CI pins Node 22.19.0; a developer machine may run something newer, and the newer runner is the more
-forgiving of the two.** Node 22 fails a test whose promise is still pending when the event loop drains
-— `Promise resolution is still pending but the event loop has already resolved` — where 24 happens to
-keep a handle alive and passes it. That is not a flake: it is a test that awaits something only an
-`unref`'d timer can settle, which no real process would. Because `pnpm -r test` stops at the first
-failing package, the packages after it are then tested by nobody, so a red CI run can hide far more
-than it names. Run the suspect file under the pinned version before trusting a local pass:
+CI and the `Release` workflow pin **Node 22.19.0**, which is worth knowing when a failure looks like
+timing: the suite runs under `--import tsx`, and on a newer local Node that loader holds a handle open
+long enough to hide a test that never really settles — one awaiting a promise only an `unref`'d timer
+can resolve passes here and fails at 22.19 with `Promise resolution is still pending but the event loop
+has already resolved`. Run the suspect file under the pinned version:
 
 ```sh
 npx node@22.19.0 --import tsx --test test/<file>.test.ts

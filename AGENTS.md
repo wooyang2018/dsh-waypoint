@@ -53,12 +53,6 @@ pnpm build
 each other through `main`/`types`, so a consumer's typecheck reads the stale bundle and reports a
 misleading "no exported member" error.
 
-**A local pass is not evidence when CI pins a different Node.** CI and the `Release` workflow run
-Node 22.19.0; this machine may run newer, and the newer test runner is the more forgiving of the two —
-a test awaiting something only an `unref`'d timer settles passes there and fails on 22. Check the
-version before believing a green run, and run the suspect file under the pinned one
-([docs/testing.md](docs/testing.md#what-ci-runs)).
-
 ## Tests
 
 Never test against the user's primary DSH profile or a production remote `~/.dsh`. Use the isolated
