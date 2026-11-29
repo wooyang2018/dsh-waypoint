@@ -16,7 +16,7 @@
  */
 
 import { nodePathPrelude } from './bootstrap.ts'
-import { minimumNodeCheckScript, minimumNodeFloor } from './node-runtime.ts'
+import { minimumNodeCheckScript, minimumNodeFloor, nvmDirSnippet } from './node-runtime.ts'
 
 /** nvm release this installer pins. */
 export const NVM_VERSION = '0.40.1'
@@ -75,25 +75,6 @@ export interface RemoteNodeStatus {
   readonly hasGit: boolean
 }
 
-/**
- * Shell snippet that resolves `$NVM_DIR` the way nvm itself does.
- *
- * nvm's own installer picks `$XDG_CONFIG_HOME/nvm` when that variable is set
- * and `$HOME/.nvm` otherwise. Guessing `$HOME/.config/nvm` whenever XDG is
- * unset would look in a directory nvm never writes to.
- */
-function nvmDirSnippet(indent: string): string {
-  return [
-    `${indent}if [ -n "\${NVM_DIR:-}" ]; then`,
-    `${indent}  :`,
-    `${indent}elif [ -n "\${XDG_CONFIG_HOME:-}" ]; then`,
-    `${indent}  NVM_DIR="$XDG_CONFIG_HOME/nvm"`,
-    `${indent}else`,
-    `${indent}  NVM_DIR="$HOME/.nvm"`,
-    `${indent}fi`,
-    `${indent}export NVM_DIR`,
-  ].join('\n')
-}
 
 /**
  * Read-only probe.
@@ -336,8 +317,7 @@ if [ ! -x "$NODE_BIN_DIR" ]; then
 fi
 
 ACTUAL_VERSION="$(PATH="$(dirname "$NODE_BIN_DIR"):$PATH" node --version 2>/dev/null | tail -n 1 || true)"
-if ! PATH="$(dirname "$NODE_BIN_DIR"):$PATH" node -e \\
-  'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>${node.major}||(a===${node.major}&&b>=${node.minor})?0:1)' 2>/dev/null; then
+if ! ${minimumNodeCheckScript('PATH="$(dirname "$NODE_BIN_DIR"):$PATH"')} 2>/dev/null; then
   echo "dsh-waypoint: installed Node.js does not satisfy v${node.major}.${node.minor}+ (got: \${ACTUAL_VERSION:-none})" >&2
   exit 7
 fi

@@ -17,7 +17,7 @@
  * @module @dsh-waypoint/installer/bootstrap
  */
 
-import { minimumNodeCheckScript, minimumNodeFloor } from './node-runtime.ts'
+import { minimumNodeCheckScript, minimumNodeFloor, nvmDirSnippet } from './node-runtime.ts'
 import type { InstallerOptions, StartMode } from './options.ts'
 
 /** Options needed by the renderer. */
@@ -184,7 +184,11 @@ login_shell_node
 # selection after it can reuse it. Without a match \`ls\` exits non-zero, and
 # pipefail would abort this script before the Node check runs.
 nvm_node_bin() {
-  ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1 || true
+  # nvm's own directory rule, not a guess: the prelude's fallback used to look only
+  # in $HOME/.nvm, so a host whose nvm lives under XDG_CONFIG_HOME was found by the
+  # installer and missed by this probe.
+${nvmDirSnippet('  ')}
+  ls -d "$NVM_DIR"/versions/node/*/bin 2>/dev/null | sort -V | tail -1 || true
 }
 
 if ! command -v node >/dev/null 2>&1; then

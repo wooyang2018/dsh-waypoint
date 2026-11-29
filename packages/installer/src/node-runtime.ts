@@ -51,12 +51,41 @@ export function nodeVersionSatisfied(version: string): boolean {
 /**
  * Shell fragment that exits 0 when the running Node.js satisfies the minimum.
  *
- * Both the bootstrap script and `doctor` embed this, so the check they enforce
- * and the check the plugin describes cannot disagree. It reads
- * `process.versions.node` rather than parsing `node --version` so a version
- * manager's wrapper output cannot confuse it.
+ * The bootstrap script and `doctor` embed this, so the check they enforce and the
+ * check the plugin describes cannot disagree. It reads `process.versions.node`
+ * rather than parsing `node --version` so a version manager's wrapper output cannot
+ * confuse it.
+ *
+ * @param envPrefix - shell words placed before the command, for the one caller that
+ *   verifies a specific nvm bin directory instead of whatever PATH resolves:
+ *   `PATH="$(dirname "$NODE_BIN_DIR"):$PATH"`.
  */
-export function minimumNodeCheckScript(): string {
+export function minimumNodeCheckScript(envPrefix = ''): string {
   const { major, minor } = minimumNodeFloor()
-  return `node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>${major}||(a===${major}&&b>=${minor})?0:1)'`
+  const prefix = envPrefix === '' ? '' : `${envPrefix} `
+  return `${prefix}node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>${major}||(a===${major}&&b>=${minor})?0:1)'`
+}
+
+/**
+ * The shell that resolves nvm's directory into `NVM_DIR`.
+ *
+ * nvm's own installer picks `$XDG_CONFIG_HOME/nvm` when that variable is set and
+ * `$HOME/.nvm` otherwise. Two copies of that rule existed — the installer's and the
+ * bootstrap prelude's fallback probe, which only ever looked in `$HOME/.nvm` — so a
+ * host whose nvm lives under XDG was found by one path and missed by the other.
+ *
+ * @param indent - leading whitespace for each emitted line.
+ * @returns the lines, without a trailing newline.
+ */
+export function nvmDirSnippet(indent: string): string {
+  return [
+    `${indent}if [ -n "\${NVM_DIR:-}" ]; then`,
+    `${indent}  :`,
+    `${indent}elif [ -n "\${XDG_CONFIG_HOME:-}" ]; then`,
+    `${indent}  NVM_DIR="$XDG_CONFIG_HOME/nvm"`,
+    `${indent}else`,
+    `${indent}  NVM_DIR="$HOME/.nvm"`,
+    `${indent}fi`,
+    `${indent}export NVM_DIR`,
+  ].join('\n')
 }

@@ -87,6 +87,25 @@ export async function installRemoteNode(
  * only detail. Anything unrecognised stays `node/install-failed` so a shell
  * accident never masquerades as a supported-platform decision.
  */
+/**
+ * The failure one exit code from the Node.js install script stands for.
+ *
+ * The script's codes, and the sentence each one came from in `node.ts`:
+ *
+ * - **3** — `uname` reports a platform or architecture with no official build;
+ * - **4** — PATH is unusable (`uname` itself is missing) *or* there is no
+ *   git/curl/wget to fetch nvm. One code, two causes: both are diagnosed from the
+ *   stderr tail the caller appends, and the message names both rather than
+ *   asserting the downloader one;
+ * - **5** — installing nvm failed (git clone or the script download);
+ * - **6** — `nvm install --lts` failed;
+ * - **7** — nvm reported no usable node path, it is not executable, or the installed
+ *   Node.js does not meet the minimum.
+ *
+ * 5 and 6 keep the generic `node/install-failed`: the operator action is the same
+ * (a working network, or install Node.js by hand), where 3, 4 and 7 each name a
+ * different fix.
+ */
 function nodeFailureFrom(error: unknown, stderr: string): NodeProvisionError {
   const code = (error as { result?: { code?: number } } | null)?.result?.code
   const tail = stderr
@@ -106,7 +125,7 @@ function nodeFailureFrom(error: unknown, stderr: string): NodeProvisionError {
     case 4:
       return new NodeProvisionError(
         'node/no-downloader',
-        `the remote has no git, curl, or wget to fetch nvm${detail === undefined ? '' : `: ${detail}`}`,
+        `the remote has no usable PATH or no git, curl, or wget to fetch nvm${detail === undefined ? '' : `: ${detail}`}`,
         { cause: error },
       )
     case 7:
