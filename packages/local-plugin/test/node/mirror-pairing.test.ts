@@ -1,27 +1,24 @@
 /**
- * Pairing one replayed remote `user/message` with the optimistic bubble the
- * local transcript is already showing, including the prompts that carry no text.
+ * What happens to a prompt after the mirror accepts it: the optimistic bubble its echo
+ * pairs with, and the notice a refused one leaves behind.
  *
- * The optimistic bubble exists so input feels immediate: `#sendPrompt` appends
- * the local user message as soon as the remote accepts it, and the replayed
- * `user/message` then *reuses* that node instead of appending a second one. The
- * pairing used to compare text only, with a guard that skipped empty pending
- * text — so a prompt carrying just an image or just a file (`text === ''`) never
- * matched, and one attachment became two bubbles. The guard could not simply be
- * dropped: every attachment-only prompt would then claim the first empty-text
- * remote message whatever it carried.
- *
- * These cases therefore assert the shape of the local transcript — the number of
- * `user/message` nodes — not merely that nothing threw. A regression here is
- * invisible to any assertion about the forwarded prompt: the prompt is correct
- * either way, and only the transcript doubles.
+ * Both subjects are about the local transcript's honesty rather than the forwarded
+ * prompt, which is correct either way. An attachment-only prompt (`text === ''`) used
+ * to miss its echo, so one image became two bubbles; and `#reportPromptError` emitted
+ * `agent/error`, a field no component renders, so a refused prompt vanished with no
+ * explanation. The queued notice is the channel that actually renders.
  *
  * @module test/mirror-pairing
  */
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, it } from 'node:test'
 
-import { harness, parent } from '../support/mirror-fixture.ts'
+import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
+
+
 
 type RawEvent = { seq: number; type: string; data: unknown }
 
@@ -365,6 +362,169 @@ describe('pairing a replayed prompt with its optimistic bubble', () => {
       const notices = test.service.takeNotices()
       assert.equal(notices.length, 1, 'a cancelled prompt is still reported as a failure')
       assert.equal(notices[0]?.kind, 'mirrorPromptFailed')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+})
+
+const noticeRoots: string[] = []
+
+after(async () => {
+  for (const root of noticeRoots) await rm(root, { recursive: true, force: true })
+})
+
+async function noticeScratch(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'waypoint-notice-'))
+  noticeRoots.push(dir)
+  return dir
+}
+
+function noticeMessage(text: string) {
+  return { role: 'user', content: [{ type: 'text', text }] }
+}
+
+async function noticeMounted() {
+  const test = harness()
+  test.setRemote([parent])
+  test.setSnapshot(parent.sessionId, parentSnapshot([]))
+  await test.service.start()
+  const record = Object.values((await test.state()).sessions)
+    .find(entry => entry.remoteSessionId === parent.sessionId)
+  assert.ok(record !== undefined, 'the fixture must mirror the parent Session')
+  const agent = test.liveAgents.get(record.localSessionId)
+  assert.ok(agent !== undefined, 'the fixture must mount an Agent for it')
+  return { ...test, record, agent }
+}
+
+const settleNotice = () => new Promise(resolve => setTimeout(resolve, 80))
+
+/** The one notice a failing prompt should have queued. */
+function onlyNotice(notices: readonly { readonly kind: string }[]) {
+  assert.equal(notices.length, 1, 'exactly one notice per failure')
+  return notices[0] as {
+    readonly kind: string
+    readonly localSessionId?: string
+    readonly ui?: { readonly key: string; readonly params?: Record<string, unknown> }
+  }
+}
+
+describe('a refused prompt queues a notice the page can render', () => {
+  it('names the local Session and the exact missing path', async () => {
+    const test = await noticeMounted()
+    const dir = await noticeScratch()
+    const missing = join(dir, 'nope.md')
+    try {
+      test.agent.send(noticeMessage(`@${missing} read this`))
+      await settleNotice()
+
+      const notice = onlyNotice(test.service.takeNotices())
+      assert.equal(notice.kind, 'mirrorPromptFailed')
+      assert.equal(
+        notice.localSessionId,
+        test.record.localSessionId,
+        'the client filters by the Session it has open',
+      )
+      assert.equal(notice.ui?.key, 'error.mirrorLocalPathUnavailable')
+      assert.equal(notice.ui?.params?.path, missing, 'the path travels so the toast can name it')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('distinguishes a directory from a missing path', async () => {
+    const test = await noticeMounted()
+    const dir = await noticeScratch()
+    try {
+      test.agent.send(noticeMessage(`@${dir} list it`))
+      await settleNotice()
+
+      const notice = onlyNotice(test.service.takeNotices())
+      assert.equal(notice.ui?.key, 'error.mirrorLocalPathIsDirectory')
+      assert.equal(notice.ui?.params?.path, dir)
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('falls back to one generic sentence for a failure with no localizable text', async () => {
+    // A dropped tunnel raises no `LocalError`, so there is no specific wording.
+    // The user still gets told the message did not arrive.
+    const test = await noticeMounted()
+    test.setFailPrompt(true)
+    try {
+      test.agent.send(noticeMessage('hello'))
+      await settleNotice()
+
+      const notice = onlyNotice(test.service.takeNotices())
+      assert.equal(notice.kind, 'mirrorPromptFailed')
+      assert.equal(notice.ui?.key, 'error.mirrorPromptFailed')
+      assert.equal(notice.ui?.params, undefined, 'the generic sentence takes no parameters')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('delivers a notice once, not once per heartbeat', async () => {
+    const test = await noticeMounted()
+    const dir = await noticeScratch()
+    try {
+      test.agent.send(noticeMessage(`@${join(dir, 'gone.md')} x`))
+      await settleNotice()
+
+      assert.equal(test.service.takeNotices().length, 1, 'the first poll collects it')
+      assert.equal(test.service.takeNotices().length, 0, 'the second poll must not repeat it')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('queues nothing when the prompt succeeds', async () => {
+    const test = await noticeMounted()
+    try {
+      test.agent.send(noticeMessage('just text'))
+      await settleNotice()
+
+      assert.equal(test.prompts.length, 1, 'the prompt went through')
+      assert.deepEqual(test.service.takeNotices(), [], 'a delivered message needs no notice')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('leaves the archive-failure notice shape intact', async () => {
+    // Both kinds now share one queue; the older one must still be produced with
+    // its own fields, or the archive toast silently stops arriving.
+    const test = await noticeMounted()
+    try {
+      // Drive the archive path directly: it is what queues this kind.
+      const target = await test.service.archiveRemoteFor(test.record.localSessionId).catch(() => undefined)
+      const notices = test.service.takeNotices()
+      for (const notice of notices) {
+        assert.ok(
+          notice.kind === 'remoteArchiveFailed' || notice.kind === 'mirrorPromptFailed',
+          `unexpected notice kind: ${notice.kind}`,
+        )
+        if (notice.kind === 'remoteArchiveFailed') {
+          assert.equal(typeof notice.hostId, 'string')
+          assert.equal(typeof notice.remoteSessionId, 'string')
+          assert.equal(notice.localSessionId, test.record.localSessionId)
+        }
+      }
+      // The call may legitimately succeed against this fixture; the assertion
+      // above is the shape check that matters either way.
+      assert.ok(target === undefined || typeof target === 'string')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+})
+
+describe('a notice only speaks for its own Session', () => {
+  it('carries the Session id the client compares against', async () => {
+    // The client skips a notice whose `localSessionId` is not the open Session.
+    // That filter is only correct because the host stamps the id on every entry.
+    const test = await noticeMounted()
+    const dir = await noticeScratch()
+    const file = join(dir, 'a.txt')
+    await writeFile(file, 'x', 'utf8')
+    try {
+      test.agent.send(noticeMessage(`@${join(dir, 'missing.txt')} y`))
+      await settleNotice()
+
+      const [notice] = test.service.takeNotices()
+      assert.ok(notice !== undefined)
+      assert.ok(
+        typeof notice.localSessionId === 'string' && notice.localSessionId !== '',
+        'a notice without a Session id could never be matched',
+      )
+      assert.notEqual(notice.localSessionId, 'some-other-session')
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 })

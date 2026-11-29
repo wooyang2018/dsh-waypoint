@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { apply } from '../../src/index.ts'
-import { harness, parent, child, parentSnapshot, descriptorSnapshot } from '../support/mirror-fixture.ts'
+import { harness, parent, child, grandchild, parentSnapshot, descriptorSnapshot } from '../support/mirror-fixture.ts'
+import { abandonedTurnEnd } from '../../src/mirror/recovery.ts'
 
 async function mounted(children = false) {
   const test = harness()
@@ -207,3 +208,184 @@ describe('mirror Agent integration', () => {
     }
   })
 })
+
+describe('abandonedTurnEnd', () => {
+  it('does not close a prompt that has not opened a turn yet', () => {
+    assert.equal(abandonedTurnEnd(undefined, 7), undefined)
+    assert.equal(abandonedTurnEnd({}, 7), undefined)
+    assert.equal(abandonedTurnEnd({ openTurnStartSeq: 'not-a-seq' }, 7), undefined)
+  })
+
+  it('closes the open local turn as disposed', () => {
+    assert.deepEqual(abandonedTurnEnd({ openTurnStartSeq: 12 }, 7), {
+      turn: 7,
+      reason: { kind: 'aborted', reason: { kind: 'disposed' } },
+    })
+  })
+})
+
+
+describe('mirror record pruning', () => {
+  it('drops a record whose local Session is gone and whose remote is gone', async () => {
+    const test = harness()
+    const second = { ...parent, sessionId: 'session-parent-2' }
+    test.setRemote([parent, second])
+    test.setSnapshot(parent.sessionId, parentSnapshot([]))
+    test.setSnapshot(second.sessionId, parentSnapshot([]))
+    await test.service.start()
+    await test.service.sync()
+    try {
+      const before = Object.values((await test.state()).sessions)
+      assert.equal(before.length, 2, 'both mirrored sessions must register')
+      const doomed = before.find(entry => entry.remoteSessionId === second.sessionId)
+      assert.ok(doomed !== undefined)
+
+      // The record becomes permanently detached only when the local Session is
+      // gone AND the remote no longer reports it; a remote that still lists the
+      // Session is legitimately re-mirrored on the next sync.
+      test.sessions.delete(doomed.localSessionId)
+      test.setRemote([parent])
+      await test.service.sync()
+
+      const after = Object.values((await test.state()).sessions)
+      assert.equal(after.length, 1, 'the permanently detached record must be dropped')
+      assert.equal(
+        after[0]?.remoteSessionId,
+        parent.sessionId,
+        'the surviving Session must keep its record',
+      )
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('keeps a record whose local Session still exists', async () => {
+    const test = harness()
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, parentSnapshot([]))
+    await test.service.start()
+    await test.service.sync()
+    try {
+      const before = Object.values((await test.state()).sessions)
+      assert.equal(before.length, 1)
+
+      await test.service.sync()
+      const after = Object.values((await test.state()).sessions)
+      assert.equal(after.length, 1, 'a live Session must keep its mirror record across syncs')
+      assert.equal(after[0]?.localSessionId, before[0]?.localSessionId)
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+})
+
+describe('mirror lookup', () => {
+  it('resolves a mirrored Session and rejects an unknown one', async () => {
+    const test = harness()
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, parentSnapshot([]))
+    await test.service.start()
+    await test.service.sync()
+    try {
+      const record = Object.values((await test.state()).sessions)[0]
+      assert.ok(record !== undefined)
+
+      const target = test.service.mirrorFor(record.localSessionId)
+      assert.ok(target !== undefined, 'a registered Session must resolve')
+      assert.equal(target.remoteSessionId, parent.sessionId)
+      assert.equal(test.service.mirrorFor('session-not-a-mirror'), undefined)
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+})
+
+
+describe('mirror subagent sessions', () => {
+  it('mirrors remote subagent children under their local parent, including nested children', async () => {
+    const test = harness()
+    test.setRemote([parent, child, grandchild])
+    test.setSnapshot('session-parent', parentSnapshot(['child-1']))
+    test.setSnapshot('child-1', descriptorSnapshot())
+    test.setSnapshot('child-1-1', descriptorSnapshot())
+
+    try {
+      await test.service.sync()
+      const state = await test.state()
+      const records = Object.values(state.sessions)
+      const parentRecord = records.find(record => record.remoteSessionId === 'session-parent')
+      const childRecord = records.find(record => record.remoteSessionId === 'child-1')
+      const grandchildRecord = records.find(record => record.remoteSessionId === 'child-1-1')
+
+      assert.ok(parentRecord !== undefined)
+      assert.ok(childRecord !== undefined)
+      assert.ok(grandchildRecord !== undefined)
+      assert.equal(childRecord.parentSessionId, parentRecord.localSessionId)
+      assert.equal(grandchildRecord.parentSessionId, childRecord.localSessionId)
+
+      const mirroredChild = test.sessions.get('child-1')
+      assert.ok(mirroredChild !== undefined)
+      assert.equal(mirroredChild.header.origin, 'subagent')
+      assert.equal(mirroredChild.header.parentSession, parentRecord.localSessionId)
+      assert.equal(mirroredChild.header.cwd, parentRecord.anchor)
+      assert.ok(mirroredChild.snapshotEvents().some(event => event.type === 'subagent/descriptor'))
+
+      assert.ok(test.attached.includes(parentRecord.localSessionId), 'parent attaches to the workspace row')
+      assert.equal(test.attached.includes('child-1'), false, 'child is not a workspace row')
+
+      const created = test.sessions.size
+      await test.service.sync()
+      assert.equal(test.sessions.size, created, 'second sync reuses every mirror session')
+      assert.equal(Object.keys((await test.state()).sessions).length, records.length)
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('prunes only children the remote no longer reports', async () => {
+    const test = harness()
+    test.setRemote([parent, child])
+    test.setSnapshot('session-parent', parentSnapshot(['child-1']))
+    test.setSnapshot('child-1', descriptorSnapshot())
+
+    try {
+      await test.service.sync()
+      assert.ok(test.sessions.has('child-1'))
+
+      test.setRemote([parent])
+      await test.service.sync()
+      const records = Object.values((await test.state()).sessions)
+      assert.equal(records.some(record => record.remoteSessionId === 'child-1'), false)
+      assert.ok(test.archived.includes('child-1'))
+      // The parent mirror itself is never pruned by the subagent cleanup.
+      assert.ok(records.some(record => record.remoteSessionId === 'session-parent'))
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('leaves a child unmirrored when its window lost the descriptor', async () => {
+    const test = harness()
+    test.setRemote([parent, child])
+    test.setSnapshot('session-parent', parentSnapshot(['child-1']))
+    test.setSnapshot('child-1', {
+      cursor: 3_000,
+      live: true,
+      truncated: true,
+      events: [
+        { seq: 2_500, type: 'turn/start', data: { turn: 9 } },
+        { seq: 2_501, type: 'user/message', data: { id: 'u9', role: 'user', content: [] } },
+      ],
+    })
+
+    try {
+      await test.service.sync()
+      assert.equal(test.sessions.has('child-1'), false)
+      assert.ok(test.warnings.some(line => line.includes('has no descriptor')))
+      assert.equal(
+        Object.values((await test.state()).sessions).some(record => record.remoteSessionId === 'child-1'),
+        false,
+      )
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
+
