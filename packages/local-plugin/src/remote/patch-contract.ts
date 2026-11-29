@@ -43,10 +43,14 @@ export const REQUIRED_WORKSPACE_FILE_METHODS = [
 export const ADDED_WORKSPACE_FILE_METHODS = ['search'] as const
 
 /**
- * The `subprocess` methods the Forge panel's Git routing replaces.
+ * The `subprocess` methods the Forge panel's Git routing depends on.
  *
- * The panel runs every Git query through `resolveExecutable` + `spawn`; both must
- * exist for `installRemoteSubprocess` to interpose at all.
+ * The panel resolves an executable and then spawns it, so both must exist for
+ * `installRemoteSubprocess` to interpose at all — but only `spawn` is replaced.
+ * `resolveExecutable` keeps answering about this machine's wrapper script, and the
+ * adapter's `spawn` is what decides whether the resolved program is `git` before
+ * routing it to the host, which is why the earlier note that this list "is what
+ * gets replaced" was wrong: a REQUIRED list names what must be there.
  */
 export const REQUIRED_SUBPROCESS_METHODS = ['resolveExecutable', 'spawn'] as const
 

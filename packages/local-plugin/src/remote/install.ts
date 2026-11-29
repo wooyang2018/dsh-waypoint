@@ -72,3 +72,33 @@ export function replaceMethods(
     }
   }
 }
+
+/**
+ * Install a method the service does not have, and remove it again on uninstall.
+ *
+ * `replaceMethods` refuses a missing name on purpose: patching a method the load
+ * never had produces an adapter that never runs. Adding one is the other case —
+ * an adapter that supplies a method a Host build predates — and it needs the same
+ * descriptor-first capture so a later installer's work is not clobbered.
+ *
+ * @param target - the live service instance.
+ * @param name - method to add.
+ * @param implementation - the implementation.
+ * @returns a restorer that is safe to call more than once.
+ */
+export function addMethod(target: object, name: string, implementation: unknown): () => void {
+  const bag = target as Record<string, unknown>
+  const descriptor = Object.getOwnPropertyDescriptor(target, name)
+  bag[name] = implementation
+  let restored = false
+  return () => {
+    if (restored) return
+    restored = true
+    if (bag[name] !== implementation) return
+    if (descriptor === undefined) {
+      Reflect.deleteProperty(target, name)
+      return
+    }
+    Object.defineProperty(target, name, descriptor)
+  }
+}

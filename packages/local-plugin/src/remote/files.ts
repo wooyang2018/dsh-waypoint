@@ -55,6 +55,7 @@ import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type { RemoteMirrorService } from '../mirror/service.ts'
 import { resolveRemoteFileTarget, type RemoteFileTarget } from './remote-path.ts'
+import { addMethod, replaceMethods } from './install.ts'
 
 /**
  * Install the adapter over the host's workspace-files service.
@@ -76,10 +77,9 @@ export function installRemoteWorkspaceFiles(
   const originalList = service.list.bind(service)
   const originalChanges = service.changes.bind(service)
   const originalSearch = typeof service.search === 'function' ? service.search.bind(service) : undefined
-  /** Names this installer replaced, so the restorer touches nothing else. */
-  const replaced: string[] = []
-
-  service.read = async (scope, path, range, signal) => {
+  // Each implementation is typed from the service contract, which is what keeps
+  // the parameter shapes after the assignment is replaced by a local.
+  const read: WorkspaceFilesLike['read'] = async (scope, path, range, signal) => {
     const target = targetOf(mirrors, scope.workspaceRoot, path)
     if (target === undefined) return originalRead(scope, path, range, signal)
     const result = await agentFor(hosts, target.hostId, 'file.read').fileRead(
@@ -91,7 +91,7 @@ export function installRemoteWorkspaceFiles(
     return { ...result, absolutePath: target.localPath }
   }
 
-  service.readBytes = async (scope, path, options, signal) => {
+  const readBytes: WorkspaceFilesLike['readBytes'] = async (scope, path, options, signal) => {
     const target = targetOf(mirrors, scope.workspaceRoot, path)
     if (target === undefined) return originalReadBytes(scope, path, options, signal)
     const result = await agentFor(hosts, target.hostId, 'file.bytes').fileBytes(
@@ -103,21 +103,21 @@ export function installRemoteWorkspaceFiles(
     return { ...result, absolutePath: target.localPath, data: Buffer.from(result.data, 'base64') }
   }
 
-  service.stat = async (scope, path, signal) => {
+  const stat: WorkspaceFilesLike['stat'] = async (scope, path, signal) => {
     const target = targetOf(mirrors, scope.workspaceRoot, path)
     if (target === undefined) return originalStat(scope, path, signal)
     const result = await agentFor(hosts, target.hostId, 'file.stat').fileStat(target.remotePath, signal)
     return { ...result, absolutePath: target.localPath }
   }
 
-  service.list = async (scope, path, signal) => {
+  const list: WorkspaceFilesLike['list'] = async (scope, path, signal) => {
     const target = targetOf(mirrors, scope.workspaceRoot, path)
     if (target === undefined) return originalList(scope, path, signal)
     const result = await agentFor(hosts, target.hostId, 'file.list').fileList(target.remotePath, signal)
     return { ...result, path: target.relativePath, entries: result.entries.slice(0, 2_000) }
   }
 
-  service.changes = (scope, path, signal) => {
+  const changes: WorkspaceFilesLike['changes'] = (scope, path, signal) => {
     const target = targetOf(mirrors, scope.workspaceRoot, path)
     if (target === undefined) return originalChanges(scope, path, signal)
     return watchAgent(agentFor(hosts, target.hostId, 'file.watch'), target, signal)
@@ -131,7 +131,7 @@ export function installRemoteWorkspaceFiles(
   // The agent receives an absolute root rather than a Session identity: it holds
   // no mirror state, and a request carrying only a query would let it search
   // whatever directory it happened to default to.
-  service.search = async (scope, request, signal) => {
+  const search: NonNullable<WorkspaceFilesLike['search']> = async (scope, request, signal) => {
     const target = targetOf(mirrors, scope.workspaceRoot, '')
     if (target === undefined) {
       // A local workspace keeps the stock behaviour when the service offers one;
@@ -146,32 +146,17 @@ export function installRemoteWorkspaceFiles(
     )
   }
 
-  const installed: Record<string, unknown> = {
-    read: service.read,
-    readBytes: service.readBytes,
-    stat: service.stat,
-    list: service.list,
-    changes: service.changes,
-    search: service.search,
-  }
-  for (const name of Object.keys(installed)) replaced.push(name)
-
-  let restored = false
+  const restore = replaceMethods(service as unknown as object, { read, readBytes, stat, list, changes })
+  // `search` is the one method this adapter may have to ADD: a Host build that
+  // predates it has no slot to replace, and answering mirrored searches with the
+  // local anchor would report "no results" forever. `replaceMethods` refuses a
+  // missing name by design, so the addition has its own tracked restorer.
+  const restoreSearch = service.search === undefined
+    ? addMethod(service as unknown as object, 'search', search)
+    : replaceMethods(service as unknown as object, { search })
   return () => {
-    if (restored) return
-    restored = true
-    const target = service as unknown as Record<string, unknown>
-    for (const name of replaced) {
-      // Only undo our own replacement: a second installer (or a later DSH
-      // adapter) may have taken the slot since, and clobbering that would turn
-      // a clean shutdown into another plugin's broken state.
-      if (target[name] !== installed[name]) continue
-      // `delete` restores prototype lookup exactly as it was. An own property
-      // that existed before installation is not restorable from here because
-      // the installer replaced it in place; deleting is still the closest
-      // honest state, and it is what the stock shape (prototype method) is.
-      delete target[name]
-    }
+    restore()
+    restoreSearch()
   }
 }
 
