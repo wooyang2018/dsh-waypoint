@@ -125,9 +125,18 @@ Test files are kebab-case: `alias-groups.test.ts`, not `alias_groups.test.ts`. F
 same rule (`mirror-fixture.ts`). Follow kebab for anything new; rename an old file while you are
 already editing it, rather than in a sweep.
 
-`test/` is **not** covered by `pnpm typecheck`. Adding it pulls `src/client` in through the fixtures
-and fails on DOM types a Node runner genuinely does not have. `test-e2e/` has its own
-`tsconfig.test-e2e.json` and is covered — put a case there when you want type safety.
+`test/` is covered by `pnpm typecheck`, in two projects. `tsconfig.test.json` checks every file in
+`test/` — the six shared fixtures included — under the base (Node) libraries, which is why a double
+whose shape drifts from its service fails the build. `tsconfig.test.dom.json` extends the *client*
+config and checks the six tests whose import closure reaches `src/client`'s DOM layer
+(`link-forwarding`, `workspace-delete-copy`, `mirror-command-refusals`, `i18n`, `client-routing`,
+`model-catalog-merge`). All six are excluded from the Node project: that is what makes a new test
+which touches client code fail there on a DOM name, and the signal to move it into the DOM project
+rather than give the Node project a DOM library.
+
+Both configs carry an `exclude` list of files that are not yet checked — three client-facing tests
+today. It is a marker of remaining work, not a permanent carve-out: it may only shrink. `test-e2e/`
+has its own `tsconfig.test-e2e.json` for assertions that need real types.
 
 Keep test workspaces (and their sessions) out of the sidebar with the test-only manifest at
 `$DSH_HOME/waypoint/test-visibility.json`. Hide them rather than deleting them, so the data stays
