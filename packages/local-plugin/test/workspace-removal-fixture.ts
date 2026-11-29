@@ -150,6 +150,7 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
    * restart. A request-only fake cannot express either.
    */
   type FakeQuestionFrame =
+    | { readonly type: 'ready' }
     | { readonly type: 'request'; readonly request: RemoteQuestionRequest }
     | { readonly type: 'expired'; readonly id: string; readonly reason: string }
     | { readonly type: 'snapshot'; readonly pending: readonly string[] }
@@ -179,6 +180,8 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
   let failUnarchive: Error | undefined
   /** When set, a remote archive fails so the fail-open path is observable. */
   let failArchive: Error | undefined
+  /** When set, every question stream this host opens fails with this message. */
+  let questionStreamFailure: string | undefined
   async function* follow(signal: AbortSignal, event?: unknown) {
     effects.starts++
     const aborted = deferred<void>()
@@ -210,6 +213,11 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
     },
     async answerApproval(hostId: string, requestId: string, outcome: string) { answers.push({ hostId, requestId, outcome }) },
     followQuestions: async function* (hostId: string, signal: AbortSignal) {
+      // The real agent opens the stream with `ready` before replaying anything, and
+      // the mirror treats that first frame as proof the stream opened. Failing here
+      // is how a case models an agent that cannot speak this route at all.
+      if (questionStreamFailure !== undefined) throw new Error(questionStreamFailure)
+      yield { type: 'ready' as const }
       const aborted = deferred<undefined>()
       signal.addEventListener('abort', () => aborted.resolve(undefined), { once: true })
       while (!signal.aborted) {
@@ -267,6 +275,11 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
     setFailUnarchive(error: Error | undefined) { failUnarchive = error },
     /** Make the next remote archive reject with this error. */
     setFailArchive(error: Error | undefined) { failArchive = error },
+    /**
+     * Make every question stream this host opens fail, as an agent that cannot speak
+     * the route would. `undefined` restores a working stream.
+     */
+    failQuestionStream(message: string | undefined) { questionStreamFailure = message },
     /**
      * Make one remote Session's snapshot reject.
      *

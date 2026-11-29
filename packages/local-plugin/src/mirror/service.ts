@@ -4463,6 +4463,9 @@ export class RemoteMirrorService {
     void (async () => {
       try {
         for await (const frame of this.#hosts.followQuestions(host.id, controller.signal)) {
+          // Any frame proves the stream opened, so a failure that was being reported
+          // is over and a later one of the same shape is news again.
+          this.#questionStreamWarnings.delete(host.id)
           if (frame.type === 'request') void this.#handleQuestion(host.id, frame.request)
           // A closed window arrives while the local card is still showing. Abort
           // that card's wait so it disappears with its own explanation instead of
@@ -4474,13 +4477,32 @@ export class RemoteMirrorService {
         }
       } catch (error) {
         if (!controller.signal.aborted) {
-          this.#ctx.logger.warn('dsh-waypoint: question stream %s failed: %s', host.id, String(error))
+          // A stream that keeps failing re-opens on every sync pass, so the same
+          // failure would otherwise be logged at that cadence. One line per
+          // distinct message per host is enough to make it visible; a stream that
+          // opens again clears it (any frame below does), so a new failure type
+          // reports itself.
+          const message = String(error)
+          if (this.#questionStreamWarnings.get(host.id) === message) {
+            this.#ctx.logger.debug('dsh-waypoint: question stream %s still failing: %s', host.id, message)
+          } else {
+            this.#questionStreamWarnings.set(host.id, message)
+            this.#ctx.logger.warn('dsh-waypoint: question stream %s failed: %s', host.id, message)
+          }
         }
       } finally {
         this.#questionStreams.delete(host.id)
       }
     })()
   }
+
+  /**
+   * The failure each host's question stream last reported.
+   *
+   * Only the message that was logged lives here, so a repeating failure stays at
+   * debug level until the stream delivers a frame or reports something else.
+   */
+  readonly #questionStreamWarnings = new Map<string, string>()
 
   /**
    * Dispatch one remote question at most once.
