@@ -387,21 +387,9 @@ WAIT_FOR_STATE=${options.start === 'none' ? 0 : 1}
 export DSH_HOME
 ${nodePathPrelude()}
 
-mkdir -p "$DSH_HOME/waypoint-agent"
-echo "dsh-waypoint: preparing remote install"
-# The provider overlay is carried as base64 so no byte of a provider display
-# name, header value or model description can be read as shell syntax. An empty
-# value removes a previously written overlay, which is what switching a host
-# back to direct mode has to do.
-MODEL_ROUTES_B64=${options.modelRoutes === undefined ? "''" : shellLiteral(Buffer.from(options.modelRoutes, 'utf8').toString('base64'))}
-if [ -n "$MODEL_ROUTES_B64" ]; then
-  printf '%s' "$MODEL_ROUTES_B64" | base64 -d > "$MODEL_ROUTES_FILE"
-  chmod 600 "$MODEL_ROUTES_FILE"
-  echo "dsh-waypoint: wrote provider overlay"
-else
-  rm -f "$MODEL_ROUTES_FILE"
-fi
-if [ -z "$PROXY_URL" ]; then
+# Defined here rather than at its use site so find_login_shell (from the prelude
+# above) is in scope, and so the main line of the script reads as steps.
+discover_proxy_url() {
   # Reuse a proxy already configured by the account's actual login shell. The
   # shell itself comes from the prelude's single resolver, not from a second copy
   # of the fallback chain.
@@ -435,6 +423,24 @@ if [ -z "$PROXY_URL" ]; then
     PROXY_ENV="$(read_proxy_env -i)"
     PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
   fi
+}
+
+mkdir -p "$DSH_HOME/waypoint-agent"
+echo "dsh-waypoint: preparing remote install"
+# The provider overlay is carried as base64 so no byte of a provider display
+# name, header value or model description can be read as shell syntax. An empty
+# value removes a previously written overlay, which is what switching a host
+# back to direct mode has to do.
+MODEL_ROUTES_B64=${options.modelRoutes === undefined ? "''" : shellLiteral(Buffer.from(options.modelRoutes, 'utf8').toString('base64'))}
+if [ -n "$MODEL_ROUTES_B64" ]; then
+  printf '%s' "$MODEL_ROUTES_B64" | base64 -d > "$MODEL_ROUTES_FILE"
+  chmod 600 "$MODEL_ROUTES_FILE"
+  echo "dsh-waypoint: wrote provider overlay"
+else
+  rm -f "$MODEL_ROUTES_FILE"
+fi
+if [ -z "$PROXY_URL" ]; then
+  discover_proxy_url
 fi
 if [ -n "$PROXY_URL" ]; then
   export HTTP_PROXY="$PROXY_URL" http_proxy="$PROXY_URL"
@@ -541,6 +547,12 @@ echo "dsh-waypoint: dsh command is $DSH_BIN"
 echo "dsh-waypoint: to run dsh in your own shell: export PATH=\\"$DSH_PREFIX/bin:\\$PATH\\""
 
 PROFILE_DIR="$DSH_HOME/profiles/$PROFILE"
+# Remove a profile entry an earlier remote agent left behind. The backup and the
+# lockfile rename are part of it: pnpm re-resolves from a state that no longer
+# names a package that is not installed. Any failure other than "nothing to
+# migrate" is fatal, because installing beside a stale entry is how two agents
+# end up registered.
+migrate_legacy_profile() {
 LEGACY_CHANGED=0
 if [ -f "$PROFILE_DIR/package.json" ]; then
   if node - "$PROFILE_DIR/package.json" <<'DSH_WAYPOINT_MIGRATE'
@@ -588,6 +600,9 @@ if [ "$LEGACY_CHANGED" -eq 1 ]; then
   fi
   echo "dsh-waypoint: removed the legacy remote-agent profile entry"
 fi
+}
+
+migrate_legacy_profile
 
 echo "dsh-waypoint: adding plugin to profile $PROFILE"
 # A pnpm that answered during resolution must still answer here, because the
