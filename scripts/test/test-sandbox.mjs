@@ -24,6 +24,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { stageDevTarball } from '../lib/dev-install.mjs'
 import { pnpmInvocation } from '../lib/package-manager.mjs'
+import { dshInvocation } from '../lib/dsh-runtime.mjs'
 import { repoRoot } from '../lib/paths.mjs'
 import { parseTarballPath } from '../lib/tarball-path.mjs'
 
@@ -79,27 +80,7 @@ function assertIsolated(home) {
  * @returns {{ command: string, prefixArgs: string[] }}
  */
 function resolveDshInvocation() {
-  /** An explicit `DSH_BIN` may be either a launcher or a packaged binary. */
-  const configured = process.env.DSH_BIN
-  if (typeof configured === 'string' && configured !== '' && existsSync(configured)) {
-    return { command: configured, prefixArgs: [] }
-  }
-  const appCli = process.platform === 'darwin'
-    ? '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-    : undefined
-  if (appCli !== undefined && existsSync(appCli)) return { command: appCli, prefixArgs: [] }
-
-  // The Windows packaging keeps the CLI inside `app.asar`, so its entry path is
-  // not a real directory entry: `existsSync` reports false while Electron still
-  // resolves it. Probe the launcher only, and let the CLI report its own
-  // version — that is what distinguishes a usable pair from a guess.
-  const appRoot = process.env.DSH_APP_ROOT ?? 'D:\\deepseek-harness'
-  const exe = join(appRoot, 'DeepSeek Harness.exe')
-  const entry = join(appRoot, 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
-  if (process.platform === 'win32' && existsSync(exe)) {
-    return { command: exe, prefixArgs: [entry] }
-  }
-  return { command: 'dsh', prefixArgs: [] }
+  return dshInvocation()
 }
 
 /**

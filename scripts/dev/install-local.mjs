@@ -44,7 +44,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   PACKAGE,
@@ -59,6 +59,7 @@ import {
   stageDevTarball,
 } from '../lib/dev-install.mjs'
 import { pnpmInvocation } from '../lib/package-manager.mjs'
+import { appExecutable, asarCliEntry, launcherCli } from '../lib/dsh-runtime.mjs'
 import { repoRoot } from '../lib/paths.mjs'
 import { parseTarballPath } from '../lib/tarball-path.mjs'
 
@@ -185,46 +186,6 @@ function buildAndStage({ dshHome, profile }) {
 }
 
 /**
- * Locate the application executable that can read its own `app.asar`.
- *
- * The CLI lives inside `app.asar`, and **plain Node cannot see inside an asar
- * archive** — `fs.existsSync` returns false for a path Electron reads happily.
- * Only the application's own Electron binary, run with `ELECTRON_RUN_AS_NODE`,
- * has the asar loader installed. That binary is therefore both the interpreter
- * and the thing whose directory locates the archive.
- *
- * Order of preference:
- *
- * 1. `DSH_NODE_EXECUTABLE`, set in every shell a profile-launched Harness starts.
- * 2. `DSH_APP_EXECUTABLE`, for a caller outside such a shell.
- * 3. The platform's standard install location.
- *
- * @returns {string | undefined} Path of the Electron executable, or undefined when none is found.
- */
-function resolveAppExecutable() {
-  const candidates = [
-    process.env.DSH_NODE_EXECUTABLE?.trim(),
-    process.env.DSH_APP_EXECUTABLE?.trim(),
-    process.platform === 'darwin' ? '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness' : undefined,
-    process.platform === 'win32' ? 'D:\\deepseek-harness\\DeepSeek Harness.exe' : undefined,
-  ]
-  for (const candidate of candidates) {
-    if (candidate !== undefined && candidate !== '' && existsSync(candidate)) return candidate
-  }
-  return undefined
-}
-
-/**
- * Path of the CLI entry inside the application's `app.asar`.
- *
- * @param {string} appExecutable The Electron binary whose install root holds `resources`.
- * @returns {string} Absolute path of `lib/bin.js` inside the archive.
- */
-function cliModuleFor(appExecutable) {
-  return join(dirname(appExecutable), 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
-}
-
-/**
  * Re-run this script under the application's Node when plain Node cannot see
  * inside `app.asar`.
  *
@@ -288,14 +249,14 @@ async function installDesktop(tarball, profile) {
   if (explicit !== undefined && explicit !== '') {
     modulePath = explicit
   } else {
-    const appExecutable = resolveAppExecutable()
-    if (appExecutable === undefined) {
+    const executable = appExecutable()
+    if (executable === undefined) {
       throw new Error(
         'could not locate the DeepSeek Harness application; set DSH_APP_EXECUTABLE to its '
         + 'binary, or DSH_CLI_ENTRY to the CLI bin.js inside its app.asar',
       )
     }
-    modulePath = cliModuleFor(appExecutable)
+    modulePath = asarCliEntry(executable)
     // Plain Node cannot read inside app.asar, so the desktop install needs this
     // process to be the application's own runtime. Re-exec rather than fail: the
     // caller asked for one command, and it stays one command.
@@ -307,7 +268,7 @@ async function installDesktop(tarball, profile) {
     if (process.versions.electron === undefined) {
       // Never returns: it replaces this process with the application's runtime.
       // A `return` here would read as though the parent still had work to do.
-      reexecUnderAppNode(appExecutable, tarball)
+      reexecUnderAppNode(executable, tarball)
     }
   }
   // The specifier must be a `file://` URL. A bare Windows path is refused with
@@ -343,17 +304,8 @@ function resolveDshCli() {
   if (process.platform === 'darwin') {
     candidates.push('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh')
   }
-  const appExecutable = resolveAppExecutable()
-  if (appExecutable !== undefined) {
-    candidates.push(join(
-      dirname(appExecutable),
-      'resources',
-      'runtime',
-      'cli',
-      'bin',
-      process.platform === 'win32' ? 'dsh.cmd' : 'dsh',
-    ))
-  }
+  const executable = appExecutable()
+  if (executable !== undefined) candidates.push(launcherCli(executable))
   const usable = candidates
     .filter(/** @returns {value is string} */ value => typeof value === 'string' && value !== '')
   for (const candidate of usable) {

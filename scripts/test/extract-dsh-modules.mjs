@@ -37,6 +37,7 @@
 import { readdirSync, readFileSync, mkdirSync, copyFileSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
+import { appExecutable, asarModulesRoots } from '../lib/dsh-runtime.mjs'
 import { repoRoot } from '../lib/paths.mjs'
 
 /**
@@ -101,15 +102,11 @@ function readable(dir) {
  * @returns {string[]} Candidates to probe.
  */
 function candidateRoots() {
-  const candidates = []
   const configured = process.env.DSH_MODULES_ROOT
-  if (configured !== undefined && configured !== '') candidates.push(resolve(configured))
-  if (process.platform === 'win32') {
-    const appRoot = process.env.DSH_APP_ROOT ?? 'D:\\deepseek-harness'
-    candidates.push(join(appRoot, 'resources', 'app.asar', 'dsh', 'node_modules'))
-    candidates.push(join(appRoot, 'resources', 'app', 'dsh', 'node_modules'))
-  }
-  return candidates
+  return [
+    ...configured !== undefined && configured !== '' ? [resolve(configured)] : [],
+    ...asarModulesRoots(),
+  ]
 }
 
 /**
@@ -128,14 +125,10 @@ function electronRuntime() {
   if (configured !== undefined && configured !== '' && existsSync(configured)) {
     return { command: configured, prefixArgs: [], extraEnv: { ELECTRON_RUN_AS_NODE: '1' } }
   }
-  if (process.platform === 'win32') {
-    const appRoot = process.env.DSH_APP_ROOT ?? 'D:\\deepseek-harness'
-    const exe = join(appRoot, 'DeepSeek Harness.exe')
-    if (existsSync(exe)) {
-      return { command: exe, prefixArgs: [], extraEnv: { ELECTRON_RUN_AS_NODE: '1' } }
-    }
-  }
-  return undefined
+  const executable = process.platform === 'win32' ? appExecutable() : undefined
+  return executable === undefined
+    ? undefined
+    : { command: executable, prefixArgs: [], extraEnv: { ELECTRON_RUN_AS_NODE: '1' } }
 }
 
 /**

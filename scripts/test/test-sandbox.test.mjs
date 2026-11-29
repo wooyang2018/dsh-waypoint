@@ -77,11 +77,14 @@ describe('test-sandbox.mjs', () => {
 
   it('resolves the Windows launcher through app.asar without a file probe', () => {
     // The CLI entry lives inside the archive, so `existsSync` reports false for a
-    // path Electron resolves fine. Gating on it fell back to a bare `dsh` that
-    // does not exist on PATH.
-    assert.match(SOURCE, /app\.asar/u)
-    assert.match(SOURCE, /existsSync\(exe\)/u)
-    assert.equal(/existsSync\(entry\) &&/u.test(SOURCE), false)
+    // path Electron resolves fine. Gating on it fell back to a bare `dsh` that does
+    // not exist on PATH. The resolution moved to `scripts/lib/dsh-runtime.mjs`, so
+    // this pins the call here and the entry there.
+    assert.match(SOURCE, /dshInvocation\(\)/u)
+    const runtime = readFileSync(join(repoRoot, 'scripts', 'lib', 'dsh-runtime.mjs'), 'utf8')
+    assert.match(runtime, /app\.asar/u)
+    assert.match(runtime, /prefixArgs: \[asarCliEntry\(executable\)\]/u)
+    assert.equal(/existsSync\(entry\) &&/u.test(runtime), false)
   })
 
   it('stops the host when this process ends', () => {

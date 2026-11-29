@@ -264,9 +264,14 @@ describe('install-local.mjs', () => {
     // A machine that installed the application but never put `dsh` on `PATH`
     // still has the CLI inside the installation; on Windows it is the `.cmd`
     // shim the caller's shell already runs.
+    // The launcher search moved to `scripts/lib/dsh-runtime.mjs`, so this pins the
+    // call and the runtime's own path pieces rather than the body that used to hold
+    // them: a regression that drops either still fails here.
     const body = functionBody('resolveDshCli')
-    assert.match(body, /'resources',\s*'runtime',\s*'cli',\s*'bin'/u)
-    assert.match(body, /'dsh\.cmd'/u)
+    assert.match(body, /launcherCli\(/u)
     assert.match(body, /process\.env\.DSH_BIN/u)
+    const runtime = readFileSync(join(repoRoot, 'scripts', 'lib', 'dsh-runtime.mjs'), 'utf8')
+    assert.match(runtime, /'resources',\s*'runtime',\s*'cli',\s*'bin'/u)
+    assert.match(runtime, /'dsh\.cmd'/u)
   })
 })
