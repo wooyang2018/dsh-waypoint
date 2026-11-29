@@ -755,7 +755,7 @@ other package consumes, of which 2 are referenced nowhere at all. Every name bel
 explicitly, and `scripts/check/protocol-surface.mjs` recomputes these numbers from the source tree; run it
 whenever you add or remove an export, and a test fails if the two disagree.
 
-**Import contract (84 symbols).** Consumed by another package's production code through a named
+**Import contract (90 symbols).** Consumed by another package's production code through a named
 import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
 cross-package change. Test files are not counted as consumers: a test that imports a path builder to
 build a URL does not make it part of the contract.
@@ -774,14 +774,16 @@ build a URL does not make it part of the contract.
   `CreateSessionRequest`, `CreateSessionResult`, `PromptSessionRequest`, `PromptContentPart`,
   `PromptFilePart`, `PromptDeliveryMode`, `SelectModelRequest`, `AttachmentReadRequest`,
   `RenameSessionResult`
-- Remote catalogs (3): `RemoteCommandCatalogResult`,
-  `RemoteSkillCatalogResult`, `isRemoteCommandAttachmentList`
+- Remote catalogs (5): `RemoteCommandCatalogResult`,
+  `RemoteSkillCatalogResult`, `RemoteCatalogRequest`, `RemoteCommandExecuteRequest`,
+  `isRemoteCommandAttachmentList`
 - Remote command parts (1): `RemoteCommandAttachment`
-- Files (11): `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`,
+- Files (12): `RemoteFileReferenceRequest`, `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`,
   `RemoteFileListing`, `RemoteFileReferenceCandidate`, `RemoteFileWatchFrame`, `RemoteDirectoryListing`,
   `RemoteFileSearchRequest`, `RemoteFileSearchResult`, `RemoteFileSearchMatch`
 - Git (2): `RemoteGitRequest`, `RemoteGitResult`
-- Review data (2): `RemoteWorkspaceChangesSummary`, `RemoteWorkspaceFileDiff`
+- Review data (4): `RemoteWorkspaceChangesSummary`, `RemoteWorkspaceFileDiff`,
+  `RemoteChangesSummaryRequest`, `RemoteChangesDiffRequest`
 - Terminals (4): `RemoteTerminalCreateRequest`, `RemoteTerminalFrame`, `RemoteTerminalInfo`,
   `RemoteTerminalInput`
 - Models (5): `ModelCatalogResult`, `RemoteModel`, `RemoteModelFailure`, `RemoteModelGroup`,
@@ -790,11 +792,12 @@ build a URL does not make it part of the contract.
   `RemoteApprovalRequest`, `JsonValue`, `WebUrlResult`
 - Questions (4): `RemoteQuestionAnswerItem`, `RemoteQuestionItem`, `RemoteQuestionOutcome`,
   `RemoteQuestionRequest`
-- Forwarded Session state and job streams (4): `RemoteGoalRequest`, `RemoteGoalResult`,
+- Forwarded Session state and job streams (5): `RemoteGoalRequest`, `RemoteGoalResult`,
+  `RemoteTeamModeRequest`,
   `RemoteJobListFrame`, `RemoteJobFollowFrame`
 
 
-**Internal (128 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
+**Internal (122 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
 private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
 start importing them without promoting them to the contract above.
 

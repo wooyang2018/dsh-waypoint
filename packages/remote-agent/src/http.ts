@@ -11,7 +11,6 @@
 
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { ApprovalOutcome, AttachmentReadRequest } from '@dsh-waypoint/protocol'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   AGENT_API_PREFIX,
@@ -28,23 +27,36 @@ import {
   parseProtocolHeader,
   type ApiFailure,
   type ApiSuccess,
-  type PromptContentPart,
-  type PromptSessionRequest,
   type SessionStreamFrame,
-  type RemoteTerminalCreateRequest,
-  type RemoteTerminalInput,
-  type RemoteFileSearchRequest,
-  type RemoteFileReferenceRequest,
-  type RemoteGitRequest,
-  type RemoteChangesSummaryRequest,
-  type RemoteChangesDiffRequest,
-  type RemoteCatalogRequest,
-  type RemoteCommandAttachment,
-  type RemoteCommandExecuteRequest,
-  type RemoteGoalRequest,
-  type RemoteTeamModeRequest,
 } from '@dsh-waypoint/protocol'
 import type { AgentRoute } from '@dsh-waypoint/protocol'
+import {
+  asApprovalAnswer,
+  asAttachmentReadRequest,
+  asCatalogRequest,
+  asChangesDiffRequest,
+  asChangesSummaryRequest,
+  asCommandExecuteRequest,
+  asCreateRequest,
+  asFileReferenceRequest,
+  asGitRequest,
+  asGoalRequest,
+  asPath,
+  asPromptRequest,
+  asQuestionAnswer,
+  asRenameRequest,
+  asSandboxModeRequest,
+  asSearchRequest,
+  asSelectModelRequest,
+  asTeamModeRequest,
+  asTerminalCreate,
+  asTerminalInput,
+  asTerminalTitle,
+  asWorkingDirectoryRequest,
+  asWorkspaceRequest,
+  optionalInt,
+  parseOffsetQuery,
+} from './http-bodies.ts'
 import { parseBearer, tokensEqual } from './auth.ts'
 import { listDirectories, listFile, readBytes, readText, statFile, watchFile } from './files.ts'
 import { searchFiles } from './search.ts'
@@ -554,74 +566,6 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 256 * 1024): Promis
   }
 }
 
-function asApprovalAnswer(value: unknown, service: RemoteAgentService): { accepted: true } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  if (typeof body.id !== 'string' || body.id === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'id must be a non-empty string' })
-  }
-  const outcomes: readonly ApprovalOutcome[] = ['allowed-once', 'rejected', 'cancelled', 'unavailable']
-  if (typeof body.outcome !== 'string' || !outcomes.includes(body.outcome as ApprovalOutcome)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'outcome is invalid' })
-  }
-  return service.answerApproval(body.id, body.outcome as ApprovalOutcome)
-}
-
-/**
- * Read one question outcome out of its request body.
- *
- * The three kinds are validated before reaching the service: `answer` must carry
- * a non-empty batch whose items name their question, and the two delegation
- * kinds must not smuggle an answer alongside.
- */
-function asQuestionAnswer(value: unknown, service: RemoteAgentService): { accepted: true } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  if (typeof body.id !== 'string' || body.id === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'id must be a non-empty string' })
-  }
-  const outcome = body.outcome
-  if (typeof outcome !== 'object' || outcome === null || Array.isArray(outcome)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'outcome must be a JSON object' })
-  }
-  const record = outcome as Record<string, unknown>
-  if (record.kind === 'delegated' || record.kind === 'cancelled') {
-    return service.answerQuestion(body.id, { kind: record.kind })
-  }
-  if (record.kind !== 'answer') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'outcome.kind is invalid' })
-  }
-  const answers = record.answers
-  if (!Array.isArray(answers) || answers.length === 0) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'outcome.answers must be a non-empty array' })
-  }
-  const parsed = answers.map(item => {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'each answer must be a JSON object' })
-    }
-    const answer = item as Record<string, unknown>
-    if (typeof answer.id !== 'string' || answer.id === '') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'answer.id must be a non-empty string' })
-    }
-    if (!Array.isArray(answer.selected) || !answer.selected.every(label => typeof label === 'string')) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'answer.selected must be a string array' })
-    }
-    if (answer.custom !== undefined && typeof answer.custom !== 'string') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'answer.custom must be a string' })
-    }
-    return {
-      id: answer.id,
-      selected: answer.selected as string[],
-      ...answer.custom === undefined ? {} : { custom: answer.custom },
-    }
-  })
-  return service.answerQuestion(body.id, { kind: 'answer', answers: parsed })
-}
-
 /**
  * Stream pending questions and every new one.
  *
@@ -689,392 +633,6 @@ function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res:
   }
   req.on('close', close)
   req.on('error', close)
-}
-
-function asWorkspaceRequest(value: unknown): { path: string; title?: string } {  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  if (typeof body.path !== 'string' || body.path.trim() === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'path must be a non-empty string' })
-  }
-  if (body.title !== undefined && typeof body.title !== 'string') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'title must be a string' })
-  }
-  return { path: body.path.trim(), ...body.title === undefined ? {} : { title: body.title } }
-}
-
-function asCreateRequest(value: unknown): { workspaceId?: string; cwd?: string; agentPreset?: string } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  const result: { workspaceId?: string; cwd?: string; agentPreset?: string } = {}
-  for (const key of ['workspaceId', 'cwd', 'agentPreset'] as const) {
-    if (body[key] !== undefined) {
-      if (typeof body[key] !== 'string') {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: `${key} must be a string` })
-      }
-      result[key] = body[key]
-    }
-  }
-  return result
-}
-
-function asSandboxModeRequest(value: unknown): 'read-only' | 'workspace-write' | 'danger-full-access' {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const mode = (value as Record<string, unknown>).mode
-  if (mode !== 'read-only' && mode !== 'workspace-write' && mode !== 'danger-full-access') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'mode is invalid' })
-  }
-  return mode
-}
-
-/**
- * Validate one rename request.
- *
- * Shared by the session and workspace rename routes because the framing rule is
- * identical: a title must be a string with a visible character. Whether the
- * text is *acceptable* is the owning service's decision (`sessionTitle`'s for a
- * Session, the workspace registry's for a workspace), and duplicating those
- * rules here would make this agent reject titles its own host would have
- * stored.
- *
- * @param value - parsed JSON body.
- * @returns the proposed title, verbatim.
- */
-function asRenameRequest(value: unknown): { title: string } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const title = (value as Record<string, unknown>).title
-  if (typeof title !== 'string' || title.trim() === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'title must be a non-empty string' })
-  }
-  return { title }
-}
-
-/**
- * Validate one forwarded working-directory change.
- *
- * Only the framing is checked here: whether the path resolves to a directory
- * is the owning service's decision, and duplicating its rules would let the two
- * disagree about what the host accepts. A blank path is different — it is not a
- * path at all, and answering `request/invalid` keeps a caller from blaming the
- * directory service for a request that never had a subject.
- *
- * @param value - parsed JSON body.
- * @returns the requested path, verbatim.
- */
-function asWorkingDirectoryRequest(value: unknown): string {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const path = (value as Record<string, unknown>).path
-  if (typeof path !== 'string' || path === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'path must be a non-empty string' })
-  }
-  return path
-}
-
-/**
- * Read one forwarded goal operation out of its request body.
- *
- * Only the envelope is validated here; whether the operation is allowed in the
- * goal's current phase is the owning service's decision, and duplicating those
- * rules would let the two disagree. The one shape this must enforce is that a
- * ref is a `{ id, revision }` pair: a malformed one would reach a
- * compare-and-set as `undefined` and read as a stale revision.
- * @param value - parsed JSON body.
- * @returns the operation plus the fields it carries.
- */
-function asGoalRequest(value: unknown): RemoteGoalRequest {
-  const body = objectBody(value)
-  const op = body.op
-  if (op !== 'create' && op !== 'edit' && op !== 'pause' && op !== 'resume'
-    && op !== 'complete' && op !== 'clear' && op !== 'block') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'op must name a goal operation' })
-  }
-  if (op === 'create' || op === 'edit') {
-    if (body.objective !== undefined && (typeof body.objective !== 'string' || body.objective.trim() === '')) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'objective must be a non-empty string' })
-    }
-    if (body.maxGoalRounds !== undefined && typeof body.maxGoalRounds !== 'number') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'maxGoalRounds must be a number' })
-    }
-  }
-  let ref: RemoteGoalRequest['ref']
-  if (body.ref !== undefined) {
-    const record = objectBody(body.ref)
-    if (typeof record.id !== 'string' || record.id === '' || typeof record.revision !== 'number') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'ref must carry an id and a revision' })
-    }
-    ref = { id: record.id, revision: record.revision }
-  }
-  if (op !== 'create' && ref === undefined) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: `${op} requires ref` })
-  }
-  let reason: RemoteGoalRequest['reason']
-  if (body.reason !== undefined) {
-    const record = objectBody(body.reason)
-    if (typeof record.code !== 'string' || typeof record.message !== 'string') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'reason must carry a code and a message' })
-    }
-    reason = { code: record.code, message: record.message }
-  }
-  return {
-    op,
-    ...typeof body.objective === 'string' ? { objective: body.objective } : {},
-    ...typeof body.maxGoalRounds === 'number' ? { maxGoalRounds: body.maxGoalRounds } : {},
-    ...ref === undefined ? {} : { ref },
-    ...reason === undefined ? {} : { reason },
-  }
-}
-
-/**
- * Read one Team mode selection out of its request body.
- * @param value - parsed JSON body.
- * @returns the requested mode.
- */
-function asTeamModeRequest(value: unknown): RemoteTeamModeRequest {
-  const body = objectBody(value)
-  if (typeof body.enabled !== 'boolean') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'enabled must be a boolean' })
-  }
-  return { enabled: body.enabled }
-}
-
-function asSelectModelRequest(value: unknown): { provider: string; model: string; reasoningEffort?: string } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  for (const key of ['provider', 'model'] as const) {
-    if (typeof body[key] !== 'string' || body[key].trim() === '') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: `${key} must be a non-empty string` })
-    }
-  }
-  if (body.reasoningEffort !== undefined && typeof body.reasoningEffort !== 'string') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'reasoningEffort must be a string' })
-  }
-  return {
-    provider: body.provider as string,
-    model: body.model as string,
-    ...typeof body.reasoningEffort === 'string' ? { reasoningEffort: body.reasoningEffort } : {},
-  }
-}
-
-function inferImageMediaType(data: string): string | undefined {
-  const head = Buffer.from(data.slice(0, 64), 'base64')
-  if (head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png'
-  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image/jpeg'
-  if (head.length >= 6 && (head.subarray(0, 6).toString('ascii') === 'GIF87a' || head.subarray(0, 6).toString('ascii') === 'GIF89a')) return 'image/gif'
-  if (head.length >= 12 && head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp'
-  return undefined
-}
-
-/**
- * Validate one durable-attachment read request.
- * @param value - parsed JSON body.
- * @returns kind plus the reference to read.
- */
-function asAttachmentReadRequest(value: unknown): AttachmentReadRequest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  if (body.kind !== 'image' && body.kind !== 'file') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'kind must be image or file' })
-  }
-  if (typeof body.ref !== 'object' || body.ref === null || Array.isArray(body.ref)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'ref must be an attachment reference object' })
-  }
-  return { kind: body.kind, ref: body.ref as Record<string, unknown> }
-}
-
-/**
- * Validate one catalog request.
- *
- * Exactly one addressing mode is admitted, because the two resolve differently:
- * a Session id reads that Session's own working directory and preset, while a
- * draft names both outright. Accepting both at once would leave which one wins
- * undefined, and accepting a draft without a directory would make the project
- * roots — and therefore the skill list — depend on this process's own idea of a
- * default rather than on the directory the Session will actually run in.
- *
- * @param value - parsed JSON body.
- * @returns the addressing pair the catalog service needs.
- */
-function asCatalogRequest(value: unknown): RemoteCatalogRequest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  for (const key of ['sessionId', 'agentPreset', 'cwd'] as const) {
-    if (body[key] !== undefined && (typeof body[key] !== 'string' || body[key] === '')) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: `${key} must be a non-empty string` })
-    }
-  }
-  if (typeof body.sessionId === 'string') {
-    if (body.agentPreset !== undefined || body.cwd !== undefined) {
-      throw new RemoteProtocolError({
-        code: 'request/invalid',
-        message: 'a catalog request names either a sessionId or a draft preset with its directory, not both',
-      })
-    }
-    return { sessionId: body.sessionId }
-  }
-  if (typeof body.agentPreset !== 'string' || typeof body.cwd !== 'string') {
-    throw new RemoteProtocolError({
-      code: 'request/invalid',
-      message: 'a catalog request requires sessionId, or agentPreset with cwd',
-    })
-  }
-  return { agentPreset: body.agentPreset, cwd: body.cwd }
-}
-
-/**
- * Validate one command-execution request.
- *
- * Attachment parts are validated here rather than trusted: this body is up to
- * 12 MiB of caller-supplied bytes, and the registry below would otherwise hand a
- * malformed part to admission, where the failure would read as a storage fault
- * instead of a bad request.
- *
- * @param value - parsed JSON body.
- * @returns the session, the exact line, and the ordered attachments.
- */
-function asCommandExecuteRequest(value: unknown): RemoteCommandExecuteRequest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  if (typeof body.sessionId !== 'string' || body.sessionId === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'sessionId must be a non-empty string' })
-  }
-  if (typeof body.line !== 'string' || body.line.trim() === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'line must be a non-empty string' })
-  }
-  const raw = body.attachments
-  const attachments: RemoteCommandAttachment[] = []
-  if (raw !== undefined) {
-    if (!Array.isArray(raw)) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'attachments must be an array' })
-    }
-    for (const part of raw) {
-      if (typeof part !== 'object' || part === null || Array.isArray(part)) {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'attachment parts must be objects' })
-      }
-      attachments.push(parseAttachmentPart(part as Record<string, unknown>) as RemoteCommandAttachment)
-    }
-  }
-  return {
-    sessionId: body.sessionId,
-    line: body.line,
-    ...attachments.length === 0 ? {} : { attachments },
-  }
-}
-
-/**
- * Validate one image or file part and resolve an image's media type.
- *
- * The command body and the prompt body carry the same parts under the same rules —
- * an image must be decodable as one, a file is bytes plus an optional name — and
- * each parser spelled the checks out. The two copies had already grown different
- * sentences for the same failure, which is the smaller sign that a rule written
- * once will not disagree with itself.
- *
- * A `file` part has no media type in either body: its kind is the display name
- * and the bytes are stored verbatim, so there is nothing to verify.
- *
- * @param record - the part, already known to be an object.
- * @returns the normalized part, shaped for both wire types.
- */
-function parseAttachmentPart(record: Record<string, unknown>):
-  | { readonly type: 'image'; readonly data: string; readonly mediaType: string; readonly name?: string }
-  | { readonly type: 'file'; readonly data: string; readonly name?: string } {
-  if (record.type === 'image') {
-    if (typeof record.data !== 'string') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'image part is invalid' })
-    }
-    const mediaType = typeof record.mediaType === 'string' ? record.mediaType : inferImageMediaType(record.data)
-    if (mediaType === undefined) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'image part is invalid' })
-    }
-    return {
-      type: 'image',
-      data: record.data,
-      mediaType,
-      ...typeof record.name === 'string' ? { name: record.name } : {},
-    }
-  }
-  if (record.type === 'file') {
-    if (typeof record.data !== 'string') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'file part is invalid' })
-    }
-    return {
-      type: 'file',
-      data: record.data,
-      ...typeof record.name === 'string' ? { name: record.name } : {},
-    }
-  }
-  throw new RemoteProtocolError({ code: 'request/invalid', message: 'unsupported part' })
-}
-
-/**
- * Validate one prompt body.
- *
- * A `file` part carries base64 bytes with no `mediaType`: its kind is the
- * file's display name, and the bytes are stored verbatim, so there is no media
- * type to verify. Images still require one.
- *
- * @param value - parsed JSON body.
- * @returns a request with every content part normalized.
- */
-function asPromptRequest(value: unknown): PromptSessionRequest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  const content = Array.isArray(body.content) ? body.content : undefined
-  // An attachment of any kind satisfies the non-empty requirement: a prompt may
-  // carry an image or a file with no text at all.
-  const hasAttachment = content?.some(part => typeof part === 'object' && part !== null
-    && ((part as { type?: unknown }).type === 'image' || (part as { type?: unknown }).type === 'file')) === true
-  if ((typeof body.text !== 'string' || body.text.trim() === '') && !hasAttachment) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'text must be a non-empty string or content must include an attachment' })
-  }
-  if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'steer') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'mode must be queue or steer' })
-  }
-  for (const key of ['text', 'provider', 'model', 'reasoningEffort'] as const) {
-    if (body[key] !== undefined && typeof body[key] !== 'string') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: `${key} must be a string` })
-    }
-  }
-  const parts: PromptContentPart[] = []
-  for (const part of content ?? []) {
-    if (typeof part !== 'object' || part === null || Array.isArray(part)) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'content parts must be objects' })
-    }
-    const record = part as Record<string, unknown>
-    if (record.type === 'text') {
-      if (typeof record.text !== 'string') throw new RemoteProtocolError({ code: 'request/invalid', message: 'text content part is invalid' })
-      parts.push({ type: 'text', text: record.text })
-      continue
-    }
-    parts.push(parseAttachmentPart(record) as PromptContentPart)
-  }
-  return {
-    text: typeof body.text === 'string' ? body.text : '',
-    ...parts.length === 0 ? {} : { content: parts },
-    ...body.mode === undefined ? {} : { mode: body.mode },
-    ...typeof body.provider === 'string' ? { provider: body.provider } : {},
-    ...typeof body.model === 'string' ? { model: body.model } : {},
-    ...typeof body.reasoningEffort === 'string' ? { reasoningEffort: body.reasoningEffort } : {},
-  }
 }
 
 function streamApprovals(service: RemoteAgentService, req: IncomingMessage, res: ServerResponse): void {
@@ -1220,103 +778,6 @@ async function streamFrames<T extends { readonly type?: string }>(
 }
 
 /**
- * Read the resume offset of one job output stream.
- * @param raw - the `from` query value.
- * @returns the offset, or undefined for the retained head.
- */
-function parseOffsetQuery(raw: string | null): number | undefined {
-  if (raw === null || raw === '') return undefined
-  if (!/^\d+$/u.test(raw)) {
-    throw new RemoteProtocolError({
-      code: 'request/invalid',
-      message: `invalid from: ${JSON.stringify(raw)}`,
-    })
-  }
-  const value = Number(raw)
-  if (!Number.isSafeInteger(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: `from is too large: ${raw}` })
-  }
-  return value
-}
-
-function asPath(value: unknown): string {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const path = (value as Record<string, unknown>).path
-  if (typeof path !== 'string' || path.trim() === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'path must be a non-empty string' })
-  }
-  return path
-}
-
-/**
- * Read the search fields out of one request body.
- *
- * The query is the only required field and is trimmed here rather than trusted:
- * an empty query would otherwise let the walk answer with the entire tree, which
- * a panel renders as "everything matched". Optional collections are validated
- * element by element so a malformed value cannot reach the walk as `undefined`
- * and broaden it silently.
- */
-function asSearchRequest(value: unknown): RemoteFileSearchRequest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  if (typeof body.path !== 'string' || body.path.trim() === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'path must be a non-empty string' })
-  }
-  if (typeof body.query !== 'string' || body.query.trim() === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'query must be a non-empty string' })
-  }
-  let excludedPaths: string[] | undefined
-  if (body.excludedPaths !== undefined && body.excludedPaths !== null) {
-    if (!Array.isArray(body.excludedPaths) || !body.excludedPaths.every(entry => typeof entry === 'string')) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'excludedPaths must be an array of strings' })
-    }
-    excludedPaths = body.excludedPaths as string[]
-  }
-  for (const key of ['includeHidden', 'respectGitignore'] as const) {
-    if (body[key] !== undefined && body[key] !== null && typeof body[key] !== 'boolean') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: `${key} must be a boolean` })
-    }
-  }
-  return {
-    path: body.path as string,
-    query: body.query,
-    ...excludedPaths === undefined ? {} : { excludedPaths },
-    ...typeof body.includeHidden === 'boolean' ? { includeHidden: body.includeHidden } : {},
-    ...typeof body.respectGitignore === 'boolean' ? { respectGitignore: body.respectGitignore } : {},
-  }
-}
-
-/**
- * Read the Session and query out of one file-reference request.
- *
- * The query is intentionally *not* trimmed or bounded: it is path text whose
- * meaning belongs to the remote provider, and an empty one is the menu's opening
- * state rather than a missing field. Only its type is checked, so a body that is
- * not a string cannot reach the provider as `undefined`.
- *
- * @param value - parsed JSON body.
- * @returns the remote Session and the raw query.
- */
-function asFileReferenceRequest(value: unknown): RemoteFileReferenceRequest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  if (typeof body.sessionId !== 'string' || body.sessionId === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'sessionId must be a non-empty string' })
-  }
-  if (typeof body.query !== 'string') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'query must be a string' })
-  }
-  return { sessionId: body.sessionId, query: body.query }
-}
-
-/**
  * Cancellation for one non-streaming request.
  *
  * A long search must stop when the browser drops the request, but a plain
@@ -1331,82 +792,6 @@ function watchCancellation(req: IncomingMessage, res: ServerResponse): AbortSign
   req.on('close', close)
   res.on('close', close)
   return controller.signal
-}
-
-/** Require a non-array object body, which every write route has. */
-function objectBody(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  return value as Record<string, unknown>
-}
-
-/** Require a non-empty string field. */
-function requiredString(body: Record<string, unknown>, key: string): string {
-  const value = body[key]
-  if (typeof value !== 'string' || value.trim() === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: `${key} must be a non-empty string` })
-  }
-  return value
-}
-
-/** Require a non-negative integer field. */
-function requiredIndex(body: Record<string, unknown>, key: string): number {
-  const value = body[key]
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: `${key} must be a non-negative integer` })
-  }
-  return value
-}
-
-/**
- * Read one Git bridge request.
- *
- * Only the shape is validated here; whether the subcommand is permitted is the
- * bridge's own decision, so a refusal names the subcommand instead of reading
- * as a malformed body.
- */
-function asGitRequest(value: unknown): RemoteGitRequest {
-  const body = objectBody(value)
-  const cwd = requiredString(body, 'cwd')
-  const rawArgs = body.args
-  if (!Array.isArray(rawArgs) || rawArgs.length === 0 || !rawArgs.every(entry => typeof entry === 'string')) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'args must be a non-empty array of strings' })
-  }
-  let env: Record<string, string> | undefined
-  if (body.env !== undefined && body.env !== null) {
-    env = {}
-    for (const [key, entry] of Object.entries(objectBody(body.env))) {
-      if (typeof entry !== 'string') {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: `env.${key} must be a string` })
-      }
-      env[key] = entry
-    }
-  }
-  const timeoutMs = optionalInt(body, 'timeoutMs')
-  return { cwd, args: rawArgs as string[], ...env === undefined ? {} : { env }, ...timeoutMs === undefined ? {} : { timeoutMs } }
-}
-
-/** Read one change summary request. */
-function asChangesSummaryRequest(value: unknown): RemoteChangesSummaryRequest {
-  const body = objectBody(value)
-  return { sessionId: requiredString(body, 'sessionId'), turn: requiredIndex(body, 'turn') }
-}
-
-/** Read one file comparison request. */
-function asChangesDiffRequest(value: unknown): RemoteChangesDiffRequest {
-  const body = objectBody(value)
-  return { sessionId: requiredString(body, 'sessionId'), turn: requiredIndex(body, 'turn'), index: requiredIndex(body, 'index') }
-}
-
-function optionalInt(value: unknown, key: string): number | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const raw = (value as Record<string, unknown>)[key]
-  if (raw === undefined) return undefined
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: `${key} must be a number` })
-  }
-  return Math.trunc(raw)
 }
 
 async function streamFileWatch(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
@@ -1434,53 +819,6 @@ async function streamFileWatch(req: IncomingMessage, res: ServerResponse, path: 
     req.off('close', onClose)
     controller.abort()
   }
-}
-
-function asTerminalCreate(value: unknown): RemoteTerminalCreateRequest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  if (typeof body.cwd !== 'string' || body.cwd.trim() === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'cwd must be a non-empty string' })
-  }
-  return {
-    cwd: body.cwd,
-    ...typeof body.id === 'string' && body.id !== '' ? { id: body.id } : {},
-    ...typeof body.title === 'string' ? { title: body.title } : {},
-    ...typeof body.shellPath === 'string' ? { shellPath: body.shellPath } : {},
-    ...typeof body.cols === 'number' ? { cols: body.cols } : {},
-    ...typeof body.rows === 'number' ? { rows: body.rows } : {},
-  }
-}
-
-function asTerminalInput(value: unknown): RemoteTerminalInput {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const body = value as Record<string, unknown>
-  if (body.type === 'write') {
-    if (typeof body.data !== 'string') throw new RemoteProtocolError({ code: 'request/invalid', message: 'data must be a string' })
-    return { type: 'write', data: body.data }
-  }
-  if (body.type === 'resize') {
-    if (typeof body.cols !== 'number' || typeof body.rows !== 'number') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'cols and rows must be numbers' })
-    }
-    return { type: 'resize', cols: body.cols, rows: body.rows }
-  }
-  throw new RemoteProtocolError({ code: 'request/invalid', message: 'input type must be write or resize' })
-}
-
-function asTerminalTitle(value: unknown): string {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const title = (value as Record<string, unknown>).title
-  if (typeof title !== 'string' || title.trim() === '') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'title must be a non-empty string' })
-  }
-  return title
 }
 
 async function streamTerminal(
