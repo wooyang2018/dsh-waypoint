@@ -76,6 +76,34 @@ that suite covered — lazy session creation, draft isolation, disconnected-host
 promotion, approval bridging, the remote terminal — have **no automated coverage**. The migration list
 in `docs/acceptance.md` names each one and the scenario that will own it.
 
+### Test layout
+
+`packages/local-plugin/test/` is split by execution world, and the directory is what `pnpm typecheck`
+reads:
+
+| Directory | Project | What belongs there |
+|---|---|---|
+| `test/node/` | `tsconfig.test.json` (base libraries) | tests whose import closure stays on this machine's side |
+| `test/client/` | `tsconfig.test.dom.json` (the *client* config) | tests whose closure reaches `src/client`'s DOM layer |
+| `test/support/` | included by the Node project | fixtures and harnesses; never a test case |
+| `test/types/` | via `paths` | an ambient declaration a dependency's deep import needs |
+
+A new test belongs where its imports put it. If the Node project reports a DOM name, the file is in
+the wrong directory; giving the Node project `lib: DOM` would silence that check for every host-side
+file. `test/client/` is a typecheck split, not a runtime one: those tests still execute under Node, so
+a test there must not touch `document` when it runs.
+
+`scripts/check/check-test-projects.mjs` fails `pnpm typecheck` when a `*.test.ts` lands outside
+`test/node/` and `test/client/`, or when a project's `include` stops naming its world. That is the
+failure mode that let three files go untyped while both projects stayed green.
+
+The suite runs under `node --import tsx --test "test/**/*.test.ts"`. `tsx` is load-bearing:
+`test/node/mirror-question-anchor.test.ts` imports `@deepseek-ai/dsh-user-questions/src/projection.ts`,
+and Node's own type stripping refuses files under `node_modules`
+(`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). `test/types/dsh-user-questions-projection.d.ts` lets
+`tsc` read that import without pulling the dependency's source into the program; delete it, the `paths`
+entry and the `tsx` dependency together once DSH ships a built `./projection`.
+
 ### What CI runs
 
 One job, `verify`, against the current target in the workflow's `DSH_TARGET`:
@@ -242,7 +270,7 @@ run.
 
 The forwarding path has five layers of coverage, cheapest first.
 
-1. **`packages/local-plugin/test/loopback-url.test.ts`** — which addresses count. Every accept/refuse
+1. **`packages/local-plugin/test/node/loopback-url.test.ts`** — which addresses count. Every accept/refuse
    row is pinned, including the two that look like bugs: a scheme-less `localhost:5173` (WHATWG parses
    it as scheme `localhost:` with an empty host, so the pattern runs before the parser), and a
    non-loopback host (forwarding it would promise a hop ssh cannot make).
@@ -255,7 +283,7 @@ The forwarding path has five layers of coverage, cheapest first.
 3. **`packages/local-plugin/test-e2e/session-routing.e2e.ts`** — which Sessions are allowed to forward
    at all. The answer comes from `host/session/mirror`, so the three branches (local, mirrored, pending
    blank) are pinned against the real mirror service.
-4. **`packages/local-plugin/test/forward-args.test.ts`** and **`forward-transport.test.ts`** — the
+4. **`packages/local-plugin/test/node/forward-args.test.ts`** and **`forward-transport.test.ts`** — the
    `ssh -L` argv (both ends `127.0.0.1`, no caller can inject a remote host) and real bytes (HTTP plus
    a WebSocket upgrade through a stand-in forward, and a released local port on stop).
 5. **`packages/local-plugin/test-e2e/remote-forward.e2e.ts`** — the only layer that exercises `ssh -L`
@@ -336,7 +364,7 @@ node .e2e/ws-check.mjs 27123
 After `pnpm -r build`, run the focused checks from the repository root:
 
 ```sh
-pnpm --filter dsh-waypoint exec node --import tsx --test test/mirror-lifecycle.test.ts test/mirror-subagents.test.ts test/mirror-commands.test.ts test/remote-catalog.test.ts test/client-workspace-loading.test.ts
+pnpm --filter dsh-waypoint exec node --import tsx --test test/node/mirror-lifecycle.test.ts test/node/mirror-subagents.test.ts test/node/mirror-commands.test.ts test/node/remote-catalog.test.ts test/node/client-workspace-loading.test.ts
 ```
 
 The mirror fixture uses real Cordis contexts and scope disposal with in-memory remote services. It
@@ -517,7 +545,7 @@ that correlates to it — over the real projection order rather than by calling 
 node --import tsx --test packages/local-plugin/test-e2e/compaction-card.e2e.ts
 ```
 
-`test/mirror-fixture.ts` had to learn about surface placement for this: its `append` forwarded only
+`test/support/mirror-fixture.ts` had to learn about surface placement for this: its `append` forwarded only
 `(type, data)` and its seed mapping dropped `surfaceOp`, so every assertion about a replacement range
 would have read an appended event and passed vacuously. Both now carry `surfaceOp` and
 `sourceEventSeqs`, which is the shape the real `Session.append` accepts.
