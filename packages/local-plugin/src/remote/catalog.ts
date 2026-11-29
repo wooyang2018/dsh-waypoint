@@ -38,6 +38,7 @@ import type {
 import { isRemoteCommandAttachmentList } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../config.ts'
 import { LocalError } from '../errors.ts'
+import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import type { RemoteHostsService } from '../service.ts'
 import { singleFlight } from '../mirror/inflight.ts'
 import type { RemoteMirrorService } from '../mirror/service.ts'
@@ -548,17 +549,7 @@ async function readStagedFile(ctx: Context, staged: { readonly attachment: unkno
 }
 
 /**
- * Largest file this adapter forwards inline, in whole megabytes.
- *
- * The remote agent caps a command body at 12 MiB and base64 costs 4/3 of the
- * payload, so 9 MiB is the largest whole megabyte that fits. The prompt path
- * uses the same bound for the same reason; sharing it keeps a file that a prompt
- * accepts from being refused by a command.
- */
-const MAX_FORWARDED_FILE_MB = 9
-const MAX_FORWARDED_FILE_BYTES = MAX_FORWARDED_FILE_MB * 1024 * 1024
-
-/** Build the wire request for one resolved address. */
+ * Build the wire request for one resolved address. */
 function requestFor(address: CatalogAddress): {
   readonly sessionId?: string
   readonly agentPreset?: string

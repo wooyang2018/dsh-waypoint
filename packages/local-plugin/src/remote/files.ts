@@ -25,6 +25,10 @@
  * the generated path lets Typert's codec encode the real Buffer this module
  * returns.
  *
+ * The Forge panel's `ctx.fs` reads are a sibling adapter in `fs.ts`: same mirror
+ * and same tunnel, but a different Host service. It answers the file's "new side"
+ * and deliberately leaves writes untouched, so the two do not overlap.
+ *
  * @module dsh-waypoint/remote/files
  */
 
@@ -184,7 +188,13 @@ interface WorkspaceFilesLike {
   ): Promise<RemoteFileSearchResult>
 }
 
-/** Resolve the agent client or fail with a visible "Reinstall" instruction. */
+/**
+ * Resolve the agent client or fail with a visible "Reinstall" instruction.
+ *
+ * Throws `LocalError` with the `error.agentOutdated` copy, which the panel renders
+ * as an instruction rather than a stack. `fs.ts` has the `ctx.fs` twin of this
+ * helper and throws `FsError` instead.
+ */
 function agentFor(hosts: RemoteHostsService, hostId: string, capability: AgentCapability): RemoteAgentClient {
   if (!hosts.supportsAgent(hostId, capability)) {
     throw new LocalError(

@@ -1,4 +1,10 @@
-/** Local folder browser used by the unified workspace-creation dialog. */
+/**
+ * Local folder browser used by the unified workspace-creation dialog.
+ *
+ * The remote half of the same dialog is `directory.ts`; a Session's own working
+ * directory is a third adapter, `working-directory.ts`. The three share a name
+ * and nothing else.
+ */
 import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'

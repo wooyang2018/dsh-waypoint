@@ -98,7 +98,14 @@ function underAnchor(anchor: string, path: string): boolean {
   return normalized === normalizedAnchor || normalized.startsWith(`${normalizedAnchor}/`)
 }
 
-/** Resolve an agent client or fail with a visible "Reinstall" instruction. */
+/**
+ * Resolve an agent client or fail with a visible "Reinstall" instruction.
+ *
+ * Throws `RemoteWorkingDirectoryError` with `WORKING_DIRECTORY_UNAVAILABLE`
+ * rather than a `LocalError`: this adapter returns the Host's own working
+ * directory result, whose failure shape the panel already understands. The
+ * `workspaceFiles` and `ctx.fs` twins in `files.ts` / `fs.ts` throw their own.
+ */
 function agentFor(hosts: RemoteHostsService, hostId: string, capability: AgentCapability): RemoteAgentClient {
   if (!hosts.supportsAgent(hostId, capability)) {
     throw new RemoteWorkingDirectoryError(

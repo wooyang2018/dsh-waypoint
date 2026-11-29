@@ -9,6 +9,18 @@
  * This is a mirror, not a second agent loop: the local Session is a durable
  * projection of the remote log, and the remote DSH remains the execution owner.
  *
+ * The class is long because these jobs share one state file and one view of the
+ * host. In file order it covers: discovery and mounting (`#ensureWorkspace`,
+ * `#ensureMirrorOnce`), attribution of a remote path to its host
+ * (`hostForRemotePathOnBehalfOf`, `remoteContextForRemotePath`), the prompt /
+ * question / approval bridge (`#sendPrompt`), event replay into the local log,
+ * and workspace retirement (`remoteWorkspaceGone`, `#retireWorkspace`).
+ * `syncHostNow` is the one entry point a client calls to walk a host now.
+ *
+ * The functions after the class are projections and prompt-matching helpers.
+ * The boundary is mechanical: they never read this instance's maps, which is
+ * why they take their input as arguments.
+ *
  * @module dsh-waypoint/mirror
  */
 
@@ -46,6 +58,7 @@ import type {
 } from '@dsh-waypoint/protocol'
 import { resolveDshHome, type ResolvedConfig } from '../config.ts'
 import { LocalError } from '../errors.ts'
+import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { syncRemoteAttachment } from '../remote/attachments.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { singleFlight } from './inflight.ts'
@@ -484,19 +497,6 @@ type ReasoningEffort = NonNullable<ModelSelection['reasoningEffort']>
 const FALLBACK_MODEL: MirrorModelSelection = { provider: 'deepseek-official', model: 'deepseek-flash' }
 
 /**
- * Largest file this mirror forwards inline, in whole megabytes.
- *
- * The remote agent caps a prompt body at 12 MiB, and base64 costs 4/3 of the
- * payload. 9 MiB is the largest whole megabyte that still fits, and expressing
- * the limit in payload bytes rather than encoded bytes is what lets the failure
- * name the user's file size instead of the wire size. A larger file needs a
- * streaming upload route, which this protocol does not have: the prompt carries
- * content, not a transfer.
- */
-const MAX_FORWARDED_FILE_MB = 9
-const MAX_FORWARDED_FILE_BYTES = MAX_FORWARDED_FILE_MB * 1024 * 1024
-
-/**
  * Whether an Agent registration failed because that id is already taken.
  *
  * `AgentRegistry.enter` throws a plain `Error` carrying `agent "<id>" is already
@@ -629,6 +629,16 @@ interface PendingBlankSession {
   abandoned?: boolean
 }
 
+/**
+ * The queue surface one mirrored Agent exposes to the Host.
+ *
+ * The kebab-case and camelCase spellings are the same two arrays:
+ * `createMirrorInbox` assigns `'next-turn'` and `nextTurn` to one array and
+ * `'next-step'` and `nextStep` to the other. `locateQueuedItem` and
+ * `remove`/`replace` read the camelCase names; `splice` addresses a list by the
+ * kebab-case target DSH's queue API passes in. Reading either spelling shows
+ * writes made through the other, so neither is a stale copy.
+ */
 interface MirrorInbox {
   readonly 'next-turn': unknown[]
   readonly 'next-step': unknown[]
@@ -641,6 +651,13 @@ interface MirrorInbox {
   clear(): void
 }
 
+/**
+ * The `id` a queued message carries, whatever type it has.
+ *
+ * Returns `unknown` on purpose: `locate` has to match the value the caller passed
+ * in, including a missing id (`undefined`). See {@link messageIdentityOf} for the
+ * stricter form used where an identity must be a non-empty string.
+ */
 function messageIdentity(message: unknown): unknown {
   return typeof message === 'object' && message !== null ? (message as { id?: unknown }).id : undefined
 }
@@ -7026,6 +7043,14 @@ function latestRemoteSandboxMode(events: readonly RemoteSessionEvent[]): 'read-o
   return undefined
 }
 
+/**
+ * The `id` of a message, or `undefined` when it has none usable.
+ *
+ * Stricter than {@link messageIdentity} by design: a prompt is paired with the
+ * remote message it replays, and pairing on an empty or non-string id would
+ * match unrelated messages. Callers that only need to find the same object they
+ * queued want `messageIdentity`.
+ */
 function messageIdentityOf(message: unknown): string | undefined {
   if (typeof message !== 'object' || message === null) return undefined
   const id = (message as { id?: unknown }).id

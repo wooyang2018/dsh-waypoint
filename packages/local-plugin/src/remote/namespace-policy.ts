@@ -313,7 +313,10 @@ export const MIRRORED_REFUSALS = {
   },
   // Returned by the `sessionFeedback.record` adapter as a business failure rather
   // than thrown: the Web feedback dialog renders that as its failure toast and
-  // keeps the draft, which a rejected Remote call would not.
+  // keeps the draft, which a rejected Remote call would not. The adapter answers
+  // `{ ok: false, error: { code: 'session-not-found', sessionId } }` from
+  // `namespaces.ts`, whose Result union fixes that code and carries no message —
+  // so this entry's `message` and `ui` reach a log line, never that dialog.
   'sessionFeedback/record': {
     reason: 'session-feedback',
     message: 'session feedback is written into the Session log, which only the process '

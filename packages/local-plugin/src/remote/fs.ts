@@ -25,6 +25,10 @@
  * other method decodes that prefix to decide whether a target came from this
  * adapter, which is why no consumer ever has to parse it.
  *
+ * The workspace tree and document preview read through `files.ts` instead: that
+ * adapter replaces `workspaceFiles`, this one replaces `ctx.fs`. They share the
+ * anchor-to-remote-root mapping by design; neither is a fallback for the other.
+ *
  * @module dsh-waypoint/remote/fs
  */
 
@@ -143,29 +147,6 @@ export function installRemoteFileSystem(
   }
 
   /**
-   * Map one caller path to a remote target.
-   *
-   * Four shapes arrive here and they need different handling:
-   *
-   * 1. A relative path against a base in the *local* namespace — the anchor or a
-   *    subdirectory of it. This is the common case: a Session's cwd is its
-   *    anchor, and everything below it is the same relative path in both
-   *    namespaces.
-   * 2. A relative path against a base in the *remote* namespace. `localDiff`
-   *    reads each changed file with `resolve(path, { cwd: root })`, and after
-   *    `inspectCheckout` that root is the remote checkout; the file path stays
-   *    relative to it.
-   * 3. An absolute path in the local namespace (the anchor itself or below it).
-   * 4. An absolute path in the remote namespace below the workspace root.
-   *    `inspectCheckout` canonicalizes Git's printed `--show-toplevel`,
-   *    `--git-common-dir` and `--git-dir`; they are already remote-absolute and
-   *    lie in neither local namespace, so the stock resolver would claim them
-   *    and `processPath` would hand the panel a local path that does not exist.
-   *
-   * Anything else delegates, which is how a genuinely local Session keeps the
-   * stock behaviour.
-   */
-  /**
    * Report a path whose base is a mirrored workspace but which did not map.
    *
    * Returning `undefined` hands the call to the local service, which answers about
@@ -269,6 +250,31 @@ export function installRemoteFileSystem(
     return encodeTarget(hostId, path)
   }
 
+  /**
+   * Map one caller path to a remote target.
+   *
+   * Four shapes arrive here and they need different handling:
+   *
+   * 1. A relative path against a base in the *local* namespace — the anchor or a
+   *    subdirectory of it. This is the common case: a Session's cwd is its
+   *    anchor, and everything below it is the same relative path in both
+   *    namespaces.
+   * 2. A relative path against a base in the *remote* namespace. `localDiff`
+   *    reads each changed file with `resolve(path, { cwd: root })`, and after
+   *    `inspectCheckout` that root is the remote checkout; the file path stays
+   *    relative to it.
+   * 3. An absolute path in the local namespace (the anchor itself or below it).
+   * 4. An absolute path in the remote namespace below the workspace root.
+   *    `inspectCheckout` canonicalizes Git's printed `--show-toplevel`,
+   *    `--git-common-dir` and `--git-dir`; they are already remote-absolute and
+   *    lie in neither local namespace, so the stock resolver would claim them
+   *    and `processPath` would hand the panel a local path that does not exist.
+   *
+   * Anything else returns `undefined`, and the caller delegates to the local
+   * service — which is how a genuinely local Session keeps the stock behaviour.
+   * The delegation is each method's decision, not this function's, because the
+   * unmapped case also has to be reported (see `noteUnmapped`).
+   */
   const remoteTargetOf = (path: string, cwd: string | undefined): FsTarget | undefined => {
     // The base's own workspace is the strongest provenance available: a path this
     // caller resolved against a directory inside a mirror belongs to that mirror.
@@ -533,7 +539,13 @@ function isRemoteNotRegularFile(error: unknown): boolean {
   return (error as { code?: unknown }).code === 'workspace-file/not-regular-file'
 }
 
-/** Resolve an agent client or fail with a visible "Reinstall" instruction. */
+/**
+ * Resolve an agent client or fail with a visible "Reinstall" instruction.
+ *
+ * Throws `FsError` with `FS_IO_ERROR`, the error type every method in this
+ * adapter already returns to `ctx.fs` callers. `files.ts` has the same helper
+ * for the `workspaceFiles` surface and throws a `LocalError` there instead.
+ */
 function agentFor(hosts: RemoteHostsService, hostId: string, capability: AgentCapability): RemoteAgentClient {
   if (!hosts.supportsAgent(hostId, capability)) {
     throw new FsError(

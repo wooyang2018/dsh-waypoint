@@ -2,6 +2,11 @@
  * Read-only remote directory browser used by the workspace creation UI.
  * It calls the remote agent over the existing SSH tunnel.
  *
+ * This lists directories to *create* a workspace from. It is not the adapter a
+ * Session's working directory goes through — that one is
+ * `working-directory.ts`, and the local half of the same dialog is
+ * `local-directory.ts`.
+ *
  * @module dsh-waypoint/remote/directory
  */
 
