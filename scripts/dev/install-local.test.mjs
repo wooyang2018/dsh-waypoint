@@ -125,14 +125,15 @@ describe('install-local.mjs', () => {
     const installed = SOURCE.indexOf('await installDesktop(tarball, profile)')
     assert.ok(staged > 0, 'the build must be staged, not installed where it was packed')
     assert.ok(installed > staged, 'the install must use the staged path')
-    // The staged path is what both install paths receive.
-    assert.match(mainBody(), /const tarball = handedOver[\s\S]*?: buildAndStage\(\{ dshHome, profile \}\)/u)
+    // The staged path is what both install paths receive; a re-exec resumes from
+    // the handover instead of rebuilding.
+    assert.match(mainBody(), /const tarball = handedOverTarball\(\) \?\? buildAndStage\(\{ dshHome, profile \}\)/u)
   })
 
   it('checks the profile before building, so a blocked profile fails fast', () => {
     const main = mainBody()
     const prepared = main.indexOf('prepareProfile({')
-    const built = main.indexOf(': buildAndStage({ dshHome, profile })')
+    const built = main.indexOf('?? buildAndStage({ dshHome, profile })')
     const installed = main.indexOf('await installDesktop(')
     assert.ok(prepared > 0, 'main must check the profile')
     assert.ok(built > prepared, 'the profile check must come before the build')
