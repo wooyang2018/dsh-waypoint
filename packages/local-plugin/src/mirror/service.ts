@@ -71,6 +71,14 @@ const MAX_PENDING_NOTICES = 5
  * older one names whoever resolved before it, which is a different Session's work.
  */
 const LAST_RESOLVED_TTL_MS = 5_000
+/**
+ * Cap on remote paths remembered as "observed on this host".
+ *
+ * One panel refresh produces on the order of twenty and a Session sees a handful
+ * of checkouts, so the cap guards against a runaway producer rather than a real
+ * bound. The oldest entry goes first: it names the least recent work.
+ */
+const MINTED_PATH_LIMIT = 1024
 const SURFACE_TYPES = new Set([
   'system/message',
   'developer/message',
@@ -1749,6 +1757,66 @@ export class RemoteMirrorService {
       return path === record.remoteRoot || path.startsWith(root)
     })
   }
+
+  /**
+   * Remember that a remote absolute path was observed inside one host's world.
+   *
+   * A remote string cannot name a host: two hosts can serve the same directory,
+   * and in an isomorphic deployment even a local path can collide with a remote
+   * one. What the string *can* carry is provenance — who produced it here. The
+   * adapters are in that position constantly: `remote/fs.ts` canonicalizes the
+   * paths Git printed while it knows which workspace's anchor it was called from,
+   * and `remote/subprocess.ts` later receives that same string as a `cwd` with no
+   * workspace attached.
+   *
+   * Recording the pair turns "which host does this string name" into a fact for
+   * every later use of it. It is keyed on the path rather than on a moment in
+   * time, so the seven Git commands a panel refresh issues concurrently cannot be
+   * attributed to each other's Session the way a "most recent resolve" can.
+   *
+   * Evidence, not authority: layering still decides first when the string alone
+   * names one real workspace, so this cannot reopen the defect where a Session
+   * overruled a longer root. It settles only what the string could not.
+   *
+   * @param path - the remote absolute path an adapter produced.
+   * @param hostId - the host whose world it was produced in.
+   */
+  noteMintedRemotePath(path: string, hostId: string): void {
+    if (!path.startsWith('/')) return
+    // Re-inserting moves the entry to the newest position, so the eviction order
+    // below stays "least recently produced".
+    this.#mintedPaths.delete(path)
+    this.#mintedPaths.set(path, hostId)
+    if (this.#mintedPaths.size <= MINTED_PATH_LIMIT) return
+    const oldest = this.#mintedPaths.keys().next()
+    if (!oldest.done) this.#mintedPaths.delete(oldest.value)
+  }
+
+  /**
+   * The workspace that covers a remote path, on the host that produced it.
+   *
+   * The persistent counterpart of {@link noteMintedRemotePath}: unlike a resolve,
+   * it needs no Session, because the producer of the string is the fact being
+   * recalled. It is still validated against the live workspace table, so a removed
+   * workspace cannot keep answering for its old paths.
+   *
+   * Catch-all records *are* consulted here, which is the one place they may
+   * answer: the host is an input (it was observed), and the record only confirms
+   * that the path is still inside that host's world. That is what lets a Session
+   * started in an uncovered directory route its own checkout.
+   *
+   * @param path - a remote absolute path, typically a subprocess `cwd`.
+   * @returns its covering workspace on the producing host, or undefined when
+   *   nothing produced it, or its workspace is gone.
+   */
+  mintedContextForPath(path: string): { hostId: string; remoteRoot: string; anchor: string } | undefined {
+    const hostId = this.#mintedPaths.get(path)
+    if (hostId === undefined) return undefined
+    return this.#contextForPathOnHost(path, hostId, true)
+  }
+
+  /** Remote paths observed in a host's world, oldest first, keyed by spelling. */
+  readonly #mintedPaths = new Map<string, string>()
 
   /**
    * Record that a Session's sandbox policy was resolved, keyed by its anchor.

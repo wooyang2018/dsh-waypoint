@@ -28,6 +28,20 @@
 
 ### Fixed
 
+- **A path only an `ungrouped` root encloses ran on this machine instead of on the host that owns it.**
+  The layered rules named the Session's host for it, and the real-workspace lookup that ran next found
+  no record covering the path, so `contextOf` fell through to the local provider: Git answered "not a
+  git repository" for a checkout that does exist on the host, and nothing was logged or recorded. The
+  same lookup also refused a directory two hosts serve whenever no sandbox-policy resolve had happened
+  in the previous five seconds. Attribution now uses the producer of the string where one exists:
+  `remote/fs.ts` records the host for every remote spelling it hands out
+  (`noteMintedRemotePath`), at the one moment it knows both, and both callers recall that record
+  (`mintedContextForPath`) after the layered rules decline and before refusing or falling back. The
+  record is keyed on the path rather than on a moment in time, so the seven commands a panel refresh
+  issues concurrently cannot be attributed to each other's Session. `fs.resolve` also uses the working
+  directory it was given when the path falls under that workspace's own remote root, which is the only
+  evidence available to a caller that resolved the path from inside a mirror.
+
 - **`/export` and `/feedback` no longer pretend a mirrored Session can answer them.** Both act on the
   Session log, and a mirrored Session's log is a local projection: `/export`'s browser half downloads
   from the local Host's ZIP route, which reads a *persisted* log — a seeded mirror has none, so the

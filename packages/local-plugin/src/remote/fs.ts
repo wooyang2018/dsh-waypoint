@@ -60,6 +60,24 @@ interface DecodedTarget {
   readonly remotePath: string
 }
 
+/** The mirrored workspace facts one routed path needs. */
+type MirrorWorkspace = { readonly hostId: string; readonly remoteRoot: string; readonly anchor: string }
+
+/**
+ * Whether a remote path is inside (or is) one workspace's remote root.
+ *
+ * A bare prefix test would claim `/data/home/user00X` for `/data/home/user00`, so
+ * the separator is part of the comparison.
+ *
+ * @param root - the workspace's remote root.
+ * @param path - a remote absolute path.
+ * @returns whether the path names a directory at or below the root.
+ */
+function wrapsRemoteRoot(root: string, path: string): boolean {
+  if (path === root) return true
+  return path.startsWith(root.endsWith('/') ? root : `${root}/`)
+}
+
 /** Encode a target key the other methods can recognize. */
 function encodeTarget(hostId: string, path: string): FsTarget {
   return {
@@ -185,71 +203,100 @@ export function installRemoteFileSystem(
   /**
    * Resolve one remote path to the workspace that owns it, on a named host's behalf.
    *
-   * An ambiguous remote path raises instead of falling through to the local
-   * service. Falling through would read the empty anchor and let a caller treat
-   * "I could not tell which host" as "this is not a mirrored path" — the reading
-   * that hid the Forge panel's changed-files card behind a git command sent to
-   * the wrong machine.
+   * The string decides when it can: exactly one real workspace claiming it is the
+   * answer. What the string cannot decide is a tie between two hosts, and a path
+   * only a catch-all record encloses. Both are settled by provenance instead — the
+   * host that produced this string here (`noteMintedRemotePath`), or the workspace
+   * whose anchor the caller resolved the path against (`base`).
+   *
+   * Falling back to the local service is never the answer for a tie: it would read
+   * the empty anchor and let a caller treat "I could not tell which host" as "this
+   * is not a mirrored path" — the reading that hid the Forge panel's changed-files
+   * card behind a git command sent to the wrong machine.
    *
    * @param path - the remote absolute path.
    * @param operation - the fs method, for the routing-miss record.
-   * @returns the owning workspace roots, or undefined when no mirror claims it.
-   * @throws `LocalError` when more than one host claims the path.
+   * @param base - the workspace the caller resolved this path against, when it had one.
+   * @returns the owning workspace roots, or undefined when nothing claims it.
+   * @throws `LocalError` when more than one host claims the path and no provenance
+   *   settles it.
    */
   const remoteOwnerOf = (
     path: string,
     operation: string,
-  ): { hostId: string; remoteRoot: string; anchor: string } | undefined => {
-    const hostId = mirrors.resolveHostForRemotePath(path)
-    if (hostId === undefined) {
-      if (mirrors.remotePathClaimants(path).length > 1) {
-        const message = `dsh-waypoint: remote path "${path}" belongs to more than one mirrored host; refusing to guess`
-        ctx.logger?.warn(message)
-        mirrors.noteRoutingMiss?.({ operation, path, base: path })
-        throw new LocalError('request/invalid', message, {
-          retryable: false,
-          details: { path },
-        })
-      }
-      // No real workspace names this path. When an ungrouped root encloses it the
-      // path is still inside a mirror, but no host can be attributed — so it is
-      // recorded as a routing miss and left to the caller, the same way a path no
-      // mirror claims is, instead of raising a multi-host error that is false.
-      if (mirrors.ownsMirroredRemotePath(path)) {
-        mirrors.noteRoutingMiss?.({ operation, path, base: path })
-      }
-      return undefined
+    base?: MirrorWorkspace,
+  ): MirrorWorkspace | undefined => {
+    const claimants = mirrors.remotePathClaimants(path)
+    const only = claimants.length === 1 ? claimants[0] : undefined
+    const sole = only === undefined ? undefined : mirrors.remoteContextForRemotePath(path, only)
+    if (sole !== undefined) return sole
+    // Provenance next: this string was produced inside one host's world, or the
+    // caller resolved it against a directory in one. Either names the host even
+    // though the string alone is silent or ambiguous.
+    const produced = mirrors.mintedContextForPath(path)
+      ?? (base !== undefined && wrapsRemoteRoot(base.remoteRoot, path) ? base : undefined)
+    if (produced !== undefined) return produced
+    if (claimants.length > 1) {
+      const message = `dsh-waypoint: remote path "${path}" belongs to more than one mirrored host; refusing to guess`
+      ctx.logger?.warn(message)
+      mirrors.noteRoutingMiss?.({ operation, path, base: path })
+      throw new LocalError('request/invalid', message, {
+        retryable: false,
+        details: { path },
+      })
     }
-    const context = mirrors.remoteContextForRemotePath(path, hostId)
-    if (context === undefined) return undefined
-    return context
+    // No real workspace names this path and nothing produced it. When an ungrouped
+    // root encloses it the path is still inside a mirror, but no host can be
+    // attributed — so it is recorded as a routing miss and left to the caller, the
+    // same way a path no mirror claims is, instead of raising a multi-host error
+    // that is false.
+    if (mirrors.ownsMirroredRemotePath(path)) {
+      mirrors.noteRoutingMiss?.({ operation, path, base: path })
+    }
+    return undefined
+  }
+
+  /**
+   * Mint the remote spelling this adapter hands out.
+   *
+   * Every remote string the rest of the process sees comes from here, and this is
+   * the only place that knows both the string and the host it belongs to. A later
+   * `spawn` receives that same string as a `cwd` with no workspace attached, so the
+   * pair has to outlive this call.
+   */
+  const target = (hostId: string, path: string): FsTarget => {
+    mirrors.noteMintedRemotePath(path, hostId)
+    return encodeTarget(hostId, path)
   }
 
   const remoteTargetOf = (path: string, cwd: string | undefined): FsTarget | undefined => {
+    // The base's own workspace is the strongest provenance available: a path this
+    // caller resolved against a directory inside a mirror belongs to that mirror.
+    const baseCwd = cwd ?? ''
+    const base = baseCwd === '' ? undefined : mirrors.remoteFileContext(baseCwd)
     // A relative path is only meaningful against a base, so the base decides
     // the namespace and the path is joined onto its remote spelling.
-    if (!isAbsolutePath(path) && cwd !== undefined && cwd !== '') {
-      const local = mirrors.remoteFileContext(cwd)
-      if (local !== undefined) {
-        const relative = relativeToAnchor(local.anchor, cwd)
-        const base = relative === undefined ? local.remoteRoot : remotePath.join(local.remoteRoot, relative)
-        return encodeTarget(local.hostId, remotePath.resolve(base, path))
+    if (!isAbsolutePath(path)) {
+      if (base !== undefined) {
+        const relative = relativeToAnchor(base.anchor, baseCwd)
+        const at = relative === undefined ? base.remoteRoot : remotePath.join(base.remoteRoot, relative)
+        return target(base.hostId, remotePath.resolve(at, path))
       }
-      const remote = remoteOwnerOf(cwd, 'resolve')
-      if (remote !== undefined) return encodeTarget(remote.hostId, remotePath.resolve(cwd, path))
+      if (baseCwd === '') return undefined
+      const remote = remoteOwnerOf(baseCwd, 'resolve')
+      if (remote !== undefined) return target(remote.hostId, remotePath.resolve(baseCwd, path))
       return undefined
     }
-    if (!isAbsolutePath(path)) return undefined
     const local = mirrors.remoteFileContext(path)
     if (local !== undefined) {
       const relative = relativeToAnchor(local.anchor, path)
-      return encodeTarget(
+      return target(
         local.hostId,
         relative === undefined ? path : remotePath.join(local.remoteRoot, relative),
       )
     }
-    const remote = remoteOwnerOf(path, 'resolve')
-    if (remote !== undefined) return encodeTarget(remote.hostId, remotePath.resolve(path))
+    const remote = remoteOwnerOf(path, 'resolve', base)
+    if (remote !== undefined) return target(remote.hostId, remotePath.resolve(path))
     return undefined
   }
 

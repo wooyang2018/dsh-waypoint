@@ -7,7 +7,10 @@ const ANCHOR = '/home/dev/.dsh/waypoint/anchors/abc'
 const REMOTE_ROOT = '/srv/project'
 
 function fakeMirrors() {
-  return {
+  /** Remote paths the adapter reported as observed on one host. */
+  const minted = new Map<string, string>()
+  const mirrors = {
+    minted,
     remoteFileContext(path: string) {
       if (path === ANCHOR || path.startsWith(`${ANCHOR}/`)) {
         return { hostId: 'host-1', remoteRoot: REMOTE_ROOT, anchor: ANCHOR }
@@ -36,7 +39,13 @@ function fakeMirrors() {
       }
       return undefined
     },
+    noteMintedRemotePath(path: string, hostId: string) { minted.set(path, hostId) },
+    mintedContextForPath(path: string) {
+      const hostId = minted.get(path)
+      return hostId === undefined ? undefined : mirrors.remoteContextForRemotePath(path, hostId)
+    },
   }
+  return mirrors
 }
 
 /**
@@ -389,6 +398,69 @@ it('reports an absent remote file as FS_NOT_FOUND', async () => {
         () => service.resolve('/data/shared/a.txt'),
         /belongs to more than one mirrored host/,
       )
+    } finally { restore() }
+  })
+
+  it('records the host of every remote spelling it hands out', async () => {
+    // This is the only place in the process that knows both the string Git printed
+    // and the workspace it belongs to, and a later `spawn` receives that same
+    // string as a `cwd` with no workspace attached.
+    const service = fakeFs()
+    const mirrors = fakeMirrors()
+    const restore = install(service, fakeHosts(), mirrors)
+    try {
+      const target = await service.resolve(`${REMOTE_ROOT}/src`, { cwd: ANCHOR })
+      assert.equal(service.processPath(target), `${REMOTE_ROOT}/src`)
+      assert.equal(mirrors.minted.get(`${REMOTE_ROOT}/src`), 'host-1')
+    } finally { restore() }
+  })
+
+  it('attributes a path Git printed to the workspace the inspection ran from', async () => {
+    // `inspectCheckout` calls `resolve(printed, { cwd: directory })`, and in a
+    // Session started in an uncovered directory that workspace is a catch-all
+    // record: no host can be attributed from the string, yet the caller demonstrably
+    // looked at this path from that workspace's world.
+    const service = fakeFs()
+    const mirrors = {
+      ...fakeMirrors(),
+      remoteFileContext(path: string) {
+        if (path === ANCHOR || path.startsWith(`${ANCHOR}/`)) {
+          return { hostId: 'host-1', remoteRoot: '/data/home/user00', anchor: ANCHOR }
+        }
+        return undefined
+      },
+      remotePathClaimants() { return [] },
+      resolveHostForRemotePath() { return undefined },
+      ownsMirroredRemotePath(path: string) { return path.startsWith('/data/home/user00') },
+      remoteContextForRemotePath() { return undefined },
+    }
+    const misses: string[] = []
+    const restore = install(service, fakeHosts(), {
+      ...mirrors,
+      noteRoutingMiss(miss: { path: string }) { misses.push(miss.path) },
+    } as any)
+    try {
+      const target = await service.resolve('/data/home/user00/project/a.txt', { cwd: ANCHOR })
+      assert.equal(target.displayPath, '/data/home/user00/project/a.txt')
+      assert.match(String(target.targetKey), /^wp-remote:/)
+      assert.deepEqual(misses, [], 'a resolved path is not a routing miss')
+    } finally { restore() }
+  })
+
+  it('settles a tie with the workspace the caller resolved from', async () => {
+    // Two hosts serve the same root, so the string decides nothing. The caller's
+    // own base is stronger evidence than a guess: it resolved the path from inside
+    // one of those workspaces.
+    const service = fakeFs()
+    const mirrors = {
+      ...fakeMirrors(),
+      remotePathClaimants() { return ['host-a', 'host-b'] },
+    }
+    const restore = install(service, fakeHosts(), mirrors)
+    try {
+      const target = await service.resolve(`${REMOTE_ROOT}/a.txt`, { cwd: ANCHOR })
+      assert.equal(target.displayPath, `${REMOTE_ROOT}/a.txt`)
+      assert.match(String(target.targetKey), /^wp-remote:/)
     } finally { restore() }
   })
 

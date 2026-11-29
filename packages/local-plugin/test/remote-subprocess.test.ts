@@ -26,6 +26,8 @@ function fakeMirrors() {
       return path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`) ? ['host-1'] : []
     },
     lastResolvedSession() { return undefined },
+    // Nothing has produced this path yet, so provenance never answers.
+    mintedContextForPath(_path: string) { return undefined },
     hostForRemotePathOnBehalfOf(path: string, _sessionId?: string) {
       return this.resolveHostForRemotePath(path)
     },
@@ -36,6 +38,9 @@ function fakeMirrors() {
       }
       return undefined
     },
+    // No catch-all record in this fake: the layers name a host only when a real
+    // workspace does.
+    remoteContextForSessionPath(_sessionId: string, _path: string) { return undefined },
   }
 }
 
@@ -287,8 +292,10 @@ describe('remote subprocess routing', () => {
       resolveHostForRemotePath() { return undefined },
       remotePathClaimants() { return ['host-a', 'host-b'] },
       lastResolvedSession() { return undefined },
+      mintedContextForPath() { return undefined },
       hostForRemotePathOnBehalfOf() { return undefined },
       remoteContextForRemotePath() { return undefined },
+      remoteContextForSessionPath() { return undefined },
     }
     const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
     installRemoteSubprocess(ctx, ambiguous as any, hosts as any)
@@ -314,6 +321,7 @@ describe('remote subprocess routing', () => {
       resolveHostForRemotePath() { return undefined },
       remotePathClaimants() { return ['host-a', 'host-b'] },
       lastResolvedSession() { return 'session-on-b' },
+      mintedContextForPath() { return undefined },
       hostForRemotePathOnBehalfOf(_path: string, sessionId?: string) {
         return sessionId === 'session-on-b' ? 'host-b' : undefined
       },
@@ -348,8 +356,10 @@ describe('remote subprocess routing', () => {
       ownsMirroredRemotePath() { return true },
       resolveHostForRemotePath() { return undefined },
       lastResolvedSession() { return undefined },
+      mintedContextForPath() { return undefined },
       hostForRemotePathOnBehalfOf() { return undefined },
       remoteContextForRemotePath() { return undefined },
+      remoteContextForSessionPath() { return undefined },
     }
     const warnings: string[] = []
     const ctx = {
@@ -383,8 +393,10 @@ describe('remote subprocess routing', () => {
       ownsMirroredRemotePath() { return false },
       resolveHostForRemotePath() { return undefined },
       lastResolvedSession() { return undefined },
+      mintedContextForPath() { return undefined },
       hostForRemotePathOnBehalfOf() { return undefined },
       remoteContextForRemotePath() { return undefined },
+      remoteContextForSessionPath() { return undefined },
     }
     const warnings: string[] = []
     const ctx = {
@@ -396,5 +408,72 @@ describe('remote subprocess routing', () => {
     service.spawn(spec('/srv/local-only', ['git', 'status', '--porcelain']) as any)
     assert.deepEqual(warnings, [])
     assert.equal(service.calls.length, 1)
+  })
+
+  it('settles a tie with the host that produced the path, without a Session', () => {
+    // Two hosts serve the same directory and no policy resolve happened recently,
+    // so neither the string nor the Session can decide. What remains is evidence:
+    // this exact path was canonicalized while `fs` knew which workspace it came
+    // from, and that fact is keyed on the path rather than on a moment in time.
+    const service = fakeSubprocess()
+    const hosts = fakeHosts()
+    const produced = {
+      remoteFileContext() { return undefined },
+      ownsMirroredRemotePath() { return true },
+      resolveHostForRemotePath() { return undefined },
+      remotePathClaimants() { return ['host-a', 'host-b'] },
+      lastResolvedSession() { return undefined },
+      mintedContextForPath() {
+        return { hostId: 'host-b', remoteRoot: REMOTE_ROOT, anchor: '/home/dev/.dsh/anchors/b' }
+      },
+      hostForRemotePathOnBehalfOf() { return undefined },
+      remoteContextForRemotePath() { return undefined },
+      remoteContextForSessionPath() { return undefined },
+    }
+    const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
+    installRemoteSubprocess(ctx, produced as any, hosts as any)
+
+    assert.ok(service.spawn(spec(REMOTE_ROOT, ['git', 'status', '--porcelain']) as any) !== undefined)
+    assert.equal(service.calls.length, 0, 'a settled tie must not fall back to the local provider')
+    assert.equal(hosts.calls.length, 1, 'the producing host runs it')
+    assert.equal(hosts.calls[0]!.cwd, REMOTE_ROOT)
+  })
+
+  it('runs a path only a catch-all record encloses on the session\'s host', () => {
+    // `hostForRemotePathOnBehalfOf` names the Session's host for a path only an
+    // `ungrouped` root encloses, but the real-workspace lookup that followed found
+    // nothing — so the command ran against the empty anchor and Git answered "not a
+    // git repository" for a checkout that does exist on the host.
+    const service = fakeSubprocess()
+    const hosts = fakeHosts()
+    const catchAll = {
+      remoteFileContext() { return undefined },
+      ownsMirroredRemotePath() { return true },
+      resolveHostForRemotePath() { return undefined },
+      remotePathClaimants() { return [] },
+      lastResolvedSession() { return 'session-on-a' },
+      mintedContextForPath() { return undefined },
+      hostForRemotePathOnBehalfOf(_path: string, sessionId?: string) {
+        return sessionId === 'session-on-a' ? 'host-a' : undefined
+      },
+      remoteContextForRemotePath() { return undefined },
+      remoteContextForSessionPath(_session: string, path: string) {
+        return path.startsWith('/data/home/user00')
+          ? { hostId: 'host-a', remoteRoot: '/data/home/user00', anchor: '/home/dev/.dsh/anchors/a' }
+          : undefined
+      },
+    }
+    const warnings: string[] = []
+    const ctx = {
+      logger: { warn(message: string) { warnings.push(message) } },
+      get: (name: string) => name === 'subprocess' ? service : undefined,
+    } as any
+    installRemoteSubprocess(ctx, catchAll as any, hosts as any)
+
+    service.spawn(spec('/data/home/user00/other', ['git', 'status', '--porcelain']) as any)
+    assert.equal(service.calls.length, 0, 'the empty anchor must not be used')
+    assert.equal(hosts.calls.length, 1, 'the session host runs it')
+    assert.equal(hosts.calls[0]!.cwd, '/data/home/user00/other')
+    assert.deepEqual(warnings, [], 'nothing was unattributed')
   })
 })

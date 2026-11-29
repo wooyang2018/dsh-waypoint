@@ -269,4 +269,58 @@ describe('remote path resolution', () => {
     assert.equal(fixture.service.ownsMirroredRemotePath('/data/home/user00X'), false)
     assert.equal(fixture.service.resolveHostForRemotePath('/data/home/user00X'), undefined)
   })
+
+  it('recalls the host that produced a path, catch-all records included', async () => {
+    // The string alone cannot attribute this path: only an `ungrouped` root encloses
+    // it. Provenance can, because the adapter that canonicalized it knew which
+    // workspace it came from. This is the one place a catch-all may answer, and it
+    // only confirms that the path is still inside the host that produced it.
+    const fixture = harness()
+    fixture.setRemoteCatalog({
+      hosts: [{ id: 'host-a', label: 'a', phase: 'connected' as const }],
+      perHost: {
+        'host-a': [{ workspaceId: 'ungrouped:home', path: '/data/home/user00', title: 'home' }],
+      },
+    })
+    await fixture.service.sync()
+
+    assert.equal(fixture.service.mintedContextForPath('/data/home/user00/other'), undefined)
+
+    fixture.service.noteMintedRemotePath('/data/home/user00/other', 'host-a')
+    assert.deepEqual(
+      fixture.service.mintedContextForPath('/data/home/user00/other'),
+      {
+        hostId: 'host-a',
+        remoteRoot: '/data/home/user00',
+        anchor: await anchorOf(fixture, 'host-a'),
+      },
+    )
+    // Provenance did not loosen the string-only question.
+    assert.equal(
+      fixture.service.remoteContextForRemotePath('/data/home/user00/other', 'host-a'),
+      undefined,
+    )
+  })
+
+  it('keeps the newest producer of a path two hosts both serve', async () => {
+    // Nothing else can choose between them; the most recent producer is the one
+    // whose panel is about to issue commands for this string.
+    const fixture = harness()
+    fixture.setRemoteCatalog({
+      hosts: [
+        { id: 'host-a', label: 'a', phase: 'connected' as const },
+        { id: 'host-b', label: 'b', phase: 'connected' as const },
+      ],
+      perHost: {
+        'host-a': [{ workspaceId: 'shared', path: '/data/shared', title: 'shared' }],
+        'host-b': [{ workspaceId: 'shared', path: '/data/shared', title: 'shared' }],
+      },
+    })
+    await fixture.service.sync()
+
+    fixture.service.noteMintedRemotePath('/data/shared', 'host-a')
+    assert.equal(fixture.service.mintedContextForPath('/data/shared')?.hostId, 'host-a')
+    fixture.service.noteMintedRemotePath('/data/shared', 'host-b')
+    assert.equal(fixture.service.mintedContextForPath('/data/shared')?.hostId, 'host-b')
+  })
 })

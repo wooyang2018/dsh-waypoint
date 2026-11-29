@@ -28,6 +28,22 @@ Attribution is layered, and each layer removes a different false answer:
    its local anchor and an anchor maps to exactly one host. Only a resolve from the last few seconds
    counts (see §3): an older one belongs to a different command.
 
+Two shapes are settled by **provenance** rather than by the string, when provenance exists:
+
+- **The host that produced the string here.** Every remote absolute path a caller can receive was
+  minted by `remote/fs.ts` at a moment when it knew which workspace it came from — the anchor it was
+  called from, or the record whose root it matched. `noteMintedRemotePath` keeps that pair, and
+  `mintedContextForPath` recalls it when the same string arrives later as a subprocess `cwd`, with no
+  workspace attached. Keyed on the path rather than on a moment in time, so the seven commands a
+  panel refresh issues concurrently cannot be attributed to each other's Session.
+- **The workspace the caller resolved from.** `fs.resolve(path, { cwd })` carries the directory the
+  caller is working in. When that directory is inside a workspace whose remote root contains the
+  path, that workspace is looking at its own world.
+
+Provenance is evidence, not authority: layers 1–2 still decide first when the string alone names one
+real workspace, so a Session or a producer cannot overrule a longer root. It answers only what the
+string could not — a tie, and a path no real workspace names.
+
 `packages/local-plugin/src/mirror/service.ts` exposes the pieces:
 
 | Method | Question it answers | Needs a host? |
@@ -39,6 +55,8 @@ Attribution is layered, and each layer removes a different false answer:
 | `remoteContextForRemotePath(path, hostId)` | Which of **that host's** real workspaces mirrors this path? | **Yes, required** |
 | `remoteContextForSessionPath(sessionId, path)` | The same, but for a Session that may live in an `ungrouped` record | **Yes — the Session's** |
 | `ownsMirroredRemotePath(path)` | Does **any** mirror claim this path? (boolean only) | No — never routes |
+| `noteMintedRemotePath(path, hostId)` | Remember that this process produced this remote string inside that host's world | **Yes — the producer's** |
+| `mintedContextForPath(path)` | That host's record covering the path, catch-all records included | **Yes — the producer's** |
 
 ### How a spawn learns which Session it belongs to
 
@@ -120,23 +138,34 @@ After layers 1–2, a path that names no single host has **two** causes, and onl
    the callers report "more than one mirrored host" for a directory that only one host had, and for one
    that no checkout had.
 
-Layer 3 handles the tie, because the Session does know: it was created for one host, and its anchor
-identifies which. `hostForRemotePathOnBehalfOf(path, sessionId)` consults it **only when layers 1–2 left
-a tie**, and only to choose among the claimants — a Session on a third host proves nothing about a
-directory that host does not serve. The answer is trusted only while it is fresh (five seconds,
+**Provenance settles both causes when it exists**, and it is consulted before the Session because it is
+a fact about this process rather than a guess about the caller. Either shape counts:
+
+- the string was produced here for one host, so `mintedContextForPath(path)` recalls that host;
+- or the caller resolved the path against a directory inside one workspace, and the path falls under
+  that workspace's remote root — `fs.resolve(path, { cwd })` carries exactly that.
+
+Both make a tie disappear without a Session, and both answer a catch-all path: the producer's host is
+an input, and its record only confirms the path is still inside that host's world.
+
+**Then the Session**, which settles a tie it is part of because it was created for one host and its
+anchor identifies which. `hostForRemotePathOnBehalfOf(path, sessionId)` consults it **only when layers
+1–2 left a tie**, and only to choose among the claimants — a Session on a third host proves nothing
+about a directory that host does not serve. The answer is trusted only while it is fresh (five seconds,
 `LAST_RESOLVED_TTL_MS`): Forge resolves a Session's policy and binds its runner in one step, so an older
 id names whoever resolved before it, and a stale one cannot settle a tie.
 
-Case 2 is settled differently: the host is the Session's, and the path check only confirms that host
-mirrors it through *any* record, `ungrouped` included (`remoteContextForSessionPath`). That is still the
-host as an input, not an inference from the string.
+A catch-all path is settled the same way, by the Session's own host: `remoteContextForSessionPath` asks
+that one host whether *any* of its records covers the path, `ungrouped` included. That is still the host
+as an input, not an inference from the string.
 
-If neither rule identifies a host — no Session, or the Session's own host does not cover the path — the
-two callers answer differently, because only one of the two causes can be refused safely.
+If none of these identify a host — nothing produced the string, no base names a workspace, no Session,
+or the Session's own host does not cover the path — the two callers answer differently, because only one
+of the two causes can be refused safely.
 
-**A tie is refused.** `packages/local-plugin/src/remote/subprocess.ts → contextOf` raises a `LocalError`
-naming the directory, and `remote/fs.ts → remoteOwnerOf` raises one too after recording a routing miss.
-Neither falls back to:
+**A tie nothing settles is refused.** `packages/local-plugin/src/remote/subprocess.ts → contextOf` raises
+a `LocalError` naming the directory, and `remote/fs.ts → remoteOwnerOf` raises one too after recording a
+routing miss. Neither falls back to:
 
 - another host that plausibly matches,
 - the local provider (which would run against the empty anchor),
@@ -146,12 +175,13 @@ Falling back to the local provider is the worst of the three for a tie: the comm
 "not a git repository", and the caller reads that as "this is not a mirrored workspace" — the exact
 misreading that hid the panel.
 
-**An unattributable path is served locally and reported.** For a path only an `ungrouped` root encloses,
-nothing here can say whether the string names that remote directory or a real directory on this machine,
-and a client and a remote can share an absolute layout. Refusing would fail the local reading; guessing
-would fail the remote one. So `contextOf` serves it locally and warns once per path, and `remoteOwnerOf`
-records a routing miss and lets the read continue as unattributed. The warning is the difference between a
-diagnosable fallback and the silent one that started this document.
+**An unattributable path is served locally and reported.** For a path only an `ungrouped` root encloses
+that nothing produced and no caller resolved from, nothing here can say whether the string names that
+remote directory or a real directory on this machine, and a client and a remote can share an absolute
+layout. Refusing would fail the local reading; guessing would fail the remote one. So `contextOf` serves
+it locally and warns once per path, and `remoteOwnerOf` records a routing miss and lets the read continue
+as unattributed. The warning is the difference between a diagnosable fallback and the silent one that
+started this document.
 
 ## 4. How to diagnose a routing problem
 

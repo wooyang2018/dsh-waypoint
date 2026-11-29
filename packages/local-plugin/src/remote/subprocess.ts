@@ -93,8 +93,14 @@ interface RemoteSpecContext {
  * routed somewhere plausible: guessing used to send git to a host with no such
  * directory, which git reports as `spawn ENOENT`, and the panel hid the
  * changed-files card. A path only an `ungrouped` root encloses is not that case:
- * no real workspace names it, so it is served locally and reported through
- * `onUnattributed` rather than refused.
+ * no real workspace names it, so the Session's own host answers for it, and with
+ * no Session either it is served locally and reported through `onUnattributed`
+ * rather than refused.
+ *
+ * Both ambiguous shapes are settled by evidence first: `mintedContextForPath`
+ * recalls the one host that *produced* this exact string (see
+ * `RemoteMirrorService.noteMintedRemotePath`), which is a fact about this process
+ * rather than the string analysis that can never separate two hosts.
  *
  * @param mirrors - the mirror registry.
  * @param cwd - the spawn spec's working directory.
@@ -125,6 +131,14 @@ function contextOf(
   // workspace names at all; only the Session can settle the first.
   const session = sessionId ?? mirrors.lastResolvedSession()
   const hostId = mirrors.hostForRemotePathOnBehalfOf(cwd, session)
+  // Provenance settles what the string cannot: this exact path was produced for
+  // one host by the adapter that canonicalized Git's own output. That covers the
+  // tie, and it covers a path only a catch-all record encloses — where the layers
+  // name a host but no real workspace, so the lookup below would find nothing.
+  const minted = mirrors.mintedContextForPath(cwd)
+  if (minted !== undefined && (hostId === undefined || minted.hostId === hostId)) {
+    return { ...minted, remoteDirectory: true }
+  }
   if (hostId === undefined) {
     // Only a genuine tie is refused: two real workspaces on different hosts,
     // which no Session settled. A path no real workspace names — an `ungrouped`
@@ -144,7 +158,12 @@ function contextOf(
     if (mirrors.ownsMirroredRemotePath(cwd)) onUnattributed?.(cwd)
     return undefined
   }
+  // A catch-all answer names a host but no real workspace; a Session that lives in
+  // that record still owns the directory, so ask for *its* workspace before giving
+  // up. Serving the path locally instead would run Git against the empty anchor
+  // and report "not a git repository" for a checkout that exists on the host.
   const remote = mirrors.remoteContextForRemotePath(cwd, hostId)
+    ?? (session === undefined ? undefined : mirrors.remoteContextForSessionPath(session, cwd))
   if (remote === undefined) return undefined
   return { ...remote, remoteDirectory: true }
 }
