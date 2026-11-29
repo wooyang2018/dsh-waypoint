@@ -19,7 +19,7 @@
       "expect": {
         "present": true,
         "pidAlive": true,
-        "agentVersion": "$manifest"
+        "agentVersion": { "matches": "^$buildBase" }
       }
     },
     {

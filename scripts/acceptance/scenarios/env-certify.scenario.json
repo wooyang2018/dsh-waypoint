@@ -14,7 +14,7 @@
         "present": true,
         "pidAlive": true,
         "port": { "min": 1 },
-        "agentVersion": "$manifest",
+        "agentVersion": { "matches": "^$buildBase" },
         "dshVersion": "$dshTarget"
       }
     },
@@ -28,7 +28,7 @@
         "httpStatus": 200,
         "ok": true,
         "protocolVersion": 1,
-        "agentVersion": "$manifest",
+        "agentVersion": { "matches": "^$buildBase" },
         "capabilities": {
           "includes": [
             "host.info",

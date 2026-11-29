@@ -58,12 +58,14 @@
  *
  * @typedef {object} Markers
  * @property {string} manifest Version from the local plugin manifest.
+ * @property {string} build Version of the tarball under test, which is what the remote must match.
+ * @property {string} buildBase `build` without its `-dev-…` suffix: the release line.
  * @property {string} dshTarget The DSH release this build targets.
  * @property {string} target The SSH destination under test, as the operator named it.
  */
 
 /** @type {Readonly<Record<string, keyof Markers>>} */
-const MARKER_NAMES = { $manifest: 'manifest', $dshTarget: 'dshTarget', $target: 'target' }
+const MARKER_NAMES = { $manifest: 'manifest', $build: 'build', $buildBase: 'buildBase', $dshTarget: 'dshTarget', $target: 'target' }
 
 /**
  * Substitute markers inside a scenario's arguments.
@@ -79,7 +81,10 @@ const MARKER_NAMES = { $manifest: 'manifest', $dshTarget: 'dshTarget', $target: 
 export function expandMarkers(value, markers) {
   if (typeof value === 'string') {
     let result = value
-    for (const [marker, name] of Object.entries(MARKER_NAMES)) {
+    // Longest marker first: `$build` is a prefix of `$buildBase`, and replacing it
+    // first would leave `…Base` in the pattern.
+    const ordered = Object.entries(MARKER_NAMES).sort((left, right) => right[0].length - left[0].length)
+    for (const [marker, name] of ordered) {
       if (result.includes(marker)) result = result.split(marker).join(markers[name])
     }
     return result
@@ -196,6 +201,12 @@ export function applyExpect(checks, stepId, observations, expect, markers) {
         const floor = Number(/** @type {{ min: unknown }} */ (want).min)
         const value = Number(observed)
         exact(checks, id, `${key} >= ${String(floor)}`, Number.isFinite(value) && value >= floor, String(observed))
+        continue
+      }
+      if ('matches' in want) {
+        const pattern = expandMarkers(String(/** @type {{ matches: unknown }} */ (want).matches), markers)
+        const ok = new RegExp(String(pattern), 'u').test(String(observed))
+        exact(checks, id, `${key} matches ${String(pattern)}`, ok, JSON.stringify(observed))
         continue
       }
       if ('includes' in want) {

@@ -260,7 +260,17 @@ const dshTarget = requirements.dshVersion
   ?? String(manifest.devDependencies?.['@deepseek-ai/dsh-session'] ?? '')
 const stamp = new Date().toISOString().replace(/[:.]/gu, '-')
 const runId = `${stamp}-${scenarioId}`
-const markers = { manifest: String(manifest.version), dshTarget, target }
+// The remote agent must match the build this run installs and measures, which a
+// development build stamps differently from the manifest; the tarball name is the
+// only place that version exists.
+const tarball = inspectPluginTarball()
+const buildVersion = tarball.tarball === undefined
+  ? String(manifest.version)
+  : (/([0-9][^/\\]*)\.tgz$/u.exec(tarball.tarball)?.[1] ?? String(manifest.version))
+// The remote agent is provisioned by the desktop app or the installer, so it can be a
+// different build of the same release line; the base version is what a run can require.
+const buildBase = buildVersion.replace(/-dev-.*$/u, '')
+const markers = { manifest: String(manifest.version), build: buildVersion, buildBase, dshTarget, target }
 
 const outDir = resolve(stringArg(args, 'out', join(repoRoot, 'test-results', 'acceptance', runId)))
 mkdirSync(outDir, { recursive: true })
@@ -329,7 +339,7 @@ const checks = createChecks()
 // terminal-controller fork (a fork does not resolve from a profile). It needs no
 // host, so every run checks it — a build that violates it should fail the nearest
 // thing that claims to measure the build.
-const tarball = inspectPluginTarball()
+// `tarball` was inspected above for the identity marker; reuse it.
 if (tarball.inspected) {
   exact(checks, 'package.clean-archive', 'the packed plugin carries no nested node_modules and no bundled fork', tarball.problems.length === 0, tarball.problems.join('; ') || `${String(tarball.entries)} entries`)
 } else {

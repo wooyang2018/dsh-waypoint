@@ -11,7 +11,7 @@
     { "verb": "env.certify" },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest" }
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
     },
     { "verb": "ui.dismiss-overlays" },
     {

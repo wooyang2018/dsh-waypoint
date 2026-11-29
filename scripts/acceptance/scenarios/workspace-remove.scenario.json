@@ -11,7 +11,7 @@
     { "verb": "env.certify" },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest", "dshVersion": "$dshTarget" }
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" }, "dshVersion": "$dshTarget" }
     },
     {
       "verb": "remote.mkdir",

@@ -16,7 +16,7 @@ import { test } from 'node:test'
 import { applyExpect, applyJudgement, createChecks, exact, fold, judged, tally } from './checks.mjs'
 
 /** @type {import('./checks.mjs').Markers} */
-const markers = { manifest: '1.1.4', dshTarget: '0.2.2-rc.5', target: 'acceptance-host' }
+const markers = { manifest: '1.1.4', build: '1.1.4-dev-test', buildBase: '1.1.4', dshTarget: '0.2.2-rc.5', target: 'acceptance-host' }
 
 test('one failure outranks an open question', () => {
   const checks = createChecks()

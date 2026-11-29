@@ -1,18 +1,18 @@
 {
   "note": "Hashes of scripts/acceptance/scenarios. A change here means a scenario changed what it asserts; review it with the scenario.",
   "files": {
-    "attachment-roundtrip.scenario.json": "46c47cab668b632cf8f1ac8d7b1b2344d42a3d87a335679587218fa5148fca29",
-    "env-certify.scenario.json": "d4f78ec325a4d407c43c2cf2c0a64fc6934a08f84842367e3f8db974965dc1cc",
-    "forward-publish.scenario.json": "8fb64ff9a8b1fa3219982abb00d6cd4d6cde8d5445424e6447496b43aca1314a",
-    "host-restart-recovery.scenario.json": "207232ce41355a447818c136e79a6812879b67a4019b3b266d9cf6302d7548b1",
-    "model-catalog.scenario.json": "714501c8a98321a34f696aa40a1bd653b2728e956f00d920464cacaa64b3403c",
-    "model-menu.scenario.json": "05cd774b9e7bc9ef74d7ac75437ddcab1cf9f9b297324d79f63b5524d351fe4d",
-    "session-archive.scenario.json": "6352aa7f776e5cfa4e67effa2a7c68ba497b14ecefbcdf11f82b96033edd7b4e",
-    "session-create.scenario.json": "d4164059994f75c9551b6426b8c6b6ba0515d2450012ef10cb22eaf0d4f1db08",
-    "session-lazy.scenario.json": "9518e52b15865604f7ac19dbada6b551c81d3c6e079fff7f4012a597c4f6149d",
-    "session-prompt.scenario.json": "7345e304a49d64f548642789d678b63b9549ca220fd51cd31ddaf4009b0d1582",
-    "settings-page.scenario.json": "cb3ffe7808de5521b0aedf9f5c208aba5903884517c7fd9afc361992776c92b6",
-    "terminal-remote.scenario.json": "3421bc87e02e58a5d893c19ee36f9673b88f62635070df3e5d53858cb031d527",
-    "workspace-remove.scenario.json": "2dae29cb658b74eaf0b8076e104180ce2990a5c8a4aeb85b13816ac717bf77d0"
+    "attachment-roundtrip.scenario.json": "c857919cdfddb51eab4cd860ca75247922737222862d8d46093851d90a67a93a",
+    "env-certify.scenario.json": "4f9758d50b34d8dc2d85ca5183dd0b3a2e07e22fb078d707a4c1e8e85c894420",
+    "forward-publish.scenario.json": "73e5bfcad98ff90e29d178b394b0b93f5fd44a26a39734060a8f88a913415e8b",
+    "host-restart-recovery.scenario.json": "1509530ce6b2861b0e34ecbc08b41c2a54d9251da17d5d6a3b14ab73232c2df8",
+    "model-catalog.scenario.json": "e2875a1ff278713e5956aefde6f0e0d92875967d50c3409c92225e158f88e360",
+    "model-menu.scenario.json": "e48eaf4beeb01a1104a8e5ad236607ddb7e0976e9bc649729f56a62ca267b124",
+    "session-archive.scenario.json": "c743a65239513628381753424d4149b73342ebff6fceaa7afeaa32c7fc51d137",
+    "session-create.scenario.json": "0a0f53ba44fdc69710d601bb90969edeace10dbed22dc6eb55a82e9536842484",
+    "session-lazy.scenario.json": "f2c5b5187d0d4df0bde41d0d21c7d7992dc638d6f593fc65e39c0f0eb5bbf20d",
+    "session-prompt.scenario.json": "8db5391d663d6b2ccb8a57786a8880b568a984e8285c7c8626746f88efbc066a",
+    "settings-page.scenario.json": "71fe740c87ee59fc0519b5c5ae85c674fd8ab2cd10bee638c5cc650a59c55bbd",
+    "terminal-remote.scenario.json": "5603807b535920f546a52493549b812a52e2b59d8e9368840621c1e41d9d71ea",
+    "workspace-remove.scenario.json": "1f2853ebe5c8120a0024d40286e99dcc08d6526d88fa9adfba0a94068bac9d8b"
   }
 }
