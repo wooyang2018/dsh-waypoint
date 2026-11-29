@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import type { RemoteApprovalRequest, RemoteQuestionOutcome, RemoteQuestionRequest, RemoteSessionSummary, RemoteWorkspace, SessionSnapshot } from '@dsh-waypoint/protocol'
+import type { RemoteApprovalRequest, RemoteQuestionOutcome, RemoteQuestionRequest, RemoteSessionEvent, RemoteSessionSummary, RemoteWorkspace, SessionSnapshot } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../src/config.ts'
 import { RemoteMirrorService } from '../src/mirror/service.ts'
 import { installRemoteSessionArchive } from '../src/remote/archive.ts'
@@ -13,6 +13,19 @@ export function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>(done => { resolve = done })
   return { promise, resolve }
+}
+
+/**
+ * A snapshot a case may grow between polls, as the remote log itself grows.
+ *
+ * The protocol's `SessionSnapshot` is a wire value and therefore readonly; the
+ * fixture hands out the very object its fake agent serves, so a case that appends an
+ * event is describing the remote's next poll rather than patching a copy.
+ */
+export interface MutableSnapshot extends Omit<SessionSnapshot, 'events' | 'cursor' | 'live'> {
+  events: RemoteSessionEvent[]
+  cursor: number
+  live: boolean
 }
 
 export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<void>) {
@@ -109,8 +122,8 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
     sessionId: 'remote-session', workspaceId: workspace.workspaceId, cwd: workspace.path,
     createdAt: '2026-01-01T00:00:00.000Z', live: true, eventCount: 1,
   }]
-  const snapshots = new Map<string, SessionSnapshot>()
-  const initialSnapshot: SessionSnapshot = {
+  const snapshots = new Map<string, MutableSnapshot>()
+  const initialSnapshot: MutableSnapshot = {
     hostId: host.id, sessionId: 'remote-session', workspaceId: workspace.workspaceId, cwd: workspace.path,
     cursor: 1, live: true, truncated: false,
     events: [{ seq: 0, type: 'turn/start', time: 0, data: { turn: 1 } }],

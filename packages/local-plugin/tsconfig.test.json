@@ -12,22 +12,11 @@
   "include": ["test/*.ts"],
   "exclude": [
     "test/client-routing.test.ts",
-    "test/cordis-service-contract.test.ts",
     "test/i18n.test.ts",
     "test/lazy-session.test.ts",
     "test/link-forwarding.test.ts",
-    "test/mirror-attachments.test.ts",
     "test/mirror-command-refusals.test.ts",
-    "test/mirror-local-path.test.ts",
-    "test/mirror-pairing.test.ts",
-    "test/mirror-prompt-notice.test.ts",
-    "test/mirror-prompt-references.test.ts",
-    "test/mirror-robustness.test.ts",
     "test/model-catalog-merge.test.ts",
-    "test/remote-file-references.test.ts",
-    "test/remote-path.test.ts",
-    "test/selection-fallback.test.ts",
-    "test/workspace-delete-copy.test.ts",
-    "test/workspace-removal.test.ts"
+    "test/workspace-delete-copy.test.ts"
   ]
 }

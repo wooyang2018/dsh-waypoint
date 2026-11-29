@@ -32,6 +32,10 @@ interface FixtureAgent {
   id: string
   ctx: Context
   model: { current(): FixtureSelection; select(selection: FixtureSelection): void }
+  /** The registered Agent is a real one, so a test may drive it the way the Host does. */
+  send(message: unknown, target?: unknown, wakeup?: boolean): void
+  cancel(): void
+  running: boolean
 }
 
 /**
@@ -730,7 +734,10 @@ export function harness() {
       const advanced = await this.service.advance(remoteSessionId)
       if (!advanced) throw new Error(`session ${remoteSessionId} is not mirrored or has no runtime`)
     },
-    async state(): Promise<{ sessions: Record<string, { remoteSessionId: string; localSessionId: string; parentSessionId?: string; anchor: string }> }> {
+    async state(): Promise<{
+      sessions: Record<string, { remoteSessionId: string; localSessionId: string; parentSessionId?: string; anchor: string }>
+      workspaces: Record<string, { anchor: string }>
+    }> {
       return JSON.parse(await readFile(join(stateDir, 'mirrors.json'), 'utf8'))
     },
   }

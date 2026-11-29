@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import type { RemoteSessionSummary, SessionSnapshot } from '@dsh-waypoint/protocol'
-import { removalFixture } from './workspace-removal-fixture.ts'
+import type { RemoteSessionSummary } from '@dsh-waypoint/protocol'
+import { removalFixture, type MutableSnapshot } from './workspace-removal-fixture.ts'
 
 /**
  * Archiving a mirrored Session has to reach the remote Session, and restoring
@@ -253,7 +253,7 @@ describe('mirrored Session archive round trip', () => {
         live: false,
         eventCount: 1,
       })
-      const snapshotFor = (sessionId: string): SessionSnapshot => ({
+      const snapshotFor = (sessionId: string): MutableSnapshot => ({
         hostId: f.host.id,
         sessionId,
         workspaceId: f.workspace.workspaceId,

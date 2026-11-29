@@ -56,7 +56,7 @@ function harness(options: {
 
   const fileReferences = {
     ctx: {},
-    list(agent: unknown, query: string) {
+    list(agent: unknown, query: string, _signal?: AbortSignal) {
       localListed.push({ agent, query })
       return Promise.resolve(LOCAL_CANDIDATES)
     },

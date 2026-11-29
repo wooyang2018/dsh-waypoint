@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { Context } from '@deepseek-ai/cordis'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 
 import { installRemoteWorkspaceChanges, RemoteChangesCache } from '../src/remote/workspace-changes.ts'
 
@@ -22,15 +23,21 @@ describe('cordis service replacement contract', () => {
   it('ctx.get returns the provided object itself, so an own property is visible', async () => {
     const root = new Context()
     const original = {
-      summary() { return 'original' },
-      async diff() { return 'original' },
+      // Optional parameters so the double satisfies both the Host's own
+      // declaration and the bare call this contract case makes.
+      summary(_sessionId?: SessionId, _seq?: number) { return 'original' },
+      async diff(_sessionId?: SessionId, _seq?: number) { return 'original' },
     }
     root.provide('workspaceChanges', original)
 
     const fetched = root.get('workspaceChanges')
     assert.equal(fetched, original, 'ctx.get must return the provided object, not a proxy or a copy')
 
-    fetched.summary = () => 'patched'
+    // The provided object is typed by the Host's own declaration, whose summary
+    // returns a summary record; this case is about the reference, so the patch goes
+    // through a narrow view of the same object.
+    const mutable = fetched as unknown as { summary: () => string }
+    mutable.summary = () => 'patched'
     // The original reference must observe the patch: that is what makes a
     // single instance assignment reach every consumer.
     assert.equal(original.summary(), 'patched')
@@ -67,8 +74,8 @@ describe('cordis service replacement contract', () => {
   it('reaches the patched method through a dependent plugin context', async () => {
     const root = new Context()
     const original = {
-      summary() { return 'original' },
-      async diff() { return 'original' },
+      summary(_sessionId?: SessionId, _seq?: number) { return 'original' },
+      async diff(_sessionId?: SessionId, _seq?: number) { return 'original' },
     }
     root.provide('workspaceChanges', original)
 
@@ -83,9 +90,9 @@ describe('cordis service replacement contract', () => {
     assert.ok(restore !== undefined, 'the installer must run')
     // A NON-mirrored Session delegates, which is the observable proof that the
     // patch is in the call path rather than shadowed.
-    assert.equal(root.get('workspaceChanges').summary('local', 1), 'original')
+    assert.equal(root.get('workspaceChanges')!.summary('local' as SessionId, 1), 'original')
 
     restore?.()
-    assert.equal(root.get('workspaceChanges').summary('local', 1), 'original')
+    assert.equal(root.get('workspaceChanges')!.summary('local' as SessionId, 1), 'original')
   })
 })

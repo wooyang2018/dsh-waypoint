@@ -161,7 +161,7 @@ describe('local remote-workspace removal', () => {
       const staleAgent = f.agents.get(localId)!
       await f.registry.delete(id)
       const snapshot = f.snapshots.get('remote-session')!
-      snapshot.events.push({ seq: 1, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+      snapshot.events.push({ seq: 1, type: 'turn/end', time: 0, data: { turn: 1, reason: { kind: 'completed' } } })
       snapshot.cursor = 2
       snapshot.live = false
       f.setCatalog([{ sessionId: 'remote-session', workspaceId: f.workspace.workspaceId, cwd: f.workspace.path,
@@ -305,7 +305,7 @@ describe('local remote-workspace removal', () => {
       f.gateSnapshots(pollGate.promise, () => entered.resolve())
       await timeout(entered.promise)
       const snapshot = f.snapshots.get('remote-session')!
-      snapshot.events.push({ seq: 1, type: 'turn/end', data: { turn: 1 } })
+      snapshot.events.push({ seq: 1, type: 'turn/end', time: 0, data: { turn: 1 } })
       snapshot.cursor = 2
       await f.registry.delete(f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId)!)
       streamGate.resolve()
@@ -326,7 +326,7 @@ describe('local remote-workspace removal', () => {
     const child = { ...parent, sessionId: 'child-session', origin: 'subagent' as const, parentSession: parent.sessionId }
     f.setCatalog([parent, child])
     f.snapshots.set(child.sessionId, { ...f.snapshots.get(parent.sessionId)!, sessionId: child.sessionId,
-      events: [{ seq: 0, type: 'subagent/descriptor', data: { version: 3 } }], cursor: 1 })
+      events: [{ seq: 0, type: 'subagent/descriptor', time: 0, data: { version: 3 } }], cursor: 1 })
     try {
       await f.service.start()
       const [row] = f.rows.values()
@@ -402,7 +402,7 @@ describe('local remote-workspace removal', () => {
         method: 'POST', body: JSON.stringify({ endpoint: 'host/session/create',
           payload: { hostId: f.host.id, workspaceId: f.workspace.workspaceId } }),
       }))
-      const result = await response.json()
+      const result = await response.json() as { ok: false; error: { code: string; message: string } }
       assert.equal(result.ok, false)
       assert.equal(result.error.code, 'request/invalid')
       assert.match(result.error.message, /Add it again/)
@@ -410,7 +410,7 @@ describe('local remote-workspace removal', () => {
         method: 'POST', body: JSON.stringify({ endpoint: 'host/session/create',
           payload: { hostId: f.host.id, cwd: `${f.workspace.path}/sub` } }),
       }))
-      const subResult = await subResponse.json()
+      const subResult = await subResponse.json() as { ok: false; error: { code: string; message: string } }
       assert.equal(subResult.ok, false)
       assert.equal(subResult.error.code, 'request/invalid')
       assert.match(subResult.error.message, /Add it again/)

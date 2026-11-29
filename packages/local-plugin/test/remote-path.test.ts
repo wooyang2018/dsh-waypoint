@@ -18,6 +18,19 @@ function windows(path: string) {
   }
 }
 
+/**
+ * Resolve one target, failing the case rather than asserting through `undefined`.
+ *
+ * The resolver answers `undefined` for a path it cannot place, and every case below
+ * is about a path it can — so a miss is a failed expectation, not a branch to read
+ * past.
+ */
+function resolved(request: Parameters<typeof resolveRemoteFileTarget>[0]) {
+  const target = resolveRemoteFileTarget(request)
+  assert.ok(target !== undefined, 'the path resolves to a target')
+  return target
+}
+
 describe('remote file target paths', () => {
   it('keeps a remote absolute workspace path on the POSIX side', () => {
     assert.deepEqual(resolveRemoteFileTarget(windows('/home/ubuntu')), {
@@ -30,35 +43,35 @@ describe('remote file target paths', () => {
   })
 
   it('maps a remote child path to the local Windows anchor', () => {
-    const target = resolveRemoteFileTarget(windows('/home/ubuntu/foo.txt'))
+    const target = resolved(windows('/home/ubuntu/foo.txt'))
     assert.equal(target.remotePath, '/home/ubuntu/foo.txt')
     assert.equal(target.localPath, String.raw`C:\Users\alice\.dsh\remote\anchors\h\ungrouped\home-ubuntu\foo.txt`)
     assert.equal(target.relativePath, 'foo.txt')
   })
 
   it('maps a relative path to both namespaces', () => {
-    const target = resolveRemoteFileTarget(windows('foo.txt'))
+    const target = resolved(windows('foo.txt'))
     assert.equal(target.remotePath, '/home/ubuntu/foo.txt')
     assert.equal(target.localPath, String.raw`C:\Users\alice\.dsh\remote\anchors\h\ungrouped\home-ubuntu\foo.txt`)
     assert.equal(target.relativePath, 'foo.txt')
   })
 
   it('maps the workspace root itself', () => {
-    const target = resolveRemoteFileTarget(windows('.'))
+    const target = resolved(windows('.'))
     assert.equal(target.remotePath, '/home/ubuntu')
     assert.equal(target.localPath, windowsAnchor)
     assert.equal(target.relativePath, '')
   })
 
   it('converts a Windows relative path to a POSIX remote path', () => {
-    const target = resolveRemoteFileTarget(windows(String.raw`C:\Users\alice\.dsh\remote\anchors\h\ungrouped\home-ubuntu\sub\file.txt`))
+    const target = resolved(windows(String.raw`C:\Users\alice\.dsh\remote\anchors\h\ungrouped\home-ubuntu\sub\file.txt`))
     assert.equal(target.remotePath, '/home/ubuntu/sub/file.txt')
     assert.equal(target.relativePath, 'sub/file.txt')
     assert.equal(target.localPath, String.raw`C:\Users\alice\.dsh\remote\anchors\h\ungrouped\home-ubuntu\sub\file.txt`)
   })
 
   it('keeps POSIX local anchors working', () => {
-    const target = resolveRemoteFileTarget({
+    const target = resolved({
       hostId: 'host-1',
       workspaceRoot: '/Users/alice/anchors',
       remoteRoot,
@@ -72,14 +85,14 @@ describe('remote file target paths', () => {
   })
 
   it('passes a remote absolute path outside the workspace through', () => {
-    const target = resolveRemoteFileTarget(windows('/etc/hosts'))
+    const target = resolved(windows('/etc/hosts'))
     assert.equal(target.remotePath, '/etc/hosts')
     assert.equal(target.localPath, '/etc/hosts')
     assert.equal(target.relativePath, '/etc/hosts')
   })
 
   it('does not reject a local name that begins with two dots', () => {
-    const target = resolveRemoteFileTarget(windows('..foo'))
+    const target = resolved(windows('..foo'))
     assert.equal(target.remotePath, '/home/ubuntu/..foo')
     assert.equal(target.relativePath, '..foo')
   })
@@ -113,7 +126,7 @@ describe('remote file target paths', () => {
     // pre-existing behaviour of every relative path: resolved against the
     // anchor, so it never leaves the mirror. Pinned because "absolute locally"
     // is exactly the condition the local-only branch tests.
-    const target = resolveRemoteFileTarget(windows('C:file.txt'))
+    const target = resolved(windows('C:file.txt'))
     assert.equal(target?.relativePath, 'file.txt')
     assert.equal(target?.remotePath, '/home/ubuntu/file.txt')
   })
