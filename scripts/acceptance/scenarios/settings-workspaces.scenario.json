@@ -94,20 +94,17 @@
     { "verb": "ui.screenshot", "args": { "name": "settings-workspace-removed" } },
     {
       "verb": "ui.click",
-      "args": {
-        "role": "button",
-        "name": ["工作区操作: /tmp/dsh-waypoint-workspaces", "Workspace actions: /tmp/dsh-waypoint-workspaces"]
-      },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["恢复", "Restore"] },
+      "args": { "selector": ".dshwp-workspace-restore" },
       "expect": { "clicked": true }
     },
     {
       "verb": "ui.wait",
       "args": { "selector": ".dshwp-workspace-state-active", "timeoutMs": 30000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-workspace-state-removed", "state": "hidden", "timeoutMs": 30000 },
       "expect": { "appeared": true }
     },
     {
@@ -122,10 +119,26 @@
       "expect": { "clicked": true }
     },
     {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-sync-line", "timeoutMs": 20000 },
+      "expect": { "appeared": true }
+    },
+    {
       "verb": "ui.text",
-      "args": { "anyOf": ["已同步", "Synced"], "timeoutMs": 20000 },
+      "args": { "anyOf": ["上次同步", "Last sync"], "timeoutMs": 20000 },
       "expect": { "contains": true }
     },
+    {
+      "verb": "ui.click",
+      "args": { "selector": ".dshwp-models-toggle" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-chip-list", "timeoutMs": 20000 },
+      "expect": { "appeared": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "settings-models" } },
     {
       "verb": "ui.click",
       "args": {
@@ -136,7 +149,7 @@
     },
     {
       "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["重命名（远端）", "Rename on host"] },
+      "args": { "role": "menuitem", "name": ["重命名", "Rename"] },
       "expect": { "clicked": true }
     },
     {
@@ -168,12 +181,12 @@
     },
     {
       "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["删除远端注册", "Remove host registration"] },
+      "args": { "role": "menuitem", "name": ["删除", "Delete"] },
       "expect": { "clicked": true }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["删除远端注册", "Remove host registration"] },
+      "args": { "role": "button", "name": ["删除", "Delete"] },
       "expect": { "clicked": true }
     },
     {

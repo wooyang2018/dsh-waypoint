@@ -1485,7 +1485,7 @@ an inline environment variable under nohup (`renderSystemdUnit`, `renderNohup` i
 `packages/installer/src/bootstrap.ts`). The remote then calls
 `https://api.deepseek.com/anthropic` directly.
 
-The optional path is the **Local key proxy**: the remote only receives a per-host placeholder token and
+The optional path is the **Local proxy**: the remote only receives a per-host placeholder token and
 an internal address, the tunnel adds `-R`, and the local `ModelCredentialProxy` validates the token,
 injects the real key, and forwards upstream (`ModelCredentialProxy` in `src/credentials/proxy.ts`,
 `#modelPathFor` in `src/service.ts`). The proxy is a single loopback server that many hosts can share,

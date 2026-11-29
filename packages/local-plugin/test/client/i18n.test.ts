@@ -61,7 +61,7 @@ describe('plugin localization', () => {
     assert.equal(localizedError(t, new Error('raw'), zh['error.operationFailed']), zh['error.operationFailed'])
     assert.equal(
       formatUiText(t, { key: 'error.agentVersionMismatch', params: { expected: '0.2.10', actual: '0.2.9' } }),
-      '远端 agent 版本不匹配（期望 0.2.10，实际 0.2.9）。请检查远端 profile 或安装日志。',
+      '远端 Agent 版本不匹配（期望 0.2.10，实际 0.2.9）。请检查远端 profile 或安装日志。',
     )
   })
 
@@ -126,7 +126,7 @@ describe('plugin localization', () => {
     for (const key of ['node.installed'] as const) {
       assert.match(zh[key], /\{version\}/u, `zh ${key} must name the installed version`)
       assert.match(en[key], /\{version\}/u, `en ${key} must name the installed version`)
-      assert.match(zh[key], /重装远端 agent/u, `zh ${key} does not name the next action`)
+      assert.match(zh[key], /重装远端 Agent/u, `zh ${key} does not name the next action`)
       assert.match(en[key], /Reinstall remote agent/u, `en ${key} does not name the next action`)
     }
     // The satisfied sentence is a result, not a refusal, and it must carry both

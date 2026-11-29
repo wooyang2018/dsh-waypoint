@@ -240,11 +240,33 @@
   outline-offset: -2px;
 }
 
+/* The two session counts beside a path: an icon per fact and a number each, so
+   the row says "5 sessions, 3 of them archived" without a sentence. */
 .dshwp-count {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 11px;
   opacity: 0.55;
   white-space: nowrap;
+}
+
+.dshwp-count-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dshwp-count-pair svg {
+  flex: none;
+}
+
+/* Archived Sessions are the exception, so the pair reads one step fainter than
+   the live count instead of competing with it. */
+.dshwp-count-archived {
+  opacity: 0.75;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -265,48 +287,100 @@
   font-size: 11px;
 }
 
-.dshwp-models {
+/* Remote model catalogue: a folded summary row that opens into one block per
+   provider. The ids used to be a single comma-joined paragraph — a gateway with
+   fifty models became ten lines of text nobody could scan. Chips wrap instead,
+   and the block stays folded until it is asked for. */
+.dshwp-models-toggle {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  /* Same rule as .dshwp-field: this block sits directly under one, and without
-     it the group reads as a continuation of "local tunnel" instead of its own
-     section. */
-  padding: 9px 0;
-  border-top: 1px solid var(--dshwp-border);
-}
-
-.dshwp-model-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.dshwp-model-list li {
-  display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
-  padding: 4px 8px;
-  border: 1px solid var(--dshwp-border);
-  border-radius: 7px;
-  background: var(--dshwp-soft);
-  font-size: 12px;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-.dshwp-model-list code {
-  font-size: 11px;
+.dshwp-models-toggle:hover .dshwp-group-title,
+.dshwp-models-toggle:focus-visible .dshwp-group-title {
+  color: var(--dshwp-label);
+}
+
+.dshwp-models-toggle:focus-visible {
+  outline: 2px solid var(--dshwp-accent);
+  outline-offset: 2px;
+  border-radius: var(--dshwp-radius);
+}
+
+.dshwp-models-toggle svg {
+  flex: none;
+  align-self: center;
+  margin-left: auto;
   opacity: 0.7;
 }
 
-.dshwp-model-list span {
-  flex-basis: 100%;
+.dshwp-model-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 0;
+  border-top: 1px solid var(--dshwp-border);
+}
+
+.dshwp-model-group:first-child {
+  padding-top: 2px;
+  border-top: 0;
+}
+
+.dshwp-model-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.dshwp-model-head strong {
+  font-weight: 600;
+}
+
+.dshwp-model-id {
   font-size: 11px;
-  opacity: 0.85;
-  word-break: break-word;
+  opacity: 0.6;
+}
+
+.dshwp-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dshwp-chip {
+  padding: 1px 7px;
+  border: 1px solid var(--dshwp-border);
+  border-radius: 999px;
+  background: var(--dshwp-soft);
+  color: var(--dshwp-label-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+/* The chip that reveals the rest is a control, not one of the ids. */
+.dshwp-chip-more {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.dshwp-chip-more:hover {
+  border-color: var(--dshwp-border-strong);
+  color: var(--dshwp-label);
 }
 
 .dshwp-segmented {
@@ -527,6 +601,58 @@
   gap: 0;
 }
 
+/* One named band of the expanded card: settings, the tunnel, the workspaces
+   list, the remote model catalogue. The head is the band's label and the place
+   a band-level action sits beside it. */
+.dshwp-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 10px;
+  margin-top: 6px;
+  border-top: 1px solid var(--dshwp-border);
+}
+
+/* The first band follows the summary row directly: it has no band above it to
+   be separated from. */
+.dshwp-group:first-child {
+  padding-top: 4px;
+  margin-top: 0;
+  border-top: 0;
+}
+
+.dshwp-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.dshwp-group-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--dshwp-label-muted);
+}
+
+.dshwp-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+/* A band of fields with no heading. The rows name themselves in the left
+   column, so the wrapper exists to mark the DOM boundary and must not add a
+   line, a padding step or a rule of its own. */
+.dshwp-group-flat {
+  padding-top: 0;
+  margin-top: 0;
+  border-top: 0;
+  gap: 0;
+}
+
 .dshwp-field {
   display: flex;
   align-items: baseline;
@@ -534,6 +660,20 @@
   padding: 9px 0;
   border-top: 1px solid var(--dshwp-border);
   font-size: 12px;
+}
+
+/* The first row of the card sits directly under the summary row, which already
+   draws the edge above it. */
+.dshwp-host-detail > .dshwp-group:first-child .dshwp-group-body > .dshwp-field:first-child {
+  padding-top: 2px;
+  border-top: 0;
+}
+
+/* A line inside a heading-less band that is not part of a field — a retry
+   countdown, an error, a run report — still starts where the field values do.
+   The label column is for labels, so the card has one left edge instead of two. */
+.dshwp-group-flat > .dshwp-group-body > p {
+  padding-left: 102px;
 }
 
 .dshwp-field-label {
@@ -564,6 +704,26 @@
   line-height: 1;
   cursor: help;
   user-select: none;
+}
+
+/* A secondary fact at the right edge of a field row, so it does not cost a row
+   of its own. */
+.dshwp-field-aside {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A sentence that belongs to the setting above it and needs the full width of
+   the value column, so it starts a line of its own inside `.dshwp-field-value`.
+   Muted rather than `.dshwp-detail`'s amber: an off switch is a choice, not a
+   fault, and the note sits on screen permanently. */
+.dshwp-field-note {
+  flex-basis: 100%;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--dshwp-label-faint);
 }
 
 .dshwp-warn { color: var(--dshwp-warning); }
@@ -632,6 +792,13 @@
   font-size: 12px;
 }
 
+/* A change that restarts the remote rather than deletes something: the same
+   inline step, drawn as a warning instead of a destructive action. */
+.dshwp-confirm-warn {
+  border-color: var(--dshwp-warning);
+  background: color-mix(in srgb, var(--dshwp-warning) 8%, transparent);
+}
+
 /* Remote workspaces: the panel lists the host's registrations, with each row's
    mirror state and the actions that reach that host. The conversation view is
    still where sessions get opened. */
@@ -696,6 +863,17 @@
   border-color: color-mix(in srgb, var(--dshwp-warning) 40%, transparent);
 }
 
+/* A row in sync needs no badge: the dot carries the state and the words would
+   only repeat on every row. The chip styling is stripped so the dot sits where
+   a chip would. */
+.dshwp-workspace-state-dot {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
 .dshwp-workspace-rename {
   flex: 1;
   min-width: 0;
@@ -713,30 +891,11 @@
   margin: 6px 0 2px;
 }
 
-/* Header of the workspaces block: the manual sync lives beside the list it
-   reconciles, not in the host's overflow menu, because "nothing appeared" is
-   exactly the question it answers. */
-.dshwp-workspaces-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.dshwp-workspaces-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--dshwp-label);
-}
-
-/* Container for the workspace summary inside an expanded host. */
+/* The workspaces band. The label and the manual sync share its head; the sync
+   sits beside the list it reconciles, not in the host's overflow menu, because
+   "nothing appeared" is exactly the question it answers. */
 .dshwp-workspaces {
-  display: flex;
-  flex-direction: column;
   gap: 6px;
-  padding-top: 8px;
-  margin-top: 4px;
-  border-top: 1px solid var(--dshwp-border);
 }
 
 .dshwp-workspace-add {
@@ -762,8 +921,11 @@
   border-color: var(--dshwp-accent);
 }
 
-/* The connected agent is older than this build. */
-.dshwp-agent-outdated { color: var(--dshwp-warning); }
+/* The connected agent is older than this build. It is a row inside the field
+   value, so the column's own gap spaces it from the deployment note above. */
+.dshwp-agent-outdated {
+  color: var(--dshwp-warning);
+}
 
 /* Ports published by clicking a loopback link in a mirrored Session. Read-only:
    the row states which ports are up, and nothing here can add or remove one. */

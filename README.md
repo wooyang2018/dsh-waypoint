@@ -135,7 +135,7 @@ appears.
 2. On first use the plugin discovers or installs the remote agent, starts remote `dsh web`, and opens
    the loopback tunnel. It also applies a model key source: with the default seed it copies the
    resolved model key into the remote environment. The card shows **Installing → Connected** and the
-   row reads **Remote direct**; switch **Model key source** to **Local key proxy** on the card if you
+   row reads **Remote direct**; switch **Model source** to **Local proxy** on the card if you
    would rather keep the key here.
 3. In the sidebar **Workspaces** header, click **+**. The create dialog lists **This computer** and,
    under **Remote devices**, the hosts you connected; pick one, choose the source folder, then click
@@ -162,14 +162,15 @@ configured snapshot window). Creating a session from a removed workspace require
 add first; discovering it in the remote catalog alone does not resume synchronization.
 
 The Settings page tells you when a row is in that state: **Settings → Remote development →
-Workspaces** lists each remote registration with its mirror state (`Synced` / `Removed (will not sync
-again)` / `Pending`) and a `⋯` menu offering **New session**, **Rename on host**, **Copy path**,
-**Remove host registration**, and — for a row removed here — **Restore**. A manual **Sync to this
-machine** reports what a pass added *and* what it skipped. Removing the registration on the host keeps
+Workspaces** lists each remote registration with its mirror state — a dot for a row in sync,
+**Removed here** for one you deleted from the sidebar, **Pending** before the first pass — and a `⋯`
+menu offering **New session**, **Rename**, **Copy path** and **Delete**; a removed row offers
+**Restore** on the row itself. A manual **Sync to this machine** reports what a pass added *and* what
+it skipped, and leaves that report under the button. Removing the registration on the host keeps
 the directory and every session log (those sessions show under Ungrouped there); this plugin removes
 the local row, drops its mirror bindings and hides the local rows they named, and **Restore** re-seeds
-fresh projections from the remote logs. The session count reports the host's archive set separately
-(`N sessions · M archived`) instead of folding the two together.
+fresh projections from the remote logs. The session counts are two icons beside the path — the ones
+mirrored here and the ones the host archived — never folded into one total.
 
 ## Test/CI workspace visibility
 
@@ -215,11 +216,11 @@ ordinary client code paths handle rendering, selection, streaming, and the trans
 
 ## Model credentials
 
-**The choice is per host.** Each host card has a **Model key source** switch with two values
-(**Local key proxy** / **Remote direct**), and the collapsed row states the live result as
+**The choice is per host.** Each host card has a **Model source** switch with two values
+(**Local proxy** / **Remote direct**), and the collapsed row states the live result as
 **Local proxy**, **Remote direct**, or **Remote default**:
 
-- **Local key proxy** — keeps the key on this machine. The remote DSH gets
+- **Local proxy** — keeps the key on this machine. The remote DSH gets
   `DEEPSEEK_BASE_URL=http://127.0.0.1:47821` and a placeholder key; the SSH tunnel adds
   `-R 127.0.0.1:47821:127.0.0.1:<local-proxy-port>`; the local proxy injects the real key and forwards
   to `credentialProxyUpstream`.
@@ -227,7 +228,8 @@ ordinary client code paths handle rendering, selection, streaming, and the trans
   systemd unit or the `nohup` environment) with
   `DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic`. The remote host calls DeepSeek directly.
 
-Switching a host's source restarts its remote DSH. The profile-wide `credentialProxy` setting is only
+Switching a host's source restarts its remote DSH, so the switch asks for confirmation on the card
+before it applies. The profile-wide `credentialProxy` setting is only
 the seed for hosts that never chose: `false` seeds `remote direct`, `true` seeds `local key proxy`. A
 host that has chosen keeps its choice.
 

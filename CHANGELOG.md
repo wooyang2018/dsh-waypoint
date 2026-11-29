@@ -5,9 +5,10 @@
 ### Added
 
 - **Settings → 远程开发 → 工作区 now manages the remote registration, not just lists it.** Each row
-  shows its mirror state (`已同步` / `已移除（不会自动同步）` / `待同步`) and carries a `⋯` menu with
-  **新建会话**, **重命名（远端）**, **复制路径**, **删除远端注册**, and — for a row whose mirror the user
-  deleted earlier — **恢复**. The removed state is the one that answers "why does the sidebar not fill
+  shows its mirror state — a dot for a row in sync, `本地已移除` for one the user deleted from the
+  sidebar, `待同步` before the first pass — and carries a `⋯` menu with **新建会话**, **重命名**,
+  **复制路径** and **删除**. A removed row offers **恢复** on the row itself, because that is the only
+  thing the row is for. The removed state is the one that answers "why does the sidebar not fill
   in": a deletion is matched by workspace id *and* by directory, so no pass will bring that row back
   and the settings page says so instead of leaving the user to conclude the sync is broken. Restore
   reuses the idempotent host registration, which clears the marker, unarchives the mirrors and re-syncs.
@@ -16,14 +17,18 @@
 
 - **A manual 同步到本地 for one host, with a report worth reading.** The periodic pass has no voice, so
   a pass that added nothing looked exactly like a pass that never ran. The button runs one serialized
-  pass immediately and reports what it added alongside what it skipped — removed workspaces, locally
-  archived Sessions, test-hidden paths. Replaces the `#syncing` boolean with a promise chain, so the
-  timer tick coalesces while a person's request queues instead of being dropped.
+  pass immediately, reports what it added alongside what it skipped — removed workspaces, locally
+  archived Sessions, test-hidden paths — and leaves `上次同步 12:03 · 新增 2 个工作区、14 个会话` under
+  itself, because the question is asked minutes after the toast has gone. Replaces the `#syncing`
+  boolean with a promise chain, so the timer tick coalesces while a person's request queues instead of
+  being dropped.
 
 - **`archivedSessionCount` on the workspace projection.** Archiving never touches the durable account,
   so the registry keeps the Session's slot while `sessionIds` leaves it out; the count is the
-  difference. The Settings row renders `N 个会话 · M 个已归档` without ever summing the two, and an
-  agent that predates the field reports nothing rather than a misleading zero.
+  difference. The Settings row draws the two counts as two icons (`🗨 N` / `🗄 M`) — the words
+  `N 个会话，另有 M 个已归档` are its accessible name and hover text — and never sums them, because
+  `1 个会话 · 3 个已归档` read as a total and a part of it. An agent that predates the field reports
+  nothing rather than a misleading zero.
 
 - **`POST /workspaces/:workspaceId/rename` and `POST /workspaces/:workspaceId/delete`**, advertised as
   `workspace.rename` / `workspace.delete`. A title and a registration are the host registry's own
@@ -37,6 +42,20 @@
   Sessions out of every grouping surface.
 
 ### Changed
+
+- **The host card keeps two headings, and the remote model catalogue folds away.** The settings rows
+  — model source, the deployment switch with the remote DSH version tucked in beside it, the tunnel —
+  are plain labelled fields now, because three band headings ("设置", "运行时", "连接") cost more
+  vertical space than the structure they added. Only Workspaces and the model catalogue keep theirs,
+  since those carry an action and a disclosure. The model list sits last and folds behind
+  `N 个 provider · M 个模型`, because a gateway advertising fifty models used to push the workspace
+  list off the bottom of the card. Switching the model source now arms an inline confirmation instead
+  of applying on click: it restarts the remote DSH, and a segmented button reads as a filter rather
+  than as something with a cost. The tunnel row spells out both ends (`本机 :9464 → 远端 :37229`),
+  the credential badge sits beside it as `凭据已保存` rather than reading like "ports saved", and
+  adding a workspace that the host refuses now says so under the field instead of silently keeping the
+  draft. The Chinese copy also writes the term as **Agent** (`重装远端 Agent`), so the host menu no
+  longer mixes a lowercase `agent` into a Chinese sentence.
 
 - **Only Sessions the host attributes to a registered workspace are mirrored.** The target comes from
   `summary.workspaceId` alone — no `cwd` prefix matching, no bucket invented for a Session the host

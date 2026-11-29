@@ -95,6 +95,54 @@ function GlobeIcon(): JSX.Element {
   )
 }
 
+/**
+ * Speech bubble and archive box: the two numbers beside a workspace path.
+ *
+ * Words were what made the row unreadable — "1 个会话 · 另有 3 个已归档" is a
+ * sentence in a column that holds one line, and the archive half made the pair
+ * look like a total and a part of it. Two glyphs carry the same two facts, and
+ * the full sentence moves to `title` and the accessible name.
+ */
+function SessionsIcon(): JSX.Element {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path
+        d="M2.6 4.1a1.2 1.2 0 0 1 1.2-1.2h8.4a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H7.2L4.2 13v-2.1H3.8a1.2 1.2 0 0 1-1.2-1.2z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function ArchivedIcon(): JSX.Element {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path d="M2.6 3.4h10.8v2.6H2.6z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M3.6 6v6.6h8.8V6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M6.4 8.2h3.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+/** Disclosure triangle for the remote-model list. */
+function ChevronIcon({ open }: { readonly open: boolean }): JSX.Element {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+      style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms ease' }}
+    >
+      <path d="M6 3.4l4.4 4.6-4.4 4.6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
 /** Circular arrow, for restarting the remote DSH service in place. */
 function RestartIcon(): JSX.Element {
   return (
@@ -275,6 +323,21 @@ function fill(t: Translate, key: CopyKey, params: Record<string, string> = {}): 
 const POLL_MS = 2_500
 
 /**
+ * How many model ids one provider shows before folding the rest away.
+ *
+ * A provider such as an internal gateway advertises fifty models; the row has
+ * to stay scannable while still letting someone confirm a specific id exists.
+ */
+const MODEL_CHIP_LIMIT = 12
+
+/** `HH:MM` in the local time zone, for the last-sync line. */
+function clockTime(at: number): string {
+  const date = new Date(at)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/**
  * One line stating where the last "install remote Node.js" run stands.
  *
  * The action has no panel: the menu entry starts it and this line reports it,
@@ -348,6 +411,20 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    */
   const [workspaceActionErrors, setWorkspaceActionErrors] = useState<Record<string, string | undefined>>({})
   /**
+   * Key-source switch the user has armed but not confirmed.
+   *
+   * Applying it restarts the remote DSH, so the segmented control only arms the
+   * change: a stray click next to "本地代理" would otherwise drop every
+   * remote Session mid-turn.
+   */
+  const [pendingModelSource, setPendingModelSource] = useState<{ hostId: string; source: 'proxy' | 'direct' } | null>(null)
+  /** What the last manual sync on each host reported, kept beside the button. */
+  const [syncReports, setSyncReports] = useState<Record<string, { at: number; addedWorkspaces: number; addedSessions: number } | undefined>>({})
+  /** Hosts whose remote-model section is expanded. */
+  const [modelsOpen, setModelsOpen] = useState<Record<string, boolean | undefined>>({})
+  /** Provider groups showing every model id, keyed `hostId:providerId`. */
+  const [allModels, setAllModels] = useState<Record<string, boolean | undefined>>({})
+  /**
    * Whether this component is still mounted.
    *
    * The listing requests outlive a Settings visit, and a late response used to
@@ -358,7 +435,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
-  const loadingWorkspaces = useRef(new Map<string, Promise<void>>())
+  const loadingWorkspaces = useRef(new Map<string, Promise<readonly HostWorkspace[] | undefined>>())
   const loadingCatalogs = useRef(new Map<string, Promise<void>>())
   const [catalogs, setCatalogs] = useState<Record<string, ModelCatalogResult | undefined>>({})
   /**
@@ -522,6 +599,26 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
   }
 
   /**
+   * Arm a key-source change instead of applying it.
+   *
+   * The whole reason this is not a plain toggle: `setModelSource` restarts the
+   * remote `dsh web`, which interrupts whatever is running there. Clicking the
+   * already-active value is not a change at all, so it clears any armed one.
+   */
+  function requestModelSource(host: HostView, source: 'proxy' | 'direct'): void {
+    if (host.modelSource === source) {
+      setPendingModelSource(null)
+      return
+    }
+    setPendingModelSource({ hostId: host.id, source })
+  }
+
+  async function applyModelSource(host: HostView, source: 'proxy' | 'direct'): Promise<void> {
+    setPendingModelSource(null)
+    await switchModelSource(host, source)
+  }
+
+  /**
    * Stop or resume this plugin's own installs on one host.
    *
    * Disabling writes only the local record, so it takes effect immediately and
@@ -536,6 +633,9 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
   async function toggleHost(host: HostView): Promise<void> {
     if (expandedHost === host.id) {
       setExpandedHost(null)
+      // An armed key-source switch is about a card the user just closed: leaving
+      // it armed would apply a restart on the next visit without a fresh click.
+      setPendingModelSource(null)
       return
     }
     setExpandedHost(host.id)
@@ -583,38 +683,71 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     await task
   }
 
-  async function loadWorkspaces(hostId: string, refresh = true): Promise<void> {
+  /**
+   * Read one host's workspace list.
+   *
+   * Returns what the host reported, so a caller that has to wait for the mirror
+   * side to catch up can look at it instead of re-reading component state that
+   * has not rendered yet. `undefined` means the request failed (nothing was
+   * written, see below).
+   */
+  async function loadWorkspaces(hostId: string, refresh = true): Promise<readonly HostWorkspace[] | undefined> {
     // Automatic loads share pending work; explicit refreshes need a later snapshot.
-    let pending: Promise<void> | undefined
+    let pending: Promise<readonly HostWorkspace[] | undefined> | undefined
     while ((pending = loadingWorkspaces.current.get(hostId)) !== undefined) {
-      await pending
-      if (!refresh) return
+      const settled = await pending
+      if (!refresh) return settled
     }
-    const request = (async () => {
+    const request = (async (): Promise<readonly HostWorkspace[] | undefined> => {
       try {
         const result = await api.workspaces(hostId)
-        if (!mountedRef.current) return
-        setWorkspaces(current => ({ ...current, [hostId]: [...result.workspaces] }))
+        if (!mountedRef.current) return undefined
+        const rows = [...result.workspaces]
+        setWorkspaces(current => ({ ...current, [hostId]: rows }))
         setWorkspaceFailures(current => {
           if (current[hostId] !== true) return current
           const next = { ...current }
           delete next[hostId]
           return next
         })
+        return rows
       } catch {
-        if (!mountedRef.current) return
+        if (!mountedRef.current) return undefined
         // Do NOT write `[]`. That is indistinguishable from "this host has no
         // workspaces", it stops the automatic load (which only runs while the
         // entry is `undefined`), and it turns one dropped request into a
         // permanent, wrong statement about the host.
         setWorkspaceFailures(current => ({ ...current, [hostId]: true }))
+        return undefined
       }
     })()
     loadingWorkspaces.current.set(hostId, request)
     try {
-      await request
+      return await request
     } finally {
       loadingWorkspaces.current.delete(hostId)
+    }
+  }
+
+  /**
+   * Re-read the list until the host's answer has caught up with the action.
+   *
+   * The mirror side reconciles after the fact: a restore reuses an idempotent
+   * registration and returns before the local projection flips, so the first
+   * listing can still describe the state the button just left. Rendering that
+   * tells the user the action did nothing — which is exactly what the Settings
+   * page exists to prevent. Bounded on purpose: four tries, then whatever the
+   * host says is what is shown.
+   */
+  async function reloadWorkspacesUntil(
+    hostId: string,
+    settled: (rows: readonly HostWorkspace[]) => boolean,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const rows = await loadWorkspaces(hostId)
+      if (rows === undefined || settled(rows)) return
+      // Give the mirror pass the action started a moment to finish.
+      await new Promise<void>(resolve => { window.setTimeout(resolve, 400) })
     }
   }
 
@@ -638,6 +771,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
   async function addWorkspace(host: HostView): Promise<void> {
     const path = workspaceDraftFor(host.id).trim()
     if (path === '') return
+    setWorkspaceActionErrors(current => ({ ...current, [host.id]: undefined }))
     setBusy(`workspace:${host.id}`)
     try {
       // Name the workspace after the folder unless the agent already has one.
@@ -646,8 +780,15 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
       setWorkspaceDraftFor(host.id, '')
       await loadWorkspaces(host.id)
       setExpandedHost(host.id)
-    } catch {
-      // Silently keep the draft so the path can be corrected and retried.
+    } catch (failure) {
+      // Keep the draft so the path can be corrected and retried, and say what
+      // the host refused: the banner sits directly under the field, and a
+      // silently ignored "Add workspace" is indistinguishable from a dead one.
+      if (!mountedRef.current) return
+      setWorkspaceActionErrors(current => ({
+        ...current,
+        [host.id]: localizedError(t, failure, t('settings.workspaceAddFailed')),
+      }))
     } finally {
       setBusy(null)
     }
@@ -688,6 +829,16 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     await workspaceAction(host, `sync:${host.id}`, async () => {
       const result = await api.syncHost(host.id)
       await Promise.all([loadWorkspaces(host.id), refresh()])
+      // The toast lasts a few seconds; the line under the button keeps the
+      // answer on screen, because "did that do anything" is asked minutes later.
+      setSyncReports(current => ({
+        ...current,
+        [host.id]: {
+          at: Date.now(),
+          addedWorkspaces: result.addedWorkspaces,
+          addedSessions: result.addedSessions,
+        },
+      }))
       const skipped = result.skipped
       const parts = [
         fill(t, 'toast.synced', {
@@ -736,7 +887,11 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     setPendingWorkspaceDelete(null)
     await workspaceAction(host, `delete:${workspace.workspaceId}`, async () => {
       await api.deleteWorkspace(host.id, workspace.workspaceId)
-      await Promise.all([loadWorkspaces(host.id), refresh()])
+      // The row has to be gone from the list that renders next: a host that keeps
+      // answering with the registration it just dropped would read as a failed
+      // delete.
+      await reloadWorkspacesUntil(host.id, rows => !rows.some(row => row.workspaceId === workspace.workspaceId))
+      await refresh()
       showToast(t('toast.workspaceDeleted'))
     })
   }
@@ -751,7 +906,14 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
   async function restoreWorkspace(host: HostView, workspace: HostWorkspace): Promise<void> {
     await workspaceAction(host, `restore:${workspace.workspaceId}`, async () => {
       await api.createWorkspace(host.id, { path: workspace.path })
-      await Promise.all([loadWorkspaces(host.id), refresh()])
+      // Same reason as the delete: the registration is idempotent and answers
+      // before the mirror projection flips, so one listing can still describe
+      // the removed row the user just restored.
+      await reloadWorkspacesUntil(
+        host.id,
+        rows => rows.find(row => row.workspaceId === workspace.workspaceId)?.mirror !== 'removed',
+      )
+      await refresh()
       showToast(t('toast.workspaceRestored'))
     })
   }
@@ -908,6 +1070,12 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
             const connected = host.phase === 'connected'
             const facts = hostSummaryFacts(t, host)
             const notice = workspaceNotice(t, host, workspaces, workspaceFailures)
+            // Armed, not applied: the key-source switch restarts the remote DSH.
+            // Narrowed here so the confirm button closes over a value, not a
+            // mutable state read.
+            const switchTo = pendingModelSource !== null && pendingModelSource.hostId === host.id
+              ? pendingModelSource.source
+              : null
             return (
               <article key={host.id} className={expanded ? 'dshwp-host dshwp-host-open' : 'dshwp-host'}>
                 {/* One summary row per machine: status, name, endpoint, menu.
@@ -1006,166 +1174,210 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
 
                 {expanded && (
                   <div className="dshwp-host-detail">
-                    <ForwardedRow forwards={host.forwards ?? []} t={t} />
-                    <div className="dshwp-field">
-                      <span className="dshwp-field-label">{t('settings.modelSource')}</span>
-                      <span className="dshwp-field-value">
-                        <span className="dshwp-segmented" role="group" aria-label={t('settings.modelSource')}>
-                          <button
-                            type="button"
-                            className={host.modelSource === 'proxy' ? 'dshwp-seg dshwp-seg-active' : 'dshwp-seg'}
-                            aria-pressed={host.modelSource === 'proxy'}
-                            disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering'}
-                            onClick={() => { void switchModelSource(host, 'proxy') }}
-                          >
-                            {t('settings.modelSourceProxy')}
-                          </button>
-                          <button
-                            type="button"
-                            className={host.modelSource === 'direct' ? 'dshwp-seg dshwp-seg-active' : 'dshwp-seg'}
-                            aria-pressed={host.modelSource === 'direct'}
-                            disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering'}
-                            onClick={() => { void switchModelSource(host, 'direct') }}
-                          >
-                            {t('settings.modelSourceDirect')}
-                          </button>
-                        </span>
-                        <span
-                          className="dshwp-help"
-                          title={t('settings.modelSourceHelp')}
-                          aria-label={t('settings.modelSourceHelp')}
-                        >
-                          ?
-                        </span>
-                        {busy === `source:${host.id}` && (
-                          <span className="dshwp-detail" role="status">{t('settings.modelSourceBusy')}</span>
-                        )}
-                      </span>
-                    </div>
-
-                    <div className="dshwp-field">
-                      <span className="dshwp-field-label">{t('settings.autoProvision')}</span>
-                      <span className="dshwp-field-value">
-                        {/* `role="switch"` reads as an on/off setting rather than a
-                            checkbox, and the state shown is the host's own: the
-                            call returns before the next poll, so an optimistic
-                            local value would briefly disagree with it. */}
-                        <label className="dshwp-switch">
-                          <input
-                            type="checkbox"
-                            role="switch"
-                            checked={host.autoProvision}
-                            aria-label={t('settings.autoProvision')}
-                            disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering'}
-                            onChange={event => { void switchAutoProvision(host, event.target.checked) }}
-                          />
-                          <span className="dshwp-switch-track" aria-hidden="true" />
-                          <span className="dshwp-switch-text">
-                            {host.autoProvision ? t('settings.autoProvisionOn') : t('settings.autoProvisionOff')}
+                    {/* The settings rows are plain fields: three band headings
+                        ("设置", "运行时", "连接") cost more vertical space than the
+                        structure they added, and every row already names itself
+                        in the left column. The two list bands keep their
+                        headings, because those carry an action (sync) and a
+                        disclosure (the model catalogue). */}
+                    <section className="dshwp-group dshwp-group-flat">
+                      <div className="dshwp-group-body">
+                        <div className="dshwp-field">
+                          <span className="dshwp-field-label">{t('settings.modelSource')}</span>
+                          <span className="dshwp-field-value">
+                            <span className="dshwp-segmented" role="group" aria-label={t('settings.modelSource')}>
+                              <button
+                                type="button"
+                                className={host.modelSource === 'proxy' ? 'dshwp-seg dshwp-seg-active' : 'dshwp-seg'}
+                                aria-pressed={host.modelSource === 'proxy'}
+                                disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering'}
+                                onClick={() => { requestModelSource(host, 'proxy') }}
+                              >
+                                {t('settings.modelSourceProxy')}
+                              </button>
+                              <button
+                                type="button"
+                                className={host.modelSource === 'direct' ? 'dshwp-seg dshwp-seg-active' : 'dshwp-seg'}
+                                aria-pressed={host.modelSource === 'direct'}
+                                disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering'}
+                                onClick={() => { requestModelSource(host, 'direct') }}
+                              >
+                                {t('settings.modelSourceDirect')}
+                              </button>
+                            </span>
+                            <span
+                              className="dshwp-help"
+                              title={t('settings.modelSourceHelp')}
+                              aria-label={t('settings.modelSourceHelp')}
+                            >
+                              ?
+                            </span>
+                            {busy === `source:${host.id}` && (
+                              <span className="dshwp-detail" role="status">{t('settings.modelSourceBusy')}</span>
+                            )}
                           </span>
-                        </label>
-                        <span
-                          className="dshwp-help"
-                          title={t('settings.autoProvisionHelp')}
-                          aria-label={t('settings.autoProvisionHelp')}
-                        >
-                          ?
-                        </span>
-                        {busy === `autoprovision:${host.id}` && (
-                          <span className="dshwp-detail" role="status">{t('settings.autoProvisionBusy')}</span>
-                        )}
-                      </span>
-                      {!host.autoProvision && (
-                        <span className="dshwp-detail">{t('settings.autoProvisionOffNote')}</span>
-                      )}
-                    </div>
-
-                    <div className="dshwp-field">
-                      <span className="dshwp-field-label">{t('settings.localTunnel')}</span>
-                      <span className="dshwp-field-value">
-                        <code className="dshwp-endpoint">{host.localPort ?? '—'} → {host.remoteAgentPort ?? '—'}</code>
-                        <span className="dshwp-badge">
-                          {host.hasToken ? t('settings.saved') : t('settings.unsaved')}
-                        </span>
-                        {host.hostInfo?.dshVersion != null && (
-                          <span className="dshwp-detail">DSH {host.hostInfo.dshVersion}</span>
-                        )}
-                      </span>
-                    </div>
-
-                    {host.dshUpdate !== null && (
-                      <div className="dshwp-field">
-                        <span className="dshwp-field-label">{t('settings.dshVersion')}</span>
-                        <span className="dshwp-field-value">
-                          <span className="dshwp-warn">
-                            {t('settings.dshUpdateHint')}{' '}
-                            <code>{host.dshUpdate.remoteVersion}</code> → <code>{host.dshUpdate.localVersion}</code>
-                          </span>
-                          <button
-                            type="button"
-                            className="dshwp-button dshwp-button-small dshwp-button-primary"
-                            disabled={busy !== null || host.phase === 'installing'}
-                            onClick={() => { void run(`upgrade:${host.id}`, async () => { await api.upgrade(host.id) }) }}
+                        </div>
+                        {/* Choosing a source restarts the remote DSH, so the control
+                            only arms the change. A segmented button reads as a
+                            filter; the confirm is what says it is not one. */}
+                        {switchTo !== null && (
+                          <div
+                            className="dshwp-confirm dshwp-confirm-warn"
+                            role="alertdialog"
+                            aria-label={t('settings.modelSource')}
                           >
-                            {busy === `upgrade:${host.id}` ? t('settings.dshUpdating') : t('settings.dshUpdateAction')}
-                          </button>
-                        </span>
+                            <span>{t('settings.modelSourceSwitchConfirm')}</span>
+                            <button
+                              type="button"
+                              className="dshwp-button dshwp-button-small dshwp-button-primary"
+                              disabled={busy !== null}
+                              onClick={() => { void applyModelSource(host, switchTo) }}
+                            >
+                              {t('settings.modelSourceSwitchAction')}
+                            </button>
+                            <button
+                              type="button"
+                              className="dshwp-button dshwp-button-small"
+                              onClick={() => { setPendingModelSource(null) }}
+                            >
+                              {t('settings.cancel')}
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    )}
+                    </section>
 
-                    {host.retry !== null
-                      ? (
-                        <p className="dshwp-detail">
-                          {fill(t, 'settings.retry', {
-                            attempt: String(host.retry.attempt),
-                            seconds: String(Math.max(0, Math.ceil((host.retry.at - now) / 1000))),
-                          })}
-                        </p>
-                      )
-                      // Progress text is worth showing while something is
-                      // happening. Once connected it only restated the dot and
-                      // the model-key source already in the summary row.
-                      : !connected && host.detail !== null && (
-                        <p className="dshwp-detail">{detailLabel(t, host.detail)}</p>
-                      )}
-                    {host.agentOutdated && <p className="dshwp-detail dshwp-agent-outdated">{t('settings.agentOutdated')}</p>}
-                    {host.error !== null && (
-                      <p className="dshwp-host-error" role="alert">
-                        {host.errorUi === null ? t('error.unknown') : formatUiText(t, host.errorUi)}
-                      </p>
-                    )}
-                    {/* The run has no panel of its own, so its outcome is a
-                        line on the card — the same place "Reinstall remote
-                        agent" reports what it did. The action expands the card
-                        when it starts, so this line is on screen by the time
-                        the first sentence appears. `!= null` rather than `!==
-                        null`: a host view from a build that predates the field
-                        simply has no run to report. */}
-                    {host.node != null && <NodeReport report={host.node} t={t} />}
+                    {/* The version rides at the right of the deployment row:
+                        "what runs there" and "who keeps it current" are one
+                        question, and a heading for them cost a line the card
+                        could not spare. */}
+                    <section className="dshwp-group dshwp-group-flat">
+                      <div className="dshwp-group-body">
+                        <div className="dshwp-field">
+                          <span className="dshwp-field-label">{t('settings.autoProvision')}</span>
+                          <span className="dshwp-field-value">
+                            {/* `role="switch"` reads as an on/off setting rather than a
+                                checkbox, and the state shown is the host's own: the
+                                call returns before the next poll, so an optimistic
+                                local value would briefly disagree with it. */}
+                            <label className="dshwp-switch">
+                              <input
+                                type="checkbox"
+                                role="switch"
+                                checked={host.autoProvision}
+                                aria-label={t('settings.autoProvision')}
+                                disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering'}
+                                onChange={event => { void switchAutoProvision(host, event.target.checked) }}
+                              />
+                              <span className="dshwp-switch-track" aria-hidden="true" />
+                              <span className="dshwp-switch-text">
+                                {host.autoProvision ? t('settings.autoProvisionOn') : t('settings.autoProvisionOff')}
+                              </span>
+                            </label>
+                            <span
+                              className="dshwp-help"
+                              title={t('settings.autoProvisionHelp')}
+                              aria-label={t('settings.autoProvisionHelp')}
+                            >
+                              ?
+                            </span>
+                            {busy === `autoprovision:${host.id}` && (
+                              <span className="dshwp-detail" role="status">{t('settings.autoProvisionBusy')}</span>
+                            )}
+                            {/* The remote version rides at the far right of this
+                                row instead of taking a row of its own: it is a
+                                fact about the thing the switch governs, and this
+                                card's vertical space is its scarcest resource. */}
+                            {host.hostInfo?.dshVersion != null && (
+                              <span className="dshwp-field-aside">
+                                <code className="dshwp-endpoint">{`DSH ${host.hostInfo.dshVersion}`}</code>
+                                {host.dshUpdate !== null && (
+                                  <>
+                                    <span className="dshwp-warn">{t('settings.dshUpdateHint')}</span>
+                                    <code className="dshwp-endpoint">{host.dshUpdate.localVersion}</code>
+                                    <button
+                                      type="button"
+                                      className="dshwp-button dshwp-button-small dshwp-button-primary"
+                                      disabled={busy !== null || host.phase === 'installing'}
+                                      onClick={() => { void run(`upgrade:${host.id}`, async () => { await api.upgrade(host.id) }) }}
+                                    >
+                                      {busy === `upgrade:${host.id}` ? t('settings.dshUpdating') : t('settings.dshUpdateAction')}
+                                    </button>
+                                  </>
+                                )}
+                              </span>
+                            )}
+                            {/* Its own line inside the value, not a third flex
+                                item of the row: as a sibling it competed with the
+                                switch for the same line and overlapped it. */}
+                            {!host.autoProvision && (
+                              <span className="dshwp-detail dshwp-field-note">{t('settings.autoProvisionOffNote')}</span>
+                            )}
+                            {/* Inside the value, not beside the field: as a
+                                sibling it started at the label column while the
+                                note above it started here, and the two read as
+                                two different lists. */}
+                            {host.agentOutdated && (
+                              <span className="dshwp-detail dshwp-agent-outdated dshwp-field-note">
+                                {t('settings.agentOutdated')}
+                              </span>
+                            )}
+                          </span>
+                        </div>
 
-                    {catalogs[host.id] !== undefined && (
-                      <div className="dshwp-models">
-                        <p className="dshwp-hint">{t('settings.remoteModelsHint')}</p>
-                        {catalogs[host.id]!.groups.length === 0
-                          ? <p className="dshwp-empty">{t('settings.remoteModelsEmpty')}</p>
-                          : (
-                            <ul className="dshwp-model-list">
-                              {catalogs[host.id]!.groups.map(group => (
-                                <li key={group.id}>
-                                  <strong>{group.name}</strong>
-                                  <code>{group.id}</code>
-                                  <span>{group.models.map(model => model.id).join(', ')}</span>
-                                </li>
-                              ))}
-                            </ul>
+                        {/* The run has no panel of its own, so its outcome is a
+                            line on the card — the same place "Reinstall remote
+                            agent" reports what it did. `!= null` rather than
+                            `!== null`: a host view from a build that predates the
+                            field simply has no run to report. */}
+                        {host.node != null && <NodeReport report={host.node} t={t} />}
+                      </div>
+                    </section>
+
+                    <section className="dshwp-group dshwp-group-flat">
+                      <div className="dshwp-group-body">
+                        <ForwardedRow forwards={host.forwards ?? []} t={t} />
+                        <div className="dshwp-field">
+                          <span className="dshwp-field-label">{t('settings.localTunnel')}</span>
+                          <span className="dshwp-field-value">
+                            {/* Direction spelled out: a bare "9464 → 37229" reads
+                                as an arrow between two numbers of unknown side. */}
+                            <code className="dshwp-endpoint">
+                              {fill(t, 'settings.tunnelMap', {
+                                local: String(host.localPort ?? '—'),
+                                remote: String(host.remoteAgentPort ?? '—'),
+                              })}
+                            </code>
+                            {/* The badge belongs to the credential, not the tunnel:
+                                beside two ports it used to read "ports saved". */}
+                            <span className="dshwp-badge">
+                              {host.hasToken ? t('settings.tokenSaved') : t('settings.tokenMissing')}
+                            </span>
+                          </span>
+                        </div>
+
+                        {host.retry !== null
+                          ? (
+                            <p className="dshwp-detail">
+                              {fill(t, 'settings.retry', {
+                                attempt: String(host.retry.attempt),
+                                seconds: String(Math.max(0, Math.ceil((host.retry.at - now) / 1000))),
+                              })}
+                            </p>
+                          )
+                          // Progress text is worth showing while something is
+                          // happening. Once connected it only restated the dot and
+                          // the model-key source already in the summary row.
+                          : !connected && host.detail !== null && (
+                            <p className="dshwp-detail">{detailLabel(t, host.detail)}</p>
                           )}
-                        {catalogs[host.id]!.failures.map(failure => (
-                          <p key={failure.id} className="dshwp-detail" role="status">
-                            {failure.name}: {failure.message}
+                        {host.error !== null && (
+                          <p className="dshwp-host-error" role="alert">
+                            {host.errorUi === null ? t('error.unknown') : formatUiText(t, host.errorUi)}
                           </p>
-                        ))}
+                        )}
                       </div>
-                    )}
+                    </section>
                     {pendingRemove === host.id && (
                       <div className="dshwp-confirm" role="alertdialog" aria-label={t('settings.remove')}>
                         <span>
@@ -1193,196 +1405,344 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                       const capabilities = host.hostInfo?.capabilities ?? []
                       const canWrite = capabilities.includes('workspace.rename')
                       const canDelete = capabilities.includes('workspace.delete')
+                      const sync = syncReports[host.id]
+                      const catalog = catalogs[host.id]
+                      const modelCount = catalog === undefined
+                        ? 0
+                        : catalog.groups.reduce((total, group) => total + group.models.length, 0)
+                      const modelsShown = modelsOpen[host.id] === true
                       return (
-                      <div className="dshwp-workspaces">
-                        <div className="dshwp-workspaces-head">
-                          <span className="dshwp-workspaces-title">{t('settings.workspaces')}</span>
-                          <button
-                            type="button"
-                            className="dshwp-button dshwp-button-small"
-                            title={t('settings.syncToLocalHint')}
-                            disabled={busy !== null || host.phase !== 'connected'}
-                            onClick={() => { void syncHost(host) }}
-                          >
-                            {busy === `ws:sync:${host.id}` ? t('settings.syncing') : t('settings.syncToLocal')}
-                          </button>
-                        </div>
-                        {host.phase === 'connected' && (!canWrite || !canDelete) && (
-                          <p className="dshwp-hint">{t('settings.agentOutdatedWorkspace')}</p>
-                        )}
-                        {workspaceActionErrors[host.id] !== undefined && (
-                          <p className="dshwp-banner dshwp-banner-error" role="alert">
-                            {workspaceActionErrors[host.id]}
-                          </p>
-                        )}
-                        <div className="dshwp-workspace-add">
-                          <input
-                            value={workspaceDraftFor(host.id)}
-                            onChange={event => setWorkspaceDraftFor(host.id, event.target.value)}
-                            placeholder={t('settings.workspacePathPlaceholder')}
-                            spellCheck={false}
-                            onKeyDown={event => {
-                              if (event.key === 'Enter') {
-                                event.preventDefault()
-                                void addWorkspace(host)
-                              }
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className="dshwp-button dshwp-button-small"
-                            disabled={busy !== null}
-                            onClick={() => { void browseWorkspace(host) }}
-                          >
-                            {t('settings.browseWorkspace')}
-                          </button>
-                          <button
-                            type="button"
-                            className="dshwp-button dshwp-button-small dshwp-button-primary"
-                            disabled={busy !== null}
-                            onClick={() => { void addWorkspace(host) }}
-                          >
-                            {busy === `workspace:${host.id}` ? t('settings.addingWorkspace') : t('settings.addWorkspace')}
-                          </button>
-                        </div>
-                        {notice !== null
-                          ? <p className="dshwp-empty">{notice}</p>
-                          : (
-                              <ul className="dshwp-workspace-list">
-                                  {workspaces[host.id]?.map(workspace => {
-                                    const editing = renaming?.hostId === host.id
-                                      && renaming.workspaceId === workspace.workspaceId
-                                    const confirming = pendingWorkspaceDelete?.hostId === host.id
-                                      && pendingWorkspaceDelete.workspaceId === workspace.workspaceId
-                                    const stateLabel = workspace.mirror === 'active'
-                                      ? t('settings.workspaceStateActive')
-                                      : workspace.mirror === 'removed'
-                                        ? t('settings.workspaceStateRemoved')
-                                        : t('settings.workspaceStatePending')
-                                    // The menu offers only what this row and this
-                                    // agent can actually do: a removed row has no
-                                    // mirror to open, and an older agent cannot
-                                    // deliver a rename or a delete at all.
-                                    const actions: MenuAction[] = []
-                                    if (workspace.mirror !== 'removed') {
-                                      actions.push({
-                                        id: 'session',
-                                        label: t('settings.workspaceNewSession'),
-                                        disabled: busy !== null,
-                                        run: () => { void newSessionIn(host, workspace) },
-                                      })
-                                    }
-                                    if (workspace.mirror === 'active') {
-                                      actions.push({
-                                        id: 'rename',
-                                        label: t('settings.workspaceRename'),
-                                        disabled: busy !== null || !canWrite,
-                                        run: () => {
-                                          setRenaming({ hostId: host.id, workspaceId: workspace.workspaceId })
-                                          setRenameDraft(workspace.title)
-                                        },
-                                      })
-                                    }
-                                    actions.push({
-                                      id: 'copy',
-                                      label: t('settings.workspaceCopyPath'),
-                                      run: () => { copyPath(workspace.path) },
-                                    })
-                                    if (workspace.mirror === 'removed') {
-                                      actions.push({
-                                        id: 'restore',
-                                        label: t('settings.workspaceRestore'),
-                                        disabled: busy !== null,
-                                        separated: true,
-                                        run: () => { void restoreWorkspace(host, workspace) },
-                                      })
-                                    } else {
-                                      actions.push({
-                                        id: 'delete',
-                                        label: t('settings.workspaceDelete'),
-                                        danger: true,
-                                        separated: true,
-                                        disabled: busy !== null || !canDelete,
-                                        run: () => {
-                                          setPendingWorkspaceDelete({
-                                            hostId: host.id,
-                                            workspaceId: workspace.workspaceId,
-                                          })
-                                        },
-                                      })
-                                    }
-                                    return (
-                                    <li
-                                      key={workspace.workspaceId}
-                                      className={`dshwp-workspace-item dshwp-workspace-${workspace.mirror}`}
-                                    >
-                                      <div className="dshwp-workspace-main">
-                                        {editing
-                                          ? (
-                                            <input
-                                              className="dshwp-workspace-rename"
-                                              value={renameDraft}
-                                              autoFocus
-                                              spellCheck={false}
-                                              aria-label={t('settings.workspaceRename')}
-                                              onChange={event => setRenameDraft(event.target.value)}
-                                              onKeyDown={event => {
-                                                if (event.key === 'Enter') {
-                                                  event.preventDefault()
-                                                  void renameWorkspace(host, workspace)
-                                                }
-                                                if (event.key === 'Escape') {
-                                                  event.preventDefault()
-                                                  setRenaming(null)
-                                                }
-                                              }}
-                                              onBlur={() => { setRenaming(null) }}
-                                            />
-                                          )
-                                          : <code title={workspace.path}>{workspace.path}</code>}
-                                        <span className="dshwp-count">
-                                          {workspace.sessionIds.length} {t('settings.sessionsUnit')}
-                                          {workspace.archivedSessionCount !== undefined
-                                            && workspace.archivedSessionCount > 0
-                                            ? ` · ${fill(t, 'settings.archivedSessions', { count: String(workspace.archivedSessionCount) })}`
-                                            : null}
-                                        </span>
-                                        <span className={`dshwp-workspace-state dshwp-workspace-state-${workspace.mirror}`}>
-                                          {stateLabel}
-                                        </span>
-                                      </div>
-                                      <HostActionMenu
-                                        label={`${t('settings.workspaceActions')}: ${workspace.path}`}
-                                        actions={actions}
-                                      />
-                                      {confirming && (
-                                        <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.workspaceDelete')}>
-                                          <span>
-                                            {fill(t, 'settings.confirmWorkspaceDelete', { path: workspace.path })}
-                                          </span>
-                                          <button
-                                            type="button"
-                                            className="dshwp-button dshwp-button-small dshwp-button-danger"
-                                            disabled={busy !== null}
-                                            onClick={() => { void deleteWorkspace(host, workspace) }}
-                                          >
-                                            {t('settings.workspaceDelete')}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="dshwp-button dshwp-button-small"
-                                            onClick={() => { setPendingWorkspaceDelete(null) }}
-                                          >
-                                            {t('settings.cancel')}
-                                          </button>
-                                        </div>
-                                      )}
-                                    </li>
-                                    )
+                        <>
+                          <section className="dshwp-group dshwp-workspaces">
+                            <div className="dshwp-group-head">
+                              <h4 className="dshwp-group-title">{t('settings.workspaces')}</h4>
+                              {/* The manual pass lives beside the list it
+                                  reconciles, not in the host menu: "nothing
+                                  appeared" is exactly the question it answers. */}
+                              <button
+                                type="button"
+                                className="dshwp-button dshwp-button-small"
+                                title={t('settings.syncToLocalHint')}
+                                disabled={busy !== null || host.phase !== 'connected'}
+                                onClick={() => { void syncHost(host) }}
+                              >
+                                {busy === `ws:sync:${host.id}` ? t('settings.syncing') : t('settings.syncToLocal')}
+                              </button>
+                            </div>
+                            {sync !== undefined && (
+                              <p className="dshwp-hint dshwp-sync-line">
+                                {fill(t, 'settings.lastSync', { time: clockTime(sync.at) })}
+                                {' · '}
+                                {sync.addedWorkspaces + sync.addedSessions === 0
+                                  ? t('settings.lastSyncNothing')
+                                  : fill(t, 'settings.lastSyncAdded', {
+                                    workspaces: String(sync.addedWorkspaces),
+                                    sessions: String(sync.addedSessions),
                                   })}
-                                </ul>
+                              </p>
+                            )}
+                            <div className="dshwp-group-body">
+                              {host.phase === 'connected' && (!canWrite || !canDelete) && (
+                                <p className="dshwp-hint">{t('settings.agentOutdatedWorkspace')}</p>
                               )}
-                      </div>
+                              <div className="dshwp-workspace-add">
+                                <input
+                                  value={workspaceDraftFor(host.id)}
+                                  onChange={event => setWorkspaceDraftFor(host.id, event.target.value)}
+                                  placeholder={t('settings.workspacePathPlaceholder')}
+                                  spellCheck={false}
+                                  onKeyDown={event => {
+                                    if (event.key === 'Enter') {
+                                      event.preventDefault()
+                                      void addWorkspace(host)
+                                    }
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  className="dshwp-button dshwp-button-small"
+                                  // Browsing is a remote directory listing, so it
+                                  // needs the same live host the field describes.
+                                  disabled={busy !== null || host.phase !== 'connected'}
+                                  onClick={() => { void browseWorkspace(host) }}
+                                >
+                                  {t('settings.browseWorkspace')}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dshwp-button dshwp-button-small dshwp-button-primary"
+                                  disabled={busy !== null}
+                                  onClick={() => { void addWorkspace(host) }}
+                                >
+                                  {busy === `workspace:${host.id}` ? t('settings.addingWorkspace') : t('settings.addWorkspace')}
+                                </button>
+                              </div>
+                              {/* Directly under the field it came from. The same
+                                  container reports row-action failures, which land
+                                  beside the list they acted on. */}
+                              {workspaceActionErrors[host.id] !== undefined && (
+                                <p className="dshwp-banner dshwp-banner-error" role="alert">
+                                  {workspaceActionErrors[host.id]}
+                                </p>
+                              )}
+                              {/* One sentence decides what an empty area says;
+                                  see `workspaceNotice`. */}
+                              {notice !== null
+                                ? <p className="dshwp-empty">{notice}</p>
+                                : (
+                                <ul className="dshwp-workspace-list">
+                                    {workspaces[host.id]?.map(workspace => {
+                                      const editing = renaming?.hostId === host.id
+                                        && renaming.workspaceId === workspace.workspaceId
+                                      const confirming = pendingWorkspaceDelete?.hostId === host.id
+                                        && pendingWorkspaceDelete.workspaceId === workspace.workspaceId
+                                      const stateLabel = workspace.mirror === 'active'
+                                        ? t('settings.workspaceStateActive')
+                                        : workspace.mirror === 'removed'
+                                          ? t('settings.workspaceStateRemoved')
+                                          : t('settings.workspaceStatePending')
+                                      const archived = workspace.archivedSessionCount ?? 0
+                                      // A row that is simply in sync needs no chip: the
+                                      // dot says "nothing to do" and keeps the path
+                                      // column wide. Only an exception earns words.
+                                      const stateTitle = workspace.mirror === 'active'
+                                        ? t('settings.workspaceStateActive')
+                                        : workspace.mirror === 'removed'
+                                          ? t('settings.workspaceRemovedHint')
+                                          : t('settings.workspaceStatePending')
+                                      const counts = archived > 0
+                                        ? fill(t, 'settings.sessionsSummary', {
+                                          visible: String(workspace.sessionIds.length),
+                                          archived: String(archived),
+                                        })
+                                        : fill(t, 'settings.sessionsVisible', { count: String(workspace.sessionIds.length) })
+                                      // The menu offers only what this row and this
+                                      // agent can actually do: a removed row has no
+                                      // mirror to open, and an older agent cannot
+                                      // deliver a rename or a delete at all. Restore
+                                      // is not here either — it is the one action a
+                                      // removed row exists to offer, so it sits on
+                                      // the row itself.
+                                      const actions: MenuAction[] = []
+                                      if (workspace.mirror !== 'removed') {
+                                        actions.push({
+                                          id: 'session',
+                                          label: t('settings.workspaceNewSession'),
+                                          disabled: busy !== null,
+                                          run: () => { void newSessionIn(host, workspace) },
+                                        })
+                                      }
+                                      if (workspace.mirror === 'active') {
+                                        actions.push({
+                                          id: 'rename',
+                                          label: t('settings.workspaceRename'),
+                                          disabled: busy !== null || !canWrite,
+                                          run: () => {
+                                            setRenaming({ hostId: host.id, workspaceId: workspace.workspaceId })
+                                            setRenameDraft(workspace.title)
+                                          },
+                                        })
+                                      }
+                                      actions.push({
+                                        id: 'copy',
+                                        label: t('settings.workspaceCopyPath'),
+                                        run: () => { copyPath(workspace.path) },
+                                      })
+                                      if (workspace.mirror !== 'removed') {
+                                        actions.push({
+                                          id: 'delete',
+                                          label: t('settings.workspaceDelete'),
+                                          danger: true,
+                                          separated: true,
+                                          disabled: busy !== null || !canDelete,
+                                          run: () => {
+                                            setPendingWorkspaceDelete({
+                                              hostId: host.id,
+                                              workspaceId: workspace.workspaceId,
+                                            })
+                                          },
+                                        })
+                                      }
+                                      return (
+                                      <li
+                                        key={workspace.workspaceId}
+                                        className={`dshwp-workspace-item dshwp-workspace-${workspace.mirror}`}
+                                      >
+                                        <div className="dshwp-workspace-main">
+                                          {editing
+                                            ? (
+                                              <input
+                                                className="dshwp-workspace-rename"
+                                                value={renameDraft}
+                                                autoFocus
+                                                spellCheck={false}
+                                                aria-label={t('settings.workspaceRename')}
+                                                onChange={event => setRenameDraft(event.target.value)}
+                                                onKeyDown={event => {
+                                                  if (event.key === 'Enter') {
+                                                    event.preventDefault()
+                                                    void renameWorkspace(host, workspace)
+                                                  }
+                                                  if (event.key === 'Escape') {
+                                                    event.preventDefault()
+                                                    setRenaming(null)
+                                                  }
+                                                }}
+                                                onBlur={() => { setRenaming(null) }}
+                                              />
+                                            )
+                                            : <code title={workspace.path}>{workspace.path}</code>}
+                                          <span className="dshwp-count" title={counts} aria-label={counts}>
+                                            <span
+                                              className="dshwp-count-pair"
+                                              title={t('settings.sessionsVisibleHint')}
+                                              aria-hidden="true"
+                                            >
+                                              <SessionsIcon />
+                                              {workspace.sessionIds.length}
+                                            </span>
+                                            {archived > 0 && (
+                                              <span
+                                                className="dshwp-count-pair dshwp-count-archived"
+                                                title={t('settings.sessionsArchivedHint')}
+                                                aria-hidden="true"
+                                              >
+                                                <ArchivedIcon />
+                                                {archived}
+                                              </span>
+                                            )}
+                                          </span>
+                                          <span
+                                            className={workspace.mirror === 'active'
+                                              ? 'dshwp-workspace-state dshwp-workspace-state-active dshwp-workspace-state-dot'
+                                              : `dshwp-workspace-state dshwp-workspace-state-${workspace.mirror}`}
+                                            title={stateTitle}
+                                            aria-label={stateLabel}
+                                          >
+                                            {workspace.mirror === 'active'
+                                              ? <span className="dshwp-dot dshwp-dot-connected" aria-hidden="true" />
+                                              : stateLabel}
+                                          </span>
+                                        </div>
+                                        {workspace.mirror === 'removed' && (
+                                          <button
+                                            type="button"
+                                            className="dshwp-button dshwp-button-small dshwp-workspace-restore"
+                                            title={t('settings.workspaceRestoreHint')}
+                                            disabled={busy !== null}
+                                            onClick={() => { void restoreWorkspace(host, workspace) }}
+                                          >
+                                            {busy === `ws:restore:${workspace.workspaceId}`
+                                              ? t('settings.workspaceRestoring')
+                                              : t('settings.workspaceRestore')}
+                                          </button>
+                                        )}
+                                        <HostActionMenu
+                                          label={`${t('settings.workspaceActions')}: ${workspace.path}`}
+                                          actions={actions}
+                                        />
+                                        {confirming && (
+                                          <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.workspaceDelete')}>
+                                            <span>
+                                              {fill(t, 'settings.confirmWorkspaceDelete', { path: workspace.path })}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              className="dshwp-button dshwp-button-small dshwp-button-danger"
+                                              disabled={busy !== null}
+                                              onClick={() => { void deleteWorkspace(host, workspace) }}
+                                            >
+                                              {t('settings.workspaceDelete')}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="dshwp-button dshwp-button-small"
+                                              onClick={() => { setPendingWorkspaceDelete(null) }}
+                                            >
+                                              {t('settings.cancel')}
+                                            </button>
+                                          </div>
+                                        )}
+                                      </li>
+                                      )
+                                    })}
+                                  </ul>
+                                  )}
+                            </div>
+                          </section>
+
+                          {/* Diagnostics last, and folded away: a gateway that
+                              advertises fifty models is a reference, not the task
+                              this page is opened for. */}
+                          {catalog !== undefined && (
+                            <section className="dshwp-group">
+                              <div className="dshwp-group-head">
+                                {catalog.groups.length === 0
+                                  ? <h4 className="dshwp-group-title">{t('settings.groupModels')}</h4>
+                                  : (
+                                    <button
+                                      type="button"
+                                      className="dshwp-models-toggle"
+                                      aria-expanded={modelsShown}
+                                      onClick={() => {
+                                        setModelsOpen(current => ({ ...current, [host.id]: current[host.id] !== true }))
+                                      }}
+                                    >
+                                      <span className="dshwp-group-title">{t('settings.groupModels')}</span>
+                                      <span className="dshwp-hint">
+                                        {fill(t, 'settings.remoteModelsSummary', {
+                                          providers: String(catalog.groups.length),
+                                          models: String(modelCount),
+                                        })}
+                                      </span>
+                                      <ChevronIcon open={modelsShown} />
+                                    </button>
+                                  )}
+                              </div>
+                              <div className="dshwp-group-body">
+                                {catalog.groups.length === 0 && (
+                                  <p className="dshwp-empty">{t('settings.remoteModelsEmpty')}</p>
+                                )}
+                                {modelsShown && catalog.groups.map(group => {
+                                  const key = `${host.id}:${group.id}`
+                                  const every = allModels[key] === true
+                                  const shown = every ? group.models : group.models.slice(0, MODEL_CHIP_LIMIT)
+                                  return (
+                                    <div key={group.id} className="dshwp-model-group">
+                                      <div className="dshwp-model-head">
+                                        <strong>{group.name}</strong>
+                                        <code className="dshwp-model-id">{group.id}</code>
+                                      </div>
+                                      <div className="dshwp-chip-list">
+                                        {shown.map(model => (
+                                          <code key={model.id} className="dshwp-chip">{model.id}</code>
+                                        ))}
+                                        {group.models.length > MODEL_CHIP_LIMIT && (
+                                          <button
+                                            type="button"
+                                            className="dshwp-chip dshwp-chip-more"
+                                            onClick={() => {
+                                              setAllModels(current => ({ ...current, [key]: current[key] !== true }))
+                                            }}
+                                          >
+                                            {every
+                                              ? t('settings.showFewerModels')
+                                              : fill(t, 'settings.showAllModels', { count: String(group.models.length) })}
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )
+                                })}
+                                {catalog.failures.map(failure => (
+                                  <p key={failure.id} className="dshwp-detail" role="status">
+                                    {failure.name}: {failure.message}
+                                  </p>
+                                ))}
+                              </div>
+                            </section>
+                          )}
+                        </>
                       )
                     })()}
                   </div>

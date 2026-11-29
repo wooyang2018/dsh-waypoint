@@ -160,33 +160,40 @@ A connected host is reconciled every `max(5s, mirrorPollMs × 4)` — six second
 
 ### Settings → 远程开发 → 工作区
 
-Each row lists the remote directory, its Session count, and its mirror state:
+Each row lists the remote directory, its Session counts, and its mirror state. The counts are icons —
+`🗨 N` for the Sessions mirrored here and `🗄 M` for the ones the host archived — because the words that
+used to spell them out (`N 个会话 · M 个已归档`) read as a total and a part of it. Hover either icon, or
+read the row with a screen reader, for the full sentence (`N 个会话，另有 M 个已归档`).
 
 | State | Meaning | Action |
 |---|---|---|
-| **已同步** | The row is in the sidebar | — |
-| **已移除（不会自动同步）** | The user deleted this mirror earlier; no pass will bring it back | **恢复** (calls the same idempotent host registration and restores the archived mirrors) |
+| **(a dot)** | The row is in the sidebar | — |
+| **本地已移除** | The user deleted this mirror earlier; no pass will bring it back | **恢复** on the row (calls the same idempotent host registration and restores the archived mirrors) |
 | **待同步** | Registered on the host, not mirrored yet | **同步到本地**, or wait for the next pass |
 
-`N 个会话` counts the Sessions the host leaves *unarchived*; a reported archive count is shown beside
-it (`N 个会话 · M 个已归档`), never summed into the total. An agent too old to report it shows no second
-number at all rather than claiming zero.
+`N` counts the Sessions the host leaves *unarchived*; the archive count is drawn beside it and never
+summed into the total. An agent too old to report it shows no second icon at all rather than claiming
+zero.
 
 **同步到本地** runs one pass immediately and reports what it did — added workspaces and Sessions, plus
 what it skipped (removed workspaces, locally archived Sessions, test-hidden paths). The skipped counts
-are the point: a pass that adds nothing looks exactly like a pass that never ran.
+are the point: a pass that adds nothing looks exactly like a pass that never ran. The line under the
+button keeps the last result (`上次同步 12:03 · 新增 2 个工作区、14 个会话`), so the answer outlives the
+toast.
 
-The row's `⋯` menu offers **新建会话**, **重命名（远端）**, **复制路径**, and **删除远端注册** (or
-**恢复** for a removed row). Rename and delete are disabled when the connected agent does not
-advertise `workspace.rename` / `workspace.delete`; reinstall the remote agent to enable them.
+The row's `⋯` menu offers **新建会话**, **重命名**, **复制路径**, and **删除**. Rename and delete are
+disabled when the connected agent does not advertise `workspace.rename` / `workspace.delete`;
+reinstall the remote agent to enable them. **恢复** is not in the menu: it sits on the removed row
+itself.
 
 ### Removing a workspace registration on the host
 
-**删除远端注册** asks the host to drop the registration, then retires the local mirror. DSH's semantics
-for removing a workspace from the list apply to the host side: **the directory and every session log
-are kept**, and those Sessions show under Ungrouped in the remote DSH. Because this plugin mirrors only
-attributed Sessions, the local side does not recreate them under a new bucket: the row is removed, its
-mirror bindings are dropped, and the local rows those bindings named are archived out of the sidebar.
+**删除** (the row's last menu entry) asks the host to drop the registration, then retires the local
+mirror. DSH's semantics for removing a workspace from the list apply to the host side: **the directory
+and every session log are kept**, and those Sessions show under Ungrouped in the remote DSH. Because
+this plugin mirrors only attributed Sessions, the local side does not recreate them under a new bucket:
+the row is removed, its mirror bindings are dropped, and the local rows those bindings named are
+archived out of the sidebar.
 **恢复** (or adding the directory again) re-seeds fresh projections from the remote logs — the remote
 is the source of truth, so nothing of the mirror's local state is needed to bring it back.
 
@@ -275,7 +282,7 @@ two supported flows: hidden-at-creation for backend tests and visible-then-hidde
 
 ## Model credentials
 
-The source is chosen **per host** in **Settings → 远程开发**, on the host card under **模型 Key 来源**.
+The source is chosen **per host** in **Settings → 远程开发**, on the host card under **模型来源**.
 The collapsed row states the live result as **Local proxy**, **Remote direct**, or **Remote default**.
 `credentialProxy` is only a profile-wide seed for hosts that have never chosen.
 
@@ -289,7 +296,7 @@ Direct mode (**远端直连**):
 Use direct mode on a trusted remote account. A host with no explicit choice inherits
 `credentialProxy: false` / `copyModelKey: true`, which seeds direct.
 
-Proxy mode (**本地 Key 代理**):
+Proxy mode (**本地代理**):
 
 - remote DSH starts with `DEEPSEEK_BASE_URL=http://127.0.0.1:47821` and a per-host placeholder token;
 - the tunnel adds `-R 127.0.0.1:47821:127.0.0.1:<local-proxy-port>`;
@@ -502,10 +509,10 @@ upgrade.
 | Install never finishes | SSH auth is interactive or remote lacks Node/npm | `ssh -o BatchMode=yes host true`; run `doctor`; inspect the card |
 | `remote agent state file was not found` | Auto-provision disabled or remote start failed | Click **重新安装**; inspect `$DSH_HOME/waypoint-agent/web.log` |
 | `does not accept POST` | Remote agent older than local plugin | Click **重新安装** |
-| Remote workspace not in sidebar | Either never added, or its mirror row was deleted earlier (that removal is sticky) | Open Settings → Remote development → Workspaces and look at the row's state: **已移除** means click **恢复**; **待同步** means **同步到本地**. A Session the host keeps outside every workspace is not mirrored at all |
-| Settings row says 已移除 but the sidebar keeps showing it | Different host or directory spelling | State is matched per host by workspace id and by directory; check the host card the row belongs to |
+| Remote workspace not in sidebar | Either never added, or its mirror row was deleted earlier (that removal is sticky) | Open Settings → Remote development → Workspaces and look at the row's state: **本地已移除** means click **恢复** on that row; **待同步** means **同步到本地**. A Session the host keeps outside every workspace is not mirrored at all |
+| Settings row says 本地已移除 but the sidebar keeps showing it | Different host or directory spelling | State is matched per host by workspace id and by directory; check the host card the row belongs to |
 | Sending a message in a mirrored Session is refused with "远端会话已归档" | The host archived that Session; this side keeps the row and its history | Unarchive it in the remote DSH, then send again — the next pass clears the warning |
-| Native session has no reply | No local key copied and remote has no credentials | Check **模型 Key 来源**; either switch the host to **本地 Key 代理** or configure credentials on the remote DSH |
+| Native session has no reply | No local key copied and remote has no credentials | Check **模型来源**; either switch the host to **本地代理** or configure credentials on the remote DSH |
 | `DeepSeek Messages request failed (404)` | Proxy upstream points at the wrong provider root/path | Set `credentialProxyUpstream: https://api.deepseek.com/anthropic`; the fixed proxy preserves the `/anthropic` prefix and tolerates it already being on the request path; reinstall the local plugin |
 | Approval appears locally but remote tool still fails | The decision was delivered but the tool failed remotely | Inspect the remote tool result |
 | `dsh-waypoint: question stream <host> failed: …` | That host's agent cannot serve the question bridge — usually an agent older than it, or a tunnel that reaches the host but not its agent | Reconnect that host: the connect pass replaces an agent whose version differs. The line is logged once per distinct failure and again only after the stream has delivered a frame, so a repeat at the `warn` level means the failure changed |

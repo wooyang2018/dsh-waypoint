@@ -31,7 +31,13 @@ async function panel(surfaces: Record<string, unknown>) {
   return component
 }
 
-async function harness(options: { phase?: string; workspaces?: object[]; capabilities?: string[] } = {}) {
+async function harness(options: {
+  phase?: string
+  workspaces?: object[]
+  capabilities?: string[]
+  modelSource?: 'proxy' | 'direct'
+  catalog?: object
+} = {}) {
   const focus: Array<() => void> = []
   const intervals: Array<() => void> = []
   const component = await panel({
@@ -56,6 +62,8 @@ async function harness(options: { phase?: string; workspaces?: object[]; capabil
   const host = {
     id: 'fixture-host', label: 'Fixture host', sshTarget: 'example-host', phase: options.phase ?? 'connected',
     dshUpdate: null, retry: null, detail: null, error: null,
+    // The segmented control only arms a change that differs from this value.
+    modelSource: options.modelSource ?? 'proxy',
     hostInfo: options.capabilities === undefined
       ? null
       : { capabilities: options.capabilities },
@@ -63,7 +71,14 @@ async function harness(options: { phase?: string; workspaces?: object[]; capabil
   /** Workspace and session actions the panel asked for, in order. */
   const actions: string[] = []
   const api = {
-    createWorkspace: async () => ({}),
+    createWorkspace: async (hostId: string, input: { path: string }) => {
+      actions.push(`create:${hostId}:${input.path}`)
+      return {}
+    },
+    setModelSource: async (hostId: string, source: string) => {
+      actions.push(`source:${hostId}:${source}`)
+    },
+    modelCatalog: async () => options.catalog ?? { groups: [], failures: [] },
     syncHost: async (hostId: string) => {
       actions.push(`sync:${hostId}`)
       return {
@@ -118,6 +133,15 @@ async function harness(options: { phase?: string; workspaces?: object[]; capabil
     actions,
     calls: () => calls,
     rendered: () => JSON.stringify(renderer.toJSON()),
+    /** Expand or fold the remote model catalogue. */
+    async toggleModels() {
+      // Found by class, not by `aria-expanded`: the row's own overflow menu
+      // trigger carries that attribute too and reads the event it is given.
+      const toggle = renderer.root.findAllByType('button')
+        .find(button => button.props.className === 'dshwp-models-toggle')
+      assert.ok(toggle !== undefined, 'the model section must offer a disclosure')
+      await act(async () => { toggle.props.onClick({}) })
+    },
     click,
     toggleRow,
     openWorkspaceMenu,
@@ -236,13 +260,13 @@ describe('workspace rows in the real React panel', () => {
       await test.toggleRow()
       await test.succeed()
       const rendered = test.rendered()
-      assert.ok(rendered.includes('settings.archivedSessions'),
-        'a reported archive count is rendered, not summed into the visible total')
+      assert.ok(rendered.includes('settings.sessionsSummary'),
+        'the archive count is stated as an addition, never summed into the visible total')
       assert.ok(rendered.includes('/srv/project'))
     } finally { await test.dispose() }
   })
 
-  it('marks a removed row and offers the restore action instead of a delete', async () => {
+  it('offers restore on a removed row itself and keeps it out of the menu', async () => {
     const test = await harness({
       workspaces: [row({ mirror: 'removed', localWorkspaceId: undefined })],
     })
@@ -251,10 +275,13 @@ describe('workspace rows in the real React panel', () => {
       await test.succeed()
       assert.ok(test.rendered().includes('settings.workspaceStateRemoved'),
         'the row says it will not sync again; otherwise "nothing appeared" has no explanation')
+      // Restore is the only thing a removed row is for, so it is not behind the
+      // overflow menu the user has no reason to open.
+      assert.ok(test.rendered().includes('settings.workspaceRestore'))
       await test.openWorkspaceMenu()
-      const rendered = test.rendered()
-      assert.ok(rendered.includes('settings.workspaceRestore'))
-      assert.equal(rendered.includes('settings.workspaceDelete'), false, 'a removed row has no registration action')
+      assert.equal(test.rendered().includes('settings.workspaceDelete'), false, 'a removed row has no registration action')
+      await test.click('settings.workspaceRestore')
+      assert.deepEqual(test.actions, ['create:fixture-host:/srv/project'])
     } finally { await test.dispose() }
   })
 
@@ -313,6 +340,41 @@ describe('workspace rows in the real React panel', () => {
       assert.equal(test.buttonByLabel('settings.workspaceRename')?.props.disabled, true)
       assert.equal(test.buttonByLabel('settings.workspaceDelete')?.props.disabled, true)
       assert.equal(test.buttonByLabel('settings.workspaceCopyPath')?.props.disabled, false, 'copying needs no host write')
+    } finally { await test.dispose() }
+  })
+
+  it('arms the key-source switch instead of restarting the remote on the first click', async () => {
+    const test = await harness({ workspaces: [row()] })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      await test.click('settings.modelSourceDirect')
+      assert.deepEqual(test.actions, [],
+        'applying a source restarts the remote DSH, so the first click only arms the change')
+      assert.ok(test.rendered().includes('settings.modelSourceSwitchConfirm'),
+        'the inline step says what applying it costs')
+      await test.click('settings.modelSourceSwitchAction')
+      assert.deepEqual(test.actions, ['source:fixture-host:direct'])
+    } finally { await test.dispose() }
+  })
+
+  it('folds the long model catalogue behind a count and reveals it as chips', async () => {
+    const models = Array.from({ length: 20 }, (_, index) => ({ id: `model-${String(index)}` }))
+    const test = await harness({
+      workspaces: [row()],
+      catalog: { groups: [{ id: 'gateway', name: 'Gateway', models }], failures: [] },
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      assert.ok(test.rendered().includes('settings.remoteModelsSummary'), 'the folded row says how much is hidden')
+      assert.equal(test.rendered().includes('model-0'), false, 'a folded catalogue renders no ids')
+      await test.toggleModels()
+      const open = test.rendered()
+      assert.ok(open.includes('model-0'), 'the first ids are chips')
+      assert.equal(open.includes('model-12'), false, 'the tail waits behind the expander')
+      await test.click('settings.showAllModels')
+      assert.ok(test.rendered().includes('model-19'), 'expanding reveals the ids the cap hid')
     } finally { await test.dispose() }
   })
 })

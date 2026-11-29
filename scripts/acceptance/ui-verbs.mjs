@@ -122,16 +122,29 @@ export const UI_VERBS = {
   },
 
   /**
-   * Wait for an element to become visible.
+   * Wait for an element to reach a state.
    *
    * The sidebar is populated by a poll rather than by the request that created
    * the thing, so a scenario has to wait for the symptom it asserts on.
+   *
+   * `args.state` defaults to `visible`. `hidden` is what proves a stale row is
+   * gone rather than merely replaced: waiting for "visible" on something that
+   * should have disappeared passes the moment a second element appears, which is
+   * how a row that kept saying "已移除" after its restore slipped through.
    */
   'ui.wait': async context => {
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 60_000
+    const requested = context.args.state
+    const state = requested === 'hidden' || requested === 'detached' ? requested : 'visible'
     const locator = target(context, context.args)
-    const appeared = await locator.waitFor({ state: 'visible', timeout: timeoutMs }).then(() => true).catch(() => false)
-    exact(context.checks, `${context.step}.core.appeared`, 'the target is visible', appeared, appeared ? 'visible' : `not within ${String(timeoutMs)}ms`)
+    const appeared = await locator.waitFor({ state, timeout: timeoutMs }).then(() => true).catch(() => false)
+    exact(
+      context.checks,
+      `${context.step}.core.appeared`,
+      state === 'visible' ? 'the target is visible' : `the target is ${state}`,
+      appeared,
+      appeared ? state : `not ${state} within ${String(timeoutMs)}ms`,
+    )
     return { appeared }
   },
 
