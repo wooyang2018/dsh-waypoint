@@ -169,8 +169,15 @@ export interface HostRuntime {
   readonly node: HostNodeReport | null
 }
 
-/** Browser/tool-safe host projection. */
-export interface HostView {
+/**
+ * Browser/tool-safe host projection.
+ *
+ * Extends {@link HostRuntime} instead of restating it. The two were copies of the
+ * same field list and `toHostView` hand-copied every field, so a runtime field
+ * added to one side and missed on the other still type-checked — and the view
+ * silently lagged until a reader compared the two lists.
+ */
+export interface HostView extends HostRuntime {
   readonly id: string
   readonly label: string
   readonly sshTarget: string
@@ -180,24 +187,6 @@ export interface HostView {
   readonly createdAt: string
   readonly updatedAt: string
   readonly hasToken: boolean
-  readonly phase: HostPhase
-  readonly localPort: number | null
-  readonly localUrl: string | null
-  readonly hostInfo: HostInfo | null
-  readonly workspaceCount: number | null
-  readonly error: string | null
-  readonly errorCode: string | null
-  readonly connectedAt: string | null
-  /** Stable progress detail code rendered by the client locale. */
-  readonly detail: HostDetail | null
-  /** Localized form of {@link error}; raw error text stays in `error`. */
-  readonly errorUi: UiText | null
-  /** Whether the connected agent is too old for agent-backed file/terminal APIs. */
-  readonly agentOutdated: boolean
-  /** Whether the local model credential proxy is active for this host. */
-  readonly modelProxy: boolean
-  /** Whether the resolved local model key was copied into the remote environment. */
-  readonly modelDirect: boolean
   /**
    * Effective credential source for this host.
    *
@@ -212,14 +201,6 @@ export interface HostView {
    * without knowing the fallback rule.
    */
   readonly autoProvision: boolean
-  /** Set when the remote DSH runtime is older than the local one. */
-  readonly dshUpdate: DshUpdate | null
-  /** Set while an automatic reconnect is scheduled. */
-  readonly retry: HostRetry | null
-  /** Published loopback forwards, one per remote port currently reachable. */
-  readonly forwards: readonly PortForwardRuntime[]
-  /** The last "install remote Node.js" run, or null when it never ran. */
-  readonly node: HostNodeReport | null
 }
 
 /** Input accepted by `host/add`. */
@@ -317,7 +298,10 @@ export function toHostView(
   defaultSource: ModelSource,
   defaultAutoProvision = true,
 ): HostView {
+  // The runtime half is one spread, not fifteen lines: the interface above is
+  // an extension, so the compiler checks that this is what was promised.
   return {
+    ...runtime,
     id: record.id,
     label: record.label,
     sshTarget: record.sshTarget,
@@ -329,23 +313,6 @@ export function toHostView(
     hasToken: record.token !== null,
     modelSource: record.modelSource ?? defaultSource,
     autoProvision: record.autoProvision ?? defaultAutoProvision,
-    phase: runtime.phase,
-    localPort: runtime.localPort,
-    localUrl: runtime.localUrl,
-    hostInfo: runtime.hostInfo,
-    workspaceCount: runtime.workspaceCount,
-    error: runtime.error,
-    errorCode: runtime.errorCode,
-    connectedAt: runtime.connectedAt,
-    detail: runtime.detail,
-    errorUi: runtime.errorUi,
-    agentOutdated: runtime.agentOutdated,
-    modelProxy: runtime.modelProxy,
-    modelDirect: runtime.modelDirect,
-    dshUpdate: runtime.dshUpdate,
-    retry: runtime.retry,
-    forwards: runtime.forwards,
-    node: runtime.node,
   }
 }
 
