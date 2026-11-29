@@ -164,6 +164,17 @@ The script refuses to capture unless discovery read only its own temporary SSH c
 silently falling back to `~/.ssh/config` would render every alias the operator owns into a published
 image of a single host, and the picture would look entirely correct.
 
+Two things still arrive in the image and have to be handled before committing it:
+
+- **The address.** The discovery row prints the alias and the `user@host:port` that `ssh -G` expands
+  to, so a capture against a real machine contains a real address. Mask that field; AGENTS.md keeps
+  host addresses out of committed files. The script writes fresh images on every run, so the mask does
+  not survive a reshoot — it is part of committing them, not of capturing them.
+- **The agent version.** The host row reports the **remote** agent's version, not the bundled one. A
+  host left on a development build writes `1.2.0-dev-<stamp>` into a picture of a release, so move the
+  host to the published build first — the plugin's own provisioner does that on connect, and the
+  capture itself installs nothing (`autoProvision: false`).
+
 ## If a published version is broken
 
 A published version cannot be republished, and unpublishing leaves the version usable by nobody.
