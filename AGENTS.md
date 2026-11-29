@@ -134,9 +134,9 @@ Keep test workspaces (and their sessions) out of the sidebar with the test-only 
 available for review. The manifest format, when to hide at creation versus after the run, and the
 focused mirror regression checks are in [docs/testing.md](docs/testing.md).
 
-CI runs one `verify` job against the DSH version in `.github/workflows/ci.yml` → `DSH_TARGET`; the
-Playwright suite (`pnpm test:e2e`) is local-only and never runs there. Both are described in
-[docs/testing.md](docs/testing.md).
+CI runs one `verify` job against the DSH version in `.github/workflows/ci.yml` → `DSH_TARGET`. The
+acceptance harness (`scripts/acceptance/`) needs a reachable SSH host and never runs there; both are
+described in [docs/testing.md](docs/testing.md) and [docs/acceptance.md](docs/acceptance.md).
 
 ## Adapting to a new DSH release
 
@@ -189,6 +189,13 @@ The documents an agent reaches for while working in this repository:
   [Running against a real host](docs/testing.md#running-against-a-real-host) before an end-to-end run:
   the desktop's own provisioning and the tunnel-only credentials both fail in ways that look like bugs
   in this plugin.
+- `docs/acceptance.md` — the real-host acceptance harness: how a host is certified before a scenario
+  runs, what the `agent`/`host`/`ui` drivers can prove, why a judged check needs a citation to an
+  artifact that exists, and which behaviours the deleted Playwright suite owned that still have **no**
+  automated coverage. An acceptance run is
+  `node scripts/acceptance/suite.mjs --target <ssh-alias>` (or `pnpm acceptance:suite`); it needs a
+  reachable host, never runs in CI, and the scenario files are hash-locked so an expectation change
+  shows up as a reviewable diff.
 - `docs/development.md` — workspace layout, build scripts, the Windows
   package-manager shims this repository has to work around.
 
@@ -216,11 +223,11 @@ because `pnpm -r` skips the root package. CI runs the root form for that reason.
 Two contracts there are load-bearing and easy to break:
 
 - `scripts/release/release-plugin.mjs` writes the tarball path and **nothing else** to stdout; the shell
-  scripts and `test-e2e.mjs` consume it as `TARBALL="$(node scripts/release/release-plugin.mjs)"`, so
-  progress goes to stderr.
+  scripts, `test-sandbox.mjs` and the screenshot generator consume it as
+  `TARBALL="$(node scripts/release/release-plugin.mjs)"`, so progress goes to stderr.
 - `scripts/lib/dev-version.mjs` owns the `-dev-<stamp>-<random>` version shape. `release-plugin.mjs`
-  prunes older development builds with a regex on that shape and the Playwright fixture derives a
-  fallback tarball name from it; `scripts/lib/dev-version.test.mjs` is the alarm for drift.
+  prunes older development builds with a regex on that shape; `scripts/lib/dev-version.test.mjs` is
+  the alarm for drift.
 
 In `scripts/` it is fine to delete `@deepseek-ai/*` or `react/*` entries from a build script's
 `external` list only after checking they are not imports: `build/build-client.mjs` keeps one wildcard
@@ -250,10 +257,11 @@ will not find them. Both are run by hand:
   how it was made — change the script and re-run it rather than editing the PNG, or the two drift and
   nobody can tell which is authoritative. Needs Pillow (`pip install pillow`).
 - `scripts/release/screenshots.mjs` writes the four images under `packages/local-plugin/screenshots/` that
-  `screenshots.json` lists. It runs against the Playwright fixture, not the desktop app, so it needs
-  `DSH_WAYPOINT_PLUGIN_TARBALL` and a built Chromium. Re-run it when the Settings page changes
-  visibly, not on every release.
+  `screenshots.json` lists. It runs against a **real** host through
+  `scripts/acceptance/drivers/host.mjs`, so it needs `--target <ssh-alias>` (a reachable host whose
+  remote agent is already live), the DSH app or CLI, and Chrome or Edge. It cannot be regenerated
+  offline. Re-run it when the Settings page changes visibly, not on every release.
 
-`screenshots.mjs` refuses to capture unless discovery read only the fixture's temporary SSH config.
-That guard exists because a fixture change silently falling back to `~/.ssh/config` would publish a
-developer's real host aliases in the Settings panel, and the screenshot would look entirely correct.
+`screenshots.mjs` refuses to capture unless discovery read only the run's own temporary SSH config.
+That guard exists because a host that silently fell back to `~/.ssh/config` would render every alias
+the operator owns into a published image of one host, and the screenshot would look entirely correct.

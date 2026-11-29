@@ -1,0 +1,374 @@
+/**
+ * Certify a real SSH host before any acceptance scenario runs on it.
+ *
+ * Every fact collected here exists because something in this repository has
+ * already failed in that shape, and the failure looked like a plugin bug:
+ *
+ * - a profile installed with `npm install` instead of pnpm makes **every**
+ *   Session resume fail with a duplicate `deployment:persona-prefix`
+ *   (docs/testing.md, "A hand-installed remote profile breaks every resume");
+ * - two `dsh web` processes sharing one `DSH_HOME` overwrite each other's
+ *   `agent.json`, so discovery reports a port whose owner has just exited —
+ *   observed on the first real host this harness touched;
+ * - a `systemd --user` unit that exists but has no bus means the deployment is
+ *   really `nohup`, and "Restart remote DSH" has no path there.
+ *
+ * The rules this module follows:
+ *
+ * - **Facts, not guesses.** Every value comes from one `bash -s` probe over the
+ *   operator's own SSH configuration, and the probe is a fixed script with no
+ *   interpolated user input beyond a pattern-validated profile name.
+ * - **A whitelist, not a filter.** {@link readAgentState} names the fields it
+ *   returns, so the bearer token in `agent.json` cannot travel by accident.
+ *   Redaction covers the rest of the output.
+ *
+ * @module scripts/acceptance/env
+ */
+import { spawn } from 'node:child_process'
+
+/**
+ * SSH options shared by every command this harness runs.
+ *
+ * `BatchMode` and `NumberOfPasswordPrompts=0` turn "would have asked for a
+ * password" into an immediate failure: a harness that can block on a prompt is
+ * a harness an unattended run hangs on.
+ *
+ * @type {readonly string[]}
+ */
+const SSH_OPTIONS = [
+  '-o', 'BatchMode=yes',
+  '-o', 'NumberOfPasswordPrompts=0',
+  '-o', 'ConnectTimeout=10',
+  '-o', 'StrictHostKeyChecking=accept-new',
+]
+
+/**
+ * One remote command, delivered on stdin.
+ *
+ * The script goes in as a stream rather than as an argument for the reason
+ * `remote-forward.e2e.ts` records: a multi-line argument is re-parsed by the
+ * remote login shell. Newlines are normalized because a caller on Windows can
+ * hand over CRLF, and `cut -c1-80\r` is not a valid option.
+ *
+ * @param {string} destination SSH destination, exactly as `ssh` would accept it.
+ * @param {string} script POSIX shell body.
+ * @param {{ timeoutMs?: number }} [options]
+ * @returns {Promise<string>} Standard output.
+ */
+export async function sshRun(destination, script, options = {}) {
+  const timeoutMs = options.timeoutMs ?? 60_000
+  const body = script.replace(/\r\n/gu, '\n')
+  return await new Promise((resolve, reject) => {
+    const child = spawn('ssh', [...SSH_OPTIONS, destination, 'bash -s'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(new Error(`ssh ${destination} timed out after ${String(timeoutMs)}ms`))
+    }, timeoutMs)
+    timer.unref()
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.once('error', error => {
+      clearTimeout(timer)
+      reject(new Error(`ssh ${destination} could not start: ${error.message}`))
+    })
+    child.once('close', code => {
+      clearTimeout(timer)
+      if (code !== 0 && stdout.trim() === '') {
+        reject(new Error(`ssh ${destination} exited ${String(code)}: ${stderr.trim().slice(0, 400)}`))
+        return
+      }
+      resolve(stdout)
+    })
+    child.stdin.end(body)
+  })
+}
+
+/**
+ * One `dsh web` process found on the host.
+ *
+ * @typedef {object} RemoteProcess
+ * @property {string} pid
+ * @property {string} home The `DSH_HOME` it was started with, or `default` when unset.
+ * @property {string} cwd
+ */
+
+/**
+ * What the host says about itself.
+ *
+ * @typedef {object} EnvFacts
+ * @property {string} os
+ * @property {string} arch
+ * @property {string} kernel
+ * @property {string} user
+ * @property {string} nodePath
+ * @property {string} nodeVersion
+ * @property {string} npmPrefix
+ * @property {string} dshPath
+ * @property {string} dshVersion
+ * @property {string} pnpm
+ * @property {string} python
+ * @property {string} git
+ * @property {string} profiles
+ * @property {number} deepseekModules Packages in the profile's `@deepseek-ai` scope.
+ * @property {boolean} npmLockfile A `package-lock.json` in the profile (npm damage).
+ * @property {boolean} pnpmLockfile
+ * @property {boolean} systemdBus A `systemd --user` bus is reachable for this account.
+ * @property {number} tmpFreeGb
+ * @property {number} homeFreeGb
+ * @property {RemoteProcess[]} processes
+ */
+
+/**
+ * The profile an acceptance run installs into.
+ *
+ * Validated before interpolation: this string reaches a shell, and the only
+ * caller is a CLI flag.
+ *
+ * @param {string} profile
+ * @returns {string} The profile name, unchanged.
+ */
+function safeProfile(profile) {
+  if (!/^[A-Za-z0-9_-]{1,40}$/u.test(profile)) throw new Error(`unsafe profile name: ${JSON.stringify(profile)}`)
+  return profile
+}
+
+/**
+ * The probe.
+ *
+ * Emits `fact<TAB>key<TAB>value` and `proc<TAB>pid<TAB>home<TAB>cwd` lines, so
+ * one parse handles both shapes and a value containing `=` stays intact.
+ *
+ * @param {string} profile Profile name to inspect.
+ * @returns {string} The shell body.
+ */
+function probeScript(profile) {
+  return [
+    'set +e',
+    'say() { printf "fact\\t%s\\t%s\\n" "$1" "$2"; }',
+    'say os "$(. /etc/os-release 2>/dev/null; printf "%s" "$PRETTY_NAME")"',
+    'say arch "$(uname -m)"',
+    'say kernel "$(uname -r)"',
+    'say user "$(id -un)"',
+    // One login shell for every version-manager-resolved command: nvm, fnm,
+    // Volta and mise only answer under a login shell, which is the same reason
+    // the installer asks the account's own shell before giving up.
+    'LOGIN=$(bash -lic \'printf "NODE_PATH=%s\\nNODE_VER=%s\\nNPM_PREFIX=%s\\nDSH_PATH=%s\\nDSH_VER=%s\\nPNPM=%s\\n" "$(command -v node)" "$(node -v)" "$(npm prefix -g)" "$(command -v dsh)" "$(dsh --version)" "$(pnpm -v)"\' 2>/dev/null)',
+    'printf "%s\\n" "$LOGIN" | awk -F= \'/^(NODE_PATH|NODE_VER|NPM_PREFIX|DSH_PATH|DSH_VER|PNPM)=/{k=$1; sub(/^[^=]*=/,"",$0); printf "fact\\t%s\\t%s\\n", tolower(k), $0}\'',
+    'say python "$(bash -lic "python3 -V" 2>/dev/null | tail -1)"',
+    'say git "$(git --version 2>/dev/null)"',
+    `say profile "${safeProfile(profile)}"`,
+    `say profiles "$(ls -1 "$HOME/.dsh/profiles" 2>/dev/null | tr "\\n" " ")"`,
+    `say deepseekModules "$(ls -1 "$HOME/.dsh/profiles/${safeProfile(profile)}/node_modules/@deepseek-ai" 2>/dev/null | wc -l | tr -d " ")"`,
+    `say npmLockfile "$(test -e "$HOME/.dsh/profiles/${safeProfile(profile)}/package-lock.json" && echo yes || echo no)"`,
+    `say pnpmLockfile "$(test -e "$HOME/.dsh/profiles/${safeProfile(profile)}/pnpm-lock.yaml" && echo yes || echo no)"`,
+    // A unit file on disk proves nothing: without a user bus, `systemctl --user`
+    // cannot run, and the deployment is really nohup.
+    'say systemdBus "$(test -d /run/user/$(id -u) && echo yes || echo no)"',
+    'say tmpFreeGb "$(df -Pk /tmp 2>/dev/null | awk \'NR==2{print int($4/1048576)}\')"',
+    'say homeFreeGb "$(df -Pk "$HOME" 2>/dev/null | awk \'NR==2{print int($4/1048576)}\')"',
+    'for p in $(pgrep -f "dsh web" 2>/dev/null); do',
+    '  home=$(tr "\\0" "\\n" < "/proc/$p/environ" 2>/dev/null | grep "^DSH_HOME=" | head -1 | cut -d= -f2-)',
+    '  cwd=$(readlink "/proc/$p/cwd" 2>/dev/null)',
+    '  printf "proc\\t%s\\t%s\\t%s\\n" "$p" "$(test -n "$home" && echo "$home" || echo default)" "$cwd"',
+    'done',
+  ].join('\n')
+}
+
+/**
+ * Probe one host.
+ *
+ * @param {string} destination SSH destination.
+ * @param {{ profile?: string, timeoutMs?: number }} [options]
+ * @returns {Promise<EnvFacts>} The host's facts.
+ */
+export async function probe(destination, options = {}) {
+  const output = await sshRun(destination, probeScript(options.profile ?? 'web'), options)
+  /** @type {Record<string, string>} */
+  const facts = {}
+  /** @type {RemoteProcess[]} */
+  const processes = []
+  for (const line of output.split('\n')) {
+    const fields = line.split('\t')
+    if (fields[0] === 'fact' && fields.length >= 3) {
+      facts[fields[1] ?? ''] = fields.slice(2).join('\t')
+      continue
+    }
+    if (fields[0] === 'proc' && fields.length >= 4) {
+      processes.push({ pid: fields[1] ?? '', home: fields[2] ?? '', cwd: fields[3] ?? '' })
+    }
+  }
+  return {
+    os: facts.os ?? '',
+    arch: facts.arch ?? '',
+    kernel: facts.kernel ?? '',
+    user: facts.user ?? '',
+    nodePath: facts.node_path ?? '',
+    nodeVersion: facts.node_ver ?? '',
+    npmPrefix: facts.npm_prefix ?? '',
+    dshPath: facts.dsh_path ?? '',
+    dshVersion: facts.dsh_ver ?? '',
+    pnpm: facts.pnpm ?? '',
+    python: facts.python ?? '',
+    git: facts.git ?? '',
+    profiles: facts.profiles ?? '',
+    deepseekModules: Number(facts.deepseekmodules ?? '0'),
+    npmLockfile: facts.npmlockfile === 'yes',
+    pnpmLockfile: facts.pnpmLockfile === 'yes' || facts.pnpm_lockfile === 'yes',
+    systemdBus: facts.systemdBus === 'yes' || facts.systemd_bus === 'yes',
+    tmpFreeGb: Number(facts.tmpfreegb ?? '0'),
+    homeFreeGb: Number(facts.homefreegb ?? '0'),
+    processes,
+  }
+}
+
+/**
+ * The agent's own state file, minus its secret.
+ *
+ * Fields are named on purpose. `agent.json` carries the bearer token the whole
+ * agent API trusts; a `cat` of it has already leaked other secrets in this
+ * repository's tooling once, so the token is never read here at all.
+ *
+ * @typedef {object} AgentState
+ * @property {boolean} present
+ * @property {string} agentVersion
+ * @property {string} dshVersion
+ * @property {number} port
+ * @property {number} pid
+ * @property {boolean} pidAlive
+ * @property {string} startedAt
+ */
+
+/**
+ * Read the remote agent's state, whitelisted.
+ *
+ * @param {string} destination SSH destination.
+ * @param {{ remoteHome?: string, timeoutMs?: number }} [options]
+ * @returns {Promise<AgentState>} The state, or `present: false` when absent.
+ */
+export async function readAgentState(destination, options = {}) {
+  const statePath = `${options.remoteHome ?? '$HOME/.dsh'}/waypoint-agent/agent.json`
+  const script = [
+    'set +e',
+    `AJ="${statePath}"`,
+    'if [ ! -f "$AJ" ]; then echo "state=absent"; exit 0; fi',
+    'echo "state=present"',
+    'python3 - "$AJ" <<"PY"',
+    'import json, os, sys',
+    'try:',
+    '    d = json.load(open(sys.argv[1]))',
+    'except Exception:',
+    '    print("agent.parse=failed")',
+    '    raise SystemExit(0)',
+    'pid = d.get("pid")',
+    'alive = "no"',
+    'if isinstance(pid, int) and os.path.isdir("/proc/%d" % pid): alive = "yes"',
+    'for k in ("agentVersion", "dshVersion", "port", "pid", "startedAt", "updatedAt"):',
+    '    print("agent.%s=%s" % (k, d.get(k)))',
+    'print("agent.pidAlive=%s" % alive)',
+    'PY',
+  ].join('\n')
+  const output = await sshRun(destination, script, options)
+  /** @type {Record<string, string>} */
+  const fields = {}
+  for (const line of output.split('\n')) {
+    const index = line.indexOf('=')
+    if (index > 0) fields[line.slice(0, index)] = line.slice(index + 1)
+  }
+  const present = fields.state === 'present'
+  return {
+    present,
+    agentVersion: fields['agent.agentVersion'] ?? '',
+    dshVersion: fields['agent.dshVersion'] ?? '',
+    port: Number(fields['agent.port'] ?? '0') || 0,
+    pid: Number(fields['agent.pid'] ?? '0') || 0,
+    pidAlive: fields['agent.pidAlive'] === 'yes',
+    startedAt: fields['agent.startedAt'] ?? '',
+  }
+}
+
+/**
+ * Requirements a scenario places on an environment.
+ *
+ * @typedef {object} Requirements
+ * @property {string} [dshVersion] Exact DSH version the build targets.
+ * @property {boolean} [agent] The remote agent must be installed and live.
+ * @property {boolean} [python3] A terminal scenario needs the PTY helper.
+ * @property {boolean} [singleProcess] At most one `dsh web` per `DSH_HOME`.
+ * @property {'agent' | 'host' | 'ui'} [driver] Which driver must run the scenario.
+ * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
+ * @property {boolean} [fault] The scenario changes the host on purpose (a restart), so
+ *   `run.identity-stable` reports `skipped` instead of failing.
+ * @property {Record<string, unknown>} [pluginConfig] Plugin settings the scenario needs.
+ */
+
+/**
+ * The verdict on an environment.
+ *
+ * @typedef {object} Certification
+ * @property {'ok' | 'invalid'} status
+ * @property {string[]} problems Why the environment cannot be used.
+ * @property {string[]} warnings Facts worth reporting that do not block.
+ */
+
+/**
+ * Judge the facts against the scenario's requirements.
+ *
+ * `invalid` is deliberately a separate outcome from a failed check: an
+ * environment problem is not a product defect, and reporting one as the other
+ * is the single most expensive mistake an automated acceptance run can make.
+ *
+ * @param {EnvFacts} facts
+ * @param {AgentState} state
+ * @param {Requirements} requirements
+ * @returns {Certification} The certification.
+ */
+export function certify(facts, state, requirements) {
+  /** @type {string[]} */
+  const problems = []
+  /** @type {string[]} */
+  const warnings = []
+
+  const nodeMajor = Number(/^v(\d+)/u.exec(facts.nodeVersion)?.[1] ?? '0')
+  if (facts.nodePath === '') problems.push('no node on the login shell PATH (version managers need a login shell)')
+  else if (nodeMajor > 0 && nodeMajor < 22) problems.push(`node ${facts.nodeVersion} is older than 22.19`)
+  if (facts.dshPath === '') problems.push('no `dsh` on the login shell PATH')
+  if (requirements.dshVersion !== undefined && facts.dshVersion !== requirements.dshVersion) {
+    problems.push(`dsh ${facts.dshVersion || '<unknown>'} != required ${requirements.dshVersion}`)
+  }
+
+  // The npm-vs-pnpm damage: a pnpm profile has no `@deepseek-ai` scope directory
+  // and no package-lock.json.
+  if (facts.deepseekModules > 0) {
+    problems.push(`profile has ${String(facts.deepseekModules)} packages under node_modules/@deepseek-ai (installed by hand)`)
+  }
+  if (facts.npmLockfile) problems.push('profile carries a package-lock.json (npm install, not pnpm)')
+
+  // One `dsh web` per DSH_HOME. Two write the same agent.json, so the recorded
+  // port can belong to a process that has already exited.
+  /** @type {Map<string, number>} */
+  const byHome = new Map()
+  for (const process of facts.processes) byHome.set(process.home, (byHome.get(process.home) ?? 0) + 1)
+  for (const [home, count] of byHome) {
+    if (count > 1) problems.push(`${String(count)} dsh web processes share DSH_HOME=${home} (they overwrite one agent.json)`)
+  }
+  if (facts.processes.length === 0) warnings.push('no dsh web process is running; provisioning or a restart is required')
+
+  if (!facts.systemdBus) warnings.push('no systemd --user bus: the deployment is nohup, and "Restart remote DSH" has no path here')
+  if (facts.python === '' && requirements.python3 === true) problems.push('python3 is missing; the remote terminal cannot start a PTY')
+  else if (facts.python === '') warnings.push('python3 is missing; terminal scenarios will be skipped')
+  if (facts.tmpFreeGb > 0 && facts.tmpFreeGb < 2) warnings.push(`/tmp has ${String(facts.tmpFreeGb)} GB free`)
+
+  if (requirements.agent === true) {
+    if (!state.present) problems.push('the remote agent state file is absent: the host has never been provisioned')
+    else if (!state.pidAlive) problems.push(`agent.json records pid ${String(state.pid)}, which is not running`)
+  }
+
+  return { status: problems.length === 0 ? 'ok' : 'invalid', problems, warnings }
+}

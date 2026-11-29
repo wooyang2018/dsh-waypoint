@@ -1,0 +1,71 @@
+{
+  "id": "host-restart-recovery",
+  "title": "A remote DSH that restarts under a connected host is rediscovered and reconnected",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "host",
+    "pluginConfig": {
+      "reconnect": true,
+      "mirrorSessions": false,
+      "healthIntervalMs": 3000,
+      "provisionRetryLimit": 8
+    },
+    "fault": true
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": "$manifest"
+      }
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "fault.restart-remote",
+      "expect": {
+        "restarted": true,
+        "pidChanged": true,
+        "newPort": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true
+      }
+    },
+    {
+      "verb": "agent.health",
+      "expect": {
+        "httpStatus": 200,
+        "ok": true
+      }
+    }
+  ]
+}

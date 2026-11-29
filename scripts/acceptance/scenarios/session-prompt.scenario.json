@@ -1,0 +1,83 @@
+{
+  "id": "session-prompt",
+  "title": "A prompt accepted by the local Host reaches the remote Session's log",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "host",
+    "model": true,
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": "$manifest"
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance",
+        "title": "acceptance"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Reply with the single word: ok"
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "user/message"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 50
+      },
+      "expect": {
+        "eventCount": {
+          "min": 1
+        }
+      }
+    }
+  ]
+}

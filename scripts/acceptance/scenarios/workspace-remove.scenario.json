@@ -1,0 +1,69 @@
+{
+  "id": "workspace-remove",
+  "title": "Removing a mirrored workspace from the sidebar leaves the remote workspace alone",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest", "dshVersion": "$dshTarget" }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "workspace.list",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "present": true, "mirrored": true }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "workspace-row-before-removal" } },
+    {
+      "verb": "ui.hover",
+      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance" },
+      "expect": { "hovered": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": ["工作区“$target · dsh-waypoint-acceptance”的操作", "Workspace actions for $target · dsh-waypoint-acceptance"]
+      },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["删除工作区", "Delete workspace"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["删除工作区", "Delete workspace"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "workspace.list",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "present": true, "mirrored": false }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "workspace-row-after-removal" } }
+  ]
+}

@@ -1,0 +1,2 @@
+acceptance attachment fixture
+the plugin must carry these bytes across the tunnel

@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Added
+
+- `workingDirectoryRouting` in the state the Settings page reads, alongside `fileRouting`, so a DSH
+  release that renames `ensure`/`get`/`set` reports "routing is off" instead of leaving every
+  mirrored cwd to be validated against local disk. The page now renders either surface whenever it
+  is bypassed, which is what turns that state into something a user can act on.
+
+- **A real-host acceptance harness under `scripts/acceptance/`.** It certifies a host
+  before a scenario runs (pnpm-managed profile, one `dsh web` per `DSH_HOME`, a live
+  agent whose pid still exists), then drives three drivers against it: the remote
+  agent's own routes, a real `dsh web` with this plugin mounted, and that host plus a
+  browser. Twelve scenarios cover environment certification, session creation and
+  prompting, lazy blank Sessions, the remote model catalog, dev-server forwarding over
+  a real `ssh -L`, workspace removal and Session archiving through the sidebar, the
+  Settings panel, a remote terminal that is genuinely a shell on the other machine, a
+  file attached by dragging it onto the composer arriving as file parts in the remote
+  log, and a remote restart the plugin has to recover from. `suite.mjs` runs them all
+  and folds the verdicts into one exit code.
+  
+  Two properties make its answers worth trusting rather than convenient: a judged
+  check needs a citation to an artifact that **exists** (a screenshot the run never
+  took is refused), and `scenarios.lock.json` turns an expectation change into a
+  reviewable diff that `pnpm test` enforces with no host.
+
 ### Fixed
 
 - **`/export` and `/feedback` no longer pretend a mirrored Session can answer them.** Both act on the
@@ -189,12 +213,28 @@
   a local commit. The commit also injects a `working-directory` notice into the remote conversation;
   the mirror drops it as model context, so no duplicate bubble appears.
 
-### Added
+### Removed
 
-- `workingDirectoryRouting` in the state the Settings page reads, alongside `fileRouting`, so a DSH
-  release that renames `ensure`/`get`/`set` reports "routing is off" instead of leaving every
-  mirrored cwd to be validated against local disk. The page now renders either surface whenever it
-  is bypassed, which is what turns that state into something a user can act on.
+- **The fake-host Playwright suite and `packages/testkit` are gone; the real-host acceptance harness
+  replaces them.** The suite booted an isolated DSH Web host wired to an in-memory fake agent through a
+  fake `ssh` binary, so what it measured was the plugin's agreement with a stand-in rather than with a
+  machine a user has. `scripts/e2e-review/` exists precisely because that class of test had already
+  passed two real defects, and a second fake layer means maintaining a description of the wire contract
+  that drifts from the contract. `scripts/acceptance/` now boots the same isolated host against a
+  **real** SSH destination (`drivers/host.mjs`); `pnpm test:e2e`, `playwright.config.ts`,
+  `scripts/test/test-e2e.mjs` and the `@dsh-waypoint/testkit` package are deleted.
+
+  The cost is real and is not hidden: until the `ui` scenarios land, the behaviours that suite covered —
+  lazy session creation, draft isolation, disconnected-host refusal, restart promotion, approval
+  bridging, the remote terminal — have **no automated coverage**. `docs/acceptance.md` lists each one
+  against the scenario that will take it over.
+
+- `scripts/release/screenshots.mjs` now captures against a real host and needs `--target <ssh-alias>`:
+  a machine whose remote agent is already installed and live, plus Chrome or Edge. It cannot be
+  regenerated offline, so the four committed images stand until the next run. The guard that refuses to
+  capture unless discovery read only the run's own temporary SSH config is unchanged, for the same
+  reason: a host falling back to `~/.ssh/config` would render every alias the operator owns into a
+  published picture of one host.
 
 ## 1.1.4
 
@@ -672,7 +712,6 @@ A mirrored workspace now answers the two native review surfaces, with no UI chan
   remote workspace without it, so the extra tab, its stylesheet, its glyph map, its tests and its copy
   were dead weight in any profile that did not install that plugin.
 
-
 ### Fixed
 
 - **Remote terminals work again.** The bundle disabled the stock `terminal-controller` row and mounted a
@@ -701,7 +740,6 @@ A mirrored workspace now answers the two native review surfaces, with no UI chan
   installs it as a symlink too, so the check is where the link resolves, not whether one exists.
   A host with neither still installs one; the failure message now names both recoveries instead of
   only the destructive one.
-
 
 ## 1.0.1
 
@@ -735,7 +773,6 @@ not touch npm.
   install actually switches the runtime instead of silently reusing the old `node`.
 
 ## 1.0.0
-
 
 The project is now maintained independently as **`dsh-waypoint`**, a fork of
 [`Golden-Pigeon/dsh-remote`](https://github.com/Golden-Pigeon/dsh-remote). The upstream attempt to
@@ -836,7 +873,6 @@ Previously, in the 0.8.x line:
   remembers it so later messages skip the failing round trip.
 - Add `session/model-unavailable` to the protocol error taxonomy (HTTP 400,
   not retryable).
-
 
 ## 0.8.21
 

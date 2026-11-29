@@ -419,6 +419,7 @@ The remote agent config remains available for advanced deployments:
 | Local terminal opens local shell | Expected for local Sessions; remote Sessions use `Remote · <dir>` terminals |
 | Remote terminal opens local zsh | The stock terminal-controller row is disabled by another patch, so no terminal service is provided; remove that disable |
 | Port changed after remote restart | The tunnel drops and the plugin reconnects, which re-runs discovery; **Restart remote DSH** or **Reinstall remote agent** does it on demand |
+| The host stops reconnecting after a remote restart | Automatic reconnects are bounded by `provisionRetryLimit` (default 3, backoff 1 s / 2 s / 4 s — roughly 7 s), and a remote `dsh web` can take longer than that to write its state file. The card then sits in **error** until someone acts. Click **Reconnect**, or raise `provisionRetryLimit` (for example to `8`) on a host you expect to restart |
 | Install fails while reporting the npm global prefix | npm cannot write `<prefix>/lib/node_modules` or `<prefix>/bin` for this account, or `npm prefix -g` printed nothing. Point `remoteGlobalPrefix` at a directory you own (for example `~/npm-global`) and retry |
 | `dsh` not found in your own shell after installing | The install log printed the `export PATH=…` line to add to your shell startup. The installer does not edit those files itself |
 | Remote DSH stopped starting after you switched Node.js versions | An nvm/Volta switch moves the npm global prefix with it, so the service's baked-in `dsh` path no longer exists. Click **Reinstall**; `dsh-waypoint-install doctor --target …` reports `global_dsh` and `login_path_has_dsh` |
@@ -475,6 +476,8 @@ then follow `docs/operations.md` for moving the host registry and cleaning up th
 - [Operations guide](docs/operations.md)
 - [Development](docs/development.md)
 - [Testing](docs/testing.md)
+- [Acceptance runs](docs/acceptance.md) — certifying a real host before a run, and why an
+  environment failure must not be reported as a product failure
 - [Adapting to a new DSH release](docs/adapting-to-dsh-releases.md)
 - [Releasing](RELEASING.md)
 - [Security policy](SECURITY.md)
@@ -490,7 +493,6 @@ then follow `docs/operations.md` for moving the host registry and cleaning up th
 | [`dsh-waypoint`](packages/local-plugin) | Provisioning, tunnel, proxy, **native session mirror**, tools, Settings |
 | [`dsh-waypoint-agent`](packages/remote-agent) | Remote host plugin for workspaces, sessions, prompts, SSE |
 | [`@dsh-waypoint/installer`](packages/installer) | Bootstrap library/CLI used by the plugin |
-| [`@dsh-waypoint/testkit`](packages/testkit) | Fake host and wire contract tests |
 
 ## License
 

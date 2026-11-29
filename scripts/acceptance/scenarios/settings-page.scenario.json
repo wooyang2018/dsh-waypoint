@@ -1,0 +1,50 @@
+{
+  "id": "settings-page",
+  "title": "The Remote development panel shows the connected host, judged by a reader",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest" }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["账号菜单", "Account menu"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["设置", "Settings"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["远程开发", "Remote development"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "settings-page" },
+      "gate": true
+    }
+  ],
+  "judged": [
+    {
+      "id": "settings.host-row",
+      "assert": "the Remote development panel shows one connected host",
+      "rubric": "In settings-page.png, does the plugin's Remote development section list exactly one host row, with a connected (green) phase dot and its agent version, and no error text?"
+    }
+  ]
+}

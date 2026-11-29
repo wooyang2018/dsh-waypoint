@@ -1,0 +1,98 @@
+{
+  "id": "attachment-roundtrip",
+  "title": "A file dropped on a mirrored Session's composer reaches the remote Session",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest" }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.list",
+      "args": { "record": true },
+      "expect": {}
+    },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance", "timeoutMs": 90000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.hover",
+      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance" },
+      "expect": { "hovered": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["中新建会话", "New session in"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 30000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.drop",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "path": "scripts/acceptance/fixtures/attachment.txt"
+      },
+      "expect": { "dropped": true }
+    },
+    {
+      "verb": "ui.text",
+      "args": { "contains": "attachment.txt", "timeoutMs": 30000 },
+      "expect": { "contains": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "composer-with-attachment" } },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "Attachment probe: reply with the single word ok"
+      },
+      "expect": { "typed": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["发送消息", "Send message"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "session.awaitNew",
+      "args": { "timeoutMs": 120000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "session.await",
+      "args": { "useNew": true, "types": ["user/message"], "timeoutMs": 90000 },
+      "expect": { "found": true }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": { "useNew": true, "limit": 40 },
+      "expect": { "attachmentParts": { "min": 1 } }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "after-send" } }
+  ]
+}

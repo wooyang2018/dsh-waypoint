@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { FakeSessionController, type FakeQueueMessage } from '@dsh-waypoint/testkit'
+import { FakeSessionController, type FakeQueueMessage } from './session-queue-fixture.ts'
 
 import { installRemoteSessionQueue } from '../src/remote/session-queue.ts'
 import { harness, parent } from './mirror-fixture.ts'
@@ -18,7 +18,7 @@ import { harness, parent } from './mirror-fixture.ts'
  * message is still delivered — the failure that reads as "my delete did not work"
  * with nothing in any log.
  *
- * These cases drive the real seam: the Host service is the testkit stand-in, the
+ * These cases drive the real seam: the Host service is the session-queue fixture, the
  * adapter is installed exactly as `src/index.ts` installs it, and the flush runs
  * through the mirror's normal poll path.
  */

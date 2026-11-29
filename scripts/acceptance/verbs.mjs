@@ -1,0 +1,715 @@
+/**
+ * The step vocabulary a scenario is written in.
+ *
+ * A verb does three things and nothing else: it collects **observations** from
+ * the host, it appends the subset of checks that are true of the verb by
+ * definition (a state file that is absent, a health route that does not answer),
+ * and it returns the observations so the scenario can assert on them.
+ *
+ * Keeping assertions out of the verbs is what lets the same scenario run
+ * against a fake host, a container and a real machine: the driver changes, the
+ * verb → observation mapping and the scenario's expectations do not.
+ *
+ * This is the S1 vocabulary — environment and agent identity. Workspace,
+ * session, prompt, attachment and forward verbs arrive with the drivers that
+ * need them.
+ *
+ * @module scripts/acceptance/verbs
+ */
+import { exact } from './checks.mjs'
+import { readAgentState } from './env.mjs'
+import { sshRun } from './env.mjs'
+import { FAULT_VERBS } from './fault-verbs.mjs'
+import { FORWARD_VERBS } from './forward-verbs.mjs'
+import { redact } from './redact.mjs'
+import { UI_VERBS } from './ui-verbs.mjs'
+
+/**
+ * @typedef {import('./checks.mjs').Check} Check
+ * @typedef {import('./env.mjs').EnvFacts} EnvFacts
+ * @typedef {import('./env.mjs').AgentState} AgentState
+ * @typedef {import('./env.mjs').Requirements} Requirements
+ */
+
+/**
+ * Everything a verb may read.
+ *
+ * @typedef {object} VerbContext
+ * @property {string} step Step label, used as a check-id prefix.
+ * @property {string} destination SSH destination.
+ * @property {EnvFacts} facts
+ * @property {AgentState} state
+ * @property {Requirements} requirements
+ * @property {Check[]} checks
+ * @property {Record<string, unknown>} args Per-step arguments from the scenario.
+ * @property {Record<string, unknown>} scratch Values one step hands to the next.
+ * @property {import('./drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui` drivers.
+ * @property {import('@playwright/test').Page | undefined} page Present only under the `ui` driver.
+ * @property {string | undefined} hostLogPath The DSH host's own log, for diagnosing a failure.
+ * @property {string} outDir Where a ui verb writes its screenshots.
+ */
+
+/**
+ * @typedef {(context: VerbContext) => Promise<Record<string, unknown>>} Verb
+ */
+
+/**
+ * The host API, or a failure naming why it is missing.
+ *
+ * A scenario that needs the plugin mounted cannot run under the `agent` driver,
+ * and saying so beats an `undefined` that reads as a plugin bug.
+ *
+ * @param {VerbContext} context
+ * @returns {import('./drivers/host.mjs').HostApi}
+ */
+function requireApi(context) {
+  if (context.api === undefined) {
+    throw new Error(`verb needs the host driver; this scenario declares requires.driver = ${context.requirements.driver ?? 'agent'}`)
+  }
+  return context.api
+}
+
+/**
+ * A step argument as a non-empty string.
+ *
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {string}
+ */
+function requireArg(value, label) {
+  if (typeof value !== 'string' || value === '') throw new Error(`scenario is missing ${label}`)
+  return value
+}
+
+/**
+ * A remote absolute path safe to place in a shell word.
+ *
+ * The paths come from the runner, but this is the one place a scenario string
+ * reaches a remote shell, so the shape is checked rather than trusted.
+ *
+ * @param {string} path
+ * @returns {string}
+ */
+function safeRemotePath(path) {
+  if (!/^\/[A-Za-z0-9._/-]{1,200}$/u.test(path)) throw new Error(`refusing an unsafe remote path: ${JSON.stringify(path)}`)
+  return path
+}
+
+/**
+ * Ask the agent's own routes for its identity.
+ *
+ * One SSH round trip runs both requests, and the bearer token never leaves the
+ * remote process: it is passed to `urllib` in memory rather than to a `curl`
+ * argument, because an argv is visible in `ps` on a shared account.
+ *
+ * @param {string} destination
+ * @param {string} route `health` or `host`.
+ * @returns {Promise<{ status: number, body: Record<string, unknown> } | { error: string }>} One response.
+ */
+async function agentRoute(destination, route) {
+  const script = [
+    'set +e',
+    'AJ="$HOME/.dsh/waypoint-agent/agent.json"',
+    'if [ ! -f "$AJ" ]; then printf "%s" \'{"error":"agent.json absent"}\'; exit 0; fi',
+    'python3 - "$AJ" "$ROUTE" <<"PY"',
+    'import json, sys, urllib.request, urllib.error',
+    'path, route = sys.argv[1], sys.argv[2]',
+    'try:',
+    '    state = json.load(open(path))',
+    'except Exception as error:',
+    '    print(json.dumps({"error": "state unreadable: %s" % error}))',
+    '    raise SystemExit(0)',
+    'port = state.get("port")',
+    'if not isinstance(port, int):',
+    '    print(json.dumps({"error": "no port in agent.json"}))',
+    '    raise SystemExit(0)',
+    'url = "http://127.0.0.1:%d/dsh-waypoint-agent/api/v1/%s" % (port, route)',
+    'request = urllib.request.Request(url, headers={',
+    '    "authorization": "Bearer " + str(state.get("token", "")),',
+    '    "x-dsh-waypoint-protocol": "1",',
+    '})',
+    'try:',
+    '    with urllib.request.urlopen(request, timeout=5) as response:',
+    '        print(json.dumps({"status": response.status, "body": json.loads(response.read().decode())}))',
+    'except urllib.error.HTTPError as error:',
+    '    print(json.dumps({"status": error.code, "body": {"error": "http %d" % error.code}}))',
+    'except Exception as error:',
+    '    print(json.dumps({"error": repr(error)[:200]}))',
+    'PY',
+  ].join('\n').replace('$ROUTE', route)
+  const output = await sshRun(destination, script, { timeoutMs: 20_000 })
+  const text = output.trim().split('\n').at(-1) ?? ''
+  try {
+    return JSON.parse(text)
+  } catch {
+    return { error: `unparseable answer: ${redact(text).slice(0, 200)}` }
+  }
+}
+
+/**
+ * The verb registry.
+ *
+ * @type {Record<string, Verb>}
+ */
+export const VERBS = {
+  /**
+   * Probe the host and certify it against the scenario's requirements.
+   *
+   * The single check it adds is the gate: an environment that fails
+   * certification stops the run as `environment-invalid`, not as a product
+   * failure.
+   */
+  'env.certify': async context => {
+    const facts = context.facts
+    const processes = facts.processes.length
+    exact(
+      context.checks,
+      `${context.step}.core.reachable`,
+      'the host answers SSH with key authentication',
+      facts.user !== '',
+      `${facts.user}@${facts.os}`,
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.toolchain`,
+      'node and dsh resolve on a login shell',
+      facts.nodePath !== '' && facts.dshPath !== '',
+      `node ${facts.nodeVersion || '<none>'}, dsh ${facts.dshVersion || '<none>'}`,
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.profile-clean`,
+      'the remote profile is pnpm-managed, not hand-installed',
+      facts.deepseekModules === 0 && !facts.npmLockfile,
+      `${String(facts.deepseekModules)} @deepseek-ai packages, npm lockfile ${facts.npmLockfile ? 'present' : 'absent'}`,
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.process-hygiene`,
+      'at most one dsh web process per DSH_HOME',
+      processes <= 1,
+      `${String(processes)} process(es)`,
+    )
+    return {
+      user: facts.user,
+      os: facts.os,
+      arch: facts.arch,
+      nodeVersion: facts.nodeVersion,
+      dshVersion: facts.dshVersion,
+      pnpm: facts.pnpm,
+      python: facts.python,
+      profileClean: facts.deepseekModules === 0 && !facts.npmLockfile,
+      processCount: processes,
+      systemdBus: facts.systemdBus,
+      tmpFreeGb: facts.tmpFreeGb,
+    }
+  },
+
+  /**
+   * Re-read the agent's state and check that its recorded process is alive.
+   *
+   * A stale `agent.json` is the exact failure the process-hygiene rule protects
+   * against: a dying `dsh web` writes its own state on the way out, so the file
+   * can name a pid that no longer exists.
+   */
+  'agent.state': async context => {
+    const state = await readAgentState(context.destination)
+    context.state = state
+    exact(
+      context.checks,
+      `${context.step}.core.present`,
+      'the remote agent state file exists',
+      state.present,
+      state.present ? `pid ${String(state.pid)}` : 'absent — the host has never been provisioned',
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.pid-alive`,
+      'the pid recorded in agent.json is running',
+      state.pidAlive,
+      state.present ? `pid ${String(state.pid)} alive=${String(state.pidAlive)}` : 'no state file',
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.port`,
+      'agent.json records a listening port',
+      state.port > 0,
+      String(state.port),
+    )
+    return {
+      present: state.present,
+      agentVersion: state.agentVersion,
+      dshVersion: state.dshVersion,
+      port: state.port,
+      pid: state.pid,
+      pidAlive: state.pidAlive,
+      startedAt: state.startedAt,
+    }
+  },
+
+  /**
+   * Ask `GET /health` on the remote agent.
+   *
+   * Runs on the host rather than through a local tunnel: the probe then needs no
+   * token on this machine at all, and a tunnel failure cannot be mistaken for an
+   * agent failure.
+   */
+  'agent.health': async context => {
+    const answer = await agentRoute(context.destination, 'health')
+    if ('error' in answer) {
+      exact(context.checks, `${context.step}.core.reachable`, 'GET /health answers', false, answer.error)
+      return { httpStatus: 0, error: answer.error }
+    }
+    const body = answer.body
+    exact(context.checks, `${context.step}.core.reachable`, 'GET /health answers 200', answer.status === 200, String(answer.status))
+    return {
+      httpStatus: answer.status,
+      ok: body.ok === true,
+      protocolVersion: body.protocolVersion,
+      agentVersion: isRecord(body.data) ? body.data.agentVersion : undefined,
+      dshVersion: isRecord(body.data) ? body.data.dshVersion : undefined,
+    }
+  },
+
+  /**
+   * Ask `GET /host` for the full identity, including the capability list.
+   *
+   * Capabilities are what make version skew a decision rather than a crash, so a
+   * scenario pins the ones it depends on.
+   */
+  'agent.info': async context => {
+    const answer = await agentRoute(context.destination, 'host')
+    if ('error' in answer) {
+      exact(context.checks, `${context.step}.core.reachable`, 'GET /host answers', false, answer.error)
+      return { httpStatus: 0, error: answer.error }
+    }
+    const data = isRecord(answer.body.data) ? answer.body.data : {}
+    const capabilities = Array.isArray(data.capabilities) ? data.capabilities.map(String) : []
+    exact(context.checks, `${context.step}.core.reachable`, 'GET /host answers 200', answer.status === 200, String(answer.status))
+    exact(
+      context.checks,
+      `${context.step}.core.capabilities`,
+      'the agent advertises a capability list',
+      capabilities.length > 0,
+      `${String(capabilities.length)} capabilities`,
+    )
+    return {
+      httpStatus: answer.status,
+      ok: answer.body.ok === true,
+      protocolVersion: answer.body.protocolVersion,
+      agentVersion: data.agentVersion,
+      dshVersion: data.dshVersion,
+      hostId: data.hostId,
+      platform: data.platform,
+      capabilities,
+      capabilityCount: capabilities.length,
+    }
+  },
+
+  /**
+   * Prepare a directory on the remote host.
+   *
+   * `workspaceRegistry.create` registers an existing path rather than making
+   * one, so a scenario that wants a workspace of its own has to create it first.
+   * Idempotent by design: runs reuse one directory instead of accumulating.
+   */
+  'remote.mkdir': async context => {
+    const path = safeRemotePath(requireArg(context.args.path, 'args.path'))
+    await sshRun(context.destination, `mkdir -p '${path}' && test -d '${path}'`, { timeoutMs: 20_000 })
+    exact(context.checks, `${context.step}.core.created`, 'the remote directory exists', true, path)
+    return { path, exists: true }
+  },
+
+  /**
+   * The workspaces the remote host already has.
+   *
+   * Answers for the remote registry, not the local sidebar: `localWorkspaceId`
+   * appears only for a workspace this run has already mirrored.
+   */
+  'workspace.list': async context => {
+    const api = requireApi(context)
+    const rows = await api.workspaces()
+    exact(context.checks, `${context.step}.core.listed`, 'the host lists its workspaces', true, `${String(rows.length)} workspace(s)`)
+    const wanted = typeof context.args.path === 'string' ? context.args.path : ''
+    const row = wanted === '' ? undefined : rows.find(candidate => String(candidate.path ?? '') === wanted)
+    return {
+      count: rows.length,
+      paths: rows.map(candidate => String(candidate.path ?? '')),
+      ids: rows.map(candidate => String(candidate.workspaceId ?? '')),
+      // Which workspaces this Host has mirrored, so a scenario can assert the
+      // difference between "the remote still has it" and "the sidebar still shows it".
+      mirroredCount: rows.filter(candidate => typeof candidate.localWorkspaceId === 'string').length,
+      ...wanted === '' ? {} : {
+        path: wanted,
+        present: row !== undefined,
+        mirrored: row !== undefined && typeof row.localWorkspaceId === 'string',
+      },
+    }
+  },
+
+  /**
+   * Register a workspace remotely, reusing it when the path is already known.
+   *
+   * Reuse rather than re-create is what keeps repeated runs from filling the
+   * remote registry with one entry per invocation.
+   */
+  'workspace.create': async context => {
+    const api = requireApi(context)
+    const path = requireArg(context.args.path, 'args.path')
+    const existing = (await api.workspaces()).find(row => String(row.path ?? '') === path)
+    if (existing !== undefined) {
+      const workspaceId = String(existing.workspaceId ?? '')
+      context.scratch.workspaceId = workspaceId
+      exact(context.checks, `${context.step}.core.registered`, 'a workspace for the run path exists', true, `reused ${workspaceId}`)
+      return { path, created: false, workspaceId, reused: true }
+    }
+    const created = await api.createWorkspace(path)
+    const workspaceId = String(created.workspaceId ?? '')
+    context.scratch.workspaceId = workspaceId
+    exact(context.checks, `${context.step}.core.registered`, 'a workspace for the run path exists', workspaceId !== '', workspaceId)
+    return { path, created: true, workspaceId, reused: false }
+  },
+
+  /**
+   * Create a remote session and let the plugin mirror it.
+   *
+   * The route is `host/session/create`, which runs the remote create and then
+   * asks the mirror for a local projection — the "remote first, local added"
+   * path, not the lazy one a blank Session takes on its first prompt.
+   */
+  'session.create': async context => {
+    const api = requireApi(context)
+    const workspaceId = String(context.args.workspaceId ?? context.scratch.workspaceId ?? '')
+    if (workspaceId === '') throw new Error('session.create needs args.workspaceId or a preceding workspace.create')
+    const created = await api.createSession({ workspaceId })
+    const remoteSessionId = String(created.sessionId ?? '')
+    const localSessionId = typeof created.localSessionId === 'string' ? created.localSessionId : ''
+    context.scratch.remoteSessionId = remoteSessionId
+    context.scratch.localSessionId = localSessionId
+    exact(context.checks, `${context.step}.core.remote`, 'the host created a remote session', remoteSessionId !== '', remoteSessionId)
+    exact(context.checks, `${context.step}.core.local`, 'the plugin projected it into a local Session', localSessionId !== '', localSessionId)
+    return { remoteSessionId, localSessionId, mirrored: localSessionId !== '' }
+  },
+
+  /**
+   * Ask the plugin which remote session a local Session follows.
+   *
+   * This is the lookup the dev-server click uses, so it answers the question a
+   * caller actually asks: given what the sidebar shows, which machine owns it.
+   */
+  'mirror.lookup': async context => {
+    const api = requireApi(context)
+    const localSessionId = String(
+      context.args.localSessionId
+      ?? (context.args.blank === true ? context.scratch.blankLocalSessionId : context.scratch.localSessionId)
+      ?? '',
+    )
+    if (localSessionId === '') throw new Error('mirror.lookup needs args.localSessionId or a preceding session.create')
+    const target = await api.mirrorFor(localSessionId)
+    const mirrored = target !== null
+    exact(context.checks, `${context.step}.core.mirrored`, 'the local Session maps to a remote one', mirrored, mirrored ? String(target.remoteSessionId) : 'no mirror record')
+    return {
+      mirrored,
+      hostId: mirrored ? String(target.hostId) : '',
+      remoteSessionId: mirrored ? String(target.remoteSessionId) : '',
+      matchesCreated: mirrored && String(target.remoteSessionId) === String(context.scratch.remoteSessionId ?? ''),
+    }
+  },
+
+  /**
+   * Read the remote session's committed log.
+   *
+   * The counts are what a mirror has to keep up with, so they are reported
+   * separately from the events themselves.
+   */
+  'session.snapshot': async context => {
+    const api = requireApi(context)
+    const sessionId = String(
+      context.args.sessionId
+      ?? (context.args.useNew === true ? context.scratch.newSessionId : context.scratch.remoteSessionId)
+      ?? '',
+    )
+    if (sessionId === '') throw new Error('session.snapshot needs args.sessionId, args.useNew, or a preceding session.create')
+    const limit = typeof context.args.limit === 'number' ? context.args.limit : undefined
+    const snapshot = await api.snapshot(sessionId, limit)
+    const events = Array.isArray(snapshot.events) ? snapshot.events : []
+    const types = [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
+    exact(context.checks, `${context.step}.core.readable`, 'the remote log answers', true, `${String(events.length)} event(s)`)
+    return {
+      eventCount: events.length,
+      types,
+      truncated: snapshot.truncated === true,
+      lastSeq: events.reduce((last, event) => (isRecord(event) && typeof event.seq === 'number' && event.seq > last ? event.seq : last), -1),
+      // Attachments are what a prompt carries beyond text; counting them here is
+      // what lets a scenario assert "the file crossed the tunnel" without pinning
+      // the exact part shape, which is DSH's to change.
+      attachmentParts: countAttachments(events),
+    }
+  },
+
+  /**
+   * Wait for the remote session a UI action caused.
+   *
+   * The composer's first send materialises the remote Session, so the scenario has
+   * to find *that* id among the ones the workspace already holds — "the latest" is
+   * the wrong answer on any host that has been used before.
+   */
+  'session.awaitNew': async context => {
+    const api = requireApi(context)
+    const workspaceId = typeof context.args.workspaceId === 'string' ? context.args.workspaceId : undefined
+    const baseline = Array.isArray(context.scratch.sessionIds) ? context.scratch.sessionIds.map(String) : []
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 90_000
+    const deadline = Date.now() + timeoutMs
+    /** @type {string[]} */
+    let newIds = []
+    while (Date.now() < deadline) {
+      const rows = await api.sessions(workspaceId ?? String(context.scratch.workspaceId ?? ''))
+      const ids = rows.map(row => String(row.sessionId ?? ''))
+      newIds = ids.filter(candidate => !baseline.includes(candidate))
+      if (newIds.length > 0) break
+      await new Promise(done => setTimeout(done, 750))
+    }
+    const appeared = newIds.length > 0
+    if (appeared) context.scratch.newSessionId = newIds[0]
+    exact(
+      context.checks,
+      `${context.step}.core.appeared`,
+      'the composer created a remote Session',
+      appeared,
+      appeared ? newIds.join(', ') : `no new session within ${String(timeoutMs)}ms (baseline ${String(baseline.length)})`,
+    )
+    return { appeared, newSessionId: newIds[0] ?? '', newIds }
+  },
+
+  /**
+   * Poll the remote log until it contains the event types a step is waiting for.
+   *
+   * A prompt is accepted before the event it produces is committed, so "the host
+   * said yes" and "the log holds the message" are different claims. This verb is
+   * the second one, and it fails with what it did see rather than with a timeout
+   * and no evidence.
+   */
+  'session.await': async context => {
+    const api = requireApi(context)
+    const sessionId = String(
+      context.args.sessionId
+      ?? (context.args.useNew === true ? context.scratch.newSessionId : context.scratch.remoteSessionId)
+      ?? '',
+    )
+    if (sessionId === '') throw new Error('session.await needs args.sessionId, args.useNew, or a preceding session.create')
+    const wanted = Array.isArray(context.args.types) ? context.args.types.map(String) : []
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 60_000
+    const deadline = Date.now() + timeoutMs
+    /** @type {string[]} */
+    let seen = []
+    let found = false
+    while (Date.now() < deadline) {
+      const snapshot = await api.snapshot(sessionId, 80)
+      const events = Array.isArray(snapshot.events) ? snapshot.events : []
+      seen = [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
+      if (wanted.every(type => seen.includes(type))) {
+        found = true
+        break
+      }
+      await new Promise(done => setTimeout(done, 500))
+    }
+    exact(
+      context.checks,
+      `${context.step}.core.appeared`,
+      `the remote log contains [${wanted.join(', ')}]`,
+      found,
+      found ? 'seen' : `saw [${seen.join(', ')}]`,
+    )
+    return { found, types: seen, wanted }
+  },
+
+  /**
+   * The remote session list, and whether one session is in it.
+   *
+   * Archived sessions are filtered out of this list by the remote agent itself
+   * (`#archivedSessionIds`), which makes "is it still listed?" the observable that
+   * separates "the local sidebar hid it" from "the host archived it".
+   */
+  'session.list': async context => {
+    const api = requireApi(context)
+    const workspaceId = typeof context.args.workspaceId === 'string' ? context.args.workspaceId : undefined
+    const rows = await api.sessions(workspaceId)
+    const ids = rows.map(row => String(row.sessionId ?? ''))
+    const wanted = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
+    exact(context.checks, `${context.step}.core.listed`, 'the host lists its sessions', true, `${String(ids.length)} session(s)`)
+    // `record` / `compare` are how a scenario states "this step added nothing"
+    // without the runner having to remember values between steps.
+    const recorded = typeof context.scratch.sessionCount === 'number' ? context.scratch.sessionCount : undefined
+    const recordedIds = Array.isArray(context.scratch.sessionIds) ? context.scratch.sessionIds.map(String) : undefined
+    if (context.args.record === true) {
+      context.scratch.sessionCount = ids.length
+      context.scratch.sessionIds = ids
+    }
+    // A new session's id is how a scenario finds the one *it* caused: the workspace
+    // already holds sessions from earlier runs, so "the last one" is the wrong guess.
+    const newIds = recordedIds === undefined ? [] : ids.filter(candidate => !recordedIds.includes(candidate))
+    if (newIds.length > 0) context.scratch.newSessionId = newIds[0]
+    return {
+      count: ids.length,
+      ids,
+      ...wanted === '' ? {} : { sessionId: wanted, contains: ids.includes(wanted) },
+      ...context.args.compare === true && recorded !== undefined ? { unchanged: recorded === ids.length, baseline: recorded } : {},
+      ...recordedIds === undefined ? {} : { newCount: newIds.length, newIds },
+    }
+  },
+
+  /**
+   * Open a blank Session against a mirrored workspace.
+   *
+   * The contract under test is *laziness*: `startBlankSession` creates a local
+   * Session and nothing on the remote, so the UI opens instantly and the remote
+   * Session appears only when the first prompt materialises it.
+   */
+  'session.blank': async context => {
+    const api = requireApi(context)
+    const workspaceId = String(context.args.workspaceId ?? context.scratch.workspaceId ?? '')
+    if (workspaceId === '') throw new Error('session.blank needs args.workspaceId or a preceding workspace.create')
+    const created = await api.call('host/session/blank', {
+      hostId: api.hostId,
+      workspaceId,
+      ...typeof context.args.localWorkspaceId === 'string' ? { localWorkspaceId: context.args.localWorkspaceId } : {},
+    })
+    const localSessionId = String(created.localSessionId ?? '')
+    const remoteSessionId = typeof created.sessionId === 'string' ? created.sessionId : ''
+    context.scratch.blankLocalSessionId = localSessionId
+    exact(context.checks, `${context.step}.core.local`, 'a local blank Session was created', localSessionId !== '', localSessionId)
+    exact(
+      context.checks,
+      `${context.step}.core.lazy`,
+      'the blank Session created no remote Session',
+      remoteSessionId === '',
+      remoteSessionId === '' ? 'no remote id' : `unexpected remote id ${remoteSessionId}`,
+    )
+    return { localSessionId, remoteSessionId, lazy: remoteSessionId === '' }
+  },
+
+  /**
+   * The model catalog a mirrored Session's menu is built from.
+   *
+   * The menu in the composer reads `modelDirectories`, which the plugin fills from
+   * the **remote** host's catalog rather than this machine's — otherwise a mirrored
+   * Session would offer models only the local side can route. Asserting the shape
+   * here catches the failure that matters: a catalog bridge that silently returns
+   * nothing and leaves an empty menu.
+   */
+  'model.catalog': async context => {
+    const api = requireApi(context)
+    const catalog = await api.call('host/model-catalog', { hostId: api.hostId })
+    const groups = Array.isArray(catalog.groups)
+      ? catalog.groups.filter(isRecord).map(group => ({
+        id: String(group.id ?? ''),
+        name: String(group.name ?? ''),
+        models: Array.isArray(group.models) ? group.models.filter(isRecord) : [],
+      }))
+      : []
+    const models = groups.flatMap(group => group.models)
+    const routable = Array.isArray(catalog.routableProviders) ? catalog.routableProviders.map(String) : []
+    const failures = Array.isArray(catalog.failures) ? catalog.failures : []
+    const defaultSelection = isRecord(catalog.default) ? catalog.default : {}
+    const firstModel = models[0]
+    const firstGroup = groups.find(group => group.models.length > 0)
+    const selection = firstGroup === undefined || firstModel === undefined
+      ? undefined
+      : { provider: firstGroup.id, model: String(firstModel.id ?? '') }
+    if (selection !== undefined) context.scratch.selection = selection
+    exact(context.checks, `${context.step}.core.models`, 'the remote catalog offers at least one model', models.length > 0, `${String(models.length)} model(s) in ${String(groups.length)} group(s)`)
+    exact(context.checks, `${context.step}.core.failures`, 'the catalog reports no provider failures', failures.length === 0, failures.length === 0 ? 'none' : JSON.stringify(failures).slice(0, 200))
+    return {
+      groupCount: groups.length,
+      modelCount: models.length,
+      providers: groups.map(group => group.id),
+      routableCount: routable.length,
+      failureCount: failures.length,
+      defaultProvider: String(defaultSelection.provider ?? ''),
+      defaultModel: String(defaultSelection.model ?? ''),
+      defaultRoutable: routable.includes(String(defaultSelection.provider ?? '')),
+      selection,
+    }
+  },
+
+  /**
+   * Record a model selection for one mirrored Session.
+   *
+   * The selection lives locally and is forwarded on the next prompt, so "accepted"
+   * is the observable here; the forwarded value is what `#sendPrompt` reads. That
+   * second half needs a real turn, which `session-prompt` owns.
+   */
+  'session.model': async context => {
+    const api = requireApi(context)
+    const localSessionId = String(context.args.localSessionId ?? context.scratch.localSessionId ?? '')
+    if (localSessionId === '') throw new Error('session.model needs args.localSessionId or a preceding session.create')
+    const selection = context.scratch.selection
+    const provider = String(context.args.provider ?? (isRecord(selection) ? selection.provider : '') ?? '')
+    const model = String(context.args.model ?? (isRecord(selection) ? selection.model : '') ?? '')
+    if (provider === '' || model === '') throw new Error('session.model needs a provider and model, or a preceding model.catalog')
+    const accepted = await api.call('host/session/model', { localSessionId, provider, model })
+    const ok = accepted.accepted === true
+    exact(context.checks, `${context.step}.core.stored`, 'the plugin accepted the model selection', ok, `${provider}/${model}`)
+    return { accepted: ok, provider, model }
+  },
+
+  /**
+   * Send one prompt to the remote session.
+   *
+   * Only a scenario that declares `requires.model` reaches this: the remote
+   * calls its own model with its own credentials, so it spends real tokens on
+   * somebody's machine. `run.mjs` refuses such a scenario without
+   * `--allow-model`.
+   */
+  'session.prompt': async context => {
+    const api = requireApi(context)
+    const sessionId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
+    if (sessionId === '') throw new Error('session.prompt needs args.sessionId or a preceding session.create')
+    const text = requireArg(context.args.text, 'args.text')
+    const answer = await api.prompt(sessionId, text)
+    exact(context.checks, `${context.step}.core.accepted`, 'the host accepted the prompt', answer.accepted === true, String(answer.accepted))
+    return { accepted: answer.accepted === true, text }
+  },
+  // The browser half lives in its own module: same registry, different medium.
+  ...UI_VERBS,
+  // The forwarding half: a real `ssh -L` carrying a real payload.
+  ...FORWARD_VERBS,
+  // The recovery half: faults a unit test cannot schedule.
+  ...FAULT_VERBS,
+}
+
+/**
+ * Narrow an unknown to a string-keyed record.
+ *
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Count file-like parts anywhere in a snapshot's events.
+ *
+ * Deliberately shape-agnostic: a part is "an attachment" if it carries a media
+ * type plus a name or bytes, or names itself `file`. Matching one exact DSH shape
+ * would make the scenario fail the day that shape gains a field, which is a change
+ * the plugin is supposed to survive.
+ *
+ * @param {unknown} value
+ * @param {number} [depth]
+ * @returns {number}
+ */
+function countAttachments(value, depth = 0) {
+  if (depth > 6) return 0
+  if (Array.isArray(value)) return value.reduce((total, entry) => total + countAttachments(entry, depth + 1), 0)
+  if (!isRecord(value)) return 0
+  let total = 0
+  const kind = String(value.kind ?? value.type ?? '')
+  const named = typeof value.name === 'string' && (typeof value.bytes === 'number' || typeof value.mimeType === 'string')
+  if (kind === 'file' || kind === 'attachment' || named) total += 1
+  for (const entry of Object.values(value)) {
+    if (isRecord(entry) || Array.isArray(entry)) total += countAttachments(entry, depth + 1)
+  }
+  return total
+}

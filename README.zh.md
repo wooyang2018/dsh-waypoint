@@ -305,6 +305,7 @@ node scripts/test/test-sandbox.mjs
 | 本地终端打开本地 shell | 本地 Session 的预期行为；远端 Session 使用 `Remote · <dir>` 终端 |
 | 远端终端打开本地 zsh | 另一个 patch 禁用了 stock terminal-controller 行，导致没有任何服务提供终端；请去掉那条 disable |
 | 远端重启后端口变化 | 隧道会断开并自动重连，重连时重新发现；也可点 **重启远端 DSH** 或 **重装远端 agent** 手动触发 |
+| 远端重启后不再自动重连 | 自动重连受 `provisionRetryLimit` 限制（默认 3 次，退避 1 秒 / 2 秒 / 4 秒，合计约 7 秒），而远端 `dsh web` 写状态文件可能更久，超时后卡片停在 **error** 等人工处理。点 **重连**，或对预期会重启的主机把 `provisionRetryLimit` 调大（例如 `8`） |
 | 安装报 npm 全局前缀相关错误 | npm 无法写入该账号的 `<prefix>/lib/node_modules` 或 `<prefix>/bin`，或 `npm prefix -g` 输出为空。把 `remoteGlobalPrefix` 指向一个你自己拥有的目录（如 `~/npm-global`）后重试 |
 | 装完了自己的 shell 里找不到 `dsh` | 安装日志打印了要加到 shell 启动文件的那行 `export PATH=…`；安装器不会代你修改这些文件 |
 | 切换 Node.js 版本后远端 DSH 起不来 | nvm/Volta 切版本会连 npm 全局前缀一起搬走，服务里烘焙的 `dsh` 路径随之失效。点 **Reinstall**；`dsh-waypoint-install doctor --target …` 会报 `global_dsh` 与 `login_path_has_dsh` |
@@ -358,6 +359,8 @@ dsh-remote-local-plugin`），避免同时出现两个设置分区；再按 `doc
 - [Operations guide](docs/operations.md)
 - [Development](docs/development.md)
 - [Testing](docs/testing.md)
+- [Acceptance runs](docs/acceptance.md)
+  在真实主机上跑验收之前如何先认证环境，以及为什么环境失败不能被报告成产品缺陷
 - [Adapting to a new DSH release](docs/adapting-to-dsh-releases.md)
 - [Releasing](RELEASING.md)
 - [Security policy](SECURITY.md)
@@ -373,7 +376,6 @@ dsh-remote-local-plugin`），避免同时出现两个设置分区；再按 `doc
 | [`dsh-waypoint`](packages/local-plugin) | 自动安装、隧道、proxy、**原生 Session 镜像**、工具、Settings |
 | [`dsh-waypoint-agent`](packages/remote-agent) | 远端 DSH 插件：workspace、session、prompt、SSE |
 | [`@dsh-waypoint/installer`](packages/installer) | 插件使用的 bootstrap 库/CLI |
-| [`@dsh-waypoint/testkit`](packages/testkit) | Fake host 和 wire 契约测试 |
 
 ## License
 

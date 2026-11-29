@@ -1,4 +1,13 @@
 /**
+ * An in-memory stand-in for the Host's `sessionController` queue surface.
+ *
+ * It lived in `@dsh-waypoint/testkit` until that package's fake *remote host* was
+ * deleted along with the Playwright suite. This part is not a fake host: it is the
+ * Host-side service one unit test needs, and the test drives the pipeline the mirror
+ * really uses (`updateQueue` → the mirror's inbox → the flush). Keeping it beside
+ * the test it serves keeps that coverage without resurrecting the package.
+ */
+/**
  * In-memory Host `sessionController`, so a queue-mutation seam can be tested
  * without DSH.
  *
@@ -15,7 +24,7 @@
  * and the three actions are reproduced here in the order the Host makes them.
  * Nothing about the remote host is modelled: this is the local side of the wire.
  *
- * @module @dsh-waypoint/testkit/session-controller
+ * @module local-plugin/test/session-queue-fixture
  */
 
 /**
