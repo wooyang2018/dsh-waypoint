@@ -2,10 +2,14 @@
  * Installer failure taxonomy.
  *
  * The bootstrap script reports a handful of failures through fixed process
- * exit codes (`exit 21` … `exit 26`). A bare `exited with 24` forces the
+ * exit codes (`exit 21` … `exit 28`). A bare `exited with 24` forces the
  * operator back into the source to learn what happened, so this module is the
  * one place that turns a code into a human-readable cause plus a stable
  * machine code the local plugin can map to localized UI text.
+ *
+ * `BOOTSTRAP_EXIT_CODES` is the specification: where the script reuses one code
+ * at two different failures, the table has one entry and the script site says
+ * which arm it is (24 is the only such case today).
  *
  * @module @dsh-waypoint/installer/errors
  */
