@@ -799,6 +799,24 @@ export function assertNoVerbCollisions(parts, merged) {
 assertNoVerbCollisions([CORE_VERBS, UI_VERBS, FORWARD_VERBS, FAULT_VERBS], VERBS)
 
 /**
+ * Which registry owns which verb prefixes.
+ *
+ * Prefixes mostly follow the file, but three verbs are filed by what they *need*
+ * rather than by their name: `remote.serve-fixture` / `remote.stop-fixture` belong
+ * with `forward.*` because they open a server behind the forwarded port,
+ * `host.wait-connected` only makes sense after a fault, and `remote.mkdir` is a
+ * plain host action in the core file. Listing the prefixes per file turns that from
+ * folklore into an assertion (`verbs.test.mjs`): a verb whose prefix is not in its
+ * file's list fails, so moving one to the wrong registry is caught.
+ */
+export const VERB_OWNERSHIP = {
+  core: ['env', 'agent', 'workspace', 'remote', 'session', 'mirror', 'model'],
+  ui: ['ui'],
+  forward: ['forward', 'remote'],
+  fault: ['fault', 'host'],
+}
+
+/**
  * Narrow an unknown to a string-keyed record.
  *
  * @param {unknown} value
