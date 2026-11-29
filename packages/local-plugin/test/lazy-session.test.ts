@@ -1,8 +1,47 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { agentEvents } from '@deepseek-ai/dsh-agent'
+import { agentEvents, type Agent, type AgentEventDispatch } from '@deepseek-ai/dsh-agent'
+import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { harness } from './mirror-fixture.ts'
+
+/**
+ * The user message these cases start a turn from.
+ *
+ * A real `UserMessage` carries branded ids and the wire's full content union; the
+ * mirror only reads the text and the identity, so the cases build this narrow shape
+ * and {@link preStep} widens it once. Extra fields the Host's own message carries
+ * (a `source`, for instance) are allowed and ignored here.
+ */
+type TurnMessage = {
+  id: string
+  role: string
+  content: ReadonlyArray<{ type: string; text: string }>
+  readonly [extra: string]: unknown
+}
+
+/** The route every step in these cases carries; none of them asserts on it. */
+const STEP_MODEL = { provider: 'deepseek-official', model: 'deepseek-flash' }
+
+/**
+ * Dispatch one `agent/pre-step`, which is the only waterfall these cases drive.
+ *
+ * The payload is the Host's own event shape, and it also carries `modelSelection`.
+ * `next` is the default the listener chain wraps: enter the step with the same
+ * message, which the mirror's interposer is expected to replace or refuse.
+ * @param dispatch - the fused dispatcher for the Session's Agent.
+ * @param messages - the messages the turn starts from.
+ * @param turn - turn number the case asserts against.
+ * @returns the composed decision.
+ */
+function preStep(dispatch: AgentEventDispatch, messages: TurnMessage[], turn: number) {
+  const widened = messages as unknown as UserMessage[]
+  return dispatch.waterfall(
+    'agent/pre-step',
+    { messages: widened, turn, step: 1, signal: new AbortController().signal, modelSelection: STEP_MODEL },
+    async () => ({ kind: 'enter', messages: widened }),
+  )
+}
 
 /** Pump timers until `done` holds, bounded so a hung case fails instead of hanging. */
 async function waitFor(done: () => boolean, attempts = 200): Promise<void> {
@@ -302,20 +341,16 @@ describe('lazy remote Session creation', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'retry-message', role: 'user', content: [{ type: 'text', text: 'retry me' }] }
         test.setFailPrompt(true)
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.remoteCreates.length, 1)
         assert.equal(test.prompts.length, 0)
 
         test.setFailPrompt(false)
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, [message], 2)
+        assert.equal(decision.kind, 'reject')
         assert.equal(test.remoteCreates.length, 1)
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['retry me'])
         assert.ok(test.service.takeOpenSessionId())
@@ -343,18 +378,14 @@ describe('lazy remote Session creation', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'host-retry-message', role: 'user', content: [{ type: 'text', text: 'host retry' }] }
         test.setHostPhase('disconnected')
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.remoteCreates.length, 0)
         test.setHostPhase('connected')
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, [message], 2)
+        assert.equal(decision.kind, 'reject')
         assert.equal(test.remoteCreates.length, 1)
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['host retry'])
       } finally {
@@ -381,16 +412,12 @@ describe('lazy remote Session creation', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'lost-target', role: 'user', content: [{ type: 'text', text: 'stay remote' }] }
         test.setFailPrompt(true)
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         native.header.cwd = '/tmp/not-a-mirror'
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 2))
         assert.equal(test.prompts.length, 0)
         assert.equal(test.service.takeOpenSessionId(), undefined)
       } finally {
@@ -417,20 +444,16 @@ describe('lazy remote Session creation', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'preset-message', role: 'user', content: [{ type: 'text', text: 'use ptc' }] }
         test.setCreatedPreset('standard')
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.remoteCreates.length, 1)
         assert.equal(test.prompts.length, 0)
 
         test.setCreatedPreset('ptc')
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, [message], 2)
+        assert.equal(decision.kind, 'reject')
         assert.equal(test.remoteCreates.length, 2)
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['use ptc'])
       } finally {
@@ -457,12 +480,10 @@ describe('lazy remote Session creation', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'cleanup-message', role: 'user', content: [{ type: 'text', text: 'clean me' }] }
         test.setFailEnter(true)
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.remoteCreates.length, 1)
         await test.service.dispose()
         assert.deepEqual(test.remoteArchived, ['session-local-blank-1'])
@@ -489,12 +510,10 @@ describe('lazy remote Session creation', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'release-message', role: 'user', content: [{ type: 'text', text: 'release me' }] }
         test.setFailPrompt(true)
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         await test.service.dispose()
         assert.ok(test.archived.includes(native.id))
       } finally {
@@ -522,19 +541,14 @@ describe('lazy remote Session creation', () => {
       const agentScope = createScope(test.ctx, nativeAgent)
       nativeAgent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, nativeAgent as never)
+        const dispatch = agentEvents(test.ctx, nativeAgent as unknown as Agent)
         const messages = [
           { id: 'context', role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: 'clock' }] },
           { id: 'first', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] },
           { id: 'second', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'second' }] },
         ]
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages,
-          turn: 1,
-          step: 1,
-          signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, messages, 1)
+        assert.equal(decision.kind, 'reject')
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['first', 'second'])
       } finally {
         await agentScope.dispose()
@@ -560,12 +574,10 @@ describe('lazy remote Session creation', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'child-message', role: 'user', content: [{ type: 'text', text: 'child work' }] }
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'enter')
+        const decision = await preStep(dispatch, [message], 1)
+        assert.equal(decision.kind, 'enter')
         assert.equal(test.remoteCreates.length, 0)
         assert.equal(test.prompts.length, 0)
       } finally {
@@ -611,11 +623,9 @@ describe('lazy remote Session creation', () => {
       agent.ctx = agentScope.ctx
       try {
         test.setFailPrompt(true)
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'failure-message', role: 'user', content: [{ type: 'text', text: 'do not lose me' }] }
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.archived.includes(native.id), false)
         assert.equal(test.prompts.length, 0)
         assert.equal(test.service.takeOpenSessionId(), undefined)
@@ -699,20 +709,16 @@ describe('blank remote Session deduplication', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'retry-message', role: 'user', content: [{ type: 'text', text: 'retry me' }] }
         test.setFailPrompt(true)
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.remoteCreates.length, 1)
         assert.equal(test.prompts.length, 0)
 
         test.setFailPrompt(false)
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, [message], 2)
+        assert.equal(decision.kind, 'reject')
         assert.equal(test.remoteCreates.length, 1)
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['retry me'])
         assert.ok(test.service.takeOpenSessionId())
@@ -740,18 +746,14 @@ describe('blank remote Session deduplication', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'host-retry-message', role: 'user', content: [{ type: 'text', text: 'host retry' }] }
         test.setHostPhase('disconnected')
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.remoteCreates.length, 0)
         test.setHostPhase('connected')
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, [message], 2)
+        assert.equal(decision.kind, 'reject')
         assert.equal(test.remoteCreates.length, 1)
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['host retry'])
       } finally {
@@ -778,16 +780,12 @@ describe('blank remote Session deduplication', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'lost-target', role: 'user', content: [{ type: 'text', text: 'stay remote' }] }
         test.setFailPrompt(true)
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         native.header.cwd = '/tmp/not-a-mirror'
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 2))
         assert.equal(test.prompts.length, 0)
         assert.equal(test.service.takeOpenSessionId(), undefined)
       } finally {
@@ -814,20 +812,16 @@ describe('blank remote Session deduplication', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'preset-message', role: 'user', content: [{ type: 'text', text: 'use ptc' }] }
         test.setCreatedPreset('standard')
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.remoteCreates.length, 1)
         assert.equal(test.prompts.length, 0)
 
         test.setCreatedPreset('ptc')
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, [message], 2)
+        assert.equal(decision.kind, 'reject')
         assert.equal(test.remoteCreates.length, 2)
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['use ptc'])
       } finally {
@@ -854,12 +848,10 @@ describe('blank remote Session deduplication', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'release-message', role: 'user', content: [{ type: 'text', text: 'release me' }] }
         test.setFailPrompt(true)
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         await test.service.dispose()
         assert.ok(test.archived.includes(native.id))
       } finally {
@@ -887,19 +879,14 @@ describe('blank remote Session deduplication', () => {
       const agentScope = createScope(test.ctx, nativeAgent)
       nativeAgent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, nativeAgent as never)
+        const dispatch = agentEvents(test.ctx, nativeAgent as unknown as Agent)
         const messages = [
           { id: 'context', role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: 'clock' }] },
           { id: 'first', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] },
           { id: 'second', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'second' }] },
         ]
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages,
-          turn: 1,
-          step: 1,
-          signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, messages, 1)
+        assert.equal(decision.kind, 'reject')
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['first', 'second'])
       } finally {
         await agentScope.dispose()
@@ -925,12 +912,10 @@ describe('blank remote Session deduplication', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'child-message', role: 'user', content: [{ type: 'text', text: 'child work' }] }
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'enter')
+        const decision = await preStep(dispatch, [message], 1)
+        assert.equal(decision.kind, 'enter')
         assert.equal(test.remoteCreates.length, 0)
         assert.equal(test.prompts.length, 0)
       } finally {
@@ -976,11 +961,9 @@ describe('blank remote Session deduplication', () => {
       agent.ctx = agentScope.ctx
       try {
         test.setFailPrompt(true)
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'failure-message', role: 'user', content: [{ type: 'text', text: 'do not lose me' }] }
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.archived.includes(native.id), false)
         assert.equal(test.prompts.length, 0)
         assert.equal(test.service.takeOpenSessionId(), undefined)
@@ -1051,15 +1034,10 @@ describe('native draft promotion', () => {
       const agentScope = createScope(test.ctx, nativeAgent)
       nativeAgent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, nativeAgent as never)
+        const dispatch = agentEvents(test.ctx, nativeAgent as unknown as Agent)
         const message = { id: 'native-message', role: 'user', content: [{ type: 'text', text: 'promote me' }] }
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message],
-          turn: 1,
-          step: 1,
-          signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, [message], 1)
+        assert.equal(decision.kind, 'reject')
         assert.equal(test.remoteCreates.length, 1)
         assert.equal(test.prompts.length, 1)
         assert.equal(test.prompts[0]?.text, 'promote me')
@@ -1125,20 +1103,16 @@ describe('native draft promotion', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'retry-message', role: 'user', content: [{ type: 'text', text: 'retry me' }] }
         test.setFailPrompt(true)
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.remoteCreates.length, 1)
         assert.equal(test.prompts.length, 0)
 
         test.setFailPrompt(false)
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, [message], 2)
+        assert.equal(decision.kind, 'reject')
         assert.equal(test.remoteCreates.length, 1)
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['retry me'])
         assert.ok(test.service.takeOpenSessionId())
@@ -1166,18 +1140,14 @@ describe('native draft promotion', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'host-retry-message', role: 'user', content: [{ type: 'text', text: 'host retry' }] }
         test.setHostPhase('disconnected')
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.remoteCreates.length, 0)
         test.setHostPhase('connected')
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, [message], 2)
+        assert.equal(decision.kind, 'reject')
         assert.equal(test.remoteCreates.length, 1)
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['host retry'])
       } finally {
@@ -1204,16 +1174,12 @@ describe('native draft promotion', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'lost-target', role: 'user', content: [{ type: 'text', text: 'stay remote' }] }
         test.setFailPrompt(true)
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         native.header.cwd = '/tmp/not-a-mirror'
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 2))
         assert.equal(test.prompts.length, 0)
         assert.equal(test.service.takeOpenSessionId(), undefined)
       } finally {
@@ -1240,20 +1206,16 @@ describe('native draft promotion', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'preset-message', role: 'user', content: [{ type: 'text', text: 'use ptc' }] }
         test.setCreatedPreset('standard')
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.remoteCreates.length, 1)
         assert.equal(test.prompts.length, 0)
 
         test.setCreatedPreset('ptc')
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 2, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, [message], 2)
+        assert.equal(decision.kind, 'reject')
         assert.equal(test.remoteCreates.length, 2)
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['use ptc'])
       } finally {
@@ -1280,12 +1242,10 @@ describe('native draft promotion', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'release-message', role: 'user', content: [{ type: 'text', text: 'release me' }] }
         test.setFailPrompt(true)
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         await test.service.dispose()
         assert.ok(test.archived.includes(native.id))
       } finally {
@@ -1313,19 +1273,14 @@ describe('native draft promotion', () => {
       const agentScope = createScope(test.ctx, nativeAgent)
       nativeAgent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, nativeAgent as never)
+        const dispatch = agentEvents(test.ctx, nativeAgent as unknown as Agent)
         const messages = [
           { id: 'context', role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: 'clock' }] },
           { id: 'first', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] },
           { id: 'second', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'second' }] },
         ]
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages,
-          turn: 1,
-          step: 1,
-          signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages }) as never)
-        assert.equal((decision as { kind: string }).kind, 'reject')
+        const decision = await preStep(dispatch, messages, 1)
+        assert.equal(decision.kind, 'reject')
         assert.deepEqual(test.prompts.map(prompt => prompt.text), ['first', 'second'])
       } finally {
         await agentScope.dispose()
@@ -1351,12 +1306,10 @@ describe('native draft promotion', () => {
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'child-message', role: 'user', content: [{ type: 'text', text: 'child work' }] }
-        const decision = await dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
-        assert.equal((decision as { kind: string }).kind, 'enter')
+        const decision = await preStep(dispatch, [message], 1)
+        assert.equal(decision.kind, 'enter')
         assert.equal(test.remoteCreates.length, 0)
         assert.equal(test.prompts.length, 0)
       } finally {
@@ -1402,11 +1355,9 @@ describe('native draft promotion', () => {
       agent.ctx = agentScope.ctx
       try {
         test.setFailPrompt(true)
-        const dispatch = agentEvents(test.ctx, agent as never)
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
         const message = { id: 'failure-message', role: 'user', content: [{ type: 'text', text: 'do not lose me' }] }
-        await assert.rejects(dispatch.waterfall('agent/pre-step' as never, {
-          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-        } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
+        await assert.rejects(preStep(dispatch, [message], 1))
         assert.equal(test.archived.includes(native.id), false)
         assert.equal(test.prompts.length, 0)
         assert.equal(test.service.takeOpenSessionId(), undefined)

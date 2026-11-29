@@ -13,7 +13,6 @@
   "exclude": [
     "test/client-routing.test.ts",
     "test/i18n.test.ts",
-    "test/lazy-session.test.ts",
     "test/link-forwarding.test.ts",
     "test/mirror-command-refusals.test.ts",
     "test/model-catalog-merge.test.ts",
