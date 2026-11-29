@@ -21,11 +21,19 @@
  * that goes first. Each package is skipped when its exact version is already on
  * the registry, which makes a partially failed run re-runnable.
  *
+ * The flow itself lives in `main` at the bottom of this file. It used to be a
+ * hundred top-level statements interleaved with helpers, which meant the release
+ * gate could not be imported — and therefore had no tests at all. `releasePlan`
+ * and `runPublish` are the two seams that make it checkable: the plan is a pure
+ * function of the manifests and the tarballs on disk, and the publish half takes
+ * its `publish`/`verify` calls as arguments.
+ *
  * Usage: node scripts/release/publish-local.mjs [--dry-run] [--publish-only] [--otp <code>]
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { findPersistedEnv } from '../lib/env-store.mjs'
 import { npmInvocation, pnpmInvocation } from '../lib/package-manager.mjs'
@@ -49,7 +57,7 @@ import { tarballName } from '../lib/tarball-path.mjs'
  * @param {readonly string[]} argv - arguments after the script path.
  * @returns {{ dryRun: boolean, publishOnly: boolean, otp: string | undefined }}
  */
-function readFlags(argv) {
+export function readFlags(argv) {
   /** @type {{ dryRun: boolean, publishOnly: boolean, otp: string | undefined }} */
   const flags = { dryRun: false, publishOnly: false, otp: undefined }
   for (let index = 0; index < argv.length; index += 1) {
@@ -68,9 +76,6 @@ function readFlags(argv) {
   }
   return flags
 }
-
-const flags = readFlags(process.argv.slice(2))
-const npm = npmInvocation()
 
 /**
  * The publish token: the variable, or the value Windows persists for it.
@@ -104,11 +109,6 @@ function publishToken() {
   )
 }
 
-// Resolved once, before any build work: a missing token should fail in the first
-// second, not after a full `pnpm -r build`. A dry run publishes nothing, so it needs
-// no credential at all — the registry queries it makes are public reads.
-const token = flags.dryRun ? undefined : publishToken()
-
 /**
  * The environment every npm call runs with.
  *
@@ -117,17 +117,19 @@ const token = flags.dryRun ? undefined : publishToken()
  * environment rather than as a command-line argument, which would be visible to
  * other users in the process list.
  *
+ * A dry run carries no token, and npm must not be handed an empty one: an empty
+ * `_authToken` is still a credential npm sends, which turns the public read it is
+ * making into a failed authentication.
+ *
+ * @param {string | undefined} token - the publish token, or nothing for a dry run.
  * @returns {NodeJS.ProcessEnv}
  */
-function npmEnv() {
+function npmEnv(token) {
   return {
     ...process.env,
     // npm 11 defaults to browser/security-key authentication, which opens a URL
     // and never offers a code prompt. `legacy` keeps the flow answerable.
     NPM_CONFIG_AUTH_TYPE: 'legacy',
-    // A dry run carries no token, and npm must not be handed an empty one: an
-    // empty `_authToken` is still a credential npm sends, which turns the public
-    // read it is making into a failed authentication.
     ...(token === undefined ? {} : { 'NPM_CONFIG_//registry.npmjs.org/:_authToken': token }),
   }
 }
@@ -135,9 +137,11 @@ function npmEnv() {
 /**
  * Print a step the operator can follow.
  * @param {string} text
+ * @param {(line: string) => void} sink
+ * @returns {void}
  */
-function step(text) {
-  process.stdout.write(`\n== ${text}\n`)
+function step(text, sink) {
+  sink(`\n== ${text}\n`)
 }
 
 /**
@@ -149,30 +153,35 @@ function step(text) {
  * redacted URL. Publishing gets the terminal; read-only queries use
  * {@link npmQuery}, which captures because nothing needs to be seen.
  *
+ * @param {{ command: string, prefixArgs: string[] }} npm
+ * @param {NodeJS.ProcessEnv} env
  * @param {string[]} args
- * @param {string} [cwd]
+ * @param {boolean} dryRun
+ * @param {(line: string) => void} sink
  * @returns {void}
  */
-function npmInteractive(args, cwd = repoRoot) {
-  if (flags.dryRun) {
-    process.stdout.write(`   would run: npm ${args.join(' ')}\n`)
+function npmInteractive(npm, env, args, dryRun, sink) {
+  if (dryRun) {
+    sink(`   would run: npm ${args.join(' ')}\n`)
     return
   }
-  execFileSync(npm.command, [...npm.prefixArgs, ...args], { cwd, stdio: 'inherit', env: npmEnv() })
+  execFileSync(npm.command, [...npm.prefixArgs, ...args], { cwd: repoRoot, stdio: 'inherit', env })
 }
 
 /**
  * Run npm and capture its stdout, for the read-only probes.
  *
+ * @param {{ command: string, prefixArgs: string[] }} npm
+ * @param {NodeJS.ProcessEnv} env
  * @param {string[]} args
  * @returns {string}
  */
-function npmQuery(args) {
+function npmQuery(npm, env, args) {
   return execFileSync(npm.command, [...npm.prefixArgs, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
     timeout: 60_000,
-    env: npmEnv(),
+    env,
   })
 }
 
@@ -183,10 +192,12 @@ function npmQuery(args) {
  * npm itself redacts (`https://www.npmjs.com/auth/cli/***`), so the operator
  * cannot click it. Passing the code directly avoids the round trip entirely.
  *
+ * @param {{ otp: string | undefined }} flags
+ * @param {NodeJS.ProcessEnv} env
  * @returns {string | undefined}
  */
-function oneTimePassword() {
-  const value = (flags.otp ?? process.env.NPM_OTP ?? '').trim()
+function oneTimePassword(flags, env) {
+  const value = (flags.otp ?? env.NPM_OTP ?? '').trim()
   if (value === '') return undefined
   if (!/^\d{6,8}$/u.test(value)) throw new Error(`--otp/NPM_OTP is not a one-time code: ${value}`)
   return value
@@ -195,12 +206,13 @@ function oneTimePassword() {
 /**
  * Whether this exact version is already on the registry.
  *
+ * @param {(args: string[]) => string} query - captured npm.
  * @param {string} spec `name@version`
  * @returns {boolean}
  */
-function isPublished(spec) {
+function isPublished(query, spec) {
   try {
-    npmQuery(['view', spec, 'version'])
+    query(['view', spec, 'version'])
     return true
   } catch {
     return false
@@ -221,11 +233,13 @@ function isPublished(spec) {
  * became downloadable a few minutes later: the 1.0.0 false alarm in reverse, and
  * it fired on the 1.1.0 release.
  *
+ * @param {(args: string[]) => string} query - captured npm.
  * @param {string} spec `name@version`
  * @param {number} [timeoutSeconds] total budget; defaults to ten minutes.
+ * @param {(line: string) => void} [sink]
  * @returns {Promise<boolean>}
  */
-async function tarballIsDownloadable(spec, timeoutSeconds = 600) {
+async function tarballIsDownloadable(query, spec, timeoutSeconds = 600, sink = line => process.stdout.write(line)) {
   // The registry says "your package is being processed and may take a few
   // minutes". Measured on the 1.0.1 publish, the tarball appeared about six
   // minutes after `npm publish` exited 0 — a two-minute window reported a
@@ -237,7 +251,7 @@ async function tarballIsDownloadable(spec, timeoutSeconds = 600) {
   for (let attempt = 1; ; attempt += 1) {
     let url = ''
     try {
-      url = npmQuery(['view', spec, 'dist.tarball']).trim()
+      url = query(['view', spec, 'dist.tarball']).trim()
     } catch {
       // Not propagated yet, or not published. Both are "keep waiting".
       url = ''
@@ -245,7 +259,7 @@ async function tarballIsDownloadable(spec, timeoutSeconds = 600) {
     if (url !== '') {
       if (!urlSeen) {
         urlSeen = true
-        process.stdout.write(`      metadata visible; waiting for the tarball itself\n`)
+        sink('      metadata visible; waiting for the tarball itself\n')
       }
       try {
         const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(30_000) })
@@ -259,7 +273,7 @@ async function tarballIsDownloadable(spec, timeoutSeconds = 600) {
     }
     const elapsed = Math.round((Date.now() - startedAt) / 1000)
     if (elapsed >= timeoutSeconds) {
-      process.stdout.write(
+      sink(
         urlSeen
           ? `      gave up after ${elapsed}s: metadata present but the tarball never served\n`
           : `      gave up after ${elapsed}s: the version never appeared in the registry\n`,
@@ -268,122 +282,208 @@ async function tarballIsDownloadable(spec, timeoutSeconds = 600) {
     }
     // Silence here looks like a hang; the operator should see it waiting.
     if (attempt % 5 === 0) {
-      process.stdout.write(`      still not available (${elapsed}s)\n`)
+      sink(`      still not available (${elapsed}s)\n`)
     }
     await new Promise(resolveWait => setTimeout(resolveWait, 15_000))
   }
 }
 
-const pluginDir = join(repoRoot, 'packages', 'local-plugin')
-const agentDir = join(repoRoot, 'packages', 'remote-agent')
-
-const plugin = readManifest(pluginDir)
-const agent = readManifest(agentDir)
-
-step('checking the working tree can produce a release')
-// Run the shared preflight rather than re-listing its checks here. It covers the
-// mistakes that have actually happened: an `AGENT_VERSION` that disagrees with
-// the manifest (build refuses to pack), a CHANGELOG heading the release-notes
-// extractor cannot match (the Release workflow fails *after* npm has already
-// accepted the publish), an already-published version, and an existing tag.
-// `--publish-only` skips it because a half-finished run is deliberately re-runnable.
-if (!flags.publishOnly) {
-  const preflight = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'release', 'release-preflight.mjs')], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-  })
-  if (preflight.status !== 0) {
-    throw new Error('preflight failed; fix the checks above before publishing')
+/**
+ * The publish order, after every guard that can still fail cheaply.
+ *
+ * Pure: the caller passes the manifests and what is on disk. The two guards here
+ * are the ones whose failure would otherwise surface *after* a build and a pack,
+ * as "no such file" from `npm publish`.
+ *
+ * @param {{ plugin: { name: string, version: string }, agent: { name: string, version: string } }} manifests
+ * @param {{ pluginTarball: string | undefined, agentTarballs: readonly string[] }} files
+ * @returns {readonly { name: string, version: string, tarball: string, why: string }[]}
+ */
+export function releasePlan(manifests, files) {
+  if (files.pluginTarball === undefined || !existsSync(files.pluginTarball)) {
+    throw new Error(`no plugin tarball at ${files.pluginTarball ?? '(none)'}; run without --publish-only first`)
   }
-}
-// `--release` keeps the manifest version; a dev stamp would publish a
-// prerelease and never match the tag.
-if (!existsSync(join(pluginDir, 'lib', 'index.js'))) {
-  throw new Error('lib/ is missing; run `pnpm build` first')
+  if (files.agentTarballs.length !== 1) {
+    throw new Error(`expected one agent tarball, found ${files.agentTarballs.length}`)
+  }
+  return [
+    {
+      name: manifests.agent.name,
+      version: manifests.agent.version,
+      tarball: files.agentTarballs[0] ?? '',
+      why: 'provisioned onto every remote host',
+    },
+    {
+      name: manifests.plugin.name,
+      version: manifests.plugin.version,
+      tarball: files.pluginTarball,
+      why: 'the installable bundle',
+    },
+  ]
 }
 
-if (!flags.publishOnly) {
-  step('building')
-  npmQuery(['--version'])
-  // The same resolver the build scripts use: `pnpm` on PATH is a `.cmd` shim on
-  // Windows, which child_process cannot start.
-  const pnpm = pnpmInvocation()
-  execFileSync(pnpm.command, [...pnpm.prefixArgs, '-r', 'build'], { cwd: repoRoot, stdio: 'inherit' })
+/**
+ * Publish every planned package, then prove each one is downloadable.
+ *
+ * Takes its two side effects as arguments — `publish` and `verify` — so the
+ * release gate can be exercised without a registry or a token. That is the whole
+ * point of the split: the checks that once cost a tag round trip are the ones
+ * worth running in a unit test.
+ *
+ * A dry run calls `publish` too (the real one prints what it would run), then
+ * stops before verification: there is nothing new to download.
+ *
+ * @param {object} options
+ * @param {readonly { name: string, version: string, tarball: string, why: string }[]} options.plan
+ * @param {boolean} options.dryRun
+ * @param {(line: string) => void} [options.sink]
+ * @param {(item: { spec: string, tarball: string }) => Promise<void> | void} options.publish
+ * @param {(spec: string) => Promise<boolean>} options.verify
+ * @returns {Promise<{ status: number, published: string[] }>}
+ */
+export async function runPublish({ plan, dryRun, sink = line => process.stdout.write(line), publish, verify }) {
+  const published = []
+  step('publishing', sink)
+  for (const item of plan) {
+    const spec = `${item.name}@${item.version}`
+    sink(`   publishing ${spec} (${item.why})\n`)
+    await publish({ spec, tarball: item.tarball })
+    published.push(spec)
+  }
+  if (dryRun) {
+    sink('\ndry run: nothing was published\n')
+    return { status: 0, published }
+  }
+  step('verifying every tarball is actually downloadable', sink)
+  const failed = []
+  for (const item of plan) {
+    const spec = `${item.name}@${item.version}`
+    const ok = await verify(spec)
+    sink(`   ${spec}: ${ok ? 'downloadable' : 'NOT DOWNLOADABLE'}\n`)
+    if (!ok) failed.push(spec)
+  }
+  if (failed.length > 0) {
+    // A version cannot be republished, so the only honest remedy is a bump.
+    throw new Error(
+      `published but not downloadable: ${failed.join(', ')}. `
+      + 'A version cannot be republished; bump the version and run this again.',
+    )
+  }
+  sink('\nall packages published and verified\n')
+  return { status: 0, published }
+}
 
-  step('packing')
-  // Stale tarballs from an earlier version would be picked up by the globs below.
-  for (const directory of [pluginDir, join(pluginDir, 'assets')]) {
-    if (!existsSync(directory)) continue
-    for (const name of readdirSync(directory)) {
-      if (name.endsWith('.tgz')) rmSync(join(directory, name), { force: true })
+/**
+ * The whole release run, in the order an operator reads it.
+ *
+ * @param {readonly string[]} argv - arguments after the script path.
+ * @returns {Promise<number>} process exit status.
+ */
+export async function main(argv) {
+  const flags = readFlags(argv)
+  const npm = npmInvocation()
+  // Resolved once, before any build work: a missing token should fail in the first
+  // second, not after a full `pnpm -r build`. A dry run publishes nothing, so it
+  // needs no credential at all — the registry queries it makes are public reads.
+  const token = flags.dryRun ? undefined : publishToken()
+  const env = npmEnv(token)
+  /** @type {(line: string) => void} */
+  const sink = line => { process.stdout.write(line) }
+  /** @type {(args: string[]) => string} */
+  const query = args => npmQuery(npm, env, args)
+
+  step('checking the working tree can produce a release', sink)
+  // Run the shared preflight rather than re-listing its checks here. It covers the
+  // mistakes that have actually happened: an `AGENT_VERSION` that disagrees with
+  // the manifest (build refuses to pack), a CHANGELOG heading the release-notes
+  // extractor cannot match (the Release workflow fails *after* npm has already
+  // accepted the publish), an already-published version, and an existing tag.
+  // `--publish-only` skips it because a half-finished run is deliberately re-runnable.
+  if (!flags.publishOnly) {
+    const preflight = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'release', 'release-preflight.mjs')], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    })
+    if (preflight.status !== 0) {
+      throw new Error('preflight failed; fix the checks above before publishing')
     }
   }
-  execFileSync(process.execPath, [join(repoRoot, 'scripts', 'build', 'package-agent.mjs'), '--release'], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-  })
-  execFileSync(process.execPath, [join(repoRoot, 'scripts', 'release', 'release-plugin.mjs'), '--release'], {
-    cwd: repoRoot,
-    stdio: ['ignore', 'pipe', 'inherit'],
-  })
-}
 
-// Resolve the tarballs either way: with `--publish-only` they are the ones the
-// previous run left, and a missing file is a louder error than a silent repack.
-// The name comes from the same helper `release-plugin.mjs` packs under, so the
-// two cannot disagree about a development build's template.
-const pluginTarball = join(pluginDir, tarballName(plugin.version))
-if (!existsSync(pluginTarball)) {
-  throw new Error(`no plugin tarball at ${pluginTarball}; run without --publish-only first`)
-}
-const agentTarballs = readdirSync(join(pluginDir, 'assets')).filter(name => name.endsWith('.tgz'))
-if (agentTarballs.length !== 1) throw new Error(`expected one agent tarball, found ${agentTarballs.length}`)
-const agentTarball = join(pluginDir, 'assets', agentTarballs[0] ?? '')
+  const pluginDir = join(repoRoot, 'packages', 'local-plugin')
+  const agentDir = join(repoRoot, 'packages', 'remote-agent')
+  const plugin = readManifest(pluginDir)
+  const agent = readManifest(agentDir)
 
-const plan = [
-  { name: agent.name, version: agent.version, tarball: agentTarball, why: 'provisioned onto every remote host' },
-  { name: plugin.name, version: plugin.version, tarball: pluginTarball, why: 'the installable bundle' },
-]
-
-// A bypass-2FA token needs no code, so `--otp` is only used when one happens to
-// be supplied. This note exists because npm's own fallback is unhelpful: it opens
-// a browser tab and redacts the URL in its error output, which looks like a hang.
-const otp = oneTimePassword()
-if (otp === undefined) {
-  process.stdout.write('\nnote: publishing with the NPM_TOKEN as-is. If npm asks for a second factor,\n'
-    + 'this token lacks "Allow bypass 2FA" — regenerate it with that option rather than\n'
-    + 'trying to answer the prompt, which cannot be completed non-interactively.\n')
-}
-
-step('publishing')
-for (const item of plan) {
-  const spec = `${item.name}@${item.version}`
-  if (isPublished(spec)) {
-    process.stdout.write(`   ${spec} is already on npm, skipping (${item.why})\n`)
-    continue
+  // `--release` keeps the manifest version; a dev stamp would publish a
+  // prerelease and never match the tag.
+  if (!existsSync(join(pluginDir, 'lib', 'index.js'))) {
+    throw new Error('lib/ is missing; run `pnpm build` first')
   }
-  process.stdout.write(`   publishing ${spec} (${item.why})\n`)
-  npmInteractive(['publish', item.tarball, '--access', 'public', ...otp === undefined ? [] : ['--otp', otp]])
+
+  if (!flags.publishOnly) {
+    step('building', sink)
+    query(['--version'])
+    // The same resolver the build scripts use: `pnpm` on PATH is a `.cmd` shim on
+    // Windows, which child_process cannot start.
+    const pnpm = pnpmInvocation()
+    execFileSync(pnpm.command, [...pnpm.prefixArgs, '-r', 'build'], { cwd: repoRoot, stdio: 'inherit' })
+
+    step('packing', sink)
+    // Stale tarballs from an earlier version would be picked up by the globs below.
+    for (const directory of [pluginDir, join(pluginDir, 'assets')]) {
+      if (!existsSync(directory)) continue
+      for (const name of readdirSync(directory)) {
+        if (name.endsWith('.tgz')) rmSync(join(directory, name), { force: true })
+      }
+    }
+    execFileSync(process.execPath, [join(repoRoot, 'scripts', 'build', 'package-agent.mjs'), '--release'], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    })
+    execFileSync(process.execPath, [join(repoRoot, 'scripts', 'release', 'release-plugin.mjs'), '--release'], {
+      cwd: repoRoot,
+      stdio: ['ignore', 'pipe', 'inherit'],
+    })
+  }
+
+  // Resolve the tarballs either way: with `--publish-only` they are the ones the
+  // previous run left, and a missing file is a louder error than a silent repack.
+  // The name comes from the same helper `release-plugin.mjs` packs under, so the
+  // two cannot disagree about a development build's template.
+  const pluginTarball = join(pluginDir, tarballName(plugin.version))
+  const agentTarballs = existsSync(join(pluginDir, 'assets'))
+    ? readdirSync(join(pluginDir, 'assets')).filter(name => name.endsWith('.tgz')).map(name => join(pluginDir, 'assets', name))
+    : []
+  const plan = releasePlan({ plugin, agent }, { pluginTarball, agentTarballs })
+
+  // A bypass-2FA token needs no code, so `--otp` is only used when one happens to
+  // be supplied. This note exists because npm's own fallback is unhelpful: it opens
+  // a browser tab and redacts the URL in its error output, which looks like a hang.
+  const otp = oneTimePassword(flags, env)
+  if (otp === undefined && !flags.dryRun) {
+    sink('\nnote: publishing with the NPM_TOKEN as-is. If npm asks for a second factor,\n'
+      + 'this token lacks "Allow bypass 2FA" — regenerate it with that option rather than\n'
+      + 'trying to answer the prompt, which cannot be completed non-interactively.\n')
+  }
+
+  const { status } = await runPublish({
+    plan,
+    dryRun: flags.dryRun,
+    sink,
+    publish: async ({ spec, tarball }) => {
+      // Each package is skipped when its exact version is already on the registry,
+      // which makes a partially failed run re-runnable.
+      if (isPublished(query, spec)) {
+        sink(`   ${spec} is already on npm, skipping\n`)
+        return
+      }
+      npmInteractive(npm, env, ['publish', tarball, '--access', 'public', ...otp === undefined ? [] : ['--otp', otp]], flags.dryRun, sink)
+    },
+    verify: async spec => await tarballIsDownloadable(query, spec),
+  })
+  return status
 }
 
-if (flags.dryRun) {
-  process.stdout.write('\ndry run: nothing was published\n')
-  process.exit(0)
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2))
 }
-
-step('verifying every tarball is actually downloadable')
-const failed = []
-for (const item of plan) {
-  const spec = `${item.name}@${item.version}`
-  const ok = await tarballIsDownloadable(spec)
-  process.stdout.write(`   ${spec}: ${ok ? 'downloadable' : 'NOT DOWNLOADABLE'}\n`)
-  if (!ok) failed.push(spec)
-}
-if (failed.length > 0) {
-  // A version cannot be republished, so the only honest remedy is a bump.
-  throw new Error(
-    `published but not downloadable: ${failed.join(', ')}. `
-    + 'A version cannot be republished; bump the version and run this again.',
-  )
-}
-process.stdout.write('\nall packages published and verified\n')
