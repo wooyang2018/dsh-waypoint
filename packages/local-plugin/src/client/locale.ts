@@ -28,7 +28,7 @@ export const zh = {
   'settings.hosts': '主机',
   'settings.hostsUnit': '台',
   'settings.noHosts': '还没有远程主机。先在上方选择一台连接。',
-  'settings.confirmRemove': '删除主机「{label}」？远端文件与会话不会被删除。',
+  'settings.removeConfirm': '确认移除？',
   'settings.agentOutdated': 'Agent 较旧 · 重装后可启用文件/终端 API',
   'settings.fileRoutingBypassed':
     '远端文件路由未生效：镜像工作区的文件树会显示空的本地锚点，看起来像远端目录为空。请重新安装插件后重试。',
@@ -279,7 +279,7 @@ export const en: Record<CopyKey, string> = {
   'settings.hosts': 'Hosts',
   'settings.hostsUnit': '',
   'settings.noHosts': 'No remote hosts yet. Connect one above.',
-  'settings.confirmRemove': 'Remove host "{label}"? Remote files and sessions are not deleted.',
+  'settings.removeConfirm': 'Confirm removal?',
   'settings.agentOutdated': 'Agent is old · reinstall to enable the file/terminal APIs',
   'settings.fileRoutingBypassed':
     'Remote file routing is inactive: a mirrored workspace shows its empty local anchor, which reads as an empty remote directory. Reinstall the plugin to restore it.',

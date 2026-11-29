@@ -262,10 +262,6 @@ export interface HostCardProps {
   readonly hostActions: (host: HostView) => readonly MenuAction[]
   readonly onHostChanged: () => Promise<void>
   readonly catalogs: Map<string, import('@dsh-waypoint/protocol').ModelCatalogResult>
-  /** Host awaiting an inline delete confirmation. */
-  readonly pendingRemove: string | null
-  readonly onRemove: (host: HostView) => Promise<void>
-  readonly onDismissRemove: () => void
   readonly onClearModelSource: () => void
   /** The page's poll tick, for the retry countdown. */
   readonly now: number
@@ -280,7 +276,7 @@ export interface HostCardProps {
 export function HostCard({
   api, t, host, expanded, busy, setBusy, pendingModelSource, run, onToggle, onOpenWebUi,
   onRequestModelSource, onApplyModelSource, onSwitchAutoProvision, hostActions, onHostChanged, catalogs,
-  pendingRemove, onRemove, onDismissRemove, onClearModelSource, now,
+  onClearModelSource, now,
 }: HostCardProps): JSX.Element {
   const connected = host.phase === 'connected'
   const facts = hostSummaryFacts(t, host)
@@ -591,28 +587,6 @@ export function HostCard({
           )}
         </div>
       </section>
-      {pendingRemove === host.id && (
-        <div className="dshwp-confirm" role="alertdialog" aria-label={t('settings.remove')}>
-          <span>
-            {fill(t, 'settings.confirmRemove', { label: host.label })}
-          </span>
-          <button
-            type="button"
-            className="dshwp-button dshwp-button-small dshwp-button-danger"
-            disabled={busy !== null}
-            onClick={() => { void onRemove(host) }}
-          >
-            {t('settings.remove')}
-          </button>
-          <button
-            type="button"
-            className="dshwp-button dshwp-button-small"
-            onClick={() => { onDismissRemove() }}
-          >
-            {t('settings.cancel')}
-          </button>
-        </div>
-      )}
 
                           <WorkspaceSection
         api={api}

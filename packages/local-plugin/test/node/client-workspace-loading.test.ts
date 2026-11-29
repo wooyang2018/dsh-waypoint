@@ -80,6 +80,7 @@ async function harness(options: {
     setModelSource: async (hostId: string, source: string) => {
       actions.push(`source:${hostId}:${source}`)
     },
+    removeHost: async (hostId: string) => { actions.push(`remove:${hostId}`) },
     modelCatalog: async () => {
       catalogCalls += 1
       return options.catalog ?? { groups: [], failures: [] }
@@ -134,6 +135,14 @@ async function harness(options: {
     assert.ok(trigger !== undefined, 'the row must offer its action menu')
     await act(async () => { trigger.props.onClick({ stopPropagation() {} }) })
   }
+  /** Open the host row's own overflow menu. */
+  const openHostActions = async () => {
+    const trigger = renderer.root.findAll(node =>
+      node.props?.['aria-haspopup'] === 'menu' && typeof node.props?.onClick === 'function')[0]
+    assert.ok(trigger !== undefined, 'the host row must offer its action menu')
+    await act(async () => { trigger.props.onClick({ stopPropagation() {} }) })
+  }
+
   return {
     actions,
     calls: () => calls,
@@ -150,6 +159,7 @@ async function harness(options: {
     },
     click,
     toggleRow,
+    openHostActions,
     openWorkspaceMenu,
     /** The button carrying this visible label, for state assertions. */
     buttonByLabel: (label: string) => renderer.root.findAllByType('button')
@@ -295,6 +305,19 @@ describe('workspace rows in the real React panel', () => {
       assert.equal(test.rendered().includes('settings.workspaceDelete'), false, 'a removed row has no registration action')
       await test.click('settings.workspaceRestore')
       assert.deepEqual(test.actions, ['create:fixture-host:/srv/project'])
+    } finally { await test.dispose() }
+  })
+
+  it('confirms host removal with a second click on the same menu entry', async () => {
+    const test = await harness()
+    try {
+      await test.openHostActions()
+      await test.click('settings.remove')
+      assert.deepEqual(test.actions, [], 'the first click only arms the confirmation')
+      assert.ok(test.rendered().includes('settings.removeConfirm'), 'the entry turns into the confirmation')
+      assert.equal(test.rendered().includes('dshwp-confirm'), false, 'no second prompt appears elsewhere')
+      await test.click('settings.removeConfirm')
+      assert.deepEqual(test.actions, ['remove:fixture-host'])
     } finally { await test.dispose() }
   })
 

@@ -19,6 +19,14 @@ export interface MenuAction {
   /** Draw a divider above this entry. */
   readonly separated?: boolean
   readonly disabled?: boolean
+  /**
+   * Label to swap in on the first click, for an action that needs a second one.
+   *
+   * The second click runs it; closing the menu or pressing Escape disarms it. A
+   * destructive entry earns one wordless confirmation ("确认移除？") right where the
+   * decision was made, instead of a dialog somewhere else on the page.
+   */
+  readonly confirmLabel?: string
   readonly run: () => void
 }
 
@@ -43,6 +51,8 @@ const MARGIN = 8
 export function HostActionMenu({ label, actions }: HostActionMenuProps) {
   const [open, setOpen] = useState(false)
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null)
+  /** The entry armed for its second click, if any. */
+  const [confirmFor, setConfirmFor] = useState<string | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
 
@@ -72,6 +82,11 @@ export function HostActionMenu({ label, actions }: HostActionMenuProps) {
     if (!open) { setPosition(null); return }
     place()
   }, [open, place])
+  // Closing the menu disarms whatever was waiting for its second click: the
+  // confirmation belongs to this opening, not to the entry forever.
+  useEffect(() => {
+    if (!open) setConfirmFor(null)
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -132,25 +147,37 @@ export function HostActionMenu({ label, actions }: HostActionMenuProps) {
             ? { visibility: 'hidden' }
             : { top: `${position.top}px`, left: `${position.left}px` }}
         >
-          {actions.map(action => (
-            <button
-              key={action.id}
-              type="button"
-              role="menuitem"
-              className={[
-                'dshwp-menu-item',
-                action.danger === true ? 'dshwp-menu-item-danger' : '',
-                action.separated === true ? 'dshwp-menu-item-separated' : '',
-              ].filter(Boolean).join(' ')}
-              disabled={action.disabled === true}
-              onClick={() => {
-                setOpen(false)
-                action.run()
-              }}
-            >
-              {action.label}
-            </button>
-          ))}
+          {actions.map(action => {
+            const armed = confirmFor === action.id
+            return (
+              <button
+                key={action.id}
+                type="button"
+                role="menuitem"
+                className={[
+                  'dshwp-menu-item',
+                  action.danger === true ? 'dshwp-menu-item-danger' : '',
+                  action.separated === true ? 'dshwp-menu-item-separated' : '',
+                ].filter(Boolean).join(' ')}
+                disabled={action.disabled === true}
+                onClick={() => {
+                  // A destructive entry arms on the first click and runs on the
+                  // second, so a menu item that removes a host cannot be one stray
+                  // Enter away from doing it — and the confirmation appears where the
+                  // choice was made instead of somewhere else on the page.
+                  if (action.confirmLabel !== undefined && !armed) {
+                    setConfirmFor(action.id)
+                    return
+                  }
+                  setOpen(false)
+                  setConfirmFor(null)
+                  action.run()
+                }}
+              >
+                {armed && action.confirmLabel !== undefined ? action.confirmLabel : action.label}
+              </button>
+            )
+          })}
         </div>
       )}
     </>

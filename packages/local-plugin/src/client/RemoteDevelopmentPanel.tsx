@@ -36,8 +36,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
   const [now, setNow] = useState(() => Date.now())
   const [busy, setBusy] = useState<string | null>(null)
   const [expandedHost, setExpandedHost] = useState<string | null>(null)
-  /** Host awaiting an inline delete confirmation, or null. */
-  const [pendingRemove, setPendingRemove] = useState<string | null>(null)
   /**
    * Key-source switch the user has armed but not confirmed.
    *
@@ -255,19 +253,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
 
 
 
-  /**
-   * Ask for confirmation in the card instead of a native dialog.
-   *
-   * `window.confirm` ignores the active theme and blocks the whole window, so
-   * it reads as a foreign element next to the panel.
-   */
-  function askRemove(host: HostView): void {
-    setPendingRemove(host.id)
-    setExpandedHost(host.id)
-  }
-
   async function onRemove(host: HostView): Promise<void> {
-    setPendingRemove(null)
     await run(`remove:${host.id}`, async () => {
       await api.removeHost(host.id)
       if (expandedHost === host.id) setExpandedHost(null)
@@ -326,10 +312,13 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
       {
         id: 'remove',
         label: t('settings.remove'),
+        // Two clicks, both in this menu: the entry becomes "确认移除？" first, so
+        // removing a host is never one stray Enter away.
+        confirmLabel: t('settings.removeConfirm'),
         danger: true,
         separated: true,
         disabled: busyNow,
-        run: () => { askRemove(host) },
+        run: () => { void onRemove(host) },
       },
     )
     return actions
@@ -384,9 +373,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
               hostActions={hostActions}
               onHostChanged={refresh}
               catalogs={catalogsRef.current}
-              pendingRemove={pendingRemove}
-              onRemove={onRemove}
-              onDismissRemove={() => { setPendingRemove(null) }}
               onClearModelSource={() => { setPendingModelSource(null) }}
               now={now}
             />
