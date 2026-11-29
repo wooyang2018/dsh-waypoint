@@ -63,6 +63,14 @@ const VISIBLE_SESSION_TTL_MS = 5_000
 const NOTICE_TTL_MS = 60_000
 /** Cap on queued notices, so a failing host cannot flood the next poll. */
 const MAX_PENDING_NOTICES = 5
+/**
+ * How long the most recent sandbox-policy resolve may still answer for a spawn.
+ *
+ * Forge resolves a Session's policy and binds its Git runner in one synchronous
+ * step, so a fresh value names the Session whose commands are about to run. An
+ * older one names whoever resolved before it, which is a different Session's work.
+ */
+const LAST_RESOLVED_TTL_MS = 5_000
 const SURFACE_TYPES = new Set([
   'system/message',
   'developer/message',
@@ -246,6 +254,24 @@ interface PendingUser {
    */
   shape: string
   localSeq: number
+  /**
+   * The remote echo consumed this entry before `promptSession` answered.
+   *
+   * Both sides race: the pump is an independent async iterator, so the replayed
+   * `user/message` can arrive while the send is still awaiting its RPC. The echo
+   * path cannot return a local seq yet (`localSeq` is still -1), so it records the
+   * fact here instead of leaving the sender to conclude, from an array the entry
+   * has already left, that the user cancelled.
+   */
+  echoed?: boolean
+  /**
+   * A cancel invalidated this entry before its RPC answered.
+   *
+   * Set by `cancel()` just before it clears the queue: without it, "the entry is
+   * gone" would have to mean both "cancelled" and "echoed", and the sender could
+   * not tell a stopped prompt from a successfully forwarded one.
+   */
+  cancelled?: boolean
 }
 
 /**
@@ -531,6 +557,15 @@ interface PendingBlankSession {
   remoteSessionId?: string
   delegate?: RemoteMirrorAgent
   materializing?: Promise<RemoteMirrorAgent>
+  /**
+   * The user archived (or disposed) this draft while its first prompt was still
+   * being materialized.
+   *
+   * Set before the entry leaves `#pendingBlanks`, and read after every await in
+   * `#materializeBlankOnce`: the materialization holds this object by reference,
+   * so the marker survives the map removal that `#abandonBlank` performs.
+   */
+  abandoned?: boolean
 }
 
 interface MirrorInbox {
@@ -785,6 +820,32 @@ class RemoteMirrorAgent implements MirrorAgent {
   }
 }
 
+/**
+ * The error an abandoned draft's materialization reports.
+ *
+ * Deliberately not a `LocalError`: nobody is waiting for that prompt any more,
+ * and the lazy Agent suppresses the failure notice on this path, so the error is
+ * only a control-flow signal for `#deliver`.
+ * @returns the marker error.
+ */
+function blankAbandonedError(): Error {
+  return new Error('the draft was archived before its first prompt could be sent')
+}
+
+/**
+ * Whether a draft was abandoned while its first prompt was materializing.
+ *
+ * A function rather than an inline comparison so the type checker does not keep
+ * the answer from the previous check: the flag is written by `archiveRemoteFor`
+ * while this materialization is suspended at an `await`, which no control-flow
+ * analysis can see.
+ * @param pending - the draft being materialized.
+ * @returns whether it has been abandoned.
+ */
+function isAbandonedBlank(pending: PendingBlankSession): boolean {
+  return pending.abandoned === true
+}
+
 /** A blank local Agent that creates its remote Session on the first prompt. */
 class LazyRemoteMirrorAgent implements MirrorAgent {
   readonly id: SessionId
@@ -854,20 +915,32 @@ class LazyRemoteMirrorAgent implements MirrorAgent {
 
   send(message: unknown, target?: unknown, wakeup = false): void {
     void this.#deliver('send', message, target, wakeup).catch(error => {
-      this.#mirror.reportBlankFailure(this, error)
+      this.#reportBlank(error)
     })
   }
 
   followup(message: unknown): void {
     void this.#deliver('followup', message).catch(error => {
-      this.#mirror.reportBlankFailure(this, error)
+      this.#reportBlank(error)
     })
   }
 
   steer(message: unknown): void {
     void this.#deliver('steer', message).catch(error => {
-      this.#mirror.reportBlankFailure(this, error)
+      this.#reportBlank(error)
     })
+  }
+
+  /**
+   * Report a failed materialization, unless the draft was abandoned on purpose.
+   *
+   * The user archived the Session, so the prompt behind this call went with it;
+   * a failure toast would describe work nobody is waiting for.
+   * @param error - the materialization failure.
+   */
+  #reportBlank(error: unknown): void {
+    if (this.#pending.abandoned === true) return
+    this.#mirror.reportBlankFailure(this, error)
   }
 
   inject(): void {}
@@ -1056,6 +1129,10 @@ export class RemoteMirrorService {
       const pending = this.#pendingBlanks.get(String(agent.id))
       const hasMirror = pending !== undefined
         && (this.#runtimes.has(pending.localSessionId) || this.#registrations.has(pending.localSessionId))
+      // A disposed draft must not materialize either: the same marker the archive
+      // path sets stops an in-flight `createSession` from forwarding a prompt the
+      // user can no longer see.
+      if (pending !== undefined) pending.abandoned = true
       this.#pendingBlanks.delete(String(agent.id))
       this.#registrations.delete(String(agent.id))
       if (pending?.remoteSessionId !== undefined && !hasMirror) {
@@ -1288,14 +1365,16 @@ export class RemoteMirrorService {
   /**
    * Record that a mirrored workspace's path was served locally.
    *
-   * Called by the fs and subprocess adapters, which cannot write to the Session
-   * themselves. Reported once per path — a polling panel would otherwise append
-   * the same record on every tick — into the Session whose workspace owns the
-   * base, so the transcript showing the empty card is the one that explains it.
+   * Called by the fs adapter, which cannot write to the Session itself. Reported
+   * once per path — a polling panel would otherwise append the same record on every
+   * tick — into the Session whose workspace owns the base, so the transcript showing
+   * the empty card is the one that explains it.
    *
    * A miss that names no host cannot be attributed to a Session: an ambiguous
-   * remote path is exactly the case where no Session owns it, so there is
-   * nothing to write and the caller's own warning is the whole record.
+   * remote path is exactly the case where no Session owns it, so there is nothing to
+   * write and the caller's own warning is the whole record. The subprocess adapter
+   * is in that position for a path only a catch-all record encloses, which is why it
+   * logs instead of recording.
    *
    * @param miss - the operation, the path, the base it did not map against, and
    *   the host the caller had already pinned down, when it had one.
@@ -1530,13 +1609,56 @@ export class RemoteMirrorService {
     path: string,
     hostId: string,
   ): { hostId: string; remoteRoot: string; anchor: string } | undefined {
+    return this.#contextForPathOnHost(path, hostId, false)
+  }
+
+  /**
+   * The workspace a Session's own remote path resolves to, catch-all records included.
+   *
+   * `remoteContextForRemotePath` answers "which of this host's *real* workspaces
+   * mirrors the path" — the right question for attribution, and the wrong one for
+   * a Session that started inside an `ungrouped` record: no real workspace names
+   * that directory, yet the Session demonstrably lives there. The host comes from
+   * the Session (layer 3), and only then is that one host asked. The path never
+   * picks a host.
+   *
+   * @param sessionId - the Session the work is for.
+   * @param path - an absolute POSIX path in some host's execution world.
+   * @returns that Session's host and the workspace covering the path, when known.
+   */
+  remoteContextForSessionPath(
+    sessionId: string,
+    path: string,
+  ): { hostId: string; remoteRoot: string; anchor: string } | undefined {
+    const hostId = this.hostForRemotePathOnBehalfOf(path, sessionId)
+    if (hostId === undefined) return undefined
+    // A real workspace answers first — that is the checkout the user sees. Only
+    // when this host names none does its catch-all record answer, which is sound
+    // because the Session is known to be on this host and the path is in its world.
+    return this.#contextForPathOnHost(path, hostId, false)
+      ?? this.#contextForPathOnHost(path, hostId, true)
+  }
+
+  /**
+   * The longest workspace root on one host that covers a remote path.
+   *
+   * @param path - an absolute POSIX path in that host's execution world.
+   * @param hostId - the host whose records may answer.
+   * @param includeUngrouped - whether catch-all records may answer too.
+   * @returns the covering workspace, when one exists.
+   */
+  #contextForPathOnHost(
+    path: string,
+    hostId: string,
+    includeUngrouped: boolean,
+  ): { hostId: string; remoteRoot: string; anchor: string } | undefined {
     if (!path.startsWith('/')) return undefined
-    // Within one host the most specific real root wins. Ungrouped records are
-    // excluded outright: they name no checkout, and their roots enclose others.
     let best: { hostId: string; remoteRoot: string; anchor: string } | undefined
     for (const record of Object.values(this.#state.workspaces)) {
-      if (record.hostId !== hostId || this.#workspaceRemoved(record) || !this.#isRealWorkspace(record)) continue
-      const remoteRoot = record.remoteRoot as string
+      if (record.hostId !== hostId || this.#workspaceRemoved(record)) continue
+      if (!includeUngrouped && !this.#isRealWorkspace(record)) continue
+      if (record.remoteRoot === undefined) continue
+      const remoteRoot = record.remoteRoot
       const root = remoteRoot.endsWith('/') ? remoteRoot : `${remoteRoot}/`
       if (path !== remoteRoot && !path.startsWith(root)) continue
       if (best !== undefined && remoteRoot.length <= best.remoteRoot.length) continue
@@ -1562,26 +1684,50 @@ export class RemoteMirrorService {
    * @returns the owning host id, or undefined when no host or more than one does.
    */
   resolveHostForRemotePath(path: string): string | undefined {
-    if (!path.startsWith('/')) return undefined
+    const claimants = this.#realClaimants(path)
+    return claimants.length === 1 ? claimants[0] : undefined
+  }
+
+  /**
+   * The hosts whose *real* workspaces claim a remote path.
+   *
+   * This is layers 1–2 of the routing rule and its single source: the resolver
+   * above refuses when it answers more than one, and the adapters use the same
+   * answer to tell a genuine tie from a path no real workspace names.
+   *
+   * @param path - an absolute POSIX path in some host's execution world.
+   * @returns one entry per claiming host, after the exact-then-longest match.
+   */
+  remotePathClaimants(path: string): string[] {
+    return this.#realClaimants(path)
+  }
+
+  /**
+   * The claiming hosts for a remote path, before any Session is consulted.
+   *
+   * @param path - an absolute POSIX path in some host's execution world.
+   * @returns the distinct claiming hosts, in no particular order.
+   */
+  #realClaimants(path: string): string[] {
+    if (!path.startsWith('/')) return []
     const real = Object.values(this.#state.workspaces)
       .filter(record => !this.#workspaceRemoved(record) && this.#isRealWorkspace(record))
     // An exact root names one workspace outright; prefer it over any root that
     // merely encloses the path.
     const exact = real.filter(record => record.remoteRoot === path)
-    if (exact.length > 0) {
-      const hosts = new Set(exact.map(record => record.hostId))
-      return hosts.size === 1 ? [...hosts][0] : undefined
-    }
-    const enclosing = real.filter(record => {
+    const candidates = exact.length > 0 ? exact : this.#longestEnclosing(real, path)
+    return [...new Set(candidates.map(record => record.hostId))]
+  }
+
+  /** The records sharing the longest root that encloses a path. */
+  #longestEnclosing(records: readonly WorkspaceRecord[], path: string): WorkspaceRecord[] {
+    const enclosing = records.filter(record => {
       const root = (record.remoteRoot as string).endsWith('/') ? record.remoteRoot as string : `${record.remoteRoot}/`
       return path.startsWith(root)
     })
-    if (enclosing.length === 0) return undefined
+    if (enclosing.length === 0) return []
     const longest = Math.max(...enclosing.map(record => (record.remoteRoot as string).length))
-    const hosts = new Set(
-      enclosing.filter(record => (record.remoteRoot as string).length === longest).map(record => record.hostId),
-    )
-    return hosts.size === 1 ? [...hosts][0] : undefined
+    return enclosing.filter(record => (record.remoteRoot as string).length === longest)
   }
 
   /**
@@ -1620,21 +1766,30 @@ export class RemoteMirrorService {
     const context = this.remoteFileContext(anchor)
     if (context === undefined) return
     this.#sessionHosts.set(sessionId, context.hostId)
-    this.#lastResolvedSession = sessionId
+    this.#lastResolved = { sessionId, at: Date.now() }
   }
 
   /**
-   * The Session whose sandbox policy was resolved most recently.
+   * The Session whose sandbox policy was resolved recently enough to mean this work.
    *
-   * Used only to break a tie between hosts that serve the same exact directory,
-   * where the path carries no information left to read. Forge resolves a
-   * Session's policy and binds its Git runner in one synchronous step, so the
-   * most recent asker is the Session whose commands are about to run.
+   * Used only where the path cannot decide on its own: to break a tie between hosts
+   * that serve the same exact directory, and to confirm a Session's own host covers
+   * a path only a catch-all record encloses. Forge resolves a Session's policy and
+   * binds its Git runner in one synchronous step, so the most recent asker is the
+   * Session whose commands are about to run.
    *
-   * @returns the Session id, or undefined when no mirrored Session has resolved one.
+   * The value expires because that ordering is the whole argument: another
+   * Session's policy resolve a minute ago says nothing about who is spawning now,
+   * and using it would let one Session's catch-all root attribute another Session's
+   * command.
+   *
+   * @param now - clock override for tests and diagnostics.
+   * @returns the Session id, or undefined when none resolved one recently enough.
    */
-  lastResolvedSession(): string | undefined {
-    return this.#lastResolvedSession
+  lastResolvedSession(now = Date.now()): string | undefined {
+    const last = this.#lastResolved
+    if (last === undefined) return undefined
+    return now - last.at > LAST_RESOLVED_TTL_MS ? undefined : last.sessionId
   }
 
   /**
@@ -1651,41 +1806,32 @@ export class RemoteMirrorService {
   /**
    * The host to attribute a remote path to, for work done on a Session's behalf.
    *
-   * Prefers the Session's own workspace, because that is knowledge rather than
-   * inference: two hosts may serve the same directory, and only the Session
-   * knows which one it is looking at. The Session's own record decides — a path
-   * inside its workspace belongs to that host regardless of what another host
-   * happens to have at the same absolute path.
+   * Three layers, in the order `docs/mirror-host-resolution.md` fixes:
    *
-   * Narrows by path only when the Session is unknown, which is sound whenever
-   * exactly one host serves it.
+   * 1. One real workspace claims the path — exact root first, then the longest
+   *    enclosing one. That answer wins outright; a Session on another host that
+   *    merely encloses the path must not overrule it, which is what made Git and
+   *    file reads disagree about the same directory.
+   * 2. Two real workspaces tie on the winning root. Only the Session can settle
+   *    that, and only by naming one of the claimants — a Session on a third host
+   *    proves nothing about a tie it is not part of.
+   * 3. No real workspace claims it. The Session's own host still answers when it
+   *    mirrors the path through any record, `ungrouped` included: that record
+   *    never names a checkout, but the host here is an input, not an inference.
    *
    * @param path - an absolute POSIX path in some host's execution world.
    * @param sessionId - the Session the work is for, when known.
    * @returns the host id, or undefined when it cannot be established.
    */
   hostForRemotePathOnBehalfOf(path: string, sessionId?: string): string | undefined {
-    if (sessionId !== undefined) {
-      const own = this.hostIdForSession(sessionId)
-      if (own !== undefined && this.#hostServes(own, path)) return own
+    const claimants = this.#realClaimants(path)
+    if (claimants.length === 1) return claimants[0]
+    const own = sessionId === undefined ? undefined : this.hostIdForSession(sessionId)
+    if (claimants.length > 1) {
+      return own !== undefined && claimants.includes(own) ? own : undefined
     }
-    return this.resolveHostForRemotePath(path)
-  }
-
-  /**
-   * Whether one host has a real workspace that covers a remote path.
-   *
-   * A path-only question, asked of a host already named — never a way to pick a
-   * host. Kept separate from `remoteContextForRemotePath` because this answer is
-   * a yes/no and must not construct workspace roots for a host that turns out to
-   * be the wrong one.
-   *
-   * @param hostId - the host to ask about.
-   * @param path - an absolute POSIX path in that host's execution world.
-   * @returns whether that host's workspace covers the path.
-   */
-  #hostServes(hostId: string, path: string): boolean {
-    return this.remoteContextForRemotePath(path, hostId) !== undefined
+    if (own !== undefined && this.#contextForPathOnHost(path, own, true) !== undefined) return own
+    return undefined
   }
 
   /**
@@ -1709,8 +1855,13 @@ export class RemoteMirrorService {
   /** Session id to host, learned from each mirror Session's anchor. */
   readonly #sessionHosts = new Map<string, string>()
 
-  /** The Session whose sandbox policy was resolved most recently. */
-  #lastResolvedSession: string | undefined
+  /**
+   * The Session whose sandbox policy was resolved most recently, and when.
+   *
+   * A pair rather than a bare id because the value is only meaningful while it is
+   * fresh — see {@link lastResolvedSession}.
+   */
+  #lastResolved: { readonly sessionId: string; readonly at: number } | undefined
 
   /**
    * The Session the client last reported visible, so a switch can be told apart
@@ -2351,7 +2502,15 @@ export class RemoteMirrorService {
         )
       }
       if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
-      if (!runtime.pendingUsers.includes(pending)) throw new Error('prompt was cancelled')
+      // Three outcomes, not one. The echo may have consumed this entry while the
+      // send was awaiting its RPC; that is a success whose node is already in the
+      // log, so nothing is appended here. A cancel sets its own marker before it
+      // clears the queue, which is what tells a stopped prompt from a forwarded
+      // one — membership alone cannot, because the echo removes the entry too.
+      if (pending.echoed === true) return
+      if (pending.cancelled === true || !runtime.pendingUsers.includes(pending)) {
+        throw new Error('prompt was cancelled')
+      }
       const before = (runtime.session as unknown as { seq: number }).seq
       try {
         runtime.session.append('user/message', messageData(message) as never, { surfaceOp: 'append' } as never)
@@ -2697,6 +2856,9 @@ export class RemoteMirrorService {
       // Drop the optimistic entries the cancel just invalidated. They are the
       // prompts the remote may or may not have accepted; keeping them would let
       // one of them pair with the next message another client sends.
+      // Marked before the array is cleared: the sender needs to know its own
+      // entry was cancelled rather than consumed by a remote echo.
+      for (const pending of runtime.pendingUsers) pending.cancelled = true
       runtime.pendingUsers.length = 0
       // Stop locally first: the user pressed Stop, so the UI must show a turn
       // that ended. If the remote had already accepted the prompt, its
@@ -2937,7 +3099,22 @@ export class RemoteMirrorService {
     }
   }
 
+  /** Archive a remote Session that only an abandoned draft ever created. */
+  async #archiveAbandonedBlank(pending: PendingBlankSession): Promise<void> {
+    const remoteSessionId = pending.remoteSessionId
+    if (remoteSessionId === undefined || remoteSessionId === '') return
+    // A mounted mirror is torn down first by the caller, so reaching here with a
+    // live runtime would mean archiving a Session the projection still reads.
+    if (this.#runtimes.has(pending.localSessionId) || this.#registrations.has(pending.localSessionId)) return
+    await this.#archiveRemoteSession(pending.hostId, remoteSessionId)
+  }
+
   async #materializeBlankOnce(pending: PendingBlankSession): Promise<RemoteMirrorAgent> {
+    // The draft can be archived (or disposed) during any await below, and the
+    // entry that carried it is gone from `#pendingBlanks` once that happens. The
+    // marker travels on this object, so each step re-checks it rather than
+    // trusting the map.
+    if (isAbandonedBlank(pending)) throw blankAbandonedError()
     const host = this.#hosts.list().find(item => item.id === pending.hostId && item.phase === 'connected')
     if (host === undefined) throw new Error('remote host is not connected')
     const requestedPreset = this.#agentPresetFor(pending.session)
@@ -2950,6 +3127,13 @@ export class RemoteMirrorService {
         throw new Error(`remote agent selected preset ${created.agentPreset ?? 'unknown'}, expected ${requestedPreset}`)
       }
       pending.remoteSessionId = created.sessionId
+    }
+    if (isAbandonedBlank(pending)) {
+      // The Session exists now but its first prompt will never be sent: the
+      // protocol has no route to delete it, so it is archived instead of left
+      // live and invisible.
+      await this.#archiveAbandonedBlank(pending)
+      throw blankAbandonedError()
     }
     const remoteSessionId = pending.remoteSessionId
     const ref = key(pending.hostId, remoteSessionId)
@@ -2977,7 +3161,7 @@ export class RemoteMirrorService {
       record = await this.#ensureMirror(host, summary, {
         workspace: pending.workspace,
         anchor: pending.anchor,
-      })
+      }, undefined, pending.agent.inbox)
       if (record === undefined) throw new Error('could not create the remote mirror')
     } catch (error) {
       if (!this.#runtimes.has(pending.localSessionId) && !this.#registrations.has(pending.localSessionId)) {
@@ -2992,13 +3176,17 @@ export class RemoteMirrorService {
     }
     const runtime = this.#runtimes.get(record.localSessionId)
     if (runtime === undefined) throw new Error('remote mirror Agent is unavailable')
+    if (isAbandonedBlank(pending)) {
+      // The archive landed while the mirror was mounting. Tear the runtime down
+      // instead of handing the caller an Agent that would forward into a Session
+      // the sidebar cannot show.
+      this.#stopRuntime(pending.localSessionId)
+      await this.#archiveAbandonedBlank(pending)
+      throw blankAbandonedError()
+    }
     this.#pendingBlanks.delete(pending.localSessionId)
-    // A draft's queue belongs to the Agent the Host has registered for it — the
-    // lazy façade — while the `turn/end` flush reads the *runtime's* Agent, which
-    // only exists from here on. Anything queued (or edited) before the first
-    // prompt therefore has to move with the Session, or the flush would look at an
-    // empty queue and the message the user left would never be sent.
-    migrateMirrorInbox(pending.agent.inbox, runtime.agent.inbox)
+    // The draft's queue was moved onto this runtime by `#mountRuntime`, before
+    // `#runtimes.set` exposed it — see the comment there for why the order matters.
     // The draft may have been renamed before the remote Session existed, which
     // the interposer correctly wrote locally. The remote Session exists now and
     // the first prompt is about to be forwarded, so this is the one moment the
@@ -3847,6 +4035,15 @@ export class RemoteMirrorService {
   async archiveRemoteFor(localSessionId: string): Promise<string | undefined> {
     const target = this.mirrorFor(localSessionId)
     if (target === undefined) return undefined
+    // Mark the draft before either branch runs. A first prompt may be
+    // materializing right now — `createSession` in flight, or the mirror
+    // mounting — and that work must stop instead of forwarding into a Session the
+    // user has already archived. The marker lives on the pending object the
+    // materialization holds, so it is still readable after the map entry drops;
+    // reading `remoteSessionId` alone cannot tell this window apart from an
+    // ordinary materialized mirror.
+    const drafting = this.#pendingBlanks.get(localSessionId)
+    if (drafting !== undefined) drafting.abandoned = true
     if (target.remoteSessionId === '') {
       // A blank mirror has no remote Session yet. Drop the pending entry so the
       // first prompt cannot materialize one after the user archived it.
@@ -4302,6 +4499,15 @@ export class RemoteMirrorService {
    * @param reason - operator-facing sentence for why it closed.
    */
   #expireQuestion(hostId: string, questionId: string, reason: string): void {
+    // A question that is still queued never got a card: the mirror was not mounted,
+    // or no client was watching. Drop it so a later flush does not dispatch one the
+    // remote can no longer receive an answer for.
+    for (const [pendingKey, queued] of this.#pendingQuestions) {
+      const remaining = queued.filter(request => request.id !== questionId)
+      if (remaining.length === queued.length) continue
+      if (remaining.length === 0) this.#pendingQuestions.delete(pendingKey)
+      else this.#pendingQuestions.set(pendingKey, remaining)
+    }
     const wait = this.#questionWaits.get(questionId)
     if (wait === undefined) return
     this.#questionWaits.delete(questionId)
@@ -4359,11 +4565,20 @@ export class RemoteMirrorService {
     remote: RemoteSessionSummary,
     target: MirrorTarget,
     parentLocalId?: string,
+    /**
+     * Queue to move onto the runtime before it becomes discoverable, if any.
+     *
+     * A draft's queue lives on the lazy Agent the Host registered for it, while
+     * the `turn/end` flush reads the runtime's Agent and `session-queue.ts` routes
+     * a mutation through `runtimeForLocalSession`. Moving the items must therefore
+     * happen before the runtime is exposed, not after this method returns.
+     */
+    migrateFrom?: MirrorInbox,
   ): Promise<MirrorRecord | undefined> {
     return singleFlight(
       this.#mirrorsInFlight,
       key(host.id, remote.sessionId),
-      () => this.#ensureMirrorOnce(host, remote, target, parentLocalId),
+      () => this.#ensureMirrorOnce(host, remote, target, parentLocalId, migrateFrom),
     )
   }
 
@@ -4372,6 +4587,7 @@ export class RemoteMirrorService {
     remote: RemoteSessionSummary,
     target: MirrorTarget,
     parentLocalId: string | undefined,
+    migrateFrom?: MirrorInbox,
   ): Promise<MirrorRecord | undefined> {
     if (this.#anchorRemoved(host.id, target.anchor)) return undefined
     const ref = key(host.id, remote.sessionId)
@@ -4430,9 +4646,18 @@ export class RemoteMirrorService {
     // replacement chain. A compaction checkpoint whose span this window still
     // holds is the exception `toSeedEvent` places; one whose span it lost becomes
     // an invisible append, so it is dropped here.
-    const filtered = seedEvents.filter(event =>
-      !isMirrorNoise(event)
-      && !(isCompactionCheckpoint(event) && localSpan(event, new Map(seedEvents.map((e, i) => [e.seq, i]))) === undefined))
+    // Build the table the seed will actually have *before* judging whether a
+    // checkpoint fits. `toSeedEvent` places a checkpoint over this table's local
+    // span; judging it against the unfiltered window kept the checkpoints whose
+    // range survived only as noise (`agent/inbox/spliced`, injected context, the
+    // compaction lock) or as a remote header. Those then degraded to `append`,
+    // which is not a replacement, so the summary rendered as an ordinary user
+    // bubble instead of the command's card.
+    const seedable = seedEvents.filter(event =>
+      !isMirrorNoise(event) && event.type !== 'request/header')
+    const seedMap = new Map(seedable.map((event, index) => [event.seq, index]))
+    const filtered = seedable.filter(event =>
+      !(isCompactionCheckpoint(event) && localSpan(event, seedMap) === undefined))
     // Whether the remote agent can ask a *timed* question decides whether the
     // local `userQuestions` projection can ever track this Session at all: that
     // fold ignores every `tool/call` until a `request/header` declares an
@@ -4444,13 +4669,13 @@ export class RemoteMirrorService {
     // no local model runs these. So the mirror writes its own anchor instead, and
     // the anchor carries that single tool and nothing else.
     const timedQuestions = declaresTimedQuestions(seedEvents)
-    // The remote's own headers are dropped from the seed either way. They
-    // describe the remote model's tool list, and replaying one would make the
-    // local Session claim tools it cannot call — the same reason `toWireEvent`
-    // strips `developer/message` tool-change blocks. When the remote is timed,
-    // the local anchor replaces them; when it is not, the mirror simply has no
-    // header, which is the pre-existing behaviour.
-    const withoutRemoteHeaders = filtered.filter(event => event.type !== 'request/header')
+    // The remote's own headers were dropped by the filter above, so this window is
+    // header-free by construction. They describe the remote model's tool list, and
+    // replaying one would make the local Session claim tools it cannot call — the
+    // same reason `toWireEvent` strips `developer/message` tool-change blocks. When
+    // the remote is timed, the local anchor replaces them; when it is not, the
+    // mirror simply has no header, which is the pre-existing behaviour.
+    const withoutRemoteHeaders = filtered
     const questionAnchor = timedQuestions ? localQuestionHeader(withoutRemoteHeaders) : undefined
     // A subagent address is authorized by the descriptor in the child log. A
     // window that lost it (over-cap child, or a trim that cut the prefix)
@@ -4503,7 +4728,7 @@ export class RemoteMirrorService {
       const record = existing as MirrorRecord
       await this.#attach(target.workspace, reuse.id)
       if (this.#anchorRemoved(host.id, anchor) || this.#disposed) return undefined
-      await this.#mountRuntime(record, reuse, snapshot, remoteToLocalSeq, latestTurn, false)
+      await this.#mountRuntime(record, reuse, snapshot, remoteToLocalSeq, latestTurn, false, undefined, migrateFrom)
       const runtime = this.#runtimes.get(record.localSessionId)
       if (runtime === undefined || runtime.stopped) return undefined
       // Re-add must replay the suffix produced while this workspace was removed,
@@ -4577,7 +4802,7 @@ export class RemoteMirrorService {
       await this.#save()
       return undefined
     }
-    await this.#mountRuntime(record, session, snapshot, remoteToLocalSeq, latestTurn, remote.live, seededChanges)
+    await this.#mountRuntime(record, session, snapshot, remoteToLocalSeq, latestTurn, remote.live, seededChanges, migrateFrom)
     // A seed announced these turns without passing through the projection, so
     // their summaries were never fetched. Doing it here keeps the card readable
     // the moment a client can see the event, which is what the other two paths
@@ -4669,6 +4894,7 @@ export class RemoteMirrorService {
     latestTurn: number,
     live: boolean,
     seededChanges: ReadonlyMap<number, number> = new Map(),
+    migrateFrom?: MirrorInbox,
   ): Promise<void> {
     // Reconcile the persisted mapping against the local log before anything
     // replays. `lastSeq` is written with `#save()`, while the events are
@@ -4734,6 +4960,14 @@ export class RemoteMirrorService {
         throw retryError
       }
     }
+    // A draft's queue belongs to the Agent the Host has registered for it — the
+    // lazy façade — while the `turn/end` flush reads the *runtime's* Agent. Move
+    // the items before the runtime is discoverable: `runtimeForLocalSession` is
+    // what `session-queue.ts` consults, so answering with a runtime whose queue is
+    // still empty routes a delete to an inbox that does not hold the item, and the
+    // migration that follows would put the deleted message back in time for the
+    // flush to send it.
+    if (migrateFrom !== undefined) migrateMirrorInbox(migrateFrom, agent.inbox)
     this.#runtimes.set(record.localSessionId, runtime)
     this.#registrations.set(record.localSessionId, async () => { detach(); await agent.scope.dispose() })
     this.#flushPendingApprovals(record)
@@ -6009,6 +6243,11 @@ function appendRemoteEvent(
       if (index >= 0) {
         const [pending] = runtime.pendingUsers.splice(index, 1)
         if (pending !== undefined && pending.localSeq >= 0) return pending.localSeq
+        // The echo won the race. There is no local seq to reuse yet, so the event
+        // is appended below as the only local node; record that it happened so
+        // `#sendPrompt` recognises its own success once its RPC answers, instead
+        // of concluding from an emptied array that the user cancelled.
+        if (pending !== undefined) pending.echoed = true
       }
     }
   }

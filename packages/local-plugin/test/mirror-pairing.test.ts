@@ -303,4 +303,68 @@ describe('pairing a replayed prompt with its optimistic bubble', () => {
       )
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
+
+  it('treats an echo that arrives before the send is acknowledged as success', async () => {
+    // The pump and the send race: the replayed `user/message` can land while
+    // `promptSession` is still in flight. That is this prompt succeeding, and the
+    // log already holds its node — reporting it as cancelled told the user a
+    // message failed while the remote was running it.
+    const log: RawEvent[] = [start(0, 1), end(1, 1)]
+    const test = await mounted(log)
+    try {
+      const hosts = test.hosts as unknown as {
+        promptSession: (...args: unknown[]) => Promise<{ accepted: boolean }>
+      }
+      const relay = hosts.promptSession.bind(hosts)
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      hosts.promptSession = async (...args) => { await gate; return relay(...args) }
+
+      test.agent.send({ role: 'user', content: [{ type: 'text', text: 'hello' }] })
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      assert.equal(test.prompts.length, 0, 'the send is held inside its RPC')
+
+      // The remote accepted it and appended its own copy before answering.
+      log.push(start(2, 2), echo(3, [{ type: 'text', text: 'hello' }]), end(4, 2))
+      await replay(test, log)
+      assert.equal(userMessages(test.local).length, 1, 'the echo is the only local node')
+
+      release()
+      await settle()
+
+      assert.equal(test.prompts.length, 1, 'the prompt did reach the remote')
+      assert.equal(userMessages(test.local).length, 1, 'and the transcript still holds one node')
+      assert.deepEqual(test.service.takeNotices(), [],
+        'a forwarded prompt must not be reported as a failure')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('still fails a prompt the user cancelled while its send was in flight', async () => {
+    // The counterpart of the case above: "the entry left the queue" must keep
+    // meaning "cancelled" when the user pressed Stop.
+    const log: RawEvent[] = [start(0, 1), end(1, 1)]
+    const test = await mounted(log)
+    try {
+      const hosts = test.hosts as unknown as {
+        promptSession: (...args: unknown[]) => Promise<{ accepted: boolean }>
+      }
+      const relay = hosts.promptSession.bind(hosts)
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      hosts.promptSession = async (...args) => { await gate; return relay(...args) }
+
+      test.agent.send({ role: 'user', content: [{ type: 'text', text: 'stop me' }] })
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      test.agent.cancel()
+      await new Promise(resolve => { setTimeout(resolve, 20) })
+      assert.equal(test.cancelled.length, 1, 'the cancel reached the remote')
+
+      release()
+      await settle()
+
+      const notices = test.service.takeNotices()
+      assert.equal(notices.length, 1, 'a cancelled prompt is still reported as a failure')
+      assert.equal(notices[0]?.kind, 'mirrorPromptFailed')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
 })
