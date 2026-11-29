@@ -38,6 +38,9 @@
 export interface FakeQueueContentPart {
   readonly type: string
   readonly text?: string
+  /** An image part carries its bytes and media type; the mirror refuses it at the wire. */
+  readonly data?: string
+  readonly mediaType?: string
 }
 
 /** One message waiting in an Agent inbox, as the queue projection names it. */

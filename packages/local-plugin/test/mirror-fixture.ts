@@ -730,7 +730,7 @@ export function harness() {
       const advanced = await this.service.advance(remoteSessionId)
       if (!advanced) throw new Error(`session ${remoteSessionId} is not mirrored or has no runtime`)
     },
-    async state(): Promise<{ sessions: Record<string, { remoteSessionId: string; localSessionId: string; parentSessionId?: string }> }> {
+    async state(): Promise<{ sessions: Record<string, { remoteSessionId: string; localSessionId: string; parentSessionId?: string; anchor: string }> }> {
       return JSON.parse(await readFile(join(stateDir, 'mirrors.json'), 'utf8'))
     },
   }

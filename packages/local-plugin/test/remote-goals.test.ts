@@ -113,7 +113,7 @@ describe('mirrored Session goals', () => {
     try {
       await assert.rejects(
         () => f.services.goals.create({ id: f.localSessionId }, { objective: 'do X' }),
-        (error: unknown) => {
+        (error: unknown): true => {
           assert.equal((error as { code?: string }).code, 'mirror/unsupported')
           assert.match((error as Error).message, /predates this route/)
           return true

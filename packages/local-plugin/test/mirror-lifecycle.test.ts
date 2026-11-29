@@ -94,7 +94,7 @@ describe('mirror Agent integration', () => {
     const gate = deferred()
     const disposing = deferred()
     try {
-      test.liveAgents.get(child.sessionId).ctx.effect(() => async () => { disposing.resolve(); await gate.promise })
+      test.liveAgents.get(child.sessionId)!.ctx.effect(() => async () => { disposing.resolve(); await gate.promise })
       test.setRemote([parent])
       const job = test.service.sync()
       await new Promise<void>((resolve, reject) => {

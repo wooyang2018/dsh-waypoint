@@ -186,7 +186,7 @@ describe('host store', () => {
 
   it('does not expose the token in a view', async () => {
     const { toHostView, idleRuntime } = await import('../src/hosts/types.ts')
-    const view = toHostView(record, idleRuntime())
+    const view = toHostView(record, idleRuntime(), 'proxy')
     assert.equal('token' in view, false)
     assert.equal(view.hasToken, true)
     assert.equal(view.dshUpdate, null)

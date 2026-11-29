@@ -8,6 +8,7 @@ import {
   MIRRORED_NAMESPACE_POLICY,
   MIRRORED_REFUSALS,
   REPLAYED_PROJECTIONS,
+  type LiveRemoteDescriptor,
   declaredNamespaces,
   adaptedNamespaces,
   mirrorRefusal,
@@ -32,7 +33,7 @@ describe('mirrored namespace policy', () => {
     // The criterion is the design's own: a descriptor whose receiver is an Agent.
     // That is the surface a mirrored Session reaches through its façade, so that is
     // the surface a new release must not be able to grow silently.
-    const live = HOST_REMOTE_NAMESPACES.flatMap(entry =>
+    const live: LiveRemoteDescriptor[] = HOST_REMOTE_NAMESPACES.flatMap(entry =>
       entry.methods.map(method => ({
         namespace: entry.namespace,
         method,

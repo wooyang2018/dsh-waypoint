@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
+import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
+
 import { installRemoteSubprocess } from '../src/remote/subprocess.ts'
 
 const MIRROR_ANCHOR = '/home/dev/.dsh/waypoint/anchors/abc'
@@ -70,7 +72,7 @@ function fakeSubprocess() {
   const service = {
     calls,
     resolveExecutable: async (command: string) => `/usr/bin/${command}`,
-    spawn(spec: any) {
+    spawn(spec: any): SubprocessHandle {
       calls.push({ kind: 'local', cwd: spec.cwd, argv: spec.argv })
       return {
         stdin: undefined, stdout: undefined, stderr: undefined, control: undefined,

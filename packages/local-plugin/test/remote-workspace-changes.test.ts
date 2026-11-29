@@ -26,7 +26,7 @@ function summary() {
 
 function fakeMirrors(known = true) {
   return {
-    changesEvent(sessionId: string, seq: number) {
+    changesEvent(_sessionId: string, seq: number) {
       if (!known || seq !== LOCAL_SEQ) return undefined
       return { hostId: 'host-1', remoteSessionId: 'remote-1', turn: TURN }
     },

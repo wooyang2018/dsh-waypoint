@@ -36,7 +36,7 @@ interface GoalCall {
 /** The goal service double. */
 export interface FakeGoalService {
   calls: GoalCall[]
-  create(agent: unknown, request: { objective: string; maxGoalRounds?: number }): unknown
+  create(agent: unknown, request: { objective: string; maxGoalRounds?: number }): Promise<unknown>
   remoteExportCreate(agent: unknown, request: { objective: string; maxGoalRounds?: number }): unknown
   get(agent: unknown): unknown
   edit(agent: unknown, ref: unknown, request: { objective?: string; maxGoalRounds?: number }): unknown
@@ -172,7 +172,7 @@ export async function mirroredNamespaceFixture(
   const goalCalls: GoalCall[] = []
   const goals: FakeGoalService = {
     calls: goalCalls,
-    create: (_agent, request) => { goalCalls.push({ op: 'create', request: { op: 'create', ...request } }); return LOCAL_GOAL },
+    create: async (_agent, request) => { goalCalls.push({ op: 'create', request: { op: 'create', ...request } }); return LOCAL_GOAL },
     remoteExportCreate: (_agent, request) => {
       goalCalls.push({ op: 'remoteExportCreate', request: { op: 'create', ...request } })
       return { ref: { id: LOCAL_GOAL.id, revision: LOCAL_GOAL.revision } }
