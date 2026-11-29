@@ -612,6 +612,13 @@ function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res:
   // the end that says what that replay covered. Taking it once is what keeps the
   // two from disagreeing — a second call could see a question registered in
   // between and report a card the receiver was never sent.
+  //
+  // Nothing can register in between, and that is what makes the frame safe to
+  // reconcile against: everything from `ready` to the last write below is
+  // synchronous, so a registration from another context can only run once this
+  // function has returned — after the `snapshot`. A question minted after this line
+  // is therefore delivered by the subscription as a *live* frame that arrives behind
+  // the snapshot, never one the receiver reconciles against and then has closed.
   const pending = service.questionRequests()
   write('ready', { type: 'ready' })
   for (const request of pending) write('request', { type: 'request', request })
