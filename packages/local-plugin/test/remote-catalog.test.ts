@@ -14,7 +14,7 @@ import { describe, it } from 'node:test'
 
 import { installRemoteCatalog } from '../src/remote/catalog.ts'
 import { LocalError } from '../src/errors.ts'
-import { resolveConfig, type ResolvedConfig } from '../src/config.ts'
+import { resolveConfig, type Config } from '../src/config.ts'
 
 /** One host's capabilities and canned catalog answers. */
 interface FakeHost {
@@ -37,7 +37,7 @@ const LOCAL_DIRECTORY = [{ name: 'local-only', description: 'This host\'s own co
  * counters are what prove a delegation actually reached the stock method.
  */
 function harness(options: {
-  readonly config?: Partial<ResolvedConfig>
+  readonly config?: Partial<Config>
   readonly capability?: boolean
   readonly mirror?: 'live' | 'draft' | 'none'
   readonly remoteSession?: string
@@ -69,7 +69,7 @@ function harness(options: {
       localListCalls.push(agent)
       return LOCAL_DIRECTORY
     },
-    execute(_agent: unknown, line: string) {
+    execute(_agent: unknown, line: string, _attachments: readonly unknown[], _signal: AbortSignal) {
       localExecuteCalls.push(line)
       return Promise.resolve({ commandId: 'local', result: { kind: 'success' as const } })
     },

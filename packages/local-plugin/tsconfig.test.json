@@ -28,8 +28,6 @@
     "test/mirror-subagents.test.ts",
     "test/model-catalog-merge.test.ts",
     "test/namespace-policy.test.ts",
-    "test/remote-agent-adapters.test.ts",
-    "test/remote-catalog.test.ts",
     "test/remote-file-references.test.ts",
     "test/remote-goals.test.ts",
     "test/remote-path.test.ts",
@@ -37,7 +35,6 @@
     "test/remote-subprocess.test.ts",
     "test/remote-workspace-changes.test.ts",
     "test/selection-fallback.test.ts",
-    "test/session-archive.test.ts",
     "test/workspace-delete-copy.test.ts",
     "test/workspace-removal.test.ts"
   ]

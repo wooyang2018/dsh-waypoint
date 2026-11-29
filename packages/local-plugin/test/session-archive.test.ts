@@ -261,7 +261,7 @@ describe('mirrored Session archive round trip', () => {
         cursor: 1,
         live: false,
         truncated: false,
-        events: [{ seq: 0, type: 'turn/start', data: { turn: 1 } }],
+        events: [{ seq: 0, type: 'turn/start', time: 0, data: { turn: 1 } }],
       })
       f.setCatalog([summary('remote-broken'), summary('remote-healthy')])
       f.snapshots.set('remote-broken', snapshotFor('remote-broken'))

@@ -17,11 +17,21 @@ const anchor = join(tmpdir(), 'dsh-waypoint-anchor')
 describe('remote workspace files over the agent', () => {
   it('routes read/stat/list/bytes/watch through the agent when capabilities exist', async () => {
     const service = {
-      read: async () => { throw new Error('local read') },
-      readBytes: async () => { throw new Error('local bytes') },
-      stat: async () => { throw new Error('local stat') },
-      list: async () => { throw new Error('local list') },
-      changes: async function* () { yield { kind: 'ready' as const } },
+      read: async (
+        _scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal,
+      ): Promise<{ absolutePath: string }> => { throw new Error('local read') },
+      readBytes: async (
+        _scope: unknown, _path: string, _options?: unknown, _signal?: AbortSignal,
+      ): Promise<{ data: Buffer }> => { throw new Error('local bytes') },
+      stat: async (
+        _scope: unknown, _path: string, _signal?: AbortSignal,
+      ): Promise<{ absolutePath: string }> => { throw new Error('local stat') },
+      list: async (
+        _scope: unknown, _path: string, _signal?: AbortSignal,
+      ): Promise<{ path: string }> => { throw new Error('local list') },
+      changes: async function* (_scope: unknown, _path: string, _signal?: AbortSignal) {
+        yield { kind: 'ready' as const }
+      },
     }
     const calls: string[] = []
     const client = {
@@ -96,7 +106,12 @@ describe('remote workspace files over the agent', () => {
     // refusal, which is what the sidebar showed as "读取失败" for a local path.
     let stockReads = 0
     const service = {
-      async read() { stockReads += 1; return { absolutePath: 'local', version: 'v', bytes: 1, offset: 1, lines: 1, text: 'local', eof: true } },
+      async read(
+        _scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal,
+      ) {
+        stockReads += 1
+        return { absolutePath: 'local', version: 'v', bytes: 1, offset: 1, lines: 1, text: 'local', eof: true }
+      },
       async readBytes() { throw new Error('unused') },
       async stat() { throw new Error('unused') },
       async list() { throw new Error('unused') },

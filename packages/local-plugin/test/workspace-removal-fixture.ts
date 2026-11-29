@@ -64,7 +64,7 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
      * the restart case cannot distinguish "recreated" from "never recreated".
      */
     archivedSessionIds: archivedSessionIds as readonly string[],
-    async archiveSession(id: string) {
+    async archiveSession(id: string, _options?: { stopActivity?: boolean }) {
       effects.archives++
       if (!archivedSessionIds.includes(id)) archivedSessionIds.push(id)
     },
