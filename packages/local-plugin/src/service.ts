@@ -820,6 +820,25 @@ export class RemoteHostsService {
     throw this.#markError(id, failure, 'agent/unavailable')
   }
 
+  /**
+   * Run one forwarded call against a host's agent client.
+   *
+   * About twenty methods in this block were the same four lines: require the
+   * client, await one route, translate a failure with `#remoteFailure`. This is that
+   * shape, so a reader can tell a plain forward from one that also does something
+   * else — a capability guard, a runtime update, a rewritten result — which keeps
+   * wrapping its own call. `#remoteFailure` is the only place a remote error becomes
+   * a `LocalError`, so the translation cannot drift between them.
+   */
+  async #withClient<T>(id: string, call: (client: RemoteAgentClient) => Promise<T>): Promise<T> {
+    const client = this.#requireClient(id)
+    try {
+      return await call(client)
+    } catch (error) {
+      throw this.#remoteFailure(id, error)
+    }
+  }
+
   /** List remote workspaces. */
   async workspaces(id: string): Promise<readonly RemoteWorkspace[]> {
     const client = this.#requireClient(id)
@@ -931,12 +950,7 @@ export class RemoteHostsService {
 
   /** Read one session snapshot. */
   async snapshot(id: string, sessionId: string, limit?: number): Promise<SessionSnapshot> {
-    const client = this.#requireClient(id)
-    try {
-      return await client.snapshotSession(sessionId, limit === undefined ? {} : { limit })
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    return this.#withClient(id, client => client.snapshotSession(sessionId, limit === undefined ? {} : { limit }))
   }
 
   /** Follow dense remote Assistant frames for one live Session. */
@@ -970,12 +984,7 @@ export class RemoteHostsService {
 
   /** Create a remote session. */
   async createSession(id: string, request: CreateSessionRequest): Promise<CreateSessionResult> {
-    const client = this.#requireClient(id)
-    try {
-      return await client.createSession(request)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    return this.#withClient(id, client => client.createSession(request))
   }
 
   /** Install a model/reasoning-effort selection on a remote session. */
@@ -984,12 +993,7 @@ export class RemoteHostsService {
     sessionId: string,
     selection: { provider: string; model: string; reasoningEffort?: string },
   ): Promise<void> {
-    const client = this.#requireClient(id)
-    try {
-      await client.selectModel(sessionId, selection)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    await this.#withClient(id, async client => { await client.selectModel(sessionId, selection) })
   }
 
   /** Send a prompt to a remote session. */
@@ -1001,8 +1005,7 @@ export class RemoteHostsService {
     selection?: { provider: string; model: string; reasoningEffort?: string },
     content?: readonly import('@dsh-waypoint/protocol').PromptContentPart[],
   ): Promise<AcceptedResult> {
-    const client = this.#requireClient(id)
-    try {
+    return this.#withClient(id, async client => {
       await client.promptSession(sessionId, {
         text,
         ...mode === undefined ? {} : { mode },
@@ -1010,9 +1013,7 @@ export class RemoteHostsService {
         ...selection === undefined ? {} : selection,
       })
       return { accepted: true }
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    })
   }
 
   /**
@@ -1032,22 +1033,15 @@ export class RemoteHostsService {
     id: string,
     request: import('@dsh-waypoint/protocol').AttachmentReadRequest,
   ): Promise<import('@dsh-waypoint/protocol').AttachmentReadResult> {
-    const client = this.#requireClient(id)
-    try {
-      return await client.readAttachment(request)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    return this.#withClient(id, client => client.readAttachment(request))
   }
 
   /** Cancel a remote session's active turn. */
-  async cancelSession(id: string, sessionId: string): Promise<AcceptedResult> {    const client = this.#requireClient(id)
-    try {
+  async cancelSession(id: string, sessionId: string): Promise<AcceptedResult> {
+    return this.#withClient(id, async client => {
       await client.cancelSession(sessionId)
       return { accepted: true }
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    })
   }
 
   /** Connected agent client for auxiliary remote adapters. */
@@ -1077,12 +1071,7 @@ export class RemoteHostsService {
 
   /** Send one approval answer to the remote agent. */
   async answerApproval(id: string, approvalId: string, outcome: ApprovalOutcome): Promise<AcceptedResult> {
-    const client = this.#requireClient(id)
-    try {
-      return await client.answerApproval(approvalId, outcome)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    return this.#withClient(id, client => client.answerApproval(approvalId, outcome))
   }
 
   /** Follow remote `ask_user_question` requests for one host. */
@@ -1097,12 +1086,7 @@ export class RemoteHostsService {
 
   /** Answer, delegate or cancel one pending remote question. */
   async answerQuestion(id: string, questionId: string, outcome: RemoteQuestionOutcome): Promise<AcceptedResult> {
-    const client = this.#requireClient(id)
-    try {
-      return await client.answerQuestion(questionId, outcome)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    return this.#withClient(id, client => client.answerQuestion(questionId, outcome))
   }
 
   /**
@@ -1117,12 +1101,7 @@ export class RemoteHostsService {
    * @returns the remote's answer.
    */
   async goalOperation(id: string, sessionId: string, request: RemoteGoalRequest): Promise<RemoteGoalResult> {
-    const client = this.#requireClient(id)
-    try {
-      return await client.goalOperation(sessionId, request)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    return this.#withClient(id, client => client.goalOperation(sessionId, request))
   }
 
   /**
@@ -1133,12 +1112,7 @@ export class RemoteHostsService {
    * @returns the mode the remote committed.
    */
   async setTeamMode(id: string, sessionId: string, enabled: boolean): Promise<{ enabled: boolean }> {
-    const client = this.#requireClient(id)
-    try {
-      return await client.setTeamMode(sessionId, enabled)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    return this.#withClient(id, client => client.setTeamMode(sessionId, enabled))
   }
 
   /**
@@ -1160,12 +1134,7 @@ export class RemoteHostsService {
     path: string,
     signal?: AbortSignal,
   ): Promise<import('@dsh-waypoint/protocol').RemoteWorkingDirectoryResult> {
-    const client = this.#requireClient(id)
-    try {
-      return await client.setWorkingDirectory(sessionId, path, signal)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    return this.#withClient(id, client => client.setWorkingDirectory(sessionId, path, signal))
   }
 
   /**
@@ -1212,12 +1181,7 @@ export class RemoteHostsService {
 
   /** Archive a remote Session whose local mirror was never materialized. */
   async archiveSession(id: string, sessionId: string): Promise<void> {
-    const client = this.#requireClient(id)
-    try {
-      await client.archiveSession(sessionId)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    await this.#withClient(id, async client => { await client.archiveSession(sessionId) })
   }
 
   /**
@@ -1227,12 +1191,7 @@ export class RemoteHostsService {
    * back leaves a restored mirror that cannot run a model step.
    */
   async unarchiveSession(id: string, sessionId: string): Promise<void> {
-    const client = this.#requireClient(id)
-    try {
-      await client.unarchiveSession(sessionId)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    await this.#withClient(id, async client => { await client.unarchiveSession(sessionId) })
   }
 
   /**
@@ -1252,12 +1211,7 @@ export class RemoteHostsService {
     sessionId: string,
     title: string,
   ): Promise<import('@dsh-waypoint/protocol').RenameSessionResult> {
-    const client = this.#requireClient(id)
-    try {
-      return await client.renameSession(sessionId, title)
-    } catch (error) {
-      throw this.#remoteFailure(id, error)
-    }
+    return this.#withClient(id, client => client.renameSession(sessionId, title))
   }
 
   /** Resolve the remote Web UI behind this host's tunnel. */
