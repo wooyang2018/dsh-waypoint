@@ -18,19 +18,11 @@ function fakeMirrors() {
       return undefined
     },
     // One host, so any remote path it encloses narrows to it unambiguously.
-    resolveHostForRemotePath(path: string) {
-      if (path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`)) return 'host-1'
-      return undefined
-    },
     ownsMirroredRemotePath(path: string) {
       return path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`)
     },
     remotePathClaimants(path: string) {
       return path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`) ? ['host-1'] : []
-    },
-    lastResolvedSession() { return undefined },
-    hostForRemotePathOnBehalfOf(path: string, _sessionId?: string) {
-      return this.resolveHostForRemotePath(path)
     },
     remoteContextForRemotePath(path: string, hostId: string) {
       if (hostId !== 'host-1') return undefined
@@ -430,7 +422,6 @@ it('reports an absent remote file as FS_NOT_FOUND', async () => {
         return undefined
       },
       remotePathClaimants() { return [] },
-      resolveHostForRemotePath() { return undefined },
       ownsMirroredRemotePath(path: string) { return path.startsWith('/data/home/user00') },
       remoteContextForRemotePath() { return undefined },
     }

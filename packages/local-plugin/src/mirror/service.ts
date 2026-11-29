@@ -1676,32 +1676,13 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Name the single host that can own a remote absolute path, or refuse.
-   *
-   * Matching prefers an exact `remoteRoot` before any enclosing one, because a
-   * caller that canonicalized a checkout's top level passes that root verbatim —
-   * the shape `forkPoint` uses. Only when no host has that exact root does an
-   * enclosing root answer, longest first.
-   *
-   * Ungrouped records are excluded throughout: their roots are whole directories
-   * a Session happened to start in, so they enclose real checkouts without
-   * naming one, and letting them answer is what attributed every project to a
-   * single host.
-   *
-   * @param path - an absolute POSIX path in some host's execution world.
-   * @returns the owning host id, or undefined when no host or more than one does.
-   */
-  resolveHostForRemotePath(path: string): string | undefined {
-    const claimants = this.#realClaimants(path)
-    return claimants.length === 1 ? claimants[0] : undefined
-  }
-
-  /**
    * The hosts whose *real* workspaces claim a remote path.
    *
-   * This is layers 1–2 of the routing rule and its single source: the resolver
-   * above refuses when it answers more than one, and the adapters use the same
-   * answer to tell a genuine tie from a path no real workspace names.
+   * This is layers 1–2 of the routing rule and its single source: a caller that
+   * needs one host asks whether the answer is a single entry, and one that needs to
+   * tell a genuine tie from "no real workspace names this" reads the length. It is
+   * the unfurled form on purpose — collapsing it here left every caller re-deriving
+   * the distinction it had thrown away.
    *
    * @param path - an absolute POSIX path in some host's execution world.
    * @returns one entry per claiming host, after the exact-then-longest match.

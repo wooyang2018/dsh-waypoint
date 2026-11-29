@@ -9,7 +9,8 @@
  *
  * Replacing this one service is enough to fix that, and it is the *smallest*
  * interception point available: the panel resolves Git through `gitIn()`, which
- * funnels every command into `resolveExecutable` + `spawn`, and nothing else.
+ * funnels every command into `spawn` — after a single `resolveExecutable` call
+ * whose result only builds that argv, and which therefore needs no replacement.
  * No UI code is involved and the panel's own logic keeps running unchanged.
  *
  * WHY A GIT-ONLY NARROWNESS
@@ -56,64 +57,53 @@ const MAX_STREAM_BYTES = 8 * 1024 * 1024
 
 /** The slice of `ctx.subprocess` this installer replaces. */
 interface SubprocessLike {
-  resolveExecutable(command: string, env?: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<string>
   spawn(spec: SubprocessSpawnSpec): SubprocessHandle
 }
 
-/** The remote workspace facts one routed spec needs. */
-interface RemoteSpecContext {
+/**
+ * What one routed spawn needs: the host that runs it, and the directory to run in.
+ *
+ * One directory string, already in the remote world's spelling. The panel arrives
+ * with either name for the same workspace — the local anchor at first, and the
+ * remote absolute path once `inspectCheckout` has canonicalized Git's output — and
+ * deciding which is this module's job, not the handle's.
+ */
+interface RoutedSpec {
   readonly hostId: string
-  readonly remoteRoot: string
-  readonly anchor: string
-  /**
-   * True when `spec.cwd` is already in the remote namespace.
-   *
-   * The Forge panel inspects the checkout through `inspectCheckout`, which
-   * canonicalizes the string Git printed — a remote absolute path — and then
-   * binds its runner to that directory. So the directory a spawn arrives with
-   * is often the remote root, not the local anchor, even though the two name
-   * the same workspace.
-   */
-  readonly remoteDirectory?: boolean
+  /** Absolute POSIX directory in that host's execution world. */
+  readonly directory: string
 }
 
 /**
- * Resolve a working directory to the mirrored workspace that owns it.
+ * Resolve a working directory to the host and remote directory that should run it.
  *
- * Both namespaces are accepted because the panel uses both: `cwd` below the
- * anchor for a Session, and the remote root itself once `inspectCheckout` has
- * run. Looking up only the anchor would send the second form to the local
- * provider, which finds no repository at a POSIX path and reports "not a
- * checkout".
+ * Both namespaces are accepted because the panel uses both: `cwd` below the anchor
+ * for a Session, and the remote absolute path once `inspectCheckout` has run.
+ * Looking up only the anchor would send the second form to the local provider,
+ * which finds no repository at a POSIX path and reports "not a checkout".
  *
- * The remote form is narrowed to a single host before it is resolved. A remote
- * path alone does not name a host — two hosts can serve the same directory, and
- * an `ungrouped` workspace rooted at a home directory encloses every project
- * below it. A path **two real workspaces both claim** is refused rather than
- * routed somewhere plausible: guessing used to send git to a host with no such
- * directory, which git reports as `spawn ENOENT`, and the panel hid the
- * changed-files card. A path only an `ungrouped` root encloses is not that case:
- * no real workspace names it, so the Session's own host answers for it, and with
- * no Session either it is served locally and reported through `onUnattributed`
- * rather than refused.
- *
- * Both ambiguous shapes are settled by evidence first: `mintedContextForPath`
- * recalls the one host that *produced* this exact string (see
- * `RemoteMirrorService.noteMintedRemotePath`), which is a fact about this process
- * rather than the string analysis that can never separate two hosts.
+ * A remote path does not name a host on its own: two hosts can serve the same
+ * directory, and an `ungrouped` workspace rooted at a home directory encloses every
+ * project below it. `hostForRemotePathOnBehalfOf` applies the layered rule
+ * (`docs/mirror-host-resolution.md`), and `mintedContextForPath` supplies the
+ * evidence when the string cannot: the one host that produced this exact path in
+ * this process. What remains, if anything, is a genuine tie — refused rather than
+ * routed somewhere plausible, because guessing used to send Git to a host with no
+ * such directory, which Git reports as `spawn ENOENT`, and the panel then hid the
+ * changed-files card. A path no host can be attributed to is served locally and
+ * reported through `onUnattributed`; the same absolute string may name a local
+ * directory, and refusing would fail that reading.
  *
  * @param mirrors - the mirror registry.
  * @param cwd - the spawn spec's working directory.
- * @param sessionId - the Session this command is for, when the caller recorded one.
  * @param onUnattributed - reports a mirrored path that no host could be attributed to.
- * @returns the owning workspace, or undefined for a local or unattributable path.
+ * @returns the host and its directory, or undefined for a local path.
  * @throws `LocalError` when a remote path is claimed by more than one real
- *   workspace and no Session settles the tie.
+ *   workspace and nothing else settles it.
  */
 function contextOf(
   mirrors: RemoteMirrorService,
   cwd: string,
-  sessionId?: string,
   /**
    * Called when a *mirrored* path cannot be attributed to a host.
    *
@@ -122,28 +112,24 @@ function contextOf(
    * Reporting it is what keeps that fallback from being silent.
    */
   onUnattributed?: (cwd: string) => void,
-): RemoteSpecContext | undefined {
+): RoutedSpec | undefined {
   const local = mirrors.remoteFileContext(cwd)
-  if (local !== undefined) return local
-  // Layers 1–2 first: an exact workspace root beats any enclosing one, and an
-  // `ungrouped` catch-all never answers "which checkout is this". What layers 1–2
-  // leave is either a genuine tie between two real workspaces or a path no real
-  // workspace names at all; only the Session can settle the first.
-  const session = sessionId ?? mirrors.lastResolvedSession()
-  const hostId = mirrors.hostForRemotePathOnBehalfOf(cwd, session)
-  // Provenance settles what the string cannot: this exact path was produced for
-  // one host by the adapter that canonicalized Git's own output. That covers the
-  // tie, and it covers a path only a catch-all record encloses — where the layers
-  // name a host but no real workspace, so the lookup below would find nothing.
-  const minted = mirrors.mintedContextForPath(cwd)
-  if (minted !== undefined && (hostId === undefined || minted.hostId === hostId)) {
-    return { ...minted, remoteDirectory: true }
+  if (local !== undefined) {
+    return { hostId: local.hostId, directory: belowAnchor(local.anchor, local.remoteRoot, cwd) }
   }
-  if (hostId === undefined) {
+  const hostId = mirrors.hostForRemotePathOnBehalfOf(cwd, mirrors.lastResolvedSession())
+  const minted = mirrors.mintedContextForPath(cwd)
+  // Provenance is evidence about this process, not authority over the layers: it
+  // answers only where they were silent, and only for the host they named when
+  // they named one.
+  const host = minted !== undefined && (hostId === undefined || minted.hostId === hostId)
+    ? minted.hostId
+    : hostId
+  if (host === undefined) {
     // Only a genuine tie is refused: two real workspaces on different hosts,
-    // which no Session settled. A path no real workspace names — an `ungrouped`
-    // root encloses it, or nothing does — is not a tie, and reporting it as one
-    // named several hosts that were not actually in conflict.
+    // which nothing settled. A path no real workspace names — an `ungrouped` root
+    // encloses it, or nothing does — is not a tie, and reporting it as one named
+    // several hosts that were not actually in conflict.
     if (mirrors.remotePathClaimants(cwd).length > 1) {
       throw new LocalError(
         'request/invalid',
@@ -158,14 +144,10 @@ function contextOf(
     if (mirrors.ownsMirroredRemotePath(cwd)) onUnattributed?.(cwd)
     return undefined
   }
-  // A catch-all answer names a host but no real workspace; a Session that lives in
-  // that record still owns the directory, so ask for *its* workspace before giving
-  // up. Serving the path locally instead would run Git against the empty anchor
-  // and report "not a git repository" for a checkout that exists on the host.
-  const remote = mirrors.remoteContextForRemotePath(cwd, hostId)
-    ?? (session === undefined ? undefined : mirrors.remoteContextForSessionPath(session, cwd))
-  if (remote === undefined) return undefined
-  return { ...remote, remoteDirectory: true }
+  // The host is settled, and the directory is the path itself: the agent runs
+  // exactly where the string already points. A catch-all record needs no further
+  // lookup — it confirmed the host, and the spelling was never in question.
+  return { hostId: host, directory: remotePath.resolve(toPosix(cwd)) }
 }
 
 /**
@@ -184,16 +166,7 @@ export function installRemoteSubprocess(
   const service = ctx.get('subprocess') as unknown as SubprocessLike | undefined
   if (service === undefined) return () => {}
 
-  const originalResolve = service.resolveExecutable.bind(service)
   const originalSpawn = service.spawn.bind(service)
-
-  const resolveExecutable = async (command: string, env?: Readonly<Record<string, string>>, signal?: AbortSignal) => {
-    // The signature carries no working directory, so this call cannot be
-    // attributed to a mirrored workspace. Delegate: the returned path only
-    // builds an argv, and `spawn` below decides whether that argv travels. The
-    // remote side runs its own executable, so a local path here is harmless.
-    return await originalResolve(command, env, signal)
-  }
 
   /** Paths already reported as mirrored-but-unattributable, so one refresh warns once. */
   const reportedUnattributed = new Set<string>()
@@ -203,7 +176,7 @@ export function installRemoteSubprocess(
     // returning undefined: running the command locally would execute it against the
     // empty anchor and report "not a git repository", which reads as "this is not a
     // mirrored workspace" instead of "I could not tell which host".
-    const context = contextOf(mirrors, spec.cwd, undefined, cwd => {
+    const context = contextOf(mirrors, spec.cwd, cwd => {
       if (reportedUnattributed.has(cwd)) return
       reportedUnattributed.add(cwd)
       ctx.logger?.warn(
@@ -238,7 +211,7 @@ export function installRemoteSubprocess(
     return remoteHandle(hosts, context, spec)
   }
 
-  return replaceMethods(service as unknown as object, { resolveExecutable, spawn })
+  return replaceMethods(service as unknown as object, { spawn })
 }
 
 /**
@@ -251,13 +224,13 @@ export function installRemoteSubprocess(
  * then `child.collected.stdout.readFrom(0)`).
  *
  * @param hosts - remote agent clients.
- * @param context - the mirrored workspace the spec's `cwd` belongs to.
+ * @param context - the host and directory the spec was routed to.
  * @param spec - the original spawn request.
  * @returns a handle whose outcome mirrors the remote exit code.
  */
 function remoteHandle(
   hosts: RemoteHostsService,
-  context: RemoteSpecContext,
+  context: RoutedSpec,
   spec: SubprocessSpawnSpec,
 ): SubprocessHandle {
   const controller = new AbortController()
@@ -267,7 +240,7 @@ function remoteHandle(
 
   const env = forwardedEnv(spec.env)
   const request = {
-    cwd: remoteDirectory(context, spec.cwd),
+    cwd: context.directory,
     args: spec.argv.slice(1),
     ...env === undefined ? {} : { env },
   }
@@ -358,33 +331,35 @@ function limitTail(text: string, cap: number): string {
 }
 
 /**
- * Map the spawn spec's working directory onto its remote spelling.
+ * A path as the agent's POSIX world spells it.
  *
- * Two forms arrive, and both name the same workspace:
+ * A remote path never contains a backslash, but the local anchor can: on Windows
+ * `realpathSync` returns `C:\Users\…`, and the mapping below compares it against
+ * the caller's spelling character by character.
+ * @param path - a path in either namespace.
+ * @returns the same path with `/` as its only separator.
+ */
+function toPosix(path: string): string {
+  return path.split('\\').join('/')
+}
+
+/**
+ * Map a directory named below a local anchor to the same place in the remote world.
  *
- * - a path below the local anchor (`inspectCheckout`'s first call, and every
- *   Session-relative query); everything below the anchor is relative and
- *   therefore identical in both namespaces, so only the prefix differs;
- * - a path already in the remote namespace, which `inspectCheckout` produced by
- *   canonicalizing Git's own output and then used for every later command.
- *
- * The second form is returned unchanged rather than joined onto the root, which
- * would duplicate the prefix (`/srv/project/srv/project`).
- * @param context - the mirrored workspace facts.
- * @param cwd - the local working directory from the spawn spec.
+ * Everything below the anchor is the same relative path in both namespaces, so only
+ * the prefix is replaced. A `cwd` the anchor does not contain is handed over
+ * unchanged rather than joined onto the root, which would invent a location.
+ * @param anchor - the workspace's local anchor.
+ * @param remoteRoot - the directory the anchor stands in for.
+ * @param cwd - the caller's directory, in the anchor's namespace.
  * @returns an absolute POSIX path in the remote execution world.
  */
-function remoteDirectory(context: RemoteSpecContext, cwd: string): string {
-  const normalized = cwd.split('\\').join('/')
-  if (context.remoteDirectory === true) return remotePath.resolve(normalized)
-  const anchor = context.anchor.split('\\').join('/')
-  if (normalized === anchor) return context.remoteRoot
-  if (normalized.startsWith(`${anchor}/`)) {
-    return remotePath.join(context.remoteRoot, normalized.slice(anchor.length + 1))
-  }
-  // Not under the anchor: the caller named a path the mirror does not own, so
-  // hand it to the agent unchanged rather than inventing a mapping.
-  return normalized
+function belowAnchor(anchor: string, remoteRoot: string, cwd: string): string {
+  const normalized = toPosix(cwd)
+  const base = toPosix(anchor)
+  if (normalized === base) return remoteRoot
+  if (!normalized.startsWith(`${base}/`)) return normalized
+  return remotePath.join(remoteRoot, normalized.slice(base.length + 1))
 }
 
 /** Forward only the environment entries the remote Git bridge accepts. */

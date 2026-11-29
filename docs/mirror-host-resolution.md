@@ -49,7 +49,6 @@ string could not — a tie, and a path no real workspace names.
 | Method | Question it answers | Needs a host? |
 |---|---|---|
 | `remoteFileContext(root)` | Which mirror owns this **local anchor** (or a path below one)? | No — anchors are unique |
-| `resolveHostForRemotePath(path)` | Which **single** host owns this remote path under layers 1–2? | No, and it refuses on a tie |
 | `remotePathClaimants(path)` | Which hosts claim it under layers 1–2? | No — the tie/subset question |
 | `hostForRemotePathOnBehalfOf(path, sessionId)` | Same, but layer 3 may break a tie, and a Session's own host answers an `ungrouped`-only path | No |
 | `remoteContextForRemotePath(path, hostId)` | Which of **that host's** real workspaces mirrors this path? | **Yes, required** |

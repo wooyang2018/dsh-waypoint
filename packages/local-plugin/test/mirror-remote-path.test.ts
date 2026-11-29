@@ -65,14 +65,14 @@ describe('remote path resolution', () => {
 
     // This is the shape Forge uses: `forkPoint` passes the canonicalized checkout
     // root verbatim, which is exactly a workspace's `remoteRoot`.
-    assert.equal(fixture.service.resolveHostForRemotePath('/data/home/user00/project'), 'host-exact')
+    assert.deepEqual(fixture.service.remotePathClaimants('/data/home/user00/project'), ['host-exact'])
 
     // A path no real workspace covers narrows to nothing, even though an
     // ungrouped root encloses it.
-    assert.equal(fixture.service.resolveHostForRemotePath('/data/home/user00/other'), undefined)
+    assert.deepEqual(fixture.service.remotePathClaimants('/data/home/user00/other'), [])
 
     // A path no host serves at all narrows to nothing.
-    assert.equal(fixture.service.resolveHostForRemotePath('/srv/outside'), undefined)
+    assert.deepEqual(fixture.service.remotePathClaimants('/srv/outside'), [])
   })
 
   it('keeps ungrouped workspaces out of attribution but not out of confinement', async () => {
@@ -88,7 +88,7 @@ describe('remote path resolution', () => {
 
     // It hosts Sessions; it does not name a checkout, so it never answers "whose
     // is this remote path".
-    assert.equal(fixture.service.resolveHostForRemotePath('/data/home/user00/project'), undefined)
+    assert.deepEqual(fixture.service.remotePathClaimants('/data/home/user00/project'), [])
 
     // Confinement asks a different question — "is this inside a mirror at all" —
     // and an ungrouped workspace does cover it, so the answer stays true.
@@ -109,10 +109,10 @@ describe('remote path resolution', () => {
     })
     await fixture.service.sync()
 
-    assert.equal(fixture.service.resolveHostForRemotePath('/srv/alpha'), 'host-a')
-    assert.equal(fixture.service.resolveHostForRemotePath('/srv/alpha/src/x.ts'), 'host-a')
-    assert.equal(fixture.service.resolveHostForRemotePath('/srv/beta'), 'host-b')
-    assert.equal(fixture.service.resolveHostForRemotePath('/srv/gamma'), undefined)
+    assert.deepEqual(fixture.service.remotePathClaimants('/srv/alpha'), ['host-a'])
+    assert.deepEqual(fixture.service.remotePathClaimants('/srv/alpha/src/x.ts'), ['host-a'])
+    assert.deepEqual(fixture.service.remotePathClaimants('/srv/beta'), ['host-b'])
+    assert.deepEqual(fixture.service.remotePathClaimants('/srv/gamma'), [])
   })
 
   it('still refuses when two real workspaces serve the same exact directory', async () => {
@@ -130,8 +130,11 @@ describe('remote path resolution', () => {
     })
     await fixture.service.sync()
 
-    // Path alone: no answer, because the string genuinely cannot decide.
-    assert.equal(fixture.service.resolveHostForRemotePath('/data/home/user00/shared'), undefined)
+    // Path alone: both hosts claim it, because the string genuinely cannot decide.
+    assert.deepEqual(
+      [...fixture.service.remotePathClaimants('/data/home/user00/shared')].sort(),
+      ['host-a', 'host-b'],
+    )
 
     // The Session settles it: its own anchor names one host, so a path that
     // host serves resolves to that host and the tie disappears.
@@ -267,7 +270,7 @@ describe('remote path resolution', () => {
     // `/data/home/user00X` shares a string prefix with the broad root but is not
     // inside it; a naive startsWith would claim it.
     assert.equal(fixture.service.ownsMirroredRemotePath('/data/home/user00X'), false)
-    assert.equal(fixture.service.resolveHostForRemotePath('/data/home/user00X'), undefined)
+    assert.deepEqual(fixture.service.remotePathClaimants('/data/home/user00X'), [])
   })
 
   it('recalls the host that produced a path, catch-all records included', async () => {

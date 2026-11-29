@@ -40,7 +40,6 @@ function fakeMirrors() {
     },
     // No catch-all record in this fake: the layers name a host only when a real
     // workspace does.
-    remoteContextForSessionPath(_sessionId: string, _path: string) { return undefined },
   }
 }
 
@@ -229,7 +228,10 @@ describe('remote subprocess routing', () => {
     restore()
   })
 
-  it('restores the stock methods and is idempotent', () => {
+  it('restores the stock method and is idempotent', () => {
+    // Only `spawn` is replaced: `resolveExecutable` takes no working directory, so
+    // its result cannot be attributed to a mirror, and a pass-through replacement
+    // would be one more slot to restore for no behaviour at all.
     const service = fakeSubprocess()
     const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
     const before = {
@@ -238,12 +240,12 @@ describe('remote subprocess routing', () => {
     }
     const restore = installRemoteSubprocess(ctx, fakeMirrors() as any, fakeHosts() as any)
     assert.notEqual(service.spawn, before.spawn)
+    assert.equal(service.resolveExecutable, before.resolveExecutable, 'the resolver is left alone')
     restore()
     restore()
     // The original object is back, not a hole: a `delete`-based restore would
-    // leave `undefined` here because these methods live on the object itself.
+    // leave `undefined` here because the method lives on the object itself.
     assert.equal(service.spawn, before.spawn)
-    assert.equal(service.resolveExecutable, before.resolveExecutable)
   })
 
   it('restores a prototype-declared method by removing the own override', () => {
@@ -295,7 +297,6 @@ describe('remote subprocess routing', () => {
       mintedContextForPath() { return undefined },
       hostForRemotePathOnBehalfOf() { return undefined },
       remoteContextForRemotePath() { return undefined },
-      remoteContextForSessionPath() { return undefined },
     }
     const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
     installRemoteSubprocess(ctx, ambiguous as any, hosts as any)
@@ -359,7 +360,6 @@ describe('remote subprocess routing', () => {
       mintedContextForPath() { return undefined },
       hostForRemotePathOnBehalfOf() { return undefined },
       remoteContextForRemotePath() { return undefined },
-      remoteContextForSessionPath() { return undefined },
     }
     const warnings: string[] = []
     const ctx = {
@@ -396,7 +396,6 @@ describe('remote subprocess routing', () => {
       mintedContextForPath() { return undefined },
       hostForRemotePathOnBehalfOf() { return undefined },
       remoteContextForRemotePath() { return undefined },
-      remoteContextForSessionPath() { return undefined },
     }
     const warnings: string[] = []
     const ctx = {
@@ -428,7 +427,6 @@ describe('remote subprocess routing', () => {
       },
       hostForRemotePathOnBehalfOf() { return undefined },
       remoteContextForRemotePath() { return undefined },
-      remoteContextForSessionPath() { return undefined },
     }
     const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
     installRemoteSubprocess(ctx, produced as any, hosts as any)
@@ -457,11 +455,6 @@ describe('remote subprocess routing', () => {
         return sessionId === 'session-on-a' ? 'host-a' : undefined
       },
       remoteContextForRemotePath() { return undefined },
-      remoteContextForSessionPath(_session: string, path: string) {
-        return path.startsWith('/data/home/user00')
-          ? { hostId: 'host-a', remoteRoot: '/data/home/user00', anchor: '/home/dev/.dsh/anchors/a' }
-          : undefined
-      },
     }
     const warnings: string[] = []
     const ctx = {
