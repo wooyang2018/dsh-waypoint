@@ -121,6 +121,32 @@ interface WorkingDirectory {
   ensure(agent: never, signal?: AbortSignal): Promise<string>
 }
 
+/** One observation from {@link SessionQuery}. */
+type SessionObservation = Awaited<ReturnType<SessionQuery['observeSession']>>
+
+/**
+ * The working directory a Session was created with, as far as this Host can see.
+ *
+ * Most specific first: the projection's `workingDirectory` (what the Session's
+ * working-directory service recorded), then the header's `cwd` (what it was
+ * created with). Empty and null both mean "not recorded", so the caller falls
+ * through to its own default instead of using a directory nobody chose.
+ *
+ * Both readers below wrote this chain themselves, with slightly different
+ * treatment of an empty header — a difference only a Session whose header
+ * carried `cwd: ''` could show, which is exactly the kind of edge that gets
+ * found by a user and not by a test.
+ *
+ * @param observation - one observation from {@link SessionQuery}.
+ * @returns the recorded directory, or `''`.
+ */
+function observedCwd(observation: SessionObservation): string {
+  const projected = observation.projections?.values.workingDirectory
+  if (typeof projected === 'string' && projected !== '') return projected
+  const header = observation.header.cwd
+  return typeof header === 'string' ? header : ''
+}
+
 /** Admits one forwarded file's bytes on this host and answers its receipt. */
 export type AdmitForwardedFile = (
   sessionId: string,
@@ -362,15 +388,10 @@ export class RemoteCatalogService {
         const observation = await query.observeSession(sessionId as SessionId)
         try {
           signal?.throwIfAborted()
-          const values = observation.projections?.values
-          const projected = values?.workingDirectory
-          const header = observation.header.cwd
-          const preset = values?.agentPreset
+          const preset = observation.projections?.values?.agentPreset
           return {
             ...typeof preset === 'string' && preset !== '' ? { agentPreset: preset } : {},
-            cwd: typeof projected === 'string' && projected !== ''
-              ? projected
-              : typeof header === 'string' ? header : '',
+            cwd: observedCwd(observation),
           }
         } finally {
           await observation[Symbol.asyncDispose]?.()
@@ -404,10 +425,8 @@ export class RemoteCatalogService {
       try {
         const observation = await query.observeSession(sessionId as SessionId)
         try {
-          const projected = observation.projections?.values.workingDirectory
-          if (typeof projected === 'string' && projected !== '') return projected
-          const header = observation.header.cwd
-          if (typeof header === 'string' && header !== '') return header
+          const cwd = observedCwd(observation)
+          if (cwd !== '') return cwd
         } finally {
           await observation[Symbol.asyncDispose]?.()
         }

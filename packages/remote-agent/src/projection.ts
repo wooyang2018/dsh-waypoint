@@ -97,6 +97,36 @@ export function takeTail<T>(items: readonly T[], limit: number): { items: T[]; t
   return { items: items.slice(items.length - limit), truncated: true }
 }
 
+/**
+ * The `developer/message` payload a mirror may replay.
+ *
+ * `headerSeq` refers to a request/header sequence in the *remote* log. A mirror
+ * renumbers events, so replaying that remote number makes the local Session
+ * reject the developer message. Tool-addition blocks also require the historical
+ * header; a mirror does not rebuild model tool state from these events, so any
+ * text is kept and the tool-change blocks and the header reference are dropped.
+ *
+ * @param data - the event's data, whatever shape it arrived in.
+ * @returns a copy safe to replay locally.
+ */
+function stripDeveloperMessage(data: unknown): unknown {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return data
+  const copy = { ...(data as Record<string, unknown>) }
+  delete copy.headerSeq
+  const message = copy.message
+  if (typeof message !== 'object' || message === null || Array.isArray(message)) return copy
+  const content = (message as { content?: unknown }).content
+  if (!Array.isArray(content)) return copy
+  copy.message = {
+    ...(message as Record<string, unknown>),
+    content: content.filter(block => {
+      const type = typeof block === 'object' && block !== null ? (block as { type?: unknown }).type : undefined
+      return type !== 'tool-addition' && type !== 'tool-removal'
+    }),
+  }
+  return copy
+}
+
 /** Convert one DSH session event to its wire shape. */
 export function toWireEvent(event: {
   readonly seq: number
@@ -108,33 +138,10 @@ export function toWireEvent(event: {
     readonly surfaceOp?: RemoteSessionEvent['surfaceOp']
     readonly sourceEventSeqs?: readonly number[]
   }
-  const data = event.type === 'developer/message'
-    && typeof event.data === 'object' && event.data !== null && !Array.isArray(event.data)
-    ? (() => {
-        // headerSeq refers to a request/header sequence in the remote log. A
-        // mirror renumbers events, so replaying that remote number makes the
-        // local Session reject the developer message. Tool-addition blocks
-        // also require the historical header. A mirror does not rebuild model
-        // tool state from these events, so keep any text and drop the
-        // tool-change blocks and header reference.
-        const copy = { ...(event.data as Record<string, unknown>) }
-        delete copy.headerSeq
-        const message = copy.message
-        if (typeof message === 'object' && message !== null && !Array.isArray(message)) {
-          const content = (message as { content?: unknown }).content
-          if (Array.isArray(content)) {
-            copy.message = {
-              ...(message as Record<string, unknown>),
-              content: content.filter(block => {
-                const type = typeof block === 'object' && block !== null ? (block as { type?: unknown }).type : undefined
-                return type !== 'tool-addition' && type !== 'tool-removal'
-              }),
-            }
-          }
-        }
-        return copy
-      })()
-    : event.data
+  // The one event whose data is rewritten on the way out; everything else is a
+  // field copy, which is why this is a named function instead of an inline IIFE
+  // inside a ternary.
+  const data = event.type === 'developer/message' ? stripDeveloperMessage(event.data) : event.data
   return {
     seq: event.seq,
     type: event.type,

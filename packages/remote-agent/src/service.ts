@@ -404,14 +404,18 @@ export class RemoteAgentService {
    */
   readonly #expiredQuestions = new Map<string, QuestionExpiry>()
   /**
-   * Abort controllers of the question streams currently attached.
+   * Opaque tokens, one per attached question stream.
    *
    * The count, not the identity, is what matters: with no stream attached the
    * local plugin is not listening at all, and claiming the question would leave
    * the remote turn waiting for an answer nobody can give. See
    * {@link RemoteAgentService.hasQuestionSubscriber}.
+   *
+   * Tokens rather than `AbortController`s: nothing here aborts a stream, so an
+   * `AbortController` only suggested a cancel path this class does not own. The
+   * SSE writer in `http.ts` is what tears an attachment down.
    */
-  readonly #questionStreams = new Set<AbortController>()
+  readonly #questionStreams = new Set<object>()
 
   private constructor(ctx: Context, config: ResolvedConfig, state: AgentState, token: string, dshVersion: string) {
     this.ctx = ctx
@@ -565,7 +569,7 @@ export class RemoteAgentService {
    */
   #modelRouteIds(): readonly string[] {
     try {
-      const llm = (this.ctx as unknown as { get(name: string): unknown }).get('llm') as
+      const llm = this.ctx.get('llm') as
         | { listProviders(): readonly { id: string }[] }
         | undefined
       if (llm === undefined) return []
@@ -1157,9 +1161,9 @@ export class RemoteAgentService {
    * @returns a disposer that removes this stream from the count.
    */
   attachQuestionStream(): () => void {
-    const controller = new AbortController()
-    this.#questionStreams.add(controller)
-    return () => { this.#questionStreams.delete(controller) }
+    const token: object = {}
+    this.#questionStreams.add(token)
+    return () => { this.#questionStreams.delete(token) }
   }
 
   /** Whether any local bridge is attached and able to answer a question. */
@@ -1500,24 +1504,24 @@ export class RemoteAgentService {
 
   /** The goal service this profile composes, if any. */
   #goalsService(): ForwardedGoalService | undefined {
-    return (this.ctx as unknown as { get(name: string): unknown }).get('goals') as ForwardedGoalService | undefined
+    return this.ctx.get('goals') as ForwardedGoalService | undefined
   }
 
   /** The Team service this profile composes, if any. */
   #teamService(): ForwardedTeamService | undefined {
-    return (this.ctx as unknown as { get(name: string): unknown }).get('agentTeams') as ForwardedTeamService | undefined
+    return this.ctx.get('agentTeams') as ForwardedTeamService | undefined
   }
 
   /** The working-directory service this profile composes, if any. */
   #workingDirectoryService(): ForwardedWorkingDirectoryService | undefined {
-    return (this.ctx as unknown as { get(name: string): unknown }).get('workingDirectory') as
+    return this.ctx.get('workingDirectory') as
       | ForwardedWorkingDirectoryService
       | undefined
   }
 
   /** The Host's `job` Remote owner, if this profile composes one. */
   #jobController(): ForwardedJobController | undefined {
-    return (this.ctx as unknown as { get(name: string): unknown }).get('jobController') as
+    return this.ctx.get('jobController') as
       | ForwardedJobController
       | undefined
   }
@@ -1747,7 +1751,7 @@ export class RemoteAgentService {
    * about it from a rejected prompt.
    */
   async modelCatalog(): Promise<ModelCatalogResult> {
-    const llm = (this.ctx as unknown as { get(name: string): unknown }).get('llm') as {
+    const llm = this.ctx.get('llm') as {
       listProviders(): readonly { id: string; name: string }[]
       listModels(provider: string): Promise<readonly { id: string; name?: string; description?: string; badge?: string }[]>
       resolveModelInfo?(provider: string, model: string): Promise<{
@@ -1994,7 +1998,7 @@ function translateRenameError(error: unknown, sessionId: string): unknown {
  * @throws RemoteProtocolError when the Session cannot be resolved.
  */
 export async function resolveLiveAgent(ctx: Context, sessionId: string): Promise<unknown> {
-  const controller = (ctx as unknown as { get(name: string): unknown }).get('sessionController') as
+  const controller = ctx.get('sessionController') as
     | { resolveAgent?(id: SessionId): Promise<{ agent?: unknown; error?: unknown }> }
     | undefined
   if (controller?.resolveAgent !== undefined) {
@@ -2035,7 +2039,7 @@ export async function setForwardedWorkingDirectory(
   sessionId: string,
   path: string,
 ): Promise<RemoteWorkingDirectoryResult> {
-  const directory = (ctx as unknown as { get(name: string): unknown }).get('workingDirectory') as
+  const directory = ctx.get('workingDirectory') as
     | ForwardedWorkingDirectoryService
     | undefined
   if (directory === undefined) {
