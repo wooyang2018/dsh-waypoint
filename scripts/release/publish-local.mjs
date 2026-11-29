@@ -32,7 +32,44 @@ import { npmInvocation, pnpmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
 import { tarballName } from '../lib/tarball-path.mjs'
 
-const dryRun = process.argv.includes('--dry-run')
+/**
+ * The three flags this script takes, read once.
+ *
+ * They were read in three unrelated places — `--dry-run` at the top,
+ * `--publish-only` where its rationale lives, `--otp` inside the validator — so a
+ * mistyped flag was silently ignored and the documented usage line was the only
+ * list of what exists. An unknown argument is an error now, because a release run
+ * that ignores `--publish-only` (typo included) rebuilds and repacks before
+ * publishing the wrong artifact.
+ *
+ * `--publish-only` exists because the one-time password lives 30 seconds and a
+ * build plus pack outlives it: the flag runs only the publish, against tarballs a
+ * previous run already produced.
+ *
+ * @param {readonly string[]} argv - arguments after the script path.
+ * @returns {{ dryRun: boolean, publishOnly: boolean, otp: string | undefined }}
+ */
+function readFlags(argv) {
+  /** @type {{ dryRun: boolean, publishOnly: boolean, otp: string | undefined }} */
+  const flags = { dryRun: false, publishOnly: false, otp: undefined }
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index]
+    if (argument === '--dry-run') flags.dryRun = true
+    else if (argument === '--publish-only') flags.publishOnly = true
+    else if (argument === '--otp') {
+      flags.otp = argv[index + 1]
+      index += 1
+    } else {
+      throw new Error(
+        `unknown argument ${String(argument)}; usage: node scripts/release/publish-local.mjs `
+        + '[--dry-run] [--publish-only] [--otp <code>]',
+      )
+    }
+  }
+  return flags
+}
+
+const flags = readFlags(process.argv.slice(2))
 const npm = npmInvocation()
 
 /**
@@ -70,7 +107,7 @@ function publishToken() {
 // Resolved once, before any build work: a missing token should fail in the first
 // second, not after a full `pnpm -r build`. A dry run publishes nothing, so it needs
 // no credential at all — the registry queries it makes are public reads.
-const token = dryRun ? undefined : publishToken()
+const token = flags.dryRun ? undefined : publishToken()
 
 /**
  * The environment every npm call runs with.
@@ -117,7 +154,7 @@ function step(text) {
  * @returns {void}
  */
 function npmInteractive(args, cwd = repoRoot) {
-  if (dryRun) {
+  if (flags.dryRun) {
     process.stdout.write(`   would run: npm ${args.join(' ')}\n`)
     return
   }
@@ -149,9 +186,7 @@ function npmQuery(args) {
  * @returns {string | undefined}
  */
 function oneTimePassword() {
-  const index = process.argv.indexOf('--otp')
-  const fromArgv = index === -1 ? undefined : process.argv[index + 1]
-  const value = (fromArgv ?? process.env.NPM_OTP ?? '').trim()
+  const value = (flags.otp ?? process.env.NPM_OTP ?? '').trim()
   if (value === '') return undefined
   if (!/^\d{6,8}$/u.test(value)) throw new Error(`--otp/NPM_OTP is not a one-time code: ${value}`)
   return value
@@ -245,12 +280,6 @@ const agentDir = join(repoRoot, 'packages', 'remote-agent')
 const plugin = readManifest(pluginDir)
 const agent = readManifest(agentDir)
 
-// The one-time password lives 30 seconds. A build plus a pack takes longer than
-// that, so the code would be stale by the time `npm publish` used it. Building
-// and packing stay separate steps: this flag runs only the publish, against
-// tarballs a previous `pnpm release:publish` already produced.
-const publishOnly = process.argv.includes('--publish-only')
-
 step('checking the working tree can produce a release')
 // Run the shared preflight rather than re-listing its checks here. It covers the
 // mistakes that have actually happened: an `AGENT_VERSION` that disagrees with
@@ -258,7 +287,7 @@ step('checking the working tree can produce a release')
 // extractor cannot match (the Release workflow fails *after* npm has already
 // accepted the publish), an already-published version, and an existing tag.
 // `--publish-only` skips it because a half-finished run is deliberately re-runnable.
-if (!publishOnly) {
+if (!flags.publishOnly) {
   const preflight = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'release', 'release-preflight.mjs')], {
     cwd: repoRoot,
     stdio: 'inherit',
@@ -273,7 +302,7 @@ if (!existsSync(join(pluginDir, 'lib', 'index.js'))) {
   throw new Error('lib/ is missing; run `pnpm build` first')
 }
 
-if (!publishOnly) {
+if (!flags.publishOnly) {
   step('building')
   npmQuery(['--version'])
   // The same resolver the build scripts use: `pnpm` on PATH is a `.cmd` shim on
@@ -337,7 +366,7 @@ for (const item of plan) {
   npmInteractive(['publish', item.tarball, '--access', 'public', ...otp === undefined ? [] : ['--otp', otp]])
 }
 
-if (dryRun) {
+if (flags.dryRun) {
   process.stdout.write('\ndry run: nothing was published\n')
   process.exit(0)
 }
