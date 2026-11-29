@@ -45,6 +45,10 @@ if (outArg === undefined && outFlag !== -1) {
 const out = outArg === undefined ? join(here, 'adapters') : resolve(outArg)
 
 const SRC = join(repo, 'packages/local-plugin/src/remote')
+// `write: false` is what makes the loop below the only writer: esbuild would
+// otherwise write into `outdir` itself and leave `outputFiles` undefined, so the
+// loop would be dead code and the `wrote` lines would never print.
+mkdirSync(out, { recursive: true })
 const result = esbuild.buildSync({
   entryPoints: [join(SRC, 'fs.ts'), join(SRC, 'subprocess.ts'), join(SRC, 'sandbox.ts')],
   bundle: true,
@@ -55,6 +59,7 @@ const result = esbuild.buildSync({
   outdir: out,
   outExtension: { '.js': '.mjs' },
   logLevel: 'warning',
+  write: false,
 })
 
 if (result.errors.length > 0) {

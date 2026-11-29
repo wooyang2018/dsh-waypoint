@@ -1,5 +1,5 @@
 """
-Draw assets/icon-180.png — the storefront tile for dsh-waypoint.
+Draw packages/local-plugin/icon-180.png — the storefront tile for dsh-waypoint.
 
 The subject is the name: a dashed route with a waypoint pin at its end. One
 dominant shape (the pin), one supporting stroke (the route), no tile background
@@ -38,7 +38,6 @@ def s(value: float) -> int:
 # leaves air all round the glyph at row size.
 PIN_CX, PIN_CY, PIN_R = 92, 54, 27
 PIN_TIP_Y = 102
-ROUTE = (100, 116, 139, 255)
 ROUTE_WIDTH = 8
 END_X = PIN_CX
 
@@ -101,7 +100,10 @@ draw.ellipse(
     fill=(0, 0, 0, 0),
 )
 
-out = Path(__file__).resolve().parent.parent / "packages" / "local-plugin" / "icon-180.png"
+# This file lives at `scripts/release/draw-icon.py`, so the repository root is two
+# directories above it: `parents[0]` is `release/`, `parents[1]` is `scripts/`.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+out = REPO_ROOT / "packages" / "local-plugin" / "icon-180.png"
 out.parent.mkdir(parents=True, exist_ok=True)
 image.resize((SIZE, SIZE), Image.LANCZOS).save(out, "PNG", optimize=True)
 print(f"wrote {out} ({out.stat().st_size} bytes)")
