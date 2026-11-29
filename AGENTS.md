@@ -181,7 +181,7 @@ The documents an agent reaches for while working in this repository:
   terminals are rerouted. Start here before changing the mirror.
 - `docs/mirror-host-resolution.md` — how a remote absolute path is attributed to a
   host, and why it never is: read this before touching
-  `remoteContextForRemotePath`, `resolveHostForRemotePath`, or anything that turns
+  `remoteContextForRemotePath`, `remotePathClaimants`, or anything that turns
   a `cwd` into a host.
 - `docs/testing.md` — every verification layer, from the isolated sandbox to real-host runs. Read
   [Running against a real host](docs/testing.md#running-against-a-real-host) before an end-to-end run:
