@@ -28,7 +28,8 @@ Attribution is layered, and each layer removes a different false answer:
    its local anchor and an anchor maps to exactly one host. Only a resolve from the last few seconds
    counts (see §3): an older one belongs to a different command.
 
-Two shapes are settled by **provenance** rather than by the string, when provenance exists:
+The two shapes the string cannot settle are resolved by **provenance** when any of three sources can
+supply it:
 
 - **The host that produced the string here.** Every remote absolute path a caller can receive was
   minted by `remote/fs.ts` at a moment when it knew which workspace it came from — the anchor it was
@@ -39,6 +40,11 @@ Two shapes are settled by **provenance** rather than by the string, when provena
 - **The workspace the caller resolved from.** `fs.resolve(path, { cwd })` carries the directory the
   caller is working in. When that directory is inside a workspace whose remote root contains the
   path, that workspace is looking at its own world.
+- **A `working-directory/change` the remote committed.** Its `cwd` is already in the remote namespace
+  and the record being replayed names the host, so the projection records the same pair
+  (`service.ts → noteReplayedDirectory`). This is the one path the panel binds a runner to with no `fs`
+  call in between — a remote `/cd` — and after a restart the seeded projection is what
+  `workingDirectory.get` answers with.
 
 Provenance is evidence, not authority: layers 1–2 still decide first when the string alone names one
 real workspace, so a Session or a producer cannot overrule a longer root. It answers only what the

@@ -62,7 +62,11 @@
   record is keyed on the path rather than on a moment in time, so the seven commands a panel refresh
   issues concurrently cannot be attributed to each other's Session. `fs.resolve` also uses the working
   directory it was given when the path falls under that workspace's own remote root, which is the only
-  evidence available to a caller that resolved the path from inside a mirror.
+  evidence available to a caller that resolved the path from inside a mirror. A replayed
+  `working-directory/change` supplies the same pair: the remote's own `/cd` is projected with its host
+  in hand, so the directory the panel rebinds its Git runner to — and that a restart's seeded
+  projection answers with — is recorded rather than re-derived, which keeps a `/cd` into a directory
+  two hosts serve on the Session's own host.
 
 - **`/export` and `/feedback` no longer pretend a mirrored Session can answer them.** Both act on the
   Session log, and a mirrored Session's log is a local projection: `/export`'s browser half downloads

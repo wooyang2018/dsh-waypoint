@@ -1818,6 +1818,31 @@ export class RemoteMirrorService {
     return this.#contextForPathOnHost(path, hostId, true)
   }
 
+  /**
+   * Remember the directory a replayed `working-directory/change` commits to.
+   *
+   * The event is the remote's own commit, and the host is the record's, so both
+   * halves of the pair are in hand at the moment it is projected. That pair matters
+   * because this path becomes the panel's runner directory afterwards
+   * (`inspectCheckout` runs in `workingDirectory.get`, whose answer is this
+   * projection) and after a restart the seeded projection answers the same string.
+   * It reaches `spawn` as a `cwd` with no Session attached, exactly like the paths
+   * `remote/fs.ts` mints.
+   *
+   * Records and decides nothing: `mintedContextForPath` drops a path outside every
+   * workspace when it is read, so a `/cd` to somewhere unmirrored keeps today's
+   * fallback. Cannot throw — it writes one map entry.
+   *
+   * @param hostId - the host whose Session committed the change.
+   * @param event - the remote event about to be projected.
+   */
+  #noteReplayedDirectory(hostId: string, event: RemoteSessionEvent): void {
+    if (event.type !== 'working-directory/change') return
+    const cwd = (event.data as { cwd?: unknown } | undefined)?.cwd
+    if (typeof cwd !== 'string') return
+    this.noteMintedRemotePath(cwd, hostId)
+  }
+
   /** Remote paths observed in a host's world, oldest first, keyed by spelling. */
   readonly #mintedPaths = new Map<string, string>()
 
@@ -4898,6 +4923,10 @@ export class RemoteMirrorService {
       const turn = (event.data as { turn?: unknown } | undefined)?.turn
       if (typeof turn === 'number') seededChanges.set(index, turn)
     }
+    // The recording `#appendEvent` makes, for the window that never reaches it: a
+    // seeded projection is what `workingDirectory.get` answers with after a
+    // restart, so the `/cd` it carries is the panel's first runner directory.
+    for (const event of withoutRemoteHeaders) this.#noteReplayedDirectory(host.id, event)
     // Seeded history carries attachment references too — the reason a mirrored
     // Session opened after a restart showed blank images until now. There is no
     // runtime yet, so these are fetched by coordinates and the failures are
@@ -5633,6 +5662,11 @@ export class RemoteMirrorService {
   }
 
   #appendEvent(runtime: MirrorRuntime, event: RemoteSessionEvent): void {
+    // A remote `/cd` names a directory in that host's world, and this is where its
+    // spelling first becomes a string the rest of the process will spawn from.
+    // Recorded before the projection below: the pair describes the remote, not this
+    // log, so it stays correct even if the append is rejected.
+    this.#noteReplayedDirectory(runtime.record.hostId, event)
     const before = (runtime.session as unknown as { seq: number }).seq
     runtime.applyingRemote = true
     let mappedSeq: number | undefined

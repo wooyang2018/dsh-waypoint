@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { harness } from './mirror-fixture.ts'
+import { harness, parent } from './mirror-fixture.ts'
 
 /**
  * A remote path does not name a host on its own, so attribution is layered:
@@ -43,6 +43,39 @@ describe('remote path resolution', () => {
     const record = Object.values(state.workspaces).find(workspace => workspace.hostId === hostId)
     assert.ok(record !== undefined, `no workspace record for ${hostId}`)
     return record.anchor
+  }
+
+  /** One remote event, as the fake host's log serves it. */
+  function remoteEvent(seq: number, type: string, data: unknown) {
+    return { seq, type, data, time: '2026-11-27T00:00:00.000Z' }
+  }
+
+  /** A snapshot holding exactly `events`, caught up to their end. */
+  function snapshotOf(events: ReturnType<typeof remoteEvent>[]) {
+    return { cursor: (events.at(-1)?.seq ?? -1) + 1, live: true, truncated: false, events }
+  }
+
+  /**
+   * Mount one mirrored Session whose workspace is a catch-all rooted at a home
+   * directory.
+   *
+   * That is the one shape in which no amount of string analysis names a host, so a
+   * recorded producer is the only thing that can answer — which is what makes the
+   * assertions below measure the recording rather than the layered rule.
+   *
+   * @param events - the remote log window the mirror seeds and streams from.
+   */
+  async function mountedCatchAll(events: ReturnType<typeof remoteEvent>[]) {
+    const fixture = harness()
+    fixture.setRemoteCatalog({
+      perHost: {
+        'host-test': [{ workspaceId: 'ungrouped:home', path: '/data/home/user00', title: 'home' }],
+      },
+    })
+    fixture.setRemote([{ ...parent, workspaceId: 'ungrouped:home' }])
+    fixture.setSnapshot(parent.sessionId, snapshotOf(events))
+    await fixture.service.start()
+    return fixture
   }
 
   it('resolves a path on the host that owns it, not the host that encloses it', async () => {
@@ -325,5 +358,42 @@ describe('remote path resolution', () => {
     assert.equal(fixture.service.mintedContextForPath('/data/shared')?.hostId, 'host-a')
     fixture.service.noteMintedRemotePath('/data/shared', 'host-b')
     assert.equal(fixture.service.mintedContextForPath('/data/shared')?.hostId, 'host-b')
+  })
+
+  it('records the host a `/cd` replayed from the seed commits to', async () => {
+    // After a restart this seeded projection is what `workingDirectory.get` answers
+    // with, and the panel's first runner is bound to it. A seed never passes
+    // through `#appendEvent`, so this is the half that has to record on its own.
+    const cwd = '/data/home/user00/proj'
+    const fixture = await mountedCatchAll([remoteEvent(0, 'working-directory/change', { cwd })])
+    try {
+      assert.deepEqual(fixture.service.remotePathClaimants(cwd), [], 'no real workspace names it')
+      assert.equal(
+        fixture.service.remoteContextForRemotePath(cwd, 'host-test'),
+        undefined,
+        'and the catch-all is not a real workspace either, so the layers answer nothing',
+      )
+      assert.equal(fixture.service.mintedContextForPath(cwd)?.hostId, 'host-test')
+    } finally {
+      await fixture.service.dispose()
+      await fixture.ctx.fiber.dispose()
+    }
+  })
+
+  it('records the host a `/cd` on the live stream commits to', async () => {
+    // The stream shares `#appendEvent` with the snapshot replay, so one recording
+    // covers both; this case proves the funnel is reached after a mount as well.
+    const cwd = '/data/home/user00/other'
+    const fixture = await mountedCatchAll([remoteEvent(0, 'turn/start', { turn: 1 })])
+    try {
+      assert.equal(fixture.service.mintedContextForPath(cwd), undefined, 'nothing has named it yet')
+      fixture.pushEvent(parent.sessionId, remoteEvent(1, 'working-directory/change', { cwd }))
+      await new Promise(resolve => setTimeout(resolve, 60))
+      assert.equal(fixture.service.mintedContextForPath(cwd)?.hostId, 'host-test')
+      assert.deepEqual(fixture.service.remotePathClaimants(cwd), [], 'still not a real workspace')
+    } finally {
+      await fixture.service.dispose()
+      await fixture.ctx.fiber.dispose()
+    }
   })
 })
