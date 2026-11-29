@@ -4,22 +4,38 @@ import type { AddressInfo } from 'node:net'
 import { after, before, describe, it } from 'node:test'
 
 import {
-  AGENT_ROUTES,
   EventCursor,
   PROTOCOL_VERSION,
   RemoteAgentClient,
   RemoteProtocolError,
   isRemoteQuestionFrame,
-  matchAgentRoute,
   negotiateProtocol,
   parseSseStream,
+} from '../src/index.ts'
+// Routes are imported from their module rather than the package index: the index
+// publishes the builders the contract needs, and this file also exercises the
+// ones it does not (`sessionSandboxModePath`) plus the suffix table, which is an
+// implementation detail.
+import {
+  AGENT_ROUTES,
+  SESSION_ROUTE_SUFFIXES,
+  matchAgentRoute,
   sessionArchivePath,
   sessionAssistantEventsPath,
+  sessionCancelPath,
   sessionEventsPath,
+  sessionGoalsPath,
+  sessionJobsPath,
+  sessionModelPath,
   sessionPath,
+  sessionPromptPath,
+  sessionRenamePath,
+  sessionSandboxModePath,
+  sessionTeamPath,
   sessionUnarchivePath,
+  sessionWorkingDirectoryPath,
   workspaceSessionsPath,
-} from '../src/index.ts'
+} from '../src/routes.ts'
 
 function listen(server: Server): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -101,6 +117,31 @@ describe('route table', () => {
   it('rejects unknown paths and malformed escapes', () => {
     assert.equal(matchAgentRoute('/dsh-waypoint-agent/api/v1/nope'), undefined)
     assert.equal(matchAgentRoute('/dsh-waypoint-agent/api/v1/sessions/%E0%A4%A'), undefined)
+  })
+
+  it('every Session suffix has a builder the matcher maps back to its kind', () => {
+    // The table is exhaustive by type; this loop proves each builder is wired to
+    // the matcher for its own suffix. A builder and a matcher that name the same
+    // route separately is how a route can build correctly and 404 when called.
+    const builders: Record<keyof typeof SESSION_ROUTE_SUFFIXES, (id: string) => string> = {
+      events: id => sessionEventsPath(id),
+      'assistant-events': id => sessionAssistantEventsPath(id),
+      model: id => sessionModelPath(id),
+      sandbox: id => sessionSandboxModePath(id),
+      prompt: id => sessionPromptPath(id),
+      cancel: id => sessionCancelPath(id),
+      archive: id => sessionArchivePath(id),
+      unarchive: id => sessionUnarchivePath(id),
+      rename: id => sessionRenamePath(id),
+      'working-directory': id => sessionWorkingDirectoryPath(id),
+      goals: id => sessionGoalsPath(id),
+      team: id => sessionTeamPath(id),
+      jobs: id => sessionJobsPath(id),
+    }
+    for (const suffix of Object.keys(SESSION_ROUTE_SUFFIXES) as Array<keyof typeof SESSION_ROUTE_SUFFIXES>) {
+      const path = builders[suffix]('s-1').split('?')[0] ?? ''
+      assert.deepEqual(matchAgentRoute(path), { kind: SESSION_ROUTE_SUFFIXES[suffix], sessionId: 's-1' }, suffix)
+    }
   })
 })
 

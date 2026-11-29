@@ -121,6 +121,39 @@ export function workspaceDeletePath(workspaceId: string): string {
   return `${AGENT_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/delete`
 }
 
+/**
+ * The suffixes one Session path can carry, and the route kind each means.
+ *
+ * One table because three spellings used to describe the same route: the builder
+ * wrote `/model`, the matcher compared `parts[1] === 'model'`, and the kind union
+ * said `'session-model'`. Adding a route meant editing three places, and missing
+ * one produced a route that built correctly and 404'd when called.
+ *
+ * `jobs` covers `/sessions/:id/jobs`; the three-segment
+ * `/sessions/:id/jobs/:jobId` stream is matched separately because it carries a
+ * second identifier.
+ */
+export const SESSION_ROUTE_SUFFIXES = {
+  events: 'session-events',
+  'assistant-events': 'session-assistant-events',
+  model: 'session-model',
+  sandbox: 'session-sandbox',
+  prompt: 'session-prompt',
+  cancel: 'session-cancel',
+  archive: 'session-archive',
+  unarchive: 'session-unarchive',
+  rename: 'session-rename',
+  'working-directory': 'session-working-directory',
+  goals: 'session-goals',
+  team: 'session-team',
+  jobs: 'session-jobs',
+} as const satisfies Record<string, AgentRoute['kind']>
+
+/** One Session sub-resource path, from the table's own key. */
+function sessionSuffixPath(sessionId: string, suffix: keyof typeof SESSION_ROUTE_SUFFIXES): string {
+  return `${sessionPath(sessionId)}/${suffix}`
+}
+
 /** Path of one session snapshot. */
 export function sessionPath(sessionId: string): string {
   return `${AGENT_API_PREFIX}/sessions/${encodeURIComponent(sessionId)}`
@@ -128,27 +161,27 @@ export function sessionPath(sessionId: string): string {
 
 /** Path that accepts a model selection for one session. */
 export function sessionModelPath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/model`
+  return sessionSuffixPath(sessionId, 'model')
 }
 
 /** Path that accepts a sandbox mode for one session. */
 export function sessionSandboxModePath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/sandbox`
+  return sessionSuffixPath(sessionId, 'sandbox')
 }
 
 /** Path that accepts a prompt for one session. */
 export function sessionPromptPath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/prompt`
+  return sessionSuffixPath(sessionId, 'prompt')
 }
 
 /** Path that cancels one session's active turn. */
 export function sessionCancelPath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/cancel`
+  return sessionSuffixPath(sessionId, 'cancel')
 }
 
 /** Path that archives one remote session. */
 export function sessionArchivePath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/archive`
+  return sessionSuffixPath(sessionId, 'archive')
 }
 
 /**
@@ -158,7 +191,7 @@ export function sessionArchivePath(sessionId: string): string {
  * only safe when the remote can be restored again, so both travel together.
  */
 export function sessionUnarchivePath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/unarchive`
+  return sessionSuffixPath(sessionId, 'unarchive')
 }
 
 /**
@@ -169,7 +202,7 @@ export function sessionUnarchivePath(sessionId: string): string {
  * ends up stored where the Session lives rather than only in a local projection.
  */
 export function sessionRenamePath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/rename`
+  return sessionSuffixPath(sessionId, 'rename')
 }
 
 /**
@@ -180,7 +213,7 @@ export function sessionRenamePath(sessionId: string): string {
  * the change must be asked of that process rather than written locally.
  */
 export function sessionWorkingDirectoryPath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/working-directory`
+  return sessionSuffixPath(sessionId, 'working-directory')
 }
 
 /**
@@ -191,12 +224,12 @@ export function sessionWorkingDirectoryPath(sessionId: string): string {
  * agent disagree about the set without either failing loudly.
  */
 export function sessionGoalsPath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/goals`
+  return sessionSuffixPath(sessionId, 'goals')
 }
 
 /** Path that sets one Session tree's Team mode on its owning host. */
 export function sessionTeamPath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/team`
+  return sessionSuffixPath(sessionId, 'team')
 }
 
 /**
@@ -207,7 +240,7 @@ export function sessionTeamPath(sessionId: string): string {
  * projecting that once on this side would need the same bookkeeping twice.
  */
 export function sessionJobsPath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/jobs`
+  return sessionSuffixPath(sessionId, 'jobs')
 }
 
 /**
@@ -224,13 +257,13 @@ export function sessionJobFollowPath(sessionId: string, jobId: string, from?: nu
 
 /** Path of one session's live event stream. */
 export function sessionEventsPath(sessionId: string, cursor?: number): string {
-  const base = `${sessionPath(sessionId)}/events`
+  const base = sessionSuffixPath(sessionId, 'events')
   return cursor === undefined ? base : `${base}?cursor=${encodeURIComponent(String(cursor))}`
 }
 
 /** Path of one session's live Assistant stream. */
 export function sessionAssistantEventsPath(sessionId: string): string {
-  return `${sessionPath(sessionId)}/assistant-events`
+  return sessionSuffixPath(sessionId, 'assistant-events')
 }
 
 /** Path for one remote file watch stream. */
@@ -368,19 +401,11 @@ export function matchAgentRoute(pathname: string): AgentRoute | undefined {
     if (parts.length === 2) {
       const sessionId = segment(parts[0] ?? '')
       if (sessionId === undefined) return undefined
-      if (parts[1] === 'events') return { kind: 'session-events', sessionId }
-      if (parts[1] === 'assistant-events') return { kind: 'session-assistant-events', sessionId }
-      if (parts[1] === 'model') return { kind: 'session-model', sessionId }
-      if (parts[1] === 'sandbox') return { kind: 'session-sandbox', sessionId }
-      if (parts[1] === 'prompt') return { kind: 'session-prompt', sessionId }
-      if (parts[1] === 'cancel') return { kind: 'session-cancel', sessionId }
-      if (parts[1] === 'archive') return { kind: 'session-archive', sessionId }
-      if (parts[1] === 'unarchive') return { kind: 'session-unarchive', sessionId }
-      if (parts[1] === 'rename') return { kind: 'session-rename', sessionId }
-      if (parts[1] === 'working-directory') return { kind: 'session-working-directory', sessionId }
-      if (parts[1] === 'goals') return { kind: 'session-goals', sessionId }
-      if (parts[1] === 'team') return { kind: 'session-team', sessionId }
-      if (parts[1] === 'jobs') return { kind: 'session-jobs', sessionId }
+      // Every Session sub-resource is one table entry. The cast is the price of a
+      // computed kind: each `AgentRoute` variant pairs its literal with its own
+      // payload, which a value read from a table cannot prove here.
+      const kind = (SESSION_ROUTE_SUFFIXES as Record<string, AgentRoute['kind'] | undefined>)[parts[1] ?? '']
+      if (kind !== undefined) return { kind, sessionId } as AgentRoute
     }
     // `/sessions/:id/jobs/:jobId` — one job's observation stream. The job id is
     // an opaque registry id (`bash-1a2b…`), so it is decoded like every other
