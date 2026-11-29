@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { MARKER_NAMES } from './checks.mjs'
 import { scenarioDrift } from './scenarios.lock.mjs'
 import { VERBS } from './verbs.mjs'
 
@@ -27,18 +28,23 @@ function scenarioFiles() {
     .map(name => join(SCENARIO_DIR, name))
 }
 
-/** @type {readonly string[]} */
-const MARKERS = ['$manifest', '$dshTarget']
-
 /**
- * Walk a value for every string that starts with `$`.
+ * Walk a value for every `$marker` it mentions.
+ *
+ * Markers are substituted as substrings (`"^$buildBase"` is a regex), so this
+ * looks inside strings rather than only at values that *are* a marker; the known
+ * names come from `checks.mjs`, which owns the substitution. Any other `$word` is
+ * collected too: `expandMarkers` leaves it alone and the runner would pass it to
+ * the verb verbatim, which is never what a scenario means.
  *
  * @param {unknown} value
  * @param {string[]} found
  * @returns {string[]}
  */
 function markers(value, found = []) {
-  if (typeof value === 'string' && value.startsWith('$')) found.push(value)
+  if (typeof value === 'string') {
+    for (const match of value.matchAll(/\$[A-Za-z][A-Za-z0-9]*/gu)) found.push(match[0])
+  }
   else if (Array.isArray(value)) for (const entry of value) markers(entry, found)
   else if (value !== null && typeof value === 'object') for (const entry of Object.values(value)) markers(entry, found)
   return found
@@ -67,7 +73,8 @@ for (const path of scenarioFiles()) {
     }
 
     const used = markers([steps, scenario.judged ?? []])
-    for (const marker of used) assert.ok(MARKERS.includes(marker), `unknown marker ${marker} (known: ${MARKERS.join(', ')})`)
+    const known = Object.keys(MARKER_NAMES)
+    for (const marker of used) assert.ok(known.includes(marker), `unknown marker ${marker} (known: ${known.join(', ')})`)
   })
 }
 

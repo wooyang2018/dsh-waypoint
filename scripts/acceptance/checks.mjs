@@ -64,8 +64,15 @@
  * @property {string} target The SSH destination under test, as the operator named it.
  */
 
-/** @type {Readonly<Record<string, keyof Markers>>} */
-const MARKER_NAMES = { $manifest: 'manifest', $build: 'build', $buildBase: 'buildBase', $dshTarget: 'dshTarget', $target: 'target' }
+/**
+ * Marker name to the field of {@link Markers} it expands to.
+ *
+ * Exported so `scenarios.test.mjs` can check a scenario's markers against this
+ * table instead of a second, shorter list.
+ *
+ * @type {Readonly<Record<string, keyof Markers>>}
+ */
+export const MARKER_NAMES = { $manifest: 'manifest', $build: 'build', $buildBase: 'buildBase', $dshTarget: 'dshTarget', $target: 'target' }
 
 /**
  * Substitute markers inside a scenario's arguments.
@@ -73,6 +80,10 @@ const MARKER_NAMES = { $manifest: 'manifest', $build: 'build', $buildBase: 'buil
  * `expect` compares through {@link applyExpect}; `args` reach verbs, which may
  * need the host's own name — a sidebar control's accessible name contains it, and
  * a scenario that hard-coded one machine's alias would be wrong on the next.
+ *
+ * Substitution is by substring, longest marker first, so a marker may sit inside
+ * a longer string (`^$buildBase` in a regex). That is why the test that checks a
+ * scenario's markers looks inside strings rather than at whole values.
  *
  * @param {unknown} value Any JSON-shaped value.
  * @param {Markers} markers Values to substitute.

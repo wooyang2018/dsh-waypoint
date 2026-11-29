@@ -10,9 +10,30 @@
  * against a fake host, a container and a real machine: the driver changes, the
  * verb → observation mapping and the scenario's expectations do not.
  *
- * This is the S1 vocabulary — environment and agent identity. Workspace,
- * session, prompt, attachment and forward verbs arrive with the drivers that
- * need them.
+ * Three sites judge a run, and they are separate on purpose:
+ *
+ * 1. a verb's own `exact(...)` call, for an invariant of the call itself;
+ * 2. `step.expect` in the scenario, folded by `applyExpect`;
+ * 3. `scenario.judged`, which a reader finishes with `--judge` (or `--resume`).
+ *
+ * All three land in one `checks` array under different id prefixes, so a run
+ * reports them together and a scenario may record the same fact twice without
+ * the second copy silently replacing the first.
+ *
+ * {@link VERBS} is assembled from four modules, split by the medium a verb needs
+ * rather than by the prefix in its name:
+ *
+ * - this file — `env`, `agent`, `workspace`, `remote`, `session`, `mirror`,
+ *   `model`: plain SSH and authenticated HTTP;
+ * - `ui-verbs.mjs` — `ui.*`, which needs a Chromium page;
+ * - `forward-verbs.mjs` — `forward.*` plus the fixture server it opens;
+ * - `fault-verbs.mjs` — `fault.*` and `host.wait-connected`, which kill and
+ *   restart processes.
+ *
+ * The two prefix exceptions are deliberate: `remote.*` stays here because it is
+ * a plain host action, and `host.wait-connected` lives with the fault that makes
+ * waiting necessary. {@link VERBS} asserts that no two registries claim the same
+ * key, so a duplicate fails at import instead of silently overriding.
  *
  * @module scripts/acceptance/verbs
  */
@@ -147,11 +168,15 @@ async function agentRoute(destination, route) {
 }
 
 /**
- * The verb registry.
+ * The verbs that need nothing but SSH and authenticated HTTP.
+ *
+ * Exported separately from {@link VERBS} so a test can prove the four registries
+ * do not overlap: once merged, a replaced key is indistinguishable from a key
+ * that was never there.
  *
  * @type {Record<string, Verb>}
  */
-export const VERBS = {
+export const CORE_VERBS = {
   /**
    * Probe the host and certify it against the scenario's requirements.
    *
@@ -360,7 +385,11 @@ export const VERBS = {
   'remote.mkdir': async context => {
     const path = safeRemotePath(requireArg(context.args.path, 'args.path'))
     await sshRun(context.destination, `mkdir -p '${path}' && test -d '${path}'`, { timeoutMs: 20_000 })
-    exact(context.checks, `${context.step}.core.created`, 'the remote directory exists', true, path)
+    // A check placed after a call cannot fail on a throw: if `mkdir` above threw,
+    // `run.mjs` records `stepN.<verb>.threw` and skips this line entirely. The
+    // assert therefore claims what it can — the call returned — and the detail
+    // carries the path it returned.
+    exact(context.checks, `${context.step}.core.created`, 'the remote mkdir call returned', true, path)
     return { path, exists: true }
   },
 
@@ -373,7 +402,7 @@ export const VERBS = {
   'workspace.list': async context => {
     const api = requireApi(context)
     const rows = await api.workspaces()
-    exact(context.checks, `${context.step}.core.listed`, 'the host lists its workspaces', true, `${String(rows.length)} workspace(s)`)
+    exact(context.checks, `${context.step}.core.listed`, 'the workspace listing returned', true, `${String(rows.length)} workspace(s)`)
     const wanted = typeof context.args.path === 'string' ? context.args.path : ''
     const row = wanted === '' ? undefined : rows.find(candidate => String(candidate.path ?? '') === wanted)
     return {
@@ -404,7 +433,7 @@ export const VERBS = {
     if (existing !== undefined) {
       const workspaceId = String(existing.workspaceId ?? '')
       context.scratch.workspaceId = workspaceId
-      exact(context.checks, `${context.step}.core.registered`, 'a workspace for the run path exists', true, `reused ${workspaceId}`)
+      exact(context.checks, `${context.step}.core.registered`, 'the workspace registration returned a row', true, `reused ${workspaceId}`)
       return { path, created: false, workspaceId, reused: true }
     }
     const created = await api.createWorkspace(path)
@@ -478,7 +507,7 @@ export const VERBS = {
     const snapshot = await api.snapshot(sessionId, limit)
     const events = Array.isArray(snapshot.events) ? snapshot.events : []
     const types = [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
-    exact(context.checks, `${context.step}.core.readable`, 'the remote log answers', true, `${String(events.length)} event(s)`)
+    exact(context.checks, `${context.step}.core.readable`, 'the snapshot call returned', true, `${String(events.length)} event(s)`)
     return {
       eventCount: events.length,
       types,
@@ -580,7 +609,7 @@ export const VERBS = {
     const rows = await api.sessions(workspaceId)
     const ids = rows.map(row => String(row.sessionId ?? ''))
     const wanted = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
-    exact(context.checks, `${context.step}.core.listed`, 'the host lists its sessions', true, `${String(ids.length)} session(s)`)
+    exact(context.checks, `${context.step}.core.listed`, 'the session listing returned', true, `${String(ids.length)} session(s)`)
     // `record` / `compare` are how a scenario states "this step added nothing"
     // without the runner having to remember values between steps.
     const recorded = typeof context.scratch.sessionCount === 'number' ? context.scratch.sessionCount : undefined
@@ -714,6 +743,20 @@ export const VERBS = {
     exact(context.checks, `${context.step}.core.accepted`, 'the host accepted the prompt', answer.accepted === true, String(answer.accepted))
     return { accepted: answer.accepted === true, text }
   },
+}
+
+/**
+ * The verb registry a run dispatches through.
+ *
+ * The four parts are separate modules because they need different media; see the
+ * module comment. The order below decides which verb wins if two parts ever claim
+ * the same key — which {@link assertNoVerbCollisions} refuses instead of leaving
+ * to a reader.
+ *
+ * @type {Record<string, Verb>}
+ */
+export const VERBS = {
+  ...CORE_VERBS,
   // The browser half lives in its own module: same registry, different medium.
   ...UI_VERBS,
   // The forwarding half: a real `ssh -L` carrying a real payload.
@@ -721,6 +764,39 @@ export const VERBS = {
   // The recovery half: faults a unit test cannot schedule.
   ...FAULT_VERBS,
 }
+
+/**
+ * Refuse a registry whose spreads overwrote each other.
+ *
+ * `{ ...a, ...b }` keeps only `b`'s value for a shared key, and a scenario that
+ * names the verb still passes — the duplicate stays invisible until somebody
+ * wonders why a step ran the wrong verb. A count is enough: a collision is the
+ * only way the merged total comes out smaller than the sum of the parts.
+ *
+ * @param {readonly Record<string, Verb>[]} parts - registries merged into {@link VERBS}.
+ * @param {Record<string, Verb>} merged - the merged registry.
+ * @returns {void}
+ * @throws when two parts claim one key.
+ */
+export function assertNoVerbCollisions(parts, merged) {
+  const contributed = parts.reduce((total, part) => total + Object.keys(part).length, 0)
+  if (Object.keys(merged).length === contributed) return
+  const seen = new Set()
+  /** @type {string[]} */
+  const duplicates = []
+  for (const part of parts) {
+    for (const key of Object.keys(part)) {
+      if (seen.has(key)) duplicates.push(key)
+      seen.add(key)
+    }
+  }
+  throw new Error(
+    `acceptance verbs: ${duplicates.join(', ')} claimed by more than one registry; `
+    + 'the later spread would silently replace the earlier verb',
+  )
+}
+
+assertNoVerbCollisions([CORE_VERBS, UI_VERBS, FORWARD_VERBS, FAULT_VERBS], VERBS)
 
 /**
  * Narrow an unknown to a string-keyed record.
