@@ -63,6 +63,36 @@ string could not — a tie, and a path no real workspace names.
 | `noteMintedRemotePath(path, hostId)` | Remember that this process produced this remote string inside that host's world | **Yes — the producer's** |
 | `mintedContextForPath(path)` | That host's record covering the path, catch-all records included | **Yes — the producer's** |
 
+### The decision runs once
+
+`packages/local-plugin/src/mirror/path-owner.ts` holds the rule as one function,
+`attributeRemotePath(path, world, options)`. The three callers that route paths —
+`remote/fs.ts`, `remote/subprocess.ts`, `remote/working-directory.ts` — translate its
+answer instead of each re-deriving it, and the answer is three-way because the callers
+need three different exits:
+
+| Outcome | Meaning | Who uses it |
+|---|---|---|
+| `owned` | One workspace covers the path; the host is settled | All three |
+| `tie` | Two or more **real** workspaces claim it and nothing settled them | `fs` raises a `LocalError`, git refuses the spawn, the working directory raises `WORKING_DIRECTORY_UNAVAILABLE` |
+| `unattributed` | No host can be named; `enclosed` says whether an `ungrouped`/real root still encloses it | `fs` and git record a routing miss when `enclosed`; both fall back to the local service |
+
+The evidence order is an argument, because the callers genuinely hold different
+evidence: files accept both provenance kinds and never have a Session; git puts the
+Session before provenance; the working directory never consults provenance. That order
+used to be implicit in each caller's branch shape — which is how the three drifted.
+
+Two precedences are part of the contract and are pinned by
+`test/node/mirror-path-attribution.test.ts`:
+
+- **Session settles only a tie it is part of.** With no claimants, the Session's own
+  host answers outright (layer 3); with two claimants, a Session naming a third host
+  settles nothing.
+- **Provenance is consulted last and cannot overrule a claimant or a Session.** When
+  claims and Session are silent and several real workspaces still claim the path, the
+  producer wins — which is what keeps a `cwd` that came out of one host's Git run on
+  that host.
+
 ### How a spawn learns which Session it belongs to
 
 `SubprocessSpawnSpec` carries no Session — only `argv`, `cwd`, `env`, `signal`, and limits. So the

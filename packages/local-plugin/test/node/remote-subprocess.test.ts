@@ -30,6 +30,15 @@ function fakeMirrors() {
     lastResolvedSession() { return undefined },
     // Nothing has produced this path yet, so provenance never answers.
     mintedContextForPath(_path: string) { return undefined },
+  /**
+   * What a Session may offer. The real service answers only for its own host or a
+   * tie it is part of; this double mirrors that by delegating to the same
+   * claimant/context table.
+   */
+  remoteContextForSessionPath(sessionId: string, path: string) {
+    const host = this.hostForRemotePathOnBehalfOf(path, sessionId)
+    return host === undefined ? undefined : this.remoteContextForRemotePath(path, host)
+  },
     hostForRemotePathOnBehalfOf(path: string, _sessionId?: string) {
       return this.resolveHostForRemotePath(path)
     },
@@ -328,6 +337,9 @@ describe('remote subprocess routing', () => {
       hostForRemotePathOnBehalfOf(_path: string, sessionId?: string) {
         return sessionId === 'session-on-b' ? 'host-b' : undefined
       },
+      remoteContextForSessionPath(_sessionId: string, path: string) {
+        return this.remoteContextForRemotePath(path, 'host-b')
+      },
       remoteContextForRemotePath(_path: string, hostId: string) {
         return hostId === 'host-b'
           ? { hostId: 'host-b', remoteRoot: REMOTE_ROOT, anchor: '/home/dev/.dsh/anchors/b' }
@@ -467,6 +479,13 @@ describe('remote subprocess routing', () => {
         return sessionId === 'session-on-a' ? 'host-a' : undefined
       },
       remoteContextForRemotePath() { return undefined },
+      // The Session's own record covers the path; it is an `ungrouped` one, which is
+      // why the real-workspace lookup above answers nothing.
+      remoteContextForSessionPath(sessionId: string, path: string) {
+        return sessionId === 'session-on-a' && path === '/data/home/user00/other'
+          ? { hostId: 'host-a', remoteRoot: '/data/home/user00', anchor: '/local/a' }
+          : undefined
+      },
     }
     const warnings: string[] = []
     const ctx = {

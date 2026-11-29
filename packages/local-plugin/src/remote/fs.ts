@@ -47,6 +47,7 @@ import type { AgentCapability, RemoteAgentClient, RemoteFileStat } from '@dsh-wa
 import type { RemoteHostsService } from '../service.ts'
 import type { RemoteMirrorService } from '../mirror/service.ts'
 import { LocalError } from '../errors.ts'
+import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { replaceMethods } from './install.ts'
 
 /** Opcode prefix identifying a target this adapter minted. */
@@ -184,11 +185,10 @@ export function installRemoteFileSystem(
   /**
    * Resolve one remote path to the workspace that owns it, on a named host's behalf.
    *
-   * The string decides when it can: exactly one real workspace claiming it is the
-   * answer. What the string cannot decide is a tie between two hosts, and a path
-   * only a catch-all record encloses. Both are settled by provenance instead — the
-   * host that produced this string here (`noteMintedRemotePath`), or the workspace
-   * whose anchor the caller resolved the path against (`base`).
+   * The decision is `mirror/path-owner.ts`; this adapter supplies the two kinds of
+   * provenance files have — the host that produced this string here
+   * (`noteMintedRemotePath`) and the workspace whose anchor the caller resolved the
+   * path against — and keeps the exits callers depend on.
    *
    * Falling back to the local service is never the answer for a tie: it would read
    * the empty anchor and let a caller treat "I could not tell which host" as "this
@@ -207,17 +207,15 @@ export function installRemoteFileSystem(
     operation: string,
     base?: MirrorWorkspace,
   ): MirrorWorkspace | undefined => {
-    const claimants = mirrors.remotePathClaimants(path)
-    const only = claimants.length === 1 ? claimants[0] : undefined
-    const sole = only === undefined ? undefined : mirrors.remoteContextForRemotePath(path, only)
-    if (sole !== undefined) return sole
-    // Provenance next: this string was produced inside one host's world, or the
-    // caller resolved it against a directory in one. Either names the host even
-    // though the string alone is silent or ambiguous.
-    const produced = mirrors.mintedContextForPath(path)
-      ?? (base !== undefined && wrapsRemoteRoot(base.remoteRoot, path) ? base : undefined)
-    if (produced !== undefined) return produced
-    if (claimants.length > 1) {
+    // The caller resolved the path against this workspace, so its root is evidence
+    // about the string even though it is not a minted path.
+    const produced = base !== undefined && wrapsRemoteRoot(base.remoteRoot, path) ? base : undefined
+    const outcome = attributeRemotePath(path, mirroredPathWorld(mirrors), {
+      order: ['claims', 'provenance'],
+      base: produced,
+    })
+    if (outcome.kind === 'owned') return outcome.workspace
+    if (outcome.kind === 'tie') {
       const message = `dsh-waypoint: remote path "${path}" belongs to more than one mirrored host; refusing to guess`
       ctx.logger?.warn(message)
       mirrors.noteRoutingMiss?.({ operation, path, base: path })
@@ -226,12 +224,10 @@ export function installRemoteFileSystem(
         details: { path },
       })
     }
-    // No real workspace names this path and nothing produced it. When an ungrouped
-    // root encloses it the path is still inside a mirror, but no host can be
-    // attributed — so it is recorded as a routing miss and left to the caller, the
-    // same way a path no mirror claims is, instead of raising a multi-host error
-    // that is false.
-    if (mirrors.ownsMirroredRemotePath(path)) {
+    // A mirror encloses it but no host can be attributed: recorded as a routing miss
+    // and left to the caller, the same way a path no mirror claims is, instead of
+    // raising a multi-host error that would be false.
+    if (outcome.enclosed) {
       mirrors.noteRoutingMiss?.({ operation, path, base: path })
     }
     return undefined

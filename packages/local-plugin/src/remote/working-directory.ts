@@ -38,6 +38,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { AgentCapability, RemoteAgentClient } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
+import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import type { RemoteMirrorService } from '../mirror/service.ts'
 import { replaceMethods } from './install.ts'
 
@@ -160,21 +161,22 @@ export function installRemoteWorkingDirectory(
     const local = mirrors.remoteFileContext(anchor)
     if (local !== undefined) return local
     if (!isRemoteAbsolute(anchor)) return undefined
-    // The same three layers Git uses: layers 1–2 decide, the Session settles a
-    // genuine tie, and the Session's own host answers when only its catch-all
-    // record covers the path. Resolving the path first and then asking that host
-    // is what left an `ungrouped` Session unable to name its own workspace.
-    const hostId = mirrors.hostForRemotePathOnBehalfOf(anchor, session.id)
-    if (hostId === undefined) {
-      if (mirrors.remotePathClaimants(anchor).length > 1) {
-        throw new RemoteWorkingDirectoryError(
-          `working-directory: remote path "${anchor}" belongs to more than one mirrored host; refusing to guess`,
-          'WORKING_DIRECTORY_UNAVAILABLE',
-        )
-      }
-      return undefined
+    // The same rule Git and the file adapter use (`mirror/path-owner.ts`): layers 1–2
+    // decide, and the Session answers when only its own record covers the path.
+    // Resolving the path first and then asking its host is what left an `ungrouped`
+    // Session unable to name its own workspace.
+    const outcome = attributeRemotePath(anchor, mirroredPathWorld(mirrors), {
+      order: ['claims', 'session'],
+      sessionId: session.id,
+    })
+    if (outcome.kind === 'owned') return outcome.workspace
+    if (outcome.kind === 'tie') {
+      throw new RemoteWorkingDirectoryError(
+        `working-directory: remote path "${anchor}" belongs to more than one mirrored host; refusing to guess`,
+        'WORKING_DIRECTORY_UNAVAILABLE',
+      )
     }
-    return mirrors.remoteContextForSessionPath(session.id, anchor)
+    return undefined
   }
 
   /**

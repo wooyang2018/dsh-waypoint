@@ -44,6 +44,7 @@ import type { RemoteGitResult } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
 import type { RemoteMirrorService } from '../mirror/service.ts'
 import { LocalError } from '../errors.ts'
+import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { replaceMethods } from './install.ts'
 
 /** Environment entries forwarded to the remote Git process. */
@@ -129,37 +130,30 @@ function contextOf(
   if (local !== undefined) {
     return { hostId: local.hostId, directory: belowAnchor(local.anchor, local.remoteRoot, cwd) }
   }
-  const hostId = mirrors.hostForRemotePathOnBehalfOf(cwd, mirrors.lastResolvedSession())
-  const minted = mirrors.mintedContextForPath(cwd)
-  // Provenance is evidence about this process, not authority over the layers: it
-  // answers only where they were silent, and only for the host they named when
-  // they named one.
-  const host = minted !== undefined && (hostId === undefined || minted.hostId === hostId)
-    ? minted.hostId
-    : hostId
-  if (host === undefined) {
-    // Only a genuine tie is refused: two real workspaces on different hosts,
-    // which nothing settled. A path no real workspace names — an `ungrouped` root
-    // encloses it, or nothing does — is not a tie, and reporting it as one named
-    // several hosts that were not actually in conflict.
-    if (mirrors.remotePathClaimants(cwd).length > 1) {
-      throw new LocalError(
-        'request/invalid',
-        `dsh-waypoint: could not run git in "${cwd}": more than one mirrored host serves that directory`,
-        { retryable: false, details: { cwd } },
-      )
-    }
-    // A mirror encloses it but no host can be attributed. Local execution is the
-    // only answer that cannot be wrong for *both* readings of the path — the same
-    // absolute string may be a local directory — so it is served locally and
-    // reported rather than guessed or refused.
-    if (mirrors.ownsMirroredRemotePath(cwd)) onUnattributed?.(cwd)
-    return undefined
+  const outcome = attributeRemotePath(cwd, mirroredPathWorld(mirrors), {
+    order: ['claims', 'session', 'provenance'],
+    sessionId: mirrors.lastResolvedSession(),
+  })
+  if (outcome.kind === 'owned') {
+    // The host is settled, and the directory is the path itself: the agent runs
+    // exactly where the string already points.
+    return { hostId: outcome.workspace.hostId, directory: remotePath.resolve(toPosix(cwd)) }
   }
-  // The host is settled, and the directory is the path itself: the agent runs
-  // exactly where the string already points. A catch-all record needs no further
-  // lookup — it confirmed the host, and the spelling was never in question.
-  return { hostId: host, directory: remotePath.resolve(toPosix(cwd)) }
+  if (outcome.kind === 'tie') {
+    // Only a genuine tie is refused: two real workspaces on different hosts, which
+    // nothing settled. A path no real workspace names is not a tie, and reporting it
+    // as one named hosts that were not in conflict.
+    throw new LocalError(
+      'request/invalid',
+      `dsh-waypoint: could not run git in "${cwd}": more than one mirrored host serves that directory`,
+      { retryable: false, details: { cwd } },
+    )
+  }
+  // A mirror encloses it but no host can be attributed. Local execution is the only
+  // answer that cannot be wrong for *both* readings of the path — the same absolute
+  // string may be a local directory — so it is served locally and reported.
+  if (outcome.enclosed) onUnattributed?.(cwd)
+  return undefined
 }
 
 /**
