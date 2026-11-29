@@ -451,6 +451,7 @@ upgrade.
 | `dsh` missing in the operator's own shell | The global prefix is not on that shell's `PATH` | Add the `export PATH=…` line the install log printed to that shell's startup file yourself; the installer never edits them |
 | Remote DSH stops starting after a Node.js version switch | nvm/Volta moved the global prefix, so the unit's baked-in `dsh` path is gone | Click **重新安装**; `doctor` shows `global_dsh` and `login_path_has_dsh` |
 | Agent port jumps / host reconnects repeatedly | Two `dsh web` processes writing one `agent.json` | Keep one per `DSH_HOME`; `doctor` reports `dsh_web_processes` |
+| Log says `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | A Git command was pointed at a path that some mirrored record covers, but nothing in this process can name its host — the string was neither produced by a remote adapter nor resolved from a workspace, and no Session was recent | The command then ran against this machine, so a changed-files card may be empty or the command may fail with "cannot change to …". Open that directory as a workspace once (the table then names its host) and retry; the warning is per path, and the bounded memory means it comes back if the path keeps appearing. See [mirror-host-resolution.md](mirror-host-resolution.md#3-when-routing-is-still-ambiguous) |
 
 ### Logs
 

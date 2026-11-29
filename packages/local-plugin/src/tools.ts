@@ -24,7 +24,6 @@ function toJsonObject(value: unknown): JsonObject {
   return JSON.parse(JSON.stringify(value)) as JsonObject
 }
 
-/** Host-writing tools that may connect over SSH or provision a remote runtime. */
 /**
  * Host-writing tools that may connect over SSH or provision a remote runtime.
  *

@@ -28,6 +28,28 @@
 
 ### Fixed
 
+- **A question expired on one host closed the card of another host holding the same id.** The local wait
+  table was keyed by the remote's question id alone, while the queue beside it is keyed by host and
+  Session. An id belongs to the remote that minted it, so two hosts can hold the same one — a Session log
+  copied between machines, or two aliases naming one — and an expiry reached whichever card was
+  registered last. The wrong card closing was not the worst of it: the abort path reports `cancelled`
+  unless *its own* runtime carries the tombstone, and the tombstone was written only for the host that
+  reported the expiry, so a question still pending elsewhere was answered as "the user did not answer" —
+  which the model reads as a decision nobody made. The wait table and the queued copies are both scoped
+  by host now.
+
+- **A question card outlived its question after an agent restart.** Expiry tombstones are bounded and
+  kept in memory, so a restart clears them together with the pending table, and a disconnect longer than
+  their fifteen minutes outlives them. A bridge reconnecting after either received no `request` (the
+  record was gone) and no `expired` (the tombstone was gone), so the card from its previous stream waited
+  for an answer nobody would read. The question stream now ends its replay with a `snapshot` frame naming
+  the ids the host still holds — written after the tombstones, so a window that closed while the bridge
+  was away is still closed by its own frame with the remote's own sentence — and the mirror closes every
+  card that list omits, marking it gone first so the abort does not report a `cancelled` nobody decided
+  on. The frame is additive: an agent that predates it writes none and the mirror keeps its old
+  behaviour. A *client* that predates it ends its stream on the unknown frame, which the agent reinstall
+  on connect bounds; [docs/protocol.md](docs/protocol.md#questions) says so plainly.
+
 - **A path only an `ungrouped` root encloses ran on this machine instead of on the host that owns it.**
   The layered rules named the Session's host for it, and the real-workspace lookup that ran next found
   no record covering the path, so `contextOf` fell through to the local provider: Git answered "not a

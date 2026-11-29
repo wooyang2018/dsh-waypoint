@@ -587,3 +587,89 @@ pnpm build && pnpm typecheck && pnpm test
 已补做并各带反向验证（`namespaces.ts` 的反馈失败改用契约合法的 `session-not-found`；模型目录在
 "无选择 + 无分组"时强制 `current: null`）。此后 `local-plugin` 用例数 714。
 
+---
+
+## 十一、问题桥的两处作用域缺陷（2026-11-29 第二轮）
+
+第一批七批执行完毕后做了一次"按风险而非按文件"的自审，列出七条残余风险。其中两条是真正的漏洞，
+本轮修掉；其余五条不改代码，理由记在本文末尾。
+
+### B12 等待表按裸 question id 键控（中）
+
+**问题**：`#questionWaits` 是 `Map<questionId, AbortController>`，而隔壁的排队表是
+`Map<key(hostId, sessionId), request[]>`——同一份状态，两张表作用域不一致。一个 question id 属于
+**铸造它的远端**，不是属于本进程：同一份 Session 日志出现在两台主机上（拷贝、快照恢复、或两个别名
+指向同一台机器）时，两张卡片会以同一个 id 并存。此时 A 主机上报的过期事件拿到的是"最后写入的那张"
+控制器，于是 off 掉的是 B 的卡片；而 abort 路径只有在**该 runtime** 带墓碑时才不回 `cancelled`，
+墓碑却只打在 A 的 runtime 上——结果是 B 的问题被回成 `cancelled`，远端收到 `ASK_CANCELLED`，
+模型据此认为人看过并拒绝了。
+
+**修法**：`#questionWaits` 改为 `Map<hostId, Map<questionId, { controller, runtime }>>`，配套
+`#openQuestionWait` / `#takeQuestionWait` / `#questionWaitIds` 三个私有 helper；
+`#expireQuestion` 抽出的 `#dropQueuedQuestion` 也按 `(hostId, request.sessionId)` 精确匹配，
+不再只比 id（旧写法会把另一台主机队列里的同 id 问题一起清掉）。休眠标记（`expiredQuestions`）现在
+只打在**卡片自己的 runtime** 上：旧写法给该主机的每个 runtime 都写一份，而那些副本不会被任何代码
+消费，长会话里就是一个只增不减的集合。
+
+**证据**：`question-wait-host-scope.test.ts`「keeps the other host's card open when one host expires
+the same question id」——两 host 各 mirror 同一 remote Session，同 id 各开一张卡，对 A 推 `expired`：
+A 的卡关闭、`questionOutcomes` 为空、B 的卡仍可作答且回答记在 B 名下。
+**已反向验证**：把 helper 的键换回裸 id，该用例变红（红点即"B 的卡没关，A 的卡关了"）。
+同文件「closes the card and reports nothing when its own window shuts」钉住单主机路径。
+
+### B13 墓碑跨重启丢失（中）—— `snapshot` 帧对账
+
+**问题**：过期墓碑（`#expiredQuestions`，15 分钟 / 64 条）与待答表一样在内存里。agent 重启即清空，
+断连超过 TTL 也会把它熬掉。这两种状态下，重连的流既不会重放 `request`（记录已删），也不会重放
+`expired`（墓碑没了），上一轮留下的卡片就永远停在"等待回答"，用户提交只会拿到 `not pending`。
+
+**修法**：新增流帧 `{ "type": "snapshot", "pending": ["…"] }`，**每条流一次，写在重放（含墓碑
+重放）之后**，列出本主机仍持有的问题 id；镜像侧的 `#reconcileQuestions` 据此关闭"不在列表里、且没
+被墓碑关过"的卡片——先 `#markQuestionGone` 再 abort，因为 abort 路径否则会回 `cancelled`
+（那是"人拒绝了"，与"远端不知道它了"是两件事）。该主机排队中的同 id 问题一并丢弃。
+
+**为什么是独立帧而不是给 `ready` 加字段**：`ready` 在重放**之前**发出，对账会先于墓碑发生——一个
+"在快照之前就过期"的问题会先被对账用通用原因关掉，随后到达的墓碑因找不到卡片而只做排队清理，远端
+给出的那句话连同 `#expireQuestion` 的 `info` 日志一起丢失。独立帧把"重放覆盖了什么"显式化，过期
+仍由墓碑关闭、原因与日志都保留，对账只处理真正静默丢失的那些。
+
+**兼容代价（已知并接受）**：`protocol/src/client.ts` 对未知帧 `throw`，所以"旧客户端 × 新 agent"
+会让该主机的实时问题桥中断（重放过的旧问题仍每轮送达，新问题收不到），直到
+`#reconcileAgentVersion` 在下次连接把 agent 装回本版本。反向组合（新客户端 × 旧 agent）无感：旧
+agent 不写这帧，镜像保持墓碑-only 行为。协议版本不 bump（`ask`/`answer` 形状未变）。
+
+**证据**：协议侧 `protocol.test.ts`「skips question-stream heartbeats…」断言帧序
+`ready → request → snapshot` 且 `pending` 内容正确，「question snapshot frame」三条守卫用例
+（空列表合法、缺 `pending` 非法、非字符串非法）；agent 侧 `http.test.ts`「closes the replay with a
+snapshot naming what this host still holds」与「sends an empty snapshot when this host holds nothing」
+（后者把待答表清空以模拟重启）；镜像侧同文件五条：静默关闭、仍在名册时不动、排队项丢弃、不跨主机、
+墓碑顺序优先。
+**已反向验证**：删掉 agent 的 `write('snapshot', …)` → agent 两条变红；删掉镜像的 `snapshot`
+分支 → 镜像三条变红。两处都已还原并重跑全绿。
+
+### B14 告警去重集合无上界（低）
+
+**问题**：`subprocess.ts` 的 `reportedUnattributed` 只增不删。同层新引入的 provenance 证据表已有
+`MINTED_PATH_LIMIT = 1024` 的写法，留一个永久 Set 属不一致。**修法**：
+`REPORTED_UNATTRIBUTABLE_LIMIT = 256`，按"最近报告"顺序淘汰最旧的一条；被淘汰的路径再出现时会再
+告警一次（告警不该被永久压制）。**证据**：`remote-subprocess.test.ts` 在同一条用例里追加 400 个
+不同路径后断言旧路径重新报告；**已反向验证**（去掉淘汰逻辑即红）。
+
+### 残余风险与不修的理由
+
+| 风险 | 现状 | 为什么不改 |
+|---|---|---|
+| ungrouped 包住 + 无归属 → 本地执行 | provenance 工作已收窄：只剩"没人生产过这个字符串 + 无 `base` + 无 Session 证据" | 拒绝会误伤同构的本地路径（客户机与远端可能共享绝对路径）；客户端目前没有"这条路径属于远端"的信号。现以 `warn` 每路径一次 + `docs/operations.md` 故障表 + `mirror-host-resolution.md` §3 的日志样例兜底可诊断性 |
+| 5 秒新鲜度窗口 | 保留 5s | 过期值参与平局裁决的代价是"在错主机上跑 git"，比"卡片消失 + 明确报错"更贵。窗口只影响真平局（唯一 claimant 不需要 Session） |
+| `#questionWaits` 的对账只对新 agent 生效 | 文档已写明 | 要覆盖旧 agent 只能靠写盘墓碑，会引入跨版本过期语义与清理问题；重启后"静默丢失"本身已被 `snapshot` 覆盖 |
+| 混合版本下实时桥中断 | 文档已写明（`docs/protocol.md` §Questions） | 见 B13；修法需要双侧版本协商 + 第二套"按版本发帧"分支，收益只覆盖"同机两 profile"开发机场景 |
+| `test/` 不在 `pnpm typecheck` | 仓库级取舍，AGENTS.md 已写 | 纳入会把 `src/client` 经 fixture 拉进来、撞 DOM 类型；类型敏感断言放 `test-e2e/` |
+| `file-references` 冷会话用例偶发 | 本轮 24 个进程并发跑该文件 24 次 = **0 失败** | 未复现，无法定性；复发时需保留断言文本（CI 对该文件加 `--test-force-exit` 并留存日志），不据此改测试 |
+| 解析器对未知帧 `throw` | 保留 | 那是 fail-loud 策略；改成跳过只对**未来**的帧有用（救不了已发布的客户端），属另一条独立取舍 |
+
+**当前验证状态（第二轮，2026-11-29）**：`pnpm build`、根 `pnpm typecheck` 全通过；根 `pnpm test` →
+scripts 93、protocol 68、installer 92（86 + 6 skip）、remote-agent 152（147 + 5 skip）、local-plugin 728，
+**0 failed**。三处反向验证（等待表作用域、`snapshot` 的 agent/镜像两侧、告警表上界）均确认"去掉修复
+即变红"，被改文件已逐一还原并重跑全绿。未改 `lib/`、未升版本、未提交。
+
+

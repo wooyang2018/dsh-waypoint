@@ -182,6 +182,21 @@ it locally and warns once per path, and `remoteOwnerOf` records a routing miss a
 as unattributed. The warning is the difference between a diagnosable fallback and the silent one that
 started this document.
 
+What the log line looks like, because it is the only sign a user gets:
+
+```
+dsh-waypoint: "/data/home/u/proj/src" is inside a mirrored workspace but no Session attributed it to
+a host; running it on this machine instead
+```
+
+Both halves of that sentence are load-bearing. *Inside a mirrored workspace* means the string is covered
+by some record, so it is probably a remote path that could not be attributed rather than an ordinary
+local one. *Running it on this machine* is the fallback, and it is why the command afterwards may fail
+with "cannot change to …" on a client that does not have that directory. The cure is to give the path
+provenance: open that directory as a workspace once (the table then names its host), or let a caller
+that already knows the host resolve it with `fs.resolve(path, { cwd })`. The remembered set is bounded,
+so a path that keeps reappearing is reported again rather than suppressed for the life of the process.
+
 ## 4. How to diagnose a routing problem
 
 Start with what the mirror already records.

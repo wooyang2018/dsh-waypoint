@@ -313,12 +313,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    *
    * The URL points at the SSH tunnel's local port and already carries the
    * browser token, so the tab lands signed in on the remote host.
-   */
-  /**
-   * Open the remote DSH Web UI in a browser tab.
-   *
-   * The URL points at the SSH tunnel's local port and already carries the
-   * browser token, so the tab lands signed in on the remote host.
    *
    * `window.open` returns null when the `noopener` feature is requested (the
    * handle is intentionally severed), so a null return says nothing about

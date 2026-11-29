@@ -149,7 +149,7 @@ check and tunnel watcher schedule a bounded reconnect on any transport failure.
 | `GET` | `/web-url` | `{ path: "/?token=..." }` |
 | `GET` | `/llm/catalog` | `ModelCatalogResult` — the providers/models this host can actually route to |
 | `GET` | `/approvals/events` | SSE `event: ready`, then one `event: request` per pending approval, with `event: heartbeat` keepalives |
-| `GET` | `/questions/events` | SSE `event: ready`, then one `event: request` per pending `ask_user_question` and an `event: expired` when a timed question's window closes, with `event: heartbeat` keepalives |
+| `GET` | `/questions/events` | SSE `event: ready`, then one `event: request` per pending `ask_user_question`, an `event: expired` when a timed question's window closes, and one `event: snapshot` that closes the replay, with `event: heartbeat` keepalives |
 | `GET` | `/files/watch?path=...` | SSE `event: file` with `{ kind: "ready" \| "change" }` |
 | `GET` | `/directories?path=...` | `RemoteDirectoryListing` |
 | `GET` | `/terminals` | `{ terminals: RemoteTerminalInfo[] }` |
@@ -260,6 +260,25 @@ an `expired` frame carrying that question's id and a reason, and the agent drops
 question is not answerable through this bridge afterwards: DSH's late-reply path needs the exact live
 `Agent` that asked, which is unregistered once the turn continues. Reporting the closure lets the
 local card close with an explanation instead of accepting a submission that would be rejected.
+
+**The replay ends with a `snapshot`.** `{ "type": "snapshot", "pending": ["…"] }` is written once per
+stream, after every replayed `request` **and** every replayed `expired`, and names the questions this
+host still holds — empty when it holds none. It exists for the one state neither frame above can
+express: a question whose window closed while no bridge was attached is replayed as a tombstone, but
+the tombstone map is bounded and lives in memory, so an agent restart clears it and a disconnect
+longer than its TTL outlives it. A bridge that reconnects after either sees no `request` and no
+`expired` for that question, leaving a card from its previous stream waiting for an answer nobody
+will read. An open card whose id is absent from `pending`, and that was not expired by the replay
+that just ended, is exactly that case.
+
+The frame is an **addition** to a stream this protocol has already versioned, so it does not move
+`PROTOCOL_VERSION`: an agent that predates it simply never writes one, and the receiver then keeps
+its previous behaviour. The asymmetry is on the other side — a *client* that predates it throws
+`request/invalid` on an unknown frame and ends its stream (`RemoteAgentClient.followQuestions`). That
+combination means one plugin profile older than the agent installed on the same host: the remote
+agent is provisioned by the plugin and reinstalled whenever `health.agentVersion` differs, so the
+state is transient and self-healing, and until it clears that host's *live* questions are not
+delivered (replayed ones still are, once per reconnect).
 
 **A refusal has three forms.** `POST /questions/answer` takes
 `{ "id": "…", "outcome": … }` where the outcome is one of:

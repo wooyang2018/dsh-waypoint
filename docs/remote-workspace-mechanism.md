@@ -677,6 +677,19 @@ tombstone (`#expiredQuestions`, fifteen minutes and 64 entries) and `streamQuest
 lost, replayed second so a reconnect still gets it. The mirror's `#expireQuestion` then closes the card,
 or drops the question from its queue when no client has seen it yet. A duplicate is inert: the mirror
 ignores an id it has no card for.
+
+**A restart is the state the tombstone cannot cover.** The tombstone map is in memory too, so an agent
+restart empties it together with the pending table, and a disconnect longer than its TTL outlives it.
+In both states the next stream replays neither a `request` nor an `expired` for that question, and a
+card left over from the previous stream waits for an answer nobody will read. So `streamQuestions` ends
+its replay with a `snapshot` frame naming the ids it still holds — written **after** the tombstones,
+which is why a window that closed while the bridge was away is still closed by its own frame, with the
+remote's sentence, and only the silent losses reach the reconciliation. The mirror's
+`#reconcileQuestions` aborts those cards after marking them gone, for the same reason an expiry does:
+the abort path reports `cancelled` otherwise, which tells the model a human declined a question the
+remote never got an answer for. Queued questions for that host are dropped with them, so a later flush
+does not open a card the remote cannot accept. An agent that predates the frame writes none, and the
+mirror keeps the tombstone-only behaviour it had.
 - **A partial batch is rejected.** `assertCompleteBatch` requires each question exactly once, which
   only the owner of the asked questions can check; the gateway validated the shape, not the
   correspondence to this call.
