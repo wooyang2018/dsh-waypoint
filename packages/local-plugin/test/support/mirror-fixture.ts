@@ -468,7 +468,12 @@ export function harness() {
       if (scoped !== undefined) return [...scoped]
       return catalogExtra.workspaces === undefined ? [workspace] : [...catalogExtra.workspaces]
     },
-    sessions: async () => ({ sessions: remote }),
+    // Faithful to the agent: the per-workspace route filters by ownership, which
+    // is what `#ensureMirrorFor` relies on to tell a workspace Session from an
+    // unattributed one. Unfiltered, every Session would look attributable.
+    sessions: async (_hostId: string, workspaceId?: string) => ({
+      sessions: workspaceId === undefined ? remote : remote.filter(summary => summary.workspaceId === workspaceId),
+    }),
     snapshot: async (_hostId: string, sessionId: string) => {
       const snapshot = snapshots.get(sessionId)
       if (snapshot === undefined) throw new Error(`missing snapshot for ${sessionId}`)

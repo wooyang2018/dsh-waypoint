@@ -140,6 +140,60 @@ The plugin creates a local anchor and a mirror workspace. The remote workspace t
 normal left sidebar, titled `<host label> · <remote title>`. Sessions in that remote workspace are
 mirrored automatically.
 
+### What gets mirrored, and when
+
+A connected host is reconciled every `max(5s, mirrorPollMs × 4)` — six seconds with the default
+`mirrorPollMs` of 1500 — so the sidebar fills in on its own. Three rules decide what is copied:
+
+- **Only Sessions the host attributes to a registered workspace.** `workspaceId` is the host's own
+  attribution; the plugin does not infer it from a Session's `cwd`, and a Session the host keeps
+  outside every workspace is not mirrored at all (the Settings page counts Sessions per workspace, so
+  there would be no row to put it in). There is deliberately no exception: the only path that could
+  open an unattributed remote Session is the model-facing `remote_session_create` tool with a bare
+  `cwd`, and that creates on the host without mirroring. Mirrors an earlier release created for such a
+  Session are left as they are, but nothing re-mounts them.
+- **A Session archived here stays archived.** Local archival is the user's decision, so a later pass
+  neither remounts the mirror nor reopens its row.
+- **A workspace row removed here stays removed.** Deleting the mirrored row records a removal that is
+  matched by workspace id *and* by directory, so even a registration re-created on the host at the same
+  path is not mirrored until the user adds it again.
+
+### Settings → 远程开发 → 工作区
+
+Each row lists the remote directory, its Session count, and its mirror state:
+
+| State | Meaning | Action |
+|---|---|---|
+| **已同步** | The row is in the sidebar | — |
+| **已移除（不会自动同步）** | The user deleted this mirror earlier; no pass will bring it back | **恢复** (calls the same idempotent host registration and restores the archived mirrors) |
+| **待同步** | Registered on the host, not mirrored yet | **同步到本地**, or wait for the next pass |
+
+`N 个会话` counts the Sessions the host leaves *unarchived*; a reported archive count is shown beside
+it (`N 个会话 · M 个已归档`), never summed into the total. An agent too old to report it shows no second
+number at all rather than claiming zero.
+
+**同步到本地** runs one pass immediately and reports what it did — added workspaces and Sessions, plus
+what it skipped (removed workspaces, locally archived Sessions, test-hidden paths). The skipped counts
+are the point: a pass that adds nothing looks exactly like a pass that never ran.
+
+The row's `⋯` menu offers **新建会话**, **重命名（远端）**, **复制路径**, and **删除远端注册** (or
+**恢复** for a removed row). Rename and delete are disabled when the connected agent does not
+advertise `workspace.rename` / `workspace.delete`; reinstall the remote agent to enable them.
+
+### Removing a workspace registration on the host
+
+**删除远端注册** asks the host to drop the registration, then retires the local mirror. DSH's semantics
+for removing a workspace from the list apply to the host side: **the directory and every session log
+are kept**, and those Sessions show under Ungrouped in the remote DSH. Because this plugin mirrors only
+attributed Sessions, the local side does not recreate them under a new bucket: the row is removed, its
+mirror bindings are dropped, and the local rows those bindings named are archived out of the sidebar.
+**恢复** (or adding the directory again) re-seeds fresh projections from the remote logs — the remote
+is the source of truth, so nothing of the mirror's local state is needed to bring it back.
+
+Deleting the mirror row from the sidebar (the native workspace delete) is a different decision: that is
+"hide this locally", and it archives the mirrored Sessions while keeping their bindings, so re-adding
+reuses the existing local history — the delete dialog's description says so.
+
 ## 4. Use the ordinary Conversation UI
 
 The create flow opens the remote Session for you; later, use the workspace row's **New session**
@@ -448,7 +502,9 @@ upgrade.
 | Install never finishes | SSH auth is interactive or remote lacks Node/npm | `ssh -o BatchMode=yes host true`; run `doctor`; inspect the card |
 | `remote agent state file was not found` | Auto-provision disabled or remote start failed | Click **重新安装**; inspect `$DSH_HOME/waypoint-agent/web.log` |
 | `does not accept POST` | Remote agent older than local plugin | Click **重新安装** |
-| Remote workspace not in sidebar | Not added yet or sync pending | Use **+** in the **Workspaces** header (or the create dialog's **Remote device** destination), or check Settings → Remote development → Workspaces |
+| Remote workspace not in sidebar | Either never added, or its mirror row was deleted earlier (that removal is sticky) | Open Settings → Remote development → Workspaces and look at the row's state: **已移除** means click **恢复**; **待同步** means **同步到本地**. A Session the host keeps outside every workspace is not mirrored at all |
+| Settings row says 已移除 but the sidebar keeps showing it | Different host or directory spelling | State is matched per host by workspace id and by directory; check the host card the row belongs to |
+| Sending a message in a mirrored Session is refused with "远端会话已归档" | The host archived that Session; this side keeps the row and its history | Unarchive it in the remote DSH, then send again — the next pass clears the warning |
 | Native session has no reply | No local key copied and remote has no credentials | Check **模型 Key 来源**; either switch the host to **本地 Key 代理** or configure credentials on the remote DSH |
 | `DeepSeek Messages request failed (404)` | Proxy upstream points at the wrong provider root/path | Set `credentialProxyUpstream: https://api.deepseek.com/anthropic`; the fixed proxy preserves the `/anthropic` prefix and tolerates it already being on the request path; reinstall the local plugin |
 | Approval appears locally but remote tool still fails | The decision was delivered but the tool failed remotely | Inspect the remote tool result |

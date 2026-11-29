@@ -40,6 +40,7 @@ import {
   type CreateSessionRequest,
   type CreateSessionResult,
   type CreateWorkspaceRequest,
+  type DeleteWorkspaceResult,
   type HostInfo,
   type ListSessionsResult,
   type ModelCatalogResult,
@@ -53,6 +54,8 @@ import {
   type RemoteQuestionOutcome,
   type RemoteQuestionRequest,
   type RenameSessionResult,
+  type RenameWorkspaceRequest,
+  type RenameWorkspaceResult,
   type SelectModelRequest,
   type ListWorkspacesResult,
   type RemoteSessionSummary,
@@ -453,6 +456,11 @@ export class RemoteAgentService {
         'host.info',
         'workspace.list',
         'workspace.create',
+        // Registering, renaming and removing a registration are three separate
+        // acts on the same surface. A client that could only list and create
+        // would silently lose a rename, so each is advertised on its own.
+        'workspace.rename',
+        'workspace.delete',
         'session.list',
         'session.snapshot',
         'session.follow',
@@ -461,6 +469,10 @@ export class RemoteAgentService {
         'session.cancel',
         'session.archive',
         'session.unarchive',
+        // The archive set beside `GET /sessions`. Without it a mirror cannot tell
+        // an archived Session from a deleted one, so its next prompt would be
+        // rejected by the host with nothing the user could act on.
+        'session.archive-list',
         // Renaming is advertised on its own rather than paired with anything,
         // because an agent without it degrades to the pre-fix behaviour — the
         // local projection keeps the title — instead of refusing the action.
@@ -554,7 +566,12 @@ export class RemoteAgentService {
     return {
       workspaces: projectWorkspaces(workspaces.map(workspace => {
         const projected = toWorkspaceLike(workspace)
-        return { ...projected, sessionIds: projected.sessionIds.filter(id => !archived.has(id)) }
+        const visible = projected.sessionIds.filter(id => !archived.has(id))
+        // Two facts from one read: the grouping surface gets the unarchived
+        // account, and the difference is reported rather than dropped. Archiving
+        // never touches the durable account, so `sessionIds` keeps the slot and
+        // the subtraction is exact.
+        return { ...projected, sessionIds: visible, archivedSessionCount: projected.sessionIds.length - visible.length }
       })),
     }
   }
@@ -610,7 +627,12 @@ export class RemoteAgentService {
       if (left.createdAt === right.createdAt) return left.sessionId.localeCompare(right.sessionId)
       return right.createdAt.localeCompare(left.createdAt)
     })
-    return { sessions: summaries }
+    // The archive set travels beside the list, never inside it. A mirror that
+    // already holds one of these ids needs to know the host archived it — that is
+    // the difference between "the host will reject your next prompt" and "this
+    // Session no longer exists" — but an archived Session must still stay out of
+    // the grouping surface itself.
+    return { sessions: summaries, archivedSessionIds: [...archived] }
   }
 
   /** Register a remote workspace over the agent API. */
@@ -621,6 +643,54 @@ export class RemoteAgentService {
     }
     const workspace = await this.ctx.workspaceRegistry.create(path, request.title)
     return projectWorkspaces([workspace as never])[0]!
+  }
+
+  /**
+   * Rename one remote workspace registration.
+   *
+   * The title is the registry's own field, so it is written here and the answer
+   * carries the text the registry accepted. A caller that only renamed its local
+   * mirror would see the label revert on the next catalog read, which is why the
+   * capability is a refusal rather than a local fallback.
+   */
+  async renameWorkspace(workspaceId: string, request: RenameWorkspaceRequest): Promise<RenameWorkspaceResult> {
+    const title = request.title.trim()
+    if (title === '') {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'workspace title must not be empty' })
+    }
+    // A title is rendered in one sidebar row, so an unbounded string turns a
+    // rename into a layout problem rather than a rejected request.
+    if (title.length > 200) {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'workspace title is longer than 200 characters',
+        details: { length: title.length },
+      })
+    }
+    const workspace = this.ctx.workspaceRegistry.get(workspaceId as WorkspaceId)
+    if (workspace === undefined) {
+      throw new RemoteProtocolError({
+        code: 'workspace/not-found',
+        message: `workspace ${workspaceId} is not registered on this host`,
+        details: { workspaceId },
+      })
+    }
+    await (workspace as Workspace).setTitle(title)
+    return { workspaceId, title }
+  }
+
+  /**
+   * Remove one remote workspace registration.
+   *
+   * The registry's own delete: the directory and every session log stay, and the
+   * sessions reappear under Ungrouped — DSH's semantics for "remove from the
+   * workspace list". An unknown id is the idempotent answer `{ deleted: false }`,
+   * not an error: another client may have removed it first, and the caller's
+   * request has still reached the state it asked for.
+   */
+  async deleteWorkspace(workspaceId: string): Promise<DeleteWorkspaceResult> {
+    const deleted = await this.ctx.workspaceRegistry.delete(workspaceId as WorkspaceId)
+    return { deleted }
   }
 
   /** Create a remote session in a workspace or directory. */

@@ -31,26 +31,59 @@ async function panel(surfaces: Record<string, unknown>) {
   return component
 }
 
-async function harness(options: { phase?: string } = {}) {
+async function harness(options: { phase?: string; workspaces?: object[]; capabilities?: string[] } = {}) {
   const focus: Array<() => void> = []
   const intervals: Array<() => void> = []
   const component = await panel({
     HTMLStyleElement: Object,
     window: {
       setInterval: (callback: () => void) => { intervals.push(callback); return intervals.length },
-      clearInterval() {}, addEventListener: (event: string, callback: () => void) => { if (event === 'focus') focus.push(callback) }, removeEventListener() {},
+      clearInterval() {}, setTimeout: () => 0,
+      addEventListener: (event: string, callback: () => void) => { if (event === 'focus') focus.push(callback) }, removeEventListener() {},
     },
     document: {
       getElementById: () => ({}), addEventListener() {}, removeEventListener() {},
-      createElement: () => ({ dataset: {}, textContent: '', remove() {} }), head: { appendChild() {} },
+      createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+      head: { appendChild() {} },
+      // `showToast` appends its node here; without it a row action would throw in
+      // this DOM-less harness instead of exercising the handler.
+      body: { append() {} },
     },
   })
   let resolve!: (value: { workspaces: object[] }) => void
   let reject!: (error: Error) => void
   let calls = 0
-  const host = { id: 'fixture-host', label: 'Fixture host', sshTarget: 'example-host', phase: options.phase ?? 'connected', dshUpdate: null, retry: null, detail: null, error: null }
+  const host = {
+    id: 'fixture-host', label: 'Fixture host', sshTarget: 'example-host', phase: options.phase ?? 'connected',
+    dshUpdate: null, retry: null, detail: null, error: null,
+    hostInfo: options.capabilities === undefined
+      ? null
+      : { capabilities: options.capabilities },
+  }
+  /** Workspace and session actions the panel asked for, in order. */
+  const actions: string[] = []
   const api = {
     createWorkspace: async () => ({}),
+    syncHost: async (hostId: string) => {
+      actions.push(`sync:${hostId}`)
+      return {
+        workspaces: 2, addedWorkspaces: 0, sessions: 3, addedSessions: 1,
+        skipped: { removedWorkspaces: 1, archivedSessions: 0, hiddenWorkspaces: 0 },
+      }
+    },
+    renameWorkspace: async (hostId: string, workspaceId: string, title: string) => {
+      actions.push(`rename:${hostId}:${workspaceId}:${title}`)
+      return { workspaceId, title }
+    },
+    deleteWorkspace: async (hostId: string, workspaceId: string) => {
+      actions.push(`delete:${hostId}:${workspaceId}`)
+      return { deleted: true }
+    },
+    startBlankSession: async (hostId: string, input: { workspaceId?: string }) => {
+      actions.push(`session:${hostId}:${input.workspaceId ?? ''}`)
+      return { localSessionId: 'session-new' }
+    },
+    openSession: (sessionId: string) => { actions.push(`open:${sessionId}`) },
     state: async () => ({ hosts: [{ ...host }], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
     workspaces: () => {
       calls++
@@ -72,17 +105,31 @@ async function harness(options: { phase?: string } = {}) {
       node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
     await act(async () => { row?.props.onClick({ preventDefault() {} }) })
   }
+  /** Open the workspace action menu of the last listed row. */
+  const openWorkspaceMenu = async () => {
+    // The host row has its own menu with the same trigger, and it renders first;
+    // the workspace rows follow it in document order.
+    const trigger = renderer.root.findAll(node =>
+      node.props?.['aria-haspopup'] === 'menu' && typeof node.props?.onClick === 'function').at(-1)
+    assert.ok(trigger !== undefined, 'the row must offer its action menu')
+    await act(async () => { trigger.props.onClick({ stopPropagation() {} }) })
+  }
   return {
+    actions,
     calls: () => calls,
     rendered: () => JSON.stringify(renderer.toJSON()),
     click,
     toggleRow,
+    openWorkspaceMenu,
+    /** The button carrying this visible label, for state assertions. */
+    buttonByLabel: (label: string) => renderer.root.findAllByType('button')
+      .find(button => button.children.includes(label)),
     async addWorkspace() {
       await act(async () => { renderer.root.findAllByType('input').find(input => input.props.placeholder === 'settings.workspacePathPlaceholder')!.props.onChange({ target: { value: '/srv/another-project' } }) })
       await click('settings.addWorkspace')
     },
     async poll() { await act(async () => { intervals.forEach(callback => callback()); focus.forEach(callback => callback()) }) },
-    async succeed() { await act(async () => { resolve({ workspaces: [] }) }) },
+    async succeed(next?: object[]) { await act(async () => { resolve({ workspaces: next ?? options.workspaces ?? [] }) }) },
     async fail() { await act(async () => { reject(new Error('fixture request failed')) }) },
     async dispose() {
       await act(async () => { renderer.unmount() })
@@ -161,6 +208,109 @@ describe('workspace loading in the real React panel', () => {
       assert.equal(rendered.includes('settings.readingWorkspaces'), false,
         'nothing is in flight, so "reading…" would describe a request that does not exist')
       assert.equal(test.calls(), 0, 'and no request is attempted')
+    } finally { await test.dispose() }
+  })
+})
+
+/** One workspace row as `host/workspaces` now returns it. */
+function row(overrides: Record<string, unknown> = {}) {
+  return {
+    workspaceId: 'w1',
+    path: '/srv/project',
+    title: 'project',
+    sessionIds: ['s1'],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    mirror: 'active',
+    localWorkspaceId: 'local-w1',
+    ...overrides,
+  }
+}
+
+describe('workspace rows in the real React panel', () => {
+  it('renders the archived count beside the visible one and never claims it is included', async () => {
+    const test = await harness({
+      workspaces: [row({ sessionIds: ['s1'], archivedSessionCount: 2 })],
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      const rendered = test.rendered()
+      assert.ok(rendered.includes('settings.archivedSessions'),
+        'a reported archive count is rendered, not summed into the visible total')
+      assert.ok(rendered.includes('/srv/project'))
+    } finally { await test.dispose() }
+  })
+
+  it('marks a removed row and offers the restore action instead of a delete', async () => {
+    const test = await harness({
+      workspaces: [row({ mirror: 'removed', localWorkspaceId: undefined })],
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      assert.ok(test.rendered().includes('settings.workspaceStateRemoved'),
+        'the row says it will not sync again; otherwise "nothing appeared" has no explanation')
+      await test.openWorkspaceMenu()
+      const rendered = test.rendered()
+      assert.ok(rendered.includes('settings.workspaceRestore'))
+      assert.equal(rendered.includes('settings.workspaceDelete'), false, 'a removed row has no registration action')
+    } finally { await test.dispose() }
+  })
+
+  it('runs the manual sync the button names', async () => {
+    const test = await harness({ workspaces: [row()] })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      await test.click('settings.syncToLocal')
+      assert.deepEqual(test.actions, ['sync:fixture-host'])
+    } finally { await test.dispose() }
+  })
+
+  it('starts a session in the row and opens its mirror', async () => {
+    const test = await harness({ workspaces: [row()] })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      await test.openWorkspaceMenu()
+      await test.click('settings.workspaceNewSession')
+      assert.deepEqual(test.actions, ['session:fixture-host:w1', 'open:session-new'])
+    } finally { await test.dispose() }
+  })
+
+  it('confirms before removing the host registration, then asks the host', async () => {
+    const test = await harness({
+      workspaces: [row()],
+      capabilities: ['workspace.rename', 'workspace.delete'],
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      await test.openWorkspaceMenu()
+      await test.click('settings.workspaceDelete')
+      // The click arms the confirmation; nothing has reached the host yet, which
+      // is the whole point of the inline step.
+      assert.deepEqual(test.actions, [])
+      assert.ok(test.rendered().includes('settings.confirmWorkspaceDeletePrefix'))
+      await test.click('settings.workspaceDelete')
+      assert.deepEqual(test.actions, ['delete:fixture-host:w1'])
+    } finally { await test.dispose() }
+  })
+
+  it('disables the mutations on an agent that cannot serve them', async () => {
+    const test = await harness({ workspaces: [row()], capabilities: [] })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      assert.ok(test.rendered().includes('settings.agentOutdatedWorkspace'),
+        'the page says why the actions are unavailable')
+      await test.openWorkspaceMenu()
+      // The entries are rendered but disabled: offering a click that can only fail
+      // is worse than saying the host cannot do it.
+      assert.equal(test.buttonByLabel('settings.workspaceRename')?.props.disabled, true)
+      assert.equal(test.buttonByLabel('settings.workspaceDelete')?.props.disabled, true)
+      assert.equal(test.buttonByLabel('settings.workspaceCopyPath')?.props.disabled, false, 'copying needs no host write')
     } finally { await test.dispose() }
   })
 })

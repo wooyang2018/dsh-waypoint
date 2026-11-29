@@ -626,8 +626,9 @@
   font-size: 12px;
 }
 
-/* Read-only workspace summary: the panel lists them, the conversation view is
-   where sessions get opened. */
+/* Remote workspaces: the panel lists the host's registrations, with each row's
+   mirror state and the actions that reach that host. The conversation view is
+   still where sessions get opened. */
 .dshwp-workspace-list {
   list-style: none;
   margin: 4px 0 0;
@@ -639,7 +640,8 @@
 
 .dshwp-workspace-item {
   display: flex;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   padding: 4px 8px;
   border-radius: var(--dshwp-radius);
@@ -648,6 +650,14 @@
 
 .dshwp-workspace-item:hover { background: var(--dshwp-soft); }
 
+.dshwp-workspace-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
 .dshwp-workspace-item code {
   flex: 1;
   min-width: 0;
@@ -655,6 +665,62 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--dshwp-label-secondary);
+}
+
+/* A row the user removed from the sidebar: still registered remotely, but no
+   pass will bring it back until it is added again. */
+.dshwp-workspace-removed code { opacity: 0.6; }
+
+.dshwp-workspace-state {
+  font-size: 11px;
+  padding: 1px 6px;
+  border: 1px solid var(--dshwp-border);
+  border-radius: 999px;
+  color: var(--dshwp-label-secondary);
+  white-space: nowrap;
+}
+
+.dshwp-workspace-state-active {
+  color: var(--dshwp-accent);
+  border-color: color-mix(in srgb, var(--dshwp-accent) 40%, transparent);
+}
+
+.dshwp-workspace-state-removed {
+  color: var(--dshwp-warning);
+  border-color: color-mix(in srgb, var(--dshwp-warning) 40%, transparent);
+}
+
+.dshwp-workspace-rename {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--dshwp-accent);
+  border-radius: var(--dshwp-radius);
+  background: transparent;
+  color: var(--dshwp-label);
+  font: inherit;
+  outline: none;
+}
+
+.dshwp-confirm-workspace {
+  flex-basis: 100%;
+  margin: 6px 0 2px;
+}
+
+/* Header of the workspaces block: the manual sync lives beside the list it
+   reconciles, not in the host's overflow menu, because "nothing appeared" is
+   exactly the question it answers. */
+.dshwp-workspaces-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dshwp-workspaces-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dshwp-label);
 }
 
 /* Container for the workspace summary inside an expanded host. */

@@ -160,6 +160,8 @@ Read routes use `GET`. Write routes use `POST` with a JSON body:
 | Method | Path | Body | Result |
 |---|---|---|---|
 | `POST` | `/workspaces` | `{ "path": "/abs/dir", "title"?: "…" }` | `RemoteWorkspace` |
+| `POST` | `/workspaces/:workspaceId/rename` | `{ "title": "…" }` | `RenameWorkspaceResult`: `{ "workspaceId": "…", "title": "…" }` — the title the registry accepted |
+| `POST` | `/workspaces/:workspaceId/delete` | `{}` | `DeleteWorkspaceResult`: `{ "deleted": true \| false }`; `false` means the id was already unknown, which is the idempotent answer rather than a miss |
 | `POST` | `/sessions` | `{ "workspaceId"?: "…", "cwd"?: "/abs/dir", "agentPreset"?: "…" }` | `CreateSessionResult` |
 | `POST` | `/sessions/:id/model` | `{ "provider": "…", "model": "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }`; `session/model-unavailable` when the host cannot route it |
 | `POST` | `/sessions/:id/sandbox` | `{ "mode": "read-only" \| "workspace-write" \| "danger-full-access" }` | `{ "accepted": true }` |
@@ -336,14 +338,21 @@ interface RemoteWorkspace {
   workspaceId: string
   path: string
   title: string
-  sessionIds: string[]
+  sessionIds: string[]              // accounted Sessions minus the archived ones
+  archivedSessionCount?: number     // how many of the account the host archived
   createdAt: string
   updatedAt: string
 }
 ```
 
 This is the remote registry projection. Session membership is whatever the remote
-`ctx.workspaceRegistry` reports; the local client never synthesizes membership from cwd.
+`ctx.workspaceRegistry` reports; the local client never synthesizes membership from cwd — not by
+comparing a Session's `cwd` against a workspace root, and not by inventing a bucket for a Session the
+host leaves outside every workspace.
+
+Archiving never touches the durable account, so `sessionIds` keeps its slot: the projection reports
+the unarchived account and `archivedSessionCount` the difference. The field is optional because an
+agent that predates it cannot report it, and the client renders "not reported" rather than zero.
 
 ## Sessions
 
@@ -365,6 +374,20 @@ workspace (reported with `workspaceId: null`). `live` means the session is in th
 store. `eventCount` comes from the live store or the persistence snapshot's cheap metadata. Subagent
 sessions are reported with `origin: "subagent"` and their `parentSession`, so a client can keep them
 out of the ordinary workspace list.
+
+A list also carries the host's archive set beside it, as `archivedSessionIds`:
+
+```ts
+interface ListSessionsResult {
+  sessions: RemoteSessionSummary[]          // archived Sessions are not in here
+  archivedSessionIds?: string[]             // capability: session.archive-list
+}
+```
+
+The ids travel because a client that already holds a mirror needs to tell "the host archived this"
+from "it is gone". The list itself still leaves them out — that is what keeps an archived Session off
+every grouping surface — and an agent that predates `session.archive-list` sends no set at all, which
+a client must read as "not reported" rather than "nothing is archived".
 
 ### Snapshot
 
@@ -563,6 +586,27 @@ the local projection, and the machine doing the work never hears about it.
   surface is visible at startup instead of silently defaulting to local. The classification itself
   lives in `packages/local-plugin/src/remote/namespace-policy.ts`.
 
+## Workspace registrations are written by their owner
+
+A workspace registration is the host registry's own record: its `title` and its membership are what
+that host's sidebar lists. Two mutations therefore travel instead of being written locally, each
+gated by its own capability so a client can see the limitation before offering the action:
+
+| Route | Capability | Writer on the remote |
+|---|---|---|
+| `POST /workspaces/:id/rename` | `workspace.rename` | `Workspace.setTitle`, the registry's durable title field |
+| `POST /workspaces/:id/delete` | `workspace.delete` | `workspaceRegistry.delete`, which removes the registration only |
+
+- **A local-only write would be reverted.** The local mirror row is named `<host label> · <remote
+  title>`, so a title written only here disagrees with the host until the next catalog read — and if
+  the client tracks the remote title, that read rewrites the row back. Both answers are worse than
+  refusing.
+- **Delete means unregister, not erase.** The registry keeps the directory and every session log; the
+  host's own sessions reappear under Ungrouped. A client that mirrors only attributed Sessions must
+  therefore retire its mirror rather than expect those Sessions to reappear in a bucket.
+- **An unknown id is not a failure.** `{ "deleted": false }` answers "the registry no longer holds this
+  id", which is the state the caller asked for — another client may have removed it first.
+
 ## Security notes
 
 - The route is not protected by DSH's `/api` browser fence; it has its own bearer token.
@@ -570,7 +614,8 @@ the local projection, and the machine doing the work never hears about it.
   disabling it; a direct public port cannot.
 - State files are written atomically with `0600`.
 - The protocol never carries model credentials.
-- The agent's write surface is session/workspace creation, prompts, cancel, archive, unarchive, rename,
+- The agent's write surface is session/workspace creation, workspace registration rename and removal,
+  prompts, cancel, archive, unarchive, rename,
   goal and Team-mode mutations, model and sandbox selection, approval answers, attachment admission for
   a forwarded prompt, and terminal
   input/rename/close. The native UI's file tree, previews,
@@ -705,12 +750,12 @@ only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
 bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
 therefore carries two different kinds of export, and they should be read differently.
 
-`index.ts` exports 205 symbols in total. They split into 81 contract symbols and 124 symbols that no
+`index.ts` exports 212 symbols in total. They split into 83 contract symbols and 129 symbols that no
 other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
 explicitly, and `scripts/check/protocol-surface.mjs` recomputes these numbers from the source tree; run it
 whenever you add or remove an export, and a test fails if the two disagree.
 
-**Import contract (81 symbols).** Consumed by another package's production code through a named
+**Import contract (83 symbols).** Consumed by another package's production code through a named
 import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
 cross-package change. Test files are not counted as consumers: a test that imports a path builder to
 build a URL does not make it part of the contract.
@@ -722,8 +767,8 @@ build a URL does not make it part of the contract.
   `EventCursor`, `parseCursorQuery`
 - Discovery (3): `AgentDiscoveryState`, `isAgentDiscoveryState`, `isAgentLive`
 - Envelopes and errors (3): `ApiSuccess`, `ApiFailure`, `RemoteProtocolError`
-- Host and workspace (5): `AgentCapability`, `HostInfo`, `RemoteWorkspace`, `CreateWorkspaceRequest`,
-  `ListWorkspacesResult`
+- Host and workspace (7): `AgentCapability`, `HostInfo`, `RemoteWorkspace`, `CreateWorkspaceRequest`,
+  `ListWorkspacesResult`, `RenameWorkspaceResult`, `DeleteWorkspaceResult`
 - Sessions and prompts (16): `RemoteSessionSummary`, `RemoteSessionEvent`, `SessionSnapshot`,
   `SessionStreamFrame`, `ListSessionsResult`, `RemoteAssistantFrame`, `AcceptedResult`,
   `CreateSessionRequest`, `CreateSessionResult`, `PromptSessionRequest`, `PromptContentPart`,
@@ -748,14 +793,14 @@ build a URL does not make it part of the contract.
   `RemoteJobListFrame`, `RemoteJobFollowFrame`
 
 
-**Internal (124 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
+**Internal (129 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
 private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
 start importing them without promoting them to the contract above.
 
-*Used inside `packages/protocol/src` (122).*
+*Used inside `packages/protocol/src` (127).*
 
-- Guards (42): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
-  `isCreateSessionResult`, `isCursor`, `isHostInfoValue`, `isListSessionsResult`,
+- Guards (44): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
+  `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isHostInfoValue`, `isListSessionsResult`,
   `isListWorkspacesResult`, `isModelCatalogResult`, `isProtocolSupported`, `isRecord`,
   `isRemoteApprovalFrame`, `isRemoteAssistantFrame`, `isRemoteChangesDiff`,
   `isRemoteChangesSummary`, `isRemoteCommandCatalogResult`, `isRemoteCommandExecuteResult`,
@@ -765,15 +810,15 @@ start importing them without promoting them to the contract above.
   `isRemoteJobListFrame`, `isRemoteQuestionFrame`, `isRemoteSkillCatalogResult`,
   `isRemoteTeamModeResult`, `isRemoteTerminalFrame`, `isRemoteTerminalInfo`,
   `isRemoteTerminalListResult`, `isRemoteWorkingDirectoryResult`, `isRemoteWorkspace`,
-  `isRenameSessionResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`,
+  `isRenameSessionResult`, `isRenameWorkspaceResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`,
   `isWebUrlResult`
-- Path builders (22): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
+- Path builders (24): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
   `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionGoalsPath`,
   `sessionJobFollowPath`, `sessionJobsPath`, `sessionModelPath`, `sessionPath`, `sessionPromptPath`,
   `sessionRenamePath`, `sessionTeamPath`, `sessionUnarchivePath`, `sessionWorkingDirectoryPath`,
   `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`,
-  `workspaceSessionsPath`
-- Types, constants, and functions used inside the package (58): `AttachmentReadResult`,
+  `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
+- Types, constants, and functions used inside the package (59): `AttachmentReadResult`,
   `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `httpStatusForCode`,
   `JsonPrimitive`,
   `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`, `PROTOCOL_ERROR_CODES`,
@@ -790,7 +835,7 @@ start importing them without promoting them to the contract above.
   `RemoteSkillEntry`,
   `RemoteTeamModeRequest`, `RemoteTeamModeResult`, `RemoteTerminalListResult`,
   `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`, `RemoteWorkingDirectoryResult`,
-  `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`, `SessionSnapshotOptions`,
+  `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`, `RenameWorkspaceRequest`, `SessionSnapshotOptions`,
   `SessionStreamEndReason`, `SetSandboxModeRequest`, `SseMessage`, `parseSseStream`
 
 *Referenced nowhere (2).*

@@ -15,6 +15,7 @@ import type {
   ApiSuccess,
   AttachmentReadResult,
   CreateSessionResult,
+  DeleteWorkspaceResult,
   HostInfo,
   ListSessionsResult,
   ListWorkspacesResult,
@@ -27,6 +28,7 @@ import type {
   RemoteSessionSummary,
   RemoteWorkspace,
   RenameSessionResult,
+  RenameWorkspaceResult,
   SessionSnapshot,
   SessionStreamFrame,
   WebUrlResult,
@@ -171,6 +173,12 @@ export function isRemoteWorkspace(value: unknown): value is RemoteWorkspace {
     && isString(value.path)
     && isString(value.title)
     && isStringArray(value.sessionIds)
+    // Optional on purpose: an agent that predates the field must stay readable,
+    // and "not reported" has to remain distinguishable from a reported zero.
+    && (value.archivedSessionCount === undefined
+      || (typeof value.archivedSessionCount === 'number'
+        && Number.isInteger(value.archivedSessionCount)
+        && value.archivedSessionCount >= 0))
     && isIsoString(value.createdAt)
     && isIsoString(value.updatedAt)
 }
@@ -226,7 +234,12 @@ export function isListWorkspacesResult(value: unknown): value is ListWorkspacesR
 
 /** Guard for `session.list`. */
 export function isListSessionsResult(value: unknown): value is ListSessionsResult {
-  return isRecord(value) && Array.isArray(value.sessions) && value.sessions.every(isRemoteSession)
+  return isRecord(value)
+    && Array.isArray(value.sessions)
+    && value.sessions.every(isRemoteSession)
+    // Same optionality rule as `archivedSessionCount`: an older agent sends no
+    // archive set, and that absence must not read as "nothing is archived".
+    && (value.archivedSessionIds === undefined || isStringArray(value.archivedSessionIds))
 }
 
 /** Guard for `session.snapshot`. */
@@ -262,6 +275,25 @@ export function isAcceptedResult(value: unknown): value is AcceptedResult {
  */
 export function isRenameSessionResult(value: unknown): value is RenameSessionResult {
   return isRecord(value) && isString(value.title) && value.title !== ''
+}
+
+/**
+ * Guard for `workspace.rename`.
+ *
+ * Same reasoning as {@link isRenameSessionResult}: an empty title is the shape a
+ * caller would render as a nameless workspace, and the host's own registry
+ * cannot have accepted it.
+ */
+export function isRenameWorkspaceResult(value: unknown): value is RenameWorkspaceResult {
+  return isRecord(value)
+    && isString(value.workspaceId)
+    && isString(value.title)
+    && value.title !== ''
+}
+
+/** Guard for `workspace.delete`. */
+export function isDeleteWorkspaceResult(value: unknown): value is DeleteWorkspaceResult {
+  return isRecord(value) && typeof value.deleted === 'boolean'
 }
 
 /** Guard for `web.url`. */

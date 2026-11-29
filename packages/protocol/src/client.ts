@@ -27,6 +27,8 @@ import {
   sessionJobsPath,
   sessionJobFollowPath,
   sessionTeamPath,
+  workspaceDeletePath,
+  workspaceRenamePath,
   workspaceSessionsPath,
   directoryListPath,
   fileWatchPath,
@@ -57,16 +59,18 @@ import type {
   CreateSessionRequest,
   CreateSessionResult,
   CreateWorkspaceRequest,
+  DeleteWorkspaceResult,
   HostInfo,
   ListSessionsResult,
   ModelCatalogResult,
   RemoteSessionEvent,
-  RemoteSessionSummary,
   PromptSessionRequest,
   SelectModelRequest,
   SetSandboxModeRequest,
   RemoteWorkspace,
   RenameSessionResult,
+  RenameWorkspaceRequest,
+  RenameWorkspaceResult,
   SessionSnapshot,
   SessionSnapshotOptions,
   SessionStreamFrame,
@@ -118,6 +122,8 @@ import {
   isHostInfoValue,
   isListSessionsResult,
   isListWorkspacesResult,
+  isDeleteWorkspaceResult,
+  isRenameWorkspaceResult,
   isRecord,
   isRemoteWorkspace,
   isSessionSnapshot,
@@ -232,11 +238,16 @@ export class RemoteAgentClient {
     return result.workspaces
   }
 
-  /** List sessions, optionally scoped to one remote workspace. */
-  async listSessions(workspaceId?: string): Promise<readonly RemoteSessionSummary[]> {
+  /**
+   * List sessions, optionally scoped to one remote workspace.
+   *
+   * Returns the whole wire result rather than its `sessions` array: the archive
+   * set beside it is what lets a mirror tell "archived on the host" from "gone",
+   * and a caller that only forwards `sessions` must still opt in to carrying it.
+   */
+  listSessions(workspaceId?: string): Promise<ListSessionsResult> {
     const path = workspaceId === undefined ? AGENT_ROUTES.sessions : workspaceSessionsPath(workspaceId)
-    const result: ListSessionsResult = await this.#request(path, isListSessionsResult)
-    return result.sessions
+    return this.#request(path, isListSessionsResult)
   }
 
   /** Read the newest page of a session's event log. */
@@ -248,6 +259,24 @@ export class RemoteAgentClient {
   /** Register a remote workspace over the agent API. */
   createWorkspace(request: CreateWorkspaceRequest): Promise<RemoteWorkspace> {
     return this.#request(AGENT_ROUTES.workspaces, isRemoteWorkspace, { method: 'POST', body: request })
+  }
+
+  /** Rename one remote workspace registration. */
+  renameWorkspace(workspaceId: string, request: RenameWorkspaceRequest): Promise<RenameWorkspaceResult> {
+    return this.#request(workspaceRenamePath(workspaceId), isRenameWorkspaceResult, {
+      method: 'POST',
+      body: request,
+    })
+  }
+
+  /**
+   * Remove one remote workspace registration.
+   *
+   * `deleted: false` is a successful idempotent answer, not a miss to retry: the
+   * registry no longer holds the id, which is the state the caller asked for.
+   */
+  deleteWorkspace(workspaceId: string): Promise<DeleteWorkspaceResult> {
+    return this.#request(workspaceDeletePath(workspaceId), isDeleteWorkspaceResult, { method: 'POST', body: {} })
   }
 
   /** Create a remote session in a workspace or directory. */

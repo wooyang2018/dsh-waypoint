@@ -9,14 +9,15 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ModelCatalogResult, RemoteWorkspace } from '@dsh-waypoint/protocol'
+import type { ModelCatalogResult } from '@dsh-waypoint/protocol'
 import type { DiscoveredSshHost, HostNodeReport, HostView, PortForwardRuntime, SshDiscoveryResult } from '../hosts/types.ts'
 import type { HostDetail } from '../messages.ts'
-import type { RemoteHostsState } from '../host-api/contract.ts'
+import type { RemoteHostsState, HostWorkspace } from '../host-api/contract.ts'
 import type { HostsApi } from './api.ts'
 import { formatUiText, localizedError } from './errors.ts'
 import type { CopyKey, Translate } from './locale.ts'
 import { HostActionMenu, type MenuAction } from './HostActionMenu.tsx'
+import { showToast } from './toast.ts'
 import { pickRemoteDirectory } from './workspace-add.ts'
 import panelCss from './panel.css'
 
@@ -208,9 +209,22 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
   const [expandedHost, setExpandedHost] = useState<string | null>(null)
   /** Host awaiting an inline delete confirmation, or null. */
   const [pendingRemove, setPendingRemove] = useState<string | null>(null)
-  const [workspaces, setWorkspaces] = useState<Record<string, RemoteWorkspace[] | undefined>>({})
+  const [workspaces, setWorkspaces] = useState<Record<string, HostWorkspace[] | undefined>>({})
   /** Hosts whose last listing request failed; rendered as a failure, not as "none". */
   const [workspaceFailures, setWorkspaceFailures] = useState<Record<string, boolean>>({})
+  /** Workspace whose title is being edited inline, and the draft text. */
+  const [renaming, setRenaming] = useState<{ hostId: string; workspaceId: string } | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  /** Workspace awaiting its inline "remove on host" confirmation. */
+  const [pendingWorkspaceDelete, setPendingWorkspaceDelete] = useState<{ hostId: string; workspaceId: string } | null>(null)
+  /**
+   * Last workspace-row failure per host.
+   *
+   * Kept beside the list rather than in `run`'s error path: those requests are not
+   * host operations, so no host runtime records their failure and the card would
+   * otherwise show nothing at all.
+   */
+  const [workspaceActionErrors, setWorkspaceActionErrors] = useState<Record<string, string | undefined>>({})
   /**
    * Whether this component is still mounted.
    *
@@ -504,6 +518,142 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     } finally {
       setBusy(null)
     }
+  }
+
+  /**
+   * Run one workspace-row action.
+   *
+   * Unlike {@link run}, failures are surfaced here: a workspace-level request is
+   * not recorded on the host runtime, so nothing else on the card would show it,
+   * and a delete or rename that silently did nothing would leave the user trusting
+   * a state the host does not hold.
+   */
+  async function workspaceAction(host: HostView, key: string, task: () => Promise<void>): Promise<void> {
+    setWorkspaceActionErrors(current => ({ ...current, [host.id]: undefined }))
+    setBusy(`ws:${key}`)
+    try {
+      await task()
+    } catch (failure) {
+      if (!mountedRef.current) return
+      setWorkspaceActionErrors(current => ({
+        ...current,
+        [host.id]: localizedError(t, failure, t('settings.workspaceActionFailed')),
+      }))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  /**
+   * Reconcile this host now and say what the pass did.
+   *
+   * The report carries the skipped counts on purpose: "added 0" is the honest
+   * answer for a host whose workspaces the user removed, and without the reason it
+   * reads as a sync that never ran.
+   */
+  async function syncHost(host: HostView): Promise<void> {
+    await workspaceAction(host, `sync:${host.id}`, async () => {
+      const result = await api.syncHost(host.id)
+      await Promise.all([loadWorkspaces(host.id), refresh()])
+      const skipped = result.skipped
+      const parts = [
+        fill(t, 'toast.synced', {
+          workspaces: String(result.workspaces),
+          addedWorkspaces: String(result.addedWorkspaces),
+          sessions: String(result.sessions),
+          addedSessions: String(result.addedSessions),
+        }),
+        skipped.removedWorkspaces + skipped.archivedSessions + skipped.hiddenWorkspaces === 0
+          ? ''
+          : fill(t, 'settings.syncSkipped', {
+            removed: String(skipped.removedWorkspaces),
+            archived: String(skipped.archivedSessions),
+            hidden: String(skipped.hiddenWorkspaces),
+          }),
+      ].filter(Boolean)
+      showToast(parts.join(' · '))
+    })
+  }
+
+  /** Rename one workspace registration on the host that owns it. */
+  async function renameWorkspace(host: HostView, workspace: HostWorkspace): Promise<void> {
+    const title = renameDraft.trim()
+    if (title === '' || title === workspace.title) {
+      setRenaming(null)
+      return
+    }
+    await workspaceAction(host, `rename:${workspace.workspaceId}`, async () => {
+      await api.renameWorkspace(host.id, workspace.workspaceId, title)
+      setRenaming(null)
+      setRenameDraft('')
+      await loadWorkspaces(host.id)
+      showToast(t('toast.workspaceRenamed'))
+    })
+  }
+
+  /**
+   * Remove one workspace registration on the host.
+   *
+   * DSH's semantics: the directory and every session log stay, and the host's
+   * sessions show under Ungrouped there. This side does not mirror unattributed
+   * sessions, so the local row and its mirrors are archived instead — the same
+   * recoverable path a locally deleted mirror takes, and the confirmation says so.
+   */
+  async function deleteWorkspace(host: HostView, workspace: HostWorkspace): Promise<void> {
+    setPendingWorkspaceDelete(null)
+    await workspaceAction(host, `delete:${workspace.workspaceId}`, async () => {
+      await api.deleteWorkspace(host.id, workspace.workspaceId)
+      await Promise.all([loadWorkspaces(host.id), refresh()])
+      showToast(t('toast.workspaceDeleted'))
+    })
+  }
+
+  /**
+   * Add a workspace row the user removed earlier back as a mirror.
+   *
+   * Reuses the create path rather than a restore endpoint: the host's `create` is
+   * idempotent by canonical path, and the mirrored `workspace-added` event is what
+   * clears the removal marker, unarchives the mirrors and re-syncs.
+   */
+  async function restoreWorkspace(host: HostView, workspace: HostWorkspace): Promise<void> {
+    await workspaceAction(host, `restore:${workspace.workspaceId}`, async () => {
+      await api.createWorkspace(host.id, { path: workspace.path })
+      await Promise.all([loadWorkspaces(host.id), refresh()])
+      showToast(t('toast.workspaceRestored'))
+    })
+  }
+
+  /**
+   * Start a session in one remote workspace and open its mirror.
+   *
+   * A row that has not been mirrored yet has no local workspace to attach to, so
+   * the pass runs first. That is also the honest order: the sidebar row has to
+   * exist before a blank can be placed under it.
+   */
+  async function newSessionIn(host: HostView, workspace: HostWorkspace): Promise<void> {
+    await workspaceAction(host, `session:${workspace.workspaceId}`, async () => {
+      let localWorkspaceId = workspace.localWorkspaceId
+      if (localWorkspaceId === undefined) {
+        await api.syncHost(host.id)
+        await loadWorkspaces(host.id)
+        const refreshed = await api.workspaces(host.id)
+        localWorkspaceId = refreshed.workspaces.find(item => item.workspaceId === workspace.workspaceId)?.localWorkspaceId
+      }
+      if (localWorkspaceId === undefined) throw new Error('workspace is not mirrored yet')
+      const created = await api.startBlankSession(host.id, {
+        localWorkspaceId,
+        workspaceId: workspace.workspaceId,
+      })
+      api.openSession(created.localSessionId)
+    })
+  }
+
+  /** Copy one remote path, the value people paste into a shell or an editor. */
+  function copyPath(path: string): void {
+    void navigator.clipboard?.writeText(path).then(
+      () => { showToast(t('toast.workspacePathCopied')) },
+      () => { /* No clipboard permission: nothing to offer the user. */ },
+    )
   }
 
 
@@ -929,8 +1079,32 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                       </div>
                     )}
 
-                    {expandedHost === host.id && (
+                    {expandedHost === host.id && (() => {
+                      const capabilities = host.hostInfo?.capabilities ?? []
+                      const canWrite = capabilities.includes('workspace.rename')
+                      const canDelete = capabilities.includes('workspace.delete')
+                      return (
                       <div className="dshwp-workspaces">
+                        <div className="dshwp-workspaces-head">
+                          <span className="dshwp-workspaces-title">{t('settings.workspaces')}</span>
+                          <button
+                            type="button"
+                            className="dshwp-button dshwp-button-small"
+                            title={t('settings.syncToLocalHint')}
+                            disabled={busy !== null || host.phase !== 'connected'}
+                            onClick={() => { void syncHost(host) }}
+                          >
+                            {busy === `ws:sync:${host.id}` ? t('settings.syncing') : t('settings.syncToLocal')}
+                          </button>
+                        </div>
+                        {host.phase === 'connected' && (!canWrite || !canDelete) && (
+                          <p className="dshwp-hint">{t('settings.agentOutdatedWorkspace')}</p>
+                        )}
+                        {workspaceActionErrors[host.id] !== undefined && (
+                          <p className="dshwp-banner dshwp-banner-error" role="alert">
+                            {workspaceActionErrors[host.id]}
+                          </p>
+                        )}
                         <div className="dshwp-workspace-add">
                           <input
                             value={workspaceDraftFor(host.id)}
@@ -977,18 +1151,143 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                                 ? <p className="dshwp-empty">{t('settings.noWorkspaces')}</p>
                                 : (
                               <ul className="dshwp-workspace-list">
-                                  {workspaces[host.id]?.map(workspace => (
-                                    <li key={workspace.workspaceId} className="dshwp-workspace-item">
-                                      <code>{workspace.path}</code>
-                                      <span className="dshwp-count">
-                                        {workspace.sessionIds.length} {t('settings.sessionsUnit')}
-                                      </span>
+                                  {workspaces[host.id]?.map(workspace => {
+                                    const editing = renaming?.hostId === host.id
+                                      && renaming.workspaceId === workspace.workspaceId
+                                    const confirming = pendingWorkspaceDelete?.hostId === host.id
+                                      && pendingWorkspaceDelete.workspaceId === workspace.workspaceId
+                                    const stateLabel = workspace.mirror === 'active'
+                                      ? t('settings.workspaceStateActive')
+                                      : workspace.mirror === 'removed'
+                                        ? t('settings.workspaceStateRemoved')
+                                        : t('settings.workspaceStatePending')
+                                    // The menu offers only what this row and this
+                                    // agent can actually do: a removed row has no
+                                    // mirror to open, and an older agent cannot
+                                    // deliver a rename or a delete at all.
+                                    const actions: MenuAction[] = []
+                                    if (workspace.mirror !== 'removed') {
+                                      actions.push({
+                                        id: 'session',
+                                        label: t('settings.workspaceNewSession'),
+                                        disabled: busy !== null,
+                                        run: () => { void newSessionIn(host, workspace) },
+                                      })
+                                    }
+                                    if (workspace.mirror === 'active') {
+                                      actions.push({
+                                        id: 'rename',
+                                        label: t('settings.workspaceRename'),
+                                        disabled: busy !== null || !canWrite,
+                                        run: () => {
+                                          setRenaming({ hostId: host.id, workspaceId: workspace.workspaceId })
+                                          setRenameDraft(workspace.title)
+                                        },
+                                      })
+                                    }
+                                    actions.push({
+                                      id: 'copy',
+                                      label: t('settings.workspaceCopyPath'),
+                                      run: () => { copyPath(workspace.path) },
+                                    })
+                                    if (workspace.mirror === 'removed') {
+                                      actions.push({
+                                        id: 'restore',
+                                        label: t('settings.workspaceRestore'),
+                                        disabled: busy !== null,
+                                        separated: true,
+                                        run: () => { void restoreWorkspace(host, workspace) },
+                                      })
+                                    } else {
+                                      actions.push({
+                                        id: 'delete',
+                                        label: t('settings.workspaceDelete'),
+                                        danger: true,
+                                        separated: true,
+                                        disabled: busy !== null || !canDelete,
+                                        run: () => {
+                                          setPendingWorkspaceDelete({
+                                            hostId: host.id,
+                                            workspaceId: workspace.workspaceId,
+                                          })
+                                        },
+                                      })
+                                    }
+                                    return (
+                                    <li
+                                      key={workspace.workspaceId}
+                                      className={`dshwp-workspace-item dshwp-workspace-${workspace.mirror}`}
+                                    >
+                                      <div className="dshwp-workspace-main">
+                                        {editing
+                                          ? (
+                                            <input
+                                              className="dshwp-workspace-rename"
+                                              value={renameDraft}
+                                              autoFocus
+                                              spellCheck={false}
+                                              aria-label={t('settings.workspaceRename')}
+                                              onChange={event => setRenameDraft(event.target.value)}
+                                              onKeyDown={event => {
+                                                if (event.key === 'Enter') {
+                                                  event.preventDefault()
+                                                  void renameWorkspace(host, workspace)
+                                                }
+                                                if (event.key === 'Escape') {
+                                                  event.preventDefault()
+                                                  setRenaming(null)
+                                                }
+                                              }}
+                                              onBlur={() => { setRenaming(null) }}
+                                            />
+                                          )
+                                          : <code title={workspace.path}>{workspace.path}</code>}
+                                        <span className="dshwp-count">
+                                          {workspace.sessionIds.length} {t('settings.sessionsUnit')}
+                                          {workspace.archivedSessionCount !== undefined
+                                            && workspace.archivedSessionCount > 0
+                                            ? ` · ${fill(t, 'settings.archivedSessions', { count: String(workspace.archivedSessionCount) })}`
+                                            : null}
+                                        </span>
+                                        <span className={`dshwp-workspace-state dshwp-workspace-state-${workspace.mirror}`}>
+                                          {stateLabel}
+                                        </span>
+                                      </div>
+                                      <HostActionMenu
+                                        label={`${t('settings.workspaceActions')}: ${workspace.path}`}
+                                        actions={actions}
+                                      />
+                                      {confirming && (
+                                        <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.workspaceDelete')}>
+                                          <span>
+                                            {t('settings.confirmWorkspaceDeletePrefix')}{workspace.path}
+                                            {t('settings.confirmWorkspaceDeleteSuffix')}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            className="dshwp-button dshwp-button-small dshwp-button-danger"
+                                            disabled={busy !== null}
+                                            onClick={() => { void deleteWorkspace(host, workspace) }}
+                                          >
+                                            {t('settings.workspaceDelete')}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="dshwp-button dshwp-button-small"
+                                            onClick={() => { setPendingWorkspaceDelete(null) }}
+                                          >
+                                            {t('settings.cancel')}
+                                          </button>
+                                        </div>
+                                      )}
                                     </li>
-                                  ))}
+                                    )
+                                  })}
                                 </ul>
                               )}
                       </div>
-                    )}
+                      )
+                    })()}
                   </div>
                 )}
               </article>

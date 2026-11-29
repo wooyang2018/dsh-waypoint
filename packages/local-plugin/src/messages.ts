@@ -56,6 +56,10 @@ export const UI_TEXT_KEYS = [
   'error.agentUnavailable',
   'error.modelKeyMissing',
   'error.agentOutdated',
+  'error.mirrorDisabled',
+  'error.remoteSessionArchived',
+  'error.workspaceRenameUnsupported',
+  'error.workspaceDeleteUnsupported',
   'error.agentError',
   'error.directoryUnreadable',
   'error.portInvalid',
@@ -95,6 +99,7 @@ export const UI_TEXT_KEYS = [
   'error.internal',
   'error.unknown',
   'toast.remoteUnavailable',
+  'toast.remoteSessionArchived',
   'toast.createSessionFailed',
 ] as const
 

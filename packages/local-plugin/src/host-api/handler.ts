@@ -147,9 +147,19 @@ async function dispatch(
           .filter(workspace => mirrors?.isTestHidden(workspace.workspaceId, workspace.path) !== true)
           .map(workspace => {
             const localWorkspaceId = mirrors?.localWorkspaceId(hostId, workspace.workspaceId)
-            return localWorkspaceId === undefined ? workspace : { ...workspace, localWorkspaceId }
+            // `mirror` is what turns "the sidebar does not show this row" into an
+            // answer: active / removed / unmirrored each call for a different
+            // action, and a removed row will never come back on its own.
+            const mirror = mirrors?.mirrorState(hostId, workspace.workspaceId, workspace.path) ?? 'unmirrored'
+            return localWorkspaceId === undefined
+              ? { ...workspace, mirror }
+              : { ...workspace, localWorkspaceId, mirror }
           }),
       }
+    }
+    case 'host/mirror/sync': {
+      if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+      return mirrors.syncHostNow(requireStringField(payload, 'hostId'))
     }
     case 'host/workspace/create': {
       const body = requireRecord(payload)
@@ -157,6 +167,27 @@ async function dispatch(
         path: requireStringField(body, 'path'),
         ...optionalTrimmedField(body, 'title') === undefined ? {} : { title: optionalTrimmedField(body, 'title') },
       })
+    }
+    case 'host/workspace/rename': {
+      const body = requireRecord(payload)
+      const hostId = requireStringField(body, 'hostId')
+      const workspaceId = requireStringField(body, 'workspaceId')
+      const renamed = await service.renameWorkspace(hostId, workspaceId, requireStringField(body, 'title'))
+      // The host accepted the title; the local mirror row is named after it, so
+      // the rename lands here too instead of waiting for the next catalog read.
+      await mirrors?.applyRemoteTitle(hostId, workspaceId, renamed.title)
+      return renamed
+    }
+    case 'host/workspace/delete': {
+      const body = requireRecord(payload)
+      const hostId = requireStringField(body, 'hostId')
+      const workspaceId = requireStringField(body, 'workspaceId')
+      // Remote first. The host keeps the directory and the session logs; only the
+      // registration goes. The local mirror is retired *after* that succeeded, so
+      // a failed delete leaves both sides untouched.
+      const deleted = await service.deleteWorkspace(hostId, workspaceId)
+      await mirrors?.remoteWorkspaceGone(hostId, workspaceId)
+      return deleted
     }
     case 'host/directory/list': {
       const body = requireRecord(payload)

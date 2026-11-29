@@ -25,12 +25,14 @@ import {
   type CreateSessionRequest,
   type CreateSessionResult,
   type CreateWorkspaceRequest,
+  type DeleteWorkspaceResult,
   isAgentLive,
   type HostInfo,
   type ListSessionsResult,
   type ModelCatalogResult,
   type PromptDeliveryMode,
   type RemoteWorkspace,
+  type RenameWorkspaceResult,
   type RemoteGoalRequest,
   type RemoteGoalResult,
   type RemoteJobFollowFrame,
@@ -820,12 +822,60 @@ export class RemoteHostsService {
   ): Promise<ListSessionsResult> {
     const client = this.#requireClient(id)
     try {
-      const sessions = await client.listSessions(workspaceId)
+      const result = await client.listSessions(workspaceId)
       return {
         sessions: includeSubagents
-          ? sessions
-          : sessions.filter(session => session.origin !== 'subagent'),
+          ? result.sessions
+          : result.sessions.filter(session => session.origin !== 'subagent'),
+        // Carried through even when the Session list is filtered: the archive set
+        // answers a question about *mirrors*, not about this page of summaries.
+        ...result.archivedSessionIds === undefined ? {} : { archivedSessionIds: result.archivedSessionIds },
       }
+    } catch (error) {
+      throw this.#remoteFailure(id, error)
+    }
+  }
+
+  /**
+   * Rename one remote workspace registration.
+   *
+   * The title lives in the host's registry, so the write has to happen there: a
+   * local-only rename would be reverted by the next catalog read. An agent that
+   * predates the route cannot deliver it at all, so this refuses instead of
+   * pretending the rename landed.
+   */
+  async renameWorkspace(id: string, workspaceId: string, title: string): Promise<RenameWorkspaceResult> {
+    if (!this.supportsAgent(id, 'workspace.rename')) {
+      throw new LocalError('agent/unavailable', 'remote agent does not advertise workspace.rename; reinstall it', {
+        retryable: false,
+        ui: { key: 'error.workspaceRenameUnsupported' },
+      })
+    }
+    const client = this.#requireClient(id)
+    try {
+      return await client.renameWorkspace(workspaceId, { title })
+    } catch (error) {
+      throw this.#remoteFailure(id, error)
+    }
+  }
+
+  /**
+   * Remove one remote workspace registration.
+   *
+   * Only the registration: the host keeps the directory and every session log, and
+   * its sessions reappear under Ungrouped there. The local mirror is retired by the
+   * caller after this succeeds, which is why a failed call must not touch it.
+   */
+  async deleteWorkspace(id: string, workspaceId: string): Promise<DeleteWorkspaceResult> {
+    if (!this.supportsAgent(id, 'workspace.delete')) {
+      throw new LocalError('agent/unavailable', 'remote agent does not advertise workspace.delete; reinstall it', {
+        retryable: false,
+        ui: { key: 'error.workspaceDeleteUnsupported' },
+      })
+    }
+    const client = this.#requireClient(id)
+    try {
+      return await client.deleteWorkspace(workspaceId)
     } catch (error) {
       throw this.#remoteFailure(id, error)
     }

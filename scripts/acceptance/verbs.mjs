@@ -307,6 +307,50 @@ export const VERBS = {
   },
 
   /**
+   * How the plugin currently holds one remote workspace.
+   *
+   * The Settings row and the host API answer the same record; this verb reads the
+   * API so a *state* assertion does not depend on pixels, while the ui steps prove
+   * the click path that got there. `until` polls, because every row action starts
+   * an async request whose completion is what the scenario is actually asserting.
+   */
+  'workspace.state': async context => {
+    const api = requireApi(context)
+    const path = requireArg(context.args.path, 'args.path')
+    /** @type {Record<string, unknown>} */
+    const until = context.args.until !== undefined && typeof context.args.until === 'object' && context.args.until !== null
+      ? /** @type {Record<string, unknown>} */ (context.args.until)
+      : {}
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    const read = async () => {
+      const rows = await api.workspaces()
+      const row = rows.find(candidate => String(candidate.path ?? '') === path)
+      return {
+        path,
+        present: row !== undefined,
+        mirrored: row !== undefined && typeof row.localWorkspaceId === 'string',
+        // The three states the Settings page renders. A null means the host no
+        // longer lists the directory, which is not the same as "unmirrored".
+        mirror: row === undefined ? null : String(row.mirror ?? ''),
+        title: row === undefined ? null : String(row.title ?? ''),
+        archivedSessionCount: row === undefined || typeof row.archivedSessionCount !== 'number'
+          ? null
+          : row.archivedSessionCount,
+      }
+    }
+    /** @type {(state: Record<string, unknown>) => boolean} */
+    const settled = state => Object.entries(until).every(([key, value]) => state[key] === value)
+    let state = await read()
+    const deadline = Date.now() + timeoutMs
+    while (!settled(state) && Date.now() < deadline) {
+      await new Promise(done => setTimeout(done, 250))
+      state = await read()
+    }
+    exact(context.checks, `${context.step}.core.settled`, 'the workspace reached the expected state', settled(state), JSON.stringify(state))
+    return state
+  },
+
+  /**
    * Prepare a directory on the remote host.
    *
    * `workspaceRegistry.create` registers an existing path rather than making

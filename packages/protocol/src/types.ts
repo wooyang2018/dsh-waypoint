@@ -18,6 +18,24 @@ export type AgentCapability =
   | 'host.info'
   | 'workspace.list'
   | 'workspace.create'
+  /**
+   * The agent serves `/workspaces/:id/rename`, writing the remote workspace
+   * title.
+   *
+   * A refusal rather than a local fallback: the title belongs to the remote
+   * registry, so renaming only the local mirror would leave the two sides
+   * disagreeing while the Settings row claimed the rename happened. An agent
+   * without it keeps the pre-change behaviour (no rename action at all).
+   */
+  | 'workspace.rename'
+  /**
+   * The agent serves `/workspaces/:id/delete`, removing the registration.
+   *
+   * Its own capability so the Settings page can disable the action before the
+   * user confirms a deletion that could never be delivered. The remote keeps
+   * the directory and every session log; only the registration goes.
+   */
+  | 'workspace.delete'
   | 'session.list'
   | 'session.snapshot'
   | 'session.follow'
@@ -26,6 +44,15 @@ export type AgentCapability =
   | 'session.cancel'
   | 'session.archive'
   | 'session.unarchive'
+  /**
+   * `GET /sessions` also reports the host's archive set.
+   *
+   * Without it a mirror cannot tell "archived on the host" from "deleted on the
+   * host", so a session the remote archived stays locally usable right up to the
+   * first prompt, which the remote then rejects with nothing the user can act on.
+   * The lists themselves still leave archived sessions out; only the ids travel.
+   */
+  | 'session.archive-list'
   /**
    * The agent serves `/sessions/:id/rename`, which writes the remote
    * `session/title`.
@@ -310,7 +337,21 @@ export interface RemoteWorkspace {
   readonly workspaceId: string
   readonly path: string
   readonly title: string
+  /**
+   * Sessions this workspace accounts for, minus the host's archived ones.
+   *
+   * Archived sessions keep their slot in the remote registry, so this list is
+   * what a *grouping* surface shows, not the whole account. `archivedSessionCount`
+   * carries the difference.
+   */
   readonly sessionIds: readonly string[]
+  /**
+   * How many of this workspace's sessions the host has archived.
+   *
+   * Absent on an agent that predates the field, which is why a client must
+   * render the count as "not reported" rather than as zero.
+   */
+  readonly archivedSessionCount?: number
   readonly createdAt: string
   readonly updatedAt: string
 }
@@ -402,6 +443,15 @@ export interface ListWorkspacesResult {
 /** Result of `session.list`. */
 export interface ListSessionsResult {
   readonly sessions: readonly RemoteSessionSummary[]
+  /**
+   * The host's archive set, as ids.
+   *
+   * `sessions` above leaves archived sessions out — that is what keeps them out
+   * of the sidebar — but a mirror that already holds one needs to know it is
+   * archived rather than gone, because the host will reject its next prompt. Sent
+   * only by an agent advertising `session.archive-list`; absent otherwise.
+   */
+  readonly archivedSessionIds?: readonly string[]
 }
 
 /**
@@ -497,6 +547,37 @@ export interface CreateWorkspaceRequest {
   readonly path: string
   /** Optional display title. */
   readonly title?: string
+}
+
+/**
+ * Request to rename one remote workspace registration.
+ *
+ * The title lives in the remote registry — the record the Settings page lists and
+ * the sidebar mirror is named after — so the write has to happen on the host that
+ * owns it. A local rename would be overwritten by the next catalog read.
+ */
+export interface RenameWorkspaceRequest {
+  /** New display title; the host trims it and rejects an empty result. */
+  readonly title: string
+}
+
+/** Title the remote workspace registry accepted for a rename. */
+export interface RenameWorkspaceResult {
+  readonly workspaceId: string
+  /** Accepted title, after the host's own normalization. */
+  readonly title: string
+}
+
+/**
+ * Outcome of removing one workspace registration on the host.
+ *
+ * `false` means the id was already unknown, which the registry treats as an
+ * idempotent no-op rather than an error: a registration removed from another
+ * client in the meantime has still reached the state the caller asked for.
+ * Neither outcome touches the directory or any session log.
+ */
+export interface DeleteWorkspaceResult {
+  readonly deleted: boolean
 }
 
 /** Request to create a remote session. */

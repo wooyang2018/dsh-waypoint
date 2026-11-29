@@ -214,11 +214,47 @@ remote workspaces and `#ensureWorkspace` them, then list the remote sessions and
 (`sync` and `#syncHost` in `service.ts`). Creation is check-then-act across several awaits, so it is
 coalesced per `hostId:remoteSessionId` with a single-flight table — otherwise the periodic sync and an
 on-demand creation would each build their own local session (`#ensureMirror`, `singleFlight` in
-`src/mirror/inflight.ts`).
+`src/mirror/inflight.ts`). The pass itself is serialized on a promise chain, so the periodic tick and a
+manual **同步到本地** never interleave.
 
-Workspace identity is the `(hostId, remoteWorkspaceId)` pair; subagent sessions and sessions with no
-workspace fall back to the parent session's anchor and to `ungrouped:<cwd hash>` respectively
-(`#ensureUngroupedWorkspace`).
+**A Session is mirrored only when the host attributes it to a registered workspace.** The target is
+looked up by `summary.workspaceId` alone; `cwd` is never used to guess. A Session that runs in a
+subdirectory of a workspace still belongs to that workspace on the host, and a Session the host keeps
+outside every workspace belongs nowhere here — the Settings page counts Sessions per workspace, and
+this sidebar has no row to put an unattributed one in. `#ensureMirrorFor` has no fallback for one: no
+path in the app creates it (`host/session/create` with a bare `cwd` has no UI caller, and the
+model-facing `remote_session_create` tool creates on the host without mirroring), so the rule has one
+shape and no compatibility branch.
+
+**Removal is sticky, and removal has a state.** Deleting a mirror row records `removed` on the
+workspace record; `isWorkspaceRemoved` matches by workspace id *and* by `remoteRoot`, so a
+registration re-created on the host at the same directory stays unmirrored. The only way back is an
+explicit add, which fires `dsh-waypoint/workspace-added` and runs `#restoreWorkspace` (clear the flag,
+unarchive the mirrors, reuse their anchors and histories). `mirrorState()` projects those three
+outcomes — `active`, `removed`, `unmirrored` — so the Settings page can offer the recovery instead of
+leaving the user to conclude the sync is broken.
+
+**A remote removal is not a local decision, but this side does not mirror its consequence.** Removing
+the registration on the host keeps the directory and every Session log and moves those Sessions to
+Ungrouped there. Since unattributed Sessions are not mirrored, `remoteWorkspaceGone` retires the local
+mirror instead: the row is deleted through the internal path (so the native-removal handler does not
+run), the mirror bindings are dropped, the local rows they named are archived out of the sidebar (DSH
+has no Session delete), and `removed` is persisted so a later catalog cannot resurrect the
+registration. A later **恢复** re-seeds fresh projections from the remote logs — the remote is the
+source of truth, so no mirror state is needed to restore one. That is deliberately unlike a sidebar
+deletion, which keeps the bindings so re-adding reuses the existing local history.
+
+Workspace identity is the `(hostId, remoteWorkspaceId)` pair. Subagent sessions attach to their
+parent's anchor. The one
+per-workspace failure that used to stop a whole host is contained: `#syncHost` catches a rejection
+from one `#ensureWorkspace` and continues, mirroring the argument `#mirrorOne` already makes for
+Sessions.
+
+A remote rename reaches the local title through `remoteTitle` on the record: the field is written when
+the mirror is created and after a rename through this plugin, and `#ensureWorkspace` rewrites the local
+row only when the *remote* title changed. A title a user edited locally is therefore never clobbered
+by a catalog read.
+
 
 ## 5. Sessions: projecting the remote event log into a local session
 
@@ -283,6 +319,31 @@ events: `lastSeq` moves past them, so nothing fetches their bytes later. `#seedA
 same filtered window through `#syncEventAttachments` — the function the live path uses — before the
 local Session exists, which is why it takes a host id instead of a runtime. Without it, a mirror opened
 after a restart shows every image in its history as a permanently blank card.
+
+#### A Session the host archived: keep the row, say why it is read-only
+
+The remote's archive set is not the local one, and the two must not be conflated. The host keeps an
+archived Session's log and drops it from every grouping surface, so `session.list` no longer returns
+it: the mirror cannot tell "archived" from "deleted", and the local row simply stays, looking healthy,
+until the first prompt — which the host's `ArchivedSessionGate` rejects with nothing the user can act
+on.
+
+So the agent reports the set beside the list (`archivedSessionIds`, capability
+`session.archive-list`), every pass refreshes `remoteArchived` on the mirror records it can reach, and
+two things follow from that flag:
+
+- **A prompt is refused locally, before anything is committed.** `#sendPrompt` raises
+  `mirror/unsupported` with `error.remoteSessionArchived`, and the existing prompt-failure notice makes
+  that visible as a toast. Nothing is queued, no optimistic bubble is drawn.
+- **Opening the Session says so once.** `reportVisibleSession` queues a `remoteArchived` notice the
+  first time that Session is the one on screen (five-minute cooldown per Session), so the heartbeat's
+  twice-a-second repeat does not become a toast storm.
+
+The local row is deliberately kept: its history is the user's, and the remote never asked for it to be
+deleted. What is *not* done is reverse-propagating the remote archive into a local archive — the two
+sides can disagree, and a local archive is the user's own undoable decision. An unarchive on the host
+clears the flag on the next pass. An agent too old to report the set leaves the previous flags alone
+and the prompt fails as before, at the host.
 
 ### 5.3 The custom Agent: `RemoteMirrorAgent`
 

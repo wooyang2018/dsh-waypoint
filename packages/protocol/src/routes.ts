@@ -62,6 +62,8 @@ export type AgentRoute =
   | { readonly kind: 'session-jobs'; readonly sessionId: string }
   | { readonly kind: 'session-job-follow'; readonly sessionId: string; readonly jobId: string }
   | { readonly kind: 'workspace-sessions'; readonly workspaceId: string }
+  | { readonly kind: 'workspace-rename'; readonly workspaceId: string }
+  | { readonly kind: 'workspace-delete'; readonly workspaceId: string }
   | { readonly kind: 'web-url' }
   | { readonly kind: 'approval-events' }
   | { readonly kind: 'approval-answer' }
@@ -92,6 +94,31 @@ export type AgentRoute =
 /** Path of the session list for one workspace. */
 export function workspaceSessionsPath(workspaceId: string): string {
   return `${AGENT_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/sessions`
+}
+
+/**
+ * Path that renames one remote workspace registration.
+ *
+ * A workspace title is a fact of the registry that owns it: the remote record is
+ * what its own sidebar lists, and the local mirror's row is named after it. A
+ * local-only rename would survive until the next catalog read and then silently
+ * revert, so the write travels to the host and the reply carries the accepted
+ * title — the same shape `sessionRenamePath` uses for the same reason.
+ */
+export function workspaceRenamePath(workspaceId: string): string {
+  return `${AGENT_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/rename`
+}
+
+/**
+ * Path that removes one remote workspace registration.
+ *
+ * Only the registration: the host keeps the directory and every session log, and
+ * its sessions reappear under Ungrouped in the remote sidebar — DSH's own
+ * semantics for "remove from the workspace list". The local mirror row is
+ * retired separately, and re-adding the path restores it.
+ */
+export function workspaceDeletePath(workspaceId: string): string {
+  return `${AGENT_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/delete`
 }
 
 /** Path of one session snapshot. */
@@ -367,11 +394,16 @@ export function matchAgentRoute(pathname: string): AgentRoute | undefined {
     return undefined
   }
 
-  if (pathname.startsWith(WORKSPACE_PREFIX) && pathname.endsWith('/sessions')) {
-    const rest = pathname.slice(WORKSPACE_PREFIX.length, -'/sessions'.length)
-    if (rest === '' || rest.includes('/')) return undefined
-    const workspaceId = segment(rest)
-    return workspaceId === undefined ? undefined : { kind: 'workspace-sessions', workspaceId }
+  if (pathname.startsWith(WORKSPACE_PREFIX)) {
+    const rest = pathname.slice(WORKSPACE_PREFIX.length)
+    const parts = rest.split('/')
+    if (parts.length !== 2) return undefined
+    const workspaceId = segment(parts[0] ?? '')
+    if (workspaceId === undefined) return undefined
+    if (parts[1] === 'sessions') return { kind: 'workspace-sessions', workspaceId }
+    if (parts[1] === 'rename') return { kind: 'workspace-rename', workspaceId }
+    if (parts[1] === 'delete') return { kind: 'workspace-delete', workspaceId }
+    return undefined
   }
 
   return undefined

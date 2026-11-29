@@ -190,15 +190,20 @@ export const UI_VERBS = {
   'ui.text': async context => {
     if (context.page === undefined) throw new Error('ui.text needs the ui driver')
     const limit = typeof context.args.limit === 'number' ? context.args.limit : 4_000
-    const wanted = String(context.args.contains ?? '')
+    // `anyOf` is for copy that is translated: the same confirmation reads
+    // differently per profile locale, and a scenario should not pin one.
+    const wanted = isNameList(context.args.anyOf)
+      ? context.args.anyOf
+      : [String(context.args.contains ?? '')].filter(entry => entry !== '')
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
     const deadline = Date.now() + timeoutMs
     let text = (await context.page.innerText('body')).slice(0, limit)
-    while (wanted !== '' && !text.includes(wanted) && Date.now() < deadline) {
+    const found = () => wanted.some(entry => text.includes(entry))
+    while (wanted.length > 0 && !found() && Date.now() < deadline) {
       await new Promise(done => setTimeout(done, 500))
       text = (await context.page.innerText('body')).slice(0, limit)
     }
-    return { text, contains: wanted === '' ? false : text.includes(wanted) }
+    return { text, contains: wanted.length === 0 ? false : found(), wanted }
   },
 
   /**

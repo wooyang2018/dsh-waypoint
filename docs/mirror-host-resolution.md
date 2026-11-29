@@ -121,11 +121,13 @@ If you see `spawn git ENOENT` in this project, suspect **routing** before suspec
 
 ### Why an `ungrouped` workspace makes it worse
 
-An `ungrouped` workspace is created when a Session starts in a directory no workspace covers; its
-`remoteRoot` is that entire directory. A host that once ran one Session from a home directory
-therefore owns a workspace rooted at the whole home, and every real checkout on **every** host lies
-inside it. Path-prefix inference then finds that broad workspace first and attributes unrelated
-projects to that host.
+An `ungrouped` workspace was created by earlier releases when a Session started in a directory no
+workspace covered; its `remoteRoot` is that entire directory. A host that once ran one Session from a
+home directory therefore owns a workspace rooted at the whole home, and every real checkout on **every**
+host lies inside it. Path-prefix inference then finds that broad workspace first and attributes unrelated
+projects to that host. This release no longer creates them (a Session the host leaves outside every
+workspace is not mirrored at all), but a record one left behind still exists on disk and is still read
+here — which is why the exclusion stays.
 
 That is why layer 1 excludes them from attribution. They are still real for everything else — they
 host the Sessions that created them, they appear in the sidebar, and confinement must still recognise

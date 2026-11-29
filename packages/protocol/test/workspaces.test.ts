@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { after, before, describe, it } from 'node:test'
+
+import {
+  PROTOCOL_VERSION,
+  RemoteAgentClient,
+  RemoteProtocolError,
+  isListSessionsResult,
+  isRemoteWorkspace,
+  matchAgentRoute,
+  workspaceDeletePath,
+  workspaceRenamePath,
+  workspaceSessionsPath,
+} from '../src/index.ts'
+import type { AgentCapability } from '../src/index.ts'
+
+/**
+ * The workspace registrations this plugin may rename or remove on the host.
+ *
+ * A workspace title and a workspace registration both live in the remote
+ * registry: the Settings page lists that record and the local sidebar row is
+ * named after it. A local-only write would be reverted by the next catalog read,
+ * so both mutations travel — and these cases pin the wire shape, the optional
+ * fields an older agent omits, and the guards that keep a malformed id or count
+ * off the wire.
+ */
+describe('workspace rename and delete routes', () => {
+  it('routes each workspace action to its own kind, not to the sessions list', () => {
+    assert.deepEqual(matchAgentRoute(workspaceRenamePath('w1')), { kind: 'workspace-rename', workspaceId: 'w1' })
+    assert.deepEqual(matchAgentRoute(workspaceDeletePath('w1')), { kind: 'workspace-delete', workspaceId: 'w1' })
+    // The per-workspace session list shares the prefix, so a matcher that was too
+    // eager would read a rename as a listing and answer with a snapshot.
+    assert.deepEqual(matchAgentRoute(workspaceSessionsPath('w1')), { kind: 'workspace-sessions', workspaceId: 'w1' })
+  })
+
+  it('decodes an encoded id and refuses a malformed segment', () => {
+    assert.deepEqual(
+      matchAgentRoute(workspaceRenamePath('workspace/with-slash')),
+      { kind: 'workspace-rename', workspaceId: 'workspace/with-slash' },
+    )
+    // `segment` rejects a control character after decoding: it is never part of a
+    // registry id, and `%00` would otherwise reach a handler and land in a log.
+    assert.equal(matchAgentRoute(workspaceDeletePath('w\u0000')), undefined)
+    assert.equal(matchAgentRoute('/dsh-waypoint-agent/api/v1/workspaces/w1'), undefined)
+    assert.equal(matchAgentRoute('/dsh-waypoint-agent/api/v1/workspaces/w1/rename/extra'), undefined)
+  })
+
+  it('names the capabilities a client requires before offering either action', () => {
+    // Wire *types*, so there is no runtime list here; the agent's own
+    // advertisement is pinned in `packages/remote-agent/test`. What this protects
+    // is the spelling: a client asking for a different string silently treats
+    // every host as too old.
+    const rename: AgentCapability = 'workspace.rename'
+    const remove: AgentCapability = 'workspace.delete'
+    assert.equal(rename, 'workspace.rename')
+    assert.equal(remove, 'workspace.delete')
+  })
+})
+
+describe('archived counts on the workspace projection', () => {
+  const base = {
+    workspaceId: 'w1',
+    path: '/srv/project',
+    title: 'project',
+    sessionIds: ['s1'],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  }
+
+  it('accepts the count an agent reports, including a reported zero', () => {
+    assert.equal(isRemoteWorkspace({ ...base, archivedSessionCount: 0 }), true)
+    assert.equal(isRemoteWorkspace({ ...base, archivedSessionCount: 3 }), true)
+  })
+
+  it('accepts its absence, which is what an older agent sends', () => {
+    // Absence must stay legal and must stay distinguishable from zero: the page
+    // renders "not reported" instead of claiming nothing is archived.
+    assert.equal(isRemoteWorkspace(base), true)
+  })
+
+  it('rejects a count that cannot describe sessions', () => {
+    assert.equal(isRemoteWorkspace({ ...base, archivedSessionCount: -1 }), false)
+    assert.equal(isRemoteWorkspace({ ...base, archivedSessionCount: 1.5 }), false)
+    assert.equal(isRemoteWorkspace({ ...base, archivedSessionCount: '2' }), false)
+  })
+
+  it('keeps the archive set optional on a session list', () => {
+    const sessions = { sessions: [] }
+    assert.equal(isListSessionsResult(sessions), true)
+    assert.equal(isListSessionsResult({ ...sessions, archivedSessionIds: ['s1'] }), true)
+    assert.equal(isListSessionsResult({ ...sessions, archivedSessionIds: [1] }), false)
+  })
+})
+
+describe('RemoteAgentClient workspace writes', () => {
+  let server: Server
+  let baseUrl: string
+  const token = 'workspace-token'
+  /** What the fake agent received, in order. */
+  const received: Array<{ path: string; method: string; body: unknown }> = []
+  /** When true the next write answers as an agent that predates both routes. */
+  let unsupported = false
+
+  before(async () => {
+    server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const send = (status: number, body: unknown): void => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(body))
+      }
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(chunk as Buffer))
+      req.on('end', () => {
+        received.push({
+          path: url.pathname,
+          method: req.method ?? 'GET',
+          body: chunks.length === 0 ? undefined : JSON.parse(Buffer.concat(chunks).toString('utf8')),
+        })
+        if (unsupported) {
+          send(404, {
+            ok: false,
+            protocolVersion: PROTOCOL_VERSION,
+            serverTime: new Date().toISOString(),
+            error: { code: 'route/not-found', message: 'not found', retryable: false },
+          })
+          return
+        }
+        const data = url.pathname === workspaceRenamePath('w1')
+          ? { workspaceId: 'w1', title: 'renamed' }
+          // An id the registry no longer holds answers idempotently; the caller
+          // treats it as the state it asked for, not as a miss.
+          : { deleted: false }
+        send(200, {
+          ok: true,
+          protocolVersion: PROTOCOL_VERSION,
+          serverTime: new Date().toISOString(),
+          data,
+        })
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  })
+
+  after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  })
+
+  it('posts the title and reports the one the host accepted', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    const result = await client.renameWorkspace('w1', { title: '  Renamed  ' })
+    assert.equal(received.at(-1)?.path, workspaceRenamePath('w1'))
+    assert.equal(received.at(-1)?.method, 'POST')
+    // The raw text travels; normalization belongs to the registry that stores it.
+    assert.deepEqual(received.at(-1)?.body, { title: '  Renamed  ' })
+    assert.deepEqual(result, { workspaceId: 'w1', title: 'renamed' })
+  })
+
+  it('posts an empty body and reports an idempotent delete', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    const result = await client.deleteWorkspace('w1')
+    assert.equal(received.at(-1)?.path, workspaceDeletePath('w1'))
+    assert.equal(received.at(-1)?.method, 'POST')
+    assert.deepEqual(received.at(-1)?.body, {})
+    assert.deepEqual(result, { deleted: false })
+  })
+
+  it('surfaces the code an agent without the routes answers', async () => {
+    unsupported = true
+    try {
+      const client = new RemoteAgentClient({ baseUrl, token })
+      await assert.rejects(client.renameWorkspace('w1', { title: 'Renamed' }), (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError)
+        assert.equal(error.code, 'route/not-found')
+        return true
+      })
+      await assert.rejects(client.deleteWorkspace('w1'), (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError)
+        assert.equal(error.code, 'route/not-found')
+        return true
+      })
+    } finally {
+      unsupported = false
+    }
+  })
+})

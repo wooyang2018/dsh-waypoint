@@ -161,6 +161,16 @@ The plugin restores the existing local history and catches up from the remote lo
 configured snapshot window). Creating a session from a removed workspace requires this explicit
 add first; discovering it in the remote catalog alone does not resume synchronization.
 
+The Settings page tells you when a row is in that state: **Settings → Remote development →
+Workspaces** lists each remote registration with its mirror state (`Synced` / `Removed (will not sync
+again)` / `Pending`) and a `⋯` menu offering **New session**, **Rename on host**, **Copy path**,
+**Remove host registration**, and — for a row removed here — **Restore**. A manual **Sync to this
+machine** reports what a pass added *and* what it skipped. Removing the registration on the host keeps
+the directory and every session log (those sessions show under Ungrouped there); this plugin removes
+the local row, drops its mirror bindings and hides the local rows they named, and **Restore** re-seeds
+fresh projections from the remote logs. The session count reports the host's archive set separately
+(`N sessions · M archived`) instead of folding the two together.
+
 ## Test/CI workspace visibility
 
 Test isolation is controlled by a test-only manifest in the test DSH home, not by the Settings UI or

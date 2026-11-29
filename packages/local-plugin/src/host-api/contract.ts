@@ -13,10 +13,12 @@ import type { UiText } from '../messages.ts'
 import type {
   AcceptedResult,
   CreateSessionResult,
+  DeleteWorkspaceResult,
   ModelCatalogResult,
   PromptDeliveryMode,
   RemoteSessionSummary,
   RemoteWorkspace,
+  RenameWorkspaceResult,
   SessionSnapshot,
 } from '@dsh-waypoint/protocol'
 
@@ -37,7 +39,10 @@ export type HostApiEndpoint =
   | 'host/upgrade'
   | 'host/restart'
   | 'host/workspaces'
+  | 'host/mirror/sync'
   | 'host/workspace/create'
+  | 'host/workspace/rename'
+  | 'host/workspace/delete'
   | 'host/directory/list'
   | 'local/directory/list'
   | 'local/workspace/create'
@@ -84,7 +89,23 @@ export interface MirroredWorkspace {
  * against the wrong transcript would read as a failure of what they are looking
  * at now.
  */
-export type HostNotice = RemoteArchiveFailedNotice | MirrorPromptFailedNotice | MirrorRenameFailedNotice
+export type HostNotice = RemoteArchiveFailedNotice | MirrorPromptFailedNotice | MirrorRenameFailedNotice | RemoteArchivedNotice
+
+/**
+ * The host archived the Session this mirror projects.
+ *
+ * Shown when the user opens the conversation, and again when a prompt is refused,
+ * because the host's `ArchivedSessionGate` rejects every model step: without a
+ * notice the first sign of trouble is a message that appears to do nothing. The
+ * local row is deliberately kept — its history is the user's — so the notice is
+ * the only thing that tells them why the conversation is read-only.
+ */
+export interface RemoteArchivedNotice {
+  readonly kind: 'remoteArchived'
+  readonly localSessionId: string
+  /** Stable localizable reference; the client owns the wording. */
+  readonly ui: UiText
+}
 
 /** The remote half of an archive failed while the local half stood. */
 export interface RemoteArchiveFailedNotice {
@@ -175,10 +196,49 @@ export interface ValidatedTarget {
 export interface HostWorkspace extends RemoteWorkspace {
   /** Local mirror workspace id, when it has been synced. */
   readonly localWorkspaceId?: string
+  /** How this remote workspace stands against the local mirror. */
+  readonly mirror: MirrorWorkspaceState
 }
 
 export interface WorkspacesResult {
   readonly workspaces: readonly HostWorkspace[]
+}
+
+/**
+ * How one remote workspace stands against the local mirror.
+ *
+ * The Settings page needs this because the three states call for different
+ * actions: `active` rows are already in the sidebar, `removed` rows will never
+ * come back on their own (the user deleted the mirror and only an explicit add
+ * restores it), and `unmirrored` rows are simply waiting for the next pass.
+ */
+export type MirrorWorkspaceState = 'active' | 'removed' | 'unmirrored'
+
+/**
+ * What one manual reconciliation pass found.
+ *
+ * `skipped` is not decoration. A pass that adds nothing looks identical to a pass
+ * that never ran, so a report that omits *why* leaves the user unable to tell a
+ * healthy "nothing new" from a sticky removal — which is exactly the confusion the
+ * Settings row states exist to end.
+ */
+export interface SyncHostResult {
+  /** Workspaces the mirror holds for this host after the pass. */
+  readonly workspaces: number
+  /** Workspaces the pass added. */
+  readonly addedWorkspaces: number
+  /** Top-level mirrored Sessions after the pass. */
+  readonly sessions: number
+  /** Top-level mirrored Sessions the pass added. */
+  readonly addedSessions: number
+  readonly skipped: {
+    /** Remote workspaces whose local mirror the user removed. */
+    readonly removedWorkspaces: number
+    /** Mirrored Sessions the user archived locally. */
+    readonly archivedSessions: number
+    /** Workspaces the test-only manifest keeps out of every listing. */
+    readonly hiddenWorkspaces: number
+  }
 }
 
 /** Result of listing sessions. */
@@ -263,7 +323,10 @@ export interface HostApiPayloads {
   'host/upgrade': { hostId: string }
   'host/restart': { hostId: string }
   'host/workspaces': { hostId: string }
+  'host/mirror/sync': { hostId: string }
   'host/workspace/create': { hostId: string; path: string; title?: string }
+  'host/workspace/rename': { hostId: string; workspaceId: string; title: string }
+  'host/workspace/delete': { hostId: string; workspaceId: string }
   'host/directory/list': { hostId: string; path?: string }
   'local/directory/list': { path?: string }
   'local/workspace/create': { path: string; title?: string }
@@ -322,7 +385,10 @@ export interface HostApiValues {
   'host/upgrade': HostView
   'host/restart': HostView
   'host/workspaces': WorkspacesResult
+  'host/mirror/sync': SyncHostResult
   'host/workspace/create': RemoteWorkspace
+  'host/workspace/rename': RenameWorkspaceResult
+  'host/workspace/delete': DeleteWorkspaceResult
   'host/directory/list': { path: string; parent: string; entries: readonly { name: string; path: string }[]; truncated: boolean }
   'local/directory/list': { path: string; parent: string; entries: readonly { name: string; path: string }[]; truncated: boolean }
   'local/workspace/create': { workspaceId: string }

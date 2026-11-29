@@ -52,7 +52,7 @@ import { singleFlight } from './inflight.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { abandonedTurnEnd } from './recovery.ts'
 import type { HostView } from '../hosts/types.ts'
-import type { HostNotice } from '../host-api/contract.ts'
+import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
 import type { RemoteHostsService } from '../service.ts'
 
 
@@ -63,6 +63,15 @@ const VISIBLE_SESSION_TTL_MS = 5_000
 const NOTICE_TTL_MS = 60_000
 /** Cap on queued notices, so a failing host cannot flood the next poll. */
 const MAX_PENDING_NOTICES = 5
+/**
+ * How long the "archived on the host" notice stays quiet after one showing.
+ *
+ * The open heartbeat repeats every 500 ms, so the notice is keyed by Session and
+ * shown once per window instead of on every claim. Long enough not to nag while a
+ * user reads the conversation they just opened, short enough that reopening the
+ * Session later says why a prompt is refused.
+ */
+const ARCHIVED_NOTICE_COOLDOWN_MS = 5 * 60_000
 /**
  * How long the most recent sandbox-policy resolve may still answer for a spawn.
  *
@@ -164,6 +173,15 @@ interface MirrorRecord {
   readonly anchor: string
   /** Local parent Session id when this record mirrors a remote subagent child. */
   readonly parentSessionId?: string
+  /**
+   * Whether the owning host reports this Session as archived.
+   *
+   * The remote keeps the log and drops the Session from every grouping surface,
+   * so the local mirror keeps its history but the host will refuse its next
+   * prompt. Persisted so the flag survives a restart, and refreshed by every sync
+   * pass that can read the host's archive set.
+   */
+  remoteArchived?: boolean
   lastSeq: number
   updatedAt: string
 }
@@ -183,7 +201,16 @@ interface WorkspaceRecord {
   removed?: boolean
   readonly anchor: string
   remoteRoot?: string
-  readonly title: string
+  /** Local sidebar title, `<host label> · <remote title>`. */
+  title: string
+  /**
+   * The remote title this record was last seen under.
+   *
+   * Absent for records written before this field existed, which is what keeps a
+   * user's local rename safe: only a title that actually changed on the host
+   * rewrites the local row. A rename performed here sets it explicitly.
+   */
+  remoteTitle?: string
   readonly updatedAt: string
 }
 
@@ -193,6 +220,19 @@ interface MirrorState {
   workspaces: Record<string, WorkspaceRecord>
   /** Mirror keys hidden by the test-only manifest; used to restore on unhide. */
   testHidden: string[]
+}
+
+/**
+ * What one reconciliation pass declined to mirror, and why.
+ *
+ * The periodic pass ignores it; a manual pass hands it to the Settings page so a
+ * report of "0 added" can explain itself. Every field is a decision the user (or
+ * the test manifest) already made, never an error.
+ */
+interface SyncPassStats {
+  removedWorkspaces: number
+  archivedSessions: number
+  hiddenWorkspaces: number
 }
 
 /**
@@ -1097,8 +1137,25 @@ export class RemoteMirrorService {
    * `host/session/open/claim` heartbeat instead of only being logged.
    */
   #notices: QueuedNotice[] = []
+  /**
+   * When each mirrored Session last showed its "archived on the host" notice.
+   *
+   * Memory-only: the cooldown only has to survive while the user is looking at
+   * the conversation, and recomputing after a restart is harmless.
+   */
+  #archivedNotices = new Map<string, number>()
   #blankInFlight = new Map<string, Promise<{ localSessionId: string }>>()
-  #syncing = false
+  /**
+   * Tail of the reconciliation chain.
+   *
+   * Passes are serialized rather than refused. The periodic tick used to drop a
+   * pass that collided with a running one, which was right for a timer and wrong
+   * for a person: a manual sync pressed while the timer was busy would have
+   * answered "done" without running anything.
+   */
+  #syncChain: Promise<unknown> = Promise.resolve()
+  /** A pass is queued but has not started, so another tick would be redundant. */
+  #syncQueued = false
   #saveQueue: Promise<void> = Promise.resolve()
   #timer: NodeJS.Timeout | undefined
   #workspaceOff: Array<() => void> = []
@@ -1221,6 +1278,7 @@ export class RemoteMirrorService {
     this.#selectionOff?.()
     this.#selectionOff = undefined
     this.#openSessions = []
+    this.#archivedNotices.clear()
     const unfinishedPromotions = [...this.#promotions.entries()]
     this.#promotions.clear()
     for (const [sessionId, promotion] of unfinishedPromotions) {
@@ -1255,22 +1313,113 @@ export class RemoteMirrorService {
 
   /** Reconcile connected hosts with the local workspace/session catalog. */
   async sync(): Promise<void> {
-    if (this.#disposed || this.#syncing) return
-    this.#syncing = true
-    try {
-      this.#testVisibility = await loadTestVisibility(this.#config.stateDir)
-      for (const host of this.#hosts.list()) {
-        if (host.phase !== 'connected') continue
-        try {
-          await this.#syncHost(host)
-        } catch (error) {
-          this.#ctx.logger.warn('dsh-waypoint: mirror sync for %s failed: %s', host.id, String(error))
-        }
-      }
-      await this.#pruneDetachedSessions()
-    } finally {
-      this.#syncing = false
+    if (this.#disposed) return
+    // A pass that is queued but not started makes another tick redundant. A pass
+    // that is already running is *not* a reason to drop this one: the caller
+    // may be `start()` waiting for the first reconciliation.
+    if (this.#syncQueued) return
+    this.#syncQueued = true
+    await this.#enqueueSync(async () => {
+      this.#syncQueued = false
+      await this.#syncAllHosts()
+    })
+  }
+
+  /**
+   * Reconcile one host immediately, on request.
+   *
+   * Shares the chain with the periodic pass, so it never interleaves with one —
+   * the workspace and Session creation below is check-then-act across several
+   * awaits, and two passes racing would each build their own local row. Counts are
+   * taken before and after *this* pass, which is what makes "added 0" trustworthy.
+   * @param hostId - host to reconcile; it must be connected.
+   * @returns what the local projection holds now, and what this pass changed.
+   * @throws when the host is unknown, disconnected, or mirroring is switched off.
+   */
+  async syncHostNow(hostId: string): Promise<SyncHostResult> {
+    if (this.#disposed) throw new LocalError('agent/unavailable', 'the mirror service is disposed')
+    const host = this.#hosts.list().find(item => item.id === hostId)
+    if (host === undefined) throw new LocalError('host/not-found', 'unknown host', { details: { hostId } })
+    if (host.phase !== 'connected') {
+      throw new LocalError('host/not-connected', 'the host is not connected', {
+        retryable: false,
+        ui: { key: 'error.hostNotConnected' },
+      })
     }
+    if (!this.#config.mirrorSessions) {
+      throw new LocalError('request/invalid', 'mirroring is disabled in this profile', {
+        retryable: false,
+        ui: { key: 'error.mirrorDisabled' },
+      })
+    }
+    const before = this.#mirrorCounts(hostId)
+    const skipped: SyncPassStats = { removedWorkspaces: 0, archivedSessions: 0, hiddenWorkspaces: 0 }
+    await this.#enqueueSync(async () => {
+      // Read again inside the chain: the host may have dropped since the click.
+      const current = this.#hosts.list().find(item => item.id === hostId)
+      if (current === undefined || current.phase !== 'connected') {
+        throw new LocalError('host/not-connected', 'the host is not connected', {
+          retryable: false,
+          ui: { key: 'error.hostNotConnected' },
+        })
+      }
+      this.#testVisibility = await loadTestVisibility(this.#config.stateDir)
+      await this.#syncHost(current, skipped)
+    })
+    const after = this.#mirrorCounts(hostId)
+    return {
+      workspaces: after.workspaces,
+      addedWorkspaces: after.workspaces - before.workspaces,
+      sessions: after.sessions,
+      addedSessions: after.sessions - before.sessions,
+      skipped: { ...skipped },
+    }
+  }
+
+  /** Queue one reconciliation task behind whatever is already running. */
+  #enqueueSync<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.#syncChain.then(task, task)
+    this.#syncChain = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  /** One pass over every connected host. */
+  async #syncAllHosts(): Promise<void> {
+    if (this.#disposed) return
+    this.#testVisibility = await loadTestVisibility(this.#config.stateDir)
+    for (const host of this.#hosts.list()) {
+      if (host.phase !== 'connected') continue
+      try {
+        await this.#syncHost(host)
+      } catch (error) {
+        this.#ctx.logger.warn('dsh-waypoint: mirror sync for %s failed: %s', host.id, String(error))
+      }
+    }
+    await this.#pruneDetachedSessions()
+  }
+
+  /**
+   * How much of one host this machine currently shows.
+   *
+   * Only rows the sidebar can actually draw: an active workspace mirror whose
+   * local row still exists, and a top-level Session mirror the local store still
+   * holds. Counting records alone would let a stale entry make a pass look like it
+   * added something it did not.
+   */
+  #mirrorCounts(hostId: string): { workspaces: number; sessions: number } {
+    let workspaces = 0
+    for (const record of Object.values(this.#state.workspaces)) {
+      if (record.hostId !== hostId || record.removed === true || record.localWorkspaceId === undefined) continue
+      if (this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId) === undefined) continue
+      workspaces += 1
+    }
+    let sessions = 0
+    for (const record of Object.values(this.#state.sessions)) {
+      if (record.hostId !== hostId || record.parentSessionId !== undefined) continue
+      if (this.#sessions.get(record.localSessionId as SessionId) === undefined) continue
+      sessions += 1
+    }
+    return { workspaces, sessions }
   }
 
   /**
@@ -1985,6 +2134,55 @@ export class RemoteMirrorService {
       this.#flushPendingQuestions(runtime.record)
     }
     this.#remountOnVisible(sessionId)
+    this.#warnIfRemoteArchived(sessionId)
+  }
+
+  /**
+   * Tell the client once per window that the host archived this Session.
+   *
+   * The local row stays on purpose — its history is still the user's, and removing
+   * it because the remote archived the Session would discard a projection the
+   * remote never asked to be deleted. What must not stand is the silence: the
+   * host's `ArchivedSessionGate` refuses every model step, so without this the
+   * first sign of trouble is a prompt that appears to do nothing.
+   * @param localSessionId - Session the client just opened.
+   */
+  #warnIfRemoteArchived(localSessionId: string): void {
+    const record = this.#mirrorRecordForSession(localSessionId)
+    if (record === undefined || record.remoteArchived !== true) return
+    const now = Date.now()
+    const last = this.#archivedNotices.get(localSessionId)
+    if (last !== undefined && now - last < ARCHIVED_NOTICE_COOLDOWN_MS) return
+    this.#archivedNotices.set(localSessionId, now)
+    this.#queueNotice({
+      kind: 'remoteArchived',
+      localSessionId,
+      ui: { key: 'toast.remoteSessionArchived' },
+    })
+  }
+
+  /**
+   * Record which mirrored Sessions the host reports as archived.
+   *
+   * Persisted so a restart keeps the warning, and refreshed on every pass that can
+   * read the set: an unarchive on the host clears the flag on the next one. Only
+   * the flag is written, never a local archive — the remote's decision is shown
+   * here, not re-enacted, because the two sides can differ and the user's own
+   * archive is theirs to undo.
+   * @param hostId - host whose archive set this is.
+   * @param archived - remote Session ids the host currently archives.
+   */
+  async #applyRemoteArchiveSet(hostId: string, archived: ReadonlySet<string>): Promise<void> {
+    let changed = false
+    for (const record of Object.values(this.#state.sessions)) {
+      if (record.hostId !== hostId) continue
+      const next = archived.has(record.remoteSessionId)
+      if ((record.remoteArchived === true) === next) continue
+      if (next) record.remoteArchived = true
+      else delete record.remoteArchived
+      changed = true
+    }
+    if (changed) await this.#save()
   }
 
   /**
@@ -2063,6 +2261,134 @@ export class RemoteMirrorService {
     return record === undefined || this.#workspaceRemoved(record) ? undefined : record.localWorkspaceId
   }
 
+  /**
+   * How one remote workspace stands against the local mirror.
+   *
+   * Three states, because they call for three different actions: an `active` row is
+   * already in the sidebar, a `removed` row never comes back on its own (the user
+   * deleted its mirror, and only an explicit add clears that), and an `unmirrored`
+   * row is simply waiting for the next pass. Matching by path as well as id mirrors
+   * {@link isWorkspaceRemoved}: a registration re-created on the host at the same
+   * path is still "removed" here until the user adds it back.
+   * @param hostId - host owning the workspace.
+   * @param remoteWorkspaceId - remote workspace id.
+   * @param remotePath - remote directory path, used for the path fallback.
+   * @returns the state the Settings page renders.
+   */
+  mirrorState(hostId: string, remoteWorkspaceId: string, remotePath: string): MirrorWorkspaceState {
+    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    if (record === undefined) {
+      return this.isWorkspaceRemoved(hostId, remoteWorkspaceId, remotePath) ? 'removed' : 'unmirrored'
+    }
+    if (this.#workspaceRemoved(record)) return 'removed'
+    return record.localWorkspaceId === undefined ? 'unmirrored' : 'active'
+  }
+
+  /**
+   * Retire the local mirror of a workspace the host no longer registers.
+   *
+   * The host's own delete keeps the directory and every session log and moves its
+   * sessions to Ungrouped there — which this side does not mirror, so there is no
+   * row for them here. What is left is the mirror, and it is dropped rather than
+   * kept: the mirror records go (so a later restore seeds fresh projections from
+   * the remote log instead of resurrecting these), the local rows are archived —
+   * DSH exposes no way to delete a Session outright, and archiving is what removes
+   * one from the sidebar — and the workspace record is marked removed so a later
+   * catalog cannot resurrect a registration the user did not re-add.
+   *
+   * Runs after the remote delete has already succeeded, so every step is
+   * best-effort: a local failure is logged and left to the next pass, because
+   * reporting it would blame the UI for a deletion the host performed.
+   * @param hostId - host that owned the registration.
+   * @param remoteWorkspaceId - the workspace id that was just deleted.
+   */
+  async remoteWorkspaceGone(hostId: string, remoteWorkspaceId: string): Promise<void> {
+    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    if (record === undefined) return
+    record.removed = true
+    try {
+      await this.#detachAnchor(record)
+    } catch (error) {
+      this.#ctx.logger.warn('dsh-waypoint: could not detach workspace %s: %s', remoteWorkspaceId, String(error))
+    }
+    for (const [ref, session] of Object.entries(this.#state.sessions)) {
+      if (session.hostId !== hostId || session.anchor !== record.anchor) continue
+      // `#archive` rather than a literal delete: the local Session store has no
+      // delete verb, and an archived row is what keeps it out of the sidebar until
+      // the plugin's own re-seed replaces it.
+      try {
+        await this.#archive(session.localSessionId as SessionId)
+      } catch (error) {
+        this.#ctx.logger.warn('dsh-waypoint: could not archive mirror %s: %s', session.localSessionId, String(error))
+      }
+      delete this.#state.sessions[ref]
+      this.#archivedNotices.delete(session.localSessionId)
+    }
+    try {
+      await this.#deleteLocalWorkspace(record)
+    } catch (error) {
+      this.#ctx.logger.warn('dsh-waypoint: could not remove local workspace row %s: %s', remoteWorkspaceId, String(error))
+    }
+    try {
+      await this.#save()
+    } catch (error) {
+      this.#ctx.logger.warn('dsh-waypoint: could not persist workspace removal %s: %s', remoteWorkspaceId, String(error))
+    }
+  }
+
+  /**
+   * Apply a title the host accepted for one workspace rename.
+   *
+   * The mirror row is named `<host label> · <remote title>`, so the accepted title
+   * has to reach both the durable record and the local workspace entity — otherwise
+   * the Settings list and the sidebar would disagree until the next catalog read,
+   * and that read only rewrites the title when it knows the previous remote one.
+   * @param hostId - host owning the workspace.
+   * @param remoteWorkspaceId - renamed workspace.
+   * @param remoteTitle - title the host accepted.
+   */
+  async applyRemoteTitle(hostId: string, remoteWorkspaceId: string, remoteTitle: string): Promise<void> {
+    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    if (record === undefined) return
+    await this.#retitleWorkspace(record, hostId, remoteTitle)
+  }
+
+  /**
+   * Move one mirror record to the title that now matches its host.
+   *
+   * `remoteTitle` is the drift alarm: it is absent on records written before this
+   * field existed, so those are left alone, and a user's local rename never
+   * rewrites it — only a title that actually changed on the host does.
+   * @param record - mirror record to retitle.
+   * @param hostId - host owning the workspace.
+   * @param remoteTitle - title the host now reports.
+   */
+  async #retitleWorkspace(record: WorkspaceRecord, hostId: string, remoteTitle: string): Promise<void> {
+    const host = this.#hosts.list().find(item => item.id === hostId)
+    const title = `${host?.label ?? record.hostId} · ${remoteTitle}`
+    if (record.remoteTitle === remoteTitle && record.title === title) return
+    record.remoteTitle = remoteTitle
+    record.title = title
+    if (record.localWorkspaceId !== undefined) {
+      const workspace = this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId)
+      if (workspace !== undefined) {
+        try {
+          await (workspace as Workspace).setTitle(title)
+        } catch (error) {
+          // The registry may be writing concurrently; the record is rewritten on
+          // the next pass, and a stale sidebar label is not worth failing a rename
+          // the host already accepted.
+          this.#ctx.logger.warn('dsh-waypoint: could not retitle local workspace %s: %s', record.localWorkspaceId, String(error))
+        }
+      }
+    }
+    try {
+      await this.#save()
+    } catch (error) {
+      this.#ctx.logger.warn('dsh-waypoint: could not persist workspace title: %s', String(error))
+    }
+  }
+
   /** A removed local workspace can only be resumed through an explicit add. */
   isWorkspaceRemoved(hostId: string, remoteWorkspaceId?: string, remoteRoot?: string): boolean {
     return Object.values(this.#state.workspaces).some(record => record.hostId === hostId
@@ -2123,9 +2449,32 @@ export class RemoteMirrorService {
   }
 
   async #runRetirement(record: WorkspaceRecord): Promise<void> {
+    await this.#detachAnchor(record)
+    // Keep the local history but hide its rows from the sidebar. The workspace
+    // row is already gone, so leaving these sessions active makes the browser
+    // group them under the synthetic "ungrouped" bucket. Archive only after
+    // the mirror agents are detached: stopActivity must not reach the remote.
+    for (const session of Object.values(this.#state.sessions)) {
+      if (session.hostId !== record.hostId || session.anchor !== record.anchor) continue
+      await this.#archive(session.localSessionId as SessionId)
+    }
+  }
+
+  /**
+   * Stop and detach every mirror this plugin owns for one workspace anchor.
+   *
+   * The two removal paths share this half and differ only in what happens to the
+   * local rows afterwards: a workspace the *user* deleted here keeps its history
+   * (archived, so re-adding restores it), while one the *host* deleted drops its
+   * mirror bindings and re-seeds on restore.
+   *
+   * Stopping is local on purpose: archiving with `stopActivity` would invoke the
+   * mirror Agent's cancel and stop the remote loop, which is not this side's
+   * decision to make.
+   * @param record - workspace record whose anchor is being retired.
+   */
+  async #detachAnchor(record: WorkspaceRecord): Promise<void> {
     const persistence = this.#save()
-    // Stop locally before awaiting persistence. Do not archive with stopActivity:
-    // that path invokes the mirror Agent's cancel and would stop the remote loop.
     const disposals: Array<Promise<unknown>> = []
     for (const [id, runtime] of this.#runtimes) {
       if (runtime.record.hostId !== record.hostId || runtime.record.anchor !== record.anchor) continue
@@ -2150,14 +2499,6 @@ export class RemoteMirrorService {
     }
     await Promise.all([persistence, ...disposals])
     if (pendingChanged) await this.#save()
-    // Keep the local history but hide its rows from the sidebar. The workspace
-    // row is already gone, so leaving these sessions active makes the browser
-    // group them under the synthetic "ungrouped" bucket. Archive only after
-    // the mirror agents are detached: stopActivity must not reach the remote.
-    for (const session of Object.values(this.#state.sessions)) {
-      if (session.hostId !== record.hostId || session.anchor !== record.anchor) continue
-      await this.#archive(session.localSessionId as SessionId)
-    }
   }
 
   async #restoreWorkspace(hostId: string, remote: RemoteWorkspace): Promise<void> {
@@ -2173,9 +2514,13 @@ export class RemoteMirrorService {
     // anchor and local Session ids, rather than duplicating history.
     const oldRef = Object.entries(this.#state.workspaces).find(([, record]) => record === match)?.[0]
     if (oldRef !== undefined && oldRef !== ref) delete this.#state.workspaces[oldRef]
+    // A restore re-reads the remote title: the workspace may have been renamed
+    // while its mirror was gone, and the row about to be created is named from it.
+    const label = this.#hosts.list().find(item => item.id === hostId)?.label ?? match.hostId
     this.#state.workspaces[ref] = {
       ...match, remoteWorkspaceId: remote.workspaceId, remoteRoot: remote.path,
       localWorkspaceId: undefined, removed: false,
+      remoteTitle: remote.title, title: `${label} · ${remote.title}`,
     }
     for (const [sessionRef, session] of Object.entries(this.#state.sessions)) {
       if (session.hostId === hostId && session.anchor === match.anchor) {
@@ -2265,12 +2610,14 @@ export class RemoteMirrorService {
       if (parent === undefined) return undefined
       return (await this.#ensureMirror(host, summary, { anchor: parent.anchor }, parent.localSessionId))?.localSessionId
     }
-    const localWorkspace = await this.#ensureUngroupedWorkspace(host, summary.cwd ?? 'ungrouped')
-    if (localWorkspace === undefined) return undefined
-    return (await this.#ensureMirror(host, summary, {
-      workspace: localWorkspace.workspace,
-      anchor: localWorkspace.anchor,
-    }))?.localSessionId
+    // A Session the host leaves outside every workspace is not mirrored: there is
+    // no local row to put it in, and no path in the app creates one — `host/
+    // session/create` with a bare cwd has no UI caller (the model-facing tool
+    // creates on the host and never mirrors), and starting a session always names
+    // a workspace. There is deliberately no compatibility path for records that
+    // older builds left behind: a Session without a workspace has no home here,
+    // and the rule has one shape.
+    return undefined
   }
 
   /**
@@ -2511,6 +2858,17 @@ export class RemoteMirrorService {
   /** Awaitable prompt used by promotion, which must not archive before acceptance. */
   async #sendPrompt(runtime: MirrorRuntime, message: unknown, mode: PromptDeliveryMode): Promise<void> {
     if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
+    // Refused here rather than left to the host. The host's `ArchivedSessionGate`
+    // rejects the step anyway, but only after this side has queued the message and
+    // shown an optimistic bubble, and the rejection would read as a generic failure
+    // of the prompt the user just wrote. The local record says why, so say it
+    // before anything is committed to the transcript.
+    if (runtime.record.remoteArchived === true) {
+      throw new LocalError('mirror/unsupported', 'the remote Session is archived on its host', {
+        retryable: false,
+        ui: { key: 'error.remoteSessionArchived' },
+      })
+    }
     if (promptParts(message).length === 0) throw new Error('prompt has no content')
     const pending: PendingUser = { message, text: promptText(message), signature: '', shape: '', localSeq: -1 }
     runtime.pendingUsers.push(pending)
@@ -3592,7 +3950,21 @@ export class RemoteMirrorService {
     return selection
   }
 
-  async #syncHost(host: HostView): Promise<void> {
+  /**
+   * Reconcile one host's catalog into local mirrors.
+   *
+   * A Session is mirrored **only** when the host attributes it to a registered
+   * workspace (`summary.workspaceId`). Nothing is inferred from `cwd`: a Session
+   * that runs in a subdirectory of a workspace still belongs to that workspace on
+   * the host, and a Session the host keeps outside every workspace belongs
+   * *nowhere* here — the Settings page counts sessions per workspace, and this
+   * sidebar has no row to put an unattributed one in. Both rules come from the
+   * same place: the host's own attribution is the fact; guessing a home for a
+   * Session would be this side inventing one.
+   * @param host - connected host to reconcile.
+   * @param stats - optional collector for a manual pass's "what was skipped".
+   */
+  async #syncHost(host: HostView, stats?: SyncPassStats): Promise<void> {
     for (const record of Object.values(this.#state.workspaces)) {
       if (record.hostId === host.id) this.#workspaceRemoved(record)
     }
@@ -3603,42 +3975,66 @@ export class RemoteMirrorService {
     // it per Session would be O(sessions x archived).
     const archived = this.#archivedLocalIds()
     const workspaces = await this.#hosts.workspaces(host.id)
-    const byPath = new Map<string, { workspace: Workspace; anchor: string }>()
-    const hiddenPaths = new Set<string>()
+    const byId = new Map<string, { workspace: Workspace; anchor: string }>()
     for (const workspace of workspaces) {
       if (isTestHidden(workspace.path, workspace.workspaceId, this.#testVisibility)) {
-        hiddenPaths.add(workspace.path)
+        if (stats !== undefined) stats.hiddenWorkspaces += 1
         continue
       }
-      const local = await this.#ensureWorkspace(host, workspace)
+      let local: Workspace | undefined
+      try {
+        local = await this.#ensureWorkspace(host, workspace)
+      } catch (error) {
+        // One broken workspace must not end the pass. This loop creating or
+        // attaching rows can fail on a single entry (a directory that vanished,
+        // a registry write that raced a delete), and letting it escape used to
+        // stop every later workspace *and* every Session of this host from
+        // reconciling — the same trap `#mirrorOne` already guards for Sessions.
+        this.#ctx.logger.warn(
+          'dsh-waypoint: could not mirror workspace %s on %s: %s',
+          workspace.workspaceId,
+          host.id,
+          String(error),
+        )
+        continue
+      }
       if (local === undefined) {
-        hiddenPaths.add(workspace.path)
+        // Removed locally: the row must stay gone, and saying so is what turns a
+        // silent "0 added" into an actionable state in the Settings list.
+        if (stats !== undefined && this.isWorkspaceRemoved(host.id, workspace.workspaceId, workspace.path)) {
+          stats.removedWorkspaces += 1
+        }
         continue
       }
-      byPath.set(workspace.path, { workspace: local, anchor: this.#anchorFor(local) })
+      byId.set(workspace.workspaceId, { workspace: local, anchor: this.#anchorFor(local) })
     }
     const all = await this.#hosts.sessions(host.id, undefined, true)
+    // An archive set is only present when the agent advertises
+    // `session.archive-list`; an older agent must leave the previous flags alone
+    // rather than have every mirror read as "not archived".
+    if (all.archivedSessionIds !== undefined) {
+      await this.#applyRemoteArchiveSet(host.id, new Set(all.archivedSessionIds))
+    }
     const subagents = new Set<string>()
     const children: RemoteSessionSummary[] = []
     const failed: string[] = []
     for (const summary of all.sessions) {
       if (this.isSessionWorkspaceRemoved(host.id, summary.workspaceId, summary.cwd)) continue
-      if (this.#archivedMirror(host.id, summary.sessionId, archived)) continue
+      if (this.#archivedMirror(host.id, summary.sessionId, archived)) {
+        if (stats !== undefined) stats.archivedSessions += 1
+        continue
+      }
       if (summary.origin === 'subagent') {
         subagents.add(summary.sessionId)
         children.push(summary)
         continue
       }
-      if (summary.cwd !== null && (hiddenPaths.has(summary.cwd) || isTestHidden(summary.cwd, '', this.#testVisibility))) continue
-      const target = summary.cwd === null ? undefined : byPath.get(summary.cwd)
-      if (target !== undefined) {
-        await this.#mirrorOne(host, summary, target, failed)
-        continue
-      }
-      const ungrouped = await this.#ensureUngroupedWorkspace(host, summary.cwd ?? 'ungrouped')
-      if (ungrouped !== undefined) {
-        await this.#mirrorOne(host, summary, { workspace: ungrouped.workspace, anchor: ungrouped.anchor }, failed)
-      }
+      const target = summary.workspaceId === null ? undefined : byId.get(summary.workspaceId)
+      // Unattributed, or attributed to a workspace this pass could not mirror:
+      // there is no row to place it in, and inventing one is what this pass no
+      // longer does.
+      if (target === undefined) continue
+      await this.#mirrorOne(host, summary, target, failed)
     }
     // A mirrored parent transcript carries the remote `subagent/catalog` events,
     // whose child ids name remote Sessions. Mirror each one as a local subagent
@@ -3858,6 +4254,13 @@ export class RemoteMirrorService {
         existing.remoteRoot = remote.path
         await this.#save()
       }
+      // Only a title that changed on the host rewrites the local row. Records
+      // written before `remoteTitle` existed have none, so a user's local rename
+      // of such a row survives until they rename it here (which records the
+      // remote title and re-arms this check).
+      if (existing.remoteTitle !== undefined && existing.remoteTitle !== remote.title) {
+        await this.#retitleWorkspace(existing, host.id, remote.title)
+      }
       if (existing.localWorkspaceId !== undefined) {
         return this.#workspaceRegistry.get(existing.localWorkspaceId as WorkspaceId)
       }
@@ -3880,6 +4283,7 @@ export class RemoteMirrorService {
       anchor,
       remoteRoot: remote.path,
       title,
+      remoteTitle: remote.title,
       updatedAt: new Date().toISOString(),
     }
     if (this.#workspaceRemoved(this.#state.workspaces[ref]!)) return undefined
@@ -4314,47 +4718,6 @@ export class RemoteMirrorService {
     void registration().catch(error => {
       this.#ctx.logger.debug('dsh-waypoint: mirror detach failed: %s', String(error))
     })
-  }
-
-  async #ensureUngroupedWorkspace(host: HostView, cwd: string): Promise<{ workspace: Workspace; anchor: string } | undefined> {
-    if (this.isWorkspaceRemoved(host.id, undefined, cwd)) return undefined
-    const remoteId = `ungrouped:${createHash('sha1').update(cwd).digest('hex').slice(0, 12)}`
-    const ref = key(host.id, remoteId)
-    const existing = this.#state.workspaces[ref]
-    if (existing !== undefined) {
-      if (this.#workspaceRemoved(existing)) return undefined
-      if (existing.remoteRoot === undefined) {
-        existing.remoteRoot = cwd
-        await this.#save()
-      }
-      if (existing.localWorkspaceId !== undefined) {
-        const workspace = this.#workspaceRegistry.get(existing.localWorkspaceId as WorkspaceId)
-        return workspace === undefined ? undefined : { workspace, anchor: existing.anchor }
-      }
-      await mkdir(existing.anchor, { recursive: true })
-      const workspace = await this.#workspaceRegistry.create(existing.anchor, existing.title)
-      if (existing.removed) return undefined
-      existing.localWorkspaceId = String(workspace.id)
-      if (this.#workspaceRemoved(existing)) return undefined
-      await this.#save()
-      return { workspace, anchor: existing.anchor }
-    }
-    const anchor = join(this.#config.stateDir, 'anchors', safe(host.id), 'ungrouped', remoteId.split(':')[1] ?? 'root')
-    await mkdir(anchor, { recursive: true })
-    const title = `${host.label} · ${cwd}`
-    const workspace = await this.#workspaceRegistry.create(anchor, title)
-    this.#state.workspaces[ref] = {
-      hostId: host.id,
-      remoteWorkspaceId: null,
-      localWorkspaceId: String(workspace.id),
-      anchor,
-      remoteRoot: cwd,
-      title,
-      updatedAt: new Date().toISOString(),
-    }
-    if (this.#workspaceRemoved(this.#state.workspaces[ref]!)) return undefined
-    await this.#save()
-    return { workspace, anchor }
   }
 
   #ensureApprovalStream(host: HostView): void {

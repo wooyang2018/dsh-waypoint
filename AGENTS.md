@@ -127,6 +127,27 @@ install`, or by deleting the agent state file and letting the Host re-provision.
 probes for this on every connect and logs a warning naming the host, so the damage announces itself
 the next time the plugin touches the machine.
 
+### Remote provisioning during an end-to-end run
+
+The operator has authorized replacing the remote agent on their own test hosts with the **development
+build** for end-to-end and acceptance runs. This is permission to *provision through the plugin*, not to
+skip any rule above: the agent is still installed by `provisionRemoteAgent` (pnpm through the managed
+bootstrap), never by hand, and only because the run connects with `autoProvision` enabled.
+
+- A scenario that needs a current agent should assert the capabilities it uses (`agent.info`) rather
+  than assume them: a disabled control otherwise surfaces as a mysterious failed click. The harness
+  default stays `autoProvision: false`, so a run against a host you may not change installs nothing.
+- A scenario *may* declare `requires.pluginConfig.autoProvision: true`, but not as a convenience. When
+  another DSH client manages the same host it reconciles the agent back to its own bundle on reconnect,
+  which restarts the remote `dsh web` and drops the run's tunnel mid-scenario — the two clients
+  ping-pong between builds. Provision a dedicated host first instead, or make sure no other client is
+  connected for the duration.
+- Expect the remote `dsh web` to restart once while an agent is replaced. Neither restart is a failure
+  of the run; a scenario that depends on the host staying up must say so in its `requires`.
+- A throwaway remote profile under `/tmp` (`remoteDshHome` + `remoteStart: nohup`) is still the
+  preferred shape when the scenario can tolerate a fresh profile; it keeps the production home out of
+  the loop entirely.
+
 ### Test files
 
 Test files are kebab-case: `alias-groups.test.ts`, not `alias_groups.test.ts`. Fixtures follow the

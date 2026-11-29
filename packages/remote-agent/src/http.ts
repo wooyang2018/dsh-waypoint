@@ -145,6 +145,14 @@ export async function handleAgentRequest(
         case 'workspaces':
           sendJson(res, await service.createWorkspace(asWorkspaceRequest(body)))
           return
+        case 'workspace-rename':
+          sendJson(res, await service.renameWorkspace(route.workspaceId, asRenameRequest(body)))
+          return
+        case 'workspace-delete':
+          // The body carries nothing: the id is the whole request, and an
+          // unknown one is answered idempotently rather than as a miss.
+          sendJson(res, await service.deleteWorkspace(route.workspaceId))
+          return
         case 'sessions':
           sendJson(res, await service.createSession(asCreateRequest(body)))
           return
@@ -695,12 +703,12 @@ function asSandboxModeRequest(value: unknown): 'read-only' | 'workspace-write' |
 /**
  * Validate one rename request.
  *
- * Only the framing is checked here: the title must be a string with a visible
- * character. Whether the text is *acceptable* is `sessionTitle`'s decision, and
- * duplicating its rules would make this agent reject titles its own host would
- * have stored. A blank title is different — it is not a title at all, and
- * answering `request/invalid` keeps a caller from blaming the title service for
- * a request that never had a subject.
+ * Shared by the session and workspace rename routes because the framing rule is
+ * identical: a title must be a string with a visible character. Whether the
+ * text is *acceptable* is the owning service's decision (`sessionTitle`'s for a
+ * Session, the workspace registry's for a workspace), and duplicating those
+ * rules here would make this agent reject titles its own host would have
+ * stored.
  *
  * @param value - parsed JSON body.
  * @returns the proposed title, verbatim.

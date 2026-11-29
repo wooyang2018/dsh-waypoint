@@ -12,6 +12,7 @@
     "session-lazy.scenario.json": "f2c5b5187d0d4df0bde41d0d21c7d7992dc638d6f593fc65e39c0f0eb5bbf20d",
     "session-prompt.scenario.json": "8db5391d663d6b2ccb8a57786a8880b568a984e8285c7c8626746f88efbc066a",
     "settings-page.scenario.json": "71fe740c87ee59fc0519b5c5ae85c674fd8ab2cd10bee638c5cc650a59c55bbd",
+    "settings-workspaces.scenario.json": "6b3fe9390d305141ed281d44141f2e9bdfa409264de2020981690f0e317850ec",
     "terminal-remote.scenario.json": "5603807b535920f546a52493549b812a52e2b59d8e9368840621c1e41d9d71ea",
     "workspace-remove.scenario.json": "1f2853ebe5c8120a0024d40286e99dcc08d6526d88fa9adfba0a94068bac9d8b"
   }

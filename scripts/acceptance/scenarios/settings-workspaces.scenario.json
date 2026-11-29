@@ -1,0 +1,185 @@
+{
+  "id": "settings-workspaces",
+  "title": "The Settings workspace row explains, syncs, restores, renames and removes a remote registration",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui"
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": { "matches": "^$buildBase" },
+        "dshVersion": "$dshTarget"
+      }
+    },
+    {
+      "verb": "agent.info",
+      "expect": {
+        "capabilities": { "includes": ["workspace.rename", "workspace.delete", "session.archive-list"] }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-workspaces" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-workspaces" },
+      "expect": { "path": "/tmp/dsh-waypoint-workspaces" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "treeitem", "name": "dsh-waypoint-workspaces", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    { "verb": "ui.hover", "args": { "role": "treeitem", "name": "dsh-waypoint-workspaces" }, "expect": { "hovered": true } },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": ["工作区“$target · dsh-waypoint-workspaces”的操作", "Workspace actions for $target · dsh-waypoint-workspaces"]
+      },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["删除工作区", "Delete workspace"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["删除工作区", "Delete workspace"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "workspace.state",
+      "args": { "path": "/tmp/dsh-waypoint-workspaces", "until": { "mirror": "removed" }, "timeoutMs": 30000 },
+      "expect": { "mirror": "removed", "present": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["账号菜单", "Account menu"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["设置", "Settings"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["远程开发", "Remote development"] },
+      "expect": { "clicked": true }
+    },
+    { "verb": "ui.wait", "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 }, "expect": { "appeared": true } },
+    {
+      "verb": "ui.click",
+      "args": { "selector": ".dshwp-host-row" },
+      "expect": { "clicked": true }
+    },
+    { "verb": "ui.wait", "args": { "selector": ".dshwp-workspaces", "timeoutMs": 30000 }, "expect": { "appeared": true } },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-workspace-state-removed", "timeoutMs": 30000 },
+      "expect": { "appeared": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "settings-workspace-removed" } },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": ["工作区操作: /tmp/dsh-waypoint-workspaces", "Workspace actions: /tmp/dsh-waypoint-workspaces"]
+      },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["恢复", "Restore"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-workspace-state-active", "timeoutMs": 30000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "workspace.state",
+      "args": { "path": "/tmp/dsh-waypoint-workspaces", "until": { "mirror": "active" }, "timeoutMs": 30000 },
+      "expect": { "mirror": "active", "mirrored": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "settings-workspace-row" } },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["同步到本地", "Sync to this machine"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.text",
+      "args": { "anyOf": ["已同步", "Synced"], "timeoutMs": 20000 },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": ["工作区操作: /tmp/dsh-waypoint-workspaces", "Workspace actions: /tmp/dsh-waypoint-workspaces"]
+      },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["重命名（远端）", "Rename on host"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.type",
+      "args": { "selector": ".dshwp-workspace-rename", "text": "renamed-by-acceptance" },
+      "expect": { "typed": true }
+    },
+    {
+      "verb": "ui.press",
+      "args": { "selector": ".dshwp-workspace-rename", "key": "Enter" },
+      "expect": { "pressed": true }
+    },
+    {
+      "verb": "workspace.state",
+      "args": {
+        "path": "/tmp/dsh-waypoint-workspaces",
+        "until": { "title": "renamed-by-acceptance" },
+        "timeoutMs": 30000
+      },
+      "expect": { "title": "renamed-by-acceptance" }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": ["工作区操作: /tmp/dsh-waypoint-workspaces", "Workspace actions: /tmp/dsh-waypoint-workspaces"]
+      },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["删除远端注册", "Remove host registration"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["删除远端注册", "Remove host registration"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "workspace.state",
+      "args": { "path": "/tmp/dsh-waypoint-workspaces", "until": { "present": false }, "timeoutMs": 30000 },
+      "expect": { "present": false }
+    }
+  ]
+}

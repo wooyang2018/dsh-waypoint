@@ -2,7 +2,80 @@
 
 ## Unreleased
 
+### Added
+
+- **Settings → 远程开发 → 工作区 now manages the remote registration, not just lists it.** Each row
+  shows its mirror state (`已同步` / `已移除（不会自动同步）` / `待同步`) and carries a `⋯` menu with
+  **新建会话**, **重命名（远端）**, **复制路径**, **删除远端注册**, and — for a row whose mirror the user
+  deleted earlier — **恢复**. The removed state is the one that answers "why does the sidebar not fill
+  in": a deletion is matched by workspace id *and* by directory, so no pass will bring that row back
+  and the settings page says so instead of leaving the user to conclude the sync is broken. Restore
+  reuses the idempotent host registration, which clears the marker, unarchives the mirrors and re-syncs.
+  Rename and delete are disabled unless the connected agent advertises `workspace.rename` /
+  `workspace.delete`.
+
+- **A manual 同步到本地 for one host, with a report worth reading.** The periodic pass has no voice, so
+  a pass that added nothing looked exactly like a pass that never ran. The button runs one serialized
+  pass immediately and reports what it added alongside what it skipped — removed workspaces, locally
+  archived Sessions, test-hidden paths. Replaces the `#syncing` boolean with a promise chain, so the
+  timer tick coalesces while a person's request queues instead of being dropped.
+
+- **`archivedSessionCount` on the workspace projection.** Archiving never touches the durable account,
+  so the registry keeps the Session's slot while `sessionIds` leaves it out; the count is the
+  difference. The Settings row renders `N 个会话 · M 个已归档` without ever summing the two, and an
+  agent that predates the field reports nothing rather than a misleading zero.
+
+- **`POST /workspaces/:workspaceId/rename` and `POST /workspaces/:workspaceId/delete`**, advertised as
+  `workspace.rename` / `workspace.delete`. A title and a registration are the host registry's own
+  facts; a local-only write would be reverted by the next catalog read. Delete removes the registration
+  only — the directory and every Session log stay — and answers `{ deleted: false }` idempotently for
+  an id another client already removed.
+
+- **`archivedSessionIds` beside `GET /sessions`** (`session.archive-list`). A mirror already holding a
+  Session the host archived had no way to tell that from the Session being deleted, so the first signal
+  was a prompt the host silently refused. The ids travel; the list itself still leaves archived
+  Sessions out of every grouping surface.
+
+### Changed
+
+- **Only Sessions the host attributes to a registered workspace are mirrored.** The target comes from
+  `summary.workspaceId` alone — no `cwd` prefix matching, no bucket invented for a Session the host
+  keeps outside every workspace, since the Settings page counts Sessions per workspace and the sidebar
+  had nowhere to put one. This also fixes a real mismatch: a Session running in a *subdirectory* of a
+  workspace used to be filed under a synthetic "ungrouped" row instead of its own workspace. Creating a
+  Session from this machine's new-session flow still mirrors on demand, because the user just asked
+  for it.
+
+- **Removing a registration on the host drops the local mirror instead of re-homing it.** The host keeps
+  the directory and the logs and shows those Sessions under Ungrouped there; this side does not mirror
+  unattributed Sessions, so the row is removed, its mirror bindings are dropped, and the local rows they
+  named are hidden (DSH has no Session delete). A later **Restore** re-seeds fresh projections from the
+  remote log, which is why nothing of the mirror's local state has to be preserved. A sidebar deletion
+  stays the opposite: it keeps the bindings, so re-adding reuses the existing local history.
+
+- **No local row is invented for a Session the host leaves outside every workspace.** On-demand mirroring
+  kept an `#ensureUngroupedWorkspace` fallback for `host/session/create` with a bare `cwd`, but no path in
+  the app creates one that way (the model-facing tool creates on the host without mirroring). The
+  fallback and the helper are gone rather than kept for old records: a Session without a workspace has
+  no home here, and the rule has one shape. An `ungrouped` row an earlier release created is left as it
+  is but is never re-mounted.
+
+- **A remote rename reaches the local title without clobbering a local one.** `mirrors.json` records
+  the `remoteTitle` it last saw; `#ensureWorkspace` rewrites the local row only when the *remote* title
+  changed, so a title the user edited locally survives every catalog read.
+
 ### Fixed
+
+- **Archiving a Session on the host no longer turns into a prompt that appears to do nothing.** The
+  remote keeps the log and drops the Session from the catalog, so the mirror stayed and looked healthy
+  until the host's `ArchivedSessionGate` refused the next prompt with nothing actionable. Mirrors now
+  carry `remoteArchived`, warn once when the conversation is opened, and refuse the prompt locally with
+  `error.remoteSessionArchived` before anything is queued or drawn.
+
+- **One workspace that cannot be mirrored no longer aborts the rest of that host's pass.** The
+  workspace loop had no per-item guard, so a single failure — a vanished directory, a registry write
+  racing a delete — stopped every later workspace *and* every Session of that host, with one warn line.
+  Sessions already had this containment in `#mirrorOne`; the workspace loop now matches it.
 
 - **A development install left the plugin market unable to install anything.** `install-local.mjs`
   packed the plugin inside the checkout and handed that path to `dsh plugin add`, which records it in the

@@ -317,37 +317,36 @@ describe('local remote-workspace removal', () => {
     } finally { pollGate.resolve(); streamGate.resolve(); await f.close() }
   })
 
-  it('restores an unregistered cwd as a real workspace without duplicating its parent or children', async () => {
+  it('only mirrors a Session once the host attributes it to a registered workspace', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     f.setWorkspaces([])
     const parent = { sessionId: 'remote-session', workspaceId: null, cwd: f.workspace.path,
       createdAt: '2026-01-01T00:00:00.000Z', live: true, eventCount: 1 }
-    const child = { ...parent, sessionId: 'child-session', origin: 'subagent' as const, parentSession: parent.sessionId }
+    const child = { ...parent, sessionId: 'child-session', workspaceId: f.workspace.workspaceId,
+      origin: 'subagent' as const, parentSession: parent.sessionId }
     f.setCatalog([parent, child])
     f.snapshots.set(child.sessionId, { ...f.snapshots.get(parent.sessionId)!, sessionId: child.sessionId,
       events: [{ seq: 0, type: 'subagent/descriptor', time: 0, data: { version: 3 } }], cursor: 1 })
     try {
       await f.service.start()
-      const [row] = f.rows.values()
-      const localIds = [...f.sessions.keys()]
-      await f.registry.delete(row!.id)
-      assert.equal(f.agents.size, 0)
-      f.setCatalog([parent])
-      await f.service.sync()
+      // No workspace row, and no separate bucket invented for it: the Settings page
+      // counts Sessions per workspace, and this sidebar has nowhere to put one the
+      // host itself does not attribute.
       assert.equal(f.rows.size, 0)
-      assert.equal(Object.keys((await f.state()).sessions).length, 2, 'removed children stay frozen even when absent from discovery')
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
+      // The host now attributes it and registers the workspace, which is the only
+      // thing that makes it mirrorable — and the row it lands in is the host's own.
       f.setWorkspaces([f.workspace])
       f.setCatalog([{ ...parent, workspaceId: f.workspace.workspaceId }, child])
       await f.service.sync()
-      assert.equal(f.rows.size, 0, 'ordinary remote registration is not an explicit local re-add')
-      await f.add()
       assert.equal(f.rows.size, 1)
-      assert.deepEqual([...f.sessions.keys()], localIds)
+      const localIds = [...f.sessions.keys()]
+      assert.equal(localIds.length, 2, 'the Session and its child each get one local projection')
       assert.equal(f.agents.size, 2)
       assert.equal(f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId), [...f.rows.keys()][0])
-      assert.equal([...f.rows.values()][0]?.path, row!.path, 'the original history anchor is retained')
-      assert.equal(f.effects.cancellations, 0)
+      await f.service.sync()
+      assert.deepEqual([...f.sessions.keys()], localIds, 'a second pass does not duplicate history')
     } finally { await f.close() }
   })
 

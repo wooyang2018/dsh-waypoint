@@ -28,7 +28,10 @@ export interface MutableSnapshot extends Omit<SessionSnapshot, 'events' | 'curso
   live: boolean
 }
 
-export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<void>) {
+export async function removalFixture(
+  nativeRegistry?: (ctx: Context) => Promise<void>,
+  options: { readonly mirrorSessions?: boolean } = {},
+) {
   const stateDir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-removal-'))
   const ctx = new Context()
   const warnings: unknown[] = []
@@ -46,6 +49,9 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
     id: `workspace-${++rowSeq}`, path, title,
     sessionIds: new Set<string>(),
     async attachSession(id: string) { this.sessionIds.add(id) },
+    // The real entity exposes this; a remote rename stops at the host and the
+    // mirror then writes the accepted title through the same call.
+    async setTitle(next: string) { this.title = next },
   })
   const makeSession = (id: string, options: { seed?: SessionSnapshot['events']; meta?: Record<string, unknown> }) => {
     const events: Array<{ seq: number; type: string; data?: unknown }> = (options.seed ?? []).map(event => ({ ...event }))
@@ -169,6 +175,14 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
   /** Remote Sessions the plugin unarchived through the host service. */
   const remoteUnarchived: Array<{ hostId: string; sessionId: string }> = []
   /**
+   * The host's own archive set, as the agent reports it beside the list.
+   *
+   * `session.list` leaves archived Sessions out of `sessions` (the fixture's
+   * `catalog` is the caller's choice), and the ids travel separately — which is
+   * what lets a case model "the mirror still exists, the host archived it".
+   */
+  const remoteArchivedSessionIds: string[] = []
+  /**
    * Capabilities the fake agents advertise.
    *
    * The archive pair is the interesting one: a host missing either half must
@@ -192,7 +206,7 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
   const hosts = {
     list: () => [host, hostB],
     workspaces: async () => workspaces,
-    sessions: async () => ({ sessions: catalog }),
+    sessions: async () => ({ sessions: catalog, archivedSessionIds: [...remoteArchivedSessionIds] }),
     snapshot: async (hostId: string, id: string) => {
       effects.snapshots++
       const failure = snapshotFailures.get(id)
@@ -249,7 +263,12 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
       remoteUnarchived.push({ hostId, sessionId })
     },
   } as unknown as RemoteHostsService
-  const config = { stateDir, mirrorMaxEvents: 2000, mirrorPollMs: 500, mirrorSessions: true } as ResolvedConfig
+  const config = {
+    stateDir,
+    mirrorMaxEvents: 2000,
+    mirrorPollMs: 500,
+    mirrorSessions: options.mirrorSessions ?? true,
+  } as ResolvedConfig
   let service = new RemoteMirrorService(ctx, hosts, config)
   /**
    * Install the real archive interposer over the fake registry.
@@ -319,6 +338,17 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
     gateFlush(gate: Promise<void>, entered: () => void) { flushGate = gate; flushEntered = entered },
     gateEvents(gate: Promise<void>) { eventGate = gate },
     async state() { return JSON.parse(await readFile(join(stateDir, 'mirrors.json'), 'utf8')) },
+    /**
+     * Report these remote Session ids as archived on the host.
+     *
+     * `session.list` still serves every Session in `catalog`: the real agent
+     * filters them out, and these cases want the mirror to already hold the
+     * Session, so the flag is what matters here.
+     * @param ids - remote Session ids the host archives.
+     */
+    setRemoteArchivedSessionIds(ids: readonly string[]) {
+      remoteArchivedSessionIds.splice(0, remoteArchivedSessionIds.length, ...ids)
+    },
     async restart(beforeStart?: () => Promise<void>) {
       await service.dispose()
       await beforeStart?.()

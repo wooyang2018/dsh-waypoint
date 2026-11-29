@@ -83,6 +83,18 @@ the third is the boot path only, and each proves a different half:
 (so a picture of one host does not carry the operator's whole alias list), and
 `autoProvision: false` / `copyModelKey: false` so the remote is never touched.
 
+**The agent is not provisioned, so it has to be current.** A scenario that exercises a
+capability-gated control (`settings-workspaces` renames and removes a remote workspace) needs a remote
+agent built from the same checkout; with an older one those menu items are disabled by design and the
+scenario fails at the click. Rather than assume it, `settings-workspaces` asserts the capabilities it
+uses through `agent.info`, so an old agent fails with that check instead of a mysterious click timeout.
+It deliberately does **not** set `autoProvision: true`: when another DSH client manages the same host,
+that client reconciles the agent back to its own bundle on reconnect, restarting the remote `dsh web`
+and dropping the run mid-scenario. Provision the host beforehand (the supported way in is
+`node scripts/dev/install-local.mjs`, never a hand-placed package — see
+[testing.md](testing.md#running-against-a-real-host)), or keep the other client disconnected for the
+duration.
+
 ## Scenarios that exist
 
 | Scenario | Driver | Proves |
@@ -92,6 +104,7 @@ the third is the boot path only, and each proves a different half:
 | `session-prompt` | `host` | an accepted prompt reaches the remote log. `requires.model`, so it spends one real model call on the host and is refused without `--allow-model` |
 | `workspace-remove` | `ui` | removing a mirrored workspace through the sidebar's own menu drops the local mirror while the remote workspace stays, which is the contract the README states |
 | `settings-page` | `ui` | the Remote development panel renders the connected host. A gated step captures the page, a reader answers the rubric, and the verdict stays `awaiting-judgement` until a citation-backed answer arrives |
+| `settings-workspaces` | `ui` | the workspace row is managed from Settings: a mirror removed in the sidebar shows `已移除` with a **恢复** action, `同步到本地` reports its pass, a rename typed inline reaches the host registry, and `删除远端注册` (with its inline confirmation) removes the registration while the sidebar delete was a local decision. State is asserted through `host/workspaces`, clicks through the panel |
 | `forward-publish` | `host` | a dev server on the remote loopback is published on this machine: the page arrives with its path intact, a WebSocket upgrade completes **and** its frame arrives, and republishing reuses the port instead of opening a second tunnel |
 | `host-restart-recovery` | `host` | the remote `dsh web` is killed and restarted underneath a connected host; the plugin rediscovers the new port and reaches `connected` again |
 | `session-lazy` | `host` | opening a blank Session against a mirrored workspace creates a local Session and nothing on the remote, while the mirror lookup already attributes it to its host — which is what lets a dev-server link forward before the first message exists |

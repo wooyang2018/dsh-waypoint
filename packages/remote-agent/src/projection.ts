@@ -20,6 +20,13 @@ export interface WorkspaceLike {
   readonly path: string
   readonly title: string
   readonly sessionIds: readonly string[]
+  /**
+   * How many accounted Sessions the host archived.
+   *
+   * Optional so the projection stays usable for a caller that only has the
+   * registry's own record: a missing value is "not reported", never "zero".
+   */
+  readonly archivedSessionCount?: number
   readonly createdAt: string
   readonly updatedAt: string
 }
@@ -40,6 +47,9 @@ export function projectWorkspace(workspace: WorkspaceLike): RemoteWorkspace {
     path: workspace.path,
     title: workspace.title,
     sessionIds: [...workspace.sessionIds],
+    ...workspace.archivedSessionCount === undefined
+      ? {}
+      : { archivedSessionCount: workspace.archivedSessionCount },
     createdAt: workspace.createdAt,
     updatedAt: workspace.updatedAt,
   }

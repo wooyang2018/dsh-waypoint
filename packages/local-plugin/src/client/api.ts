@@ -24,6 +24,7 @@ import {
   type PublishPortResult,
   type RemoteHostsState,
   type SessionsResult,
+  type SyncHostResult,
   type ValidatedTarget,
   type WebUrlResult,
   type WorkspacesResult,
@@ -95,10 +96,28 @@ export interface HostsApi {
 
   // --- Workspaces (Settings page and the + menu) ---
   readonly workspaces: (hostId: string) => Promise<WorkspacesResult>
+  /**
+   * Reconcile one host now and report what the pass changed.
+   *
+   * The periodic pass keeps doing this on its own; the button exists because the
+   * automatic pass has no voice — a user who removed a mirror row sees nothing
+   * come back and cannot tell a healthy pass from a stuck one.
+   */
+  readonly syncHost: (hostId: string) => Promise<SyncHostResult>
   readonly listDirectories: (hostId: string, path?: string) => Promise<{ path: string; parent: string; entries: readonly { name: string; path: string }[]; truncated: boolean }>
   readonly listLocalDirectories: (path?: string) => Promise<{ path: string; parent: string; entries: readonly { name: string; path: string }[]; truncated: boolean }>
   readonly createLocalWorkspace: (input: { path: string; title?: string }) => Promise<{ workspaceId: string }>
   readonly createWorkspace: (hostId: string, input: { path: string; title?: string }) => Promise<RemoteWorkspace>
+  /** Rename the workspace registration on the host that owns it. */
+  readonly renameWorkspace: (hostId: string, workspaceId: string, title: string) => Promise<{ workspaceId: string; title: string }>
+  /**
+   * Remove one workspace registration on the host.
+   *
+   * Only the registration: the directory and the session logs stay, and the
+   * host's sessions move to Ungrouped there. The local mirror row is retired by
+   * the same call.
+   */
+  readonly deleteWorkspace: (hostId: string, workspaceId: string) => Promise<{ deleted: boolean }>
 
   // --- Model catalog (Settings page and the composer model menu) ---
   readonly modelCatalog: (hostId: string) => Promise<ModelCatalogResult>
@@ -171,10 +190,13 @@ export function createHostsApi(ctx: Context): HostsApi {
     upgrade: hostId => call('host/upgrade', { hostId }),
     restart: hostId => call('host/restart', { hostId }),
     workspaces: hostId => call('host/workspaces', { hostId }),
+    syncHost: hostId => call('host/mirror/sync', { hostId }),
     listDirectories: (hostId, path) => call('host/directory/list', { hostId, ...path === undefined ? {} : { path } }),
     listLocalDirectories: path => call('local/directory/list', { ...path === undefined ? {} : { path } }),
     createLocalWorkspace: input => call('local/workspace/create', input),
     createWorkspace: (hostId, input) => call('host/workspace/create', { hostId, ...input }),
+    renameWorkspace: (hostId, workspaceId, title) => call('host/workspace/rename', { hostId, workspaceId, title }),
+    deleteWorkspace: (hostId, workspaceId) => call('host/workspace/delete', { hostId, workspaceId }),
     sessions: (hostId, workspaceId) => call('host/sessions', {
       hostId,
       ...workspaceId === undefined ? {} : { workspaceId },
