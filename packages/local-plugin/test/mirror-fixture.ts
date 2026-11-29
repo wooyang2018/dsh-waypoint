@@ -480,11 +480,6 @@ export function harness() {
     /**
      * The question stream stays open like the real one, so a sync pass that
      * starts it does not spin: an immediately-ending generator would be pulled
-     * again on every poll.
-     */
-    /**
-     * The question stream stays open like the real one, so a sync pass that
-     * starts it does not spin: an immediately-ending generator would be pulled
      * again on every poll. Frames arrive through `pushQuestionFrame`.
      */
     async *followQuestions(_host: string, signal: AbortSignal) {

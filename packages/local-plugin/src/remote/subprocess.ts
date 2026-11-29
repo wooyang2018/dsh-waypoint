@@ -55,6 +55,18 @@ const GIT_BASENAMES: ReadonlySet<string> = new Set(['git', 'git.exe'])
 /** Largest stream the agent will return; also the handle's default cap. */
 const MAX_STREAM_BYTES = 8 * 1024 * 1024
 
+/**
+ * Cap on remote paths remembered as "already warned about".
+ *
+ * One panel refresh produces on the order of twenty paths and a Session sees a
+ * handful of checkouts, so the cap guards against a runaway producer rather than a
+ * real bound. The oldest entry goes first, because that is the least recent work:
+ * an old path that reappears then earns one more warning, which is the behaviour a
+ * warning should have — a permanent suppression set would hide a routing problem
+ * that came back.
+ */
+const REPORTED_UNATTRIBUTABLE_LIMIT = 256
+
 /** The slice of `ctx.subprocess` this installer replaces. */
 interface SubprocessLike {
   spawn(spec: SubprocessSpawnSpec): SubprocessHandle
@@ -178,7 +190,14 @@ export function installRemoteSubprocess(
     // mirrored workspace" instead of "I could not tell which host".
     const context = contextOf(mirrors, spec.cwd, cwd => {
       if (reportedUnattributed.has(cwd)) return
+      // Re-inserting moves the entry to the newest position, so the eviction below
+      // keeps discarding the least recently reported path.
+      reportedUnattributed.delete(cwd)
       reportedUnattributed.add(cwd)
+      if (reportedUnattributed.size > REPORTED_UNATTRIBUTABLE_LIMIT) {
+        const oldest = reportedUnattributed.values().next()
+        if (!oldest.done) reportedUnattributed.delete(oldest.value)
+      }
       ctx.logger?.warn(
         `dsh-waypoint: "${cwd}" is inside a mirrored workspace but no Session attributed it to a host; `
         + 'running it on this machine instead',

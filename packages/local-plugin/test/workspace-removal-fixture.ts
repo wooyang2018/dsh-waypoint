@@ -120,13 +120,24 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
     return pending
   }
   const answers: Array<{ hostId: string; requestId: string; outcome: string }> = []
-  /** Questions the fake agent published, keyed by host. */
-  const questions = new Map<string, Array<ReturnType<typeof deferred<RemoteQuestionRequest>>>>()
-  const nextQuestion = (hostId: string) => {
-    const queued = questions.get(hostId) ?? []
-    questions.set(hostId, queued)
+  /**
+   * Question-stream frames the fake agent will hand its follower, keyed by host.
+   *
+   * A frame rather than a request because the real agent writes three kinds on
+   * this route, and two of them exist only for reconnects: `expired` closes a card
+   * whose window shut, and `snapshot` closes the ones the remote forgot across a
+   * restart. A request-only fake cannot express either.
+   */
+  type FakeQuestionFrame =
+    | { readonly type: 'request'; readonly request: RemoteQuestionRequest }
+    | { readonly type: 'expired'; readonly id: string; readonly reason: string }
+    | { readonly type: 'snapshot'; readonly pending: readonly string[] }
+  const questionFrames = new Map<string, Array<ReturnType<typeof deferred<FakeQuestionFrame>>>>()
+  const nextQuestionFrame = (hostId: string) => {
+    const queued = questionFrames.get(hostId) ?? []
+    questionFrames.set(hostId, queued)
     let pending = queued[0]
-    if (pending === undefined) { pending = deferred<RemoteQuestionRequest>(); queued.push(pending) }
+    if (pending === undefined) { pending = deferred<FakeQuestionFrame>(); queued.push(pending) }
     return pending
   }
   /** Outcomes the plugin reported back for a bridged question. */
@@ -181,12 +192,12 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
       const aborted = deferred<undefined>()
       signal.addEventListener('abort', () => aborted.resolve(undefined), { once: true })
       while (!signal.aborted) {
-        const request = await Promise.race([nextQuestion(hostId).promise, aborted.promise])
-        if (request === undefined) return
-        // Consume the delivered entry so the next call waits for a new question.
-        const queued = questions.get(hostId)
+        const frame = await Promise.race([nextQuestionFrame(hostId).promise, aborted.promise])
+        if (frame === undefined) return
+        // Consume the delivered entry so the next call waits for a new frame.
+        const queued = questionFrames.get(hostId)
         if (queued !== undefined && queued.length > 0) queued.shift()
-        yield { type: 'request', request }
+        yield frame
       }
     },
     async answerQuestion(hostId: string, questionId: string, outcome: RemoteQuestionOutcome) {
@@ -252,7 +263,18 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
     },
     questionOutcomes,
     async requestQuestion(hostId: string, request: RemoteQuestionRequest) {
-      nextQuestion(hostId).resolve(request)
+      await this.pushQuestionFrame(hostId, { type: 'request', request })
+    },
+    /**
+     * Hand one question-stream frame to a host's open bridge.
+     *
+     * The bridge is long-lived, so a frame pushed here arrives as the real
+     * agent's next write would: live, on the stream this host already has.
+     * @param hostId - host whose follower receives it.
+     * @param frame - the frame to write.
+     */
+    async pushQuestionFrame(hostId: string, frame: FakeQuestionFrame) {
+      nextQuestionFrame(hostId).resolve(frame)
       await new Promise(done => setImmediate(done))
     },
     get service() { return service },

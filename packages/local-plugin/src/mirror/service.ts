@@ -344,6 +344,19 @@ export interface MirrorQueueMutationValue {
   readonly accepted: true
 }
 
+/**
+ * One open question card: the wait to abort, and the runtime its marker belongs on.
+ *
+ * The runtime travels with the controller because both callers that abort a card —
+ * an `expired` frame and a `snapshot` that omits it — have to mark exactly that
+ * card's runtime. Marking every runtime of the host instead left a tombstone on
+ * Sessions that never had the card, and nothing ever removed those.
+ */
+interface QuestionWait {
+  readonly controller: AbortController
+  readonly runtime: MirrorRuntime
+}
+
 interface MirrorRuntime {
   readonly record: MirrorRecord
   readonly agent: MirrorAgent
@@ -1028,13 +1041,22 @@ export class RemoteMirrorService {
   /** Question ids currently being dispatched, so a replayed id cannot double-dispatch. */
   #answeringQuestions = new Set<string>()
   /**
-   * The local wait each in-flight question is holding, keyed by remote question id.
+   * The local wait each in-flight question is holding, keyed by host and remote
+   * question id.
    *
    * Kept so an expiry frame can abort exactly the card whose window closed. The
    * wait is otherwise unreachable: `#dispatchQuestion` blocks on it, and nothing
    * else knows which question a given card belongs to.
+   *
+   * The host is part of the key because a question id belongs to the *remote*
+   * that minted it, not to this process. Keyed on the id alone, an expiry reported
+   * by one host aborted another host's card for the same id, and that abort path
+   * reports `cancelled` unless its own runtime carries a tombstone — so a question
+   * still pending on the second host was answered with "the user did not answer".
+   * The queue next door is already keyed by host and Session; this table has to be
+   * at least as narrow.
    */
-  #questionWaits = new Map<string, AbortController>()
+  #questionWaits = new Map<string, Map<string, QuestionWait>>()
   #questionStreams = new Map<string, AbortController>()
   #mirrorsInFlight = new Map<string, Promise<MirrorRecord | undefined>>()
   #pendingBlanks = new Map<string, PendingBlankSession>()
@@ -4450,6 +4472,63 @@ export class RemoteMirrorService {
     }
   }
 
+  /** Record one question's local wait, so an expiry or a `snapshot` can reach it. */
+  #openQuestionWait(hostId: string, questionId: string, wait: QuestionWait): void {
+    const waits = this.#questionWaits.get(hostId)
+    if (waits === undefined) this.#questionWaits.set(hostId, new Map([[questionId, wait]]))
+    else waits.set(questionId, wait)
+  }
+
+  /**
+   * Remove one question's wait and hand it back.
+   *
+   * Both callers need the entry rather than only the removal: the expiry and the
+   * `snapshot` each abort it themselves, with their own reason, so the card's
+   * composer clears with the explanation that actually applies.
+   */
+  #takeQuestionWait(hostId: string, questionId: string): QuestionWait | undefined {
+    const waits = this.#questionWaits.get(hostId)
+    const wait = waits?.get(questionId)
+    if (waits === undefined || wait === undefined) return undefined
+    waits.delete(questionId)
+    if (waits.size === 0) this.#questionWaits.delete(hostId)
+    return wait
+  }
+
+  /**
+   * Record that the remote no longer holds this question.
+   *
+   * The abort path in `#dispatchQuestion` reports `cancelled` unless its runtime
+   * carries this marker, and `cancelled` claims the user declined a question the
+   * remote may still be waiting on. Only the card's own runtime is marked: the
+   * dispatch that will read the marker is the one that opened the card, so marking
+   * its siblings would leave entries no code ever removes.
+   * @param runtime - the runtime whose card is being closed.
+   * @param questionId - the question the remote dropped.
+   */
+  #markQuestionGone(runtime: MirrorRuntime, questionId: string): void {
+    runtime.expiredQuestions.add(questionId)
+  }
+
+  /**
+   * Drop one host's queued copy of a question the remote no longer holds.
+   *
+   * A queued question has no card yet, so nothing aborts; leaving it would make a
+   * later flush dispatch a card whose answer the remote rejects as `not pending`.
+   * The match is `(host, Session)` because a queue entry is keyed that way, and an
+   * id alone would let one host's expiry clear another's queue.
+   */
+  #dropQueuedQuestion(hostId: string, questionId: string): void {
+    for (const [pendingKey, queued] of this.#pendingQuestions) {
+      const remaining = queued.filter(request => !(
+        request.id === questionId && pendingKey === key(hostId, request.sessionId)
+      ))
+      if (remaining.length === queued.length) continue
+      if (remaining.length === 0) this.#pendingQuestions.delete(pendingKey)
+      else this.#pendingQuestions.set(pendingKey, remaining)
+    }
+  }
+
   /**
    * Bridge one remote question to the local question UI.
    *
@@ -4488,7 +4567,7 @@ export class RemoteMirrorService {
       return
     }
     const local = new AbortController()
-    this.#questionWaits.set(request.id, local)
+    this.#openQuestionWait(hostId, request.id, { controller: local, runtime })
     let outcome: RemoteQuestionOutcome = { kind: 'delegated' }
     try {
       const waterfall = this.#ctx.waterfall as unknown as (
@@ -4525,7 +4604,7 @@ export class RemoteMirrorService {
       this.#ctx.logger.debug('dsh-waypoint: local question bridge ended: %s', String(error))
       outcome = { kind: 'cancelled' }
     } finally {
-      this.#questionWaits.delete(request.id)
+      this.#takeQuestionWait(hostId, request.id)
     }
     if (runtime.stopped) return
     if (runtime.expiredQuestions.delete(request.id)) {
@@ -4551,22 +4630,14 @@ export class RemoteMirrorService {
     // A question that is still queued never got a card: the mirror was not mounted,
     // or no client was watching. Drop it so a later flush does not dispatch one the
     // remote can no longer receive an answer for.
-    for (const [pendingKey, queued] of this.#pendingQuestions) {
-      const remaining = queued.filter(request => request.id !== questionId)
-      if (remaining.length === queued.length) continue
-      if (remaining.length === 0) this.#pendingQuestions.delete(pendingKey)
-      else this.#pendingQuestions.set(pendingKey, remaining)
-    }
-    const wait = this.#questionWaits.get(questionId)
+    this.#dropQueuedQuestion(hostId, questionId)
+    const wait = this.#takeQuestionWait(hostId, questionId)
     if (wait === undefined) return
-    this.#questionWaits.delete(questionId)
     // Mark it so the abort path does not report `cancelled`: the remote knows
     // already, and a second report would be rejected as `not pending`.
-    for (const runtime of this.#runtimes.values()) {
-      if (runtime.record.hostId === hostId) runtime.expiredQuestions.add(questionId)
-    }
+    this.#markQuestionGone(wait.runtime, questionId)
     this.#ctx.logger.info('dsh-waypoint: question %s closed on the remote: %s', questionId, reason)
-    wait.abort(new Error(reason))
+    wait.controller.abort(new Error(reason))
   }
 
   /** Hold one question until its mirror runtime exists and a client shows it. */

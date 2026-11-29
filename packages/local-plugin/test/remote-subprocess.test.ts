@@ -379,6 +379,16 @@ describe('remote subprocess routing', () => {
     // enough, so the report is per path rather than per spawn.
     service.spawn(spec('/data/home/user00/other', ['git', 'rev-parse', 'HEAD']) as any)
     assert.equal(warnings.length, 1, 'and only once per path')
+
+    // The remembered set is bounded, so a path that reappears after enough others
+    // earns one more line instead of staying suppressed for the process lifetime.
+    const beforeBulk = warnings.length
+    for (let index = 0; index < 400; index += 1) {
+      service.spawn(spec(`/data/home/user00/bulk-${index}`, ['git', 'status']) as any)
+    }
+    assert.equal(warnings.length, beforeBulk + 400, 'each new path is reported')
+    service.spawn(spec('/data/home/user00/other', ['git', 'status']) as any)
+    assert.equal(warnings.length, beforeBulk + 401, 'the evicted path is reported again')
   })
 
   it('does not report a path no mirror claims', () => {
