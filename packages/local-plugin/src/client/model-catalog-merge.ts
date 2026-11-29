@@ -418,18 +418,24 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi): void {
         // catalog can drop a model between renders, and a trigger advertising
         // one the host cannot route is a menu that lies. When the catalog has no
         // opinion (null), the memory is the best available answer.
-        const intended = pickStillOffered(remembered, groups)
-          ?? (catalog === null ? remembered : null)
-          ?? pickStillOffered(next.current, groups)
-          ?? (catalog === null ? null : remoteDefault(groups, catalog))
+        // Candidates, most specific first. Each is named so the comment above can
+        // be read against one line instead of seven `??` operators; `null` means
+        // "this source has no opinion", which is also how the chain skipped it.
+        const candidates = [
+          pickStillOffered(remembered, groups),
+          catalog === null ? remembered : null,
+          pickStillOffered(next.current, groups),
+          catalog === null ? null : remoteDefault(groups, catalog),
           // Nothing the catalog named is listable — its default can point at a
           // route the remote no longer defines. Before settling for the first
           // row, keep the *model* the caller asked for when some listed route
           // serves it: a profile written on another machine keeps its model but
           // not the per-machine provider UUID. An empty list stays empty.
-          ?? (catalog === null ? null : firstOffering(groups, catalog.default.model))
-          ?? (next.current === null ? null : firstOffering(groups, next.current.model))
-          ?? firstListed(groups)
+          catalog === null ? null : firstOffering(groups, catalog.default.model),
+          next.current === null ? null : firstOffering(groups, next.current.model),
+          firstListed(groups),
+        ]
+        const intended = candidates.find(candidate => candidate !== null) ?? null
         // A Session that can be offered nothing must not keep advertising a
         // `current` no group owns: the snapshot would carry `current: <a local
         // provider>` beside `groups: []` and `routable: false`, and every consumer
