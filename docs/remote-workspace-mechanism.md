@@ -959,7 +959,11 @@ draft mirror (no remote Session yet) and an agent too old to serve the route are
 and a path two hosts claim is refused instead of guessed, the rule §3 of
 [host resolution](mirror-host-resolution.md) applies to every adapter. The committed directory is
 returned immediately, while the local projection follows the replayed event; the per-Session snapshot
-cache is dropped on success so a later `ensure` does not answer the old cwd during that window. A
+cache is dropped on success so a later `ensure` does not answer the old cwd during that window. The
+replayed event also records its `(cwd, host)` pair (`noteReplayedDirectory` in `src/mirror/service.ts`):
+that path is what the panel rebinds its Git runner to, and what a restart's seeded projection answers
+with, so remembering its host keeps a `/cd` into a directory two hosts serve on the Session's own host
+instead of leaving Git and `fs` to re-derive it from the string. A
 remote `/cd` outside every mirrored workspace is answered truthfully too, but the local file menu
 cannot follow it there: the `fs` adapter names a host through its workspace roots and will not invent
 one (see §9).
