@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A development install left the plugin market unable to install anything.** `install-local.mjs`
+  packed the plugin inside the checkout and handed that path to `dsh plugin add`, which records it in the
+  profile's `package.json` and `pnpm-lock.yaml`. The next install that has to materialise that package
+  again — another store, a profile copied or reset, a pruned store — then fails on a path that can never
+  come back (`ERR_PNPM_TARBALL_READ_LOCAL_TARBALL`), while the plugin already loaded keeps working. The
+  user meets a market that installs nothing, and nothing in the error names the development install that
+  wrote the path. The next development pack was enough to trigger it by itself, because
+  `release-plugin.mjs` prunes the older `-dev-` tarballs beside the one it just wrote.
+
+  The build is now packed into a scratch directory (`--out`) and staged at
+  `$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz` before it is installed, so the recorded spec names
+  a copy that outlives every checkout; one fixed name per profile keeps it resolvable across rebuilds.
+  The install reads the record back and fails if it still points into a checkout. A profile an earlier
+  install already broke is cleared with `--repair`, which drops the dependency from the manifest before
+  installing — which is also the way in on a release whose plugin manager refuses `add` for a package
+  the profile already declares.
+
 ## 1.2.0
 
 ### Added

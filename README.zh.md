@@ -103,6 +103,12 @@ node scripts/dev/install-local.mjs              # desktop profile
 node scripts/dev/install-local.mjs --profile web
 ```
 
+profile 记录的安装路径不是构建产出的那个 tarball，而是 DSH home 下的一份副本：
+`$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz`。pnpm 在需要重新落盘这个包时才去读这条记录（换了
+store、store 被清理、profile 被复制或重置），所以指向本 checkout 内部的路径会在 checkout（或它来自的
+worktree）被删掉之后拖垮那次安装。如果早先的安装留下了这样的路径、而文件已经不在了，脚本会在构建前停下
+并提示用 `--repair`：它会先删掉这条坏记录，再安装。
+
 `desktop` profile 会在解析参数阶段拒绝 `dsh plugin`，所以脚本改为调用 CLI 自己导出的 `runCli`，并传入
 那道检查要找的进程内许可。这与运行中的 Host 走的是同一条代码路径，包含 bundle 注册步骤，因此没有任何
 一部分被重新实现，profile 的文件锁也照常生效。又因为只有应用自己的运行时能读 `app.asar` 内部，脚本在

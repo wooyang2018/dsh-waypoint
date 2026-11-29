@@ -4,6 +4,7 @@
  * Usage:
  *   node scripts/dev/install-local.mjs                 # desktop profile
  *   node scripts/dev/install-local.mjs --profile web   # any other profile
+ *   node scripts/dev/install-local.mjs --repair        # drop a broken record first
  *
  * This replaces the former `install-local.sh`. A shell script cannot portably do
  * this job on Windows: the Node installation need not be on the shell's PATH,
@@ -27,15 +28,39 @@
  *   `reconcile` step that registers the bundle. See
  *   {@link installDesktop} for why that is the honest way to do it rather than a
  *   bypass.
+ *
+ * Neither path installs the freshly packed tarball where it was packed. The
+ * profile records the path it installs from in `package.json` and
+ * `pnpm-lock.yaml`, and pnpm resolves that record whenever it has to materialise
+ * the package again — which includes the installs the plugin market performs. A
+ * tarball inside this checkout therefore works exactly until the checkout (or the
+ * worktree it came from) is removed; after that, the first install that must
+ * fetch it fails with `ERR_PNPM_TARBALL_READ_LOCAL_TARBALL`, and the user meets
+ * it as a plugin market that cannot install anything. The build is packed into a
+ * scratch directory and staged at a durable per-profile path first
+ * (`scripts/lib/dev-install.mjs`), and `--repair` clears a record an earlier run
+ * left pointing at a file that is already gone.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  PACKAGE,
+  danglingDependencies,
+  danglingSpec,
+  dropRecordedSpec,
+  insideCheckout,
+  profileDirectory,
+  recordedSpec,
+  resolveDshHome,
+  samePath,
+  stageDevTarball,
+} from '../lib/dev-install.mjs'
 import { pnpmInvocation } from '../lib/package-manager.mjs'
 import { repoRoot } from '../lib/paths.mjs'
 
-const PLUGIN_DIR = join(repoRoot, 'packages', 'local-plugin')
 const DESKTOP_PROFILE = 'desktop'
 
 /**
@@ -48,19 +73,32 @@ function progress(message) {
 }
 
 /**
- * Parse `--profile <name>`; the shell original defaulted to desktop.
+ * Parse `--profile <name>` and `--repair`; the shell original defaulted to desktop.
  *
  * @param {string[]} argv Arguments after the script path.
- * @returns {string} Profile name to install into.
+ * @returns {{ profile: string, repair: boolean }} Target profile and whether a broken record may be cleared.
  */
-function parseProfile(argv) {
-  const index = argv.indexOf('--profile')
-  if (index < 0) return DESKTOP_PROFILE
-  const value = argv[index + 1]
-  if (value === undefined || value.startsWith('-')) {
-    throw new Error('--profile needs a name')
+function parseArgs(argv) {
+  /** @type {{ profile: string, repair: boolean }} */
+  const parsed = { profile: DESKTOP_PROFILE, repair: false }
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index]
+    if (argument === '--repair') {
+      parsed.repair = true
+      continue
+    }
+    if (argument === '--profile') {
+      const value = argv[index + 1]
+      if (value === undefined || value.startsWith('-')) {
+        throw new Error('--profile needs a name')
+      }
+      parsed.profile = value
+      index += 1
+      continue
+    }
+    throw new Error(`unknown argument ${String(argument)}; usage: install-local.mjs [--profile <name>] [--repair]`)
   }
-  return value
+  return parsed
 }
 
 /**
@@ -84,7 +122,7 @@ function pnpm(args) {
 }
 
 /**
- * The tarball the packer just wrote.
+ * The tarball the packer just wrote into `directory`.
  *
  * `release-plugin.mjs` prints its path on stdout, and this is that documented
  * contract. The directory scan is a fallback rather than the primary source: a
@@ -93,14 +131,15 @@ function pnpm(args) {
  * the one this run produced.
  *
  * @param {string} printed Whatever the packer wrote to stdout.
+ * @param {string} directory The `--out` directory the packer was given.
  * @returns {string} Absolute path of an existing tarball.
  */
-function findPackedTarball(printed) {
+function findPackedTarball(printed, directory) {
   const candidate = printed.trim()
   if (candidate !== '' && existsSync(candidate)) return candidate
-  const matches = readdirSync(PLUGIN_DIR)
+  const matches = readdirSync(directory)
     .filter(name => /^dsh-waypoint-.*\.tgz$/u.test(name))
-    .map(name => join(PLUGIN_DIR, name))
+    .map(name => join(directory, name))
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
   const newest = matches[0]
   if (newest === undefined) throw new Error('the packer produced no tarball')
@@ -108,20 +147,39 @@ function findPackedTarball(printed) {
   return newest
 }
 
-/** Build the workspace and pack the plugin, returning the tarball path. */
-function buildAndPack() {
+/**
+ * Build the workspace, pack into a scratch directory, and stage the result.
+ *
+ * Packing into the checkout would leave the artifact the profile records inside
+ * a tree that can be removed, so `--out` redirects it to a temporary directory
+ * that this run deletes. What survives is the staged copy (see
+ * `scripts/lib/dev-install.mjs`), and that is what the profile is told to install.
+ *
+ * @param {{ dshHome: string, profile: string }} options Target home and profile.
+ * @returns {string} Absolute path of the staged tarball.
+ */
+function buildAndStage({ dshHome, profile }) {
   progress('building (this also packs the remote agent asset)')
   pnpm(['install'])
   pnpm(['-r', 'build'])
 
-  progress('packing the local plugin')
-  // Captured rather than inherited: the path is this script's stdout result.
-  const invocation = pnpmInvocation()
-  const printed = execFileSync(invocation.command, [...invocation.prefixArgs, 'exec', 'node', 'scripts/release/release-plugin.mjs'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  })
-  return findPackedTarball(printed)
+  const scratch = mkdtempSync(join(tmpdir(), 'dsh-waypoint-install-'))
+  try {
+    progress('packing the local plugin')
+    // Captured rather than inherited: the path is this script's stdout result.
+    const invocation = pnpmInvocation()
+    const printed = execFileSync(
+      invocation.command,
+      [...invocation.prefixArgs, 'exec', 'node', 'scripts/release/release-plugin.mjs', '--out', scratch],
+      { cwd: repoRoot, encoding: 'utf8' },
+    )
+    const packed = findPackedTarball(printed, scratch)
+    const staged = stageDevTarball({ source: packed, dshHome, profile })
+    progress(`staged the build at ${staged}`)
+    return staged
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
 }
 
 /**
@@ -173,13 +231,14 @@ function cliModuleFor(appExecutable) {
  * must be that binary. Re-executing is cheap and leaves the caller's command
  * line unchanged — `node scripts/dev/install-local.mjs` still does the whole job.
  *
- * The already-built tarball travels in the environment. The child is Electron
- * with `ELECTRON_RUN_AS_NODE`, and spawning pnpm from there fails on Windows the
- * way this repository's other tooling already documents; there is nothing to
- * build a second time anyway.
+ * The staged tarball travels in the environment. The child is Electron with
+ * `ELECTRON_RUN_AS_NODE`, and spawning pnpm from there fails on Windows the way
+ * this repository's other tooling already documents; there is nothing to build a
+ * second time anyway. The handed-over path is already the durable copy, so the
+ * child installs it as given and stages nothing.
  *
  * @param {string} appExecutable Electron binary to become.
- * @param {string} tarball Already-packed plugin the child should install.
+ * @param {string} tarball Staged plugin the child should install.
  * @returns {never} Never returns; the process is replaced.
  */
 function reexecUnderAppNode(appExecutable, tarball) {
@@ -217,7 +276,7 @@ function reexecUnderAppNode(appExecutable, tarball) {
  * directories. That is what surfaces as `EPERM` on an unrelated dependency, and
  * the caller is told to close the app and retry.
  *
- * @param {string} tarball Absolute path of the packed plugin.
+ * @param {string} tarball Absolute path of the staged plugin.
  * @param {string} profile Profile name to install into.
  */
 async function installDesktop(tarball, profile) {
@@ -267,15 +326,34 @@ async function installDesktop(tarball, profile) {
 /**
  * Locate a CLI that may manage an ordinary profile.
  *
+ * The packaged application ships one, and using it is the point: a machine that
+ * installed the application but never put `dsh` on `PATH` can still install a
+ * development build into a Web profile. On Windows that CLI is a `.cmd` shim
+ * beside the installation (`resources/runtime/cli/bin/dsh.cmd`), which sets
+ * `ELECTRON_RUN_AS_NODE` itself and therefore needs the shell the caller already
+ * uses; on macOS it is a plain executable inside the app bundle.
+ *
  * @returns {string} Path of a CLI, or the bare name as a last resort.
  */
 function resolveDshCli() {
-  const appCli = process.platform === 'darwin'
-    ? '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-    : undefined
-  const candidates = [process.env.DSH_BIN, appCli]
+  const candidates = [process.env.DSH_BIN]
+  if (process.platform === 'darwin') {
+    candidates.push('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh')
+  }
+  const appExecutable = resolveAppExecutable()
+  if (appExecutable !== undefined) {
+    candidates.push(join(
+      dirname(appExecutable),
+      'resources',
+      'runtime',
+      'cli',
+      'bin',
+      process.platform === 'win32' ? 'dsh.cmd' : 'dsh',
+    ))
+  }
+  const usable = candidates
     .filter(/** @returns {value is string} */ value => typeof value === 'string' && value !== '')
-  for (const candidate of candidates) {
+  for (const candidate of usable) {
     if (existsSync(candidate)) return candidate
   }
   // Fall back to the name: a `dsh` on PATH is a `.cmd` shim on Windows, which
@@ -283,25 +361,107 @@ function resolveDshCli() {
   return 'dsh'
 }
 
+/**
+ * Deal with the record left in the profile by an earlier install.
+ *
+ * A record pointing at a missing file is a landmine, not an immediate failure: a
+ * warm pnpm store keeps answering with the already-unpacked package, so nothing
+ * looks wrong until an install has to materialise it again — a different store,
+ * a copied or reset profile, a pruned store — and pnpm then fails on a path that
+ * can never come back. That is reported before a build is spent, and `--repair`
+ * is what clears it. A record that still resolves is replaced by this install; it
+ * is only called out when it lives in a checkout, because that is the same
+ * failure one worktree removal away.
+ *
+ * @param {{ dshHome: string, profile: string, repair: boolean }} options Target and permission.
+ */
+function prepareProfile({ dshHome, profile, repair }) {
+  const dangling = danglingSpec({ dshHome, profile })
+  if (dangling !== undefined) {
+    const manifest = join(profileDirectory({ dshHome, profile }), 'package.json')
+    if (!repair) {
+      progress(`${manifest} records ${PACKAGE} as ${dangling.spec}`)
+      progress(`but ${dangling.resolved} no longer exists. A warm pnpm store hides that; the first`)
+      progress('install that has to materialise it again fails on that path with')
+      progress('ERR_PNPM_TARBALL_READ_LOCAL_TARBALL.')
+      throw new Error('the profile points at a missing tarball; re-run with --repair to drop the record')
+    }
+    dropRecordedSpec({ dshHome, profile })
+    progress(`--repair: dropped the ${PACKAGE} record (${dangling.spec}) from ${manifest}`)
+    return
+  }
+  const recorded = recordedSpec({ dshHome, profile })
+  if (recorded !== undefined && recorded.resolved !== undefined && insideCheckout(recorded.resolved)) {
+    progress(
+      `warning: ${profile} records ${recorded.spec}, inside a checkout; removing that checkout would`
+      + ' leave the next install pointing at a file that can never come back. This install replaces'
+      + ' the record.',
+    )
+  }
+  // Other plugins can carry the same defect, and this install will not touch
+  // them. Saying so is the difference between "the market is broken" and a named
+  // path somebody can fix.
+  for (const missing of danglingDependencies({ dshHome, profile })) {
+    if (missing.name === PACKAGE) continue
+    progress(`warning: ${missing.name} records ${missing.spec}, and ${missing.resolved} does not exist.`)
+    progress('warning: pnpm will fail whichever install has to materialise it; fix or remove that dependency.')
+  }
+}
+
+/**
+ * Read the record back after installing, so a wrong path fails here rather than
+ * at the market's next install.
+ *
+ * @param {{ dshHome: string, profile: string, staged: string }} options Target and the path installed.
+ */
+function verifyInstall({ dshHome, profile, staged }) {
+  const recorded = recordedSpec({ dshHome, profile })
+  if (recorded === undefined || recorded.resolved === undefined) {
+    progress(
+      `warning: could not read a file: record for ${PACKAGE} from ${profileDirectory({ dshHome, profile })};`
+      + ` confirm the profile installs ${staged}`,
+    )
+    return
+  }
+  if (insideCheckout(recorded.resolved)) {
+    throw new Error(`the profile records ${recorded.spec}, which lives in a checkout and would break when it is removed`)
+  }
+  if (!samePath(recorded.resolved, staged)) {
+    progress(`warning: the profile records ${recorded.spec}, not the staged ${staged}`)
+  }
+}
+
 async function main() {
-  const profile = parseProfile(process.argv.slice(2))
+  const { profile, repair } = parseArgs(process.argv.slice(2))
+  const dshHome = resolveDshHome()
+
+  // The profile is checked before anything is built: a dangling record is
+  // reported here instead of after a two-minute build whose install would fail
+  // on a path that can never come back. `--repair` clears it at this point too,
+  // and the re-exec below re-runs the check, now finding nothing to do.
+  prepareProfile({ dshHome, profile, repair })
 
   // A re-exec under the application's runtime resumes here, and the tarball it
   // must install is handed over rather than rebuilt: that runtime is Electron
   // with `ELECTRON_RUN_AS_NODE`, where spawning pnpm through its Windows shim is
   // the very `ENOENT` this repository already works around elsewhere. The
-  // ordinary Node that started the process already did the build.
+  // ordinary Node that started the process already built and staged it.
   const handedOver = process.env.DSH_INSTALL_TARBALL?.trim()
   const tarball = handedOver !== undefined && handedOver !== '' && existsSync(handedOver)
     ? handedOver
-    : buildAndPack()
+    : buildAndStage({ dshHome, profile })
 
   if (profile === DESKTOP_PROFILE) {
     progress('installing into the reserved desktop profile')
     await installDesktop(tarball, profile)
+    verifyInstall({ dshHome, profile, staged: tarball })
     process.stdout.write(`${tarball}\n`)
     process.stderr.write([
       'install-local: installed into the desktop profile.',
+      '',
+      `install-local: it records file:${tarball}, a copy under this DSH home rather than in a`,
+      'install-local: checkout, so removing the checkout or its worktree does not break the',
+      'install-local: profile. The next dev install replaces it.',
       '',
       'Restart DSH to load the new host and client bundles. A running Host keeps its',
       'loaded plugin modules; the restart is what swaps them.',
@@ -317,6 +477,7 @@ async function main() {
     stdio: 'inherit',
     shell: process.platform === 'win32',
   })
+  verifyInstall({ dshHome, profile, staged: tarball })
 
   process.stdout.write(`${tarball}\n`)
   // Guidance goes to stderr for the same reason it does on the desktop path:
@@ -324,6 +485,8 @@ async function main() {
   process.stderr.write([
     '',
     'install-local: done.',
+    `install-local: profile ${profile} installs file:${tarball}, a copy under this DSH home;`,
+    'install-local: removing the checkout or its worktree does not break it.',
     '1. Open DSH and go to Settings -> 远程开发 (the panel lists the hosts found in ~/.ssh/config).',
     '2. Click 连接 on the alias you want.',
     '3. The plugin installs/starts the remote agent itself; then add a remote directory,',
@@ -337,13 +500,19 @@ async function main() {
 main().catch(error => {
   // A failed install must not look like a crash: the caller reads one line on
   // stderr and, for the desktop case, the likely cause is a running Host.
-  process.stderr.write(`install-local: ${error instanceof Error ? error.message : String(error)}\n`)
-  if (String(error?.message ?? error).includes('EPERM')) {
+  const message = error instanceof Error ? error.message : String(error)
+  process.stderr.write(`install-local: ${message}\n`)
+  if (message.includes('EPERM')) {
     process.stderr.write(
       'install-local: a running DSH holds plugin files open, and pnpm replaces packages by\n'
       + 'install-local: renaming directories. Quit the application, run this again, then\n'
       + 'install-local: reopen it so the new bundles load.\n',
     )
+  }
+  if (message.includes('already-installed')) {
+    // Old plugin managers refuse `add` for a package the profile already
+    // declares; `--repair` removes the declaration first.
+    process.stderr.write('install-local: re-run with --repair to replace the installed copy.\n')
   }
   process.exitCode = 1
 })

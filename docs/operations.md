@@ -30,6 +30,13 @@ The script installs dependencies, builds all packages, packs the remote agent in
 adds the result to the chosen profile. The desktop app may stay running during installation; restart it
 afterwards to load the new bundles.
 
+It does not install the tarball where it packed it. The profile records the path it installs from in
+`package.json` and `pnpm-lock.yaml`, and pnpm reads that record whenever it has to materialise the
+package again — a different or pruned store, a profile copied or reset — so the build is staged at
+`$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz` and the profile installs that copy. Replacing the
+checkout (or deleting a worktree) therefore cannot break the plugin market later on. If an install
+reports that the profile points at a missing tarball, re-run it with `--repair`.
+
 ## 2. Add a host
 
 Open **Settings → Remote development**: the panel lists the hosts it found in `~/.ssh/config`. Click

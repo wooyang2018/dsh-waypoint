@@ -17,6 +17,28 @@ import { join, resolve } from 'node:path'
 import { npmInvocation } from './package-manager.mjs'
 
 /**
+ * Where `--out` asks the packer to write, or the packer's own default.
+ *
+ * A development install must not leave its tarball in the checkout: the profile
+ * records that path and outlives it (see `dev-install.mjs`). The flag is separate
+ * from the packing itself so a caller can send the artifact to a scratch
+ * directory without teaching `npm pack` a second destination.
+ *
+ * @param {readonly string[]} argv Arguments after the script path.
+ * @param {string} fallbackDirectory Directory used when `--out` is absent.
+ * @returns {string} Absolute output directory.
+ */
+export function packOutputDirectory(argv, fallbackDirectory) {
+  const index = argv.indexOf('--out')
+  if (index < 0) return fallbackDirectory
+  const value = argv[index + 1]
+  if (value === undefined || value.trim() === '' || value.startsWith('-')) {
+    throw new Error('--out needs a directory')
+  }
+  return resolve(value)
+}
+
+/**
  * @param {object} options
  * @param {string} options.cwd Directory to pack, used as npm's working directory.
  * @param {string} options.destination Directory to write the tarball into.

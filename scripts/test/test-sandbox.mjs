@@ -19,9 +19,10 @@
  * stopping it also stops the host. Nothing is left running if the caller aborts.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { stageDevTarball } from '../lib/dev-install.mjs'
 import { pnpmInvocation } from '../lib/package-manager.mjs'
 import { repoRoot } from '../lib/paths.mjs'
 
@@ -138,14 +139,27 @@ run({ command: pnpm.command, prefixArgs: pnpm.prefixArgs }, ['install'])
 run({ command: pnpm.command, prefixArgs: pnpm.prefixArgs }, ['-r', 'build'])
 
 progress('packing the local plugin')
-const packed = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'release', 'release-plugin.mjs')], {
-  cwd: repoRoot,
-  encoding: 'utf8',
-})
-const tarball = (packed.stdout ?? '').trim().split('\n').at(-1) ?? ''
-if (tarball === '' || !existsSync(tarball)) {
-  throw new Error(`the plugin tarball was not produced (got ${JSON.stringify(tarball)})`)
-}
+// Packed into a scratch directory, never into the checkout: the profile records
+// the path it installs from in `package.json` and `pnpm-lock.yaml`, and that
+// record outlives this run. The staged copy under TEST_DSH_HOME is what the
+// profile is given (see `scripts/lib/dev-install.mjs`).
+const scratch = mkdtempSync(join(tmpdir(), 'dsh-waypoint-pack-'))
+const tarball = (() => {
+  try {
+    const packed = spawnSync(
+      process.execPath,
+      [join(repoRoot, 'scripts', 'release', 'release-plugin.mjs'), '--out', scratch],
+      { cwd: repoRoot, encoding: 'utf8' },
+    )
+    const printed = (packed.stdout ?? '').trim().split('\n').at(-1) ?? ''
+    if (printed === '' || !existsSync(printed)) {
+      throw new Error(`the plugin tarball was not produced (got ${JSON.stringify(printed)})`)
+    }
+    return stageDevTarball({ source: printed, dshHome: testHome, profile })
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})()
 
 progress(`installing into profile ${profile}`)
 // The isolated home must reach the CLI itself, not only the host this script

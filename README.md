@@ -111,6 +111,13 @@ node scripts/dev/install-local.mjs              # desktop profile
 node scripts/dev/install-local.mjs --profile web
 ```
 
+What the profile records is a copy under its own DSH home,
+`$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz`, not the tarball the build produced. pnpm reads that
+record whenever it has to materialise the package again — a different or pruned store, a profile copied
+or reset — so a path inside this checkout would break that install as soon as the checkout (or the
+worktree it came from) was removed. If an earlier install left such a path behind and the file is
+already gone, the script stops and asks for `--repair`, which drops the broken record before installing.
+
 The `desktop` profile refuses `dsh plugin` at argument parse time, so the script installs through the
 CLI's own exported `runCli` with the in-process permission that check looks for. That is the same code
 path the running Host uses, including the bundle registration step, so nothing is reimplemented and the

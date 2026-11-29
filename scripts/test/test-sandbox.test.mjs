@@ -56,6 +56,18 @@ describe('test-sandbox.mjs', () => {
     }
   })
 
+  it('installs from a staged copy under the test home, not from the checkout', () => {
+    // The profile records the path it installs from, and pnpm resolves that
+    // record on every later install. A run whose home is kept for review must
+    // not depend on a checkout that can be removed, and the test home is where
+    // this profile lives.
+    assert.match(SOURCE, /mkdtempSync\(join\(tmpdir\(\), 'dsh-waypoint-pack-'\)\)/u)
+    assert.match(SOURCE, /'--out', scratch/u)
+    assert.match(SOURCE, /stageDevTarball\(\{ source: printed, dshHome: testHome, profile \}\)/u)
+    assert.match(SOURCE, /add', tarball\]/u)
+    assert.equal(/packages', 'local-plugin/u.test(SOURCE), false, 'nothing may install from the checkout')
+  })
+
   it('never spawns through a shell', () => {
     // `shell: true` splits a path containing spaces: a Windows launcher at
     // `D:\...\DeepSeek Harness.exe` arrived as `'D:\deepseek-harness\DeepSeek'`.

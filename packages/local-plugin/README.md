@@ -103,6 +103,11 @@ runtime can read inside `app.asar`, so the script re-executes itself under it wh
 Node. Quit DSH before installing and reopen it afterwards — a running Host holds the plugin files open
 that pnpm needs to rename.
 
+The path the profile records is a copy at `$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz`, not the
+tarball the build produced: pnpm reads the recorded spec whenever it has to materialise the package
+again, so a path inside a checkout would break that install as soon as the checkout or its worktree went
+away. An earlier install that left such a path behind is cleared with `--repair`.
+
 ## Use
 
 1. **Settings → 远程开发**: the panel lists the hosts it found in `~/.ssh/config`.

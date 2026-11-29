@@ -8,12 +8,19 @@
  * By default the build gets a unique prerelease version (see
  * `scripts/lib/dev-version.mjs` for why a constant version silently ships stale
  * code). `--release` keeps the manifest version untouched for a real publish.
+ *
+ * `--out <dir>` writes the tarball somewhere other than
+ * `packages/local-plugin`. A development install uses it to pack into a scratch
+ * directory: the profile records the path it installs from, so an artifact that
+ * lives in a checkout stops existing the moment the checkout (or its worktree)
+ * is removed, and the install that next has to materialise it fails on a path
+ * that can never come back.
  */
-import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { developmentVersion } from '../lib/dev-version.mjs'
-import { packTarball } from '../lib/npm-pack.mjs'
+import { packOutputDirectory, packTarball } from '../lib/npm-pack.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
 
 const pluginDir = join(repoRoot, 'packages', 'local-plugin')
@@ -21,25 +28,37 @@ const manifest = readManifest(pluginDir)
 
 const release = process.argv.includes('--release')
 const version = release ? manifest.version : developmentVersion(manifest.version)
-const target = join(pluginDir, `dsh-waypoint-${version}.tgz`)
+const outDir = (() => {
+  try {
+    return packOutputDirectory(process.argv.slice(2), pluginDir)
+  } catch (error) {
+    // A usage error should read like one, not like a stack trace from a build.
+    process.stderr.write(`release-plugin: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exit(1)
+  }
+})()
+const target = join(outDir, `dsh-waypoint-${version}.tgz`)
 
 /**
  * Drop development tarballs older than the one about to be written.
  *
  * Every dev build produces a new file name by design, so without this the
- * package directory accumulates a ~200 KB artifact per build. A `--release`
- * pack leaves them alone: those are what a publish or a hand install may still
- * reference.
+ * output directory accumulates a ~200 KB artifact per build. A `--release` pack
+ * leaves them alone: those are what a publish or a hand install may still
+ * reference. Pruning follows `--out` rather than the package directory, so a
+ * caller packing into a scratch directory never deletes a neighbouring
+ * checkout's artifacts.
  *
+ * @param {string} directory Output directory to prune.
  * @param {string} keep File name of the tarball just written.
  */
-function pruneDevelopmentBuilds(keep) {
+function pruneDevelopmentBuilds(directory, keep) {
   if (release) return
-  for (const name of readdirSync(pluginDir)) {
+  for (const name of readdirSync(directory)) {
     if (name === keep) continue
     if (!/^dsh-waypoint-\d+\.\d+\.\d+-dev-[^.]+\.tgz$/u.test(name)) continue
     try {
-      unlinkSync(join(pluginDir, name))
+      unlinkSync(join(directory, name))
     } catch {
       // A locked or already-removed file is not worth failing a build over.
     }
@@ -53,6 +72,7 @@ for (const required of [
   if (!existsSync(required)) throw new Error(`release-plugin: missing build output ${required}; run pnpm -r build first`)
 }
 
+mkdirSync(outDir, { recursive: true })
 const staging = mkdtempSync(join(tmpdir(), 'dsh-waypoint-release-'))
 try {
   for (const entry of ['lib', 'assets', 'cordis.patch.yml', 'icon-180.png', 'screenshots', 'screenshots.json', 'README.md']) {
@@ -71,7 +91,7 @@ try {
   writeFileSync(join(staging, 'package.json'), `${JSON.stringify(published, null, 2)}\n`)
 
   copyFileSync(packTarball({ cwd: staging, destination: staging }), target)
-  pruneDevelopmentBuilds(`dsh-waypoint-${version}.tgz`)
+  pruneDevelopmentBuilds(outDir, `dsh-waypoint-${version}.tgz`)
   // stdout carries the tarball path alone: callers consume it as
   // `TARBALL="$(node scripts/release/release-plugin.mjs)"`. Progress goes to stderr.
   if (!release) process.stderr.write(`release-plugin: dev version ${version}\n`)

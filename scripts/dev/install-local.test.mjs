@@ -1,5 +1,5 @@
 /**
- * How install-local.mjs reaches both kinds of profile.
+ * How install-local.mjs reaches both kinds of profile, and what it installs.
  *
  * The reserved `desktop` profile used to be a documented two-step: the script
  * packed, printed a tarball path, and told the reader to finish the install by
@@ -13,6 +13,14 @@
  * `reconcile` step that registers the bundle and the file lock that serializes
  * the write. These cases pin that shape so a later edit cannot quietly return to
  * the two-step flow or reimplement the install.
+ *
+ * They also pin where the installed tarball lives. The profile records that path
+ * in `package.json` and `pnpm-lock.yaml`, and pnpm resolves the record before
+ * every later install, so a tarball left in the checkout works exactly until the
+ * checkout (or the worktree it came from) is removed — after which no plugin can
+ * be installed into that profile at all. That is why the packer is given `--out`,
+ * why the build is staged at a durable per-profile path, and why `--repair`
+ * exists for profiles an earlier run already broke.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -46,6 +54,40 @@ function installDesktopBody() {
   throw new Error('installDesktop body is not balanced')
 }
 
+/**
+ * A named function's body, balanced on its own braces.
+ *
+ * The brace count starts after the parameter list: several helpers destructure
+ * their options, and `{ dshHome, profile }` would otherwise close the scan on the
+ * signature instead of the body.
+ *
+ * @param {string} name Declared function name.
+ * @returns {string} Source text of the declaration and its body.
+ */
+function functionBody(name) {
+  const start = SOURCE.indexOf(`function ${name}(`)
+  assert.ok(start > 0, `the script must define ${name}`)
+  let index = SOURCE.indexOf('(', start)
+  let parens = 0
+  for (; index < SOURCE.length; index += 1) {
+    if (SOURCE[index] === '(') parens += 1
+    else if (SOURCE[index] === ')') {
+      parens -= 1
+      if (parens === 0) break
+    }
+  }
+  const open = SOURCE.indexOf('{', index)
+  let depth = 0
+  for (let cursor = open; cursor < SOURCE.length; cursor += 1) {
+    if (SOURCE[cursor] === '{') depth += 1
+    else if (SOURCE[cursor] === '}') {
+      depth -= 1
+      if (depth === 0) return SOURCE.slice(start, cursor + 1)
+    }
+  }
+  throw new Error(`${name} body is not balanced`)
+}
+
 /** `main`, from its declaration to end of file. */
 function mainBody() {
   const start = SOURCE.indexOf('async function main()')
@@ -63,10 +105,67 @@ describe('install-local.mjs', () => {
   })
 
   it('packs before deciding where to install', () => {
-    const build = SOURCE.indexOf('buildAndPack()')
+    const build = SOURCE.indexOf('buildAndStage({')
     const branch = SOURCE.indexOf('if (profile === DESKTOP_PROFILE)')
     assert.ok(build > 0, 'the script must build and pack')
     assert.ok(branch > build, 'packing must happen before the desktop branch')
+  })
+
+  it('packs into a scratch directory instead of the checkout', () => {
+    // The packer can write anywhere; a path inside this checkout would be
+    // recorded by the profile and reclaimed by whoever removes the checkout.
+    assert.match(SOURCE, /mkdtempSync\(join\(tmpdir\(\), 'dsh-waypoint-install-'\)\)/u)
+    assert.match(SOURCE, /release-plugin\.mjs', '--out', scratch/u)
+    assert.equal(/packages', 'local-plugin/u.test(SOURCE), false, 'no install path may reach the checkout package directory')
+  })
+
+  it('stages the build durably before any profile is installed into', () => {
+    assert.match(SOURCE, /stageDevTarball\(\{ source: packed, dshHome, profile \}\)/u)
+    const staged = SOURCE.indexOf('stageDevTarball({ source: packed')
+    const installed = SOURCE.indexOf('await installDesktop(tarball, profile)')
+    assert.ok(staged > 0, 'the build must be staged, not installed where it was packed')
+    assert.ok(installed > staged, 'the install must use the staged path')
+    // The staged path is what both install paths receive.
+    assert.match(mainBody(), /const tarball = handedOver[\s\S]*?: buildAndStage\(\{ dshHome, profile \}\)/u)
+  })
+
+  it('checks the profile before building, so a blocked profile fails fast', () => {
+    const main = mainBody()
+    const prepared = main.indexOf('prepareProfile({')
+    const built = main.indexOf(': buildAndStage({ dshHome, profile })')
+    const installed = main.indexOf('await installDesktop(')
+    assert.ok(prepared > 0, 'main must check the profile')
+    assert.ok(built > prepared, 'the profile check must come before the build')
+    assert.ok(installed > built, 'the install must come last')
+  })
+
+  it('clears a record that can never resolve, but only when asked', () => {
+    // pnpm resolves the recorded spec before every install, so this state blocks
+    // the very install that would replace it. Clearing it silently would be a
+    // surprise, hence the flag.
+    assert.match(SOURCE, /argument === '--repair'/u)
+    assert.match(functionBody('prepareProfile'), /danglingSpec\(\{ dshHome, profile \}\)/u)
+    assert.match(functionBody('prepareProfile'), /dropRecordedSpec\(\{ dshHome, profile \}\)/u)
+    assert.match(SOURCE, /re-run with --repair/u)
+    // The script must not drop a record as a side effect of an ordinary install.
+    const guarded = functionBody('prepareProfile')
+    const refusal = guarded.indexOf('if (!repair)')
+    const drop = guarded.indexOf('dropRecordedSpec')
+    assert.ok(refusal > 0 && drop > refusal, 'dropping the record must follow the repair check')
+  })
+
+  it('flags a record that still lives in a checkout', () => {
+    // Not fatal: this install replaces it. Fatal only if it survives the install.
+    assert.match(functionBody('prepareProfile'), /insideCheckout\(recorded\.resolved\)/u)
+  })
+
+  it('reads the record back after installing', () => {
+    const verifications = [...SOURCE.matchAll(/verifyInstall\(\{ dshHome, profile, staged: tarball \}\)/gu)]
+    assert.equal(verifications.length, 2, 'both install paths must verify what the profile recorded')
+    const body = functionBody('verifyInstall')
+    assert.match(body, /insideCheckout\(recorded\.resolved\)/u)
+    assert.match(body, /samePath\(recorded\.resolved, staged\)/u)
+    assert.match(body, /throw new Error\(`the profile records/u)
   })
 
   it('installs the desktop profile instead of printing instructions', () => {
@@ -106,9 +205,10 @@ describe('install-local.mjs', () => {
     )
   })
 
-  it('hands the packed tarball to the re-exec instead of rebuilding there', () => {
-    // The child runs as Electron with ELECTRON_RUN_AS_NODE, where spawning pnpm
-    // through its Windows shim fails; the build already happened.
+  it('hands the staged tarball to the re-exec instead of rebuilding there', () => {
+    // The child runs as Electron with `ELECTRON_RUN_AS_NODE`, where spawning pnpm
+    // through its Windows shim fails; the build already happened and is already
+    // staged, so the child installs the path it was handed.
     assert.match(SOURCE, /DSH_INSTALL_TARBALL/u)
     assert.match(SOURCE, /handedOver/u)
   })
@@ -157,5 +257,15 @@ describe('install-local.mjs', () => {
 
   it('installs through the CLI for every other profile', () => {
     assert.match(mainBody(), /\['plugin', '--profile', profile, 'add', tarball\]/u)
+  })
+
+  it('finds the CLI the application ships, not only one on PATH', () => {
+    // A machine that installed the application but never put `dsh` on `PATH`
+    // still has the CLI inside the installation; on Windows it is the `.cmd`
+    // shim the caller's shell already runs.
+    const body = functionBody('resolveDshCli')
+    assert.match(body, /'resources',\s*'runtime',\s*'cli',\s*'bin'/u)
+    assert.match(body, /'dsh\.cmd'/u)
+    assert.match(body, /process\.env\.DSH_BIN/u)
   })
 })

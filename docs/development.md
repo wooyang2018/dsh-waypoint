@@ -93,7 +93,8 @@ it covers:
 | `paths.mjs` | Shared `repoRoot` and manifest reader |
 | `package-manager.mjs` | Resolves a spawnable npm/pnpm (the Windows `.cmd` problem) |
 | `dev-version.mjs` | The `-dev-<stamp>-<random>` version stamp both packers apply |
-| `npm-pack.mjs` | Shared `npm pack` invocation used by both packers |
+| `dev-install.mjs` | The durable per-profile staging path a development install hands to a profile |
+| `npm-pack.mjs` | Shared `npm pack` invocation and `--out` resolution used by both packers |
 
 `build/` — output:
 
@@ -115,7 +116,7 @@ it covers:
 
 | Script | What it does |
 |---|---|
-| `release-plugin.mjs` | Packs the installable plugin tarball; prints its path alone on stdout |
+| `release-plugin.mjs` | Packs the installable plugin tarball (`--out` to pack elsewhere); prints its path alone on stdout |
 | `release-preflight.mjs` | Every check that must pass before publishing |
 | `release-notes.mjs` | Prints the CHANGELOG section for the current version |
 | `publish-local.mjs` | Publishes to npm and verifies each tarball is downloadable |
@@ -159,6 +160,7 @@ That form works on Windows too, where `VAR=1 command` is not understood by the s
 node scripts/build/package-agent.mjs             # remote agent, 1.0.0-dev-<timestamp>-<rand>.tgz
 node scripts/release/release-plugin.mjs            # 1.0.1-dev-<timestamp>-<rand>.tgz
 node scripts/release/release-plugin.mjs --release  # 1.0.1.tgz, for publishing
+node scripts/release/release-plugin.mjs --out /tmp/pack  # somewhere other than the package directory
 ```
 
 Both packers stamp a unique prerelease version by default, and both accept `--release` to keep the
@@ -200,10 +202,54 @@ There is deliberately no `dsh plugin remove` step. On a profile carrying many pl
 manifest and then hangs inside pnpm (observed: nine minutes, no output, killed by timeout), leaving
 `package.json` half-written. Re-adding a different spec replaces the dependency on its own.
 
-The tarball path is printed on stdout and nothing else, because `scripts/dev/install-local.mjs` and
-`scripts/test/test-sandbox.mjs` consume it as `TARBALL="$(node scripts/release/release-plugin.mjs)"`. Progress goes
-to stderr. Both callers also keep their own build output on stderr for the same reason: letting pnpm
-inherit stdout put a 32-line build log ahead of the path a caller was capturing.
+### The installed tarball must outlive the checkout
+
+`dsh plugin add` records the spec it is given in the profile's `package.json` and `pnpm-lock.yaml`, and
+pnpm resolves that record whenever it has to materialise the package again — which includes the installs
+the plugin market performs. A path inside a checkout therefore works exactly until the checkout is
+removed. The next development pack is enough to trigger it on its own: `release-plugin.mjs` prunes the
+older `-dev-` tarballs beside the one it just wrote, which is where an installed profile is pointing.
+
+What makes it expensive to recognise is that it does not fail immediately. A warm pnpm store answers
+with the already-unpacked package without reading the tarball, so the profile keeps working — and so
+does the plugin that is already loaded. The first install that has to fetch the file again — a
+different store, a profile copied or reset to another machine, a pruned store — fails:
+
+```
+ERR_PNPM_TARBALL_READ_LOCAL_TARBALL
+  Failed to read local tarball …/.agents/worktrees/<name>/packages/local-plugin/dsh-waypoint-1.2.0-dev-<stamp>-<rand>.tgz: (os error 2)
+```
+
+Nothing in that message names the development install that wrote the path, and the user sees a plugin
+market that installs nothing.
+
+`scripts/dev/install-local.mjs` therefore packs into a scratch directory (`--out`, removed afterwards)
+and stages the build at a fixed per-profile path before installing it:
+
+```
+<DSH_HOME>/waypoint-dev/<profile>/dsh-waypoint.tgz
+```
+
+Per profile, so one profile's record can never be re-pointed at another profile's build; one fixed
+name, so the record stays resolvable across rebuilds — the same reasoning as the remote agent's
+`agent-package.tgz` above. The `-dev-<stamp>` version inside the tarball still changes each build, and
+version plus integrity is what makes pnpm replace the unpacked files. `scripts/test/test-sandbox.mjs`
+stages under its own `TEST_DSH_HOME` for the same reason.
+
+A profile installed before this change keeps whatever path it recorded. If that file is already gone,
+the install stops before building and asks for `--repair`, which removes the dependency from the
+manifest and leaves the rest of the lockfile alone — pnpm prunes the importer entry for a dependency
+the manifest no longer declares. `--repair` is also the way in on a DSH release whose plugin manager
+refuses `add` for a package the profile already declares (#896), because it removes that declaration
+first. After every install the script reads the record back and fails if it still points into a
+checkout.
+
+The tarball path is printed on stdout and nothing else, because callers consume it as
+`TARBALL="$(node scripts/release/release-plugin.mjs)"`. Progress goes to stderr.
+`scripts/dev/install-local.mjs` and `scripts/test/test-sandbox.mjs` both keep their own build output on
+stderr for the same reason: letting pnpm inherit stdout put a 32-line build log ahead of the path a
+caller was capturing. `install-local.mjs` itself prints the **staged** path, not the packed one, because
+that is what the profile installs.
 
 The reserved `desktop` profile needs a deliberately different install path:
 
@@ -220,9 +266,10 @@ The reserved `desktop` profile needs a deliberately different install path:
 - Plain Node **cannot read inside `app.asar`**: `fs.existsSync` returns false for a path the
   application's runtime reads happily, and a bare Windows path is refused by `import` with
   `ERR_UNSUPPORTED_ESM_URL_SCHEME`. The script therefore re-executes itself under the application's
-  binary with `ELECTRON_RUN_AS_NODE=1` and imports the CLI through a `file://` URL. The already-packed
-  tarball travels in `DSH_INSTALL_TARBALL`, because spawning pnpm from that runtime fails on Windows the
-  same way the section below describes.
+  binary with `ELECTRON_RUN_AS_NODE=1` and imports the CLI through a `file://` URL. The staged tarball
+  travels in `DSH_INSTALL_TARBALL` — already packed and staged, so the child installs it instead of
+  building again — because spawning pnpm from that runtime fails on Windows the same way the section
+  below describes.
 - A running Host holds loaded plugin files open, and pnpm replaces packages by renaming directories.
   That surfaces as `EPERM` on whichever dependency is held, which has nothing to do with the plugin
   being installed. Quit the application, install, reopen.

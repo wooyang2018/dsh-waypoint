@@ -79,6 +79,14 @@ Hand-placing an agent package on a host is reverted by re-provisioning, so it me
 is not running. `desktop` is that profile; `web` and `headless` are not.
 See [docs/testing.md](docs/testing.md#running-against-a-real-host) before an end-to-end run.
 
+What the profile records is `$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz`, a copy under that DSH
+home — never the tarball the build produced inside a checkout. pnpm reads the recorded `file:` spec
+whenever it has to materialise the package again (a different or pruned store, a profile copied or
+reset), so an installed profile pointing into a worktree fails with
+`ERR_PNPM_TARBALL_READ_LOCAL_TARBALL` the moment that worktree is gone — which the user meets as a
+plugin market that installs nothing. `--repair` clears a record an earlier install already broke. See
+[docs/development.md](docs/development.md#the-installed-tarball-must-outlive-the-checkout).
+
 **Do not install by editing `~/.dsh/profiles/<name>/package.json` and running `pnpm install`.** That
 is exactly what the script replaces. The reserved `desktop` profile is refused by
 `dsh plugin --profile desktop add` at argument-parse time (`rejectElectronProfile` in the launcher),
