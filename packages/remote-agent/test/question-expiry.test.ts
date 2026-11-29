@@ -89,11 +89,21 @@ describe('question expiry', () => {
     // never claims it, so the expiry path would not run at all.
     service.attachQuestionStream()
 
-    await assert.rejects(
-      () => ask(asked, async () => ({ answers: [] })),
-      (error: { code?: string }) => error.code === 'ASK_CANCELLED',
+    // The deployment's bound is an unref'd timer, because a bridge must never be the
+    // reason a process stays alive. A test that waits on it therefore has to hold the
+    // event loop open itself: awaiting the ask alone leaves nothing for the timer to
+    // run in, and Node 22 fails that outright — "Promise resolution is still pending
+    // but the event loop has already resolved" — which is how this file went red on
+    // CI while passing on a newer local runtime.
+    const settled = ask(asked, async () => ({ answers: [] })).then(
+      () => undefined,
+      (error: { code?: string }) => error,
     )
+    await waitFor(() => service.questionExpiries().length === 1)
+    assert.equal(service.questionExpiries().length, 1, 'the bounded ask must expire')
+    const error = await settled
 
+    assert.equal(error?.code, 'ASK_CANCELLED')
     assert.deepEqual(service.questionRequests(), [], 'the record must not survive the expiry')
     const expiries = service.questionExpiries()
     assert.equal(expiries.length, 1, 'and it must stay replayable')
