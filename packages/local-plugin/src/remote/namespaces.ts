@@ -158,6 +158,12 @@ export function installMirroredGoals(ctx: Context, mirrors: RemoteMirrorService)
     complete: goals.complete.bind(goals),
     clear: goals.clear.bind(goals),
     block: goals.block.bind(goals),
+    // The wire twin of `create` is replaced below like every other mutation, so
+    // its delegate has to be captured here first. Reading `goals.remoteExportCreate`
+    // from inside the replacement would read the replacement: an Agent with no id
+    // recurses synchronously into a stack overflow, and a local Agent that is not
+    // a mirror recurses across an `await` into a microtask loop that never settles.
+    remoteExportCreate: goals.remoteExportCreate.bind(goals),
   }
 
   /**
@@ -202,7 +208,7 @@ export function installMirroredGoals(ctx: Context, mirrors: RemoteMirrorService)
           objective: request.objective,
           ...request.maxGoalRounds === undefined ? {} : { maxGoalRounds: request.maxGoalRounds },
         })
-      if (result === undefined) return goals.remoteExportCreate(agent, request)
+      if (result === undefined) return original.remoteExportCreate(agent, request)
       const view = result.view as { readonly id?: unknown; readonly revision?: unknown } | undefined
       return { ref: { id: view?.id, revision: view?.revision } }
     },
@@ -458,11 +464,15 @@ export function installMirroredSessionFeedback(ctx: Context, mirrors: RemoteMirr
       const sessionId = String(request.sessionId)
       const target = mirrors.mirrorFor(sessionId)
       if (target === undefined || target.remoteSessionId === '') return original(request)
-      // The service's own failure shape for a missing Session, reused for a
-      // Session whose log this process does not own.
+      // The Result contract is a strict union: its failure arm fixes `code` to
+      // `'session-not-found'` and carries no message field. An explanation cannot
+      // travel on this channel at all — the dialog renders `FAILURE_COPY[code] ??
+      // 'error.generic'`, a localized generic sentence, and keeps the draft
+      // because this is a business failure rather than a throw. Answering with any
+      // other code would fail that union instead of refusing.
       return Promise.resolve({
         ok: false,
-        error: { code: 'mirror/unsupported', sessionId },
+        error: { code: 'session-not-found', sessionId },
       })
     },
   })

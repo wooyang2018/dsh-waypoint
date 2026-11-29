@@ -153,15 +153,21 @@ export function installRemoteWorkingDirectory(
     const local = mirrors.remoteFileContext(anchor)
     if (local !== undefined) return local
     if (!isRemoteAbsolute(anchor)) return undefined
-    const hostId = mirrors.resolveHostForRemotePath(anchor)
+    // The same three layers Git uses: layers 1–2 decide, the Session settles a
+    // genuine tie, and the Session's own host answers when only its catch-all
+    // record covers the path. Resolving the path first and then asking that host
+    // is what left an `ungrouped` Session unable to name its own workspace.
+    const hostId = mirrors.hostForRemotePathOnBehalfOf(anchor, session.id)
     if (hostId === undefined) {
-      if (!mirrors.ownsMirroredRemotePath(anchor)) return undefined
-      throw new RemoteWorkingDirectoryError(
-        `working-directory: remote path "${anchor}" belongs to more than one mirrored host; refusing to guess`,
-        'WORKING_DIRECTORY_UNAVAILABLE',
-      )
+      if (mirrors.remotePathClaimants(anchor).length > 1) {
+        throw new RemoteWorkingDirectoryError(
+          `working-directory: remote path "${anchor}" belongs to more than one mirrored host; refusing to guess`,
+          'WORKING_DIRECTORY_UNAVAILABLE',
+        )
+      }
+      return undefined
     }
-    return mirrors.remoteContextForRemotePath(anchor, hostId)
+    return mirrors.remoteContextForSessionPath(session.id, anchor)
   }
 
   /**

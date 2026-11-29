@@ -139,6 +139,25 @@ describe('mirrored Session goals', () => {
     }
   })
 
+  it('delegates the wire create endpoint for a Session that is not mirrored', { timeout: 5_000 }, async () => {
+    // The replacement used to call the very property it replaces — reading
+    // `goals.remoteExportCreate` inside it recursed forever. The timeout is part
+    // of the assertion: without a bound the old behaviour hangs the run instead
+    // of failing it, and an Agent without an id overflows the stack.
+    const f = await mirroredNamespaceFixture()
+    try {
+      const created = await f.services.goals.remoteExportCreate(
+        { id: 'session-native' },
+        { objective: 'local work' },
+      )
+      assert.deepEqual(created, { ref: { id: 'local-goal', revision: 1 } })
+      assert.deepEqual(f.calls.goals, [], 'the remote is not asked')
+      assert.deepEqual(f.services.goals.calls.map(call => call.op), ['remoteExportCreate'])
+    } finally {
+      await f.teardown()
+    }
+  })
+
   it('leaves the read to the replayed projection, which the goal event updates', async () => {
     // `goals.get` is never replaced: the replayed `goal/change` is what keeps the
     // banner correct, so the read must stay a projection read (design §6.3).

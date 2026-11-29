@@ -13,6 +13,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { installRemoteCatalog } from '../src/remote/catalog.ts'
+import { LocalError } from '../src/errors.ts'
 import { resolveConfig, type ResolvedConfig } from '../src/config.ts'
 
 /** One host's capabilities and canned catalog answers. */
@@ -207,6 +208,24 @@ describe('remote command catalog', () => {
     }
   })
 
+  it('answers a second menu read inside the cache window with the same array', async () => {
+    // The cache holds `commandCatalog`'s whole result, so the TTL fast path has
+    // to unwrap it like the cold path does. It used to hand the envelope back,
+    // which made the menu an array on the first open and `{ commands }` five
+    // seconds later — the caller reads `.name` off it either way.
+    const h = harness()
+    try {
+      const first = await h.commands.list(h.agent) as { name: string }[]
+      const second = await h.commands.list(h.agent) as { name: string }[]
+      assert.ok(Array.isArray(first), 'the cold read answers an array')
+      assert.ok(Array.isArray(second), 'the cache hit must answer the same shape')
+      assert.deepEqual(second.map(command => command.name), first.map(command => command.name))
+      assert.equal(h.host.commandRequests.length, 1, 'the second read is served from the cache')
+    } finally {
+      h.restore()
+    }
+  })
+
   it('delegates for an ordinary local Session', async () => {
     const h = harness()
     try {
@@ -353,6 +372,29 @@ describe('remote command execution', () => {
     }
   })
 
+  it('does not materialize a draft when the attachment is refused', async () => {
+    // The attachment is refused locally, so the draft must stay a draft: a
+    // remote Session created on the way to that refusal cannot be deleted again.
+    const h = harness({ mirror: 'draft' })
+    const original = h.ctx.get
+    ;(h.ctx as unknown as { get(key: string): unknown }).get = (key: string) => {
+      if (key === 'fileUploads') return { resolve: () => undefined }
+      return original(key)
+    }
+    try {
+      await assert.rejects(
+        () => Promise.resolve(h.commands.execute(h.agent, '/note hi', [
+          { type: 'file', receiptId: 'gone' },
+        ], new AbortController().signal)),
+        /re-attach/u,
+      )
+      assert.deepEqual(h.materialized, [], 'a refused submission must not create a remote Session')
+      assert.equal(h.host.executions.length, 0)
+    } finally {
+      h.restore()
+    }
+  })
+
   it('delegates execution when the agent cannot serve commands', async () => {
     const h = harness({ capability: false })
     try {
@@ -456,7 +498,14 @@ describe('remote command execution', () => {
         () => Promise.resolve(h.commands.execute(h.agent, '/note hi', [
           { type: 'file', receiptId: 'nope' },
         ], new AbortController().signal)),
-        /re-attach/u,
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError, 'the refusal is a LocalError')
+          // A stale receipt is not an old agent: re-attaching is what fixes it,
+          // and the key has to say so rather than send the user to Reinstall.
+          assert.equal(error.ui?.key, 'error.mirrorAttachmentNotStaged')
+          assert.match(error.message, /re-attach/u)
+          return true
+        },
       )
       assert.equal(h.host.executions.length, 0)
     } finally {

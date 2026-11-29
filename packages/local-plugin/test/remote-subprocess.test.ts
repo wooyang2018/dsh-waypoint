@@ -22,6 +22,9 @@ function fakeMirrors() {
     ownsMirroredRemotePath(path: string) {
       return path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`)
     },
+    remotePathClaimants(path: string) {
+      return path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`) ? ['host-1'] : []
+    },
     lastResolvedSession() { return undefined },
     hostForRemotePathOnBehalfOf(path: string, _sessionId?: string) {
       return this.resolveHostForRemotePath(path)
@@ -282,6 +285,7 @@ describe('remote subprocess routing', () => {
       // Two real workspaces claim the same directory, and no Session has been
       // seen that could break the tie.
       resolveHostForRemotePath() { return undefined },
+      remotePathClaimants() { return ['host-a', 'host-b'] },
       lastResolvedSession() { return undefined },
       hostForRemotePathOnBehalfOf() { return undefined },
       remoteContextForRemotePath() { return undefined },
@@ -308,6 +312,7 @@ describe('remote subprocess routing', () => {
       remoteFileContext() { return undefined },
       ownsMirroredRemotePath() { return true },
       resolveHostForRemotePath() { return undefined },
+      remotePathClaimants() { return ['host-a', 'host-b'] },
       lastResolvedSession() { return 'session-on-b' },
       hostForRemotePathOnBehalfOf(_path: string, sessionId?: string) {
         return sessionId === 'session-on-b' ? 'host-b' : undefined
@@ -327,5 +332,69 @@ describe('remote subprocess routing', () => {
     assert.equal(service.calls.length, 0, 'a tied cwd with a Session runs remotely, not locally')
     assert.equal(hosts.calls.length, 1, 'the Session that asked decides the host')
     assert.equal(hosts.calls[0]!.cwd, REMOTE_ROOT)
+  })
+
+  it('lets a path only an ungrouped root encloses run locally instead of refusing it', () => {
+    // No real workspace names the path, so it is not a tie: refusing it named
+    // hosts that were not in conflict. A Session's own host answers this shape at
+    // the layer above; with no Session either, it is simply unattributed — and the
+    // fallback must not be silent, because the same absolute path may be a real
+    // directory on this machine.
+    const service = fakeSubprocess()
+    const hosts = fakeHosts()
+    const ungroupedOnly = {
+      remoteFileContext() { return undefined },
+      remotePathClaimants() { return [] },
+      ownsMirroredRemotePath() { return true },
+      resolveHostForRemotePath() { return undefined },
+      lastResolvedSession() { return undefined },
+      hostForRemotePathOnBehalfOf() { return undefined },
+      remoteContextForRemotePath() { return undefined },
+    }
+    const warnings: string[] = []
+    const ctx = {
+      logger: { warn(message: string) { warnings.push(message) } },
+      get: (name: string) => name === 'subprocess' ? service : undefined,
+    } as any
+    installRemoteSubprocess(ctx, ungroupedOnly as any, hosts as any)
+
+    const child = service.spawn(spec('/data/home/user00/other', ['git', 'status', '--porcelain']) as any)
+    assert.ok(child !== undefined, 'the command is not refused')
+    assert.equal(service.calls.length, 1, 'the local provider runs it')
+    assert.equal(hosts.calls.length, 0, 'no agent is asked')
+    assert.equal(warnings.length, 1, 'the fallback is reported')
+    assert.match(warnings[0]!, /no Session attributed it to a host/u)
+
+    // A Git refresh spawns several commands for the same directory; one line is
+    // enough, so the report is per path rather than per spawn.
+    service.spawn(spec('/data/home/user00/other', ['git', 'rev-parse', 'HEAD']) as any)
+    assert.equal(warnings.length, 1, 'and only once per path')
+  })
+
+  it('does not report a path no mirror claims', () => {
+    // The warning describes "mirrored but unattributable". A directory nothing
+    // mirrors is simply local, and reporting it would make every ordinary command
+    // noisy.
+    const service = fakeSubprocess()
+    const hosts = fakeHosts()
+    const plainLocal = {
+      remoteFileContext() { return undefined },
+      remotePathClaimants() { return [] },
+      ownsMirroredRemotePath() { return false },
+      resolveHostForRemotePath() { return undefined },
+      lastResolvedSession() { return undefined },
+      hostForRemotePathOnBehalfOf() { return undefined },
+      remoteContextForRemotePath() { return undefined },
+    }
+    const warnings: string[] = []
+    const ctx = {
+      logger: { warn(message: string) { warnings.push(message) } },
+      get: (name: string) => name === 'subprocess' ? service : undefined,
+    } as any
+    installRemoteSubprocess(ctx, plainLocal as any, hosts as any)
+
+    service.spawn(spec('/srv/local-only', ['git', 'status', '--porcelain']) as any)
+    assert.deepEqual(warnings, [])
+    assert.equal(service.calls.length, 1)
   })
 })

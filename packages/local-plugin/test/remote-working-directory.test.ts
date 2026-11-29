@@ -31,6 +31,17 @@ function fakeMirrors(options: { ambiguous?: boolean; remoteSessionId?: string } 
       if (options.ambiguous === true) return path.startsWith('/')
       return path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`)
     },
+    hostForRemotePathOnBehalfOf(path: string, _sessionId?: string) {
+      if (options.ambiguous === true) return undefined
+      return this.resolveHostForRemotePath(path)
+    },
+    remotePathClaimants(path: string) {
+      if (options.ambiguous === true) return ['host-a', 'host-b']
+      return path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`) ? ['host-1'] : []
+    },
+    remoteContextForSessionPath(_sessionId: string, path: string) {
+      return this.remoteContextForRemotePath(path, 'host-1')
+    },
     remoteContextForRemotePath(path: string, hostId: string) {
       if (hostId !== 'host-1') return undefined
       if (path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`)) {

@@ -20,6 +20,15 @@ import type { RemoteMirrorService } from '../mirror/service.ts'
 
 interface AgentTerminalRecord {
   readonly sessionId: string
+  /**
+   * Host whose agent owns the PTY.
+   *
+   * Terminal ids are namespaced by host, and this table is shared by every host,
+   * so the record has to carry its owner: one host's roster read must never prune
+   * another host's entries, and routing by `sessionId` alone strands a terminal
+   * as soon as its Session is closed.
+   */
+  readonly hostId: string
   info: WebTerminalInfo
 }
 
@@ -73,8 +82,12 @@ export class RemoteTerminals {
     if (context === undefined) return []
     const live = await this.#client(context.hostId).listTerminals()
     const liveIds = new Set(live.map(info => info.id))
-    for (const id of this.#terminals.keys()) {
-      if (!liveIds.has(id)) this.#terminals.delete(id)
+    // `listTerminals` answers one host's whole roster, so only that host's
+    // records may be judged by it. Pruning every key is what emptied the other
+    // hosts' lists the moment this one polled, and the reload loop below only
+    // refreshes survivors, so nothing ever put them back.
+    for (const [id, record] of this.#terminals) {
+      if (record.hostId === context.hostId && !liveIds.has(id)) this.#terminals.delete(id)
     }
     for (const info of live) {
       const tracked = this.#terminals.get(info.id)
@@ -91,7 +104,17 @@ export class RemoteTerminals {
     if (context === undefined) throw new LocalError('agent/unavailable', 'terminal is only available for mirrored sessions')
     const id = request.id ?? randomUUID()
     const existing = this.#terminals.get(id)
-    if (existing !== undefined) return existing.info
+    if (existing !== undefined) {
+      // A caller-supplied id is unique only within one host's agent, so an id
+      // already tracked for a different host is a collision rather than a repeat
+      // `create`; returning that record would hand back another machine's PTY.
+      if (existing.hostId !== context.hostId) {
+        throw new LocalError('request/invalid', `terminal ${id} already exists on another host`, {
+          retryable: false,
+        })
+      }
+      return existing.info
+    }
     const info = userTerminal(await this.#client(context.hostId).createTerminal({
       id,
       cwd: context.remoteRoot,
@@ -100,7 +123,7 @@ export class RemoteTerminals {
       cols: request.cols ?? 80,
       rows: request.rows ?? 24,
     }) as unknown as WebTerminalInfo)
-    this.#terminals.set(id, { sessionId, info })
+    this.#terminals.set(id, { sessionId, hostId: context.hostId, info })
     return info
   }
 
@@ -108,9 +131,7 @@ export class RemoteTerminals {
   async input(id: string, input: TerminalInput): Promise<void> {
     const record = this.#terminals.get(id)
     if (record === undefined) throw new LocalError('agent/unavailable', `terminal ${id} is unavailable`)
-    const context = this.#context(record.sessionId)
-    if (context === undefined) throw new LocalError('agent/unavailable', `terminal ${id} is unavailable`)
-    await this.#client(context.hostId).terminalInput(id, input.type === 'write'
+    await this.#client(record.hostId).terminalInput(id, input.type === 'write'
       ? { type: 'write', data: input.data }
       : { type: 'resize', cols: input.cols, rows: input.rows })
   }
@@ -119,9 +140,7 @@ export class RemoteTerminals {
   async rename(id: string, title: string): Promise<void> {
     const record = this.#terminals.get(id)
     if (record === undefined) return
-    const context = this.#context(record.sessionId)
-    if (context === undefined) return
-    await this.#client(context.hostId).renameTerminal(id, title)
+    await this.#client(record.hostId).renameTerminal(id, title)
     this.#terminals.set(id, { ...record, info: { ...record.info, title } })
   }
 
@@ -129,18 +148,15 @@ export class RemoteTerminals {
   async close(id: string): Promise<void> {
     const record = this.#terminals.get(id)
     if (record === undefined) return
-    const context = this.#context(record.sessionId)
     this.#terminals.delete(id)
-    if (context !== undefined) await this.#client(context.hostId).closeTerminal(id).catch(() => {})
+    await this.#client(record.hostId).closeTerminal(id).catch(() => {})
   }
 
   /** Stream frames for one attachment. */
   async *attach(id: string, signal: AbortSignal): AsyncGenerator<TerminalFrame> {
     const record = this.#terminals.get(id)
     if (record === undefined) throw new LocalError('agent/unavailable', `terminal ${id} is unavailable`)
-    const context = this.#context(record.sessionId)
-    if (context === undefined) throw new LocalError('agent/unavailable', `terminal ${id} is unavailable`)
-    for await (const frame of this.#client(context.hostId).attachTerminal(id, signal)) {
+    for await (const frame of this.#client(record.hostId).attachTerminal(id, signal)) {
       yield frame as unknown as TerminalFrame
     }
   }
@@ -148,8 +164,7 @@ export class RemoteTerminals {
   /** Dispose every remote process. */
   async dispose(): Promise<void> {
     await Promise.allSettled([...this.#terminals].map(async ([id, terminal]) => {
-      const context = this.#context(terminal.sessionId)
-      if (context !== undefined) await this.#client(context.hostId).closeTerminal(id)
+      await this.#client(terminal.hostId).closeTerminal(id)
     }))
     this.#terminals.clear()
   }
