@@ -19,6 +19,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
+import type { RemoteSessionSummary, SessionSnapshot } from '@dsh-waypoint/protocol'
+
 import { type Card, openCards, waitFor } from './question-bridge-harness.ts'
 import { removalFixture } from './workspace-removal-fixture.ts'
 
@@ -100,6 +102,91 @@ describe('question frames are scoped to one host', () => {
         [],
         'an expiry is not an answer, so nothing goes back to the remote',
       )
+    } finally {
+      off()
+      await f.close()
+    }
+  })
+
+  it('names the collision when one host holds the same id for two Sessions', async () => {
+    // `expired` and `snapshot` name a question by id alone, so the bridge is only
+    // total because one agent process mints each id once (`docs/protocol.md`).
+    // This manufactures the state that would break that: one host, two Sessions,
+    // one id. The frames cannot say which Session an expiry meant, so the only
+    // honest behaviour left is to say so and keep the newest wait.
+    const f = await removalFixture()
+    const second: RemoteSessionSummary = {
+      sessionId: 'remote-session-2',
+      workspaceId: f.workspace.workspaceId,
+      cwd: f.workspace.path,
+      createdAt: '2026-01-01T00:00:01.000Z',
+      live: true,
+      eventCount: 1,
+    }
+    f.setCatalog([
+      {
+        sessionId: 'remote-session',
+        workspaceId: f.workspace.workspaceId,
+        cwd: f.workspace.path,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        live: true,
+        eventCount: 1,
+      },
+      second,
+    ])
+    f.snapshots.set('remote-session-2', {
+      hostId: f.host.id,
+      sessionId: 'remote-session-2',
+      workspaceId: f.workspace.workspaceId,
+      cwd: f.workspace.path,
+      cursor: 1,
+      live: true,
+      truncated: false,
+      events: [{ seq: 0, type: 'turn/start', time: Date.now(), data: { turn: 1 } }],
+    } satisfies SessionSnapshot)
+
+    const opened: Card[] = []
+    const off = openCards(f.ctx, opened)
+    try {
+      await f.service.start()
+      const first = f.service.localSessionId(f.host.id, 'remote-session')
+      const other = f.service.localSessionId(f.host.id, 'remote-session-2')
+      assert.ok(first, 'the first Session is mirrored on that host')
+      assert.ok(other, 'the second Session is mirrored on the same host')
+      assert.notEqual(first, other, 'the two Sessions are distinct locally')
+      f.service.reportVisibleSession(first)
+      f.service.reportVisibleSession(other)
+
+      const question = { id: 'shared-question', questions: [{ id: 'q1', question: 'Which one?' }] }
+      await f.requestQuestion(f.host.id, { ...question, sessionId: 'remote-session' })
+      await waitFor(() => opened.length === 1, 'the first Session opened a card')
+      await f.requestQuestion(f.host.id, { ...question, sessionId: 'remote-session-2' })
+      await waitFor(() => opened.length === 2, 'the second Session opened its own card for the same id')
+
+      const collisions = f.warnings.filter(args => String(args[0]).includes('both hold question'))
+      assert.equal(collisions.length, 1, 'the collision is named exactly once')
+      const named = collisions[0]!.map(String).join(' ')
+      assert.match(named, /host-a/, 'the warning names the host')
+      assert.match(named, /remote-session/, 'and the first Session')
+      assert.match(named, /remote-session-2/, 'and the second')
+
+      // What the degradation looks like: the kept wait is the newest, so the
+      // expiry closes the second card and the first keeps waiting. Pinned so a
+      // future change that widens the key has to come here and say so.
+      await f.pushQuestionFrame(f.host.id, {
+        type: 'expired',
+        id: 'shared-question',
+        reason: 'the window closed',
+      })
+      await waitFor(() => opened[1]!.aborted(), 'the expiry closed the card whose wait was kept')
+      assert.equal(opened[0]!.aborted(), false, 'the first card is the documented casualty')
+      assert.deepEqual(f.questionOutcomes, [], 'closing a card never reports an outcome')
+
+      // The survivor is still answerable, which is what keeps the collision from
+      // turning into a `cancelled` the model would read as a decision.
+      opened[0]!.answer(['first'])
+      await waitFor(() => f.questionOutcomes.length === 1, 'the surviving card answers')
+      assert.equal(f.questionOutcomes[0]!.outcome.kind, 'answer')
     } finally {
       off()
       await f.close()

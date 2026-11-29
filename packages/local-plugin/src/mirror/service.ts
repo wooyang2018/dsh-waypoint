@@ -4500,11 +4500,33 @@ export class RemoteMirrorService {
     }
   }
 
-  /** Record one question's local wait, so an expiry or a `snapshot` can reach it. */
+  /**
+   * Record one question's local wait, so an expiry or a `snapshot` can reach it.
+   *
+   * A question id is unique within one agent process (`docs/protocol.md`), which is
+   * what makes one wait per id per host total. If that invariant is ever broken, a
+   * second card silently takes the first one's place and neither frame can say
+   * which Session an expiry meant — so the collision is named rather than left
+   * invisible. Re-dispatching the *same* card (a reconnect replay) is not a
+   * collision and stays silent.
+   */
   #openQuestionWait(hostId: string, questionId: string, wait: QuestionWait): void {
     const waits = this.#questionWaits.get(hostId)
-    if (waits === undefined) this.#questionWaits.set(hostId, new Map([[questionId, wait]]))
-    else waits.set(questionId, wait)
+    if (waits === undefined) {
+      this.#questionWaits.set(hostId, new Map([[questionId, wait]]))
+      return
+    }
+    const held = waits.get(questionId)
+    if (held !== undefined && held.runtime !== wait.runtime) {
+      this.#ctx.logger.warn(
+        'dsh-waypoint: two Sessions on %s both hold question %s (%s, %s); a frame naming that id cannot tell them apart',
+        hostId,
+        questionId,
+        held.runtime.record.remoteSessionId,
+        wait.runtime.record.remoteSessionId,
+      )
+    }
+    waits.set(questionId, wait)
   }
 
   /**

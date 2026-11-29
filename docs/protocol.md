@@ -271,14 +271,21 @@ longer than its TTL outlives it. A bridge that reconnects after either sees no `
 will read. An open card whose id is absent from `pending`, and that was not expired by the replay
 that just ended, is exactly that case.
 
-The frame is an **addition** to a stream this protocol has already versioned, so it does not move
-`PROTOCOL_VERSION`: an agent that predates it simply never writes one, and the receiver then keeps
-its previous behaviour. The asymmetry is on the other side — a *client* that predates it throws
-`request/invalid` on an unknown frame and ends its stream (`RemoteAgentClient.followQuestions`). That
-combination means one plugin profile older than the agent installed on the same host: the remote
-agent is provisioned by the plugin and reinstalled whenever `health.agentVersion` differs, so the
-state is transient and self-healing, and until it clears that host's *live* questions are not
-delivered (replayed ones still are, once per reconnect).
+This stream is **not negotiated**. The agent is provisioned by the plugin and reinstalled whenever
+`health.agentVersion` differs, so a client older than the agent is an unsupported pairing rather than
+a degraded one: a reader that predates the frame throws `request/invalid` on it and ends its stream
+(`RemoteAgentClient.followQuestions`), which is the fail-loud behaviour this protocol wants, and the
+reinstall on the next connect is the repair. Because there is no negotiation to update,
+`PROTOCOL_VERSION` does not move for an added frame whose request shapes are unchanged.
+
+**A question `id` is unique within one agent process.** The bridge names a question by id alone —
+neither `expired` nor `snapshot` carries a Session — because the expiry source on the remote is keyed
+that way (`#expiredQuestions`, `onQuestionExpired(id, reason)`) and cannot name a Session it does not
+know. Every receiver therefore scopes by host **and** id, never by id alone: a Session log copied
+between machines, or two SSH aliases naming one, gives two hosts the same id without either side being
+wrong. Producers must not reuse an id while the first question is still pending. Widening that scope
+is a frame change, not a client fix: the tombstone would carry the Session, both frames would name it,
+and the mirror's wait table would key on `(host, session, id)`.
 
 **A refusal has three forms.** `POST /questions/answer` takes
 `{ "id": "…", "outcome": … }` where the outcome is one of:
