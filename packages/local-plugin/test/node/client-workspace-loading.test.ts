@@ -292,7 +292,9 @@ describe('workspace rows in the real React panel', () => {
       // The click arms the confirmation; nothing has reached the host yet, which
       // is the whole point of the inline step.
       assert.deepEqual(test.actions, [])
-      assert.ok(test.rendered().includes('settings.confirmWorkspaceDeletePrefix'))
+      // One key with a `{path}` placeholder rather than a prefix and a suffix, so
+      // the rendered line is the key plus the substituted path.
+      assert.ok(test.rendered().includes('settings.confirmWorkspaceDelete'))
       await test.click('settings.workspaceDelete')
       assert.deepEqual(test.actions, ['delete:fixture-host:w1'])
     } finally { await test.dispose() }

@@ -98,43 +98,83 @@ export interface Config {
   readonly mirrorCommandTimeoutMs?: number
 }
 
+/**
+ * Defaults the loader schema and `resolveConfig` must agree on.
+ *
+ * A loaded profile is validated by the schema; a test or a direct caller builds
+ * a `ResolvedConfig` through `resolveConfig`. Writing the same literal in both
+ * places is how the two entry points drift, and the drift is invisible until
+ * something compares them — so the number lives once and both read it.
+ */
+export const CONFIG_DEFAULTS = {
+  sshBinary: 'ssh',
+  scpBinary: '',
+  probeTimeoutMs: 10_000,
+  connectTimeoutMs: 15_000,
+  healthIntervalMs: 15_000,
+  reconnect: true,
+  maxReconnectDelayMs: 30_000,
+  provisionRetryLimit: 3,
+  strictHostKeyChecking: 'accept-new',
+  autoProvision: true,
+  remoteDshHome: '~/.dsh',
+  remotePnpmVersion: '11.21.0',
+  remoteInstallProxy: '',
+  remoteInstallNoProxy: '127.0.0.1,localhost',
+  remoteStart: 'systemd',
+  provisionTimeoutMs: 600_000,
+  credentialProxy: false,
+  copyModelKey: true,
+  remoteModelBaseUrl: 'https://api.deepseek.com/anthropic',
+  credentialProxyUpstream: 'https://api.deepseek.com/anthropic',
+  credentialProxyRemotePort: 47_821,
+  modelCredentialRef: 'DEEPSEEK_API_KEY',
+  mirrorLocalProviders: true,
+  mirrorSessions: true,
+  portForwarding: true,
+  mirrorPollMs: 1_500,
+  mirrorMaxEvents: 2_000,
+  mirrorRemoteCatalog: true,
+  mirrorCommandTimeoutMs: 120_000,
+} as const
+
 /** Loader-validated schema. */
 export const Config: z<Config> = z.object({
   stateDir: z.string().default(''),
-  sshBinary: z.string().default('ssh'),
-  scpBinary: z.string().default(''),
+  sshBinary: z.string().default(CONFIG_DEFAULTS.sshBinary),
+  scpBinary: z.string().default(CONFIG_DEFAULTS.scpBinary),
   sshConfigPath: z.string().default(''),
   remoteStateFile: z.string().default(''),
-  probeTimeoutMs: z.number().min(1_000).max(120_000).default(10_000),
-  connectTimeoutMs: z.number().min(1_000).max(120_000).default(15_000),
-  healthIntervalMs: z.number().min(2_000).max(600_000).default(15_000),
-  reconnect: z.boolean().default(true),
-  maxReconnectDelayMs: z.number().min(1_000).max(600_000).default(30_000),
-  provisionRetryLimit: z.number().min(1).max(50).default(3),
-  strictHostKeyChecking: z.string().default('accept-new'),
-  autoProvision: z.boolean().default(true),
-  remoteDshHome: z.string().default('~/.dsh'),
+  probeTimeoutMs: z.number().min(1_000).max(120_000).default(CONFIG_DEFAULTS.probeTimeoutMs),
+  connectTimeoutMs: z.number().min(1_000).max(120_000).default(CONFIG_DEFAULTS.connectTimeoutMs),
+  healthIntervalMs: z.number().min(2_000).max(600_000).default(CONFIG_DEFAULTS.healthIntervalMs),
+  reconnect: z.boolean().default(CONFIG_DEFAULTS.reconnect),
+  maxReconnectDelayMs: z.number().min(1_000).max(600_000).default(CONFIG_DEFAULTS.maxReconnectDelayMs),
+  provisionRetryLimit: z.number().min(1).max(50).default(CONFIG_DEFAULTS.provisionRetryLimit),
+  strictHostKeyChecking: z.string().default(CONFIG_DEFAULTS.strictHostKeyChecking),
+  autoProvision: z.boolean().default(CONFIG_DEFAULTS.autoProvision),
+  remoteDshHome: z.string().default(CONFIG_DEFAULTS.remoteDshHome),
   remoteGlobalPrefix: z.string().default(''),
   remoteDshVersion: z.string().default(''),
-  remotePnpmVersion: z.string().default('11.21.0'),
-  remoteInstallProxy: z.string().default(''),
-  remoteInstallNoProxy: z.string().default('127.0.0.1,localhost'),
-  remoteStart: z.string().default('systemd'),
-  provisionTimeoutMs: z.number().min(60_000).max(1_800_000).default(600_000),
-  credentialProxy: z.boolean().default(false),
-  copyModelKey: z.boolean().default(true),
-  remoteModelBaseUrl: z.string().default('https://api.deepseek.com/anthropic'),
-  credentialProxyUpstream: z.string().default('https://api.deepseek.com/anthropic'),
-  credentialProxyRemotePort: z.number().min(1).max(65_535).default(47_821),
-  modelCredentialRef: z.string().default('DEEPSEEK_API_KEY'),
-  mirrorLocalProviders: z.boolean().default(true),
+  remotePnpmVersion: z.string().default(CONFIG_DEFAULTS.remotePnpmVersion),
+  remoteInstallProxy: z.string().default(CONFIG_DEFAULTS.remoteInstallProxy),
+  remoteInstallNoProxy: z.string().default(CONFIG_DEFAULTS.remoteInstallNoProxy),
+  remoteStart: z.string().default(CONFIG_DEFAULTS.remoteStart),
+  provisionTimeoutMs: z.number().min(60_000).max(1_800_000).default(CONFIG_DEFAULTS.provisionTimeoutMs),
+  credentialProxy: z.boolean().default(CONFIG_DEFAULTS.credentialProxy),
+  copyModelKey: z.boolean().default(CONFIG_DEFAULTS.copyModelKey),
+  remoteModelBaseUrl: z.string().default(CONFIG_DEFAULTS.remoteModelBaseUrl),
+  credentialProxyUpstream: z.string().default(CONFIG_DEFAULTS.credentialProxyUpstream),
+  credentialProxyRemotePort: z.number().min(1).max(65_535).default(CONFIG_DEFAULTS.credentialProxyRemotePort),
+  modelCredentialRef: z.string().default(CONFIG_DEFAULTS.modelCredentialRef),
+  mirrorLocalProviders: z.boolean().default(CONFIG_DEFAULTS.mirrorLocalProviders),
   mirrorProviderIds: z.array(z.string()).default([]),
-  mirrorSessions: z.boolean().default(true),
-  portForwarding: z.boolean().default(true),
-  mirrorPollMs: z.number().min(500).max(30_000).default(1_500),
-  mirrorMaxEvents: z.number().min(100).max(10_000).default(2_000),
-  mirrorRemoteCatalog: z.boolean().default(true),
-  mirrorCommandTimeoutMs: z.number().min(1_000).max(1_800_000).default(120_000),
+  mirrorSessions: z.boolean().default(CONFIG_DEFAULTS.mirrorSessions),
+  portForwarding: z.boolean().default(CONFIG_DEFAULTS.portForwarding),
+  mirrorPollMs: z.number().min(500).max(30_000).default(CONFIG_DEFAULTS.mirrorPollMs),
+  mirrorMaxEvents: z.number().min(100).max(10_000).default(CONFIG_DEFAULTS.mirrorMaxEvents),
+  mirrorRemoteCatalog: z.boolean().default(CONFIG_DEFAULTS.mirrorRemoteCatalog),
+  mirrorCommandTimeoutMs: z.number().min(1_000).max(1_800_000).default(CONFIG_DEFAULTS.mirrorCommandTimeoutMs),
 })
 
 /** How the remote DSH web host is supervised after provisioning. */
@@ -221,11 +261,11 @@ export function joinRemotePath(base: string, suffix: string): string {
 
 /** Materialize defaults. */
 export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = process.env): ResolvedConfig {
-  const strict = config.strictHostKeyChecking ?? 'accept-new'
+  const strict = config.strictHostKeyChecking ?? CONFIG_DEFAULTS.strictHostKeyChecking
   if (strict !== 'yes' && strict !== 'no' && strict !== 'ask' && strict !== 'accept-new') {
     throw new Error(`invalid strictHostKeyChecking: ${JSON.stringify(strict)}`)
   }
-  const remoteStart = config.remoteStart ?? 'systemd'
+  const remoteStart = config.remoteStart ?? CONFIG_DEFAULTS.remoteStart
   if (remoteStart !== 'systemd' && remoteStart !== 'nohup' && remoteStart !== 'none') {
     throw new Error(`invalid remoteStart: ${JSON.stringify(remoteStart)}`)
   }
@@ -239,46 +279,46 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
     if (error instanceof UsageError) throw new Error(`remoteGlobalPrefix ${error.message}`)
     throw error
   }
-  const remoteDshHome = config.remoteDshHome ?? '~/.dsh'
+  const remoteDshHome = config.remoteDshHome ?? CONFIG_DEFAULTS.remoteDshHome
   const configuredStateFile = (config.remoteStateFile ?? '').trim()
   const configuredSshConfig = (config.sshConfigPath ?? '').trim()
   return {
     stateDir: resolveLocalPath(config.stateDir ?? '', resolveDshHome(env)),
-    sshBinary: (config.sshBinary ?? 'ssh').trim() || 'ssh',
-    scpBinary: (config.scpBinary ?? '').trim(),
+    sshBinary: (config.sshBinary ?? CONFIG_DEFAULTS.sshBinary).trim() || CONFIG_DEFAULTS.sshBinary,
+    scpBinary: (config.scpBinary ?? CONFIG_DEFAULTS.scpBinary).trim(),
     sshConfigPath: configuredSshConfig === '' ? null : resolveHomePath(configuredSshConfig, env),
     remoteStateFile: configuredStateFile === ''
       ? joinRemotePath(remoteDshHome, 'waypoint-agent/agent.json')
       : configuredStateFile,
-    probeTimeoutMs: config.probeTimeoutMs ?? 10_000,
-    connectTimeoutMs: config.connectTimeoutMs ?? 15_000,
-    healthIntervalMs: config.healthIntervalMs ?? 15_000,
-    reconnect: config.reconnect ?? true,
-    maxReconnectDelayMs: config.maxReconnectDelayMs ?? 30_000,
-    provisionRetryLimit: config.provisionRetryLimit ?? 3,
+    probeTimeoutMs: config.probeTimeoutMs ?? CONFIG_DEFAULTS.probeTimeoutMs,
+    connectTimeoutMs: config.connectTimeoutMs ?? CONFIG_DEFAULTS.connectTimeoutMs,
+    healthIntervalMs: config.healthIntervalMs ?? CONFIG_DEFAULTS.healthIntervalMs,
+    reconnect: config.reconnect ?? CONFIG_DEFAULTS.reconnect,
+    maxReconnectDelayMs: config.maxReconnectDelayMs ?? CONFIG_DEFAULTS.maxReconnectDelayMs,
+    provisionRetryLimit: config.provisionRetryLimit ?? CONFIG_DEFAULTS.provisionRetryLimit,
     strictHostKeyChecking: strict,
-    autoProvision: config.autoProvision ?? true,
+    autoProvision: config.autoProvision ?? CONFIG_DEFAULTS.autoProvision,
     remoteDshHome,
     remoteGlobalPrefix,
     remoteDshVersion: (config.remoteDshVersion ?? '').trim(),
-    remotePnpmVersion: config.remotePnpmVersion ?? '11.21.0',
-    remoteInstallProxy: config.remoteInstallProxy ?? '',
-    remoteInstallNoProxy: config.remoteInstallNoProxy ?? '127.0.0.1,localhost',
+    remotePnpmVersion: config.remotePnpmVersion ?? CONFIG_DEFAULTS.remotePnpmVersion,
+    remoteInstallProxy: config.remoteInstallProxy ?? CONFIG_DEFAULTS.remoteInstallProxy,
+    remoteInstallNoProxy: config.remoteInstallNoProxy ?? CONFIG_DEFAULTS.remoteInstallNoProxy,
     remoteStart,
-    provisionTimeoutMs: config.provisionTimeoutMs ?? 600_000,
-    credentialProxy: config.credentialProxy ?? false,
-    copyModelKey: config.copyModelKey ?? true,
-    remoteModelBaseUrl: config.remoteModelBaseUrl ?? 'https://api.deepseek.com/anthropic',
-    credentialProxyUpstream: config.credentialProxyUpstream ?? 'https://api.deepseek.com/anthropic',
-    credentialProxyRemotePort: config.credentialProxyRemotePort ?? 47_821,
-    modelCredentialRef: config.modelCredentialRef ?? 'DEEPSEEK_API_KEY',
-    mirrorLocalProviders: config.mirrorLocalProviders ?? true,
+    provisionTimeoutMs: config.provisionTimeoutMs ?? CONFIG_DEFAULTS.provisionTimeoutMs,
+    credentialProxy: config.credentialProxy ?? CONFIG_DEFAULTS.credentialProxy,
+    copyModelKey: config.copyModelKey ?? CONFIG_DEFAULTS.copyModelKey,
+    remoteModelBaseUrl: config.remoteModelBaseUrl ?? CONFIG_DEFAULTS.remoteModelBaseUrl,
+    credentialProxyUpstream: config.credentialProxyUpstream ?? CONFIG_DEFAULTS.credentialProxyUpstream,
+    credentialProxyRemotePort: config.credentialProxyRemotePort ?? CONFIG_DEFAULTS.credentialProxyRemotePort,
+    modelCredentialRef: config.modelCredentialRef ?? CONFIG_DEFAULTS.modelCredentialRef,
+    mirrorLocalProviders: config.mirrorLocalProviders ?? CONFIG_DEFAULTS.mirrorLocalProviders,
     mirrorProviderIds: [...config.mirrorProviderIds ?? []],
-    mirrorSessions: config.mirrorSessions ?? true,
-    portForwarding: config.portForwarding ?? true,
-    mirrorPollMs: config.mirrorPollMs ?? 1_500,
-    mirrorMaxEvents: config.mirrorMaxEvents ?? 2_000,
-    mirrorRemoteCatalog: config.mirrorRemoteCatalog ?? true,
-    mirrorCommandTimeoutMs: config.mirrorCommandTimeoutMs ?? 120_000,
+    mirrorSessions: config.mirrorSessions ?? CONFIG_DEFAULTS.mirrorSessions,
+    portForwarding: config.portForwarding ?? CONFIG_DEFAULTS.portForwarding,
+    mirrorPollMs: config.mirrorPollMs ?? CONFIG_DEFAULTS.mirrorPollMs,
+    mirrorMaxEvents: config.mirrorMaxEvents ?? CONFIG_DEFAULTS.mirrorMaxEvents,
+    mirrorRemoteCatalog: config.mirrorRemoteCatalog ?? CONFIG_DEFAULTS.mirrorRemoteCatalog,
+    mirrorCommandTimeoutMs: config.mirrorCommandTimeoutMs ?? CONFIG_DEFAULTS.mirrorCommandTimeoutMs,
   }
 }

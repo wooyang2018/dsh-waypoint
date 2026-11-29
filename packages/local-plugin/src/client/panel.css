@@ -505,6 +505,12 @@
   justify-self: center;
 }
 
+/* Composed at runtime as `dshwp-dot-${phase}` (see `RemoteDevelopmentPanel`), so
+   searching for one of these class names finds nothing that uses it. Phases with
+   a rule of their own: connected, connecting/installing/discovering, error, and
+   idle (the neutral base). `disconnected` has none and keeps the base colour.
+   The forwarding phase `listening` is rewritten to `connected` before the class
+   is built, so it borrows that colour instead of owning one. */
 .dshwp-dot-connected { background: var(--dshwp-success); }
 .dshwp-dot-connecting,
 .dshwp-dot-installing,

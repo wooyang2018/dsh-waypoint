@@ -118,8 +118,26 @@ function RestartIcon(): JSX.Element {
   )
 }
 
+/**
+ * Translation key per host phase, spelled as literals.
+ *
+ * Literals, not `phase.${phase}`: a template key is invisible to a reference
+ * search and survives a rename, which is why `hosts/types.ts` warns about it. A
+ * phase added to `HOST_PHASES` without an entry here fails the type check instead
+ * of rendering a missing-translation fallback.
+ */
+const PHASE_KEYS: Record<HostView['phase'], CopyKey> = {
+  idle: 'phase.idle',
+  discovering: 'phase.discovering',
+  installing: 'phase.installing',
+  connecting: 'phase.connecting',
+  connected: 'phase.connected',
+  disconnected: 'phase.disconnected',
+  error: 'phase.error',
+}
+
 function phaseLabel(t: Translate, phase: HostView['phase']): string {
-  return t(`phase.${phase}` as CopyKey)
+  return t(PHASE_KEYS[phase])
 }
 /**
  * Whether a Node.js run is still in flight for this host.
@@ -132,8 +150,49 @@ function isNodeRunning(report: HostNodeReport | null): boolean {
   return report?.step === 'probing' || report?.step === 'installing'
 }
 
+/**
+ * Translation key per progress detail, spelled out for the same reason as
+ * {@link PHASE_KEYS}.
+ *
+ * The order follows the provisioning workflow — discovery, install, connect,
+ * wait — so reading it top to bottom is also the story a first connect tells.
+ * A detail that only appears on a reinstall or a model reconcile sits after the
+ * main line rather than in the order it was added.
+ */
+const DETAIL_KEYS: Record<HostDetail, CopyKey> = {
+  discovering: 'detail.discovering',
+  preparing: 'detail.preparing',
+  proxyPreparing: 'detail.proxyPreparing',
+  proxy: 'detail.proxy',
+  nodeReady: 'detail.nodeReady',
+  pnpmInstalling: 'detail.pnpmInstalling',
+  dshInstalling: 'detail.dshInstalling',
+  uploadingAgent: 'detail.uploadingAgent',
+  uploaded: 'detail.uploaded',
+  agentInstalling: 'detail.agentInstalling',
+  webStarting: 'detail.webStarting',
+  waitingState: 'detail.waitingState',
+  waitingAgent: 'detail.waitingAgent',
+  agentReady: 'detail.agentReady',
+  installed: 'detail.installed',
+  waitingWeb: 'detail.waitingWeb',
+  stillWaiting: 'detail.stillWaiting',
+  readingState: 'detail.readingState',
+  connecting: 'detail.connecting',
+  tunnel: 'detail.tunnel',
+  checkingAgent: 'detail.checkingAgent',
+  installing: 'detail.installing',
+  reprovisioning: 'detail.reprovisioning',
+  restarting: 'detail.restarting',
+  dshUpdating: 'detail.dshUpdating',
+  autoProvisioning: 'detail.autoProvisioning',
+  reconcilingModel: 'detail.reconcilingModel',
+  retrying: 'detail.retrying',
+  reconnecting: 'detail.reconnecting',
+}
+
 function detailLabel(t: Translate, detail: HostDetail): string {
-  return t(`detail.${detail}` as CopyKey)
+  return t(DETAIL_KEYS[detail])
 }
 
 /**
@@ -1007,9 +1066,10 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                     {host.retry !== null
                       ? (
                         <p className="dshwp-detail">
-                          {t('settings.retryPrefix')}{host.retry.attempt}{t('settings.retryMiddle')}
-                          {' '}
-                          {Math.max(0, Math.ceil((host.retry.at - now) / 1000))}{t('settings.retrySuffix')}
+                          {fill(t, 'settings.retry', {
+                            attempt: String(host.retry.attempt),
+                            seconds: String(Math.max(0, Math.ceil((host.retry.at - now) / 1000))),
+                          })}
                         </p>
                       )
                       // Progress text is worth showing while something is
@@ -1059,7 +1119,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                     {pendingRemove === host.id && (
                       <div className="dshwp-confirm" role="alertdialog" aria-label={t('settings.remove')}>
                         <span>
-                          {t('settings.confirmRemovePrefix')}{host.label}{t('settings.confirmRemoveSuffix')}
+                          {fill(t, 'settings.confirmRemove', { label: host.label })}
                         </span>
                         <button
                           type="button"
@@ -1260,8 +1320,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                                       {confirming && (
                                         <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.workspaceDelete')}>
                                           <span>
-                                            {t('settings.confirmWorkspaceDeletePrefix')}{workspace.path}
-                                            {t('settings.confirmWorkspaceDeleteSuffix')}
+                                            {fill(t, 'settings.confirmWorkspaceDelete', { path: workspace.path })}
                                           </span>
                                           <button
                                             type="button"

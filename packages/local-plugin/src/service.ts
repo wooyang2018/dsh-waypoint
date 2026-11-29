@@ -6,6 +6,19 @@
  * exponential backoff. The browser and agent tools only ever see
  * {@link HostView}; tokens stay in this process.
  *
+ * Three blocks share this class. Find the one you need before reading a method:
+ *
+ * - the tunnel lifecycle — `add`, `connect`/`#doConnect`, `disconnect`,
+ *   `upgrade`/`#runUpgrade`, `installNode`/`#runNodeInstall`, and the health
+ *   timer (`#healthCheck`, `#scheduleReconnect`) that owns the backoff;
+ * - plain remote forwarding — `workspaces` through `webUrl`, plus
+ *   `publishPort`: require the client, call one route, translate a failure with
+ *   `#remoteFailure` into the `LocalError` the panel renders;
+ * - the model path — `#modelPathFor`, `#modelRoutesFor`, `#modelRoutesMatch`,
+ *   `#reconcileModelEnvironment` and `#ensureModelProxy`, which decide whether
+ *   the remote still carries this profile's provider overlay and credential
+ *   route.
+ *
  * @module dsh-waypoint/service
  */
 
