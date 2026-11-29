@@ -125,14 +125,22 @@ The job installs into no DSH profile and calls no model provider. Bumping a DSH 
 `DSH_TARGET` and moving the committed baseline (see
 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)).
 
-CI and the `Release` workflow pin **Node 22.19.0**, which is worth knowing when a failure looks like
-timing: the suite runs under `--import tsx`, and on a newer local Node that loader holds a handle open
-long enough to hide a test that never really settles — one awaiting a promise only an `unref`'d timer
-can resolve passes here and fails at 22.19 with `Promise resolution is still pending but the event loop
-has already resolved`. Run the suspect file under the pinned version:
+Every package's `test` script runs with `--import ./scripts/test/keep-alive.mjs`, `--test-force-exit`
+and `--test-timeout=30000`, and the three exist together:
+
+- the preload holds the event loop open, so a timer the product deliberately `unref`s fires in a test
+  the way it does in the running agent. Without it such a test drains the loop and `node --test`
+  cancels its **whole file** with "Promise resolution is still pending but the event loop has already
+  resolved", which is what a red CI run against a green local one looked like;
+- `--test-force-exit` is what makes holding the loop safe: the child still exits when its tests finish;
+- `--test-timeout` keeps the opposite mistake honest — a promise that *never* settles fails by test
+  name instead of passing for the same reason a legitimate one now does.
+
+CI and the `Release` workflow pin Node 22.19.0, so reproducing a failure under that version takes the
+same flags the scripts carry:
 
 ```sh
-npx node@22.19.0 --import tsx --test test/<file>.test.ts
+npx node@22.19.0 --import tsx --import ./scripts/test/keep-alive.mjs --test-force-exit --test test/<file>.test.ts
 ```
 
 ## Running against a real host

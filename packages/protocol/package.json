@@ -19,6 +19,6 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test test/*.test.ts"
+    "test": "node --import tsx --import ../../scripts/test/keep-alive.mjs --test-force-exit --test-timeout=30000 --test test/*.test.ts"
   }
 }
