@@ -92,7 +92,13 @@ export function resolveDshHome(env: NodeJS.ProcessEnv = process.env): string {
   return join(homedir(), '.dsh')
 }
 
-/** Expand a leading `~` and resolve relative paths against the DSH home. */
+/**
+ * Expand a leading `~` and resolve relative paths against the DSH home.
+ *
+ * Anchored at `DSH_HOME`, not the user's home: every caller names a DSH path
+ * (the agent state file, a profile-relative location). A path a person typed goes
+ * through `files.ts`'s `expand` instead, which uses the real home.
+ */
 export function resolveUserPath(path: string, home = resolveDshHome()): string {
   const trimmed = path.trim()
   if (trimmed === '') return join(home, 'waypoint-agent', 'agent.json')

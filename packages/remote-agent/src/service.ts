@@ -1,9 +1,30 @@
 /**
  * Remote-agent service: projection and auxiliary services over one DSH host.
  *
- * Route handling lives in `http.ts`; this module owns state, discovery, the
- * workspace/session snapshots, remote file access, and PTY terminals so the
- * HTTP layer stays a thin transport.
+ * Route handling, SSE framing and body parsing live in `http.ts`; this module
+ * owns the state those routes read and writes it back through the Host's own
+ * services. In file order it covers:
+ *
+ * - identity and capabilities (`hostInfo`), including the conditional ones that
+ *   describe services a profile may not compose;
+ * - workspaces and Sessions (`listWorkspaces` … `renameSession`);
+ * - prompts and forwarded attachments (`promptSession`, `#admitForwardedFile`,
+ *   `readAttachment`);
+ * - approvals (`approvalRequests` … `#askApproval`) and questions
+ *   (`questionRequests` … `#askQuestion`) — both are one-shot events that must
+ *   be replayed to a reconnecting bridge;
+ * - goals, Team mode and jobs, forwarded to the services that own them;
+ * - snapshots and event streams (`snapshotSession`, `followSession`);
+ * - the model catalog and its default selection (`modelCatalog`,
+ *   `catalogDefaultSelection`).
+ *
+ * Remote file access lives in `files.ts` and PTY terminals in `terminal.ts`; this
+ * class supplies the `ctx` seams they need, so those modules stay testable
+ * without a Host.
+ *
+ * Two names share a word and nothing else: `catalog` is the command/skill
+ * catalog this Host serves (`session.catalog`, `session.command`), while
+ * `catalogDefaultSelection` and `modelCatalog` are model routing.
  *
  * @module dsh-waypoint-agent/service
  */
@@ -438,7 +459,33 @@ export class RemoteAgentService {
     return !this.config.loopbackOnly || isLoopbackAddress(address)
   }
 
-  /** Host identity and capability document. */
+  /**
+   * Host identity and capability document.
+   *
+   * Most entries are unconditional: this build serves the route or it does not.
+   * Three groups are conditional because they describe services the *profile*
+   * composes — forwarded attachments, the command catalog, and the four
+   * session-scoped writers (goals, jobs, Team, working directory). Each is
+   * advertised only when the service exists: claiming one this Host cannot serve
+   * turns a missing plugin into a failure the user meets *after* committing to an
+   * action, while a client that can read the capability keeps its local
+   * behaviour instead.
+   *
+   * `file.references` is advertised from this build's route table rather than
+   * probed: whether a profile mounts `dsh-file-reference` is a property of the
+   * profile, and asking per query would cost a round trip on every keystroke. A
+   * host without a provider therefore looks exactly like a host whose project is
+   * empty — the accepted cost of not probing (see the design document's
+   * tradeoffs). A client that sees a failure falls back to its own list and logs
+   * the host, so a wrong answer stays visible rather than silent.
+   *
+   * The rest are separated for a smaller reason: an agent that lacks one
+   * degrades to a local behaviour or refuses the action, never silently drops
+   * it. That is why the archive set is advertised beside `GET /sessions` (a
+   * mirror that cannot tell an archived Session from a deleted one sends a
+   * prompt the host rejects with nothing the user can act on), and why
+   * `session.rename` and the three workspace registration verbs stand alone.
+   */
   hostInfo(hostId: string): HostInfo {
     return {
       hostId,
@@ -456,9 +503,6 @@ export class RemoteAgentService {
         'host.info',
         'workspace.list',
         'workspace.create',
-        // Registering, renaming and removing a registration are three separate
-        // acts on the same surface. A client that could only list and create
-        // would silently lose a rename, so each is advertised on its own.
         'workspace.rename',
         'workspace.delete',
         'session.list',
@@ -469,13 +513,7 @@ export class RemoteAgentService {
         'session.cancel',
         'session.archive',
         'session.unarchive',
-        // The archive set beside `GET /sessions`. Without it a mirror cannot tell
-        // an archived Session from a deleted one, so its next prompt would be
-        // rejected by the host with nothing the user could act on.
         'session.archive-list',
-        // Renaming is advertised on its own rather than paired with anything,
-        // because an agent without it degrades to the pre-fix behaviour — the
-        // local projection keeps the title — instead of refusing the action.
         'session.rename',
         'approval.follow',
         'approval.answer',
@@ -488,44 +526,22 @@ export class RemoteAgentService {
         'file.bytes',
         'file.watch',
         'file.search',
-        // Advertised from this build's route table rather than from a probe of
-        // the composition: whether a profile mounts `dsh-file-reference` is a
-        // property of the profile, and asking per query would cost a round trip
-        // on every keystroke. A host without a provider therefore looks exactly
-        // like a host whose project is empty — the accepted cost of not probing
-        // (see the design document's tradeoffs). A client that sees a failure
-        // falls back to its own list and logs the host, so the wrong answer stays
-        // visible rather than silent.
         'file.references',
         'directory.list',
         'git.exec',
         'workspace.changes',
         'llm.catalog',
         'terminal',
-        // Both attachment capabilities describe services this Host may not
-        // compose. Advertising one it cannot serve would turn a missing plugin
-        // into a mid-prompt failure instead of a capability the client can read
-        // before sending anything.
         ...this.#fileUploadsService() === undefined ? [] : ['session.file-attachment' as const],
         ...this.#attachmentStore() === undefined ? [] : ['attachment.read' as const],
-        // Same rule one level up: a profile that composes no command registry
-        // has no catalog to answer from, so it must not claim one. Execution is
-        // advertised separately because a client can use a menu whose commands
-        // it cannot run, while a forwarded line it cannot run is a dead end.
+        // Execution is advertised separately from the catalog because a client
+        // can use a menu whose commands it cannot run; a forwarded line it cannot
+        // run is a dead end.
         ...this.catalog.available ? ['session.catalog' as const] : [],
         ...this.catalog.available ? ['session.command' as const] : [],
-        // Session-scoped state whose writer must be the process that owns the
-        // Agent. Each is advertised only when this profile composes the
-        // service: claiming one it cannot serve would turn a missing plugin into
-        // a forwarded call that fails after the user committed to it. A profile
-        // that mounts no goal service has nothing to forward to, and the client
-        // keeps its local behaviour instead.
         ...this.#goalsService() === undefined ? [] : ['session.goals' as const],
         ...this.#jobController() === undefined ? [] : ['session.jobs' as const],
         ...this.#teamService() === undefined ? [] : ['session.team' as const],
-        // A directory change is a `working-directory/change` append owned by
-        // this process; a host without the service cannot serve it, so it must
-        // not claim the route and let the client forward into a failure.
         ...this.#workingDirectoryService() === undefined ? [] : ['session.working-directory' as const],
       ],
       workspaceCount: this.ctx.workspaceRegistry.list().length,
@@ -558,6 +574,10 @@ export class RemoteAgentService {
       return []
     }
   }
+
+  // --------------------------------------------------------------------------
+  // Workspaces and Sessions
+  // --------------------------------------------------------------------------
 
   /** Project the workspace registry. */
   listWorkspaces(): ListWorkspacesResult {
@@ -826,6 +846,10 @@ export class RemoteAgentService {
     return { accepted: true }
   }
 
+  // --------------------------------------------------------------------------
+  // Prompts and forwarded attachments
+  // --------------------------------------------------------------------------
+
   /**
    * Send a prompt to one remote session.
    *
@@ -1006,6 +1030,14 @@ export class RemoteAgentService {
       })
     }
   }
+
+  // --------------------------------------------------------------------------
+  // Approvals and questions
+  //
+  // Both are one-shot events with a pending record that a reconnecting bridge
+  // replays; the difference is that an approval is answered by outcome, while a
+  // question expires and leaves a tombstone. See `QuestionExpiry`.
+  // --------------------------------------------------------------------------
 
   /** Pending approval questions, replayed when a follower connects. */
   approvalRequests(): RemoteApprovalRequest[] {
@@ -1233,16 +1265,18 @@ export class RemoteAgentService {
         settled = true
         if (timer !== undefined) clearTimeout(timer)
         request.signal?.removeEventListener('abort', onAbort)
-        // `keep` marks an expiry: the foreground wait is gone but the question
-        // is still answerable, so the record must survive to carry a late reply.
+        // `keep` is only ever set on the expiry paths. It leaves the record for
+        // `#recordQuestionExpiry` below, which deletes it and publishes the
+        // tombstone in one step, so a reader never sees neither a pending
+        // question nor a reason.
         if (!keep) this.#pendingQuestions.delete(id)
         resolve(value)
       }
       const onAbort = (): void => {
-        // Two very different events abort this signal. DSH's own timed wait
-        // closes with an `ASK_TIMED_OUT` reason and leaves the call answerable
-        // as a late reply; a cancelled turn carries any other reason. Treating
-        // them alike is what deleted the record an answer would have needed.
+        // Two very different events abort this signal. DSH's own timed wait closes
+        // with an `ASK_TIMED_OUT` reason and keeps the call answerable as a late
+        // reply, so it is marked as an expiry; a cancelled turn carries any other
+        // reason and withdraws the question.
         const reason = request.signal?.reason as { code?: unknown } | undefined
         if (reason?.code === 'ASK_TIMED_OUT') {
           timedOut = true
@@ -1266,8 +1300,12 @@ export class RemoteAgentService {
           }, timeout)
         : undefined
       timer?.unref?.()
+      // A request can arrive on a signal that already aborted — a turn cancelled
+      // between the handler being chosen and the bridge seeing it. Run the same
+      // classification the listener would instead of assuming a withdrawal: an
+      // `ASK_TIMED_OUT` reason still owes DSH its late-reply code.
       if (request.signal?.aborted === true) {
-        finish({ kind: 'cancelled' })
+        onAbort()
         return
       }
       request.signal?.addEventListener('abort', onAbort, { once: true })
@@ -1278,16 +1316,12 @@ export class RemoteAgentService {
       })
       this.#questionEvents.emit('request', projected)
     })
-    // A timed question that expired is *not* a decision. `askTimed` has already
-    // returned `{ pending: true }` to the model and the turn moved on, but the
-    // question stays answerable in the projection as `continued` — so the record
-    // must survive here too, and a late answer must take the steer path rather
-    // than resolve a waterfall nobody is awaiting any more.
+    // An expiry is not a decision, and the record cannot stay: a submission would
+    // land on a waterfall nobody awaits, because DSH's late-reply path needs the
+    // live Agent that asked. What survives is a tombstone, so a bridge that
+    // reconnects after this moment closes its card instead of offering an answer
+    // that can never be delivered.
     if (timedOut) {
-      // Drop the record — keeping it would let a submission arrive at a channel
-      // that cannot deliver, since DSH's late-reply path needs the live Agent that
-      // asked — but leave a tombstone so a bridge that reconnects after this
-      // moment still closes its card.
       const reason = 'the question window closed before it was answered'
       this.#recordQuestionExpiry(id, reason)
       // A timed wait keeps DSH's own code: `ASK_TIMED_OUT` is what tells DSH the
@@ -1312,6 +1346,10 @@ export class RemoteAgentService {
     this.ctx.sessionController.cancel({ sessionId: sessionId as SessionId })
     return { accepted: true }
   }
+
+  // --------------------------------------------------------------------------
+  // Goals, Team mode and jobs
+  // --------------------------------------------------------------------------
 
   /**
    * Perform one goal operation on this host's own goal service.
@@ -1495,6 +1533,10 @@ export class RemoteAgentService {
     }
     return { id: ref.id, revision: ref.revision }
   }
+  // --------------------------------------------------------------------------
+  // Snapshots and event streams
+  // --------------------------------------------------------------------------
+
   /** Read the newest page of one session's event log. */
   async snapshotSession(hostId: string, sessionId: string, limit?: number): Promise<SessionSnapshot> {
     const bounded = Math.min(
@@ -1691,6 +1733,10 @@ export class RemoteAgentService {
       return { path: '/' }
     }
   }
+
+  // --------------------------------------------------------------------------
+  // Model catalog
+  // --------------------------------------------------------------------------
 
   /**
    * Describe the model catalog this host can actually route to.
@@ -2109,14 +2155,6 @@ function toAnswerItem(answer: RemoteQuestionAnswerItem): AskUserQuestionAnswerIt
   }
 }
 
-/**
- * Reject an answer batch that does not name each question exactly once.
- *
- * The owner of the asked questions is the only side that can check this: the
- * gateway validated the shape from the type, not the batch's correspondence to
- * this call. Delivering a partial batch would have the model treat an unanswered
- * question as answered-by-omission.
- */
 /**
  * Build a failure the user-questions seam recognises without importing it.
  *

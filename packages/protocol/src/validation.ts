@@ -376,6 +376,9 @@ export function isRemoteFileStat(value: unknown): value is RemoteFileStat {
 /** Guard for one remote text page. */
 export function isRemoteFileText(value: unknown): value is RemoteFileText {
   if (!isRemoteFileStat(value)) return false
+  // The entry fields are already proved; the page fields are read through a
+  // record view because a guard cannot widen an interface it does not name. This
+  // is not a bypass of validation.
   const record = value as unknown as Record<string, unknown>
   return typeof record.offset === 'number'
     && typeof record.lines === 'number'
@@ -386,6 +389,8 @@ export function isRemoteFileText(value: unknown): value is RemoteFileText {
 /** Guard for one remote byte page. */
 export function isRemoteFileBytes(value: unknown): value is RemoteFileBytes {
   if (!isRemoteFileStat(value)) return false
+  // Same two-step read as {@link isRemoteFileText}: the stat fields are proved,
+  // the page fields need the record view.
   const record = value as unknown as Record<string, unknown>
   return typeof record.offset === 'number'
     && isString(record.data)

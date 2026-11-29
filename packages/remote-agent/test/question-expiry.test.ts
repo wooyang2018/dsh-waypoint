@@ -123,6 +123,22 @@ describe('question expiry', () => {
     assert.equal(service.questionExpiries().length, 1, 'a timed expiry is replayable too')
   })
 
+  it('classifies a signal that aborted before the bridge claimed the request', async () => {
+    const { service, ask } = await host()
+    service.attachQuestionStream()
+    // `askTimed` can abort between choosing this handler and the bridge running.
+    // The reason still says the call is answerable as a late reply, so the reply
+    // code must not be flattened into a withdrawal on that path.
+    const controller = new AbortController()
+    controller.abort(Object.assign(new Error('timed out'), { code: 'ASK_TIMED_OUT' }))
+    const pending = ask({ ...asked, wait: { callId: 'call-2' }, signal: controller.signal },
+      async () => ({ answers: [] }))
+
+    await assert.rejects(() => pending, (error: { code?: string }) => error.code === 'ASK_TIMED_OUT')
+    assert.deepEqual(service.questionRequests(), [], 'the record must not stay pending')
+    assert.equal(service.questionExpiries().length, 1, 'and the expiry must be replayable')
+  })
+
   it('leaves no tombstone for a question that was answered', async () => {
     const { service, ask } = await host()
     service.attachQuestionStream()

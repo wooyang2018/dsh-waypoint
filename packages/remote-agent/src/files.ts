@@ -32,6 +32,14 @@ const MAX_ENTRIES = 2_000
 const MAX_DIRECTORY_ENTRIES = 500
 const WATCH_INTERVAL_MS = 2_000
 
+/**
+ * Expand a leading `~` against the *user's* home directory.
+ *
+ * Only `listDirectories` uses this: the path arrives from the workspace-creation
+ * browser, so it means what a person means by `~`. DSH's own paths are anchored
+ * at `DSH_HOME` instead — `config.ts`'s `resolveUserPath` is that function, and
+ * the two must not be swapped.
+ */
 function expand(path: string): string {
   if (path === '~') return homedir()
   if (path.startsWith('~/')) return resolve(homedir(), path.slice(2))
@@ -99,7 +107,14 @@ async function fileStat(path: string): Promise<RemoteFileStat> {
   }
 }
 
-/** Stat one regular file. */
+/**
+ * Stat one path, whatever it is — a directory included.
+ *
+ * The HTTP `file-stat` route answers with this, because the callers that only
+ * want metadata (the file tree, `workingDirectory.ensure`) legitimately ask about
+ * a directory. The reads go through {@link statRegular} instead, which is where
+ * the refusal for a non-file lives.
+ */
 export async function statFile(path: string): Promise<RemoteFileStat> {
   return fileStat(path)
 }
@@ -161,6 +176,10 @@ export async function readText(path: string, offsetInput?: number, limitInput?: 
       lines.push(line)
       pageBytes += Buffer.byteLength(line) + 1
       if (lines.length >= limit) {
+        // The size budget above answers "this page is full" by itself. Here the
+        // *line* budget is what stopped the loop, and that cannot tell "the page
+        // is exactly the whole file" from "more lines follow" — so peek once. The
+        // answer is the page's `eof`.
         const more = await iterator.next()
         sawMore = more.done !== true
         break
