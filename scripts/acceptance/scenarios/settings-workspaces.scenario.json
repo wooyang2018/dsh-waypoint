@@ -102,7 +102,7 @@
     },
     {
       "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["恢复本地镜像", "Restore local mirror"] },
+      "args": { "role": "menuitem", "name": ["恢复镜像", "Restore mirror"] },
       "expect": { "clicked": true }
     },
     {
