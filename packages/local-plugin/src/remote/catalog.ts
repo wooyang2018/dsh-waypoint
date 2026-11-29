@@ -102,6 +102,39 @@ interface CacheEntry<T> {
   readonly expires: number
 }
 
+/**
+ * Read one catalog entry through its TTL cache and in-flight table.
+ *
+ * The commands and skills readers were two copies of the same four steps: answer
+ * from a settled entry younger than the TTL, otherwise let one flight fetch for every
+ * joiner, re-check inside the flight (a joiner can arrive after some other flight
+ * settled), and store the result with a fresh TTL.
+ *
+ * `onFetched` runs after the store, because the command path announces a change from
+ * it and a listener that reads the cache must not see the previous entry.
+ *
+ * @param options - the entry's cache and flights, its key, and how to fetch it.
+ * @returns the cached value, freshly fetched or shared with a joiner.
+ */
+async function readThroughCatalogCache<T>(options: {
+  readonly cache: Map<string, CacheEntry<T>>
+  readonly flights: Map<string, Promise<T>>
+  readonly key: string
+  readonly fetch: () => Promise<T>
+  readonly onFetched?: (value: T) => void
+}): Promise<T> {
+  const cached = options.cache.get(options.key)
+  if (cached !== undefined && cached.expires > Date.now()) return cached.value
+  return await singleFlight(options.flights, options.key, async () => {
+    const fresh = options.cache.get(options.key)
+    if (fresh !== undefined && fresh.expires > Date.now()) return fresh.value
+    const fetched = await options.fetch()
+    options.cache.set(options.key, { value: fetched, expires: Date.now() + CATALOG_TTL_MS })
+    options.onFetched?.(fetched)
+    return fetched
+  })
+}
+
 /** One resolved mirror address, reduced to what the remote call needs. */
 interface CatalogAddress {
   readonly hostId: string
@@ -203,32 +236,28 @@ export function installRemoteCatalog(
           : addressOf(sessionId, 'session.catalog')
         if (address === undefined || sessionId === undefined) return originalList(agent)
         const key = cacheKey(address)
-        const cached = catalogCache.get(key)
-        // The cache holds `commandCatalog`'s whole result; `list`'s contract is the
-        // command array, so the fast path has to unwrap it exactly like the cold
-        // path below. Returning `cached.value` handed a menu that had already been
-        // refreshed a `{ commands }` envelope five seconds after an array.
-        if (cached !== undefined && cached.expires > Date.now()) return cached.value.commands
         try {
-          const result = await singleFlight(commandFlights, key, async () => {
-            // A joiner may arrive after some other flight settled this entry.
-            const fresh = catalogCache.get(key)
-            if (fresh !== undefined && fresh.expires > Date.now()) return fresh.value
-            const fetched = await agentFor(address.hostId, 'session.catalog').commandCatalog(requestFor(address))
-            catalogCache.set(key, { value: fetched, expires: Date.now() + CATALOG_TTL_MS })
+          // The cache holds `commandCatalog`'s whole result while `list` promises the
+          // command array, so both the hit and the fetch are unwrapped here.
+          const result = await readThroughCatalogCache({
+            cache: catalogCache,
+            flights: commandFlights,
+            key,
+            fetch: () => agentFor(address.hostId, 'session.catalog').commandCatalog(requestFor(address)),
             // The client caches a Session's catalog and invalidates it on
             // `commands/change`, `agent-preset/selected`, and `connection/reset` —
             // none of which a remote plugin install produces. Announcing a change
             // ourselves is what makes a menu opened after that install show the new
-            // entries without a page reload. Only a genuine difference is
-            // announced: emitting on every refresh would re-render the menu while
-            // the user is reading it.
-            const signature = descriptorSignature(fetched.commands)
-            if (lastSignature.get(key) !== undefined && lastSignature.get(key) !== signature) {
-              emitCommandsChange(ctx)
-            }
-            lastSignature.set(key, signature)
-            return fetched
+            // entries without a page reload. Only a genuine difference is announced:
+            // emitting on every refresh would re-render the menu while the user is
+            // reading it.
+            onFetched: fetched => {
+              const signature = descriptorSignature(fetched.commands)
+              if (lastSignature.get(key) !== undefined && lastSignature.get(key) !== signature) {
+                emitCommandsChange(ctx)
+              }
+              lastSignature.set(key, signature)
+            },
           })
           return result.commands
         } catch (error) {
@@ -350,18 +379,13 @@ export function installRemoteCatalog(
           ? undefined
           : addressOf(sessionId, 'session.catalog')
         if (address === undefined) return originalSkillList(request, signal)
-        const key = cacheKey(address)
-        const cached = skillCache.get(key)
-        if (cached !== undefined && cached.expires > Date.now()) return cached.value
         try {
-          const result = await singleFlight(skillFlights, key, async () => {
-            const fresh = skillCache.get(key)
-            if (fresh !== undefined && fresh.expires > Date.now()) return fresh.value
-            const fetched = await agentFor(address.hostId, 'session.catalog').skillCatalog(requestFor(address), signal)
-            skillCache.set(key, { value: fetched, expires: Date.now() + CATALOG_TTL_MS })
-            return fetched
+          return await readThroughCatalogCache({
+            cache: skillCache,
+            flights: skillFlights,
+            key: cacheKey(address),
+            fetch: () => agentFor(address.hostId, 'session.catalog').skillCatalog(requestFor(address), signal),
           })
-          return result
         } catch (error) {
           // Same reasoning as the command catalog above: a host that lacks
           // `session.catalog` never reaches this block, so a failure here is a
