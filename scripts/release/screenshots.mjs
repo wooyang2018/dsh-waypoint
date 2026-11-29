@@ -24,6 +24,7 @@ import { assertDiscoveryConfig, startHost } from '../acceptance/drivers/host.mjs
 import { readAgentState, sshRun } from '../acceptance/env.mjs'
 import { redact } from '../acceptance/redact.mjs'
 import { repoRoot } from '../lib/paths.mjs'
+import { parseTarballPath } from '../lib/tarball-path.mjs'
 
 const OUT = join(repoRoot, 'packages', 'local-plugin', 'screenshots')
 
@@ -135,13 +136,13 @@ function parseTarget(argv) {
 
 const target = parseTarget(process.argv.slice(2))
 
-// Pack the build under test, and take the path the packer prints on its last
-// stdout line — the same contract `install-local.mjs` and the CI artifact rely on.
+// Pack the build under test, and read the path the packer prints — the contract
+// every caller shares through `scripts/lib/tarball-path.mjs`.
 const packerOutput = execFileSync(process.execPath, [join(repoRoot, 'scripts', 'release', 'release-plugin.mjs')], {
   cwd: repoRoot,
   encoding: 'utf8',
 })
-const tarball = packerOutput.trim().split('\n').at(-1) ?? ''
+const tarball = parseTarballPath(packerOutput) ?? ''
 if (!existsSync(tarball)) {
   process.stderr.write(`screenshots: the plugin tarball was not produced (got ${JSON.stringify(tarball)})\n`)
   process.exit(1)

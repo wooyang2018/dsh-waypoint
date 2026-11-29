@@ -30,6 +30,7 @@ import { join } from 'node:path'
 import { findPersistedEnv } from '../lib/env-store.mjs'
 import { npmInvocation, pnpmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
+import { tarballName } from '../lib/tarball-path.mjs'
 
 const dryRun = process.argv.includes('--dry-run')
 const npm = npmInvocation()
@@ -300,7 +301,9 @@ if (!publishOnly) {
 
 // Resolve the tarballs either way: with `--publish-only` they are the ones the
 // previous run left, and a missing file is a louder error than a silent repack.
-const pluginTarball = join(pluginDir, `dsh-waypoint-${plugin.version}.tgz`)
+// The name comes from the same helper `release-plugin.mjs` packs under, so the
+// two cannot disagree about a development build's template.
+const pluginTarball = join(pluginDir, tarballName(plugin.version))
 if (!existsSync(pluginTarball)) {
   throw new Error(`no plugin tarball at ${pluginTarball}; run without --publish-only first`)
 }

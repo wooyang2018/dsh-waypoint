@@ -25,6 +25,7 @@ import { join, resolve } from 'node:path'
 import { stageDevTarball } from '../lib/dev-install.mjs'
 import { pnpmInvocation } from '../lib/package-manager.mjs'
 import { repoRoot } from '../lib/paths.mjs'
+import { parseTarballPath } from '../lib/tarball-path.mjs'
 
 /** How long to wait for the host to print its URL. */
 const START_TIMEOUT_MS = 60_000
@@ -151,8 +152,8 @@ const tarball = (() => {
       [join(repoRoot, 'scripts', 'release', 'release-plugin.mjs'), '--out', scratch],
       { cwd: repoRoot, encoding: 'utf8' },
     )
-    const printed = (packed.stdout ?? '').trim().split('\n').at(-1) ?? ''
-    if (printed === '' || !existsSync(printed)) {
+    const printed = parseTarballPath(packed.stdout ?? '')
+    if (printed === undefined || !existsSync(printed)) {
       throw new Error(`the plugin tarball was not produced (got ${JSON.stringify(printed)})`)
     }
     return stageDevTarball({ source: printed, dshHome: testHome, profile })

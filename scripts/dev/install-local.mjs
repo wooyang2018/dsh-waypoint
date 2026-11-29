@@ -60,6 +60,7 @@ import {
 } from '../lib/dev-install.mjs'
 import { pnpmInvocation } from '../lib/package-manager.mjs'
 import { repoRoot } from '../lib/paths.mjs'
+import { parseTarballPath } from '../lib/tarball-path.mjs'
 
 const DESKTOP_PROFILE = 'desktop'
 
@@ -124,19 +125,20 @@ function pnpm(args) {
 /**
  * The tarball the packer just wrote into `directory`.
  *
- * `release-plugin.mjs` prints its path on stdout, and this is that documented
- * contract. The directory scan is a fallback rather than the primary source: a
- * packer that printed nothing but wrote a file should still leave a usable
- * result, and the packer prunes older development builds, so the newest match is
- * the one this run produced.
+ * `release-plugin.mjs` prints its path on stdout, and `parseTarballPath` is that
+ * documented contract — shared with the other callers so a change in the output
+ * format cannot break this one silently. The directory scan is a fallback rather
+ * than the primary source: a packer that printed nothing but wrote a file should
+ * still leave a usable result, and the packer prunes older development builds, so
+ * the newest match is the one this run produced.
  *
  * @param {string} printed Whatever the packer wrote to stdout.
  * @param {string} directory The `--out` directory the packer was given.
  * @returns {string} Absolute path of an existing tarball.
  */
 function findPackedTarball(printed, directory) {
-  const candidate = printed.trim()
-  if (candidate !== '' && existsSync(candidate)) return candidate
+  const candidate = parseTarballPath(printed)
+  if (candidate !== undefined && existsSync(candidate)) return candidate
   const matches = readdirSync(directory)
     .filter(name => /^dsh-waypoint-.*\.tgz$/u.test(name))
     .map(name => join(directory, name))

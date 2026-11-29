@@ -22,6 +22,7 @@ import { join } from 'node:path'
 import { developmentVersion } from '../lib/dev-version.mjs'
 import { packOutputDirectory, packTarball } from '../lib/npm-pack.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
+import { printTarballPath, tarballName } from '../lib/tarball-path.mjs'
 
 const pluginDir = join(repoRoot, 'packages', 'local-plugin')
 const manifest = readManifest(pluginDir)
@@ -37,7 +38,7 @@ const outDir = (() => {
     process.exit(1)
   }
 })()
-const target = join(outDir, `dsh-waypoint-${version}.tgz`)
+const target = join(outDir, tarballName(version))
 
 /**
  * Drop development tarballs older than the one about to be written.
@@ -91,11 +92,11 @@ try {
   writeFileSync(join(staging, 'package.json'), `${JSON.stringify(published, null, 2)}\n`)
 
   copyFileSync(packTarball({ cwd: staging, destination: staging }), target)
-  pruneDevelopmentBuilds(outDir, `dsh-waypoint-${version}.tgz`)
+  pruneDevelopmentBuilds(outDir, tarballName(version))
   // stdout carries the tarball path alone: callers consume it as
   // `TARBALL="$(node scripts/release/release-plugin.mjs)"`. Progress goes to stderr.
   if (!release) process.stderr.write(`release-plugin: dev version ${version}\n`)
-  process.stdout.write(`${target}\n`)
+  printTarballPath(target)
 } finally {
   rmSync(staging, { recursive: true, force: true })
 }
