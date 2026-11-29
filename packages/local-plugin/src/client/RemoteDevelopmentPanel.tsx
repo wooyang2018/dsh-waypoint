@@ -196,6 +196,69 @@ function detailLabel(t: Translate, detail: HostDetail): string {
 }
 
 /**
+ * The credential fact for one host's summary row.
+ *
+ * Reads the *runtime* flags (`modelProxy` / `modelDirect`), not `modelSource`: the
+ * summary says what the running host is doing, while the segmented control below
+ * says what was chosen. A source the host has not restarted into yet is exactly the
+ * pair those two must not conflate.
+ *
+ * @param connected - whether the host has a tunnel; an idle host has resolved no
+ *   credential path yet, so the fact is not shown for one.
+ * @returns the sentence, or `null` when there is nothing to say.
+ */
+function credentialFact(t: Translate, host: HostView, connected: boolean): string | null {
+  if (!connected && !host.modelProxy && !host.modelDirect) return null
+  if (host.modelProxy) return t('settings.localProxy')
+  if (host.modelDirect) return t('settings.direct')
+  return t('settings.remoteDefault')
+}
+
+/**
+ * The facts one host's summary row shows, in reading order.
+ *
+ * The dot already says connected or not, so that is not repeated in words; a
+ * transitional phase *is*, because the dot cannot show what is happening and
+ * "installing" explains why the row looks stuck.
+ */
+function hostSummaryFacts(t: Translate, host: HostView): readonly string[] {
+  const connected = host.phase === 'connected'
+  const transitional = !connected && host.phase !== 'idle' && host.phase !== 'disconnected'
+  return [
+    transitional ? phaseLabel(t, host.phase) : null,
+    host.workspaceCount != null ? `${host.workspaceCount} ${t('settings.workspaces')}` : null,
+    host.hostInfo?.agentVersion != null ? `Agent ${host.hostInfo.agentVersion}` : null,
+    credentialFact(t, host, connected),
+  ].filter((item): item is string => item !== null)
+}
+
+/**
+ * What the workspace area says when it has no rows to show.
+ *
+ * Four conditions decide it, and they are not interchangeable: a host that is not
+ * connected was never asked, a connected host whose listing failed is a failure, an
+ * absent list is still being read, and an empty list is an answer. The nested
+ * ternary this replaces put the list itself in the else-arm of a four-level chain.
+ *
+ * @returns the sentence, or `null` when the list should render instead.
+ */
+function workspaceNotice(
+  t: Translate,
+  host: HostView,
+  workspaces: Record<string, HostWorkspace[] | undefined>,
+  failures: Record<string, boolean | undefined>,
+): string | null {
+  if (host.phase !== 'connected') return t('settings.workspacesNeedConnection')
+  // The listing failed while the host is connected: this is not "not connected",
+  // which is why that key stays reserved for the host phase itself.
+  if (failures[host.id] === true) return t('settings.workspacesUnavailable')
+  const rows = workspaces[host.id]
+  if (rows === undefined) return t('settings.readingWorkspaces')
+  if (rows.length === 0) return t('settings.noWorkspaces')
+  return null
+}
+
+/**
  * Fill `{name}` placeholders in a panel-local message.
  *
  * Deliberately not `formatUiText`: that one takes a `UiText` key, which is the
@@ -367,6 +430,17 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     setState(await api.state())
   }
 
+  /**
+   * Run one action with the panel's single busy slot.
+   *
+   * `busy` does two jobs and they are deliberately the same string: a non-null key
+   * disables every mutating control, so two actions cannot race the host, and the
+   * key itself decides which icon spins. A separate boolean would say the first half
+   * and lose the second; two fields would let them disagree.
+   *
+   * @param key - stable action id, e.g. `connect:<hostId>`.
+   * @param task - the request; its failure is already recorded on the host row.
+   */
   async function run(key: string, task: () => Promise<void>): Promise<void> {
     setBusy(key)
     try {
@@ -832,6 +906,8 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
           {hosts.map(host => {
             const expanded = expandedHost === host.id
             const connected = host.phase === 'connected'
+            const facts = hostSummaryFacts(t, host)
+            const notice = workspaceNotice(t, host, workspaces, workspaceFailures)
             return (
               <article key={host.id} className={expanded ? 'dshwp-host dshwp-host-open' : 'dshwp-host'}>
                 {/* One summary row per machine: status, name, endpoint, menu.
@@ -858,37 +934,11 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                         <code className="dshwp-endpoint">{host.sshTarget}</code>
                       )}
                     </div>
-                    {(() => {
-                      // The dot already says connected or not, so repeating it
-                      // in words is noise. A transitional phase is worth
-                      // spelling out: the dot cannot show what is happening,
-                      // and "installing" explains why the row looks stuck.
-                      const transitional = !connected
-                        && host.phase !== 'idle'
-                        && host.phase !== 'disconnected'
-                      const facts = [
-                        transitional ? phaseLabel(t, host.phase) : null,
-                        host.workspaceCount != null
-                          ? `${host.workspaceCount} ${t('settings.workspaces')}`
-                          : null,
-                        host.hostInfo?.agentVersion != null
-                          ? `Agent ${host.hostInfo.agentVersion}`
-                          : null,
-                        // Only meaningful once the host is connected: an idle
-                        // host has no resolved credential path yet.
-                        connected || host.modelProxy || host.modelDirect
-                          ? host.modelProxy
-                            ? t('settings.localProxy')
-                            : host.modelDirect ? t('settings.direct') : t('settings.remoteDefault')
-                          : null,
-                      ].filter((item): item is string => item !== null)
-                      if (facts.length === 0) return null
-                      return (
-                        <div className="dshwp-host-sub">
-                          {facts.map(fact => <span key={fact}>{fact}</span>)}
-                        </div>
-                      )
-                    })()}
+                    {facts.length > 0 && (
+                      <div className="dshwp-host-sub">
+                        {facts.map(fact => <span key={fact}>{fact}</span>)}
+                      </div>
+                    )}
                   </div>
                   <div className="dshwp-host-tail">
                     {/* The two actions you reach for most sit on the row itself,
@@ -1195,21 +1245,9 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                             {busy === `workspace:${host.id}` ? t('settings.addingWorkspace') : t('settings.addWorkspace')}
                           </button>
                         </div>
-                        {host.phase !== 'connected'
-                          // Nothing was asked of a host that is not connected, so
-                          // "reading…" would describe a request that does not
-                          // exist. Name what has to happen instead.
-                          ? <p className="dshwp-empty">{t('settings.workspacesNeedConnection')}</p>
-                          : workspaceFailures[host.id] === true
-                            // The listing failed while the host is connected, so
-                            // this is not "host not connected": that key stays
-                            // reserved for the host phase itself.
-                            ? <p className="dshwp-empty">{t('settings.workspacesUnavailable')}</p>
-                            : workspaces[host.id] === undefined
-                              ? <p className="dshwp-empty">{t('settings.readingWorkspaces')}</p>
-                              : workspaces[host.id]?.length === 0
-                                ? <p className="dshwp-empty">{t('settings.noWorkspaces')}</p>
-                                : (
+                        {notice !== null
+                          ? <p className="dshwp-empty">{notice}</p>
+                          : (
                               <ul className="dshwp-workspace-list">
                                   {workspaces[host.id]?.map(workspace => {
                                     const editing = renaming?.hostId === host.id
