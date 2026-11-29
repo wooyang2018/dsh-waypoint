@@ -93,6 +93,8 @@ export const UI_TEXT_KEYS = [
   'error.nodeInstallFailed',
   'error.nodeVerifyFailed',
   'error.healthCheckFailed',
+  'error.dshVersionUnknown',
+  'error.dshRestartTimeout',
   'error.tunnelExited',
   'error.operationFailed',
   'error.unavailable',
@@ -111,26 +113,39 @@ export interface UiText {
   readonly params?: Readonly<Record<string, string | number>>
 }
 
+/**
+ * Generic copy per stable error code.
+ *
+ * One table, because two paths answer "what does this code say": the host marks a
+ * failure with `uiForErrorCode`, and the browser's `localizedError` falls back to
+ * it when the host sent no `ui`. The client used to keep its own subset, so codes
+ * the subset missed — `port/invalid`, `port/forward-failed`, `mirror/unsupported`
+ * — rendered as "operation failed" in the panel while the host could localize
+ * them.
+ */
+export const ERROR_CODE_KEYS = {
+  'request/invalid': 'error.requestInvalid',
+  'host/invalid': 'error.hostInvalid',
+  'host/duplicate': 'error.hostDuplicate',
+  'host/not-found': 'error.hostNotFound',
+  'host/not-connected': 'error.hostNotConnected',
+  'host/connect-failed': 'error.hostConnectFailed',
+  'ssh/probe-failed': 'error.sshProbeFailed',
+  'ssh/tunnel-failed': 'error.sshTunnelFailed',
+  'agent/unavailable': 'error.agentUnavailable',
+  'agent/error': 'error.agentError',
+  // The specific key is preferred by the throwing site; this is the fallback
+  // for a caller that only has the code, and it still says the operation is
+  // not available for a mirrored Session rather than "operation failed".
+  'mirror/unsupported': 'error.mirrorUnsupported',
+  'directory/unreadable': 'error.directoryUnreadable',
+  'port/invalid': 'error.portInvalid',
+  'port/forward-failed': 'error.portForwardFailed',
+  'internal': 'error.internal',
+} as const satisfies Record<string, UiTextKey>
+
 /** Map a local error code to its generic localized message. */
 export function uiForErrorCode(code: string): UiText {
-  switch (code) {
-    case 'request/invalid': return { key: 'error.requestInvalid' }
-    case 'host/invalid': return { key: 'error.hostInvalid' }
-    case 'host/duplicate': return { key: 'error.hostDuplicate' }
-    case 'host/not-found': return { key: 'error.hostNotFound' }
-    case 'host/not-connected': return { key: 'error.hostNotConnected' }
-    case 'host/connect-failed': return { key: 'error.hostConnectFailed' }
-    case 'ssh/probe-failed': return { key: 'error.sshProbeFailed' }
-    case 'ssh/tunnel-failed': return { key: 'error.sshTunnelFailed' }
-    case 'agent/unavailable': return { key: 'error.agentUnavailable' }
-    case 'agent/error': return { key: 'error.agentError' }
-    // The specific key is preferred by the throwing site; this is the fallback
-    // for a caller that only has the code, and it still says the operation is
-    // not available for a mirrored Session rather than "operation failed".
-    case 'mirror/unsupported': return { key: 'error.mirrorUnsupported' }
-    case 'directory/unreadable': return { key: 'error.directoryUnreadable' }
-    case 'port/invalid': return { key: 'error.portInvalid' }
-    case 'port/forward-failed': return { key: 'error.portForwardFailed' }
-    default: return { key: 'error.internal' }
-  }
+  const key = (ERROR_CODE_KEYS as Record<string, UiTextKey>)[code]
+  return { key: key ?? 'error.internal' }
 }

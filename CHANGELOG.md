@@ -66,6 +66,12 @@
 
 ### Fixed
 
+- **A failure the panel can name now says what failed.** The browser kept its own subset of the host's
+  error codes, so `port/invalid`, `port/forward-failed` and `mirror/unsupported` rendered as "operation
+  failed" even though the host could localize them. Both sides now read one table, and two errors that
+  reached the user as "the remote agent is unavailable" — a local DSH version that cannot be read, and a
+  restart that never became ready — carry their own copy.
+
 - **Archiving a Session on the host no longer turns into a prompt that appears to do nothing.** The
   remote keeps the log and drops the Session from the catalog, so the mirror stayed and looked healthy
   until the host's `ArchivedSessionGate` refused the next prompt with nothing actionable. Mirrors now

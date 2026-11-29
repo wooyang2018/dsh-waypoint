@@ -6,27 +6,17 @@
  * locale. The stable `ui` key, then the error code, then the caller fallback are
  * used in that order.
  *
+ * The code table lives in `messages.ts` (`ERROR_CODE_KEYS`), not here: the host
+ * marks a failure with the same table, and a client copy of a subset is how
+ * `port/invalid`, `port/forward-failed` and `mirror/unsupported` ended up
+ * rendering as "operation failed" while the host could localize them.
+ *
  * @module dsh-waypoint/client/errors
  */
 
-import type { UiText } from '../messages.ts'
+import { uiForErrorCode, type UiText } from '../messages.ts'
 import type { CopyKey, Translate } from './locale.ts'
 import { RemoteUiError } from './api.ts'
-
-const CODE_KEYS: Record<string, CopyKey> = {
-  'request/invalid': 'error.requestInvalid',
-  'host/invalid': 'error.hostInvalid',
-  'host/duplicate': 'error.hostDuplicate',
-  'host/not-found': 'error.hostNotFound',
-  'host/not-connected': 'error.hostNotConnected',
-  'host/connect-failed': 'error.hostConnectFailed',
-  'ssh/probe-failed': 'error.sshProbeFailed',
-  'ssh/tunnel-failed': 'error.sshTunnelFailed',
-  'agent/unavailable': 'error.agentUnavailable',
-  'agent/error': 'error.agentError',
-  'directory/unreadable': 'error.directoryUnreadable',
-  'internal': 'error.internal',
-}
 
 /** Render one stable UI message, replacing `{param}` placeholders. */
 export function formatUiText(t: Translate, text: UiText): string {
@@ -41,8 +31,11 @@ export function formatUiText(t: Translate, text: UiText): string {
 export function localizedError(t: Translate, failure: unknown, fallback: string): string {
   if (failure instanceof RemoteUiError) {
     if (failure.ui !== undefined) return formatUiText(t, failure.ui)
-    const key = CODE_KEYS[failure.code]
-    if (key !== undefined) return t(key)
+    // `uiForErrorCode` answers `error.internal` for a code it does not know,
+    // which is the one answer this function must not render: the caller's
+    // fallback names the operation that failed, while "internal" does not.
+    const text = uiForErrorCode(failure.code)
+    if (text.key !== 'error.internal') return formatUiText(t, text)
   }
   return fallback
 }

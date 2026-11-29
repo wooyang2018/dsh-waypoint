@@ -14,7 +14,7 @@
  * - plain remote forwarding — `workspaces` through `webUrl`, plus
  *   `publishPort`: require the client, call one route, translate a failure with
  *   `#remoteFailure` into the `LocalError` the panel renders;
- * - the model path — `#modelPathFor`, `#modelRoutesFor`, `#modelRoutesMatch`,
+ * - the model path — `#modelPathFor`, `#modelRoutesFor`, `#compareModelRoutes`,
  *   `#reconcileModelEnvironment` and `#ensureModelProxy`, which decide whether
  *   the remote still carries this profile's provider overlay and credential
  *   route.
@@ -543,7 +543,11 @@ export class RemoteHostsService {
     this.#requireRecord(id)
     const localVersion = this.#localDshVersion
     if (localVersion === undefined) {
-      throw new LocalError('agent/unavailable', '无法确定本地 DSH 版本，无法更新远端 DSH')
+      throw new LocalError(
+        'agent/unavailable',
+        'cannot determine the local DSH version, so the remote DSH cannot be updated',
+        { retryable: false, ui: { key: 'error.dshVersionUnknown' } },
+      )
     }
     if (this.#upgrades.has(id)) return this.view(id)
     this.#upgrades.add(id)
@@ -582,7 +586,7 @@ export class RemoteHostsService {
       // proxy that cannot start, and every later connect would fail too.
       const key = await this.#resolveModelKey?.().catch(() => undefined)
       if (key === undefined || key.trim() === '') {
-        throw new LocalError('agent/unavailable', '本地模型代理需要本机配置 DEEPSEEK_API_KEY', {
+        throw new LocalError('agent/unavailable', 'the local model proxy needs DEEPSEEK_API_KEY configured on this machine', {
           ui: { key: 'error.modelKeyMissing' },
         })
       }
@@ -805,12 +809,13 @@ export class RemoteHostsService {
       }
       await new Promise(resolve => setTimeout(resolve, 1_000))
     }
-    const failure = new LocalError('agent/unavailable', '远端 DSH 重启后未能在 90 秒内就绪', {
+    const failure = new LocalError('agent/unavailable', 'the remote DSH did not become ready within 90 seconds of a restart', {
       details: {
         host: target.canonical,
         reason: lastError instanceof Error ? lastError.message : String(lastError ?? 'state file not ready'),
       },
       retryable: true,
+      ui: { key: 'error.dshRestartTimeout' },
     })
     throw this.#markError(id, failure, 'agent/unavailable')
   }
@@ -1697,7 +1702,7 @@ export class RemoteHostsService {
       const failure = stage === 'health'
         ? this.#markError(id, new LocalError(
           'host/connect-failed',
-          `远端 agent 健康检查失败：${error instanceof Error ? error.message : String(error)}`,
+          `remote agent health check failed: ${error instanceof Error ? error.message : String(error)}`,
           { cause: error, ui: { key: 'error.healthCheckFailed' } },
         ), 'host/connect-failed')
         : this.#markError(id, error, 'host/connect-failed')
@@ -1783,8 +1788,8 @@ export class RemoteHostsService {
     // provider list does not is exactly the state a refused or ignored
     // `--patch` leaves behind. An empty or absent report means "not reported",
     // which the older-agent case produces, so it never forces a reinstall.
-    const routesMatch = await this.#modelRoutesMatch(id, health.modelRouteIds)
-    if (envMatches && routesMatch) {
+    const routes = await this.#compareModelRoutes(id, health.modelRouteIds)
+    if (envMatches && routes !== 'mismatch') {
       this.#modelReconciled.delete(id)
       return false
     }
@@ -1823,30 +1828,35 @@ export class RemoteHostsService {
   }
 
   /**
-   * Whether the remote's reported provider routes match what was published.
+   * How the remote's reported provider routes compare with what was published.
    *
    * Both directions matter: a provider that vanished from the remote means the
    * overlay did not apply, and one that appeared without being published means
    * something else wrote that row. Either way the catalog a mirrored Session
    * reads is not the one this profile promised.
    *
-   * Absent and empty reports mean "this agent does not report routes" — the
-   * older-agent case — and never trigger a reinstall, so an agent that predates
-   * the field keeps working exactly as before.
+   * `unreported` is the older-agent case (no route list, or nothing published to
+   * compare against) and is not a difference to act on: the caller reinstalls only
+   * on `mismatch`, so an agent that predates the field keeps working exactly as
+   * before. It used to answer `true` for all three cases, which read as "they
+   * match" when the comparison had not happened.
    */
-  async #modelRoutesMatch(id: string, reported: readonly string[] | undefined): Promise<boolean> {
-    if (reported === undefined || reported.length === 0) return true
+  async #compareModelRoutes(
+    id: string,
+    reported: readonly string[] | undefined,
+  ): Promise<'match' | 'unreported' | 'mismatch'> {
+    if (reported === undefined || reported.length === 0) return 'unreported'
     const expected = await this.#modelRoutesFor(this.#requireRecord(id)).catch(() => undefined)
     if (expected === undefined) {
       // Nothing was published, so the remote should show no mirrored ids. Any
       // extra route is its own configured provider, which is none of our
       // business in this mode.
-      return true
+      return 'unreported'
     }
     const wanted = mirroredRouteIds(expected)
-    if (wanted.length === 0) return true
+    if (wanted.length === 0) return 'unreported'
     const actual = new Set(reported)
-    return wanted.every(id => actual.has(id))
+    return wanted.every(route => actual.has(route)) ? 'match' : 'mismatch'
   }
 
   /**
@@ -1868,7 +1878,7 @@ export class RemoteHostsService {
     if (source === 'proxy') {
       const proxy = await this.#ensureModelProxy()
       if (proxy === undefined) {
-        throw new LocalError('agent/unavailable', '本地模型代理不可用：请先在本机配置 DEEPSEEK_API_KEY', {
+        throw new LocalError('agent/unavailable', 'the local model proxy is unavailable; configure DEEPSEEK_API_KEY on this machine', {
           ui: { key: 'error.modelKeyMissing' },
         })
       }
@@ -2178,7 +2188,7 @@ export class RemoteHostsService {
       this.#clearHealth(id)
       this.#markError(id, new LocalError(
         'agent/unavailable',
-        `远端 agent 健康检查失败：${error instanceof Error ? error.message : String(error)}`,
+        `remote agent health check failed: ${error instanceof Error ? error.message : String(error)}`,
         { cause: error, ui: { key: 'error.healthCheckFailed' } },
       ), 'agent/unavailable')
       // Reconnecting cannot fix a rejected credential or a version mismatch: the
