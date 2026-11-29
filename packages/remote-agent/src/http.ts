@@ -27,7 +27,6 @@ import {
   parseProtocolHeader,
   type ApiFailure,
   type ApiSuccess,
-  type SessionStreamFrame,
 } from '@dsh-waypoint/protocol'
 import type { AgentRoute } from '@dsh-waypoint/protocol'
 import {
@@ -450,26 +449,22 @@ async function streamSession(
   const onClose = (): void => controller.abort()
   req.on('close', onClose)
 
-  res.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-store, no-transform',
-    connection: 'keep-alive',
-    'x-accel-buffering': 'no',
-  })
-  res.flushHeaders?.()
-  res.write('retry: 5000\n\n')
+  // The replayable log stream: its client owns reconnection, so it carries `retry:`
+  // and no cache, and it has no keepalive of its own — the stream itself is the
+  // heartbeat.
+  const sse = openSseStream(res, { cache: 'no-store', retry: true, keepalive: 'none' })
 
   try {
     for await (const frame of service.followSession(hostId, sessionId, cursor, controller.signal)) {
       if (res.writableEnded) break
-      writeStreamFrame(res, frame)
+      sse.write(frame.type, frame)
       if (frame.type === 'end') break
     }
-    res.end()
+    sse.close()
   } catch (error) {
     ctx.logger.warn('dsh-waypoint-agent: session stream %s failed: %s', sessionId, String(error))
     writeStreamEnd(res, 'error')
-    res.end()
+    sse.close()
   } finally {
     req.off('close', onClose)
     controller.abort()
@@ -487,24 +482,17 @@ async function streamAssistant(
   const controller = new AbortController()
   const onClose = (): void => controller.abort()
   req.on('close', onClose)
-  res.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-store, no-transform',
-    connection: 'keep-alive',
-    'x-accel-buffering': 'no',
-  })
-  res.flushHeaders?.()
-  res.write('retry: 5000\n\n')
+  const sse = openSseStream(res, { cache: 'no-store', retry: true, keepalive: 'none' })
   try {
     for await (const frame of service.followAssistantFrames(sessionId, controller.signal)) {
       if (res.writableEnded) break
-      res.write(`event: assistant\ndata: ${JSON.stringify(frame)}\n\n`)
+      sse.write('assistant', frame)
     }
-    res.end()
+    sse.close()
   } catch (error) {
     ctx.logger.warn('dsh-waypoint-agent: assistant stream %s failed: %s', sessionId, String(error))
     writeStreamEnd(res, 'error')
-    res.end()
+    sse.close()
   } finally {
     req.off('close', onClose)
     controller.abort()
@@ -535,10 +523,6 @@ function sendFailure(res: ServerResponse, error: RemoteProtocolError): void {
   res.end(JSON.stringify(body))
 }
 
-function writeStreamFrame(res: ServerResponse, frame: SessionStreamFrame): void {
-  res.write(`event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`)
-}
-
 function writeStreamEnd(res: ServerResponse, reason: 'error' | 'server-shutdown'): void {
   if (res.writableEnded) return
   try {
@@ -548,7 +532,64 @@ function writeStreamEnd(res: ServerResponse, reason: 'error' | 'server-shutdown'
   }
 }
 
-async function readJsonBody(req: IncomingMessage, maxBytes = 256 * 1024): Promise<unknown> {  const chunks: Buffer[] = []
+/**
+ * Open one SSE response and keep it alive.
+ *
+ * Seven streams here wrote the header block, the keepalive and the close sequence
+ * by hand, with differences a reader could only find by diffing them: two send
+ * `retry:` and `no-store`, five ping with a comment while the approval and question
+ * streams send an `event: heartbeat` frame, and only some `unref` their interval.
+ *
+ * The option names are what the differences *mean*, not where they happen to
+ * appear: `retry` is for a stream whose client owns reconnection (the Session log),
+ * `cache: 'no-store'` for a stream whose content is process-local and must not be
+ * replayed by any proxy, and `keepalive: 'event'` for the two streams where a
+ * waiting client treats a silent socket as dead.
+ *
+ * @param res - response, not yet written.
+ * @returns a frame writer and an idempotent close.
+ */
+function openSseStream(res: ServerResponse, options: {
+  readonly cache?: 'no-store' | 'no-cache'
+  readonly retry?: boolean
+  readonly keepalive?: 'comment' | 'event' | 'none'
+  readonly intervalMs?: number
+} = {}): { write(event: string, data: unknown): void, close(): void } {
+  const cache = options.cache ?? 'no-cache'
+  const keepalive = options.keepalive ?? 'comment'
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': `${cache}, no-transform`,
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  })
+  res.flushHeaders?.()
+  if (options.retry === true) res.write('retry: 5000\n\n')
+  const heartbeat = keepalive === 'none'
+    ? undefined
+    : setInterval(() => {
+        if (res.writableEnded) return
+        if (keepalive === 'comment') res.write(': heartbeat\n\n')
+        else res.write('event: heartbeat\ndata: {}\n\n')
+      }, options.intervalMs ?? 15_000)
+  heartbeat?.unref?.()
+  let closed = false
+  return {
+    write(event: string, data: unknown): void {
+      if (closed || res.writableEnded) return
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+    },
+    close(): void {
+      if (closed) return
+      closed = true
+      if (heartbeat !== undefined) clearInterval(heartbeat)
+      if (!res.writableEnded) res.end()
+    },
+  }
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 256 * 1024): Promise<unknown> {
+  const chunks: Buffer[] = []
   let bytes = 0
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -581,34 +622,49 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 256 * 1024): Promis
  * answers nobody will read.
  */
 function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res: ServerResponse): void {
-  res.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-cache, no-transform',
-    connection: 'keep-alive',
-    'x-accel-buffering': 'no',
-  })
+  // Attach before the replay: `hasQuestionSubscriber` is what makes this agent claim
+  // a question at all, and a question minted during the replay must find a listener.
   const detach = service.attachQuestionStream()
-  const write = (event: string, data: unknown): void => {
-    if (res.writableEnded) return
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+  const sse = openSseStream(res, { keepalive: 'event' })
+  const subscriptions = replayQuestions(service, sse.write)
+  const close = (): void => {
+    subscriptions.off()
+    subscriptions.offExpired()
+    detach()
+    sse.close()
   }
-  // One snapshot, two uses: the replay that follows, and the `snapshot` frame at
-  // the end that says what that replay covered. Taking it once is what keeps the
-  // two from disagreeing — a second call could see a question registered in
-  // between and report a card the receiver was never sent.
-  //
-  // Nothing can register in between, and that is what makes the frame safe to
-  // reconcile against: everything from `ready` to the last write below is
-  // synchronous, so a registration from another context can only run once this
-  // function has returned — after the `snapshot`. A question minted after this line
-  // is therefore delivered by the subscription as a *live* frame that arrives behind
-  // the snapshot, never one the receiver reconciles against and then has closed.
+  req.on('close', close)
+  req.on('error', close)
+}
+
+/**
+ * Write the connect-time replay for one question stream.
+ *
+ * The order *is* the contract, and it is one synchronous run — nothing can register
+ * between the snapshot and the frames that describe it, because a registration from
+ * another context only runs once this function has returned:
+ *
+ * 1. `ready`;
+ * 2. every pending question, from one reading that the final `snapshot` also
+ *    describes (a second reading could see a question registered in between and
+ *    report a card the receiver was never sent);
+ * 3. subscribe to expiries, *then* replay the tombstones — an expiry landing between
+ *    the two would otherwise be lost, and a duplicate is inert;
+ * 4. subscribe to new questions;
+ * 5. `snapshot`, naming what step 2 covered. Written even when the list is empty: a
+ *    restart is the case this frame exists for.
+ *
+ * @param service - agent service owning the pending and tombstone maps.
+ * @param write - SSE frame writer from {@link openSseStream}.
+ * @returns the two subscriptions, for the caller's close path.
+ */
+function replayQuestions(
+  service: RemoteAgentService,
+  write: (event: string, data: unknown) => void,
+): { readonly off: () => void, readonly offExpired: () => void } {
   const pending = service.questionRequests()
   write('ready', { type: 'ready' })
   for (const request of pending) write('request', { type: 'request', request })
-  // Subscribe before replaying the tombstones: an expiry that lands between the
-  // replay and the subscription would otherwise be lost. A duplicate is inert —
-  // the mirror's `#expireQuestion` does nothing for an id it has no card for.
   const offExpired = service.onQuestionExpired((id, reason) => {
     write('expired', { type: 'expired', id, reason })
   })
@@ -618,44 +674,21 @@ function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res:
   const off = service.onQuestionRequest(request => {
     write('request', { type: 'request', request })
   })
-  // After the replay, never before: a tombstone replayed above must be what closes
-  // its card, so the receiver can name the remote's own reason. Written even when
-  // nothing is outstanding — a restart is the case this frame exists for, and it is
-  // the case where the list is empty.
   write('snapshot', { type: 'snapshot', pending: pending.map(request => request.id) })
-  const heartbeat = setInterval(() => { write('heartbeat', {}) }, 15_000)
-  const close = (): void => {
-    clearInterval(heartbeat)
-    off()
-    offExpired()
-    detach()
-    if (!res.writableEnded) res.end()
-  }
-  req.on('close', close)
-  req.on('error', close)
+  return { off, offExpired }
 }
 
 function streamApprovals(service: RemoteAgentService, req: IncomingMessage, res: ServerResponse): void {
-  res.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-cache, no-transform',
-    connection: 'keep-alive',
-    'x-accel-buffering': 'no',
-  })
-  const write = (event: string, data: unknown): void => {
-    if (res.writableEnded) return
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
-  }
+  const sse = openSseStream(res, { keepalive: 'event' })
+  const write = sse.write
   write('ready', { type: 'ready' })
   for (const request of service.approvalRequests()) write('request', { type: 'request', request })
   const off = service.onApprovalRequest(request => {
     write('request', { type: 'request', request })
   })
-  const heartbeat = setInterval(() => { write('heartbeat', {}) }, 15_000)
   const close = (): void => {
-    clearInterval(heartbeat)
     off()
-    if (!res.writableEnded) res.end()
+    sse.close()
   }
   req.on('close', close)
   req.on('error', close)
@@ -744,19 +777,9 @@ async function streamFrames<T extends { readonly type?: string }>(
     throw error
   }
   req.on('close', onClose)
-  res.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-store, no-transform',
-    connection: 'keep-alive',
-    'x-accel-buffering': 'no',
-  })
-  res.flushHeaders?.()
-  res.write('retry: 5000\n\n')
-  const heartbeat = setInterval(() => { if (!res.writableEnded) res.write(': heartbeat\n\n') }, 15_000)
-  heartbeat.unref?.()
+  const sse = openSseStream(res, { cache: 'no-store' })
   const write = (frame: T): void => {
-    if (res.writableEnded) return
-    res.write(`event: ${frame.type ?? firstEvent}\ndata: ${JSON.stringify(frame)}\n\n`)
+    sse.write(frame.type ?? firstEvent, frame)
   }
   try {
     if (!first.done) write(first.value)
@@ -765,12 +788,11 @@ async function streamFrames<T extends { readonly type?: string }>(
       if (next.done) break
       write(next.value)
     }
-    res.end()
+    sse.close()
   } catch (error) {
     ctx.logger.warn('dsh-waypoint-agent: %s stream failed: %s', subject, String(error))
-    if (!res.writableEnded) res.end()
+    sse.close()
   } finally {
-    clearInterval(heartbeat)
     req.off('close', onClose)
     controller.abort()
     await iterator.return?.(undefined)
@@ -799,23 +821,14 @@ async function streamFileWatch(req: IncomingMessage, res: ServerResponse, path: 
   const controller = new AbortController()
   const onClose = (): void => controller.abort()
   req.on('close', onClose)
-  res.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-store, no-transform',
-    connection: 'keep-alive',
-    'x-accel-buffering': 'no',
-  })
-  res.flushHeaders?.()
-  const heartbeat = setInterval(() => { if (!res.writableEnded) res.write(': heartbeat\n\n') }, 15_000)
-  heartbeat.unref?.()
+  const sse = openSseStream(res, { cache: 'no-store' })
   try {
     for await (const frame of watchFile(path, controller.signal)) {
       if (res.writableEnded) break
-      res.write(`event: file\ndata: ${JSON.stringify(frame)}\n\n`)
+      sse.write('file', frame)
     }
-    res.end()
+    sse.close()
   } finally {
-    clearInterval(heartbeat)
     req.off('close', onClose)
     controller.abort()
   }
@@ -830,28 +843,17 @@ async function streamTerminal(
   const controller = new AbortController()
   const onClose = (): void => controller.abort()
   req.on('close', onClose)
-  res.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-store, no-transform',
-    connection: 'keep-alive',
-    'x-accel-buffering': 'no',
-  })
-  res.flushHeaders?.()
-  const heartbeat = setInterval(() => { if (!res.writableEnded) res.write(': heartbeat\n\n') }, 15_000)
-  heartbeat.unref?.()
+  const sse = openSseStream(res, { cache: 'no-store' })
   try {
     for await (const frame of service.terminals.attach(id, controller.signal)) {
       if (res.writableEnded) break
-      res.write(`event: frame\ndata: ${JSON.stringify(frame)}\n\n`)
+      sse.write('frame', frame)
     }
-    res.end()
+    sse.close()
   } catch (error) {
-    if (!res.writableEnded) {
-      res.write(`event: error\ndata: ${JSON.stringify({ message: error instanceof Error ? error.message : String(error) })}\n\n`)
-      res.end()
-    }
+    sse.write('error', { message: error instanceof Error ? error.message : String(error) })
+    sse.close()
   } finally {
-    clearInterval(heartbeat)
     req.off('close', onClose)
     controller.abort()
   }
