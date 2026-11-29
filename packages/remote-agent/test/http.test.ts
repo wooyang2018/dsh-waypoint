@@ -10,13 +10,18 @@ import {
   RemoteAgentClient,
   sessionArchivePath,
   sessionCancelPath,
+  sessionGoalsPath,
   sessionModelPath,
   sessionPromptPath,
   sessionRenamePath,
+  sessionTeamPath,
   sessionUnarchivePath,
+  sessionWorkingDirectoryPath,
   terminalClosePath,
   terminalInputPath,
   terminalRenamePath,
+  workspaceDeletePath,
+  workspaceRenamePath,
 } from '@dsh-waypoint/protocol'
 import { handleAgentRequest } from '../src/http.ts'
 import type { RemoteAgentService } from '../src/service.ts'
@@ -360,16 +365,25 @@ describe('agent HTTP file and terminal surface', () => {
   })
 
   it('answers a GET on every POST-only route instead of hanging', async () => {
-    // These are the routes the GET switch does not name individually, so they
-    // reach its `default`. Before that `default` existed the request got no
-    // response at all: the client waited out its timeout and reported the agent
-    // as unreachable rather than the method as wrong.
+    // The whole POST-only set, not the subset the GET switch happened to name:
+    // the policy lives in `POST_ONLY_KINDS` and is checked before the GET switch,
+    // so this list is the test's copy of that contract. Before the set existed the
+    // two lists had drifted and a kind missing from both fell through to the GET
+    // default with a different sentence than the POST one.
     const paths = [
+      workspaceRenamePath('w1'),
+      workspaceDeletePath('w1'),
       sessionModelPath('s1'),
       // Not exported from the package surface; the path shape is what matters here.
       `${AGENT_ROUTES.sessions}/s1/sandbox`,
       sessionPromptPath('s1'),
       sessionCancelPath('s1'),
+      sessionArchivePath('s1'),
+      sessionUnarchivePath('s1'),
+      sessionRenamePath('s1'),
+      sessionWorkingDirectoryPath('s1'),
+      sessionGoalsPath('s1'),
+      sessionTeamPath('s1'),
       terminalInputPath('t1'),
       terminalRenamePath('t1'),
       terminalClosePath('t1'),
@@ -377,7 +391,17 @@ describe('agent HTTP file and terminal surface', () => {
       AGENT_ROUTES.fileList,
       AGENT_ROUTES.fileRead,
       AGENT_ROUTES.fileBytes,
+      AGENT_ROUTES.gitExec,
+      AGENT_ROUTES.changesSummary,
+      AGENT_ROUTES.changesDiff,
+      AGENT_ROUTES.fileSearch,
+      AGENT_ROUTES.fileReferences,
+      AGENT_ROUTES.attachmentRead,
+      AGENT_ROUTES.catalogCommands,
+      AGENT_ROUTES.catalogSkills,
+      AGENT_ROUTES.commandExecute,
       AGENT_ROUTES.approvalAnswer,
+      AGENT_ROUTES.questionAnswer,
     ]
     for (const path of paths) {
       const response = await fetch(`${baseUrl}${path}`, {

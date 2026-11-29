@@ -70,6 +70,60 @@ const POST_BODY_LIMITS: Partial<Record<AgentRoute['kind'], number>> = {
   'command-execute': 12 * 1024 * 1024,
 }
 
+/**
+ * Routes that only answer POST.
+ *
+ * Kept beside the POST switch it mirrors: the matcher used to carry a second
+ * `case` list of the same kinds, and the two copies had already drifted — a route
+ * missing from the GET list was answered by the GET switch's default with a
+ * different sentence (`does not accept GET`) while the POST default said `does not
+ * accept POST` for the same mistake.
+ *
+ * `workspaces`, `sessions` and `terminals` are deliberately absent: they answer
+ * both methods, which is why they have a GET case below.
+ */
+const POST_ONLY_KINDS: ReadonlySet<AgentRoute['kind']> = new Set([
+  'workspace-rename',
+  'workspace-delete',
+  'session-model',
+  'session-sandbox',
+  'session-prompt',
+  'session-cancel',
+  'session-goals',
+  'session-team',
+  'session-archive',
+  'session-unarchive',
+  'session-rename',
+  'session-working-directory',
+  'approval-answer',
+  'question-answer',
+  'file-stat',
+  'file-list',
+  'file-read',
+  'file-bytes',
+  'git-exec',
+  'changes-summary',
+  'changes-diff',
+  'file-search',
+  'file-references',
+  'attachment-read',
+  'catalog-commands',
+  'catalog-skills',
+  'command-execute',
+  'terminal-input',
+  'terminal-rename',
+  'terminal-close',
+])
+
+/** The one sentence every wrong-method request gets. */
+function methodNotAllowed(kind: AgentRoute['kind'], method: string): RemoteProtocolError {
+  return new RemoteProtocolError({
+    code: 'request/invalid',
+    message: `${kind} does not accept ${method}`,
+    httpStatus: 405,
+  })
+}
+
 /** Register the agent prefix route and return its disposer. */
 export function registerAgentRoutes(ctx: Context, service: RemoteAgentService): () => void {
   return ctx.webServer.register({
@@ -258,20 +312,10 @@ export async function handleAgentRequest(
           sendJson(res, { accepted: true })
           return
         default:
-          throw new RemoteProtocolError({
-            code: 'request/invalid',
-            message: `${route.kind} does not accept POST`,
-            httpStatus: 405,
-          })
+          throw methodNotAllowed(route.kind, 'POST')
       }
     }
-    if (method !== 'GET') {
-      throw new RemoteProtocolError({
-        code: 'request/invalid',
-        message: 'unsupported method',
-        httpStatus: 405,
-      })
-    }
+    if (method !== 'GET') throw methodNotAllowed(route.kind, method)
 
     if (route.kind === 'approval-events') {
       streamApprovals(service, req, res)
@@ -301,6 +345,12 @@ export async function handleAgentRequest(
       await streamJobOutput(ctx, service, req, res, route.sessionId, route.jobId, parseOffsetQuery(url.searchParams.get('from')))
       return
     }
+    // One method policy for the read side: the POST switch above owns the list of
+    // routes it answers, and this refuses the same list here. The GET switch used
+    // to repeat eleven of those kinds, so a route added to one copy and not the
+    // other either answered a GET with a write route's body shape or fell into the
+    // default with a different sentence.
+    if (POST_ONLY_KINDS.has(route.kind)) throw methodNotAllowed(route.kind, 'GET')
     const hostId = parseHostId(req)
     switch (route.kind) {
       case 'health':
@@ -346,30 +396,12 @@ export async function handleAgentRequest(
       case 'terminals':
         sendJson(res, { terminals: service.terminals.list() })
         return
-      case 'session-prompt':
-      case 'session-cancel':
-      case 'session-archive':
-      case 'session-unarchive':
-      case 'session-rename':
-      case 'session-goals':
-      case 'session-team':
-      case 'attachment-read':
-      case 'catalog-commands':
-      case 'catalog-skills':
-      case 'command-execute':
-      case 'file-references':
-      case 'approval-answer':
-      case 'question-answer':
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'POST is required', httpStatus: 405 })
       default:
-        // Every POST-only route that is not listed above lands here. Without
-        // this the request had no response at all and the client waited for its
+        // A POST-only route is refused before this switch, so reaching here means
+        // the matcher knows a kind this function never learned to answer. Without
+        // it the request had no response at all and the client waited for its
         // timeout, which reads as a hung agent rather than a wrong method.
-        throw new RemoteProtocolError({
-          code: 'request/invalid',
-          message: `${route.kind} does not accept GET`,
-          httpStatus: 405,
-        })
+        throw methodNotAllowed(route.kind, 'GET')
     }
   } catch (error) {
     if (res.headersSent) {
@@ -935,37 +967,7 @@ function asCommandExecuteRequest(value: unknown): RemoteCommandExecuteRequest {
       if (typeof part !== 'object' || part === null || Array.isArray(part)) {
         throw new RemoteProtocolError({ code: 'request/invalid', message: 'attachment parts must be objects' })
       }
-      const record = part as Record<string, unknown>
-      if (record.type === 'image') {
-        if (typeof record.data !== 'string') {
-          throw new RemoteProtocolError({ code: 'request/invalid', message: 'image attachment is invalid' })
-        }
-        const mediaType = typeof record.mediaType === 'string'
-          ? record.mediaType
-          : inferImageMediaType(record.data)
-        if (mediaType === undefined) {
-          throw new RemoteProtocolError({ code: 'request/invalid', message: 'image attachment is invalid' })
-        }
-        attachments.push({
-          type: 'image',
-          data: record.data,
-          mediaType,
-          ...typeof record.name === 'string' ? { name: record.name } : {},
-        })
-        continue
-      }
-      if (record.type === 'file') {
-        if (typeof record.data !== 'string') {
-          throw new RemoteProtocolError({ code: 'request/invalid', message: 'file attachment is invalid' })
-        }
-        attachments.push({
-          type: 'file',
-          data: record.data,
-          ...typeof record.name === 'string' ? { name: record.name } : {},
-        })
-        continue
-      }
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'unsupported attachment part' })
+      attachments.push(parseAttachmentPart(part as Record<string, unknown>) as RemoteCommandAttachment)
     }
   }
   return {
@@ -973,6 +975,52 @@ function asCommandExecuteRequest(value: unknown): RemoteCommandExecuteRequest {
     line: body.line,
     ...attachments.length === 0 ? {} : { attachments },
   }
+}
+
+/**
+ * Validate one image or file part and resolve an image's media type.
+ *
+ * The command body and the prompt body carry the same parts under the same rules —
+ * an image must be decodable as one, a file is bytes plus an optional name — and
+ * each parser spelled the checks out. The two copies had already grown different
+ * sentences for the same failure, which is the smaller sign that a rule written
+ * once will not disagree with itself.
+ *
+ * A `file` part has no media type in either body: its kind is the display name
+ * and the bytes are stored verbatim, so there is nothing to verify.
+ *
+ * @param record - the part, already known to be an object.
+ * @returns the normalized part, shaped for both wire types.
+ */
+function parseAttachmentPart(record: Record<string, unknown>):
+  | { readonly type: 'image'; readonly data: string; readonly mediaType: string; readonly name?: string }
+  | { readonly type: 'file'; readonly data: string; readonly name?: string } {
+  if (record.type === 'image') {
+    if (typeof record.data !== 'string') {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'image part is invalid' })
+    }
+    const mediaType = typeof record.mediaType === 'string' ? record.mediaType : inferImageMediaType(record.data)
+    if (mediaType === undefined) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'image part is invalid' })
+    }
+    return {
+      type: 'image',
+      data: record.data,
+      mediaType,
+      ...typeof record.name === 'string' ? { name: record.name } : {},
+    }
+  }
+  if (record.type === 'file') {
+    if (typeof record.data !== 'string') {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'file part is invalid' })
+    }
+    return {
+      type: 'file',
+      data: record.data,
+      ...typeof record.name === 'string' ? { name: record.name } : {},
+    }
+  }
+  throw new RemoteProtocolError({ code: 'request/invalid', message: 'unsupported part' })
 }
 
 /**
@@ -1017,36 +1065,7 @@ function asPromptRequest(value: unknown): PromptSessionRequest {
       parts.push({ type: 'text', text: record.text })
       continue
     }
-    if (record.type === 'image') {
-      if (typeof record.data !== 'string') {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'image content part is invalid' })
-      }
-      const mediaType = typeof record.mediaType === 'string'
-        ? record.mediaType
-        : inferImageMediaType(record.data)
-      if (mediaType === undefined) {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'image content part is invalid' })
-      }
-      parts.push({
-        type: 'image',
-        data: record.data,
-        mediaType,
-        ...typeof record.name === 'string' ? { name: record.name } : {},
-      })
-      continue
-    }
-    if (record.type === 'file') {
-      if (typeof record.data !== 'string') {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'file content part is invalid' })
-      }
-      parts.push({
-        type: 'file',
-        data: record.data,
-        ...typeof record.name === 'string' ? { name: record.name } : {},
-      })
-      continue
-    }
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'unsupported content part' })
+    parts.push(parseAttachmentPart(record) as PromptContentPart)
   }
   return {
     text: typeof body.text === 'string' ? body.text : '',
