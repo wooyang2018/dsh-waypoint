@@ -180,7 +180,10 @@ Two things are easy to get wrong and worth stating here:
 
 Publishing runs on a maintainer's machine (`pnpm release:publish`), not in CI. The token comes from
 the `NPM_TOKEN` environment variable — never from `~/.npmrc`, which any installed package's
-`postinstall` script can read. `scripts/release/publish-local.mjs` verifies each published tarball is
+`postinstall` script can read. On Windows the script also reads the value stored at machine then user
+scope (`scripts/lib/env-store.mjs`), because a process cannot see a variable added to System
+Properties after it started; a report that the token is missing is otherwise wrong about the
+operator's setup. `scripts/release/publish-local.mjs` verifies each published tarball is
 downloadable before reporting success; a version whose tarball 404s cannot be republished, which is
 what forced 1.0.1. The `Release` workflow builds artifacts and attaches them to the GitHub release
 only.

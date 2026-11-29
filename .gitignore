@@ -1,5 +1,9 @@
 node_modules/
+# `lib/` is build output for every package. `scripts/lib/` is source, and a helper
+# added there was silently uncommittable until this exception existed: `git add`
+# skipped it and `git status` never mentioned it.
 lib/
+!scripts/lib/
 dist/
 coverage/
 *.tgz

@@ -27,6 +27,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { findPersistedEnv } from '../lib/env-store.mjs'
 import { npmInvocation, pnpmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
 
@@ -34,31 +35,41 @@ const dryRun = process.argv.includes('--dry-run')
 const npm = npmInvocation()
 
 /**
- * The publish token, from `NPM_TOKEN` alone.
+ * The publish token: the variable, or the value Windows persists for it.
  *
  * There is deliberately no fallback to `~/.npmrc` or to a `npm_config_*`
- * variable: one documented source is a rule an operator can follow, and a
- * silent fallback is how a token ends up on disk without anyone deciding to put
- * it there.
+ * variable: one documented source is a rule an operator can follow, and a silent
+ * fallback is how a token ends up on disk without anyone deciding to put it
+ * there.
+ *
+ * Reading the Windows user and machine stores is not that kind of fallback — it is
+ * the same variable, reached the way a process started earlier cannot reach it.
+ * "NPM_TOKEN is not set" on a machine whose System Properties clearly list it is a
+ * false report about the operator's setup, and it happened on every release run
+ * until the lookup moved to {@link findPersistedEnv}.
  *
  * @returns {string} The token, never logged.
  */
 function publishToken() {
-  const value = (process.env.NPM_TOKEN ?? '').trim()
-  if (value === '') {
-    throw new Error(
-      'NPM_TOKEN is not set. Set it for this shell and run again:\n'
-      + '  PowerShell:  $env:NPM_TOKEN = "<token>"\n'
-      + '  bash/zsh:    export NPM_TOKEN="<token>"\n'
-      + 'The token must be a granular access token with "Allow bypass 2FA" enabled.',
-    )
+  const found = findPersistedEnv('NPM_TOKEN')
+  if (found !== undefined) {
+    process.stdout.write(`   using the token from ${found.source}\n`)
+    return found.value
   }
-  return value
+  throw new Error(
+    'NPM_TOKEN was not found: this process has no such variable, and neither the\n'
+    + 'Windows user-scope nor the machine-scope environment defines it. Set it for\n'
+    + 'this shell and run again:\n'
+    + '  PowerShell:  $env:NPM_TOKEN = "<token>"\n'
+    + '  bash/zsh:    export NPM_TOKEN="<token>"\n'
+    + 'The token must be a granular access token with "Allow bypass 2FA" enabled.',
+  )
 }
 
 // Resolved once, before any build work: a missing token should fail in the first
-// second, not after a full `pnpm -r build`.
-const token = publishToken()
+// second, not after a full `pnpm -r build`. A dry run publishes nothing, so it needs
+// no credential at all — the registry queries it makes are public reads.
+const token = dryRun ? undefined : publishToken()
 
 /**
  * The environment every npm call runs with.
@@ -73,10 +84,13 @@ const token = publishToken()
 function npmEnv() {
   return {
     ...process.env,
-    'NPM_CONFIG_//registry.npmjs.org/:_authToken': token,
     // npm 11 defaults to browser/security-key authentication, which opens a URL
     // and never offers a code prompt. `legacy` keeps the flow answerable.
     NPM_CONFIG_AUTH_TYPE: 'legacy',
+    // A dry run carries no token, and npm must not be handed an empty one: an
+    // empty `_authToken` is still a credential npm sends, which turns the public
+    // read it is making into a failed authentication.
+    ...(token === undefined ? {} : { 'NPM_CONFIG_//registry.npmjs.org/:_authToken': token }),
   }
 }
 

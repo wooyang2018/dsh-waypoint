@@ -21,6 +21,13 @@ write it into `~/.npmrc`**: that file is readable by the `postinstall` script of
 machine installs, which is how the eslint-scope (2018) and `@mastra/core` (2026) compromises
 harvested publish tokens. `npm audit` and Socket.dev do not inspect configuration files.
 
+On Windows the script also reads the value Windows persists for `NPM_TOKEN` — machine scope first,
+then user — and names the store it used. That is not a second place to configure the token: a process
+only sees the environment it was started with, so a variable added to System Properties *after* the
+shell (or the application that spawns it) started is invisible to `process.env`, and a publish would
+refuse to start while the operator is looking at the variable in System Properties. Reading the same
+variable from the store is the honest answer to that; reading a file would not be.
+
 > **Why a bypass token rather than a 2FA prompt.** npm stopped accepting new TOTP
 > (authenticator-app) enrolments in 2025, so an account set up today can only use a
 > **security key** — which opens a browser and asks for a fingerprint. That flow cannot
@@ -91,9 +98,9 @@ all**, so a check that resolves the URL before its retry loop fails immediately 
 release as broken. Both stages wait here. Measured across publishes, the tarball became servable about
 six minutes after `npm publish` returned; a shorter window reports a good release as broken.
 
-`pnpm release:publish:dry` shows what would be published without publishing. `--publish-only` skips
-build, pack **and preflight** and publishes the tarballs a previous run already produced — that is what
-makes a half-finished run safe to re-run.
+`pnpm release:publish:dry` shows what would be published without publishing, and needs no token: it
+makes only public registry reads. `--publish-only` skips build, pack **and preflight** and publishes
+the tarballs a previous run already produced — that is what makes a half-finished run safe to re-run.
 
 ## Cut the GitHub release
 
