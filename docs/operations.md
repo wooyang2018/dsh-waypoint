@@ -32,8 +32,8 @@ afterwards to load the new bundles.
 
 ## 2. Add a host
 
-Open **Settings → 远程开发**, enter an SSH target (`user@host`, `host:port`, `ssh://…`, or an SSH
-config alias), and click **保存并连接**.
+Open **Settings → Remote development**: the panel lists the hosts it found in `~/.ssh/config`. Click
+**Connect** on the alias you want, and the plugin registers it and connects.
 
 The plugin:
 
