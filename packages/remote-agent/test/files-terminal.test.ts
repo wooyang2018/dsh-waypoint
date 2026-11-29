@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -43,6 +43,30 @@ describe('remote files', () => {
       assert.equal(regular.type, 'file')
       assert.equal(regular.bytes, 3)
     } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports a denied directory as unreadable, not missing', {
+    // The mode bits have to be enforced, which a Windows filesystem does not do
+    // and a root process bypasses.
+    skip: process.platform === 'win32'
+      ? 'needs POSIX mode bits'
+      : typeof process.getuid === 'function' && process.getuid() === 0 ? 'root ignores the mode bits' : false,
+  }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-denied-'))
+    const locked = join(dir, 'locked')
+    try {
+      await mkdir(locked)
+      await chmod(locked, 0o000)
+      // The listing used to report *every* failure as "not found", so a denied
+      // directory looked deleted — to the file watch too, which polls this listing.
+      await assert.rejects(
+        () => listFile(locked),
+        (error: any) => error.code === 'directory/unreadable',
+      )
+    } finally {
+      await chmod(locked, 0o700).catch(() => {})
       await rm(dir, { recursive: true, force: true })
     }
   })

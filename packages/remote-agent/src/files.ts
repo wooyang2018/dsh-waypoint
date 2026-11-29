@@ -69,6 +69,32 @@ function notRegularFile(path: string, kind: PathType): RemoteProtocolError {
 }
 
 /**
+ * The protocol failure one filesystem error becomes.
+ *
+ * A permission failure reported as "not found" sends the reader to check a path
+ * that is correct; `directory/unreadable` at least says the host could not look.
+ * ENOENT and anything unexpected stay "not found", because the reader can act on
+ * that.
+ *
+ * One function because `fileStat` and `listFile` answer the same question about
+ * the same errno and did so differently: the listing reported every error as
+ * "not found", so a denied directory looked deleted — including to the file
+ * watch, which polls the listing.
+ */
+function fileError(error: unknown, path: string): RemoteProtocolError {
+  const code = (error as NodeJS.ErrnoException).code
+  if (code === 'EACCES' || code === 'EPERM') {
+    return new RemoteProtocolError({
+      code: 'directory/unreadable',
+      message: `permission denied: ${path}`,
+      details: { path },
+      cause: error,
+    })
+  }
+  return new RemoteProtocolError({ code: 'workspace-file/not-found', message: `not found: ${path}`, details: { path }, cause: error })
+}
+
+/**
  * Stat one path, whatever it is.
  *
  * Answering a directory here rather than throwing is what lets the local `fs`
@@ -82,19 +108,7 @@ async function fileStat(path: string): Promise<RemoteFileStat> {
   try {
     value = await stat(path, { bigint: true })
   } catch (error) {
-    // A permission failure reported as "not found" sends the reader to check a
-    // path that is correct; directory/unreadable at least says the host could
-    // not look. ENOENT and anything unexpected stay "not found".
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'EACCES' || code === 'EPERM') {
-      throw new RemoteProtocolError({
-        code: 'directory/unreadable',
-        message: `permission denied: ${path}`,
-        details: { path },
-        cause: error,
-      })
-    }
-    throw new RemoteProtocolError({ code: 'workspace-file/not-found', message: `not found: ${path}`, details: { path }, cause: error })
+    throw fileError(error, path)
   }
   const type = statType(value)
   return {
@@ -227,7 +241,7 @@ export async function listFile(path: string): Promise<RemoteFileListing> {
   try {
     entries = await readdir(path, { withFileTypes: true })
   } catch (error) {
-    throw new RemoteProtocolError({ code: 'workspace-file/not-found', message: `not found: ${path}`, details: { path }, cause: error })
+    throw fileError(error, path)
   }
   const listed: RemoteFileEntry[] = []
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
@@ -290,6 +304,10 @@ export async function* watchFile(path: string, signal: AbortSignal): AsyncGenera
         version = `${listing.entries.length}:${listing.entries.map(entry => `${entry.name}:${entry.size ?? ''}`).join(',')}`
       }
     } catch {
+      // Every failure reads as "not readable now". `absent` is the only
+      // invalidation shape this frame has, and it does not carry a reason, so a
+      // watcher cannot distinguish a deleted path from a denied one. A caller
+      // that needs the reason asks the file route, which now does.
       version = undefined
     }
     if (version === undefined) {
