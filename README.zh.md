@@ -30,7 +30,7 @@
 | 组件 | 版本 |
 |---|---|
 | [DSH Desktop / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)（已测试） |
-| 插件 | [**1.1.2**](https://www.npmjs.com/package/dsh-waypoint) |
+| 插件 | [**1.1.4**](https://www.npmjs.com/package/dsh-waypoint) |
 | 远端 DSH 运行时 | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)（已测试；新安装跟随本机 DSH 版本） |
 | 远端 Node.js | [**22.19+**](https://nodejs.org/en/download)（可在主机卡片一键安装 nvm + 最新 LTS） |
 | 远端操作系统 | Linux 或 macOS |
@@ -113,9 +113,9 @@ node scripts/dev/install-local.mjs --profile web
 
 ## 使用
 
-1. 在 **Settings → Remote development** 输入 SSH 目标（例如 `my-host`），点击 **Save and connect**。
+1. 在 **Settings → Remote development** 里，面板会列出从 `~/.ssh/config` 发现的主机。在想要的那一行点 **连接**，插件会注册它并开始连接。
 2. 首次连接时，插件会发现或安装远端 agent，启动远端 `dsh web`，建立 loopback 隧道，并应用一个模型 Key 来源：按默认种子，它会把解析到的模型 key 写入远端环境。主机卡片会显示 **Installing → Connected**，行内状态为 **Remote direct**；如果希望 key 留在本机，可在卡片上把 **模型 Key 来源** 切换到 **本地 Key 代理**。
-3. 在侧边栏 **Workspaces** 标题栏点击 **+**。新建工作区弹窗可以选择 **This computer** 或已连接的 **Remote device**，再点 **Add** 选择源目录。本机目录使用系统原生目录选择器；远端目录使用只读 SSH 浏览器。
+3. 在侧边栏 **Workspaces** 标题栏点击 **+**。新建工作区弹窗里列出 **本机**，以及 **远端设备** 分组下已连接的主机；选一个、选择源目录，再点 **创建工作区**。本机目录使用系统原生目录选择器；远端目录使用只读 SSH 浏览器。
 4. 创建流程会创建远端 Session、在本地建立镜像，并在**普通 Conversation UI** 中打开。工作区行的 **New session** 使用同一个远端目录。
 5. 在普通输入框中输入。远端 DSH 执行本轮任务，本地转录实时更新；工具调用、usage、停止和多轮 follow-up 都与本地 Session 一致。
 6. **Workspace files** 和 **New terminal** 面板跟随当前 Session：本地 Session 使用本机，远端镜像 Session 使用远端工作区。
@@ -222,7 +222,7 @@ node scripts/test/test-sandbox.mjs
 
 - SSH 是传输层；隧道只绑定 `127.0.0.1`。
 - 主机 key 默认 TOFU（`accept-new`）；严格校验时使用 `yes` 并准备 `known_hosts`。
-- 远端 agent 只监听 loopback，并使用 bearer token。它的写能力限制在 workspace/session 创建、prompt 和 cancel。prompt 可以让远端 DSH 在远端 sandbox 和审批策略下使用它自己的工具。
+- 远端 agent 只监听 loopback，并使用 bearer token。它的执行面是终端分配/输入，加上 workspace/session 创建、prompt 和 cancel；文件读取是只读的。prompt 可以让远端 DSH 在远端 sandbox 和审批策略下使用它自己的工具。
 - 默认直连模式下，模型 key 会写入远端 systemd/nohup 环境。只应在可信远端账号上使用；systemd unit 以 `0600` 写入。设置 `credentialProxy: true` 可把 key 留在本地，并通过反向 SSH 隧道代理模型请求。代理请求需要每个主机独立的 token，远端无关本地用户不能复用该凭据端点。
 - 浏览器请求走 DSH Connection 的已认证 `/api` Fetch 路由。token/凭据保存在 `0600` 文件中，永远不会返回浏览器。
 - 文件树、预览、终端流量都在已认证的 SSH 隧道内。

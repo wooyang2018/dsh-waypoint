@@ -35,6 +35,16 @@ describe('remote path resolution', () => {
     return fixture
   }
 
+  /** The local anchor of the workspace the catalog mounted on one host. */
+  async function anchorOf(fixture: ReturnType<typeof harness>, hostId: string): Promise<string> {
+    const state = await fixture.state() as unknown as {
+      workspaces: Record<string, { hostId: string; anchor: string }>
+    }
+    const record = Object.values(state.workspaces).find(workspace => workspace.hostId === hostId)
+    assert.ok(record !== undefined, `no workspace record for ${hostId}`)
+    return record.anchor
+  }
+
   it('resolves a path on the host that owns it, not the host that encloses it', async () => {
     const fixture = await mounted()
 
@@ -133,6 +143,121 @@ describe('remote path resolution', () => {
       fixture.service.hostForRemotePathOnBehalfOf('/data/home/user00/shared', 'session-on-a'),
       undefined,
       'still unresolved without a mirrored anchor',
+    )
+  })
+
+  it('lets a longer real root win over the Session that encloses it', async () => {
+    // The defect this closes: host A's root merely encloses the path, host B's
+    // root *is* the path, and the Session happened to be on A. The Session-first
+    // short-circuit sent Git to A while `fs` — which only reads the path — went
+    // to B, so one directory was served by two machines.
+    const fixture = harness()
+    fixture.setRemoteCatalog({
+      hosts: [
+        { id: 'host-a', label: 'a', phase: 'connected' as const },
+        { id: 'host-b', label: 'b', phase: 'connected' as const },
+      ],
+      perHost: {
+        'host-a': [{ workspaceId: 'wa', path: '/srv', title: 'a' }],
+        'host-b': [{ workspaceId: 'wb', path: '/srv/project', title: 'b' }],
+      },
+    })
+    await fixture.service.sync()
+    fixture.service.noteSessionAnchor('session-on-a', await anchorOf(fixture, 'host-a'))
+    assert.equal(fixture.service.hostIdForSession('session-on-a'), 'host-a')
+
+    assert.equal(
+      fixture.service.hostForRemotePathOnBehalfOf('/srv/project', 'session-on-a'),
+      'host-b',
+      'layers 1–2 name B; the Session on A must not overrule them',
+    )
+  })
+
+  it('attributes a path only an ungrouped root covers to the Session\'s own host', async () => {
+    // `ungrouped` records never answer "whose checkout is this", and they still
+    // do not: the host is the Session's, and the catch-all only confirms the path
+    // is inside that host's world. Without this layer a Session that started in a
+    // home directory could not resolve its own paths at all.
+    const fixture = harness()
+    fixture.setRemoteCatalog({
+      hosts: [{ id: 'host-a', label: 'a', phase: 'connected' as const }],
+      perHost: {
+        'host-a': [{ workspaceId: 'ungrouped:home', path: '/data/home/user00', title: 'home' }],
+      },
+    })
+    await fixture.service.sync()
+    fixture.service.noteSessionAnchor('session-on-a', await anchorOf(fixture, 'host-a'))
+
+    assert.deepEqual(
+      fixture.service.remotePathClaimants('/data/home/user00/other'),
+      [],
+      'no real workspace claims it',
+    )
+    assert.equal(
+      fixture.service.hostForRemotePathOnBehalfOf('/data/home/user00/other', 'session-on-a'),
+      'host-a',
+    )
+    assert.equal(
+      fixture.service.remoteContextForSessionPath('session-on-a', '/data/home/user00/other')?.remoteRoot,
+      '/data/home/user00',
+    )
+  })
+
+  it('does not let a Session outside a tie decide it', async () => {
+    // The other half of "the Session settles a tie": it may only pick a claimant.
+    // A Session on a third host, whose root does not cover the path, proves
+    // nothing about a directory it does not serve.
+    const fixture = harness()
+    fixture.setRemoteCatalog({
+      hosts: [
+        { id: 'host-a', label: 'a', phase: 'connected' as const },
+        { id: 'host-b', label: 'b', phase: 'connected' as const },
+        { id: 'host-c', label: 'c', phase: 'connected' as const },
+      ],
+      perHost: {
+        'host-a': [{ workspaceId: 'shared', path: '/data/shared', title: 'shared' }],
+        'host-b': [{ workspaceId: 'shared', path: '/data/shared', title: 'shared' }],
+        'host-c': [{ workspaceId: 'other', path: '/data/other', title: 'other' }],
+      },
+    })
+    await fixture.service.sync()
+    fixture.service.noteSessionAnchor('session-on-c', await anchorOf(fixture, 'host-c'))
+    assert.equal(fixture.service.hostIdForSession('session-on-c'), 'host-c')
+
+    assert.deepEqual([...fixture.service.remotePathClaimants('/data/shared')].sort(), ['host-a', 'host-b'])
+    assert.equal(
+      fixture.service.hostForRemotePathOnBehalfOf('/data/shared', 'session-on-c'),
+      undefined,
+      'a Session that does not serve the directory cannot break its tie',
+    )
+  })
+
+  it('stops trusting a policy resolve that is no longer recent', async () => {
+    // The Session settles a tie only because Forge resolves its policy and binds its
+    // Git runner in one synchronous step. An id from a resolve a minute ago names
+    // whoever resolved before it, and using it would let one Session's work decide
+    // another's host.
+    const fixture = harness()
+    fixture.setRemoteCatalog({
+      hosts: [
+        { id: 'host-a', label: 'a', phase: 'connected' as const },
+        { id: 'host-b', label: 'b', phase: 'connected' as const },
+      ],
+      perHost: {
+        'host-a': [{ workspaceId: 'shared', path: '/data/shared', title: 'shared' }],
+        'host-b': [{ workspaceId: 'shared', path: '/data/shared', title: 'shared' }],
+      },
+    })
+    await fixture.service.sync()
+    fixture.service.noteSessionAnchor('session-on-a', await anchorOf(fixture, 'host-a'))
+
+    assert.equal(fixture.service.lastResolvedSession(), 'session-on-a', 'a fresh resolve answers')
+    const stale = fixture.service.lastResolvedSession(Date.now() + 60_000)
+    assert.equal(stale, undefined, 'an old one does not')
+    assert.equal(
+      fixture.service.hostForRemotePathOnBehalfOf('/data/shared', stale),
+      undefined,
+      'so it cannot settle the tie either',
     )
   })
 

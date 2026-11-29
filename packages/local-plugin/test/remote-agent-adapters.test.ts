@@ -232,4 +232,66 @@ describe('remote terminal over the agent', () => {
     await terminals.close('t1')
     assert.deepEqual(calls, ['create:t1', 'input:t1:write', 'rename:t1:new', 'close:t1'])
   })
+
+  it('prunes one host\'s roster without touching another host\'s terminals', async () => {
+    // `listTerminals` answers one host's whole roster, so only that host's
+    // records may be judged by it. Pruning every key is what emptied the other
+    // host's list the moment this one polled, and the reload loop only refreshes
+    // survivors, so nothing ever put them back.
+    const calls: string[] = []
+    const infoFor = (host: string, id: string) => ({
+      id,
+      title: `${host} ${id}`,
+      shell: { path: '/bin/bash', name: 'bash', args: [] },
+      cwd: `/remote/${host}`,
+      cols: 80,
+      rows: 24,
+      state: 'running' as const,
+      exitCode: null,
+    })
+    const clients: Record<string, unknown> = {
+      'host-a': {
+        async createTerminal(request: { id?: string }) {
+          calls.push(`a:create:${request.id ?? ''}`)
+          return infoFor('host-a', request.id ?? '')
+        },
+        async listTerminals() { calls.push('a:list'); return [infoFor('host-a', 'a1')] },
+        async terminalInput(id: string) { calls.push(`a:input:${id}`) },
+        async closeTerminal(id: string) { calls.push(`a:close:${id}`) },
+      },
+      'host-b': {
+        async createTerminal(request: { id?: string }) {
+          calls.push(`b:create:${request.id ?? ''}`)
+          return infoFor('host-b', request.id ?? '')
+        },
+        async listTerminals() { calls.push('b:list'); return [infoFor('host-b', 'b1')] },
+        async terminalInput(id: string) { calls.push(`b:input:${id}`) },
+        async closeTerminal(id: string) { calls.push(`b:close:${id}`) },
+      },
+    }
+    const sessions = { get: (id: string) => ({ header: { cwd: `/anchor/${id}` } }) }
+    const ctx = { get: (name: string) => name === 'sessions' ? sessions : undefined }
+    const mirrors = {
+      remoteFileContext: (cwd: string) => cwd.endsWith('s-a')
+        ? { hostId: 'host-a', remoteRoot: '/remote/host-a', anchor: '/anchor/s-a' }
+        : { hostId: 'host-b', remoteRoot: '/remote/host-b', anchor: '/anchor/s-b' },
+    }
+    const hosts = {
+      supportsAgent: () => true,
+      agentFor: (hostId: string) => clients[hostId],
+      hostInfoFor: () => ({ loginShell: '/bin/bash' }),
+    }
+    const terminals = new RemoteTerminals(ctx as never, hosts as never, mirrors as never)
+    await terminals.create('s-a', { id: 'a1' })
+    await terminals.create('s-b', { id: 'b1' })
+
+    const listed = await terminals.list('s-a')
+    assert.deepEqual(listed.map(item => item.id), ['a1'], 'only this Session\'s roster is returned')
+    assert.ok(!listed.some(item => item.id === 'b1'), 'another host\'s terminal never leaks into the answer')
+
+    // The other host's record survived the prune, so its PTY is still addressable
+    // even though its Session is not the one asking.
+    await terminals.input('b1', { type: 'write', sequence: 2, data: 'echo hi\n' })
+    assert.ok(calls.includes('b:input:b1'), 'the surviving record still routes input')
+  })
 })

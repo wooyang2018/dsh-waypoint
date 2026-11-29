@@ -33,6 +33,15 @@ describe('agent HTTP file and terminal surface', () => {
   const renameCalls: Array<{ sessionId: string; title: string }> = []
   const questionAnswers: Array<{ id: string; outcome: unknown }> = []
   let questionListener: ((request: unknown) => void) | undefined
+  /**
+   * Every attached expiry subscriber.
+   *
+   * A set rather than one slot: each `followQuestions` call subscribes, and a
+   * stream that has not finished closing yet must not swallow the frame the next
+   * case is waiting for.
+   */
+  const expiryListeners = new Set<(id: string, reason: string) => void>()
+  const expiryReplay: Array<{ id: string; reason: string }> = []
   const service = {
     admitsPeer: () => true,
     token,
@@ -58,6 +67,11 @@ describe('agent HTTP file and terminal surface', () => {
     onQuestionRequest(listener: (request: unknown) => void) {
       questionListener = listener
       return () => { questionListener = undefined }
+    },
+    questionExpiries: () => expiryReplay,
+    onQuestionExpired(listener: (id: string, reason: string) => void) {
+      expiryListeners.add(listener)
+      return () => { expiryListeners.delete(listener) }
     },
     answerQuestion(id: string, outcome: unknown) {
       questionAnswers.push({ id, outcome })
@@ -160,6 +174,65 @@ describe('agent HTTP file and terminal surface', () => {
     questionListener?.({ id: 'live-1', sessionId: 's1', questions: [{ id: 'q1', question: 'Live?' }] })
     await consuming
     assert.ok(frames.length >= 2)
+  })
+
+  it('replays an expiry so a reconnecting card can close', async () => {
+    // The expiry is a one-shot event and its pending record is deleted with it, so
+    // a bridge that was disconnected at that moment learns about it only here.
+    expiryReplay.push({ id: 'expired-1', reason: 'the window closed' })
+    try {
+      const client = new RemoteAgentClient({ baseUrl, token })
+      const controller = new AbortController()
+      const frames: Array<{ type?: string; id?: string; reason?: string }> = []
+      for await (const frame of client.followQuestions(controller.signal)) {
+        frames.push(frame as never)
+        if (frames.some(candidate => candidate.type === 'expired')) {
+          controller.abort()
+          break
+        }
+      }
+      const expired = frames.find(candidate => candidate.type === 'expired')
+      assert.equal(expired?.id, 'expired-1')
+      assert.equal(expired?.reason, 'the window closed')
+    } finally {
+      expiryReplay.length = 0
+    }
+  })
+
+  it('forwards an expiry published after the stream opened', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    const controller = new AbortController()
+    const frames: Array<{ type?: string; id?: string; reason?: string }> = []
+    // A stream from an earlier case may still be closing, and its disposer would
+    // otherwise run after this one subscribes — the count would go up and back down
+    // again. Dropping the leftovers makes the count below describe this stream only.
+    expiryListeners.clear()
+    const attachedBefore = expiryListeners.size
+    const consuming = (async () => {
+      try {
+        for await (const frame of client.followQuestions(controller.signal)) {
+          frames.push(frame as never)
+          if (frames.some(candidate => candidate.type === 'expired')) controller.abort()
+        }
+      } catch {
+        // Aborting the stream is how this test ends it; the frames are read.
+      }
+    })()
+    try {
+      for (let attempt = 0; attempt < 100 && expiryListeners.size <= attachedBefore; attempt += 1) {
+        await new Promise(done => setTimeout(done, 5))
+      }
+      assert.ok(expiryListeners.size > attachedBefore, 'this stream subscribed')
+      for (const listener of [...expiryListeners]) listener('live-expired', 'closed')
+      await consuming
+      const expired = frames.find(candidate => candidate.type === 'expired')
+      assert.equal(expired?.id, 'live-expired')
+      assert.equal(expired?.reason, 'closed')
+    } finally {
+      // A failing assertion must not leave the SSE connection open: the suite's
+      // `after` hook waits for the server to close.
+      controller.abort()
+    }
   })
 
   it('accepts a delegated question outcome', async () => {

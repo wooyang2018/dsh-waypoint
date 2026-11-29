@@ -967,13 +967,21 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                             {busy === `workspace:${host.id}` ? t('settings.addingWorkspace') : t('settings.addWorkspace')}
                           </button>
                         </div>
-                        {workspaceFailures[host.id] === true
-                          ? <p className="dshwp-empty">{t('error.hostNotConnected')}</p>
-                          : workspaces[host.id] === undefined
-                            ? <p className="dshwp-empty">{t('settings.readingWorkspaces')}</p>
-                            : workspaces[host.id]?.length === 0
-                              ? <p className="dshwp-empty">{t('settings.noWorkspaces')}</p>
-                              : (
+                        {host.phase !== 'connected'
+                          // Nothing was asked of a host that is not connected, so
+                          // "reading…" would describe a request that does not
+                          // exist. Name what has to happen instead.
+                          ? <p className="dshwp-empty">{t('settings.workspacesNeedConnection')}</p>
+                          : workspaceFailures[host.id] === true
+                            // The listing failed while the host is connected, so
+                            // this is not "host not connected": that key stays
+                            // reserved for the host phase itself.
+                            ? <p className="dshwp-empty">{t('settings.workspacesUnavailable')}</p>
+                            : workspaces[host.id] === undefined
+                              ? <p className="dshwp-empty">{t('settings.readingWorkspaces')}</p>
+                              : workspaces[host.id]?.length === 0
+                                ? <p className="dshwp-empty">{t('settings.noWorkspaces')}</p>
+                                : (
                               <ul className="dshwp-workspace-list">
                                   {workspaces[host.id]?.map(workspace => (
                                     <li key={workspace.workspaceId} className="dshwp-workspace-item">
@@ -1081,8 +1089,12 @@ function ForwardedRow(props: ForwardedRowProps): JSX.Element | null {
       <span className="dshwp-field-value dshwp-forward-list">
         {forwards.map(forward => (
           <span key={forward.remotePort} className="dshwp-forward">
+            {/* The phase names the dot's colour, the same way the host row does:
+                only `listening` is a success, `error` is a failure, and `idle`
+                means the forward is still waiting for a connection — which is not
+                an error and must not be drawn as one. */}
             <span
-              className={`dshwp-dot dshwp-dot-${forward.phase === 'listening' ? 'connected' : 'error'}`}
+              className={`dshwp-dot dshwp-dot-${forward.phase === 'listening' ? 'connected' : forward.phase}`}
               aria-hidden="true"
             />
             <code className="dshwp-forward-map">

@@ -25,7 +25,8 @@ Attribution is layered, and each layer removes a different false answer:
    nothing matches exactly.
 3. **A tie between two real workspaces is settled by the Session that asked.** Two hosts can serve the
    same absolute directory. The Session knows which one it is looking at, because its `header.cwd` is
-   its local anchor and an anchor maps to exactly one host.
+   its local anchor and an anchor maps to exactly one host. Only a resolve from the last few seconds
+   counts (see §3): an older one belongs to a different command.
 
 `packages/local-plugin/src/mirror/service.ts` exposes the pieces:
 
@@ -33,8 +34,10 @@ Attribution is layered, and each layer removes a different false answer:
 |---|---|---|
 | `remoteFileContext(root)` | Which mirror owns this **local anchor** (or a path below one)? | No — anchors are unique |
 | `resolveHostForRemotePath(path)` | Which **single** host owns this remote path under layers 1–2? | No, and it refuses on a tie |
-| `hostForRemotePathOnBehalfOf(path, sessionId)` | Same, but layer 3 may break a tie | No |
-| `remoteContextForRemotePath(path, hostId)` | Which of **that host's** workspaces mirrors this path? | **Yes, required** |
+| `remotePathClaimants(path)` | Which hosts claim it under layers 1–2? | No — the tie/subset question |
+| `hostForRemotePathOnBehalfOf(path, sessionId)` | Same, but layer 3 may break a tie, and a Session's own host answers an `ungrouped`-only path | No |
+| `remoteContextForRemotePath(path, hostId)` | Which of **that host's** real workspaces mirrors this path? | **Yes, required** |
+| `remoteContextForSessionPath(sessionId, path)` | The same, but for a Session that may live in an `ungrouped` record | **Yes — the Session's** |
 | `ownsMirroredRemotePath(path)` | Does **any** mirror claim this path? (boolean only) | No — never routes |
 
 ### How a spawn learns which Session it belongs to
@@ -107,26 +110,48 @@ a path inside one — they simply never answer "which checkout is this".
 
 ## 3. When routing is still ambiguous
 
-After layers 1–2, a path that names no single host has exactly one cause: **two real workspaces on
-different hosts share the same absolute directory**, for example
-`/data/home/user00/my-trex-skills`. Nothing in the string distinguishes them, and no amount of prefix
-analysis ever will.
+After layers 1–2, a path that names no single host has **two** causes, and only one of them is a tie:
 
-Layer 3 handles it, because the Session does know: it was created for one host, and its anchor
-identifies which. `hostForRemotePathOnBehalfOf(path, sessionId)` consults that first.
+1. **Two real workspaces on different hosts share the same absolute directory**, for example
+   `/data/home/user00/my-trex-skills`. Nothing in the string distinguishes them, and no amount of prefix
+   analysis ever will. `remotePathClaimants(path)` answers both host ids.
+2. **No real workspace claims it at all** — only an `ungrouped` root encloses it, or nothing does.
+   `remotePathClaimants` answers nothing. This is *not* a tie: naming several hosts here is what made
+   the callers report "more than one mirrored host" for a directory that only one host had, and for one
+   that no checkout had.
 
-If no Session identifies the caller — a spawn that arrived outside any mirrored Session's work — the
-callers refuse rather than guess. `packages/local-plugin/src/remote/subprocess.ts → contextOf` raises
-a `LocalError` naming the directory, as does `remote/fs.ts → remoteOwnerOf`. **Neither falls back** to:
+Layer 3 handles the tie, because the Session does know: it was created for one host, and its anchor
+identifies which. `hostForRemotePathOnBehalfOf(path, sessionId)` consults it **only when layers 1–2 left
+a tie**, and only to choose among the claimants — a Session on a third host proves nothing about a
+directory that host does not serve. The answer is trusted only while it is fresh (five seconds,
+`LAST_RESOLVED_TTL_MS`): Forge resolves a Session's policy and binds its runner in one step, so an older
+id names whoever resolved before it, and a stale one cannot settle a tie.
+
+Case 2 is settled differently: the host is the Session's, and the path check only confirms that host
+mirrors it through *any* record, `ungrouped` included (`remoteContextForSessionPath`). That is still the
+host as an input, not an inference from the string.
+
+If neither rule identifies a host — no Session, or the Session's own host does not cover the path — the
+two callers answer differently, because only one of the two causes can be refused safely.
+
+**A tie is refused.** `packages/local-plugin/src/remote/subprocess.ts → contextOf` raises a `LocalError`
+naming the directory, and `remote/fs.ts → remoteOwnerOf` raises one too after recording a routing miss.
+Neither falls back to:
 
 - another host that plausibly matches,
 - the local provider (which would run against the empty anchor),
 - iteration order of the workspace map.
 
-Falling back to the local provider is the worst of the three: the command runs, git answers
+Falling back to the local provider is the worst of the three for a tie: the command runs, git answers
 "not a git repository", and the caller reads that as "this is not a mirrored workspace" — the exact
-misreading that hid the panel. A refusal is loud and names the directory; that is the intended
-behaviour for a case this code genuinely cannot decide.
+misreading that hid the panel.
+
+**An unattributable path is served locally and reported.** For a path only an `ungrouped` root encloses,
+nothing here can say whether the string names that remote directory or a real directory on this machine,
+and a client and a remote can share an absolute layout. Refusing would fail the local reading; guessing
+would fail the remote one. So `contextOf` serves it locally and warns once per path, and `remoteOwnerOf`
+records a routing miss and lets the read continue as unattributed. The warning is the difference between a
+diagnosable fallback and the silent one that started this document.
 
 ## 4. How to diagnose a routing problem
 
@@ -135,8 +160,9 @@ Start with what the mirror already records.
 **The routing-miss plugin record.** When a path that belongs to some mirror is served locally instead,
 `service.ts → noteRoutingMiss` appends `plugin:dsh-waypoint/routing-miss` to that workspace's Session
 log, once per path. Read it from the Session transcript; it carries `operation`, `path`, and `base`.
-A miss with no host attributed means the path was ambiguous — nothing was written to any Session,
-because no Session owns an ambiguous path.
+A miss with no host attributed means the path could not be attributed — nothing was written to any
+Session, because no Session owns a path like that. `contextOf`, in the same position, warns instead of
+recording (see §3); both are per path, so a polling panel does not repeat them.
 
 **The live workspace table.** `~/.dsh/waypoint/mirrors.json` → `workspaces` is the ground truth for
 "which host claims which root". Before believing any theory about routing, read it: look for
@@ -161,5 +187,7 @@ evidence that mirrored routing works.
 
 Likewise, a unit test with a single-host fixture cannot catch a host-attribution bug at all — the
 fixture has only one host to be wrong about. `packages/local-plugin/test/mirror-remote-path.test.ts`
-therefore builds a two-host catalog, including one host whose `ungrouped` root encloses the other's
-checkout, and asserts that ambiguity refuses rather than resolving.
+therefore builds a multi-host catalog — including one host whose `ungrouped` root encloses another's
+checkout — and asserts the layers separately: an exact root beats an enclosing one, an `ungrouped` root
+never attributes, a tie refuses unless the Session is one of the claimants, a stale resolve cannot settle
+one, and a Session whose host mirrors the path through a catch-all can still answer for its own work.

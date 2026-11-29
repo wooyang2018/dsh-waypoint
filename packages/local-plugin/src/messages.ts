@@ -63,6 +63,7 @@ export const UI_TEXT_KEYS = [
   'error.workspaceRemoved',
   'error.remoteUnarchiveFailed',
   'error.mirrorAttachmentUnsupported',
+  'error.mirrorAttachmentNotStaged',
   'error.mirrorAttachmentTooLarge',
   'error.mirrorLocalPathUnavailable',
   'error.mirrorLocalPathIsDirectory',

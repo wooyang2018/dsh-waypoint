@@ -52,8 +52,8 @@ range is permissive for installation only; it is not a support guarantee.
 - **Native session mirror**: remote workspaces/sessions become local workspaces and Sessions in the
   ordinary sidebar. A small custom Agent façade routes prompts and cancellation to the remote agent
   while the normal Conversation UI renders the mirrored events.
-- `+ 新会话` creates the remote session, creates its local mirror, and opens it through
-  `uiWorkspace.openSession` — not a popup.
+- **New session** on a workspace row creates the remote session, creates its local mirror, and opens
+  it through `uiWorkspace.openSession` — not a popup.
 - Sidebar **+** menu to create a workspace locally (native flow) or on a connected remote host.
 - Agent-backed remote workspace file listing/preview over the SSH tunnel.
 - Remote Node.js discovery through the account's shell (nvm, Volta, fnm, Bun, asdf, mise, Nix,
@@ -105,9 +105,9 @@ that pnpm needs to rename.
 
 ## Use
 
-1. **Settings → 远程开发**
-2. Enter an SSH target (`my-host`) and click **保存并连接**.
-3. Wait for `已连接` (first use installs the remote side).
+1. **Settings → 远程开发**: the panel lists the hosts it found in `~/.ssh/config`.
+2. Click **连接** on the alias you want (first use installs the remote side).
+3. Wait for `已连接`.
 4. Use **+** in the sidebar's **Workspaces** header to create a workspace; local folders use the
    native picker, remote folders use the SSH browser.
 5. Create a session from the workspace row's **New session** action, or let the create dialog open it.
@@ -121,7 +121,8 @@ that pnpm needs to rename.
   UI. Open the remote Web UI from the host card when you need it.
 - Sessions over `mirrorMaxEvents` are mirrored from the first complete turn in the available tail;
   older history stays in the remote session.
-- On plugin restart, old mirrors are archived and recreated.
+- On plugin restart the mirror registry is loaded from `mirrors.json` and synced in place. Nothing is
+  archived or recreated, and a Session archived before the restart stays archived.
 
 ## Tools
 

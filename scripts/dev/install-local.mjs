@@ -324,10 +324,10 @@ async function main() {
   process.stderr.write([
     '',
     'install-local: done.',
-    '1. Open DSH and go to Settings -> 远程开发.',
-    '2. Enter an SSH target such as my-host and click 保存并连接.',
+    '1. Open DSH and go to Settings -> 远程开发 (the panel lists the hosts found in ~/.ssh/config).',
+    '2. Click 连接 on the alias you want.',
     '3. The plugin installs/starts the remote agent itself; then add a remote directory,',
-    '   click + 新会话, and chat; local Sessions keep local terminals, remote Sessions use SSH PTYs.',
+    '   use New session on the workspace row, and chat; local Sessions keep local terminals, remote Sessions use SSH PTYs.',
     '',
     `Restart the DSH Web process that uses profile ${profile} to load the new plugin.`,
     '',

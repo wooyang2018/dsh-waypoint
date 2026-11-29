@@ -202,14 +202,23 @@ export function installRemoteFileSystem(
   ): { hostId: string; remoteRoot: string; anchor: string } | undefined => {
     const hostId = mirrors.resolveHostForRemotePath(path)
     if (hostId === undefined) {
-      if (!mirrors.ownsMirroredRemotePath(path)) return undefined
-      const message = `dsh-waypoint: remote path "${path}" belongs to more than one mirrored host; refusing to guess`
-      ctx.logger?.warn(message)
-      mirrors.noteRoutingMiss?.({ operation, path, base: path })
-      throw new LocalError('request/invalid', message, {
-        retryable: false,
-        details: { path },
-      })
+      if (mirrors.remotePathClaimants(path).length > 1) {
+        const message = `dsh-waypoint: remote path "${path}" belongs to more than one mirrored host; refusing to guess`
+        ctx.logger?.warn(message)
+        mirrors.noteRoutingMiss?.({ operation, path, base: path })
+        throw new LocalError('request/invalid', message, {
+          retryable: false,
+          details: { path },
+        })
+      }
+      // No real workspace names this path. When an ungrouped root encloses it the
+      // path is still inside a mirror, but no host can be attributed — so it is
+      // recorded as a routing miss and left to the caller, the same way a path no
+      // mirror claims is, instead of raising a multi-host error that is false.
+      if (mirrors.ownsMirroredRemotePath(path)) {
+        mirrors.noteRoutingMiss?.({ operation, path, base: path })
+      }
+      return undefined
     }
     const context = mirrors.remoteContextForRemotePath(path, hostId)
     if (context === undefined) return undefined

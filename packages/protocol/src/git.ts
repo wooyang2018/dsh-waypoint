@@ -1,12 +1,15 @@
 /**
- * Wire types for the read-only Git command bridge.
+ * Wire types for the Git command bridge.
  *
- * The remote agent runs Git so the local Host's Forge panel can inspect a
- * mirrored workspace's checkout. This is deliberately NOT a general remote
- * exec: the agent accepts a small read-only subcommand allowlist (see
- * `remote-agent/src/git.ts`), because the alternative — running arbitrary
- * argv with a caller-chosen cwd — would be a much larger surface than the
- * panel needs.
+ * The remote agent runs Git so the local Host's Forge panel, worktree service and
+ * change recorder can inspect a mirrored workspace's checkout. This is deliberately
+ * NOT a general remote exec: the agent accepts a fixed allow list of subcommands and
+ * rejects anything else by name.
+ *
+ * The allow list is not a privilege boundary, and it is deliberately permissive —
+ * it is read-only plumbing plus the few write commands worktree creation and the
+ * change recorder need (`add`, `reset`, `worktree`). The reasoning lives in
+ * `remote-agent/src/git.ts`; this file only has to agree with it.
  *
  * The shape mirrors the Host's `SubprocessSpawnSpec` just enough for the
  * caller to be a drop-in replacement: collected stdout/stderr, an exit code,
@@ -21,13 +24,21 @@ export interface RemoteGitRequest {
   /** Absolute directory the command runs in. */
   readonly cwd: string
   /**
-   * Complete argv without the executable: `args[0]` names the subcommand.
-   * The agent rejects anything outside its read-only allowlist.
+   * Complete argv without the executable.
+   *
+   * `args[0]` is *usually* the subcommand, but not always: the Host's `gitIn()`
+   * prepends `--no-optional-locks` and `-c …` settings, and the worktree service
+   * passes `--work-tree`. The agent parses past those global options and forwards
+   * them, so a caller must not read the subcommand from position 0.
    */
   readonly args: readonly string[]
   /**
-   * Environment entries to overlay. Only `GIT_*` and `LC_ALL` survive; the
-   * agent drops everything else so a caller cannot inject `PATH` or `HOME`.
+   * Environment entries to overlay.
+   *
+   * Forwarded whole, minus the client-local keys the agent strips — `HOME`, `PATH`,
+   * `PATHEXT`, `SYSTEMROOT`, `TEMP`, `TMP`, `TMPDIR`, `USERPROFILE`, `WINDIR` —
+   * because those describe *this* machine. Everything else survives, including
+   * `GIT_CONFIG_*` and `LC_ALL`.
    */
   readonly env?: Readonly<Record<string, string>>
   /** Milliseconds the command may run; the agent clamps it to its own bounds. */

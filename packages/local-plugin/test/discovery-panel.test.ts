@@ -133,6 +133,13 @@ function buttons(renderer: ReactTestRenderer) {
   return renderer.root.findAllByType('button')
 }
 
+/** Open one host's detail region, where the forwarded line lives. */
+async function expand(renderer: ReactTestRenderer): Promise<void> {
+  const row = renderer.root.findAll(node =>
+    node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+  await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
+}
+
 function buttonByText(renderer: ReactTestRenderer, text: string) {
   return buttons(renderer).find(button => button.children.some(child => String(child) === text))
 }
@@ -412,6 +419,55 @@ describe('SSH config discovery in the Settings panel', () => {
       'a transitional phase must still be spelled out')
   })
 
+  it('draws a forward that is still waiting for its connection as idle, not as an error', async () => {
+    const hostWith = (forwards: unknown[]) => ({
+      id: 'host-forward', label: 'Forwarding', sshTarget: 'forwarding',
+      sshPort: null, remoteAgentPort: 1, autoConnect: true,
+      createdAt: 'now', updatedAt: 'now', hasToken: true,
+      phase: 'connected', localPort: 2, localUrl: 'http://127.0.0.1:2',
+      hostInfo: null, workspaceCount: 0, error: null, errorCode: null,
+      connectedAt: 'now', detail: null, errorUi: null, agentOutdated: false,
+      modelProxy: false, modelDirect: true, modelSource: 'direct' as const,
+      dshUpdate: null, retry: null, forwards,
+    })
+    const dotsOf = (renderer: import('react-test-renderer').ReactTestRenderer): string[] =>
+      renderer.root.findAll(node =>
+        typeof node.props?.className === 'string' && node.props.className.startsWith('dshwp-dot dshwp-dot-'))
+        .map(node => node.props.className as string)
+
+    // `idle` means the forward has not bound yet because there is no connection;
+    // it used to be drawn with the failure dot (and no reason text), which reads
+    // as a bind error. The row has to be expanded: the forwarded line lives in
+    // the host's detail region.
+    const waiting = await render({
+      state: async () => ({
+        hosts: [hostWith([{ remotePort: 8080, localPort: null, url: null, phase: 'idle', error: null }])],
+        mirroredWorkspaceIds: [], mirroredWorkspaces: [],
+      }),
+    })
+    await settle(waiting.renderer, text => text.includes('dshwp-host-row'))
+    await expand(waiting.renderer)
+    await settle(waiting.renderer, text => text.includes('settings.autoForwarded'))
+    const waitingDots = dotsOf(waiting.renderer)
+    assert.ok(waitingDots.includes('dshwp-dot dshwp-dot-idle'),
+      `a forward waiting for a connection must use the neutral dot, got ${waitingDots.join(', ')}`)
+    assert.equal(waitingDots.includes('dshwp-dot dshwp-dot-error'), false,
+      'waiting is not failing')
+
+    // A real bind failure keeps the error dot.
+    const failed = await render({
+      state: async () => ({
+        hosts: [hostWith([{ remotePort: 8081, localPort: null, url: null, phase: 'error', error: 'bind failed' }])],
+        mirroredWorkspaceIds: [], mirroredWorkspaces: [],
+      }),
+    })
+    await settle(failed.renderer, text => text.includes('dshwp-host-row'))
+    await expand(failed.renderer)
+    await settle(failed.renderer, text => text.includes('settings.autoForwarded'))
+    assert.ok(dotsOf(failed.renderer).includes('dshwp-dot dshwp-dot-error'),
+      'a forward that failed to bind must still be drawn as an error')
+  })
+
   it('expands a disconnected host without asking for its workspaces', async () => {
     let workspaceCalls = 0
     const { renderer } = await render({
@@ -447,6 +503,11 @@ describe('SSH config discovery in the Settings panel', () => {
       'the panel must not render a page-level error banner')
     assert.equal(json.includes('is not connected'), false,
       'expanding a disconnected host must not surface its failure as page text')
+    // The workspaces area must not claim a read is in flight: nothing asked.
+    assert.ok(json.includes('settings.workspacesNeedConnection'),
+      'a host that is not connected says a connection is required')
+    assert.equal(json.includes('settings.readingWorkspaces'), false,
+      'and never claims to be reading workspaces')
   })
 
   it('does not raise a banner when an automatic workspace load fails', async () => {
@@ -482,6 +543,11 @@ describe('SSH config discovery in the Settings panel', () => {
       'a failed automatic load must not surface as a page banner')
     assert.equal(rendered.includes('is not connected'), false,
       'the failure message must not leak into the panel as page text')
+    // The host is connected, so the listing failure is "unread", not "not connected".
+    assert.ok(rendered.includes('settings.workspacesUnavailable'),
+      'a failed listing must name itself instead of borrowing the disconnected key')
+    assert.equal(rendered.includes('error.hostNotConnected'), false,
+      'the disconnected sentence is reserved for the host phase')
   })
 
   it('offers a folder browser beside the workspace path field', async () => {

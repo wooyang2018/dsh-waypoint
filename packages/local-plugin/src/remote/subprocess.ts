@@ -89,33 +89,60 @@ interface RemoteSpecContext {
  * The remote form is narrowed to a single host before it is resolved. A remote
  * path alone does not name a host — two hosts can serve the same directory, and
  * an `ungrouped` workspace rooted at a home directory encloses every project
- * below it — so an ambiguous path raises instead of being routed somewhere
- * plausible. Guessing used to send git to a host with no such directory, which
- * git reports as `spawn ENOENT`, and the panel hid the changed-files card.
+ * below it. A path **two real workspaces both claim** is refused rather than
+ * routed somewhere plausible: guessing used to send git to a host with no such
+ * directory, which git reports as `spawn ENOENT`, and the panel hid the
+ * changed-files card. A path only an `ungrouped` root encloses is not that case:
+ * no real workspace names it, so it is served locally and reported through
+ * `onUnattributed` rather than refused.
  *
  * @param mirrors - the mirror registry.
  * @param cwd - the spawn spec's working directory.
  * @param sessionId - the Session this command is for, when the caller recorded one.
- * @returns the owning workspace, or undefined when this is a local directory.
- * @throws `LocalError` when a remote path belongs to more than one host and no
- *   Session identifies which one is meant.
+ * @param onUnattributed - reports a mirrored path that no host could be attributed to.
+ * @returns the owning workspace, or undefined for a local or unattributable path.
+ * @throws `LocalError` when a remote path is claimed by more than one real
+ *   workspace and no Session settles the tie.
  */
-function contextOf(mirrors: RemoteMirrorService, cwd: string, sessionId?: string): RemoteSpecContext | undefined {
+function contextOf(
+  mirrors: RemoteMirrorService,
+  cwd: string,
+  sessionId?: string,
+  /**
+   * Called when a *mirrored* path cannot be attributed to a host.
+   *
+   * The caller serves it locally, because a client and a remote can share an
+   * absolute layout and refusing would fail a path that may legitimately be local.
+   * Reporting it is what keeps that fallback from being silent.
+   */
+  onUnattributed?: (cwd: string) => void,
+): RemoteSpecContext | undefined {
   const local = mirrors.remoteFileContext(cwd)
   if (local !== undefined) return local
-  // Ungrouped workspaces are excluded from `resolveHostForRemotePath`, so an
-  // enclosing home directory no longer makes every path ambiguous, and an exact
-  // workspace root is preferred over any enclosing one. What remains is two
-  // hosts serving the same exact directory, which only the Session settles.
+  // Layers 1–2 first: an exact workspace root beats any enclosing one, and an
+  // `ungrouped` catch-all never answers "which checkout is this". What layers 1–2
+  // leave is either a genuine tie between two real workspaces or a path no real
+  // workspace names at all; only the Session can settle the first.
   const session = sessionId ?? mirrors.lastResolvedSession()
   const hostId = mirrors.hostForRemotePathOnBehalfOf(cwd, session)
   if (hostId === undefined) {
-    if (!mirrors.ownsMirroredRemotePath(cwd)) return undefined
-    throw new LocalError(
-      'request/invalid',
-      `dsh-waypoint: could not run git in "${cwd}": more than one mirrored host serves that directory`,
-      { retryable: false, details: { cwd } },
-    )
+    // Only a genuine tie is refused: two real workspaces on different hosts,
+    // which no Session settled. A path no real workspace names — an `ungrouped`
+    // root encloses it, or nothing does — is not a tie, and reporting it as one
+    // named several hosts that were not actually in conflict.
+    if (mirrors.remotePathClaimants(cwd).length > 1) {
+      throw new LocalError(
+        'request/invalid',
+        `dsh-waypoint: could not run git in "${cwd}": more than one mirrored host serves that directory`,
+        { retryable: false, details: { cwd } },
+      )
+    }
+    // A mirror encloses it but no host can be attributed. Local execution is the
+    // only answer that cannot be wrong for *both* readings of the path — the same
+    // absolute string may be a local directory — so it is served locally and
+    // reported rather than guessed or refused.
+    if (mirrors.ownsMirroredRemotePath(cwd)) onUnattributed?.(cwd)
+    return undefined
   }
   const remote = mirrors.remoteContextForRemotePath(cwd, hostId)
   if (remote === undefined) return undefined
@@ -149,17 +176,27 @@ export function installRemoteSubprocess(
     return await originalResolve(command, env, signal)
   }
 
+  /** Paths already reported as mirrored-but-unattributable, so one refresh warns once. */
+  const reportedUnattributed = new Set<string>()
+
   const spawn = (spec: SubprocessSpawnSpec): SubprocessHandle => {
-    // An ambiguous remote cwd throws from here rather than returning undefined:
-    // running the command locally would execute it against the empty anchor and
-    // report "not a git repository", which reads as "this is not a mirrored
-    // workspace" instead of "I could not tell which host".
-    const context = contextOf(mirrors, spec.cwd)
+    // A cwd two real workspaces tie on throws from `contextOf` rather than
+    // returning undefined: running the command locally would execute it against the
+    // empty anchor and report "not a git repository", which reads as "this is not a
+    // mirrored workspace" instead of "I could not tell which host".
+    const context = contextOf(mirrors, spec.cwd, undefined, cwd => {
+      if (reportedUnattributed.has(cwd)) return
+      reportedUnattributed.add(cwd)
+      ctx.logger?.warn(
+        `dsh-waypoint: "${cwd}" is inside a mirrored workspace but no Session attributed it to a host; `
+        + 'running it on this machine instead',
+      )
+    })
     if (context === undefined) {
-      // Not a mirrored directory at all: the local provider is the right answer.
-      // A path that *is* mirrored but produced no context cannot reach here —
-      // `contextOf` raises for the ambiguous case and would have returned one
-      // for a unique one — so there is nothing to report.
+      // Either the path is not mirrored at all, or a mirror encloses it and no host
+      // could be attributed (reported above). The local provider is the remaining
+      // answer: refusing would fail a path that may legitimately be a local
+      // directory with the same absolute spelling.
       return originalSpawn(spec)
     }
     if (!hosts.supportsAgent(context.hostId, 'git.exec')) {

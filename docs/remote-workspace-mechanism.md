@@ -257,15 +257,20 @@ session = this.#sessions.create(localId as SessionId, {
 Two filters run before seeding, both so the local history is **renderable** rather than merely
 "complete":
 
-- `isMirrorNoise` drops events that have no local counterpart: `agent/inbox/spliced`, `compaction/*`,
-  and `user/message` events whose `source.kind !== 'user'` (remote-injected context, skill catalogs,
-  compaction checkpoints) (`isMirrorNoise` in `service.ts`). Replaying a remote-injected synthetic
-  message into the local transcript both pollutes prompts and can stall the mirror on oversized
-  messages.
-- `toSeedEvent` / `remapRemoteEvent` downgrade every replacement-style `surfaceOp` to `append`
-  (`toSeedEvent`, `remapRemoteEvent` in `service.ts`). A remote replacement range is defined in remote
-  seq space, and the mirror may have trimmed a prefix or omitted events, so replaying it verbatim would
-  point the local surface projection at a node that no longer exists.
+- `isMirrorNoise` drops events that have no local counterpart at all: `agent/inbox/spliced`,
+  `compaction/start`, `compaction/end`, and `user/message` events whose `source.kind` is neither `user`
+  nor `compact-checkpoint` (remote-injected context and skill catalogs) (`isMirrorNoise` in
+  `service.ts`). Replaying a remote-injected synthetic message into the local transcript both pollutes
+  prompts and can stall the mirror on oversized messages. Compaction is **not** noise: the checkpoint
+  and `compaction/summary` are what the chat's command card renders from, so both are kept.
+- `toSeedEvent` appends a replacement instead of replaying it, with one exception. A remote replacement
+  range is defined in remote seq space, and the mirror may have trimmed a prefix or omitted events, so
+  replaying it verbatim would point the local surface projection at a node that no longer exists. A
+  compaction checkpoint whose span this window still holds is the exception: it is placed as `replace`
+  over the local intersection of its range (`localSpan`), which is what keeps it a replacement instead
+  of an ordinary user bubble. That decision is made against the same filtered table `toSeedEvent`
+  receives, so a checkpoint whose range survives only as noise is dropped rather than degraded to
+  `append`.
 
 When the remote log exceeds `mirrorMaxEvents` (default 2000) the snapshot holds only the tail with
 `truncated=true`: the mirror seeds from the first `turn/start` in that tail to the last `turn/end`, so
@@ -292,7 +297,8 @@ implements only the methods the UI actually calls (`RemoteMirrorAgent` in `servi
 | `send/followup` | Sends immediately when idle; while running it queues into the local inbox and flushes on `turn/end` |
 | `steer` | Sends immediately with `mode: 'steer'` |
 | `sessionController.updateQueue` | Edits, removes or steers an item still waiting in this façade's inbox (`applyMirrorQueueMutation`); the `turn/end` flush re-reads that inbox, so the remote receives whatever the user left queued |
-| `model.current/select()` | Reads/writes the local `model/selection` event; the event bridge forwards it remotely |
+| `model.current()` | Returns `undefined` on purpose: this Session runs on the remote Host, so the façade has no local route to report (see [Why a mirror's Agent reports no model](#why-a-mirrors-agent-reports-no-model)) |
+| `model.select()` | Appends the local `model/selection` event; the event bridge forwards the choice remotely |
 
 `ctx.agents.enter(agent)` registers it in the local Agent registry (`#mountRuntime`), so the session
 controller, sidebar, and composer treat it as an ordinary Agent. `inject()` is an empty implementation —
@@ -653,13 +659,24 @@ Three smaller decisions follow from the same shape:
 - **Neither seam has a clock by default.** `questionTimeoutMs` and `approvalTimeoutMs` both default to
   `0`, meaning wait indefinitely, because neither `dsh-user-questions` nor `dsh-user-approval` contains
   a timer: their vocabulary is about *who* answered, not how long they took, and `unavailable` means
-  "no answerer was reachable". A deployment may opt into a bound. When a question's expires it fails
-  with `ASK_UNANSWERED`, deliberately not `ASK_CANCELLED` — the user withdrawing a question and the
-  question never being seen are different facts, and reporting the second as the first tells the model
-  a human considered it. An approval's expiry answers `unavailable`, which is the truthful vocabulary
-  for it.
+  "no answerer was reachable". A deployment may opt into a bound. An expiry is not a user decision, and
+  the wire says so: DSH's own timed wait closes with `ASK_TIMED_OUT`, which is what tells DSH the call
+  may still be answered as a late reply, while a *blocking* ask that `questionTimeoutMs` bounded reports
+  `ASK_CANCELLED` — it has no late-reply path, and reporting it as timed out would promise one. Either
+  way the record is retired rather than kept, because a card that accepts an answer nobody can deliver
+  is worse than one that explains itself. An approval's expiry answers `unavailable`, which is the
+  truthful vocabulary for it.
 - **An expiry never fabricates an answer.** Returning an empty batch would tell the model the user
   skipped the question, which is a different fact again.
+
+**An expiry is replayed, not lost.** The expiry is one-shot and the pending record is deleted with it,
+so a bridge that reconnects after the window closed would otherwise learn nothing: `questionRequests()`
+no longer replays the question, and the live event had no listener. The agent therefore keeps a bounded
+tombstone (`#expiredQuestions`, fifteen minutes and 64 entries) and `streamQuestions` replays
+`questionExpiries()` right after subscribing — subscribed first so an expiry landing in between is not
+lost, replayed second so a reconnect still gets it. The mirror's `#expireQuestion` then closes the card,
+or drops the question from its queue when no client has seen it yet. A duplicate is inert: the mirror
+ignores an id it has no card for.
 - **A partial batch is rejected.** `assertCompleteBatch` requires each question exactly once, which
   only the owner of the asked questions can check; the gateway validated the shape, not the
   correspondence to this call.
@@ -897,11 +914,15 @@ side differ:
    cwd belongs to a mirrored workspace. If it does, the call is redirected to the `RemoteAgentClient`
    `file.*` methods and the returned `absolutePath` is mapped back to the local anchor
    (`installRemoteWorkspaceFiles` in `src/remote/files.ts`).
-2. **Browser side**: the Host-generated Remote methods are bound before an adapter can replace them, so
-   `client/remote-files.ts` replaces `ctx.remote.workspaceFiles` with a proxy that calls the
-   `host/files/*` endpoints, which in turn call the same `workspaceFiles`
-   (`installRemoteFiles` in `src/client/remote-files.ts`, the `host/files/*` branch in
-   `host-api/handler.ts`).
+2. **There is deliberately no browser-side proxy.** An earlier version replaced
+   `ctx.remote.workspaceFiles` from the browser with a proxy over the `host/files/*` routes, and it was
+   wrong twice. The Host's Typert Gateway resolves a Remote method per call
+   (`Reflect.get(receiver, method)` in `prepareInvocation`), so the host-side adapter above already
+   answers every browser call — a client proxy cannot observe that resolution. And the proxy handed
+   `readBytes` callers a base64 string where the contract promises a `Uint8Array`. The `host/files/*`
+   routes remain, but they serve this plugin's own `/api/dsh-waypoint` surface (the Settings directory
+   browser and preview, `host-api/handler.ts`), not a `workspaceFiles` shim. There is no
+   `client/remote-files.ts` in the tree.
 3. **Path translation**: `resolveRemoteFileTarget` handles two namespaces — a remote absolute path wins
    (so transcript links and tool cards keep working), then relative or absolute paths inside the anchor,
    and finally a remote absolute path outside the anchor is still allowed through to the agent

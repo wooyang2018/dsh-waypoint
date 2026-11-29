@@ -22,6 +22,9 @@ function fakeMirrors() {
     ownsMirroredRemotePath(path: string) {
       return path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`)
     },
+    remotePathClaimants(path: string) {
+      return path === REMOTE_ROOT || path.startsWith(`${REMOTE_ROOT}/`) ? ['host-1'] : []
+    },
     lastResolvedSession() { return undefined },
     hostForRemotePathOnBehalfOf(path: string, _sessionId?: string) {
       return this.resolveHostForRemotePath(path)
@@ -132,9 +135,9 @@ function fakeFs() {
   return service
 }
 
-function install(service: any, hosts: any) {
+function install(service: any, hosts: any, mirrors: any = fakeMirrors()) {
   const ctx = { get: (name: string) => name === 'fs' ? service : undefined } as any
-  return installRemoteFileSystem(ctx, fakeMirrors() as any, hosts as any)
+  return installRemoteFileSystem(ctx, mirrors, hosts as any)
 }
 
 describe('remote filesystem routing', () => {
@@ -354,6 +357,39 @@ it('reports an absent remote file as FS_NOT_FOUND', async () => {
       (error: any) => error.code === 'FS_NOT_REGULAR_FILE',
     )
     restore()
+  })
+
+  it('leaves a path only an ungrouped root encloses to the local service', async () => {
+    // An `ungrouped` root encloses the path but names no checkout, so no host can
+    // be attributed. Raising the multi-host error named hosts that were not in
+    // conflict; the miss is recorded and the call continues as if no mirror
+    // claimed the path.
+    const service = fakeFs()
+    const mirrors = {
+      ...fakeMirrors(),
+      remotePathClaimants() { return [] },
+      ownsMirroredRemotePath() { return true },
+    }
+    const restore = install(service, fakeHosts(), mirrors)
+    try {
+      const target = await service.resolve('/data/home/user00/other/a.txt')
+      assert.equal(target.targetKey, 'local:/data/home/user00/other/a.txt')
+    } finally { restore() }
+  })
+
+  it('refuses a path two real workspaces both claim', async () => {
+    const service = fakeFs()
+    const mirrors = {
+      ...fakeMirrors(),
+      remotePathClaimants() { return ['host-a', 'host-b'] },
+    }
+    const restore = install(service, fakeHosts(), mirrors)
+    try {
+      await assert.rejects(
+        () => service.resolve('/data/shared/a.txt'),
+        /belongs to more than one mirrored host/,
+      )
+    } finally { restore() }
   })
 
   it('restores every replaced method', async () => {

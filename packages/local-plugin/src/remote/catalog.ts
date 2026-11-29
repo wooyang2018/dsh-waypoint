@@ -203,7 +203,11 @@ export function installRemoteCatalog(
         if (address === undefined || sessionId === undefined) return originalList(agent)
         const key = cacheKey(address)
         const cached = catalogCache.get(key)
-        if (cached !== undefined && cached.expires > Date.now()) return cached.value
+        // The cache holds `commandCatalog`'s whole result; `list`'s contract is the
+        // command array, so the fast path has to unwrap it exactly like the cold
+        // path below. Returning `cached.value` handed a menu that had already been
+        // refreshed a `{ commands }` envelope five seconds after an array.
+        if (cached !== undefined && cached.expires > Date.now()) return cached.value.commands
         try {
           const result = await singleFlight(commandFlights, key, async () => {
             // A joiner may arrive after some other flight settled this entry.
@@ -292,8 +296,13 @@ export function installRemoteCatalog(
             }
           }
         }
-        const remoteSessionId = await mirrors.remoteSessionForCommand(sessionId)
+        // Read the attachments before materializing anything. Every failure this
+        // step can raise — a stale receipt, an agent that cannot take files, an
+        // oversized file — is decided on this machine, and a draft that fails
+        // admission must not leave a remote Session behind: the protocol has no
+        // route to delete one. The parts never depend on the remote id.
         const parts = await commandAttachments(ctx, address.hostId, hosts, agent, attachments)
+        const remoteSessionId = await mirrors.remoteSessionForCommand(sessionId)
         const answered = await agentFor(address.hostId, 'session.command').executeCommand(
           {
             sessionId: remoteSessionId,
@@ -493,7 +502,7 @@ function resolveStagedFile(
     throw new LocalError(
       'request/invalid',
       'a file attachment is no longer staged for this session; re-attach it',
-      { retryable: false, ui: { key: 'error.mirrorAttachmentUnsupported' } },
+      { retryable: false, ui: { key: 'error.mirrorAttachmentNotStaged' } },
     )
   }
   const name = (staged.attachment as { name?: unknown }).name

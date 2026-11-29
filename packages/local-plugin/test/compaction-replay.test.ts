@@ -182,6 +182,38 @@ describe('compaction in a mirrored Session', () => {
     }
   })
 
+  it('drops a checkpoint whose range survives only as noise', async () => {
+    // The seed decides whether a checkpoint fits using the table `toSeedEvent`
+    // will place it with. Judging it against the unfiltered window kept the ones
+    // whose range held only events the mirror drops — and an append of the
+    // checkpoint is not a replacement, so the summary rendered as an ordinary
+    // user bubble instead of the command's card.
+    const events: RawEvent[] = [
+      start(1, 0), say(1, 1), end(1, 2),
+      lock(3),
+      injected(4),
+      checkpoint(5, { start: 3, end: 4 }),
+      release(6),
+    ]
+    const test = await mounted(events)
+    try {
+      const local = test.local.snapshotEvents()
+      const checkpoints = local.filter(event => event.type === 'user/message'
+        && (event.data as { source?: { kind?: string } }).source?.kind === 'compact-checkpoint')
+      assert.deepEqual(checkpoints, [],
+        'a checkpoint with nothing left to replace must be dropped, not appended as a bubble')
+      // The real conversation still seeded, so this is not "the seed did nothing".
+      assert.ok(
+        local.some(event => event.type === 'user/message'
+          && (event.data as { source?: { kind?: string } }).source?.kind === 'user'),
+        'the human turn is seeded',
+      )
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
   it('translates a replacement range into local numbering instead of passing it through', async () => {
     // The inbox splice is filtered, so every later remote seq sits one position
     // higher than its local counterpart. An untranslated range would therefore

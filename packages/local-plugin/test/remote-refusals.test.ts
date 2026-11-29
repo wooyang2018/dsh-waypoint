@@ -110,7 +110,10 @@ describe('mirrored Session refusals', () => {
         text: 'the remote is slow',
       }) as { ok: boolean; error?: { code: string } }
       assert.equal(result.ok, false)
-      assert.equal(result.error?.code, 'mirror/unsupported')
+      // The result type is a strict union whose failure arm admits only
+      // `session-not-found`; the dialog turns any code into its own localized
+      // generic sentence, so there is no place to carry a mirror-specific message.
+      assert.equal(result.error?.code, 'session-not-found')
       assert.deepEqual(f.services.sessionFeedback.calls, [], 'no feedback event reaches the local log')
     } finally {
       await f.teardown()

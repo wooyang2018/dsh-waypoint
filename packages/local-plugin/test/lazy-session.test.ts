@@ -4,6 +4,13 @@ import { agentEvents } from '@deepseek-ai/dsh-agent'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { harness } from './mirror-fixture.ts'
 
+/** Pump timers until `done` holds, bounded so a hung case fails instead of hanging. */
+async function waitFor(done: () => boolean, attempts = 200): Promise<void> {
+  for (let attempt = 0; attempt < attempts && !done(); attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
 describe('lazy remote Session creation', () => {
   it('keeps the native blank Session and creates the remote Session with its selected preset', async () => {
     const test = harness()
@@ -67,6 +74,176 @@ describe('lazy remote Session creation', () => {
       const mapped = Object.values(state.sessions).find(session => session.localSessionId === blank.localSessionId)
       assert.ok(mapped)
       assert.ok(test.liveAgents.has(blank.localSessionId))
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('does not forward the first prompt of a draft archived while it was materializing', async () => {
+    // The first prompt is what creates the remote Session, so an archive landing
+    // while that call is in flight used to finish materializing anyway: the row
+    // was archived and hidden while the prompt ran on a Session nobody could see.
+    const test = harness()
+    try {
+      await test.service.start()
+      const localWorkspaceId = test.service.localWorkspaceIds()[0]
+      assert.ok(localWorkspaceId)
+      const blank = await test.service.startBlankSession('host-test', { localWorkspaceId })
+
+      const hosts = test.hosts as unknown as {
+        createSession: (...args: unknown[]) => Promise<{ sessionId: string }>
+      }
+      const relay = hosts.createSession.bind(hosts)
+      let reached = false
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      hosts.createSession = async (...args) => {
+        reached = true
+        await gate
+        return relay(...args)
+      }
+
+      const lazy = test.liveAgents.get(blank.localSessionId) as unknown as {
+        send(message: unknown): void
+      }
+      lazy.send({ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'hello' }] })
+      await waitFor(() => reached)
+
+      // The archive interposer writes the local archive first, then calls this.
+      await test.service.archiveRemoteFor(blank.localSessionId)
+      release()
+      await waitFor(() => test.remoteArchived.length > 0)
+
+      assert.equal(test.remoteCreates.length, 1, 'the create call was already in flight')
+      assert.equal(test.prompts.length, 0, 'the archived draft must not forward its prompt')
+      assert.equal(test.service.runtimeForLocalSession(blank.localSessionId), undefined,
+        'and no mirror may be running behind an archived row')
+      assert.deepEqual(test.service.takeNotices(), [], 'archiving is not a failure to report')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('stops a draft archived while its mirror was mounting', async () => {
+    // The second window: `createSession` has answered, so the record no longer
+    // looks like a draft and the archive takes the ordinary path — while the mount
+    // is still in flight. It used to finish, mount a runtime and start forwarding.
+    const test = harness()
+    try {
+      await test.service.start()
+      const localWorkspaceId = test.service.localWorkspaceIds()[0]
+      assert.ok(localWorkspaceId)
+      const blank = await test.service.startBlankSession('host-test', { localWorkspaceId })
+
+      const hosts = test.hosts as unknown as {
+        snapshot: (...args: unknown[]) => Promise<unknown>
+      }
+      const relay = hosts.snapshot.bind(hosts)
+      let reached = false
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      hosts.snapshot = async (...args) => {
+        reached = true
+        await gate
+        return relay(...args)
+      }
+
+      const lazy = test.liveAgents.get(blank.localSessionId) as unknown as {
+        send(message: unknown): void
+      }
+      lazy.send({ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'hello' }] })
+      await waitFor(() => reached)
+      assert.equal(test.remoteCreates.length, 1, 'the remote Session exists by now')
+
+      await test.service.archiveRemoteFor(blank.localSessionId)
+      release()
+      // Either the mount finished and forwarded the prompt (the defect), or the
+      // teardown archived the Session a second time (the fix).
+      await waitFor(() => test.prompts.length > 0 || test.remoteArchived.length >= 2)
+
+      assert.equal(test.prompts.length, 0, 'an archive during the mount must still stop the prompt')
+      assert.equal(test.service.runtimeForLocalSession(blank.localSessionId), undefined,
+        'the mounted runtime is torn down rather than left projecting')
+      assert.deepEqual(test.service.takeNotices(), [])
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('moves a draft\'s queued message before the runtime becomes visible', async () => {
+    // The window: `#runtimes.set` makes the runtime reachable through
+    // `runtimeForLocalSession`, which is what `session-queue.ts` consults. If the
+    // draft's queue had not moved yet, a delete landed on an empty inbox
+    // (`session/queue-item-not-found`) and the migration that followed put the
+    // message back in time for `turn/end` to send it.
+    const test = harness()
+    try {
+      await test.service.start()
+      const localWorkspaceId = test.service.localWorkspaceIds()[0]
+      assert.ok(localWorkspaceId)
+      const blank = await test.service.startBlankSession('host-test', { localWorkspaceId })
+
+      // Give the new remote Session one summarized turn, so materialization has a
+      // prefetch to pause on — that is the first await after the runtime mounts.
+      const hosts = test.hosts as unknown as {
+        createSession: (...args: unknown[]) => Promise<{ sessionId: string }>
+      }
+      const create = hosts.createSession.bind(hosts)
+      hosts.createSession = async (...args) => {
+        const created = await create(...args)
+        test.setSnapshot(created.sessionId, {
+          cursor: 1,
+          live: true,
+          truncated: false,
+          events: [{
+            seq: 0,
+            type: 'workspace/changes',
+            time: '2026-11-29T00:00:00.000Z',
+            data: { turn: 1, changes: [] },
+          }],
+        } as never)
+        return created
+      }
+
+      let prefetchReached = false
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      test.service.setChangesPrefetch(async () => {
+        prefetchReached = true
+        await gate
+      })
+
+      const lazy = test.liveAgents.get(blank.localSessionId) as unknown as {
+        send(message: unknown): void
+        inbox: { splice(target: 'next-turn' | 'next-step', start: number, deleteCount: number, inserted: unknown[]): unknown[] }
+      }
+      const queued = { id: 'queued-1', role: 'user', content: [{ type: 'text', text: 'the follow-up' }] }
+      lazy.inbox.splice('next-turn', 0, 0, [queued])
+
+      lazy.send({ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'first' }] })
+      await waitFor(() => prefetchReached)
+
+      const runtime = test.service.runtimeForLocalSession(blank.localSessionId) as unknown as {
+        agent: { inbox: { hasPending: boolean } }
+      }
+      assert.ok(runtime !== undefined, 'the runtime is exposed by this point')
+      assert.doesNotThrow(() => test.service.applyMirrorQueueMutation(runtime as never, {
+        sessionId: blank.localSessionId,
+        itemId: 'queued-1',
+        action: { kind: 'remove' },
+      } as never), 'the delete must reach the inbox that holds the item')
+      assert.equal(runtime.agent.inbox.hasPending, false, 'the queued message is gone')
+
+      release()
+      await waitFor(() => test.prompts.length >= 1)
+      assert.deepEqual(
+        test.prompts.map(prompt => prompt.text),
+        ['first'],
+        'the deleted message must never reach the remote',
+      )
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()

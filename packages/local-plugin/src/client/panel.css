@@ -510,6 +510,9 @@
 .dshwp-dot-installing,
 .dshwp-dot-discovering { background: var(--dshwp-warning); }
 .dshwp-dot-error { background: var(--dshwp-danger); }
+/* A port forward waiting for its connection. The base dot colour is already the
+   neutral one, so this rule documents the state rather than changing it. */
+.dshwp-dot-idle { background: var(--dshwp-label-faint); }
 
 .dshwp-host-detail {
   padding: 0 14px 14px 36px;

@@ -432,6 +432,18 @@ export function harness() {
   /** Pending wake-ups for `followSessionEvents` generators, per remote Session. */
   const liveWaiters = new Map<string, Set<() => void>>()
   /**
+   * Question frames pushed to the open bridge stream.
+   *
+   * The real agent delivers `request` and `expired` on one SSE route; this stands in
+   * for that route so a case can drive the mirror's expiry handling without a host.
+   */
+  const questionFrames: Array<
+    | { readonly type: 'request'; readonly request: unknown }
+    | { readonly type: 'expired'; readonly id: string; readonly reason: string }
+  > = []
+  /** Wake-ups for the open `followQuestions` generator. */
+  const questionWaiters = new Set<() => void>()
+  /**
    * Extra hosts and remote workspaces for a test that needs more than one.
    *
    * Path resolution is a question about several hosts at once — one host's
@@ -470,9 +482,25 @@ export function harness() {
      * starts it does not spin: an immediately-ending generator would be pulled
      * again on every poll.
      */
+    /**
+     * The question stream stays open like the real one, so a sync pass that
+     * starts it does not spin: an immediately-ending generator would be pulled
+     * again on every poll. Frames arrive through `pushQuestionFrame`.
+     */
     async *followQuestions(_host: string, signal: AbortSignal) {
-      const aborted = new Promise<void>(resolve => { signal.addEventListener('abort', () => resolve(), { once: true }) })
-      await aborted
+      let next = 0
+      const aborted = new Promise<void>(resolve => {
+        if (signal.aborted) resolve()
+        else signal.addEventListener('abort', () => resolve(), { once: true })
+      })
+      while (!signal.aborted) {
+        for (const frame of questionFrames.slice(next)) {
+          next += 1
+          yield frame
+        }
+        if (signal.aborted) return
+        await Promise.race([aborted, new Promise<void>(resolve => { questionWaiters.add(resolve) })])
+      }
     },
     async answerQuestion() { return { accepted: true } },
     async *followSessionEvents(_hostId: string, sessionId: string, cursor: number, signal: AbortSignal) {
@@ -680,6 +708,18 @@ export function harness() {
       if (waiters === undefined) return
       for (const resolve of [...waiters]) resolve()
       waiters.clear()
+    },
+    /**
+     * Deliver one question frame to the open bridge stream.
+     *
+     * The real agent sends both kinds on the same route, so a case can queue a
+     * question and then close its window before any client shows the Session.
+     * @param frame - a `request` to dispatch or queue, or a window's `expired`.
+     */
+    pushQuestionFrame(frame: (typeof questionFrames)[number]): void {
+      questionFrames.push(frame)
+      for (const resolve of [...questionWaiters]) resolve()
+      questionWaiters.clear()
     },
     /**
      * Run exactly one poll for a mirrored Session and wait for it to settle.
