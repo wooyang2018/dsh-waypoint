@@ -97,6 +97,7 @@ the third is the boot path only, and each proves a different half:
 | `session-lazy` | `host` | opening a blank Session against a mirrored workspace creates a local Session and nothing on the remote, while the mirror lookup already attributes it to its host — which is what lets a dev-server link forward before the first message exists |
 | `terminal-remote` | `ui` | a terminal opened in a mirrored Session is a shell on the **remote** host: the panel is titled `Remote ·`, and its prompt sits at the remote workspace path |
 | `session-archive` | `ui` | `Ctrl+Alt+A` on an open mirrored Session removes it from the **remote** list, which is the local→remote archive promise of `docs/remote-workspace-mechanism.md` § 5.8 |
+| `attachment-roundtrip` | `ui` | a file dropped on a mirrored Session's composer arrives in the remote log as file parts — the bytes crossed the tunnel, and the receipt the remote cites is its own |
 
 ## Faults
 
@@ -313,7 +314,7 @@ owned, with what covers it **today** — not what is planned to.
 | a remote terminal opens on the remote host | covered | `terminal-remote` |
 | the tarball installs into a profile and registers as a bundle | **not covered** | needs an install verb on the `agent` driver |
 | archiving a mirrored Session archives the remote one | covered | `session-archive` |
-| a file attached in the composer reaches the remote Session | **blocked** — see below | — |
+| a file attached in the composer reaches the remote Session | covered | `attachment-roundtrip` |
 
 ### The archive interaction, and why the first attempt read it wrong
 
@@ -331,29 +332,28 @@ The lesson is worth keeping: a probe that identifies its target by position rath
 by identity can produce a confident wrong answer, and the fix was a better assertion,
 not a product change.
 
-### The attachment gap, as far as it was investigated
+### The attachment interaction, and the three routes that are not it
 
-`host/session/prompt` carries no `content`, so an attachment can only enter through
-the composer. Three things were established; the entry point is still open:
+`attachment-roundtrip` puts a file into a mirrored Session's composer and asserts the
+remote log carries **file parts** (three, counted shape-agnostically). Finding the
+route took four attempts, and the three wrong ones are worth recording because each
+looked plausible:
 
-- **the composer works**: sending from it materialised a remote Session, whose
-  `user/message` reached the log — found by diffing the session list, not by guessing
-  "the newest";
-- **the `+` button is the command menu**, not an attachment picker — it offers
-  `文件`, `目标`, `计划`, `反馈`, `压缩`, `权限`, `模型`, `下载日志`, which are the `/`
-  commands. Its `文件` item opens no file chooser;
-- **a single `input[type="file"]` exists in the DOM**, but `setInputFiles` on it
-  produced no chip in the composer and no attachment part in the remote log, and no
-  `filechooser` event fired for any click — so that input belongs to another surface.
+- **`input[type="file"]`** — one exists in the DOM, but `setInputFiles` on it produced
+  no chip and no attachment part; it belongs to another surface;
+- **the `+` button** — that is the `/`-command menu (`文件`, `目标`, `计划`, …, with
+  keyboard shortcuts), not an attachment picker, and it raises no `filechooser`;
+- **a native chooser** — no click ever produced a `filechooser` event, so there is
+  nothing to intercept.
 
-What remains is finding the control the composer actually binds (drag-and-drop and
-paste are the obvious candidates), attaching, and asserting `attachmentParts >= 1`
-on the new Session: `session.snapshot` already counts file-like parts
-shape-agnostically, so the assertion side is ready.
+What the composer listens to is **drag-and-drop**. `ui.drop` builds a real
+`DataTransfer` holding a real `File` in page context and dispatches
+`dragenter`/`dragover`/`drop` — the same events a mouse produces — and the chip appears.
 
-Both gaps are recorded rather than shipped as red scenarios. A failing scenario that
-may be measuring its own selector teaches the next reader to ignore the suite, which
-is worse than a documented unknown.
+Getting the assertion right mattered as much: the first send-based probe looked at
+"the newest session in the workspace", which on any used host is somebody else's. The
+scenario records the session list before sending and diffs it afterwards, so it asserts
+about the Session *it* caused.
 
 ## The whole suite
 

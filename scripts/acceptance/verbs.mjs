@@ -448,6 +448,40 @@ export const VERBS = {
   },
 
   /**
+   * Wait for the remote session a UI action caused.
+   *
+   * The composer's first send materialises the remote Session, so the scenario has
+   * to find *that* id among the ones the workspace already holds — "the latest" is
+   * the wrong answer on any host that has been used before.
+   */
+  'session.awaitNew': async context => {
+    const api = requireApi(context)
+    const workspaceId = typeof context.args.workspaceId === 'string' ? context.args.workspaceId : undefined
+    const baseline = Array.isArray(context.scratch.sessionIds) ? context.scratch.sessionIds.map(String) : []
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 90_000
+    const deadline = Date.now() + timeoutMs
+    /** @type {string[]} */
+    let newIds = []
+    while (Date.now() < deadline) {
+      const rows = await api.sessions(workspaceId ?? String(context.scratch.workspaceId ?? ''))
+      const ids = rows.map(row => String(row.sessionId ?? ''))
+      newIds = ids.filter(candidate => !baseline.includes(candidate))
+      if (newIds.length > 0) break
+      await new Promise(done => setTimeout(done, 750))
+    }
+    const appeared = newIds.length > 0
+    if (appeared) context.scratch.newSessionId = newIds[0]
+    exact(
+      context.checks,
+      `${context.step}.core.appeared`,
+      'the composer created a remote Session',
+      appeared,
+      appeared ? newIds.join(', ') : `no new session within ${String(timeoutMs)}ms (baseline ${String(baseline.length)})`,
+    )
+    return { appeared, newSessionId: newIds[0] ?? '', newIds }
+  },
+
+  /**
    * Poll the remote log until it contains the event types a step is waiting for.
    *
    * A prompt is accepted before the event it produces is committed, so "the host

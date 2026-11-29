@@ -1,6 +1,7 @@
 {
   "note": "Hashes of scripts/acceptance/scenarios. A change here means a scenario changed what it asserts; review it with the scenario.",
   "files": {
+    "attachment-roundtrip.scenario.json": "46c47cab668b632cf8f1ac8d7b1b2344d42a3d87a335679587218fa5148fca29",
     "env-certify.scenario.json": "d4f78ec325a4d407c43c2cf2c0a64fc6934a08f84842367e3f8db974965dc1cc",
     "forward-publish.scenario.json": "8fb64ff9a8b1fa3219982abb00d6cd4d6cde8d5445424e6447496b43aca1314a",
     "host-restart-recovery.scenario.json": "73b3609374bd4a183550f0022e3c811c5628845f70fab64c19d1e3ee07ff0ada",
@@ -10,7 +11,7 @@
     "session-lazy.scenario.json": "9518e52b15865604f7ac19dbada6b551c81d3c6e079fff7f4012a597c4f6149d",
     "session-prompt.scenario.json": "7345e304a49d64f548642789d678b63b9549ca220fd51cd31ddaf4009b0d1582",
     "settings-page.scenario.json": "cb3ffe7808de5521b0aedf9f5c208aba5903884517c7fd9afc361992776c92b6",
-    "terminal-remote.scenario.json": "8c1c1619917919ea8446f6f5b5852fc4a48896e8ec80fb35ed82edb6c20e9bd4",
+    "terminal-remote.scenario.json": "e94dc7795ba3057841232c4f7a451d781014218f90740332a20c2b9743fbf359",
     "workspace-remove.scenario.json": "2dae29cb658b74eaf0b8076e104180ce2990a5c8a4aeb85b13816ac717bf77d0"
   }
 }

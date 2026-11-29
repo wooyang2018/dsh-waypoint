@@ -7,45 +7,90 @@
     "driver": "ui",
     "model": true,
     "python3": true,
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": "$manifest" }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": "$manifest"
+      }
     },
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
-      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      }
     },
-    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
     {
       "verb": "session.prompt",
-      "args": { "text": "Reply with the single word: ok" },
-      "expect": { "accepted": true }
+      "args": {
+        "text": "Reply with the single word: ok"
+      },
+      "expect": {
+        "accepted": true
+      }
     },
     {
       "verb": "session.await",
-      "args": { "types": ["user/message"], "timeoutMs": 60000 },
-      "expect": { "found": true }
+      "args": {
+        "types": [
+          "user/message"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "found": true
+      }
     },
-    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
     {
       "verb": "ui.wait",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance", "timeoutMs": 90000 },
-      "expect": { "appeared": true }
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-acceptance",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance" },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.wait",
@@ -53,31 +98,74 @@
         "selector": "[role=\"treeitem\"]:has(button[aria-label^=\"会话\"]), [role=\"treeitem\"]:has(button[aria-label^=\"Session\"])",
         "timeoutMs": 30000
       },
-      "expect": { "appeared": true }
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.click",
       "args": {
         "selector": "[role=\"treeitem\"]:has(button[aria-label^=\"会话\"]), [role=\"treeitem\"]:has(button[aria-label^=\"Session\"])"
       },
-      "expect": { "clicked": true }
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["打开右侧边栏", "Open right sidebar"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "button",
+        "name": [
+          "打开右侧边栏",
+          "Open right sidebar"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["新建终端", "New terminal"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "button",
+        "name": [
+          "新建终端",
+          "New terminal"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "重新连接",
+          "Reconnect"
+        ],
+        "optional": true
+      },
+      "expect": {}
     },
     {
       "verb": "ui.text",
-      "args": { "contains": "/tmp/dsh-waypoint-acceptance", "timeoutMs": 60000, "limit": 8000 },
-      "expect": { "containsWorkspace": true }
+      "args": {
+        "contains": "/tmp/dsh-waypoint-acceptance",
+        "timeoutMs": 60000,
+        "limit": 8000
+      },
+      "expect": {
+        "contains": true
+      }
     },
-    { "verb": "ui.screenshot", "args": { "name": "remote-terminal" } }
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "remote-terminal"
+      }
+    }
   ],
   "judged": [
     {

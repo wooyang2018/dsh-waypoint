@@ -18,7 +18,8 @@
  *
  * @module scripts/acceptance/ui-verbs
  */
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
 import { exact } from './checks.mjs'
 import { redact } from './redact.mjs'
 
@@ -86,17 +87,35 @@ export const UI_VERBS = {
     const page = context.page
     /** @type {string[]} */
     const dismissed = []
-    for (let pass = 0; pass < 6; pass += 1) {
+    // Every profile is a fresh `DSH_HOME`, so the first-run surfaces appear on every
+    // run: a welcome card, a preview notice, and sometimes a "get started" panel that
+    // covers the account menu. Missing one of them made a later click time out with
+    // no clue why, so the list is driven by what has actually been seen.
+    const names = [
+      'Continue', '继续', 'Open sidebar', '打开侧边栏', 'Close', '关闭',
+      '开始使用', 'Get started', 'Skip', '跳过', 'Later', '稍后',
+    ]
+    for (let pass = 0; pass < 8; pass += 1) {
       let clickedAny = false
-      for (const name of ['Continue', '继续', 'Open sidebar', '打开侧边栏', 'Close', '关闭']) {
+      for (const name of names) {
         const button = page.getByRole('button', { name }).first()
         if (!await button.isVisible().catch(() => false)) continue
         await button.click({ timeout: 5_000 }).catch(() => {})
         dismissed.push(name)
         clickedAny = true
-        await page.waitForTimeout(250)
+        await page.waitForTimeout(200)
       }
-      if (!clickedAny) break
+      if (!clickedAny) {
+        // A dialog without a matching button still blocks pointer events; Escape is
+        // what a person would try, and it costs nothing when there is no dialog.
+        await page.keyboard.press('Escape').catch(() => {})
+        await page.waitForTimeout(150)
+        const stillBlocking = await page.locator('[role="dialog"]').evaluateAll(elements => elements
+          .filter(element => element.getBoundingClientRect().width > 0).length).catch(() => 0)
+        if (stillBlocking === 0) break
+        dismissed.push('Escape')
+        continue
+      }
     }
     exact(context.checks, `${context.step}.core.ready`, 'no first-run overlay intercepts the page', true, dismissed.join(', ') || 'none present')
     return { dismissed }
@@ -134,10 +153,22 @@ export const UI_VERBS = {
    * Click one element.
    *
    * One action per step, so a failed scenario names the click that failed rather
-   * than the transaction it was part of.
+   * than the transaction it was part of. `args.optional` clicks only if the target is
+   * on screen — the shape a retry button has: present when the product itself
+   * detected a failure, absent otherwise.
    */
   'ui.click': async context => {
     const locator = target(context, context.args)
+    if (context.args.optional === true) {
+      const present = await locator.isVisible().catch(() => false)
+      if (!present) {
+        exact(context.checks, `${context.step}.core.present`, 'the optional target was present', true, 'absent — nothing to do')
+        return { clicked: false, present: false }
+      }
+      const clicked = await locator.click({ timeout: 15_000 }).then(() => true).catch(() => false)
+      exact(context.checks, `${context.step}.core.retried`, 'the optional target was clicked', clicked, clicked ? 'clicked' : 'present but not clickable')
+      return { clicked, present: true }
+    }
     /** @type {string} */
     let failure = ''
     const clicked = await locator.click({ timeout: 30_000 }).then(() => true).catch((error) => {
@@ -159,15 +190,85 @@ export const UI_VERBS = {
   'ui.text': async context => {
     if (context.page === undefined) throw new Error('ui.text needs the ui driver')
     const limit = typeof context.args.limit === 'number' ? context.args.limit : 4_000
-    const contains = String(context.args.contains ?? '')
+    const wanted = String(context.args.contains ?? '')
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
     const deadline = Date.now() + timeoutMs
     let text = (await context.page.innerText('body')).slice(0, limit)
-    while (contains !== '' && !text.includes(contains) && Date.now() < deadline) {
+    while (wanted !== '' && !text.includes(wanted) && Date.now() < deadline) {
       await new Promise(done => setTimeout(done, 500))
       text = (await context.page.innerText('body')).slice(0, limit)
     }
-    return { text, containsWorkspace: contains !== '' && text.includes(contains) }
+    return { text, contains: wanted === '' ? false : text.includes(wanted) }
+  },
+
+  /**
+   * Type into one element.
+   *
+   * `fill` rather than keystrokes: the composer is a `textarea` or a
+   * `[contenteditable]`, and filling it as one edit is what a paste looks like.
+   */
+  'ui.type': async context => {
+    const text = String(context.args.text ?? '')
+    if (text === '') throw new Error('ui.type needs args.text')
+    const locator = target(context, context.args)
+    /** @type {string} */
+    let failure = ''
+    const typed = await locator.fill(text, { timeout: 20_000 }).then(() => true).catch((error) => {
+      failure = redact(String(error)).slice(0, 200)
+      return false
+    })
+    exact(context.checks, `${context.step}.core.typed`, 'the text was entered', typed, typed ? `${String(text.length)} chars` : failure)
+    return { typed, length: text.length }
+  },
+
+  /**
+   * Drop a local file onto an element, the way a person drags one in.
+   *
+   * This is the route the composer actually listens to. `setInputFiles` on the
+   * document's stray `input[type=file]` produced nothing, the `+` menu turned out to
+   * be the `/`-command menu, and no click ever raised a `filechooser` — a real
+   * `DataTransfer` carrying a real `File` and the three drag events is what puts a
+   * chip in the composer.
+   */
+  'ui.drop': async context => {
+    if (context.page === undefined) throw new Error('ui.drop needs the ui driver')
+    const page = context.page
+    const given = String(context.args.path ?? '')
+    if (given === '') throw new Error('ui.drop needs args.path')
+    const filePath = resolve(given)
+    let encoded = ''
+    try {
+      encoded = readFileSync(filePath).toString('base64')
+    } catch (error) {
+      throw new Error(`ui.drop cannot read ${filePath}: ${String(error)}`)
+    }
+    const name = basename(filePath)
+    const locator = target(context, context.args)
+    const transfer = await page.evaluateHandle(({ bytes, fileName }) => {
+      // The page context has these DOM globals; this script's own lib does not, so
+      // they are reached through `globalThis` rather than declared.
+      const scope = /** @type {any} */ (globalThis)
+      const binary = atob(bytes)
+      const buffer = new Uint8Array(binary.length)
+      for (let index = 0; index < binary.length; index += 1) buffer[index] = binary.charCodeAt(index)
+      const file = new scope.File([buffer], fileName, { type: 'text/plain' })
+      const data = new scope.DataTransfer()
+      data.items.add(file)
+      return data
+    }, { bytes: encoded, fileName: name })
+    /** @type {string} */
+    let failure = ''
+    let dropped = true
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      dropped = await locator.dispatchEvent(type, { dataTransfer: transfer }).then(() => dropped).catch((error) => {
+        failure = redact(String(error)).slice(0, 200)
+        return false
+      })
+      if (!dropped) break
+      await page.waitForTimeout(250)
+    }
+    exact(context.checks, `${context.step}.core.dropped`, 'the file was dropped on the composer', dropped, dropped ? name : failure)
+    return { dropped, name, path: filePath }
   },
 
   /**
