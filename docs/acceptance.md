@@ -387,6 +387,40 @@ Two flags exist because the harness cannot answer two questions by itself:
   path a person would use by hand. Without it a suite run can never be green, because
   a judged check has no automated answer by design.
 
+## The desktop carrier
+
+One behaviour exists only in the Desktop application: a picked non-image file becomes
+an `@<path>` reference instead of an upload, because the preload exposes
+`__DSH_HOST_PATHS__.pathFor(file)` and the composer prefers a path whenever that bridge
+answers. `dsh web` has no such bridge, so every picked file uploads there — which is
+why this cannot be checked in a browser and why the web-side
+`attachment-roundtrip` does not cover it.
+
+Two consequences make it a two-command check rather than a scenario:
+
+- the bridge answers only for a file the **OS** handed to the app. A synthetic `File`
+  — what `setInputFiles` produces — has no path, so it takes the upload branch. The
+  pick has to go through the native dialog;
+- a native dialog cannot be driven from a Node script, and this harness has no
+  desktop-automation dependency. A person (or the agent's own desktop tools) performs
+  the pick; the harness asserts on either side of it.
+
+```sh
+node scripts/acceptance/desktop-check.mjs --record --target <alias> --out <dir>
+# pick a fixture in the composer and send it
+node scripts/acceptance/desktop-check.mjs --verify --target <alias> \
+  --baseline <dir>/baseline.json --expect scripts/acceptance/fixtures/attachment.txt
+```
+
+Both halves are asserted, because either alone is satisfiable for the wrong reason:
+the composer must hold an `@` reference **and** not a chip (the preload bridge
+answered), and the remote log must carry file parts for a session that did not exist
+at `--record` time (the plugin resolved the reference and forwarded the bytes).
+
+The check attaches over the DevTools protocol, so the app has to be started with
+`--remote-debugging-port=9222`. `connectDesktop` waits for the endpoint instead of
+failing at once, because "restart it with the flag and tell me" is a race otherwise.
+
 ## What this layer does not do yet
 
 - It runs one scenario against one host. Fault injection (drop the tunnel,
