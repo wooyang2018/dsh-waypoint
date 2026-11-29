@@ -173,30 +173,7 @@ if (resumeDir !== '') {
   } catch {
     savedScenario = undefined
   }
-  for (const item of savedScenario?.judged ?? []) {
-    if (!restored.some(check => check.id === item.id)) judged(restored, item.id, item.assert, item.rubric)
-  }
-  const judgeFile = stringArg(args, 'judge', '')
-  if (judgeFile !== '') {
-    try {
-      /** @type {Record<string, Judgement>} */
-      const judgements = JSON.parse(readFileSync(resolve(judgeFile), 'utf8'))
-      applyJudgement(restored, judgements)
-    } catch (error) {
-      process.stderr.write(`run.mjs: cannot read ${judgeFile}: ${String(error)}\n`)
-      process.exit(3)
-    }
-  }
-  for (const check of restored) {
-    if (check.kind !== 'judged' || check.evidence === undefined) continue
-    for (const entry of check.evidence) {
-      const citation = validateCitation(entry, dir)
-      if (citation.ok) continue
-      check.status = 'inconclusive'
-      check.detail = `cited evidence does not hold: ${citation.reason ?? entry}`
-      break
-    }
-  }
+  settleJudged(restored, savedScenario, stringArg(args, 'judge', ''), dir)
   const verdict = fold(restored)
   const document = {
     runId: `${saved.scenario ?? scenarioId} (resumed)`,
@@ -222,7 +199,7 @@ if (resumeDir !== '') {
     }
     process.stdout.write(`verdict    ${String(verdict).toUpperCase()}\nartifacts  ${dir}\n`)
   }
-  process.exit(verdict === 'pass' ? 0 : verdict === 'fail' ? 1 : 3)
+  process.exit(exitCodeFor(verdict))
 }
 
 if (target === '') {
@@ -377,6 +354,70 @@ function report(document) {
 }
 
 /**
+ * Exit code for one verdict.
+ *
+ * Five states, all of which `suite.mjs` reads back out of `verdict.json`. The
+ * `--resume` path used to map everything that was not pass/fail onto 3, so a
+ * resumed `environment-invalid` run reported "inconclusive" instead.
+ *
+ * @param {'pass' | 'fail' | 'inconclusive' | 'environment-invalid' | 'awaiting-judgement'} verdict
+ * @returns {number}
+ */
+function exitCodeFor(verdict) {
+  return verdict === 'pass' ? 0 : verdict === 'fail' ? 1 : verdict === 'environment-invalid' ? 2 : verdict === 'awaiting-judgement' ? 4 : 3
+}
+
+/**
+ * Re-derive the checks a fold reads.
+ *
+ * Three things must happen before folding, on the normal path and on `--resume`
+ * alike: seed the scenario's open questions, apply a reader's judgements, and
+ * re-verify every citation against the artefacts on disk. They were two copies of
+ * the same block, which is how the resume side lost the refusal log and why a fix
+ * to one would have to be made twice.
+ *
+ * @param {Check[]} checks Folded in place; the array is the run's only list.
+ * @param {Scenario | undefined} scenario Owner of the open questions.
+ * @param {string} judgeFile Reader's judgement file, or '' for none.
+ * @param {string} dir Run directory citations resolve against.
+ * @param {(message: string) => void} [note] Where a refused citation is reported.
+ * @returns {string[]} ids whose judgement or citation was refused.
+ */
+function settleJudged(checks, scenario, judgeFile, dir, note) {
+  for (const item of scenario?.judged ?? []) {
+    if (!checks.some(check => check.id === item.id)) judged(checks, item.id, item.assert, item.rubric)
+  }
+  /** @type {string[]} */
+  const rejected = []
+  if (judgeFile !== '') {
+    try {
+      /** @type {Record<string, Judgement>} */
+      const judgements = JSON.parse(readFileSync(resolve(judgeFile), 'utf8'))
+      rejected.push(...applyJudgement(checks, judgements))
+    } catch (error) {
+      process.stderr.write(`run.mjs: cannot read ${judgeFile}: ${String(error)}\n`)
+      process.exit(3)
+    }
+  }
+  // A citation has to exist. `applyJudgement` refuses an answer with no evidence;
+  // this refuses an answer whose evidence names a screenshot the run never took or
+  // a sequence number the log never reached — the shape of a confident invention.
+  for (const check of checks) {
+    if (check.kind !== 'judged' || check.evidence === undefined) continue
+    for (const entry of check.evidence) {
+      const citation = validateCitation(entry, dir)
+      if (citation.ok) continue
+      check.status = 'inconclusive'
+      check.detail = `cited evidence does not hold: ${citation.reason ?? entry}`
+      rejected.push(check.id)
+      note?.(`refused citation on ${check.id}: ${citation.reason ?? entry}`)
+      break
+    }
+  }
+  return rejected
+}
+
+/**
  * Write the verdict and exit.
  *
  * @param {'pass' | 'fail' | 'inconclusive' | 'environment-invalid' | 'awaiting-judgement'} verdict
@@ -402,7 +443,7 @@ function finish(verdict, extra = {}) {
   writeFileSync(join(outDir, 'checks.json'), `${JSON.stringify(redactDeep(checks), null, 2)}\n`)
   log(`verdict=${verdict}`)
   report(document)
-  process.exit(verdict === 'pass' ? 0 : verdict === 'fail' ? 1 : verdict === 'environment-invalid' ? 2 : verdict === 'awaiting-judgement' ? 4 : 3)
+  process.exit(exitCodeFor(verdict))
 }
 
 if (environment.status === 'invalid' && args.force !== true) finish('environment-invalid')
@@ -513,41 +554,8 @@ exact(
 
 // Judged checks the scenario declares. They stay open until a judgement file
 // answers them, which is why an unjudged run is `inconclusive`, never `pass`.
-for (const item of scenario.judged ?? []) {
-  if (!checks.some(check => check.id === item.id)) judged(checks, item.id, item.assert, item.rubric)
-}
-
-/** @type {string[]} */
-const rejected = []
-const judgePath = stringArg(args, 'judge', '')
-if (judgePath !== '') {
-  try {
-    /** @type {Record<string, Judgement>} */
-    const judgements = JSON.parse(readFileSync(resolve(judgePath), 'utf8'))
-    rejected.push(...applyJudgement(checks, judgements))
-    log(`applied ${String(Object.keys(judgements).length)} judgement(s); rejected ${rejected.join(', ') || 'none'}`)
-  } catch (error) {
-    process.stderr.write(`run.mjs: cannot read ${judgePath}: ${String(error)}\n`)
-    process.exit(3)
-  }
-}
-
-if (rejected.length > 0) log(`rejected judgements (no evidence or bad answer): ${rejected.join(', ')}`)
-
-// A citation has to exist. `applyJudgement` refuses an answer with no evidence;
-// this refuses an answer whose evidence names a screenshot the run never took or
-// a sequence number the log never reached — the shape of a confident invention.
-for (const check of checks) {
-  if (check.kind !== 'judged' || check.evidence === undefined) continue
-  for (const entry of check.evidence) {
-    const citation = validateCitation(entry, outDir)
-    if (citation.ok) continue
-    check.status = 'inconclusive'
-    check.detail = `cited evidence does not hold: ${citation.reason ?? entry}`
-    rejected.push(check.id)
-    log(`refused citation on ${check.id}: ${citation.reason ?? entry}`)
-    break
-  }
-}
+// `settleJudged` also re-verifies the citations a reader cited; see its comment.
+const rejected = settleJudged(checks, scenario, stringArg(args, 'judge', ''), outDir, log)
+if (rejected.length > 0) log(`rejected judgements or citations: ${rejected.join(', ')}`)
 
 finish(fold(checks), { 'scratch.json': scratch })

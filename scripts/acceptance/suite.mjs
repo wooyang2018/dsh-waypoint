@@ -14,8 +14,14 @@
  *   node scripts/acceptance/suite.mjs --target <ssh-alias> --only env-certify,session-lazy
  *   node scripts/acceptance/suite.mjs --target <ssh-alias> --skip forward-publish --allow-model
  *
- * Exit codes follow `run.mjs`: 0 all pass, 1 any failure, 2 any environment-invalid
- * (with no failure), 3 anything inconclusive (with no failure or invalid host).
+ * Exit codes follow `run.mjs` for 0/1/2, and merge the runner's two "nothing
+ * conclusive" states into 3: `awaiting-judgement` (4) has no separate meaning here,
+ * because the table already says which rows are open. The suite process itself
+ * therefore never returns 4.
+ *
+ * Each row's verdict is read back from the run's `verdict.json`, not derived from
+ * the child's exit code: `run.mjs` is the one writer, and a gate plus a later
+ * `--resume` fold can change the verdict after the process has exited.
  *
  * @module scripts/acceptance/suite
  */
@@ -133,17 +139,15 @@ for (const scenario of loadScenarios()) {
     child.once('error', () => resolveCode(1))
     child.once('close', exitCode => resolveCode(exitCode ?? 1))
   })
-  /** @type {Row['verdict']} */
-  let verdict = code === 0 ? 'pass' : code === 1 ? 'fail' : code === 2 ? 'environment-invalid' : code === 3 ? 'inconclusive' : code === 4 ? 'awaiting-judgement' : 'error'
-  /** @type {string} */
-  let detail = ''
 
   // A reader's answers for this scenario, if one was written. A gated run stops
-  // before folding, so `awaiting-judgement` counts as open here too.
+  // before folding, so its exit code is 3 or 4 and the answers still have to be
+  // applied — by `run.mjs --resume`, which writes the verdict. This branch
+  // produces that file; it does not decide the verdict.
   const judgement = judgeDir === '' ? '' : join(judgeDir, `${id}.json`)
-  if ((verdict === 'inconclusive' || verdict === 'awaiting-judgement') && judgement !== '' && existsSync(judgement)) {
+  if ((code === 3 || code === 4) && judgement !== '' && existsSync(judgement)) {
     process.stdout.write(`--- ${id}: folding ${judgement} ---\n`)
-    const folded = await new Promise((resolveCode) => {
+    await new Promise((resolveCode) => {
       const child = spawn(process.execPath, [join(repoRoot, 'scripts', 'acceptance', 'run.mjs'), '--resume', runDir, '--judge', judgement], {
         cwd: repoRoot,
         stdio: 'inherit',
@@ -151,9 +155,15 @@ for (const scenario of loadScenarios()) {
       child.once('error', () => resolveCode(1))
       child.once('close', exitCode => resolveCode(exitCode ?? 1))
     })
-    verdict = folded === 0 ? 'pass' : folded === 1 ? 'fail' : 'inconclusive'
   }
 
+  // The document is authoritative. The exit code only stands in for a run that
+  // died before writing one, which is why it is read here rather than tracked
+  // through the two processes above.
+  /** @type {Row['verdict']} */
+  let verdict = code === 0 ? 'pass' : code === 1 ? 'fail' : code === 2 ? 'environment-invalid' : code === 3 ? 'inconclusive' : code === 4 ? 'awaiting-judgement' : 'error'
+  /** @type {string} */
+  let detail = ''
   try {
     const document = JSON.parse(readFileSync(join(runDir, 'verdict.json'), 'utf8'))
     verdict = document.verdict
