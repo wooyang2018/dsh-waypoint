@@ -163,7 +163,8 @@ describe('question frames are scoped to one host', () => {
       await f.requestQuestion(f.host.id, { ...question, sessionId: 'remote-session-2' })
       await waitFor(() => opened.length === 2, 'the second Session opened its own card for the same id')
 
-      const collisions = f.warnings.filter(args => String(args[0]).includes('both hold question'))
+      const collisions = f.warnings.filter((args): args is unknown[] =>
+        Array.isArray(args) && String(args[0]).includes('both hold question'))
       assert.equal(collisions.length, 1, 'the collision is named exactly once')
       const named = collisions[0]!.map(String).join(' ')
       assert.match(named, /host-a/, 'the warning names the host')
@@ -180,7 +181,7 @@ describe('question frames are scoped to one host', () => {
       })
       await waitFor(() => opened[1]!.aborted(), 'the expiry closed the card whose wait was kept')
       assert.equal(opened[0]!.aborted(), false, 'the first card is the documented casualty')
-      assert.deepEqual(f.questionOutcomes, [], 'closing a card never reports an outcome')
+      assert.deepEqual([...f.questionOutcomes], [], 'closing a card never reports an outcome')
 
       // The survivor is still answerable, which is what keeps the collision from
       // turning into a `cancelled` the model would read as a decision.

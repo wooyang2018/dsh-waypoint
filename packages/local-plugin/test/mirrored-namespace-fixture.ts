@@ -236,7 +236,7 @@ export async function mirroredNamespaceFixture(
   const sessionFeedbackCalls: string[] = []
   const sessionFeedback = {
     calls: sessionFeedbackCalls,
-    record: (request: { sessionId: string }) => {
+    record: (_request: { sessionId: string }) => {
       sessionFeedbackCalls.push('record')
       return { ok: true, value: { recorded: true } }
     },

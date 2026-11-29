@@ -96,7 +96,14 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
   else await nativeRegistry(ctx)
   const host = { id: 'host-a', label: 'Host A', phase: 'connected' }
   const hostB = { id: 'host-b', label: 'Host B', phase: 'connected' }
-  const workspace: RemoteWorkspace = { workspaceId: 'remote-project', path: '/srv/project', title: 'project' }
+  const workspace: RemoteWorkspace = {
+    workspaceId: 'remote-project',
+    path: '/srv/project',
+    title: 'project',
+    sessionIds: ['remote-session'],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  }
   let workspaces = [workspace]
   let catalog: RemoteSessionSummary[] = [{
     sessionId: 'remote-session', workspaceId: workspace.workspaceId, cwd: workspace.path,
@@ -105,7 +112,8 @@ export async function removalFixture(nativeRegistry?: (ctx: Context) => Promise<
   const snapshots = new Map<string, SessionSnapshot>()
   const initialSnapshot: SessionSnapshot = {
     hostId: host.id, sessionId: 'remote-session', workspaceId: workspace.workspaceId, cwd: workspace.path,
-    cursor: 1, live: true, truncated: false, events: [{ seq: 0, type: 'turn/start', data: { turn: 1 } }],
+    cursor: 1, live: true, truncated: false,
+    events: [{ seq: 0, type: 'turn/start', time: 0, data: { turn: 1 } }],
   }
   snapshots.set('remote-session', initialSnapshot)
   let snapshotGate: Promise<void> | undefined

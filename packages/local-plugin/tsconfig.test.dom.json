@@ -1,0 +1,27 @@
+{
+  "extends": "./tsconfig.client.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "types": ["node"],
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false
+  },
+  "include": [
+    "src/client",
+    "src/host-api/contract.ts",
+    "src/hosts/types.ts",
+    "src/errors.ts",
+    "test/client-routing.test.ts",
+    "test/i18n.test.ts",
+    "test/link-forwarding.test.ts",
+    "test/mirror-command-refusals.test.ts",
+    "test/model-catalog-merge.test.ts",
+    "test/workspace-delete-copy.test.ts"
+  ],
+  "exclude": [
+    "test/client-routing.test.ts",
+    "test/i18n.test.ts",
+    "test/model-catalog-merge.test.ts"
+  ]
+}

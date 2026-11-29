@@ -1,0 +1,44 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "paths": {
+      "@deepseek-ai/dsh-user-questions/src/projection.ts": ["./test/types/dsh-user-questions-projection.d.ts"]
+    }
+  },
+  "include": ["test/*.ts"],
+  "exclude": [
+    "test/client-routing.test.ts",
+    "test/cordis-service-contract.test.ts",
+    "test/i18n.test.ts",
+    "test/lazy-session.test.ts",
+    "test/link-forwarding.test.ts",
+    "test/local.test.ts",
+    "test/mirror-attachments.test.ts",
+    "test/mirror-command-refusals.test.ts",
+    "test/mirror-lifecycle.test.ts",
+    "test/mirror-local-path.test.ts",
+    "test/mirror-pairing.test.ts",
+    "test/mirror-prompt-notice.test.ts",
+    "test/mirror-prompt-references.test.ts",
+    "test/mirror-robustness.test.ts",
+    "test/mirror-subagents.test.ts",
+    "test/model-catalog-merge.test.ts",
+    "test/namespace-policy.test.ts",
+    "test/remote-agent-adapters.test.ts",
+    "test/remote-catalog.test.ts",
+    "test/remote-file-references.test.ts",
+    "test/remote-goals.test.ts",
+    "test/remote-path.test.ts",
+    "test/remote-queue.test.ts",
+    "test/remote-subprocess.test.ts",
+    "test/remote-workspace-changes.test.ts",
+    "test/selection-fallback.test.ts",
+    "test/session-archive.test.ts",
+    "test/workspace-delete-copy.test.ts",
+    "test/workspace-removal.test.ts"
+  ]
+}
