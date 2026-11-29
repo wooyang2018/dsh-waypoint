@@ -208,6 +208,15 @@ export interface RemoteHostsServiceOptions {
   readonly localDshVersion?: string
 }
 
+/**
+ * What a reconcile step did to the tunnel.
+ *
+ * Both steps answered `boolean`, where `true` meant "the tunnel is stopped, run
+ * `#doConnect` again" — a sentence that reads as success at the call site and as the
+ * opposite of what "reconciled" suggests.
+ */
+type ReconcileResult = 'ready' | 'restarted'
+
 /** One host registry service. */
 export class RemoteHostsService {
   readonly ctx: Context
@@ -1522,6 +1531,88 @@ export class RemoteHostsService {
       ? undefined
       : { remotePort: this.config.credentialProxyRemotePort, localPort: proxy.port }
 
+    const { remotePort, token } = await this.#resolveAgentEndpoint(id, record, target, { proxy, proxyToken, direct })
+    this.#setRuntime(id, {
+      ...this.#runtimeFor(id),
+      phase: 'connecting',
+      detail: 'connecting',
+    })
+
+    this.#setRuntime(id, { ...this.#runtimeFor(id), phase: 'connecting', detail: 'tunnel' })
+    let tunnel: Tunnel | undefined
+    let stage: 'tunnel' | 'health' = 'tunnel'
+    try {
+      tunnel = await Tunnel.start({
+        sshBinary: this.config.sshBinary,
+        target,
+        remotePort,
+        connectTimeoutMs: this.config.connectTimeoutMs,
+        strictHostKeyChecking: this.config.strictHostKeyChecking,
+        ...reverseForward === undefined ? {} : { reverseForward },
+        onExit: info => this.#onTunnelExit(id, info),
+      })
+      stage = 'health'
+      const client = new RemoteAgentClient({
+        baseUrl: tunnel.localUrl,
+        token,
+        hostId: id,
+      })
+      this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'checkingAgent' })
+      const health = await client.health()
+      if (await this.#reconcileAgentVersion(id, target, health, proxy, proxyToken, direct, tunnel) === 'restarted') {
+        return this.#doConnect(id)
+      }
+      if (await this.#reconcileModelEnvironment(id, target, health, proxy, proxyToken, direct, tunnel) === 'restarted') {
+        return this.#doConnect(id)
+      }
+      this.#tunnels.set(id, tunnel)
+      this.#clients.set(id, client)
+      this.#setConnected(id, health)
+      this.#startHealthTimer(id)
+      this.#attempts.delete(id)
+      // A connected host is in step with this build; a later local update must
+      // be able to reconcile it again.
+      this.#agentReconciled.delete(id)
+      // Published ports are re-created by the next click, not restored here:
+      // the set is memory-only, and a reconnect cannot know which of them a
+      // user still wants.
+      return this.view(id)
+    } catch (error) {
+      await tunnel?.stop()
+      const failure = stage === 'health'
+        ? this.#markError(id, new LocalError(
+          'host/connect-failed',
+          `remote agent health check failed: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error, ui: { key: 'error.healthCheckFailed' } },
+        ), 'host/connect-failed')
+        : this.#markError(id, error, 'host/connect-failed')
+      this.#scheduleReconnect(id)
+      throw failure
+    }
+  }
+
+  /**
+   * Resolve the agent endpoint for one host, provisioning it when needed.
+   *
+   * Discovery is the normal path. A conventional `agent/unavailable` on a host that
+   * may be provisioned is retried once after the installer runs, and a failure that
+   * leaves the cached port and token usable keeps them — the tunnel can still reach
+   * the agent that was there last time. Everything else is a real failure and is
+   * thrown for the caller to mark and schedule.
+   *
+   * @returns the port and token to connect with, both present.
+   */
+  async #resolveAgentEndpoint(
+    id: string,
+    record: HostRecord,
+    target: ParsedSshTarget,
+    model: {
+      readonly proxy: CredentialProxyAddress | undefined
+      readonly proxyToken: string | undefined
+      readonly direct: { readonly baseUrl: string, readonly apiKey: string } | undefined
+    },
+  ): Promise<{ remotePort: number, token: string }> {
+    const { proxy, proxyToken, direct } = model
     let remotePort = record.remoteAgentPort
     let token = record.token
     try {
@@ -1606,64 +1697,10 @@ export class RemoteHostsService {
       throw failure
     }
 
-    this.#setRuntime(id, {
-      ...this.#runtimeFor(id),
-      phase: 'connecting',
-      detail: 'connecting',
-    })
+    return { remotePort, token }
 
-    this.#setRuntime(id, { ...this.#runtimeFor(id), phase: 'connecting', detail: 'tunnel' })
-    let tunnel: Tunnel | undefined
-    let stage: 'tunnel' | 'health' = 'tunnel'
-    try {
-      tunnel = await Tunnel.start({
-        sshBinary: this.config.sshBinary,
-        target,
-        remotePort,
-        connectTimeoutMs: this.config.connectTimeoutMs,
-        strictHostKeyChecking: this.config.strictHostKeyChecking,
-        ...reverseForward === undefined ? {} : { reverseForward },
-        onExit: info => this.#onTunnelExit(id, info),
-      })
-      stage = 'health'
-      const client = new RemoteAgentClient({
-        baseUrl: tunnel.localUrl,
-        token,
-        hostId: id,
-      })
-      this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'checkingAgent' })
-      const health = await client.health()
-      if (await this.#reconcileAgentVersion(id, target, health, proxy, proxyToken, direct, tunnel)) {
-        return this.#doConnect(id)
-      }
-      if (await this.#reconcileModelEnvironment(id, target, health, proxy, proxyToken, direct, tunnel)) {
-        return this.#doConnect(id)
-      }
-      this.#tunnels.set(id, tunnel)
-      this.#clients.set(id, client)
-      this.#setConnected(id, health)
-      this.#startHealthTimer(id)
-      this.#attempts.delete(id)
-      // A connected host is in step with this build; a later local update must
-      // be able to reconcile it again.
-      this.#agentReconciled.delete(id)
-      // Published ports are re-created by the next click, not restored here:
-      // the set is memory-only, and a reconnect cannot know which of them a
-      // user still wants.
-      return this.view(id)
-    } catch (error) {
-      await tunnel?.stop()
-      const failure = stage === 'health'
-        ? this.#markError(id, new LocalError(
-          'host/connect-failed',
-          `remote agent health check failed: ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error, ui: { key: 'error.healthCheckFailed' } },
-        ), 'host/connect-failed')
-        : this.#markError(id, error, 'host/connect-failed')
-      this.#scheduleReconnect(id)
-      throw failure
-    }
   }
+
 
   /**
    * Replace a remote agent that is not the one this build ships.
@@ -1684,16 +1721,16 @@ export class RemoteHostsService {
     proxyToken: string | undefined,
     direct: { readonly baseUrl: string; readonly apiKey: string } | undefined,
     tunnel: Tunnel,
-  ): Promise<boolean> {
+  ): Promise<ReconcileResult> {
     const expected = bundledAgentVersion()
     // A host the operator maintains by hand must not be replaced just because
     // this build ships a different bundle: reinstalling is exactly the write the
     // setting exists to prevent.
-    if (!this.#autoProvisionFor(this.#requireRecord(id))) return false
-    if (!agentVersionDiffers(health.agentVersion, expected)) return false
+    if (!this.#autoProvisionFor(this.#requireRecord(id))) return 'ready'
+    if (!agentVersionDiffers(health.agentVersion, expected)) return 'ready'
     // One attempt per connect cycle: #attempts already bounds reconnect loops,
     // and repeating a failed reinstall on every health tick would spin forever.
-    if (this.#agentReconciled.has(id)) return false
+    if (this.#agentReconciled.has(id)) return 'ready'
     this.#agentReconciled.add(id)
     this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'agentInstalling' })
     this.ctx.logger.warn(
@@ -1712,7 +1749,7 @@ export class RemoteHostsService {
       this.#agentReconciled.delete(id)
       throw error
     }
-    return true
+    return 'restarted'
   }
 
   async #reconcileModelEnvironment(
@@ -1728,11 +1765,11 @@ export class RemoteHostsService {
     proxyToken: string | undefined,
     direct: { readonly baseUrl: string; readonly apiKey: string } | undefined,
     tunnel: Tunnel,
-  ): Promise<boolean> {
+  ): Promise<ReconcileResult> {
     const desired = proxy === undefined
       ? direct?.baseUrl
       : `http://127.0.0.1:${this.config.credentialProxyRemotePort}`
-    if (desired === undefined) return false
+    if (desired === undefined) return 'ready'
     const current = health.modelBaseUrl?.replace(/\/+$/u, '') ?? null
     const expectedKey = proxy === undefined ? direct?.apiKey : proxyToken
     const envMatches = current === desired.replace(/\/+$/u, '')
@@ -1745,7 +1782,7 @@ export class RemoteHostsService {
     const routes = await this.#compareModelRoutes(id, health.modelRouteIds)
     if (envMatches && routes !== 'mismatch') {
       this.#modelReconciled.delete(id)
-      return false
+      return 'ready'
     }
     // Same rule as the agent-version reconcile: rewriting the remote's model
     // environment and provider overlay is a write this setting forbids. The
@@ -1758,7 +1795,7 @@ export class RemoteHostsService {
         current ?? 'unset',
         desired,
       )
-      return false
+      return 'ready'
     }
     this.#modelReconciled.add(id)
     this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'reconcilingModel' })
@@ -1778,7 +1815,7 @@ export class RemoteHostsService {
       this.#modelReconciled.delete(id)
       throw error
     }
-    return true
+    return 'restarted'
   }
 
   /**
