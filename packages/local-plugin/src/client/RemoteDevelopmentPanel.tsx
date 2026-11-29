@@ -12,30 +12,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ModelCatalogResult } from '@dsh-waypoint/protocol'
 import type { DiscoveredSshHost, HostNodeReport, HostView, PortForwardRuntime, SshDiscoveryResult } from '../hosts/types.ts'
 import type { HostDetail } from '../messages.ts'
-import type { RemoteHostsState, HostWorkspace } from '../host-api/contract.ts'
+import type { RemoteHostsState } from '../host-api/contract.ts'
 import type { HostsApi } from './api.ts'
 import { formatUiText, localizedError } from './errors.ts'
 import type { CopyKey, Translate } from './locale.ts'
 import { HostActionMenu, type MenuAction } from './HostActionMenu.tsx'
-import { showToast } from './toast.ts'
-import { pickRemoteDirectory } from './workspace-add.ts'
 import { fill } from './fill.ts'
-import { ArchivedIcon, GlobeIcon, PlugIcon, PowerIcon, RestartIcon, SessionsIcon } from './panel-icons.tsx'
+import { GlobeIcon, PlugIcon, PowerIcon, RestartIcon } from './panel-icons.tsx'
 import { ModelSection } from './panel-models.tsx'
+import { WorkspaceSection } from './panel-workspaces.tsx'
 import panelCss from './panel.css'
-
-/**
- * Last segment of a remote POSIX path, used as a workspace title.
- *
- * Pure string handling rather than `node:path`: the value is a path on the
- * remote host, so the platform module here would pick the wrong separator.
- */
-function folderName(path: string): string {
-  const trimmed = path.replace(/\/+$/u, '')
-  const index = trimmed.lastIndexOf('/')
-  const name = index === -1 ? trimmed : trimmed.slice(index + 1)
-  return name === '' ? trimmed : name
-}
 
 /** Props injected by the Settings page. */
 interface PanelProps {
@@ -158,47 +144,9 @@ function hostSummaryFacts(t: Translate, host: HostView): readonly string[] {
   ].filter((item): item is string => item !== null)
 }
 
-/**
- * What the workspace area says when it has no rows to show.
- *
- * Four conditions decide it, and they are not interchangeable: a host that is not
- * connected was never asked, a connected host whose listing failed is a failure, an
- * absent list is still being read, and an empty list is an answer. The nested
- * ternary this replaces put the list itself in the else-arm of a four-level chain.
- *
- * @returns the sentence, or `null` when the list should render instead.
- */
-function workspaceNotice(
-  t: Translate,
-  host: HostView,
-  workspaces: Record<string, HostWorkspace[] | undefined>,
-  failures: Record<string, boolean | undefined>,
-): string | null {
-  if (host.phase !== 'connected') return t('settings.workspacesNeedConnection')
-  // The listing failed while the host is connected: this is not "not connected",
-  // which is why that key stays reserved for the host phase itself.
-  if (failures[host.id] === true) return t('settings.workspacesUnavailable')
-  const rows = workspaces[host.id]
-  if (rows === undefined) return t('settings.readingWorkspaces')
-  if (rows.length === 0) return t('settings.noWorkspaces')
-  return null
-}
-
 
 const POLL_MS = 2_500
 
-/**
- * How many model ids one provider shows before folding the rest away.
- *
- * A provider such as an internal gateway advertises fifty models; the row has
- * to stay scannable while still letting someone confirm a specific id exists.
- */
-/** `HH:MM` in the local time zone, for the last-sync line. */
-function clockTime(at: number): string {
-  const date = new Date(at)
-  const pad = (value: number): string => String(value).padStart(2, '0')
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
 
 /**
  * One line stating where the last "install remote Node.js" run stands.
@@ -257,22 +205,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
   const [expandedHost, setExpandedHost] = useState<string | null>(null)
   /** Host awaiting an inline delete confirmation, or null. */
   const [pendingRemove, setPendingRemove] = useState<string | null>(null)
-  const [workspaces, setWorkspaces] = useState<Record<string, HostWorkspace[] | undefined>>({})
-  /** Hosts whose last listing request failed; rendered as a failure, not as "none". */
-  const [workspaceFailures, setWorkspaceFailures] = useState<Record<string, boolean>>({})
-  /** Workspace whose title is being edited inline, and the draft text. */
-  const [renaming, setRenaming] = useState<{ hostId: string; workspaceId: string } | null>(null)
-  const [renameDraft, setRenameDraft] = useState('')
-  /** Workspace awaiting its inline "remove on host" confirmation. */
-  const [pendingWorkspaceDelete, setPendingWorkspaceDelete] = useState<{ hostId: string; workspaceId: string } | null>(null)
-  /**
-   * Last workspace-row failure per host.
-   *
-   * Kept beside the list rather than in `run`'s error path: those requests are not
-   * host operations, so no host runtime records their failure and the card would
-   * otherwise show nothing at all.
-   */
-  const [workspaceActionErrors, setWorkspaceActionErrors] = useState<Record<string, string | undefined>>({})
   /**
    * Key-source switch the user has armed but not confirmed.
    *
@@ -281,8 +213,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    * remote Session mid-turn.
    */
   const [pendingModelSource, setPendingModelSource] = useState<{ hostId: string; source: 'proxy' | 'direct' } | null>(null)
-  /** What the last manual sync on each host reported, kept beside the button. */
-  const [syncReports, setSyncReports] = useState<Record<string, { at: number; addedWorkspaces: number; addedSessions: number } | undefined>>({})
   /**
    * Whether this component is still mounted.
    *
@@ -294,7 +224,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
-  const loadingWorkspaces = useRef(new Map<string, Promise<readonly HostWorkspace[] | undefined>>())
   /**
    * Catalogue per host, for the lifetime of this page visit: the one fact the model
    * band needs from its parent, because a reference list must not refetch on every
@@ -308,11 +237,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    * another, and pressing Enter then created that path — which usually exists
    * on both hosts — as a real workspace on the wrong machine.
    */
-  const [workspaceDrafts, setWorkspaceDrafts] = useState<Record<string, string>>({})
-  const workspaceDraftFor = (hostId: string): string => workspaceDrafts[hostId] ?? ''
-  const setWorkspaceDraftFor = (hostId: string, value: string): void => {
-    setWorkspaceDrafts(previous => ({ ...previous, [hostId]: value }))
-  }
   const [discovery, setDiscovery] = useState<SshDiscoveryResult | null>(null)
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const scanning = useRef(false)
@@ -351,16 +275,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
       window.removeEventListener('focus', onFocus)
     }
   }, [api, t])
-
-  useEffect(() => {
-    const host = hosts.find(item => item.id === expandedHost)
-    // A failed load keeps its entry absent so a later visit can retry, but it
-    // must not retry on every poll: the failure flag gates the automatic path,
-    // and reopening the row clears it (see `toggleHost`).
-    if (host?.phase === 'connected' && workspaces[host.id] === undefined && workspaceFailures[host.id] !== true) {
-      void loadWorkspaces(host.id, false)
-    }
-  }, [hosts, expandedHost, workspaces, workspaceFailures])
 
   useEffect(() => {
     void scan(false)
@@ -501,295 +415,10 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
       setPendingModelSource(null)
       return
     }
+    // The workspace section loads on its own mount, and remounting after this is
+    // the explicit retry for a listing that failed.
     setExpandedHost(host.id)
-    // Reopening is the explicit retry for a listing that failed: clear the flag
-    // so the automatic path runs again instead of leaving the failure on screen.
-    setWorkspaceFailures(current => {
-      if (current[host.id] !== true) return current
-      const next = { ...current }
-      delete next[host.id]
-      return next
-    })
-    // Only a connected host has an agent to ask. Loading here otherwise fails
-    // with "host is not connected" and shows a banner for something the user
-    // just clicked, which reads as an error they caused.
-    if (host.phase !== 'connected') return
-    // Opening a host is an automatic load, not a requested refresh: share any
-    // in-flight request and stay quiet if it fails.
-    await loadWorkspaces(host.id, false)
   }
-
-
-
-  /**
-   * Read one host's workspace list.
-   *
-   * Returns what the host reported, so a caller that has to wait for the mirror
-   * side to catch up can look at it instead of re-reading component state that
-   * has not rendered yet. `undefined` means the request failed (nothing was
-   * written, see below).
-   */
-  async function loadWorkspaces(hostId: string, refresh = true): Promise<readonly HostWorkspace[] | undefined> {
-    // Automatic loads share pending work; explicit refreshes need a later snapshot.
-    let pending: Promise<readonly HostWorkspace[] | undefined> | undefined
-    while ((pending = loadingWorkspaces.current.get(hostId)) !== undefined) {
-      const settled = await pending
-      if (!refresh) return settled
-    }
-    const request = (async (): Promise<readonly HostWorkspace[] | undefined> => {
-      try {
-        const result = await api.workspaces(hostId)
-        if (!mountedRef.current) return undefined
-        const rows = [...result.workspaces]
-        setWorkspaces(current => ({ ...current, [hostId]: rows }))
-        setWorkspaceFailures(current => {
-          if (current[hostId] !== true) return current
-          const next = { ...current }
-          delete next[hostId]
-          return next
-        })
-        return rows
-      } catch {
-        if (!mountedRef.current) return undefined
-        // Do NOT write `[]`. That is indistinguishable from "this host has no
-        // workspaces", it stops the automatic load (which only runs while the
-        // entry is `undefined`), and it turns one dropped request into a
-        // permanent, wrong statement about the host.
-        setWorkspaceFailures(current => ({ ...current, [hostId]: true }))
-        return undefined
-      }
-    })()
-    loadingWorkspaces.current.set(hostId, request)
-    try {
-      return await request
-    } finally {
-      loadingWorkspaces.current.delete(hostId)
-    }
-  }
-
-  /**
-   * Re-read the list until the host's answer has caught up with the action.
-   *
-   * The mirror side reconciles after the fact: a restore reuses an idempotent
-   * registration and returns before the local projection flips, so the first
-   * listing can still describe the state the button just left. Rendering that
-   * tells the user the action did nothing — which is exactly what the Settings
-   * page exists to prevent. Bounded on purpose: four tries, then whatever the
-   * host says is what is shown.
-   */
-  async function reloadWorkspacesUntil(
-    hostId: string,
-    settled: (rows: readonly HostWorkspace[]) => boolean,
-  ): Promise<void> {
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const rows = await loadWorkspaces(hostId)
-      if (rows === undefined || settled(rows)) return
-      // Give the mirror pass the action started a moment to finish.
-      await new Promise<void>(resolve => { window.setTimeout(resolve, 400) })
-    }
-  }
-
-  /**
-   * Pick a workspace folder on the remote host.
-   *
-   * Uses the sidebar dialog's folder browser, so both entry points behave the
-   * same; the chosen path also names the workspace, which the user can override
-   * by editing the field afterwards.
-   */
-  async function browseWorkspace(host: HostView): Promise<void> {
-    const start = workspaceDraftFor(host.id).trim() === '' ? '~' : workspaceDraftFor(host.id).trim()
-    await pickRemoteDirectory({ api, t, host, initialPath: start }, path => {
-      setWorkspaceDraftFor(host.id, path)
-    }).catch(() => {
-      // A cancelled or failed browse leaves the field as it was; the picker
-      // reports its own failures inline.
-    })
-  }
-
-  async function addWorkspace(host: HostView): Promise<void> {
-    const path = workspaceDraftFor(host.id).trim()
-    if (path === '') return
-    setWorkspaceActionErrors(current => ({ ...current, [host.id]: undefined }))
-    setBusy(`workspace:${host.id}`)
-    try {
-      // Name the workspace after the folder unless the agent already has one.
-      // A bare path is hard to scan in the list, and the server accepts a title.
-      await api.createWorkspace(host.id, { path, title: folderName(path) })
-      setWorkspaceDraftFor(host.id, '')
-      await loadWorkspaces(host.id)
-      setExpandedHost(host.id)
-    } catch (failure) {
-      // Keep the draft so the path can be corrected and retried, and say what
-      // the host refused: the banner sits directly under the field, and a
-      // silently ignored "Add workspace" is indistinguishable from a dead one.
-      if (!mountedRef.current) return
-      setWorkspaceActionErrors(current => ({
-        ...current,
-        [host.id]: localizedError(t, failure, t('settings.workspaceAddFailed')),
-      }))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  /**
-   * Run one workspace-row action.
-   *
-   * Unlike {@link run}, failures are surfaced here: a workspace-level request is
-   * not recorded on the host runtime, so nothing else on the card would show it,
-   * and a delete or rename that silently did nothing would leave the user trusting
-   * a state the host does not hold.
-   */
-  async function workspaceAction(host: HostView, key: string, task: () => Promise<void>): Promise<void> {
-    setWorkspaceActionErrors(current => ({ ...current, [host.id]: undefined }))
-    setBusy(`ws:${key}`)
-    try {
-      await task()
-    } catch (failure) {
-      if (!mountedRef.current) return
-      setWorkspaceActionErrors(current => ({
-        ...current,
-        [host.id]: localizedError(t, failure, t('settings.workspaceActionFailed')),
-      }))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  /**
-   * Reconcile this host now and say what the pass did.
-   *
-   * The report carries the skipped counts on purpose: "added 0" is the honest
-   * answer for a host whose workspaces the user removed, and without the reason it
-   * reads as a sync that never ran.
-   */
-  async function syncHost(host: HostView): Promise<void> {
-    await workspaceAction(host, `sync:${host.id}`, async () => {
-      const result = await api.syncHost(host.id)
-      await Promise.all([loadWorkspaces(host.id), refresh()])
-      // The toast lasts a few seconds; the line under the button keeps the
-      // answer on screen, because "did that do anything" is asked minutes later.
-      setSyncReports(current => ({
-        ...current,
-        [host.id]: {
-          at: Date.now(),
-          addedWorkspaces: result.addedWorkspaces,
-          addedSessions: result.addedSessions,
-        },
-      }))
-      const skipped = result.skipped
-      const parts = [
-        fill(t, 'toast.synced', {
-          workspaces: String(result.workspaces),
-          addedWorkspaces: String(result.addedWorkspaces),
-          sessions: String(result.sessions),
-          addedSessions: String(result.addedSessions),
-        }),
-        skipped.removedWorkspaces + skipped.archivedSessions + skipped.hiddenWorkspaces === 0
-          ? ''
-          : fill(t, 'settings.syncSkipped', {
-            removed: String(skipped.removedWorkspaces),
-            archived: String(skipped.archivedSessions),
-            hidden: String(skipped.hiddenWorkspaces),
-          }),
-      ].filter(Boolean)
-      showToast(parts.join(' · '))
-    })
-  }
-
-  /** Rename one workspace registration on the host that owns it. */
-  async function renameWorkspace(host: HostView, workspace: HostWorkspace): Promise<void> {
-    const title = renameDraft.trim()
-    if (title === '' || title === workspace.title) {
-      setRenaming(null)
-      return
-    }
-    await workspaceAction(host, `rename:${workspace.workspaceId}`, async () => {
-      await api.renameWorkspace(host.id, workspace.workspaceId, title)
-      setRenaming(null)
-      setRenameDraft('')
-      await loadWorkspaces(host.id)
-      showToast(t('toast.workspaceRenamed'))
-    })
-  }
-
-  /**
-   * Remove one workspace registration on the host.
-   *
-   * DSH's semantics: the directory and every session log stay, and the host's
-   * sessions show under Ungrouped there. This side does not mirror unattributed
-   * sessions, so the local row and its mirrors are archived instead — the same
-   * recoverable path a locally deleted mirror takes, and the confirmation says so.
-   */
-  async function deleteWorkspace(host: HostView, workspace: HostWorkspace): Promise<void> {
-    setPendingWorkspaceDelete(null)
-    await workspaceAction(host, `delete:${workspace.workspaceId}`, async () => {
-      await api.deleteWorkspace(host.id, workspace.workspaceId)
-      // The row has to be gone from the list that renders next: a host that keeps
-      // answering with the registration it just dropped would read as a failed
-      // delete.
-      await reloadWorkspacesUntil(host.id, rows => !rows.some(row => row.workspaceId === workspace.workspaceId))
-      await refresh()
-      showToast(t('toast.workspaceDeleted'))
-    })
-  }
-
-  /**
-   * Add a workspace row the user removed earlier back as a mirror.
-   *
-   * Reuses the create path rather than a restore endpoint: the host's `create` is
-   * idempotent by canonical path, and the mirrored `workspace-added` event is what
-   * clears the removal marker, unarchives the mirrors and re-syncs.
-   */
-  async function restoreWorkspace(host: HostView, workspace: HostWorkspace): Promise<void> {
-    await workspaceAction(host, `restore:${workspace.workspaceId}`, async () => {
-      await api.createWorkspace(host.id, { path: workspace.path })
-      // Same reason as the delete: the registration is idempotent and answers
-      // before the mirror projection flips, so one listing can still describe
-      // the removed row the user just restored.
-      await reloadWorkspacesUntil(
-        host.id,
-        rows => rows.find(row => row.workspaceId === workspace.workspaceId)?.mirror !== 'removed',
-      )
-      await refresh()
-      showToast(t('toast.workspaceRestored'))
-    })
-  }
-
-  /**
-   * Start a session in one remote workspace and open its mirror.
-   *
-   * A row that has not been mirrored yet has no local workspace to attach to, so
-   * the pass runs first. That is also the honest order: the sidebar row has to
-   * exist before a blank can be placed under it.
-   */
-  async function newSessionIn(host: HostView, workspace: HostWorkspace): Promise<void> {
-    await workspaceAction(host, `session:${workspace.workspaceId}`, async () => {
-      let localWorkspaceId = workspace.localWorkspaceId
-      if (localWorkspaceId === undefined) {
-        await api.syncHost(host.id)
-        await loadWorkspaces(host.id)
-        const refreshed = await api.workspaces(host.id)
-        localWorkspaceId = refreshed.workspaces.find(item => item.workspaceId === workspace.workspaceId)?.localWorkspaceId
-      }
-      if (localWorkspaceId === undefined) throw new Error('workspace is not mirrored yet')
-      const created = await api.startBlankSession(host.id, {
-        localWorkspaceId,
-        workspaceId: workspace.workspaceId,
-      })
-      api.openSession(created.localSessionId)
-    })
-  }
-
-  /** Copy one remote path, the value people paste into a shell or an editor. */
-  function copyPath(path: string): void {
-    void navigator.clipboard?.writeText(path).then(
-      () => { showToast(t('toast.workspacePathCopied')) },
-      () => { /* No clipboard permission: nothing to offer the user. */ },
-    )
-  }
-
-
 
 
 
@@ -907,8 +536,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
             const expanded = expandedHost === host.id
             const connected = host.phase === 'connected'
             const facts = hostSummaryFacts(t, host)
-            const notice = workspaceNotice(t, host, workspaces, workspaceFailures)
-            // Armed, not applied: the key-source switch restarts the remote DSH.
+                      // Armed, not applied: the key-source switch restarts the remote DSH.
             // Narrowed here so the confirm button closes over a value, not a
             // mutable state read.
             const switchTo = pendingModelSource !== null && pendingModelSource.hostId === host.id
@@ -1239,282 +867,21 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                       </div>
                     )}
 
-                    {expandedHost === host.id && (() => {
-                      const capabilities = host.hostInfo?.capabilities ?? []
-                      const canWrite = capabilities.includes('workspace.rename')
-                      const canDelete = capabilities.includes('workspace.delete')
-                      const sync = syncReports[host.id]
-                      return (
-                        <>
-                          <section className="dshwp-group dshwp-workspaces">
-                            <div className="dshwp-group-head">
-                              <h4 className="dshwp-group-title">{t('settings.workspaces')}</h4>
-                              {/* The manual pass lives beside the list it
-                                  reconciles, not in the host menu: "nothing
-                                  appeared" is exactly the question it answers. */}
-                              <button
-                                type="button"
-                                className="dshwp-button dshwp-button-small"
-                                title={t('settings.syncToLocalHint')}
-                                disabled={busy !== null || host.phase !== 'connected'}
-                                onClick={() => { void syncHost(host) }}
-                              >
-                                {busy === `ws:sync:${host.id}` ? t('settings.syncing') : t('settings.syncToLocal')}
-                              </button>
-                            </div>
-                            {sync !== undefined && (
-                              <p className="dshwp-hint dshwp-sync-line">
-                                {fill(t, 'settings.lastSync', { time: clockTime(sync.at) })}
-                                {' · '}
-                                {sync.addedWorkspaces + sync.addedSessions === 0
-                                  ? t('settings.lastSyncNothing')
-                                  : fill(t, 'settings.lastSyncAdded', {
-                                    workspaces: String(sync.addedWorkspaces),
-                                    sessions: String(sync.addedSessions),
-                                  })}
-                              </p>
-                            )}
-                            <div className="dshwp-group-body">
-                              {host.phase === 'connected' && (!canWrite || !canDelete) && (
-                                <p className="dshwp-hint">{t('settings.agentOutdatedWorkspace')}</p>
-                              )}
-                              <div className="dshwp-workspace-add">
-                                <input
-                                  value={workspaceDraftFor(host.id)}
-                                  onChange={event => setWorkspaceDraftFor(host.id, event.target.value)}
-                                  placeholder={t('settings.workspacePathPlaceholder')}
-                                  spellCheck={false}
-                                  onKeyDown={event => {
-                                    if (event.key === 'Enter') {
-                                      event.preventDefault()
-                                      void addWorkspace(host)
-                                    }
-                                  }}
-                                />
-                                <button
-                                  type="button"
-                                  className="dshwp-button dshwp-button-small"
-                                  // Browsing is a remote directory listing, so it
-                                  // needs the same live host the field describes.
-                                  disabled={busy !== null || host.phase !== 'connected'}
-                                  onClick={() => { void browseWorkspace(host) }}
-                                >
-                                  {t('settings.browseWorkspace')}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="dshwp-button dshwp-button-small dshwp-button-primary"
-                                  disabled={busy !== null}
-                                  onClick={() => { void addWorkspace(host) }}
-                                >
-                                  {busy === `workspace:${host.id}` ? t('settings.addingWorkspace') : t('settings.addWorkspace')}
-                                </button>
-                              </div>
-                              {/* Directly under the field it came from. The same
-                                  container reports row-action failures, which land
-                                  beside the list they acted on. */}
-                              {workspaceActionErrors[host.id] !== undefined && (
-                                <p className="dshwp-banner dshwp-banner-error" role="alert">
-                                  {workspaceActionErrors[host.id]}
-                                </p>
-                              )}
-                              {/* One sentence decides what an empty area says;
-                                  see `workspaceNotice`. */}
-                              {notice !== null
-                                ? <p className="dshwp-empty">{notice}</p>
-                                : (
-                                <ul className="dshwp-workspace-list">
-                                    {workspaces[host.id]?.map(workspace => {
-                                      const editing = renaming?.hostId === host.id
-                                        && renaming.workspaceId === workspace.workspaceId
-                                      const confirming = pendingWorkspaceDelete?.hostId === host.id
-                                        && pendingWorkspaceDelete.workspaceId === workspace.workspaceId
-                                      const stateLabel = workspace.mirror === 'active'
-                                        ? t('settings.workspaceStateActive')
-                                        : workspace.mirror === 'removed'
-                                          ? t('settings.workspaceStateRemoved')
-                                          : t('settings.workspaceStatePending')
-                                      const archived = workspace.archivedSessionCount ?? 0
-                                      // A row that is simply in sync needs no chip: the
-                                      // dot says "nothing to do" and keeps the path
-                                      // column wide. Only an exception earns words.
-                                      const stateTitle = workspace.mirror === 'active'
-                                        ? t('settings.workspaceStateActive')
-                                        : workspace.mirror === 'removed'
-                                          ? t('settings.workspaceRemovedHint')
-                                          : t('settings.workspaceStatePending')
-                                      const counts = archived > 0
-                                        ? fill(t, 'settings.sessionsSummary', {
-                                          visible: String(workspace.sessionIds.length),
-                                          archived: String(archived),
-                                        })
-                                        : fill(t, 'settings.sessionsVisible', { count: String(workspace.sessionIds.length) })
-                                      // The menu offers only what this row and this
-                                      // agent can actually do: a removed row has no
-                                      // mirror to open, and an older agent cannot
-                                      // deliver a rename or a delete at all. Restore
-                                      // is not here either — it is the one action a
-                                      // removed row exists to offer, so it sits on
-                                      // the row itself.
-                                      const actions: MenuAction[] = []
-                                      if (workspace.mirror !== 'removed') {
-                                        actions.push({
-                                          id: 'session',
-                                          label: t('settings.workspaceNewSession'),
-                                          disabled: busy !== null,
-                                          run: () => { void newSessionIn(host, workspace) },
-                                        })
-                                      }
-                                      if (workspace.mirror === 'active') {
-                                        actions.push({
-                                          id: 'rename',
-                                          label: t('settings.workspaceRename'),
-                                          disabled: busy !== null || !canWrite,
-                                          run: () => {
-                                            setRenaming({ hostId: host.id, workspaceId: workspace.workspaceId })
-                                            setRenameDraft(workspace.title)
-                                          },
-                                        })
-                                      }
-                                      actions.push({
-                                        id: 'copy',
-                                        label: t('settings.workspaceCopyPath'),
-                                        run: () => { copyPath(workspace.path) },
-                                      })
-                                      if (workspace.mirror !== 'removed') {
-                                        actions.push({
-                                          id: 'delete',
-                                          label: t('settings.workspaceDelete'),
-                                          danger: true,
-                                          separated: true,
-                                          disabled: busy !== null || !canDelete,
-                                          run: () => {
-                                            setPendingWorkspaceDelete({
-                                              hostId: host.id,
-                                              workspaceId: workspace.workspaceId,
-                                            })
-                                          },
-                                        })
-                                      }
-                                      return (
-                                      <li
-                                        key={workspace.workspaceId}
-                                        className={`dshwp-workspace-item dshwp-workspace-${workspace.mirror}`}
-                                      >
-                                        <div className="dshwp-workspace-main">
-                                          {editing
-                                            ? (
-                                              <input
-                                                className="dshwp-workspace-rename"
-                                                value={renameDraft}
-                                                autoFocus
-                                                spellCheck={false}
-                                                aria-label={t('settings.workspaceRename')}
-                                                onChange={event => setRenameDraft(event.target.value)}
-                                                onKeyDown={event => {
-                                                  if (event.key === 'Enter') {
-                                                    event.preventDefault()
-                                                    void renameWorkspace(host, workspace)
-                                                  }
-                                                  if (event.key === 'Escape') {
-                                                    event.preventDefault()
-                                                    setRenaming(null)
-                                                  }
-                                                }}
-                                                onBlur={() => { setRenaming(null) }}
-                                              />
-                                            )
-                                            : <code title={workspace.path}>{workspace.path}</code>}
-                                          <span className="dshwp-count" title={counts} aria-label={counts}>
-                                            <span
-                                              className="dshwp-count-pair"
-                                              title={t('settings.sessionsVisibleHint')}
-                                              aria-hidden="true"
-                                            >
-                                              <SessionsIcon />
-                                              {workspace.sessionIds.length}
-                                            </span>
-                                            {archived > 0 && (
-                                              <span
-                                                className="dshwp-count-pair dshwp-count-archived"
-                                                title={t('settings.sessionsArchivedHint')}
-                                                aria-hidden="true"
-                                              >
-                                                <ArchivedIcon />
-                                                {archived}
-                                              </span>
-                                            )}
-                                          </span>
-                                          <span
-                                            className={workspace.mirror === 'active'
-                                              ? 'dshwp-workspace-state dshwp-workspace-state-active dshwp-workspace-state-dot'
-                                              : `dshwp-workspace-state dshwp-workspace-state-${workspace.mirror}`}
-                                            title={stateTitle}
-                                            aria-label={stateLabel}
-                                          >
-                                            {workspace.mirror === 'active'
-                                              ? <span className="dshwp-dot dshwp-dot-connected" aria-hidden="true" />
-                                              : stateLabel}
-                                          </span>
-                                        </div>
-                                        {workspace.mirror === 'removed' && (
-                                          <button
-                                            type="button"
-                                            className="dshwp-button dshwp-button-small dshwp-workspace-restore"
-                                            title={t('settings.workspaceRestoreHint')}
-                                            disabled={busy !== null}
-                                            onClick={() => { void restoreWorkspace(host, workspace) }}
-                                          >
-                                            {busy === `ws:restore:${workspace.workspaceId}`
-                                              ? t('settings.workspaceRestoring')
-                                              : t('settings.workspaceRestore')}
-                                          </button>
-                                        )}
-                                        <HostActionMenu
-                                          label={`${t('settings.workspaceActions')}: ${workspace.path}`}
-                                          actions={actions}
-                                        />
-                                        {confirming && (
-                                          <div className="dshwp-confirm dshwp-confirm-workspace" role="alertdialog" aria-label={t('settings.workspaceDelete')}>
-                                            <span>
-                                              {fill(t, 'settings.confirmWorkspaceDelete', { path: workspace.path })}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              className="dshwp-button dshwp-button-small dshwp-button-danger"
-                                              disabled={busy !== null}
-                                              onClick={() => { void deleteWorkspace(host, workspace) }}
-                                            >
-                                              {t('settings.workspaceDelete')}
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className="dshwp-button dshwp-button-small"
-                                              onClick={() => { setPendingWorkspaceDelete(null) }}
-                                            >
-                                              {t('settings.cancel')}
-                                            </button>
-                                          </div>
-                                        )}
-                                      </li>
-                                      )
-                                    })}
-                                  </ul>
-                                  )}
-                            </div>
-                          </section>
-
-                                                    <ModelSection
-                            api={api}
-                            t={t}
-                            host={host}
-                            connected={connected}
-                            cache={catalogsRef.current}
-                          />
-
-                        </>
-                      )
-                    })()}
+                                        <WorkspaceSection
+                      api={api}
+                      t={t}
+                      host={host}
+                      busy={busy}
+                      setBusy={setBusy}
+                      onHostChanged={refresh}
+                    />
+                    <ModelSection
+                      api={api}
+                      t={t}
+                      host={host}
+                      connected={connected}
+                      cache={catalogsRef.current}
+                    />
                   </div>
                 )}
               </article>

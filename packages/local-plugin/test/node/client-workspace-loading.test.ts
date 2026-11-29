@@ -401,4 +401,19 @@ describe('workspace rows in the real React panel', () => {
       assert.equal(test.catalogCalls(), 1, 'reopening a card reuses the cached list')
     } finally { await test.dispose() }
   })
+  it('re-reads the workspace list when a card is reopened', async () => {
+    // The list now lives in the section, so closing a card discards it and reopening
+    // is the explicit retry for a listing that failed. The page no longer keeps a
+    // stale copy that would hide a host-side change made while the card was folded.
+    const test = await harness({ workspaces: [row()] })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      assert.equal(test.calls(), 1)
+      await test.toggleRow()
+      await test.toggleRow()
+      await test.succeed()
+      assert.equal(test.calls(), 2, 'a reopened card asks the host again')
+    } finally { await test.dispose() }
+  })
 })
