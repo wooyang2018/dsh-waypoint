@@ -841,7 +841,10 @@
 }
 
 /* A row the user removed from the sidebar: still registered remotely, but no
-   pass will bring it back until it is added again. */
+   pass will bring it back until it is restored from the row's menu. It carries the
+   same dot an active row does, in grey: the dimmed path already says the row is not
+   in the sidebar, and a sentence on every such row was noise next to rows that have
+   none. */
 .dshwp-workspace-removed code { opacity: 0.6; }
 
 .dshwp-workspace-state {
@@ -858,9 +861,8 @@
   border-color: color-mix(in srgb, var(--dshwp-accent) 40%, transparent);
 }
 
-.dshwp-workspace-state-removed {
-  color: var(--dshwp-warning);
-  border-color: color-mix(in srgb, var(--dshwp-warning) 40%, transparent);
+.dshwp-workspace-state-removed .dshwp-dot {
+  background: var(--dshwp-label-faint);
 }
 
 /* A row in sync needs no badge: the dot carries the state and the words would

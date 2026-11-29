@@ -272,18 +272,25 @@ describe('workspace rows in the real React panel', () => {
     } finally { await test.dispose() }
   })
 
-  it('offers restore on a removed row itself and keeps it out of the menu', async () => {
+  it('shows a removed row as a grey dot and offers restore from its menu', async () => {
     const test = await harness({
       workspaces: [row({ mirror: 'removed', localWorkspaceId: undefined })],
     })
     try {
       await test.toggleRow()
       await test.succeed()
-      assert.ok(test.rendered().includes('settings.workspaceStateRemoved'),
-        'the row says it will not sync again; otherwise "nothing appeared" has no explanation')
-      // Restore is the only thing a removed row is for, so it is not behind the
-      // overflow menu the user has no reason to open.
-      assert.ok(test.rendered().includes('settings.workspaceRestore'))
+      const body = test.rendered()
+      // A removed row keeps the same shape as every other row — a dot — because the
+      // dimmed path already says it is not in the sidebar. The sentence survives as
+      // the dot's accessible name, where a screen reader still needs it.
+      assert.ok(
+        body.includes('dshwp-workspace-state dshwp-workspace-state-removed dshwp-workspace-state-dot'),
+        'the removed row carries the dot styling, not a chip',
+      )
+      assert.ok(body.includes('dshwp-workspace-dot-removed'), 'the dot is the grey one')
+      assert.ok(body.includes('settings.workspaceStateRemoved'), 'the state is still named for assistive tech')
+      // Restore is the one thing a removed row is for, and it sits with the row's
+      // other actions instead of repeating the menu beside itself.
       await test.openWorkspaceMenu()
       assert.equal(test.rendered().includes('settings.workspaceDelete'), false, 'a removed row has no registration action')
       await test.click('settings.workspaceRestore')

@@ -435,14 +435,20 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
                 archived: String(archived),
               })
               : fill(t, 'settings.sessionsVisible', { count: String(workspace.sessionIds.length) })
-            // The menu offers only what this row and this
-            // agent can actually do: a removed row has no
-            // mirror to open, and an older agent cannot
-            // deliver a rename or a delete at all. Restore
-            // is not here either — it is the one action a
-            // removed row exists to offer, so it sits on
-            // the row itself.
+            // The menu offers only what this row and this agent can actually do: a
+            // removed row has no mirror to open, and an older agent cannot deliver a
+            // rename or a delete at all. Restore is the removed row's first entry —
+            // it is the one thing that row exists for, and a second button on the row
+            // repeated the menu without earning its width.
             const actions: MenuAction[] = []
+            if (workspace.mirror === 'removed') {
+              actions.push({
+                id: 'restore',
+                label: t('settings.workspaceRestore'),
+                disabled: busy !== null,
+                run: () => { void restore(workspace) },
+              })
+            }
             if (workspace.mirror !== 'removed') {
               actions.push({
                 id: 'session',
@@ -529,30 +535,20 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
                   )}
                 </span>
                 <span
-                  className={workspace.mirror === 'active'
-                    ? 'dshwp-workspace-state dshwp-workspace-state-active dshwp-workspace-state-dot'
-                    : `dshwp-workspace-state dshwp-workspace-state-${workspace.mirror}`}
+                  className={`dshwp-workspace-state dshwp-workspace-state-${workspace.mirror}`
+                    + (workspace.mirror === 'unmirrored' ? '' : ' dshwp-workspace-state-dot')}
                   title={stateTitle}
                   aria-label={stateLabel}
                 >
-                  {workspace.mirror === 'active'
-                    ? <span className="dshwp-dot dshwp-dot-connected" aria-hidden="true" />
-                    : stateLabel}
+                  {workspace.mirror === 'active' && (
+                    <span className="dshwp-dot dshwp-dot-connected" aria-hidden="true" />
+                  )}
+                  {workspace.mirror === 'removed' && (
+                    <span className="dshwp-dot dshwp-workspace-dot-removed" aria-hidden="true" />
+                  )}
+                  {workspace.mirror === 'unmirrored' ? stateLabel : null}
                 </span>
               </div>
-              {workspace.mirror === 'removed' && (
-                <button
-                  type="button"
-                  className="dshwp-button dshwp-button-small dshwp-workspace-restore"
-                  title={t('settings.workspaceRestoreHint')}
-                  disabled={busy !== null}
-                  onClick={() => { void restore(workspace) }}
-                >
-                  {busy === `ws:restore:${workspace.workspaceId}`
-                    ? t('settings.workspaceRestoring')
-                    : t('settings.workspaceRestore')}
-                </button>
-              )}
               <HostActionMenu
                 label={`${t('settings.workspaceActions')}: ${workspace.path}`}
                 actions={actions}

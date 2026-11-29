@@ -94,7 +94,15 @@
     { "verb": "ui.screenshot", "args": { "name": "settings-workspace-removed" } },
     {
       "verb": "ui.click",
-      "args": { "selector": ".dshwp-workspace-restore" },
+      "args": {
+        "role": "button",
+        "name": ["工作区操作: /tmp/dsh-waypoint-workspaces", "Workspace actions: /tmp/dsh-waypoint-workspaces"]
+      },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["恢复", "Restore"] },
       "expect": { "clicked": true }
     },
     {
