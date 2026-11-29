@@ -416,4 +416,19 @@ describe('workspace rows in the real React panel', () => {
       assert.equal(test.calls(), 2, 'a reopened card asks the host again')
     } finally { await test.dispose() }
   })
+  it('renders the card body — tunnel direction and credential badge — from the card component', async () => {
+    // The card moved out of the page into `panel-host-card.tsx`. The row and the
+    // expanded body are still driven through the same bundle, so this case proves the
+    // extraction kept the body wired: the tunnel line names both sides (the bare
+    // "9464 -> 37229" it replaced read as an arrow between two unknown numbers).
+    const test = await harness({ workspaces: [row()] })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      const body = test.rendered()
+      assert.ok(body.includes('settings.localTunnel'), 'the tunnel row survived the extraction')
+      assert.ok(body.includes('settings.tunnelMap'), 'the direction is spelled out, not an arrow between ports')
+      assert.ok(body.includes('settings.tokenMissing'), 'the badge belongs to the credential')
+    } finally { await test.dispose() }
+  })
 })
