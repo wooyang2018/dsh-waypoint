@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { RemoteUiError } from '../src/client/api.ts'
-import { formatUiText, localizedError } from '../src/client/errors.ts'
-import { en, zh, type CopyKey } from '../src/client/locale.ts'
-import { toHostView, idleRuntime, HOST_PHASES, type HostRecord } from '../src/hosts/types.ts'
-import { HOST_DETAILS, UI_TEXT_KEYS, uiForErrorCode } from '../src/messages.ts'
+import { RemoteUiError } from '../../src/client/api.ts'
+import { formatUiText, localizedError } from '../../src/client/errors.ts'
+import { en, zh, type CopyKey } from '../../src/client/locale.ts'
+import { toHostView, idleRuntime, HOST_PHASES, type HostRecord } from '../../src/hosts/types.ts'
+import { HOST_DETAILS, UI_TEXT_KEYS, uiForErrorCode } from '../../src/messages.ts'
 
 const t = (key: CopyKey): string => zh[key]
 
@@ -151,13 +151,13 @@ describe('plugin localization', () => {
     const view = toHostView(record, {
       ...idleRuntime(),
       phase: 'connected',
-      detail: 'connectedDirect',
+      detail: 'proxy',
       agentOutdated: true,
       error: 'raw host error',
       errorCode: 'agent/unavailable',
       errorUi: { key: 'error.agentUnavailable' },
-    })
-    assert.equal(view.detail, 'connectedDirect')
+    }, 'proxy')
+    assert.equal(view.detail, 'proxy')
     assert.equal(view.agentOutdated, true)
     assert.deepEqual(view.errorUi, { key: 'error.agentUnavailable' })
   })

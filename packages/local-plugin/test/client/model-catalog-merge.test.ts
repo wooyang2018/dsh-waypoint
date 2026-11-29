@@ -9,7 +9,7 @@ import {
   remoteProviderId,
   withRemoteGroups,
   type DirectoryState,
-} from '../src/client/model-catalog-merge.ts'
+} from '../../src/client/model-catalog-merge.ts'
 import type { ModelCatalogResult } from '@dsh-waypoint/protocol'
 
 /** A catalog shaped like the one native1 reports. */
@@ -191,19 +191,20 @@ describe('installed merge commit path', () => {
    */
   function harness(options: { catalogFails?: boolean; catalog?: ModelCatalogResult } = {}) {
     let listener: (() => void) | undefined
+    const state = {
+      current: null as { provider: string; model: string } | null,
+      groups: [] as readonly { id: string; name: string; models: { id: string; name: string }[] }[],
+      failures: [] as unknown[],
+      error: null as string | null,
+      status: 'ready',
+      // The Host projection publishes this beside `current`; the merge must
+      // replace them together.
+      routable: null as boolean | null,
+    }
     const store = {
-      state: {
-        current: null as { provider: string; model: string } | null,
-        groups: [] as readonly { id: string; name: string; models: { id: string; name: string }[] }[],
-        failures: [],
-        error: null,
-        status: 'ready',
-        // The Host projection publishes this beside `current`; the merge must
-        // replace them together.
-        routable: null as boolean | null,
-      },
+      state,
       getSnapshot() { return this.state },
-      set(next: typeof store.state) { this.state = next; listener?.() },
+      set(next: typeof state) { this.state = next; listener?.() },
       subscribe(fn: () => void) { listener = fn; return () => { listener = undefined } },
     }
     const committed: { provider: string; model: string }[] = []

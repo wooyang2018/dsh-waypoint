@@ -6,7 +6,7 @@ import {
   ZH_DELETE_REPLACEMENT,
   ZH_DELETE_SUFFIX,
   rewriteWorkspaceDeleteCopy,
-} from '../src/client/workspace-delete-copy.ts'
+} from '../../src/client/workspace-delete-copy.ts'
 
 describe('mirrored workspace delete copy', () => {
   const titles = new Set(['lab · data-transfer'])

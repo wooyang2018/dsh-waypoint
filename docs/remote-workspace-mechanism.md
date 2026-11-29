@@ -1589,7 +1589,7 @@ real `RemoteHostsService` against an isolated `stateDir` under the OS temp direc
 An earlier run against the pre-change design recorded the transport itself (forward serves the remote
 page, WebSocket survives, the stock sidebar browser renders it, and `autoProvision: false` leaves the
 remote agent's version and pid untouched). The one thing neither run observes is the browser-side click:
-the handler is covered by `test/link-forwarding.test.ts`, and driving it from a real transcript needs a
+the handler is covered by `test/client/link-forwarding.test.ts`, and driving it from a real transcript needs a
 mirrored Session in a live GUI.
 
 To confirm any single claim the smallest reproduction is `node scripts/test/test-sandbox.mjs`, which builds and

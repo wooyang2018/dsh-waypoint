@@ -246,7 +246,7 @@ The forwarding path has five layers of coverage, cheapest first.
    row is pinned, including the two that look like bugs: a scheme-less `localhost:5173` (WHATWG parses
    it as scheme `localhost:` with an empty host, so the pattern runs before the parser), and a
    non-loopback host (forwarding it would promise a hop ssh cannot make).
-2. **`packages/local-plugin/test/link-forwarding.test.ts`** — the click. A cached mirror target hijacks
+2. **`packages/local-plugin/test/client/link-forwarding.test.ts`** — the click. A cached mirror target hijacks
    the click, publishes, and opens the rewritten address. A **cold** cache is not a dropped click: the
    handler holds the event, asks the Host, and either forwards or replays the navigation it suppressed.
    A local Session, a non-loopback link, a link back into the DSH page, and a failed mirror lookup all
@@ -287,7 +287,7 @@ reports "mirrored workspace is not available"; and every fixture must be dispose
 Session owns a poll timer that keeps the runner alive.
 
 The one thing no layer covers is the browser-side click itself, because that needs a mirrored Session in
-a live GUI. `test/link-forwarding.test.ts` covers the handler; to confirm it end to end, click a
+a live GUI. `test/client/link-forwarding.test.ts` covers the handler; to confirm it end to end, click a
 `http://localhost:<port>/` link in a mirrored Session and check that the page loads in the Browser tab
 on that **first** click, and that the host's expanded row in Settings shows the mapping.
 

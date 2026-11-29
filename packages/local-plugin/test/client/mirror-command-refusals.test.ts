@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 
-import { installMirrorCommandRefusals } from '../src/client/mirror-command-refusals.ts'
+import { installMirrorCommandRefusals } from '../../src/client/mirror-command-refusals.ts'
 
 const toasts: string[] = []
 const original = {

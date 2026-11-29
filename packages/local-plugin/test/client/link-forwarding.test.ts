@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 
-import { installLoopbackLinkRouting } from '../src/client/link-forwarding.ts'
+import { installLoopbackLinkRouting } from '../../src/client/link-forwarding.ts'
 
 const SESSION = 'session-mirrored'
 

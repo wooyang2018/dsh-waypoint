@@ -125,18 +125,18 @@ Test files are kebab-case: `alias-groups.test.ts`, not `alias_groups.test.ts`. F
 same rule (`mirror-fixture.ts`). Follow kebab for anything new; rename an old file while you are
 already editing it, rather than in a sweep.
 
-`test/` is covered by `pnpm typecheck`, in two projects. `tsconfig.test.json` checks every file in
-`test/` — the six shared fixtures included — under the base (Node) libraries, which is why a double
-whose shape drifts from its service fails the build. `tsconfig.test.dom.json` extends the *client*
-config and checks the six tests whose import closure reaches `src/client`'s DOM layer
-(`link-forwarding`, `workspace-delete-copy`, `mirror-command-refusals`, `i18n`, `client-routing`,
-`model-catalog-merge`). All six are excluded from the Node project: that is what makes a new test
-which touches client code fail there on a DOM name, and the signal to move it into the DOM project
-rather than give the Node project a DOM library.
+`test/` is fully covered by `pnpm typecheck`, in two projects, and neither has an `exclude` list.
+`tsconfig.test.json` checks every top-level file in `test/` — the six shared fixtures included — under
+the base (Node) libraries, which is why a double whose shape drifts from its service fails the build.
+`tsconfig.test.dom.json` extends the *client* config and checks `test/client/`, where the tests live
+whose import closure reaches `src/client`'s DOM layer (`link-forwarding`, `workspace-delete-copy`,
+`mirror-command-refusals`, `i18n`, `client-routing`, `model-catalog-merge`). The directory is the
+classification: the Node project's `include` is `test/*.ts`, which does not match a subdirectory, so a
+test that needs `document` moves there instead of the Node project gaining a DOM library.
 
-Both configs carry an `exclude` list of files that are not yet checked — three client-facing tests
-today. It is a marker of remaining work, not a permanent carve-out: it may only shrink. `test-e2e/`
-has its own `tsconfig.test-e2e.json` for assertions that need real types.
+The runner's glob is `test/**/*.test.ts`, which is the same shape as the gate: a test in a
+subdirectory both runs and is checked. `test-e2e/` has its own `tsconfig.test-e2e.json` for
+assertions that need real types.
 
 Keep test workspaces (and their sessions) out of the sidebar with the test-only manifest at
 `$DSH_HOME/waypoint/test-visibility.json`. Hide them rather than deleting them, so the data stays

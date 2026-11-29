@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { installNativeWorkspaceRouting } from '../src/client/routing.ts'
+import { installNativeWorkspaceRouting } from '../../src/client/routing.ts'
 
 Object.defineProperty(globalThis, 'document', { value: { createElement: () => ({ style: {}, append() {}, remove() {} }), body: { append() {} } }, configurable: true })
 Object.defineProperty(globalThis, 'window', { value: { setTimeout: () => 0 }, configurable: true })
@@ -108,7 +108,9 @@ describe('native new-session routing', () => {
         startSession(workspaceId?: unknown, options?: unknown): void {
           void this.openWorkspace(workspaceId ?? 'local-workspace', sessionId => { calls.prepared = sessionId }, options)
         },
-        async openWorkspace(): Promise<void> {},
+        async openWorkspace(
+          _workspaceId: unknown, _beforeOpen?: (sessionId: string) => void, _options?: unknown,
+        ): Promise<void> {},
         openSession(sessionId: string) { calls.opened = sessionId },
       },
     }
@@ -139,10 +141,12 @@ describe('native new-session routing', () => {
     const calls: { opened?: string } = {}
     const ctx = {
       uiWorkspace: {
-        startSession(): void {
+        startSession(_workspaceId?: unknown, _options?: unknown): void {
           void this.openWorkspace('local-workspace', () => { throw new Error('draft failed') }).catch(() => {})
         },
-        async openWorkspace(): Promise<void> {},
+        async openWorkspace(
+          _workspaceId: unknown, _beforeOpen?: (sessionId: string) => void, _options?: unknown,
+        ): Promise<void> {},
         async archiveSession(sessionId: string) { archived.push(sessionId) },
         openSession(sessionId: string) { calls.opened = sessionId },
       },
