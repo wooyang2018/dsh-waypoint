@@ -19,6 +19,9 @@ import type { CopyKey, Translate } from './locale.ts'
 import { HostActionMenu, type MenuAction } from './HostActionMenu.tsx'
 import { showToast } from './toast.ts'
 import { pickRemoteDirectory } from './workspace-add.ts'
+import { fill } from './fill.ts'
+import { ArchivedIcon, GlobeIcon, PlugIcon, PowerIcon, RestartIcon, SessionsIcon } from './panel-icons.tsx'
+import { ModelSection } from './panel-models.tsx'
 import panelCss from './panel.css'
 
 /**
@@ -40,131 +43,6 @@ interface PanelProps {
   readonly t: Translate
 }
 
-/**
- * Row action icons.
- *
- * Drawn as inline SVG rather than characters: glyph fonts render `⏻` and `⏵`
- * at different weights and sizes depending on which fallback the platform
- * picks, so the row icons never lined up. A fixed 14px viewBox with
- * `currentColor` strokes keeps them identical and lets them inherit the
- * button's colour.
- */
-function PowerIcon(): JSX.Element {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path
-        d="M8 2.5v5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <path
-        d="M4.6 4.9a4.6 4.6 0 1 0 6.8 0"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
-/** Play-in-circle, shown when the host is not connected. */
-function PlugIcon(): JSX.Element {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <path d="M6.6 5.6l4 2.4-4 2.4z" fill="currentColor" />
-    </svg>
-  )
-}
-
-/** Globe, for opening the remote DSH Web UI. */
-function GlobeIcon(): JSX.Element {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" strokeWidth="1.4" />
-      <path
-        d="M2.4 8h11.2M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6s-.8 4.1-2.4 5.6c-1.6-1.5-2.4-3.4-2.4-5.6S6.4 3.9 8 2.4z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-      />
-    </svg>
-  )
-}
-
-/**
- * Speech bubble and archive box: the two numbers beside a workspace path.
- *
- * Words were what made the row unreadable — "1 个会话 · 另有 3 个已归档" is a
- * sentence in a column that holds one line, and the archive half made the pair
- * look like a total and a part of it. Two glyphs carry the same two facts, and
- * the full sentence moves to `title` and the accessible name.
- */
-function SessionsIcon(): JSX.Element {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path
-        d="M2.6 4.1a1.2 1.2 0 0 1 1.2-1.2h8.4a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H7.2L4.2 13v-2.1H3.8a1.2 1.2 0 0 1-1.2-1.2z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
-
-function ArchivedIcon(): JSX.Element {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path d="M2.6 3.4h10.8v2.6H2.6z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-      <path d="M3.6 6v6.6h8.8V6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-      <path d="M6.4 8.2h3.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-    </svg>
-  )
-}
-
-/** Disclosure triangle for the remote-model list. */
-function ChevronIcon({ open }: { readonly open: boolean }): JSX.Element {
-  return (
-    <svg
-      width="12"
-      height="12"
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-      focusable="false"
-      style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms ease' }}
-    >
-      <path d="M6 3.4l4.4 4.6-4.4 4.6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-
-/** Circular arrow, for restarting the remote DSH service in place. */
-function RestartIcon(): JSX.Element {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path
-        d="M13 8a5 5 0 1 1-1.6-3.7"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <path
-        d="M13 2.6V5.4h-2.8"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
 
 /**
  * Translation key per host phase, spelled as literals.
@@ -306,19 +184,6 @@ function workspaceNotice(
   return null
 }
 
-/**
- * Fill `{name}` placeholders in a panel-local message.
- *
- * Deliberately not `formatUiText`: that one takes a `UiText` key, which is the
- * host/client contract for cross-process messages. These sentences never leave
- * the browser, so typing them as `CopyKey` keeps the shared key list honest —
- * adding them there would advertise UI-only copy as a stable error code.
- */
-function fill(t: Translate, key: CopyKey, params: Record<string, string> = {}): string {
-  let value = t(key)
-  for (const [name, parameter] of Object.entries(params)) value = value.replaceAll(`{${name}}`, parameter)
-  return value
-}
 
 const POLL_MS = 2_500
 
@@ -328,8 +193,6 @@ const POLL_MS = 2_500
  * A provider such as an internal gateway advertises fifty models; the row has
  * to stay scannable while still letting someone confirm a specific id exists.
  */
-const MODEL_CHIP_LIMIT = 12
-
 /** `HH:MM` in the local time zone, for the last-sync line. */
 function clockTime(at: number): string {
   const date = new Date(at)
@@ -420,10 +283,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
   const [pendingModelSource, setPendingModelSource] = useState<{ hostId: string; source: 'proxy' | 'direct' } | null>(null)
   /** What the last manual sync on each host reported, kept beside the button. */
   const [syncReports, setSyncReports] = useState<Record<string, { at: number; addedWorkspaces: number; addedSessions: number } | undefined>>({})
-  /** Hosts whose remote-model section is expanded. */
-  const [modelsOpen, setModelsOpen] = useState<Record<string, boolean | undefined>>({})
-  /** Provider groups showing every model id, keyed `hostId:providerId`. */
-  const [allModels, setAllModels] = useState<Record<string, boolean | undefined>>({})
   /**
    * Whether this component is still mounted.
    *
@@ -436,8 +295,12 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     return () => { mountedRef.current = false }
   }, [])
   const loadingWorkspaces = useRef(new Map<string, Promise<readonly HostWorkspace[] | undefined>>())
-  const loadingCatalogs = useRef(new Map<string, Promise<void>>())
-  const [catalogs, setCatalogs] = useState<Record<string, ModelCatalogResult | undefined>>({})
+  /**
+   * Catalogue per host, for the lifetime of this page visit: the one fact the model
+   * band needs from its parent, because a reference list must not refetch on every
+   * expand (see `panel-models.tsx`).
+   */
+  const catalogsRef = useRef(new Map<string, ModelCatalogResult>())
   /**
    * One draft path per host.
    *
@@ -653,35 +516,10 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     if (host.phase !== 'connected') return
     // Opening a host is an automatic load, not a requested refresh: share any
     // in-flight request and stay quiet if it fails.
-    await Promise.all([loadWorkspaces(host.id, false), loadCatalog(host.id)])
+    await loadWorkspaces(host.id, false)
   }
 
-  /**
-   * Load the model catalog a connected host can route to.
-   *
-   * A mirror Session runs on this machine, so its model selector only lists the
-   * local providers; showing the remote list tells you which selections the
-   * remote will actually accept.
-   */
-  async function loadCatalog(hostId: string): Promise<void> {
-    if (catalogs[hostId] !== undefined) return
-    const gate = loadingCatalogs.current.get(hostId)
-    if (gate !== undefined) return gate
-    const task = (async () => {
-      try {
-        const catalog = await api.modelCatalog(hostId)
-        setCatalogs(previous => ({ ...previous, [hostId]: catalog }))
-      } catch {
-        // A host without the catalog route stays silent rather than showing a
-        // permanent error on the Settings page.
-        setCatalogs(previous => ({ ...previous, [hostId]: undefined }))
-      } finally {
-        loadingCatalogs.current.delete(hostId)
-      }
-    })()
-    loadingCatalogs.current.set(hostId, task)
-    await task
-  }
+
 
   /**
    * Read one host's workspace list.
@@ -1406,11 +1244,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                       const canWrite = capabilities.includes('workspace.rename')
                       const canDelete = capabilities.includes('workspace.delete')
                       const sync = syncReports[host.id]
-                      const catalog = catalogs[host.id]
-                      const modelCount = catalog === undefined
-                        ? 0
-                        : catalog.groups.reduce((total, group) => total + group.models.length, 0)
-                      const modelsShown = modelsOpen[host.id] === true
                       return (
                         <>
                           <section className="dshwp-group dshwp-workspaces">
@@ -1671,77 +1504,14 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                             </div>
                           </section>
 
-                          {/* Diagnostics last, and folded away: a gateway that
-                              advertises fifty models is a reference, not the task
-                              this page is opened for. */}
-                          {catalog !== undefined && (
-                            <section className="dshwp-group">
-                              <div className="dshwp-group-head">
-                                {catalog.groups.length === 0
-                                  ? <h4 className="dshwp-group-title">{t('settings.groupModels')}</h4>
-                                  : (
-                                    <button
-                                      type="button"
-                                      className="dshwp-models-toggle"
-                                      aria-expanded={modelsShown}
-                                      onClick={() => {
-                                        setModelsOpen(current => ({ ...current, [host.id]: current[host.id] !== true }))
-                                      }}
-                                    >
-                                      <span className="dshwp-group-title">{t('settings.groupModels')}</span>
-                                      <span className="dshwp-hint">
-                                        {fill(t, 'settings.remoteModelsSummary', {
-                                          providers: String(catalog.groups.length),
-                                          models: String(modelCount),
-                                        })}
-                                      </span>
-                                      <ChevronIcon open={modelsShown} />
-                                    </button>
-                                  )}
-                              </div>
-                              <div className="dshwp-group-body">
-                                {catalog.groups.length === 0 && (
-                                  <p className="dshwp-empty">{t('settings.remoteModelsEmpty')}</p>
-                                )}
-                                {modelsShown && catalog.groups.map(group => {
-                                  const key = `${host.id}:${group.id}`
-                                  const every = allModels[key] === true
-                                  const shown = every ? group.models : group.models.slice(0, MODEL_CHIP_LIMIT)
-                                  return (
-                                    <div key={group.id} className="dshwp-model-group">
-                                      <div className="dshwp-model-head">
-                                        <strong>{group.name}</strong>
-                                        <code className="dshwp-model-id">{group.id}</code>
-                                      </div>
-                                      <div className="dshwp-chip-list">
-                                        {shown.map(model => (
-                                          <code key={model.id} className="dshwp-chip">{model.id}</code>
-                                        ))}
-                                        {group.models.length > MODEL_CHIP_LIMIT && (
-                                          <button
-                                            type="button"
-                                            className="dshwp-chip dshwp-chip-more"
-                                            onClick={() => {
-                                              setAllModels(current => ({ ...current, [key]: current[key] !== true }))
-                                            }}
-                                          >
-                                            {every
-                                              ? t('settings.showFewerModels')
-                                              : fill(t, 'settings.showAllModels', { count: String(group.models.length) })}
-                                          </button>
-                                        )}
-                                      </div>
-                                    </div>
-                                  )
-                                })}
-                                {catalog.failures.map(failure => (
-                                  <p key={failure.id} className="dshwp-detail" role="status">
-                                    {failure.name}: {failure.message}
-                                  </p>
-                                ))}
-                              </div>
-                            </section>
-                          )}
+                                                    <ModelSection
+                            api={api}
+                            t={t}
+                            host={host}
+                            connected={connected}
+                            cache={catalogsRef.current}
+                          />
+
                         </>
                       )
                     })()}

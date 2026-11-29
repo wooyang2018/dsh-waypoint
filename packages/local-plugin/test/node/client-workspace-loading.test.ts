@@ -70,6 +70,8 @@ async function harness(options: {
   }
   /** Workspace and session actions the panel asked for, in order. */
   const actions: string[] = []
+  /** How many times the panel asked for a host's model catalogue. */
+  let catalogCalls = 0
   const api = {
     createWorkspace: async (hostId: string, input: { path: string }) => {
       actions.push(`create:${hostId}:${input.path}`)
@@ -78,7 +80,10 @@ async function harness(options: {
     setModelSource: async (hostId: string, source: string) => {
       actions.push(`source:${hostId}:${source}`)
     },
-    modelCatalog: async () => options.catalog ?? { groups: [], failures: [] },
+    modelCatalog: async () => {
+      catalogCalls += 1
+      return options.catalog ?? { groups: [], failures: [] }
+    },
     syncHost: async (hostId: string) => {
       actions.push(`sync:${hostId}`)
       return {
@@ -132,6 +137,7 @@ async function harness(options: {
   return {
     actions,
     calls: () => calls,
+    catalogCalls: () => catalogCalls,
     rendered: () => JSON.stringify(renderer.toJSON()),
     /** Expand or fold the remote model catalogue. */
     async toggleModels() {
@@ -375,6 +381,24 @@ describe('workspace rows in the real React panel', () => {
       assert.equal(open.includes('model-12'), false, 'the tail waits behind the expander')
       await test.click('settings.showAllModels')
       assert.ok(test.rendered().includes('model-19'), 'expanding reveals the ids the cap hid')
+    } finally { await test.dispose() }
+  })
+  it('does not refetch a folded-and-reopened card\'s model catalogue', async () => {
+    // The catalogue is a reference list: nothing can change it while the page is
+    // open, so the section reads the page-lifetime cache instead of fetching again
+    // every time a card is folded and reopened.
+    const test = await harness({
+      workspaces: [row()],
+      catalog: { groups: [{ id: 'gateway', name: 'Gateway', models: [{ id: 'model-0' }] }], failures: [] },
+    })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      assert.equal(test.catalogCalls(), 1, 'the first expansion loads the catalogue once')
+      await test.toggleRow()
+      await test.toggleRow()
+      await test.succeed()
+      assert.equal(test.catalogCalls(), 1, 'reopening a card reuses the cached list')
     } finally { await test.dispose() }
   })
 })
