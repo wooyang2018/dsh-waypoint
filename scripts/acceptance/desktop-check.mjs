@@ -155,9 +155,13 @@ try {
 try {
   const { page } = app
   await page.screenshot({ path: join(outDir, 'desktop.png'), type: 'png' }).catch(() => {})
-  const composer = await readComposer(page, {
-    basename: typeof args.expect === 'string' ? basename(args.expect) : '',
-  })
+  // `--composer <file>` reads a composer captured before the send. The reference
+  // only exists until the message goes, so the two halves cannot be observed in one
+  // moment: `--record` saves the composer, the send clears it, `--verify` folds both.
+  const composerFile = typeof args.composer === 'string' ? resolve(args.composer) : ''
+  const composer = composerFile === ''
+    ? await readComposer(page, { basename: typeof args.expect === 'string' ? basename(args.expect) : '' })
+    : JSON.parse(readFileSync(composerFile, 'utf8'))
   writeFileSync(join(outDir, 'composer.json'), `${JSON.stringify(composer, null, 2)}\n`)
 
   if (args.record === true) {

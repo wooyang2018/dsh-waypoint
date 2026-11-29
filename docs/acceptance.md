@@ -417,6 +417,32 @@ the composer must hold an `@` reference **and** not a chip (the preload bridge
 answered), and the remote log must carry file parts for a session that did not exist
 at `--record` time (the plugin resolved the reference and forwarded the bytes).
 
+The reference is not a literal `@` in the editor's text — it renders as a decorator
+chip, so `innerText` never contains it. The composer marks its own chips
+(`data-composer-chip="reference"`), and that marker is what the check reads:
+guessing from text would have called a correct reference an upload.
+
+### What it established, on a real desktop
+
+Run against the operator's own app, with the fixture picked through the native
+dialog:
+
+| Half | Evidence |
+|---|---|
+| the composer holds a **reference**, not an upload | `chips: [{ "kind": "reference", "title": "attachment.txt" }]`, `reference: true`, `chip: false` |
+| the bytes reached the remote | a new remote Session whose `user/message` carries `name: attachment.txt`, `bytes: 82`, three file parts |
+
+That combination has one explanation: the desktop composer cited a path, the plugin
+resolved it against the local filesystem, and the remote admitted the file as its own
+staged attachment. `dsh web` cannot produce the first half at all, which is why this
+check cannot be a scenario.
+
+The pick itself is the reason it is not automated: `webUtils.getPathForFile` answers
+only for a file the OS handed to the app, so a synthetic `File` takes the upload
+branch. Two further routes were tried and are closed — the agent's desktop-input tool
+refuses to target a DSH host window (`HOST_INPUT_DENIED`), and Windows refuses
+`SetForegroundWindow` on the dialog from a helper process.
+
 The check attaches over the DevTools protocol, so the app has to be started with
 `--remote-debugging-port=9222`. `connectDesktop` waits for the endpoint instead of
 failing at once, because "restart it with the flag and tell me" is a race otherwise.

@@ -100,14 +100,28 @@ function pickWindow(browser) {
  *
  * @param {import('@playwright/test').Page} page
  * @param {{ basename?: string }} [options]
- * @returns {Promise<{ text: string, reference: boolean, chip: boolean, pathSegments: string[] }>}
+ * @returns {Promise<{ text: string, html: string, reference: boolean, chip: boolean, hasName: boolean, chips: { kind: string, title: string }[], pathSegments: string[] }>}
  */
 export async function readComposer(page, options = {}) {
-  const text = await page.locator('textarea, [contenteditable="true"]').first().innerText().catch(() => '')
+  const editor = page.locator('textarea, [contenteditable="true"]').first()
+  const text = await editor.innerText().catch(() => '')
+  const html = await editor.evaluate((node) => node.innerHTML.slice(0, 800)).catch(() => '')
+  // The composer marks its own chips: `data-composer-chip="reference"` is the
+  // desktop path (the preload bridge answered and the file is cited by path),
+  // anything else in that attribute is the upload path (`dsh web`). Reading the
+  // product's own marker beats guessing from text — the reference renders as a
+  // decorator chip, so a `@` never appears in `innerText` at all.
+  const chips = await editor.evaluate((node) => [...node.querySelectorAll('[data-composer-chip]')]
+    .map((chip) => ({
+      kind: chip.getAttribute('data-composer-chip') ?? '',
+      title: (chip.querySelector('[title]')?.getAttribute('title')) ?? chip.getAttribute('title') ?? '',
+    }))).catch(() => [])
   const name = options.basename ?? ''
-  // A reference is `@` followed by a path, optionally wrapped by the composer.
   const pathSegments = [...text.matchAll(/@([^\s@]+)/gu)].map(match => match[1] ?? '')
-  const reference = pathSegments.length > 0 && (name === '' || pathSegments.some(segment => segment.includes(name)))
-  const chip = name !== '' && !reference && text.includes(name)
-  return { text, reference, chip, pathSegments }
+  const referenceChips = chips.filter(chip => chip.kind === 'reference')
+  const reference = referenceChips.some(chip => name === '' || chip.title.includes(name))
+    || (pathSegments.length > 0 && (name === '' || pathSegments.some(segment => segment.includes(name))))
+  const uploaded = chips.some(chip => chip.kind !== 'reference')
+  const hasName = name !== '' && `${text}${html}`.includes(name)
+  return { text, html, reference, chip: uploaded, hasName, chips, pathSegments }
 }
