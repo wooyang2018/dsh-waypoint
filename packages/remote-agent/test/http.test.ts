@@ -42,6 +42,10 @@ describe('agent HTTP file and terminal surface', () => {
    */
   const expiryListeners = new Set<(id: string, reason: string) => void>()
   const expiryReplay: Array<{ id: string; reason: string }> = []
+  /** The one question this fake agent has pending, replayed on every connect. */
+  const replayedQuestion = { id: 'replayed-1', sessionId: 's1', questions: [{ id: 'q1', question: 'Replayed?' }] }
+  /** Pending questions the stream replays; a case may empty this to model a restart. */
+  const replayRequests = [replayedQuestion]
   const service = {
     admitsPeer: () => true,
     token,
@@ -59,11 +63,7 @@ describe('agent HTTP file and terminal surface', () => {
       return { title: request.title.trim() }
     },
     attachQuestionStream: () => () => {},
-    questionRequests: () => [{
-      id: 'replayed-1',
-      sessionId: 's1',
-      questions: [{ id: 'q1', question: 'Replayed?' }],
-    }],
+    questionRequests: () => replayRequests,
     onQuestionRequest(listener: (request: unknown) => void) {
       questionListener = listener
       return () => { questionListener = undefined }
@@ -151,6 +151,54 @@ describe('agent HTTP file and terminal surface', () => {
     assert.equal(frames[0]?.type, 'ready')
     assert.ok(frames[1]?.type === 'request')
     assert.equal(frames[1].request.id, 'replayed-1')
+  })
+
+  /**
+   * Read question frames until `stop` holds, bounded so a missing frame fails the
+   * case instead of hanging it: the stream stays open by design, so an absent frame
+   * would otherwise wait on the 15 s heartbeat forever.
+   */
+  async function readUntilSnapshot(): Promise<Array<{ type?: string; pending?: readonly string[] }>> {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    const controller = new AbortController()
+    const frames: Array<{ type?: string; pending?: readonly string[] }> = []
+    const deadline = setTimeout(() => { controller.abort() }, 2_000)
+    try {
+      for await (const frame of client.followQuestions(controller.signal)) {
+        frames.push(frame as never)
+        if (frames.some(candidate => candidate.type === 'snapshot')) {
+          controller.abort()
+          break
+        }
+      }
+    } catch {
+      // Aborting is how this test ends the stream; the frames read so far are enough.
+    } finally {
+      clearTimeout(deadline)
+    }
+    return frames
+  }
+
+  it('closes the replay with a snapshot naming what this host still holds', async () => {
+    // The frame is the only way a reconnecting bridge can tell "this question is
+    // gone" from "this question is still mine": the pending table and the expiry
+    // tombstones are both in memory, so a restart empties them together.
+    const frames = await readUntilSnapshot()
+    assert.deepEqual(frames.map(frame => frame.type), ['ready', 'request', 'snapshot'])
+    assert.deepEqual(frames[2]?.pending, ['replayed-1'])
+  })
+
+  it('sends an empty snapshot when this host holds nothing', async () => {
+    // The state a restart leaves behind, and the one case the frame exists for:
+    // an empty list is the answer, so the frame must be written rather than skipped.
+    replayRequests.length = 0
+    try {
+      const frames = await readUntilSnapshot()
+      assert.deepEqual(frames.map(frame => frame.type), ['ready', 'snapshot'])
+      assert.deepEqual(frames[1]?.pending, [])
+    } finally {
+      replayRequests.push(replayedQuestion)
+    }
   })
 
   it('forwards live questions published after the stream opened', async () => {

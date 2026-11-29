@@ -248,21 +248,42 @@ export interface RemoteQuestionRequest {
   readonly questions: readonly RemoteQuestionItem[]
 }
 
-/** Question stream frame: ready, then one request per pending question. */
 /**
- * Question stream frame: ready, then one request per pending question.
+ * Question stream frame: `ready`, the replay, then a `snapshot` that closes it.
  *
- * `expired` reports that a question's foreground window closed on the remote.
- * The local card must stop offering an answer at that point: the remote turn has
- * already continued, and a submission afterwards cannot reach the model — DSH's
- * late-reply channel requires the exact live Agent that asked, which is
- * unregistered by then. Closing the card is the only honest option, so the frame
- * exists rather than leaving a card that accepts answers nobody will receive.
+ * A `request` carries one pending question; `expired` reports that one question's
+ * foreground window closed on the remote. The local card must stop offering an
+ * answer at that point: the remote turn has already continued, and a submission
+ * afterwards cannot reach the model — DSH's late-reply channel requires the exact
+ * live Agent that asked, which is unregistered by then. Closing the card is the
+ * only honest option, so the frame exists rather than leaving a card that accepts
+ * answers nobody will receive.
+ *
+ * `snapshot` is sent once per stream, **after** the replay including the expiry
+ * tombstones, and names the questions the sender still holds. It exists because
+ * neither frame above can say "I no longer have this one at all": a question whose
+ * window shut while no bridge was attached is replayed as a tombstone, but
+ * tombstones are bounded and kept in memory, so a restart loses them and a
+ * disconnect longer than their TTL outlives them. A bridge that reconnects after
+ * either sees no `request` and no `expired` for that question, and a card left over
+ * from the previous stream waits for an answer nobody will read. An open card whose
+ * id is absent from `pending`, and that was not expired by the replay that just
+ * ended, is exactly that case.
+ *
+ * The value is a list rather than a count because the receiver has to know *which*
+ * cards to close. It is empty — not omitted — when nothing is outstanding: a
+ * restart is the case the frame exists for, and it is the case where the list is
+ * empty.
+ *
+ * A receiver that does not know the type must not treat it as an error: it is an
+ * addition to a stream this protocol has already versioned, and the client that
+ * predates it ends its stream instead (see `docs/protocol.md`).
  */
 export type RemoteQuestionFrame =
   | { readonly type: 'ready' }
   | { readonly type: 'request'; readonly request: RemoteQuestionRequest }
   | { readonly type: 'expired'; readonly id: string; readonly reason: string }
+  | { readonly type: 'snapshot'; readonly pending: readonly string[] }
 
 /** One answered question, as the asking host will hand it to the model. */
 export interface RemoteQuestionAnswerItem {

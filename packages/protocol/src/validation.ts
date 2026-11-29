@@ -158,6 +158,10 @@ export function isRemoteQuestionFrame(value: unknown): value is RemoteQuestionFr
   if (!isRecord(value)) return false
   if (value.type === 'ready') return true
   if (value.type === 'expired') return isString(value.id) && isString(value.reason)
+  // `pending` is required on the frame itself: an absent list would be ambiguous
+  // between "nothing is outstanding" and "this sender cannot tell you", and those
+  // two mean opposite things to the receiver.
+  if (value.type === 'snapshot') return Array.isArray(value.pending) && value.pending.every(isString)
   return value.type === 'request' && isQuestionRequest(value.request)
 }
 

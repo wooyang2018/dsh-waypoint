@@ -4443,6 +4443,9 @@ export class RemoteMirrorService {
           // that card's wait so it disappears with its own explanation instead of
           // accepting an answer the remote can no longer receive.
           else if (frame.type === 'expired') this.#expireQuestion(host.id, frame.id, frame.reason)
+          // The replay is over. Every card absent from that list, and not closed by
+          // a tombstone above, belongs to a question this host no longer holds.
+          else if (frame.type === 'snapshot') this.#reconcileQuestions(host.id, frame.pending)
         }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -4496,13 +4499,29 @@ export class RemoteMirrorService {
   }
 
   /**
+   * The question ids one host currently has a card open for.
+   *
+   * The `snapshot` frame needs the whole set rather than one lookup: it is the
+   * difference between "this card is still the remote's" and "this card is a
+   * leftover from a stream that ended".
+   */
+  #questionWaitIds(hostId: string): ReadonlySet<string> {
+    const waits = this.#questionWaits.get(hostId)
+    return waits === undefined ? new Set<string>() : new Set(waits.keys())
+  }
+
+  /**
    * Record that the remote no longer holds this question.
    *
    * The abort path in `#dispatchQuestion` reports `cancelled` unless its runtime
    * carries this marker, and `cancelled` claims the user declined a question the
-   * remote may still be waiting on. Only the card's own runtime is marked: the
-   * dispatch that will read the marker is the one that opened the card, so marking
-   * its siblings would leave entries no code ever removes.
+   * remote may still be waiting on. Two sources set it: an `expired` frame (the
+   * window closed) and a `snapshot` that omits an open card (the remote forgot it,
+   * which is what a restart does to its pending table).
+   *
+   * Only the card's own runtime is marked. The dispatch that will read the marker
+   * is the one that opened the card, so marking its siblings would leave entries
+   * no code ever removes.
    * @param runtime - the runtime whose card is being closed.
    * @param questionId - the question the remote dropped.
    */
@@ -4638,6 +4657,57 @@ export class RemoteMirrorService {
     this.#markQuestionGone(wait.runtime, questionId)
     this.#ctx.logger.info('dsh-waypoint: question %s closed on the remote: %s', questionId, reason)
     wait.controller.abort(new Error(reason))
+  }
+
+  /**
+   * Close the local cards this host no longer holds.
+   *
+   * An expiry tombstone covers a window that shut while this bridge was away, but
+   * the tombstone map is bounded and lives in memory: an agent restart clears it,
+   * and a disconnect longer than its TTL outlives it. In both cases the next stream
+   * replays neither a request nor an expiry for that question, so a card left over
+   * from the previous stream would wait for an answer nobody will read. The
+   * `snapshot` frame is what makes that state visible, and it arrives after the
+   * replay — so anything a tombstone closed above was closed with the remote's own
+   * reason, and only the silent losses reach here.
+   *
+   * A card closed here is marked gone first, for the same reason an expiry marks it:
+   * the abort path reports `cancelled` otherwise, and `cancelled` claims a human
+   * declined a question the remote never got an answer for.
+   *
+   * @param hostId - host that just finished its replay.
+   * @param pending - the question ids that host still holds.
+   */
+  #reconcileQuestions(hostId: string, pending: readonly string[]): void {
+    const held = new Set(pending)
+    let closed = 0
+    for (const questionId of [...this.#questionWaitIds(hostId)]) {
+      if (held.has(questionId)) continue
+      const wait = this.#takeQuestionWait(hostId, questionId)
+      if (wait === undefined) continue
+      this.#markQuestionGone(wait.runtime, questionId)
+      wait.controller.abort(new Error('the question is no longer pending on the remote'))
+      closed++
+    }
+    let dropped = 0
+    // A queued question has no card, so nothing aborts: it is simply a card the
+    // flush would have opened for a question the remote cannot receive an answer to.
+    for (const [pendingKey, queued] of [...this.#pendingQuestions]) {
+      for (const request of queued) {
+        if (pendingKey !== key(hostId, request.sessionId)) continue
+        if (held.has(request.id)) continue
+        this.#dropQueuedQuestion(hostId, request.id)
+        dropped++
+      }
+    }
+    if (closed === 0 && dropped === 0) return
+    this.#ctx.logger.debug(
+      'dsh-waypoint: %d question(s) on %s were no longer pending after its replay (%d closed, %d dropped)',
+      closed + dropped,
+      hostId,
+      closed,
+      dropped,
+    )
   }
 
   /** Hold one question until its mirror runtime exists and a client shows it. */

@@ -289,6 +289,9 @@ describe('RemoteAgentClient', () => {
             questions: [{ id: 'q1', question: 'Which mode?', options: [{ label: 'fast' }, { label: 'safe' }] }],
           },
         })}\n\n`)
+        // The real agent closes its replay with this frame, so the client test
+        // below sees the wire shape it will actually be handed.
+        res.write(`event: snapshot\ndata: ${JSON.stringify({ type: 'snapshot', pending: ['question-1'] })}\n\n`)
         res.end()
         return
       }
@@ -375,12 +378,16 @@ describe('RemoteAgentClient', () => {
     const client = new RemoteAgentClient({ baseUrl, token })
     const frames = []
     for await (const frame of client.followQuestions(new AbortController().signal)) frames.push(frame)
-    assert.deepEqual(frames.map(frame => frame.type), ['ready', 'request'])
+    assert.deepEqual(frames.map(frame => frame.type), ['ready', 'request', 'snapshot'])
     const request = frames[1]
     assert.ok(request?.type === 'request')
     // `callId` must survive the wire: the local card is keyed by it.
     assert.equal(request.request.callId, 'call-1')
     assert.equal(request.request.questions[0]?.id, 'q1')
+    // The snapshot is the last frame of a replay and names what the sender holds.
+    const snapshot = frames[2]
+    assert.ok(snapshot?.type === 'snapshot')
+    assert.deepEqual(snapshot.pending, ['question-1'])
   })
 
   it('posts a question outcome to the question route', async () => {
@@ -409,5 +416,27 @@ describe('question expiry frame', () => {
 
   it('rejects an expired frame with a non-string reason', () => {
     assert.equal(isRemoteQuestionFrame({ type: 'expired', id: 'q-1', reason: 7 }), false)
+  })
+})
+
+describe('question snapshot frame', () => {
+  // The frame exists for the state neither a request nor an expiry can express: a
+  // card left over from a previous stream whose question the remote no longer has
+  // at all (a restart clears both the pending table and the tombstones).
+  it('accepts a list of pending ids, including an empty one', () => {
+    assert.equal(isRemoteQuestionFrame({ type: 'snapshot', pending: ['q-1', 'q-2'] }), true)
+    // Empty is the case the frame exists for, so it must be valid.
+    assert.equal(isRemoteQuestionFrame({ type: 'snapshot', pending: [] }), true)
+  })
+
+  it('rejects a frame with no list', () => {
+    // Absent would be ambiguous between "nothing is outstanding" and "I cannot
+    // tell you", and those two mean opposite things to the receiver.
+    assert.equal(isRemoteQuestionFrame({ type: 'snapshot' }), false)
+  })
+
+  it('rejects a list that is not made of ids', () => {
+    assert.equal(isRemoteQuestionFrame({ type: 'snapshot', pending: 'q-1' }), false)
+    assert.equal(isRemoteQuestionFrame({ type: 'snapshot', pending: [1] }), false)
   })
 })

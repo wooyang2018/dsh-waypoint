@@ -589,6 +589,12 @@ function asQuestionAnswer(value: unknown, service: RemoteAgentService): { accept
  * local bridge is attached, so a question is only claimed while somebody can
  * answer it. Replaying `questionRequests()` first is what makes a reconnect
  * recover an unanswered question rather than lose it.
+ *
+ * The replay ends with a `snapshot` frame naming what this host still holds. That
+ * is the one state neither the replay nor the tombstones can express: after a
+ * restart the pending table and the tombstone map are both empty, so a bridge that
+ * reconnects would otherwise leave the cards of its previous stream waiting for
+ * answers nobody will read.
  */
 function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res: ServerResponse): void {
   res.writeHead(200, {
@@ -602,8 +608,13 @@ function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res:
     if (res.writableEnded) return
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
   }
+  // One snapshot, two uses: the replay that follows, and the `snapshot` frame at
+  // the end that says what that replay covered. Taking it once is what keeps the
+  // two from disagreeing — a second call could see a question registered in
+  // between and report a card the receiver was never sent.
+  const pending = service.questionRequests()
   write('ready', { type: 'ready' })
-  for (const request of service.questionRequests()) write('request', { type: 'request', request })
+  for (const request of pending) write('request', { type: 'request', request })
   // Subscribe before replaying the tombstones: an expiry that lands between the
   // replay and the subscription would otherwise be lost. A duplicate is inert —
   // the mirror's `#expireQuestion` does nothing for an id it has no card for.
@@ -616,6 +627,11 @@ function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res:
   const off = service.onQuestionRequest(request => {
     write('request', { type: 'request', request })
   })
+  // After the replay, never before: a tombstone replayed above must be what closes
+  // its card, so the receiver can name the remote's own reason. Written even when
+  // nothing is outstanding — a restart is the case this frame exists for, and it is
+  // the case where the list is empty.
+  write('snapshot', { type: 'snapshot', pending: pending.map(request => request.id) })
   const heartbeat = setInterval(() => { write('heartbeat', {}) }, 15_000)
   const close = (): void => {
     clearInterval(heartbeat)
