@@ -22,6 +22,7 @@
 import { readFileSync } from 'node:fs'
 import { exact } from './checks.mjs'
 import { sshRun } from './env.mjs'
+import { field, requireApi } from './verb-context.mjs'
 import { redact } from './redact.mjs'
 
 /**
@@ -44,18 +45,6 @@ function readTail(path) {
   } catch {
     return ''
   }
-}
-
-/**
- * Read one `key=value` line.
- *
- * @param {string} output
- * @param {string} key
- * @returns {string}
- */
-function field(output, key) {
-  const match = new RegExp(`^${key}=(.*)$`, 'mu').exec(output)
-  return match?.[1]?.trim() ?? ''
 }
 
 /**
@@ -125,7 +114,7 @@ export const FAULT_VERBS = {
    * recovery), so a scenario cannot pass by never having been connected at all.
    */
   'host.wait-connected': async context => {
-    if (context.api === undefined) throw new Error('host.wait-connected needs the host driver')
+    const api = requireApi(context)
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 60_000
     const deadline = Date.now() + timeoutMs
     /** @type {string[]} */
@@ -134,7 +123,7 @@ export const FAULT_VERBS = {
     /** @type {string} */
     let lastDetail = ''
     while (Date.now() < deadline) {
-      const state = await context.api.state()
+      const state = await api.state()
       const host = state.hosts[0]
       const phase = host?.phase ?? 'absent'
       const detail = host?.detail === undefined ? '' : JSON.stringify(host.detail).slice(0, 120)

@@ -21,8 +21,8 @@
  */
 import { connect } from 'node:net'
 import { exact } from './checks.mjs'
-import { apiCall } from './drivers/host.mjs'
 import { sshRun } from './env.mjs'
+import { field, requireApi } from './verb-context.mjs'
 
 /**
  * @typedef {import('./verbs.mjs').VerbContext} VerbContext
@@ -70,18 +70,6 @@ const FIXTURE_PATH = '/tmp/wp-acceptance-forward-fixture.py'
 
 /** The log the fixture announces itself in. */
 const FIXTURE_LOG = '/tmp/wp-acceptance-forward-fixture.log'
-
-/**
- * Read one field out of `key=value` lines.
- *
- * @param {string} output
- * @param {string} key
- * @returns {string}
- */
-function field(output, key) {
-  const match = new RegExp(`^${key}=(.*)$`, 'mu').exec(output)
-  return match?.[1]?.trim() ?? ''
-}
 
 /** @type {Record<string, (context: VerbContext) => Promise<Record<string, unknown>>>} */
 export const FORWARD_VERBS = {
@@ -131,9 +119,12 @@ export const FORWARD_VERBS = {
    * relocated one rather than assume.
    */
   'forward.publish': async context => {
-    if (context.api === undefined) throw new Error('forward.publish needs the host driver')
+    const api = requireApi(context)
     const remotePort = typeof context.args.remotePort === 'number' ? context.args.remotePort : 27_701
-    const value = await apiCall(context.api.page, 'host/ports/publish', { hostId: context.api.hostId, remotePort })
+    // Through the facade's `call`, not `apiCall(page, …)`: a verb that reaches past
+    // the API object is the one place a payload shape can drift from what the other
+    // verbs send, and the facade's escape hatch still names its endpoint.
+    const value = await api.call('host/ports/publish', { hostId: api.hostId, remotePort })
     const forward = value.forward !== null && typeof value.forward === 'object'
       ? /** @type {{ phase?: string, localPort?: number, remotePort?: number }} */ (value.forward)
       : undefined

@@ -44,6 +44,7 @@ import { FAULT_VERBS } from './fault-verbs.mjs'
 import { FORWARD_VERBS } from './forward-verbs.mjs'
 import { redact } from './redact.mjs'
 import { UI_VERBS } from './ui-verbs.mjs'
+import { requireApi } from './verb-context.mjs'
 
 /**
  * @typedef {import('./checks.mjs').Check} Check
@@ -64,6 +65,12 @@ import { UI_VERBS } from './ui-verbs.mjs'
  * @property {Check[]} checks
  * @property {Record<string, unknown>} args Per-step arguments from the scenario.
  * @property {Record<string, unknown>} scratch Values one step hands to the next.
+ *   Keys in use, and who writes them: `remoteSessionId` / `localSessionId`
+ *   (`session.create`), `blankLocalSessionId` (`session.blank`), `newSessionId`
+ *   (`session.awaitNew`), and `sessionIds` (`session.list` with `record: true`).
+ *   Every reader takes `args.<name>` first, so a scenario can override what the
+ *   previous step recorded; `compare: true` / `useNew` / `blank` are the three
+ *   arguments that choose between those sources.
  * @property {import('./drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui` drivers.
  * @property {import('@playwright/test').Page | undefined} page Present only under the `ui` driver.
  * @property {string | undefined} hostLogPath The DSH host's own log, for diagnosing a failure.
@@ -75,19 +82,22 @@ import { UI_VERBS } from './ui-verbs.mjs'
  */
 
 /**
- * The host API, or a failure naming why it is missing.
+ * The remote Session a step should act on.
  *
- * A scenario that needs the plugin mounted cannot run under the `agent` driver,
- * and saying so beats an `undefined` that reads as a plugin bug.
+ * `args.sessionId` wins; `useNew` selects the one `session.awaitNew` recorded; the
+ * rest of the time it is the Session `session.create` created. `session.prompt` and
+ * `mirror.lookup` read `scratch.remoteSessionId` directly instead: they must not
+ * treat "whatever ran last" as "the Session I meant".
  *
  * @param {VerbContext} context
- * @returns {import('./drivers/host.mjs').HostApi}
+ * @returns {string} the id, or `''` when nothing recorded one.
  */
-function requireApi(context) {
-  if (context.api === undefined) {
-    throw new Error(`verb needs the host driver; this scenario declares requires.driver = ${context.requirements.driver ?? 'agent'}`)
-  }
-  return context.api
+function remoteSessionIdFor(context) {
+  return String(
+    context.args.sessionId
+    ?? (context.args.useNew === true ? context.scratch.newSessionId : context.scratch.remoteSessionId)
+    ?? '',
+  )
 }
 
 /**
@@ -497,11 +507,7 @@ export const CORE_VERBS = {
    */
   'session.snapshot': async context => {
     const api = requireApi(context)
-    const sessionId = String(
-      context.args.sessionId
-      ?? (context.args.useNew === true ? context.scratch.newSessionId : context.scratch.remoteSessionId)
-      ?? '',
-    )
+    const sessionId = remoteSessionIdFor(context)
     if (sessionId === '') throw new Error('session.snapshot needs args.sessionId, args.useNew, or a preceding session.create')
     const limit = typeof context.args.limit === 'number' ? context.args.limit : undefined
     const snapshot = await api.snapshot(sessionId, limit)
@@ -564,11 +570,7 @@ export const CORE_VERBS = {
    */
   'session.await': async context => {
     const api = requireApi(context)
-    const sessionId = String(
-      context.args.sessionId
-      ?? (context.args.useNew === true ? context.scratch.newSessionId : context.scratch.remoteSessionId)
-      ?? '',
-    )
+    const sessionId = remoteSessionIdFor(context)
     if (sessionId === '') throw new Error('session.await needs args.sessionId, args.useNew, or a preceding session.create')
     const wanted = Array.isArray(context.args.types) ? context.args.types.map(String) : []
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 60_000
