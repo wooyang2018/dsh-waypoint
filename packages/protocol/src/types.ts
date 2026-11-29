@@ -734,24 +734,3 @@ export interface RemoteAssistantFrame {
     | { readonly kind: 'abandoned' }
 }
 
-/** Validate a remote assistant frame without constraining its model chunk. */
-export function isRemoteAssistantFrame(value: unknown): value is RemoteAssistantFrame {
-  if (typeof value !== 'object' || value === null) return false
-  const frame = value as Record<string, unknown>
-  if (frame.type !== 'start' && frame.type !== 'chunk' && frame.type !== 'end') return false
-  if (typeof frame.attemptId !== 'string' || typeof frame.revision !== 'number') return false
-  if (frame.type === 'start') {
-    return typeof frame.turn === 'number' && typeof frame.step === 'number'
-  }
-  if (frame.type === 'chunk') {
-    return typeof frame.index === 'number' && typeof frame.time === 'number' && 'chunk' in frame
-  }
-  if (typeof frame.index !== 'number') return false
-  const outcome = frame.outcome
-  if (typeof outcome !== 'object' || outcome === null) return false
-  const kind = (outcome as Record<string, unknown>).kind
-  if (kind === 'abandoned') return true
-  if (kind !== 'committed') return false
-  const record = outcome as Record<string, unknown>
-  return typeof record.eventType === 'string' && typeof record.seq === 'number'
-}

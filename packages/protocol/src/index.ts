@@ -50,7 +50,6 @@ export type {
   RemoteFileReferenceResult,
 } from './file-references.ts'
 export type { RemoteGitRequest, RemoteGitResult } from './git.ts'
-export { isRemoteGitResult } from './git.ts'
 export type {
   RemoteCatalogRequest,
   RemoteCommandAttachment,
@@ -154,7 +153,6 @@ export type {
 
 export {
   DISCOVERY_STATE_VERSION,
-  isAgentDiscoveryState,
   isAgentLive,
 } from './discovery.ts'
 export type { AgentDiscoveryState } from './discovery.ts'
@@ -166,7 +164,6 @@ export {
   isRetryableCode,
 } from './errors.ts'
 export type { ProtocolErrorCode, RemoteProtocolErrorInit } from './errors.ts'
-export { isRemoteAssistantFrame } from './types.ts'
 
 export { EventCursor, isCursor, parseCursorQuery } from './cursor.ts'
 export type { CursorAcceptance } from './cursor.ts'
@@ -243,6 +240,9 @@ export {
   isRemoteTerminalFrame,
   isRemoteTerminalInfo,
   isRemoteTerminalListResult,
+  isRemoteGitResult,
+  isAgentDiscoveryState,
+  isRemoteAssistantFrame,
 } from './validation.ts'
 
 export { RemoteAgentClient } from './client.ts'

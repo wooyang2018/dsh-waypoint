@@ -6,6 +6,15 @@
  * intentionally narrow: they validate exactly the fields the UI consumes and
  * reject malformed envelopes loudly instead of rendering half a host list.
  *
+ * This is the home for a guard whose shape is defined elsewhere in the package:
+ * one file to search before adding another, and the package index re-exports
+ * from here either way. `workspace-changes.ts` is the exception — its four guards
+ * delegate to two local helpers and moving one would drag the family with it.
+ *
+ * A guard here may be deliberately *looser* than its type. Where it is, the guard
+ * says why: a closed union that grows with every DSH release must not make an
+ * older client reject a newer host's answer.
+ *
  * @module @dsh-waypoint/protocol/validation
  */
 
@@ -22,6 +31,7 @@ import type {
   ModelCatalogResult,
   RemoteApprovalFrame,
   RemoteApprovalRequest,
+  RemoteAssistantFrame,
   RemoteQuestionFrame,
   RemoteQuestionRequest,
   RemoteSessionEvent,
@@ -53,6 +63,9 @@ import type {
   RemoteFileSearchResult,
 } from './files.ts'
 import type { RemoteFileReferenceResult } from './file-references.ts'
+import type { RemoteGitResult } from './git.ts'
+import type { AgentDiscoveryState } from './discovery.ts'
+import { DISCOVERY_STATE_VERSION } from './discovery.ts'
 import type {
   RemoteGoalResult,
   RemoteTeamModeResult,
@@ -94,6 +107,9 @@ function isHostInfo(value: unknown): value is HostInfo {
     && (value.loginShell === undefined || isString(value.loginShell))
     && isIsoString(value.startedAt)
     && typeof value.protocolVersion === 'number'
+    // Looser than `AgentCapability`: a newer host may advertise one this client
+    // has never heard of, and rejecting the whole answer would hide the
+    // capabilities it does understand.
     && Array.isArray(value.capabilities)
     && value.capabilities.every(isString)
     && typeof value.workspaceCount === 'number'
@@ -351,6 +367,9 @@ export function isSessionStreamFrame(value: unknown): value is SessionStreamFram
     return typeof value.cursor === 'number' && typeof value.time === 'number'
   }
   if (value.type === 'end') {
+    // `reason` is a four-literal union on the type; any string is accepted here so
+    // a newer host's end reason reaches the UI as text instead of failing the
+    // stream it is trying to close.
     return typeof value.cursor === 'number' && isString(value.reason)
   }
   return false
@@ -699,7 +718,9 @@ export function isRemoteJobListFrame(value: unknown): value is RemoteJobListFram
     && value.jobs.every(isRemoteJobView)
 }
 
-/** Guard for one job observation frame. */
+/**
+ * Guard for one job observation frame.
+ */
 export function isRemoteJobFollowFrame(value: unknown): value is RemoteJobFollowFrame {
   if (!isRecord(value)) return false
   if (value.type === 'opened') return isRemoteJobView(value.job) && typeof value.from === 'number'
@@ -709,4 +730,58 @@ export function isRemoteJobFollowFrame(value: unknown): value is RemoteJobFollow
     && value.chunks.every(isRemoteJobChunk)
     && typeof value.next === 'number'
     && (value.lossy === undefined || value.lossy === true)
+}
+
+/** Whether a value carries the fields {@link RemoteGitResult} promises. */
+export function isRemoteGitResult(value: unknown): value is RemoteGitResult {
+  if (!isRecord(value)) return false
+  return typeof value.stdout === 'string'
+    && typeof value.stderr === 'string'
+    && (value.exitCode === null || typeof value.exitCode === 'number')
+    && typeof value.truncated === 'boolean'
+}
+
+/**
+ * Whether a value is a structurally valid discovery state with a live port.
+ *
+ * Structurally valid, not live: `port` may be null here and `isAgentLive` is the
+ * second half of the question.
+ */
+export function isAgentDiscoveryState(value: unknown): value is AgentDiscoveryState {
+  if (!isRecord(value)) return false
+  return value.version === DISCOVERY_STATE_VERSION
+    && isString(value.token)
+    && value.token.length >= 16
+    && (value.port === null || (typeof value.port === 'number' && Number.isInteger(value.port) && value.port > 0))
+    && typeof value.pid === 'number'
+    && isString(value.startedAt)
+    && isString(value.updatedAt)
+    && isString(value.agentVersion)
+    && isString(value.dshVersion)
+    && (value.url === null || isString(value.url))
+    && (value.stoppedAt === undefined || isString(value.stoppedAt))
+}
+
+/**
+ * Validate a remote assistant frame without constraining its model chunk.
+ *
+ * The chunk is deliberately `unknown`: it is the provider's own payload, and a
+ * guard that named its fields would reject a model this protocol never saw.
+ */
+export function isRemoteAssistantFrame(value: unknown): value is RemoteAssistantFrame {
+  if (!isRecord(value)) return false
+  if (value.type !== 'start' && value.type !== 'chunk' && value.type !== 'end') return false
+  if (!isString(value.attemptId) || typeof value.revision !== 'number') return false
+  if (value.type === 'start') {
+    return typeof value.turn === 'number' && typeof value.step === 'number'
+  }
+  if (value.type === 'chunk') {
+    return typeof value.index === 'number' && typeof value.time === 'number' && 'chunk' in value
+  }
+  if (typeof value.index !== 'number') return false
+  const outcome = value.outcome
+  if (!isRecord(outcome)) return false
+  if (outcome.kind === 'abandoned') return true
+  if (outcome.kind !== 'committed') return false
+  return isString(outcome.eventType) && typeof outcome.seq === 'number'
 }

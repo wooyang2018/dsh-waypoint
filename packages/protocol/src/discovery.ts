@@ -25,23 +25,6 @@ export interface AgentDiscoveryState {
   readonly stoppedAt?: string
 }
 
-/** Whether a value is a structurally valid discovery state with a live port. */
-export function isAgentDiscoveryState(value: unknown): value is AgentDiscoveryState {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  return record.version === DISCOVERY_STATE_VERSION
-    && typeof record.token === 'string'
-    && record.token.length >= 16
-    && (record.port === null || (typeof record.port === 'number' && Number.isInteger(record.port) && record.port > 0))
-    && typeof record.pid === 'number'
-    && typeof record.startedAt === 'string'
-    && typeof record.updatedAt === 'string'
-    && typeof record.agentVersion === 'string'
-    && typeof record.dshVersion === 'string'
-    && (record.url === null || typeof record.url === 'string')
-    && (record.stoppedAt === undefined || typeof record.stoppedAt === 'string')
-}
-
 /** Whether a discovery state describes a running listener. */
 export function isAgentLive(state: AgentDiscoveryState): boolean {
   return state.port !== null && state.stoppedAt === undefined

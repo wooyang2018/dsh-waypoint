@@ -39,7 +39,6 @@ import {
   AGENT_ROUTES,
 } from './routes.ts'
 import { parseSseStream } from './sse.ts'
-import { isRemoteAssistantFrame } from './types.ts'
 import type {
   RemoteCatalogRequest,
   RemoteCommandCatalogResult,
@@ -104,7 +103,6 @@ import type {
   RemoteTerminalListResult,
 } from './terminal.ts'
 import type { RemoteGitRequest, RemoteGitResult } from './git.ts'
-import { isRemoteGitResult } from './git.ts'
 import type {
   RemoteChangesDiffRequest,
   RemoteChangesSummaryRequest,
@@ -115,6 +113,8 @@ import { isRemoteChangesDiff, isRemoteChangesSummary } from './workspace-changes
 import {
   isAcceptedResult,
   isRemoteApprovalFrame,
+  isRemoteAssistantFrame,
+  isRemoteGitResult,
   isRemoteQuestionFrame,
   isRenameSessionResult,
   isApiFailure,

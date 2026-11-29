@@ -57,12 +57,3 @@ export interface RemoteGitResult {
   readonly truncated: boolean
 }
 
-/** Whether a value carries the fields {@link RemoteGitResult} promises. */
-export function isRemoteGitResult(value: unknown): value is RemoteGitResult {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  return typeof record.stdout === 'string'
-    && typeof record.stderr === 'string'
-    && (record.exitCode === null || typeof record.exitCode === 'number')
-    && typeof record.truncated === 'boolean'
-}
