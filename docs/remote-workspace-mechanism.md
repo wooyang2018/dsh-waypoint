@@ -1166,7 +1166,7 @@ Two consequences follow, and both are real:
 - **A provider that remounts produces a new object**, so a patch applied to the old one goes inert
   silently. This is why `summary()` answers from a cache the mirror fills rather than relying on the
   patch being the only path.
-- **`test/cordis-service-contract.test.ts` pins the behaviour.** It asserts that `ctx.get` hands back
+- **`test/node/cordis-service-contract.test.ts` pins the behaviour.** It asserts that `ctx.get` hands back
   the same object, that `ctx.set` and a second `ctx.provide` are rejected, and that a dependent
   plugin context reaches the patched method. A Cordis upgrade that wrapped provided values would fail
   that test instead of quietly un-routing every panel.
@@ -1228,7 +1228,7 @@ The `AgentTerminal` returned by `openForAgent` wires the members with a remote m
 `pid` is `-1` because no local process exists to report.
 
 `PATCHED_TERMINAL_METHODS` in `src/remote/terminal-controller.ts` is the declared list, and
-`test/remote-terminal-controller.test.ts` compares it against the Host's own Remote face
+`test/node/remote-terminal-controller.test.ts` compares it against the Host's own Remote face
 (`@deepseek-ai/dsh-api-terminal-controller/typert`). A DSH release that adds a terminal method fails
 that test instead of quietly serving the new method from the local PTY.
 

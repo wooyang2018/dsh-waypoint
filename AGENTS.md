@@ -125,18 +125,31 @@ Test files are kebab-case: `alias-groups.test.ts`, not `alias_groups.test.ts`. F
 same rule (`mirror-fixture.ts`). Follow kebab for anything new; rename an old file while you are
 already editing it, rather than in a sweep.
 
-`test/` is fully covered by `pnpm typecheck`, in two projects, and neither has an `exclude` list.
-`tsconfig.test.json` checks every top-level file in `test/` — the six shared fixtures included — under
-the base (Node) libraries, which is why a double whose shape drifts from its service fails the build.
-`tsconfig.test.dom.json` extends the *client* config and checks `test/client/`, where the tests live
-whose import closure reaches `src/client`'s DOM layer (`link-forwarding`, `workspace-delete-copy`,
-`mirror-command-refusals`, `i18n`, `client-routing`, `model-catalog-merge`). The directory is the
-classification: the Node project's `include` is `test/*.ts`, which does not match a subdirectory, so a
-test that needs `document` moves there instead of the Node project gaining a DOM library.
+`test/` is fully covered by `pnpm typecheck`, in two projects, split by directory, and neither has an
+`exclude` list. `test/node/` holds the tests whose import closure stays on this machine's side;
+`tsconfig.test.json` checks it — and `test/support/`, the six fixtures and harnesses both sides import
+— under the base (Node) libraries, which is why a double whose shape drifts from its service fails the
+build. `test/client/` holds the tests whose closure reaches `src/client`'s DOM layer
+(`link-forwarding`, `workspace-delete-copy`, `mirror-command-refusals`, `i18n`, `client-routing`,
+`model-catalog-merge`); `tsconfig.test.dom.json` extends the *client* config and checks it.
+`test/types/` holds an ambient declaration a dependency's deep import needs.
 
-The runner's glob is `test/**/*.test.ts`, which is the same shape as the gate: a test in a
-subdirectory both runs and is checked. `test-e2e/` has its own `tsconfig.test-e2e.json` for
-assertions that need real types.
+The directory is the declaration, so a new test belongs where its imports put it: if the Node project
+reports a DOM name, the file is in the wrong directory, not missing a library. Never give the Node
+project `lib: DOM` to quiet a file — that turns the one guard against `document` in host code into a
+green check. `test/support/` never contains test cases.
+
+`scripts/check/check-test-projects.mjs` runs from `pretypecheck` and fails when a `*.test.ts` sits
+outside `test/node/` and `test/client/`, or when a project no longer names the world it reads: a file
+that no project checks is indistinguishable from a green one, which is how three of them went untyped
+before. The runner's glob is `test/**/*.test.ts`, the same shape as the gate. `test-e2e/` has its own
+`tsconfig.test-e2e.json` for assertions that need real types.
+
+The suite runs under `node --import tsx --test`. `tsx` is load-bearing:
+`test/node/mirror-question-anchor.test.ts` imports `@deepseek-ai/dsh-user-questions/src/projection.ts`,
+and Node's own type stripping refuses files under `node_modules`
+(`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). `test/types/` is what keeps that source out of `tsc`'s
+program; delete it and the `paths` entry together once DSH ships a built `./projection`.
 
 Keep test workspaces (and their sessions) out of the sidebar with the test-only manifest at
 `$DSH_HOME/waypoint/test-visibility.json`. Hide them rather than deleting them, so the data stays
@@ -217,7 +230,7 @@ where a deletion check exists, it is stated.
 - There is deliberately **no** browser-side `workspaceFiles` proxy. The Host's Typert Gateway resolves a Remote method per call (`Reflect.get(receiver, method)` in `prepareInvocation`), so the host-side adapter in `remote/files.ts` already reaches the native tree, the document preview and search. A client proxy cannot observe that resolution; when this repository had one it also handed `readBytes` callers a base64 string instead of the `Uint8Array` the contract promises. `remote/files.ts`'s header states the mechanism.
 - The `.dshwp-dot-connected` / `-connecting` / `-installing` / `-discovering` / `-error` rules in `panel.css` are composed at runtime by `` `dshwp-dot-${host.phase}` ``, so no stylesheet text search finds them. The phase union in `src/hosts/types.ts` is the list to keep in step.
 - The `phase.*` and `detail.*` keys in `client/locale.ts` are read through template literals, so no
-  literal search finds them. Both are covered by `test/i18n.test.ts`: it loops `HOST_PHASES` from
+  literal search finds them. Both are covered by `test/client/i18n.test.ts`: it loops `HOST_PHASES` from
   `src/hosts/types.ts` over `phase.${phase}` and `HOST_DETAILS` from `messages.ts` over
   `detail.${detail}`, so a renamed phase or detail fails there instead of rendering a
   missing-translation fallback.

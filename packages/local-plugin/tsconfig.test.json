@@ -9,5 +9,5 @@
       "@deepseek-ai/dsh-user-questions/src/projection.ts": ["./test/types/dsh-user-questions-projection.d.ts"]
     }
   },
-  "include": ["test/*.ts"]
+  "include": ["test/node", "test/support"]
 }

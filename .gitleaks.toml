@@ -15,7 +15,7 @@ useDefault = true
 [allowlist]
 description = "Host-registry test fixture: a fixed placeholder token, not a credential."
 paths = [
-  '''packages/local-plugin/test/host-discovery\.test\.ts''',
-  '''packages/local-plugin/test/local\.test\.ts''',
+  '''packages/local-plugin/test/node/host-discovery\.test\.ts''',
+  '''packages/local-plugin/test/node/local\.test\.ts''',
 ]
 stopwords = ["0123456789abcdef"]
