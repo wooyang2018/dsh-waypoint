@@ -755,7 +755,7 @@ other package consumes, of which 2 are referenced nowhere at all. Every name bel
 explicitly, and `scripts/check/protocol-surface.mjs` recomputes these numbers from the source tree; run it
 whenever you add or remove an export, and a test fails if the two disagree.
 
-**Import contract (83 symbols).** Consumed by another package's production code through a named
+**Import contract (84 symbols).** Consumed by another package's production code through a named
 import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
 cross-package change. Test files are not counted as consumers: a test that imports a path builder to
 build a URL does not make it part of the contract.
@@ -788,12 +788,13 @@ build a URL does not make it part of the contract.
   `RemoteModelReasoning`
 - Approvals, JSON, and Web UI (5): `ApprovalOutcome`, `RemoteApprovalFrame`,
   `RemoteApprovalRequest`, `JsonValue`, `WebUrlResult`
-- Questions (3): `RemoteQuestionAnswerItem`, `RemoteQuestionOutcome`, `RemoteQuestionRequest`
+- Questions (4): `RemoteQuestionAnswerItem`, `RemoteQuestionItem`, `RemoteQuestionOutcome`,
+  `RemoteQuestionRequest`
 - Forwarded Session state and job streams (4): `RemoteGoalRequest`, `RemoteGoalResult`,
   `RemoteJobListFrame`, `RemoteJobFollowFrame`
 
 
-**Internal (129 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
+**Internal (128 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
 private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
 start importing them without promoting them to the contract above.
 

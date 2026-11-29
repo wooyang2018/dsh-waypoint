@@ -11,8 +11,9 @@
  * - prompts and forwarded attachments (`promptSession`, `#admitForwardedFile`,
  *   `readAttachment`);
  * - approvals (`approvalRequests` … `#askApproval`) and questions
- *   (`questionRequests` … `#askQuestion`) — both are one-shot events that must
- *   be replayed to a reconnecting bridge;
+ *   (`questionRequests` … `askQuestion`) — both are one-shot events that must
+ *   be replayed to a reconnecting bridge; the question half and its expiry
+ *   tombstones live in `questions.ts`;
  * - goals, Team mode and jobs, forwarded to the services that own them;
  * - snapshots and event streams (`snapshotSession`, `followSession`);
  * - the model catalog and its default selection (`modelCatalog`,
@@ -38,7 +39,6 @@ import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import type { ApprovalRequestEvent } from '@deepseek-ai/dsh-user-approval/types'
 import type {
   AskUserQuestionAnswer,
-  AskUserQuestionAnswerItem,
   AskUserQuestionRequest,
 } from '@deepseek-ai/dsh-user-questions'
 // The `Events` augmentation for `user-questions/request` lives in this subpath,
@@ -70,8 +70,6 @@ import {
   type RemoteModelFailure,
   type RemoteModelGroup,
   type RemoteModelReasoning,
-  type RemoteQuestionAnswerItem,
-  type RemoteQuestionItem,
   type RemoteQuestionOutcome,
   type RemoteQuestionRequest,
   type RenameSessionResult,
@@ -120,6 +118,7 @@ import {
   type AgentState,
 } from './state.ts'
 import { AsyncQueue } from './queue.ts'
+import { QuestionBridge } from './questions.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { RemoteTerminalManager, resolveLoginShell } from './terminal.ts'
@@ -261,64 +260,6 @@ function messageOf(value: unknown): string {
   return String(value)
 }
 
-/**
- * One `ask_user_question` wait this agent is bridging.
- *
- * `resolve` is called with the local side's decision. `settled` guards the
- * paths that would otherwise double-settle: a local answer racing the timeout,
- * or a turn cancellation racing an in-flight answer.
- */
-interface PendingQuestion {
-  readonly request: RemoteQuestionRequest
-  resolve(outcome: RemoteQuestionOutcome): void
-  readonly settled: () => boolean
-}
-
-/**
- * One expired question, kept so a stream that reconnects can still close its card.
- *
- * The expiry itself is a one-shot event and the pending record is deleted with it,
- * so without a tombstone a bridge that was disconnected at that moment would learn
- * about it neither from the replay of `questionRequests()` (the question is gone)
- * nor from `onQuestionExpired` (nobody was listening).
- */
-export interface QuestionExpiry {
-  readonly id: string
-  readonly reason: string
-  /** When the expiry was recorded, for the age bound in {@link pruneQuestionExpiries}. */
-  readonly at: number
-}
-
-/**
- * How long an expiry stays replayable.
- *
- * A bound is required — a tombstone that outlives its Session is a leak, and an
- * unbounded one grows with every timed question a long-lived agent answers. Fifteen
- * minutes is far longer than any reconnect this bridge performs.
- */
-const QUESTION_EXPIRY_TTL_MS = 15 * 60_000
-
-/** Upper bound on tombstones; beyond it the oldest is dropped first. */
-const MAX_QUESTION_EXPIRIES = 64
-
-/**
- * Drop the tombstones a reconnecting stream can no longer need.
- *
- * Split out of the service so the bound itself is testable: a map that only ever
- * grows is a leak, and a TTL shorter than a reconnect is the same as no tombstone.
- * @param entries - expiry tombstones, oldest first in insertion order.
- * @param now - clock override for tests.
- */
-export function pruneQuestionExpiries(entries: Map<string, QuestionExpiry>, now = Date.now()): void {
-  for (const [id, entry] of entries) {
-    if (now - entry.at > QUESTION_EXPIRY_TTL_MS) entries.delete(id)
-  }
-  while (entries.size > MAX_QUESTION_EXPIRIES) {
-    const oldest = entries.keys().next().value
-    if (oldest === undefined) return
-    entries.delete(oldest)
-  }
-}
 
 /** Selection advertised when the host lists no model at all. */
 export const FALLBACK_CATALOG_DEFAULT = { provider: 'deepseek-official', model: 'deepseek-flash' } as const
@@ -393,31 +334,11 @@ export class RemoteAgentService {
    * de-duplicates by that id, so a reconnect must replay the *same* id rather
    * than mint a new one.
    */
-  readonly #pendingQuestions = new Map<string, PendingQuestion>()
-  readonly #questionEvents = new EventEmitter()
-  /**
-   * Recently expired questions, oldest first, replayed when a stream opens.
-   *
-   * See {@link QuestionExpiry}: the expiry event is one-shot and the pending record
-   * is deleted with it, so this is the only thing a reconnecting bridge can use to
-   * close a card that is still on screen.
-   */
-  readonly #expiredQuestions = new Map<string, QuestionExpiry>()
-  /**
-   * Opaque tokens, one per attached question stream.
-   *
-   * The count, not the identity, is what matters: with no stream attached the
-   * local plugin is not listening at all, and claiming the question would leave
-   * the remote turn waiting for an answer nobody can give. See
-   * {@link RemoteAgentService.hasQuestionSubscriber}.
-   *
-   * Tokens rather than `AbortController`s: nothing here aborts a stream, so an
-   * `AbortController` only suggested a cancel path this class does not own. The
-   * SSE writer in `http.ts` is what tears an attachment down.
-   */
-  readonly #questionStreams = new Set<object>()
+  /** Pending and expired questions, plus the streams that can answer them. */
+  readonly #questions: QuestionBridge
 
   private constructor(ctx: Context, config: ResolvedConfig, state: AgentState, token: string, dshVersion: string) {
+    this.#questions = new QuestionBridge(config.questionTimeoutMs)
     this.ctx = ctx
     this.config = config
     this.#state = state
@@ -1123,74 +1044,51 @@ export class RemoteAgentService {
     })
   }
 
+
   /** Pending questions, replayed when a follower connects. */
   questionRequests(): RemoteQuestionRequest[] {
-    return [...this.#pendingQuestions.values()].map(entry => entry.request)
+    return this.#questions.requests()
   }
 
-  /**
-   * Recently expired questions, replayed after the pending ones.
-   *
-   * A bridge that was disconnected when the window closed has no other way to find
-   * out: the pending record is gone, and the live event had no listener.
-   * @returns the tombstones whose window closed within the replay bound.
-   */
+  /** Recently expired questions, replayed after the pending ones. */
   questionExpiries(): Array<{ id: string; reason: string }> {
-    pruneQuestionExpiries(this.#expiredQuestions)
-    return [...this.#expiredQuestions.values()].map(({ id, reason }) => ({ id, reason }))
+    return this.#questions.expiries()
   }
 
   /** Subscribe to new questions. */
   onQuestionRequest(listener: (request: RemoteQuestionRequest) => void): () => void {
-    this.#questionEvents.on('request', listener)
-    return () => { this.#questionEvents.off('request', listener) }
+    return this.#questions.onRequest(listener)
   }
 
   /** Subscribe to question expiries, so a local card can close itself. */
   onQuestionExpired(listener: (id: string, reason: string) => void): () => void {
-    this.#questionEvents.on('expired', listener)
-    return () => { this.#questionEvents.off('expired', listener) }
+    return this.#questions.onExpired(listener)
   }
 
   /**
    * Register one attached question stream.
    *
-   * Registering is what makes {@link hasQuestionSubscriber} true, which in turn
-   * decides whether this agent claims a question at all. The disposer is
-   * idempotent so a stream whose socket closed twice cannot double-decrement.
-   * @returns a disposer that removes this stream from the count.
+   * Registering is what makes {@link hasQuestionSubscriber} true, which decides
+   * whether this agent claims a question at all.
    */
   attachQuestionStream(): () => void {
-    const token: object = {}
-    this.#questionStreams.add(token)
-    return () => { this.#questionStreams.delete(token) }
+    return this.#questions.attachStream()
   }
 
   /** Whether any local bridge is attached and able to answer a question. */
   hasQuestionSubscriber(): boolean {
-    return this.#questionStreams.size > 0
+    return this.#questions.hasSubscriber()
   }
 
   /**
    * Answer, delegate or cancel one pending question.
    *
-   * `delegated` is accepted rather than rejected: it is the local side saying it
-   * has no mirror for this Session, which is a normal state, not a protocol
-   * error.
-   *
-   * A question whose window closed is not pending, and says so. DSH's late-reply
-   * path would be the natural channel for it, but `userQuestions.answer()`
-   * requires the exact live Agent that asked, and that instance is unregistered
-   * once the turn continues — so accepting the answer here would promise a
-   * delivery the host cannot make. The expiry frame closes the card instead.
+   * A question whose window closed is not pending, and says so: the expiry frame
+   * closes the card, because `userQuestions.answer()` needs the live Agent that
+   * asked and that instance is gone.
    */
   answerQuestion(id: string, outcome: RemoteQuestionOutcome): AcceptedResult {
-    const pending = this.#pendingQuestions.get(id)
-    if (pending === undefined || pending.settled()) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: `question ${id} is not pending` })
-    }
-    pending.resolve(outcome)
-    return { accepted: true }
+    return this.#questions.answer(id, outcome)
   }
 
   /**
@@ -1208,142 +1106,13 @@ export class RemoteAgentService {
       () => this.ctx.on(
         'user-questions/request',
         async (request: AskUserQuestionRequest, next: () => Promise<AskUserQuestionAnswer>) =>
-          this.#askQuestion(request, next),
+          this.#questions.ask(request, next),
         { prepend: true },
       ),
       'dsh-waypoint-agent: user-question bridge',
     )
   }
 
-  /**
-   * Retire one question whose window closed.
-   *
-   * Drops the pending record — nothing can deliver an answer to it any more — keeps
-   * a bounded tombstone, and tells the attached stream. Both expiries (DSH's own
-   * timed wait and this deployment's `questionTimeoutMs`) go through here, so a
-   * reconnecting bridge sees them the same way.
-   * @param id - the wire id the local card was opened with.
-   * @param reason - operator-facing sentence for why it closed.
-   */
-  #recordQuestionExpiry(id: string, reason: string): void {
-    this.#pendingQuestions.delete(id)
-    this.#expiredQuestions.set(id, { id, reason, at: Date.now() })
-    pruneQuestionExpiries(this.#expiredQuestions)
-    this.#questionEvents.emit('expired', id, reason)
-  }
-
-  /**
-   * Bridge one question to the local mirror, or hand it back to the remote UI.
-   *
-   * Three decisions, in order:
-   *
-   * 1. **No subscriber** → `next()`. Claiming a question with nobody listening
-   *    would park the remote turn until the timeout for no benefit.
-   * 2. **Local side delegates** → `next()`. The mirror is gone or unmounted, so
-   *    the remote browser is the only place a human can answer.
-   * 3. **Local side answers** → resolve, after checking the batch names every
-   *    question exactly once.
-   *
-   * A timeout never fabricates an answer. Returning an empty batch would tell
-   * the model the user skipped the question, which is a different fact; the
-   * rejection instead surfaces as a tool error the model can read and react to.
-   */
-  async #askQuestion(
-    request: AskUserQuestionRequest,
-    next: () => Promise<AskUserQuestionAnswer>,
-  ): Promise<AskUserQuestionAnswer> {
-    if (!this.hasQuestionSubscriber()) return await next()
-    const id = randomUUID()
-    const projected: RemoteQuestionRequest = {
-      id,
-      sessionId: String(request.agent?.id ?? ''),
-      ...request.wait?.callId === undefined ? {} : { callId: String(request.wait.callId) },
-      questions: request.questions.map(toRemoteQuestionItem),
-    }
-    let timedOut = false
-    let expiredCallId: string | undefined
-    const outcome = await new Promise<RemoteQuestionOutcome>(resolve => {
-      let settled = false
-      const finish = (value: RemoteQuestionOutcome, keep = false): void => {
-        if (settled) return
-        settled = true
-        if (timer !== undefined) clearTimeout(timer)
-        request.signal?.removeEventListener('abort', onAbort)
-        // `keep` is only ever set on the expiry paths. It leaves the record for
-        // `#recordQuestionExpiry` below, which deletes it and publishes the
-        // tombstone in one step, so a reader never sees neither a pending
-        // question nor a reason.
-        if (!keep) this.#pendingQuestions.delete(id)
-        resolve(value)
-      }
-      const onAbort = (): void => {
-        // Two very different events abort this signal. DSH's own timed wait closes
-        // with an `ASK_TIMED_OUT` reason and keeps the call answerable as a late
-        // reply, so it is marked as an expiry; a cancelled turn carries any other
-        // reason and withdraws the question.
-        const reason = request.signal?.reason as { code?: unknown } | undefined
-        if (reason?.code === 'ASK_TIMED_OUT') {
-          timedOut = true
-          expiredCallId = projected.callId
-          finish({ kind: 'cancelled' }, true)
-          return
-        }
-        finish({ kind: 'cancelled' })
-      }
-      // No clock by default, for the same reason `dsh-user-questions` has none:
-      // the blocking tool is an `await`, and a bridge should not be the only
-      // party that decides a person has taken too long. A deployment may opt
-      // into a bound; `timedOut` then keeps that expiry distinguishable from a
-      // user withdrawing the question, which is what `cancelled` reports.
-      const timeout = this.config.questionTimeoutMs
-      const timer = timeout > 0
-        ? setTimeout(() => {
-            timedOut = true
-            expiredCallId = projected.callId
-            finish({ kind: 'cancelled' }, true)
-          }, timeout)
-        : undefined
-      timer?.unref?.()
-      // A request can arrive on a signal that already aborted — a turn cancelled
-      // between the handler being chosen and the bridge seeing it. Run the same
-      // classification the listener would instead of assuming a withdrawal: an
-      // `ASK_TIMED_OUT` reason still owes DSH its late-reply code.
-      if (request.signal?.aborted === true) {
-        onAbort()
-        return
-      }
-      request.signal?.addEventListener('abort', onAbort, { once: true })
-      this.#pendingQuestions.set(id, {
-        request: projected,
-        resolve: finish,
-        settled: () => settled,
-      })
-      this.#questionEvents.emit('request', projected)
-    })
-    // An expiry is not a decision, and the record cannot stay: a submission would
-    // land on a waterfall nobody awaits, because DSH's late-reply path needs the
-    // live Agent that asked. What survives is a tombstone, so a bridge that
-    // reconnects after this moment closes its card instead of offering an answer
-    // that can never be delivered.
-    if (timedOut) {
-      const reason = 'the question window closed before it was answered'
-      this.#recordQuestionExpiry(id, reason)
-      // A timed wait keeps DSH's own code: `ASK_TIMED_OUT` is what tells DSH the
-      // call may still be answered as a late reply. A blocking ask that this
-      // deployment bounded has no such path, so it stays `ASK_CANCELLED`.
-      throw questionError(reason, expiredCallId === undefined ? 'ASK_CANCELLED' : 'ASK_TIMED_OUT')
-    }
-    if (outcome.kind === 'delegated') return await next()
-    if (outcome.kind === 'cancelled') {
-      // Two facts share the wire's `cancelled` kind but must not share a code:
-      // a withdrawal says the user decided against the question, while an
-      // expiry says the question was never seen. Reporting the second as
-      // `ASK_CANCELLED` would have the model believe a human considered it.
-      throw questionError('the user did not answer the question', 'ASK_CANCELLED')
-    }
-    assertCompleteBatch(projected.questions, outcome.answers)
-    return { answers: outcome.answers.map(toAnswerItem) }
-  }
 
   /** Cancel the active turn of one remote session. */
   cancelSession(sessionId: string): AcceptedResult {
@@ -2126,78 +1895,6 @@ function toHeaderLike(header: SessionHeader): SessionHeaderLike {
   }
 }
 
-/**
- * Project one DSH question onto its wire shape.
- *
- * `intent` is copied verbatim. It names a presentation the *asking* host chose,
- * and the local renderer decides by tag whether it recognises one; interpreting
- * it here would make the bridge reject a tag added by a newer DSH.
- */
-function toRemoteQuestionItem(item: AskUserQuestionRequest['questions'][number]): RemoteQuestionItem {
-  return {
-    id: item.id,
-    question: item.question,
-    ...item.detail === undefined ? {} : { detail: item.detail },
-    ...item.header === undefined ? {} : { header: item.header },
-    ...item.options === undefined ? {} : {
-      options: item.options.map(option => ({
-        label: option.label,
-        ...option.description === undefined ? {} : { description: option.description },
-      })),
-    },
-    ...item.multiSelect === undefined ? {} : { multiSelect: item.multiSelect },
-    ...item.intent === undefined ? {} : { intent: item.intent as unknown as RemoteQuestionItem['intent'] },
-  }
-}
-
-/** Project one wire answer back onto the DSH answer item. */
-function toAnswerItem(answer: RemoteQuestionAnswerItem): AskUserQuestionAnswerItem {
-  return {
-    id: answer.id,
-    selected: [...answer.selected],
-    ...answer.custom === undefined ? {} : { custom: answer.custom },
-  }
-}
-
-/**
- * Build a failure the user-questions seam recognises without importing it.
- *
- * `UserQuestionError` is a plain `HarnessError` subclass whose meaning is its
- * `name` and `code`: `ask()` restores an error that carries both, which is how a
- * bridge rejection reaches the model as a typed tool failure rather than an
- * anonymous crash. Constructing the shape directly keeps this package free of a
- * *value* dependency on a peer the host profile owns — a value import would fail
- * at load time on a host that has the tool installed under a different path,
- * which is exactly the case the `question.follow` capability check exists for.
- */
-function questionError(message: string, code: string): Error {
-  const error = new Error(message)
-  error.name = 'UserQuestionError'
-  return Object.assign(error, { code })
-}
-
-/**
- * Reject an answer batch that does not name each question exactly once.
- *
- * The owner of the asked questions is the only side that can check this: the
- * gateway validated the shape from the type, not the batch's correspondence to
- * this call. Delivering a partial batch would have the model treat an unanswered
- * question as answered-by-omission.
- */
-function assertCompleteBatch(
-  questions: readonly RemoteQuestionItem[],
-  answers: readonly RemoteQuestionAnswerItem[],
-): void {
-  const answered = new Set(answers.map(answer => answer.id))
-  if (answered.size !== answers.length
-    || questions.length !== answers.length
-    || !questions.every(question => answered.has(question.id))) {
-    throw questionError(
-      `the answer batch must name each of its ${String(questions.length)} questions exactly once`,
-      'BAD_ANSWER',
-    )
-  }
-}
 
 /** Re-exported for tests that exercise the cold path without a real host. */
 export { COLD_SCAN_LIMIT }
@@ -2208,4 +1905,5 @@ export { takeTail } from './projection.ts'
  * Reaching them through a live `RemoteAgentService` would require booting
  * Cordis, a workspace registry, and a session store for what is a pure check.
  */
-export { assertCompleteBatch, toRemoteQuestionItem }
+export { assertCompleteBatch, pruneQuestionExpiries, toRemoteQuestionItem } from './questions.ts'
+export type { QuestionExpiry } from './questions.ts'
