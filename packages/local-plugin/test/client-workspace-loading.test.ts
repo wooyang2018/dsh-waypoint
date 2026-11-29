@@ -31,7 +31,7 @@ async function panel(surfaces: Record<string, unknown>) {
   return component
 }
 
-async function harness() {
+async function harness(options: { phase?: string } = {}) {
   const focus: Array<() => void> = []
   const intervals: Array<() => void> = []
   const component = await panel({
@@ -48,7 +48,7 @@ async function harness() {
   let resolve!: (value: { workspaces: object[] }) => void
   let reject!: (error: Error) => void
   let calls = 0
-  const host = { id: 'fixture-host', label: 'Fixture host', sshTarget: 'example-host', phase: 'connected', dshUpdate: null, retry: null, detail: null, error: null }
+  const host = { id: 'fixture-host', label: 'Fixture host', sshTarget: 'example-host', phase: options.phase ?? 'connected', dshUpdate: null, retry: null, detail: null, error: null }
   const api = {
     createWorkspace: async () => ({}),
     state: async () => ({ hosts: [{ ...host }], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
@@ -74,6 +74,7 @@ async function harness() {
   }
   return {
     calls: () => calls,
+    rendered: () => JSON.stringify(renderer.toJSON()),
     click,
     toggleRow,
     async addWorkspace() {
@@ -134,6 +135,32 @@ describe('workspace loading in the real React panel', () => {
       await test.toggleRow()
       assert.equal(test.calls(), 3)
       await test.succeed()
+    } finally { await test.dispose() }
+  })
+
+  it('names a failed listing as unread instead of calling the host disconnected', async () => {
+    const test = await harness()
+    try {
+      await test.toggleRow()
+      await test.fail()
+      const rendered = test.rendered()
+      assert.ok(rendered.includes('settings.workspacesUnavailable'),
+        'a connected host whose listing failed must say the listing failed')
+      assert.equal(rendered.includes('error.hostNotConnected'), false,
+        'the disconnected sentence is reserved for the host phase itself')
+    } finally { await test.dispose() }
+  })
+
+  it('asks for a connection instead of pretending to read workspaces', async () => {
+    const test = await harness({ phase: 'idle' })
+    try {
+      await test.toggleRow()
+      const rendered = test.rendered()
+      assert.ok(rendered.includes('settings.workspacesNeedConnection'),
+        'an idle host states what has to happen before a listing can exist')
+      assert.equal(rendered.includes('settings.readingWorkspaces'), false,
+        'nothing is in flight, so "reading…" would describe a request that does not exist')
+      assert.equal(test.calls(), 0, 'and no request is attempted')
     } finally { await test.dispose() }
   })
 })

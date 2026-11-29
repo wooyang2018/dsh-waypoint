@@ -68,6 +68,8 @@ export const zh = {
   'error.remoteUnarchiveFailed': '远端会话恢复失败，它仍保持归档状态；请检查远端主机后重试',
   'error.mirrorAttachmentUnsupported':
     '远端 agent 版本过旧，无法把附件转发到远端会话；请点击 Reinstall 更新后再发送。',
+  'error.mirrorAttachmentNotStaged':
+    '这个附件已不在暂存区，无法转发到远端会话；请重新附加后再发送。',
   'error.mirrorAttachmentTooLarge':
     '附件超过 {limit} MB，无法转发到远端会话；请改用更小的文件，或把它放到远端工作区后按路径引用。',
   'error.mirrorLocalPathUnavailable':
@@ -147,6 +149,8 @@ export const zh = {
   'settings.addingWorkspace': '添加中…',
   'settings.readingWorkspaces': '正在读取工作区…',
   'settings.noWorkspaces': '远端还没有注册工作区。可在远端 DSH 里添加目录后刷新。',
+  'settings.workspacesNeedConnection': '连接这台主机之后才能列出它的工作区。',
+  'settings.workspacesUnavailable': '这次没有读到工作区；主机仍然连接着，可以稍后重试。',
   'settings.sessionsUnit': '个会话',
   'phase.idle': '未连接',
   'phase.discovering': '发现中',
@@ -272,6 +276,8 @@ export const en: Record<CopyKey, string> = {
   'error.remoteUnarchiveFailed': 'The remote Session could not be restored, so it stays archived. Check the remote host and retry.',
   'error.mirrorAttachmentUnsupported':
     'The remote agent is too old to forward attachments to the remote Session; click Reinstall and send again.',
+  'error.mirrorAttachmentNotStaged':
+    'That attachment is no longer staged, so it cannot be forwarded; re-attach it and send again.',
   'error.mirrorAttachmentTooLarge':
     'This attachment is over {limit} MB, which cannot be forwarded to the remote Session; use a smaller file, or place it in the remote workspace and reference its path.',
   'error.mirrorLocalPathUnavailable':
@@ -353,6 +359,8 @@ export const en: Record<CopyKey, string> = {
   'settings.addingWorkspace': 'Adding…',
   'settings.readingWorkspaces': 'Reading workspaces…',
   'settings.noWorkspaces': 'No remote workspaces registered yet. Add a directory in the remote DSH, then refresh.',
+  'settings.workspacesNeedConnection': 'Connect this host before its workspaces can be listed.',
+  'settings.workspacesUnavailable': 'The workspaces could not be read this time; the host is still connected, so try again.',
   'settings.sessionsUnit': 'sessions',
   'phase.idle': 'Idle',
   'phase.discovering': 'Discovering',

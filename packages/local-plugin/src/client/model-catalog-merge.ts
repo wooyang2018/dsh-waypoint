@@ -365,9 +365,20 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi): void {
      * Keyed by Session id so the commit path and the merge path agree.
      */
     const remoteCurrent = new Map<string, DirectoryState['current']>()
+    /**
+     * The newest merge started for a Session.
+     *
+     * Refreshes are fired without awaiting, so two catalog reads can be in flight
+     * at once. Only the merge that started last may publish: a slow read that
+     * answers after a newer one would otherwise write its older groups over the
+     * newer answer, and nothing guarantees a later refresh to correct it.
+     */
+    const mergeGeneration = new Map<string, number>()
 
     const merge = (sessionId: string, directory: Directory): void => {
       const id = String(sessionId)
+      const generation = (mergeGeneration.get(id) ?? 0) + 1
+      mergeGeneration.set(id, generation)
       void (async () => {
         let target: MirrorTarget | null
         try {
@@ -419,9 +430,16 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi): void {
           ?? (catalog === null ? null : firstOffering(groups, catalog.default.model))
           ?? (next.current === null ? null : firstOffering(groups, next.current.model))
           ?? firstListed(groups)
-        const withChoice = intended === null || intended === next.current
-          ? next
-          : { ...next, current: intended }
+        // A Session that can be offered nothing must not keep advertising a
+        // `current` no group owns: the snapshot would carry `current: <a local
+        // provider>` beside `groups: []` and `routable: false`, and every consumer
+        // compares the advertised default against the groups. A *remembered* remote
+        // pick is the exception above, and it arrives through `intended`.
+        const withChoice = intended !== null && intended !== next.current
+          ? { ...next, current: intended }
+          : intended === null && next.groups.length === 0 && next.current !== null
+            ? { ...next, current: null }
+            : next
         // Compare against what the store holds *now*, not against what this
         // function produced last time. The Host rewrites the snapshot whenever a
         // local model is picked, dropping the remote groups; a cached "already
@@ -434,6 +452,11 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi): void {
           ...withChoice,
           routable: routableOf(withChoice.current, withChoice.groups),
         }
+        // A newer merge has started since this one read its catalog, so this
+        // answer is already stale. Checked immediately before the write: the
+        // read-modify-write above is synchronous, so no other writer can land
+        // between this test and `store.set`.
+        if (mergeGeneration.get(id) !== generation) return
         if (
           sameGroups(settled.groups, current.groups)
           && settled.current === current.current

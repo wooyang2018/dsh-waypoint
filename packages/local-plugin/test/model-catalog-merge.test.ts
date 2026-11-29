@@ -300,6 +300,41 @@ describe('installed merge commit path', () => {
       'step 2: after a local pick the remote group must still be offered')
   })
 
+  it('publishes only the newest merge when an older catalog read answers last', async () => {
+    // Refreshes are fired without awaiting, so two catalog reads can be in flight
+    // at once. The slow one used to write its older groups over the newer answer,
+    // and nothing was guaranteed to correct the menu afterwards.
+    const h = harness()
+    const pending: Array<(value: ModelCatalogResult) => void> = []
+    h.api.modelCatalog = () => new Promise<ModelCatalogResult>(resolve => { pending.push(resolve) })
+    installModelCatalogMerge(h.ctx as never, h.api as never)
+
+    const readWithModel = (model: string): ModelCatalogResult => ({
+      ...catalog(),
+      default: { provider: 'deepseek-official', model },
+      groups: [{ id: 'deepseek-official', name: 'DeepSeek', models: [{ id: model, name: model }] }],
+    })
+
+    // Two refreshes start before either catalog read answers.
+    h.resolver.directoryFor()
+    await new Promise(resolve => { setTimeout(resolve, 0) })
+    h.resolver.directoryFor()
+    await new Promise(resolve => { setTimeout(resolve, 0) })
+    assert.equal(pending.length, 2, 'each refresh starts its own catalog read')
+
+    // The newer merge answers first, then the older one — which must not publish.
+    pending[1]!(readWithModel('new-model'))
+    await new Promise(resolve => { setTimeout(resolve, 20) })
+    pending[0]!(readWithModel('old-model'))
+    await new Promise(resolve => { setTimeout(resolve, 20) })
+
+    const models = h.store.getSnapshot().groups
+      .filter(group => group.id.startsWith('remote:'))
+      .flatMap(group => group.models.map(model => model.id))
+    assert.deepEqual(models, ['new-model'], 'the merge that started last owns the snapshot')
+    assert.equal(h.store.getSnapshot().current?.model, 'new-model', 'and so does the trigger')
+  })
+
   it('lists only the remote groups for a mirrored Session', async () => {
     const h = harness()
     installModelCatalogMerge(h.ctx as never, h.api as never)
@@ -355,6 +390,51 @@ describe('installed merge commit path', () => {
       'an unreachable remote must leave the list empty, not borrow the Host providers')
     assert.equal(h.store.getSnapshot().current, null,
       'no routable selection can be advertised while the remote is unreachable')
+  })
+
+  it('drops a local selection the remote cannot list', async () => {
+    // The snapshot must not say "the Host's provider is selected" beside an empty
+    // list: nothing it offers is routable there, and every consumer compares the
+    // advertised default against the groups. The fixture that already had
+    // `current: null` could not catch this.
+    const h = harness({ catalogFails: true })
+    h.store.set({
+      ...h.store.getSnapshot(),
+      current: { provider: 'tt-switch-local', model: 'deepseek-v4.1-flash' },
+      groups: [{ id: 'tt-switch-local', name: 'TT', models: [{ id: 'deepseek-v4.1-flash', name: 'F' }] }],
+      routable: true,
+    })
+    installModelCatalogMerge(h.ctx as never, h.api as never)
+    h.resolver.directoryFor()
+    await new Promise(resolve => { setTimeout(resolve, 50) })
+
+    assert.deepEqual(h.store.getSnapshot().groups, [], 'nothing is listable')
+    assert.equal(h.store.getSnapshot().current, null, 'so nothing may stay selected')
+    // The pair travels together: `routable` describes `current`, and no selection
+    // is the Host's own "nothing to route" value.
+    assert.equal(h.store.getSnapshot().routable, null)
+  })
+
+  it('keeps a remembered remote pick when the catalog has no opinion', async () => {
+    // The mirror of the case above: a pick the user made here survives a catalog
+    // that cannot answer, because the memory is then the only honest answer.
+    const h = harness()
+    installModelCatalogMerge(h.ctx as never, h.api as never)
+    const wrapped = h.resolver.directoryFor() as unknown as {
+      select: (selection: { provider: string; model: string }) => Promise<{ ok: boolean }>
+    }
+    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await wrapped.select({ provider: 'remote:deepseek-official', model: 'deepseek-v4-pro' })
+
+    // The host drops out; the next merge has no catalog to answer with.
+    h.api.modelCatalog = async () => { throw new Error('host unreachable') }
+    h.resolver.directoryFor()
+    await new Promise(resolve => { setTimeout(resolve, 50) })
+
+    assert.deepEqual(h.store.getSnapshot().current, {
+      provider: 'remote:deepseek-official',
+      model: 'deepseek-v4-pro',
+    }, 'a remembered remote pick is not a local model and stays')
   })
 
   it('refuses a local pick in a mirrored Session', async () => {
