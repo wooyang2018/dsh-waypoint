@@ -162,7 +162,11 @@ export const UI_VERBS = {
     if (context.args.optional === true) {
       const present = await locator.isVisible().catch(() => false)
       if (!present) {
-        exact(context.checks, `${context.step}.core.present`, 'the optional target was present', true, 'absent — nothing to do')
+        // "Absent" is a handled outcome for an optional click, not a missed one:
+        // the shape it exists for is a retry button that only the product's own
+        // failure detector puts on screen. The assert says that, so a passing run
+        // does not read as though the target was there.
+        exact(context.checks, `${context.step}.core.present`, 'the optional target was absent, so nothing needed clicking', true, 'absent — nothing to do')
         return { clicked: false, present: false }
       }
       const clicked = await locator.click({ timeout: 15_000 }).then(() => true).catch(() => false)

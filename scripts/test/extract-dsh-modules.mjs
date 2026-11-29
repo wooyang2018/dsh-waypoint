@@ -246,6 +246,14 @@ for (const candidate of roots) {
 }
 
 if (root === undefined) {
+  // Set by the re-run below. Reaching this branch again means the child could not
+  // read the packages either; spawning a third copy would only repeat that.
+  if (process.env.DSH_EXTRACT_CHILD === '1') {
+    throw new Error(
+      're-entered the asar re-run but the DSH packages are still unreadable; '
+      + 'run this script against an unpacked runtime, or set DSH_MODULES_ROOT.',
+    )
+  }
   const available = electronRuntime()
   if (available === undefined) {
     throw new Error(
@@ -263,7 +271,13 @@ if (root === undefined) {
     {
       cwd: repoRoot,
       stdio: 'inherit',
-      env: { ...process.env, ...available.extraEnv, DSH_EXTRACT_CHILD: '1' },
+      env: {
+        ...process.env,
+        ...available.extraEnv,
+        // Marks the child so a re-entry that still cannot read the packages fails
+        // with its own message instead of spawning another copy of itself.
+        DSH_EXTRACT_CHILD: '1',
+      },
     },
   )
   if (child.status !== 0) {

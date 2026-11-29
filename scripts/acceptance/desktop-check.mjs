@@ -1,6 +1,10 @@
 /**
  * The desktop carrier check: two halves that only make sense together.
  *
+ * `suite.mjs` does not call this file. It is a hand-run check, because the first
+ * half needs a native file picker in the desktop app and no scenario can drive
+ * that.
+ *
  * 1. **What the composer holds.** In the desktop app a picked non-image file must
  *    become an `@<path>` reference; in `dsh web` it would be an uploaded chip. This
  *    half can only be observed, because the pick itself goes through a native dialog

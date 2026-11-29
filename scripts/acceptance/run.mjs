@@ -458,7 +458,13 @@ try {
     }
     writeArtifact(`${label}-${step.verb.replace(/\./gu, '-')}.json`, observations)
     log(`step ${label} observations=${JSON.stringify(redactDeep(observations)).slice(0, 400)}`)
-    if (step.expect !== undefined) applyExpect(checks, `${label}.${step.verb}`, observations, step.expect, markers)
+    if (step.expect !== undefined) {
+      // The verb's own `exact(...)` checks and the scenario's `expect` end up in
+      // the same `checks` array, which is why a scenario may assert a fact the verb
+      // already recorded. They are distinguishable by id: the verb writes
+      // `${label}.core.*`, this writes `${label}.${verb}.*`.
+      applyExpect(checks, `${label}.${step.verb}`, observations, step.expect, markers)
+    }
     if (step.gate === true) {
       // Close the host *before* finishing: `finish` ends the process, and a
       // `process.exit` skips the `finally` below, so a gated run would otherwise

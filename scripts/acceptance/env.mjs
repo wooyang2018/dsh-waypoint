@@ -197,7 +197,11 @@ export async function probe(destination, options = {}) {
   for (const line of output.split('\n')) {
     const fields = line.split('\t')
     if (fields[0] === 'fact' && fields.length >= 3) {
-      facts[fields[1] ?? ''] = fields.slice(2).join('\t')
+      // Keys are lowercased on the way in: the probe writes `say deepseekModules …`
+      // because camelCase reads best in shell, and every read below uses the
+      // lowercased form. One spelling, so a `|| facts.deepseek_modules` fallback
+      // never has to exist.
+      facts[(fields[1] ?? '').toLowerCase()] = fields.slice(2).join('\t')
       continue
     }
     if (fields[0] === 'proc' && fields.length >= 4) {
@@ -220,8 +224,8 @@ export async function probe(destination, options = {}) {
     profiles: facts.profiles ?? '',
     deepseekModules: Number(facts.deepseekmodules ?? '0'),
     npmLockfile: facts.npmlockfile === 'yes',
-    pnpmLockfile: facts.pnpmLockfile === 'yes' || facts.pnpm_lockfile === 'yes',
-    systemdBus: facts.systemdBus === 'yes' || facts.systemd_bus === 'yes',
+    pnpmLockfile: facts.pnpmlockfile === 'yes',
+    systemdBus: facts.systemdbus === 'yes',
     tmpFreeGb: Number(facts.tmpfreegb ?? '0'),
     homeFreeGb: Number(facts.homefreegb ?? '0'),
     processes,

@@ -22,14 +22,16 @@ It found two defects that the unit suite could not:
 
 Usage
 -----
-On the test host, with a DSH runtime that ships the Forge sources:
+On the test host, with a DSH runtime that ships the Forge sources, and with
+`scripts/e2e-review/adapters/` beside this file (run
+`node scripts/e2e-review/bundle-adapters.mjs` from the repository root first):
 
     WP_FORGE_SRC=<dsh>/node_modules/@deepseek-ai/dsh-experimental-client-ui-forge/src \\
     WP_REMOTE_ROOT=/path/to/checkout \\
     WP_ANCHOR=/tmp/empty-anchor \\
     WP_AGENT_PORT=<port from agent.json> \\
     WP_AGENT_TOKEN=<token from agent.json> \\
-    node --experimental-strip-types e2e-review.mjs
+    node --experimental-strip-types scripts/e2e-review/run.mjs
 
 The Forge sources must be copied *out* of `node_modules` first: Node refuses to
 strip types for a file under it.

@@ -10,7 +10,10 @@
  *   to the same authenticated `/api/dsh-waypoint` route the browser calls, so the
  *   mirror, the workspace registry and the session controller are the real
  *   objects;
- * - a `ui` scenario adds Chromium on top of this, for what only pixels show.
+ * - the `ui` driver is this one plus a page: `run.mjs` calls the same
+ *   `startHost` for both, and a `ui` run additionally puts `page` in the verb
+ *   context. Nothing else differs, which is why a `ui` scenario that never
+ *   touches `context.page` is just a `host` scenario with a browser open.
  *
  * It replaces the fixture the Playwright suite used. The parts worth keeping are
  * the platform workarounds — a Windows `dsh.cmd` cannot be spawned, and the CLI
@@ -26,11 +29,12 @@
  * @module scripts/acceptance/drivers/host
  */
 import { execFileSync, spawn } from 'node:child_process'
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium } from '@playwright/test'
 import { readManifest, repoRoot } from '../../lib/paths.mjs'
+import { newestPluginTarball } from '../package-contract.mjs'
 import { redact } from '../redact.mjs'
 
 /**
@@ -319,25 +323,6 @@ function patchYaml(sshConfigPath, extra) {
  */
 
 /**
- * The most recently packed plugin tarball.
- *
- * A development build carries a `-dev-<stamp>` version, so the manifest version
- * cannot name it; picking by modification time is what the old fixture's
- * environment variable used to do by hand.
- *
- * @returns {string | undefined} Absolute path, or `undefined` when nothing is packed.
- */
-function newestTarball() {
-  const directory = join(repoRoot, 'packages', 'local-plugin')
-  if (!existsSync(directory)) return undefined
-  const candidates = readdirSync(directory)
-    .filter(name => /^dsh-waypoint-.*\.tgz$/u.test(name))
-    .map(name => join(directory, name))
-    .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)
-  return candidates[0]
-}
-
-/**
  * Start an isolated DSH Web host connected to a real SSH destination.
  *
  * @param {StartHostOptions} options
@@ -352,7 +337,7 @@ export async function startHost(options) {
   const home = mkdtempSync(join(tmpdir(), 'dsh-waypoint-acceptance-'))
   options.prepareHome?.(home)
   const sshConfigPath = writeSshConfig(home, destination)
-  const pluginSpec = options.pluginSpec ?? newestTarball()
+  const pluginSpec = options.pluginSpec ?? newestPluginTarball()
   if (pluginSpec === undefined || !existsSync(pluginSpec)) {
     throw new Error('startHost: no plugin tarball: run `node scripts/release/release-plugin.mjs`, or pass pluginSpec')
   }
@@ -648,6 +633,9 @@ async function addAndWaitConnected(page, target) {
  * The Settings page renders every alias discovery returns, so a change that
  * dropped the override would publish the operator's whole host list in an image
  * of one host — and nothing about the picture would look wrong.
+ *
+ * The only caller is `scripts/release/screenshots.mjs`; `suite.mjs` and
+ * `run.mjs` never call it, because they are not publishing a picture.
  *
  * @param {Page} page
  * @param {string} expectedPath

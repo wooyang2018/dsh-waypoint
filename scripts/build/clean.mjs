@@ -116,8 +116,12 @@ for (const name of readdirSync(packagesDir)) {
 }
 
 if (trackedInside.length > 0 && !keepTracked) {
+  // A dry run does not touch the tree, so it must not claim it did. The list is
+  // still worth printing: knowing which tracked files a real run would destroy is
+  // the reason to run `--dry-run` first.
+  const fate = dryRun ? 'would be deleted from' : 'were just deleted from'
   process.stderr.write(
-    'clean: these files are tracked by git and were just deleted from the working tree:\n' +
+    `clean: these files are tracked by git and ${fate} the working tree:\n` +
     trackedInside.map(path => `  ${path}\n`).join('') +
     'Restore them with `git checkout -- <path>`, or run `node scripts/build/clean.mjs --keep-tracked`.\n',
   )
