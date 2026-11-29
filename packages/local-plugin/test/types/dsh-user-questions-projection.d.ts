@@ -11,7 +11,7 @@
  * This file supplies the types only; the runtime import is unchanged. If a future
  * DSH release exports `./projection`, delete this file, the `paths` entry in
  * `tsconfig.test.json` and the comment beside the import in
- * `test/mirror-question-anchor.test.ts`.
+ * `test/node/mirror-question-anchor.test.ts`.
  */
 
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
