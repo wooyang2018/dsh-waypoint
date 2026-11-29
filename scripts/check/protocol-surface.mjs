@@ -139,8 +139,12 @@ function outsideImports(names) {
         for (const part of (block[1] ?? '').split(',')) {
           const trimmed = part.trim()
           if (trimmed === '') continue
-          const local = trimmed.includes(' as ') ? trimmed.split(' as ').shift()?.trim() ?? '' : trimmed
-          if (counts.has(local)) counts.set(local, (counts.get(local) ?? 0) + 1)
+          // `import { Foo as Bar }` names the package export on the **left**, which
+          // is the opposite side from the export-list scan above (`export { Foo as
+          // Bar }` publishes the right-hand name). `Bar` is the importer's local
+          // binding and says nothing about the protocol's surface.
+          const exportedName = trimmed.includes(' as ') ? trimmed.split(' as ').shift()?.trim() ?? '' : trimmed
+          if (counts.has(exportedName)) counts.set(exportedName, (counts.get(exportedName) ?? 0) + 1)
         }
       }
     }
