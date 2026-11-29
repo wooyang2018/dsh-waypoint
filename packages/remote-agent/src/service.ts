@@ -250,6 +250,52 @@ interface PendingQuestion {
   readonly settled: () => boolean
 }
 
+/**
+ * One expired question, kept so a stream that reconnects can still close its card.
+ *
+ * The expiry itself is a one-shot event and the pending record is deleted with it,
+ * so without a tombstone a bridge that was disconnected at that moment would learn
+ * about it neither from the replay of `questionRequests()` (the question is gone)
+ * nor from `onQuestionExpired` (nobody was listening).
+ */
+export interface QuestionExpiry {
+  readonly id: string
+  readonly reason: string
+  /** When the expiry was recorded, for the age bound in {@link pruneQuestionExpiries}. */
+  readonly at: number
+}
+
+/**
+ * How long an expiry stays replayable.
+ *
+ * A bound is required — a tombstone that outlives its Session is a leak, and an
+ * unbounded one grows with every timed question a long-lived agent answers. Fifteen
+ * minutes is far longer than any reconnect this bridge performs.
+ */
+const QUESTION_EXPIRY_TTL_MS = 15 * 60_000
+
+/** Upper bound on tombstones; beyond it the oldest is dropped first. */
+const MAX_QUESTION_EXPIRIES = 64
+
+/**
+ * Drop the tombstones a reconnecting stream can no longer need.
+ *
+ * Split out of the service so the bound itself is testable: a map that only ever
+ * grows is a leak, and a TTL shorter than a reconnect is the same as no tombstone.
+ * @param entries - expiry tombstones, oldest first in insertion order.
+ * @param now - clock override for tests.
+ */
+export function pruneQuestionExpiries(entries: Map<string, QuestionExpiry>, now = Date.now()): void {
+  for (const [id, entry] of entries) {
+    if (now - entry.at > QUESTION_EXPIRY_TTL_MS) entries.delete(id)
+  }
+  while (entries.size > MAX_QUESTION_EXPIRIES) {
+    const oldest = entries.keys().next().value
+    if (oldest === undefined) return
+    entries.delete(oldest)
+  }
+}
+
 /** Selection advertised when the host lists no model at all. */
 export const FALLBACK_CATALOG_DEFAULT = { provider: 'deepseek-official', model: 'deepseek-flash' } as const
 
@@ -325,6 +371,14 @@ export class RemoteAgentService {
    */
   readonly #pendingQuestions = new Map<string, PendingQuestion>()
   readonly #questionEvents = new EventEmitter()
+  /**
+   * Recently expired questions, oldest first, replayed when a stream opens.
+   *
+   * See {@link QuestionExpiry}: the expiry event is one-shot and the pending record
+   * is deleted with it, so this is the only thing a reconnecting bridge can use to
+   * close a card that is still on screen.
+   */
+  readonly #expiredQuestions = new Map<string, QuestionExpiry>()
   /**
    * Abort controllers of the question streams currently attached.
    *
@@ -968,6 +1022,18 @@ export class RemoteAgentService {
     return [...this.#pendingQuestions.values()].map(entry => entry.request)
   }
 
+  /**
+   * Recently expired questions, replayed after the pending ones.
+   *
+   * A bridge that was disconnected when the window closed has no other way to find
+   * out: the pending record is gone, and the live event had no listener.
+   * @returns the tombstones whose window closed within the replay bound.
+   */
+  questionExpiries(): Array<{ id: string; reason: string }> {
+    pruneQuestionExpiries(this.#expiredQuestions)
+    return [...this.#expiredQuestions.values()].map(({ id, reason }) => ({ id, reason }))
+  }
+
   /** Subscribe to new questions. */
   onQuestionRequest(listener: (request: RemoteQuestionRequest) => void): () => void {
     this.#questionEvents.on('request', listener)
@@ -1041,6 +1107,23 @@ export class RemoteAgentService {
       ),
       'dsh-waypoint-agent: user-question bridge',
     )
+  }
+
+  /**
+   * Retire one question whose window closed.
+   *
+   * Drops the pending record — nothing can deliver an answer to it any more — keeps
+   * a bounded tombstone, and tells the attached stream. Both expiries (DSH's own
+   * timed wait and this deployment's `questionTimeoutMs`) go through here, so a
+   * reconnecting bridge sees them the same way.
+   * @param id - the wire id the local card was opened with.
+   * @param reason - operator-facing sentence for why it closed.
+   */
+  #recordQuestionExpiry(id: string, reason: string): void {
+    this.#pendingQuestions.delete(id)
+    this.#expiredQuestions.set(id, { id, reason, at: Date.now() })
+    pruneQuestionExpiries(this.#expiredQuestions)
+    this.#questionEvents.emit('expired', id, reason)
   }
 
   /**
@@ -1130,15 +1213,17 @@ export class RemoteAgentService {
     // question stays answerable in the projection as `continued` — so the record
     // must survive here too, and a late answer must take the steer path rather
     // than resolve a waterfall nobody is awaiting any more.
-    if (timedOut && expiredCallId !== undefined) {
-      // Tell the local card to stop offering an answer, and drop the record.
-      // Keeping it would only let a submission arrive at a channel that cannot
-      // deliver: DSH's late-reply path needs the live Agent that asked, and that
-      // instance is unregistered once the turn continues. A card that accepts an
-      // answer nobody can receive is worse than one that explains itself.
-      this.#pendingQuestions.delete(id)
-      this.#questionEvents.emit('expired', id, 'the question window closed before it was answered')
-      throw questionError('the question window closed before it was answered', 'ASK_TIMED_OUT')
+    if (timedOut) {
+      // Drop the record — keeping it would let a submission arrive at a channel
+      // that cannot deliver, since DSH's late-reply path needs the live Agent that
+      // asked — but leave a tombstone so a bridge that reconnects after this
+      // moment still closes its card.
+      const reason = 'the question window closed before it was answered'
+      this.#recordQuestionExpiry(id, reason)
+      // A timed wait keeps DSH's own code: `ASK_TIMED_OUT` is what tells DSH the
+      // call may still be answered as a late reply. A blocking ask that this
+      // deployment bounded has no such path, so it stays `ASK_CANCELLED`.
+      throw questionError(reason, expiredCallId === undefined ? 'ASK_CANCELLED' : 'ASK_TIMED_OUT')
     }
     if (outcome.kind === 'delegated') return await next()
     if (outcome.kind === 'cancelled') {

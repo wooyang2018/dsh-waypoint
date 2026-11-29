@@ -604,6 +604,15 @@ function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res:
   }
   write('ready', { type: 'ready' })
   for (const request of service.questionRequests()) write('request', { type: 'request', request })
+  // Subscribe before replaying the tombstones: an expiry that lands between the
+  // replay and the subscription would otherwise be lost. A duplicate is inert —
+  // the mirror's `#expireQuestion` does nothing for an id it has no card for.
+  const offExpired = service.onQuestionExpired((id, reason) => {
+    write('expired', { type: 'expired', id, reason })
+  })
+  for (const expiry of service.questionExpiries()) {
+    write('expired', { type: 'expired', id: expiry.id, reason: expiry.reason })
+  }
   const off = service.onQuestionRequest(request => {
     write('request', { type: 'request', request })
   })
@@ -611,6 +620,7 @@ function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res:
   const close = (): void => {
     clearInterval(heartbeat)
     off()
+    offExpired()
     detach()
     if (!res.writableEnded) res.end()
   }
