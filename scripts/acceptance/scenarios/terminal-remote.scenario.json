@@ -138,6 +138,14 @@
       }
     },
     {
+      "verb": "ui.text",
+      "args": {
+        "contains": "/tmp/dsh-waypoint-acceptance",
+        "timeoutMs": 20000,
+        "limit": 8000
+      }
+    },
+    {
       "verb": "ui.click",
       "args": {
         "role": "button",
@@ -146,8 +154,7 @@
           "Reconnect"
         ],
         "optional": true
-      },
-      "expect": {}
+      }
     },
     {
       "verb": "ui.text",

@@ -437,6 +437,10 @@ try {
     log(`step ${label} observations=${JSON.stringify(redactDeep(observations)).slice(0, 400)}`)
     if (step.expect !== undefined) applyExpect(checks, `${label}.${step.verb}`, observations, step.expect, markers)
     if (step.gate === true) {
+      // Close the host *before* finishing: `finish` ends the process, and a
+      // `process.exit` skips the `finally` below, so a gated run would otherwise
+      // leave a DSH host and its tunnel alive behind it.
+      await host?.close()
       // Stop while the evidence is fresh, so a reader can look before the verdict
       // is folded. Resuming re-folds and never re-runs: the browser and the
       // throwaway home are gone by then, and pretending otherwise would let a

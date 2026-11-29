@@ -113,18 +113,22 @@ reason the fault never caused.
 Two things this scenario found, both recorded here because neither is obvious from
 the code:
 
-- **Recovery is intermittent.** With `SIGKILL` — so no dying process rewrites the
-  state file — the same scenario reached `connected` three times and landed in
-  `error` twice, with no second client involved (`duplicates: 0`). The cause is not
-  isolated yet. What the harness does about it is make the failure usable:
-  `host.wait-connected` reports the phase trail and the host log's last error lines,
-  so the next occurrence is a finding with evidence rather than a bare timeout.
+- **Recovery is bounded, and the default bound is shorter than a restart.** The
+  reconnect budget is `provisionRetryLimit` attempts with 1 s / 2 s / 4 s backoff —
+  about seven seconds — while a remote `dsh web` takes roughly ten to write its state
+  file. So a restart that is slower than the budget ends in `error` with `retry: null`
+  and never recovers on its own. This is the documented behaviour ("after
+  `provisionRetryLimit` attempts the host stops and waits for a person"), not a logic
+  error, and it was reproduced deterministically: killing the agent and starting it
+  ten seconds later leaves the host in `error` for the whole 60 s observation window,
+  while the same restart with `provisionRetryLimit: 8` reconnects on attempt 4 at
+  ~20 s. The scenario therefore sets a restart-sized budget; a host you expect to
+  restart should do the same.
 - **A graceful stop can poison the next connection attempts.** `SIGTERM` lets the
   dying process rewrite `agent.json` on its way out — with `port: null`, because it
   no longer holds a listener. Discovery then reads a state file that describes
-  nothing, and the plugin can spend every reconnect attempt on it. That is the path
-  the scenario deliberately avoids by killing hard, so a recovery test is not
-  measuring a different bug.
+  nothing. That is the path the scenario deliberately avoids by killing hard, so a
+  recovery test is not measuring a different bug.
 - **Another DSH client will fight the fault.** A desktop app with
   `autoProvision: true` sees the host die and starts its **own** `dsh web`, which is
   the two-processes-one-`agent.json` condition this harness exists to prevent. It

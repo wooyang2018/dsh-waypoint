@@ -8,7 +8,8 @@
     "pluginConfig": {
       "reconnect": true,
       "mirrorSessions": false,
-      "healthIntervalMs": 3000
+      "healthIntervalMs": 3000,
+      "provisionRetryLimit": 8
     },
     "fault": true
   },
