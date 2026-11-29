@@ -303,8 +303,9 @@ async function installDesktop(tarball, profile) {
     // Node process from a surrounding shell and would skip the re-exec while
     // leaving an interpreter that cannot open the archive.
     if (process.versions.electron === undefined) {
+      // Never returns: it replaces this process with the application's runtime.
+      // A `return` here would read as though the parent still had work to do.
       reexecUnderAppNode(appExecutable, tarball)
-      return
     }
   }
   // The specifier must be a `file://` URL. A bare Windows path is refused with
@@ -431,6 +432,23 @@ function verifyInstall({ dshHome, profile, staged }) {
   }
 }
 
+/**
+ * The tarball a parent process built and handed over, when this process is the
+ * Electron re-exec.
+ *
+ * That runtime is `ELECTRON_RUN_AS_NODE`, where spawning pnpm through its Windows
+ * shim is the very `ENOENT` this repository works around elsewhere; the ordinary
+ * Node that started the process already built and staged the tarball, so the child
+ * installs it rather than rebuilding it.
+ *
+ * @returns {string | undefined} The handed-over path, or `undefined` for a normal run.
+ */
+function handedOverTarball() {
+  const handedOver = process.env.DSH_INSTALL_TARBALL?.trim()
+  if (handedOver === undefined || handedOver === '') return undefined
+  return existsSync(handedOver) ? handedOver : undefined
+}
+
 async function main() {
   const { profile, repair } = parseArgs(process.argv.slice(2))
   const dshHome = resolveDshHome()
@@ -441,15 +459,9 @@ async function main() {
   // and the re-exec below re-runs the check, now finding nothing to do.
   prepareProfile({ dshHome, profile, repair })
 
-  // A re-exec under the application's runtime resumes here, and the tarball it
-  // must install is handed over rather than rebuilt: that runtime is Electron
-  // with `ELECTRON_RUN_AS_NODE`, where spawning pnpm through its Windows shim is
-  // the very `ENOENT` this repository already works around elsewhere. The
-  // ordinary Node that started the process already built and staged it.
-  const handedOver = process.env.DSH_INSTALL_TARBALL?.trim()
-  const tarball = handedOver !== undefined && handedOver !== '' && existsSync(handedOver)
-    ? handedOver
-    : buildAndStage({ dshHome, profile })
+  // A re-exec under the application's runtime resumes here; `handedOverTarball`
+  // owns the handover and the reason it exists.
+  const tarball = handedOverTarball() ?? buildAndStage({ dshHome, profile })
 
   if (profile === DESKTOP_PROFILE) {
     progress('installing into the reserved desktop profile')
