@@ -46,6 +46,40 @@ export async function* parseSseStream(
     return message
   }
 
+  /**
+   * Consume one line, returning a message when it completes one.
+   *
+   * Both the read loop and the trailing partial line go through here: the field
+   * rules used to exist twice, once in the loop's `switch` and once as three
+   * `startsWith` calls for the tail, and an edit to one silently left the other
+   * behind.
+   */
+  const consume = (line: string): SseMessage | undefined => {
+    if (line.endsWith('\r')) line = line.slice(0, -1)
+    if (line === '') return dispatch()
+    // Comment / heartbeat.
+    if (line.startsWith(':')) return undefined
+    const colon = line.indexOf(':')
+    const field = colon < 0 ? line : line.slice(0, colon)
+    let fieldValue = colon < 0 ? '' : line.slice(colon + 1)
+    if (fieldValue.startsWith(' ')) fieldValue = fieldValue.slice(1)
+    switch (field) {
+      case 'event':
+        eventName = fieldValue
+        break
+      case 'data':
+        dataLines.push(fieldValue)
+        break
+      case 'id':
+        id = fieldValue
+        break
+      default:
+        // Unknown fields are ignored per the EventSource spec.
+        break
+    }
+    return undefined
+  }
+
   try {
     for (;;) {
       const { done, value } = await reader.read()
@@ -57,46 +91,19 @@ export async function* parseSseStream(
 
       let newline = buffer.indexOf('\n')
       while (newline >= 0) {
-        let line = buffer.slice(0, newline)
+        const line = buffer.slice(0, newline)
         buffer = buffer.slice(newline + 1)
-        if (line.endsWith('\r')) line = line.slice(0, -1)
-
-        if (line === '') {
-          const message = dispatch()
-          if (message !== undefined) yield message
-        } else if (line.startsWith(':')) {
-          // Comment / heartbeat.
-        } else {
-          const colon = line.indexOf(':')
-          const field = colon < 0 ? line : line.slice(0, colon)
-          let fieldValue = colon < 0 ? '' : line.slice(colon + 1)
-          if (fieldValue.startsWith(' ')) fieldValue = fieldValue.slice(1)
-          switch (field) {
-            case 'event':
-              eventName = fieldValue
-              break
-            case 'data':
-              dataLines.push(fieldValue)
-              break
-            case 'id':
-              id = fieldValue
-              break
-            default:
-              // Unknown fields are ignored per the EventSource spec.
-              break
-          }
-        }
-
+        const message = consume(line)
+        if (message !== undefined) yield message
         newline = buffer.indexOf('\n')
       }
 
       if (done) {
         if (buffer !== '') {
-          const line = buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer
+          const tail = buffer
           buffer = ''
-          if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''))
-          else if (line.startsWith('event:')) eventName = line.slice(6).replace(/^ /, '')
-          else if (line.startsWith('id:')) id = line.slice(3).replace(/^ /, '')
+          const message = consume(tail)
+          if (message !== undefined) yield message
         }
         const message = dispatch()
         if (message !== undefined) yield message

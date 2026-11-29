@@ -473,18 +473,23 @@ export class RemoteAgentClient {
   /**
    * Read one SSE stream of validated JSON frames.
    *
-   * The single place the two frame streams decode and validate, so a malformed
+   * The single place the frame streams decode and validate, so a malformed
    * remote frame fails the same way whichever stream carried it.
    * @param path - agent route, including its query.
    * @param signal - caller cancellation.
    * @param guard - frame validator.
    * @param subject - what the stream carries, for the failure message.
+   * @param skipKeepalives - drop `event: heartbeat` frames, for the two streams
+   *   that send them. The session stream carries a *frame* called `heartbeat`
+   *   (`{ type: 'heartbeat' }` inside its data), which is a different thing and
+   *   must reach the guard; that is why this is a parameter rather than a rule.
    */
   async *#openFrames<T>(
     path: string,
     signal: AbortSignal,
     guard: (value: unknown) => value is T,
     subject: string,
+    skipKeepalives = false,
   ): AsyncGenerator<T> {
     const response = await this.#openStream(path, signal)
     const body = response.body
@@ -492,6 +497,11 @@ export class RemoteAgentClient {
       throw new RemoteProtocolError({ code: 'request/invalid', message: `remote agent returned an empty ${subject} stream` })
     }
     for await (const message of parseSseStream(body)) {
+      // Transport-level keepalive: `event: heartbeat` with `data: {}`. Only the
+      // approval and question streams write one, because they can stay open for
+      // minutes without a frame; every other stream uses an SSE comment (`:`),
+      // which `parseSseStream` already drops.
+      if (skipKeepalives && message.event === 'heartbeat') continue
       if (message.data === '') continue
       let frame: unknown
       try {
@@ -507,28 +517,8 @@ export class RemoteAgentClient {
   }
 
   /** Follow the remote approval question stream. */
-  async *followApprovals(signal: AbortSignal): AsyncGenerator<RemoteApprovalFrame> {
-    const response = await this.#openStream(AGENT_ROUTES.approvalEvents, signal)
-    const body = response.body
-    if (body === null) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent returned an empty approval stream' })
-    }
-    for await (const message of parseSseStream(body)) {
-      // The agent keeps this stream open with transport-level pings (`event: heartbeat`,
-      // `data: {}`) that carry no approval frame; they are not protocol violations.
-      if (message.event === 'heartbeat') continue
-      if (message.data === '') continue
-      let frame: unknown
-      try {
-        frame = JSON.parse(message.data)
-      } catch (error) {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent malformed approval JSON', cause: error })
-      }
-      if (!isRemoteApprovalFrame(frame)) {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent an unknown approval frame' })
-      }
-      yield frame
-    }
+  followApprovals(signal: AbortSignal): AsyncGenerator<RemoteApprovalFrame> {
+    return this.#openFrames(AGENT_ROUTES.approvalEvents, signal, isRemoteApprovalFrame, 'approval', true)
   }
 
   /** Answer one pending remote approval. */
@@ -547,26 +537,7 @@ export class RemoteAgentClient {
    * one on connect, so a reconnecting bridge sees the same questions again.
    */
   async *followQuestions(signal: AbortSignal): AsyncGenerator<RemoteQuestionFrame> {
-    const response = await this.#openStream(AGENT_ROUTES.questionEvents, signal)
-    const body = response.body
-    if (body === null) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent returned an empty question stream' })
-    }
-    for await (const message of parseSseStream(body)) {
-      // Transport-level keepalives carry no question frame.
-      if (message.event === 'heartbeat') continue
-      if (message.data === '') continue
-      let frame: unknown
-      try {
-        frame = JSON.parse(message.data)
-      } catch (error) {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent malformed question JSON', cause: error })
-      }
-      if (!isRemoteQuestionFrame(frame)) {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent an unknown question frame' })
-      }
-      yield frame
-    }
+    yield* this.#openFrames(AGENT_ROUTES.questionEvents, signal, isRemoteQuestionFrame, 'question', true)
   }
 
   /** Answer, delegate or cancel one pending remote question. */
@@ -598,35 +569,7 @@ export class RemoteAgentClient {
     cursor: number,
     signal: AbortSignal,
   ): AsyncGenerator<SessionStreamFrame> {
-    const response = await this.#openStream(sessionEventsPath(sessionId, cursor), signal)
-    const body = response.body
-    if (body === null) {
-      throw new RemoteProtocolError({
-        code: 'request/invalid',
-        message: 'remote agent returned an empty event stream',
-      })
-    }
-
-    for await (const message of parseSseStream(body)) {
-      if (message.data === '') continue
-      let frame: unknown
-      try {
-        frame = JSON.parse(message.data)
-      } catch (error) {
-        throw new RemoteProtocolError({
-          code: 'request/invalid',
-          message: 'remote agent sent malformed event JSON',
-          cause: error,
-        })
-      }
-      if (!isSessionStreamFrame(frame)) {
-        throw new RemoteProtocolError({
-          code: 'request/invalid',
-          message: 'remote agent sent an unknown event frame',
-        })
-      }
-      yield frame
-    }
+    yield* this.#openFrames(sessionEventsPath(sessionId, cursor), signal, isSessionStreamFrame, 'event')
   }
 
   /** Follow one session's dense process-local Assistant frames. */
@@ -634,34 +577,7 @@ export class RemoteAgentClient {
     sessionId: string,
     signal: AbortSignal,
   ): AsyncGenerator<RemoteAssistantFrame> {
-    const response = await this.#openStream(sessionAssistantEventsPath(sessionId), signal)
-    const body = response.body
-    if (body === null) {
-      throw new RemoteProtocolError({
-        code: 'request/invalid',
-        message: 'remote agent returned an empty assistant stream',
-      })
-    }
-    for await (const message of parseSseStream(body)) {
-      if (message.data === '') continue
-      let frame: unknown
-      try {
-        frame = JSON.parse(message.data)
-      } catch (error) {
-        throw new RemoteProtocolError({
-          code: 'request/invalid',
-          message: 'remote agent sent malformed assistant JSON',
-          cause: error,
-        })
-      }
-      if (!isRemoteAssistantFrame(frame)) {
-        throw new RemoteProtocolError({
-          code: 'request/invalid',
-          message: 'remote agent sent an unknown assistant frame',
-        })
-      }
-      yield frame
-    }
+    yield* this.#openFrames(sessionAssistantEventsPath(sessionId), signal, isRemoteAssistantFrame, 'assistant')
   }
 
   /** Validate an event sequence against a cursor. */
@@ -842,20 +758,7 @@ export class RemoteAgentClient {
 
   /** Follow one remote file or directory watch. */
   async *followFileChanges(path: string, signal: AbortSignal): AsyncGenerator<RemoteFileWatchFrame> {
-    const response = await this.#openStream(fileWatchPath(path), signal)
-    const body = response.body
-    if (body === null) throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent returned an empty file watch stream' })
-    for await (const message of parseSseStream(body)) {
-      if (message.data === '') continue
-      let frame: unknown
-      try { frame = JSON.parse(message.data) } catch (error) {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent malformed file watch JSON', cause: error })
-      }
-      if (!isRemoteFileWatchFrame(frame)) {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent an unknown file watch frame' })
-      }
-      yield frame
-    }
+    yield* this.#openFrames(fileWatchPath(path), signal, isRemoteFileWatchFrame, 'file watch')
   }
 
   /** Allocate one remote PTY. */
@@ -886,18 +789,7 @@ export class RemoteAgentClient {
 
   /** Follow one terminal attachment stream. */
   async *attachTerminal(id: string, signal: AbortSignal): AsyncGenerator<RemoteTerminalFrame> {
-    const response = await this.#openStream(terminalAttachPath(id), signal)
-    const body = response.body
-    if (body === null) throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent returned an empty terminal stream' })
-    for await (const message of parseSseStream(body)) {
-      if (message.data === '') continue
-      let frame: unknown
-      try { frame = JSON.parse(message.data) } catch (error) {
-        throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent malformed terminal JSON', cause: error })
-      }
-      if (!isRemoteTerminalFrame(frame)) throw new RemoteProtocolError({ code: 'request/invalid', message: 'remote agent sent an unknown terminal frame' })
-      yield frame
-    }
+    yield* this.#openFrames(terminalAttachPath(id), signal, isRemoteTerminalFrame, 'terminal')
   }
 
   async #openStream(path: string, signal: AbortSignal): Promise<Response> {

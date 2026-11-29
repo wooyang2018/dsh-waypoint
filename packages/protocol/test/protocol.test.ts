@@ -133,6 +133,22 @@ describe('SSE parser', () => {
       { event: 'message', data: 'line1\nline2', id: '7' },
     ])
   })
+
+  it('reads a final field that arrives without a trailing newline', async () => {
+    // The tail used to be parsed by its own three `startsWith` checks, so a field
+    // rule could exist in the loop and not in the tail. Going through the same
+    // consumer is what keeps `id:` and `event:` working at the end of a stream.
+    const payload = 'event: ready\ndata: {"a":1}\nid: 9'
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(payload))
+        controller.close()
+      },
+    })
+    const messages = []
+    for await (const message of parseSseStream(stream)) messages.push(message)
+    assert.deepEqual(messages, [{ event: 'ready', data: '{"a":1}', id: '9' }])
+  })
 })
 
 describe('question frame guard', () => {
