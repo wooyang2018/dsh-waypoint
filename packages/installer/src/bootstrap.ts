@@ -127,11 +127,27 @@ export function renderSystemdUnit(options: BootstrapOptions): string {
  * leave a half-built PATH behind.
  */
 export function nodePathPrelude(): string {
-  return `find_login_shell() {
+  return `# The one definition of "which shell does this account actually use".
+#
+# Three call sites need it: the Node.js probe below, the proxy-environment probe
+# further down, and \`doctor\`'s "can the operator type dsh" line. It used to be
+# written three times with three different fallback chains, so the same host
+# could be judged by three different shells. \`$SHELL\` first (that is what the
+# operator types), then the passwd entry when \`$SHELL\` is unset or unusable,
+# then \`/bin/sh\`.
+#
+# The whitelist matters: \`$SHELL\` can name fish or something else that does not
+# accept \`-lic 'command -v node'\`, and the probe would then report "no Node"
+# for a host that has one.
+find_login_shell() {
   LOGIN_SHELL="\${SHELL:-}"
   if [ -z "$LOGIN_SHELL" ] || [ ! -x "$LOGIN_SHELL" ]; then
     if command -v getent >/dev/null 2>&1; then
       LOGIN_SHELL="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)"
+    elif [ -r /etc/passwd ] && command -v awk >/dev/null 2>&1; then
+      # BusyBox and minimal containers often have neither getent nor a passwd
+      # database helper; awk over /etc/passwd is the only remaining answer.
+      LOGIN_SHELL="$(awk -F: -v u="$(id -un 2>/dev/null || true)" '$1 == u { print $7; exit }' /etc/passwd 2>/dev/null || true)"
     fi
   fi
   case "$LOGIN_SHELL" in
@@ -369,6 +385,8 @@ STATE_FILE="$DSH_HOME/waypoint-agent/agent.json"
 WAIT_FOR_STATE=${options.start === 'none' ? 0 : 1}
 
 export DSH_HOME
+${nodePathPrelude()}
+
 mkdir -p "$DSH_HOME/waypoint-agent"
 echo "dsh-waypoint: preparing remote install"
 # The provider overlay is carried as base64 so no byte of a provider display
@@ -384,18 +402,10 @@ else
   rm -f "$MODEL_ROUTES_FILE"
 fi
 if [ -z "$PROXY_URL" ]; then
-  # Reuse a proxy already configured by the account's actual login shell.
-  LOGIN_SHELL="\${SHELL:-}"
-  if [ -z "$LOGIN_SHELL" ] || [ ! -x "$LOGIN_SHELL" ]; then
-    if command -v getent >/dev/null 2>&1; then
-      LOGIN_SHELL="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)"
-    else
-      LOGIN_SHELL="$(awk -F: -v u="$(id -un)" '$1 == u { print $7; exit }' /etc/passwd)"
-    fi
-  fi
-  if [ -z "$LOGIN_SHELL" ] || [ ! -x "$LOGIN_SHELL" ]; then
-    LOGIN_SHELL=/bin/sh
-  fi
+  # Reuse a proxy already configured by the account's actual login shell. The
+  # shell itself comes from the prelude's single resolver, not from a second copy
+  # of the fallback chain.
+  find_login_shell
   PROXY_TIMEOUT=""
   if command -v timeout >/dev/null 2>&1; then
     PROXY_TIMEOUT="timeout 5"
@@ -446,8 +456,6 @@ Environment=\\"ALL_PROXY=$PROXY_URL\\""
 Environment=\\"NO_PROXY=$PROXY_NO_PROXY\\""
   fi
 fi
-
-${nodePathPrelude()}
 
 # Node.js is a prerequisite, never something this script installs. Downloading
 # and unpacking a runtime is the kind of change an operator should make

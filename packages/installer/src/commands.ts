@@ -185,9 +185,17 @@ echo "global_dsh_version=$(PATH="$NODE_DIR:$PATH" "$DSH_PREFIX/bin/dsh" -V 2>/de
 # Whether the operator can type \`dsh\` in their own login shell. This resolves
 # the command, not the directory: a prefix whose bin dir sits on PATH but holds
 # no dsh must not read as usable.
-LOGIN_SHELL="\${SHELL:-}"
-if [ -z "$LOGIN_SHELL" ] || [ ! -x "$LOGIN_SHELL" ]; then LOGIN_SHELL=/bin/sh; fi
-LOGIN_DSH="$(timeout 5 "$LOGIN_SHELL" -lc 'command -v dsh' 2>/dev/null | tail -n 1 || true)"
+#
+# \`LOGIN_SHELL\` is the prelude's \`find_login_shell\` answer. It must not be
+# overwritten with \`\${SHELL}\` here: that dropped the whitelist and the passwd
+# fallback, so a host whose \`$SHELL\` was unset — or named a shell that cannot
+# run \`-lc\` — reported "no dsh on the login PATH" for a shell the installer
+# itself would never have chosen. \`-lic\` first for the same reason the node probe
+# uses it: nvm/fnm/Volta blocks live in the interactive shell's startup file.
+LOGIN_DSH="$(timeout 5 "$LOGIN_SHELL" -lic 'command -v dsh' 2>/dev/null | tail -n 1 || true)"
+if [ -z "$LOGIN_DSH" ]; then
+  LOGIN_DSH="$(timeout 5 "$LOGIN_SHELL" -lc 'command -v dsh' 2>/dev/null | tail -n 1 || true)"
+fi
 echo "login_path_has_dsh=$([ -n "$LOGIN_DSH" ] && echo yes || echo no)"
 echo "login_dsh=$LOGIN_DSH"
 # Two DSH web processes for one DSH home overwrite each other's state file.
