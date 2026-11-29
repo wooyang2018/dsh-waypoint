@@ -67,10 +67,10 @@ pnpm release:publish
 The script (`scripts/release/publish-local.mjs`) does the whole release:
 
 1. fails fast if `lib/` is missing or the registry already has the version;
-2. builds the workspace, packs the remote agent at the manifest version, packs the plugin with the
-   terminal controller bundled inside;
-3. publishes dependency-first — terminal controller, agent, plugin — because the plugin's manifest
-   depends on the first;
+2. builds the workspace, packs the remote agent at the manifest version, packs the plugin with that
+   agent tarball in its `assets/`;
+3. publishes dependency-first — agent, then plugin — because the plugin's tarball carries the agent
+   whose version the provisioning decision reads;
 4. skips any package whose exact version is already published, so a half-finished run is safe to
    re-run;
 5. **downloads every published tarball and fails if it is not there.**
