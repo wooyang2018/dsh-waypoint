@@ -32,7 +32,7 @@ This plugin is developed for the **official DSH Desktop application**. Supported
 | Component | Version |
 |---|---|
 | [DSH Desktop / official client](https://github.com/deepseek-ai/deepseek-harness) | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5) (tested) |
-| Plugin | [**1.1.2**](https://www.npmjs.com/package/dsh-waypoint) |
+| Plugin | [**1.1.4**](https://www.npmjs.com/package/dsh-waypoint) |
 | Remote DSH runtime | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5) (tested; new installs follow the local DSH version) |
 | Remote Node.js | [**22.19+**](https://nodejs.org/en/download) (one-click nvm + latest LTS install from the host card) |
 | Remote OS | Linux or macOS |
@@ -123,15 +123,17 @@ appears.
 
 ## Use
 
-1. In **Settings → Remote development**, enter the SSH target (`my-host`) and click **Save and connect**.
+1. In **Settings → Remote development**, the panel lists the hosts it found in `~/.ssh/config`. Click
+   **Connect** on the alias you want; the plugin registers it and connects.
 2. On first use the plugin discovers or installs the remote agent, starts remote `dsh web`, and opens
    the loopback tunnel. It also applies a model key source: with the default seed it copies the
    resolved model key into the remote environment. The card shows **Installing → Connected** and the
    row reads **Remote direct**; switch **Model key source** to **Local key proxy** on the card if you
    would rather keep the key here.
-3. In the sidebar **Workspaces** header, click **+**. The create dialog chooses **This computer** or a
-   connected **Remote device**, then **Add** a source folder. Local folders use the native system
-   directory picker; remote folders use the read-only SSH browser.
+3. In the sidebar **Workspaces** header, click **+**. The create dialog lists **This computer** and,
+   under **Remote devices**, the hosts you connected; pick one, choose the source folder, then click
+   **Create workspace**. Local folders use the native system directory picker; remote folders use the
+   read-only SSH browser.
 4. The create flow opens a remote Session, creates a local mirror, and **opens it in the ordinary
    Conversation UI**. The workspace row's **New session** action uses the same remote path.
 5. Type in the usual composer. The remote DSH runs the turn; the local transcript updates live. Tool

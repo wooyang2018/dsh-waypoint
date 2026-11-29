@@ -13,9 +13,11 @@ It has no runtime dependencies and imports no DSH packages, so the same code is 
 plugin (bundled), the installer, the testkit, and the contract tests.
 
 ```ts
+// The agent writes its bearer token into the state file; see docs/protocol.md.
+const token = 'replace-with-the-agent-token'
 const client = new RemoteAgentClient({
   baseUrl: 'http://127.0.0.1:41234',
-  token: await readToken(),
+  token,
   hostId: 'example-host',
 })
 const health = await client.health()
@@ -24,8 +26,10 @@ const workspace = await client.createWorkspace({ path: '/home/me/project' })
 const session = await client.createSession({ workspaceId: workspace.workspaceId })
 await client.promptSession(session.sessionId, { text: 'Summarize this project' })
 const snapshot = await client.snapshotSession(session.sessionId, { limit: 200 })
-for await (const frame of client.followSession(sessionId, snapshot.cursor, signal)) {
-  // ready | event | heartbeat | end
+const controller = new AbortController()
+for await (const frame of client.followSession(session.sessionId, snapshot.cursor, controller.signal)) {
+  if (frame.kind === 'end') break
+  // ready | event | heartbeat
 }
 ```
 

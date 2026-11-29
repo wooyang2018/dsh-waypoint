@@ -172,8 +172,6 @@ that match, and the Release workflow stops after build, typecheck, and test have
 
 `README.md` lists every document. Only `README.md` has a Chinese pair; edit both in the same commit.
 The English page is canonical: when they disagree, English is right and the translation follows.
-Every other document is English only — a translated mechanism page diverges faster than anyone
-maintains it.
 
 The documents an agent reaches for while working in this repository:
 
@@ -202,9 +200,18 @@ where a deletion check exists, it is stated.
 - `packages/local-plugin/src/remote/patch-contract.ts` names `workspaceFiles` methods as string literals, so no reference search connects them to the assignments in `remote/files.ts` or to the Host's own declarations. That duplication is the point: the check compares what the plugin *intends* to replace against what the live service actually exposes, and a method quietly dropped from the installer must still fail it. `ADDED_WORKSPACE_FILE_METHODS` is the separate list for methods this plugin supplies when the Host lacks them.
 - There is deliberately **no** browser-side `workspaceFiles` proxy. The Host's Typert Gateway resolves a Remote method per call (`Reflect.get(receiver, method)` in `prepareInvocation`), so the host-side adapter in `remote/files.ts` already reaches the native tree, the document preview and search. A client proxy cannot observe that resolution; when this repository had one it also handed `readBytes` callers a base64 string instead of the `Uint8Array` the contract promises. `remote/files.ts`'s header states the mechanism.
 - The `.dshwp-dot-connected` / `-connecting` / `-installing` / `-discovering` / `-error` rules in `panel.css` are composed at runtime by `` `dshwp-dot-${host.phase}` ``, so no stylesheet text search finds them. The phase union in `src/hosts/types.ts` is the list to keep in step.
-- The `phase.*` and `detail.*` keys in `client/locale.ts` are read through template literals, so no literal search finds them. Only `detail.*` is covered by a test: the loop over `HOST_DETAILS` in `test/i18n.test.ts`. Nothing checks `phase.*` against the `HostPhase` union in `src/hosts/types.ts`, so a renamed phase silently renders a missing-translation fallback.
+- The `phase.*` and `detail.*` keys in `client/locale.ts` are read through template literals, so no
+  literal search finds them. Both are covered by `test/i18n.test.ts`: it loops `HOST_PHASES` from
+  `src/hosts/types.ts` over `phase.${phase}` and `HOST_DETAILS` from `messages.ts` over
+  `detail.${detail}`, so a renamed phase or detail fails there instead of rendering a
+  missing-translation fallback.
 - The `@deepseek-ai/dsh-*` entries in `packages/local-plugin/package.json` are deliberately listed in both `devDependencies` and optional `peerDependencies`. pnpm installs a peer locally, so the runtime import resolves either way; the peer entry is what the packed plugin declares, and `scripts/release/release-plugin.mjs` drops `devDependencies` from the published manifest while `scripts/build/build-client.mjs` keeps these `external`. `react` and `react-dom` are the exception: they are peer-only there, because the workspace root's `devDependencies` already supply them for the local typecheck and client build. A missing peer is a packaging bug; a missing dev entry may break nothing, since `@deepseek-ai/dsh-tools` resolves from its peer alone — so a green typecheck is not evidence that a dev entry is needed.
-- `@deepseek-ai/dsh-api-terminal-controller` is the one `@deepseek-ai/dsh-*` entry that is **not** optional: `remote/terminal-controller.ts` imports its types and patches the service it provides. It is a required peer, so a profile without it fails loudly instead of leaving the Host with no terminal service.
+- `@deepseek-ai/dsh-api-terminal-controller` and `@deepseek-ai/dsh-user-questions` are the two
+  `@deepseek-ai/dsh-*` entries **not** listed in `peerDependenciesMeta.optional`.
+  `remote/terminal-controller.ts` imports the controller's types and patches the service it provides,
+  so a profile without it must fail loudly instead of leaving the Host with no terminal service.
+  `mirror/service.ts` imports the user-questions types (type-only), so its absence breaks the build
+  rather than the runtime — it is required all the same.
 
 ## Scripts
 
