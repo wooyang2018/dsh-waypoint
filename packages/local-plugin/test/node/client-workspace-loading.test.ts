@@ -298,6 +298,28 @@ describe('workspace rows in the real React panel', () => {
     } finally { await test.dispose() }
   })
 
+  it('states every other workspace condition with a dot too, not a chip', async () => {
+    // Three states, three dots: synced is green, waiting for the first mirror is
+    // amber, removed-here is grey (covered above). A chip on one row and a dot on
+    // the next made the odd one out look like the only thing that had gone wrong.
+    for (const [mirror, dot] of [
+      ['active', 'dshwp-workspace-dot-active'],
+      ['unmirrored', 'dshwp-workspace-dot-unmirrored'],
+    ] as const) {
+      const test = await harness({
+        workspaces: [row({ mirror, localWorkspaceId: mirror === 'unmirrored' ? undefined : 'local-w1' })],
+      })
+      try {
+        await test.toggleRow()
+        await test.succeed()
+        const body = test.rendered()
+        assert.ok(body.includes('dshwp-workspace-state-dot'), `${mirror} uses the dot shape`)
+        assert.ok(body.includes(dot), `${mirror} has its own dot colour`)
+        assert.ok(body.includes('settings.workspaceState'), `${mirror} still names its state for assistive tech`)
+      } finally { await test.dispose() }
+    }
+  })
+
   it('runs the manual sync the button names', async () => {
     const test = await harness({ workspaces: [row()] })
     try {

@@ -535,18 +535,19 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
                   )}
                 </span>
                 <span
-                  className={`dshwp-workspace-state dshwp-workspace-state-${workspace.mirror}`
-                    + (workspace.mirror === 'unmirrored' ? '' : ' dshwp-workspace-state-dot')}
+                  className={`dshwp-workspace-state dshwp-workspace-state-${workspace.mirror} dshwp-workspace-state-dot`}
                   title={stateTitle}
                   aria-label={stateLabel}
                 >
                   {workspace.mirror === 'active' && (
-                    <span className="dshwp-dot dshwp-dot-connected" aria-hidden="true" />
+                    <span className="dshwp-dot dshwp-workspace-dot-active" aria-hidden="true" />
+                  )}
+                  {workspace.mirror === 'unmirrored' && (
+                    <span className="dshwp-dot dshwp-workspace-dot-unmirrored" aria-hidden="true" />
                   )}
                   {workspace.mirror === 'removed' && (
                     <span className="dshwp-dot dshwp-workspace-dot-removed" aria-hidden="true" />
                   )}
-                  {workspace.mirror === 'unmirrored' ? stateLabel : null}
                 </span>
               </div>
               <HostActionMenu

@@ -840,34 +840,14 @@
   color: var(--dshwp-label-secondary);
 }
 
-/* A row the user removed from the sidebar: still registered remotely, but no
-   pass will bring it back until it is restored from the row's menu. It carries the
-   same dot an active row does, in grey: the dimmed path already says the row is not
-   in the sidebar, and a sentence on every such row was noise next to rows that have
-   none. */
+/* A row the user removed from the sidebar: still registered remotely, but no pass
+   will bring it back until it is restored from the row's menu. Its path is dimmed;
+   the grey dot beside it is the same shape the other states use. */
 .dshwp-workspace-removed code { opacity: 0.6; }
 
-.dshwp-workspace-state {
-  font-size: 11px;
-  padding: 1px 6px;
-  border: 1px solid var(--dshwp-border);
-  border-radius: 999px;
-  color: var(--dshwp-label-secondary);
-  white-space: nowrap;
-}
-
-.dshwp-workspace-state-active {
-  color: var(--dshwp-accent);
-  border-color: color-mix(in srgb, var(--dshwp-accent) 40%, transparent);
-}
-
-.dshwp-workspace-state-removed .dshwp-dot {
-  background: var(--dshwp-label-faint);
-}
-
-/* A row in sync needs no badge: the dot carries the state and the words would
-   only repeat on every row. The chip styling is stripped so the dot sits where
-   a chip would. */
+/* Every workspace row states its condition with six pixels, never a word: synced is
+   green, waiting for its first mirror is amber, removed-here is grey. The sentence
+   survives on the dot's accessible name, where a screen reader still needs it. */
 .dshwp-workspace-state-dot {
   display: inline-flex;
   align-items: center;
@@ -875,6 +855,12 @@
   border: 0;
   background: none;
 }
+
+.dshwp-workspace-dot-active { background: var(--dshwp-success); }
+
+.dshwp-workspace-dot-unmirrored { background: var(--dshwp-warning); }
+
+.dshwp-workspace-dot-removed { background: var(--dshwp-label-faint); }
 
 .dshwp-workspace-rename {
   flex: 1;
