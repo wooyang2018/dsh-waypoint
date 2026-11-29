@@ -15,10 +15,20 @@ import { userInfo } from 'node:os'
 import { basename, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { RemoteProtocolError, type RemoteTerminalCreateRequest, type RemoteTerminalFrame, type RemoteTerminalInfo, type RemoteTerminalInput } from '@dsh-waypoint/protocol'
+import { AsyncQueue } from './queue.ts'
 
 const MAX_BUFFERED_BYTES = 512 * 1024
 const MAX_COLS = 240
 const MAX_ROWS = 80
+
+/**
+ * Frames one attachment may buffer before the stream fails.
+ *
+ * The history is bounded by bytes, but a live stream buffers frames; 512 is far
+ * more than a screenful of output and small enough that a caller which stops
+ * reading fails loudly instead of growing the agent's heap.
+ */
+const ATTACH_BUFFER_FRAMES = 512
 
 /**
  * How long teardown waits for a helper to exit after `SIGHUP`.
@@ -69,6 +79,9 @@ export function resolveLoginShell(
 const PTY_HELPER = String.raw`
 import fcntl, json, os, pty, pwd, select, struct, sys, termios
 cwd = sys.argv[1]
+# Node clamps the size to 240x80 before spawning, so these wider bounds are only
+# a backstop for invoking the helper directly; the values passed in are the one
+# authority on the PTY size, and nothing here should be read as a second policy.
 rows = max(1, min(int(sys.argv[2]), 200))
 cols = max(1, min(int(sys.argv[3]), 500))
 try:
@@ -272,38 +285,34 @@ export class RemoteTerminalManager {
   async *attach(id: string, signal: AbortSignal): AsyncGenerator<RemoteTerminalFrame> {
     const record = this.#terminals.get(id)
     if (record === undefined) throw new RemoteProtocolError({ code: 'terminal/unavailable', message: `terminal ${id} is unavailable` })
-    const pending: RemoteTerminalFrame[] = []
-    let wake: (() => void) | undefined
+    // A queue, not an array plus a `wake` slot. The hand-rolled loop checked
+    // `pending.length` and only then stored its waker, so a frame that arrived in
+    // that window was pushed with nobody to wake: the stream then waited for a
+    // wake that had already happened, and a working terminal looked disconnected.
+    const queue = new AsyncQueue<RemoteTerminalFrame>(ATTACH_BUFFER_FRAMES)
     const listener: Listener = frame => {
-      pending.push(frame)
-      wake?.()
-      wake = undefined
+      queue.push(frame)
+      // `#finish` sets `closed` before it notifies listeners, so the frame it
+      // pushes is the last one. Closing here drains that frame and ends the
+      // stream, which is what the old loop's `if (record.closed) return` did.
+      if (record.closed) queue.close()
     }
+    const stop = (): void => { queue.close() }
     record.listeners.add(listener)
+    signal.addEventListener('abort', stop, { once: true })
+    if (signal.aborted) queue.close()
     const history = [...record.history]
     try {
       yield { type: 'snapshot', sequence: record.sequence, screen: '', info: record.info, writable: record.info.state === 'running' }
       for (const frame of history) yield frame
-      while (!signal.aborted) {
-        if (pending.length > 0) {
-          yield pending.shift()!
-          continue
-        }
-        if (record.closed) return
-        await new Promise<void>(resolvePromise => {
-          let settled = false
-          const finish = (): void => {
-            if (settled) return
-            settled = true
-            signal.removeEventListener('abort', finish)
-            resolvePromise()
-          }
-          wake = finish
-          signal.addEventListener('abort', finish, { once: true })
-        })
-      }
+      // A terminal that finished while this call was being set up will not notify
+      // again, so its end must be re-read here.
+      if (record.closed) queue.close()
+      for await (const frame of queue) yield frame
     } finally {
       record.listeners.delete(listener)
+      signal.removeEventListener('abort', stop)
+      queue.close()
     }
   }
 
