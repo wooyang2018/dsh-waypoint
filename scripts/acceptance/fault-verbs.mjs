@@ -58,6 +58,64 @@ function field(output, key) {
   return match?.[1]?.trim() ?? ''
 }
 
+/**
+ * The shell a restart runs on the host.
+ *
+ * Hoisted out of the verb for the same reason `FORWARD_VERBS` keeps its fixture
+ * script at module scope: fifty lines of shell in the middle of an assertion
+ * function hides the four lines that read the answers. The comments inside are
+ * part of the script (they explain SIGKILL and the duplicate-process wait).
+ */
+const RESTART_REMOTE_SCRIPT = [
+    'set +e',
+    'AJ="$HOME/.dsh/waypoint-agent/agent.json"',
+    'OLDPID=$(python3 -c "import json;print(json.load(open(\'$AJ\')).get(\'pid\') or 0)" 2>/dev/null)',
+    'OLDPORT=$(python3 -c "import json;print(json.load(open(\'$AJ\')).get(\'port\') or 0)" 2>/dev/null)',
+    'echo "oldpid=$OLDPID"',
+    'echo "oldport=$OLDPORT"',
+    'ENVF=$(mktemp /tmp/wp-fault-env-XXXXXX)',
+    'tr "\\0" "\\n" < "/proc/$OLDPID/environ" 2>/dev/null | grep -E "^[A-Za-z_][A-Za-z0-9_]*=" > "$ENVF"',
+    // SIGKILL, deliberately. A graceful stop lets the dying process rewrite
+    // `agent.json` on its way out — with `port: null`, because it no longer
+    // holds a listener — and the plugin then spends every reconnect attempt
+    // discovering a state file that describes nothing. That race is real and is
+    // recorded in docs/acceptance.md, but baking it into this scenario would
+    // make a recovery test that fails one run in three for an unrelated reason.
+    'kill -9 "$OLDPID" 2>/dev/null',
+    'sleep 2',
+    'cd "$HOME" || exit 1',
+    'set -a; . "$ENVF"; set +a',
+    'rm -f "$ENVF"',
+    'nohup dsh web --host 127.0.0.1 --port 0 --no-open >> "$HOME/.dsh/waypoint-agent/web.log" 2>&1 &',
+    'NEWPID=$!',
+    'echo "newpid=$NEWPID"',
+    'for i in $(seq 1 60); do',
+    '  CUR=$(python3 -c "import json;print(json.load(open(\'$AJ\')).get(\'pid\') or 0)" 2>/dev/null)',
+    '  [ "$CUR" = "$NEWPID" ] && break',
+    '  sleep 1',
+    'done',
+    'python3 -c "',
+    'import json',
+    'd=json.load(open(\'$AJ\'))',
+    'print(\'finalpid=%s\' % (d.get(\'pid\') or 0))',
+    'print(\'finalport=%s\' % (d.get(\'port\') or 0))',
+    'print(\'version=%s\' % d.get(\'agentVersion\'))',
+    '" 2>/dev/null',
+    // Give another DSH client time to react. A desktop app with
+    // `autoProvision: true` sees the host die and starts its own `dsh web`,
+    // which is the two-processes-one-agent.json condition — observed for real
+    // while this verb was being written. Reporting it is the whole point:
+    // silently continuing would corrupt the state file the next read depends on.
+    'sleep 12',
+    'DUP=0',
+    'for q in $(pgrep -f "dsh web"); do',
+    '  [ "$q" = "$NEWPID" ] && continue',
+    '  QH=$(tr "\\0" "\\n" < "/proc/$q/environ" 2>/dev/null | grep "^DSH_HOME=" | head -1 | cut -d= -f2-)',
+    '  [ "$QH" = "$DSH_HOME" ] && DUP=$((DUP+1))',
+    'done',
+    'echo "duplicates=$DUP"',
+].join('\n')
+
 /** @type {Record<string, (context: VerbContext) => Promise<Record<string, unknown>>>} */
 export const FAULT_VERBS = {
   /**
@@ -111,62 +169,13 @@ export const FAULT_VERBS = {
    * reasons the plugin never caused.
    */
   'fault.restart-remote': async context => {
-    const script = [
-      'set +e',
-      'AJ="$HOME/.dsh/waypoint-agent/agent.json"',
-      'OLDPID=$(python3 -c "import json;print(json.load(open(\'$AJ\')).get(\'pid\') or 0)" 2>/dev/null)',
-      'OLDPORT=$(python3 -c "import json;print(json.load(open(\'$AJ\')).get(\'port\') or 0)" 2>/dev/null)',
-      'echo "oldpid=$OLDPID"',
-      'echo "oldport=$OLDPORT"',
-      'ENVF=$(mktemp /tmp/wp-fault-env-XXXXXX)',
-      'tr "\\0" "\\n" < "/proc/$OLDPID/environ" 2>/dev/null | grep -E "^[A-Za-z_][A-Za-z0-9_]*=" > "$ENVF"',
-      // SIGKILL, deliberately. A graceful stop lets the dying process rewrite
-      // `agent.json` on its way out — with `port: null`, because it no longer
-      // holds a listener — and the plugin then spends every reconnect attempt
-      // discovering a state file that describes nothing. That race is real and is
-      // recorded in docs/acceptance.md, but baking it into this scenario would
-      // make a recovery test that fails one run in three for an unrelated reason.
-      'kill -9 "$OLDPID" 2>/dev/null',
-      'sleep 2',
-      'cd "$HOME" || exit 1',
-      'set -a; . "$ENVF"; set +a',
-      'rm -f "$ENVF"',
-      'nohup dsh web --host 127.0.0.1 --port 0 --no-open >> "$HOME/.dsh/waypoint-agent/web.log" 2>&1 &',
-      'NEWPID=$!',
-      'echo "newpid=$NEWPID"',
-      'for i in $(seq 1 60); do',
-      '  CUR=$(python3 -c "import json;print(json.load(open(\'$AJ\')).get(\'pid\') or 0)" 2>/dev/null)',
-      '  [ "$CUR" = "$NEWPID" ] && break',
-      '  sleep 1',
-      'done',
-      'python3 -c "',
-      'import json',
-      'd=json.load(open(\'$AJ\'))',
-      'print(\'finalpid=%s\' % (d.get(\'pid\') or 0))',
-      'print(\'finalport=%s\' % (d.get(\'port\') or 0))',
-      'print(\'version=%s\' % d.get(\'agentVersion\'))',
-      '" 2>/dev/null',
-      // Give another DSH client time to react. A desktop app with
-      // `autoProvision: true` sees the host die and starts its own `dsh web`,
-      // which is the two-processes-one-agent.json condition — observed for real
-      // while this verb was being written. Reporting it is the whole point:
-      // silently continuing would corrupt the state file the next read depends on.
-      'sleep 12',
-      'DUP=0',
-      'for q in $(pgrep -f "dsh web"); do',
-      '  [ "$q" = "$NEWPID" ] && continue',
-      '  QH=$(tr "\\0" "\\n" < "/proc/$q/environ" 2>/dev/null | grep "^DSH_HOME=" | head -1 | cut -d= -f2-)',
-      '  [ "$QH" = "$DSH_HOME" ] && DUP=$((DUP+1))',
-      'done',
-      'echo "duplicates=$DUP"',
-    ].join('\n')
+    const script = RESTART_REMOTE_SCRIPT
     const output = await sshRun(context.destination, script, { timeoutMs: 180_000 })
     const oldPid = Number(field(output, 'oldpid'))
     const oldPort = Number(field(output, 'oldport'))
     const newPid = Number(field(output, 'finalpid'))
     const newPort = Number(field(output, 'finalport'))
     const restarted = newPid > 0 && newPid !== oldPid
-    const pidChanged = restarted
     const duplicates = Number(field(output, 'duplicates') || '0')
     exact(context.checks, `${context.step}.core.restarted`, 'the remote DSH came back as a new process', restarted, `${String(oldPid)} -> ${String(newPid)}`)
     exact(context.checks, `${context.step}.core.port`, 'the restarted host listens on a port again', newPort > 0, `${String(oldPort)} -> ${String(newPort)}`)
@@ -179,6 +188,19 @@ export const FAULT_VERBS = {
         ? 'one process'
         : `${String(duplicates)} extra process(es): another client is managing this host (close it, or set autoConnect:false for this host, before a fault scenario)`,
     )
-    return { restarted, pidChanged, oldPid, newPid, oldPort, newPort, portChanged: newPort !== oldPort, duplicates, exclusive: duplicates === 0 }
+    // `restarted` is this verb's name for the fact; `pidChanged` is the name the
+    // restart-recovery scenario asserts. They are one value on purpose: renaming
+    // the observation would change a locked scenario expectation for a word.
+    return {
+      restarted,
+      pidChanged: restarted,
+      oldPid,
+      newPid,
+      oldPort,
+      newPort,
+      portChanged: newPort !== oldPort,
+      duplicates,
+      exclusive: duplicates === 0,
+    }
   },
 }
