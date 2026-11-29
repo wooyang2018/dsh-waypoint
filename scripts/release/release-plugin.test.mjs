@@ -26,10 +26,10 @@ describe('release-plugin.mjs', () => {
     // development install passes to stay out of the checkout.
     assert.match(SOURCE, /packOutputDirectory\(process\.argv\.slice\(2\), pluginDir\)/u)
     assert.match(SOURCE, /const outDir = /u)
-    assert.match(SOURCE, /join\(outDir, `dsh-waypoint-\$\{version\}\.tgz`\)/u)
+    assert.match(SOURCE, /const target = join\(outDir, tarballName\(version\)\)/u)
     // The artifact must no longer be written beside the sources.
     assert.equal(
-      /join\(pluginDir, `dsh-waypoint-\$\{version\}/u.test(SOURCE),
+      /join\(pluginDir, tarballName\(/u.test(SOURCE),
       false,
       'the tarball must be written to the output directory, not the package directory',
     )
@@ -51,8 +51,10 @@ describe('release-plugin.mjs', () => {
 
   it('keeps --release behaviour and the stdout contract untouched', () => {
     assert.match(SOURCE, /const release = process\.argv\.includes\('--release'\)/u)
+    // The writer is shared now (`scripts/lib/tarball-path.mjs`), so the check is
+    // that the packer calls it with the target and writes nothing else to stdout.
+    assert.match(SOURCE, /printTarballPath\(target\)/u)
     const writes = [...SOURCE.matchAll(/process\.stdout\.write\(([^\n]*)/gu)].map(match => match[1] ?? '')
-    assert.ok(writes.length > 0, 'the packer must report its result')
     for (const write of writes) {
       assert.match(write, /target/u, `stdout must carry the tarball path alone, saw: ${write}`)
     }
