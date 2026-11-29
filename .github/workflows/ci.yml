@@ -33,13 +33,13 @@ jobs:
         with:
           node-version: 22.19.0
           cache: pnpm
-      # `select_dsh_version.mjs` discovers the DSH packages through `pnpm list`,
+      # `pin-dsh-overrides.mjs` discovers the DSH packages through `pnpm list`,
       # so the committed lockfile is installed first. This also keeps the
       # "--frozen-lockfile installs cleanly" guarantee on every run.
       - name: Install committed lockfile
         run: pnpm install --frozen-lockfile
       - name: Select compatibility target
-        run: node scripts/dev/select_dsh_version.mjs "$DSH_TARGET"
+        run: node scripts/dev/pin-dsh-overrides.mjs "$DSH_TARGET"
       # Not frozen: this step is expected to resolve versions outside the
       # committed lockfile, which stays pinned to the previous target.
       - name: Install target versions

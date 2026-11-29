@@ -199,7 +199,7 @@ means, and the baseline-move traps — lives in
 
 Two things are easy to get wrong and worth stating here:
 
-- `scripts/dev/select_dsh_version.mjs` rewrites `overrides` **only**, and rebuilds that list from the
+- `scripts/dev/pin-dsh-overrides.mjs` rewrites `overrides` **only**, and rebuilds that list from the
   installed tree, so running it can add or drop entries. Bump versions in place when moving the
   committed baseline.
 - `pnpm install --lockfile-only` reports `Already up to date` and leaves old versions in the lockfile.

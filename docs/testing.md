@@ -110,7 +110,7 @@ One job, `verify`, against the current target in the workflow's `DSH_TARGET`:
 
 1. `pnpm install --frozen-lockfile` — the committed lockfile must install cleanly. This is what a fresh
    clone gets.
-2. `node scripts/dev/select_dsh_version.mjs "$DSH_TARGET"` — re-pin every installed DSH package and
+2. `node scripts/dev/pin-dsh-overrides.mjs "$DSH_TARGET"` — re-pin every installed DSH package and
    peer. The script discovers packages through `pnpm list`, so it needs step 1's tree first.
 3. `pnpm install --no-frozen-lockfile` — resolve the re-pinned tree; deliberately outside the lockfile.
 4. Assert the resolved `@deepseek-ai/dsh-session` version equals `DSH_TARGET`, so an override that

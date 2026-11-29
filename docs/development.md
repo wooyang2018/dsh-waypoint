@@ -128,7 +128,7 @@ it covers:
 | Script | What it does |
 |---|---|
 | `install-local.mjs` | Build, pack, and install into a local profile, including the reserved `desktop` one |
-| `select_dsh_version.mjs` | Re-pins every DSH package to one target version (CI) |
+| `pin-dsh-overrides.mjs` | Re-pins every DSH package to one target version (CI) |
 
 `test/` — integration:
 

@@ -66,7 +66,7 @@ console.log(names.join("\n"))
 done
 ```
 
-Two peers are not versioned with DSH. `cordis` is hard-coded to `4.1.0` in `select_dsh_version.mjs`
+Two peers are not versioned with DSH. `cordis` is hard-coded to `4.1.0` in `pin-dsh-overrides.mjs`
 against a `>=4.0.5 <4.2.0` peer — if the line moved it, both change together. `schemastery` is unpinned
 here but the plugin peers on `>=3.18.0 <4.0.0`: read what the new runtime resolves, not the root
 manifest (pin `3.18.5`, lockfile `3.19.0`).
@@ -138,7 +138,7 @@ runtime.
 
 ```sh
 pnpm install --frozen-lockfile          # committed lock must still install
-node scripts/dev/select_dsh_version.mjs <new-version>
+node scripts/dev/pin-dsh-overrides.mjs <new-version>
 pnpm install --no-frozen-lockfile       # resolves outside the lock, as CI does
 ```
 
@@ -178,7 +178,7 @@ Each compatibility failure names what moved:
 
 `pnpm-workspace.yaml` and `pnpm-lock.yaml` carry the baseline. Three traps:
 
-- **Bump the strings in place; do not let the script rebuild the list.** `select_dsh_version.mjs`
+- **Bump the strings in place; do not let the script rebuild the list.** `pin-dsh-overrides.mjs`
   rewrites `overrides` from the *installed tree*, so running it can add or drop entries. Find-and-replace
   keeps membership fixed — confirm the count is unchanged (72 today: 71 `@deepseek-ai/dsh-*` plus
   `cordis`).
