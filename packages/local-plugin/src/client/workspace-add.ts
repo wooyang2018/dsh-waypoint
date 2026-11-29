@@ -99,6 +99,62 @@ export function installWorkspaceAddMenu(ctx: Context, api: HostsApi, t: Translat
   }, 'dsh-waypoint: workspace add dialog')
 }
 
+/**
+ * Create the workspace the dialog's fields describe, then open what it made.
+ *
+ * The only step in the dialog that talks to the host, and it is outside the dialog's
+ * construction on purpose: the create/cancel buttons have to be parked while it runs
+ * — a second click would create a second workspace — and unparked on every failure
+ * path, which is the same for a local folder and a remote directory.
+ *
+ * @param options - the resolved fields plus the controls whose state this owns.
+ * @returns nothing; a failure leaves its message on screen and re-enables the button.
+ */
+async function submitWorkspace(options: {
+  readonly flow: WorkspaceFlowContext
+  readonly destination: Destination
+  readonly path: string
+  readonly title: string
+  readonly create: HTMLButtonElement
+  readonly cancel: HTMLButtonElement
+  readonly error: HTMLElement
+  readonly close: () => void
+}): Promise<void> {
+  const { flow, create, cancel, error } = options
+  const resume = (): void => {
+    create.disabled = false
+    cancel.disabled = false
+    create.textContent = flow.t('dialog.create')
+  }
+  create.disabled = true
+  cancel.disabled = true
+  create.textContent = flow.t('dialog.creating')
+  try {
+    if (options.destination.kind === 'local') {
+      const local = await flow.api.createLocalWorkspace({ path: options.path, title: options.title })
+      options.close()
+      flow.ctx.uiWorkspace.startSession(local.workspaceId as never)
+      return
+    }
+    const host = options.destination.host
+    const workspace = await flow.api.createWorkspace(host.id, { path: options.path, title: options.title })
+    const localId = await waitForLocalWorkspace(flow.api, host.id, workspace.workspaceId)
+    if (localId === undefined) {
+      // The row exists on the host but the mirror has not appeared yet: keep the
+      // dialog open with the sentence that says which of the two happened.
+      error.textContent = flow.t('dialog.selectedFallback')
+      resume()
+      return
+    }
+    const session = await flow.api.startBlankSession(host.id, { localWorkspaceId: localId })
+    options.close()
+    flow.api.openSession(session.localSessionId)
+  } catch (failure) {
+    error.textContent = localizedError(flow.t, failure, flow.t('dialog.createFailed'))
+    resume()
+  }
+}
+
 async function openCreateDialog(flow: WorkspaceFlowContext): Promise<void> {
   closeTransient()
   const overlay = document.createElement('div')
@@ -271,40 +327,16 @@ async function openCreateDialog(flow: WorkspaceFlowContext): Promise<void> {
   create.addEventListener('click', () => {
     const selectedPath = pathInput.value.trim()
     if (selectedPath === '') return
-    const title = nameInput.value.trim() || folderName(selectedPath)
-    create.disabled = true
-    cancel.disabled = true
-    create.textContent = flow.t('dialog.creating')
-    void (async () => {
-      try {
-        if (destination.kind === 'local') {
-          const local = await flow.api.createLocalWorkspace({ path: selectedPath, title })
-          close()
-          flow.ctx.uiWorkspace.startSession(local.workspaceId as never)
-          return
-        }
-        const workspace = await flow.api.createWorkspace(destination.host.id, {
-          path: selectedPath,
-          title,
-        })
-        const localId = await waitForLocalWorkspace(flow.api, destination.host.id, workspace.workspaceId)
-        if (localId === undefined) {
-          error.textContent = flow.t('dialog.selectedFallback')
-          create.disabled = false
-          cancel.disabled = false
-          create.textContent = flow.t('dialog.create')
-          return
-        }
-        const session = await flow.api.startBlankSession(destination.host.id, { localWorkspaceId: localId })
-        close()
-        flow.api.openSession(session.localSessionId)
-      } catch (failure) {
-        error.textContent = localizedError(flow.t, failure, flow.t('dialog.createFailed'))
-        create.disabled = false
-        cancel.disabled = false
-        create.textContent = flow.t('dialog.create')
-      }
-    })()
+    void submitWorkspace({
+      flow,
+      destination,
+      path: selectedPath,
+      title: nameInput.value.trim() || folderName(selectedPath),
+      create,
+      cancel,
+      error,
+      close,
+    })
   })
 
   nameInput.focus()
@@ -598,6 +630,15 @@ function closeTransient(): void {
 }
 
 
+/**
+ * Last segment of a path, for a default workspace name.
+ *
+ * Both separators are accepted here because this dialog's path field takes a local
+ * folder or a remote directory depending on the destination, and the two spell
+ * paths differently. The panel's own `folderName` reads `/` only: it never sees a
+ * local path, and accepting `\` there would split a remote name that legitimately
+ * contains one.
+ */
 function folderName(path: string): string {
   const clean = path.replace(/[\\/]+$/u, '')
   const parts = clean.split(/[\\/]+/u)
