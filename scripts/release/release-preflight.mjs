@@ -25,6 +25,7 @@ import { join } from 'node:path'
 
 import { npmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
+import { changelogBounds } from './release-notes.mjs'
 
 /**
  * One check: a label, and a thunk that returns an error string or null.
@@ -81,26 +82,17 @@ check('AGENT_VERSION matches the agent manifest', () => {
 })
 
 check('the CHANGELOG has a section for this version', () => {
-  const lines = read(join(repoRoot, 'CHANGELOG.md')).split(/\r?\n/u)
-  const escaped = version.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-  // The same pattern `release-notes.mjs` uses; the two must agree or a green
-  // preflight still fails the Release workflow.
-  const heading = new RegExp(`^##\\s+\\[?${escaped}\\]?\\s*$`, 'u')
-  if (lines.some(line => heading.test(line))) return null
+  // One implementation of "where does a version's section start and stop":
+  // `release-notes.mjs`. It is imported, not spawned, so this check and the
+  // release body can never disagree about the heading format.
+  if (changelogBounds(version) !== undefined) return null
   return `no "^## ${version}$" heading; a dated heading like "## ${version} — 2026-01-01" does not match, and the Release workflow will fail`
 })
 
 check('the CHANGELOG section is not empty', () => {
-  const lines = read(join(repoRoot, 'CHANGELOG.md')).split(/\r?\n/u)
-  const escaped = version.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-  const heading = new RegExp(`^##\\s+\\[?${escaped}\\]?\\s*$`, 'u')
-  const start = lines.findIndex(line => heading.test(line))
-  if (start < 0) return 'no section to inspect' // reported by the previous check
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index]
-    if (line?.startsWith('## ')) break
-    if (line !== undefined && line.trim() !== '') return null
-  }
+  const bounds = changelogBounds(version)
+  if (bounds === undefined) return 'no section to inspect' // reported by the previous check
+  if (bounds.body !== '') return null
   return `"## ${version}" is empty; the release body would be blank`
 })
 
