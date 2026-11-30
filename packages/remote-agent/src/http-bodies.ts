@@ -311,6 +311,16 @@ export function inferImageMediaType(data: string): string | undefined {
 
 /**
  * Validate one durable-attachment read request.
+ *
+ * A reference is only useful complete. The host's attachment store compares
+ * `mediaType`, `bytes` and `width`/`height` against the object it reads, so an
+ * image reference missing any of them cannot succeed, and a file reference
+ * without its display name names a path that cannot exist. Answering
+ * `request/invalid` here keeps that a named client bug instead of letting the
+ * store's rejection surface as "the object was pruned" — which is how a client
+ * that rebuilt the reference from a field subset made every mirrored image
+ * look unreadable while every stored object was intact.
+ *
  * @param value - parsed JSON body.
  * @returns kind plus the reference to read.
  */
@@ -325,7 +335,26 @@ export function asAttachmentReadRequest(value: unknown): AttachmentReadRequest {
   if (typeof body.ref !== 'object' || body.ref === null || Array.isArray(body.ref)) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'ref must be an attachment reference object' })
   }
-  return { kind: body.kind, ref: body.ref as Record<string, unknown> }
+  const ref = body.ref as Record<string, unknown>
+  if (body.kind === 'image') {
+    const fields = ['mediaType', 'bytes', 'width', 'height'] as const
+    for (const field of fields) {
+      // `mediaType` is a non-empty string; the rest are integral counts. The
+      // store compares all four, so a wrong type fails exactly like a missing one.
+      const valid = field === 'mediaType'
+        ? typeof ref[field] === 'string' && ref[field] !== ''
+        : typeof ref[field] === 'number' && Number.isInteger(ref[field])
+      if (!valid) {
+        throw new RemoteProtocolError({
+          code: 'request/invalid',
+          message: `image reference is missing ${field}`,
+        })
+      }
+    }
+  } else if (typeof ref.name !== 'string' || ref.name === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'file reference is missing name' })
+  }
+  return { kind: body.kind, ref }
 }
 
 

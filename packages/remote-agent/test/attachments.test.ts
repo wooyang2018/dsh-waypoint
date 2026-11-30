@@ -306,6 +306,46 @@ describe('reading a durable attachment back for reverse synchronization', () => 
     }
   })
 
+  it('refuses an image reference the store would verify as a mismatch', async () => {
+    // The reference travels from a client, and the store compares every display
+    // field against the object. A missing one used to reach the store, be
+    // judged corrupt, and come back as `attachment/not-found` — a client bug
+    // reported as a pruned object, which is how a whole release of mirrored
+    // images stayed blank with no usable trace.
+    const h = host()
+    const service = await agentFor(h)
+    const stop = await serve(service, h.ctx)
+    try {
+      const response = await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+        kind: 'image',
+        ref: { attachmentId: `sha256:${'d'.repeat(64)}`, mediaType: 'image/png', bytes: 3, height: 1 },
+      }, service.token)
+      assert.equal(response.status, 400, 'a partial reference is a client bug, not a missing object')
+      const body = await response.json() as { error?: { code?: string; message?: string } }
+      assert.equal(body.error?.code, 'request/invalid')
+      assert.match(body.error?.message ?? '', /width/u, 'the refusal names the field that is missing')
+    } finally {
+      await stop()
+    }
+  })
+
+  it('refuses a file reference without its display name', async () => {
+    const h = host()
+    const service = await agentFor(h)
+    const stop = await serve(service, h.ctx)
+    try {
+      const response = await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+        kind: 'file',
+        ref: { attachmentId: `sha256:${'e'.repeat(64)}`, bytes: 3 },
+      }, service.token)
+      assert.equal(response.status, 400)
+      const body = await response.json() as { error?: { code?: string } }
+      assert.equal(body.error?.code, 'request/invalid')
+    } finally {
+      await stop()
+    }
+  })
+
   it('answers attachment/not-found when the store has lost the object', async () => {
     const h = host()
     // A store that reports the object as gone is the ordinary prune outcome.
