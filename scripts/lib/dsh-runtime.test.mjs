@@ -39,7 +39,14 @@ function fakeBinary(name) {
 describe('app root', () => {
   it('prefers DSH_APP_ROOT and falls back to the platform default', () => {
     assert.equal(appRoot({ DSH_APP_ROOT: '/opt/harness' }), '/opt/harness')
-    assert.notEqual(appRoot({}), '')
+    // Linux has no packaged application to point at, so the resolver answers '' — the
+    // documented "no app on this platform" value, which every caller already treats as
+    // absent (`asarModulesRoots` returns [] for it). Asserting a non-empty default here
+    // asserted a Windows path from a Windows machine and failed every Linux runner.
+    const fallback = process.platform === 'win32'
+      ? 'D:\\deepseek-harness'
+      : process.platform === 'darwin' ? '/Applications/DeepSeek Harness.app' : ''
+    assert.equal(appRoot({}), fallback)
   })
 
   it('derives the asar entry and the launcher from the executable', () => {
