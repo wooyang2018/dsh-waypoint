@@ -302,8 +302,17 @@ export class RemoteTerminalManager {
     signal.addEventListener('abort', stop, { once: true })
     if (signal.aborted) queue.close()
     const history = [...record.history]
+    // The snapshot must name the sequence the replayed history continues from,
+    // not the terminal's newest one. DSH's client resets the screen on the
+    // snapshot and then requires every output frame to be the previous sequence
+    // plus one; a snapshot carrying `record.sequence` while the history behind
+    // it starts at an older chunk broke that rule, so reattaching a terminal
+    // that had produced output failed with "the terminal screen could not be
+    // received". An empty history (or one holding only the final state) leaves
+    // the terminal's current sequence as the baseline.
+    const baseline = snapshotBaseline(history, record.sequence)
     try {
-      yield { type: 'snapshot', sequence: record.sequence, screen: '', info: record.info, writable: record.info.state === 'running' }
+      yield { type: 'snapshot', sequence: baseline, screen: '', info: record.info, writable: record.info.state === 'running' }
       for (const frame of history) yield frame
       // A terminal that finished while this call was being set up will not notify
       // again, so its end must be re-read here.
@@ -386,4 +395,22 @@ export class RemoteTerminalManager {
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, Math.trunc(value)))
+}
+
+/**
+ * The sequence a replayed attachment snapshot must announce.
+ *
+ * A snapshot is the client's reset point, and output frames after it are
+ * accepted only as `sequence + 1`. History is bounded, so it may start at any
+ * chunk rather than at one; the baseline therefore sits one below the oldest
+ * replayed output. A terminal whose history holds no output is still at its
+ * current sequence.
+ *
+ * @param history - frames copied for this attachment.
+ * @param sequence - the terminal's newest output sequence.
+ * @returns the sequence the replayed output continues from.
+ */
+export function snapshotBaseline(history: readonly RemoteTerminalFrame[], sequence: number): number {
+  const firstOutput = history.find(frame => frame.type === 'output')
+  return firstOutput === undefined ? sequence : firstOutput.sequence - 1
 }

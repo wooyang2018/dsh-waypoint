@@ -1270,6 +1270,15 @@ installing and sessions still work and only **New terminal** fails.
 `retain` deliberately returns a stream that stays open: rc.2's `TerminalWindowHold` treats a finished hold
 stream as "terminal unavailable".
 
+A reattaching browser is reset by the attachment snapshot and then validates every replayed output
+frame against its `sequence`. The remote PTY has no local screen serializer, so the agent replays its
+bounded output history and the snapshot names the sequence immediately before the oldest replayed
+chunk. Announcing the newest sequence while replaying older ones looked correct on the wire but made
+the browser refuse the stream with `invalidOutput` — the `终端画面传输异常，请重新连接。` message — on
+every reattach after the terminal had produced output. `snapshotBaseline` in
+`packages/remote-agent/src/terminal.ts` is the rule, and its unit test covers a history trimmed at the
+byte cap as well as an empty one.
+
 #### Delegating to a stock method: forward `this`, never `.bind`
 
 The Gateway does not call a patched method on the instance the installer held. `prepareInvocation`

@@ -108,6 +108,13 @@
   as missing. The mirror tests now use a fake store that verifies references the way the shipped one
   does, which is what let this ship unnoticed.
 
+- **A mirrored terminal reattaches to its screen instead of reporting a transfer error.** The remote
+  agent's attachment snapshot announced the newest output sequence while replaying older history behind
+  it. DSH's client resets the screen from the snapshot and then requires every replayed chunk to be the
+  previous sequence plus one, so switching away and back failed with `终端画面传输异常，请重新连接。` for
+  any terminal that had produced output. The snapshot now names the sequence immediately before the
+  oldest replayed chunk, and a test pins the baseline for a history trimmed at the byte cap.
+
 - **A failure the panel can name now says what failed.** The browser kept its own subset of the host's
   error codes, so `port/invalid`, `port/forward-failed` and `mirror/unsupported` rendered as "operation
   failed" even though the host could localize them. Both sides now read one table, and two errors that
