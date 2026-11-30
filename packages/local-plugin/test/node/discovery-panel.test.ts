@@ -828,6 +828,54 @@ describe('SSH config discovery in the Settings panel', () => {
     assert.deepEqual(removed, ['host-menu'])
   })
 
+  it('keeps every entry of the host menu inside the menu', async () => {
+    // The list is asserted rather than discovered: an entry added later must be
+    // driven by this case, not slip past the one entry the case happened to know
+    // about. `dshUpdate: null` on the fixture leaves the three entries below.
+    const labels = ['settings.installNode', 'settings.reprovision', 'settings.remove']
+    for (const label of labels) {
+      const { renderer } = await render({
+        state: async () => ({ hosts: [menuHost()], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
+        installNode: async () => {},
+        provision: async () => {},
+        removeHost: async () => {},
+      })
+      await settle(renderer, text => text.includes('dshwp-host-row'))
+      await expand(renderer)
+      const trigger = renderer.root.findAllByType('button')
+        .find(entry => entry.props['aria-haspopup'] === 'menu')
+      await act(async () => { trigger!.props.onClick({ stopPropagation() {}, preventDefault() {} }) })
+
+      const offered = renderer.root.findAll(node => node.props.role === 'menuitem')
+        .map(node => node.children.map(child => String(child)).join(''))
+      assert.deepEqual(offered, labels, 'the menu offers exactly the entries this case drives')
+
+      await bubble(buttonByText(renderer, label)!, 'onClick')
+      assert.ok(JSON.stringify(renderer.toJSON()).includes('dshwp-host-detail'),
+        `picking "${label}" must not fold the card the menu was opened over`)
+    }
+  })
+
+  it('starts the Node.js install without opening the card', async () => {
+    const installed: string[] = []
+    const { renderer } = await render({
+      state: async () => ({ hosts: [menuHost()], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
+      installNode: async (hostId: string) => { installed.push(hostId) },
+    })
+    await settle(renderer, text => text.includes('dshwp-host-row'))
+
+    const trigger = renderer.root.findAllByType('button')
+      .find(entry => entry.props['aria-haspopup'] === 'menu')
+    await act(async () => { trigger!.props.onClick({ stopPropagation() {}, preventDefault() {} }) })
+    await bubble(buttonByText(renderer, 'settings.installNode')!, 'onClick')
+
+    assert.deepEqual(installed, ['host-menu'], 'the run is still started from the menu')
+    // The run reports itself on the card, and a card the user did not open stays
+    // shut: an action reached through the menu must not rearrange the page.
+    assert.equal(JSON.stringify(renderer.toJSON()).includes('dshwp-host-detail'), false,
+      'the entry must not expand the host it belongs to')
+  })
+
   it('leaves a key press aimed at the menu to the menu', async () => {
     const { renderer } = await render({
       state: async () => ({ hosts: [menuHost()], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),

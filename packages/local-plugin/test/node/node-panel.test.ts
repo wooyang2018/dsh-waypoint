@@ -14,10 +14,12 @@ import { loadClientBundle } from '../support/client-bundle-fixture.ts'
  * entry that installed on a host which already satisfies the minimum, or a
  * failure that said nothing, would be the whole feature failing quietly.
  *
- * The action is one click with no panel — the outcome is a line on the expanded
- * card, read from the host state the page already polls. That is why these
- * cases model the host's answer as `HostView.node` rather than as a returned
- * value: the run outlives the request.
+ * The action is one click with no panel — the outcome is a line on the card,
+ * read from the host state the page already polls. That is why these cases model
+ * the host's answer as `HostView.node` rather than as a returned value: the run
+ * outlives the request. The entry does not open that card: a folded host stays
+ * folded, so every case here opens the card the way a reader would, rather than
+ * relying on the action to do it.
  */
 
 /** Minimal browser surface the panel touches while rendering. */
@@ -160,6 +162,27 @@ async function clickMenuEntry(renderer: ReactTestRenderer, label: string): Promi
   await act(async () => { entry!.props.onClick() })
 }
 
+/**
+ * Let the panel's queued callbacks land.
+ *
+ * A menu entry fires and forgets, so the state refresh behind it runs after the
+ * click handler returns: one `act` tick is not enough to see its result.
+ */
+async function drain(ticks = 4): Promise<void> {
+  for (let index = 0; index < ticks; index += 1) {
+    await act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+  }
+}
+
+/** Open the host card, which is where a run reports itself. */
+async function expand(renderer: ReactTestRenderer): Promise<void> {
+  const row = renderer.root.findAll(node =>
+    node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+  assert.ok(row, 'the host row must exist')
+  await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
+  await settle(renderer, text => text.includes('dshwp-host-detail'))
+}
+
 function textOf(renderer: ReactTestRenderer): string {
   return JSON.stringify(renderer.toJSON() ?? '')
 }
@@ -191,13 +214,16 @@ describe('remote Node.js action', () => {
     )
     await openMenu(renderer)
     await clickMenuEntry(renderer, 'settings.installNode')
-    await settle(renderer, text => text.includes('node.satisfied'))
+    await drain()
 
     assert.equal(installed, 1, 'the action reaches the host once per click')
-    const text = textOf(renderer)
-    assert.ok(text.includes('node.satisfied'))
-    // The card opened itself, so the sentence is visible without a second click.
-    assert.ok(text.includes('dshwp-host-detail'), 'the action must expand the card it reports on')
+    // The run is started, not shown: a folded card stays folded, so the page does
+    // not rearrange itself under a click that came from the menu above it.
+    assert.equal(textOf(renderer).includes('dshwp-host-detail'), false,
+      'the action must not expand the card it reports on')
+    await expand(renderer)
+    assert.ok(textOf(renderer).includes('node.satisfied'),
+      'the report is on the card for the next time it is opened')
   })
 
   it('reports a completed install as a status line on the card', async () => {
@@ -206,7 +232,8 @@ describe('remote Node.js action', () => {
     ])
     await openMenu(renderer)
     await clickMenuEntry(renderer, 'settings.installNode')
-    await settle(renderer, text => text.includes('node.installed'))
+    await drain()
+    await expand(renderer)
 
     const text = textOf(renderer)
     assert.ok(text.includes('node.installed'))
@@ -235,7 +262,8 @@ describe('remote Node.js action', () => {
     ])
     await openMenu(renderer)
     await clickMenuEntry(renderer, 'settings.installNode')
-    await settle(renderer, text => text.includes('error.nodeInstallFailed'))
+    await drain()
+    await expand(renderer)
 
     const text = textOf(renderer)
     // Only the localized sentence shows: raw host text is for the logs.
@@ -251,7 +279,8 @@ describe('remote Node.js action', () => {
     ])
     await openMenu(renderer)
     await clickMenuEntry(renderer, 'settings.installNode')
-    await settle(renderer, text => text.includes('error.nodeUnsupported'))
+    await drain()
+    await expand(renderer)
     assert.ok(textOf(renderer).includes('error.nodeUnsupported'))
   })
 })

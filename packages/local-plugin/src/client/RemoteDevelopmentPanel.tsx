@@ -295,13 +295,10 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
         id: 'node',
         label: t('settings.installNode'),
         disabled: busyNow || host.phase === 'installing' || isNodeRunning(host.node),
-        run: () => {
-          // The outcome is a line on the card, so open it: the action returns as
-          // soon as the run is queued, and a collapsed card would report
-          // nothing at all until the user happened to look.
-          setExpandedHost(host.id)
-          void run(`node:${host.id}`, async () => { await api.installNode(host.id) })
-        },
+        // It reports on the card like every other action here. A folded card stays
+        // folded: an entry picked from the menu must not expand the host it was
+        // opened from, or the page rearranges itself under the click.
+        run: () => { void run(`node:${host.id}`, async () => { await api.installNode(host.id) }) },
       },
       {
         id: 'provision',

@@ -143,6 +143,8 @@ function hostSummaryFacts(t: Translate, host: HostView): readonly string[] {
  *
  * The action has no panel: the menu entry starts it and this line reports it,
  * which is how "Reinstall remote agent" and "Restart remote DSH" already work.
+ * The card is not opened to show it — a folded host stays folded, and the line
+ * waits for the next time the reader opens that card.
  * The run itself probes first and installs only what is missing, so the honest
  * success state is "nothing was changed" as often as it is "installed".
  */
