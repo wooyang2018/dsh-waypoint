@@ -5,6 +5,10 @@
  * optional workspace name, and the source folder browser. It is intentionally
  * not a separate local/remote menu.
  *
+ * Only a connected host can be a destination, so the location list ends with a
+ * way out to the Settings page that connects one — see `settings-link.ts` for
+ * why that is a DOM bridge rather than a slot.
+ *
  * @module dsh-waypoint/client/workspace-add
  */
 
@@ -13,6 +17,8 @@ import type { HostView } from '../hosts/types.ts'
 import type { HostsApi } from './api.ts'
 import type { Translate } from './locale.ts'
 import { localizedError } from './errors.ts'
+import { openSettingsSection, readSettingsJumpLabels } from './settings-link.ts'
+import { showToast } from './toast.ts'
 
 const ADD_LABELS = new Set(['Add workspace', '添加工作区'])
 const NATIVE_CLICK_FLAG = 'dshrNativeClick'
@@ -60,6 +66,19 @@ async function pickLocalDirectory(ctx: Context): Promise<string | null> {
   const result = await remote.directoryPicker.pick()
   if (!result.ok) throw new Error(result.error.message)
   return result.value
+}
+
+/**
+ * Read one key of another plugin's locale namespace.
+ *
+ * The jump to Settings is addressed by DSH's own labels, so this dialog has to
+ * read namespaces it does not own. What a miss looks like — the service answers
+ * with the key itself — is `settings-link.ts`'s business; this only binds.
+ */
+function dshCopy(ctx: Context, namespace: string, key: string): string | undefined {
+  const locale = (ctx as unknown as { locale?: { bind?: (ns: string) => (text: string) => string } }).locale
+  if (typeof locale?.bind !== 'function') return undefined
+  return locale.bind(namespace)(key)
 }
 
 interface DirectoryListing {
@@ -283,12 +302,32 @@ async function openCreateDialog(flow: WorkspaceFlowContext): Promise<void> {
   cancel.addEventListener('click', close)
   closeButton.addEventListener('click', close)
 
+  /**
+   * Leave for DSH's Settings page, where a remote host is connected.
+   *
+   * The location list can only offer hosts that are already connected, so this
+   * entry is the whole answer to "why does this list only show 本机": there is
+   * nowhere else in this dialog to say it, and a sentence the user has to act on
+   * elsewhere is worth a button that takes them there.
+   */
+  const jumpToSettings = async (): Promise<void> => {
+    const labels = readSettingsJumpLabels((namespace, key) => dshCopy(flow.ctx, namespace, key))
+    if (await openSettingsSection(flow.t('settings.title'), labels)) return
+    // The labels did not resolve or the panel did not open: say the manual path
+    // rather than leaving the click with no visible effect.
+    showToast(flow.t('dialog.settingsUnavailable'))
+  }
+
   locationButton.addEventListener('click', () => {
     openDestinationMenu(locationButton, hosts, destination, flow.t, next => {
       destination = next
       // A path from one host means nothing on another.
       pathInput.value = ''
       update()
+    }, () => {
+      // The panel opens behind this dialog, so the dialog closes first.
+      close()
+      void jumpToSettings()
     })
   })
   pathInput.addEventListener('input', update)
@@ -348,6 +387,7 @@ function openDestinationMenu(
   current: Destination,
   t: Translate,
   onPick: (destination: Destination) => void,
+  onOpenSettings: () => void,
 ): void {
   closeMenu?.()
   const menu = document.createElement('div')
@@ -378,6 +418,27 @@ function openDestinationMenu(
     menu.append(section)
     for (const host of hosts) add(host.label, { kind: 'remote', host })
   }
+  // The way out. Only connected hosts can be destinations, and connecting one is
+  // Settings' job, so this row exists whether or not the list above has entries:
+  // with none it is the reason, with some it is where a new host comes from.
+  const divider = document.createElement('div')
+  divider.className = `${DIALOG_CLASS}-destination-divider`
+  menu.append(divider)
+  const settings = document.createElement('button')
+  settings.type = 'button'
+  settings.className = `${DIALOG_CLASS}-destination-item ${DIALOG_CLASS}-destination-link`
+  const settingsText = document.createElement('span')
+  settingsText.textContent = t(hosts.length === 0 ? 'dialog.connectRemote' : 'dialog.manageRemote')
+  const settingsGlyph = document.createElement('span')
+  settingsGlyph.className = `${DIALOG_CLASS}-destination-check`
+  settingsGlyph.textContent = '↗'
+  settingsGlyph.setAttribute('aria-hidden', 'true')
+  settings.append(settingsText, settingsGlyph)
+  settings.addEventListener('click', () => {
+    close()
+    onOpenSettings()
+  })
+  menu.append(settings)
   document.body.append(menu)
   const rect = anchor.getBoundingClientRect()
   menu.style.left = `${Math.min(rect.left, window.innerWidth - 260)}px`
@@ -749,6 +810,10 @@ function ensureStyles(): void {
       font-size: 11px; line-height: 16px;
     }
     .${DIALOG_CLASS}-destination-check { color: var(--dsw-alias-label-secondary); }
+    .${DIALOG_CLASS}-destination-divider {
+      height: 1px; margin: 4px 6px; background: var(--dsw-alias-border-l2);
+    }
+    .${DIALOG_CLASS}-destination-link { color: var(--dsw-alias-label-secondary); }
     .${DIALOG_CLASS}-browser-overlay {
       position: fixed; inset: 0; z-index: 100002; display: grid; place-items: center;
       padding: 24px; background: var(--dsw-alias-bg-mask-3);
