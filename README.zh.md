@@ -10,7 +10,7 @@
 
 添加一次 SSH 主机后，插件会自动准备远端 DSH 运行时，把远端工作区和 Session 镜像到本地侧边栏，并在**普通 Conversation UI** 中打开远端 Session。转录、输入框、工具卡片、停止按钮和 Session 列表都与本地 Session 一致。
 
-![Settings → 远程开发 的主机列表，显示一台已连接的主机与其模型来源](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/settings-hosts.png)
+![在普通 Conversation UI 里打开的镜像远端 Session，右侧是运行在 /tmp/waypoint-demo 的远端终端](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/session-terminal.png)
 
 ```text
 本地 DSH                                        远端主机

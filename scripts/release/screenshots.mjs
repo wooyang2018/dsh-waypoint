@@ -1,5 +1,5 @@
 /**
- * Capture the plugin's Settings page for the plugin market.
+ * Capture the plugin-market screenshots.
  *
  * This runs against a **real** SSH host, through the same driver an acceptance
  * scenario uses: a throwaway `DSH_HOME`, the freshly packed plugin, and a
@@ -7,20 +7,44 @@
  * reconfigured (`autoProvision: false`, `copyModelKey: false`), and the operator's
  * own profile is never touched.
  *
+ * Three states are captured:
+ *
+ * 1. Settings → Remote development, the section the plugin registers;
+ * 2. the add-workspace dialog with the remote destination list open;
+ * 3. a mirrored remote Session opened in the normal Conversation UI, with its
+ *    remote terminal in the right sidebar.
+ *
+ * The third one creates a demo workspace at `/tmp/waypoint-demo` and one remote
+ * Session on the target, and sends one short prompt so the Conversation UI has a
+ * real turn to show. The target's own model and credentials pay for that call,
+ * so the host must have a working remote model; the run does not copy this
+ * machine's key. Real workspaces on the target are hidden from the throwaway
+ * profile with the test-only visibility manifest, so the sidebar in the image
+ * holds only the demo.
+ *
+ * By default nothing on the remote is installed or reconfigured. Pass
+ * `--provision` to let the plugin replace the remote agent with the build under
+ * test (the same authorization the acceptance harness has) when that agent is
+ * older than the terminal contract this checkout patches; that restarts the
+ * remote `dsh web` once and is only appropriate on a host you may change.
+ *
  * It used to run against a fake agent and a fake `ssh`. That produced a picture
  * of a host that could not exist, and it went stale the moment the agent's
  * contract moved; a real connection cannot describe a state the product cannot
  * reach.
  *
- * Usage: node scripts/release/screenshots.mjs --target <ssh-alias>
+ * Usage: node scripts/release/screenshots.mjs --target <ssh-alias> [--provision]
  * Requires: a reachable host whose remote agent is already installed and live,
- * plus Chrome or Edge. It is a release asset, not a test: a Chromium hiccup must
- * not fail a suite, so this script is not part of any of them.
+ * a working remote model, plus Chrome or Edge. The alias itself appears in the
+ * images, so point it at a destination that is safe to publish.
+ *
+ * It is a release asset, not a test: a Chromium hiccup must not fail a suite, so
+ * this script is not part of any of them.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { assertDiscoveryConfig, startHost } from '../acceptance/drivers/host.mjs'
+import { assertDiscoveryConfig, hostApi, sshFacts, startHost } from '../acceptance/drivers/host.mjs'
 import { readAgentState, sshRun } from '../acceptance/env.mjs'
 import { redact } from '../acceptance/redact.mjs'
 import { repoRoot } from '../lib/paths.mjs'
@@ -33,6 +57,25 @@ const SETTINGS_LABEL = /Remote development|远程开发/
 
 /** The host row's connected state. The collapsed row shows this as a dot only. */
 const CONNECTED_DOT = '.dshwp-dot-connected'
+
+/** The demo workspace behind the mirrored-Session capture. */
+const DEMO_PATH = '/tmp/waypoint-demo'
+
+/**
+ * The one prompt the capture sends; it is visible in the published image.
+ *
+ * It must not ask for a tool call: the target's approval policy may require a
+ * human answer for one, and the screenshot run has nobody to click it. The
+ * answer still names the demo path, which ties the conversation to the remote
+ * workspace the terminal shows.
+ */
+const DEMO_PROMPT = '这个会话的工作目录在哪里？不用调用工具，直接回答。'
+
+/** Base name of the third capture, before the `-dark` suffix. */
+const SESSION_SHOT = 'session-terminal'
+
+/** How long a remote turn may take before the capture gives up. */
+const TURN_TIMEOUT_MS = 180_000
 
 /**
  * @param {import('@playwright/test').Page} page
@@ -120,6 +163,214 @@ async function agentIdentity(target) {
 }
 
 /**
+ * Refuse to publish a frame that carries the operator's own host details.
+ *
+ * The discovered row's destination is masked before the Settings frame, but the
+ * terminal opens a real shell, and a login prompt carries `user@host` before
+ * anything is typed. The terminal is re-prompted and cleared before the capture,
+ * and this check is the backstop: it runs against the page text that the image
+ * will be drawn from, so a regression in either masking step cannot silently
+ * publish a real hostname.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {import('../acceptance/drivers/host.mjs').SshFacts} facts
+ * @returns {Promise<void>}
+ */
+async function assertNoOperatorDetails(page, facts) {
+  const text = await page.locator('body').innerText().catch(() => '')
+  const leaked = []
+  if (facts.hostname !== '' && text.includes(facts.hostname)) leaked.push('the remote hostname')
+  if (facts.user !== '' && text.includes(`${facts.user}@`)) leaked.push('the remote user')
+  if (leaked.length === 0) return
+  throw new Error(
+    `screenshots: refusing to publish an image containing ${leaked.join(' and ')} `
+    + `(target ${facts.user}@${facts.hostname}). The terminal sanitizing step should have cleared it.\n`
+    + `--- page text ---\n${redact(text).slice(-1500)}`,
+  )
+}
+
+/**
+ * Mask the discovered host's real destination before the Settings frame.
+ *
+ * The discovery row renders `user@host:port` from `ssh -G`. That is the
+ * operator's machine, and the published image already shows the alias — enough
+ * to explain the feature without naming the account or address. The mask is
+ * applied to the DOM the screenshot is taken from, so the privacy assertion
+ * below reads the same text a reader would.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<void>}
+ */
+async function maskDiscoveredEndpoints(page) {
+  await page.locator('.dshwp-discovered-endpoint').evaluateAll(elements => {
+    for (const element of elements) element.textContent = '••••••••'
+  })
+}
+
+/**
+ * Poll the page's rendered text until it contains `text`.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {string} text
+ * @param {number} timeoutMs
+ * @returns {Promise<void>}
+ */
+async function waitForText(page, text, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  /** @type {string} */
+  let last = ''
+  while (Date.now() < deadline) {
+    last = await page.locator('body').innerText().catch(() => '')
+    if (last.includes(text)) return
+    await page.waitForTimeout(500)
+  }
+  throw new Error(
+    `screenshots: never saw ${JSON.stringify(text)} within ${String(timeoutMs)}ms.\n`
+    + `--- page text ---\n${redact(last).slice(-1500)}`,
+  )
+}
+
+/**
+ * Hide every workspace the target already has from the throwaway profile.
+ *
+ * `workspace.create` reconciles the whole host catalog, so without this the
+ * sidebar in the published image would list the operator's real projects. The
+ * manifest is the harness's own test-only mechanism for exactly this, and it
+ * lives inside the temporary `DSH_HOME` that `startHost` deletes afterwards.
+ *
+ * @param {import('../acceptance/drivers/host.mjs').HostApi} api
+ * @param {string} home Temporary DSH home.
+ * @returns {Promise<number>} How many workspaces were hidden.
+ */
+async function hideRemoteWorkspaces(api, home) {
+  const rows = await api.workspaces()
+  const hidden = rows
+    .map(row => String(row.path ?? ''))
+    .filter(path => path !== '' && path !== DEMO_PATH && !DEMO_PATH.startsWith(`${path.replace(/\/+$/u, '')}/`))
+  mkdirSync(join(home, 'waypoint'), { recursive: true })
+  writeFileSync(
+    join(home, 'waypoint', 'test-visibility.json'),
+    `${JSON.stringify({ hiddenPaths: hidden, hiddenWorkspaceIds: [] }, null, 2)}\n`,
+  )
+  return hidden.length
+}
+
+/**
+ * Wait until the remote Session's own log has finished the turn the prompt began.
+ *
+ * `assistant/message` alone is not enough: a tool-using turn emits several, and
+ * the last one may still be streaming. `turn/end` is the commit point.
+ *
+ * @param {import('../acceptance/drivers/host.mjs').HostApi} api
+ * @param {string} sessionId Remote Session id.
+ * @returns {Promise<void>}
+ */
+async function waitForTurnEnd(api, sessionId) {
+  const deadline = Date.now() + TURN_TIMEOUT_MS
+  /** @type {string[]} */
+  let seen = []
+  while (Date.now() < deadline) {
+    const snapshot = await api.snapshot(sessionId, 200)
+    const events = Array.isArray(snapshot.events) ? snapshot.events : []
+    seen = [...new Set(events.map(event => (event !== null && typeof event === 'object' ? String(event.type ?? '') : '')))]
+    if (seen.includes('assistant/message') && seen.includes('turn/end')) return
+    await new Promise(done => setTimeout(done, 750))
+  }
+  throw new Error(
+    `screenshots: the remote turn did not finish within ${String(TURN_TIMEOUT_MS)}ms `
+    + `(saw ${seen.join(', ') || 'no events'}). `
+    + (seen.includes('approval/asked')
+      ? 'The target asked for an approval; this capture has nobody to answer it, so the demo prompt must not call a tool. '
+      : '')
+    + 'The target needs a working remote model; point --target at a host whose own credentials can answer a prompt.',
+  )
+}
+
+/**
+ * Bring the remote terminal to a live prompt.
+ *
+ * The first attach can race the remote PTY and land on the panel's own
+ * "terminal stream error, reconnect" state; the acceptance terminal scenario
+ * answers it by clicking Reconnect, and this does the same. Waiting for a
+ * non-empty `.xterm` is what separates "the panel mounted" from "a shell is
+ * actually streaming" — the page text alone is not enough, because the chat
+ * already contains the demo path.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<void>}
+ */
+async function ensureTerminal(page) {
+  const deadline = Date.now() + 120_000
+  while (Date.now() < deadline) {
+    const reconnect = page.getByRole('button', { name: /重新连接|Reconnect/u }).first()
+    if (await reconnect.isVisible().catch(() => false)) {
+      await reconnect.click({ timeout: 5_000 }).catch(() => {})
+      await page.waitForTimeout(800)
+      continue
+    }
+    const terminal = page.locator('.xterm').first()
+    if (await terminal.isVisible().catch(() => false)) {
+      const text = await terminal.innerText().catch(() => '')
+      if (text.trim() !== '') return
+    }
+    await page.waitForTimeout(500)
+  }
+  const text = await page.locator('body').innerText().catch(() => '')
+  throw new Error(
+    'screenshots: the remote terminal never started streaming a prompt.\n'
+    + `--- page text ---\n${redact(text).slice(-2000)}`,
+  )
+}
+
+/**
+ * Wait until the terminal itself — not the rest of the page — contains `text`.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {string} text
+ * @param {number} timeoutMs
+ * @returns {Promise<void>}
+ */
+async function waitForTerminalText(page, text, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  /** @type {string} */
+  let last = ''
+  while (Date.now() < deadline) {
+    last = await page.locator('.xterm').first().innerText().catch(() => '')
+    if (last.includes(text)) return
+    await page.waitForTimeout(500)
+  }
+  throw new Error(
+    `screenshots: the terminal never showed ${JSON.stringify(text)}.\n`
+    + `--- terminal text ---\n${redact(last).slice(-1200)}`,
+  )
+}
+
+/**
+ * Give the terminal a neutral prompt that does not name the remote machine.
+ *
+ * The PTY opens with the account's real `PS1` (`user@host:...`), which must not
+ * reach a published image. Setting `PS1` and clearing the screen — including the
+ * scrollback, hence the `3J` — leaves only the demo path on screen.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<void>}
+ */
+async function sanitizeTerminal(page) {
+  const terminal = page.locator('.xterm').first()
+  await terminal.click({ timeout: 10_000 }).catch(async () => {
+    await page.locator('.xterm-helper-textarea').first().focus()
+  })
+  await page.waitForTimeout(400)
+  await page.keyboard.type("PS1='$ '; printf '\\033[H\\033[2J\\033[3J'")
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(800)
+  await page.keyboard.type('pwd')
+  await page.keyboard.press('Enter')
+  await waitForTerminalText(page, DEMO_PATH, 30_000)
+  await page.waitForTimeout(500)
+}
+
+/**
  * @param {string[]} argv
  * @returns {string}
  */
@@ -128,13 +379,15 @@ function parseTarget(argv) {
   const fromFlag = index >= 0 ? argv[index + 1] : undefined
   const target = fromFlag ?? process.env.WP_SCREENSHOT_TARGET ?? ''
   if (target === '' || target.startsWith('--')) {
-    process.stderr.write('screenshots: --target <ssh-alias> is required (a reachable host with a live remote agent)\n')
+    process.stderr.write('screenshots: --target <ssh-alias> is required (a reachable host with a live remote agent and a working remote model)\n')
     process.exit(2)
   }
   return target
 }
 
 const target = parseTarget(process.argv.slice(2))
+const provision = process.argv.includes('--provision')
+const ssh = sshFacts(target)
 
 // Pack the build under test, and read the path the packer prints — the contract
 // every caller shares through `scripts/lib/tarball-path.mjs`.
@@ -154,9 +407,11 @@ mkdirSync(OUT, { recursive: true })
 const host = await startHost({
   target,
   pluginSpec: resolve(tarball),
-  // A screenshot needs the panel and nothing else: no mirrored workspace rows
-  // accumulating in a throwaway profile.
-  pluginConfig: { mirrorSessions: false },
+  // A screenshot needs the panel and the demo, not the target's whole catalog
+  // accumulating in a throwaway profile; explicit creates still mirror.
+  // `--provision` is the only switch that may change the remote: it lets the
+  // plugin replace an agent older than the terminal contract this build patches.
+  pluginConfig: { mirrorSessions: false, ...provision ? { autoProvision: true } : {} },
 })
 try {
   const { page } = host
@@ -173,6 +428,10 @@ try {
       + `--- connect log ---\n${redact(await sshRun(target, 'tail -20 "$HOME/.dsh/waypoint-agent/web.log" 2>/dev/null'))}`,
     )
   })
+  // After the phase settles, so a re-render cannot put the unmasked endpoint
+  // back before the frame is taken.
+  await maskDiscoveredEndpoints(page)
+  await assertNoOperatorDetails(page, ssh)
   await capture(page, 'settings-hosts')
 
   // The add-workspace dialog, with the remote destination list open.
@@ -181,16 +440,63 @@ try {
   const dialog = page.getByRole('dialog', { name: /New workspace|新建工作区/ })
   await dialog.locator('.dshwp-workspace-add-dialog-control.dshwp-workspace-add-dialog-select').click({ timeout: 20_000 })
   await page.waitForTimeout(400)
+  await assertNoOperatorDetails(page, ssh)
   await capture(page, 'workspace-add')
+
+  // Close the dialog before walking into the Session.
+  await page.keyboard.press('Escape').catch(() => {})
+  await dismissOverlays(page)
+
+  // A demo workspace and Session on the target, with its real workspaces hidden
+  // from this throwaway profile. The prompt makes the Conversation UI show a
+  // real turn; the target's own model answers it.
+  await sshRun(target, `mkdir -p '${DEMO_PATH}'`)
+  const api = await hostApi(page)
+  const hidden = await hideRemoteWorkspaces(api, host.home)
+  process.stdout.write(`hid ${String(hidden)} real workspace(s) from the throwaway profile\n`)
+  const existing = (await api.workspaces()).find(row => String(row.path ?? '') === DEMO_PATH)
+  const created = existing ?? await api.createWorkspace(DEMO_PATH)
+  const workspaceId = String(created.workspaceId ?? '')
+  if (workspaceId === '') throw new Error('screenshots: the demo workspace registration returned no workspaceId')
+  const session = await api.createSession({ workspaceId })
+  const remoteSessionId = String(session.sessionId ?? '')
+  if (remoteSessionId === '') throw new Error('screenshots: the remote Session create returned no sessionId')
+  const answer = await api.prompt(remoteSessionId, DEMO_PROMPT)
+  if (answer.accepted !== true) throw new Error('screenshots: the target refused the demo prompt')
+  await waitForTurnEnd(api, remoteSessionId)
+  // One mirror poll interval is 1.5s; two give the local projection the whole
+  // turn before the UI is opened.
+  await page.waitForTimeout(3_000)
+
+  await dismissOverlays(page)
+  const workspaceRow = page.getByRole('treeitem', { name: /waypoint-demo/u }).first()
+  await workspaceRow.waitFor({ state: 'visible', timeout: 90_000 })
+  await workspaceRow.click({ timeout: 20_000 })
+  const sessionRow = page.locator('[role="treeitem"]:has(button[aria-label^="会话"]), [role="treeitem"]:has(button[aria-label^="Session"])').first()
+  await sessionRow.waitFor({ state: 'visible', timeout: 60_000 })
+  await sessionRow.click({ timeout: 20_000 })
+  await waitForText(page, DEMO_PROMPT, 60_000)
+
+  const openSidebar = page.getByRole('button', { name: /打开右侧边栏|Open right sidebar/u }).first()
+  if (await openSidebar.isVisible().catch(() => false)) await openSidebar.click({ timeout: 10_000 })
+  await page.getByRole('button', { name: /新建终端|New terminal/u }).first().click({ timeout: 30_000 })
+  await ensureTerminal(page)
+  await sanitizeTerminal(page)
+  await assertNoOperatorDetails(page, ssh)
+  await capture(page, SESSION_SHOT)
 } finally {
   await host.close()
 }
 
 const after = await agentIdentity(target)
 if (before !== after) {
-  process.stderr.write(
-    `screenshots: WARNING the remote agent changed during the run (${before} -> ${after}).\n`
-    + 'The images above may describe a different build than the one packed here; check `agent.json`.\n',
-  )
+  if (provision) {
+    process.stdout.write(`screenshots: the remote agent was reconciled to the packed build (${before} -> ${after})\n`)
+  } else {
+    process.stderr.write(
+      `screenshots: WARNING the remote agent changed during the run (${before} -> ${after}).\n`
+      + 'The images above may describe a different build than the one packed here; check `agent.json`.\n',
+    )
+  }
 }
 process.stdout.write(`screenshots: done against ${target} (agent ${after})\n`)

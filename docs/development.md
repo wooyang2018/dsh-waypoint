@@ -120,7 +120,7 @@ it covers:
 | `release-preflight.mjs` | Every check that must pass before publishing |
 | `release-notes.mjs` | Prints the CHANGELOG section for the current version |
 | `publish-local.mjs` | Publishes to npm and verifies each tarball is downloadable |
-| `screenshots.mjs` | Captures the market screenshots (by hand; needs a reachable host and Chromium) |
+| `screenshots.mjs` | Captures the market screenshots (by hand; needs a reachable host with a live agent and a working remote model, plus Chromium) |
 | `draw-icon.py` | Draws `packages/local-plugin/icon-180.png` (by hand; needs Pillow) |
 
 `dev/` — this machine:

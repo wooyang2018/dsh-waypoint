@@ -9,14 +9,16 @@ Add an SSH host once. The plugin provisions the remote DSH runtime itself, mirro
 Sessions into the local sidebar, and opens a remote Session in the **ordinary Conversation UI** — the
 same transcript, composer, tool cards, stop control and session list as a local Session.
 
-![The host list in Settings → Remote development, showing a connected remote host and its model key source](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/settings-hosts.png)
+![A mirrored remote Session open in the normal Conversation UI, with its remote terminal on the right running in /tmp/waypoint-demo](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/session-terminal.png)
 
 Creating a workspace: pick **This computer** or a connected **Remote device**, then add a source folder.
 Local folders use the native picker; remote folders use the read-only SSH browser.
 
 ![The add-workspace dialog offering a local folder or a connected remote device](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/workspace-add.png)
 
-The same two panels in the dark theme:
+The same three views in the dark theme:
+
+![A mirrored remote Session and its remote terminal in the dark theme](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/session-terminal-dark.png)
 
 ![The host list in the dark theme](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/settings-hosts-dark.png)
 

@@ -12,7 +12,7 @@ Add an SSH host once. The plugin provisions the remote DSH runtime itself, mirro
 sessions into the local sidebar, and opens a remote session in the **ordinary Conversation UI** — the
 same transcript, composer, tool cards, stop control, and session list as a local session.
 
-![The host list in Settings → Remote development, showing a connected remote host and its model key source](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/settings-hosts.png)
+![A mirrored remote Session open in the normal Conversation UI, with its remote terminal on the right running in /tmp/waypoint-demo](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/session-terminal.png)
 
 ```text
 Local DSH                                         Remote host

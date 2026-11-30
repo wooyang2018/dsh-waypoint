@@ -174,6 +174,18 @@
   screenshots added in 1.1.2 never reached the card; the entry is updated there in the same pass, and
   the package description and keywords reach npm with the next publish.
 
+- **The market carousel now leads with the mirrored Session and its remote terminal.** All four
+  images showed Settings or the add-workspace dialog — setup, not the thing the plugin does — so the
+  first picture a reader saw was a form. `screenshots.mjs` now also opens a demo workspace on the
+  target, prompts the remote agent once, opens the Session in the normal Conversation UI, and
+  captures the right-sidebar terminal on the remote host, in light and dark. `screenshots.json` leads
+  with that pair, and both READMEs use it as their hero. The run still installs and reconfigures
+  nothing on the remote; it does create `/tmp/waypoint-demo` and one Session there, and the prompt is
+  answered by the target's own model and credentials. The target's real workspaces are hidden from
+  the throwaway profile with the test-only visibility manifest, so the sidebar in the image holds
+  only the demo. A new `scripts/release/screenshots.test.mjs` keeps the manifest, the files and the
+  README embeds in step without needing a host.
+
 ## 1.2.0
 
 ### Added

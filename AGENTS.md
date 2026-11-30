@@ -317,11 +317,20 @@ will not find them. Both are run by hand:
   market entry links that file by URL and the package ships it, so the script is the only record of
   how it was made — change the script and re-run it rather than editing the PNG, or the two drift and
   nobody can tell which is authoritative. Needs Pillow (`pip install pillow`).
-- `scripts/release/screenshots.mjs` writes the four images under `packages/local-plugin/screenshots/` that
-  `screenshots.json` lists. It runs against a **real** host through
+- `scripts/release/screenshots.mjs` writes the images under `packages/local-plugin/screenshots/` that
+  `screenshots.json` lists: Settings, the add-workspace dialog, and a mirrored remote Session with its
+  terminal in the right sidebar. It runs against a **real** host through
   `scripts/acceptance/drivers/host.mjs`, so it needs `--target <ssh-alias>` (a reachable host whose
-  remote agent is already live), the DSH app or CLI, and Chrome or Edge. It cannot be regenerated
-  offline. Re-run it when the Settings page changes visibly, not on every release.
+  remote agent is already live and whose own model can answer one prompt), the DSH app or CLI, and
+  Chrome or Edge. The Session capture creates `/tmp/waypoint-demo` and one remote Session on the
+  target and sends a single prompt on the target's own credentials; it installs and reconfigures
+  nothing there, and hides the target's real workspaces from the throwaway profile with the
+  test-only visibility manifest so the sidebar holds only the demo. `--provision` is the one opt-in
+  that changes the remote: it lets the plugin replace an agent older than the terminal contract this
+  checkout patches, which restarts the remote `dsh web` once — only for a host you may change. The
+  alias itself appears in the published image, so point it at a destination that is safe to publish.
+  It cannot be regenerated offline. Re-run it when those surfaces change visibly, not on every
+  release.
 
 `screenshots.mjs` refuses to capture unless discovery read only the run's own temporary SSH config.
 That guard exists because a host that silently fell back to `~/.ssh/config` would render every alias
