@@ -95,6 +95,19 @@
 
 ### Fixed
 
+- **Every mirrored image renders again, and one attachment nobody can read no longer paints a healthy
+  host red.** The reverse sync rebuilt each attachment reference from four fields, dropping `width` and
+  `height`. The host's attachment store compares those against the object it just read and answered
+  `ATTACHMENT_CORRUPT`, which the agent could only report as a pruned object — so every image in a
+  mirrored log failed at once while every stored object was intact, and the one visible trace was
+  `remote agent: attachment is not readable on this host: Stored attachment metadata does not match its
+  reference.` on the host card, which stayed connected and worked. Files were never affected: a file is
+  read by digest and display name alone. The reference now travels exactly as the event log carries it,
+  the pull reads through the raw agent client so a best-effort miss cannot stamp `error.agentError` on
+  the host, and the agent answers `request/invalid` for an incomplete reference instead of reporting it
+  as missing. The mirror tests now use a fake store that verifies references the way the shipped one
+  does, which is what let this ship unnoticed.
+
 - **A failure the panel can name now says what failed.** The browser kept its own subset of the host's
   error codes, so `port/invalid`, `port/forward-failed` and `mirror/unsupported` rendered as "operation
   failed" even though the host could localize them. Both sides now read one table, and two errors that
