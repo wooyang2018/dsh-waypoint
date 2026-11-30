@@ -32,8 +32,9 @@ This plugin targets the official **DSH Desktop** application. Supported versions
 - Plugin [`1.2.0`](https://www.npmjs.com/package/dsh-waypoint)
 - Remote DSH [`0.2.2-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5) (tested; new installs follow the local DSH version)
 - Remote [Node.js `22.19+`](https://nodejs.org/en/download) on Linux/macOS
-- Remote `python3` for **New terminal** only (the remote PTY is a standard-library `pty` helper, not a
-  native `node-pty` build); everything else works without it
+- No interpreter is needed for **New terminal**: the PTY is forked inside the remote agent by a
+  `node-pty` build whose precompiled binary ships with the agent (Linux x64/arm64, macOS). A platform
+  without one loses only **New terminal**, and the error names it.
 
 Other DSH GUI plugins, forks, modified clients, and other DSH versions have not been tested. The
 desktop client and the remote runtime are tested on `0.2.2-rc.5`; new remote installs follow the

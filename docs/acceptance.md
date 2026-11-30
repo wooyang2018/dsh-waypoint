@@ -64,7 +64,7 @@ judged by `certify()` in [`scripts/acceptance/env.mjs`](../scripts/acceptance/en
 | `agent.json` present, its `pid` alive, `port > 0` | a stale state file is the residue of the previous row |
 
 Reported but not blocking: a missing `systemd --user` bus (the deployment is
-`nohup`), a missing `python3` when no scenario needs a terminal, low `/tmp` space,
+`nohup`), a missing `python3` when no scenario declares it, low `/tmp` space,
 and no running `dsh web` when the scenario does not require the agent.
 
 ## Drivers
@@ -169,8 +169,9 @@ because they fail separately:
 The remote side is a single-socket Python fixture
 (`remote.serve-fixture`), because binding two servers to one port is impossible and
 the point of a forward is that it carries whatever protocol the dev server speaks.
-It needs `python3`, the same requirement the remote terminal already has, and it is
-stopped before the scenario ends so the next run does not inherit an occupied port.
+It needs `python3` — this scenario declares it, and the terminal does not — and it
+is stopped before the scenario ends so the next run does not inherit an occupied
+port.
 
 Three things the `ui` driver learned the hard way, recorded here because each one
 presented as a missing control rather than as a UI detail:

@@ -34,8 +34,8 @@ import { field, requireApi } from './verb-context.mjs'
  *
  * One socket because binding two servers to one port is impossible, and the point
  * of a forward is that it carries raw TCP — whatever protocol the dev server
- * speaks. Python's standard library is enough, which keeps the requirement on the
- * remote to "python3 exists", the same one the terminal already needs.
+ * speaks. Python's standard library is enough, which is where this scenario's
+ * `python3` requirement comes from; the remote terminal no longer needs one.
  */
 const FIXTURE = [
   'import socket, sys, threading',

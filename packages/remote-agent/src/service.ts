@@ -32,6 +32,7 @@
 
 import { EventEmitter } from 'node:events'
 import { hostname } from 'node:os'
+import { resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
@@ -122,6 +123,7 @@ import { QuestionBridge } from './questions.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { RemoteTerminalManager, resolveLoginShell } from './terminal.ts'
+import { probePty, spawnPty } from './pty.ts'
 import { RemoteCatalogService } from './catalog.ts'
 
 /** One page size used when a backend cannot report its event count. */
@@ -314,7 +316,14 @@ export class RemoteAgentService {
   readonly token: string
   readonly startedAt: string
   readonly dshVersion: string
-  readonly terminals = new RemoteTerminalManager()
+  /**
+   * Remote PTY terminals.
+   *
+   * Constructed with this service's own admission rules: a terminal may open
+   * only in a registered workspace or a Session's working directory, and every
+   * creation and refusal is logged through the agent's logger.
+   */
+  readonly terminals: RemoteTerminalManager
   /**
    * Remote-side catalog and command execution.
    *
@@ -345,6 +354,12 @@ export class RemoteAgentService {
     this.token = token
     this.startedAt = state.startedAt
     this.dshVersion = dshVersion
+    this.terminals = new RemoteTerminalManager({
+      spawnPty,
+      roots: () => this.#terminalRoots(),
+      log: line => ctx.logger.info('dsh-waypoint-agent: %s', line),
+      idleTimeoutMs: config.terminalIdleTimeoutMs,
+    })
     this.catalog = new RemoteCatalogService(ctx, (sessionId, data, name) =>
       this.#admitForwardedFile(sessionId, data, name))
   }
@@ -361,6 +376,16 @@ export class RemoteAgentService {
     service.#bindApprovals()
     service.#bindQuestions()
     await service.#bindListener()
+    const pty = probePty()
+    if (!pty.available) {
+      // Not fatal: the rest of the surface works without a PTY, and the
+      // actionable error waits on the terminal route the operator will try.
+      ctx.logger.warn(
+        'dsh-waypoint-agent: remote terminal unavailable on %s: %s; only New terminal is affected',
+        `${process.platform}-${process.arch}`,
+        pty.reason ?? 'unknown reason',
+      )
+    }
     ctx.logger.info(
       'dsh-waypoint-agent: listening on %s (state: %s)',
       service.#state.url ?? 'unknown',
@@ -1651,6 +1676,38 @@ export class RemoteAgentService {
       this.ctx.logger.warn('dsh-waypoint-agent: session persistence list failed: %s', String(error))
       return new Map()
     }
+  }
+
+  /**
+   * Directories a terminal may open in: registered workspaces and the working
+   * directories of this host's Sessions.
+   *
+   * The mirror registers every remote workspace through `POST /workspaces`, and
+   * every Session carries its header's cwd, so the two together cover grouped
+   * and ungrouped mirrors alike. Persistence is read with a warning on failure:
+   * a host that cannot list session logs must not become a host that accepts
+   * arbitrary cwds.
+   *
+   * @returns resolved absolute roots, deduplicated.
+   */
+  async #terminalRoots(): Promise<readonly string[]> {
+    const roots = new Set<string>()
+    for (const workspace of this.ctx.workspaceRegistry.list()) {
+      roots.add(resolve(workspace.path))
+    }
+    for (const session of this.ctx.sessions.list()) {
+      const cwd = session.header.cwd
+      if (cwd !== undefined && cwd !== '') roots.add(resolve(cwd))
+    }
+    try {
+      for (const snapshot of await this.ctx.sessionPersistence.list()) {
+        const cwd = snapshot.header.cwd
+        if (cwd !== undefined && cwd !== '') roots.add(resolve(cwd))
+      }
+    } catch (error) {
+      this.ctx.logger.warn('dsh-waypoint-agent: terminal roots could not read session persistence: %s', String(error))
+    }
+    return [...roots]
   }
 }
 

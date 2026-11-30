@@ -223,7 +223,7 @@ node scripts/test/test-sandbox.mjs
 
 **远端：** Linux 或 macOS，带 SSH server。[Node.js 22.19+](https://nodejs.org/en/download) 通过该账号自己的 shell 探测，所以 PATH、nvm、Volta、fnm、Bun、asdf、mise、Nix、Homebrew 都会被识别。安装流程**不会**自行安装 Node.js：选哪个运行时版本是你的决定，机器上多一份正是两个运行时争抢同一个命令的起因；找不到或版本过低时会停下并说明探测到了什么。需要插件代劳时，主机行 `⋯` 菜单里有 **安装远端 Node.js**：一次点击，先探测，只在需要时才安装 nvm 与最新 LTS（`nvm install --lts`），从不修改 shell 启动文件，结果作为卡片上的一行状态呈现。不支持 Windows 远端。
 
-远端终端用一个 Python 辅助脚本（标准库 `pty`）而不是原生 `node-pty` 编译产物，所以 **New terminal** 需要远端有 `python3`。其它都不需要它：安装、连接、会话、prompt、文件与 transcript 在没有 `python3` 时照常工作，只有 **New terminal** 会失败——终端面板能打开，并报告 PTY 启动失败。`python3` 随主流 Linux 发行版与 macOS 自带；通常只在精简容器镜像里缺失。
+远端终端跑在 Agent 进程里：由 `node-pty` fork 出登录 shell，包内自带 Linux（x64/arm64，glibc）与 macOS 的预编译二进制，所以 **New terminal** 不再需要远端的 `python3`，也不需要编译器。其它功能都不依赖它：平台没有对应预编译二进制时照常安装、连接，会话、prompt、文件与 transcript 也照常工作，只有 **New terminal** 会失败，并在报错里点名平台。终端只允许在已注册的 workspace 或某个 Session 的工作目录里打开，启动的是登录 shell（或常见的 POSIX shell），并且在没有输入的 30 分钟后自动关闭（可用 Agent 的 `terminalIdleTimeoutMs` 覆盖；每次打开、拒绝、退出、关闭都会带 pid 与路径写日志）。
 
 `pnpm` 和 `@deepseek-ai/dsh` 一律**全局安装**到 `npm prefix -g` 给出的前缀，因此插件启动的 `dsh` 和你自己敲的 `dsh` 是同一个文件、同一个版本。想换前缀就设 `remoteGlobalPrefix`，没有兜底位置——把 `dsh` 悄悄装到别处才是这次要去掉的分歧。如果该前缀不在你登录 shell 的 `PATH` 上，安装日志会打印唯一一行 `export PATH=…` 让人自行加入；安装器从不改你的 shell 启动文件。前缀不可写时安装会带着 npm 原始错误失败，而不是改装到别处。注意 npm 写的是 `<prefix>/lib/node_modules` 和 `<prefix>/bin`，两者可以一个可写一个不可写，这正是要跑 `dsh-waypoint-install doctor` 的原因。
 
@@ -234,6 +234,7 @@ node scripts/test/test-sandbox.mjs
 - SSH 是传输层；隧道只绑定 `127.0.0.1`。
 - 主机 key 默认 TOFU（`accept-new`）；严格校验时使用 `yes` 并准备 `known_hosts`。
 - 远端 Agent 只监听 loopback，并使用 bearer token。它的执行面是终端分配/输入，加上 workspace/session 创建、prompt 和 cancel；文件读取是只读的。prompt 可以让远端 DSH 在远端 sandbox 和审批策略下使用它自己的工具。
+- 远端终端只允许在已注册的 workspace 或某个 Session 的工作目录里打开；显式指定 shell 时，只接受登录 shell 或常见的 POSIX shell。每次打开、拒绝、退出、关闭都会带 pid、cwd 与 shell 写日志；无人输入超过 Agent 的 `terminalIdleTimeoutMs`（默认 30 分钟）后自动关闭。
 - 默认直连模式下，模型 key 会写入远端 systemd/nohup 环境。只应在可信远端账号上使用；systemd unit 以 `0600` 写入。设置 `credentialProxy: true` 可把 key 留在本地，并通过反向 SSH 隧道代理模型请求。代理请求需要每个主机独立的 token，远端无关本地用户不能复用该凭据端点。
 - 浏览器请求走 DSH Connection 的已认证 `/api` Fetch 路由。token/凭据保存在 `0600` 文件中，永远不会返回浏览器。
 - 文件树、预览、终端流量都在已认证的 SSH 隧道内。
@@ -287,6 +288,7 @@ node scripts/test/test-sandbox.mjs
     defaultSnapshotEvents: 500
     maxSnapshotEvents: 2000
     heartbeatMs: 15000
+    terminalIdleTimeoutMs: 1800000
 ```
 
 ## 已知限制

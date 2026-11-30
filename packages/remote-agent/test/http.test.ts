@@ -17,6 +17,7 @@ import {
   sessionTeamPath,
   sessionUnarchivePath,
   sessionWorkingDirectoryPath,
+  RemoteProtocolError,
   terminalClosePath,
   terminalInputPath,
   terminalRenamePath,
@@ -26,12 +27,18 @@ import {
 import { handleAgentRequest } from '../src/http.ts'
 import type { RemoteAgentService } from '../src/service.ts'
 import { RemoteTerminalManager } from '../src/terminal.ts'
+import { spawnPty } from '../src/pty.ts'
 
 describe('agent HTTP file and terminal surface', () => {
   let server: Server
   let baseUrl: string
   let dir: string
-  const manager = new RemoteTerminalManager()
+  // The file surface's own temp directory is the only root a terminal may open
+  // in; everything else is what the admission rules have to refuse.
+  const manager = new RemoteTerminalManager({
+    spawnPty,
+    roots: async () => dir === undefined ? [] : [dir],
+  })
   const token = 'http-test-token'
   const archiveCalls: Array<{ sessionId: string; stopActivity: boolean }> = []
   const unarchiveCalls: Array<{ sessionId: string }> = []
@@ -417,9 +424,31 @@ describe('agent HTTP file and terminal surface', () => {
     }
   })
 
-  // The terminal surface rides the same POSIX pty helper, so it cannot run on
-  // Windows. Skip rather than weaken: the assertions only mean something on a
-  // host that can actually allocate a pty.
+  it('refuses a terminal cwd outside the roots this host knows', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    const outside = await mkdtemp(join(tmpdir(), 'dsh-agent-outside-'))
+    try {
+      await assert.rejects(
+        client.createTerminal({ id: 'denied', cwd: outside, cols: 80, rows: 24 }),
+        (error: unknown) => error instanceof RemoteProtocolError && error.code === 'request/invalid',
+      )
+      assert.deepEqual(await client.listTerminals(), [])
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a shellPath that is not an accepted shell', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    await assert.rejects(
+      client.createTerminal({ id: 'denied-shell', cwd: dir, shellPath: '/opt/not-a-shell', cols: 80, rows: 24 }),
+      (error: unknown) => error instanceof RemoteProtocolError && error.code === 'request/invalid',
+    )
+  })
+
+  // The terminal surface forks a POSIX login shell, so it cannot run on Windows.
+  // Skip rather than weaken: the assertions only mean something on a host that
+  // can actually allocate a pty.
   it('serves terminal create, attach, input, list, and close', { skip: process.platform === 'win32' && 'requires a POSIX pty' }, async () => {
     const client = new RemoteAgentClient({ baseUrl, token })
     const info = await client.createTerminal({ id: 'http-t1', cwd: dir, cols: 80, rows: 24 })

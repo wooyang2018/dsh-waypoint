@@ -209,6 +209,14 @@ surface — both `POST /terminals` (which allocates the PTY and starts the login
 terminal traffic from the local UI travels over the existing SSH tunnel; no per-operation SSH
 connection is opened by the local plugin.
 
+`POST /terminals` admits only what the host already knows. `cwd` must be an absolute path inside a
+registered workspace or a Session's working directory, and `shellPath` — when sent — must name the
+login shell or one of `/bin/{bash,sh,zsh,fish}`, `/usr/bin/{bash,sh,zsh,fish}`; either refusal is
+`400 request/invalid` and starts no process. A terminal that receives no client input for
+`terminalIdleTimeoutMs` milliseconds (30 minutes by default; `0` disables) is closed by the agent, and
+an attached stream receives the same final `state` frame a `POST /terminals/:id/close` produces. Every
+creation, refusal, exit, and close is written to the agent log with the pid, cwd, and shell.
+
 `/files/stat` answers what a path **is**: `type` is `file`, `directory` or `other`, `version` is a
 freshness token for every kind, and `bytes` is present for a regular file only — no size is defined
 for a directory here, and reporting `st_size` for one would invite a caller to page it. `type` is

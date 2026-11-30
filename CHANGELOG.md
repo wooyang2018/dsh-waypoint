@@ -64,6 +64,22 @@
 
 ### Changed
 
+- **The remote terminal forks its shell inside the agent instead of spawning a Python helper.** The
+  old implementation ran `python3 -u -c "<pty script>"` per terminal: an interpreter executing
+  in-memory code that allocated a pseudo-terminal, exec'd a login shell, and read resize commands from
+  a hidden fourth descriptor. That is the process shape a host's monitoring exists to flag, and it
+  made the remote's `python3` a terminal-only precondition. The agent now depends on a `node-pty`
+  distribution with precompiled binaries (`@lydell/node-pty`, loaded lazily from the agent bundle) and
+  forks the shell directly, so the process tree is the agent's Node process and its shell child, and
+  New terminal needs no interpreter. The dependency is optional: a platform without a prebuilt binary
+  still installs and serves everything else, and only New terminal fails, naming the platform. The
+  terminal route also hardened: `POST /terminals` now requires an absolute `cwd` inside a registered
+  workspace or a Session's working directory, and a `shellPath` limited to the login shell or a
+  well-known POSIX shell (`request/invalid` otherwise, with no process started); every creation,
+  refusal, exit, and close is logged with its pid, cwd, and shell; and a terminal that receives no
+  client input for `terminalIdleTimeoutMs` (30 minutes by default) is closed by the agent. The wire
+  format is unchanged, and an older agent keeps working through its Python helper.
+
 - **The host card keeps two headings, and the remote model catalogue folds away.** The settings rows
   — model source, the deployment switch with the remote DSH version tucked in beside it, the tunnel —
   are plain labelled fields now, because three band headings ("设置", "运行时", "连接") cost more

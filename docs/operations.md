@@ -411,6 +411,7 @@ Remote agent override:
     defaultSnapshotEvents: 500
     maxSnapshotEvents: 2000
     heartbeatMs: 15000
+    terminalIdleTimeoutMs: 1800000
 ```
 
 ## Manual installer (debugging only)
