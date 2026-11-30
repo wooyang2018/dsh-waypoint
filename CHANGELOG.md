@@ -160,6 +160,20 @@
   installing — which is also the way in on a release whose plugin manager refuses `add` for a package
   the profile already declares.
 
+### Documentation
+
+- **The market card, the npm listing and the repository description now describe the workflow, not the
+  mechanism.** Each carried a different shortened line, and the card's was the thinnest: it named a
+  host registry, a mirror and a tunnel but not what a reader gets. All three now lead with the same
+  claim — SSH remote development that behaves like a local session, including on cloud and GPU
+  servers — then name the parts a reader can act on: the plugin installs the remote runtime itself,
+  mirrors workspaces and Sessions into the normal sidebar and Conversation UI, and serves remote
+  terminals, files and dev servers over one tunnel, with multiple hosts, reconnect and an optional
+  local-only key. Keywords gain the terms people and agents type (`remote-ssh`, `remote-terminal`,
+  `remote-files`, `ssh-client`). The catalog entry lives in awesome-dsh-plugin, which is why the README
+  screenshots added in 1.1.2 never reached the card; the entry is updated there in the same pass, and
+  the package description and keywords reach npm with the next publish.
+
 ## 1.2.0
 
 ### Added

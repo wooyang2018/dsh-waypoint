@@ -3,7 +3,7 @@
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 [![npm](https://img.shields.io/npm/v/dsh-waypoint.svg)](https://www.npmjs.com/package/dsh-waypoint)
 
-Remote development that appears as ordinary local sessions.
+SSH remote development that appears as ordinary local sessions.
 
 Add an SSH host once. The plugin provisions the remote DSH runtime itself, mirrors its workspaces and
 Sessions into the local sidebar, and opens a remote Session in the **ordinary Conversation UI** — the

@@ -6,7 +6,7 @@
 
 English | [Chinese](README.zh.md)
 
-Remote development that behaves like a local session.
+SSH remote development that behaves like a local session.
 
 Add an SSH host once. The plugin provisions the remote DSH runtime itself, mirrors its workspaces and
 sessions into the local sidebar, and opens a remote session in the **ordinary Conversation UI** — the
