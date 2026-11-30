@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import * as React from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
-import { act, create, type ReactTestRenderer } from 'react-test-renderer'
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import type { SshDiscoveryResult } from '../../src/hosts/types.ts'
 import { loadClientBundle } from '../support/client-bundle-fixture.ts'
 
@@ -138,6 +138,60 @@ async function expand(renderer: ReactTestRenderer): Promise<void> {
   const row = renderer.root.findAll(node =>
     node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
   await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
+}
+
+/**
+ * Dispatch an event the way the DOM does: at the node, then on every ancestor that
+ * listens, until one of them stops it.
+ *
+ * Most cases here call the handler they are testing directly, which is exactly what
+ * hid this bug: the overflow menu's entries and the host row above them both listen
+ * for a click, and only a click that *bubbles* reaches the row — as one does in the
+ * browser, where the menu's fixed layer is still a DOM child of the row.
+ */
+async function bubble(
+  node: ReactTestInstance,
+  handler: 'onClick' | 'onKeyDown',
+  keys: { key?: string } = {},
+): Promise<{ stopped: boolean, prevented: boolean }> {
+  const path: ReactTestInstance[] = []
+  for (let current: ReactTestInstance | null = node; current !== null; current = current.parent) {
+    path.push(current)
+  }
+  const result = { stopped: false, prevented: false }
+  await act(async () => {
+    for (const ancestor of path) {
+      if (result.stopped) break
+      const listener = (ancestor.props as Partial<Record<typeof handler, (event: unknown) => void>>)[handler]
+      if (typeof listener !== 'function') continue
+      listener({
+        key: keys.key,
+        target: node,
+        currentTarget: ancestor,
+        stopPropagation() { result.stopped = true },
+        preventDefault() { result.prevented = true },
+      })
+    }
+  })
+  return result
+}
+
+/**
+ * One connected host, as the settings row renders it.
+ *
+ * @returns a host view the panel accepts as current.
+ */
+function menuHost(): Record<string, unknown> {
+  return {
+    id: 'host-menu', label: 'Hosted', sshTarget: 'hosted',
+    sshPort: null, remoteAgentPort: 1, autoConnect: true,
+    createdAt: 'now', updatedAt: 'now', hasToken: true,
+    phase: 'connected', localPort: 2, localUrl: 'http://127.0.0.1:2',
+    hostInfo: null, workspaceCount: 0, error: null, errorCode: null,
+    connectedAt: 'now', detail: null, errorUi: null, agentOutdated: false,
+    modelProxy: false, modelDirect: true, modelSource: 'direct',
+    dshUpdate: null, retry: null,
+  }
 }
 
 function buttonByText(renderer: ReactTestRenderer, text: string) {
@@ -745,6 +799,57 @@ describe('SSH config discovery in the Settings panel', () => {
       'the host must stay collapsed when only the menu was opened')
     assert.ok(JSON.stringify(renderer.toJSON()).includes('dshwp-menu'),
       'the menu itself must open')
+  })
+
+  it('does not fold the host when a click lands on one of its menu entries', async () => {
+    const removed: string[] = []
+    const { renderer } = await render({
+      state: async () => ({ hosts: [menuHost()], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
+      removeHost: async (hostId: string) => { removed.push(hostId) },
+    })
+    await settle(renderer, text => text.includes('dshwp-host-row'))
+    await expand(renderer)
+    assert.ok(JSON.stringify(renderer.toJSON()).includes('dshwp-host-detail'), 'the card starts open')
+
+    const trigger = renderer.root.findAllByType('button')
+      .find(entry => entry.props['aria-haspopup'] === 'menu')
+    await act(async () => { trigger!.props.onClick({ stopPropagation() {}, preventDefault() {} }) })
+
+    const entry = buttonByText(renderer, 'settings.remove')
+    assert.ok(entry, 'the menu offers its destructive entry')
+    await bubble(entry, 'onClick')
+    // The click only arms the confirmation; what this case is about is the row
+    // above the menu, which must not read it as "the card was clicked".
+    assert.deepEqual(removed, [])
+    assert.ok(JSON.stringify(renderer.toJSON()).includes('dshwp-host-detail'),
+      'a click inside the menu is not a click on the row that holds it')
+
+    await bubble(buttonByText(renderer, 'settings.removeConfirm')!, 'onClick')
+    assert.deepEqual(removed, ['host-menu'])
+  })
+
+  it('leaves a key press aimed at the menu to the menu', async () => {
+    const { renderer } = await render({
+      state: async () => ({ hosts: [menuHost()], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
+    })
+    await settle(renderer, text => text.includes('dshwp-host-row'))
+    const row = renderer.root.findAll(node =>
+      node.props?.className === 'dshwp-host-row' && typeof node.props?.onKeyDown === 'function')[0]
+    assert.ok(row, 'the summary row is keyboard operable itself')
+
+    // Enter on the overflow trigger opens the menu in a browser: the button's own
+    // activation runs unless the row cancels it, and the row is an ancestor of the
+    // trigger. Cancelling there also folded the card, which is how a keyboard user
+    // ended up with a collapsed host and no menu.
+    const trigger = renderer.root.findAllByType('button')
+      .find(entry => entry.props['aria-haspopup'] === 'menu')
+    const onTrigger = await bubble(trigger!, 'onKeyDown', { key: 'Enter' })
+    assert.equal(onTrigger.prevented, false, 'the row must leave the trigger its activation')
+
+    // The row itself still toggles from the keyboard when it has focus.
+    const onRow = await bubble(row!, 'onKeyDown', { key: 'Enter' })
+    assert.equal(onRow.prevented, true, 'a key press on the row expands the card')
+    assert.ok(JSON.stringify(renderer.toJSON()).includes('dshwp-host-detail'))
   })
 
   it('lists workspaces without a session tree or new-session button', async () => {

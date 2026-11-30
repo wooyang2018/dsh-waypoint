@@ -43,6 +43,20 @@ const OFFSET = 4
 const MARGIN = 8
 
 /**
+ * Keep an event inside the popup.
+ *
+ * The entries are rendered inside whatever element hosted the trigger, and a
+ * Settings row acts on its own click and key press. Letting one through means
+ * two things happen per gesture: the entry runs, and the row behind it expands
+ * or folds.
+ *
+ * @param event - the event to stop at the popup.
+ */
+function contain(event: { stopPropagation: () => void }): void {
+  event.stopPropagation()
+}
+
+/**
  * Trigger button plus its popup.
  *
  * @param props - the menu label and its entries.
@@ -146,6 +160,12 @@ export function HostActionMenu({ label, actions }: HostActionMenuProps) {
           style={position === null
             ? { visibility: 'hidden' }
             : { top: `${position.top}px`, left: `${position.left}px` }}
+          // The popup is a fixed layer, so it reads as detached from the row that
+          // opened it — in the document it is still a child of that row, and the
+          // row expands and folds on a click. Without this, picking an entry also
+          // folded the very card the menu was opened over.
+          onClick={contain}
+          onKeyDown={contain}
         >
           {actions.map(action => {
             const armed = confirmFor === action.id

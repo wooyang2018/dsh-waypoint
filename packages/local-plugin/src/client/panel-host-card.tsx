@@ -296,6 +296,11 @@ export function HostCard({
     aria-expanded={expanded}
     onClick={() => { void onToggle(host) }}
     onKeyDown={event => {
+      // Only a key press aimed at the row itself expands it. Enter on one of the
+      // controls in the row belongs to that control: cancelling the default here
+      // swallowed the button's activation, so a keyboard user pressing Enter on the
+      // overflow trigger folded the card instead of opening its menu.
+      if (event.target !== event.currentTarget) return
       if (event.key !== 'Enter' && event.key !== ' ') return
       event.preventDefault()
       void onToggle(host)
