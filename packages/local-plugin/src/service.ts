@@ -55,6 +55,13 @@ import {
   type WebUrlResult,
 } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from './config.ts'
+import {
+  AGENT_TOOL_GROUP_ORDER,
+  AGENT_TOOL_SETTINGS_DEFAULT,
+  type AgentToolGroup,
+  type AgentToolSettings,
+} from './agent-tools.ts'
+import { PreferencesStore } from './preferences.ts'
 import { ModelCredentialProxy, type CredentialProxyAddress, type ProxyRoute } from './credentials/proxy.ts'
 import { readLocalModelConfig } from './model/collect.ts'
 import { defaultSelectionFor, mirroredRouteIds, projectProviders, renderModelOverlay, type MirroredProvider } from './model/providers.ts'
@@ -164,6 +171,14 @@ export interface HostsState {
    * {@link REQUIRED_WORKING_DIRECTORY_METHODS}.
    */
   readonly workingDirectoryRouting: AdapterRoutingState
+  /**
+   * Which remote-tool groups this profile offers the model.
+   *
+   * The Settings card edits these; each model step re-evaluates the registration
+   * conditions, so a change applies to the next request without a reload. A
+   * group switched off costs no schema tokens.
+   */
+  readonly agentTools: AgentToolSettings
 }
 
 /** Outcome of installing one host-side adapter that replaces service methods. */
@@ -223,6 +238,7 @@ export class RemoteHostsService {
   readonly config: ResolvedConfig
 
   readonly #store: HostStore
+  readonly #preferences: PreferencesStore
   readonly #provisioner: RemoteProvisioner
   readonly #resolveModelKey: (() => Promise<string | undefined>) | undefined
   readonly #localDshVersion: string | undefined
@@ -240,6 +256,8 @@ export class RemoteHostsService {
   #fileRouting: AdapterRoutingState = { status: 'bypassed' }
   /** Set once the working-directory adapter's install step has inspected the live service. */
   #workingDirectoryRouting: AdapterRoutingState = { status: 'bypassed' }
+  /** Which remote-tool groups the model may see, loaded at start and saved from Settings. */
+  #agentTools: AgentToolSettings = { ...AGENT_TOOL_SETTINGS_DEFAULT }
   readonly #records = new Map<string, HostRecord>()
   readonly #runtime = new Map<string, HostRuntime>()
   readonly #tunnels = new Map<string, Tunnel>()
@@ -287,6 +305,7 @@ export class RemoteHostsService {
     this.ctx = ctx
     this.config = config
     this.#store = new HostStore(`${config.stateDir}/hosts.json`)
+    this.#preferences = new PreferencesStore(`${config.stateDir}/preferences.json`)
     this.#localDshVersion = options.localDshVersion ?? resolveLocalDshVersion()
     this.#provisioner = new RemoteProvisioner(config, this.#localDshVersion, ctx.logger)
     this.#resolveModelKey = options.resolveModelKey
@@ -296,6 +315,9 @@ export class RemoteHostsService {
   async start(): Promise<void> {
     const loaded = await this.#store.load()
     for (const warning of loaded.warnings) this.ctx.logger.warn('dsh-waypoint: %s', warning)
+    const preferences = await this.#preferences.load()
+    for (const warning of preferences.warnings) this.ctx.logger.warn('dsh-waypoint: %s', warning)
+    this.#agentTools = preferences.agentTools
     for (const record of loaded.hosts) {
       this.#records.set(record.id, record)
       this.#runtime.set(record.id, idleRuntime())
@@ -317,7 +339,48 @@ export class RemoteHostsService {
       hosts: this.list(),
       fileRouting: this.#fileRouting,
       workingDirectoryRouting: this.#workingDirectoryRouting,
+      agentTools: this.agentTools(),
     }
+  }
+
+  /** A copy of the current Agent tools switches. */
+  agentTools(): AgentToolSettings {
+    return { ...this.#agentTools }
+  }
+
+  /** Whether one group's tools are offered to the model on the next step. */
+  agentToolsEnabled(group: AgentToolGroup): boolean {
+    return this.#agentTools[group]
+  }
+
+  /**
+   * Persist and apply Agent tools switches.
+   *
+   * Saves before publishing the new value: a failure leaves the running state
+   * unchanged and the Settings card's next poll shows the previous switches, so
+   * a switch never reports on while the file still says off. Omitting a group
+   * keeps its current value; unknown fields are ignored by the caller's
+   * schema before they reach here.
+   *
+   * @param patch - groups to change.
+   * @returns the complete settings after the write.
+   */
+  async setAgentTools(patch: Partial<AgentToolSettings>): Promise<AgentToolSettings> {
+    const next: { -readonly [K in AgentToolGroup]: boolean } = { ...this.#agentTools }
+    let changed = false
+    for (const group of AGENT_TOOL_GROUP_ORDER) {
+      const value = patch[group]
+      if (value === undefined) continue
+      if (typeof value !== 'boolean') {
+        throw new LocalError('request/invalid', `agentTools.${group} must be a boolean`)
+      }
+      if (next[group] !== value) changed = true
+      next[group] = value
+    }
+    if (!changed) return { ...next }
+    await this.#preferences.save(next)
+    this.#agentTools = next
+    return { ...next }
   }
 
   /**

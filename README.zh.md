@@ -192,6 +192,7 @@ node scripts/test/test-sandbox.mjs
 | `remote_host_connect` | 连接/重连/刷新 |
 | `remote_host_provision` | 强制重新安装/重启并重连 |
 | `remote_host_restart` | 只重启远端 DSH 服务，不重新安装 |
+| `remote_host_auto_provision` | 开关某台主机的自动安装/更新 |
 | `remote_workspace_add` | 注册远端目录 |
 | `remote_workspaces_list` | 列出远端 workspace |
 | `remote_session_create` | 创建远端 Session |
@@ -200,7 +201,9 @@ node scripts/test/test-sandbox.mjs
 | `remote_session_snapshot` | 读取一页转录 |
 | `remote_session_cancel` | 取消当前 turn |
 
-主机写操作（`remote_host_add`、`remote_host_connect`、`remote_host_provision`、`remote_host_restart`）会走 DSH approval UI：它们可能发起 SSH 连接，直连模式下安装还会把本机模型 key 写入远端服务环境。`remote_host_restart` 依赖安装器创建的 systemd user unit；`nohup` 部署请改用**重新安装**或手动重启。`remote_host_add` 默认不自动连接。
+主机写操作（`remote_host_add`、`remote_host_connect`、`remote_host_provision`、`remote_host_restart`、`remote_host_auto_provision`）会走 DSH approval UI。前四个可能发起 SSH 连接，直连模式下安装还会把本机模型 key 写入远端服务环境；`remote_host_auto_provision` 本身不写任何东西，但它决定以后每次连接是否可以重装该主机，所以批准它等于批准一个持续生效的变更——这个插件会对那台机器做什么。`remote_host_restart` 依赖安装器创建的 systemd user unit；`nohup` 部署请改用**重新安装**或手动重启。`remote_host_add` 默认不自动连接。
+
+这组工具可以按组关闭。**设置 → 远程开发 → Agent 工具** 会列出全部工具，并分别提供主机（6）、工作区（2）、会话（5）三个开关，默认全开。关闭的组会从本 profile 下一次模型请求里移除，不占上下文（13 个全开时约 1.5k token）；对话里会出现 DSH 自带的「工具已更新」提示。镜像会话、设置页与主机操作都不依赖这些工具。工作区/会话工具需要 `hostId`，关闭主机组后只能使用对话里已经出现的 `hostId`，卡片上会写明这一点。
 
 这里**刻意没有**发布端口的工具。转发只有对持有 SSH 连接的那台机器才有意义，而那正是画浏览器的那台，所以它由点击触发，而不是由 Agent 触发（见下）。
 

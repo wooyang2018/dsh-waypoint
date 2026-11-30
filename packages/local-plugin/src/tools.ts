@@ -11,6 +11,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@dsh-waypoint/protocol'
+import type { AgentToolGroup } from './agent-tools.ts'
 import type { RemoteHostsService } from './service.ts'
 
 type JsonObject = Record<string, JsonValue>
@@ -60,6 +61,14 @@ export function installRemoteToolGuards(ctx: Context): void {
 
 /** Register the remote-development tool family. */
 export function registerRemoteTools(ctx: Context, service: RemoteHostsService): void {
+  /**
+   * One registration condition per group, re-read on every model step.
+   *
+   * The Settings card flips these when the user wants a quieter context; a
+   * `false` condition removes the schema from the request entirely instead of
+   * leaving a tool the executor must reject.
+   */
+  const whenFor = (group: AgentToolGroup) => (): boolean => service.agentToolsEnabled(group)
   ctx.tools.register(defineTool({
     name: 'remote_hosts_list',
     description: 'List configured remote development hosts, their SSH destinations, connection phases, and remote host facts. Use this before connecting or listing remote workspaces.',
@@ -79,7 +88,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       const state = service.state()
       return { protocolVersion: state.protocolVersion, hosts: state.hosts.map(toJsonObject) }
     },
-  }))
+  }), { when: whenFor('hosts') })
 
   ctx.tools.register(defineTool({
     name: 'remote_host_add',
@@ -108,7 +117,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { host: toJsonObject(await service.add({ ...args, autoConnect: args.autoConnect ?? false })) }
     },
-  }))
+  }), { when: whenFor('hosts') })
 
   ctx.tools.register(defineTool({
     name: 'remote_host_connect',
@@ -129,7 +138,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { host: toJsonObject(await service.connect(args.hostId)) }
     },
-  }))
+  }), { when: whenFor('hosts') })
 
   ctx.tools.register(defineTool({
     name: 'remote_host_provision',
@@ -148,7 +157,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { host: toJsonObject(await service.provision(args.hostId)) }
     },
-  }))
+  }), { when: whenFor('hosts') })
 
   ctx.tools.register(defineTool({
     name: 'remote_host_auto_provision',
@@ -168,7 +177,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { host: toJsonObject(await service.setAutoProvision(args.hostId, args.enabled)) }
     },
-  }))
+  }), { when: whenFor('hosts') })
 
   ctx.tools.register(defineTool({
     name: 'remote_host_restart',    description: 'Restart the remote DSH service without reinstalling it, preserving installed remote plugins, then reconnect. Requires the installer-owned systemd user unit; use remote_host_provision for nohup installs.',
@@ -186,7 +195,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { host: toJsonObject(await service.restart(args.hostId)) }
     },
-  }))
+  }), { when: whenFor('hosts') })
 
   ctx.tools.register(defineTool({
     name: 'remote_workspaces_list',
@@ -207,7 +216,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { workspaces: (await service.workspaces(args.hostId)).map(toJsonObject) }
     },
-  }))
+  }), { when: whenFor('workspaces') })
 
   ctx.tools.register(defineTool({
     name: 'remote_workspace_add',
@@ -233,7 +242,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
         ...args.title === undefined ? {} : { title: args.title },
       })) }
     },
-  }))
+  }), { when: whenFor('workspaces') })
 
   ctx.tools.register(defineTool({
     name: 'remote_sessions_list',
@@ -256,7 +265,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       const { sessions } = await service.sessions(args.hostId, args.workspaceId)
       return { sessions: sessions.map(toJsonObject) }
     },
-  }))
+  }), { when: whenFor('sessions') })
 
   ctx.tools.register(defineTool({
     name: 'remote_session_snapshot',
@@ -279,7 +288,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { snapshot: toJsonObject(await service.snapshot(args.hostId, args.sessionId, args.limit)) }
     },
-  }))
+  }), { when: whenFor('sessions') })
 
   ctx.tools.register(defineTool({
     name: 'remote_session_create',
@@ -308,7 +317,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
         ...args.agentPreset === undefined ? {} : { agentPreset: args.agentPreset },
       })
     },
-  }))
+  }), { when: whenFor('sessions') })
 
   ctx.tools.register(defineTool({
     name: 'remote_session_prompt',
@@ -330,7 +339,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return service.promptSession(args.hostId, args.sessionId, args.text, args.mode)
     },
-  }))
+  }), { when: whenFor('sessions') })
 
   ctx.tools.register(defineTool({
     name: 'remote_session_cancel',
@@ -350,5 +359,5 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return service.cancelSession(args.hostId, args.sessionId)
     },
-  }))
+  }), { when: whenFor('sessions') })
 }

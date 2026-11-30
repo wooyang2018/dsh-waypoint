@@ -4,6 +4,17 @@
 
 ### Added
 
+- **Agent tools can be switched off by group.** The thirteen `remote_*` tools were registered
+  unconditionally, which made a capability most users never asked for part of every model request.
+  **Settings → 远程开发** now ends with an **Agent 工具** card that names the tools and offers
+  one switch each for hosts (6), workspaces (2) and sessions (5), all on by default. A switch
+  persists to `$DSH_HOME/waypoint/preferences.json`, and registration conditions re-read it on
+  every model step, so the next request carries the new set — an open conversation shows DSH's
+  own "tools updated" note — without a plugin reload. A group that is off contributes no schema
+  (about 1.5k tokens for all thirteen); mirrored Sessions, the Settings page and host operations
+  are unaffected. Turning the host group off leaves workspace/session tools usable only with a
+  `hostId` already present in the conversation, which the card states in warning colour.
+
 - **The new-workspace dialog says where a remote host comes from.** Its location list can only offer
   hosts that are already connected, so with none connected it read as "local only" — and the reason,
   that a host is added and connected in Settings, was nowhere on screen. The list now ends with

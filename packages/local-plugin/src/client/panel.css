@@ -979,3 +979,73 @@
 @media (prefers-reduced-motion: reduce) {
   .dshwp-icon-spin { animation: none; }
 }
+
+/* ── Agent tools card ─────────────────────────────────────────────── */
+
+/* One block per group: the switch row and the tool names it governs. The
+   divider is the group boundary; there is no fold, because thirteen one-word
+   chips stay scannable and a hidden list made the switch look detached from
+   what it controls. */
+.dshwp-agent-groups {
+  display: flex;
+  flex-direction: column;
+}
+
+.dshwp-agent-group {
+  padding: 8px 0 9px;
+  border-top: 1px solid var(--dshwp-border);
+}
+
+.dshwp-agent-group:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.dshwp-agent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dshwp-agent-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--dshwp-label-secondary);
+}
+
+.dshwp-agent-count {
+  font-size: 11px;
+  color: var(--dshwp-label-faint);
+}
+
+/* Warning colour, not the muted note colour: this sentence describes a lost
+   capability after the switch above was turned off, so it has to read as a
+   consequence rather than as permanent help text. */
+.dshwp-agent-note {
+  margin: 4px 0 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--dshwp-warning);
+}
+
+.dshwp-agent-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.dshwp-tool-chip {
+  padding: 1px 7px;
+  border: 1px solid var(--dshwp-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  color: var(--dshwp-label-secondary);
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}

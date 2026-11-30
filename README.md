@@ -247,6 +247,7 @@ host uses its own.
 | `remote_host_connect` | Connect/reconnect/refresh |
 | `remote_host_provision` | Force reinstall/restart and reconnect |
 | `remote_host_restart` | Restart the remote DSH service without reinstalling |
+| `remote_host_auto_provision` | Turn automatic install/update of a host on or off |
 | `remote_workspace_add` | Register a remote directory |
 | `remote_workspaces_list` | List remote workspaces |
 | `remote_session_create` | Create a remote session |
@@ -255,10 +256,21 @@ host uses its own.
 | `remote_session_snapshot` | Read a transcript page |
 | `remote_session_cancel` | Cancel the active turn |
 
-`remote_host_add`, `remote_host_connect`, `remote_host_provision`, and `remote_host_restart` ask for
-approval before they run: they may open an SSH connection, and in direct-key mode provisioning copies
-the local model key into the remote service environment. `remote_host_restart` requires the
-installer-owned systemd user unit; a `nohup` deployment uses **Reinstall** or a manual restart instead.
+`remote_host_add`, `remote_host_connect`, `remote_host_provision`, `remote_host_restart`, and
+`remote_host_auto_provision` ask for approval before they run. The first four may open an SSH
+connection, and in direct-key mode provisioning copies the local model key into the remote service
+environment; `remote_host_auto_provision` writes nothing itself, but it decides whether every later
+connect may reinstall that host, so approving it approves a standing change in what this plugin does
+to a machine. `remote_host_restart` requires the installer-owned systemd user unit; a `nohup`
+deployment uses **Reinstall** or a manual restart instead.
+
+The whole family is optional per group. **Settings → Remote development → Agent tools** lists the
+tools and offers one switch each for hosts (6), workspaces (2) and sessions (5); every group is on by
+default. A group switched off is omitted from the next model request in this profile, so it costs no
+context (all thirteen are about 1.5k tokens), and an open conversation shows DSH's own "tools
+updated" note as the set changes. Mirrored Sessions, the Settings page and host operations do not
+depend on the tools. Workspace and session tools take a `hostId`; turning the host group off leaves
+them usable only with a `hostId` already present in the conversation, and the card says so.
 
 There is deliberately no tool for publishing a port. A forward only makes sense for the machine
 holding the SSH connection, which is the one drawing the browser, so it is initiated by a click rather

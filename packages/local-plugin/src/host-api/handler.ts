@@ -14,6 +14,7 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type { WorkspaceFileScope } from '@deepseek-ai/dsh-api-workspace-files'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { LocalError, asLocalError } from '../errors.ts'
+import { AGENT_TOOL_GROUP_ORDER } from '../agent-tools.ts'
 import { uiForErrorCode } from '../messages.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type { RemoteMirrorService } from '../mirror/service.ts'
@@ -101,6 +102,18 @@ async function dispatch(
         mirroredWorkspaceIds: mirroredWorkspaces.map(workspace => workspace.id),
         mirroredWorkspaces,
       }
+    }
+    case 'agent-tools': {
+      const body = requireRecord(payload)
+      const patch: { hosts?: boolean; workspaces?: boolean; sessions?: boolean } = {}
+      for (const group of AGENT_TOOL_GROUP_ORDER) {
+        const value = optionalBooleanField(body, group)
+        if (value !== undefined) patch[group] = value
+      }
+      if (Object.keys(patch).length === 0) {
+        throw new LocalError('request/invalid', 'agent-tools needs at least one group boolean')
+      }
+      return service.setAgentTools(patch)
     }
     case 'target/validate':
       return service.validateTarget(requireStringField(payload, 'sshTarget'))

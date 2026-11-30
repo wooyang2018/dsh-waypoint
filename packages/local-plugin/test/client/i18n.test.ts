@@ -37,6 +37,33 @@ describe('plugin localization', () => {
     assert.deepEqual(zhKeys, enKeys, 'zh and en must define the same keys')
   })
 
+  it('points to the Agent tools card from the subtitle without a hard break', () => {
+    assert.match(zh['settings.subtitle.body'], /Agent 工具/u)
+    assert.match(en['settings.subtitle.body'], /Agent tools/u)
+    // The line break is left to the paragraph's width; a `\n` would turn the
+    // hint into a fixed split that reads as a layout bug at other widths.
+    assert.doesNotMatch(`${zh['settings.subtitle.lead']} ${zh['settings.subtitle.body']}`, /\n/u)
+    for (const key of [
+      'settings.agentTools.title',
+      'settings.agentTools.intro',
+      'settings.agentTools.cost',
+      'settings.agentTools.hosts',
+      'settings.agentTools.workspaces',
+      'settings.agentTools.sessions',
+      'settings.agentTools.on',
+      'settings.agentTools.off',
+      'settings.agentTools.saving',
+      'settings.agentTools.note',
+    ] as const) {
+      assert.ok(zh[key].length > 0, `zh ${key} is empty`)
+      assert.ok(en[key].length > 0, `en ${key} is empty`)
+    }
+    assert.match(zh['settings.agentTools.cost'], /\{count\}/u)
+    assert.match(en['settings.agentTools.cost'], /\{count\}/u)
+    assert.match(zh['settings.agentTools.note'], /hostId/u)
+    assert.match(en['settings.agentTools.note'], /hostId/u)
+  })
+
   it('names an action and its object in the host menu', () => {
     // The overflow menu is read without the host row's context, so a bare verb
     // ("Reinstall", "Remove") leaves the object implicit. Each entry states it.

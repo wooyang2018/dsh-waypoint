@@ -30,6 +30,7 @@ import {
   type WorkspacesResult,
 } from '../host-api/contract.ts'
 import type { HostView, SshDiscoveryResult } from '../hosts/types.ts'
+import type { AgentToolSettings } from '../agent-tools.ts'
 import type { UiText } from '../messages.ts'
 import { openForwardedPort, type OpenForwardedResult } from './open-browser.ts'
 
@@ -123,6 +124,13 @@ export interface HostsApi {
   readonly modelCatalog: (hostId: string) => Promise<ModelCatalogResult>
   readonly setModelSource: (hostId: string, source: 'proxy' | 'direct') => Promise<HostView>
   readonly setAutoProvision: (hostId: string, enabled: boolean) => Promise<HostView>
+  /**
+   * Flip one or more Agent tool groups.
+   *
+   * The host persists the switch before answering; the next model step reads
+   * the new values through the tool registration conditions.
+   */
+  readonly setAgentTools: (patch: Partial<AgentToolSettings>) => Promise<AgentToolSettings>
   readonly sessionMirror: (localSessionId: string) => Promise<MirrorTarget>
   readonly setSessionModel: (input: {
     localSessionId: string
@@ -209,6 +217,7 @@ export function createHostsApi(ctx: Context): HostsApi {
     sessionMirror: localSessionId => call('host/session/mirror', { localSessionId }),
     setModelSource: (hostId, source) => call('host/model-source', { hostId, source }),
     setAutoProvision: (hostId, enabled) => call('host/auto-provision', { hostId, enabled }),
+    setAgentTools: patch => call('agent-tools', patch),
     setSessionModel: input => call('host/session/model', input),
     snapshot: (hostId, sessionId, limit) => call('host/session', {
       hostId,

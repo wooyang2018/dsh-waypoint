@@ -9,6 +9,7 @@
  */
 
 import type { HostView, ModelSource, PortForwardRuntime, SshDiscoveryResult } from '../hosts/types.ts'
+import type { AgentToolSettings } from '../agent-tools.ts'
 import type { UiText } from '../messages.ts'
 import type {
   AcceptedResult,
@@ -28,6 +29,7 @@ export const HOST_API_PATH = '/api/dsh-waypoint'
 /** Endpoint names. */
 export type HostApiEndpoint =
   | 'state'
+  | 'agent-tools'
   | 'target/validate'
   | 'host/discover'
   | 'host/add'
@@ -182,6 +184,15 @@ export interface RemoteHostsState {
     readonly status: 'active' | 'bypassed'
     readonly missing?: readonly string[]
   }
+  /**
+   * Which remote-tool groups the model receives on its next request.
+   *
+   * The Settings card flips these one group at a time; the host persists them
+   * and the tool registrations re-evaluate the switch on every model step.
+   * Optional so a page loaded against a host that predates the switch renders
+   * without inventing a state: the card simply stays absent.
+   */
+  readonly agentTools?: AgentToolSettings
 }
 
 /** Result of parsing a destination. */
@@ -306,6 +317,11 @@ export type HostApiResult<T> =
 /** Payloads accepted by each endpoint. */
 export interface HostApiPayloads {
   state: undefined
+  'agent-tools': {
+    hosts?: boolean
+    workspaces?: boolean
+    sessions?: boolean
+  }
   'target/validate': { sshTarget: string }
   'host/discover': { refresh?: boolean } | undefined
   'host/add': {
@@ -374,6 +390,7 @@ export interface HostApiPayloads {
 /** Values returned by each endpoint. */
 export interface HostApiValues {
   state: RemoteHostsState
+  'agent-tools': AgentToolSettings
   'target/validate': ValidatedTarget
   'host/discover': SshDiscoveryResult
   'host/add': HostView

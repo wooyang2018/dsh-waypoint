@@ -17,6 +17,7 @@ import { localizedError } from './errors.ts'
 import type { Translate } from './locale.ts'
 import type { MenuAction } from './HostActionMenu.tsx'
 import { HostCard, isNodeRunning } from './panel-host-card.tsx'
+import { AgentToolsCard } from './panel-agent-tools.tsx'
 import panelCss from './panel.css'
 
 /** How often the page re-reads host state. */
@@ -434,6 +435,17 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
           <p className="dshwp-hint">{t('settings.discovered.emptyHint')}</p>
         )}
       </section>
+
+      {/* A host that predates the switch reports no `agentTools`; the card
+          stays hidden rather than rendering three switches with no meaning. */}
+      {state?.agentTools !== undefined && (
+        <AgentToolsCard
+          api={api}
+          t={t}
+          settings={state.agentTools}
+          onChanged={refresh}
+        />
+      )}
 
     </div>
   )
