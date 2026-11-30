@@ -303,7 +303,8 @@ export async function readAgentState(destination, options = {}) {
  * @typedef {object} Requirements
  * @property {string} [dshVersion] Exact DSH version the build targets.
  * @property {boolean} [agent] The remote agent must be installed and live.
- * @property {boolean} [python3] A terminal scenario needs the PTY helper.
+ * @property {boolean} [python3] The scenario needs a Python interpreter on the host
+ *   (the launch/fixture scripts, not the terminal).
  * @property {boolean} [singleProcess] At most one `dsh web` per `DSH_HOME`.
  * @property {'agent' | 'host' | 'ui'} [driver] Which driver must run the scenario.
  * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
@@ -365,8 +366,8 @@ export function certify(facts, state, requirements) {
   if (facts.processes.length === 0) warnings.push('no dsh web process is running; provisioning or a restart is required')
 
   if (!facts.systemdBus) warnings.push('no systemd --user bus: the deployment is nohup, and "Restart remote DSH" has no path here')
-  if (facts.python === '' && requirements.python3 === true) problems.push('python3 is missing; the remote terminal cannot start a PTY')
-  else if (facts.python === '') warnings.push('python3 is missing; terminal scenarios will be skipped')
+  if (facts.python === '' && requirements.python3 === true) problems.push('python3 is missing; a scenario that needs it cannot run')
+  else if (facts.python === '') warnings.push('python3 is missing; scenarios that need it will be skipped')
   if (facts.tmpFreeGb > 0 && facts.tmpFreeGb < 2) warnings.push(`/tmp has ${String(facts.tmpFreeGb)} GB free`)
 
   if (requirements.agent === true) {

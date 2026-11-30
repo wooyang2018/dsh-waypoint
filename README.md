@@ -310,11 +310,14 @@ host first, installs nvm and the latest LTS (`nvm install --lts`) only if it is 
 a shell startup file, and reports the outcome as a line on the card. Windows remotes are not
 supported.
 
-The remote terminal uses a Python helper (`pty` from the standard library) instead of a native
-`node-pty` build, so **New terminal** needs `python3` on the remote host. Nothing else does: installing,
-connecting, sessions, prompts, files, and the transcript all work without it, and only **New terminal**
-fails — the terminal panel opens and reports the PTY failure. `python3` ships with mainstream Linux
-distributions and macOS; a minimal container image is the usual place it is missing.
+The remote terminal runs inside the agent process: `node-pty` forks the shell, and the package ships
+prebuilt binaries for Linux (x64/arm64, glibc) and macOS, so **New terminal** needs neither `python3`
+nor a compiler on the remote host. Nothing else depends on it: a host whose platform has no prebuilt
+binary still installs, connects, and serves sessions, prompts, files, and transcripts — only
+**New terminal** fails, with a message naming the platform. The terminal opens only inside a
+registered workspace or a Session's working directory, starts the login shell (or a well-known POSIX
+shell), and closes after 30 minutes without input (override with the agent's `terminalIdleTimeoutMs`;
+each open, refusal, exit, and close is logged with its pid and path).
 
 `pnpm` and `@deepseek-ai/dsh` are installed **globally**, into the prefix `npm prefix -g` reports, so the
 `dsh` the plugin starts and the `dsh` you type yourself are the same file and the same version. Override the
@@ -340,6 +343,10 @@ remote model requests use it as well, not just the installer.
 - The remote agent is loopback-only and bearer-authenticated. Its execution surface is terminal
   allocation/input plus workspace/session create, prompt, and cancel; file reads are read-only.
   Prompts can make the remote DSH use its own tools under the remote sandbox and approval policy.
+- A remote terminal is admitted only inside a registered workspace or a Session's working directory,
+  and an explicit shell must be the login shell or a well-known POSIX shell. Each open, refusal, exit,
+  and close is logged with the pid, cwd, and shell; a terminal nobody types into closes after the
+  agent's `terminalIdleTimeoutMs` (30 minutes by default).
 - In the default direct mode, the resolved model key is written to the remote systemd/nohup
   environment. Use this only on a trusted remote account; the systemd unit is written with mode 0600.
   Set `credentialProxy: true` to keep the key local and proxy model traffic through the reverse SSH
@@ -401,6 +408,7 @@ The remote agent config remains available for advanced deployments:
     defaultSnapshotEvents: 500
     maxSnapshotEvents: 2000
     heartbeatMs: 15000
+    terminalIdleTimeoutMs: 1800000
 ```
 
 ## Known limits

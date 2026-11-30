@@ -1,21 +1,29 @@
 /**
  * Remote PTY manager.
  *
- * Python's standard-library `pty` module owns the terminal, so the agent does
- * not need a native node-pty build. Each terminal is still a child of this
- * agent; the local plugin only sees frames over the existing tunnel.
+ * The pseudoterminal lives in this agent's own process: `node-pty` forks it,
+ * so the shell is a direct child of the agent. There is no helper program, no
+ * inline interpreter payload and no separate control descriptor — the process
+ * tree a host's monitoring sees is the same shape as any terminal multiplexer
+ * running under a long-lived Node process.
+ *
+ * Every creation is admitted first: the directory must already be known to this
+ * host (a registered workspace or a Session's working directory), and an
+ * explicit `shellPath` must be the login shell or a well-known POSIX shell.
+ * Creation, refusal, exit and close are logged with the pid and path so an
+ * operator can account for each shell that ran, and a terminal nobody types
+ * into closes after a configurable idle period.
  *
  * @module dsh-waypoint-agent/terminal
  */
 
-import { accessSync, constants } from 'node:fs'
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { accessSync, constants, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { userInfo } from 'node:os'
-import { basename, resolve } from 'node:path'
-import { StringDecoder } from 'node:string_decoder'
+import { basename, isAbsolute, resolve, sep } from 'node:path'
 import { RemoteProtocolError, type RemoteTerminalCreateRequest, type RemoteTerminalFrame, type RemoteTerminalInfo, type RemoteTerminalInput } from '@dsh-waypoint/protocol'
 import { AsyncQueue } from './queue.ts'
+import type { PtyProcess } from './pty.ts'
 
 const MAX_BUFFERED_BYTES = 512 * 1024
 const MAX_COLS = 240
@@ -31,13 +39,69 @@ const MAX_ROWS = 80
 const ATTACH_BUFFER_FRAMES = 512
 
 /**
- * How long teardown waits for a helper to exit after `SIGHUP`.
+ * How long teardown waits for a PTY child to exit after `SIGHUP`.
  *
- * A helper that ignores the signal must not hang shutdown, but the wait has to
+ * A child that ignores the signal must not hang shutdown, but the wait has to
  * be long enough to matter: the crash this bounds is a socket error arriving
  * after the last frame, so returning early is what leaves the error unowned.
  */
 const EXIT_BACKSTOP_MS = 2_000
+
+/** Bounds on the idle sweep, so a tiny configured timeout still has a timer. */
+const MIN_IDLE_SWEEP_MS = 10
+const MAX_IDLE_SWEEP_MS = 60_000
+
+/**
+ * Shells accepted for an explicit `shellPath`, besides the host's login shell.
+ *
+ * The local plugin only ever offers the login shell it discovered on this host,
+ * so this list exists for a caller that names a common shell explicitly; it
+ * deliberately excludes interpreter paths and user-writable directories.
+ */
+const KNOWN_SHELLS = [
+  '/bin/bash',
+  '/bin/sh',
+  '/bin/zsh',
+  '/bin/fish',
+  '/usr/bin/bash',
+  '/usr/bin/sh',
+  '/usr/bin/zsh',
+  '/usr/bin/fish',
+]
+
+interface Listener {
+  (frame: RemoteTerminalFrame): void
+}
+
+interface TerminalRecord {
+  readonly id: string
+  info: RemoteTerminalInfo
+  readonly pty: PtyProcess
+  readonly listeners: Set<Listener>
+  readonly history: RemoteTerminalFrame[]
+  historyBytes: number
+  sequence: number
+  closed: boolean
+  /** When the client last typed into this terminal; drives the idle timeout. */
+  lastActivity: number
+  /** Resolves once the PTY child has exited, for `close`/`dispose` to await. */
+  readonly exited: Promise<void>
+}
+
+/** What the manager needs from its owner besides a PTY allocator. */
+export interface RemoteTerminalManagerOptions {
+  /** Allocate one PTY; injected so tests can drive the manager without a native binding. */
+  readonly spawnPty: (request: { readonly shell: string; readonly cwd: string; readonly cols: number; readonly rows: number }) => PtyProcess
+  /**
+   * Directories a terminal may open in: registered workspaces and Session
+   * working directories, as last seen by this host.
+   */
+  readonly roots: () => Promise<readonly string[]>
+  /** Audit sink: one human-readable line per creation, refusal, exit and close. */
+  readonly log?: (line: string) => void
+  /** Close a terminal after this many milliseconds without client input; `0` disables. */
+  readonly idleTimeoutMs?: number
+}
 
 /** The passwd login shell, when the platform can report it. */
 function passwdLoginShell(): string | undefined {
@@ -59,14 +123,7 @@ function passwdLoginShell(): string | undefined {
 export function resolveLoginShell(
   env: NodeJS.ProcessEnv = process.env,
   loginShell: string | undefined = passwdLoginShell(),
-  executable: (path: string) => boolean = path => {
-    try {
-      accessSync(path, constants.X_OK)
-      return true
-    } catch {
-      return false
-    }
-  },
+  executable: (path: string) => boolean = isExecutableFile,
 ): string {
   for (const candidate of [loginShell, env.SHELL]) {
     const path = candidate?.trim()
@@ -76,117 +133,151 @@ export function resolveLoginShell(
   return '/bin/bash'
 }
 
-const PTY_HELPER = String.raw`
-import fcntl, json, os, pty, pwd, select, struct, sys, termios
-cwd = sys.argv[1]
-# Node clamps the size to 240x80 before spawning, so these wider bounds are only
-# a backstop for invoking the helper directly; the values passed in are the one
-# authority on the PTY size, and nothing here should be read as a second policy.
-rows = max(1, min(int(sys.argv[2]), 200))
-cols = max(1, min(int(sys.argv[3]), 500))
-try:
-    passwd_shell = pwd.getpwuid(os.getuid()).pw_shell
-except Exception:
-    passwd_shell = None
-shell = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else (passwd_shell or '/bin/bash')
-pid, fd = pty.fork()
-if pid == 0:
-    try:
-        os.chdir(cwd)
-        os.environ['TERM'] = 'xterm-256color'
-        os.execvp(shell, [shell, '-l'])
-    except Exception as error:
-        sys.stderr.write(f'terminal exec failed: {error}\n')
-        os._exit(127)
-def resize(cols, rows):
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
-resize(cols, rows)
-control = b''
-while True:
-    try:
-        readable, _, _ = select.select([0, fd, 3], [], [])
-    except InterruptedError:
-        continue
-    if 0 in readable:
-        data = os.read(0, 65536)
-        if not data:
-            break
-        os.write(fd, data)
-    if 3 in readable:
-        chunk = os.read(3, 65536)
-        if not chunk:
-            break
-        control += chunk
-        while b'\n' in control:
-            line, control = control.split(b'\n', 1)
-            try:
-                message = json.loads(line.decode('utf-8'))
-                if message.get('type') == 'resize':
-                    resize(int(message['cols']), int(message['rows']))
-            except Exception:
-                pass
-    if fd in readable:
-        try:
-            data = os.read(fd, 65536)
-        except OSError:
-            data = b''
-        if not data:
-            break
-        os.write(1, data)
-try:
-    _, status = os.waitpid(pid, 0)
-    code = os.waitstatus_to_exitcode(status)
-except ChildProcessError:
-    code = 0
-sys.exit(code)
-`
-
-interface Listener {
-  (frame: RemoteTerminalFrame): void
+/** Whether one path still names an executable regular file. */
+function isExecutableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
 }
 
-interface TerminalRecord {
-  readonly id: string
-  info: RemoteTerminalInfo
-  readonly child: ChildProcessWithoutNullStreams
-  readonly control: NodeJS.WritableStream
-  readonly decoder: StringDecoder
-  readonly history: RemoteTerminalFrame[]
-  readonly listeners: Set<Listener>
-  historyBytes: number
-  sequence: number
-  stderr: string
-  closed: boolean
+/**
+ * Whether an explicit shell request names an executable file this host accepts.
+ *
+ * @param path - absolute path the caller asked for.
+ * @param loginShell - this host's resolved login shell.
+ * @param executable - executable check, injectable for tests.
+ * @returns true when the path is the login shell or a well-known POSIX shell.
+ */
+export function isShellAllowed(
+  path: string,
+  loginShell: string | undefined,
+  executable: (path: string) => boolean = isExecutableFile,
+): boolean {
+  if (!executable(path)) return false
+  if (loginShell !== undefined && path === loginShell) return true
+  return KNOWN_SHELLS.includes(path)
+}
+
+/**
+ * Resolve the shell a create request may start.
+ *
+ * An absent or empty `shellPath` selects the login shell. Anything else must be
+ * an absolute path to the login shell or a well-known POSIX shell; the request
+ * is refused rather than falling back, so a caller cannot smuggle an arbitrary
+ * executable through the "shell" field.
+ *
+ * @param requested - the caller's `shellPath`, when one was sent.
+ * @param env - process environment used for the login-shell fallback.
+ * @param executable - executable check, injectable for tests.
+ * @returns the absolute shell path to spawn.
+ * @throws RemoteProtocolError `request/invalid` when the path is not accepted.
+ */
+export function resolveRequestedShell(
+  requested: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  executable: (path: string) => boolean = isExecutableFile,
+): string {
+  const loginShell = resolveLoginShell(env, undefined, executable)
+  const trimmed = requested?.trim() ?? ''
+  if (trimmed === '') return loginShell
+  if (!isAbsolute(trimmed)) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'shellPath must be an absolute path',
+      details: { shellPath: requested },
+    })
+  }
+  const path = resolve(trimmed)
+  if (!isShellAllowed(path, loginShell, executable)) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: `shellPath is not an accepted shell on this host (login shell, or one of ${KNOWN_SHELLS.join(', ')})`,
+      details: { shellPath: requested },
+    })
+  }
+  return path
+}
+
+/**
+ * Whether `path` is `root` itself or a descendant of it.
+ *
+ * Comparison happens on resolved paths; symlinks are not canonicalised, so the
+ * roots this host knows about must be the same spelling the caller sends.
+ *
+ * @param root - allowed directory.
+ * @param path - requested directory.
+ * @returns true when the request is inside the root.
+ */
+export function isWithin(root: string, path: string): boolean {
+  const parent = resolve(root)
+  const child = resolve(path)
+  if (child === parent) return true
+  return child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`)
+}
+
+/** The local account, for audit lines. */
+function currentUser(): string {
+  try {
+    return userInfo().username
+  } catch {
+    return process.env.USER ?? 'unknown'
+  }
 }
 
 /** Owns every remote PTY and its attachment fan-out. */
 export class RemoteTerminalManager {
   readonly #terminals = new Map<string, TerminalRecord>()
+  readonly #options: RemoteTerminalManagerOptions
+  #sweep: NodeJS.Timeout | undefined
 
-  /** Allocate one PTY; repeated ids are idempotent while running. */
-  create(request: RemoteTerminalCreateRequest): RemoteTerminalInfo {
+  constructor(options: RemoteTerminalManagerOptions) {
+    this.#options = options
+    const idle = options.idleTimeoutMs ?? 0
+    if (idle > 0) {
+      const period = clamp(Math.floor(idle / 4), MIN_IDLE_SWEEP_MS, MAX_IDLE_SWEEP_MS)
+      this.#sweep = setInterval(() => this.#expireIdle(idle), period)
+      // The sweep must never be why the agent process stays alive.
+      this.#sweep.unref()
+    }
+  }
+
+  /**
+   * Allocate one PTY; repeated ids are idempotent while running.
+   *
+   * @param request - cwd, optional shell/title, and the initial size.
+   * @returns the new (or existing) terminal's info.
+   * @throws RemoteProtocolError `request/invalid` when the cwd or shell is not
+   * admitted, `terminal/error` when the PTY cannot be allocated.
+   */
+  async create(request: RemoteTerminalCreateRequest): Promise<RemoteTerminalInfo> {
     const id = request.id?.trim() === '' || request.id === undefined ? randomUUID() : request.id
     const existing = this.#terminals.get(id)
     if (existing !== undefined) return existing.info
     const cwd = resolve(request.cwd)
     const cols = clamp(request.cols ?? 80, 1, MAX_COLS)
     const rows = clamp(request.rows ?? 24, 1, MAX_ROWS)
-    const shell = request.shellPath?.trim() || resolveLoginShell()
-    let child
+    await this.#admitCwd(cwd)
+    let shell: string
     try {
-      child = spawn('python3', ['-u', '-c', PTY_HELPER, cwd, String(rows), String(cols), shell], {
-        cwd,
-        stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-        env: { ...process.env, TERM: 'xterm-256color' },
-        windowsHide: true,
-      }) as ChildProcessWithoutNullStreams & { stdio: [NodeJS.WritableStream, NodeJS.ReadableStream, NodeJS.ReadableStream, NodeJS.WritableStream] }
+      shell = resolveRequestedShell(request.shellPath)
     } catch (error) {
-      throw new RemoteProtocolError({ code: 'terminal/error', message: `could not allocate remote PTY: ${String(error)}`, cause: error })
+      this.#log(`terminal refused shell=${request.shellPath ?? ''} reason=not-allowlisted`)
+      throw error
     }
-    const control = child.stdio[3]
-    if (control === undefined) {
-      child.kill('SIGKILL')
-      throw new RemoteProtocolError({ code: 'terminal/error', message: 'remote PTY control channel is unavailable' })
+    let pty: PtyProcess
+    try {
+      pty = this.#options.spawnPty({ shell, cwd, cols, rows })
+    } catch (error) {
+      this.#log(`terminal failed to start user=${currentUser()} cwd=${cwd} shell=${shell} reason=${error instanceof Error ? error.message : String(error)}`)
+      if (error instanceof RemoteProtocolError) throw error
+      throw new RemoteProtocolError({
+        code: 'terminal/error',
+        message: `could not allocate remote PTY: ${String(error)}`,
+        cause: error,
+      })
     }
     const title = request.title?.trim() || `Remote · ${basename(cwd) || cwd}`
     const info: RemoteTerminalInfo = {
@@ -199,37 +290,29 @@ export class RemoteTerminalManager {
       state: 'running',
       exitCode: null,
     }
+    let settleExit: () => void = () => {}
+    const exited = new Promise<void>(resolveExit => { settleExit = resolveExit })
     const record: TerminalRecord = {
       id,
       info,
-      child,
-      control: control as NodeJS.WritableStream,
-      decoder: new StringDecoder('utf8'),
-      history: [],
+      pty,
       listeners: new Set(),
+      history: [],
       historyBytes: 0,
       sequence: 0,
-      stderr: '',
       closed: false,
+      lastActivity: Date.now(),
+      exited,
     }
     this.#terminals.set(id, record)
-    child.stdout.on('data', (chunk: Buffer) => this.#output(record, record.decoder.write(chunk)))
-    child.stderr.on('data', (chunk: Buffer) => {
-      record.stderr = `${record.stderr}${chunk.toString('utf8')}`.slice(-8 * 1024)
+    pty.onData(data => this.#output(record, data))
+    pty.onExit(event => {
+      settleExit()
+      if (record.closed) return
+      this.#finish(record, event.exitCode === 0 ? 'exited' : 'failed', event.exitCode)
+      this.#log(`terminal ${id} exited code=${event.exitCode}`)
     })
-    // A PTY socket can reset while a helper is being torn down. Without a
-    // listener that surfaces as an uncaught exception and fails whatever ran
-    // next — a test, or a cleanup racing the dying process. The `exit` handler
-    // below already publishes the terminal's final state; this only records why.
-    const noteStreamError = (error: Error): void => {
-      record.stderr = `${record.stderr}${String(error)}`.slice(-8 * 1024)
-    }
-    child.stdin.on('error', noteStreamError)
-    child.stdout.on('error', noteStreamError)
-    child.stderr.on('error', noteStreamError)
-    record.control.on('error', noteStreamError)
-    child.on('error', error => this.#finish(record, 'failed', null, String(error)))
-    child.on('exit', code => this.#finish(record, code === 0 ? 'exited' : 'failed', code, undefined))
+    this.#log(`terminal ${id} opened user=${currentUser()} pid=${pty.pid} cwd=${cwd} shell=${shell}`)
     return info
   }
 
@@ -247,13 +330,20 @@ export class RemoteTerminalManager {
     if (record.info.state !== 'running') {
       throw new RemoteProtocolError({ code: 'terminal/unavailable', message: `terminal ${id} is not running` })
     }
-    if (input.type === 'write') {
-      record.child.stdin.write(input.data)
-    } else {
-      const cols = clamp(input.cols, 1, MAX_COLS)
-      const rows = clamp(input.rows, 1, MAX_ROWS)
-      record.info = { ...record.info, cols, rows }
-      record.control.write(`${JSON.stringify({ type: 'resize', cols, rows })}\n`)
+    record.lastActivity = Date.now()
+    try {
+      if (input.type === 'write') {
+        record.pty.write(input.data)
+      } else {
+        const cols = clamp(input.cols, 1, MAX_COLS)
+        const rows = clamp(input.rows, 1, MAX_ROWS)
+        record.info = { ...record.info, cols, rows }
+        record.pty.resize(cols, rows)
+      }
+    } catch (error) {
+      // A write racing the child's exit is not a caller error; the exit frame
+      // that follows is what the client acts on.
+      this.#log(`terminal ${id} input failed: ${String(error)}`)
     }
   }
 
@@ -265,19 +355,23 @@ export class RemoteTerminalManager {
   }
 
   /**
-   * Close one terminal and wait until its helper is gone.
+   * Close one terminal and wait until its child is gone.
    *
    * The record leaves `#terminals` first, so `list()`, `input()` and `attach()`
    * stop offering it immediately. What the caller then awaits is the same
-   * primitive {@link dispose} uses: a `SIGHUP` asks the helper to stop, it does
-   * not stop it, and returning while it is still closing its PTY socket is what
-   * let an `ECONNRESET` land after the caller had moved on.
+   * primitive {@link dispose} uses: a `SIGHUP` asks the child to stop, it does
+   * not stop it, and returning while it is still closing its PTY is what let a
+   * reset land after the caller had moved on.
+   *
+   * @param id - terminal to close; unknown ids are a no-op.
+   * @param reason - why it closed, for the audit line.
    */
-  async close(id: string): Promise<void> {
+  async close(id: string, reason: 'client' | 'idle' = 'client'): Promise<void> {
     const record = this.#terminals.get(id)
     if (record === undefined) return
-    this.#finish(record, 'exited', record.info.exitCode, undefined)
+    this.#finish(record, 'exited', record.info.exitCode)
     this.#terminals.delete(id)
+    this.#log(`terminal ${id} closed reason=${reason} code=${record.info.exitCode === null ? 'null' : String(record.info.exitCode)}`)
     await this.#terminate(record)
   }
 
@@ -326,11 +420,15 @@ export class RemoteTerminalManager {
   }
 
   /**
-   * Terminate every PTY and wait until every helper is gone.
+   * Terminate every PTY and wait until every child is gone.
    *
-   * @returns A promise that settles once every helper has exited.
+   * @returns A promise that settles once every child has exited.
    */
   async dispose(): Promise<void> {
+    if (this.#sweep !== undefined) {
+      clearInterval(this.#sweep)
+      this.#sweep = undefined
+    }
     const closing = [...this.#terminals.values()]
     this.#terminals.clear()
     await Promise.all(closing.map(record => {
@@ -340,14 +438,14 @@ export class RemoteTerminalManager {
   }
 
   /**
-   * Ask one helper to stop and resolve once it has.
+   * Ask one child to stop and resolve once it has.
    *
-   * The only place a helper is signalled, so `close` and `dispose` cannot drift
-   * apart. The backstop keeps a helper that ignores `SIGHUP` from hanging
+   * The only place a child is signalled, so `close` and `dispose` cannot drift
+   * apart. The backstop keeps a child that ignores `SIGHUP` from hanging
    * shutdown; it is `unref`'d so it never keeps the process alive on its own.
    *
-   * @param record - the terminal whose helper should exit.
-   * @returns Fulfillment once the helper has exited, or the backstop elapsed.
+   * @param record - the terminal whose child should exit.
+   * @returns Fulfillment once the child has exited, or the backstop elapsed.
    */
   #terminate(record: TerminalRecord): Promise<void> {
     return new Promise<void>(resolveExit => {
@@ -357,10 +455,44 @@ export class RemoteTerminalManager {
       }
       const backstop = setTimeout(settle, EXIT_BACKSTOP_MS)
       backstop.unref()
-      record.child.once('exit', settle)
-      record.child.once('error', settle)
-      record.child.kill('SIGHUP')
+      record.exited.then(settle, settle)
+      try {
+        record.pty.kill('SIGHUP')
+      } catch {
+        // Already gone: the exit promise has nothing left to wait for.
+        settle()
+      }
     })
+  }
+
+  /**
+   * Refuse a cwd this host has no business opening a shell in.
+   *
+   * @param cwd - requested directory, already resolved.
+   * @throws RemoteProtocolError `request/invalid` when no known root contains it.
+   */
+  async #admitCwd(cwd: string): Promise<void> {
+    const roots = await this.#options.roots().catch(error => {
+      this.#log(`terminal roots unavailable: ${String(error)}`)
+      return []
+    })
+    if (roots.some(root => isWithin(root, cwd))) return
+    this.#log(`terminal refused cwd=${cwd} reason=outside-roots`)
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'cwd is not inside a registered workspace or a Session of this host',
+      details: { cwd },
+    })
+  }
+
+  /** Close every terminal that has been idle for longer than `idleMs`. */
+  #expireIdle(idleMs: number): void {
+    const now = Date.now()
+    for (const record of [...this.#terminals.values()]) {
+      if (record.closed || record.info.state !== 'running') continue
+      if (now - record.lastActivity < idleMs) continue
+      void this.close(record.id, 'idle')
+    }
   }
 
   #output(record: TerminalRecord, data: string): void {
@@ -375,21 +507,17 @@ export class RemoteTerminalManager {
     for (const listener of record.listeners) listener(frame)
   }
 
-  #finish(record: TerminalRecord, state: 'exited' | 'failed', exitCode: number | null, error: string | undefined): void {
+  #finish(record: TerminalRecord, state: 'exited' | 'failed', exitCode: number | null): void {
     if (record.closed) return
-    const tail = record.decoder.end()
-    if (tail !== '') this.#output(record, tail)
-    record.info = {
-      ...record.info,
-      state,
-      exitCode,
-      ...error === undefined ? {} : { error },
-      ...error === undefined && record.stderr !== '' && state === 'failed' ? { error: record.stderr.split('\n').at(-2) ?? record.stderr } : {},
-    }
+    record.info = { ...record.info, state, exitCode }
     const frame: RemoteTerminalFrame = { type: 'state', info: record.info, writable: false }
     record.history.push(frame)
     record.closed = true
     for (const listener of record.listeners) listener(frame)
+  }
+
+  #log(line: string): void {
+    this.#options.log?.(line)
   }
 }
 

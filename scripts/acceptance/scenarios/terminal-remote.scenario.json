@@ -6,7 +6,6 @@
     "agent": true,
     "driver": "ui",
     "model": true,
-    "python3": true,
     "pluginConfig": {
       "mirrorSessions": false
     }

@@ -12,6 +12,7 @@
  *
  * @module dsh-waypoint-agent/http-bodies
  */
+import { isAbsolute } from 'node:path'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import type {
   AttachmentReadRequest,
@@ -752,6 +753,11 @@ export function asTerminalCreate(value: unknown): RemoteTerminalCreateRequest {
   const body = value as Record<string, unknown>
   if (typeof body.cwd !== 'string' || body.cwd.trim() === '') {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'cwd must be a non-empty string' })
+  }
+  // A relative path would be resolved against whatever directory the agent
+  // happens to run in, which is not something a caller may choose.
+  if (!isAbsolute(body.cwd)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'cwd must be an absolute path', details: { cwd: body.cwd } })
   }
   return {
     cwd: body.cwd,

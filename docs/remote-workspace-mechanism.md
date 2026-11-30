@@ -1262,10 +1262,19 @@ and keeps the stock row in place.
 
 `installRemoteTerminalController` redirects all twelve of the gateway's terminal methods per session
 (nine onto `RemoteTerminals`, three as described below), and `RemoteTerminals` (`src/remote/terminal.ts`)
-drives the remote PTY over the tunnel's `/terminals/*`. The remote PTY is implemented with Python's
-standard-library `pty` (`PTY_HELPER` in `packages/remote-agent/src/terminal.ts`) so it does not depend
-on a native node-pty build. That carries a precondition: the remote host needs `python3`. Without it,
-installing and sessions still work and only **New terminal** fails.
+drives the remote PTY over the tunnel's `/terminals/*`. The PTY itself lives in the agent process:
+`packages/remote-agent/src/pty.ts` loads `node-pty` (an optional dependency that ships prebuilt
+binaries for Linux x64/arm64 and macOS) and `RemoteTerminalManager.create` forks the login shell
+directly, so no helper program, interpreter, or extra control descriptor exists. That carries a
+precondition: the host's platform needs a prebuilt binary. Without one, installing and sessions still
+work and only **New terminal** fails, with an error naming the platform.
+
+Admission happens before the fork. The directory must resolve inside a registered workspace or a
+Session's working directory (the roots are read from the workspace registry, live Sessions, and
+session persistence), and an explicit `shellPath` must be the login shell or a well-known POSIX
+shell. Every open, refusal, exit, and close is logged with the pid, cwd, and shell. A terminal with no
+client input for `terminalIdleTimeoutMs` (30 minutes by default; `0` disables) is closed by the agent's
+sweep, which sends the same final `state` frame a `close` does.
 
 `retain` deliberately returns a stream that stays open: rc.2's `TerminalWindowHold` treats a finished hold
 stream as "terminal unavailable".
@@ -1596,7 +1605,7 @@ patch layer replaces the row, a proxied host no longer offers providers configur
 | Remote diffs / some advanced file actions still use the native tool results | Only `workspaceFiles` and the terminal are intercepted |
 | SSH reachability required; no relay/NAT traversal | Only ssh `-L`/`-R` today |
 | Windows remotes unsupported | The bootstrap is POSIX bash, and Node.js is handled as Linux/macOS |
-| The remote terminal needs `python3` | The PTY is a Python standard-library `pty` helper, not a native node-pty build |
+| The remote terminal needs an OS with a `node-pty` prebuild | The PTY is forked in the agent process by `@lydell/node-pty`, whose platform packages carry the binaries; there is no interpreter or helper process |
 | A forwarded port on a different local number breaks the dev server's absolute URLs | The page names its own origin; the row warns and the fix is a relative or base URL (6.5) |
 | A remote dev server is reachable but still refuses to render in the sidebar | The stock browser's iframe policy (`X-Frame-Options`, mixed content) is unchanged by a forward (6.5) |
 | A published port disappears after a restart or reconnect | The set is memory-only; the next click republishes (6.5) |

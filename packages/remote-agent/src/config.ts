@@ -48,6 +48,13 @@ export interface Config {
    */
   readonly questionTimeoutMs?: number
   /**
+   * How long a remote terminal may sit without client input before it closes.
+   * `0` disables the timeout. Only input resets the clock: an output-only stream
+   * (a `tail -f`, a verbose build) must not keep a dormant shell alive forever,
+   * and pressing Enter is the one thing a person can do to keep it.
+   */
+  readonly terminalIdleTimeoutMs?: number
+  /**
    * How long a bridged approval waits before answering `unavailable`. `0` — the
    * default — waits indefinitely, matching `dsh-user-approval`.
    *
@@ -69,6 +76,7 @@ export const Config: z<Config> = z.object({
   heartbeatMs: z.number().min(1_000).max(300_000).default(15_000),
   gitCommand: z.string().default('git'),
   questionTimeoutMs: z.number().min(0).max(86_400_000).default(0),
+  terminalIdleTimeoutMs: z.number().min(0).max(86_400_000).default(1_800_000),
   approvalTimeoutMs: z.number().min(0).max(86_400_000).default(0),
 })
 
@@ -82,6 +90,7 @@ export interface ResolvedConfig {
   readonly heartbeatMs: number
   readonly gitCommand: string
   readonly questionTimeoutMs: number
+  readonly terminalIdleTimeoutMs: number
   readonly approvalTimeoutMs: number
 }
 
@@ -125,6 +134,7 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
     heartbeatMs: config.heartbeatMs ?? 15_000,
     gitCommand: normalizeGitCommand(config.gitCommand),
     questionTimeoutMs: config.questionTimeoutMs ?? 0,
+    terminalIdleTimeoutMs: config.terminalIdleTimeoutMs ?? 1_800_000,
     approvalTimeoutMs: config.approvalTimeoutMs ?? 0,
   }
 }

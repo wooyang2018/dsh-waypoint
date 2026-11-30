@@ -125,11 +125,11 @@ test('a state file naming a dead pid is refused', () => {
   assert.match(result.problems.join(' '), /is not running/u)
 })
 
-test('missing python3 only blocks a scenario that needs a terminal', () => {
+test('missing python3 only blocks a scenario that declares it', () => {
   assert.equal(certify(facts({ python: '' }), state(), { agent: true, python3: true }).status, 'invalid')
   const optional = certify(facts({ python: '' }), state(), { agent: true, python3: false })
   assert.equal(optional.status, 'ok')
-  assert.match(optional.warnings.join(' '), /terminal scenarios will be skipped/u)
+  assert.match(optional.warnings.join(' '), /scenarios that need it will be skipped/u)
 })
 
 test('a host with no dsh web process is a warning, not a refusal: provisioning can start it', () => {

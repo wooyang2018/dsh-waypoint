@@ -306,7 +306,7 @@ export async function handleAgentRequest(
           sendJson(res, await listFileReferences(ctx, asFileReferenceRequest(body), watchCancellation(req, res)))
           return
         case 'terminals':
-          sendJson(res, service.terminals.create(asTerminalCreate(body)))
+          sendJson(res, await service.terminals.create(asTerminalCreate(body)))
           return
         case 'terminal-input':
           service.terminals.input(route.terminalId, asTerminalInput(body))
