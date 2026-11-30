@@ -599,6 +599,14 @@ and an `assistant/message` may carry one later. `remote/attachments.ts` fills th
 `#syncEventAttachments` runs on **all three** arrival paths — the live stream, the snapshot replay and
 the seed — and calls `POST /attachments/read` for each reference the local store does not already hold.
 
+The reference is forwarded **exactly as the log carries it**, never rebuilt from a field list. That is a
+correctness requirement rather than tidiness: the host's attachment store compares `mediaType`, `bytes`
+and `width`/`height` against the object it reads and answers any disagreement with `ATTACHMENT_CORRUPT`,
+which the agent can only report as an unreadable attachment. A projection that drops a field therefore
+fails **every** image while every stored object is intact, and it fails in the shape of "the object was
+pruned", which is why it stays quiet. The agent now refuses an incomplete reference with
+`request/invalid` (400) instead, keeping a client bug a named warning rather than a degraded attachment.
+
 What it looks at is `ATTACHMENT_BEARING_EVENTS` (`user/message`, `assistant/message`, `tool/result`)
 plus a per-type accessor for the field that type keeps its blocks in, because the gate has to ask "can
 this event carry a reference?" rather than "is it the one type that does today". The two spellings are
@@ -610,6 +618,12 @@ first written to fix, reached through a second door.
 It is a prefetch, before the projection, and that ordering is load-bearing for the same reason it is for
 the changed-files card: `HistoricalImageCache` deletes a failed entry and never retries, so a byte fetch
 that started after the message became visible would leave that image blank for the life of the Session.
+
+The pull reads through the raw agent client (`agentFor`), not through a reporting host-service forward.
+This call is best-effort by design — every failure degrades to `missing` or a warning — and a reporting
+forward would stamp `error.agentError` onto the host card before that decision, leaving a healthy host
+showing a red line about an attachment nobody asked for. `remote/workspace-changes.ts` takes the same
+route for the same reason.
 
 The two kinds are stored differently on purpose:
 

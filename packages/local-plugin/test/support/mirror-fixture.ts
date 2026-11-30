@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
 import { RemoteMirrorService } from '../../src/mirror/service.ts'
@@ -266,6 +267,8 @@ export function harness() {
   ]
   /** Durable objects the fake remote can serve for reverse synchronization. */
   const remoteAttachments = new Map<string, Buffer>()
+  /** Bytes served without the store's reference check, for a store that skips it. */
+  const unverifiedRemoteAttachments = new Map<string, Buffer>()
   /** Requests the mirror made to read a remote attachment. */
   const attachmentReads: Array<{ kind: string; ref: Record<string, unknown> }> = []
   let rejectSelection: { provider: string; model: string } | undefined
@@ -547,16 +550,57 @@ export function harness() {
      * "unsupported" path. `setCapabilities` narrows it.
      */
     supportsAgent: (_hostId: string, capability: string) => capabilities.includes(capability),
-    async readAttachment(_hostId: string, request: { kind: string; ref: Record<string, unknown> }) {
-      attachmentReads.push(request)
-      const stored = remoteAttachments.get(String(request.ref.attachmentId))
-      if (stored === undefined) {
-        throw new LocalError('agent/error', 'attachment is gone', {
-          details: { remoteCode: 'attachment/not-found' },
-        })
-      }
-      return { data: stored.toString('base64'), bytes: stored.byteLength }
-    },
+    /**
+     * The raw client a best-effort read reaches.
+     *
+     * `readAttachment` checks the reference the way the host's own store does:
+     * an image's `mediaType`, `bytes`, `width` and `height` are compared
+     * against the object, and a file needs its display `name`. That check is
+     * the point — a fixture that answered from the id alone let a mirrored
+     * reference lose fields for a whole release without one test noticing, so
+     * the fake has to reject what the real one rejects. A partial reference is
+     * a client bug and answers `request/invalid`; a reference that cannot be
+     * verified against the stored object answers `attachment/not-found`.
+     */
+    agentFor: (_hostId: string) => ({
+      async readAttachment(request: { kind: string; ref: Record<string, unknown> }) {
+        attachmentReads.push(request)
+        const ref = request.ref
+        if (request.kind === 'image') {
+          // Same rule as the agent's `asAttachmentReadRequest`: the store
+          // compares all four fields, so a wrong type fails like a missing one.
+          for (const field of ['mediaType', 'bytes', 'width', 'height'] as const) {
+            const valid = field === 'mediaType'
+              ? typeof ref[field] === 'string' && ref[field] !== ''
+              : typeof ref[field] === 'number' && Number.isInteger(ref[field])
+            if (!valid) {
+              throw new RemoteProtocolError({
+                code: 'request/invalid',
+                message: `image reference is missing ${field}`,
+              })
+            }
+          }
+        } else if (typeof ref.name !== 'string' || ref.name === '') {
+          throw new RemoteProtocolError({ code: 'request/invalid', message: 'file reference is missing name' })
+        }
+        const id = String(ref.attachmentId)
+        const unverified = unverifiedRemoteAttachments.get(id)
+        const stored = unverified ?? remoteAttachments.get(id)
+        if (stored === undefined) {
+          throw new RemoteProtocolError({
+            code: 'attachment/not-found',
+            message: 'attachment is not readable on this host: Attachment object is missing.',
+          })
+        }
+        if (unverified === undefined && ref.bytes !== stored.byteLength) {
+          throw new RemoteProtocolError({
+            code: 'attachment/not-found',
+            message: 'attachment is not readable on this host: Stored attachment metadata does not match its reference.',
+          })
+        }
+        return { data: stored.toString('base64'), bytes: stored.byteLength }
+      },
+    }),
     /** Cancel the active turn; the fixture records it so tests can assert it. */
     async cancelSession(_host: string, sessionId: string) { cancelled.push(sessionId) },
     async selectModel(_host: string, _session: string, selection: unknown) { selections.push(selection) },
@@ -675,6 +719,18 @@ export function harness() {
     setCapabilities(next: string[]) { capabilities = next },
     /** Publish bytes the fake remote will serve for one attachment id. */
     setRemoteAttachment(attachmentId: string, data: Buffer) { remoteAttachments.set(attachmentId, data) },
+    /**
+     * Serve bytes for one id without the store's reference verification.
+     *
+     * Models a host attachment store that does not compare the reference with
+     * the object — the case the caller's own length check exists for, and the
+     * only way to reach it now that the fake verifies like the shipped store.
+     * @param attachmentId - id the fake will answer for.
+     * @param data - bytes it will hand back, whatever the reference claims.
+     */
+    setUnverifiedRemoteAttachment(attachmentId: string, data: Buffer) {
+      unverifiedRemoteAttachments.set(attachmentId, data)
+    },
     /** Root of the fixture's local attachment store, for object assertions. */
     attachmentRoot,
     /** Register local attachment bytes under the object a prompt part carries. */

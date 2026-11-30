@@ -1751,15 +1751,14 @@ export class RemoteMirrorService {
       if (typeof ref !== 'object' || ref === null) continue
       const attachmentId = (ref as { attachmentId?: unknown }).attachmentId
       if (typeof attachmentId !== 'string') continue
-      const name = (ref as { name?: unknown }).name
-      const bytes = (ref as { bytes?: unknown }).bytes
-      const mediaType = (ref as { mediaType?: unknown }).mediaType
       try {
+        // The log's reference travels whole. Rebuilding it from a field list is
+        // what made every mirrored image unreadable: the host's store compares
+        // `mediaType`, `bytes` and `width`/`height` against the object it read,
+        // so the projection's missing fields read there as a corrupt object.
         await syncRemoteAttachment(this.#ctx, this.#hosts, hostId, type, {
+          ...ref as Record<string, unknown>,
           attachmentId,
-          ...typeof name === 'string' ? { name } : {},
-          ...typeof bytes === 'number' ? { bytes } : {},
-          ...typeof mediaType === 'string' ? { mediaType } : {},
         })
       } catch (error) {
         this.#ctx.logger.warn(

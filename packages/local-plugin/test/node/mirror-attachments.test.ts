@@ -234,12 +234,15 @@ describe('synchronizing a remote attachment into the local store', () => {
   it('reports a pruned object as missing rather than throwing', async () => {
     const test = await mounted()
     try {
+      // A complete reference whose object the host no longer holds: the prune
+      // outcome. A partial one is a different failure and answers
+      // `request/invalid`, which the next describe covers.
       const outcome = await syncRemoteAttachment(
         test.ctx,
         test.hosts,
         'host-test',
         'image',
-        { attachmentId: `sha256:${'d'.repeat(64)}` },
+        { attachmentId: `sha256:${'d'.repeat(64)}`, mediaType: 'image/png', bytes: 3, width: 1, height: 1 },
       )
       assert.equal(outcome.kind, 'missing', 'a gone object is an ordinary outcome')
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
@@ -339,6 +342,59 @@ describe('synchronizing the attachments any arrival path carries', () => {
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
+  it('sends the whole reference, because the host store compares it field by field', async () => {
+    // The release bug this case exists for: the mirror rebuilt the reference
+    // from four fields, so `width`/`height` never reached the host. Its store
+    // compares every display field against the object it read, answered
+    // `ATTACHMENT_CORRUPT`, and the agent reported that as a pruned attachment —
+    // every mirrored image blank, a healthy host showing a red line.
+    const image = storedImage(31, 32, 33)
+    const test = await mountedOver([
+      remoteEvent(0, 'tool/result', {
+        turn: 1,
+        step: 1,
+        message: { toolCallId: 'call-ref', content: [{ type: 'image', attachment: image.ref }] },
+      }),
+    ], candidate => candidate.setRemoteAttachment(image.attachmentId, image.data))
+    try {
+      assert.deepEqual(
+        test.attachmentReads[0]?.ref,
+        image.ref,
+        'a rebuilt subset drops the dimensions the host verifies against the object',
+      )
+      assert.deepEqual(await readPublished(test.ctx, image.attachmentId), image.data)
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('reports an incomplete reference as a refusal, not as a pruned object', async () => {
+    // A reference the host cannot verify is the client's bug. It must stay
+    // distinguishable from "the object is gone": one is a warning that names the
+    // attachment, the other an ordinary debug-level degradation.
+    const image = storedImage(41, 42, 43)
+    const test = await mountedOver([
+      remoteEvent(0, 'user/message', {
+        turn: 1,
+        source: { kind: 'user' },
+        content: [{ type: 'image', attachment: { ...image.ref, width: undefined } }],
+      }),
+    ], candidate => candidate.setRemoteAttachment(image.attachmentId, image.data))
+    try {
+      assert.ok(
+        test.local.snapshotEvents().some(entry => entry.type === 'user/message'),
+        'the event is still projected',
+      )
+      assert.ok(
+        test.warnings.some(line => line.includes(image.attachmentId)),
+        'the refusal names the attachment instead of degrading silently',
+      )
+      await assert.rejects(
+        readPublished(test.ctx, image.attachmentId),
+        /ENOENT/u,
+        'nothing is published from a reference the host would not verify',
+      )
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
   it('fetches the image an event on the live stream carries', async () => {
     // The third arrival path. `#followStream` projects an event and advances
     // `lastSeq` without consulting the snapshot again, so a reference it does
@@ -368,7 +424,9 @@ describe('synchronizing the attachments any arrival path carries', () => {
   it('keeps the event when a carried attachment arrives with the wrong byte count', async () => {
     // §7: a length mismatch is a real failure, but it must not cost the event
     // its projection — the per-reference catch turns it into one warning and the
-    // object simply never lands.
+    // object simply never lands. The bytes are served unverified because the
+    // shipped store already rejects the reference before this check can run;
+    // this is the store that does not, which is why the caller keeps one.
     const image = storedImage(21, 22, 23)
     const test = await mountedOver([
       remoteEvent(0, 'user/message', {
@@ -376,7 +434,7 @@ describe('synchronizing the attachments any arrival path carries', () => {
         source: { kind: 'user' },
         content: [{ type: 'image', attachment: { ...image.ref, bytes: image.data.byteLength + 1 } }],
       }),
-    ], candidate => candidate.setRemoteAttachment(image.attachmentId, image.data))
+    ], candidate => candidate.setUnverifiedRemoteAttachment(image.attachmentId, image.data))
     try {
       assert.ok(
         test.local.snapshotEvents().some(entry => entry.type === 'user/message'),

@@ -7,6 +7,14 @@
  * Those ids are content-addressed digests of bytes that live only on the remote
  * host, so a reference alone is never enough to display anything.
  *
+ * The reference travels exactly as the log carries it. It is never rebuilt from
+ * a field list: the host's attachment store compares `mediaType`, `bytes` and
+ * `width`/`height` against the object it just read and answers any disagreement
+ * with `ATTACHMENT_CORRUPT`, so a projection that dropped a field would make
+ * every image unreadable — which is exactly what a four-field rebuild did, and
+ * why every mirrored image stayed blank while the host card claimed a corrupt
+ * attachment on a perfectly healthy host.
+ *
  * The two kinds need different treatment, for a reason worth stating because it
  * decides the implementation:
  *
@@ -34,6 +42,7 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import { resolveDshHome } from '../config.ts'
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
@@ -41,12 +50,26 @@ import type { RemoteHostsService } from '../service.ts'
 /** `sha256:<64 lowercase hex>`, the only id shape a durable reference carries. */
 const ATTACHMENT_ID = /^sha256:([a-f0-9]{64})$/
 
-/** One reference this module can publish, reduced to what publishing needs. */
+/**
+ * One durable reference, shaped as the remote event log carries it.
+ *
+ * Deliberately not a projection of "the fields this module uses": a host's
+ * attachment store verifies the reference against the object it read —
+ * `mediaType`, `bytes` and `width`/`height` for an image — and answers a
+ * partial one with `ATTACHMENT_CORRUPT`, which the agent reports as an
+ * unreadable attachment. Every field the log carries therefore travels
+ * untouched; this module narrows only `bytes`, to check the length of what
+ * arrived, and `name`, to re-save a file under the display name its card shows.
+ *
+ * An index signature rather than named optional members because those two are
+ * the fields *this side reads*, not the fields the host compares: naming a
+ * subset here is how the projection in `mirror/service.ts` drifted out of step
+ * with the log in the first place.
+ */
 export interface RemoteAttachmentRef {
   readonly attachmentId: string
-  readonly name?: string
-  readonly bytes?: number
-  readonly mediaType?: string
+  /** Any field of the log's reference: bytes, name, mediaType, width, height, … */
+  readonly [field: string]: unknown
 }
 
 /** What synchronization did for one reference. */
@@ -167,11 +190,19 @@ async function exists(path: string): Promise<boolean> {
  * the caller then renders what the reference alone allows, which for a file is
  * the whole card and for an image is a placeholder.
  *
+ * The pull deliberately reads through the raw agent client instead of a host
+ * service forward. This is a best-effort prefetch whose failures degrade to
+ * `missing`, and the reporting forward would have stamped `error.agentError`
+ * onto the host card before that decision was made: a healthy host showing a
+ * red line about an attachment the user never asked for. The changed-files
+ * prefetch in `remote/workspace-changes.ts` takes the same route for the same
+ * reason.
+ *
  * @param ctx - plugin context, for logging only.
  * @param hosts - host service owning the tunnel.
  * @param hostId - host the reference came from.
  * @param kind - which store to read on the remote side.
- * @param ref - durable reference from the remote event log.
+ * @param ref - durable reference from the remote event log, forwarded untouched.
  * @returns what happened.
  */
 export async function syncRemoteAttachment(
@@ -199,22 +230,26 @@ export async function syncRemoteAttachment(
   }
   let result: { readonly data: string }
   try {
-    result = await hosts.readAttachment(hostId, { kind, ref: { ...ref } })
+    // The reference goes out exactly as the log carries it. The host store
+    // compares every display field against the object it reads, so a rebuilt
+    // subset is rejected as corrupt — which read as "every image is broken"
+    // while the objects themselves were fine.
+    result = await hosts.agentFor(hostId).readAttachment({ kind, ref: { ...ref } })
   } catch (error) {
-    const code = (error as { details?: { remoteCode?: unknown } }).details?.remoteCode
     // The remote store is content-addressed and may legitimately have been
     // pruned; a gone object is not a local fault.
-    if (code === 'attachment/not-found') {
+    if (error instanceof RemoteProtocolError && error.code === 'attachment/not-found') {
       ctx.logger.debug('dsh-waypoint: remote attachment %s is no longer on the host', ref.attachmentId)
       return { kind: 'missing' }
     }
     throw error
   }
   const data = Buffer.from(result.data, 'base64')
-  if (ref.bytes !== undefined && ref.bytes !== data.byteLength) {
+  const expected = typeof ref.bytes === 'number' ? ref.bytes : undefined
+  if (expected !== undefined && expected !== data.byteLength) {
     throw new LocalError(
       'request/invalid',
-      `attachment ${ref.attachmentId} arrived with ${String(data.byteLength)} bytes, expected ${String(ref.bytes)}`,
+      `attachment ${ref.attachmentId} arrived with ${String(data.byteLength)} bytes, expected ${String(expected)}`,
     )
   }
   if (kind === 'image') {
@@ -233,7 +268,8 @@ export async function syncRemoteAttachment(
   // sanitized leaf name, and the object file all match what a local upload
   // produces. Same bytes in, same content address out.
   if (store === undefined) return { kind: 'unsupported' }
-  await store.saveFile({ data, ...ref.name === undefined ? {} : { name: ref.name } })
+  const name = typeof ref.name === 'string' ? ref.name : undefined
+  await store.saveFile({ data, ...name === undefined ? {} : { name } })
   return { kind: 'published', bytes: data.byteLength }
 }
 
