@@ -4,6 +4,16 @@
 
 ### Added
 
+- **The new-workspace dialog says where a remote host comes from.** Its location list can only offer
+  hosts that are already connected, so with none connected it read as "local only" — and the reason,
+  that a host is added and connected in Settings, was nowhere on screen. The list now ends with
+  **连接远端主机…** (**管理远端主机…** once it has entries), which closes the dialog and opens
+  **设置 → 远程开发** with that section selected. DSH exposes no client API for this: the panel's open
+  state belongs to the `sidebar.settings` occupant's private store, and the one public seam — the
+  `settings.launcher` slot — is a single seat the account menu already occupies, so the jump goes
+  through the shell's own controls by localized accessible name and falls back to a toast naming the
+  manual path when a label has moved.
+
 - **Settings → 远程开发 → 工作区 now manages the remote registration, not just lists it.** Each row
   shows its mirror state — a dot for a row in sync, `本地已移除` for one the user deleted from the
   sidebar, `待同步` before the first pass — and carries a `⋯` menu with **新建会话**, **重命名**,

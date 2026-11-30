@@ -140,7 +140,8 @@ appears.
 3. In the sidebar **Workspaces** header, click **+**. The create dialog lists **This computer** and,
    under **Remote devices**, the hosts you connected; pick one, choose the source folder, then click
    **Create workspace**. Local folders use the native system directory picker; remote folders use the
-   read-only SSH browser.
+   read-only SSH browser. With no connected host the list offers **Connect a remote host…**, which
+   opens **Settings → Remote development** — that page is the only place a host is added or connected.
 4. The create flow opens a remote Session, creates a local mirror, and **opens it in the ordinary
    Conversation UI**. The workspace row's **New session** action uses the same remote path.
 5. Type in the usual composer. The remote DSH runs the turn; the local transcript updates live. Tool
