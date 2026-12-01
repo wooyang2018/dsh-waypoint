@@ -12,8 +12,8 @@
 
 ## Why this protocol exists
 
-The design document left the choice between reusing DSH's `/api/remote.mux` and adding an envelope
-open. The implementation chose a small agent-owned JSON/SSE protocol because its hosts are independent
+The alternative was reusing DSH's `/api/remote.mux` instead of adding a small envelope of our own. The
+implementation chose a dedicated agent-owned JSON/SSE protocol because its hosts are independent
 processes that may run different DSH versions, and Typert descriptors are generated from a Host
 TypeScript program at build time, so shipping that generator for a third-party package is more complex
 than a versioned JSON contract. The local browser↔Host link still uses DSH Connection's authenticated
@@ -107,11 +107,11 @@ Failure:
 | `auth/invalid` | 401 | Wrong bearer token |
 | `auth/forbidden` | 403 | Peer is not loopback while `loopbackOnly` is true |
 | `request/invalid` | 400 / 405 | 400: bad body, `limit`, cursor, or host-id header. 405: wrong method for a known path, including GET on a POST-only route |
-| `request/too-large` | 413 | Request body over the per-route cap (256 KiB, and 12 MiB for `session.prompt`), or the cold-session scan ceiling was exceeded |
+| `request/too-large` | 413 | Request body over the per-route cap (256 KiB, and 12 MiB for `session.prompt` and `command.execute`), or the cold-session scan ceiling was exceeded |
 | `route/not-found` | 404 | Unknown path |
 | `workspace/not-found` | 404 | Workspace id is not registered on the host |
 | `session/not-found` | 404 | Session is neither live nor resolvable through persistence |
-| `session/not-live` | 409 | A live-only route (`/sessions/:id/events`, `/sessions/:id/assistant-events`, `/sessions/:id/sandbox`) was used on a cold session; cold resume is not implemented |
+| `session/not-live` | 409 | A live-only route was used on a cold session: `/sessions/:id/events`, `/sessions/:id/assistant-events`, `/sessions/:id/sandbox`, or `/commands/execute`. `POST /catalog/commands` and `POST /catalog/skills` deliberately answer cold from the preset and directory the log recorded, which is why a menu can be composed before a Session is resumed |
 | `session/model-unavailable` | 400 | The selected provider/model is absent from this host's catalog. `retryable: false`, `details: { provider, model }`; resending the same selection cannot succeed |
 | `session/title-invalid` | 400 | The host's title service refused the text (it normalizes to nothing visible). `details: { sessionId }`. A malformed body is `request/invalid` instead: this code means the *title* was unacceptable, not the request |
 | `working-directory/invalid` | 400 | The owning service classified the path as invalid (empty or otherwise malformed). The body guard answers `request/invalid` for an empty string first; this code exists so the service's own vocabulary travels intact. `details: { sessionId, path }` |
@@ -119,9 +119,13 @@ Failure:
 | `agent/not-ready` | 503 | The agent has no bound web listener. Raised while mounting, so a client normally never observes it as a response |
 | `workspace-file/not-found` | 404 | A `files/*` target does not exist, or could not be stat-ed |
 | `workspace-file/not-regular-file` | 404 | Target exists but is a directory or another non-regular file. `details.kind` is `directory` or `other` |
-| `workspace-file/not-text` | 404 | `files/read` found a NUL byte, so the page is not text |
+| `workspace-file/not-text` | 404 | `files/read` decoded a page containing a NUL byte, so it is not text |
+| `attachment/not-found` | 404 | `attachment.read` named an object the store no longer holds. An incomplete `ref` is `request/invalid` instead — that is this plugin's bug, not a pruned object |
 | `directory/unreadable` | 404 | `directories?path=` could not be listed |
-| `terminal/unavailable` | 409 | PTY id is unknown, closed, or no longer running |
+| `git/unavailable` | 503 | The Git executable could not be started on the host |
+| `git/rejected` | 400 | The argv named a refused option, no subcommand, or a subcommand outside the allowlist — before anything is spawned |
+| `changes/unavailable` | 409 | The changed-files summary or comparison for that Session and turn is not (or no longer) available |
+| `terminal/unavailable` | 409 | PTY allocation or input addressed a PTY that is unknown, closed, or no longer running. `POST /terminals/:id/close` is the exception on purpose: it answers `{ "accepted": true }` for an id this host does not hold, so a caller may close twice |
 | `terminal/error` | 500 | PTY allocation or control-channel failure |
 | `internal` | 500 | Unexpected agent failure |
 
@@ -153,7 +157,7 @@ check and tunnel watcher schedule a bounded reconnect on any transport failure.
 | `GET` | `/files/watch?path=...` | SSE `event: file` with `{ kind: "ready" \| "change" }` |
 | `GET` | `/directories?path=...` | `RemoteDirectoryListing` |
 | `GET` | `/terminals` | `{ terminals: RemoteTerminalInfo[] }` |
-| `GET` | `/terminals/:id/attach` | SSE `event: frame` with terminal frames |
+| `GET` | `/terminals/:id/attach` | SSE `event: frame` with terminal frames, or one `event: error` carrying `{ message }` when the attach fails after the headers were written |
 
 Read routes use `GET`. Write routes use `POST` with a JSON body:
 
@@ -173,7 +177,7 @@ Read routes use `GET`. Write routes use `POST` with a JSON body:
 | `POST` | `/sessions/:id/working-directory` | `{ "path": "/abs/dir" }` | `RemoteWorkingDirectoryResult`: `{ "cwd": "…" }` — the canonical directory the host resolved, validated, and committed |
 | `POST` | `/sessions/:id/goals` | `{ "op": "create" \| "edit" \| "pause" \| "resume" \| "complete" \| "clear" \| "block", "objective"?, "maxGoalRounds"?, "ref"? : { "id", "revision" }, "reason"? : { "code", "message" } }` | `{ "op", "view"? : RemoteGoalView, "cleared"? : RemoteGoalRef }`; the goal service's own rejection (`GOAL_*`) surfaces as `internal` with its message |
 | `POST` | `/sessions/:id/team` | `{ "enabled": true \| false }` | `{ "enabled": … }` |
-| `POST` | `/attachments/read` | `{ "kind": "image" \| "file", "ref": { … } }` | `AttachmentReadResult`; `attachment/not-found` when the object is gone |
+| `POST` | `/attachments/read` | `{ "kind": "image", "ref": { "mediaType": "image/png", "bytes": 143563, "width": 870, "height": 627 } }` or `{ "kind": "file", "ref": { "name": "report.txt" } }` | `AttachmentReadResult`; a missing field is `request/invalid`, a pruned object `attachment/not-found` |
 | `POST` | `/catalog/commands` | `{ "sessionId": "…" }` or `{ "agentPreset": "…", "cwd": "/abs/dir" }` | `{ commands: RemoteCommandDescriptor[] }` |
 | `POST` | `/catalog/skills` | the same two addressing shapes | `{ skills: RemoteSkillEntry[] }` |
 | `POST` | `/commands/execute` | `{ "sessionId": "…", "line": "/goal do X", "attachments"?: [{ "type": "image", … } \| { "type": "file", "data": "<base64>", "name"?: "…" }] }` | `{ "kind": "settled", commandId, result }` or `{ "kind": "unknown" }` |
@@ -191,10 +195,11 @@ Read routes use `GET`. Write routes use `POST` with a JSON body:
 | `POST` | `/terminals/:id/close` | `{}` | `{ "accepted": true }` |
 
 `workspaceId` and `cwd` are mutually exclusive. A prompt carries either a non-empty `text` or at least
-one `content` image part; `text` may be empty when an image is present. An optional provider/model
-selection is installed on the remote Session before the prompt is submitted. Request bodies are capped
-at 256 KiB, and at 12 MiB for `session.prompt` and `command.execute` (base64 attachments); an oversized
-body fails with `request/too-large`. Unknown paths return a JSON `route/not-found` envelope.
+one `content` part that is not text — an `image` or a `file` both qualify, and `text` may be empty when
+one is present. An optional provider/model selection is installed on the remote Session before the
+prompt is submitted. Request bodies are capped at 256 KiB, and at 12 MiB for `session.prompt` and
+`command.execute` (base64 attachments); an oversized body fails with `request/too-large`. Unknown paths
+return a JSON `route/not-found` envelope.
 
 A wrong method on a known path returns `405` with code `request/invalid`. That covers `GET` on a
 POST-only route, `POST` on a read route, and any method other than `GET` or `POST` anywhere. A client
@@ -212,10 +217,12 @@ connection is opened by the local plugin.
 `POST /terminals` admits only what the host already knows. `cwd` must be an absolute path inside a
 registered workspace or a Session's working directory, and `shellPath` — when sent — must name the
 login shell or one of `/bin/{bash,sh,zsh,fish}`, `/usr/bin/{bash,sh,zsh,fish}`; either refusal is
-`400 request/invalid` and starts no process. A terminal that receives no client input for
-`terminalIdleTimeoutMs` milliseconds (30 minutes by default; `0` disables) is closed by the agent, and
-an attached stream receives the same final `state` frame a `POST /terminals/:id/close` produces. Every
-creation, refusal, exit, and close is written to the agent log with the pid, cwd, and shell.
+`400 request/invalid` and starts no process. `cols` and `rows` are clamped rather than refused (1–240
+and 1–80). A terminal that receives no client input for `terminalIdleTimeoutMs` milliseconds (30
+minutes by default; `0` disables) is closed by the agent, and an attached stream receives the same
+final `state` frame a `POST /terminals/:id/close` produces. Every creation, exit, and close is written
+to the agent log with the pid, cwd, and shell; a refusal logs the directory or the shell it refused,
+and no pid because no process was started.
 
 `/files/stat` answers what a path **is**: `type` is `file`, `directory` or `other`, `version` is a
 freshness token for every kind, and `bytes` is present for a regular file only — no size is defined
@@ -245,10 +252,10 @@ would be a claim about a workspace nothing looked at.
 
 ## Approvals
 
-`GET /approvals/events` sends `ready`, then one `request` frame per pending approval. Pending
-questions are replayed when a follower connects. Each request carries the remote Session id, tool
-name, optional call id/reason, and localized display text. The local plugin forwards it through the
-local `approval/request` waterfall and posts the decision to `/approvals/answer`.
+`GET /approvals/events` sends `ready`, then one `request` frame per pending approval, which are replayed
+when a follower connects. Each request carries the remote Session id, tool name, optional call
+id/reason, and localized display text. The local plugin forwards it through the local
+`approval/request` waterfall and posts the decision to `/approvals/answer`.
 
 ## Questions
 
@@ -333,11 +340,16 @@ interface HostInfo {
   modelBaseUrl?: string | null          // provider base URL, never the key
   modelKeyConfigured?: boolean          // whether a model API key is present remotely
   modelKeyFingerprint?: string | null   // SHA-256 of that key, for drift detection only
+  modelRouteIds?: string[]              // provider ids the live registry actually publishes
 }
 ```
 
 `hostId` is a client-side identity. The agent uses it for diagnostics and cache isolation inside the
-JSON body; it is not echoed as a response header.
+JSON body, and never echoes it as a response header. `modelRouteIds` is the read-back of what took
+effect: the agent lists the provider ids its live model registry publishes, so a client can compare
+that with the overlay it asked for instead of discovering a refused `--patch` when a prompt fails
+later. An agent that predates the field omits it, and an absent value means "not reported" rather than
+"none".
 
 ## Workspaces
 
@@ -412,7 +424,9 @@ interface SessionSnapshot {
 }
 ```
 
-- `limit` defaults to 500 and is capped by the agent (2,000).
+- `limit` defaults to the agent's `defaultSnapshotEvents` (500) and is never above its
+  `maxSnapshotEvents` (2 000). Both are configuration keys, each bounded at 10 000, so the numbers here
+  are defaults rather than protocol constants.
 - The snapshot contains the **newest** page; older events are omitted and `truncated` is true.
 - Message events retain `surfaceOp` and `sourceEventSeqs` when the Host event carries them. A native
   mirror uses this metadata to replay the remote log into a local `Session` without losing surface
@@ -466,6 +480,21 @@ Rules:
 - The stream is a projection; attaching or replaying it never executes a tool call. Writes only happen through the explicit POST routes above.
 - `cursor > session.seq` is rejected with `request/invalid`; a stale but valid cursor replays.
 
+#### Keepalives and caching, per stream
+
+Three policies exist, and which one a stream gets is a property of who owns its reconnection:
+
+| Streams | `retry:` | Keepalive | Cache |
+|---|---|---|---|
+| `/sessions/:id/events`, `/sessions/:id/assistant-events` | `retry: 5000` | none — the log itself is the heartbeat | `no-store` |
+| `/approvals/events`, `/questions/events` | no | `event: heartbeat` with `data: {}` every `heartbeatMs` | `no-cache` |
+| `/files/watch`, `/sessions/:id/jobs`, `/sessions/:id/jobs/:jobId`, `/terminals/:id/attach` | no | `: heartbeat` comment every `heartbeatMs` | `no-store` |
+
+`heartbeatMs` defaults to 15 000 and is configurable (1 000–300 000). A `retry:` hint is only sent where
+the client owns reconnection and reconnects on its own; the approval and question streams do not, because
+a reconnecting bridge has to replay and reconcile, not just resume a cursor. Every response on every
+route — not only the streams — carries `cache-control: no-store` and `x-content-type-options: nosniff`.
+
 ### Cursor rules
 
 A cursor is the next expected `seq`. `EventCursor` (in `@dsh-waypoint/protocol`) provides:
@@ -504,9 +533,12 @@ it cannot be a privilege boundary.
   ordinary `git diff` (a `.gitattributes` rule plus `filter.<name>.clean`), so narrowing argv buys no
   containment. It exists to turn a mistake into a clear error instead of a surprising side effect,
   which is why everything the Host's services actually send is accepted.
-- `-c` and `GIT_*` are therefore forwarded rather than narrowed. Only `--ext-diff`, `--textconv` and
-  `--output` are refused anywhere in the argv, because each turns a diff into something other than a
-  read of content; no Host service sends them.
+- `-c` and `GIT_*` are therefore forwarded rather than narrowed. `--ext-diff`, `--textconv`, `--output`
+  and `--no-index` are refused anywhere in the argv: the first two hand the comparison to a program the
+  repository configures, the third writes the result to a file, and the fourth compares paths outside a
+  repository, which no Host service asks for. No Host service sends any of them.
+- One invocation is bounded twice: `timeoutMs` is clamped to 30 000 ms (default 10 000), and collected
+  output to 8 MiB with the result's `truncated` flag set. A timeout kills the child.
 - `env` drops only entries that describe the *client's* machine (`PATH`, `HOME`, `TMPDIR`,
   `USERPROFILE`, …), for a functional reason: a Windows path is meaningless to a Linux shell and
   would stop Git finding its own helpers. Everything else survives, including the `GIT_CONFIG_KEY_n`
@@ -654,8 +686,8 @@ to the remote one: `sessionController.prompt` resolves receipts through its own 
 answers `FILE_NOT_STAGED`. The `file` prompt part therefore carries **bytes**, and the remote mints a
 receipt of its own before the prompt enters its Agent.
 
-**Sizes.** A prompt body is capped at 12 MiB and base64 costs 4/3 of the payload, so an inline file
-tops out just under 9 MiB. The local plugin checks that bound itself so the failure names the user's
+**Sizes.** A prompt body is capped at 12 MiB and base64 costs 4/3 of the payload, so the local plugin
+forwards a file only up to 9 MB of payload. It checks that bound itself so the failure names the user's
 file, not the wire size. A larger file needs a streaming upload route, which this protocol does not
 have — a prompt carries content, not a transfer.
 
@@ -717,7 +749,7 @@ an image already arrives as base64, while a file crosses as bytes and is re-stag
 a receipt that host minted. Command attachment traffic needs `session.file-attachment` in addition to
 `session.command`.
 
-### File references: why a menu needs the remote, and two ways to spell `@`
+### File references: why a menu needs the remote, and one rule for `@`
 
 The `@` source calls `ctx.remote.fileReferences.list`, which resolves to the Host's
 `sessionFileReferences` service and from there to the composed `fileReferences` provider —
@@ -737,19 +769,53 @@ user will act on, so a failed remote read leaves the local answer in place and l
 list is wrong too, but visibly: those paths do not appear in the remote Session's log afterwards. This
 is also why a host that composes no provider answers `request/invalid` rather than an empty menu.
 
-**Two `@` spellings look identical.** A path chosen from the remote menu is the remote's POSIX absolute
-path and must travel as text for the remote to resolve; a path picked on this machine is an absolute
-path whose bytes must cross, because the remote cannot open it. On a Windows client the two cannot be
-told apart by shape, so the local rewrite (`RemoteMirrorService.#resolveTextReferences`) applies only to
-paths this machine's filesystem could hold: `C:\…` and `\\…` anywhere, and `/…` only where the platform
-is not Windows. A Windows client therefore never rewrites a `/…` reference — the cost is that `@` cannot
-forward a local POSIX path there, which a staged attachment covers. On a POSIX client both spellings are
-local, so `/…` keeps being rewritten.
+**Ownership decides, not spelling.** A path chosen from the remote menu and a path picked on this
+machine can be the same string — `/data/home/u/proj/README.md` is the remote's own path and also one
+this machine could spell — so the local side (`RemoteMirrorService.#resolveTextReferences`) asks which
+machine owns the path instead of parsing it:
+
+- A reference that resolves to a mirrored workspace on that host, or that lies inside the Session's own
+  anchor root (`#isRemoteMenuPath`), came from the remote menu: it travels **as text**, never stat-ed
+  and never refused, because only the remote can open it.
+- Everything else is this machine's file: read locally and sent as a `file` part. A reference the local
+  filesystem cannot read fails the prompt with `request/invalid` instead of handing the remote a path
+  from another machine.
+- Without `session.file-attachment` the bytes cannot cross, so a reference that is *not* remote-menu
+  owned is refused up front rather than sent as text the remote cannot open.
+
+The fallback test for "this machine could hold it" is a shape test (`isLocalAbsolutePath`): `C:\…` and
+`\\…` anywhere, and `/…` only where the local platform is POSIX. A Windows client therefore never
+rewrites a `/…` reference — the cost is that `@` cannot forward a local POSIX path from Windows, which
+a staged attachment covers.
 
 **The capability is compile-time, not a probe.** Whether a profile mounts `dsh-file-reference` is a
 property of that profile, and asking per query would cost a round trip on every keystroke. A host
 without a provider therefore looks like a host whose project is empty; the delegated fallback and its
 warning are what keep that visible.
+
+## Numeric bounds
+
+Every number a client has to plan around, in one place. "Configurable" means an agent config key; the
+defaults are what a host provisioned by this plugin runs with.
+
+| Bound | Value | Enforced by |
+|---|---|---|
+| Request body, any route | 256 KiB | agent → `request/too-large` |
+| Request body, `session.prompt` / `command.execute` | 12 MiB | agent → `request/too-large` |
+| Inline `file` part forwarded by the local plugin | 9 MB of payload (base64 fits in 12 MiB) | local plugin, so the error names the file |
+| `SessionSnapshot.events` | `defaultSnapshotEvents` 500, never above `maxSnapshotEvents` 2 000 (both configurable, ≤ 10 000) | agent |
+| Cold-log scan without `eventCount` metadata | 100 000 events, read in 500-event pages | agent → `request/too-large` |
+| `files/read` | `offset` ≥ 1, `limit` 1–2 000 lines, page ≤ 1 MiB, one line ≤ 32 KiB (truncated with a marker) | agent |
+| `files/bytes` | 5 000 000 bytes per request | agent |
+| `files/list` | 2 000 entries | agent |
+| `directories` | 500 entries | agent |
+| `files/search` | 50 000 entries examined, 300 matches, depth 32, 30 s deadline; `.git` and `node_modules` always skipped | agent → `truncated` / `incomplete` |
+| `/git` | `timeoutMs` default 10 000, clamped to ≤ 30 000; 8 MiB of collected output | agent → `truncated` |
+| Terminal history / attach buffer | 512 KiB of frames, 512 buffered frames | agent |
+| Terminal geometry | `cols` 1–240, `rows` 1–80 (clamped, never refused) | agent |
+| Terminal idle close | `terminalIdleTimeoutMs` 1 800 000 ms; `0` disables; the sweep runs at `idle/4`, clamped to 10 ms–60 s | agent config |
+| Approval / question wait | `approvalTimeoutMs` and `questionTimeoutMs` 0 — wait indefinitely; each ≤ 86 400 000 ms | agent config |
+| Stream keepalive | `heartbeatMs` 15 000 (1 000–300 000) | agent config |
 
 ## Package surface: contract versus internals
 
@@ -758,10 +824,11 @@ only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
 bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
 therefore carries two different kinds of export, and they should be read differently.
 
-`index.ts` exports 212 symbols in total. They split into 83 contract symbols and 129 symbols that no
+`index.ts` exports 212 symbols in total. They split into 90 contract symbols and 122 symbols that no
 other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
-explicitly, and `scripts/check/protocol-surface.mjs` recomputes these numbers from the source tree; run it
-whenever you add or remove an export, and a test fails if the two disagree.
+explicitly and in exactly one group, and `scripts/check/protocol-surface.mjs` recomputes these numbers
+from the source tree; run it whenever you add or remove an export, and a test fails if the two
+disagree.
 
 **Import contract (90 symbols).** Consumed by another package's production code through a named
 import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
@@ -809,7 +876,7 @@ build a URL does not make it part of the contract.
 private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
 start importing them without promoting them to the contract above.
 
-*Used inside `packages/protocol/src` (127).*
+*Used inside `packages/protocol/src` (120).*
 
 - Guards (44): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
   `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isHostInfoValue`, `isListSessionsResult`,
@@ -830,25 +897,21 @@ start importing them without promoting them to the contract above.
   `sessionRenamePath`, `sessionTeamPath`, `sessionUnarchivePath`, `sessionWorkingDirectoryPath`,
   `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`,
   `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
-- Types, constants, and functions used inside the package (59): `AttachmentReadResult`,
+- Types, constants, and functions used inside the package (52): `AttachmentReadResult`,
   `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `httpStatusForCode`,
-  `JsonPrimitive`,
-  `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`, `PROTOCOL_ERROR_CODES`,
-  `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`, `RemoteAgentClientOptions`,
-  `RemoteCatalogRequest`, `RemoteChangesDiffRequest`, `RemoteChangesSummaryRequest`,
-  `RemoteCommandDescriptor`, `RemoteCommandExecuteRequest`, `RemoteCommandExecuteResult`,
-  `RemoteCommandInput`,
-  `RemoteCommandOutcome`, `RemoteDirectoryEntry`, `RemoteFailure`, `RemoteFileReferenceRequest`,
+  `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`,
+  `PROTOCOL_ERROR_CODES`, `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`,
+  `RemoteAgentClientOptions`, `RemoteCommandDescriptor`, `RemoteCommandExecuteResult`,
+  `RemoteCommandInput`, `RemoteCommandOutcome`, `RemoteDirectoryEntry`, `RemoteFailure`,
   `RemoteFileReferenceResult`, `RemoteFileSearchEntryType`, `RemoteGoalActivation`,
-  `RemoteGoalBlockReason`, `RemoteGoalOperation`, `RemoteGoalPhase`, `RemoteGoalRef`,
-  `RemoteGoalView`, `RemoteJobChannel`, `RemoteJobChunk`, `RemoteJobOutput`, `RemoteJobStatus`,
-  `RemoteJobView`, `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionFrame`,
-  `RemoteQuestionItem`, `RemoteQuestionOption`, `RemoteReasoningEffort`, `RemoteSandboxMode`,
-  `RemoteSkillEntry`,
-  `RemoteTeamModeRequest`, `RemoteTeamModeResult`, `RemoteTerminalListResult`,
-  `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`, `RemoteWorkingDirectoryResult`,
-  `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`, `RenameWorkspaceRequest`, `SessionSnapshotOptions`,
-  `SessionStreamEndReason`, `SetSandboxModeRequest`, `SseMessage`, `parseSseStream`
+  `RemoteGoalBlockReason`, `RemoteGoalOperation`, `RemoteGoalPhase`, `RemoteGoalRef`, `RemoteGoalView`,
+  `RemoteJobChannel`, `RemoteJobChunk`, `RemoteJobOutput`, `RemoteJobStatus`, `RemoteJobView`,
+  `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionFrame`, `RemoteQuestionOption`,
+  `RemoteReasoningEffort`, `RemoteSandboxMode`, `RemoteSkillEntry`, `RemoteTeamModeResult`,
+  `RemoteTerminalListResult`, `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`,
+  `RemoteWorkingDirectoryResult`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`,
+  `RenameWorkspaceRequest`, `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetSandboxModeRequest`,
+  `SseMessage`, `parseSseStream`
 
 *Referenced nowhere (2).*
 

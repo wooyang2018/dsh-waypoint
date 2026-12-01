@@ -126,4 +126,28 @@ describe('protocol export inventory', () => {
       'a path builder imported only by a test is not contract',
     )
   })
+
+  it('states the same split in prose and in the group headings', () => {
+    // The sentence above the lists once announced 83/129 while the headings said
+    // 90/122. Both were in this file and only the headings were parsed, so the
+    // prose could stay wrong for as long as nobody read it.
+    const prose = /exports \d+ symbols in total\. They split into (\d+) contract symbols and (\d+)/u.exec(DOC)
+    assert.ok(prose !== null, 'the document must keep the sentence announcing the split')
+    const claimed = documentedCounts()
+    assert.equal(Number(prose[1]), claimed.contract, 'the prose contract count must match its heading')
+    assert.equal(
+      Number(prose[2]),
+      surface.internal.length,
+      'the prose remainder must be the internal group, so the three numbers add up',
+    )
+  })
+
+  it('lists every export in exactly one group', () => {
+    // Seven contract exports were also listed as "used inside", so the published
+    // totals could not add up even though each group's own subtotal matched the
+    // names under it.
+    const shared = [...namesBetween('**Import contract', '**Internal (')]
+      .filter(name => namesBetween('*Used inside', '*Referenced nowhere').has(name))
+    assert.deepEqual(shared, [], 'an export is listed as both contract and internal')
+  })
 })
