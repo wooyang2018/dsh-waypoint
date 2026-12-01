@@ -367,8 +367,10 @@ dsh-remote-local-plugin`），避免同时出现两个设置分区；再按 `doc
 - [Wire protocol](docs/protocol.md)
 - [远端工作区原理](docs/architecture.md)——机制地图，以及连接、工作区、会话镜像、文件与终端、
   端口、模型路径各页的入口
-- [镜像会话的远端目录](docs/specs/2026-11-26-remote-catalog-bridge.md)——镜像会话里 `/` 命令、
-  技能与命令执行的设计（英文）
+- [设计记录](docs/specs)——只保留两篇「别处没有记录其取舍」的设计文档：
+  [镜像会话的远端命令与技能目录](docs/specs/2026-11-26-remote-catalog-bridge.md)（1.1.4）与
+  [`@` 文件引用](docs/specs/2026-11-27-remote-file-references.md)（1.2.0）。这两页是中文；代码、
+  注释与其余文档一律英文
 - [Operations guide](docs/operations.md)
 - [Development](docs/development.md)
 - [Testing](docs/testing.md)

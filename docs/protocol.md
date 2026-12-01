@@ -740,9 +740,15 @@ the same act as sending its first message, which is what invoking a command mean
 **Results.** Execution answers either `{ "kind": "settled", commandId, result }` or
 `{ "kind": "unknown" }`. `unknown` is not an error: the line did not parse or named no registered
 command, which a client reports as an admission failure rather than as a command that ran.
-`settled.result.sourceEventSeq` is in the **remote** numbering; a mirror must remap it into its own
-log and drop it when the target is unknown, because a client adopts it as the event the command node
-follows.
+
+`settled.result.sourceEventSeq` is the remote seq of the authoritative domain event the command points
+at, and it stays **unmapped** on the return value. That is deliberate: no local reader consumes the
+return value's seq — the browser's command node reads the *replayed* `command/done`, whose payload a
+mirror rewrites into its own numbering (`commandDoneData` in
+`packages/local-plugin/src/mirror/events.ts`). Remapping the return value would have to guess, because
+at the moment of the answer the local mapping usually does not exist yet; dropping it would erase which
+remote event the command cited. An unmappable value in the replayed event is dropped instead of guessed,
+because the node's own `seq`/`time` still place it correctly.
 
 **Attachments.** `command.execute` takes the same attachment parts a prompt does, for the same reason:
 an image already arrives as base64, while a file crosses as bytes and is re-staged on the remote with

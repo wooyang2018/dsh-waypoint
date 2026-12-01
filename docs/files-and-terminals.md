@@ -67,6 +67,14 @@ nothing could ask a remote path whether it *was* one. `RemoteFileStat.type` is o
 agent stays readable, and the adapter reads an absent value as `file` — the answer it has always given —
 rather than inventing a directory out of silence.
 
+Two decisions follow, and the second is the one a refactor loses. The refusal that a **read** owes lives
+in `statRegular` (`packages/remote-agent/src/files.ts`), not in `fileStat`: `fileStat` answers a
+directory, and `createReadStream` on one then yields EISDIR on Linux, which the line reader treats as an
+unreadable stream — so a directory would read as **0 lines**, indistinguishable from an empty file. And
+the local adapter maps that refusal to `FS_NOT_REGULAR_FILE` rather than `FS_IO_ERROR`, because a caller
+that cannot tell "this is a directory" from "this failed" retries or hides the panel instead of saying
+what it found.
+
 **The `@` menu is the same cwd question, answered by a provider rather than a service.** The browser's
 `@` source calls `ctx.remote.fileReferences.list`, which resolves to the Host's `sessionFileReferences`
 service and from there to the composed `fileReferences` provider — `dsh-file-reference-local`, a walk of
@@ -88,6 +96,15 @@ anywhere, `/…` off Windows). An *ungrouped* Session — whose anchor no worksp
 that Session's own remote root instead, because the menu it came from searched exactly that directory.
 On a POSIX client the remote path and a local one are the same shape, which is why spelling alone cannot
 decide it; [§4](session-mirror.md#4-downward-prompts-model-cancel) states the rule from the prompt side.
+
+**A draft mirror's `@` menu is still local, and that is not an oversight.** The `/` menu beside it can
+answer for a draft because a command registry only needs a *scope* — the remote leases the preset's
+composition and creates nothing ([session-mirror.md](session-mirror.md#11-the-menu-commands-and-skills-come-from-the-remote-composition)).
+A file-reference provider is not like that: it dereferences a real Agent (a working directory, a project
+root) instead of a scope key, so the route is addressed by Session id and a draft has none. Rather than
+invent an Agent on the remote host for a Session that does not exist, a draft keeps this machine's
+menu — visible as a wrong list rather than an empty one. A *cold* Session (log present, Agent not
+bound) is the middle case: it answers `candidates: []`, which is exactly what the remote Web UI shows.
 
 ## 2. The native file panel, and why one interception layer is enough
 

@@ -105,6 +105,19 @@ implements only the methods the UI actually calls (`RemoteMirrorAgent` in `servi
 | `model.current()` | Returns `undefined` on purpose: this Session runs on the remote Host, so the façade has no local route to report (see [Why a mirror's Agent reports no model](#why-a-mirrors-agent-reports-no-model)) |
 | `model.select()` | Appends the local `model/selection` event; the event bridge forwards the choice remotely |
 
+Two hazards live in that queue, and both look like improvements:
+
+- **The replaced method must be captured unbound.** The Gateway invokes a Remote method on a per-call
+  view (`receiverContext.extend({ invocation })`), so `controller.updateQueue.bind(controller)` frozen at
+  install time loses the invocation; the delegate is therefore called as
+  `Reflect.apply(originalUpdateQueue, this, [request])`. `remote/terminal-controller.ts` documents the
+  same trap, where it made the stock `attach` throw for every session.
+- **The `turn/end` flush must re-read the inbox.** Capturing the next queued message when it is enqueued
+  is the obvious optimisation, and it silently discards an edit, a removal or a steer that arrived while
+  the turn ran: the item the user mutated is no longer the object the flush would send. The flush reads
+  `inbox.nextTurn[0]` at the moment the turn ends — which is also why the mutation has to land in *this*
+  inbox rather than in whatever queue the stock method would resolve.
+
 `ctx.agents.enter(agent)` registers it in the local Agent registry (`#mountRuntime`), so the session
 controller, sidebar, and composer treat it as an ordinary Agent. `inject()` is an empty implementation —
 remote context injection is not part of the mirror protocol yet.
@@ -397,6 +410,21 @@ Both writes verify the digest before publishing, so a truncated transfer fails o
 becoming an object that every later read rejects as corrupt. A host without `attachment.read` yields
 `unsupported`, and a pruned object yields `missing`; either way the file card still draws from the
 reference's `name` and `bytes`, and only the image degrades to a placeholder.
+
+**The whole reference is the unit, and the wire says so.** Sending the fields a projection happened to
+carry is not the same object: a reference that omits `width`/`height` is rejected by the host's
+attachment store with `Stored attachment metadata does not match its reference.` even though the bytes
+match. Measured on a real host against a stored 870×627 PNG (143 563 bytes, agent `1.2.0-dev`, DSH
+`0.2.2-rc.5`): the incomplete reference answered `404` — the shape of a pruned object, while every byte
+was intact — the complete one answered `200`, the bytes landed locally with a digest equal to the
+reference id, and a second call answered `present`. So the reference travels **exactly as the log
+carries it**, and the agent refuses an incomplete one with `request/invalid` before looking anything up
+— a client bug must not read as "the object was pruned".
+
+The tempting alternative is to treat a byte-length mismatch as a projection failure and record it: it is
+wrong. `#noteSkipped` counts *events*, not attachments, so one drifted image would be reported as a
+whole message that could not be replayed — and dropping the message to flag its image is worse than one
+blank card. A mismatch degrades that attachment alone (`missing`) and the log keeps its event.
 
 ## 5. Upward: SSE following, seq mapping, and gaps
 

@@ -1,9 +1,9 @@
 # `@` 文件引用菜单必须列出远端工程
 
-状态：已实现（§12 记录了切片；发布说明见 CHANGELOG 的 `Unreleased` 一节）。
+状态：已实现（1.2.0；§12 记录了切片）。当前英文描述见 `docs/files-and-terminals.md` 与
+`docs/protocol.md` 的 “File references” 一节。
 
-依赖：`docs/specs/2026-11-27-remote-directory-type.md`（该文档的切片 4 提供本设计所依赖的
-`workingDirectory` 适配器）。
+依赖：`docs/files-and-terminals.md`（该处描述的 `workingDirectory` 适配器是本设计的前提）。
 
 ## 1. 背景与目标
 
