@@ -58,9 +58,9 @@ ordinary sessions.
 
 ## 2. The seams this plugin replaces
 
-There is no single seam. `packages/local-plugin/src/index.ts` replaces methods on a dozen Host services,
-each gated by a contract check so a DSH release that renames one is reported instead of silently routing
-nothing. They fall into four groups:
+There is no single seam. `packages/local-plugin/src/index.ts` replaces methods on over a dozen Host
+services, each gated by a contract check so a DSH release that renames one is reported instead of
+silently routing nothing. They fall into four groups:
 
 | Group | Host service | What the replacement decides |
 |---|---|---|
@@ -71,8 +71,12 @@ nothing. They fall into four groups:
 
 A replacement may leave the original method in place and delegate to it: the file adapter forwards
 `read`/`stat` for a local path, and the terminal controller forwards to the stock implementation for a
-local Session. `remote/patch-contract.ts` names every method each group requires, and
-`src/index.ts` reports `fileRouting` / `workingDirectoryRouting` in the Settings page when one is missing.
+local Session. `remote/patch-contract.ts` names every method each group requires, `src/index.ts` reports
+`fileRouting` / `workingDirectoryRouting` in the Settings page when one is missing, and the other
+adapters report `bypassed (<method>: absent)` into the state that page reads. Four runtime adapters —
+`subprocess`, `sandbox`, `fs`, `workspaceChanges` — carry a list but never check it, so a rename there
+fails silently; [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md) §3 is the checklist that
+names them.
 
 ## 3. Costs and known limits
 

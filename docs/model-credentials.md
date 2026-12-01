@@ -13,7 +13,7 @@ injects the real key, and forwards upstream (`ModelCredentialProxy` in `src/cred
 distinguished by per-host tokens, so a direct host never receives a proxy token and a proxy host never
 receives the real key.
 
-Both paths are kept consistent on every connect by `#reconcileModelEnvironment` ([§4](connection.md#4-the-tunnel-two--l-r-forwards-decide-the-traffic-direction)),
+Both paths are kept consistent on every connect by `#reconcileModelEnvironment` ([connection.md §4](connection.md#4-the-tunnel-two--l-r-forwards-decide-the-traffic-direction)),
 and switching a source is a **restart**, not an install: `setModelSource` stores the choice and calls
 `#applyModelEnvironment`, which stops the transport and hands the new environment and overlay to
 `RemoteProvisioner.restartRemote` — the runtime and the agent package are the ones the host already has,
