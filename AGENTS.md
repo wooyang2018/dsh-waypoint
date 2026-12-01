@@ -39,19 +39,20 @@ tooling keeps worktrees under `.agents/worktrees/<name>`.
 
 ## Verification commands
 
-Run these before claiming a change works:
+Run these before claiming a change works, in this order:
 
 ```sh
 pnpm install
+pnpm build
 pnpm typecheck
 pnpm test
-pnpm build
 ```
 
-`pnpm typecheck` runs `scripts/check/check-workspace-libs.mjs` first and fails when a package's built
-`lib/` is older than its `src`. The fix is `pnpm build`, not editing the check: packages reference
-each other through `main`/`types`, so a consumer's typecheck reads the stale bundle and reports a
-misleading "no exported member" error.
+`pnpm build` comes **before** `pnpm typecheck` on a fresh clone: `pretypecheck` runs
+`scripts/check/check-workspace-libs.mjs`, which fails when a package's built `lib/` is missing or older
+than its `src`. The fix is `pnpm build`, not editing the check — packages reference each other through
+`main`/`types`, so a consumer's typecheck reads the stale bundle and reports a misleading "no exported
+member" error. [docs/development.md](docs/development.md) explains the mechanism.
 
 ## Tests
 
@@ -142,7 +143,7 @@ bootstrap), never by hand, and only because the run connects with `autoProvision
   which restarts the remote `dsh web` and drops the run's tunnel mid-scenario — the two clients
   ping-pong between builds. Provision a dedicated host first instead, or make sure no other client is
   connected for the duration.
-- Expect the remote `dsh web` to restart once while an agent is replaced. Neither restart is a failure
+- Expect the remote `dsh web` to restart once while an agent is replaced. That restart is not a failure
   of the run; a scenario that depends on the host staying up must say so in its `requires`.
 - A throwaway remote profile under `/tmp` (`remoteDshHome` + `remoteStart: nohup`) is still the
   preferred shape when the scenario can tolerate a fresh profile; it keeps the production home out of
@@ -156,12 +157,12 @@ already editing it, rather than in a sweep.
 
 `test/` is fully covered by `pnpm typecheck`, in two projects, split by directory, and neither has an
 `exclude` list. `test/node/` holds the tests whose import closure stays on this machine's side;
-`tsconfig.test.json` checks it — and `test/support/`, the six fixtures and harnesses both sides import
-— under the base (Node) libraries, which is why a double whose shape drifts from its service fails the
+`tsconfig.test.json` checks it — and `test/support/`, whose six fixtures only the Node side imports —
+under the base (Node) libraries, which is why a double whose shape drifts from its service fails the
 build. `test/client/` holds the tests whose closure reaches `src/client`'s DOM layer
 (`link-forwarding`, `workspace-delete-copy`, `mirror-command-refusals`, `i18n`, `client-routing`,
-`model-catalog-merge`); `tsconfig.test.dom.json` extends the *client* config and checks it.
-`test/types/` holds an ambient declaration a dependency's deep import needs.
+`model-catalog-merge`, `error-copy`, `settings-link`); `tsconfig.test.dom.json` extends the *client*
+config and checks it. `test/types/` holds an ambient declaration a dependency's deep import needs.
 
 The directory is the declaration, so a new test belongs where its imports put it: if the Node project
 reports a DOM name, the file is in the wrong directory, not missing a library. Never give the Node
@@ -193,7 +194,7 @@ described in [docs/testing.md](docs/testing.md) and [docs/acceptance.md](docs/ac
 
 The repository pins one tested DSH release; nothing upgrades automatically. The full checklist —
 verifying the npm release is complete, confirming the terminal Remote face still has the twelve methods
-this plugin patches, the four places an exact version is written, what each compatibility failure
+this plugin patches, the five places an exact version is written, what each compatibility failure
 means, and the baseline-move traps — lives in
 [docs/adapting-to-dsh-releases.md](docs/adapting-to-dsh-releases.md).
 
@@ -218,9 +219,11 @@ what forced 1.0.1. The `Release` workflow builds artifacts and attaches them to 
 only.
 
 New entries go under `## Unreleased`. At release time the whole section is renamed to `## <version>`,
-because `scripts/release/release-notes.mjs` matches that heading exactly (`^## <version>$`) and
-publishes it as the GitHub release body. A dated heading (`## 1.1.0 — 2026-11-21`) silently fails
-that match, and the Release workflow stops after build, typecheck, and test have all gone green.
+because `scripts/release/release-notes.mjs` matches that heading exactly (`^##\s+\[?<version>\]?\s*$`)
+and publishes it as the GitHub release body. A dated heading (`## 1.1.0 — 2026-11-21`) silently fails
+that match, and the Release workflow stops after build, typecheck, and test have all gone green. An
+`Unreleased` heading left in place at tag time fails the same way — the rename is a step, not a
+formality.
 
 ## Documentation map
 
@@ -235,6 +238,10 @@ The documents an agent reaches for while working in this repository:
   replaces, and which page to read next (connection, workspaces, the session
   mirror, files and terminals, ports, model paths). Start here before changing
   the mirror.
+- `docs/protocol.md` — the wire contract: endpoints, envelopes, the error table, every
+  route, the numeric bounds, and the machine-checked export inventory.
+- `docs/operations.md` — the operator's page: install, add a host, create a workspace,
+  read the host card, configure it, and the full troubleshooting table.
 - `docs/mirror-host-resolution.md` — how a remote absolute path is attributed to a
   host, and why it never is: read this before touching
   `remoteContextForRemotePath`, `remotePathClaimants`, or anything that turns
@@ -252,6 +259,9 @@ The documents an agent reaches for while working in this repository:
   shows up as a reviewable diff.
 - `docs/development.md` — workspace layout, build scripts, the Windows
   package-manager shims this repository has to work around.
+- `docs/specs/` — two Chinese design records kept because nothing else records their reasoning (the
+  command/catalog bridge and `@` file references). Read them for *why*; the English pages above are
+  what the code is checked against.
 
 ## Things that look dead but are not
 
@@ -259,16 +269,40 @@ None of these is found by a reference search, and each has a reason recorded
 with it. Before removing one, name the check that still covers what it does;
 where a deletion check exists, it is stated.
 
-- `packages/local-plugin/src/client/env.d.ts` has no importer, but its ambient `declare module '*.css'` is what lets `RemoteDevelopmentPanel.tsx` import `panel.css`. Deleting it fails the client typecheck with "Cannot find module './panel.css'".
-- `packages/local-plugin/src/remote/patch-contract.ts` names `workspaceFiles` methods as string literals, so no reference search connects them to the assignments in `remote/files.ts` or to the Host's own declarations. That duplication is the point: the check compares what the plugin *intends* to replace against what the live service actually exposes, and a method quietly dropped from the installer must still fail it. `ADDED_WORKSPACE_FILE_METHODS` is the separate list for methods this plugin supplies when the Host lacks them.
-- There is deliberately **no** browser-side `workspaceFiles` proxy. The Host's Typert Gateway resolves a Remote method per call (`Reflect.get(receiver, method)` in `prepareInvocation`), so the host-side adapter in `remote/files.ts` already reaches the native tree, the document preview and search. A client proxy cannot observe that resolution; when this repository had one it also handed `readBytes` callers a base64 string instead of the `Uint8Array` the contract promises. `remote/files.ts`'s header states the mechanism.
-- The `.dshwp-dot-connected` / `-connecting` / `-installing` / `-discovering` / `-error` rules in `panel.css` are composed at runtime by `` `dshwp-dot-${host.phase}` ``, so no stylesheet text search finds them. The phase union in `src/hosts/types.ts` is the list to keep in step.
-- The `phase.*` and `detail.*` keys in `client/locale.ts` are read through template literals, so no
-  literal search finds them. Both are covered by `test/client/i18n.test.ts`: it loops `HOST_PHASES` from
-  `src/hosts/types.ts` over `phase.${phase}` and `HOST_DETAILS` from `messages.ts` over
-  `detail.${detail}`, so a renamed phase or detail fails there instead of rendering a
-  missing-translation fallback.
-- The `@deepseek-ai/dsh-*` entries in `packages/local-plugin/package.json` are deliberately listed in both `devDependencies` and optional `peerDependencies`. pnpm installs a peer locally, so the runtime import resolves either way; the peer entry is what the packed plugin declares, and `scripts/release/release-plugin.mjs` drops `devDependencies` from the published manifest while `scripts/build/build-client.mjs` keeps these `external`. `react` and `react-dom` are the exception: they are peer-only there, because the workspace root's `devDependencies` already supply them for the local typecheck and client build. A missing peer is a packaging bug; a missing dev entry may break nothing, since `@deepseek-ai/dsh-tools` resolves from its peer alone — so a green typecheck is not evidence that a dev entry is needed.
+- `packages/local-plugin/src/client/env.d.ts` has no importer, but its ambient
+  `declare module '*.css'` is what lets `RemoteDevelopmentPanel.tsx` import `panel.css`. Deleting it
+  fails the client typecheck with "Cannot find module './panel.css'".
+- `packages/local-plugin/src/remote/patch-contract.ts` names `workspaceFiles` methods as string
+  literals, so no reference search connects them to the assignments in `remote/files.ts` or to the
+  Host's own declarations. That duplication is the point: the check compares what the plugin *intends*
+  to replace against what the live service actually exposes, and a method quietly dropped from the
+  installer must still fail it. `ADDED_WORKSPACE_FILE_METHODS` is the separate list for methods this
+  plugin supplies when the Host lacks them.
+- There is deliberately **no** browser-side `workspaceFiles` proxy. The Host's Typert Gateway resolves
+  a Remote method per call (`Reflect.get(receiver, method)` in `prepareInvocation`), so the host-side
+  adapter in `remote/files.ts` already reaches the native tree, the document preview and search. A
+  client proxy cannot observe that resolution; when this repository had one it also handed
+  `readBytes` callers a base64 string instead of the `Uint8Array` the contract promises.
+  `remote/files.ts`'s header states the mechanism.
+- The `.dshwp-dot-connected` / `-connecting` / `-installing` / `-discovering` / `-error` / `-idle` rules
+  in `panel.css` are composed at runtime by `` `dshwp-dot-${host.phase}` ``, so no stylesheet text
+  search finds them. The phase union in `src/hosts/types.ts` is the list to keep in step: it also holds
+  `disconnected`, which has no rule at all and therefore falls back to an unstyled dot.
+- The `phase.*` and `detail.*` keys in `client/locale.ts` are reached through two literal maps —
+  `PHASE_KEYS: Record<HostView['phase'], CopyKey>` and `DETAIL_KEYS: Record<HostDetail, CopyKey>` in
+  `client/panel-host-card.tsx` — so a renamed phase or detail fails `tsc`, not just a test.
+  `test/client/i18n.test.ts` still loops `HOST_PHASES` and `HOST_DETAILS` over the key tables, which is
+  what catches a *new* value that nobody added copy for.
+- The `@deepseek-ai/dsh-*` entries in `packages/local-plugin/package.json` are deliberately listed in
+  both `devDependencies` and optional `peerDependencies`. pnpm installs a peer locally, so the runtime
+  import resolves either way; the peer entry is what the packed plugin declares, and
+  `scripts/release/release-plugin.mjs` drops `devDependencies` from the published manifest while
+  `scripts/build/build-client.mjs` keeps these `external`. Six entries are peer-only rather than also
+  dev: `react`, `react-dom`, and four client packages the workspace root supplies
+  (`dsh-client-ui-renderer`, `dsh-client-ui-settings`, `dsh-client-ui-slots`, `dsh-tools`) —
+  plus `@deepseek-ai/dsh-client-connection`, which appears in no `devDependencies` at all and resolves
+  from its peer. A missing peer is a packaging bug; a missing dev entry may break nothing — so a green
+  typecheck is not evidence that a dev entry is needed.
 - `@deepseek-ai/dsh-api-terminal-controller` and `@deepseek-ai/dsh-user-questions` are the two
   `@deepseek-ai/dsh-*` entries **not** listed in `peerDependenciesMeta.optional`.
   `remote/terminal-controller.ts` imports the controller's types and patches the service it provides,
