@@ -70,4 +70,15 @@ describe('restart script', () => {
       assert.ok(script.includes(needle), `missing progress line: ${needle}`)
     }
   })
+
+  it('waits for nothing when the operator starts the remote DSH themselves', () => {
+    // `remoteStart: none`: the start block deliberately starts nothing, so a
+    // 60-second wait for a state file that will never appear would read as a
+    // stuck switch. The start block's own line is the only statement left.
+    const script = renderRestartScript({ ...BASE, start: 'none' })
+    assert.doesNotMatch(script, /waiting for agent state/u)
+    assert.match(script, /start mode none/u)
+    // The environment is still applied: the source change is what this run is for.
+    assert.match(script, /MODEL_ROUTES_FILE/u)
+  })
 })

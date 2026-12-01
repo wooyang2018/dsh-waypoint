@@ -58,6 +58,29 @@ export interface RestartScriptOptions {
  * @returns one bash script for `bash -s`.
  */
 export function renderRestartScript(options: RestartScriptOptions): string {
+  // `remoteStart: none` means nobody starts the DSH web, so waiting for a state
+  // file would always sit out the full 60 seconds and then warn about a process
+  // the operator chose not to start. The start block already says so in that
+  // mode; the wait has nothing to wait for.
+  const waitForAgent = options.start === 'none'
+    ? ''
+    : `echo "dsh-waypoint: waiting for agent state"
+i=0
+while [ "$i" -lt 60 ]; do
+  if [ -s "$STATE_FILE" ]; then
+    STATE_PID=$(sed -n 's/.*"pid": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
+    if [ -n "$STATE_PID" ] && kill -0 "$STATE_PID" 2>/dev/null; then break; fi
+  fi
+  sleep 1
+  i=$((i + 1))
+done
+if [ -s "$STATE_FILE" ]; then
+  echo "dsh-waypoint: agent ready"
+  PORT_VALUE=$(sed -n 's/.*"port": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
+  echo "dsh-waypoint: remote agent port \${PORT_VALUE:-unknown}"
+else
+  echo "dsh-waypoint: warning: the agent state file is not ready; inspect $DSH_HOME/waypoint-agent/web.log" >&2
+fi`
   return `#!/usr/bin/env bash
 # dsh-waypoint restart — generated. Nothing here installs: the dsh runtime and
 # the agent package are the ones already on this host, and only the environment
@@ -94,23 +117,7 @@ ${renderModelRoutesBlock(options)}
 rm -f "$STATE_FILE"
 ${renderStartBlock(options)}
 
-echo "dsh-waypoint: waiting for agent state"
-i=0
-while [ "$i" -lt 60 ]; do
-  if [ -s "$STATE_FILE" ]; then
-    STATE_PID=$(sed -n 's/.*"pid": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
-    if [ -n "$STATE_PID" ] && kill -0 "$STATE_PID" 2>/dev/null; then break; fi
-  fi
-  sleep 1
-  i=$((i + 1))
-done
-if [ -s "$STATE_FILE" ]; then
-  echo "dsh-waypoint: agent ready"
-  PORT_VALUE=$(sed -n 's/.*"port": *\\([0-9][0-9]*\\).*/\\1/p' "$STATE_FILE" | head -1)
-  echo "dsh-waypoint: remote agent port \${PORT_VALUE:-unknown}"
-else
-  echo "dsh-waypoint: warning: the agent state file is not ready; inspect $DSH_HOME/waypoint-agent/web.log" >&2
-fi
+${waitForAgent}
 `
 }
 
