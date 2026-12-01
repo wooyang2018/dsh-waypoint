@@ -2,7 +2,7 @@
  * Installer failure taxonomy.
  *
  * The bootstrap script reports a handful of failures through fixed process
- * exit codes (`exit 21` … `exit 28`). A bare `exited with 24` forces the
+ * exit codes (`exit 21` … `exit 29`). A bare `exited with 24` forces the
  * operator back into the source to learn what happened, so this module is the
  * one place that turns a code into a human-readable cause plus a stable
  * machine code the local plugin can map to localized UI text.
@@ -44,6 +44,15 @@ export type InstallerErrorCode =
    * could not answer. Transient — a broken npm environment is worth retrying.
    */
   | 'install/prefix-unreadable'
+  /**
+   * Another `dsh plugin` run holds the remote profile's lock.
+   *
+   * `dsh plugin add` waits on `<profile>/package.json.lock` with no bound, so a
+   * previous run whose pnpm finished but never exited would keep every later
+   * install in "installing" until the bootstrap timeout, saying nothing. The
+   * script asks the lock first and fails here with the holding pid instead.
+   */
+  | 'install/profile-locked'
 
 /** One bootstrap exit code and what it means. */
 export interface BootstrapExitCode {
@@ -102,6 +111,11 @@ export const BOOTSTRAP_EXIT_CODES: readonly BootstrapExitCode[] = [
     code: 27,
     installerCode: 'install/prefix-unreadable',
     message: '`npm prefix -g` printed nothing, so the global prefix is unknown',
+  },
+  {
+    code: 29,
+    installerCode: 'install/profile-locked',
+    message: "another `dsh plugin` run holds the remote profile lock, so `dsh plugin add` would wait on it indefinitely",
   },
 ]
 

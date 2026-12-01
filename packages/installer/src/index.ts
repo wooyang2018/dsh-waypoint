@@ -46,7 +46,7 @@ export { HELP, parseArgs, parseGlobalPrefix, resolveScpBinary, UsageError } from
 export type { Command, InstallerOptions, StartMode } from './options.ts'
 export { npmInvocation } from './npm.ts'
 export type { ToolInvocation } from './npm.ts'
-export { parseTarget, runRemote, scpArgs, SshTargetError, uploadFile } from './ssh.ts'
+export { lastOutputLine, parseTarget, runRemote, scpArgs, SshTargetError, uploadFile } from './ssh.ts'
 export type { ParsedTarget, ScpOptions, SshOptions } from './ssh.ts'
 export { provisionRemoteAgent } from './provision.ts'
 export type { ProvisionRemoteOptions, ProvisionRemoteResult } from './provision.ts'

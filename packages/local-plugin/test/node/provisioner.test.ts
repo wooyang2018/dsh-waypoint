@@ -97,6 +97,7 @@ describe('installer failure surfacing', () => {
     assert.equal(keyFor(23), 'error.agentInstallNoNpm')
     assert.equal(keyFor(25), 'error.agentInstallNoPnpm')
     assert.equal(keyFor(24), 'error.agentInstallDshMissing')
+    assert.equal(keyFor(29), 'error.agentInstallProfileLocked')
   })
 
   it('keeps the generic message for anything unmapped', () => {
@@ -121,9 +122,10 @@ describe('permanent install failures', () => {
   })
 
   it('keeps retrying the causes that do clear', () => {
-    // A corepack EEXIST someone removes by hand, and a network failure: both
-    // are transient from the plugin's point of view.
-    for (const exit of [24, 25]) {
+    // A corepack EEXIST someone removes by hand, a network failure, and a
+    // profile lock whose holder the operator ends: all are transient from the
+    // plugin's point of view.
+    for (const exit of [24, 25, 29]) {
       assert.equal(isPermanentInstallFailure(installerErrorForExit(exit)), false, `exit ${String(exit)}`)
     }
     assert.equal(isPermanentInstallFailure(new Error('ssh: connection refused')), false)

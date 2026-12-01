@@ -258,6 +258,23 @@ export function runRemote(
   })
 }
 
+/**
+ * The last non-empty line a remote script has printed so far.
+ *
+ * A bootstrap that hangs leaves the Settings card on the last progress line it
+ * printed, and that line is the only evidence of *where* it hung. Relaying it
+ * turns "timed out after 600000ms" into something a reader can act on. Trimmed
+ * and bounded because it ends up inside an error message.
+ *
+ * @param chunks - stdout and stderr chunks collected from the remote script.
+ * @returns the last non-empty line, or an empty string when nothing arrived.
+ */
+export function lastOutputLine(chunks: readonly Buffer[]): string {
+  const text = Buffer.concat([...chunks]).toString('utf8')
+  const lines = text.split(/\r?\n/u).map(line => line.trim()).filter(line => line !== '')
+  return (lines[lines.length - 1] ?? '').slice(0, 300)
+}
+
 /** Pipe a bootstrap script to a remote `bash -s`. */
 export function runRemoteScript(
   target: ParsedTarget,
@@ -276,7 +293,10 @@ export function runRemoteScript(
     const timer = setTimeout(() => {
       if (settled) return
       child.kill('SIGKILL')
-      reject(new Error(`remote bootstrap timed out after ${options.timeoutMs}ms`))
+      const last = lastOutputLine([...stdout, ...stderr])
+      reject(new Error(
+        `remote bootstrap timed out after ${String(options.timeoutMs)}ms${last === '' ? '' : ` (last output: ${last})`}`,
+      ))
     }, options.timeoutMs)
     timer.unref?.()
 

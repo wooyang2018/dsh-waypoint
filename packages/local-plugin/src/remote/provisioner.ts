@@ -360,6 +360,8 @@ const INSTALLER_CODES: ReadonlySet<string> = new Set<InstallerErrorCode>([
   'install/pnpm-missing',
   'install/dsh-missing',
   'install/profile-migrate-failed',
+  'install/prefix-unreadable',
+  'install/profile-locked',
 ])
 
 /**
@@ -470,6 +472,11 @@ export function installerUi(error: unknown): UiText {
       // The global prefix could not be read at all: npm answered nothing, so
       // checking the dsh install would send the operator to the wrong place.
       return { key: 'error.agentInstallPrefixUnreadable' }
+    case 'install/profile-locked':
+      // The install is not wrong, it is waiting: `dsh plugin add` would sit on a
+      // lock file another `dsh plugin` process still holds. Retrying changes
+      // nothing, so the message has to name the lock rather than the network.
+      return { key: 'error.agentInstallProfileLocked' }
     default:
       return { key: 'error.agentInstallFailed' }
   }

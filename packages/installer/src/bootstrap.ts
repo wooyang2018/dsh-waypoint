@@ -608,6 +608,37 @@ fi
 
 migrate_legacy_profile
 
+# \`dsh plugin add\` takes a lock beside the profile manifest and waits on it
+# without a bound. A previous run whose pnpm finished but never exited keeps
+# that lock for as long as its process lives, so the add would sit here until
+# this script's own ten-minute timeout — the card showing "installing" and
+# saying nothing else. Ask the lock first and answer in about a minute, naming
+# the pid that holds it: no retry can clear a lock, only a person can.
+PROFILE_LOCK="$PROFILE_DIR/package.json.lock"
+if [ -f "$PROFILE_LOCK" ]; then
+  LOCK_PID="$(tr -cd '0-9' < "$PROFILE_LOCK" 2>/dev/null | cut -c1-16 || true)"
+  if [ -n "$LOCK_PID" ] && ! kill -0 "$LOCK_PID" 2>/dev/null; then
+    # A lock whose owner is not running protects nothing. A SIGKILL leaves one
+    # behind, and the next add would otherwise wait on it forever.
+    echo "dsh-waypoint: removing $PROFILE_LOCK, left behind by pid $LOCK_PID which is not running"
+    rm -f "$PROFILE_LOCK"
+  fi
+fi
+if [ -f "$PROFILE_LOCK" ]; then
+  LOCK_PID="$(tr -cd '0-9' < "$PROFILE_LOCK" 2>/dev/null | cut -c1-16 || true)"
+  echo "dsh-waypoint: the profile is locked by pid \${LOCK_PID:-unknown}; waiting up to 60s"
+  LOCK_WAIT=0
+  while [ -f "$PROFILE_LOCK" ] && [ "$LOCK_WAIT" -lt 60 ]; do
+    sleep 1
+    LOCK_WAIT=$((LOCK_WAIT + 1))
+  done
+  if [ -f "$PROFILE_LOCK" ]; then
+    echo "dsh-waypoint: pid \${LOCK_PID:-unknown} has held $PROFILE_LOCK for 60s without progressing" >&2
+    echo "dsh-waypoint: dsh plugin add waits on that file forever; end that process, or delete the file once it is gone, then retry" >&2
+    exit 29
+  fi
+fi
+
 echo "dsh-waypoint: adding plugin to profile $PROFILE"
 # A pnpm that answered during resolution must still answer here, because the
 # plugin add drives it through PATH. Checking once turns "the install hangs or
