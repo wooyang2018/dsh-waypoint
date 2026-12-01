@@ -1,12 +1,49 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Applying a model source restarts the remote DSH instead of reinstalling it.** Switching between
+  **Local proxy** and **Remote direct** — and the per-connect reconcile that re-applies a host's
+  environment — used the install path, which re-ran `npm install` and `dsh plugin add` for a host whose
+  runtime and agent package were already the right ones: minutes of work, and a chance to sit on the
+  remote profile lock until the card read as stuck. Both now rewrite the overlay and the unit (or the
+  `nohup` environment) and restart. The one exception is a host that was never installed: the restart
+  reports `install/runtime-missing` and the switch falls back to a full provision rather than
+  dead-ending. A host whose runtime is gone now fails a restart with that code instead of timing out.
+
+- **A held remote profile lock is reported instead of waited on.** `dsh plugin add` waits on
+  `<profile>/package.json.lock` with no bound of its own, so one `dsh plugin` process that never exited
+  kept every later install in "installing" until the ten-minute bootstrap timeout, saying nothing about
+  the lock. The bootstrap asks the lock first: it waits 60 s for a live holder, then fails with
+  `install/profile-locked` (exit 29) naming the pid, and removes a lock whose pid is already dead.
+
+- **`remoteStart: none` no longer waits for an agent nobody starts.** The restart script ended with a
+  60-second wait for a state file, which that mode can never produce; it now skips the wait, because
+  the start block already says nobody starts the DSH web.
+
+### Changed
+
+- **Remote script output is split into lines in one place.** `createLineEmitter` replaces the two
+  copies of "buffer a stream, split on newlines, forward the non-empty lines" that the install and
+  restart paths each carried.
+
+- **The documentation set was rebuilt against the current code.** The 1700-line mechanism page became
+  a map (`docs/architecture.md`) plus one page per mechanism (`connection.md`, `workspaces.md`,
+  `session-mirror.md`, `files-and-terminals.md`, `port-forwarding.md`, `model-credentials.md`); five
+  `docs/specs` design records were retired after their unique reasoning moved into those pages, and the
+  two that remain say so at the top. Every quoted UI label now matches the panel, the protocol page's
+  error table and export inventory match the code again, and the four package READMEs no longer promise
+  controls or tools the plugin does not have.
+
 ## 1.2.1
 
 ### Added
 
 - **Agent tools can be switched off by group.** The thirteen `remote_*` tools were registered
   unconditionally, which made a capability most users never asked for part of every model request.
-  **Settings → 远程开发** now ends with an **Agent 工具** card that names the tools and offers
+  **Settings → Remote development** now ends with an **Agent tools** card that names the tools and offers
   one switch each for hosts (6), workspaces (2) and sessions (5), all on by default. A switch
   persists to `$DSH_HOME/waypoint/preferences.json`, and registration conditions re-read it on
   every model step, so the next request carries the new set — an open conversation shows DSH's
@@ -18,37 +55,37 @@
 - **The new-workspace dialog says where a remote host comes from.** Its location list can only offer
   hosts that are already connected, so with none connected it read as "local only" — and the reason,
   that a host is added and connected in Settings, was nowhere on screen. The list now ends with
-  **连接远端主机…** (**管理远端主机…** once it has entries), which closes the dialog and opens
-  **设置 → 远程开发** with that section selected. DSH exposes no client API for this: the panel's open
+  **Connect a remote host…** (**Manage remote hosts…** once it has entries), which closes the dialog
+  and opens **Settings → Remote development** with that section selected. DSH exposes no client API for this: the panel's open
   state belongs to the `sidebar.settings` occupant's private store, and the one public seam — the
   `settings.launcher` slot — is a single seat the account menu already occupies, so the jump goes
   through the shell's own controls by localized accessible name and falls back to a toast naming the
   manual path when a label has moved.
 
-- **Settings → 远程开发 → 工作区 now manages the remote registration, not just lists it.** Each row
-  shows its mirror state — a dot for a row in sync, `本地已移除` for one the user deleted from the
-  sidebar, `待同步` before the first pass — and carries a `⋯` menu with **新建会话**, **重命名**,
-  **复制路径** and **删除**. A removed row offers **恢复** on the row itself, because that is the only
-  thing the row is for. The removed state is the one that answers "why does the sidebar not fill
+- **Settings → Remote development → Workspaces now manages the remote registration, not just lists
+  it.** Each row shows its mirror state — a dot for a row in sync, `Removed here` for one the user
+  deleted from the sidebar, `Pending` before the first pass — and carries a `⋯` menu with **New
+  session**, **Rename**, **Copy path** and **Delete**. A removed row offers **Restore mirror** on the
+  row itself, because that is the only thing the row is for. The removed state is the one that answers "why does the sidebar not fill
   in": a deletion is matched by workspace id *and* by directory, so no pass will bring that row back
   and the settings page says so instead of leaving the user to conclude the sync is broken. Restore
   reuses the idempotent host registration, which clears the marker, unarchives the mirrors and re-syncs.
   Rename and delete are disabled unless the connected agent advertises `workspace.rename` /
   `workspace.delete`.
 
-- **A manual 同步到本地 for one host, with a report worth reading.** The periodic pass has no voice, so
+- **A manual Sync to this machine for one host, with a report worth reading.** The periodic pass has no voice, so
   a pass that added nothing looked exactly like a pass that never ran. The button runs one serialized
   pass immediately, reports what it added alongside what it skipped — removed workspaces, locally
-  archived Sessions, test-hidden paths — and leaves `上次同步 12:03 · 新增 2 个工作区、14 个会话` under
+  archived Sessions, test-hidden paths — and leaves `Last sync 12:03 · 2 new workspaces, 14 new sessions` under
   itself, because the question is asked minutes after the toast has gone. Replaces the `#syncing`
   boolean with a promise chain, so the timer tick coalesces while a person's request queues instead of
   being dropped.
 
 - **`archivedSessionCount` on the workspace projection.** Archiving never touches the durable account,
   so the registry keeps the Session's slot while `sessionIds` leaves it out; the count is the
-  difference. The Settings row draws the two counts as two icons (`🗨 N` / `🗄 M`) — the words
-  `N 个会话，另有 M 个已归档` are its accessible name and hover text — and never sums them, because
-  `1 个会话 · 3 个已归档` read as a total and a part of it. An agent that predates the field reports
+  difference. The Settings row draws the two counts as two icons (`🗨 N` / `🗄 M`) — the sentence the
+  icons carry is "N sessions, plus M archived on the host" — and never sums them, because a single
+  "N sessions, M archived" read as a total and a part of it. An agent that predates the field reports
   nothing rather than a misleading zero.
 
 - **`POST /workspaces/:workspaceId/rename` and `POST /workspaces/:workspaceId/delete`**, advertised as
@@ -82,16 +119,16 @@
 
 - **The host card keeps two headings, and the remote model catalogue folds away.** The settings rows
   — model source, the deployment switch with the remote DSH version tucked in beside it, the tunnel —
-  are plain labelled fields now, because three band headings ("设置", "运行时", "连接") cost more
+  are plain labelled fields now, because three band headings ("Settings", "Runtime", "Connection") cost more
   vertical space than the structure they added. Only Workspaces and the model catalogue keep theirs,
   since those carry an action and a disclosure. The model list sits last and folds behind
-  `N 个 provider · M 个模型`, because a gateway advertising fifty models used to push the workspace
+  `N providers · M models`, because a gateway advertising fifty models used to push the workspace
   list off the bottom of the card. Switching the model source now arms an inline confirmation instead
   of applying on click: it restarts the remote DSH, and a segmented button reads as a filter rather
-  than as something with a cost. The tunnel row spells out both ends (`本机 :9464 → 远端 :37229`),
-  the credential badge sits beside it as `凭据已保存` rather than reading like "ports saved", and
+  than as something with a cost. The tunnel row spells out both ends (`This machine :9464 → remote :37229`),
+  the credential badge sits beside it as `Credentials saved` rather than reading like "ports saved", and
   adding a workspace that the host refuses now says so under the field instead of silently keeping the
-  draft. The Chinese copy also writes the term as **Agent** (`重装远端 Agent`), so the host menu no
+  draft. The Chinese copy also writes the term as **Agent** (`Reinstall remote agent`), so the host menu no
   longer mixes a lowercase `agent` into a Chinese sentence.
 
 - **Only Sessions the host attributes to a registered workspace are mirrored.** The target comes from
@@ -138,7 +175,7 @@
 - **A mirrored terminal reattaches to its screen instead of reporting a transfer error.** The remote
   agent's attachment snapshot announced the newest output sequence while replaying older history behind
   it. DSH's client resets the screen from the snapshot and then requires every replayed chunk to be the
-  previous sequence plus one, so switching away and back failed with `终端画面传输异常，请重新连接。` for
+  previous sequence plus one, so switching away and back failed with its "terminal stream is invalid, reconnect" message for
   any terminal that had produced output. The snapshot now names the sequence immediately before the
   oldest replayed chunk, and a test pins the baseline for a history trimmed at the byte cap.
 
