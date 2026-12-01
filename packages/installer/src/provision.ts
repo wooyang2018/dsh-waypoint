@@ -12,6 +12,7 @@
 import { access } from 'node:fs/promises'
 import { renderBootstrapScript, shellPath } from './bootstrap.ts'
 import type { StartMode } from './options.ts'
+import { createLineEmitter } from './progress.ts'
 import { parseTarget, runRemote, runRemoteScript, uploadFile } from './ssh.ts'
 
 /**
@@ -159,29 +160,7 @@ export async function provisionRemoteAgent(options: ProvisionRemoteOptions): Pro
     ...options.noProxy === undefined ? {} : { noProxy: options.noProxy },
   })
 
-  let stdoutBuffer = ''
-  let stderrBuffer = ''
-  const emitLines = (stream: 'stdout' | 'stderr', chunk: string): void => {
-    const key = stream === 'stdout' ? 'stdout' : 'stderr'
-    let buffer = key === 'stdout' ? stdoutBuffer : stderrBuffer
-    buffer += chunk
-    let newline = buffer.indexOf('\n')
-    while (newline >= 0) {
-      const line = buffer.slice(0, newline).trim()
-      buffer = buffer.slice(newline + 1)
-      if (line !== '') {
-        try {
-          options.onProgress?.(line)
-        } catch {
-          // Progress reporting must never break the installer.
-        }
-      }
-      newline = buffer.indexOf('\n')
-    }
-    if (buffer.length > 8192) buffer = buffer.slice(-8192)
-    if (key === 'stdout') stdoutBuffer = buffer
-    else stderrBuffer = buffer
-  }
+  const emitLines = createLineEmitter(options.onProgress)
   const result = await runRemoteScript(target, script, {
     binary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,

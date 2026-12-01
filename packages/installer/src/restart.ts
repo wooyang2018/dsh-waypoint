@@ -26,6 +26,7 @@ import {
   shellPath,
 } from './bootstrap.ts'
 import type { StartMode } from './options.ts'
+import { createLineEmitter } from './progress.ts'
 import { parseTarget, runRemoteScript } from './ssh.ts'
 
 /** Inputs for rendering one restart script. */
@@ -148,26 +149,6 @@ export interface RestartRemoteResult {
 export async function restartRemoteAgent(options: RestartRemoteOptions): Promise<RestartRemoteResult> {
   const target = parseTarget(options.target)
   const script = renderRestartScript(options)
-  // Progress reporting must never break the run, and the card reads the same
-  // needles the install path prints.
-  let pending = ''
-  const emit = (chunk: string): void => {
-    pending += chunk
-    let newline = pending.indexOf('\n')
-    while (newline >= 0) {
-      const line = pending.slice(0, newline).trim()
-      pending = pending.slice(newline + 1)
-      if (line !== '') {
-        try {
-          options.onProgress?.(line)
-        } catch {
-          // Ignored on purpose: see above.
-        }
-      }
-      newline = pending.indexOf('\n')
-    }
-    if (pending.length > 8192) pending = pending.slice(-8192)
-  }
   const result = await runRemoteScript(target, script, {
     binary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,
@@ -175,9 +156,8 @@ export async function restartRemoteAgent(options: RestartRemoteOptions): Promise
     // install path's ten-minute ceiling would only delay a diagnosis.
     timeoutMs: options.timeoutMs ?? 180_000,
     verbose: options.verbose ?? false,
-    onOutput: (_stream, chunk) => {
-      emit(chunk)
-    },
+    // The card reads the same needles the install path prints.
+    onOutput: createLineEmitter(options.onProgress),
   })
   return { stdout: result.stdout, stderr: result.stderr }
 }
