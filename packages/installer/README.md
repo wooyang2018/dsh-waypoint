@@ -16,16 +16,28 @@ The bootstrap script:
 
 1. detects Node.js through the account's own shell (nvm/Volta/fnm/Bun/asdf/mise/Nix/Homebrew), checks
     22.19+, and **never installs one**: a missing or too-old runtime stops with `exit 21`/`exit 22`.
-   The deliberate alternative lives in the plugin, not here: the host's `⋯` menu offers **install
+   The deliberate alternative lives in the plugin, not here: the host's `⋯` menu offers **Install
    remote Node.js**, which probes first and runs `renderNodeInstallScript()` (nvm `v0.40.1` +
    `nvm install --lts`, no shell startup file touched) only when the probe says it is needed.
    `probeRemoteNode()`/`installRemoteNode()` are the programmatic form;
-2. resolves the npm global prefix (`--global-prefix`, else `npm prefix -g`) and installs `pnpm` and the
-   pinned `@deepseek-ai/dsh` into it, on every run;
-3. proves the install by running `dsh -V` and comparing it with the requested version;
-4. adds the agent tarball to the chosen remote profile;
-5. starts `dsh web` on `127.0.0.1` using that same global `dsh`, via a systemd user unit or `nohup`;
-6. waits for the agent state file and prints the port.
+2. resolves the npm global prefix (`--global-prefix`, else `npm prefix -g`) and installs the pinned
+   `@deepseek-ai/dsh` into it, on every run;
+3. resolves `pnpm` there in three steps — an existing `bin/pnpm` that resolves inside the prefix, an
+   existing corepack symlink that does not (used through `corepack prepare`), and only then an install —
+   so a Node.js distribution's own dispatcher is not deleted out from under other projects;
+4. asks the remote profile's lock (`profiles/<profile>/package.json.lock`) before adding anything:
+   `dsh plugin add` would wait on a live holder with no bound, so the script waits 60 s and then fails
+   with `exit 29` (`install/profile-locked`) naming the pid, and removes a lock whose pid is dead;
+5. proves the install by running `dsh -V` and comparing it with the requested version;
+6. adds the agent tarball to the chosen remote profile;
+7. starts `dsh web` on `127.0.0.1` using that same global `dsh`, via a systemd user unit or `nohup`;
+8. waits for the agent state file to name a live pid and prints the port.
+
+`renderRestartScript` is the other half and installs nothing: it rewrites the provider overlay and the
+unit (or `nohup` environment) with a new model environment, deletes `agent.json` so the wait cannot read
+a stale record, starts the host in the configured mode, and exits `30` (`install/runtime-missing`) when
+`$DSH_BIN` is gone — only a reinstall fixes that. A model-source switch and the per-connect model
+reconcile both use it; `remoteStart: none` starts nothing and therefore waits for nothing.
 
 There is no fallback prefix: an unwritable `npm prefix -g` fails the install with npm's own error rather
 than placing `dsh` where the operator will not look. Nothing is installed outside that prefix and the

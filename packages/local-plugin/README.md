@@ -11,8 +11,9 @@ same transcript, composer, tool cards, stop control and session list as a local 
 
 ![A mirrored remote Session open in the normal Conversation UI, with its remote terminal on the right running in /tmp/waypoint-demo](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/session-terminal.png)
 
-Creating a workspace: pick **This computer** or a connected **Remote device**, then add a source folder.
-Local folders use the native picker; remote folders use the read-only SSH browser.
+Creating a workspace: pick **This computer** or a connected **Remote devices** entry, then pick a source
+folder with **Browse…** — the native picker for this machine, a read-only SSH browser for a remote one —
+and click **Create workspace**.
 
 ![The add-workspace dialog offering a local folder or a connected remote device](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/workspace-add.png)
 
@@ -32,8 +33,8 @@ This plugin targets the official **DSH Desktop** application. Supported versions
 - Plugin [`1.2.1`](https://www.npmjs.com/package/dsh-waypoint)
 - Remote DSH [`0.2.2-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5) (tested; new installs follow the local DSH version)
 - Remote [Node.js `22.19+`](https://nodejs.org/en/download) on Linux/macOS
-- No interpreter is needed for **New terminal**: the PTY is forked inside the remote agent by a
-  `node-pty` build whose precompiled binary ships with the agent (Linux x64/arm64, macOS). A platform
+- No interpreter is needed for **New terminal**: the PTY is forked inside the remote agent by
+  `@lydell/node-pty`, whose prebuilt binary ships with the agent (Linux x64/arm64, macOS). A platform
   without one loses only **New terminal**, and the error names it.
 
 Other DSH GUI plugins, forks, modified clients, and other DSH versions have not been tested. The
@@ -57,16 +58,17 @@ range is permissive for installation only; it is not a support guarantee.
   while the normal Conversation UI renders the mirrored events.
 - **New session** on a workspace row creates the remote session, creates its local mirror, and opens
   it through `uiWorkspace.openSession` — not a popup.
-- Sidebar **+** menu to create a workspace locally (native flow) or on a connected remote host.
+- Sidebar **+** to create a workspace locally (native flow) or on a connected remote host; one dialog
+  takes the destination and the source folder.
 - Agent-backed remote workspace file listing/preview over the SSH tunnel.
 - Remote Node.js discovery through the account's shell (nvm, Volta, fnm, Bun, asdf, mise, Nix,
   Homebrew). Provisioning never installs a runtime and refuses to proceed without one; the `⋯` menu's
-  **install remote Node.js** probes first and installs nvm plus the latest LTS only when needed,
+  **Install remote Node.js** probes first and installs nvm plus the latest LTS only when needed,
   reporting the outcome on the card.
 - Chinese / English client copy follows the DSH locale service.
 - Remote agent PTY terminals for mirror Sessions over the SSH tunnel; local Sessions keep the local terminal.
 - Remote approval questions bridged into the normal local approval UI.
-- Model tools for every operation.
+- Model tools for every operation, switchable off by group in Settings.
 - Authenticated host API at `/api/dsh-waypoint` through DSH Connection's Fetch route.
 
 ## Install
@@ -113,11 +115,11 @@ away. An earlier install that left such a path behind is cleared with `--repair`
 
 ## Use
 
-1. **Settings → 远程开发**: the panel lists the hosts it found in `~/.ssh/config`.
-2. Click **连接** on the alias you want (first use installs the remote side).
-3. Wait for `已连接`.
-4. Use **+** in the sidebar's **Workspaces** header to create a workspace; local folders use the
-   native picker, remote folders use the SSH browser.
+1. **Settings → Remote development**: the panel lists the hosts it found in `~/.ssh/config`.
+2. Click **Connect** on the alias you want (first use installs the remote side).
+3. Wait for **Connected**.
+4. Use **+** in the sidebar's **Workspaces** header to create a workspace; **Browse…** opens the
+   native picker for this machine and the SSH browser for a remote one.
 5. Create a session from the workspace row's **New session** action, or let the create dialog open it.
    The mirrored session opens in the normal Conversation UI.
 6. Continue prompting. **Workspace files** and **New terminal** follow the selected Session.
@@ -134,11 +136,18 @@ away. An earlier install that left such a path behind is cleared with `--repair`
 
 ## Tools
 
-`remote_hosts_list`, `remote_host_add`, `remote_host_connect`, `remote_host_provision`,
-`remote_host_restart`, `remote_workspace_add`, `remote_workspaces_list`, `remote_session_create`,
-`remote_sessions_list`, `remote_session_prompt`, `remote_session_snapshot`, `remote_session_cancel`.
-`remote_host_add`, `remote_host_connect`, `remote_host_provision`, and `remote_host_restart` ask for
-approval before running.
+Thirteen tools, in three groups:
+
+- hosts (6): `remote_hosts_list`, `remote_host_add`, `remote_host_connect`, `remote_host_provision`,
+  `remote_host_restart`, `remote_host_auto_provision`
+- workspaces (2): `remote_workspace_add`, `remote_workspaces_list`
+- sessions (5): `remote_session_create`, `remote_sessions_list`, `remote_session_prompt`,
+  `remote_session_snapshot`, `remote_session_cancel`
+
+Five ask for approval before running: `remote_host_add`, `remote_host_connect`,
+`remote_host_provision`, `remote_host_restart`, and `remote_host_auto_provision`. **Settings → Remote
+development → Agent tools** offers one switch per group; a group switched off is omitted from the next
+model request, and the switches persist to `$DSH_HOME/waypoint/preferences.json`.
 
 ## Configuration
 
