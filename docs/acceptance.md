@@ -10,7 +10,10 @@ This page describes the layer that answers that, and — more importantly — ho
 keeps an answer from being wrong in the expensive direction.
 
 ```sh
-node scripts/acceptance/run.mjs --target <ssh-destination>
+# every scenario, one table and one exit code — the command to reach for
+node scripts/acceptance/suite.mjs --target <ssh-destination>
+
+# one scenario, with every artifact of that run
 node scripts/acceptance/run.mjs --target <ssh-destination> --scenario env-certify --json
 node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/acceptance/<run>/judgement.json
 ```
@@ -52,31 +55,37 @@ the certification itself and for nothing else.
 
 ## What the certification checks
 
-Collected in one `bash -s` probe over the operator's SSH configuration, then
-judged by `certify()` in [`scripts/acceptance/env.mjs`](../scripts/acceptance/env.mjs):
+The host facts come from one `bash -s` probe over the operator's SSH configuration; the agent's state
+comes from a second command, because `agent.json` is read through a whitelist that never looks at its
+token. Both are judged by `certify()` in [`scripts/acceptance/env.mjs`](../scripts/acceptance/env.mjs):
 
 | Fact | Why it blocks |
 |---|---|
-| `node` on a **login shell** PATH, >= 22.19 | version managers only answer there, which is why the installer asks the same shell |
-| `dsh` on a login shell PATH, at the target version | the run measures a build, so a different `dsh` measures a different product |
+| `node` on a **login-shell** PATH, major version 22 or newer | version managers only answer there, which is why the installer asks the same shell. The gate compares the **major** version, so a 22.0 host passes even though the installer wants 22.19 |
+| `dsh` on a login-shell PATH, at the target version | the run measures a build, so a different `dsh` measures a different product |
 | no `node_modules/@deepseek-ai` in the profile, no `package-lock.json` | the npm-install damage above |
 | at most one `dsh web` per `DSH_HOME` | two overwrite one `agent.json` |
-| `agent.json` present, its `pid` alive, `port > 0` | a stale state file is the residue of the previous row |
+| `agent.json` present and its `pid` alive, when a scenario declares `requires.agent` | a stale state file is the residue of the row above. `port > 0` is checked by the `agent.state` verb, not by certification |
 
 Reported but not blocking: a missing `systemd --user` bus (the deployment is
-`nohup`), a missing `python3` when no scenario declares it, low `/tmp` space,
-and no running `dsh web` when the scenario does not require the agent.
+`nohup`), a missing `python3` unless the scenario declares it, low `/tmp` space,
+and — whenever the process list is empty — that no `dsh web` is running at all.
 
 ## Drivers
 
-A scenario says what to do; a driver says who is running. Two are implemented and
-the third is the boot path only, and each proves a different half:
+A scenario says what to do; a driver says who is running. All three are implemented, and each proves a
+different half:
 
-| Driver | What it is | What it can prove | State |
-|---|---|---|---|
-| `agent` | the remote agent's own routes, called on the host | installation, identity, capability negotiation | implemented |
-| `host` | an isolated `dsh web` with this plugin installed, driven through `/api/dsh-waypoint` | the mirror, the workspace registry, the session controller — no browser needed, so it is the most deterministic | implemented |
-| `ui` | the same host plus Chromium | only what pixels show: cards, toasts, dialogs, the dev-server click | boot path only |
+| Driver | What it is | What it can prove |
+|---|---|---|
+| `agent` | the remote agent's own routes, called on the host | installation, identity, capability negotiation |
+| `host` | an isolated `dsh web` with this plugin installed, driven through `/api/dsh-waypoint` from a headless Chromium page | the mirror, the workspace registry, the session controller — every call goes through `page.evaluate`, so no pixels are involved and the result is deterministic |
+| `ui` | the same host plus real clicks | only what pixels show: cards, toasts, dialogs, the dev-server click |
+
+The `host` driver still needs Chromium, which is easy to assume it does not: it issues each API call
+from a page on the host's own origin, because the `/api` route is cookie-authenticated. `findChromium()`
+therefore fails the run with an explicit message on a machine without Chrome or Edge
+(`DSH_WAYPOINT_E2E_CHROME` overrides the path).
 
 `scripts/acceptance/drivers/host.mjs` is the `host`/`ui` boot path: a throwaway
 `DSH_HOME`, the freshly packed plugin, one `Host` block in a temporary SSH config
@@ -104,7 +113,8 @@ duration.
 | `session-prompt` | `host` | an accepted prompt reaches the remote log. `requires.model`, so it spends one real model call on the host and is refused without `--allow-model` |
 | `workspace-remove` | `ui` | removing a mirrored workspace through the sidebar's own menu drops the local mirror while the remote workspace stays, which is the contract the README states |
 | `settings-page` | `ui` | the Remote development panel renders the connected host. A gated step captures the page, a reader answers the rubric, and the verdict stays `awaiting-judgement` until a citation-backed answer arrives |
-| `settings-workspaces` | `ui` | the workspace row is managed from Settings: a mirror removed in the sidebar shows `本地已移除` with a **恢复** button on the row, `同步到本地` leaves its pass reported under the button, a rename typed inline reaches the host registry, and **删除** (with its inline confirmation) removes the registration while the sidebar delete was a local decision. State is asserted through `host/workspaces`, clicks through the panel |
+| `settings-workspaces` | `ui` | the workspace row is managed from Settings: a mirror removed in the sidebar shows the **Removed here** dot and offers **Restore mirror** as its first menu entry, **Sync to this machine** leaves its pass reported under the button, a rename typed inline reaches the host registry, and **Delete** (with its inline confirmation) removes the registration while the sidebar delete was a local decision. State is asserted through `host/workspaces`, clicks through the panel |
+| `model-catalog` | `host` | a mirrored Session's model menu is the **remote** host's catalog, and a selection is recorded without creating a remote Session |
 | `forward-publish` | `host` | a dev server on the remote loopback is published on this machine: the page arrives with its path intact, a WebSocket upgrade completes **and** its frame arrives, and republishing reuses the port instead of opening a second tunnel |
 | `host-restart-recovery` | `host` | the remote `dsh web` is killed and restarted underneath a connected host; the plugin rediscovers the new port and reaches `connected` again |
 | `session-lazy` | `host` | opening a blank Session against a mirrored workspace creates a local Session and nothing on the remote, while the mirror lookup already attributes it to its host — which is what lets a dev-server link forward before the first message exists |
@@ -124,9 +134,8 @@ included) and replays it into the new process. A restart that dropped it would l
 the remote unable to answer a prompt, and every later scenario would fail for a
 reason the fault never caused.
 
-Two things this scenario found, both recorded here because neither is obvious from
+Three things this scenario found, all recorded here because none is obvious from
 the code:
-
 - **Recovery is bounded, and the default bound is shorter than a restart.** The
   reconnect budget is `provisionRetryLimit` attempts with 1 s / 2 s / 4 s backoff —
   about seven seconds — while a remote `dsh web` takes roughly ten to write its state
@@ -185,7 +194,7 @@ presented as a missing control rather than as a UI detail:
   leaves the other covering the page. `ui.dismiss-overlays` therefore loops until a
   pass dismisses nothing.
 
-Every run ends with two checks the scenario does not write:
+Every run ends with three checks the scenario does not write:
 
 - **`package.clean-archive`** — the packed plugin carries no nested `node_modules/`
   and does not bundle a terminal-controller fork. This is the packaging property the
@@ -194,45 +203,70 @@ Every run ends with two checks the scenario does not write:
 - **`run.identity-stable`** — the remote agent is still the build this run measured.
   A connection can reinstall an agent whose version differs, and the desktop app
   pushes its own bundle on every connect, so a changed pid means the next run
-  would measure something else.
+  would measure something else. A scenario that declares `requires.fault` reports it
+  `skipped`: the pid is supposed to change.
 - **`run.process-hygiene`** — the run left no extra `dsh web` on the host. Two
   processes sharing one `DSH_HOME` overwrite each other's `agent.json`, which is
   how the first host this harness touched ended up recording a dead pid.
 
-Scenarios create their remote workspace at a fixed path (`/tmp/dsh-waypoint-acceptance`)
-and reuse it when it already exists, so repeated runs do not accumulate registry
-entries. Sessions are not deleted: a run reports their ids rather than removing
-data it did not create.
+Scenarios create their remote workspace under `/tmp` and reuse it when it already exists, so
+repeated runs do not accumulate registry entries: `/tmp/dsh-waypoint-acceptance` for most of them,
+`/tmp/dsh-waypoint-workspaces` for `settings-workspaces`. Sessions are not deleted: a run reports their
+ids rather than removing data it did not create.
 
 ## Writing a scenario
 
-A scenario is data, not a script, so the same file can be replayed against a fake
-host, a container and a real machine as drivers arrive:
+A scenario is data, not a script, so the same file can be replayed against a different host without
+changing a line. `env-certify` is the whole idea in one file:
 
 ```json
 {
   "id": "env-certify",
-  "requires": { "dshVersion": "0.2.2-rc.5", "agent": true },
+  "title": "A real SSH host is certifiable for acceptance runs",
+  "requires": { "dshVersion": "0.2.2-rc.5", "agent": true, "python3": false },
   "steps": [
-    { "verb": "agent.state", "expect": { "pidAlive": true, "agentVersion": "$manifest" } },
-    { "verb": "agent.info", "expect": { "capabilities": { "includes": ["session.prompt"] } } }
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "port": { "min": 1 },
+        "agentVersion": { "matches": "^$buildBase" },
+        "dshVersion": "$dshTarget"
+      }
+    },
+    { "verb": "agent.health", "expect": { "httpStatus": 200, "ok": true, "protocolVersion": 1 } }
   ]
 }
 ```
 
-- `requires` is certification input; `steps` is the run.
-- `expect` keys name an **observation** and compare it. Two comparison forms are
-  supported: a literal (or `$manifest` / `$dshTarget` marker) for equality,
-  `{ min: n }` for a floor, and `{ includes: [...] }` for containment. A richer
-  DSL was rejected: a scenario format that can express arbitrary logic is one
-  nobody reads.
+- `requires` is certification input and is the whole vocabulary: `dshVersion`, `agent`, `python3`,
+  `singleProcess`, `driver`, `model`, `fault`, and `pluginConfig` (plugin settings the scenario needs,
+  which the driver applies to the throwaway profile). A requirement that is not declared is not
+  checked — that is why a scenario which spends a model call must say `model: true` to be refused
+  without `--allow-model`.
+- `steps` is the run: `verb`, optional `args`, optional `expect`, optional `gate`.
+- `expect` keys name an **observation** and compare it. Four comparison forms are supported: a literal
+  (or a marker) for equality, `{ min: n }` for a floor, `{ matches: "…" }` for a regular expression,
+  and `{ includes: [...] }` for containment. Five markers exist — `$manifest`, `$build`, `$buildBase`,
+  `$dshTarget`, `$target` — and they expand inside longer strings, which is what makes `^$buildBase` a
+  useful pattern. A richer DSL was rejected: a scenario format that can express arbitrary logic is one
+  nobody reads. The older form that put `includes` at the top of `expect` is retired and fails
+  explicitly.
 - `judged` (top level) declares the checks only a reader can decide. It stays
   open until a judgement file answers it, which is why an unjudged run exits 3
   rather than 0.
 
-Verbs live in [`scripts/acceptance/verbs.mjs`](../scripts/acceptance/verbs.mjs).
-S1 ships the environment and agent-identity vocabulary; workspace, session,
-prompt, attachment and forward verbs arrive with the drivers that need them.
+Verbs live in four registries merged into one table: [`verbs.mjs`](../scripts/acceptance/verbs.mjs)
+(environment, agent, workspace, session, prompt, attachment), `ui-verbs.mjs` (clicks, reads, drag and
+drop, screenshots), `forward-verbs.mjs` (the published-port checks) and `fault-verbs.mjs` (restarting or
+killing the remote host on purpose). `verbs.test.mjs` fails when two registries claim one verb name.
+
+A run writes its artifacts into `test-results/acceptance/<run>/`: `env.json` (the certified facts),
+`agent-state.json`, one `stepN-<verb>.json` per step, `verdict.json` and `checks.json`, plus
+`resume.json` when a gate stopped it and `scratch.json` for whatever the driver staged. `--out` picks a
+different directory; `--json` prints the verdict document to stdout.
 
 ## Judged checks, and why they are bounded
 
@@ -292,10 +326,11 @@ node scripts/acceptance/scenarios.lock.mjs --update    # rewrite after a review
 change cannot land silently. It runs in `pnpm test`, which means CI checks it
 without a host.
 
-A judgement file is a flat map of check id to answer:
+A judgement file is a flat map of check id to answer. Citations are paths inside the run directory, and
+`ui.screenshot` writes those flat (`--name` decides the file), so a citation looks like this:
 
 ```json
-{ "mirror.tool-card": { "answer": "met", "evidence": ["screenshots/003.png"] } }
+{ "settings.host-row": { "answer": "met", "evidence": ["settings-page.png"] } }
 ```
 
 ## Secrets never reach an artifact
@@ -319,65 +354,48 @@ Two mechanisms answer it, in this order:
 
 The fake-host Playwright suite was deleted rather than kept: it could only prove
 that the plugin was satisfied by a stand-in, and `scripts/e2e-review/` had already
-found two defects that every fake had passed. This table tracks every behaviour it
-owned, with what covers it **today** — not what is planned to.
+found two defects that every fake had passed. This table tracks the behaviours it
+owned, with what covers each **today** — not what is planned to.
 
-| Behaviour the old suite owned | Today | Scenario |
+| Behaviour the old suite owned | Today | Where |
 |---|---|---|
 | a mirrored workspace row renders with the plugin's panel | covered | `settings-page` |
 | removing a mirrored workspace keeps the remote workspace | covered | `workspace-remove` |
+| the workspace row explains, syncs, restores, renames and removes a registration | covered | `settings-workspaces` |
 | a prompt accepted by the plugin reaches the remote log | covered | `session-prompt` |
 | the remote DSH can restart and the host recovers | covered | `host-restart-recovery` |
 | a blank Session is lazy: no remote Session before the first prompt | covered | `session-lazy` |
-| two workspaces keep isolated unsent drafts | **not covered** | needs `ui` |
-| a disconnected host refuses `+` without a local blank | **not covered** | needs `ui` + a fault |
-| a native blank created after a restart is promoted on its first prompt | **not covered** | needs `ui` + `restart()` |
-| the composer offers the remote host's models, and a choice is recorded | covered (menu half) | `model-menu` |
-| the chosen model is actually forwarded with the first prompt | **not covered** | needs a real turn |
-| an approval reaches the local UI and the decision returns | **not covered** | needs `ui` + a remote tool that asks |
+| a mirrored Session's model menu is the remote host's catalog | covered | `model-catalog`, `model-menu` |
 | a remote terminal opens on the remote host | covered | `terminal-remote` |
-| the tarball installs into a profile and registers as a bundle | covered (artifact half) | `package.clean-archive`; installing into a profile still needs a verb |
 | archiving a mirrored Session archives the remote one | covered | `session-archive` |
 | a file attached in the composer reaches the remote Session | covered | `attachment-roundtrip` |
+| a published dev-server port serves here, WebSocket included | covered | `forward-publish` |
+| the tarball installs into a profile and registers as a bundle | covered | every `host`/`ui` run installs the packed plugin into a throwaway profile and fails if that install does; `package.clean-archive` checks the artifact for the nested-module and fork classes |
+| the global New Session action resolves the current remote workspace | **not covered** | no scenario drives that action; `session-lazy` covers the workspace-row path |
+| clicking a workspace's New Session twice keeps remote creation lazy | **not covered** | a `ui` scenario that clicks twice and counts remote Sessions |
+| a remote workspace is created through the real dialog | **not covered** | scenarios create through the `workspace.create` route; the dialog is exercised only by `screenshots.mjs` |
+| the chosen model is actually forwarded with the first prompt | **not covered** | needs a real turn (`requires.model`) |
+| an approval reaches the local UI and the decision returns | **not covered** | needs the `ui` driver plus a remote tool that asks |
+| two workspaces keep isolated unsent drafts | **not covered** | the `ui` driver exists; nobody has written it |
+| a disconnected host refuses `+` without creating a local blank | **not covered** | the `ui` driver plus a fault |
+| a native blank created after a restart is promoted on its first prompt | **not covered** | the `ui` driver plus `restart()` |
 
-### The archive interaction, and why the first attempt read it wrong
+Two of those rows are cheap to close and nobody has: the double-click laziness and the disconnected-host
+refusal. The rest need a model turn or a native dialog, which is why they are listed rather than
+attempted.
 
-Archiving a mirrored Session is driven by `Ctrl+Alt+A`, the shortcut its menu advertises,
-**on the Session that is currently open**. Two earlier attempts concluded the local→remote
-archive did not happen; both were wrong for the same reason — they clicked a row's action
-button and then counted rows, while the sidebar re-rendered between the two reads.
+Two assertions cost a commissioning round and are worth keeping:
 
-What made it measurable was removing the hunt: open the Session, send the shortcut, and
-ask the **remote** whether it still lists the Session. `terminal-remote` had already
-established how to open a Session from the sidebar, so this scenario reuses it, and
-`session-archive` now passes: the remote list drops the id after the shortcut.
-
-The lesson is worth keeping: a probe that identifies its target by position rather than
-by identity can produce a confident wrong answer, and the fix was a better assertion,
-not a product change.
-
-### The attachment interaction, and the three routes that are not it
-
-`attachment-roundtrip` puts a file into a mirrored Session's composer and asserts the
-remote log carries **file parts** (three, counted shape-agnostically). Finding the
-route took four attempts, and the three wrong ones are worth recording because each
-looked plausible:
-
-- **`input[type="file"]`** — one exists in the DOM, but `setInputFiles` on it produced
-  no chip and no attachment part; it belongs to another surface;
-- **the `+` button** — that is the `/`-command menu (`文件`, `目标`, `计划`, …, with
-  keyboard shortcuts), not an attachment picker, and it raises no `filechooser`;
-- **a native chooser** — no click ever produced a `filechooser` event, so there is
-  nothing to intercept.
-
-What the composer listens to is **drag-and-drop**. `ui.drop` builds a real
-`DataTransfer` holding a real `File` in page context and dispatches
-`dragenter`/`dragover`/`drop` — the same events a mouse produces — and the chip appears.
-
-Getting the assertion right mattered as much: the first send-based probe looked at
-"the newest session in the workspace", which on any used host is somebody else's. The
-scenario records the session list before sending and diffs it afterwards, so it asserts
-about the Session *it* caused.
+- **Archive acts on the open Session.** `Ctrl+Alt+A` is the shortcut the Session's own menu advertises,
+  so `session-archive` opens the Session, sends the shortcut, and asks the **remote** whether it still
+  lists the id. An earlier probe clicked a row's action button and counted rows; the sidebar re-rendered
+  between the two reads, so it produced a confident wrong answer — the fix was the assertion, not the
+  product.
+- **An attachment arrives by drag-and-drop.** Neither the `input[type="file"]` in the DOM (another
+  surface) nor the `+` (the `/`-command menu) produces an attachment; `ui.drop` builds a real
+  `DataTransfer` and dispatches the events a mouse does. And the probe asserts about the Session *it*
+  caused, by diffing the session list around the send, because "the newest Session in the workspace" is
+  somebody else's on any host that has been used.
 
 ## The whole suite
 
@@ -385,9 +403,10 @@ about the Session *it* caused.
 node scripts/acceptance/suite.mjs --target <host>
 node scripts/acceptance/suite.mjs --target <host> --allow-model --judge-dir .e2e/judgements
 node scripts/acceptance/suite.mjs --target <host> --only env-certify,session-lazy
+node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out test-results/suite
 ```
 
-Running eight scenarios by hand is how this was built and the wrong shape for what it
+Running fourteen scenarios by hand is how this was built and the wrong shape for what it
 is for: an agent asked "is this build acceptable?" needs one command, one exit code
 and one table.
 
@@ -395,9 +414,10 @@ Each scenario still runs in **its own process with its own throwaway host home**
 no scenario can depend on another's order — which is how a suite starts passing for
 the wrong reason. The suite writes `suite.json` beside the per-scenario artifacts and
 prints a matrix; its exit code is the worst verdict in it (`fail` > `environment-invalid`
-> `inconclusive` > `pass`).
+> `inconclusive` > `pass`). `awaiting-judgement` (4) is folded into 3: the matrix already
+says which rows are open, so the suite process never returns 4.
 
-Two flags exist because the harness cannot answer two questions by itself:
+Flags beyond `--target`:
 
 - `--allow-model` lets a `requires.model` scenario run. Without it those are reported
   `skipped (needs --allow-model)` rather than silently omitted, so a shrinking suite
@@ -406,6 +426,10 @@ Two flags exist because the harness cannot answer two questions by itself:
   `inconclusive` is folded with `<dir>/<scenario>.json` through the same `--resume`
   path a person would use by hand. Without it a suite run can never be green, because
   a judged check has no automated answer by design.
+- `--only a,b` / `--skip c` narrow or exclude by scenario id; `--out <dir>` moves the
+  artifacts, and `--json` prints the matrix as JSON. Each row's verdict is read back
+  from its `verdict.json`, not derived from the child's exit code, because a gate plus
+  a later `--resume` fold can change the verdict after the process has exited.
 
 ## The desktop carrier
 
@@ -442,37 +466,36 @@ chip, so `innerText` never contains it. The composer marks its own chips
 (`data-composer-chip="reference"`), and that marker is what the check reads:
 guessing from text would have called a correct reference an upload.
 
-### What it established, on a real desktop
+### What that pair establishes
 
-Run against the operator's own app, with the fixture picked through the native
-dialog:
+A run against the operator's own app, with the fixture picked through the native dialog, produced the
+only combination that has one explanation: the composer held a **reference** (`data-composer-chip="reference"`,
+no upload chip), and the remote log of a Session that did not exist at `--record` time carried
+`name: attachment.txt` with three file parts. The desktop composer cited a path, the plugin resolved it
+against the local filesystem, and the remote admitted the file as its own staged attachment. `dsh web`
+cannot produce the first half at all, which is why this cannot be a scenario.
 
-| Half | Evidence |
-|---|---|
-| the composer holds a **reference**, not an upload | `chips: [{ "kind": "reference", "title": "attachment.txt" }]`, `reference: true`, `chip: false` |
-| the bytes reached the remote | a new remote Session whose `user/message` carries `name: attachment.txt`, `bytes: 82`, three file parts |
+The pick itself is the reason it is not automated: `webUtils.getPathForFile` answers only for a file the
+OS handed to the app, so a synthetic `File` takes the upload branch. Two further routes were tried and
+are closed — the agent's desktop-input tool refuses to target a DSH host window (`HOST_INPUT_DENIED`), and
+Windows refuses `SetForegroundWindow` on the dialog from a helper process.
 
-That combination has one explanation: the desktop composer cited a path, the plugin
-resolved it against the local filesystem, and the remote admitted the file as its own
-staged attachment. `dsh web` cannot produce the first half at all, which is why this
-check cannot be a scenario.
+Both commands attach over the DevTools protocol, so the app has to be started with
+`--remote-debugging-port=9222`; `connectDesktop` in [`desktop.mjs`](../scripts/acceptance/desktop.mjs)
+waits for that endpoint (`DEFAULT_ENDPOINT`) instead of failing at once, because "restart it with the flag
+and tell me" is a race otherwise. `desktop-check.mjs` exits 0/1/2 for pass/fail/cannot-tell, and
+`--composer` reads the composer alone when you do not want to run the whole pair.
 
-The pick itself is the reason it is not automated: `webUtils.getPathForFile` answers
-only for a file the OS handed to the app, so a synthetic `File` takes the upload
-branch. Two further routes were tried and are closed — the agent's desktop-input tool
-refuses to target a DSH host window (`HOST_INPUT_DENIED`), and Windows refuses
-`SetForegroundWindow` on the dialog from a helper process.
+## What this layer does not do
 
-The check attaches over the DevTools protocol, so the app has to be started with
-`--remote-debugging-port=9222`. `connectDesktop` waits for the endpoint instead of
-failing at once, because "restart it with the flag and tell me" is a race otherwise.
-
-## What this layer does not do yet
-
-- It runs one scenario against one host. Fault injection (drop the tunnel,
-  restart the remote mid-turn, occupy a port) and the desktop carrier are the
-  remaining slices.
-- The `ui` driver is the boot path only — no Chromium-driven scenario exists yet,
-  so every check so far is answered by a route rather than a pixel.
-- It cannot run in CI: it needs a reachable host and, once scenarios call a
-  model, a key. It is local-only by design, like the suite it replaced.
+- **It cannot run in CI.** It needs a reachable host, and a model key once a scenario declares
+  `requires.model`; both are local by design, like the suite it replaced.
+- **The desktop carrier is a two-command check, not a scenario.** A native file dialog cannot be driven
+  from this harness (see above), so a person performs the pick.
+- **Only one fault exists.** `host-restart-recovery` restarts the remote `dsh web`; a dropped tunnel and
+  an occupied port are not injected yet.
+- **Eight behaviours have no scenario**, listed in the migration table above. Two of them — the
+  double-click laziness and the disconnected-host refusal — need no model, only someone to write them.
+- **A control with no accessible name is unreachable.** Every `ui` verb resolves by role plus accessible
+  name (with a CSS selector as the escape hatch), so an unlabeled button fails as "not found" rather than
+  as a wrong click.

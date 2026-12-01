@@ -12,6 +12,8 @@ three failure modes there look exactly like bugs in this plugin but are not.
 - [Port forwarding](#port-forwarding)
 - [Mirror regressions](#mirror-regressions)
 - [Review and changes surfaces](#review-and-changes-surfaces)
+- [The end-to-end scripts](#the-end-to-end-scripts)
+- [Compaction in a mirrored Session](#compaction-in-a-mirrored-session)
 
 ## Test workspace visibility
 
@@ -63,18 +65,19 @@ node scripts/test/test-sandbox.mjs
 
 It stays in the foreground until `Ctrl-C`: it owns the `dsh web` child it started, so an abandoned run
 would keep the profile's ports and state files alive, which is the "two `dsh web` processes writing one
-`agent.json`" condition the troubleshooting section warns about.
+`agent.json`" condition [operations.md](operations.md#12-cleaning-up-leftover-processes) warns about.
 
-The Playwright suite that used to live in `test/playwright` ran a real DSH Web host against a **fake**
-remote agent and a fake `ssh`, in CI's absence. It is gone. It could only prove that the plugin was
-satisfied by a stand-in — the same blind spot `scripts/e2e-review/` was written to close, and that
-harness found two defects the fakes had passed. Its job moved to [acceptance.md](acceptance.md), whose
-`host` and `ui` drivers boot the same isolated host against a **real** SSH destination.
+Before it gets that far it does the work a run needs: `pnpm install` and `pnpm -r build`, pack the plugin
+through `release-plugin.mjs --out <scratch>`, stage the tarball under the temporary DSH home, install it
+into the profile, and pre-write the test-visibility manifest so the run's own workspaces never reach the
+sidebar. `TEST_DSH_HOME` picks the home, `PROFILE` the profile and `PORT` the host port.
 
-The consequence is stated plainly rather than hidden: until the `ui` scenarios land, the behaviours
-that suite covered — lazy session creation, draft isolation, disconnected-host refusal, restart
-promotion, approval bridging, the remote terminal — have **no automated coverage**. The migration list
-in `docs/acceptance.md` names each one and the scenario that will own it.
+The fake-host Playwright suite that used to live in `test/playwright` is gone: it could only prove that
+the plugin was satisfied by a stand-in — the same blind spot `scripts/e2e-review/` was written to close,
+and that harness found two defects the fakes had passed. Its coverage moved to
+[acceptance.md](acceptance.md), whose `ui` driver boots the same isolated host against a **real** SSH
+destination and whose migrated table names, per behaviour, the scenario that now owns it. What is still
+uncovered is stated there rather than here, because the table is the thing that changes.
 
 ### Test layout
 
@@ -94,8 +97,9 @@ file. `test/client/` is a typecheck split, not a runtime one: those tests still 
 a test there must not touch `document` when it runs.
 
 `scripts/check/check-test-projects.mjs` fails `pnpm typecheck` when a `*.test.ts` lands outside
-`test/node/` and `test/client/`, or when a project's `include` stops naming its world. That is the
-failure mode that let three files go untyped while both projects stayed green.
+`test/node/` and `test/client/`, when no `*.test.ts` exists at all, and when a project's `include` stops
+naming its world. That last one is the failure mode that let three files go untyped while both projects
+stayed green.
 
 The suite runs under `node --import tsx --test "test/**/*.test.ts"`. `tsx` is load-bearing:
 `test/node/mirror-question-anchor.test.ts` imports `@deepseek-ai/dsh-user-questions/src/projection.ts`,
@@ -125,7 +129,7 @@ The job installs into no DSH profile and calls no model provider. Bumping a DSH 
 `DSH_TARGET` and moving the committed baseline (see
 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)).
 
-Every package's `test` script runs with `--import ./scripts/test/keep-alive.mjs`, `--test-force-exit`
+Every package's `test` script runs with `--import ../../scripts/test/keep-alive.mjs`, `--test-force-exit`
 and `--test-timeout=30000`, and the three exist together:
 
 - the preload holds the event loop open, so a timer the product deliberately `unref`s fires in a test
@@ -137,10 +141,12 @@ and `--test-timeout=30000`, and the three exist together:
   name instead of passing for the same reason a legitimate one now does.
 
 CI and the `Release` workflow pin Node 22.19.0, so reproducing a failure under that version takes the
-same flags the scripts carry:
+same flags the scripts carry, from the package directory:
 
 ```sh
-npx node@22.19.0 --import tsx --import ./scripts/test/keep-alive.mjs --test-force-exit --test test/<file>.test.ts
+cd packages/local-plugin
+npx node@22.19.0 --import tsx --import ../../scripts/test/keep-alive.mjs \
+  --test-force-exit --test-timeout=30000 --test test/node/<file>.test.ts
 ```
 
 ## Running against a real host
@@ -373,22 +379,25 @@ curl -s "http://127.0.0.1:<port>/api/dsh-waypoint" -H 'content-type: application
   -b "$COOKIE" -d '{"endpoint":"host/ports/publish","payload":{"hostId":"<id>","remotePort":27123}}'
 # 2. the page arrives here
 curl -s http://127.0.0.1:27123/
-# 3. HMR's transport survives: a 101 plus the remote frame
-node .e2e/ws-check.mjs 27123
 ```
+
+The WebSocket half is not something `curl` can check: it needs a client that completes the upgrade and
+reads a frame. `remote-forward.e2e.ts` (above) and the acceptance scenario `forward-publish` both do it;
+scripting it by hand is not worth a third copy.
 
 ## Mirror regressions
 
 After `pnpm -r build`, run the focused checks from the repository root:
 
 ```sh
-pnpm --filter dsh-waypoint exec node --import tsx --test test/node/mirror-lifecycle.test.ts test/node/mirror-subagents.test.ts test/node/mirror-commands.test.ts test/node/remote-catalog.test.ts test/node/client-workspace-loading.test.ts
+pnpm --filter dsh-waypoint exec node --import tsx --test test/node/mirror-lifecycle.test.ts test/node/mirror-commands.test.ts test/node/mirror-seed-window.test.ts test/node/mirror-path-attribution.test.ts test/node/remote-catalog.test.ts test/node/client-workspace-loading.test.ts
 ```
 
 The mirror fixture uses real Cordis contexts and scope disposal with in-memory remote services. It
 covers model selection and forwarding, explicit choices matching deployment defaults, recorded-model
-precedence, asynchronous shutdown and subagent pruning, and native resume attempted before persisted
-mirror mappings finish loading. Ordinary local Agents and the remote façade remain admissible.
+precedence, asynchronous shutdown, subagent pruning (in `mirror-lifecycle.test.ts`), the seed window's
+three branches, and native resume attempted before persisted mirror mappings finish loading. Ordinary
+local Agents and the remote façade remain admissible.
 
 The client tests render the built Settings component with React's test renderer. They keep a workspace
 request pending while host polling rerenders the component, then exercise completion, failure,
@@ -428,9 +437,9 @@ that has never heard of the remote call. Only the call id travels.
 **An expired question stays answerable.** `askTimed` returns `{ pending: true }` and the turn moves on
 while the projection keeps the call as `continued`, so the agent parks the record and delivers a late
 answer through `userQuestions.answer()`, which steers a `user-question-reply` message into the
-conversation. `user-questions.test.ts` pins the batch-completeness rule and the projection; the expired
-path itself is exercised through that same fold, since reproducing it live needs a remote configured
-with `mode: timed`.
+conversation. `packages/remote-agent/test/user-questions.test.ts` pins the batch-completeness rule and
+the projection; the expired path itself is exercised through that same fold, since reproducing it live
+needs a remote configured with `mode: timed`.
 
 ## Review and changes surfaces
 
@@ -487,6 +496,21 @@ This is not part of `pnpm test`: it needs a reachable host and a DSH runtime. Ru
 it after changing anything in `remote/fs.ts`, `remote/subprocess.ts`,
 `remote/sandbox.ts` or the agent's `/git` route.
 
+## The end-to-end scripts
+
+`packages/local-plugin/test-e2e/` holds the runs that need more than a fixture. Each is a standalone
+script, not part of `pnpm test`, and each is covered by `pnpm typecheck` through
+`tsconfig.test-e2e.json`:
+
+| Script | What only it can prove |
+|---|---|
+| `session-routing.e2e.ts` | which Sessions may forward a port, against the real mirror service |
+| `remote-forward.e2e.ts` | one `ssh -L` per published port against a real host |
+| `working-directory.e2e.ts` | a remote `/cd` reaching the owning host and the projection, with no local commit |
+| `compaction-card.e2e.ts` | the client's own join of command row, summary and checkpoint |
+| `command-attachments.e2e.ts` | bytes crossing a real loopback hop through the shipped command runtime |
+| `local-terminal-invocation.e2e.mjs` | the terminal a local Session gets, which is the branch no mirror touches |
+
 ### Command lifecycle and catalog checks
 
 `mirror-commands.test.ts` covers the one thing a command lifecycle needs beyond replay: `command/done`'s `sourceEventSeq` arrives in the remote numbering, and the chat command node adopts it as the event it follows, so the mirror rewrites it into its own log and drops it when the target is unknown. Its first case opens the remote log with an event the mirror does not reproduce, which makes the two numberings genuinely differ — with an identity mapping the unremapped bug would pass.
@@ -537,7 +561,7 @@ missed: a browser's file part carries only a receipt, so the name has to be read
 receipt names. `remote-catalog.test.ts` now submits the same shape the browser does, with no `name`.
 
 
-### Compaction in a mirrored Session
+## Compaction in a mirrored Session
 
 `compaction-replay.test.ts` covers the two defects that made a mirrored `/compact` show a command row
 with no card. Both are invisible to a test that only asserts the command ran, and one of them was
