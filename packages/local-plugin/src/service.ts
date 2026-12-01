@@ -742,7 +742,8 @@ export class RemoteHostsService {
     return this.view(id)
   }
 
-  async #runUpgrade(id: string, localVersion: string): Promise<void> {    try {
+  async #runUpgrade(id: string, localVersion: string): Promise<void> {
+    try {
       const record = this.#requireRecord(id)
       const target = parseSshTarget(record.sshTarget)
       await this.#stopTransport(id)
