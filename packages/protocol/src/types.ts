@@ -266,7 +266,7 @@ export interface RemoteQuestionItem {
  * it. There is deliberately no `wait` field: the `timed` variant would have the
  * local client attach to a foreground wait stream that belongs to *this* Host's
  * `userQuestions` service, which has never heard of a remote call. See
- * `docs/remote-workspace-mechanism.md` — the countdown stays on the remote.
+ * `docs/session-mirror.md` — the countdown stays on the remote.
  */
 export interface RemoteQuestionRequest {
   readonly id: string

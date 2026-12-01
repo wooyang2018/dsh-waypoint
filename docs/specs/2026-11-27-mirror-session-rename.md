@@ -54,7 +54,7 @@ return { title: accepted.title, seq: accepted.eventSeq }
 
 **采用：先把重命名转发给远端，让本地投影跟随回放的事件；仅当远端无法接受时才写本地。**
 
-顺序与归档**相反**，这个差别是刻意的——`docs/remote-workspace-mechanism.md` §5.7 已经确立
+顺序与归档**相反**，这个差别是刻意的——`docs/session-mirror.md` 已经确立
 「这两个方向应当按动作不同而以不同方式失败」。
 
 | 被否决的方案 | 为什么不行 |
@@ -249,7 +249,7 @@ sessionController.rename = async (request) => {
 | 2 | 远端 agent：路由 → `ctx.sessionTitle.rename`，错误映射 | `packages/remote-agent/test/agent.test.ts` |
 | 3 | 本地插件：插桩 `rename`，扩展 `REQUIRED_SESSION_CONTROLLER_RENAME_METHODS` | `remote-rename.test.ts` |
 | 4 | 镜像：`#materializeBlankOnce` 中应用草稿标题 | `remote-rename.test.ts` 的草稿用例 |
-| 5 | 文档：`docs/protocol.md` 路由/能力表、`docs/remote-workspace-mechanism.md` §5.7、CHANGELOG 的 Unreleased 条目 | 文档自检 |
+| 5 | 文档：`docs/protocol.md` 路由/能力表、`docs/session-mirror.md`、CHANGELOG 的 Unreleased 条目 | 文档自检 |
 
 切片 1 → 2 → 3 按依赖排序；4 依赖 3。每片以 `pnpm typecheck` 收尾；整体完成需要
 `pnpm install && pnpm typecheck && pnpm test && pnpm build`。

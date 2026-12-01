@@ -230,9 +230,11 @@ The English page is canonical: when they disagree, English is right and the tran
 The documents an agent reaches for while working in this repository:
 
 - `docs/adapting-to-dsh-releases.md` — moving to a new DSH release.
-- `docs/remote-workspace-mechanism.md` — how a remote directory becomes a local
-  workspace at runtime: discovery, tunnel, the session mirror, and how files and
-  terminals are rerouted. Start here before changing the mirror.
+- `docs/architecture.md` — the map of how a remote directory becomes a local
+  workspace at runtime: what each package owns, which Host services this plugin
+  replaces, and which page to read next (connection, workspaces, the session
+  mirror, files and terminals, ports, model paths). Start here before changing
+  the mirror.
 - `docs/mirror-host-resolution.md` — how a remote absolute path is attributed to a
   host, and why it never is: read this before touching
   `remoteContextForRemotePath`, `remotePathClaimants`, or anything that turns

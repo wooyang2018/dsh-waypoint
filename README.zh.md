@@ -365,8 +365,8 @@ dsh-remote-local-plugin`），避免同时出现两个设置分区；再按 `doc
 ## 文档
 
 - [Wire protocol](docs/protocol.md)
-- [远程工作区原理](docs/remote-workspace-mechanism.md)——远端目录如何变成侧边栏里的工作区：
-  发现、隧道、会话镜像、文件与终端路由（英文正文）
+- [远端工作区原理](docs/architecture.md)——机制地图，以及连接、工作区、会话镜像、文件与终端、
+  端口、模型路径各页的入口
 - [镜像会话的远端目录](docs/specs/2026-11-26-remote-catalog-bridge.md)——镜像会话里 `/` 命令、
   技能与命令执行的设计（英文）
 - [Operations guide](docs/operations.md)

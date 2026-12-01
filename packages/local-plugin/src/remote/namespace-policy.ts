@@ -99,7 +99,7 @@ export const MIRRORED_NAMESPACE_POLICY = {
    * On a *draft* mirror it is how the Session's preset is chosen, and the value is
    * consumed when the remote Session is created — so it must stay local. On a
    * materialized mirror the remote's preset was fixed at creation, so a local
-   * selection changes this side only; `docs/remote-workspace-mechanism.md` records
+   * selection changes this side only; `docs/session-mirror.md` records
    * that rather than letting it read as forwarded state.
    */
   agentPresets: 'delegate',

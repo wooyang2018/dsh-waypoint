@@ -307,7 +307,7 @@ cwd 还是本地锚点的子会话。它看起来像一次成功的 fork，实�
 | 3 | Jobs：协议路由 + agent 处理器 + 本地转发（仅 `list`/`follow`） | `remote-jobs.test.ts` |
 | 4 | 团队模式：转发（§6.6），若切片 4 推迟则先落地拒绝 | `remote-goals.test.ts` 的 team 用例 |
 | 5 | Pin/fork 文档 + pin 防回归测试 | `pin-local.test.ts` |
-| 6 | 文档：`docs/remote-workspace-mechanism.md`（§5.3 下新增一张表、Known limits 增加一行）、`docs/protocol.md` 的路由/能力、CHANGELOG 的 Unreleased 条目 | 文档自检 |
+| 6 | 文档：`docs/architecture.md`（§5.3 下新增一张表、Known limits 增加一行）、`docs/protocol.md` 的路由/能力、CHANGELOG 的 Unreleased 条目 | 文档自检 |
 
 切片 1 独立且交付了大部分价值（它消除了每一处静默写入）。切片 2 与 3 互相独立。
 每片以 `pnpm typecheck` 收尾；整体完成需要

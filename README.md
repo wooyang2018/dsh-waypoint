@@ -508,8 +508,9 @@ then follow `docs/operations.md` for moving the host registry and cleaning up th
 ## Documentation
 
 - [Wire protocol](docs/protocol.md)
-- [Remote workspace mechanism](docs/remote-workspace-mechanism.md) — how a remote directory becomes a
-  local workspace: discovery, tunnel, the session mirror, files/terminal routing
+- [How a remote workspace works](docs/architecture.md) — the map of the mechanism, and the entry
+  point to the pages on connection, workspaces, the session mirror, files/terminals, ports and model
+  paths
 - [Host routing for mirrored paths](docs/mirror-host-resolution.md) — why a remote path does not name
   a host, how ambiguity is refused instead of guessed, and what `spawn git ENOENT` actually means
 - [Specifications](docs/specs) — the design documents, including the [remote catalogs for mirrored

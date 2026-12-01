@@ -109,7 +109,7 @@ duration.
 | `host-restart-recovery` | `host` | the remote `dsh web` is killed and restarted underneath a connected host; the plugin rediscovers the new port and reaches `connected` again |
 | `session-lazy` | `host` | opening a blank Session against a mirrored workspace creates a local Session and nothing on the remote, while the mirror lookup already attributes it to its host — which is what lets a dev-server link forward before the first message exists |
 | `terminal-remote` | `ui` | a terminal opened in a mirrored Session is a shell on the **remote** host: the panel is titled `Remote ·`, and its prompt sits at the remote workspace path |
-| `session-archive` | `ui` | `Ctrl+Alt+A` on an open mirrored Session removes it from the **remote** list, which is the local→remote archive promise of `docs/remote-workspace-mechanism.md` § 5.8 |
+| `session-archive` | `ui` | `Ctrl+Alt+A` on an open mirrored Session removes it from the **remote** list, which is the local→remote archive promise of [session-mirror.md](session-mirror.md) §8 |
 | `attachment-roundtrip` | `ui` | a file dropped on a mirrored Session's composer arrives in the remote log as file parts — the bytes crossed the tunnel, and the receipt the remote cites is its own |
 | `model-menu` | `ui` | the composer's model menu in a mirrored Session offers the **remote** host's models as selectable rows, and choosing one still creates no remote Session |
 

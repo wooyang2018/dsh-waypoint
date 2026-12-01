@@ -255,7 +255,7 @@ if (code === 'workspace-file/not-regular-file') {
 路由判定：先用 `mirrors.remoteFileContext(anchorOf(session))`；对 header cwd 已经是远端路径的会话，
 再用 `mirrors.remoteContextForRemotePath(cwd, hostId)` —— 复用现有两处查找，而不是引入第三种
 「这个会话属于哪台主机」的概念。锚点取自 `session.header.cwd`，对镜像来说按构造就是本地锚点
-（`docs/remote-workspace-mechanism.md` §4）。
+（`docs/workspaces.md`）。
 
 ```ts
 // 示意
@@ -414,7 +414,7 @@ ctx.inject(['workingDirectory'], child => {
 | 3 | 本地 `fs`：透传类型；翻译 `not-regular-file` | `remote-fs.test.ts` |
 | 4 | 本地插件：`remote/working-directory.ts`、基于 `fs.stat` 的 `ensure`、`set` 的转发（含草稿/旧 agent 拒绝）、`REQUIRED_WORKING_DIRECTORY_METHODS`、`ctx.inject` 块 | `remote-working-directory.test.ts` |
 | 5 | Testkit fake-host 支持以上两者 | 既有测试套件转绿 |
-| 6 | 文档：`docs/protocol.md` 的 stat 说明、`docs/remote-workspace-mechanism.md` §6.1 与 Known limits、CHANGELOG 的 Unreleased 条目 | 文档自检 |
+| 6 | 文档：`docs/protocol.md` 的 stat 说明、`docs/files-and-terminals.md` 与 Known limits、CHANGELOG 的 Unreleased 条目 | 文档自检 |
 
 切片 1 → 2 → 3 → 4 按依赖排序；切片 5 可与 2 一起落地。每片以 `pnpm typecheck` 收尾；
 整体完成需要 `pnpm install && pnpm typecheck && pnpm test && pnpm build`。

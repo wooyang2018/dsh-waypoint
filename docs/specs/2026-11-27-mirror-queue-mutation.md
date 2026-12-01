@@ -283,7 +283,7 @@ sessionController.updateQueue = (request) => {
 | 1 | 镜像：`runtimeForLocalSession` 访问器 + `applyMirrorQueueMutation`，复用既有投递路径 | `remote-queue.test.ts` |
 | 2 | 本地插件：在 `sessionController` 上插桩 `updateQueue`、`REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS`、`ctx.inject` 块 | `remote-queue.test.ts` |
 | 3 | Testkit：暴露 `updateQueue` 的 `sessionController` 替身 | 既有测试套件转绿 |
-| 4 | 文档：`docs/remote-workspace-mechanism.md` §5.3（门面表格增加一行）、CHANGELOG 的 Unreleased 条目 | 文档自检 |
+| 4 | 文档：`docs/session-mirror.md`（门面表格增加一行）、CHANGELOG 的 Unreleased 条目 | 文档自检 |
 
 切片 1 → 2 按依赖排序。每片以 `pnpm typecheck` 收尾；整体完成需要
 `pnpm install && pnpm typecheck && pnpm test && pnpm build`。

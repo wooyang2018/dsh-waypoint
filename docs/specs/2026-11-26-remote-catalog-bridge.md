@@ -15,7 +15,7 @@
 - Web 表面关闭了承载这些注册的主机平面行——`skill-filesystem`、`tool-skill`、`command-goal`、
   `plan-mode`、`command-compact`、`agent-instructions`——它们只由 agent 预设挂载
   （`dsh-web-app/cordis.patch.yml`、`dsh-web-app/presets/standard.patch.yml`）。
-- 隧道从未承载过命令或技能。`docs/remote-workspace-mechanism.md` §5.3 早已写明
+- 隧道从未承载过命令或技能。`docs/session-mirror.md` 早已写明
   远端上下文注入不属于镜像协议的一部分。
 
 目标：镜像会话的 `/` 菜单与命令执行，行为与远端主机自己的 Web UI 一致。
@@ -291,7 +291,7 @@ type SubmitAttachment =
    *当*用户随后执行 `/goal do X`；*则*远端会话被创建，与发送一条消息完全一样。
 4. *给定*镜像会话上的 `/compact`；*则*远端完成压缩且本地会话记录渲染命令节点；
    压缩检查点作为 replacement 回放，窗口放不进去时降级为只显示命令节点
-   （机制与边界见 `docs/remote-workspace-mechanism.md` §5.8）。
+   （机制与边界见 `docs/session-mirror.md`）。
 5. *给定*一个不具备新能力的远端 agent；*则*菜单与执行与今天的现行为一致，日志无错误。
 6. *给定*一个携带 `sourceEventSeq` 的远端 `command/done`；*则*本地命令节点绝不引用无关的本地事件。
 7. *给定*一个非镜像的本地会话；*则*三个被适配的方法返回值与改动前完全一致。
@@ -324,7 +324,7 @@ type SubmitAttachment =
 | 2 | 远端 agent：`src/catalog.ts`、能力上报、三条 HTTP 路由（含 12 MiB 执行体与取消接线） | `packages/remote-agent/test/catalog.test.ts` |
 | 3 | 本地插件：`src/remote/catalog.ts`、patch-contract 列表、两个设置项 | `remote-catalog.test.ts` |
 | 4 | 镜像：`catalogAddressFor`、`command/done` 重映射、`commands/change` 的发送 | `mirror-lifecycle` 的补充用例 |
-| 5 | 文档：`docs/protocol.md` 的能力/路由/错误表、`docs/remote-workspace-mechanism.md` §5.3 与新增一节、以及 CHANGELOG 条目 | 文档自检 |
+| 5 | 文档：`docs/protocol.md` 的能力/路由/错误表、`docs/session-mirror.md` 与新增一节、以及 CHANGELOG 条目 | 文档自检 |
 
 切片 1 → 2 → 3 → 4 按依赖排序；切片 5 可以跟在切片 3 之后。每片以 `pnpm typecheck` 收尾；
 整体完成需要 `pnpm install && pnpm typecheck && pnpm test && pnpm build`。

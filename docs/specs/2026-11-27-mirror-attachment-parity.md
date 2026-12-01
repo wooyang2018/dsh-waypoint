@@ -365,7 +365,7 @@ its reference.`），带齐 `width`/`height` 的引用返回 200；`syncRemoteAt
 | 1 | 镜像：把 `#syncEventAttachments` 泛化到承载集合 + 按类型取内容 | `mirror-attachments.test.ts` |
 | 2 | 镜像：`attachmentSignature`、`PendingUser` 新字段、匹配器、转发侧赋值 | `mirror-pairing.test.ts` |
 | 3 | Testkit：图片与文件的 `attachment.read` | 既有测试套件转绿 |
-| 4 | 文档：`docs/remote-workspace-mechanism.md` §5.2/§5.4 附件说明、CHANGELOG 的 Unreleased 条目 | 文档自检 |
+| 4 | 文档：`docs/session-mirror.md`/§5.4 附件说明、CHANGELOG 的 Unreleased 条目 | 文档自检 |
 | 5 | 镜像：引用整体转发，预取改走 `agentFor`，删掉 `readAttachment` 转发 | `mirror-attachments.test.ts` 新增用例 |
 | 6 | agent：`asAttachmentReadRequest` 校验 store 会比对的必填字段 | `attachments.test.ts` 的 400 用例 |
 | 7 | Testkit/文档：替身按真 store 校验引用；机制文档与 CHANGELOG | 既有测试套件转绿 |

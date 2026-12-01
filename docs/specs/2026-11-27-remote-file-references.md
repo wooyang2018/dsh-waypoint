@@ -87,7 +87,7 @@ export class SessionFileReferences extends TypertRemoteService {
 | 被否决的方案 | 为什么不行 |
 |---|---|
 | A. 用新的 `ctx.fs` 适配器让本地 provider 去检索远端路径 | `WorkspaceFileSearch` 直接用 `node:fs`，不走 `ctx.fs`，没有可拦截的点。要改它就得 fork 一个 profile 未必挂载的包。 |
-| B. 同步时把远端目录树拷到本地 | 与仓库体量成正比、立刻过期，并且给远端拥有的字节造出第二个权威——正是 `docs/remote-workspace-mechanism.md` §4 关于锚点所持的论断。 |
+| B. 同步时把远端目录树拷到本地 | 与仓库体量成正比、立刻过期，并且给远端拥有的字节造出第二个权威——正是 `docs/workspaces.md` 关于锚点所持的论断。 |
 | C. 从远端日志里的文件引用作答 | 日志列出的是**曾经**被碰过的东西，不是存在的东西。菜单存在的意义恰恰是命名那些从未被提到过的路径。 |
 | D. 对镜像会话禁用 `@` | 把一个可用的入口从用户最期待对等的地方拿掉，而远端完全能回答它。 |
 
@@ -152,7 +152,7 @@ export interface FileReferenceCandidate {
 而镜像正是以**文本**形式转发它：`@<远端路径>` 留在提示词文本里，由远端主机解析
 （`#isRemoteMenuPath` 把落在该会话远端工作区里的路径排除出 `file` 部分）。本地绝对路径
 才是另一条路——`#resolveTextReferences` 读本机磁盘、把引用换成字节。初稿把两者的方向写反了，
-实现时按归属判据改正，见 §7 与 `docs/remote-workspace-mechanism.md` §6.1。
+实现时按归属判据改正，见 §7 与 `docs/files-and-terminals.md`。
 
 **值得明确写出来，是因为二者在输入框里看起来一模一样。** 用户从远端菜单选出的路径，
 **绝不能**被 `#resolveTextReferences` 改写（后者解析的是 `@` 前缀的**本地**绝对路径，读的是本地磁盘）。
@@ -268,7 +268,7 @@ Linux / macOS 客户端上，菜单给出的 POSIX 路径被当成本地文件�
 | 2 | 远端 agent：路由接入 `ctx.fileReferences.list` | `packages/remote-agent/test/file-references.test.ts` |
 | 3 | 本地插件：`remote/file-references.ts` 适配器、`REQUIRED_FILE_REFERENCE_METHODS`、`ctx.inject` 块 | `remote-file-references.test.ts` |
 | 4 | 镜像：`#resolveTextReferences` 的归属判据 | `mirror-prompt-*` 补充用例 |
-| 5 | Testkit + 文档：`docs/protocol.md` 路由表、`docs/remote-workspace-mechanism.md` §6.1、CHANGELOG 的 Unreleased 条目 | 文档自检 |
+| 5 | Testkit + 文档：`docs/protocol.md` 路由表、`docs/files-and-terminals.md`、CHANGELOG 的 Unreleased 条目 | 文档自检 |
 
 切片 1 → 2 → 3 按依赖排序。切片 4 与 1–3 无关；若 §7 的坑已经在咬人，它可以先落地。
 每片以 `pnpm typecheck` 收尾；整体完成需要
