@@ -776,7 +776,7 @@ list is wrong too, but visibly: those paths do not appear in the remote Session'
 is also why a host that composes no provider answers `request/invalid` rather than an empty menu.
 
 **Ownership decides, not spelling.** A path chosen from the remote menu and a path picked on this
-machine can be the same string — `/data/home/u/proj/README.md` is the remote's own path and also one
+machine can be the same string — `/srv/proj/README.md` is the remote's own path and also one
 this machine could spell — so the local side (`RemoteMirrorService.#resolveTextReferences`) asks which
 machine owns the path instead of parsing it:
 

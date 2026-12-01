@@ -42,7 +42,7 @@ supply it:
   path, that workspace is looking at its own world.
 - **A `working-directory/change` the remote committed.** Its `cwd` is already in the remote namespace
   and the record being replayed names the host, so the projection records the same pair
-  (`service.ts → noteReplayedDirectory`). This is the one path the panel binds a runner to with no `fs`
+  (`service.ts → #noteReplayedDirectory`). This is the one path the panel binds a runner to with no `fs`
   call in between — a remote `/cd` — and after a restart the seeded projection is what
   `workingDirectory.get` answers with.
 
@@ -143,9 +143,8 @@ never ran. So:
 - The repository was fine.
 - The **host the command was sent to did not have that directory**.
 
-The remote path `/data/home/user00/siyuan-trex-toolbox` was routed to a host that only had
-`/data/home/user00`, because that host owned an `ungrouped` workspace whose root was the home
-directory. Git cannot `chdir` into a directory that does not exist, so it never started.
+The remote path `/home/ops/toolbox` was routed to a host that only had `/home/ops`, because that
+host owned an `ungrouped` workspace whose root was the home directory. Git cannot `chdir` into a directory that does not exist, so it never started.
 
 If you see `spawn git ENOENT` in this project, suspect **routing** before suspecting git.
 
@@ -168,15 +167,17 @@ a path inside one — they simply never answer "which checkout is this".
 After layers 1–2, a path that names no single host has **two** causes, and only one of them is a tie:
 
 1. **Two real workspaces on different hosts share the same absolute directory**, for example
-   `/data/home/user00/my-trex-skills`. Nothing in the string distinguishes them, and no amount of prefix
+   `/home/ops/skills`. Nothing in the string distinguishes them, and no amount of prefix
    analysis ever will. `remotePathClaimants(path)` answers both host ids.
 2. **No real workspace claims it at all** — only an `ungrouped` root encloses it, or nothing does.
    `remotePathClaimants` answers nothing. This is *not* a tie: naming several hosts here is what made
    the callers report "more than one mirrored host" for a directory that only one host had, and for one
    that no checkout had.
 
-**Provenance settles both causes when it exists**, and it is consulted before the Session because it is
-a fact about this process rather than a guess about the caller. Either shape counts:
+**Provenance settles both causes when it exists**, and it is consulted **last** — after the claims and
+after the Session — so it cannot overrule evidence that already answered. On a path several real
+workspaces claim, it picks the host that produced the string, which is what keeps a `cwd` that came out
+of one host's Git run on that host. Either shape counts:
 
 - the string was produced here for one host, so `mintedContextForPath(path)` recalls that host;
 - or the caller resolved the path against a directory inside one workspace, and the path falls under
@@ -223,7 +224,7 @@ started this document.
 What the log line looks like, because it is the only sign a user gets:
 
 ```
-dsh-waypoint: "/data/home/u/proj/src" is inside a mirrored workspace but no Session attributed it to
+dsh-waypoint: "/srv/proj/src" is inside a mirrored workspace but no Session attributed it to
 a host; running it on this machine instead
 ```
 
@@ -268,7 +269,7 @@ A local Session's Forge panel shares no routing code with a mirrored one: local 
 evidence that mirrored routing works.
 
 Likewise, a unit test with a single-host fixture cannot catch a host-attribution bug at all — the
-fixture has only one host to be wrong about. `packages/local-plugin/test/node/mirror-remote-path.test.ts`
+fixture has only one host to be wrong about. `packages/local-plugin/test/node/mirror-path-attribution.test.ts`
 therefore builds a multi-host catalog — including one host whose `ungrouped` root encloses another's
 checkout — and asserts the layers separately: an exact root beats an enclosing one, an `ungrouped` root
 never attributes, a tie refuses unless the Session is one of the claimants, a stale resolve cannot settle

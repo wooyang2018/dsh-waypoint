@@ -110,7 +110,7 @@ bind would refuse it.
 
 One parsing detail is worth stating because it looks like a bug and is not: `new URL('localhost:5173')`
 **succeeds** and yields scheme `localhost:` with an empty host, and a base argument does not change that.
-Dev servers print scheme-less addresses constantly, so `loopback-url.ts` runs a `host:port` pattern
+Dev servers print scheme-less addresses constantly, so `src/client/loopback-url.ts` runs a `host:port` pattern
 first and prefixes `http://` before parsing. The `\d{1,5}` port tail is what keeps `mailto:` and
 `javascript:` out.
 
