@@ -644,7 +644,7 @@
   would have appended the echo as a second bubble.
 - **The right-sidebar file panel now opens a local path instead of failing on it.** Reading a file by
   its own absolute path in a mirrored Session reported
-  `读取失败：remote file path is outside the mirrored workspace: C:/…/plugin.json`. The path resolver
+  `remote file path is outside the mirrored workspace: C:/…/plugin.json`. The path resolver
   saw three cases — a remote absolute path, a path inside the local anchor, and a remote absolute path
   outside the workspace — and threw for everything else, which is what a Windows drive path is: absolute
   in the local syntax, impossible in the remote one. Naming the mirror was the wrong reading. Such a path
@@ -775,7 +775,7 @@
 
 ### Added
 
-- **Proxy mode now offers this machine's models on the remote host.** A host using **本地 Key 代理**
+- **Proxy mode now offers this machine's models on the remote host.** A host using **Local proxy**
   used to advertise exactly one provider, derived from `DEEPSEEK_BASE_URL`, so a Session mirrored from
   that host could only pick a DeepSeek model even though every request was already arriving locally.
   The local `llm-pi-ai` providers are now projected onto the remote: each one keeps its own `api`,
@@ -797,13 +797,13 @@
 ### Changed
 
 - **Installing remote Node.js is one menu click, and the label now says so.** The host card's detail
-  pane carried a **远端 Node.js** button that opened a panel, which meant the action sat behind two
+  pane carried a **Remote Node.js** button that opened a panel, which meant the action sat behind two
   disclosures (expand the card, then open the panel) and, in the common case, answered "already
-  satisfied, nothing to install". It is now `⋯` → **安装远端 Node.js** / **Install remote Node.js**,
-  the same shape as **重新安装远端 agent**: the host probes, installs nvm plus the latest LTS only
+  satisfied, nothing to install". It is now `⋯` → **Install remote Node.js**,
+  the same shape as **Reinstall remote agent**: the host probes, installs nvm plus the latest LTS only
   when the probe says the current runtime will not do, and reports the outcome as a status line on
   the card. The word "manage" described the panel rather than the result, and it disagreed with the
-  provisioning errors, the README and the bootstrap script, all of which already named **安装远端
+  provisioning errors, the README and the bootstrap script, all of which already named **Install remote
   Node.js**; "reinstall" would be wrong in the other direction, because the installer adds a
   version-managed runtime and never replaces the one the account has. `host/node` (the read-only
   probe) is gone with the panel that was its only caller — the verdict now travels on the host view
