@@ -2,7 +2,7 @@
  * Installer failure taxonomy.
  *
  * The bootstrap script reports a handful of failures through fixed process
- * exit codes (`exit 21` … `exit 29`). A bare `exited with 24` forces the
+ * exit codes (`exit 21` … `exit 30`). A bare `exited with 24` forces the
  * operator back into the source to learn what happened, so this module is the
  * one place that turns a code into a human-readable cause plus a stable
  * machine code the local plugin can map to localized UI text.
@@ -53,6 +53,13 @@ export type InstallerErrorCode =
    * script asks the lock first and fails here with the holding pid instead.
    */
   | 'install/profile-locked'
+  /**
+   * The restart path found no `dsh` command at the prefix it was told about.
+   *
+   * Only the restart script reports this: it deliberately installs nothing, so a
+   * missing runtime is not a slow start but a profile that has to be replaced.
+   */
+  | 'install/runtime-missing'
 
 /** One bootstrap exit code and what it means. */
 export interface BootstrapExitCode {
@@ -116,6 +123,11 @@ export const BOOTSTRAP_EXIT_CODES: readonly BootstrapExitCode[] = [
     code: 29,
     installerCode: 'install/profile-locked',
     message: "another `dsh plugin` run holds the remote profile lock, so `dsh plugin add` would wait on it indefinitely",
+  },
+  {
+    code: 30,
+    installerCode: 'install/runtime-missing',
+    message: 'the remote `dsh` runtime is missing, so the agent has to be reinstalled rather than restarted',
   },
 ]
 

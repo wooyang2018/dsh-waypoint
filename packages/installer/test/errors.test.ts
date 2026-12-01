@@ -8,10 +8,17 @@ import {
   installerErrorForExit,
 } from '../src/errors.ts'
 import { renderBootstrapScript } from '../src/bootstrap.ts'
+import { renderRestartScript } from '../src/restart.ts'
 
-/** Intentional `exit N` statements the bootstrap script can return. */
+/**
+ * Intentional `exit N` statements either script can return.
+ *
+ * The restart path reports its own codes (`dsh` gone from the prefix), so the
+ * table has to be checked against both renderers or that code would look
+ * documented-but-unused.
+ */
 function scriptedExitCodes(): number[] {
-  const script = renderBootstrapScript({
+  const bootstrap = renderBootstrapScript({
     profile: 'web',
     port: 0,
     dshHome: '/srv/dsh',
@@ -20,9 +27,18 @@ function scriptedExitCodes(): number[] {
     start: 'systemd',
     agentTarball: '/tmp/a.tgz',
   })
+  const restart = renderRestartScript({
+    profile: 'web',
+    port: 0,
+    dshHome: '/srv/dsh',
+    dshVersion: '0.2.2-rc.5',
+    start: 'systemd',
+  })
   const codes = new Set<number>()
   // Codes appear both as a bare `exit 24` line and inline as `… || exit 25`.
-  for (const match of script.matchAll(/\bexit (\d+)\b/gu)) codes.add(Number(match[1]))
+  for (const script of [bootstrap, restart]) {
+    for (const match of script.matchAll(/\bexit (\d+)\b/gu)) codes.add(Number(match[1]))
+  }
   return [...codes].sort((left, right) => left - right)
 }
 

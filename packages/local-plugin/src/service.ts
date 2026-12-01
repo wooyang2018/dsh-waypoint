@@ -82,7 +82,7 @@ import {
   type PortForwardRuntime,
   type SshDiscoveryResult,
 } from './hosts/types.ts'
-import { RemoteProvisioner, agentVersionDiffers, bundledAgentVersion, installerUi, isPermanentInstallFailure } from './remote/provisioner.ts'
+import { RemoteProvisioner, agentVersionDiffers, bundledAgentVersion, installerCodeOf, installerUi, isPermanentInstallFailure } from './remote/provisioner.ts'
 import {
   MINIMUM_NODE_VERSION,
   installRemoteNode,
@@ -221,6 +221,14 @@ export interface RemoteHostsServiceOptions {
   readonly resolveModelKey?: () => Promise<string | undefined>
   /** Override the hosting DSH version; tests inject it instead of the runtime. */
   readonly localDshVersion?: string
+  /**
+   * Replace the provisioner.
+   *
+   * A model-source switch restarts the remote instead of reinstalling it, and
+   * that difference is only observable from outside: both paths reach the host
+   * over SSH and differ in which script they run.
+   */
+  readonly provisioner?: RemoteProvisioner
 }
 
 /**
@@ -307,7 +315,7 @@ export class RemoteHostsService {
     this.#store = new HostStore(`${config.stateDir}/hosts.json`)
     this.#preferences = new PreferencesStore(`${config.stateDir}/preferences.json`)
     this.#localDshVersion = options.localDshVersion ?? resolveLocalDshVersion()
-    this.#provisioner = new RemoteProvisioner(config, this.#localDshVersion, ctx.logger)
+    this.#provisioner = options.provisioner ?? new RemoteProvisioner(config, this.#localDshVersion, ctx.logger)
     this.#resolveModelKey = options.resolveModelKey
   }
 
@@ -644,8 +652,9 @@ export class RemoteHostsService {
    * Choose where this host gets model credentials, then realign the remote.
    *
    * The choice only takes effect once the remote process is restarted with the
-   * new environment, so this reuses the provisioning path instead of pretending
-   * a live host can switch in place.
+   * new environment. Nothing about the host's installation changes, so this
+   * restarts it rather than reinstalling: reinstalling is what made a switch
+   * wait on npm and pnpm for a runtime that did not differ.
    * @param id - host whose source changes.
    * @param source - `proxy` keeps the key local, `direct` lets the remote use its own.
    * @returns the host view after the realignment finished.
@@ -664,9 +673,55 @@ export class RemoteHostsService {
       }
     }
     if (record.modelSource !== source) await this.#saveRecord(id, { modelSource: source })
-    // Reuse provisioning: it stops the tunnel, rewrites the remote environment,
-    // and reconnects, which is exactly what a source change needs.
-    return this.provision(id)
+    // A restart applies the new environment; the runtime and the agent package
+    // are the ones the host already has.
+    return this.#applyModelEnvironment(id)
+  }
+
+  /**
+   * Reapply one host's model environment by restarting its remote agent.
+   *
+   * The source decides only what the remote process starts with — its base URL,
+   * its key and the provider overlay — so this rewrites those and restarts. The
+   * install path used to be reused for the same click, which reinstalled the
+   * runtime and the agent package (minutes of npm and pnpm) and could wait on
+   * the remote profile lock until the card read as stuck.
+   *
+   * @param id - host whose environment changes.
+   * @returns the host view after the remote answered on its new environment.
+   */
+  async #applyModelEnvironment(id: string): Promise<HostView> {
+    const record = this.#requireRecord(id)
+    const target = parseSshTarget(record.sshTarget)
+    this.#manualDisconnect.delete(id)
+    this.#clearReconnect(id)
+    await this.#stopTransport(id)
+    const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
+    this.#setRuntime(id, {
+      ...idleRuntime(),
+      phase: 'connecting',
+      modelProxy: proxy !== undefined,
+      modelDirect: direct !== undefined,
+      detail: 'reconcilingModel',
+    })
+    try {
+      await this.#provisioner.restartRemote(target, {
+        ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
+        onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
+      })
+    } catch (error) {
+      // A host that was never installed has nothing to restart. That is the one
+      // case where the install path is still the right answer — switching the
+      // source of a host someone added but never connected must not turn into a
+      // dead end. The code travels in `details`, the shape every wrapped
+      // provisioner failure uses.
+      const wrapped = (error as { details?: { installerCode?: unknown } } | null | undefined)?.details?.installerCode
+      if ((installerCodeOf(error) ?? wrapped) === 'install/runtime-missing') return this.provision(id)
+      const failure = this.#markError(id, error, 'agent/unavailable')
+      this.#scheduleReconnect(id)
+      throw failure
+    }
+    return this.connect(id)
   }
 
   /**
@@ -1843,14 +1898,16 @@ export class RemoteHostsService {
     this.#modelReconciled.add(id)
     this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'reconcilingModel' })
     this.ctx.logger.warn(
-      'dsh-waypoint: remote model environment for %s is %s, expected %s; reinstalling',
+      'dsh-waypoint: remote model environment for %s is %s, expected %s; restarting',
       id,
       current ?? 'unset',
       desired,
     )
     await tunnel.stop()
     try {
-      await this.#provisioner.ensureInstalled(target, {
+      // The overlay and the environment are all that changed, and both are read
+      // at startup: a restart applies them without touching the install.
+      await this.#provisioner.restartRemote(target, {
         ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
         onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
       })

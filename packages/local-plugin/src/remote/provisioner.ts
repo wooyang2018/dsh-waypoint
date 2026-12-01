@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { InstallerError, NodeProvisionError, resolveScpBinary, runRemote, type InstallerErrorCode } from '@dsh-waypoint/installer'
 import { provisionRemoteAgent } from '@dsh-waypoint/installer'
+import { restartRemoteAgent } from '@dsh-waypoint/installer'
 import { MINIMUM_NODE_VERSION } from '@dsh-waypoint/installer'
 import { isAgentLive } from '@dsh-waypoint/protocol'
 import { compareVersions, resolveLocalDshVersion } from '../version.ts'
@@ -175,6 +176,65 @@ export class RemoteProvisioner {
       options.onProgress,
       options.signal,
     )
+  }
+
+  /**
+   * Apply a model environment by restarting the remote agent in place.
+   *
+   * The runtime and the agent package are unchanged when only the model source
+   * is: re-running the install for that is minutes of `npm install` and
+   * `dsh plugin add`, and it is the step that can queue behind the remote
+   * profile lock until the card looks stuck. The restart script rewrites the
+   * unit or the nohup environment and the provider overlay, drops the previous
+   * state file and waits for the new process to write one.
+   *
+   * @param target - validated SSH target.
+   * @param options - the model environment to apply, plus progress reporting.
+   */
+  async restartRemote(
+    target: ParsedSshTarget,
+    options: {
+      readonly modelBaseUrl?: string
+      readonly modelApiKey?: string
+      readonly modelRoutes?: string
+      readonly onProgress?: ProvisionProgress
+    } = {},
+  ): Promise<void> {
+    const proxyUrl = this.#config.remoteInstallProxy.trim() || undefined
+    try {
+      await restartRemoteAgent({
+        target: target.canonical,
+        sshBinary: this.#config.sshBinary,
+        strictHostKeyChecking: this.#config.strictHostKeyChecking,
+        profile: 'web',
+        globalPrefix: this.#config.remoteGlobalPrefix,
+        dshHome: this.#config.remoteDshHome,
+        dshVersion: resolveRemoteDshVersion(this.#config.remoteDshVersion, this.#localDshVersion),
+        // Ephemeral, exactly as the install path starts it: the plugin reads the
+        // port from the state file and never pins one.
+        port: 0,
+        start: this.#config.remoteStart,
+        ...options.modelBaseUrl === undefined ? {} : { modelBaseUrl: options.modelBaseUrl },
+        ...options.modelApiKey === undefined ? {} : { modelApiKey: options.modelApiKey },
+        ...options.modelRoutes === undefined ? {} : { modelRoutes: options.modelRoutes },
+        ...proxyUrl === undefined ? {} : {
+          proxyUrl,
+          noProxy: this.#config.remoteInstallNoProxy,
+        },
+        onProgress: line => {
+          const message = progressForLine(line)
+          if (message !== undefined) options.onProgress?.(message)
+        },
+      })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new LocalError('agent/unavailable', `远端模型环境未能应用：${detail}`, {
+        details: { host: target.canonical, installerCode: installerCodeOf(error) ?? null },
+        retryable: true,
+        cause: error,
+        ui: installerUi(error),
+      })
+    }
   }
 
   /**
@@ -362,6 +422,7 @@ const INSTALLER_CODES: ReadonlySet<string> = new Set<InstallerErrorCode>([
   'install/profile-migrate-failed',
   'install/prefix-unreadable',
   'install/profile-locked',
+  'install/runtime-missing',
 ])
 
 /**
@@ -477,6 +538,10 @@ export function installerUi(error: unknown): UiText {
       // lock file another `dsh plugin` process still holds. Retrying changes
       // nothing, so the message has to name the lock rather than the network.
       return { key: 'error.agentInstallProfileLocked' }
+    case 'install/runtime-missing':
+      // Only the restart path reports this: it deliberately installs nothing, so
+      // the remedy is the reinstall action rather than a retry.
+      return { key: 'error.agentRuntimeMissing' }
     default:
       return { key: 'error.agentInstallFailed' }
   }

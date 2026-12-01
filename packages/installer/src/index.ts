@@ -50,3 +50,5 @@ export { lastOutputLine, parseTarget, runRemote, scpArgs, SshTargetError, upload
 export type { ParsedTarget, ScpOptions, SshOptions } from './ssh.ts'
 export { provisionRemoteAgent } from './provision.ts'
 export type { ProvisionRemoteOptions, ProvisionRemoteResult } from './provision.ts'
+export { renderRestartScript, restartRemoteAgent } from './restart.ts'
+export type { RestartRemoteOptions, RestartRemoteResult, RestartScriptOptions } from './restart.ts'

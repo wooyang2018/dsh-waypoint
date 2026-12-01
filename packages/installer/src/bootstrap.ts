@@ -76,8 +76,11 @@ export function shellPath(value: string): string {
   return shellLiteral(value)
 }
 
+/** Options the start block reads; the install options are a superset. */
+export type StartBlockOptions = Pick<BootstrapOptions, 'start' | 'modelBaseUrl' | 'modelApiKey' | 'modelRoutes'>
+
 /** Render the private systemd user unit. */
-export function renderSystemdUnit(options: BootstrapOptions): string {
+export function renderSystemdUnit(options: StartBlockOptions): string {
   return [
     '[Unit]',
     'Description=DSH remote agent (DeepSeek Harness Web)',
@@ -325,6 +328,115 @@ fi
 export DSH_PNPM DSH_PNPM_VERSION`
 }
 
+/**
+ * Shell block that discovers the install proxy and pre-renders the unit's
+ * `Environment=` lines for it.
+ *
+ * Shared by the install and restart renderers. The unit is written whole on
+ * both paths, so a restart that skipped this block would take away a proxy the
+ * account's shell had configured and the install run had persisted.
+ *
+ * @param options - configured proxy URL (empty asks the login shell) and bypass list.
+ * @param announce - whether to print the progress line the Settings card matches.
+ * @returns the shell block; sets `PROXY_URL`, `PROXY_NO_PROXY` and `PROXY_ENV_LINES`.
+ */
+export function renderProxyEnvBlock(
+  options: { readonly proxyUrl?: string; readonly noProxy?: string },
+  announce = true,
+): string {
+  return `PROXY_URL=${options.proxyUrl === undefined ? "''" : shellLiteral(options.proxyUrl)}
+PROXY_NO_PROXY=${options.noProxy === undefined ? "''" : shellLiteral(options.noProxy)}
+
+# Defined here rather than at its use site so find_login_shell (from the prelude
+# above) is in scope, and so the main line of the script reads as steps.
+discover_proxy_url() {
+  # Reuse a proxy already configured by the account's actual login shell. The
+  # shell itself comes from the prelude's single resolver, not from a second copy
+  # of the fallback chain.
+  find_login_shell
+  PROXY_TIMEOUT=""
+  if command -v timeout >/dev/null 2>&1; then
+    PROXY_TIMEOUT="timeout 5"
+  fi
+  read_proxy_env() {
+    if [ -n "$PROXY_TIMEOUT" ]; then
+      $PROXY_TIMEOUT "$LOGIN_SHELL" "$@" -c 'env' 2>/dev/null || true
+    else
+      "$LOGIN_SHELL" "$@" -c 'env' 2>/dev/null || true
+    fi
+  }
+  proxy_from_env() {
+    local proxy_value
+    proxy_value="$(printf '%s\\n' "$1" | tr -d '\\r' | sed -n -e 's/^HTTPS_PROXY=//p' -e 's/^https_proxy=//p' | head -n 1)"
+    if [ -z "$proxy_value" ]; then
+      proxy_value="$(printf '%s\\n' "$1" | tr -d '\\r' | sed -n -e 's/^HTTP_PROXY=//p' -e 's/^http_proxy=//p' | head -n 1)"
+    fi
+    printf '%s' "$proxy_value"
+  }
+  PROXY_ENV="$(read_proxy_env -l -i)"
+  PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
+  if [ -z "$PROXY_URL" ]; then
+    PROXY_ENV="$(read_proxy_env -l)"
+    PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
+  fi
+  if [ -z "$PROXY_URL" ]; then
+    PROXY_ENV="$(read_proxy_env -i)"
+    PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
+  fi
+}
+
+if [ -z "$PROXY_URL" ]; then
+  discover_proxy_url
+fi
+if [ -n "$PROXY_URL" ]; then
+  export HTTP_PROXY="$PROXY_URL" http_proxy="$PROXY_URL"
+  export HTTPS_PROXY="$PROXY_URL" https_proxy="$PROXY_URL"
+  export ALL_PROXY="$PROXY_URL" all_proxy="$PROXY_URL"
+  export npm_config_proxy="$PROXY_URL" npm_config_https_proxy="$PROXY_URL"
+  if [ -n "$PROXY_NO_PROXY" ]; then
+    export NO_PROXY="$PROXY_NO_PROXY" no_proxy="$PROXY_NO_PROXY"
+  fi
+${announce ? '  echo "dsh-waypoint: install proxy configured"' : '  :'}
+fi
+PROXY_ENV_LINES=""
+if [ -n "$PROXY_URL" ]; then
+  PROXY_ENV_LINES="Environment=\\"HTTP_PROXY=$PROXY_URL\\"
+Environment=\\"HTTPS_PROXY=$PROXY_URL\\"
+Environment=\\"ALL_PROXY=$PROXY_URL\\""
+  if [ -n "$PROXY_NO_PROXY" ]; then
+    PROXY_ENV_LINES="$PROXY_ENV_LINES
+Environment=\\"NO_PROXY=$PROXY_NO_PROXY\\""
+  fi
+fi
+`
+}
+
+/**
+ * Shell block that writes or removes the provider overlay.
+ *
+ * The overlay is carried as base64 so no byte of a provider display name,
+ * header value or model description can be read as shell syntax. An empty value
+ * removes a previously written overlay, which is both how a host returns to
+ * direct mode and how a restart stops publishing this machine's providers.
+ *
+ * @param options - overlay text, or nothing to remove the one already published.
+ * @returns the shell block; `MODEL_ROUTES_FILE` must already be defined.
+ */
+export function renderModelRoutesBlock(options: { readonly modelRoutes?: string }): string {
+  return `# The provider overlay is carried as base64 so no byte of a provider display
+# name, header value or model description can be read as shell syntax. An empty
+# value removes a previously written overlay, which is what switching a host
+# back to direct mode has to do.
+MODEL_ROUTES_B64=${options.modelRoutes === undefined ? "''" : shellLiteral(Buffer.from(options.modelRoutes, 'utf8').toString('base64'))}
+if [ -n "$MODEL_ROUTES_B64" ]; then
+  printf '%s' "$MODEL_ROUTES_B64" | base64 -d > "$MODEL_ROUTES_FILE"
+  chmod 600 "$MODEL_ROUTES_FILE"
+  echo "dsh-waypoint: wrote provider overlay"
+else
+  rm -f "$MODEL_ROUTES_FILE"
+fi`
+}
+
 /** Render the complete bootstrap script. */
 /**
  * Refuse a configured value that could break out of the script that carries it.
@@ -383,89 +495,16 @@ GLOBAL_PREFIX=${options.globalPrefix === undefined || options.globalPrefix.trim(
 MODEL_BASE_URL=${options.modelBaseUrl === undefined ? "''" : shellLiteral(options.modelBaseUrl)}
 MODEL_API_KEY=${options.modelApiKey === undefined ? "''" : shellLiteral(options.modelApiKey)}
 MODEL_ROUTES_FILE="$DSH_HOME/waypoint-agent/model-routes.json"
-PROXY_URL=${options.proxyUrl === undefined ? "''" : shellLiteral(options.proxyUrl)}
-PROXY_NO_PROXY=${options.noProxy === undefined ? "''" : shellLiteral(options.noProxy)}
 STATE_FILE="$DSH_HOME/waypoint-agent/agent.json"
 WAIT_FOR_STATE=${options.start === 'none' ? 0 : 1}
 
 export DSH_HOME
 ${nodePathPrelude()}
-
-# Defined here rather than at its use site so find_login_shell (from the prelude
-# above) is in scope, and so the main line of the script reads as steps.
-discover_proxy_url() {
-  # Reuse a proxy already configured by the account's actual login shell. The
-  # shell itself comes from the prelude's single resolver, not from a second copy
-  # of the fallback chain.
-  find_login_shell
-  PROXY_TIMEOUT=""
-  if command -v timeout >/dev/null 2>&1; then
-    PROXY_TIMEOUT="timeout 5"
-  fi
-  read_proxy_env() {
-    if [ -n "$PROXY_TIMEOUT" ]; then
-      $PROXY_TIMEOUT "$LOGIN_SHELL" "$@" -c 'env' 2>/dev/null || true
-    else
-      "$LOGIN_SHELL" "$@" -c 'env' 2>/dev/null || true
-    fi
-  }
-  proxy_from_env() {
-    local proxy_value
-    proxy_value="$(printf '%s\\n' "$1" | tr -d '\\r' | sed -n -e 's/^HTTPS_PROXY=//p' -e 's/^https_proxy=//p' | head -n 1)"
-    if [ -z "$proxy_value" ]; then
-      proxy_value="$(printf '%s\\n' "$1" | tr -d '\\r' | sed -n -e 's/^HTTP_PROXY=//p' -e 's/^http_proxy=//p' | head -n 1)"
-    fi
-    printf '%s' "$proxy_value"
-  }
-  PROXY_ENV="$(read_proxy_env -l -i)"
-  PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
-  if [ -z "$PROXY_URL" ]; then
-    PROXY_ENV="$(read_proxy_env -l)"
-    PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
-  fi
-  if [ -z "$PROXY_URL" ]; then
-    PROXY_ENV="$(read_proxy_env -i)"
-    PROXY_URL="$(proxy_from_env "$PROXY_ENV")"
-  fi
-}
+${renderProxyEnvBlock(options)}
 
 mkdir -p "$DSH_HOME/waypoint-agent"
 echo "dsh-waypoint: preparing remote install"
-# The provider overlay is carried as base64 so no byte of a provider display
-# name, header value or model description can be read as shell syntax. An empty
-# value removes a previously written overlay, which is what switching a host
-# back to direct mode has to do.
-MODEL_ROUTES_B64=${options.modelRoutes === undefined ? "''" : shellLiteral(Buffer.from(options.modelRoutes, 'utf8').toString('base64'))}
-if [ -n "$MODEL_ROUTES_B64" ]; then
-  printf '%s' "$MODEL_ROUTES_B64" | base64 -d > "$MODEL_ROUTES_FILE"
-  chmod 600 "$MODEL_ROUTES_FILE"
-  echo "dsh-waypoint: wrote provider overlay"
-else
-  rm -f "$MODEL_ROUTES_FILE"
-fi
-if [ -z "$PROXY_URL" ]; then
-  discover_proxy_url
-fi
-if [ -n "$PROXY_URL" ]; then
-  export HTTP_PROXY="$PROXY_URL" http_proxy="$PROXY_URL"
-  export HTTPS_PROXY="$PROXY_URL" https_proxy="$PROXY_URL"
-  export ALL_PROXY="$PROXY_URL" all_proxy="$PROXY_URL"
-  export npm_config_proxy="$PROXY_URL" npm_config_https_proxy="$PROXY_URL"
-  if [ -n "$PROXY_NO_PROXY" ]; then
-    export NO_PROXY="$PROXY_NO_PROXY" no_proxy="$PROXY_NO_PROXY"
-  fi
-  echo "dsh-waypoint: install proxy configured"
-fi
-PROXY_ENV_LINES=""
-if [ -n "$PROXY_URL" ]; then
-  PROXY_ENV_LINES="Environment=\\"HTTP_PROXY=$PROXY_URL\\"
-Environment=\\"HTTPS_PROXY=$PROXY_URL\\"
-Environment=\\"ALL_PROXY=$PROXY_URL\\""
-  if [ -n "$PROXY_NO_PROXY" ]; then
-    PROXY_ENV_LINES="$PROXY_ENV_LINES
-Environment=\\"NO_PROXY=$PROXY_NO_PROXY\\""
-  fi
-fi
+${renderModelRoutesBlock(options)}
 
 # Node.js is a prerequisite, never something this script installs. Downloading
 # and unpacking a runtime is the kind of change an operator should make
@@ -687,7 +726,7 @@ fi
 `
 }
 
-function renderStartBlock(options: BootstrapOptions): string {
+export function renderStartBlock(options: StartBlockOptions): string {
   if (options.start === 'none') {
     return 'echo "dsh-waypoint: start mode none; start dsh web yourself"'
   }
@@ -732,7 +771,7 @@ else
 fi`
 }
 
-function renderNohup(options: BootstrapOptions): string {
+function renderNohup(options: StartBlockOptions): string {
   const modelEnv = options.modelBaseUrl === undefined
     ? ''
     : `DEEPSEEK_BASE_URL="$MODEL_BASE_URL" DEEPSEEK_API_KEY="$MODEL_API_KEY" `
