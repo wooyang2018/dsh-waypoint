@@ -169,6 +169,25 @@ describe('plugin localization', () => {
     }
   })
 
+  it('names the Reinstall remote agent entry in every refusal, in both languages', () => {
+    // These four sentences are the ones that tell a user to update the agent. "click
+    // Reinstall" named a control the card does not carry (the menu entry is "Reinstall
+    // remote agent" / 「重装远端 Agent」), and the Chinese copy carried the English verb
+    // inside a Chinese sentence. Both are the kind of drift a reader notices only when
+    // they go looking for the control.
+    const keys = [
+      'error.agentOutdated',
+      'error.mirrorAttachmentUnsupported',
+      'error.workspaceRenameUnsupported',
+      'error.workspaceDeleteUnsupported',
+    ] as const
+    for (const key of keys) {
+      assert.match(en[key], /"Reinstall remote agent"/u, `en ${key} must name the menu entry`)
+      assert.match(zh[key], /「重装远端 Agent」/u, `zh ${key} must name the menu entry`)
+      assert.doesNotMatch(zh[key], /Reinstall/u, `zh ${key} must not carry the English verb`)
+    }
+  })
+
   it('projects structured status and localized error fields into HostView', () => {
     const record: HostRecord = {
       id: 'h1', label: 'host', sshTarget: 'user@host', sshPort: null,

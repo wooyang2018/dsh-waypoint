@@ -54,7 +54,7 @@ export const zh = {
   'error.sshTunnelFailed': 'SSH 隧道异常',
   'error.agentUnavailable': '远端 Agent 不可用',
   'error.modelKeyMissing': '本机没有可用的 DEEPSEEK_API_KEY，无法启用本地模型代理',
-  'error.agentOutdated': '远端 Agent 版本过旧，缺少文件/终端/归档 API；请点击 Reinstall 更新。',
+  'error.agentOutdated': '远端 Agent 版本过旧，缺少文件/终端/归档 API；请点击「重装远端 Agent」更新。',
   'error.agentError': '远端 Agent 返回错误',
   'error.directoryUnreadable': '无法读取远端目录',
   'error.portInvalid': '端口无效或该本地端口已被占用',
@@ -80,7 +80,7 @@ export const zh = {
   'error.workspaceRemoved': '这个工作区已在本地删除，请重新添加后再创建会话',
   'error.remoteUnarchiveFailed': '远端会话恢复失败，它仍保持归档状态；请检查远端主机后重试',
   'error.mirrorAttachmentUnsupported':
-    '远端 Agent 版本过旧，无法把附件转发到远端会话；请点击 Reinstall 更新后再发送。',
+    '远端 Agent 版本过旧，无法把附件转发到远端会话；请点击「重装远端 Agent」更新后再发送。',
   'error.mirrorAttachmentNotStaged':
     '这个附件已不在暂存区，无法转发到远端会话；请重新附加后再发送。',
   'error.mirrorAttachmentTooLarge':
@@ -205,8 +205,8 @@ export const zh = {
   'toast.remoteSessionArchived': '这个会话已在远端归档：本地仅可查看历史，发消息前请先在远端 DSH 取消归档。',
   'error.mirrorDisabled': '当前配置关闭了会话镜像（mirrorSessions），无法同步。',
   'error.remoteSessionArchived': '远端会话已归档：本地保留历史，但远端会拒绝新消息。请先在远端 DSH 取消归档。',
-  'error.workspaceRenameUnsupported': '远端 Agent 版本过旧，无法重命名远端工作区；请点击 Reinstall 更新。',
-  'error.workspaceDeleteUnsupported': '远端 Agent 版本过旧，无法删除远端工作区注册；请点击 Reinstall 更新。',
+  'error.workspaceRenameUnsupported': '远端 Agent 版本过旧，无法重命名远端工作区；请点击「重装远端 Agent」更新。',
+  'error.workspaceDeleteUnsupported': '远端 Agent 版本过旧，无法删除远端工作区注册；请点击「重装远端 Agent」更新。',
   'phase.idle': '未连接',
   'phase.discovering': '发现中',
   'phase.installing': '安装中',
@@ -263,7 +263,7 @@ export const zh = {
   'dialog.create': '创建工作区',
   'dialog.creating': '创建中…',
   'dialog.createFailed': '新建工作区失败',
-  'dialog.selectedFallback': '远端 workspace 已创建，但本地镜像还没有同步完成',
+  'dialog.selectedFallback': '远端工作区已创建，但本地镜像还没有同步完成',
   'dialog.folderTitle': '选择源目录',
   'dialog.up': '上一级',
   'dialog.selectFolder': '选择当前目录',
@@ -320,7 +320,7 @@ export const en: Record<CopyKey, string> = {
   'error.sshTunnelFailed': 'SSH tunnel failed',
   'error.agentUnavailable': 'Remote agent is unavailable',
   'error.modelKeyMissing': 'This machine has no usable DEEPSEEK_API_KEY, so the local model proxy cannot start',
-  'error.agentOutdated': 'The remote agent is too old for the file/terminal/archive APIs; click Reinstall.',
+  'error.agentOutdated': 'The remote agent is too old for the file/terminal/archive APIs; click "Reinstall remote agent".',
   'error.agentError': 'Remote agent returned an error',
   'error.directoryUnreadable': 'Could not read the remote directory',
   'error.portInvalid': 'Invalid port, or that local port is already in use',
@@ -346,7 +346,7 @@ export const en: Record<CopyKey, string> = {
   'error.workspaceRemoved': 'This workspace was removed locally. Add it again before creating a session.',
   'error.remoteUnarchiveFailed': 'The remote Session could not be restored, so it stays archived. Check the remote host and retry.',
   'error.mirrorAttachmentUnsupported':
-    'The remote agent is too old to forward attachments to the remote Session; click Reinstall and send again.',
+    'The remote agent is too old to forward attachments to the remote Session; use "Reinstall remote agent" and send again.',
   'error.mirrorAttachmentNotStaged':
     'That attachment is no longer staged, so it cannot be forwarded; re-attach it and send again.',
   'error.mirrorAttachmentTooLarge':
@@ -473,8 +473,8 @@ export const en: Record<CopyKey, string> = {
   'toast.remoteSessionArchived': 'This session is archived on the remote host: its history stays readable here, but unarchive it in the remote DSH before sending a message.',
   'error.mirrorDisabled': 'Session mirroring is switched off in this profile (mirrorSessions), so nothing can be synced.',
   'error.remoteSessionArchived': 'The remote session is archived: its history stays here, but the host will reject new messages. Unarchive it in the remote DSH first.',
-  'error.workspaceRenameUnsupported': 'The remote agent is too old to rename a remote workspace; click Reinstall to update it.',
-  'error.workspaceDeleteUnsupported': 'The remote agent is too old to remove a remote workspace registration; click Reinstall to update it.',
+  'error.workspaceRenameUnsupported': 'The remote agent is too old to rename a remote workspace; use "Reinstall remote agent" to update it.',
+  'error.workspaceDeleteUnsupported': 'The remote agent is too old to remove a remote workspace registration; use "Reinstall remote agent" to update it.',
   'phase.idle': 'Idle',
   'phase.discovering': 'Discovering',
   'phase.installing': 'Installing',
