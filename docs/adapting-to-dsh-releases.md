@@ -74,40 +74,36 @@ manifest (pin `3.18.5`, lockfile `3.19.0`).
 ## 3. Confirm the patched method lists still hold
 
 Interposition replaces methods on live Host service instances, so the coupling is the **method list**,
-not the artifact shape:
+not the artifact shape. `remote/patch-contract.ts` exports 21 of them:
 
-| Contract | What it lists |
+| Group | Lists |
 |---|---|
-| `PATCHED_TERMINAL_METHODS` | the twelve `terminalController` methods |
-| `REQUIRED_WORKSPACE_FILE_METHODS` | the `workspaceFiles` methods mirrored Sessions answer remotely |
-| `ADDED_WORKSPACE_FILE_METHODS` | methods this plugin supplies when the Host lacks them |
-| `REQUIRED_SUBPROCESS_METHODS` | the `subprocess` methods the Forge panel's Git routing replaces |
-| `REQUIRED_SANDBOX_METHODS`, `REQUIRED_FS_METHODS`, `REQUIRED_WORKSPACE_CHANGES_METHODS` | the other interposed services |
-| `REQUIRED_WORKSPACE_REGISTRY_METHODS` | the `workspaceRegistry` archive pair the mirror's archive round trip replaces |
+| Files, terminals, runtime | `PATCHED_TERMINAL_METHODS`, `REQUIRED_WORKSPACE_FILE_METHODS`, `ADDED_WORKSPACE_FILE_METHODS`, `REQUIRED_SUBPROCESS_METHODS`, `REQUIRED_SANDBOX_METHODS`, `REQUIRED_FS_METHODS`, `REQUIRED_WORKSPACE_CHANGES_METHODS`, `REQUIRED_WORKING_DIRECTORY_METHODS`, `REQUIRED_FILE_REFERENCE_METHODS` |
+| Session-owned state | `REQUIRED_WORKSPACE_REGISTRY_METHODS`, `REQUIRED_COMMAND_METHODS`, `REQUIRED_SKILL_CATALOG_METHODS`, `REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS`, `REQUIRED_SESSION_CONTROLLER_RENAME_METHODS`, `REQUIRED_SESSION_FORK_METHODS` |
+| Mirrored-namespace policy | `REQUIRED_GOAL_METHODS`, `REQUIRED_AGENT_TEAM_METHODS`, `REQUIRED_JOB_CONTROLLER_METHODS`, `REQUIRED_SUBAGENT_METHODS`, `REQUIRED_MESSAGE_FEEDBACK_METHODS`, `REQUIRED_SESSION_FEEDBACK_METHODS`, `REQUIRED_TOOL_RESULT_METHODS` |
 
-Only two of the eight are checked, and each at a different strength:
+**Sixteen are enforced at runtime** through `checkPatchContract()`, each by its own adapter. A missing
+method does not crash the Host: the adapter reports `bypassed (<method>: absent)` into the state the
+Settings page reads, and that surface keeps answering locally — an unexplained empty file tree becomes a
+named routing problem. `workspaceFiles` and `workspaceRegistry` drive `fileRouting` /
+`workingDirectoryRouting`; archive is logged rather than thrown, because mirrored Sessions then archive
+locally only and the degradation is visible.
 
-- **Terminal — by a test.** `remote-terminal-controller.test.ts` compares the list against the Host's
-  generated typert face, so an added method fails there instead of silently running on the local PTY.
-  When it fails, add the method and decide whether it can be answered remotely; never remove it from
-  the comparison.
-- **`workspaceFiles` — at runtime.** `checkPatchContract()` defaults to this list, and its result drives
-  Settings. A missing method does not crash the Host: it turns file routing off and reports
-  `bypassed (<method>: absent)` rather than an unexplained empty tree.
-- **`workspaceRegistry` — at startup, logged.** `checkArchiveContract()` gates the archive interposer
-  and logs a warning when either method is gone. It does not throw: archive is less critical than file
-  routing, and the degradation is the visible one — mirrored Sessions archive locally only, so an
-  archived mirror keeps coming back after a restart until the method list is adapted.
-- **The other five — not at all.** `ADDED_WORKSPACE_FILE_METHODS`,
-  `REQUIRED_SUBPROCESS_METHODS`, `REQUIRED_SANDBOX_METHODS`, `REQUIRED_FS_METHODS` and
-  `REQUIRED_WORKSPACE_CHANGES_METHODS` are never read outside their own declarations: their adapters
-  call `replaceMethods()` and report nothing, so a renamed method in one of those services fails
-  *silently*.
+**`PATCHED_TERMINAL_METHODS` is checked by a test.** `remote-terminal-controller.test.ts` compares the
+list against the Host's generated typert face, so an added terminal method fails there instead of
+silently running on the local PTY. When it fails, add the method and decide whether it can be answered
+remotely; never remove it from the comparison.
+
+**Four are never read outside their own declarations**: `REQUIRED_SUBPROCESS_METHODS`,
+`REQUIRED_SANDBOX_METHODS`, `REQUIRED_FS_METHODS` and `REQUIRED_WORKSPACE_CHANGES_METHODS`. Their
+adapters call `replaceMethods()` and report nothing, so a renamed method in `subprocess`, `sandbox`, `fs`
+or `workspaceChanges` fails *silently* — that is the group to check by hand. `ADDED_WORKSPACE_FILE_METHODS`
+is not a requirement at all: it lists the method this plugin supplies when the Host lacks it.
 
 Hence one manual pass after a baseline move — file panel, a remote terminal, the Forge panel, and one
 archive/unarchive round trip on a mirrored Session — rather than a green unit suite. The real-host
-acceptance harness (`scripts/acceptance/`, see [acceptance.md](acceptance.md)) is the layer meant to
-own this; until its `ui` scenarios land, part of that pass is still manual, and CI covers none of it.
+acceptance harness (`scripts/acceptance/`, see [acceptance.md](acceptance.md)) owns the parts a scenario
+covers, and its migration table says what it does not.
 
 ## 4. Leave the peer range alone until the line is the baseline
 
@@ -143,14 +139,15 @@ pnpm install --no-frozen-lockfile       # resolves outside the lock, as CI does
 ```
 
 Then `git checkout pnpm-workspace.yaml pnpm-lock.yaml`. This is what CI does every run, so a green CI on
-an unpushed target is the signal to continue. Four places carry an exact version:
+an unpushed target is the signal to continue. Five places carry an exact version:
 
 | Location | What it is |
 |---|---|
 | `.github/workflows/ci.yml` → `env.DSH_TARGET` | the only CI-side switch; the artifact name follows it |
 | `packages/installer/src/options.ts` → `dshVersion` default **and** `HELP` | what `--dsh-version` defaults to |
 | `packages/local-plugin/src/remote/provisioner.ts` → `FALLBACK_REMOTE_DSH_VERSION` | used only when the local DSH version cannot be read |
-| `README.md`, `README.zh.md`, `packages/local-plugin/README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `RELEASING.md`, `docs/operations.md`, `docs/testing.md`, `examples/local-plugin.patch.yml` | the supported-version matrix and commented examples |
+| `packages/local-plugin/src/remote/namespace-policy.ts` | a prose pin in the `HOST_REMOTE_NAMESPACES` comment, easy to miss because it is not a constant |
+| `README.md`, `README.zh.md`, `packages/local-plugin/README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `RELEASING.md`, `docs/operations.md`, `examples/local-plugin.patch.yml` | the supported-version matrix and commented examples |
 
 Three tests assert a version and must change with it: `installer.test.ts` (parsed default),
 `provisioner.test.ts` (`FALLBACK_REMOTE_DSH_VERSION`), `peer-range.test.ts` (the supported tuple, when
@@ -158,8 +155,11 @@ the minor line moves). `errors.test.ts`, `progress-needles.test.ts`, `host-disco
 `remote-forward.e2e.ts` and `scripts/acceptance/drivers/host.mjs` only need to stay coherent.
 
 ```sh
-pnpm -r build && pnpm -r typecheck && pnpm -r test && node scripts/release/release-plugin.mjs
+pnpm build && pnpm typecheck && pnpm test && node scripts/release/release-plugin.mjs
 ```
+
+The root forms matter: `pnpm -r` skips the root package, so `-r typecheck` never runs the stale-lib guard
+and `-r test` never runs `scripts/**/*.test.mjs`.
 
 Each compatibility failure names what moved:
 
@@ -167,8 +167,8 @@ Each compatibility failure names what moved:
   the call site; do not widen the type or add a cast.
 - **A client bundle test fails.** `client-bundle.test.ts` pins the registration face the stock UI calls:
   the `settings.section` id, locale, order, and the `api.state` it injects.
-- **An acceptance scenario fails.** Run `node scripts/acceptance/run.mjs --target <ssh-alias>` against a
-  host you control; the harness is local-only, like the suite it replaced. A `environment-invalid`
+- **An acceptance scenario fails.** Run `node scripts/acceptance/suite.mjs --target <ssh-alias>` against a
+  host you control; the harness is local-only, like the suite it replaced. An `environment-invalid`
   verdict (exit 2) means the host, not the release, is the problem — read its `problems` list first.
 - **Remote approvals stop reaching the local UI.** `cordis.patch.yml` keeps `dsh-api-remotes` enabled and
   the approval bridge registers with `{ prepend: true }` to win the `approval/request` waterfall; that
@@ -196,27 +196,10 @@ Then `pnpm install --frozen-lockfile` and the chain from step 5.
 
 Check `releases/tag/dsh-v<version>` answers `200` before committing a bump into the READMEs — a 404 in
 the support table was introduced by exactly this kind of search-and-replace. Do not bump the plugin
-version for an adaptation alone (see [AGENTS.md](../AGENTS.md)). Record it under a `## <version>`
-heading in [CHANGELOG.md](../CHANGELOG.md): `release-notes.mjs` extracts the section matching the
-manifest version, so there is no `Unreleased` bucket.
+version for an adaptation alone (see [AGENTS.md](../AGENTS.md)). Record the move where the release notes
+are written: new entries go under `## Unreleased` and are renamed to `## <version>` at release time,
+because `release-notes.mjs` matches that heading exactly.
 
----
-
-## Reference: `0.2.2-rc.3 → 0.2.2-rc.5`
-
-A low-risk adaptation, kept for the numbers to compare the next one against. It cost no code changes:
-
-| Question | Answer |
-|---|---|
-| Complete on npm? | 73/73 pinned packages present at `rc.5` |
-| Release tag exists? | `dsh-v0.2.2-rc.5` → HTTP 200 |
-| `cordis` / `schemastery` moved? | No — `4.1.0` and `3.19.0` in both |
-| Peer ranges need widening? | No — the range admits `rc.5` under **both** evaluators |
-| Packages with a differing `lib/`? | 16 of 338 |
-| Terminal-controller `lib/index.js` | SHA256 identical to `rc.3` |
-| Anything we patch actually changed? | `dsh-api-remotes`, but only `client.js` |
-| Typecheck / full suite | passed unchanged; 444 pass, 0 fail |
-
-Touched: `ci.yml`; `options.ts`; `provisioner.ts`; `pnpm-workspace.yaml` (144 version strings across both
-lists, `overrides` unchanged at 72); `pnpm-lock.yaml` (regenerated: 696 refs to `rc.5`, 0 to `rc.3`);
-three `package.json` files (27 pins); the tests above; eight docs plus `examples/local-plugin.patch.yml`.
+The historical reference table this page used to end with (`0.2.2-rc.3 → 0.2.2-rc.5`, its package counts
+and diff sizes) is gone: every number in it described a tree that no longer exists, and CHANGELOG keeps
+the summary of that release.

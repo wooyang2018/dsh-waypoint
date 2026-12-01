@@ -24,10 +24,14 @@ local DSH, the remote agent, or the installer.
 ## Threat model
 
 - The local plugin runs with the same privileges as the local DSH process.
-- Remote provisioning runs as the SSH account and may install Node.js, pnpm, DSH, and the remote agent
-  in that account.
+- Remote provisioning runs as the SSH account and may install pnpm, DSH and the remote agent in that
+  account; Node.js is installed only when the operator explicitly asks for it.
 - The remote host is trusted. A compromised remote account can control its own DSH runtime and can
   affect the mirrored transcript.
+- **The agent's bearer token is shell access on the remote account.** Behind it are terminal
+  allocation and input, a Git bridge, `/commands/execute`, attachment admission, and reads of any file
+  that account can read. Treat the token as a credential and keep the listener on loopback; the
+  operator-facing checklist is in [docs/operations.md](docs/operations.md#15-security-checklist).
 - In the default direct-key mode, the resolved model API key is written to the remote service
   environment. Use this only with a trusted remote account. The systemd unit has mode `0600`.
 - In credential-proxy mode, the real key remains local. The remote side receives a per-host proxy

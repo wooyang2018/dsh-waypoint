@@ -13,12 +13,14 @@ tested support matrix.
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm -r build
-pnpm -r typecheck
-pnpm -r test
+pnpm build
+pnpm typecheck
+pnpm test
 ```
 
-`pnpm verify` runs the build and test suite.
+Use the **root** forms. `pnpm -r` skips the root package, so `-r typecheck` never runs the stale-lib
+guard, the `scripts/` type-check pass or `check-test-projects.mjs`, and `-r test` never runs
+`scripts/**/*.test.mjs`. `pnpm verify` is `pnpm build && pnpm test` — it does not typecheck.
 
 ## Development boundaries
 
@@ -50,8 +52,8 @@ node scripts/release/release-plugin.mjs --release
 ```
 
 The resulting tarball bundles the remote-agent asset. Drop `--release`
-to get a unique `<version>-dev-<timestamp>` build for local iteration: package managers key an install
-on version plus tarball integrity, so a repeated local version silently keeps the files already
+to get a unique `<version>-dev-<stamp>-<random>` build for local iteration: package managers key an
+install on version plus tarball integrity, so a repeated local version silently keeps the files already
 unpacked in a profile.
 
 ## Issues before pull requests
@@ -66,7 +68,8 @@ an issue will be closed without review.
 
 - Keep changes focused and include tests where behavior changes. CI builds, typechecks, and tests against the DSH version in the workflow's `DSH_TARGET` (`0.2.2-rc.5`), re-pinning every DSH package each run; the real-host acceptance harness (`scripts/acceptance/`) runs locally, against a host you control.
 - Reference the corresponding issue in the pull request description.
-- Run `pnpm -r typecheck`, `pnpm -r test`, and `pnpm -r build` before opening a PR.
+- Run `pnpm typecheck` and `pnpm test` (the root scripts, not `-r`) before opening a PR; `pnpm verify`
+  additionally builds the artifacts.
 - Do not rewrite published tags or history.
 - Describe security-sensitive changes explicitly, especially anything touching credentials, remote
   installation, approvals, tunnels, or terminal execution.

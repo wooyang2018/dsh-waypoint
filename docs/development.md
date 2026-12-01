@@ -73,8 +73,11 @@ Build, release, and check tooling. Everything here is plain `.mjs` so a package'
 run it without a TypeScript loader, and `scripts/tsconfig.json` type-checks the whole directory with
 `allowJs` + `checkJs` — no `.ts` rewrite needed, and `noUnusedLocals` still applies.
 
-Scripts are grouped by **when you reach for them**, and a `*.test.mjs` always sits beside the script
-it covers:
+Scripts are grouped by **when you reach for them**. A script that makes a decision has a
+`*.test.mjs` beside it (`release-preflight`, `dev-version`, `tarball-path`, `env-store`,
+`package-manager`, `dev-install`, `npm-pack`, `protocol-surface`, `checks`, `evidence`, `redact`,
+`verbs`, `scenarios`, `test-sandbox`, `install-local`); a script that only wires others up does not,
+and no check enforces the rule.
 
 | Directory | The rule that puts a file there |
 |---|---|
@@ -84,7 +87,8 @@ it covers:
 | `release/` | Produces or publishes an artifact that is committed, uploaded, or on npm. |
 | `dev/` | Changes this machine: installs into a profile, re-pins dependencies. |
 | `test/` | Starts a real DSH host, or extracts the DSH module closure an acceptance script needs. |
-| `e2e-review/` | Run **on a remote host**, after being copied there by hand (see [testing.md](testing.md)). |
+| `acceptance/` | The real-host harness: certification, drivers, verbs, scenarios and the suite ([acceptance.md](acceptance.md)). |
+| `e2e-review/` | A bundle the operator copies to a remote host and runs there (see [testing.md](testing.md)). |
 
 `lib/` — shared modules:
 
@@ -92,8 +96,11 @@ it covers:
 |---|---|
 | `paths.mjs` | Shared `repoRoot` and manifest reader |
 | `package-manager.mjs` | Resolves a spawnable npm/pnpm (the Windows `.cmd` problem) |
+| `dsh-runtime.mjs` | Resolves a spawnable `dsh` — the CLI, or the desktop app under `ELECTRON_RUN_AS_NODE` |
+| `env-store.mjs` | Reads an environment value stored at Windows machine/user scope (the `NPM_TOKEN` case) |
 | `dev-version.mjs` | The `-dev-<stamp>-<random>` version stamp both packers apply |
 | `dev-install.mjs` | The durable per-profile staging path a development install hands to a profile |
+| `tarball-path.mjs` | The "tarball path on stdout, nothing else" contract and its parser |
 | `npm-pack.mjs` | Shared `npm pack` invocation and `--out` resolution used by both packers |
 
 `build/` — output:
@@ -110,6 +117,7 @@ it covers:
 | Script | What it does |
 |---|---|
 | `check-workspace-libs.mjs` | Fails when a package's built `lib/` is missing or older than its `src` |
+| `check-test-projects.mjs` | Fails when a `*.test.ts` sits outside `test/node/` and `test/client/`, when no test file exists, or when a project's `include` stops naming its world |
 | `protocol-surface.mjs` | Recomputes the export inventory `docs/protocol.md` publishes (`protocol-surface.test.mjs` is the alarm) |
 
 `release/` — artifacts:
@@ -134,7 +142,21 @@ it covers:
 
 | Script | What it does |
 |---|---|
-| `test-sandbox.mjs` | Starts an isolated `DSH_HOME` DSH Web for integration tests |
+| `test-sandbox.mjs` | Builds, packs, and installs into an isolated `DSH_HOME`, starts that DSH Web, and prints its tokenized URL |
+| `keep-alive.mjs` | The preload every package's `test` script imports, so a timer the product deliberately `unref`s still fires |
+| `extract-dsh-modules.mjs` | Copies the DSH module closure out of `app.asar` (or a plain `node_modules`) for the acceptance scripts |
+
+`acceptance/` — the real-host harness. `run.mjs` runs one scenario, `suite.mjs` runs all of them,
+`env.mjs` certifies the host, `verbs.mjs`/`ui-verbs.mjs`/`forward-verbs.mjs`/`fault-verbs.mjs` are the
+verb registries, `checks.mjs`/`evidence.mjs` judge the expectations and the citations, `redact.mjs`
+keeps secrets out of the artifacts, `drivers/host.mjs` boots the throwaway host, and `desktop.mjs` /
+`desktop-check.mjs` drive the real Desktop app over the DevTools protocol. `scenarios/` holds the
+scenario files and `scenarios.lock.json` their hashes. It is described in
+[acceptance.md](acceptance.md) and needs a reachable SSH host.
+
+`e2e-review/` — `bundle-adapters.mjs` generates `adapters/` from the Forge sources,
+`run.mjs` is the script you copy to the host. The generated directory is excluded from
+`scripts/tsconfig.json`, because it imports files that exist only on that host.
 
 `pnpm test:scripts` runs `node --test "scripts/**/*.test.mjs"`. The quotes matter: letting the shell
 see the asterisk works on POSIX but not under `cmd.exe`, which passes the literal through — so Node
@@ -157,9 +179,9 @@ That form works on Windows too, where `VAR=1 command` is not understood by the s
 ## Installing a local build into a profile
 
 ```sh
-node scripts/build/package-agent.mjs             # remote agent, 1.0.0-dev-<timestamp>-<rand>.tgz
-node scripts/release/release-plugin.mjs            # 1.0.1-dev-<timestamp>-<rand>.tgz
-node scripts/release/release-plugin.mjs --release  # 1.0.1.tgz, for publishing
+node scripts/build/package-agent.mjs             # remote agent, dsh-waypoint-agent-1.2.1-dev-<stamp>-<rand>.tgz
+node scripts/release/release-plugin.mjs            # dsh-waypoint-1.2.1-dev-<stamp>-<rand>.tgz
+node scripts/release/release-plugin.mjs --release  # dsh-waypoint-1.2.1.tgz, for publishing
 node scripts/release/release-plugin.mjs --out /tmp/pack  # somewhere other than the package directory
 ```
 
@@ -172,15 +194,17 @@ version string per build makes the replacement unconditional. Development builds
 `-dev-` tarballs, since each run produces a new name.
 
 The agent case is the more confusing one, because a stale agent `cordis.patch.yml` changes behaviour
-without any error: re-provisioning re-adds the same `0.2.12` and the old patch keeps disabling
-`dsh-api-remotes`, so the remote Web UI boots with `Failed to load plugins`. Stamping the version is
-what makes a fixed patch actually reach the remote profile.
+without any error: re-provisioning re-adds a bundle that carries the same version, and the old patch
+keeps disabling `dsh-api-remotes`, so the remote Web UI boots with `Failed to load plugins`. Stamping the
+version is what makes a fixed patch actually reach the remote profile, and `package-agent.mjs` also
+rewrites the packaged bundle's `AGENT_VERSION` literal to the stamped version so the agent reports what
+it is.
 
 Remote provisioning installs the uploaded tarball and never a registry package. A registry install
-resolves by version, so when the published `0.2.12` differs from the local build while sharing its
-version number, the profile already satisfies the request and nothing is replaced. The uploaded
-package keeps a fresh development version, which makes each run's dependency spec distinct and forces
-the replacement.
+resolves by version, so when the published package differs from the local build while sharing its
+version number, the profile already satisfies the request and nothing is replaced. The uploaded package
+keeps a fresh development version, which makes each run's dependency spec distinct and forces the
+replacement.
 
 The **upload path is durable**, not temporary: `<remoteDshHome>/waypoint-agent/agent-package.tgz`,
 beside `agent.json`. pnpm records that path as a `file:` spec in the profile's `pnpm-lock.yaml`, and the
@@ -197,6 +221,9 @@ once, in the remote profile directory, then reprovision from the host card:
 node -e "const f='package.json',m=require('./'+f);delete m.dependencies['dsh-waypoint-agent'];require('fs').writeFileSync(f,JSON.stringify(m,null,2)+'\n')"
 rm -f pnpm-lock.yaml
 ```
+
+Locally the same situation is `--repair`'s job: `install-local.mjs` reads the record back after every
+install and stops with that instruction instead of letting pnpm fail on a file that cannot come back.
 
 There is deliberately no `dsh plugin remove` step. On a profile carrying many plugins it edits the
 manifest and then hangs inside pnpm (observed: nine minutes, no output, killed by timeout), leaving
@@ -275,8 +302,8 @@ The reserved `desktop` profile needs a deliberately different install path:
   being installed. Quit the application, install, reopen.
 
 The `plugin_manager` tool drives the same Host-side install from inside a session, which is the right
-choice when a session is already running. Its `application` field says whether the change took effect:
-`applied`, or `restart-required` with a `restartReason` naming what forced the restart.
+choice when a session is already running. When a change cannot be applied live it reports `nextStep`
+rather than claiming success, so a caller can say what the user has to do.
 
 `dsh plugin add` handles bundle registration on every profile it manages, including `desktop`:
 `runProfilePnpm` calls the same `reconcile` step that appends the new package to

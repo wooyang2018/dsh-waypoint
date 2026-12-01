@@ -41,9 +41,10 @@ Edit `packages/local-plugin/package.json`, then update the pinned version quoted
 
 `packages/remote-agent` needs a bump when its own code changed — which for a capability release means
 it does, because the plugin and the agent negotiate capabilities. When it moves, also update
-`AGENT_VERSION` in `packages/remote-agent/src/version.ts`: `package-agent.mjs` refuses to stamp a
-bundle whose constant disagrees with its manifest, so `pnpm build` fails until they match. That check
-is doing its job — an agent that misreports its own version makes `agentOutdated` useless.
+`AGENT_VERSION` in `packages/remote-agent/src/version.ts`: `preflight` fails when the constant and the
+manifest disagree, and `package-agent.mjs` **rewrites** the packaged bundle's literal to the stamped
+version, so the two can drift only by someone editing the source. An agent that misreports its own
+version makes `agentOutdated` useless.
 
 The CHANGELOG section heading must be exactly `## <version>`. `scripts/release/release-notes.mjs` matches
 `^##\s+\[?<version>\]?\s*$`, so a dated heading like `## 1.1.0 — 2026-11-21` does not match, and the
@@ -102,6 +103,42 @@ six minutes after `npm publish` returned; a shorter window reports a good releas
 makes only public registry reads. `--publish-only` skips build, pack **and preflight** and publishes
 the tarballs a previous run already produced — that is what makes a half-finished run safe to re-run.
 
+## Verify
+
+```sh
+npm view dsh-waypoint version          # the version you just published
+npm pack dsh-waypoint@<version>        # must download, not 404
+```
+
+Then install it in a clean DSH profile: **Plugins → Add plugin → `dsh-waypoint`** → Restart, and
+confirm **Settings → Remote development** appears.
+
+If the Settings page changed visibly since the last release, regenerate the market screenshots
+before tagging:
+
+```sh
+node scripts/release/screenshots.mjs --target <ssh-alias>
+```
+
+It writes the six images `screenshots.json` lists — three captures, each in the light and dark theme. It
+boots an isolated DSH Web host wired to that **real** host, so the run needs a reachable machine whose
+remote agent is already installed and live, plus Chrome or Edge. Nothing on the remote is installed or
+reconfigured.
+
+The script refuses to capture unless discovery read only its own temporary SSH config. That host
+silently falling back to `~/.ssh/config` would render every alias the operator owns into a published
+image of a single host, and the picture would look entirely correct.
+
+It also masks the discovered row's destination (`••••••••`) before the Settings frame, and fails the run
+if an operator detail survives anywhere else (`assertNoOperatorDetails`). Nothing has to be painted out
+by hand, and a shot that would need it does not save at all.
+
+One thing still arrives in the image and has to be handled before committing it: **the agent version.**
+The host row reports the **remote** agent's version, not the bundled one. A host left on a development
+build writes `1.2.0-dev-<stamp>` into a picture of a release, so move the host to the published build
+first — the plugin's own provisioner does that on connect, and the capture itself installs nothing
+(`autoProvision: false`).
+
 ## Cut the GitHub release
 
 Publish to npm **first**, then tag — the tag should describe what is already installable:
@@ -138,42 +175,6 @@ describe something already installable.
 **Every failure discovered after `npm publish` is disproportionately expensive**, because the version
 cannot be recovered. That is what `pnpm release:preflight` is for: push the cheap checks as far left as
 they will go.
-
-## Verify
-
-```sh
-npm view dsh-waypoint version          # the version you just published
-npm pack dsh-waypoint@<version>        # must download, not 404
-```
-
-Then install it in a clean DSH profile: **Plugins → Add plugin → `dsh-waypoint`** → Restart, and
-confirm **Settings → Remote development** appears.
-
-If the Settings page changed visibly since the last release, regenerate the market screenshots
-before tagging:
-
-```sh
-node scripts/release/screenshots.mjs --target <ssh-alias>
-```
-
-It writes the four images `screenshots.json` lists. It boots an isolated DSH Web host wired to that
-**real** host, so the run needs a reachable machine whose remote agent is already installed and live,
-plus Chrome or Edge. Nothing on the remote is installed or reconfigured.
-
-The script refuses to capture unless discovery read only its own temporary SSH config. That host
-silently falling back to `~/.ssh/config` would render every alias the operator owns into a published
-image of a single host, and the picture would look entirely correct.
-
-Two things still arrive in the image and have to be handled before committing it:
-
-- **The address.** The discovery row prints the alias and the `user@host:port` that `ssh -G` expands
-  to, so a capture against a real machine contains a real address. Mask that field; AGENTS.md keeps
-  host addresses out of committed files. The script writes fresh images on every run, so the mask does
-  not survive a reshoot — it is part of committing them, not of capturing them.
-- **The agent version.** The host row reports the **remote** agent's version, not the bundled one. A
-  host left on a development build writes `1.2.0-dev-<stamp>` into a picture of a release, so move the
-  host to the published build first — the plugin's own provisioner does that on connect, and the
-  capture itself installs nothing (`autoProvision: false`).
 
 ## If a published version is broken
 
