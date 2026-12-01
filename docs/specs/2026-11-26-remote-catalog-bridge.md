@@ -272,13 +272,13 @@ type SubmitAttachment =
 - `packages/protocol/test/catalog.test.ts` —— 守卫、路由匹配、按调用超时。
 - `packages/remote-agent/test/catalog.test.ts` —— 活跃地址、带租约释放的草稿地址、执行转发、
   文件部分凭据重铸，以及主机无法服务时能力被省略。
-- `packages/local-plugin/test/remote-catalog.test.ts` —— 非镜像的委托、镜像的转发、草稿路由、
+- `packages/local-plugin/test/node/remote-catalog.test.ts` —— 非镜像的委托、镜像的转发、草稿路由、
   旧 agent 的降级、`mirrorRemoteCatalog: false`、Session-log 命令的拒绝（含「草稿保持本地」
   与「拒绝先于能力/开关门禁」），以及附件的快速失败 / 超上限 / 凭据缺失用例。
-- `packages/local-plugin/test/mirror-command-refusals.test.ts` —— 客户端拦截：header 的导出与反馈、
+- `packages/local-plugin/test/client/mirror-command-refusals.test.ts` —— 客户端拦截：header 的导出与反馈、
   裸 `/feedback` 的对话框在已落地镜像上只提示、不打开也不下载；本地会话与草稿仍走原路径。
-- `packages/testkit/src/fake-host.ts` —— 为上述测试实现三条新路由。
-- `packages/local-plugin/test/mirror-lifecycle.test.ts` —— `command/done.sourceEventSeq` 的重映射，
+- `packages/local-plugin/test/support/`（镜像 fixture）—— 为上述测试实现三条新路由。
+- `packages/local-plugin/test/node/mirror-lifecycle.test.ts` —— `command/done.sourceEventSeq` 的重映射，
   以及无法映射的值被丢弃。
 
 **验收**

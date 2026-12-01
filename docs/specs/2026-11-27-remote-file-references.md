@@ -220,15 +220,15 @@ Linux / macOS 客户端上，菜单给出的 POSIX 路径被当成本地文件�
   含 `/`、`..`、盘符的查询原样透传。
 - `packages/remote-agent/test/file-references.test.ts` —— 用远端 Agent 转发到组合 provider；
   `directory` 候选项的 `kind` 往返保持；取消信号能取消遍历。
-- `packages/local-plugin/test/remote-file-references.test.ts` —— 镜像转发、非镜像委托、
+- `packages/local-plugin/test/node/remote-file-references.test.ts` —— 镜像转发、非镜像委托、
   缺能力委托、远端抛错时记日志并委托（断言调用的是**原实现**，而不是返回空数组）、主机不确定时拒绝。
-- `packages/local-plugin/test/mirror-prompt-*` —— 远端菜单产出的 POSIX 引用在 Windows 客户端上
+- `packages/local-plugin/test/node/mirror-path-attribution.test.ts` —— 远端菜单产出的 POSIX 引用在 Windows 客户端上
   不被 `#resolveTextReferences` 改写；`C:\` 引用仍会被改写。
-- `packages/testkit/src/fake-host.ts` —— 实现新路由。
+- `packages/local-plugin/test/support/`（镜像 fixture）—— 实现新路由。
 
 **验收**
 
-1. *给定*一台 Linux 主机上的镜像会话，远端 cwd 为 `/data/home/u/proj`；*当*用户输入 `@src/`；
+1. *给定*一台 Linux 主机上的镜像会话，远端 cwd 为 `/srv/proj`；*当*用户输入 `@src/`；
    *则*候选项是远端 `src/` 的子项。
 2. *给定*同一会话；*当*用户选中一个目录候选项；*则*菜单继续提示其子项。
 3. *给定*同一会话；*当*用户选中 `proj/README.md` 并发送；*则*远端收到该引用且能打开文件。
@@ -267,8 +267,8 @@ Linux / macOS 客户端上，菜单给出的 POSIX 路径被当成本地文件�
 | 1 | 协议：`file.references` 能力、`POST /file-references` 路由、守卫、客户端方法 | `pnpm -F @dsh-waypoint/protocol test` |
 | 2 | 远端 agent：路由接入 `ctx.fileReferences.list` | `packages/remote-agent/test/file-references.test.ts` |
 | 3 | 本地插件：`remote/file-references.ts` 适配器、`REQUIRED_FILE_REFERENCE_METHODS`、`ctx.inject` 块 | `remote-file-references.test.ts` |
-| 4 | 镜像：`#resolveTextReferences` 的归属判据 | `mirror-prompt-*` 补充用例 |
-| 5 | Testkit + 文档：`docs/protocol.md` 路由表、`docs/files-and-terminals.md`、CHANGELOG 的 Unreleased 条目 | 文档自检 |
+| 4 | 镜像：`#resolveTextReferences` 的归属判据 | `packages/local-plugin/test/node/mirror-path-attribution.test.ts` 补充用例 |
+| 5 | 文档：`docs/protocol.md` 路由表、`docs/files-and-terminals.md` | 文档自检 |
 
 切片 1 → 2 → 3 按依赖排序。切片 4 与 1–3 无关；若 §7 的坑已经在咬人，它可以先落地。
 每片以 `pnpm typecheck` 收尾；整体完成需要
