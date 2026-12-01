@@ -456,6 +456,55 @@ The normal plugin flow calls the same provisioning library.
 - If a remote restart changes the port, the tunnel drops and the plugin reconnects, which re-runs
   discovery by itself; **Restart remote DSH** or **Reinstall remote agent** does the same on demand.
 
+## Cleaning up leftover processes
+
+A host can end up with more than one `dsh web` for one `DSH_HOME`: an older installer left a
+`nohup` child behind, a pre-rename `dsh-remote-agent.service` is still enabled beside the current
+unit, or a killed install never recorded its pid. Every one of those processes writes
+`$DSH_HOME/waypoint-agent/agent.json`, so the cleanup order matters more than the kill.
+
+**Stop the owner, then clear the state. Never the other way round.**
+
+1. Stop whatever supervises the process, not the process:
+
+   ```sh
+   systemctl --user disable --now dsh-remote-agent.service   # a unit an older release installed
+   ```
+
+   `disable --now` is deliberate: `stop` alone leaves the unit in `default.target.wants`, so it
+   comes back at the next login. A unit with `Restart=always` respawns a killed process within
+   seconds, with the unit's own environment — so `kill` on a supervised process changes nothing and
+   only adds a fresh state write.
+
+2. For a `nohup` deployment, stop the pid the current install recorded:
+
+   ```sh
+   kill "$(cat "$DSH_HOME/waypoint-agent/web.pid")"
+   ```
+
+   That file names the process this installation started. `pkill -f "dsh web"` instead matches every
+   DSH host on the machine — other accounts, other profiles, and the one you meant to keep.
+
+3. Expect the stopped process to have written its own epitaph. Every `dsh web` writes
+   `{"port": null, "stoppedAt": …}` to the shared `agent.json` when it exits, so after a cleanup
+   that file can describe a still-running host as stopped, and the next discovery reports
+   *"remote agent is installed but its DSH web listener is not running"*. Delete the file and let the
+   next connect re-provision — the supported remedy — or, when the surviving process is healthy,
+   rewrite `port`, `pid` and `startedAt` from it and drop `stoppedAt`, which is what it would have
+   written itself. The record is metadata the plugin reads; a clobbered one turns a working agent
+   into a host the plugin believes is down.
+
+4. Verify one process per home before moving on:
+
+   ```sh
+   pgrep -af "dsh web"                              # one line per DSH_HOME
+   cat "$DSH_HOME/waypoint-agent/agent.json"        # pid alive, port listening, no stoppedAt
+   curl -s -H "authorization: Bearer $TOKEN" \
+     "http://127.0.0.1:$PORT/dsh-waypoint-agent/api/v1/health"
+   ```
+
+   `doctor` counts the same processes as `dsh_web_processes`.
+
 ## Switching over from the upstream `dsh-remote` bundle
 
 `dsh-waypoint` is a fork, and the rename changed every identity DSH persists. Nothing is migrated
@@ -489,7 +538,10 @@ automatically, and the two bundles must not be installed side by side — both w
    ```
 
    The installer also strips a leftover upstream dependency from the remote profile on its next run,
-   but it cannot stop a unit it no longer owns.
+   but it cannot stop a unit it no longer owns. The order in that block matters: a stopped `dsh web`
+   writes `stoppedAt` into the shared state file, so stopping the unit before touching the state is
+   what keeps the surviving agent visible — see [Cleaning up leftover
+   processes](#cleaning-up-leftover-processes).
 
 4. Reinstall the plugin version you want and click **Reinstall remote agent** (`重新安装`) on each
    host; the reinstall re-runs discovery and picks up the new port and token.
@@ -522,7 +574,7 @@ upgrade.
 | Install fails while naming the npm global prefix | npm cannot write `<prefix>/lib/node_modules` or `<prefix>/bin` for this account, or `npm prefix -g` printed nothing | Set `remoteGlobalPrefix` to a directory you own (e.g. `~/npm-global`) and retry. There is deliberately no fallback install location. `doctor` distinguishes the two write targets |
 | `dsh` missing in the operator's own shell | The global prefix is not on that shell's `PATH` | Add the `export PATH=…` line the install log printed to that shell's startup file yourself; the installer never edits them |
 | Remote DSH stops starting after a Node.js version switch | nvm/Volta moved the global prefix, so the unit's baked-in `dsh` path is gone | Click **重新安装**; `doctor` shows `global_dsh` and `login_path_has_dsh` |
-| Agent port jumps / host reconnects repeatedly | Two `dsh web` processes writing one `agent.json` | Keep one per `DSH_HOME`; `doctor` reports `dsh_web_processes` |
+| Agent port jumps / host reconnects repeatedly | Two `dsh web` processes writing one `agent.json` | Keep one per `DSH_HOME`; `doctor` reports `dsh_web_processes`. Stop the supervising unit before killing anything, then clear the state — [Cleaning up leftover processes](#cleaning-up-leftover-processes) has the order that does not wedge the host |
 | Log says `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | A Git command was pointed at a path that some mirrored record covers, but nothing in this process can name its host — the string was neither produced by a remote adapter nor resolved from a workspace, and no Session was recent | The command then ran against this machine, so a changed-files card may be empty or the command may fail with "cannot change to …". Open that directory as a workspace once (the table then names its host) and retry; the warning is per path, and the bounded memory means it comes back if the path keeps appearing. See [mirror-host-resolution.md](mirror-host-resolution.md#3-when-routing-is-still-ambiguous) |
 
 ### Logs
