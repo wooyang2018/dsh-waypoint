@@ -4,86 +4,92 @@
 [![npm](https://img.shields.io/npm/v/dsh-waypoint.svg)](https://www.npmjs.com/package/dsh-waypoint)
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 
-[English](README.md) | 简体中文
+[English](README.md) | 中文
 
-把 SSH 远端开发变成和本地 Session 一样的体验。
+像本地会话一样的 SSH 远端开发。
 
-添加一次 SSH 主机后，插件会自动准备远端 DSH 运行时，把远端工作区和 Session 镜像到本地侧边栏，并在**普通 Conversation UI** 中打开远端 Session。转录、输入框、工具卡片、停止按钮和 Session 列表都与本地 Session 一致。
+添加一次 SSH 主机。插件自己部署远端 DSH 运行时，把远端工作区与会话镜像到本地侧边栏，并在**普通对话界面**里打开远端会话——相同的转录、输入框、工具卡片、停止按钮与会话列表。
 
-![在普通 Conversation UI 里打开的镜像远端 Session，右侧是运行在 /tmp/waypoint-demo 的远端终端](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/session-terminal.png)
+![一个镜像的远端会话在普通对话界面里打开，右侧是运行在 /tmp/waypoint-demo 的远端终端](https://raw.githubusercontent.com/wooyang2018/dsh-waypoint/main/packages/local-plugin/screenshots/session-terminal.png)
 
 ```text
-本地 DSH                                        远端主机
-┌──────────────────────────────────────┐          ┌──────────────────────────────┐
-│ 普通侧边栏 + Conversation UI         │          │ dsh web（由插件安装）        │
-│  本地镜像 Session + Agent façade     │  SSH     │ dsh-waypoint-agent             │
-│  主机注册 / 自动安装                 │◀────────▶│  workspace/session 写入      │
-│  直连 key 或本地 key proxy           │          │  远端工具 + 模型调用          │
-│  已认证的 /api 路由                  │  隧道    │                              │
-└──────────────────────────────────────┘          └──────────────────────────────┘
+本地 DSH                                            远端主机
+┌────────────────────────────────────────┐          ┌──────────────────────────────────┐
+│ 普通侧边栏 + 对话界面                  │          │ dsh web（插件安装）              │
+│  本地镜像会话 + Agent 门面             │          │ dsh-waypoint-agent               │
+│  主机注册表 / 自动部署                 │          │  工作区/会话写入                 │
+│  直连 key 或本地 key 代理              │          │  远端工具 + 模型调用             │
+│  已认证的 /api 路由                    │          │                                  │
+└────────────────────────────────────────┘          └──────────────────────────────────┘
 ```
 
 ## 支持环境
 
-本插件面向 **[官方 DSH Desktop 客户端](https://github.com/deepseek-ai/deepseek-harness)** 开发。支持的 DSH 版本：
+本插件面向**官方 DSH 桌面应用**开发。支持的 DSH 版本：
 
 | 组件 | 版本 |
 |---|---|
-| [DSH Desktop / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)（已测试） |
+| [DSH 桌面 / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)（已测试） |
 | 插件 | [**1.2.1**](https://www.npmjs.com/package/dsh-waypoint) |
-| 远端 DSH 运行时 | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)（已测试；新安装跟随本机 DSH 版本） |
-| 远端 Node.js | [**22.19+**](https://nodejs.org/en/download)（可在主机卡片一键安装 nvm + 最新 LTS） |
-| 远端操作系统 | Linux 或 macOS |
+| 远端 DSH 运行时 | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)（已测试；新装默认跟随本地 DSH 版本） |
+| 远端 Node.js | [**22.19+**](https://nodejs.org/en/download)（主机卡片提供一键 nvm + 最新 LTS 安装） |
+| 远端系统 | Linux 或 macOS |
 
-没有测试过其他 DSH GUI 插件、社区 fork、修改过的客户端、非 DSH GUI，以及其他 DSH 版本。
-包的依赖范围为了安装兼容性写得较宽，但不代表兼容性承诺或支持范围。桌面客户端和远端运行时
-均已在 `0.2.2-rc.5` 上测试；新远端安装默认跟随本机 DSH 版本，可用 `remoteDshVersion` 固定。
+只有官方桌面客户端是经过验证的 GUI 目标。其它 DSH GUI 插件、社区分支、改装客户端、非 DSH GUI，以及其它 DSH 版本**未**经过测试：依赖范围为了便于安装而刻意放宽，但它不是兼容性或支持承诺。新装远端默认跟随本地 DSH 运行时版本，可用 `remoteDshVersion` 固定。
 
 ## 已实现功能
 
-下列功能都在真实 SSH 主机上验证过，且不需要改动客户端：
+以下全部在真实 SSH 主机上可用，且不需要 fork 客户端：
 
-- 插件页一键安装
-- 基于 SSH 的远端自动安装
-- 主机注册、发现、SSH 隧道、健康检查、重连
-- 远端工作区出现在本地工作区列表
-- 远端 Session 出现在普通侧边栏，并在普通 Conversation UI 中打开
-- UI 跟随 DSH 语言（中文 / 英文）
-- Prompt、停止、转录、工具卡片、usage
-- 按主机选择模型来源（本地代理或远端直连）
-- 远端模型目录，并出现在镜像 Session 的模型菜单里
-- 不重新安装、只重启远端 DSH（`systemd` 部署；`nohup` 部署用重新安装）
-- 经隧道打开远端 DSH Web UI
-- 远端文件树和文件预览，经 SSH 隧道的 Agent API
-- 原生文件面板里的远端工作区搜索，按条目名或工作区相对路径
-- 每个 Session 的远端终端——本地 Session 用本地 PTY，远端 Session 用经 SSH 隧道的远端 Agent PTY
-- 右侧栏浏览器预览远端 dev server，经 loopback 端口转发（见下文）
-- 主机/工作区/Session 的 Agent 工具
-- 审批提示接入本地 UI
-- `ask_user_question` 提问卡片同样接入本地 UI：远端 Agent 需要人做决定时，不会再因为「答案只出现在远端
-  Web UI」而一直卡住
+- 插件自己通过 SSH 部署远端（包括用 `scripts/dev/install-local.mjs` 安装本地开发版）
+- 主机注册表、发现、SSH 隧道、健康检查、重连
+- 远端工作区出现在普通本地工作区列表里
+- 远端会话出现在普通侧边栏，并在普通对话界面里打开
+- 界面语言跟随 DSH（中文 / 英文）
+- 提示、停止、转录、工具卡片、用量
+- 每主机独立的模型 key 来源（本地代理或远端直连）
+- 远端模型目录，镜像会话的模型菜单直接可选
+- 不重装即可重启远端 DSH（`systemd` unit；`nohup` 部署用「重装远端 Agent」）
+- 通过隧道打远端 DSH Web UI
+- 远端文件树与预览，走 SSH 隧道、由 agent 提供
+- 在原生文件面板里做远端工作区搜索（按名称或工作区相对路径）
+- 每个会话的远端终端——本地会话用本地 PTY，远端会话用远端 agent 的 PTY，走同一条隧道
+- 右侧栏浏览器里的远端 dev server，通过本机 loopback 端口转发（见下文）
+- 主机/工作区/会话操作的 Agent 工具，可按组关闭
+- 审批提示桥接到本地界面
+- `ask_user_question` 卡片同样桥接，远端 agent 需要决策时不会卡在一个只出现在远端 Web UI 的问题上
 
-> 文件/终端操作要求新版 Agent API。远端 Agent 过旧时，操作会提示 Reinstall，而不会再额外建立 SSH 连接。
+> 远端文件与终端操作需要 agent 提供的 API。若已连接的远端 agent 较旧，文件/终端操作会给出「重装」提示，而不是另开 SSH 连接。
+
+## 环境要求
+
+**本机：** 官方 [DSH 桌面](https://github.com/deepseek-ai/deepseek-harness)，或同核心版本的 DSH Web，加上 `ssh`（key 或 ssh-agent 认证）。
+
+**远端：** 带 SSH 服务的 Linux 或 macOS。[Node.js 22.19+](https://nodejs.org/en/download) 通过该账号自己的 shell 发现，因此 PATH、nvm、Volta、fnm、Bun、asdf、mise、Nix、Homebrew 都能答上。部署**不会**自己安装运行时：选版本是你的决定，机器上第二个运行时常是两条命令打架的起点。缺 Node.js 或版本过低会中止安装，并说明它查到的东西。想交给插件做时，主机 `⋯` 菜单提供**安装远端 Node.js**：一次点击，先探测，只在需要时装 nvm 与最新 LTS（`nvm install --lts`），绝不改 shell 启动文件，并把结果作为卡片上的一行报告出来。不支持 Windows 远端。
+
+远端终端运行在 agent 进程内：由 `@lydell/node-pty` fork shell，包内自带 Linux（x64/arm64，glibc）与 macOS 的预编译二进制，所以**新建终端**不需要远端有 `python3`，也不需要编译器。除此之外没有任何东西依赖它：平台没有预编译二进制的主机照样能安装、连接、提供会话/提示/文件/转录——只有**新建终端**失败，并报出平台名。终端只会在已注册工作区或会话工作目录里打开，启动登录 shell（或某个知名 POSIX shell），30 分钟无输入后关闭（可用 agent 的 `terminalIdleTimeoutMs` 调整；每次打开、拒绝、退出、关闭都会带 pid 与路径写日志）。
+
+`pnpm` 与 `@deepseek-ai/dsh` 安装到 **全局**，也就是 `npm prefix -g` 报告的前缀，因此插件启动的 `dsh` 和你自己敲的 `dsh` 是同一个文件、同一个版本。当 npm 的答案不是你要的，用 `remoteGlobalPrefix` 覆盖；不存在备用位置，因为被静默挪走的 `dsh` 恰好就是这里要消除的分歧。若该前缀不在登录 shell 的 `PATH` 里，安装日志会打印唯一那条要加的 `export PATH=…`——安装器从不改你的 shell 启动文件。npm 写不进去的前缀会让安装以 npm 自己的错误失败，而不是装到别处；注意 npm 写的是 `<prefix>/lib/node_modules` 与 `<prefix>/bin`，一台机器可能一个可写一个不可写，这正是安装器的 `doctor` 子命令要回答的（`node packages/installer/lib/cli.js doctor --target <host>`）。
+
+远端需要代理时，把 `remoteInstallProxy` 设成**从远端主机**可达的地址，例如端口转发把代理送到远端时写 `http://127.0.0.1:17890`。安装器为 bootstrap 导出 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 与 `npm_config_*`。留空时，它用账号真实的登录 shell（bash、zsh、fish 等）及其登录/交互启动文件读取 `HTTPS_PROXY`/`HTTP_PROXY`。同一个代理也会写进远端 systemd unit（或被 `nohup` 进程继承），因此远端模型请求也走它，不只是安装阶段。
 
 ## 安装
 
 ### 从 DSH 插件页安装
 
-打开 **Plugins → Add plugin**，输入：
+打开**插件 → 添加插件**，输入：
 
 ```text
 dsh-waypoint
 ```
 
-DSH 会从 npm 安装 bundle。这个包已经包含远端 Agent 资源，不需要再安装其他包。按插件页提示重启 DSH，然后 **Settings → Remote development** 会出现。
+包发布在 [npm](https://www.npmjs.com/package/dsh-waypoint)；DSH 从 registry 安装该 bundle。包内已包含远端 agent 资源，无需再装别的。插件页提示重启时重启 DSH；随后出现**设置 → 远程开发**。
 
-如果 npmjs.com 对刚发布版本的 `latest` 解析仍旧滞后，可以改为安装当前的精确版本：
+如果 npmjs.com 对新发布的版本仍解析到旧的 `latest` 标签，装精确版本：
 
 ```text
 dsh-waypoint@1.2.1
 ```
-
-每次发新版本时同步更新这个版本号。
 
 ### 从源码安装
 
@@ -96,243 +102,145 @@ pnpm -r build
 node scripts/dev/install-local.mjs
 ```
 
-脚本会构建 workspace，生成一个单插件 tarball，并完成安装——默认装进 `desktop` profile：
+脚本会构建整个 workspace、打出单个插件 tarball 并安装——默认装进 `desktop` profile：
 
 ```sh
 node scripts/dev/install-local.mjs              # desktop profile
 node scripts/dev/install-local.mjs --profile web
 ```
 
-profile 记录的安装路径不是构建产出的那个 tarball，而是 DSH home 下的一份副本：
-`$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz`。pnpm 在需要重新落盘这个包时才去读这条记录（换了
-store、store 被清理、profile 被复制或重置），所以指向本 checkout 内部的路径会在 checkout（或它来自的
-worktree）被删掉之后拖垮那次安装。如果早先的安装留下了这样的路径、而文件已经不在了，脚本会在构建前停下
-并提示用 `--repair`：它会先删掉这条坏记录，再安装。
-
-`desktop` profile 会在解析参数阶段拒绝 `dsh plugin`，所以脚本改为调用 CLI 自己导出的 `runCli`，并传入
-那道检查要找的进程内许可。这与运行中的 Host 走的是同一条代码路径，包含 bundle 注册步骤，因此没有任何
-一部分被重新实现，profile 的文件锁也照常生效。又因为只有应用自己的运行时能读 `app.asar` 内部，脚本在
-普通 Node 下启动时会自己换用该运行时重新执行。
-
-运行中的 DSH 会占用插件文件，而 pnpm 替换包靠的是重命名目录，所以安装前请退出应用，装完再打开以加载
-新的 host 与 client bundle。之后出现 **Settings → Remote development**。
+它做两件手工安装做不到的事：把 tarball 暂存到该 profile 自己的 DSH home 下，所以删掉 checkout 不会弄坏已安装的插件；并调用 CLI 自己的 `runCli`（带保留的 `desktop` profile 所需的那项进程内许可），使 bundle 注册与 profile 锁的行为和运行时完全一致。运行中的 DSH 会占着插件文件，所以安装前先退出、装完再打开。早期安装留下的坏记录可以用 `--repair` 清掉。细节见 [docs/development.md](docs/development.md)。
 
 ## 使用
 
-1. 在 **Settings → Remote development** 里，面板会列出从 `~/.ssh/config` 发现的主机。在想要的那一行点 **连接**，插件会注册它并开始连接。
-2. 首次连接时，插件会发现或安装远端 Agent，启动远端 `dsh web`，建立 loopback 隧道，并应用一个模型来源：按默认种子，它会把解析到的模型 key 写入远端环境。主机卡片会显示 **Installing → Connected**，行内状态为 **Remote direct**；如果希望 key 留在本机，可在卡片上把 **模型来源** 切换到 **本地代理**（切换会重启远端 DSH，卡片上会先确认一次）。
-3. 在侧边栏 **Workspaces** 标题栏点击 **+**。新建工作区弹窗里列出 **本机**，以及 **远端设备** 分组下已连接的主机；选一个、选择源目录，再点 **创建工作区**。本机目录使用系统原生目录选择器；远端目录使用只读 SSH 浏览器。还没有已连接的主机时，列表底部提供 **连接远端主机…**，点击后直接打开 **设置 → 远程开发** —— 只有那一页能添加或连接主机。
-4. 创建流程会创建远端 Session、在本地建立镜像，并在**普通 Conversation UI** 中打开。工作区行的 **New session** 使用同一个远端目录。
-5. 在普通输入框中输入。远端 DSH 执行本轮任务，本地转录实时更新；工具调用、usage、停止和多轮 follow-up 都与本地 Session 一致。
-6. **Workspace files** 和 **New terminal** 面板跟随当前 Session：本地 Session 使用本机，远端镜像 Session 使用远端工作区。
+1. 在**设置 → 远程开发**里，面板会列出 `~/.ssh/config` 中发现的别名。点目标别名上的**连接**，插件注册并连接它。
+2. 首次使用时，插件发现或安装远端 agent、启动远端 `dsh web`、打开 loopback 隧道。同时应用模型 key 来源：默认种子会把解析到的模型 key 复制进远端环境。卡片显示**安装中 → 连接中 → 已连接**，行上写**远端直连**；想留在本机就在卡片上把**模型来源**切到**本地代理**。
+3. 在侧边栏**工作区**标题栏点 **+**。创建对话框要一个名字、一个目标（**本机**，或已连接的**远端设备**），以及一个源目录——用**浏览…**选择——然后**创建工作区**。没有已连接主机时，列表末尾是**连接远端主机…**，点击打开**设置 → 远程开发**。
+4. 创建流程会打开一个远端会话、建立本地镜像，并**在普通对话界面里打开它**。工作区行上的**新建会话**走同一条远端路径。
+5. 在平常的输入框里输入。远端 DSH 执行该轮，本地转录实时更新。工具调用、用量、停止、多轮追问都像本地会话。
+6. **工作区文件**与**新建终端**面板跟随当前选中的会话：本地会话用本机，镜像会话用远端工作区。
 
-Settings 页面只负责主机和工作区管理，会话本身不是弹窗。
-
-## 移除本地镜像工作区
-
-从本地侧边栏移除一个镜像工作区会暂停它的本地同步。远端工作区、文件、正在运行的会话，以及本地缓存的历史都会保留。目录刷新、重连和插件重启都不会把这个行加回来。
-
-要恢复，用 **添加工作区** 再次选择同一台远端设备和目录。插件会恢复已有的本地历史，并从远端日志补齐（受配置的快照窗口限制）。从已移除的工作区创建会话必须先做这次显式添加；仅在远端目录里发现它不会恢复同步。
-
-设置页会直接标出这种状态：**Settings → 远程开发 → 工作区** 每一行显示镜像状态——已同步的行是一个圆点，被本地移除过的行标 **本地已移除**，尚未同步的行标 **待同步**——`⋯` 菜单提供 **新建会话**、**重命名**、**复制路径**、**删除**；被移除过的那一行则直接在行上给 **恢复**。手动的 **同步到本地** 会报告这一轮新增了什么、跳过了什么，并把这次结果留在按钮下面。删除只删注册：远端目录与全部会话日志都保留（远端会话会显示在「未分组」下），本地这一行会被移除、其镜像绑定被丢弃、对应的本地行归档隐藏；**恢复** 会从远端日志重新投影出新的镜像。路径后面的两个会话数是两个图标——本机已镜像的和远端已归档的——hover 或读屏时给出完整说法（`N 个会话，另有 M 个已归档`），两者从不相加成一个总数。
-
-## 测试 / CI 工作区可见性
-
-测试隔离由测试 DSH home 里的一个测试专用清单控制，不是 Settings 选项，也不是 Agent 工具：
-
-```text
-$DSH_HOME/waypoint/test-visibility.json
-```
-
-```json
-{"hiddenPaths": ["/tmp/dsh-waypoint-tests"], "hiddenWorkspaceIds": ["remote-workspace-id"]}
-```
-
-`hiddenPaths` 在创建工作区时就阻止本地注册。`hiddenWorkspaceIds` 在测试跑完之后隐藏一个已经可见的测试工作区；本地镜像会话会被归档而不是删除，移除该条目后恢复。详见 [docs/testing.md](docs/testing.md)。
-
-## 开发与测试
-
-面向 Agent 的测试说明在 [AGENTS.md](AGENTS.md)。UI / 集成工作请使用隔离环境：
-
-```sh
-node scripts/test/test-sandbox.mjs
-```
-
-测试工作区可见性见 [docs/testing.md](docs/testing.md)。
-
-## 原生 Session 的实现方式
-
-插件不嵌入第二套聊天 UI，也不 iframe 远端页面。它会：
-
-1. 根据远端 Session 已提交的事件日志，在本地创建真实的 `Session`；
-2. 为这个本地 Session 注册一个小型自定义 Agent façade；
-3. 把本地的 `followup` / `steer` / `cancel` 路由到远端 Agent API；
-4. 跟随远端日志，把新提交的事件追加到本地 Session；
-5. 让 DSH 现有的 Session Controller、侧边栏、Conversation assembler、输入框和工具渲染器像显示本地 Session 一样显示它。
-
-远端 DSH 仍然是执行所有者；本地 Session 是持久、实时的镜像，普通客户端代码路径负责渲染、选择、流式更新和转录。
+设置页负责主机与工作区管理。对话不是弹窗。
 
 ## 模型凭据
 
-**来源按主机选择。** 每张主机卡片上有 **模型来源** 开关，两个取值（**本地代理** / **远端直连**）；收起时的行内状态显示实际生效的结果：**Local proxy**、**Remote direct** 或 **Remote default**：
+**来源按主机选择。** 每张主机卡片有**模型来源**开关，两个取值（**本地代理** / **远端直连**）；折叠行把实时结果写成**本地代理**、**远端直连**或**远端默认**：
 
-- **本地代理** —— key 只留在本机。远端 DSH 获得 `DEEPSEEK_BASE_URL=http://127.0.0.1:47821` 和一个占位 key；SSH 隧道增加 `-R 127.0.0.1:47821:127.0.0.1:<local-proxy-port>`；本地代理校验每个主机独立的 proxy token，注入真实 key，再转发到 `credentialProxyUpstream`。
-- **远端直连** —— 插件从本地 DSH 凭据存储读取 `DEEPSEEK_API_KEY`，写入远端 `dsh web` 环境（systemd unit 或 `nohup` 环境），并设置 `DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic`。远端主机直接调用 DeepSeek。
+- **本地代理** —— key 只留在本机。远端 DSH 获得 `DEEPSEEK_BASE_URL=http://127.0.0.1:47821` 和一个每主机独立的占位 key；SSH 隧道增加 `-R 127.0.0.1:47821:127.0.0.1:<local-proxy-port>`；本地代理校验该 token、注入真实 key，再转发到 `credentialProxyUpstream`。它同时发布本机 provider 列表，镜像会话因此能选本机能跑的任何模型。
+- **远端直连** —— 把解析到的本地 key 复制进远端 `dsh web` 环境（systemd unit 或 `nohup` 环境），`DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic`。远端主机直接调用 DeepSeek。
 
-切换某台主机的来源会重启它的远端 DSH，所以卡片上会先确认一次再应用。profile 级 `credentialProxy` 现在只给从未选择过的主机做种子：`false` 种子为“远端直连”，`true` 种子为“本地代理”；已经选过的主机保持自己的选择。
+切换某台主机的来源会重启它的远端 DSH，所以卡片上会先确认一次再应用。profile 级 `credentialProxy` 只是从未选择过的主机的种子：`false` 种子为「远端直连」，`true` 种子为「本地代理」；已经选过的主机保持自己的选择。
 
-如果本地没有可解析的 key，插件仍会安装并连接；此时需要配置远端 DSH 自己的凭据。该行会显示 **Remote default**，表示插件没有提供 key、远端使用自己的凭据。
+本机解析不到 key 时，插件仍然部署并连接；请自行配置远端 DSH 的凭据。此时行上写**远端默认**，表示插件没有提供 key，远端用自己的。操作步骤见 [docs/operations.md](docs/operations.md)，机制见 [docs/model-credentials.md](docs/model-credentials.md)。
 
 ## Agent 工具
 
 | 工具 | 用途 |
 |---|---|
-| `remote_hosts_list` | 主机、阶段、远端信息 |
-| `remote_host_add` | 添加 SSH 主机并开始安装 |
+| `remote_hosts_list` | 主机、阶段、远端事实 |
+| `remote_host_add` | 添加 SSH 主机并开始部署 |
 | `remote_host_connect` | 连接/重连/刷新 |
-| `remote_host_provision` | 强制重新安装/重启并重连 |
-| `remote_host_restart` | 只重启远端 DSH 服务，不重新安装 |
-| `remote_host_auto_provision` | 开关某台主机的自动安装/更新 |
+| `remote_host_provision` | 强制重装/重启并重连 |
+| `remote_host_restart` | 不重装、重启远端 DSH 服务 |
+| `remote_host_auto_provision` | 打开或关闭某主机的自动安装/更新 |
 | `remote_workspace_add` | 注册远端目录 |
-| `remote_workspaces_list` | 列出远端 workspace |
-| `remote_session_create` | 创建远端 Session |
-| `remote_sessions_list` | 列出远端 Session |
-| `remote_session_prompt` | 发送 prompt |
+| `remote_workspaces_list` | 列出远端工作区 |
+| `remote_session_create` | 创建远端会话 |
+| `remote_sessions_list` | 列出远端会话 |
+| `remote_session_prompt` | 发送提示 |
 | `remote_session_snapshot` | 读取一页转录 |
-| `remote_session_cancel` | 取消当前 turn |
+| `remote_session_cancel` | 取消当前轮 |
 
-主机写操作（`remote_host_add`、`remote_host_connect`、`remote_host_provision`、`remote_host_restart`、`remote_host_auto_provision`）会走 DSH approval UI。前四个可能发起 SSH 连接，直连模式下安装还会把本机模型 key 写入远端服务环境；`remote_host_auto_provision` 本身不写任何东西，但它决定以后每次连接是否可以重装该主机，所以批准它等于批准一个持续生效的变更——这个插件会对那台机器做什么。`remote_host_restart` 依赖安装器创建的 systemd user unit；`nohup` 部署请改用**重新安装**或手动重启。`remote_host_add` 默认不自动连接。
+`remote_host_add`、`remote_host_connect`、`remote_host_provision`、`remote_host_restart`、`remote_host_auto_provision` 运行前要审批。前四个可能打开 SSH 连接，并且在直连模式下部署会把本机模型 key 写进远端服务环境；`remote_host_auto_provision` 本身不写任何东西，但它决定此后每次连接是否可重装该主机，所以批准它就等于批准这个插件对该机器的一项长期改动。`remote_host_restart` 需要安装器创建的 systemd user unit；`nohup` 部署请改用**重装远端 Agent** 或手工重启。
 
-这组工具可以按组关闭。**设置 → 远程开发 → Agent 工具** 会列出全部工具，并分别提供主机（6）、工作区（2）、会话（5）三个开关，默认全开。关闭的组会从本 profile 下一次模型请求里移除，不占上下文（13 个全开时约 1.5k token）；对话里会出现 DSH 自带的「工具已更新」提示。镜像会话、设置页与主机操作都不依赖这些工具。工作区/会话工具需要 `hostId`，关闭主机组后只能使用对话里已经出现的 `hostId`，卡片上会写明这一点。
+整族工具可按组关闭。**设置 → 远程开发 → Agent 工具**列出这些工具，主机（6）、工作区（2）、会话（5）各一个开关，默认全开。关掉的组不会出现在该 profile 的下一次模型请求里，因此不占上下文（十三个全部约 1.5k token），切换时已打开的对话会显示 DSH 自己的「工具已更新」提示。镜像会话、设置页与主机操作不依赖这些工具。工作区与会话工具需要 `hostId`；关掉主机组后，只有在对话里已存在 `hostId` 时它们仍可用，卡片上写明了这一点。
 
-这里**刻意没有**发布端口的工具。转发只有对持有 SSH 连接的那台机器才有意义，而那正是画浏览器的那台，所以它由点击触发，而不是由 Agent 触发（见下）。
+刻意没有「发布端口」的工具。转发只在持有 SSH 连接的那台机器上有意义，而那正是画浏览器的那台，所以它由点击发起，而不是由 agent。
 
 ### 预览远端 dev server
 
-右侧栏浏览器在**你的**机器上渲染页面，所以往里输入 `http://localhost:5173` 找的是本机的服务，不是远端。在从远端镜像过来的会话里，**直接点转录里的回环地址**就够了：插件把那个端口发布到本机 loopback，并在会话旁的「浏览器」标签里打开。
+右侧栏浏览器在**你的**机器上渲染页面，所以在里面输入 `http://localhost:5173` 找的是本机服务，不是远端。在从远端镜像来的会话里，**点击转录里的 loopback 地址**就够了：插件把该端口发布到本机 loopback，并在对话旁的浏览器标签里打开页面。
 
-可识别的地址是 `127.0.0.1`、`localhost`、`[::1]`、`0.0.0.0`，必须带显式端口，写成 `http://…` 或裸的 `localhost:5173` 都行。指向非回环主机的链接不会被处理——每条转发的远端固定是字面量 `127.0.0.1`，所以 `192.168.x.x` 这类地址无法转发。
+识别的地址是 `127.0.0.1`、`localhost`、`[::1]`、`0.0.0.0`，必须带显式端口，写成 `http://…` 或裸的 `localhost:5173`。指向非 loopback 主机的链接保持原样——每条转发的远端端点是字面量 `127.0.0.1`，所以 `192.168.x.x` 服务不了。
 
-优先使用同一端口号，dev server 自己生成的绝对链接因此仍然有效。该端口在本机已被占用时会改用临时端口，主机卡片会提示"写死原端口号的绝对 URL 会失效"——此时请改用相对路径，或设置 dev server 的 base/origin。HMR 可用：转发的是原始 TCP，包含 WebSocket。
+优先用相同端口号，这样 dev server 自己的绝对链接仍然可用。该端口在本机被占用时改用临时端口，设置页中该主机的行会警告：写死原端口的绝对 URL 会失效——请改用相对路径，或设置 dev server 的 base/origin。HMR 可用，因为转发承载原始 TCP，包含 WebSocket。
 
-已发布的端口只存在于内存里：DSH 重启或主机重连后都不保留，也不会攒出需要清理的记录——再点一次就重建。Settings 里展开主机后会列出当前已发布的端口，绑定被拒的原因也显示在那里。
+已发布端口只存在内存里。DSH 重启或主机重连都不会保留，也不会堆出要清理的行：下一次点击会重新发布。设置页里该主机的展开行列出当前发布的内容。机制与边界见 [docs/port-forwarding.md](docs/port-forwarding.md)。
 
-## 环境要求
+## 移除本地镜像工作区
 
-**本地：** 官方 [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness)，或同核心版本的 DSH Web；需要可通过 key 或 ssh-agent 免交互认证的 `ssh`。只有官方 Desktop 客户端是经过验证的 GUI 目标。
+从本地侧边栏移除镜像工作区会暂停它的本地同步。远端工作区、文件、运行中的会话与本地缓存历史都保留。catalog 刷新、重连、插件重启都不会把该行加回来。
 
-**远端：** Linux 或 macOS，带 SSH server。[Node.js 22.19+](https://nodejs.org/en/download) 通过该账号自己的 shell 探测，所以 PATH、nvm、Volta、fnm、Bun、asdf、mise、Nix、Homebrew 都会被识别。安装流程**不会**自行安装 Node.js：选哪个运行时版本是你的决定，机器上多一份正是两个运行时争抢同一个命令的起因；找不到或版本过低时会停下并说明探测到了什么。需要插件代劳时，主机行 `⋯` 菜单里有 **安装远端 Node.js**：一次点击，先探测，只在需要时才安装 nvm 与最新 LTS（`nvm install --lts`），从不修改 shell 启动文件，结果作为卡片上的一行状态呈现。不支持 Windows 远端。
+要恢复，用**添加工作区**选择同一个远端设备与目录再加一次。插件恢复既有本地历史，并从远端日志追平（受配置的快照窗口限制）。从已移除的工作区创建会话必须先这样显式添加；仅在远端 catalog 里发现它不会恢复同步。
 
-远端终端跑在 Agent 进程里：由 `node-pty` fork 出登录 shell，包内自带 Linux（x64/arm64，glibc）与 macOS 的预编译二进制，所以 **New terminal** 不再需要远端的 `python3`，也不需要编译器。其它功能都不依赖它：平台没有对应预编译二进制时照常安装、连接，会话、prompt、文件与 transcript 也照常工作，只有 **New terminal** 会失败，并在报错里点名平台。终端只允许在已注册的 workspace 或某个 Session 的工作目录里打开，启动的是登录 shell（或常见的 POSIX shell），并且在没有输入的 30 分钟后自动关闭（可用 Agent 的 `terminalIdleTimeoutMs` 覆盖；每次打开、拒绝、退出、关闭都会带 pid 与路径写日志）。
-
-`pnpm` 和 `@deepseek-ai/dsh` 一律**全局安装**到 `npm prefix -g` 给出的前缀，因此插件启动的 `dsh` 和你自己敲的 `dsh` 是同一个文件、同一个版本。想换前缀就设 `remoteGlobalPrefix`，没有兜底位置——把 `dsh` 悄悄装到别处才是这次要去掉的分歧。如果该前缀不在你登录 shell 的 `PATH` 上，安装日志会打印唯一一行 `export PATH=…` 让人自行加入；安装器从不改你的 shell 启动文件。前缀不可写时安装会带着 npm 原始错误失败，而不是改装到别处。注意 npm 写的是 `<prefix>/lib/node_modules` 和 `<prefix>/bin`，两者可以一个可写一个不可写，这正是要跑 `dsh-waypoint-install doctor` 的原因。
-
-如果远端需要代理，把 `remoteInstallProxy` 设为**从远端能访问的**代理 URL，例如端口转发后暴露在远端的 `http://127.0.0.1:17890`。安装流程会为 bootstrap 导出 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `npm_config_*`。留空时会使用该账号真实的登录 shell（bash、zsh、fish 等）及其登录/交互启动文件读取 `HTTPS_PROXY` / `HTTP_PROXY`。同一个代理也会写入远端 systemd unit（或由 `nohup` 进程继承），因此远端模型请求也会走代理，而不只是安装阶段。
+设置页会说明某行处于什么状态：**设置 → 远程开发**为每个远端注册列一个状态点——**已同步**、**本地已移除**、**待同步**——以及一个 `⋯` 菜单，提供**新建会话**、**重命名**、**复制路径**、**删除**（已移除的行改为提供**恢复镜像**与**复制路径**）。手动**同步到本地**会报告这次 pass 新增了什么、*以及*跳过了什么，并把报告留在按钮下方。会话数是路径旁的两个图标——本地镜像的数量与远端已归档的数量——从不合并成一个总数。机制见 [docs/workspaces.md](docs/workspaces.md)。
 
 ## 安全
 
-- SSH 是传输层；隧道只绑定 `127.0.0.1`。
-- 主机 key 默认 TOFU（`accept-new`）；严格校验时使用 `yes` 并准备 `known_hosts`。
-- 远端 Agent 只监听 loopback，并使用 bearer token。它的执行面是终端分配/输入，加上 workspace/session 创建、prompt 和 cancel；文件读取是只读的。prompt 可以让远端 DSH 在远端 sandbox 和审批策略下使用它自己的工具。
-- 远端终端只允许在已注册的 workspace 或某个 Session 的工作目录里打开；显式指定 shell 时，只接受登录 shell 或常见的 POSIX shell。每次打开、拒绝、退出、关闭都会带 pid、cwd 与 shell 写日志；无人输入超过 Agent 的 `terminalIdleTimeoutMs`（默认 30 分钟）后自动关闭。
-- 默认直连模式下，模型 key 会写入远端 systemd/nohup 环境。只应在可信远端账号上使用；systemd unit 以 `0600` 写入。设置 `credentialProxy: true` 可把 key 留在本地，并通过反向 SSH 隧道代理模型请求。代理请求需要每个主机独立的 token，远端无关本地用户不能复用该凭据端点。
-- 浏览器请求走 DSH Connection 的已认证 `/api` Fetch 路由。token/凭据保存在 `0600` 文件中，永远不会返回浏览器。
-- 文件树、预览、终端流量都在已认证的 SSH 隧道内。
+- SSH 是传输层；隧道只绑 `127.0.0.1`。
+- 主机 key 默认 TOFU（`accept-new`）；严格的校验请用 `yes` 加准备好的 `known_hosts`。
+- 远端 agent 只监听 loopback 并做 bearer 认证。该 token 等价于远端账号的 shell 访问：agent 分配终端、运行 Git、执行被转发的命令（`/commands/execute` 通过远端命令注册表执行命令行）、接收附件字节，并能读该账号可读的任何文件。提示还可以让远端 DSH 在远端沙箱与审批策略下使用它自己的工具。
+- 远端终端只在已注册工作区或会话工作目录内准入，显式指定 shell 时必须是登录 shell 或某个知名 POSIX shell。每次打开、拒绝、退出、关闭都会带 pid、cwd 与 shell 写日志；没人输入的终端在 agent 的 `terminalIdleTimeoutMs`（默认 30 分钟）后关闭。
+- 默认直连模式下，解析到的模型 key 会写进远端 systemd/nohup 环境。只应在可信远端账号上使用；systemd unit 以 `0600` 写入。设置 `credentialProxy: true` 可把 key 留在本机并通过反向 SSH 隧道代理模型流量。代理请求需要每主机独立的 token，远端无关本地用户无法复用该凭据端点。
+- 浏览器请求走 DSH Connection 的已认证 `/api` Fetch 路由。token/凭据存在 `0600` 文件里，从不返回浏览器。
+- 文件树、预览、目录选择器与终端流量都走已认证 SSH 隧道内的远端 agent API；每个文件或终端操作都不会另开 SSH 连接。
 - 只连接可信远端账号；远端 DSH 拥有该账号的权限。
 
 ## 配置
+
+常用设置，作为 profile 覆盖：
 
 ```yaml
 - id: dsh-waypoint
   config:
     autoProvision: true
     remoteDshHome: ~/.dsh
-    # pnpm 与 @deepseek-ai/dsh 的全局安装前缀；留空则用 `npm prefix -g`
+    # pnpm 与 @deepseek-ai/dsh 装进这个前缀；留空则问 `npm prefix -g`。
     remoteGlobalPrefix: ''
-    # remoteDshVersion: 0.2.2-rc.5  # 固定远端 DSH 版本；省略则跟随本机 DSH 版本
+    # remoteDshVersion: 0.2.2-rc.5  # 固定远端 DSH 版本；省略则跟随本地 DSH 版本
     remotePnpmVersion: 11.21.0
-    # 远端可访问的代理；留空则读取远端登录 shell 的环境变量
+    # 远端可见的 npm/DSH 下载代理。留空表示读取远端登录 shell。
     remoteInstallProxy: ''
-    remoteInstallNoProxy: 127.0.0.1,localhost
     remoteStart: systemd          # systemd | nohup | none
+    # 直连模式（默认）：把解析到的 key 复制进远端服务环境。
     credentialProxy: false
-    copyModelKey: true
     remoteModelBaseUrl: https://api.deepseek.com/anthropic
-
-    # 可选：本地代理模式
     credentialProxyUpstream: https://api.deepseek.com/anthropic
-    credentialProxyRemotePort: 47821
-    modelCredentialRef: DEEPSEEK_API_KEY
 
     mirrorSessions: true
     mirrorPollMs: 1500
     mirrorMaxEvents: 2000
-
-    # 镜像会话的 `/` 菜单与命令执行是否由远端作答。设为 `false` 时菜单交回本机组合。
     mirrorRemoteCatalog: true
-    mirrorCommandTimeoutMs: 120000
-
-    # 点击转发 dev server 端口的总开关。设为 `false` 时，影子会话里的回环链接
-    # 会按原样导航。
     portForwarding: true
 ```
 
-远端 Agent 还支持高级配置：
-
-```yaml
-- id: dsh-waypoint-agent
-  config:
-    stateFile: ''
-    token: ''
-    loopbackOnly: true
-    defaultSnapshotEvents: 500
-    maxSnapshotEvents: 2000
-    heartbeatMs: 15000
-    terminalIdleTimeoutMs: 1800000
-```
+[docs/operations.md](docs/operations.md) 列出每个键及其默认值——包括重连与超时、安装代理 bypass 列表、`mirrorLocalProviders`/`mirrorProviderIds`，以及远端 agent 自己的 `questionTimeoutMs`、`approvalTimeoutMs`、`terminalIdleTimeoutMs`。权威定义是 `packages/local-plugin/src/config.ts` 里的 schema。
 
 ## 已知限制
 
-- 完整的远端 DSH 浏览器 UI 是诊断入口，不是主流程。远端 Agent 保持 `dsh-api-remotes` 启用，该界面照常启动；审批桥以 `prepend` 注册，镜像审批仍会到达本地原生 UI。需要远端浏览器时（例如安装远端插件），用主机卡片上的 **打开远端 Web UI**。
-- 本地 workspace anchor 只是元数据句柄。文件列表、预览和终端会路由到远端；远端 diff 和部分高级文件操作仍使用原生 Session 的工具结果。
-- 原生 **Workspace files（工作区文件）** 面板可直接浏览远端工作区，**不需要任何第三方侧栏插件**：插件替换了宿主的
-  `workspaceFiles` 服务方法，因此该面板的列目录、预览、搜索与变更监听都由远端 Agent 经隧道应答。若某个 DSH 版本改
-  了其中任一方法名，这层路由即失效——此时「设置 → 远程开发」会显示文件路由已 bypass，而不是只留一个没有解释的空树。
-- 超过 `mirrorMaxEvents` 的远端 Session 会从可用尾部里第一个完整 turn 开始镜像；更早的历史留在远端 Session。想镜像更早的内容就调大限制，或直接在远端打开该会话查看。
-- 影子会话发出的附件经隧道内联传输，单个文件上限约 9 MB（12 MiB 的 prompt body 扣掉 base64 膨胀）。更大的文件请放进远端工作区、在 prompt 里按路径引用。远端用户发来的附件会在镜像回放时复制进本地附件存储，所以很长的历史第一次打开会拉取一次；如果远端对象已被清理，文件卡片仍会显示名字和大小，图片则显示为占位。
-- 在桌面应用里，选中的非图片文件会变成 `@路径` 引用而不是上传，于是影子会话收到的是只有本机才有的路径文本。插件会把这个引用对照本地文件系统解析、把文件本身转发过去；无法转发时（路径不存在、是目录、文件过大，或远端 Agent 太旧）会明确报错，而不是发一个远端读不到的路径。`dsh web` 不受影响：那里每个选中的文件都会直接上传。
-- 转发的 dev server 端口发布在 `http://127.0.0.1:<端口>/`；侧栏浏览器的 iframe 策略（`X-Frame-Options`、混合内容）仍然生效，所以拒绝被嵌入的站点需要改自己的响应头，或改用**在系统浏览器打开**。本地端口与远端不一致时，写死远端端口号的绝对 URL 会失效。
-- 不支持 Windows 远端，也不支持 relay/NAT 穿透。
+- 完整的远端 DSH 浏览器 UI 是诊断面，不是主流程。远端 agent 保持 `dsh-api-remotes` 启用，让该界面仍能启动；它的审批桥以 `prepend` 注册，镜像审批仍能到达原生本地 UI；需要远端浏览器时用主机卡片的**打开远端 Web UI**（例如去装远端插件）。
+- 本地工作区锚点只是一个元数据句柄。文件列表、预览与终端都路由到远端工作区；远端 diff 与部分高级文件操作仍使用原生会话自己的工具结果。
+- DSH 新版本若改名了文件适配层替换的方法，该路由会关闭；此时设置 → 远程开发 会把 `fileRouting` / `workingDirectoryRouting` 报告为 bypassed，而不是显示一个没有解释的空树。
+- 超过 `mirrorMaxEvents` 的远端会话只镜像可用尾部中的第一个完整轮；更早的历史留在远端会话里。调大上限可多镜像一些，或直接去远端主机上读。
+- 从镜像会话发出的附件内联穿过隧道，单文件上限约 9 MB。更大的文件请放进远端工作区并用路径引用。远端用户发出的附件在镜像重放时被复制进本地附件库；若远端对象之后被回收，文件卡片仍显示名称与大小，而图片渲染成占位符。
+- 桌面应用里选中的非图片文件会变成 `@path` 引用而不是上传，所以镜像会话收到的是只有你本机才有的文件路径文本。插件会在本机文件系统上解析这样的引用并把文件本身转发过去；解析不到时（路径不存在、是目录、文件过大，或远端 agent 太旧不接受）它会报告出来，而不是发一个远端打不开的路径。`dsh web` 不受影响：在那里每个选中的文件都是直接上传。
+- 被转发的 dev server 端口发布在 `http://127.0.0.1:<port>/`；侧边栏浏览器的 iframe 策略（`X-Frame-Options`、混合内容）仍然适用，拒绝被嵌入的主机需要自己改响应头，或改用普通浏览器标签打开。本地端口与远端不同时，写死远端端口的绝对 URL 无法解析。
+- 不支持 Windows 远端，也不支持中继/NAT 穿透。
 
 ## 故障排查
 
 | 现象 | 处理 |
 |---|---|
-| **Installing** 一直不结束 / `Waiting for remote dsh web…` | 检查 `ssh -o BatchMode=yes my-host true`。安装流程通过你的 shell 探测 Node.js（nvm/Volta/fnm），自身从不安装；缺失或版本过低会直接停下并说明探测到了什么。用主机行 `⋯` → **安装远端 Node.js**（nvm + 最新 LTS），或自行装好 [Node.js 22.19+](https://nodejs.org/en/download)，然后点 **重新安装** |
-| 安装报“Node.js 未找到”，且卡片不再自动重试 | 这是永久性原因，自动重连会停下而不是空转。用 `⋯` → **安装远端 Node.js**（先探测，再装 nvm + 最新 LTS，不改 shell 启动文件），然后点 **重新安装**；或在该账号的交互式 shell 下自行装好，确认 `bash -lic 'command -v node'` 能输出路径后重装 |
-| `does not accept POST` | 远端 Agent 太旧；点 **Reinstall** |
-| 侧边栏没有远端 workspace | 用 **Workspaces +** 创建，或到 Settings → Remote development → Workspaces 查看 |
-| 原生 Session 没有回复 | 检查主机行的 **Local proxy / Remote direct / Remote default** 状态；配置远端凭据，或改为本地代理 |
-| `DeepSeek Messages request failed (404)` | Proxy upstream 必须是 `https://api.deepseek.com/anthropic`；重新安装插件并重连 |
-| 本地出现审批，但远端工具仍失败 | 本地决定已经发出；检查远端工具结果 |
-| 本地终端打开本地 shell | 本地 Session 的预期行为；远端 Session 使用 `Remote · <dir>` 终端 |
-| 远端终端打开本地 zsh | 另一个 patch 禁用了 stock terminal-controller 行，导致没有任何服务提供终端；请去掉那条 disable |
-| 远端重启后端口变化 | 隧道会断开并自动重连，重连时重新发现；也可点 **重启远端 DSH** 或 **重装远端 Agent** 手动触发 |
-| 远端重启后不再自动重连 | 自动重连受 `provisionRetryLimit` 限制（默认 3 次，退避 1 秒 / 2 秒 / 4 秒，合计约 7 秒），而远端 `dsh web` 写状态文件可能更久，超时后卡片停在 **error** 等人工处理。点 **重连**，或对预期会重启的主机把 `provisionRetryLimit` 调大（例如 `8`） |
-| 安装报 npm 全局前缀相关错误 | npm 无法写入该账号的 `<prefix>/lib/node_modules` 或 `<prefix>/bin`，或 `npm prefix -g` 输出为空。把 `remoteGlobalPrefix` 指向一个你自己拥有的目录（如 `~/npm-global`）后重试 |
-| 装完了自己的 shell 里找不到 `dsh` | 安装日志打印了要加到 shell 启动文件的那行 `export PATH=…`；安装器不会代你修改这些文件 |
-| 切换 Node.js 版本后远端 DSH 起不来 | nvm/Volta 切版本会连 npm 全局前缀一起搬走，服务里烘焙的 `dsh` 路径随之失效。点 **Reinstall**；`dsh-waypoint-install doctor --target …` 会报 `global_dsh` 与 `login_path_has_dsh` |
-| 远端 Agent 端口乱跳 / 主机反复断连 | 有两个 `dsh web` 在写同一个 `agent.json`。每个 `DSH_HOME` 只跑一个；`doctor` 会报 `dsh_web_processes` |
-| 某个端口显示 `error: local port N is already in use` | 本机已有进程占着这个号码。把**本地端口**留空让插件另选，或先停掉那个进程 |
-| 转发出来的页面能开，但静态资源 404 | 本地端口与远端不同，写死远端端口号的绝对 URL 解析不到。改用相对路径或设置 dev server 的 base/origin，或者先在本机腾出那个端口号再点一次链接 |
+| **安装中**一直不结束 / 卡片停在**仍在等待远端 DSH Web…** | 先查 `ssh -o BatchMode=yes my-host true`。部署通过你的 shell 发现 Node.js，且从不自己装，所以缺 Node.js 或版本过低会以明确消息中止。用 `⋯` → **安装远端 Node.js**，再**重装远端 Agent** |
+| 刚切完**模型来源**模型调用就失败 | 切换会重启远端 DSH，等**已连接**。代理返回 404 表示 `credentialProxyUpstream` 必须是 `https://api.deepseek.com/anthropic` |
+| 原生会话没有回复 | 看主机行的**本地代理 / 远端直连 / 远端默认**状态；配置远端凭据，或切换到本地代理 |
+| 远端终端打开的是本地 shell | 本地会话本该如此；远端会话用 `Remote · <目录>` 终端。若**镜像**会话拿到本地 shell，说明连上的是不支持终端契约的旧 agent——重装它 |
+| 远端重启后主机不再重连 | 自动重连受 `provisionRetryLimit`（默认 3）限制。点**连接**，或对预期会重启的主机调高上限 |
+| 侧边栏里没有远端工作区 | **设置 → 远程开发**里看该行状态：**本地已移除** → `⋯` → **恢复镜像**；**待同步** → **同步到本地** |
+| 远端 agent 端口乱跳或主机反复断开 | 有两个 `dsh web` 在写同一个 `agent.json`。每个 `DSH_HOME` 只跑一个；`doctor` 报告 `dsh_web_processes`。清理顺序见 [docs/operations.md](docs/operations.md)，按它做不会把主机卡住 |
+| 装完后自己的 shell 里找不到 `dsh` | 安装日志打印了要加进 shell 启动文件的 `export PATH=…`。安装器不会自己改那些文件 |
 
-远端日志：
-
-```sh
-journalctl --user -u dsh-waypoint-agent -f
-# 或
-$DSH_HOME/waypoint-agent/web.log
-```
+远端日志：`journalctl --user -u dsh-waypoint-agent -f` 或 `$DSH_HOME/waypoint-agent/web.log`。完整症状表——npm 前缀、profile 锁、运行时缺失、Node.js 安装、端口转发、问题桥——见 [docs/operations.md](docs/operations.md)。
 
 ## 验证
 
@@ -340,60 +248,52 @@ $DSH_HOME/waypoint-agent/web.log
 pnpm verify
 ```
 
-测试覆盖 protocol/SSE/cursor/write 契约、安装器渲染、proxy 转发和 client bundle。原生路径已在一个真实 Linux 远端主机上验证：插件安装、远端 workspace/session 创建、通过本地 key proxy 发送 prompt、实时事件镜像、第二轮 follow-up，以及远端工具调用/结果。
+该套件覆盖协议/SSE/cursor/写入契约、安装器渲染、代理解析转发、镜像状态机与客户端 bundle。真实主机分层——端到端运行与验收 harness——从不在 CI 里跑：每一层证明了什么见 [docs/testing.md](docs/testing.md)，场景运行前如何认证主机见 [docs/acceptance.md](docs/acceptance.md)。
 
 ## 与上游的关系
 
-`dsh-waypoint` 起源于 [Golden-Pigeon/dsh-remote](https://github.com/Golden-Pigeon/dsh-remote) 的 fork。
-下面的改动曾试图合并回上游，被拒绝后，这项工作以独立项目的名义继续在这里维护。两者都是 MIT
-许可，原作者在 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 中保留署名，
-仓库历史（包含每一个上游提交）原样保留。
+`dsh-waypoint` 起始于 [Golden-Pigeon/dsh-remote](https://github.com/Golden-Pigeon/dsh-remote) 的 fork。以下改动曾回馈上游，被拒绝，之后作为一个独立项目以自己的名字继续。两者都是 MIT 许可，原作者在 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 中保留署名，而仓库历史——包含每一个上游提交——原样保留。
 
-改名同时改变了 DSH 持久化的身份，因此两者是**两份独立安装**，互不读取对方的状态：
+因为改名同时改变了 DSH 持久化的身份，两者是**互不读取**的独立安装：
 
 | | 上游 `dsh-remote` | 本项目 |
 |---|---|---|
-| 插件包 | `dsh-remote-local-plugin` | `dsh-waypoint` |
-| 远端 Agent | `@goldenpigeon/dsh-remote-agent` | `dsh-waypoint-agent` |
+| Bundle | `dsh-remote-local-plugin` | `dsh-waypoint` |
+| 远端 agent | `@goldenpigeon/dsh-remote-agent` | `dsh-waypoint-agent` |
 | 主机注册表 | `$DSH_HOME/remote` | `$DSH_HOME/waypoint` |
-| 远端 Agent 状态 | `$DSH_HOME/remote-agent` | `$DSH_HOME/waypoint-agent` |
+| Agent 状态（远端） | `$DSH_HOME/remote-agent` | `$DSH_HOME/waypoint-agent` |
 
-不会自动迁移。如果要切换过来，请先卸掉旧插件（`dsh plugin --profile <p> remove
-dsh-remote-local-plugin`），避免同时出现两个设置分区；再按 `docs/operations.md` 搬迁主机注册表，
-并清理远端主机上遗留的 `dsh-remote-agent.service`。
+不会自动迁移任何东西。切换时先移除旧 bundle（`dsh plugin --profile <p> remove dsh-remote-local-plugin`），避免出现两个设置分区，然后按
+[docs/operations.md](docs/operations.md#13-switching-over-from-the-upstream-dsh-remote-bundle) 迁移主机注册表并清理远端旧的 `dsh-remote-agent.service`。
 
 ## 文档
 
+- [远端工作区原理](docs/architecture.md)——机制地图，以及连接、工作区、会话镜像、文件与终端、端口、模型路径各页的入口
 - [Wire protocol](docs/protocol.md)
-- [远端工作区原理](docs/architecture.md)——机制地图，以及连接、工作区、会话镜像、文件与终端、
-  端口、模型路径各页的入口
-- [设计记录](docs/specs)——只保留两篇「别处没有记录其取舍」的设计文档：
-  [镜像会话的远端命令与技能目录](docs/specs/2026-11-26-remote-catalog-bridge.md)（1.1.4）与
-  [`@` 文件引用](docs/specs/2026-11-27-remote-file-references.md)（1.2.0）。这两页是中文；代码、
-  注释与其余文档一律英文
-- [Operations guide](docs/operations.md)
-- [Development](docs/development.md)
-- [Testing](docs/testing.md)
-- [Acceptance runs](docs/acceptance.md)
-  在真实主机上跑验收之前如何先认证环境，以及为什么环境失败不能被报告成产品缺陷
-- [Adapting to a new DSH release](docs/adapting-to-dsh-releases.md)
-- [Releasing](RELEASING.md)
-- [Security policy](SECURITY.md)
-- [Contributing](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
-- [Third-party notices](THIRD_PARTY_NOTICES.md)
+- [镜像路径的主机归属](docs/mirror-host-resolution.md)——为什么远端路径不指向某台主机、为什么歧义被拒绝而不是猜测，以及 `spawn git ENOENT` 到底是什么
+- [设计记录](docs/specs)——只保留两篇「别处没有记录其取舍」的设计文档：[镜像会话的远端命令与技能目录](docs/specs/2026-11-26-remote-catalog-bridge.md)（1.1.4）与 [`@` 文件引用](docs/specs/2026-11-27-remote-file-references.md)（1.2.0）。这两页是中文；代码、注释与其余文档一律英文
+- [运维指南](docs/operations.md)
+- [开发](docs/development.md)
+- [测试](docs/testing.md)
+- [验收运行](docs/acceptance.md)——运行前如何认证真实主机，以及为什么环境故障不能报成产品故障
+- [适配新的 DSH 版本](docs/adapting-to-dsh-releases.md)
+- [发版](RELEASING.md)
+- [安全策略](SECURITY.md)
+- [参与贡献](CONTRIBUTING.md)
+- [变更记录](CHANGELOG.md)
+- [第三方声明](THIRD_PARTY_NOTICES.md)
 
 ## 包结构
 
-| 包 | 作用 |
+| 包 | 职责 |
 |---|---|
-| [`@dsh-waypoint/protocol`](packages/protocol) | Wire 类型、surface metadata、cursor、SSE、typed client |
-| [`dsh-waypoint`](packages/local-plugin) | 自动安装、隧道、proxy、**原生 Session 镜像**、工具、Settings |
-| [`dsh-waypoint-agent`](packages/remote-agent) | 远端 DSH 插件：workspace、session、prompt、SSE |
-| [`@dsh-waypoint/installer`](packages/installer) | 插件使用的 bootstrap 库/CLI |
+| [`@dsh-waypoint/protocol`](packages/protocol) | 线上类型、surface 元数据、cursor、SSE、类型化客户端 |
+| [`dsh-waypoint`](packages/local-plugin) | 部署、隧道、代理、**原生会话镜像**、工具、设置页 |
+| [`dsh-waypoint-agent`](packages/remote-agent) | 远端主机插件：工作区、会话、提示、SSE |
+| [`@dsh-waypoint/installer`](packages/installer) | 插件调用的 bootstrap 库/CLI |
 
 ## License
 
-MIT。见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](LICENSE)。
 
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
