@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "pnpm -r --workspace-concurrency=1 build",
-    "pretypecheck": "node scripts/check/check-workspace-libs.mjs && node scripts/check/check-test-projects.mjs && pnpm typecheck:scripts",
+    "pretypecheck": "node scripts/check/check-workspace-libs.mjs && node scripts/check/check-test-projects.mjs && node scripts/check/check-docs-links.mjs && pnpm typecheck:scripts",
     "typecheck": "pnpm -r --workspace-concurrency=1 typecheck",
     "typecheck:scripts": "tsc -p scripts/tsconfig.json",
     "test": "pnpm test:scripts && pnpm -r --workspace-concurrency=1 test",

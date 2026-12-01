@@ -269,6 +269,9 @@ pnpm verify
 ## 文档
 
 - [远端工作区原理](docs/architecture.md)——机制地图，以及连接、工作区、会话镜像、文件与终端、端口、模型路径各页的入口
+- [连接远端主机](docs/connection.md)——发现、bootstrap 边界、隧道、连接维护，以及重启与重装的区别
+- [镜像会话](docs/session-mirror.md)——seed、门面 Agent、提示、上行事件流、审批、提问、归档、压缩、重命名，以及由远端作答的 `/` 菜单
+- [文件与终端](docs/files-and-terminals.md)——文件列表、搜索、Git、`@` 菜单与 PTY 如何到达远端主机
 - [Wire protocol](docs/protocol.md)
 - [镜像路径的主机归属](docs/mirror-host-resolution.md)——为什么远端路径不指向某台主机、为什么歧义被拒绝而不是猜测，以及 `spawn git ENOENT` 到底是什么
 - [设计记录](docs/specs)——只保留两篇「别处没有记录其取舍」的设计文档：[镜像会话的远端命令与技能目录](docs/specs/2026-11-26-remote-catalog-bridge.md)（1.1.4）与 [`@` 文件引用](docs/specs/2026-11-27-remote-file-references.md)（1.2.0）。这两页是中文；代码、注释与其余文档一律英文

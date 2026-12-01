@@ -1,0 +1,318 @@
+/**
+ * Fail when a relative link, an in-page anchor, or a README entry has rotted.
+ *
+ * The documentation is fourteen files plus two design records, and the split deliberately replaced
+ * section numbers with cross-page links (`session-mirror.md#8-archive-one-decision-two-logs`).
+ * Nothing type-checks a heading, so renaming one broke every link that named it and the first
+ * reader to find out was a person following it. `CHANGELOG` and the specs are history and are
+ * scanned too — a link inside an old entry still has to land somewhere.
+ *
+ * Two invariants ride along, because both are stated as facts elsewhere:
+ *
+ * - every file under `docs/` is linked from **both** READMEs (`AGENTS.md`: "`README.md` lists
+ *   every document"), which is what keeps a new page from shipping unfindable;
+ * - an anchor resolves against the target's own headings using GitHub's slug rules, so the check
+ *   agrees with what a reader's browser does rather than with a looser guess.
+ */
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+import { repoRoot } from '../lib/paths.mjs'
+
+/** Root documents scanned for links. `AGENTS.md` is here even though no README links to it. */
+const ROOT_DOCUMENTS = [
+  'README.md',
+  'README.zh.md',
+  'AGENTS.md',
+  'CONTRIBUTING.md',
+  'SECURITY.md',
+  'RELEASING.md',
+  'THIRD_PARTY_NOTICES.md',
+  'CHANGELOG.md',
+]
+
+/** The two files that must name every document under `docs/`. */
+const INDEX_DOCUMENTS = ['README.md', 'README.zh.md']
+
+/** A line that opens or closes a fenced block. */
+const FENCE = /^\s*(?:```|~~~)/u
+
+/** An inline markdown link or image, with an optional title. */
+const INLINE_LINK = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu
+
+/** A target that names no file in this repository, except an in-page anchor. */
+const EXTERNAL = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/iu
+
+/**
+ * One reference that does not resolve.
+ *
+ * @typedef {object} DocsLinkProblem
+ * @property {string} file File the reference sits in, relative to the root.
+ * @property {number} line Line number, 1-based.
+ * @property {string} target The reference as written.
+ * @property {string} reason What a reader would meet instead.
+ */
+
+/**
+ * GitHub's heading slug.
+ *
+ * Lowercase, backticks removed, anything that is not a letter, digit, space, `_` or `-` dropped,
+ * then each remaining space turned into a hyphen. Letters rather than ASCII (`\p{L}`) on purpose:
+ * the design records and the Chinese README have Chinese headings, and GitHub keeps them. One space
+ * becomes one hyphen, not a run collapsed into one: removing punctuation between two words leaves
+ * two spaces, and GitHub's slugger leaves `--` in exactly that case.
+ *
+ * @param {string} heading Heading text without the leading `#`s.
+ * @returns {string} The anchor a browser would navigate to.
+ */
+export function slugOf(heading) {
+  return heading
+    .toLowerCase()
+    .replace(/`/gu, '')
+    .replace(/[^\p{L}\p{N} _-]/gu, '')
+    .trim()
+    .replace(/ /gu, '-')
+}
+
+/**
+ * A path as the repository spells it in links: forward slashes on every platform.
+ *
+ * @param {string} path Absolute or relative path.
+ * @returns {string} The same path with `/` separators.
+ */
+function posix(path) {
+  return path.split(sep).join('/')
+}
+
+/**
+ * Every anchor one markdown file defines.
+ *
+ * Fenced blocks are skipped: a `# comment` in a shell example is not a heading, and accepting it
+ * would let a link to a nonexistent section pass. Repeated headings get GitHub's `-1`, `-2` suffix.
+ *
+ * @param {string} markdown File contents.
+ * @returns {Set<string>} Anchors, without the leading `#`.
+ */
+export function anchorsOf(markdown) {
+  /** @type {Set<string>} */
+  const anchors = new Set()
+  /** @type {Map<string, number>} */
+  const occurrences = new Map()
+  for (const line of blankFences(markdown).split('\n')) {
+    const match = /^#{1,6} +(.*)$/u.exec(line)
+    if (match === null) continue
+    // A closing sequence (`## Title ##`) is not part of the text.
+    const text = (match[1] ?? '').replace(/ +#+ *$/u, '')
+    const base = slugOf(text)
+    const seen = occurrences.get(base) ?? 0
+    occurrences.set(base, seen + 1)
+    anchors.add(seen === 0 ? base : `${base}-${seen}`)
+  }
+  return anchors
+}
+
+/**
+ * Replace every fenced block with spaces, keeping newlines.
+ *
+ * Links and headings inside a fence are examples, not references, so they must not count — and
+ * blanking rather than deleting keeps every line number in the result equal to the file's.
+ *
+ * @param {string} markdown File contents.
+ * @returns {string} The same text with fenced regions blanked.
+ */
+export function blankFences(markdown) {
+  const lines = markdown.split(/\r?\n/u)
+  let fenced = false
+  const blanked = lines.map(line => {
+    if (FENCE.test(line)) {
+      fenced = !fenced
+      return ' '.repeat(line.length)
+    }
+    return fenced ? ' '.repeat(line.length) : line
+  })
+  return blanked.join('\n')
+}
+
+/**
+ * Every link a markdown file carries, with the line it starts on.
+ *
+ * Matching runs over the whole (fence-blanked) text rather than line by line, because markdown
+ * allows the text of a link to wrap: a README list entry whose label ends one line and whose
+ * target starts the next is one link, and a per-line scan silently dropped it.
+ *
+ * @param {string} markdown File contents.
+ * @returns {{ target: string, line: number }[]} Targets exactly as written.
+ */
+export function relativeLinksOf(markdown) {
+  /** @type {{ target: string, line: number }[]} */
+  const links = []
+  const text = blankFences(markdown)
+  for (const match of text.matchAll(INLINE_LINK)) {
+    const target = match[1]
+    if (target === undefined) continue
+    const before = text.slice(0, match.index ?? 0)
+    const line = before.split('\n').length
+    links.push({ target, line })
+  }
+  return links
+}
+
+/**
+ * Every `*.md` under one directory, recursively.
+ *
+ * @param {string} directory Directory to scan.
+ * @returns {string[]} Absolute paths.
+ */
+export function markdownUnder(directory) {
+  /** @type {string[]} */
+  const found = []
+  /** @type {string[]} */
+  const stack = [directory]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (current === undefined || !existsSync(current)) continue
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) stack.push(full)
+      else if (entry.name.endsWith('.md')) found.push(full)
+    }
+  }
+  return found
+}
+
+/**
+ * Every markdown file the documentation pass owns.
+ *
+ * @param {string} root Repository root.
+ * @returns {string[]} Absolute paths, sorted for stable output.
+ */
+export function documentFiles(root) {
+  /** @type {string[]} */
+  const files = []
+  for (const name of ROOT_DOCUMENTS) {
+    const file = join(root, name)
+    if (existsSync(file)) files.push(file)
+  }
+  files.push(...markdownUnder(join(root, 'docs')))
+  const packages = join(root, 'packages')
+  if (existsSync(packages)) {
+    for (const entry of readdirSync(packages, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const readme = join(packages, entry.name, 'README.md')
+      if (existsSync(readme)) files.push(readme)
+    }
+  }
+  return files.sort()
+}
+
+/**
+ * Resolve one reference against the file that wrote it.
+ *
+ * @param {string} file Absolute path of the document holding the reference.
+ * @param {string} target The reference as written.
+ * @returns {{ resolved: string, anchor: string }} The target path and the anchor, if any.
+ */
+function resolveReference(file, target) {
+  const [rawPath = '', anchor = ''] = target.split('#')
+  return { resolved: rawPath === '' ? resolve(file) : resolve(dirname(file), rawPath), anchor }
+}
+
+/**
+ * Check every document, and the two invariants that ride along.
+ *
+ * @param {{ root?: string }} [options] Repository root; defaults to this checkout.
+ * @returns {{ files: number, references: number, problems: DocsLinkProblem[] }} The result.
+ */
+export function checkDocumentation(options = {}) {
+  const root = options.root ?? repoRoot
+  const files = documentFiles(root)
+  /** @type {Map<string, Set<string>>} */
+  const anchors = new Map()
+  for (const file of files) anchors.set(resolve(file), anchorsOf(readFileSync(file, 'utf8')))
+  /** @type {DocsLinkProblem[]} */
+  const problems = []
+  let references = 0
+
+  /**
+   * Record one problem.
+   *
+   * @param {string} file Absolute path of the document.
+   * @param {number} line Line number.
+   * @param {string} target The reference as written.
+   * @param {string} reason What a reader would meet.
+   * @returns {void}
+   */
+  const report = (file, line, target, reason) => {
+    problems.push({ file: posix(relative(root, file)), line, target, reason })
+  }
+
+  for (const file of files) {
+    for (const { target, line } of relativeLinksOf(readFileSync(file, 'utf8'))) {
+      if (EXTERNAL.test(target)) continue
+      const { resolved, anchor } = resolveReference(file, target)
+      if (!existsSync(resolved)) {
+        report(file, line, target, 'no such file or directory')
+        continue
+      }
+      references += 1
+      if (anchor === '') continue
+      if (!resolved.endsWith('.md')) {
+        report(file, line, target, 'an anchor on a non-markdown target cannot be checked')
+        continue
+      }
+      const known = anchors.get(resolved)
+      if (known === undefined) continue
+      if (!known.has(anchor)) report(file, line, target, 'no heading in that file has this anchor')
+    }
+  }
+
+  // `AGENTS.md` states that the README lists every document; this is what proves it, in both
+  // languages, because the Chinese page carries the same list.
+  const docs = markdownUnder(join(root, 'docs')).map(file => resolve(file))
+  for (const name of INDEX_DOCUMENTS) {
+    const file = join(root, name)
+    if (!existsSync(file)) {
+      problems.push({ file: name, line: 1, target: name, reason: 'the index page is missing' })
+      continue
+    }
+    /** @type {Set<string>} */
+    const linked = new Set()
+    for (const { target } of relativeLinksOf(readFileSync(file, 'utf8'))) {
+      if (EXTERNAL.test(target) || target.startsWith('#')) continue
+      linked.add(resolveReference(file, target).resolved)
+    }
+    for (const document of docs) {
+      if (linked.has(document)) continue
+      problems.push({
+        file: name,
+        line: 1,
+        target: posix(relative(root, document)),
+        reason: 'this page does not link to it',
+      })
+    }
+  }
+
+  return { files: files.length, references, problems }
+}
+
+/**
+ * Render one problem the way a reader can act on it.
+ *
+ * @param {DocsLinkProblem} problem The problem.
+ * @returns {string} One line.
+ */
+export function describeProblem(problem) {
+  return `${problem.file}:${String(problem.line)} → ${problem.target} (${problem.reason})`
+}
+
+if (process.argv[1] !== undefined && process.argv[1].endsWith('check-docs-links.mjs')) {
+  const { files, references, problems } = checkDocumentation()
+  if (problems.length > 0) {
+    console.error(`Documentation has ${String(problems.length)} broken reference(s):`)
+    for (const problem of problems) console.error(`  ${describeProblem(problem)}`)
+    process.exitCode = 1
+  } else {
+    process.stdout.write(
+      `docs links: ${String(files)} documents, ${String(references)} links and anchors resolve\n`,
+    )
+  }
+}

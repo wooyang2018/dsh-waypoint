@@ -99,7 +99,7 @@ decide it; [§4](session-mirror.md#4-downward-prompts-model-cancel) states the r
 
 **A draft mirror's `@` menu is still local, and that is not an oversight.** The `/` menu beside it can
 answer for a draft because a command registry only needs a *scope* — the remote leases the preset's
-composition and creates nothing ([session-mirror.md](session-mirror.md#11-the-menu-commands-and-skills-come-from-the-remote-composition)).
+composition and creates nothing ([session-mirror.md](session-mirror.md#11-the--menu-commands-and-skills-come-from-the-remote-composition)).
 A file-reference provider is not like that: it dereferences a real Agent (a working directory, a project
 root) instead of a scope key, so the route is addressed by Session id and a draft has none. Rather than
 invent an Agent on the remote host for a Session that does not exist, a draft keeps this machine's

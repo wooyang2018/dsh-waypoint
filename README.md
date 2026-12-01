@@ -431,6 +431,12 @@ for moving the host registry and cleaning up the old `dsh-remote-agent.service` 
 - [How a remote workspace works](docs/architecture.md) — the map of the mechanism, and the entry
   point to the pages on connection, workspaces, the session mirror, files/terminals, ports and model
   paths
+- [Connecting to a remote host](docs/connection.md) — discovery, the bootstrap boundary, the tunnel,
+  keep-up, and restart versus reinstall
+- [The mirrored Session](docs/session-mirror.md) — seeding, the façade Agent, prompts, the upward event
+  flow, approvals, questions, archive, compaction, rename, and the host-answered `/` menu
+- [Files and terminals](docs/files-and-terminals.md) — how file listing, search, Git, the `@` menu and
+  the PTY reach the remote machine
 - [Wire protocol](docs/protocol.md)
 - [Host routing for mirrored paths](docs/mirror-host-resolution.md) — why a remote path does not name
   a host, how ambiguity is refused instead of guessed, and what `spawn git ENOENT` actually means

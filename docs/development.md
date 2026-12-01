@@ -118,6 +118,7 @@ and no check enforces the rule.
 |---|---|
 | `check-workspace-libs.mjs` | Fails when a package's built `lib/` is missing or older than its `src` |
 | `check-test-projects.mjs` | Fails when a `*.test.ts` sits outside `test/node/` and `test/client/`, when no test file exists, or when a project's `include` stops naming its world |
+| `check-docs-links.mjs` | Fails when a relative link or an `#anchor` in the documentation does not resolve, or when either README stops naming a page under `docs/` |
 | `protocol-surface.mjs` | Recomputes the export inventory `docs/protocol.md` publishes (`protocol-surface.test.mjs` is the alarm) |
 
 `release/` — artifacts:

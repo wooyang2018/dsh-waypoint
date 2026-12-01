@@ -229,6 +229,9 @@ formality.
 
 `README.md` lists every document. Only `README.md` has a Chinese pair; edit both in the same commit.
 The English page is canonical: when they disagree, English is right and the translation follows.
+`scripts/check/check-docs-links.mjs` runs from `pretypecheck` and fails when a relative link or an
+`#anchor` does not resolve, or when either README stops naming a page under `docs/` — so a new page is
+unfindable only until the next `pnpm typecheck`.
 
 The documents an agent reaches for while working in this repository:
 
