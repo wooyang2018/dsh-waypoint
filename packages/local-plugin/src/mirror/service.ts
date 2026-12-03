@@ -73,6 +73,8 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   attachmentSignature,
   canonicalPath,
   declaresTimedQuestions,
+  deliveredQueuedInput,
+  type QueuedInputEvent,
   isCompactionCheckpoint,
   isLocalAbsolutePath,
   isMirrorNoise,
@@ -657,21 +659,40 @@ interface PendingBlankSession {
   abandoned?: boolean
 }
 
+/** The two queues of one Session's pending input. */
+interface MirrorQueues {
+  readonly 'next-turn': readonly unknown[]
+  readonly 'next-step': readonly unknown[]
+}
+
+/** One queue a splice can address. */
+type MirrorQueueTarget = 'next-turn' | 'next-step'
+
 /**
  * The queue surface one mirrored Agent exposes to the Host.
  *
- * The kebab-case and camelCase spellings are the same two arrays:
- * `createMirrorInbox` assigns `'next-turn'` and `nextTurn` to one array and
- * `'next-step'` and `nextStep` to the other. `locateQueuedItem` and
+ * The kebab-case and camelCase spellings are the same two lists:
+ * `createMirrorInbox` answers `'next-turn'` and `nextTurn` with one list and
+ * `'next-step'` and `nextStep` with the other. `locateQueuedItem` and
  * `remove`/`replace` read the camelCase names; `splice` addresses a list by the
  * kebab-case target DSH's queue API passes in. Reading either spelling shows
  * writes made through the other, so neither is a stale copy.
+ *
+ * The lists come from the Session's own `inbox` projection — the fold over the
+ * persisted `agent/inbox/spliced` events, which is also what the client's queue
+ * dock renders. A composition with no projection service (the test doubles)
+ * falls back to arrays this inbox owns, exactly as it worked before
+ * (`createMirrorInbox`). A private array used to be the only queue, and that
+ * made the two disagree the moment the process changed: a row queued before a
+ * restart stayed on screen while this side had forgotten it, so nothing could
+ * edit, remove or send it. Reading the projection removes that second owner
+ * wherever the Host provides one.
  */
 interface MirrorInbox {
-  readonly 'next-turn': unknown[]
-  readonly 'next-step': unknown[]
-  readonly nextTurn: unknown[]
-  readonly nextStep: unknown[]
+  readonly 'next-turn': readonly unknown[]
+  readonly 'next-step': readonly unknown[]
+  readonly nextTurn: readonly unknown[]
+  readonly nextStep: readonly unknown[]
   readonly hasPending: boolean
   remove(id: unknown): boolean
   replace(id: unknown, message: unknown): boolean
@@ -728,6 +749,25 @@ function queueMutationError(code: string, message: string, details: Record<strin
 }
 
 /**
+ * The refusal for a queue change the Session log would not accept.
+ *
+ * The queue is durable only through the splice events, so a mutation whose event
+ * was refused has not happened. Answering success anyway would leave the dock
+ * showing a row the mirror no longer tracks, which is the failure this seam
+ * exists to prevent; a LocalError-shaped refusal lets the client say so.
+ *
+ * @param itemId - the queued item the caller named.
+ * @returns the error to throw.
+ */
+function queueRecordError(itemId: unknown): Error {
+  return queueMutationError(
+    'gateway/internal',
+    `queued item ${String(itemId)} could not be updated because the Session log refused the change`,
+    {},
+  )
+}
+
+/**
  * Move one mirror's queued messages onto another Agent's queue.
  *
  * A draft mirror and its materialized counterpart are different Agent objects with
@@ -748,18 +788,37 @@ function migrateMirrorInbox(from: MirrorInbox, to: MirrorInbox): void {
   if (nextStep.length > 0) to.splice('next-step', to.nextStep.length, 0, nextStep)
 }
 
-function createMirrorInbox(session: Session): MirrorInbox {
-  const nextTurn: unknown[] = []
-  const nextStep: unknown[] = []
-  const locate = (id: unknown): { target: 'next-turn' | 'next-step'; index: number } | undefined => {
+/**
+ * Build the queue surface for one mirrored Session.
+ *
+ * @param session - local Session the splices are recorded in.
+ * @param readQueues - the Session's `inbox` projection, or undefined when this
+ *   composition has none (test doubles). The arrays handed back are then the
+ *   inbox's own, exactly as before the projection became the owner.
+ */
+function createMirrorInbox(session: Session, readQueues: () => MirrorQueues | undefined): MirrorInbox {
+  const own: { 'next-turn': unknown[]; 'next-step': unknown[] } = { 'next-turn': [], 'next-step': [] }
+  const queues = (): MirrorQueues => readQueues() ?? own
+  /** Whether no projection answers for this Session, so this inbox owns the arrays. */
+  const local = (): boolean => readQueues() === undefined
+  const list = (target: MirrorQueueTarget): readonly unknown[] => queues()[target]
+  const locate = (id: unknown): { target: MirrorQueueTarget; index: number } | undefined => {
     for (const target of ['next-turn', 'next-step'] as const) {
-      const list = target === 'next-turn' ? nextTurn : nextStep
-      const index = list.findIndex(message => messageIdentity(message) === id)
+      const index = list(target).findIndex(message => messageIdentity(message) === id)
       if (index >= 0) return { target, index }
     }
     return undefined
   }
-  const append = (target: 'next-turn' | 'next-step', start: number, inserted: unknown[], removedCount = 0): void => {
+  /**
+   * Record one splice in the Session log.
+   *
+   * The log is the queue when a projection answers: a removal this call cannot
+   * persist must not be reported as done, or the dock would keep a row the
+   * mirror no longer holds — the "bad queued message" this owner exists to
+   * prevent.
+   * @returns whether the event was accepted.
+   */
+  const record = (target: MirrorQueueTarget, start: number, inserted: unknown[], removedCount = 0): boolean => {
     try {
       ;(session as unknown as { append(type: string, data: unknown): unknown }).append('agent/inbox/spliced', {
         target,
@@ -767,48 +826,50 @@ function createMirrorInbox(session: Session): MirrorInbox {
         ...removedCount === 0 ? {} : { removedCount },
         inserted,
       })
+      return true
     } catch {
-      // The local Session may be disposing; the in-memory queue remains usable.
+      // The local Session may be disposing; leave the projection untouched.
+      return false
     }
   }
   const inbox: MirrorInbox = {
-    'next-turn': nextTurn,
-    'next-step': nextStep,
-    nextTurn,
-    nextStep,
-    get hasPending() { return nextTurn.length > 0 || nextStep.length > 0 },
+    get 'next-turn'() { return list('next-turn') },
+    get 'next-step'() { return list('next-step') },
+    get nextTurn() { return list('next-turn') },
+    get nextStep() { return list('next-step') },
+    get hasPending() {
+      const current = queues()
+      return current['next-turn'].length > 0 || current['next-step'].length > 0
+    },
     remove(id) {
       const found = locate(id)
       if (found === undefined) return false
-      const list = found.target === 'next-turn' ? nextTurn : nextStep
-      list.splice(found.index, 1)
-      append(found.target, found.index, [], 1)
+      if (!record(found.target, found.index, [], 1)) return false
+      if (local()) own[found.target].splice(found.index, 1)
       return true
     },
     replace(id, message) {
       const found = locate(id)
       if (found === undefined) return false
-      const list = found.target === 'next-turn' ? nextTurn : nextStep
-      list.splice(found.index, 1, message)
-      append(found.target, found.index, [message], 1)
+      if (!record(found.target, found.index, [message], 1)) return false
+      if (local()) own[found.target].splice(found.index, 1, message)
       return true
     },
     splice(target, start, deleteCount, inserted) {
-      const list = target === 'next-turn' ? nextTurn : nextStep
-      const removed = list.splice(start, deleteCount, ...inserted)
-      append(target === 'next-turn' ? 'next-turn' : 'next-step', start, inserted, removed.length)
+      const name: MirrorQueueTarget = target === 'next-turn' ? 'next-turn' : 'next-step'
+      const removed = [...list(name).slice(start, start + deleteCount)]
+      if (!record(name, start, inserted, removed.length)) return []
+      if (local()) own[name].splice(start, deleteCount, ...inserted)
       return removed
     },
     clear() {
-      if (nextStep.length > 0) {
-        const count = nextStep.length
-        nextStep.length = 0
-        append('next-step', 0, [], count)
-      }
-      if (nextTurn.length > 0) {
-        const count = nextTurn.length
-        nextTurn.length = 0
-        append('next-turn', 0, [], count)
+      // next-step first, so a cancellation that empties both leaves the same
+      // order in the log as the order this method clears them.
+      for (const target of ['next-step', 'next-turn'] as const) {
+        const count = list(target).length
+        if (count === 0) continue
+        if (!record(target, 0, [], count)) continue
+        if (local()) own[target].length = 0
       }
     },
   }
@@ -834,7 +895,7 @@ class RemoteMirrorAgent implements MirrorAgent {
     this.scope = createScope(ctx, this)
     this.ctx = this.scope.ctx
     this.options = options
-    this.inbox = createMirrorInbox(runtime.session)
+    this.inbox = createMirrorInbox(runtime.session, () => mirror.queuedInput(runtime.session))
   }
 
   /**
@@ -962,7 +1023,7 @@ class LazyRemoteMirrorAgent implements MirrorAgent {
     this.options = options
     this.scope = createScope(ctx, this)
     this.ctx = this.scope.ctx
-    this.inbox = createMirrorInbox(pending.session)
+    this.inbox = createMirrorInbox(pending.session, () => mirror.queuedInput(pending.session))
     this.#delegate = pending.delegate
   }
 
@@ -2750,6 +2811,41 @@ export class RemoteMirrorService {
   }
 
   /**
+   * The pending input one local Session holds, as its own log describes it.
+   *
+   * Read through `sessionProjections` — the `inbox` projection the queue dock
+   * renders — rather than from this process's arrays. The projection is folded
+   * from the persisted `agent/inbox/spliced` events, so it is the only answer
+   * that is still right after a restart, a host reconnect or a workspace
+   * re-sync; an array would start empty and leave the row on screen with nothing
+   * behind it.
+   *
+   * `undefined` means this composition has no projection service (the test
+   * doubles), and the inbox falls back to its own arrays.
+   *
+   * @param session - local Session whose queue is wanted.
+   * @returns the two queues, or undefined when no projection answers for it.
+   */
+  queuedInput(session: Session): MirrorQueues | undefined {
+    const projections = this.#ctx.get('sessionProjections') as unknown as {
+      stateOf?: (session: Session, key: string) => unknown
+    } | undefined
+    // The projection's state is the two lists themselves in the pinned release.
+    // A later release that nests them beside other bookkeeping must change this
+    // line; the release-adaptation checklist is where that belongs, not a second
+    // shape guessed at here.
+    const state = projections?.stateOf?.(session, 'inbox') as
+      | { 'next-turn'?: unknown; 'next-step'?: unknown }
+      | undefined
+    const nextTurn = state?.['next-turn']
+    const nextStep = state?.['next-step']
+    // A host that answers with a different shape is not a queue this inbox can
+    // act on; the inbox keeps its own arrays rather than editing the wrong list.
+    if (!Array.isArray(nextTurn) || !Array.isArray(nextStep)) return undefined
+    return { 'next-turn': nextTurn, 'next-step': nextStep }
+  }
+
+  /**
    * Resolve the runtime that owns one local Session, for the queue seam.
    *
    * The gateway's `sessionController.updateQueue` addresses a Session by id, and
@@ -2780,13 +2876,16 @@ export class RemoteMirrorService {
    * the whole reason the mutation is answered here (§4 of the queue spec rejects
    * forwarding it, because the remote has no such item to find).
    *
-   * The body is **synchronous**: it only touches the inbox arrays. That is
-   * load-bearing, not incidental. `#appendEvent`'s `turn/end` flush reads
-   * `hasPending` / `nextTurn[0]` / `remove` with no `await` between them, and
-   * both run on the same turn queue, so a mutation either lands before the flush
-   * reads (and the flush sends the new content, or nothing) or after it (and
-   * answers `session/queue-item-not-found`). There is no interleaving in which a
-   * deleted message is still sent.
+   * The body is **synchronous**: it records the change as one `agent/inbox/spliced`
+   * event and answers before the next turn starts. That is load-bearing, not
+   * incidental. `#appendEvent`'s `turn/end` flush reads `hasPending` /
+   * `nextTurn[0]` / `remove` with no `await` between them, and both run on the
+   * same turn queue, so a mutation either lands before the flush reads it (and
+   * the flush sends the new content, or nothing) or after it (and answers
+   * `session/queue-item-not-found`). There is no interleaving in which a deleted
+   * message is still sent. A splice the log refuses is refused to the client
+   * instead of answered as applied: the projection is the queue, so an
+   * unrecorded change has not happened.
    *
    * @param runtime mirror owning the queued item.
    * @param request the Session, item and requested mutation.
@@ -2843,21 +2942,22 @@ export class RemoteMirrorService {
           itemId: request.itemId,
         })
       }
-      inbox.remove(request.itemId)
+      if (!inbox.remove(request.itemId)) throw queueRecordError(request.itemId)
       // The façade's own steer path, so there is one delivery route rather than
       // two: `RemoteMirrorAgent.steer` reaches `#sendPrompt(…, 'steer')` here too.
       this.prompt(runtime, located.message, 'steer')
       return { accepted: true }
     }
     if (action.kind === 'edit') {
-      inbox.replace(request.itemId, {
+      const edited = inbox.replace(request.itemId, {
         ...typeof located.message === 'object' && located.message !== null ? located.message : {},
         content: [...action.content],
       })
+      if (!edited) throw queueRecordError(request.itemId)
       return { accepted: true }
     }
     // The kind guard at the top leaves exactly `remove` here.
-    inbox.remove(request.itemId)
+    if (!inbox.remove(request.itemId)) throw queueRecordError(request.itemId)
     // The native command retires the receipts this occurrence bound, and only
     // here: a removed message never becomes `user/message`, so the observer that
     // would otherwise retire them never runs, and every image or file the
@@ -5718,6 +5818,14 @@ export class RemoteMirrorService {
     this.#registrations.set(record.localSessionId, async () => { detach(); await agent.scope.dispose() })
     this.#flushPendingApprovals(record)
     this.#flushPendingQuestions(record)
+    // A draft's queue is migrated just above and is already in step with the
+    // turn that is about to start, so only a mount of an existing mirror reads
+    // the log: it clears rows the log says were delivered, then hands the oldest
+    // genuinely pending prompt to the remote.
+    if (migrateFrom === undefined) {
+      this.#reconcileQueuedInput(runtime)
+      this.#drainInbox(runtime)
+    }
     const localMode = this.#localSandboxMode(session)
     const remoteMode = latestRemoteSandboxMode(snapshot.events)
     if (localMode !== undefined && remoteMode !== undefined && localMode !== remoteMode) {
@@ -5817,6 +5925,11 @@ export class RemoteMirrorService {
         // never started by the remote left `running` true forever, so the mirror
         // polled forever and queued every later prompt in its inbox.
         if (runtime.running) this.#setRunning(runtime, false)
+        // A queue restored from the log, or one left behind by the turn just
+        // closed, has no `turn/end` of its own to wait for. Handing it over here
+        // is what keeps "restored" from meaning "stuck until someone else's
+        // next turn ends".
+        this.#drainInbox(runtime)
         if (!runtime.running) {
           runtime.stopped = true
           runtime.stream?.abort()
@@ -6249,13 +6362,76 @@ export class RemoteMirrorService {
         : undefined
       if (reason === 'aborted') {
         runtime.agent.inbox.clear()
-      } else if (runtime.agent.inbox.hasPending) {
-        const next = runtime.agent.inbox.nextTurn[0]
-        if (next !== undefined) {
-          runtime.agent.inbox.remove(messageIdentity(next))
-          this.prompt(runtime, next, 'queue')
-        }
+      } else {
+        this.#drainInbox(runtime)
       }
+    }
+  }
+
+  /**
+   * Hand the oldest queued prompt to the remote when no turn is running.
+   *
+   * A queue item is delivered by exactly one of two events: a `turn/end` that
+   * ends the turn it was queued during, or this method, which covers every other
+   * way the mirror becomes idle — a mount that restored the queue from the log, a
+   * remote that went cold mid-turn (an abandoned-turn close), and an idle remote
+   * whose queued row was written by an earlier process. Before this existed the
+   * second and third cases left the item queued forever: the dock showed it, and
+   * nothing was ever going to read it.
+   *
+   * One item per call, like the native inbox: each queued prompt becomes its own
+   * turn, and the next one waits for the turn this one starts.
+   *
+   * The removal splice is recorded *before* the send and its verdict is honoured:
+   * a send the log could not mark as delivered would leave a row that a later
+   * mount sends a second time.
+   *
+   * @param runtime - mirror whose queue is read.
+   */
+  #drainInbox(runtime: MirrorRuntime): void {
+    if (this.#disposed || runtime.running) return
+    // A remote the host archived cannot accept the prompt, so consuming the row
+    // would only destroy it; leave it queued, where it stays editable.
+    if (runtime.record.remoteArchived === true) return
+    const inbox = runtime.agent.inbox
+    if (!inbox.hasPending) return
+    const next = inbox.nextTurn[0]
+    if (next === undefined) return
+    if (!inbox.remove(messageIdentity(next))) {
+      this.#ctx.logger.warn(
+        'dsh-waypoint: could not record the removal of a queued message for %s; leaving it queued',
+        runtime.record.remoteSessionId,
+      )
+      return
+    }
+    this.prompt(runtime, next, 'queue')
+  }
+
+  /**
+   * Drop restored queue rows whose prompt the Session's own log already delivered.
+   *
+   * Only a mount needs this, and only for a queue written by an earlier process:
+   * the row it produced was left behind when the delivery was recorded without
+   * the removal that should have cleared it. Sending it again would duplicate a
+   * turn the user already ran; leaving it would keep a row no mutation can
+   * resolve, because the live queue never held it. `deliveredQueuedInput` decides
+   * from the log, and the removal splice makes the dock agree.
+   *
+   * @param runtime - mirror being mounted.
+   */
+  #reconcileQueuedInput(runtime: MirrorRuntime): void {
+    const inbox = runtime.agent.inbox
+    if (!inbox.hasPending) return
+    const delivered = deliveredQueuedInput(
+      runtime.session.snapshotEvents() as unknown as readonly QueuedInputEvent[],
+    )
+    for (const id of delivered) {
+      if (!inbox.remove(id)) continue
+      this.#ctx.logger.info(
+        'dsh-waypoint: dropped the queued message %s of %s; its prompt is already in the log',
+        id,
+        runtime.record.remoteSessionId,
+      )
     }
   }
 

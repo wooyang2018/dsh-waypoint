@@ -22,6 +22,22 @@
   means. And a Host with no attached Client cannot settle a forwarded waterfall at all, so the bridge
   now asks the Gateway first and hands the question back instead of parking it on a wait nothing can end.
 
+- **A queued message now outlives the process that queued it.** The mirror's pending input lived only in
+  an array inside the running plugin, while the composer's dock renders the Session's own `inbox`
+  projection — the fold over the persisted `agent/inbox/spliced` events. After a restart, a host
+  reconnect or a workspace re-sync the two disagreed: the row stayed on screen, `updateQueue` answered
+  `session/queue-item-not-found` for the only item the user could see, and the `turn/end` flush read an
+  empty queue, so the message was never sent. The inbox now reads that projection, so the row the dock
+  renders is the row the mirror edits and sends.
+
+  Two cases around a restored row come with it. An item left behind by a turn the remote abandoned, or by
+  a remote that went cold, has no `turn/end` left to wait for; the mirror drains the queue when it mounts
+  and when a cold poll catches up, instead of leaving the row queued forever. And a restored row whose
+  prompt is already in the transcript — delivered before the removal splice was recorded — is dropped
+  rather than delivered a second time; the delivery is recognised by the queued message's own id, or by
+  its text and attachment signature when the remote's echo won the race. A splice the log refuses is now
+  reported as a failed mutation, not applied locally as a row with nothing behind it.
+
 - **Applying a model source restarts the remote DSH instead of reinstalling it.** Switching between
   **Local proxy** and **Remote direct** — and the per-connect reconcile that re-applies a host's
   environment — used the install path, which re-ran `npm install` and `dsh plugin add` for a host whose

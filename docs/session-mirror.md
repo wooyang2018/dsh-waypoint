@@ -102,6 +102,7 @@ implements only the methods the UI actually calls (`RemoteMirrorAgent` in `servi
 | `send/followup` | Sends immediately when idle; while running it queues into the local inbox and flushes on `turn/end` |
 | `steer` | Sends immediately with `mode: 'steer'` |
 | `sessionController.updateQueue` | Edits, removes or steers an item still waiting in this façade's inbox (`applyMirrorQueueMutation`); the `turn/end` flush re-reads that inbox, so the remote receives whatever the user left queued |
+| `inbox` | **The queue is the Session's own `agent/inbox/spliced` events**, read through the Host's `inbox` projection (`RemoteMirrorService.queuedInput`) — the same fold the composer's dock renders. A mount restores it from the log and delivers what is still pending; a row the log already delivered is dropped instead of sent again |
 | `model.current()` | Returns `undefined` on purpose: this Session runs on the remote Host, so the façade has no local route to report (see [Why a mirror's Agent reports no model](#why-a-mirrors-agent-reports-no-model)) |
 | `model.select()` | Appends the local `model/selection` event; the event bridge forwards the choice remotely |
 
@@ -455,8 +456,21 @@ length so nothing appended in the window between snapshot and subscription is lo
 
 `#appendEvent` maintains three things (`#appendEvent` in `service.ts`): the local seq mapping table, the
 running flag driven by `turn/start`/`turn/end`, and when the next queued prompt in the inbox is
-released. A remote turn that ends as `aborted` clears the inbox; otherwise the next queued input is sent
-after `turn/end`.
+released. A remote turn that ends as `aborted` clears the inbox; otherwise `#drainInbox` sends the next
+queued input.
+
+The drain is not the only caller. A queue item can outlive the process that created it, and the turn it
+was queued during may be one the remote abandoned, one that went cold, or one that finished while this
+side was closed — cases with no `turn/end` left to wait for. A mount reconciles the restored queue first
+(dropping rows the log says were already delivered) and drains it, and a cold, fully-caught-up poll
+drains it before it stops following. Without that second caller the row stayed exactly as the user saw
+it: queued, deletable only through a refusal, and never sent.
+
+The queue itself is read from the Session's `inbox` projection, never from an array owned by this
+process. That is what makes the dock and the flush agree across a restart: the projection is folded from
+the persisted splice events, so it is the only copy that outlives the process. A mutation whose splice the
+log refuses is refused to the client rather than reported as applied, because the row would otherwise
+stay on screen with nothing behind it.
 
 ### A hole in the log is written down, not skipped
 
