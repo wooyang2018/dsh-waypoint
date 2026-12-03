@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- **A mirrored Session can be forked again — on the host that owns it.** Forking one used to be refused:
+  DSH cuts the child out of the log of the process that runs the conversation, so a cut made from this
+  side's replay would carry no remote Session, no remote preset composition and the local anchor as its
+  working directory — a Session that looked forked and could never run. The cut now travels
+  (`POST /sessions/:id/fork`, capability `session.fork`), the host's child is mirrored before the local
+  call answers so the client opens a real Session id, and the boundary the client picked (a projection
+  seq) is translated into the host's own numbering first. A host whose agent predates the route is
+  refused like a disconnected one, never delegated to the local cut; a draft, whose log really is this
+  machine's, still forks locally.
+
 ### Fixed
 
 - **Applying a model source restarts the remote DSH instead of reinstalling it.** Switching between

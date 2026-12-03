@@ -79,7 +79,7 @@ export const UI_TEXT_KEYS = [
   'error.mirrorFeedbackUnsupported',
   'error.mirrorSessionFeedbackUnsupported',
   'error.mirrorExportUnsupported',
-  'error.mirrorForkUnsupported',
+  'error.mirrorForkFailed',
   'error.agentVersionMismatch',
   'error.agentStartTimeout',
   'error.agentInstallFailed',

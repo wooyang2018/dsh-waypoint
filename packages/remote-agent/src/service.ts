@@ -63,6 +63,8 @@ import {
   type CreateSessionResult,
   type CreateWorkspaceRequest,
   type DeleteWorkspaceResult,
+  type ForkSessionRequest,
+  type ForkSessionResult,
   type HostInfo,
   type ListSessionsResult,
   type ModelCatalogResult,
@@ -419,7 +421,9 @@ export class RemoteAgentService {
    * advertised only when the service exists: claiming one this Host cannot serve
    * turns a missing plugin into a failure the user meets *after* committing to an
    * action, while a client that can read the capability keeps its local
-   * behaviour instead.
+   * behaviour instead. `session.fork` joins them for a narrower reason: the route
+   * is always here, but the cut is this Host's own controller method, and a
+   * composition without it must not invite a fork the mirror would then fail.
    *
    * `file.references` is advertised from this build's route table rather than
    * probed: whether a profile mounts `dsh-file-reference` is a property of the
@@ -459,6 +463,11 @@ export class RemoteAgentService {
         'session.snapshot',
         'session.follow',
         'session.create',
+        // Conditional like the four session-scoped writers: the route exists in
+        // this build, but the cut is performed by the Host's own controller, so a
+        // profile whose controller cannot fork (an older DSH composition) must not
+        // advertise a capability the mirror would then trust.
+        ...this.#canFork() ? ['session.fork' as const] : [],
         'session.prompt',
         'session.cancel',
         'session.archive',
@@ -502,6 +511,12 @@ export class RemoteAgentService {
         : createHash('sha256').update(process.env.DEEPSEEK_API_KEY).digest('hex'),
       modelRouteIds: this.#modelRouteIds(),
     }
+  }
+
+  /** Whether this Host's Session controller can cut a fork. */
+  #canFork(): boolean {
+    const controller = this.ctx.get('sessionController') as { fork?: unknown } | undefined
+    return typeof controller?.fork === 'function'
   }
 
   /**
@@ -679,6 +694,52 @@ export class RemoteAgentService {
     return {
       sessionId: String(created.sessionId),
       ...created.agentPreset === undefined ? {} : { agentPreset: created.agentPreset },
+    }
+  }
+
+  /**
+   * Fork one remote Session on this host.
+   *
+   * The cut is the host's own business: `sessionController.fork` reads the
+   * source prefix from this machine's log, composes the source preset here, and
+   * attaches the child to the source Session's workspace. That is exactly what a
+   * mirrored client cannot do from its replay, which is why the operation
+   * travels instead of being emulated.
+   *
+   * The answer is only the child's id: the caller mirrors it through this same
+   * agent's catalog afterwards, so the summary travels by the route every other
+   * mirrored Session uses.
+   *
+   * @param sessionId - Session to fork.
+   * @param request - optional inclusive boundary in this log's numbering, plus
+   *   permission to migrate the source as a side effect.
+   * @returns the new Session's remote id.
+   * @throws RemoteProtocolError when this host will not fork the source.
+   */
+  async forkSession(sessionId: string, request: ForkSessionRequest): Promise<ForkSessionResult> {
+    const controller = this.ctx.sessionController as unknown as {
+      fork?: (request: {
+        readonly sessionId: SessionId
+        readonly atSeq?: number
+        readonly allowMigration?: boolean
+      }) => Promise<{ readonly sessionId: SessionId }>
+    }
+    if (controller.fork === undefined) {
+      throw new RemoteProtocolError({
+        code: 'session/fork-unavailable',
+        message: `this host's DSH cannot fork a Session; ${sessionId} was not forked`,
+        details: { sessionId },
+      })
+    }
+    try {
+      const child = await controller.fork({
+        sessionId: sessionId as SessionId,
+        ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
+        ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
+      })
+      return { sessionId: String(child.sessionId) }
+    } catch (error) {
+      throw translateForkError(error, sessionId)
     }
   }
 
@@ -1804,6 +1865,44 @@ function translateRenameError(error: unknown, sessionId: string): unknown {
     return new RemoteProtocolError({ code: 'session/not-found', message, details: { sessionId } })
   }
   return error
+}
+
+/**
+ * Translate the controller's fork rejections into protocol codes.
+ *
+ * DSH answers a fork it will not perform with facts about its own log:
+ * `session/fork-unavailable` (no completed turn, or an `atSeq` that names no
+ * event), `session/migration-required` (the source log is from an older format
+ * and `allowMigration` is false) and `session/not-found`. All three are answers
+ * a client acts on rather than faults, so they travel as themselves; the host's
+ * sentence goes with them, because "no completed turn to fork from" is the only
+ * useful thing to show. Everything else — a workspace attach failure, a
+ * composition error — is this host's own fault and is reported as `internal`
+ * with its message intact instead of being flattened into a generic sentence.
+ *
+ * @param error - whatever `sessionController.fork` rejected with.
+ * @param sessionId - Session the caller asked to fork.
+ * @returns the error to throw.
+ */
+function translateForkError(error: unknown, sessionId: string): unknown {
+  const code = remoteErrorCode(error)
+  const message = messageOf(error)
+  if (code === 'session/not-found') {
+    return new RemoteProtocolError({ code: 'session/not-found', message, details: { sessionId } })
+  }
+  if (code === 'session/fork-unavailable' || code === 'session/migration-required') {
+    return new RemoteProtocolError({
+      code: 'session/fork-unavailable',
+      message: message === '' ? `session "${sessionId}" could not be forked on this host` : message,
+      details: { sessionId },
+    })
+  }
+  return new RemoteProtocolError({
+    code: 'internal',
+    message: message === '' ? `failed to fork session "${sessionId}"` : message,
+    details: { sessionId },
+    cause: error,
+  })
 }
 
 /**

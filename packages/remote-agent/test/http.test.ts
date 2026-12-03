@@ -10,6 +10,7 @@ import {
   RemoteAgentClient,
   sessionArchivePath,
   sessionCancelPath,
+  sessionForkPath,
   sessionGoalsPath,
   sessionModelPath,
   sessionPromptPath,
@@ -43,6 +44,7 @@ describe('agent HTTP file and terminal surface', () => {
   const archiveCalls: Array<{ sessionId: string; stopActivity: boolean }> = []
   const unarchiveCalls: Array<{ sessionId: string }> = []
   const renameCalls: Array<{ sessionId: string; title: string }> = []
+  const forkCalls: Array<{ sessionId: string; atSeq?: number; allowMigration?: boolean }> = []
   const questionAnswers: Array<{ id: string; outcome: unknown }> = []
   let questionListener: ((request: unknown) => void) | undefined
   /**
@@ -73,6 +75,14 @@ describe('agent HTTP file and terminal surface', () => {
     async renameSession(sessionId: string, request: { title: string }) {
       renameCalls.push({ sessionId, title: request.title })
       return { title: request.title.trim() }
+    },
+    async forkSession(sessionId: string, request: { atSeq?: number; allowMigration?: boolean }) {
+      forkCalls.push({
+        sessionId,
+        ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
+        ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
+      })
+      return { sessionId: `${sessionId}-fork` }
     },
     attachQuestionStream: () => () => {},
     questionRequests: () => replayRequests,
@@ -147,6 +157,41 @@ describe('agent HTTP file and terminal surface', () => {
     const client = new RemoteAgentClient({ baseUrl, token })
     await client.unarchiveSession('s1')
     assert.deepEqual(unarchiveCalls, [{ sessionId: 's1' }])
+  })
+
+  it('forks a session through the agent route', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    const created = await client.forkSession('s1', { atSeq: 3 })
+    assert.equal(created.sessionId, 's1-fork')
+    assert.deepEqual(forkCalls, [{ sessionId: 's1', atSeq: 3 }])
+  })
+
+  it('refuses a fork boundary that is not an event seq', async () => {
+    const before = forkCalls.length
+    const response = await fetch(`${baseUrl}${sessionForkPath('s1')}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ atSeq: 1.5 }),
+    })
+    // Framing, not policy: a non-integer can never name an event, and this agent
+    // must not hand it to the host's own fork as if it could.
+    assert.equal(response.status, 400)
+    assert.equal((await response.json() as { error?: { code?: string } }).error?.code, 'request/invalid')
+    assert.equal(forkCalls.length, before, 'nothing reached the host')
+  })
+
+  it('rejects GET on the fork route', async () => {
+    const response = await fetch(`${baseUrl}${sessionForkPath('s1')}`, {
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+      },
+    })
+    assert.equal(response.status, 405)
   })
 
   it('replays a pending question when the stream connects', async () => {

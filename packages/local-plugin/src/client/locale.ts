@@ -102,8 +102,8 @@ export const zh = {
     '会话反馈会写进远端会话日志，而镜像会话的日志只是本地投影，重建就会丢；请在远端 DSH 网页（{host}）里提交反馈。',
   'error.mirrorExportUnsupported':
     '导出读取的是远端会话日志，镜像会话在本地没有这份日志；请在远端 DSH 网页（{host}）里导出这个会话。',
-  'error.mirrorForkUnsupported':
-    '镜像会话不能在本地分叉：分支只会得到一份本地回放，没有对应的远端会话。请在远端 DSH 网页里分叉。',
+  'error.mirrorForkFailed':
+    '远端主机已经分叉出这个会话，但这个分支无法在本地建立镜像。它仍可在远端 DSH 网页里继续。',
   'error.operationFailed': '操作失败',
   'error.unavailable': '无法连接本地远程宿主服务',
   'error.internal': '插件内部错误',
@@ -371,8 +371,8 @@ export const en: Record<CopyKey, string> = {
     'Session feedback is written into the remote Session log, and a mirrored Session only has a local projection that a rebuild discards. Submit it in the remote DSH web UI ({host}).',
   'error.mirrorExportUnsupported':
     'Export reads the Session log on the machine that owns the Session, which a mirrored Session does not have here. Open the Session in the remote DSH web UI ({host}) to export it.',
-  'error.mirrorForkUnsupported':
-    'A mirrored Session cannot be forked here: the branch would only inherit this local replay, with no remote Session behind it. Fork it in the remote DSH web UI.',
+  'error.mirrorForkFailed':
+    'The host forked this Session, but its branch could not be mirrored here. It is still available in the remote DSH web UI.',
   'error.operationFailed': 'Operation failed',
   'error.unavailable': 'Cannot reach the local remote-host service',
   'error.internal': 'Plugin internal error',

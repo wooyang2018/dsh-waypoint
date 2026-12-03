@@ -117,9 +117,13 @@ interface ToolResultServiceLike {
   watch(request: { readonly sessionId: string }, signal: AbortSignal): AsyncIterable<unknown>
 }
 
-/** The Session controller, of which only `fork` is this adapter's business. */
+/** The Session controller method this adapter hands to the owning host. */
 interface SessionControllerLike {
-  fork(request: { readonly sessionId: string }): unknown
+  fork(request: {
+    readonly sessionId: string
+    readonly atSeq?: number
+    readonly allowMigration?: boolean
+  }): unknown
 }
 
 /** The Session id an `Agent` argument names, when it names one. */
@@ -514,12 +518,23 @@ export function installMirroredToolResultStream(ctx: Context, mirrors: RemoteMir
 }
 
 /**
- * Refuse forking a mirrored Session.
+ * Forward forking a mirrored Session to the host that owns it.
  *
- * A fork cuts a child Session out of `buildForkSeed(source.events, boundary)` — the
- * *local* replay's sequence numbers. The child would have no remote counterpart, no
- * remote preset composition, and this machine's anchor as its working directory:
- * a Session that looks like a successful fork and cannot run.
+ * The stock implementation cuts a child out of `buildForkSeed(source.events,
+ * boundary)` — the *local* replay's sequence numbers — which would produce a
+ * Session with no remote counterpart, no remote preset composition, and this
+ * machine's anchor as its working directory: a Session that looks like a
+ * successful fork and cannot run. Forwarding makes the owning host perform the
+ * cut, and {@link RemoteMirrorService.forwardFork} binds the returned remote child
+ * to a local mirror before answering, so the id this method returns is the one
+ * the client opens.
+ *
+ * The replacement is async because the original is — both answer a promise —
+ * and the round trip simply happens before that promise settles. A Session that
+ * is not mirrored still runs the stock method: forking a *draft* mirror is
+ * exactly that case, because its log really is this machine's and holds nothing
+ * remote to cut.
+ *
  * @param ctx - host context owning the session controller.
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
@@ -530,20 +545,23 @@ export function installMirroredSessionFork(ctx: Context, mirrors: RemoteMirrorSe
   const report = checkPatchContract(controller, REQUIRED_SESSION_FORK_METHODS)
   if (!report.active) {
     ctx.logger.warn(
-      'dsh-waypoint: fork refusal is inactive (%s); a mirrored Session forks into a local-only child',
+      'dsh-waypoint: fork forwarding is inactive (%s); a mirrored Session forks into a local-only child',
       report.missing.map(item => item.method).join(', '),
     )
     return () => {}
   }
   const original = controller.fork.bind(controller)
   return replaceMethods(controller as unknown as object, {
-    fork: (request: { readonly sessionId: string }) => {
-      if (mirrors.mirrorFor(String(request.sessionId)) === undefined) return original(request)
-      throw mirrorRefusal('session/fork', {
-        namespace: 'session',
-        method: 'fork',
-        localSessionId: String(request.sessionId),
+    fork: async (request: {
+      readonly sessionId: string
+      readonly atSeq?: number
+      readonly allowMigration?: boolean
+    }) => {
+      const forwarded = await mirrors.forwardFork(String(request.sessionId), {
+        ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
+        ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
       })
+      return forwarded === undefined ? original(request) : forwarded
     },
   })
 }

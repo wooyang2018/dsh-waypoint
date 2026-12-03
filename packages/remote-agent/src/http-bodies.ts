@@ -179,6 +179,41 @@ export function asRenameRequest(value: unknown): { title: string } {
   return { title }
 }
 
+/**
+ * Validate one forwarded fork request.
+ *
+ * Framing only, like {@link asRenameRequest}: DSH's own `fork` decides whether
+ * the boundary exists, whether the source has a completed turn to cut after and
+ * whether it needs migrating. What is checked here is the shape — an `atSeq` that
+ * is not a non-negative integer could never name an event, and this agent must
+ * not hand `sessionController.fork` a value that turns into a `gateway/internal`
+ * about its own log.
+ *
+ * @param value - parsed JSON body.
+ * @returns the requested boundary and migration permission, both optional.
+ */
+export function asForkRequest(value: unknown): { atSeq?: number; allowMigration?: boolean } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const body = value as Record<string, unknown>
+  const atSeq = body.atSeq
+  if (atSeq !== undefined && (typeof atSeq !== 'number' || !Number.isSafeInteger(atSeq) || atSeq < 0)) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'atSeq must be a non-negative safe integer',
+    })
+  }
+  const allowMigration = body.allowMigration
+  if (allowMigration !== undefined && typeof allowMigration !== 'boolean') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'allowMigration must be a boolean' })
+  }
+  return {
+    ...atSeq === undefined ? {} : { atSeq },
+    ...allowMigration === undefined ? {} : { allowMigration },
+  }
+}
+
 
 
 /**

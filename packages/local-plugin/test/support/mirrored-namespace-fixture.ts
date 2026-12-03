@@ -69,6 +69,13 @@ export interface HostCalls {
   readonly team: Array<{ hostId: string; sessionId: string; enabled: boolean }>
   readonly jobs: Array<{ hostId: string; sessionId: string }>
   readonly jobOutput: Array<{ hostId: string; sessionId: string; jobId: string; from?: number }>
+  /**
+   * Forks forwarded to the host, with the boundary this side translated.
+   *
+   * The boundary is recorded because translation is the whole risk: the client
+   * names a seq in its own projection, and the host cuts its own log.
+   */
+  readonly forks: Array<{ hostId: string; sessionId: string; atSeq?: number; allowMigration?: boolean }>
 }
 
 export interface MirroredNamespaceFixture {
@@ -87,6 +94,15 @@ export interface MirroredNamespaceFixture {
   setGoalFailure(error: Error | undefined): void
   /** Whether the fake host advertises the forwarding capabilities. */
   setForwardingEnabled(enabled: boolean): void
+  /**
+   * Answer the next fork with a child the fake catalog does not list.
+   *
+   * Models the host forking into a Session this side cannot then mirror (a
+   * workspace the mirror hides, a catalog read that races the attach). The
+   * caller must be told the branch exists rather than handed an id no local
+   * Agent answers for.
+   */
+  setForkChildUnlisted(unlisted: boolean): void
   /** Take the owning host offline, as a dropped tunnel does. */
   setHostPhase(phase: 'connected' | 'disconnected'): void
   /** Hand one event to the mirror's live follower for the parent Session. */
@@ -127,7 +143,7 @@ export interface MirroredNamespaceFixture {
     }
     readonly sessionController: {
       calls: string[]
-      fork(request: { sessionId: string }): unknown
+      fork(request: { sessionId: string; atSeq?: number; allowMigration?: boolean }): unknown
     }
     readonly pins: {
       pinnedSessionIds: string[]
@@ -150,13 +166,21 @@ export async function mirroredNamespaceFixture(
   // The child is part of the fixture because subagent control is addressed by a
   // child Session id, and the refusal has to recognise a *mirrored* child rather
   // than any child at all.
-  f.setRemote([parent, child])
+  //
+  // The list is held here rather than read back from the harness because a fork
+  // appends to it: the fake host has to publish the child it just cut, the way
+  // the real one has already attached it to the source's workspace before it
+  // answers.
+  let remote = [parent, child]
+  f.setRemote(remote)
   f.setSnapshot('session-parent', parentSnapshot(['child-1']))
   f.setSnapshot('child-1', descriptorSnapshot())
   f.setCapabilities([
     'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
     'session.prompt', 'session.cancel', 'llm.catalog',
-    ...options.forwarding === false ? [] : ['session.goals', 'session.jobs', 'session.team'],
+    ...options.forwarding === false
+      ? []
+      : ['session.goals', 'session.jobs', 'session.team', 'session.fork'],
   ])
   await f.service.sync()
 
@@ -254,7 +278,10 @@ export async function mirroredNamespaceFixture(
   const forkCalls: string[] = []
   const sessionController = {
     calls: forkCalls,
-    fork: (request: { sessionId: string }) => { forkCalls.push('fork'); return { sessionId: `${request.sessionId}-fork` } },
+    fork: (request: { sessionId: string; atSeq?: number; allowMigration?: boolean }) => {
+      forkCalls.push('fork')
+      return { sessionId: `${request.sessionId}-fork` }
+    },
   }
 
   const pinned: string[] = []
@@ -281,9 +308,58 @@ export async function mirroredNamespaceFixture(
   f.ctx.provide('sessionController', sessionController as never)
   f.ctx.provide('workspaceController', pinnedSessions as never)
 
-  const calls: HostCalls = { goals: [], team: [], jobs: [], jobOutput: [] }
+  const calls: HostCalls = { goals: [], team: [], jobs: [], jobOutput: [], forks: [] }
   let goalFailure: Error | undefined
+  let forkChildUnlisted = false
+  let forkSeq = 0
   Object.assign(f.hosts as unknown as object, {
+    /**
+     * Cut a child the way the owning host does, then publish it.
+     *
+     * The order matters and is the real one: `sessionController.fork` returns
+     * after the child is attached to the source's workspace, so a catalog read
+     * taken next already lists it. Registering it *after* answering would make
+     * the mirror's own lookup race and could not be distinguished from a host
+     * that forked into nowhere.
+     */
+    async forkSession(
+      hostId: string,
+      sessionId: string,
+      request: { readonly atSeq?: number; readonly allowMigration?: boolean },
+    ) {
+      calls.forks.push({
+        hostId,
+        sessionId,
+        ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
+        ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
+      })
+      forkSeq += 1
+      const childId = `session-forked-${forkSeq}`
+      if (forkChildUnlisted) return { sessionId: childId }
+      remote = [...remote, {
+        sessionId: childId,
+        workspaceId: 'remote-workspace',
+        cwd: '/srv/project',
+        createdAt: new Date().toISOString(),
+        live: true,
+        eventCount: 4,
+      }]
+      f.setRemote(remote)
+      // The child's log is the source prefix plus DSH's fork closers. One turn is
+      // enough: the mirror's job here is to bind the id, not to re-verify the cut.
+      f.setSnapshot(childId, {
+        cursor: 4,
+        live: true,
+        truncated: false,
+        events: [
+          { seq: 0, type: 'turn/start', data: { turn: 1 } },
+          { seq: 1, type: 'user/message', data: { id: 'm1', role: 'user', content: [], source: { kind: 'user' } } },
+          { seq: 2, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+          { seq: 3, type: 'session/end-seed', data: { inherited: true } },
+        ],
+      })
+      return { sessionId: childId }
+    },
     async goalOperation(hostId: string, sessionId: string, request: RemoteGoalRequest): Promise<RemoteGoalResult> {
       calls.goals.push({ hostId, sessionId, request })
       if (goalFailure !== undefined) throw goalFailure
@@ -346,6 +422,7 @@ export async function mirroredNamespaceFixture(
     setJobRoster(frames) { roster = frames },
     setJobOutput(frames) { output = frames },
     setGoalFailure(error) { goalFailure = error },
+    setForkChildUnlisted(unlisted) { forkChildUnlisted = unlisted },
     setHostPhase(phase) { f.setHostPhase(phase) },
     pushEvent(event) { f.pushEvent('session-parent', event) },
     async poll() { await f.poll('session-parent') },
@@ -358,7 +435,7 @@ export async function mirroredNamespaceFixture(
       f.setCapabilities([
         'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
         'session.prompt', 'session.cancel', 'llm.catalog',
-        ...enabled ? ['session.goals', 'session.jobs', 'session.team'] : [],
+        ...enabled ? ['session.goals', 'session.jobs', 'session.team', 'session.fork'] : [],
       ])
     },
     async teardown() {

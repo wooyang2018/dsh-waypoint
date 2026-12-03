@@ -141,7 +141,7 @@ tolerable:
   state, Schedule);
 - the write **succeeds locally and never reaches the remote** — a data-loss trap, because the local
   state is not merely lost at the next rebuild, it is wrong right now and drives behaviour (goal
-  mutations, Team mode, subagent control, message feedback, a fork of the replay).
+  mutations, Team mode, subagent control, message feedback).
 
 `packages/local-plugin/src/remote/namespace-policy.ts` is the classification, as data: one entry per
 Remote namespace, plus an entry per operation whose policy differs from its namespace's default.
@@ -159,7 +159,7 @@ stock behaviour, which is what makes a new namespace an omission rather than a d
 | `messageFeedback/list` | delegate | A read of what the host already wrote; the local answer is the replayed state, and inventing one would be worse |
 | `sessionFeedback/record` | refuse | Session-level feedback is another log write on the owning machine |
 | `toolResults/watch` | refuse (empty stream) | Live tool values are held in the memory of the process that ran the tool. The stream ends without a frame, which is the contract's way of saying "no more live values" |
-| `session/fork` | refuse | A fork cuts a child out of the local replay's sequence numbers: no remote Session, no remote preset composition, and this machine's anchor as its cwd |
+| `session/fork` | forward | `POST /sessions/:id/fork` makes the owning host cut the child out of **its** log, with the source preset and workspace; the returned remote child is mirrored before the local fork answers, and a local `atSeq` is translated into the remote numbering first ([§12](#12-fork-the-host-cuts-the-branch)) |
 | `workspace/pinSession`, `workspace/unpinSession` | local view | Pin order is a sidebar preference of the machine the user sits at; the remote user keeps their own set |
 | `session` (except `fork`) | delegate | The mirror's own transport: prompts, cancel, and rename already have their paths |
 | `terminal`, `workspaceFiles`, `fileReferences`, `skills`, `directoryPicker` | delegate | Adapted elsewhere ([§1](files-and-terminals.md#1-files), [§2](files-and-terminals.md#2-the-native-file-panel-and-why-one-interception-layer-is-enough), §11) or local by nature |
@@ -858,3 +858,54 @@ behaviour; those two are still refused before the capability gate, because the w
 fact rather than a negotiation. `mirrorRemoteCatalog: false` disables forwarding entirely, with the
 same exception. A failed catalog read also falls back rather than turning a discovery surface into
 an error popup.
+
+## 12. Fork: the host cuts the branch
+
+A fork is not a copy of a log. DSH's `session/fork`
+(`@deepseek-ai/dsh-api-session-controller`) reads the source prefix, closes the cut with synthetic
+`forked` turn/step endings, composes the **source Session's preset on the host that owns it**, creates
+the child in that host's Agent registry, and attaches it to the source Session's workspace. It returns
+only the child's id.
+
+That is why the stock implementation cannot serve a mirror. It cuts `buildForkSeed(source.events,
+boundary)` out of the *local replay*: the child would carry this machine's seq numbers, no remote
+Session behind them, no remote preset composition, and this machine's anchor as its working directory.
+It would look like a successful fork and could never run a turn. `session/fork` was therefore refused
+until the route existed; it now travels (`installMirroredSessionFork` → `forwardFork` →
+`POST /sessions/:id/fork`), and `session/fork` is `forward` in the policy table.
+
+**The reply is a local id.** The host answers with the remote child; `forwardFork` calls
+`ensureRemoteSession(hostId, childId)` and answers the local mirror's id. The client opens *that* id
+(`ctx.uiWorkspace.openSession` in `dsh-client-ui-chat`), and the sidebar row is the ordinary mirrored
+row in the source's mirrored workspace. Answering the remote id instead would hand the browser a
+Session nothing on this machine can resolve. If the child cannot be mirrored — a workspace this side
+hides or has removed — the fork has still happened, so the failure names the branch and says it is
+available in the remote UI (`error.mirrorForkFailed`); it never invents a local id.
+
+**The boundary needs translating.** The chat's "branch from here" passes the seq of a `turn/end` in the
+**client's projection**, while the host cuts its own log. The two numberings diverge in both
+directions: mirror seeds drop events (`request/header`, mirror noise such as `agent/inbox/spliced`) and
+inject local ones (the question anchor, optimistic queue messages). `#remoteBoundaryFor` inverts the
+runtime's `remoteToLocalSeq` and picks, in order:
+
+- the largest remote seq that landed exactly on the requested local seq (several remote events can map
+  to one local seq, and forking after all of them is what the user is looking at);
+- failing that, the greatest mapped local seq below it, which is the cut implied by a boundary that is
+  itself local-only;
+- failing that, the requested number unchanged — the projection is at its first events, and the host's
+  own boundary validation is the honest authority.
+
+A request with **no** boundary stays without one, so the host applies its own "latest completed turn"
+rule.
+
+**A draft delegates.** A draft mirror has no remote Session, and its log is genuinely this machine's
+(§4, §11), so `forwardFork` answers `undefined` and the stock controller runs. In practice DSH refuses
+that fork for want of a completed turn, which is the same answer a local empty Session gets; the point
+is that no remote Session is created merely to be refused.
+
+**What degrades, and how.** An agent without `session.fork` is refused like a disconnected host
+(`error.agentOutdated`, "reinstall the agent"), never delegated: the delegation is the empty child this
+section exists to remove. A refused cut — no completed turn, an `atSeq` naming no event, a source that
+needs migration — arrives as `session/fork-unavailable` carrying the host's own sentence. The client's
+fork path is silent on failure by DSH's own design ("fork or child-title failure leaves the source view
+unchanged"), so the local log records the host and reason.

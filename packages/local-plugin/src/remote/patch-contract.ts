@@ -245,12 +245,13 @@ export const REQUIRED_SESSION_FEEDBACK_METHODS = ['record'] as const
 export const REQUIRED_TOOL_RESULT_METHODS = ['watch'] as const
 
 /**
- * The `sessionController` methods the mirror refuses.
+ * The `sessionController` method the mirror hands to the owning host.
  *
  * Named for the method rather than the service: another line of work owns the
- * broader `sessionController` surface, and only `fork` is this adapter's. Fork
- * is structural — it cuts a child Session out of the local replay — so it must be
- * refused on a mirror rather than patched into something it cannot be.
+ * broader `sessionController` surface, and only `fork` is this adapter's. Fork is
+ * structural — it cuts a child out of the log of whichever process runs it — so a
+ * mirror must forward it rather than run it, and this is the check that the
+ * replacement can be installed at all.
  */
 export const REQUIRED_SESSION_FORK_METHODS = ['fork'] as const
 

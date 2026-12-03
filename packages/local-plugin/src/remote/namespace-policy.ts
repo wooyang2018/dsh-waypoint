@@ -181,8 +181,14 @@ export const MIRRORED_METHOD_POLICY = {
   'sessionFeedback/record': 'refuse',
   /** Live tool values exist only in the process that ran the tool. */
   'toolResults/watch': 'refuse',
-  /** A fork of a replay has no remote counterpart. */
-  'session/fork': 'refuse',
+  /**
+   * A fork is cut by the process that owns the log, then mirrored.
+   *
+   * Forwarded rather than refused, and not delegated: the stock implementation
+   * would cut this side's replay, producing a child with no remote Session, no
+   * remote preset composition and this machine's anchor behind it.
+   */
+  'session/fork': 'forward',
   /** Sidebar ordering on this machine; the remote UI keeps its own. */
   'workspace/pinSession': 'local-view',
   'workspace/unpinSession': 'local-view',
@@ -322,12 +328,6 @@ export const MIRRORED_REFUSALS = {
     message: 'session feedback is written into the Session log, which only the process '
       + 'running the conversation can append to; submit it in the remote DSH web UI',
     ui: 'error.mirrorSessionFeedbackUnsupported',
-  },
-  'session/fork': {
-    reason: 'structural',
-    message: 'forking a mirrored Session would cut a child out of this local replay, with '
-      + 'no remote Session, preset composition, or working directory behind it',
-    ui: 'error.mirrorForkUnsupported',
   },
 } as const satisfies Record<string, MirrorRefusal>
 
