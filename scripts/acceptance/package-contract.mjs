@@ -49,6 +49,51 @@ export function newestPluginTarball() {
 }
 
 /**
+ * The newest modification time under one package's sources.
+ *
+ * `src`, `scripts/assets` and `package.json` are what a pack turns into the
+ * artifact, so the newest of them is the instant the tarball has to postdate.
+ * @param {string} pluginDir The plugin package directory.
+ * @returns {number} Epoch milliseconds, 0 when the directory does not exist.
+ */
+export function newestSourceMtime(pluginDir) {
+  /** @type {string[]} */
+  const stack = [join(pluginDir, 'src'), join(pluginDir, 'package.json'), join(pluginDir, 'assets')]
+  let newest = 0
+  while (stack.length > 0) {
+    const path = stack.pop()
+    if (path === undefined || !existsSync(path)) continue
+    const stat = statSync(path)
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(path)) stack.push(join(path, name))
+      continue
+    }
+    // Only file contents decide freshness: a directory's mtime changes when an
+    // entry is created, not when a file is edited, and counting it made every
+    // archive look stale against the checkout it was packed from.
+    newest = Math.max(newest, stat.mtimeMs)
+  }
+  return newest
+}
+
+/**
+ * Whether the tarball predates the sources it claims to be built from.
+ *
+ * The driver installs the newest tarball in the package directory, so a checkout
+ * that forgot `pnpm build && node scripts/release/release-plugin.mjs` makes the
+ * run measure **an older build**, silently: the agent it provisions is the one
+ * that tarball carries, which is exactly how a scenario passed against a plugin
+ * whose feature did not exist yet. Nothing but this comparison can notice.
+ * @param {string | undefined} tarball The artifact under test, if any.
+ * @param {number} sourceMtime Epoch milliseconds of the newest source file.
+ * @returns {boolean} True when the sources are newer than the artifact.
+ */
+export function archiveIsStale(tarball, sourceMtime) {
+  if (tarball === undefined || !existsSync(tarball)) return false
+  return statSync(tarball).mtimeMs < sourceMtime
+}
+
+/**
  * List a tarball's paths.
  *
  * `tar` is what Windows ships as `tar.exe` and what macOS and Linux have; the deleted

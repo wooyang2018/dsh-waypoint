@@ -32,7 +32,7 @@ import { readManifest, repoRoot } from '../lib/paths.mjs'
 import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, skipped, tally } from './checks.mjs'
 import { hostApi, startHost } from './drivers/host.mjs'
 import { certify, probe, readAgentState } from './env.mjs'
-import { inspectPluginTarball } from './package-contract.mjs'
+import { archiveIsStale, inspectPluginTarball, newestSourceMtime } from './package-contract.mjs'
 import { validateCitation } from './evidence.mjs'
 import { redact, redactDeep } from './redact.mjs'
 import { VERBS } from './verbs.mjs'
@@ -334,6 +334,26 @@ if (tarball.inspected) {
   exact(checks, 'package.clean-archive', 'the packed plugin carries no nested node_modules and no bundled fork', tarball.problems.length === 0, tarball.problems.join('; ') || `${String(tarball.entries)} entries`)
 } else {
   skipped(checks, 'package.clean-archive', 'the packed plugin carries no nested node_modules and no bundled fork', 'no plugin tarball was present to inspect')
+}
+
+// The artifact has to be *this checkout's* build. The driver installs the newest
+// tarball in `packages/local-plugin`, so a run that skipped `pnpm build` measures
+// an older plugin — and the agent it provisions is the one that tarball carries,
+// which is how a scenario can silently pass against a feature that is not there.
+const pluginDir = join(repoRoot, 'packages', 'local-plugin')
+if (tarball.tarball === undefined) {
+  skipped(checks, 'package.fresh-archive', 'the packed plugin is newer than this checkout', 'no plugin tarball was present to inspect')
+} else {
+  const stale = archiveIsStale(tarball.tarball, newestSourceMtime(pluginDir))
+  exact(
+    checks,
+    'package.fresh-archive',
+    'the packed plugin is newer than this checkout',
+    !stale,
+    stale
+      ? 'the newest tarball predates packages/local-plugin/src; run pnpm build then node scripts/release/release-plugin.mjs'
+      : 'fresh',
+  )
 }
 
 /**
