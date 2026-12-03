@@ -20,7 +20,10 @@
   "open the source Session to finish migrating, then fork", and `session/fork-unavailable` reports the
   missing completed turn; the mirror re-raises both with the structural `isDSHRemoteError` marker
   because the Host Gateway keeps an error code only for that shape, and folding them into one — or
-  rethrowing the bare protocol error — turned the actionable case into no feedback at all.
+  rethrowing the bare protocol error — turned the actionable case into no feedback at all. The UI path
+  is covered by a real-host acceptance scenario (`session-fork`), and the plumbing by
+  `test-e2e/session-fork.e2e.ts`, which provisions a throwaway host and pins the cut to the boundary
+  that was asked for (gated on one model call, since a fork needs a completed turn).
 
 ### Fixed
 

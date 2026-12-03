@@ -509,7 +509,34 @@ script, not part of `pnpm test`, and each is covered by `pnpm typecheck` through
 | `working-directory.e2e.ts` | a remote `/cd` reaching the owning host and the projection, with no local commit |
 | `compaction-card.e2e.ts` | the client's own join of command row, summary and checkpoint |
 | `command-attachments.e2e.ts` | bytes crossing a real loopback hop through the shipped command runtime |
+| `session-fork.e2e.ts` | a fork cut by the host's own DSH at the boundary that was asked for, and DSH's refusal code surviving the wire |
 | `local-terminal-invocation.e2e.mjs` | the terminal a local Session gets, which is the branch no mirror touches |
+
+### Session fork across the boundary, end to end
+
+`packages/local-plugin/test-e2e/session-fork.e2e.ts` is the plumbing half of the fork
+coverage; the `session-fork` [acceptance scenario](acceptance.md#scenarios-that-exist)
+is the UI half. It provisions this build's agent into a throwaway `/tmp` DSH home on a
+real host and then drives the exact call a mirror makes — `RemoteHostsService.forkSession`
+→ `RemoteAgentClient` → `POST /sessions/:id/fork` → the host's own
+`sessionController.fork` — asserting four things no fixture can:
+
+- the agent advertises `session.fork` (it is conditional on the host's controller having
+  the method),
+- the default boundary cuts a child whose log carries the inherited turn **and** DSH's
+  `session/end-seed` marker,
+- an explicit `atSeq` is honoured: `buildForkSeed` appends `session/end-seed` at
+  `boundary + 1`, which pins the cut to the requested seq rather than to "some fork",
+- a boundary that names no event is refused as `session/fork-unavailable`, both through
+  `RemoteHostsService` (where the wrapped `details.remoteCode` is what the mirror reads)
+  and on the raw wire.
+
+A fork needs a *completed turn*, and no fixture can produce one, so the run prompts the
+host once and is gated on that cost:
+
+```sh
+SESSION_FORK_E2E_MODEL=1 pnpm test:e2e:fork -- <ssh-target>
+```
 
 ### Command lifecycle and catalog checks
 
