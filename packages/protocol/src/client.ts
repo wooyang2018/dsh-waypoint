@@ -14,6 +14,7 @@ import { RemoteProtocolError } from './errors.ts'
 import {
   sessionAssistantEventsPath,
   sessionCancelPath,
+  sessionForkPath,
   sessionArchivePath,
   sessionEventsPath,
   sessionModelPath,
@@ -59,6 +60,8 @@ import type {
   CreateSessionResult,
   CreateWorkspaceRequest,
   DeleteWorkspaceResult,
+  ForkSessionRequest,
+  ForkSessionResult,
   HostInfo,
   ListSessionsResult,
   ModelCatalogResult,
@@ -119,6 +122,7 @@ import {
   isRenameSessionResult,
   isApiFailure,
   isCreateSessionResult,
+  isForkSessionResult,
   isHostInfoValue,
   isListSessionsResult,
   isListWorkspacesResult,
@@ -316,6 +320,28 @@ export class RemoteAgentClient {
     await this.#request(sessionCancelPath(sessionId), isAcceptedResult, {
       method: 'POST',
       body: {},
+    })
+  }
+
+  /**
+   * Fork one Session on its owning host.
+   *
+   * The host cuts the child out of its own event prefix and composes the source
+   * preset there, so this is the only way to obtain a child that can run. The
+   * request's `atSeq` is in the remote Session's numbering; a caller holding a
+   * mirrored projection must translate its own boundary first.
+   *
+   * @param sessionId - remote Session to fork.
+   * @param request - optional inclusive boundary and migration permission.
+   * @returns the new remote Session's id.
+   */
+  forkSession(sessionId: string, request: ForkSessionRequest): Promise<ForkSessionResult> {
+    return this.#request(sessionForkPath(sessionId), isForkSessionResult, {
+      method: 'POST',
+      body: {
+        ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
+        ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
+      },
     })
   }
 

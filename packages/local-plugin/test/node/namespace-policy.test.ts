@@ -121,14 +121,16 @@ describe('mirrored namespace policy', () => {
     }
   })
 
-  it('keeps pinning a local view and forking a refusal', () => {
+  it('keeps pinning a local view and forwards forking', () => {
     // Pin ordering is this machine's sidebar preference; forwarding it would
     // reorder the remote user's own sidebar for no reason (design §6.7).
     assert.equal(policyFor('workspace'), 'delegate')
     assert.equal(policyFor('workspace', 'pinSession'), 'local-view')
     assert.equal(policyFor('workspace', 'unpinSession'), 'local-view')
     assert.equal(policyFor('session'), 'delegate')
-    assert.equal(policyFor('session', 'fork'), 'refuse')
+    // A fork must be cut by the process that owns the log, so the operation
+    // travels and the returned child is mirrored — never cut from the replay.
+    assert.equal(policyFor('session', 'fork'), 'forward')
     assert.equal(policyFor('session', 'prompt'), 'delegate')
   })
 

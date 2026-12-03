@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- **A mirrored Session can be forked again — on the host that owns it.** Forking one used to be refused:
+  DSH cuts the child out of the log of the process that runs the conversation, so a cut made from this
+  side's replay would carry no remote Session, no remote preset composition and the local anchor as its
+  working directory — a Session that looked forked and could never run. The cut now travels
+  (`POST /sessions/:id/fork`, capability `session.fork`), the host's child is mirrored before the local
+  call answers so the client opens a real Session id, and the boundary the client picked (a projection
+  seq) is translated into the host's own numbering first: exactly where a remote event landed, at the
+  last remote event the projection had shown when the point is local-only (the abandoned-turn `turn/end`
+  the mirror synthesizes), and a refusal when neither exists. A host whose agent predates the route is
+  refused like a disconnected one, never delegated to the local cut; a draft, whose log really is this
+  machine's, still forks locally.
+
+  The two refusals are carried as themselves. `session/migration-required` makes the sidebar offer
+  "open the source Session to finish migrating, then fork", and `session/fork-unavailable` reports the
+  missing completed turn; the mirror re-raises both with the structural `isDSHRemoteError` marker
+  because the Host Gateway keeps an error code only for that shape, and folding them into one — or
+  rethrowing the bare protocol error — turned the actionable case into no feedback at all.
+
 ### Fixed
 
 - **A question asked in a mirrored Session now shows up even when that Session is not the one on

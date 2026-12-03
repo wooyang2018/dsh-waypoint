@@ -25,6 +25,7 @@ import type {
   AttachmentReadResult,
   CreateSessionResult,
   DeleteWorkspaceResult,
+  ForkSessionResult,
   HostInfo,
   ListSessionsResult,
   ListWorkspacesResult,
@@ -291,6 +292,18 @@ export function isAcceptedResult(value: unknown): value is AcceptedResult {
  */
 export function isRenameSessionResult(value: unknown): value is RenameSessionResult {
   return isRecord(value) && isString(value.title) && value.title !== ''
+}
+
+/**
+ * Guard for `session.fork`.
+ *
+ * The child id is the whole answer, and an empty one would address nothing: the
+ * mirror would have no remote Session to bind and the caller no local id to
+ * open. Everything else about the child is read from the host's catalog
+ * afterwards, so nothing else is checked here.
+ */
+export function isForkSessionResult(value: unknown): value is ForkSessionResult {
+  return isRecord(value) && isString(value.sessionId) && value.sessionId !== ''
 }
 
 /**

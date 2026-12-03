@@ -280,7 +280,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     ['messageFeedback', installMirroredMessageFeedback, 'feedback refusal'],
     ['sessionFeedback', installMirroredSessionFeedback, 'session feedback refusal'],
     ['sessionToolResults', installMirroredToolResultStream, 'live tool-result refusal'],
-    ['sessionController', installMirroredSessionFork, 'fork refusal'],
+    ['sessionController', installMirroredSessionFork, 'fork forwarding'],
   ] as const) {
     ctx.inject([serviceName], child => {
       child.effect(() => install(child, mirrors), `dsh-waypoint: mirrored Session ${what}`)

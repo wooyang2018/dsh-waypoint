@@ -9,6 +9,7 @@
     "model-menu.scenario.json": "e48eaf4beeb01a1104a8e5ad236607ddb7e0976e9bc649729f56a62ca267b124",
     "session-archive.scenario.json": "c743a65239513628381753424d4149b73342ebff6fceaa7afeaa32c7fc51d137",
     "session-create.scenario.json": "0a0f53ba44fdc69710d601bb90969edeace10dbed22dc6eb55a82e9536842484",
+    "session-fork.scenario.json": "edf0f293a1d9931939cca7abf8c38f78e65edfd404afa2d43a30c80cc2671f21",
     "session-lazy.scenario.json": "f2c5b5187d0d4df0bde41d0d21c7d7992dc638d6f593fc65e39c0f0eb5bbf20d",
     "session-prompt.scenario.json": "8db5391d663d6b2ccb8a57786a8880b568a984e8285c7c8626746f88efbc066a",
     "settings-page.scenario.json": "71fe740c87ee59fc0519b5c5ae85c674fd8ab2cd10bee638c5cc650a59c55bbd",

@@ -53,6 +53,7 @@ export type AgentRoute =
   | { readonly kind: 'session-sandbox'; readonly sessionId: string }
   | { readonly kind: 'session-prompt'; readonly sessionId: string }
   | { readonly kind: 'session-cancel'; readonly sessionId: string }
+  | { readonly kind: 'session-fork'; readonly sessionId: string }
   | { readonly kind: 'session-archive'; readonly sessionId: string }
   | { readonly kind: 'session-unarchive'; readonly sessionId: string }
   | { readonly kind: 'session-rename'; readonly sessionId: string }
@@ -140,6 +141,7 @@ export const SESSION_ROUTE_SUFFIXES = {
   sandbox: 'session-sandbox',
   prompt: 'session-prompt',
   cancel: 'session-cancel',
+  fork: 'session-fork',
   archive: 'session-archive',
   unarchive: 'session-unarchive',
   rename: 'session-rename',
@@ -177,6 +179,18 @@ export function sessionPromptPath(sessionId: string): string {
 /** Path that cancels one session's active turn. */
 export function sessionCancelPath(sessionId: string): string {
   return sessionSuffixPath(sessionId, 'cancel')
+}
+
+/**
+ * Path that forks one remote session on its owning host.
+ *
+ * The host owns both halves of a fork: the event prefix is read from its log and
+ * the child is created in its own Agent registry, attached to the source
+ * Session's workspace. The reply is the child's remote id, which the caller
+ * mirrors before answering a local fork request.
+ */
+export function sessionForkPath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'fork')
 }
 
 /** Path that archives one remote session. */

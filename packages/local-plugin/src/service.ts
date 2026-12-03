@@ -39,6 +39,8 @@ import {
   type CreateSessionResult,
   type CreateWorkspaceRequest,
   type DeleteWorkspaceResult,
+  type ForkSessionRequest,
+  type ForkSessionResult,
   isAgentLive,
   type HostInfo,
   type ListSessionsResult,
@@ -1113,6 +1115,27 @@ export class RemoteHostsService {
   /** Create a remote session. */
   async createSession(id: string, request: CreateSessionRequest): Promise<CreateSessionResult> {
     return this.#withClient(id, client => client.createSession(request))
+  }
+
+  /**
+   * Fork one remote Session on its owning host.
+   *
+   * The cut happens there — its log, its preset composition, its workspace — and
+   * this side only learns the child's id, which the mirror then binds to a local
+   * Session. A caller that forked its own replay would produce a Session no
+   * remote process can run, which is why the operation is forwarded rather than
+   * emulated.
+   * @param id - host owning the Session.
+   * @param sessionId - remote Session to fork.
+   * @param request - optional inclusive boundary in the remote's numbering.
+   * @returns the new remote Session's id.
+   */
+  async forkSession(
+    id: string,
+    sessionId: string,
+    request: ForkSessionRequest,
+  ): Promise<ForkSessionResult> {
+    return this.#withClient(id, client => client.forkSession(sessionId, request))
   }
 
   /** Install a model/reasoning-effort selection on a remote session. */

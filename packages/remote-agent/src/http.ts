@@ -38,6 +38,7 @@ import {
   asCommandExecuteRequest,
   asCreateRequest,
   asFileReferenceRequest,
+  asForkRequest,
   asGitRequest,
   asGoalRequest,
   asPath,
@@ -100,6 +101,7 @@ const POST_ONLY_KINDS: ReadonlySet<AgentRoute['kind']> = new Set([
   'session-sandbox',
   'session-prompt',
   'session-cancel',
+  'session-fork',
   'session-goals',
   'session-team',
   'session-archive',
@@ -232,6 +234,9 @@ export async function handleAgentRequest(
           return
         case 'session-cancel':
           sendJson(res, service.cancelSession(route.sessionId))
+          return
+        case 'session-fork':
+          sendJson(res, await service.forkSession(route.sessionId, asForkRequest(body)))
           return
         case 'session-goals':
           sendJson(res, await service.goalOperation(route.sessionId, asGoalRequest(body)))

@@ -40,6 +40,19 @@ export type AgentCapability =
   | 'session.snapshot'
   | 'session.follow'
   | 'session.create'
+  /**
+   * The agent serves `/sessions/:id/fork`, cutting a child Session on its own
+   * host.
+   *
+   * A fork is not a copy of a log: DSH cuts the child out of the source event
+   * prefix **on the process that owns the log**, composes the source preset
+   * there, and attaches the child to the source Session's workspace. A client
+   * that forked its local replay instead would produce a Session with no remote
+   * counterpart, no remote preset composition, and the client's own anchor as
+   * its working directory. So the route is forwarded rather than emulated, and
+   * the mirrored child is created from the host's own answer.
+   */
+  | 'session.fork'
   | 'session.prompt'
   | 'session.cancel'
   | 'session.archive'
@@ -594,6 +607,34 @@ export interface CreateSessionRequest {
 export interface CreateSessionResult {
   readonly sessionId: string
   readonly agentPreset?: string
+}
+
+/**
+ * Request to fork one remote Session.
+ *
+ * The fields mirror DSH's `SessionForkRequest` exactly, because the host applies
+ * its own rules: `atSeq` is an inclusive source-event boundary in the **owner's**
+ * numbering (omitting it selects the host's latest completed-turn prefix), and
+ * `allowMigration: false` asks the host to refuse rather than migrate the source
+ * log as a side effect of forking it.
+ */
+export interface ForkSessionRequest {
+  /**
+   * Inclusive source event seq to cut after, in the remote Session's numbering.
+   *
+   * A mirrored client holds a *projection* of that log, so a value copied from
+   * its own seq numbers is not this: the mirror translates the caller's local
+   * boundary back into remote seqs before forwarding.
+   */
+  readonly atSeq?: number
+  /** False makes the host refuse a source that needs migration; defaults to true. */
+  readonly allowMigration?: boolean
+}
+
+/** Identity of a Session a host just forked. */
+export interface ForkSessionResult {
+  /** New remote Session id, which the local side mirrors before it answers. */
+  readonly sessionId: string
 }
 
 /** Delivery mode for a remote prompt. */

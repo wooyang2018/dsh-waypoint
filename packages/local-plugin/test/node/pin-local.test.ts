@@ -29,7 +29,7 @@ describe('pinned Sessions stay local', () => {
       const answer = await f.services.pins.pinSession({ sessionId: f.localSessionId })
       assert.deepEqual(answer, { pinnedSessionIds: [f.localSessionId] })
       assert.deepEqual(f.services.pins.pinnedSessionIds, [f.localSessionId])
-      assert.deepEqual(f.calls, { goals: [], team: [], jobs: [], jobOutput: [] })
+      assert.deepEqual(f.calls, { goals: [], team: [], jobs: [], jobOutput: [], forks: [] })
 
       await f.services.pins.unpinSession({ sessionId: f.localSessionId })
       assert.deepEqual(f.services.pins.pinnedSessionIds, [])

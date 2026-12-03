@@ -114,6 +114,8 @@ Failure:
 | `session/not-live` | 409 | A live-only route was used on a cold session: `/sessions/:id/events`, `/sessions/:id/assistant-events`, `/sessions/:id/sandbox`, or `/commands/execute`. `POST /catalog/commands` and `POST /catalog/skills` deliberately answer cold from the preset and directory the log recorded, which is why a menu can be composed before a Session is resumed |
 | `session/model-unavailable` | 400 | The selected provider/model is absent from this host's catalog. `retryable: false`, `details: { provider, model }`; resending the same selection cannot succeed |
 | `session/title-invalid` | 400 | The host's title service refused the text (it normalizes to nothing visible). `details: { sessionId }`. A malformed body is `request/invalid` instead: this code means the *title* was unacceptable, not the request |
+| `session/fork-unavailable` | 409 | The host would not cut the requested fork: no completed turn to fork from, an `atSeq` naming no event, or a composition without the controller method. `details: { sessionId }`, and the message is the host's own sentence ("no completed turn to fork from"). A malformed body — a non-integer `atSeq` — is `request/invalid` instead |
+| `session/migration-required` | 409 | The source log is from an older format and the caller withheld permission to migrate it (`allowMigration: false`). `details: { sessionId }`. Its own code, not another `fork-unavailable`: the browser offers "open the source Session to finish migrating, then fork" only for this one, so folding them would turn an actionable refusal into a dead end |
 | `working-directory/invalid` | 400 | The owning service classified the path as invalid (empty or otherwise malformed). The body guard answers `request/invalid` for an empty string first; this code exists so the service's own vocabulary travels intact. `details: { sessionId, path }` |
 | `working-directory/not-found` | 404 | The path the host resolved does not exist, or is not a directory. `details: { sessionId, path }` |
 | `agent/not-ready` | 503 | The agent has no bound web listener. Raised while mounting, so a client normally never observes it as a response |
@@ -171,6 +173,7 @@ Read routes use `GET`. Write routes use `POST` with a JSON body:
 | `POST` | `/sessions/:id/sandbox` | `{ "mode": "read-only" \| "workspace-write" \| "danger-full-access" }` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: [{ "type": "text", "text": "…" } \| { "type": "image", "data": "<base64>", "mediaType": "image/png", "name"?: "…" } \| { "type": "file", "data": "<base64>", "name"?: "…" }], "mode"?: "queue" \| "steer", "provider"?: "…", "model"?: "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/cancel` | `{}` | `{ "accepted": true }` |
+| `POST` | `/sessions/:id/fork` | `{ "atSeq"?: 42, "allowMigration"?: false }` | `ForkSessionResult`: `{ "sessionId": "…" }` — the **remote** child, which the caller mirrors before it answers a local fork; `session/fork-unavailable` when the host will not cut there |
 | `POST` | `/sessions/:id/archive` | `{ "stopActivity"?: true }` (default `true`) | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/unarchive` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/rename` | `{ "title": "…" }` | `RenameSessionResult`: `{ "title": "…" }` — the title the host accepted, after its own normalization |
@@ -587,6 +590,16 @@ never logged or stored by the local plugin.
   a client that cannot forward must fail the change instead of committing one locally. The committed
   change also injects a `working-directory` user notice into the remote conversation; the mirror drops
   it as model context (the `source.kind !== 'user'` rule), so neither side shows a duplicate bubble.
+- `session.fork` is advertised only when this host's own controller has a `fork` method, and the
+  route's `atSeq` is in **this host's** event numbering. The child is created here — cut from this
+  log, composed from the source Session's preset, attached to the source Session's workspace — and
+  the reply is its remote id. A caller holding a mirrored projection must translate its own boundary
+  before sending; a caller that forked its replay instead would produce a child nothing on this
+  machine can run. The two refusals are **not** interchangeable, because the browser branches on
+  `SessionForkError.rpcError.code`: `session/migration-required` raises the "open the source Session,
+  then fork" notice with that Session as an action, while `session/fork-unavailable` only reports the
+  missing completed turn. A mirror re-raises both with the structural `isDSHRemoteError` marker,
+  since the Host Gateway keeps a code only for that shape.
 
 ## Mirrored Session state: goals, Team mode, jobs, and the working directory
 
@@ -830,7 +843,7 @@ only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
 bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
 therefore carries two different kinds of export, and they should be read differently.
 
-`index.ts` exports 212 symbols in total. They split into 90 contract symbols and 122 symbols that no
+`index.ts` exports 216 symbols in total. They split into 90 contract symbols and 126 symbols that no
 other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
 explicitly and in exactly one group, and `scripts/check/protocol-surface.mjs` recomputes these numbers
 from the source tree; run it whenever you add or remove an export, and a test fails if the two
@@ -878,14 +891,15 @@ build a URL does not make it part of the contract.
   `RemoteJobListFrame`, `RemoteJobFollowFrame`
 
 
-**Internal (122 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
+**Internal (126 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
 private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
 start importing them without promoting them to the contract above.
 
-*Used inside `packages/protocol/src` (120).*
+*Used inside `packages/protocol/src` (124).*
 
-- Guards (44): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
-  `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isHostInfoValue`, `isListSessionsResult`,
+- Guards (45): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
+  `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isForkSessionResult`,
+  `isHostInfoValue`, `isListSessionsResult`,
   `isListWorkspacesResult`, `isModelCatalogResult`, `isProtocolSupported`, `isRecord`,
   `isRemoteApprovalFrame`, `isRemoteAssistantFrame`, `isRemoteChangesDiff`,
   `isRemoteChangesSummary`, `isRemoteCommandCatalogResult`, `isRemoteCommandExecuteResult`,
@@ -897,14 +911,16 @@ start importing them without promoting them to the contract above.
   `isRemoteTerminalListResult`, `isRemoteWorkingDirectoryResult`, `isRemoteWorkspace`,
   `isRenameSessionResult`, `isRenameWorkspaceResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`,
   `isWebUrlResult`
-- Path builders (24): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
-  `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionGoalsPath`,
+- Path builders (25): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
+  `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionForkPath`,
+  `sessionGoalsPath`,
   `sessionJobFollowPath`, `sessionJobsPath`, `sessionModelPath`, `sessionPath`, `sessionPromptPath`,
   `sessionRenamePath`, `sessionTeamPath`, `sessionUnarchivePath`, `sessionWorkingDirectoryPath`,
   `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`,
   `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
-- Types, constants, and functions used inside the package (52): `AttachmentReadResult`,
-  `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `httpStatusForCode`,
+- Types, constants, and functions used inside the package (54): `AttachmentReadResult`,
+  `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `ForkSessionRequest`,
+  `ForkSessionResult`, `httpStatusForCode`,
   `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`,
   `PROTOCOL_ERROR_CODES`, `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`,
   `RemoteAgentClientOptions`, `RemoteCommandDescriptor`, `RemoteCommandExecuteResult`,
