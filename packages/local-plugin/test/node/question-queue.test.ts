@@ -17,7 +17,7 @@ import { describe, it } from 'node:test'
 import { deferred, removalFixture } from '../support/workspace-removal-fixture.ts'
 
 describe('mirrored question bridge', () => {
-  it('holds a question until the mirror runtime mounts and the Session is visible', async () => {
+  it('holds a question only until the mirror runtime mounts, then opens its card', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     const gate = deferred<void>()
@@ -40,22 +40,20 @@ describe('mirrored question bridge', () => {
         questions: [{ id: 'q1', question: 'Which mode?' }],
       })
       await new Promise(done => setImmediate(done))
-      // Not mounted yet: nothing may reach the local UI.
+      // Not mounted yet: there is no Session to publish a card against.
       assert.equal(entered, 0)
       assert.deepEqual(f.questionOutcomes, [])
       gate.resolve()
       await start
-      await new Promise(done => setImmediate(done))
-      // Mounting is not enough; the Session must also be on screen.
-      assert.equal(entered, 0)
-      assert.deepEqual(f.questionOutcomes, [])
-      const localId = f.service.localSessionId(f.host.id, 'remote-session')
-      assert.ok(localId)
-      f.service.reportVisibleSession(localId)
       for (let attempt = 0; attempt < 40 && f.questionOutcomes.length === 0; attempt += 1) {
         await new Promise(done => setTimeout(done, 10))
       }
+      // Mounting is the whole gate. Whether the Session is on screen is not:
+      // `reportVisibleSession` is never called here, and the card must still be
+      // published so the Session list can report it, and so the answer reaches
+      // the remote instead of parking the turn.
       assert.equal(entered, 1)
+      assert.ok(f.service.localSessionId(f.host.id, 'remote-session'))
       // The countdown belongs to the remote, so the local card must see a call
       // id without the `timed` flag that would make it attach to a local wait.
       assert.deepEqual(sawWait, { callId: 'call-1' })
@@ -134,6 +132,74 @@ describe('mirrored question bridge', () => {
         questionId: 'closing-question',
         outcome: { kind: 'cancelled' },
       }])
+    } finally {
+      off()
+      await f.close()
+    }
+  })
+
+  it('hands the question back when no local answerer accepts it', async () => {
+    const f = await removalFixture()
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(localId)
+      f.service.reportVisibleSession(localId)
+      // No listener at all: the waterfall runs out and the mirror's own `next`
+      // throws `NO_PROVIDER`.
+      await f.requestQuestion(f.host.id, {
+        id: 'unanswerable-question',
+        sessionId: 'remote-session',
+        questions: [{ id: 'q1', question: 'Anybody?' }],
+      })
+      for (let attempt = 0; attempt < 40 && f.questionOutcomes.length === 0; attempt += 1) {
+        await new Promise(done => setTimeout(done, 10))
+      }
+      // Nobody opened a card, so nobody declined anything: `cancelled` would tell
+      // the model a human decided against a question that was never shown, while
+      // `delegated` is what lets the remote UI raise the card instead.
+      assert.deepEqual(f.questionOutcomes, [{
+        hostId: f.host.id,
+        questionId: 'unanswerable-question',
+        outcome: { kind: 'delegated' },
+      }])
+    } finally {
+      await f.close()
+    }
+  })
+
+  it('does not claim a question no attached Client could answer', async () => {
+    const f = await removalFixture()
+    // The Host forwards `user-questions/request` to owner Clients only, and an
+    // unanswered forward never settles: the local wait would park the remote turn
+    // with no card anywhere.
+    f.ctx.provide('typertGateway', { hasLiveClient: () => false })
+    let entered = 0
+    const off = f.ctx.on('user-questions/request' as never, (() => {
+      entered++
+      return Promise.resolve({ answers: [{ id: 'q1', selected: ['yes'] }] })
+    }) as never, { global: true } as never)
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(localId)
+      f.service.reportVisibleSession(localId)
+      await f.requestQuestion(f.host.id, {
+        id: 'headless-question',
+        sessionId: 'remote-session',
+        questions: [{ id: 'q1', question: 'Is anyone there?' }],
+      })
+      await new Promise(done => setTimeout(done, 50))
+      assert.equal(entered, 0, 'the local UI is never asked to open a card')
+      assert.deepEqual(f.questionOutcomes, [{
+        hostId: f.host.id,
+        questionId: 'headless-question',
+        outcome: { kind: 'delegated' },
+      }])
+      const reported = f.warnings.filter((args): args is unknown[] =>
+        Array.isArray(args) && String(args[0]).includes('no Client is attached'))
+      assert.equal(reported.length, 1, 'the hand-back is named in the log')
+      assert.match(reported[0]!.map(String).join(' '), /host-a/, 'and names the host')
     } finally {
       off()
       await f.close()

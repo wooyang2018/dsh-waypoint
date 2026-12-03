@@ -24,18 +24,14 @@ describe('mirrored approval queue', () => {
       assert.deepEqual(f.answers, [])
       gate.resolve()
       await start
-      await new Promise(done => setImmediate(done))
-      // Mounting the runtime is not enough: the approval waits until a client
-      // reports the mirrored Session visible.
-      assert.equal(entered, 0)
-      assert.deepEqual(f.answers, [])
-      const localId = f.service.localSessionId(f.host.id, 'remote-session')
-      assert.ok(localId)
-      f.service.reportVisibleSession(localId)
       for (let attempt = 0; attempt < 20 && f.answers.length === 0; attempt += 1) {
         await new Promise(done => setTimeout(done, 10))
       }
+      // Mounting is the whole gate. A pending approval belongs to its Session,
+      // so it is published against it and the Session list reports it — waiting
+      // for the user to open that Session would hide it instead.
       assert.equal(entered, 1)
+      assert.ok(f.service.localSessionId(f.host.id, 'remote-session'))
       assert.deepEqual(f.answers, [{ hostId: f.host.id, requestId: 'queued-approval', outcome: 'allowed-once' }])
     } finally {
       off()

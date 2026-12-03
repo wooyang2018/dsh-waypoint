@@ -409,6 +409,25 @@ export function noLocalAnswerer(): Error {
 }
 
 /**
+ * Whether a rejected local question means "nothing here can show a card".
+ *
+ * The distinction decides what the remote is told, and the two facts must not be
+ * confused: `NO_PROVIDER` is the answerer chain running out — no local card was
+ * ever opened, so nobody declined anything — while a card that was opened and
+ * then closed is a decision. Only the first may be reported as `delegated`,
+ * which hands the question back to the remote UI. Read by `name` and `code`
+ * rather than by class, for the same reason {@link noLocalAnswerer} writes them:
+ * this package may not import the peer that owns the class.
+ * @param error - the rejection the local waterfall produced.
+ * @returns whether the local side reported that no answerer took the request.
+ */
+export function isNoLocalAnswerer(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const candidate = error as { name?: unknown; code?: unknown }
+  return candidate.name === 'UserQuestionError' && candidate.code === 'NO_PROVIDER'
+}
+
+/**
  * Whether a remote event describes the remote *context window* rather than the
  * conversation, and therefore has no local counterpart.
  *

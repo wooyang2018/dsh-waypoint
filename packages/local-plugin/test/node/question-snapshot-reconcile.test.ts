@@ -20,7 +20,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { type Card, openCards, waitFor } from '../support/question-bridge-harness.ts'
-import { removalFixture } from '../support/workspace-removal-fixture.ts'
+import { deferred, removalFixture } from '../support/workspace-removal-fixture.ts'
 
 /** Record what the mirror logged, so a case can tell the two closing paths apart. */
 function captureLogs(
@@ -113,20 +113,25 @@ describe('a snapshot closes the cards its host no longer holds', () => {
 
   it('drops a queued question instead of opening a card the flush would show', async () => {
     const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    const gate = deferred<void>()
+    const snapshotEntered = deferred<void>()
+    f.gateSnapshots(gate.promise, () => { snapshotEntered.resolve() })
     const opened: Card[] = []
     const off = openCards(f.ctx, opened)
     try {
-      await f.service.start()
-      const local = f.service.localSessionId(f.host.id, 'remote-session')
-      assert.ok(local, 'the Session is mirrored')
-      // Not visible yet, so the question waits in the queue and no card exists.
+      const start = f.service.start()
+      await snapshotEntered.promise
+      // No runtime yet, so there is no card to publish against and the request
+      // waits in the queue the mount would flush.
       await f.requestQuestion(f.host.id, {
         id: 'queued-then-forgotten',
         sessionId: 'remote-session',
         questions: [{ id: 'q1', question: 'Anyone?' }],
       })
       await f.pushQuestionFrame(f.host.id, { type: 'snapshot', pending: [] })
-      f.service.reportVisibleSession(local)
+      gate.resolve()
+      await start
       await new Promise(done => setTimeout(done, 40))
       assert.equal(opened.length, 0, 'the flush found nothing to dispatch')
       assert.deepEqual(f.questionOutcomes, [], 'nothing was answered on the user\'s behalf')

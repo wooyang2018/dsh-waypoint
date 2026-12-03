@@ -76,6 +76,7 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   isCompactionCheckpoint,
   isLocalAbsolutePath,
   isMirrorNoise,
+  isNoLocalAnswerer,
   isSelectionRejection,
   isSessionLike,
   isUserPromptMessage,
@@ -1100,15 +1101,24 @@ export class RemoteMirrorService {
   #changesPrefetch: ((sessionId: string, target: RemoteChangeTarget) => Promise<void>) | undefined
   #pendingApprovals = new Map<string, RemoteApprovalRequest[]>()
   #approvingApprovals = new Set<string>()
+  /**
+   * The local Sessions a client reported showing, with the time of the report.
+   *
+   * Diagnostic only: it no longer decides whether a human-interaction request is
+   * dispatched, because a card belongs to its Session whether or not that Session
+   * is on screen (see `#dispatchQuestion`). It stays so the bridge can say which
+   * Session a parked-looking request belonged to.
+   */
   #visibleSessions = new Map<string, number>()
   #registrations = new Map<string, () => Promise<void>>()
   #approvalStreams = new Map<string, AbortController>()
   /**
-   * Questions waiting for a visible mirror, keyed by host and remote Session.
+   * Questions waiting for their mirror runtime to mount, keyed by host and remote
+   * Session.
    *
-   * The counterpart of {@link #pendingApprovals}: a question that arrives while
-   * its Session is not on screen waits rather than popping a card for a
-   * conversation nobody is reading.
+   * The counterpart of {@link #pendingApprovals}: without a runtime there is no
+   * local Session to publish a card against, so the request waits for the mount
+   * (which flushes it) and for nothing else.
    */
   #pendingQuestions = new Map<string, RemoteQuestionRequest[]>()
   /** Question ids currently being dispatched, so a replayed id cannot double-dispatch. */
@@ -2153,7 +2163,15 @@ export class RemoteMirrorService {
    */
   #lastVisibleReported: string | undefined
 
-  /** Record the local Session a client currently shows, refreshing its freshness window. */
+  /**
+   * Record the local Session a client currently shows.
+   *
+   * The heartbeat that carries this is also the trigger for work that is waiting
+   * on something: it flushes requests queued before their mirror mounted, retries
+   * a mount that failed while its host was unreachable, and reports a host-side
+   * archive once. It never decides whether a human can be asked — a pending
+   * question or approval is published against its own Session.
+   */
   reportVisibleSession(sessionId: string | undefined): void {
     const now = Date.now()
     for (const [id, at] of this.#visibleSessions) {
@@ -4807,12 +4825,17 @@ export class RemoteMirrorService {
       this.#enqueueApproval(hostId, request)
       return
     }
-    // Keep native waiting semantics: an approval nobody is currently showing
-    // stays queued until a client reports the Session visible, then it reaches
-    // the ordinary approval UI. Never answer it on the user's behalf.
+    // The Session's visibility is not a gate, for the reason `#dispatchQuestion`
+    // spells out: a pending approval belongs to its Session, so it is published
+    // against that Session and the Session list reports it as `等待审批`. Holding
+    // it back until the user happened to open the Session left the remote tool
+    // call blocked with no sign anywhere. Never answer it on the user's behalf.
     if (!this.isSessionVisible(runtime.record.localSessionId)) {
-      this.#enqueueApproval(hostId, request)
-      return
+      this.#ctx.logger.debug(
+        'dsh-waypoint: approval %s belongs to %s, which is not on screen; publishing it anyway so the Session list reports it',
+        request.id,
+        runtime.record.localSessionId,
+      )
     }
     const local = new AbortController()
     let outcome: ApprovalOutcome = 'unavailable'
@@ -5022,9 +5045,23 @@ export class RemoteMirrorService {
    *
    * - `answer` — the batch the local card produced.
    * - `delegated` — no mirror can take it (removed workspace, unmounted
-   *   Session). The remote then falls through to its own browser UI instead of
-   *   parking the turn for a question this side will never show.
+   *   Session, no attached Client that could answer, no local answerer at all).
+   *   The remote then falls through to its own browser UI instead of parking the
+   *   turn for a question this side will never show.
    * - `cancelled` — the card was closed, or the local wait aborted.
+   *
+   * The mirrored Session's visibility is deliberately **not** a gate. DSH
+   * publishes a question card against the Session it belongs to, so a card for a
+   * Session the Client is not currently showing is not wasted: it is the
+   * Session list's "waiting answer" status, and it is still there when the user
+   * opens that Session. Holding the request back until the Session happened to
+   * be on screen hid the question from everywhere instead — the claim above has
+   * already taken it away from the remote UI, so nothing rendered it and nothing
+   * told the user it was waiting. A visibility heartbeat that stopped, or a user
+   * reading the remote UI rather than the mirror, then parked the remote turn
+   * indefinitely, which is the failure this whole bridge exists to prevent. The
+   * queue is now only for the one case that resolves itself: a mirror whose
+   * runtime has not mounted yet.
    */
   async #dispatchQuestion(hostId: string, request: RemoteQuestionRequest): Promise<void> {
     const runtime = [...this.#runtimes.values()].find(
@@ -5040,13 +5077,32 @@ export class RemoteMirrorService {
         await this.#answerRemoteQuestion(hostId, request.id, { kind: 'delegated' })
         return
       }
-      // The mirror may not be mounted yet; hold it until a client shows it.
+      // The mirror has not mounted yet, so there is no card to publish against;
+      // the mount flushes this queue. Anything longer-lived is a Session this
+      // mirror will never show, and `#reconcileQuestions` drops it on the next
+      // stream replay rather than leaving a card nobody can answer.
       this.#enqueueQuestion(hostId, request)
       return
     }
-    if (!this.isSessionVisible(runtime.record.localSessionId)) {
-      this.#enqueueQuestion(hostId, request)
+    // A forwarded waterfall is answered by an attached owner Client and by
+    // nothing else. With none attached, the local wait never settles — no card
+    // appears anywhere and the remote turn is parked for as long as it lives,
+    // which is exactly the state `delegated` exists to break.
+    if (!this.#answeringClientAttached()) {
+      this.#ctx.logger.warn(
+        'dsh-waypoint: no Client is attached to answer question %s from %s; handing it back to the remote UI',
+        request.id,
+        hostId,
+      )
+      await this.#answerRemoteQuestion(hostId, request.id, { kind: 'delegated' })
       return
+    }
+    if (!this.isSessionVisible(runtime.record.localSessionId)) {
+      this.#ctx.logger.debug(
+        'dsh-waypoint: question %s belongs to %s, which is not on screen; publishing its card anyway so the Session list reports it',
+        request.id,
+        runtime.record.localSessionId,
+      )
     }
     const local = new AbortController()
     this.#openQuestionWait(hostId, request.id, { controller: local, runtime })
@@ -5080,11 +5136,19 @@ export class RemoteMirrorService {
         ? { kind: 'cancelled' }
         : { kind: 'answer', answers }
     } catch (error) {
-      // A closed card and a cancelled turn both surface here. Reporting
-      // `cancelled` is what lets the remote tool call finish instead of waiting
-      // out its own timeout for an answer that is never coming.
+      // A closed card and a cancelled turn both surface here, and so does a
+      // local rejection. Two of those are facts about a human, one is a fact
+      // about this side:
+      //
+      // - `NO_PROVIDER` — the answerer chain ran out. No local card ever opened,
+      //   so nobody declined anything; reporting `cancelled` would tell the model
+      //   a human decided against a question they never saw, and would leave the
+      //   remote UI that could have shown it permanently bypassed.
+      // - anything else — a card that was closed, an aborted wait, a rejected
+      //   batch. `cancelled` is what lets the remote tool call finish instead of
+      //   waiting for an answer that is no longer coming.
       this.#ctx.logger.debug('dsh-waypoint: local question bridge ended: %s', String(error))
-      outcome = { kind: 'cancelled' }
+      outcome = isNoLocalAnswerer(error) ? { kind: 'delegated' } : { kind: 'cancelled' }
     } finally {
       this.#takeQuestionWait(hostId, request.id)
     }
@@ -5181,9 +5245,14 @@ export class RemoteMirrorService {
     else if (!queued.some(item => item.id === request.id)) queued.push(request)
   }
 
-  /** Hand queued questions to the local UI once the mirror is mounted and visible. */
+  /**
+   * Hand queued questions to the local UI once the mirror runtime exists.
+   *
+   * Mounting is the only gate that is still real: without a runtime there is no
+   * Session to publish a card against. Whether the Client is showing that
+   * Session is not — see `#dispatchQuestion` for why.
+   */
   #flushPendingQuestions(record: MirrorRecord): void {
-    if (!this.isSessionVisible(record.localSessionId)) return
     if (!this.#runtimes.has(record.localSessionId)) return
     const pendingKey = key(record.hostId, record.remoteSessionId)
     const queued = this.#pendingQuestions.get(pendingKey)
@@ -5203,6 +5272,34 @@ export class RemoteMirrorService {
       // because a resent answer would land on whatever question now holds the id.
       this.#ctx.logger.warn('dsh-waypoint: question answer failed: %s', String(error))
     })
+  }
+
+  /**
+   * Whether any attached Client could answer a forwarded question.
+   *
+   * `user-questions/request` reaches a Client as a forwarded waterfall, and the
+   * Host delivers one to owner Clients only. With none attached the forward is
+   * never settled by either side: no card opens anywhere, and the local wait
+   * parks the remote turn for the rest of its life. That is not a rare state —
+   * it is every headless run and every closed window — so the bridge asks before
+   * claiming, and hands the question back when the answer is no.
+   *
+   * A Host without the probe (an older release, or a test double that provides
+   * only the seams the mirror patches) answers `undefined`, and the bridge keeps
+   * the behaviour it had before this check existed.
+   * @returns whether a Client that can answer a forwarded waterfall is attached.
+   */
+  #answeringClientAttached(): boolean {
+    const gateway = this.#ctx.get('typertGateway') as { hasLiveClient?: () => boolean } | undefined
+    if (gateway === undefined || typeof gateway.hasLiveClient !== 'function') return true
+    try {
+      return gateway.hasLiveClient()
+    } catch (error) {
+      // A probe that fails must not turn a question into a refusal: assume the
+      // Client is there and let the ordinary path decide.
+      this.#ctx.logger.debug('dsh-waypoint: Client probe failed: %s', String(error))
+      return true
+    }
   }
 
   /**
@@ -5644,9 +5741,8 @@ export class RemoteMirrorService {
     else if (!queued.some(item => item.id === request.id)) queued.push(request)
   }
 
-  /** Hand queued approvals to the local UI once the mirror is mounted and visible. */
+  /** Hand queued approvals to the local UI once the mirror runtime exists. */
   #flushPendingApprovals(record: MirrorRecord): void {
-    if (!this.isSessionVisible(record.localSessionId)) return
     if (!this.#runtimes.has(record.localSessionId)) return
     const pendingKey = key(record.hostId, record.remoteSessionId)
     const queued = this.#pendingApprovals.get(pendingKey)

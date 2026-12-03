@@ -4,6 +4,24 @@
 
 ### Fixed
 
+- **A question asked in a mirrored Session now shows up even when that Session is not the one on
+  screen.** The bridge takes the question away from the remote's own browser UI the moment its stream is
+  attached, and then only published a card if a client reported that Session *visible*. A heartbeat that
+  did not fire, or a user reading the remote UI instead of the mirror, therefore left the request in a
+  local queue with no card, no status and no notice: the remote turn waited for an answer nobody could
+  see (measured once as twelve and a half minutes, until the user interrupted the turn and the model was
+  told a human had declined). A card belongs to its Session, so publishing it early is not a card
+  "nobody is reading" — it is the Session list's **waiting answer** status, and it is still there when
+  the user opens that Session. The queue is now only for a mirror whose runtime has not mounted, which
+  the mount flushes. The same gate on `approval/request` is gone for the same reason, so a pending
+  approval reports **waiting approval** instead of waiting invisibly.
+
+  Two smaller holes in the same path are closed with it. A waterfall with no local answerer came back as
+  `NO_PROVIDER` and was reported to the remote as `cancelled` — the model was told a human declined a
+  question nobody was shown; it now reports `delegated`, which is what the protocol says that case
+  means. And a Host with no attached Client cannot settle a forwarded waterfall at all, so the bridge
+  now asks the Gateway first and hands the question back instead of parking it on a wait nothing can end.
+
 - **Applying a model source restarts the remote DSH instead of reinstalling it.** Switching between
   **Local proxy** and **Remote direct** — and the per-connect reconcile that re-applies a host's
   environment — used the install path, which re-ran `npm install` and `dsh plugin add` for a host whose

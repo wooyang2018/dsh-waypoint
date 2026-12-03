@@ -169,11 +169,12 @@ describe('mirror Agent integration', () => {
     } finally { await starting; await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('drops a queued question whose window closed before a client saw it', async () => {
-    // A question that arrives while no client shows the Session is queued; the flush
-    // that would dispatch it runs when the client reports the Session visible. If the
-    // window closed in between, dispatching it opens a card whose answer the remote
-    // rejects as "not pending" — so the expiry has to clear the queue too.
+  it('dispatches a question as soon as the mirror is mounted, without a visibility report', async () => {
+    // A question card belongs to its Session: publishing it as soon as the mirror
+    // exists is what makes the Session list report the question as "waiting
+    // answer". Holding the request until a client reported that Session visible
+    // hid the question from every UI — the remote's card had already been
+    // bypassed — while the remote turn waited for an answer nobody could see.
     const test = await mounted()
     const answered: string[] = []
     const hosts = test.hosts as unknown as {
@@ -184,25 +185,32 @@ describe('mirror Agent integration', () => {
       answered.push(id)
       return relay(id, outcome)
     }
+    let opened = 0
+    const off = test.ctx.on('user-questions/request' as never, ((request: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        opened += 1
+        request.signal.addEventListener('abort', () => { reject(new Error('closed')) }, { once: true })
+      })) as never, { global: true } as never)
     try {
       test.pushQuestionFrame({
         type: 'request',
         request: {
-          id: 'q-late',
+          id: 'q-open',
           sessionId: parent.sessionId,
           questions: [{ id: 'i1', question: 'Still there?' }],
         },
       })
       await new Promise(resolve => { setTimeout(resolve, 20) })
+      assert.equal(opened, 1, 'the card opened although no client reported the Session visible')
+      assert.deepEqual(answered, [], 'an open card reports nothing yet')
 
-      test.pushQuestionFrame({ type: 'expired', id: 'q-late', reason: 'the window closed' })
+      // The remote's window closed: the card is closed and nothing is answered,
+      // because the remote already knows why the question ended.
+      test.pushQuestionFrame({ type: 'expired', id: 'q-open', reason: 'the window closed' })
       await new Promise(resolve => { setTimeout(resolve, 20) })
-
-      // The client now shows the Session; the flush must find nothing to dispatch.
-      test.service.reportVisibleSession(test.record.localSessionId)
-      await new Promise(resolve => { setTimeout(resolve, 20) })
-      assert.deepEqual(answered, [], 'a question that expired while queued is never dispatched')
+      assert.deepEqual(answered, [], 'an expired question is never reported as an answer')
     } finally {
+      off()
       await test.service.dispose()
       await test.ctx.fiber.dispose()
     }
