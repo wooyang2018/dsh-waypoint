@@ -1,0 +1,90 @@
+{
+  "id": "session-fork",
+  "title": "Forking a mirrored Session from the sidebar cuts a child on the host",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.prompt",
+      "args": { "text": "Reply with the single word: ok" },
+      "expect": { "accepted": true }
+    },
+    {
+      "verb": "session.await",
+      "args": { "types": ["turn/end"], "timeoutMs": 120000 },
+      "expect": { "found": true }
+    },
+    {
+      "verb": "session.list",
+      "args": { "record": true },
+      "expect": { "count": { "min": 1 } }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance", "timeoutMs": 90000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[role=\"treeitem\"]:has(button[aria-label^=\"会话\"]), [role=\"treeitem\"]:has(button[aria-label^=\"Session\"])",
+        "timeoutMs": 30000
+      },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[role=\"treeitem\"]:has(button[aria-label^=\"会话\"]), [role=\"treeitem\"]:has(button[aria-label^=\"Session\"])"
+      },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.press",
+      "args": { "key": "Control+Shift+F" },
+      "expect": { "pressed": true }
+    },
+    {
+      "verb": "session.awaitNew",
+      "args": { "timeoutMs": 90000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "session.list",
+      "expect": { "newCount": 1 }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": { "useNew": true },
+      "expect": { "eventCount": { "min": 3 }, "types": { "includes": ["turn/end"] } }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "after-fork" } }
+  ]
+}

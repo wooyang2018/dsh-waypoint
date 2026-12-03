@@ -45,6 +45,8 @@ describe('agent HTTP file and terminal surface', () => {
   const unarchiveCalls: Array<{ sessionId: string }> = []
   const renameCalls: Array<{ sessionId: string; title: string }> = []
   const forkCalls: Array<{ sessionId: string; atSeq?: number; allowMigration?: boolean }> = []
+  /** A fork refusal the fake service answers instead of a child. */
+  let forkFailure: RemoteProtocolError | undefined
   const questionAnswers: Array<{ id: string; outcome: unknown }> = []
   let questionListener: ((request: unknown) => void) | undefined
   /**
@@ -82,6 +84,7 @@ describe('agent HTTP file and terminal surface', () => {
         ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
         ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
       })
+      if (forkFailure !== undefined) throw forkFailure
       return { sessionId: `${sessionId}-fork` }
     },
     attachQuestionStream: () => () => {},
@@ -192,6 +195,32 @@ describe('agent HTTP file and terminal surface', () => {
       },
     })
     assert.equal(response.status, 405)
+  })
+
+  it('answers a required migration with its own code and status', async () => {
+    forkFailure = new RemoteProtocolError({
+      code: 'session/migration-required',
+      message: 'Open the source Session to complete migration before forking',
+    })
+    try {
+      const response = await fetch(`${baseUrl}${sessionForkPath('s1')}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-dsh-waypoint-protocol': '1',
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      })
+      // The browser offers "open the source Session, then fork" for this code and
+      // only reports a missing completed turn for the other, so the route must not
+      // flatten the two into one failure.
+      assert.equal(response.status, 409)
+      const body = await response.json() as { error?: { code?: string } }
+      assert.equal(body.error?.code, 'session/migration-required')
+    } finally {
+      forkFailure = undefined
+    }
   })
 
   it('replays a pending question when the stream connects', async () => {

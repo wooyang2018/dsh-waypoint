@@ -23,7 +23,7 @@ import {
   toWireEvent,
 } from '../src/projection.ts'
 import { AsyncQueue } from '../src/queue.ts'
-import { renameForwardedSession, setForwardedWorkingDirectory } from '../src/service.ts'
+import { forkForwardedSession, renameForwardedSession, setForwardedWorkingDirectory } from '../src/service.ts'
 import {
   openState,
   parseState,
@@ -305,6 +305,108 @@ describe('forwarded session rename', () => {
       assert.match((error as Error).message, /session store is closed/u)
       return true
     })
+  })
+})
+
+/**
+ * A Host whose Session controller forks, or refuses the way DSH does.
+ *
+ * The doubles throw DSH's own structural RemoteError shape (marker plus `code`),
+ * because that is what the real controller throws and what the translation reads.
+ */
+function forkHost(options: {
+  readonly refuse?: 'fork-unavailable' | 'migration-required' | 'not-found' | 'unknown'
+  readonly withoutController?: boolean
+} = {}) {
+  /** One fork as the controller received it. */
+  const forkCalls: Array<{ sessionId: string; atSeq?: number; allowMigration?: boolean }> = []
+  const refuseWith = (code: string, message: string): Error => Object.assign(new Error(message), {
+    name: 'RemoteError',
+    isDSHRemoteError: true,
+    code,
+    details: { sessionId: 'session-remote' },
+  })
+  const controller = options.withoutController === true
+    ? {}
+    : {
+      async fork(request: { sessionId: string; atSeq?: number; allowMigration?: boolean }) {
+        forkCalls.push({ ...request })
+        if (options.refuse === 'fork-unavailable') {
+          throw refuseWith('session/fork-unavailable', 'session "session-remote" has no completed turn to fork from')
+        }
+        if (options.refuse === 'migration-required') {
+          throw refuseWith('session/migration-required', 'Open the source Session to complete migration before forking')
+        }
+        if (options.refuse === 'not-found') throw refuseWith('session/not-found', 'session "session-remote" not found')
+        if (options.refuse === 'unknown') throw new Error('session store is closed')
+        return { sessionId: 'session-child' }
+      },
+    }
+  return { ctx: { sessionController: controller } as unknown as Context, forkCalls }
+}
+
+describe('forwarded session fork', () => {
+  it('passes the boundary and migration permission to the owner and reports the child id', async () => {
+    const host = forkHost()
+    const created = await forkForwardedSession(host.ctx, 'session-remote', { atSeq: 7, allowMigration: false })
+    assert.deepEqual(host.forkCalls, [{ sessionId: 'session-remote', atSeq: 7, allowMigration: false }])
+    assert.equal(created.sessionId, 'session-child')
+  })
+
+  it('omits a boundary the caller did not name, so the host applies its own default', async () => {
+    const host = forkHost()
+    await forkForwardedSession(host.ctx, 'session-remote', {})
+    // The host's default is the latest completed turn; forwarding an invented
+    // number would make the child cut where the caller never asked.
+    assert.deepEqual(host.forkCalls, [{ sessionId: 'session-remote' }])
+  })
+
+  it('keeps a refused cut and a required migration as the two distinct codes the browser branches on', async () => {
+    const cases = [
+      ['fork-unavailable', 'session/fork-unavailable'],
+      ['migration-required', 'session/migration-required'],
+    ] as const
+    for (const [refuse, code] of cases) {
+      const host = forkHost({ refuse })
+      await assert.rejects(forkForwardedSession(host.ctx, 'session-remote', {}), (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError)
+        assert.equal(error.code, code)
+        assert.equal(error.httpStatus, 409)
+        assert.deepEqual(error.details, { sessionId: 'session-remote' })
+        return true
+      })
+    }
+  })
+
+  it('reports an unknown Session as session/not-found', async () => {
+    const host = forkHost({ refuse: 'not-found' })
+    await assert.rejects(forkForwardedSession(host.ctx, 'session-remote', {}), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'session/not-found')
+      assert.equal(error.httpStatus, 404)
+      return true
+    })
+  })
+
+  it('reports a genuine fault as internal with its own message', async () => {
+    const host = forkHost({ refuse: 'unknown' })
+    await assert.rejects(forkForwardedSession(host.ctx, 'session-remote', {}), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'internal')
+      assert.equal(error.message, 'session store is closed')
+      return true
+    })
+  })
+
+  it('refuses when this Host composes no controller method', async () => {
+    const host = forkHost({ withoutController: true })
+    await assert.rejects(forkForwardedSession(host.ctx, 'session-remote', {}), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'session/fork-unavailable')
+      assert.match(error.message, /cannot fork a Session/u)
+      return true
+    })
+    assert.deepEqual(host.forkCalls, [])
   })
 })
 

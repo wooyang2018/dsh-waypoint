@@ -114,7 +114,8 @@ Failure:
 | `session/not-live` | 409 | A live-only route was used on a cold session: `/sessions/:id/events`, `/sessions/:id/assistant-events`, `/sessions/:id/sandbox`, or `/commands/execute`. `POST /catalog/commands` and `POST /catalog/skills` deliberately answer cold from the preset and directory the log recorded, which is why a menu can be composed before a Session is resumed |
 | `session/model-unavailable` | 400 | The selected provider/model is absent from this host's catalog. `retryable: false`, `details: { provider, model }`; resending the same selection cannot succeed |
 | `session/title-invalid` | 400 | The host's title service refused the text (it normalizes to nothing visible). `details: { sessionId }`. A malformed body is `request/invalid` instead: this code means the *title* was unacceptable, not the request |
-| `session/fork-unavailable` | 409 | The host would not cut the requested fork: no completed turn to fork from, an `atSeq` naming no event, a source log that needs migration while `allowMigration` is false, or a composition without the controller method. `details: { sessionId }`, and the message is the host's own sentence ("no completed turn to fork from"). A malformed body — a non-integer `atSeq` — is `request/invalid` instead |
+| `session/fork-unavailable` | 409 | The host would not cut the requested fork: no completed turn to fork from, an `atSeq` naming no event, or a composition without the controller method. `details: { sessionId }`, and the message is the host's own sentence ("no completed turn to fork from"). A malformed body — a non-integer `atSeq` — is `request/invalid` instead |
+| `session/migration-required` | 409 | The source log is from an older format and the caller withheld permission to migrate it (`allowMigration: false`). `details: { sessionId }`. Its own code, not another `fork-unavailable`: the browser offers "open the source Session to finish migrating, then fork" only for this one, so folding them would turn an actionable refusal into a dead end |
 | `working-directory/invalid` | 400 | The owning service classified the path as invalid (empty or otherwise malformed). The body guard answers `request/invalid` for an empty string first; this code exists so the service's own vocabulary travels intact. `details: { sessionId, path }` |
 | `working-directory/not-found` | 404 | The path the host resolved does not exist, or is not a directory. `details: { sessionId, path }` |
 | `agent/not-ready` | 503 | The agent has no bound web listener. Raised while mounting, so a client normally never observes it as a response |
@@ -594,7 +595,11 @@ never logged or stored by the local plugin.
   log, composed from the source Session's preset, attached to the source Session's workspace — and
   the reply is its remote id. A caller holding a mirrored projection must translate its own boundary
   before sending; a caller that forked its replay instead would produce a child nothing on this
-  machine can run.
+  machine can run. The two refusals are **not** interchangeable, because the browser branches on
+  `SessionForkError.rpcError.code`: `session/migration-required` raises the "open the source Session,
+  then fork" notice with that Session as an action, while `session/fork-unavailable` only reports the
+  missing completed turn. A mirror re-raises both with the structural `isDSHRemoteError` marker,
+  since the Host Gateway keeps a code only for that shape.
 
 ## Mirrored Session state: goals, Team mode, jobs, and the working directory
 

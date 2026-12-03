@@ -45,6 +45,17 @@ export const PROTOCOL_ERROR_CODES = [
    */
   'session/fork-unavailable',
   /**
+   * The source log is from an older format and the caller withheld permission to
+   * migrate it.
+   *
+   * A distinct code rather than another `session/fork-unavailable` because the
+   * browser branches on it: `dsh-client-ui-workspace` shows "open the source
+   * Session to finish migrating, then fork" and offers that Session as an action,
+   * while an unavailable cut only reports that there is no completed turn. Merging
+   * the two would silently turn the actionable case into a dead end.
+   */
+  'session/migration-required',
+  /**
    * The remote rejected a working-directory change: the path is empty or
    * otherwise malformed.
    */
@@ -114,6 +125,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
       return 404
     case 'session/not-live':
     case 'session/fork-unavailable':
+    case 'session/migration-required':
     case 'changes/unavailable':
     case 'terminal/unavailable':
       return 409

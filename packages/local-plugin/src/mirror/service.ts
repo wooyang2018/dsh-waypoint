@@ -727,6 +727,93 @@ function queueMutationError(code: string, message: string, details: Record<strin
 }
 
 /**
+ * The fork refusals whose code the browser branches on.
+ *
+ * `dsh-client-ui-workspace` reads them off `SessionForkError.rpcError.code`:
+ * `migration-required` raises "open the source Session to finish migrating" with
+ * that Session as an action, and `fork-unavailable` only reports the missing
+ * completed turn. A third code, `session/not-found`, is carried too so a stale
+ * mirror reports a stale Session rather than a generic failure.
+ */
+const FORK_REFUSAL_CODES = [
+  'session/fork-unavailable',
+  'session/migration-required',
+  'session/not-found',
+] as const
+
+/** One code from {@link FORK_REFUSAL_CODES}. */
+type ForkRefusalCode = (typeof FORK_REFUSAL_CODES)[number]
+
+/**
+ * The result of translating one projection boundary into the host's numbering.
+ *
+ * A discriminated union rather than a nullable number because "no boundary was
+ * named" and "the boundary cannot be expressed" are different answers: the first
+ * lets the host apply its own latest-completed-turn rule, the second must refuse
+ * rather than cut somewhere else.
+ */
+type ForkBoundary =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'seq'; readonly seq: number }
+  | { readonly kind: 'refused'; readonly reason: string }
+
+/** Whether one value is a fork code the browser knows how to present. */
+function isForkRefusalCode(value: unknown): value is ForkRefusalCode {
+  return typeof value === 'string' && (FORK_REFUSAL_CODES as readonly string[]).includes(value)
+}
+
+/**
+ * The fork code a forwarded failure carries, wherever it was preserved.
+ *
+ * The host client turns a `RemoteProtocolError` into a `LocalError` whose
+ * `details.remoteCode` names the wire code (`#remoteFailure`), while a caller that
+ * bypasses that wrapper still holds the protocol error itself. Both shapes are read
+ * here so the refusal cannot be lost to which layer answered.
+ * @param error - whatever the forwarded call rejected with.
+ * @returns the fork code, or undefined for a failure the browser has no branch for.
+ */
+function forkRefusalCodeOf(error: unknown): ForkRefusalCode | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const direct = (error as { code?: unknown }).code
+  if (isForkRefusalCode(direct)) return direct
+  const details = (error as { details?: unknown }).details
+  if (typeof details !== 'object' || details === null) return undefined
+  const remote = (details as { remoteCode?: unknown }).remoteCode
+  return isForkRefusalCode(remote) ? remote : undefined
+}
+
+/**
+ * Rebuild one forwarded fork refusal in the shape the Gateway preserves a code in.
+ *
+ * Discrimination is structural — `isDSHRemoteError` plus a string `code` — never
+ * `instanceof`: `dsh-typert-protocol`'s own contract (`remoteErrorOf`) exists so a
+ * bundle that does not share the Gateway's class copy can still answer a typed
+ * failure, and this package deliberately carries no value dependency on it. The
+ * host's own sentence travels as the message, because the browser renders the
+ * local copy for these codes and the message is what reaches the log.
+ *
+ * @param error - the forwarded failure.
+ * @param remoteSessionId - remote Session the fork addressed, for `details`.
+ * @returns the error to throw, or undefined when the failure is not a fork refusal.
+ */
+function forkRefusalFor(error: unknown, remoteSessionId: string): Error | undefined {
+  const code = forkRefusalCodeOf(error)
+  if (code === undefined) return undefined
+  const cause = (error as { cause?: unknown }).cause
+  const message = cause instanceof Error && cause.message !== ''
+    ? cause.message
+    : error instanceof Error && error.message !== ''
+      ? error.message
+      : `session "${remoteSessionId}" could not be forked on its host`
+  return Object.assign(new Error(message), {
+    name: 'RemoteError',
+    code,
+    details: { sessionId: remoteSessionId },
+    isDSHRemoteError: true as const,
+  })
+}
+
+/**
  * Move one mirror's queued messages onto another Agent's queue.
  *
  * A draft mirror and its materialized counterpart are different Agent objects with
@@ -4395,8 +4482,9 @@ export class RemoteMirrorService {
    * reads a local `turn/end`), while the host cuts its own log: mirror seeds drop
    * events (remote `request/header`s, mirror noise) and inject local ones (the
    * question anchor), so the two numberings diverge. The runtime's
-   * `remoteToLocalSeq` table is the authority, and {@link #remoteBoundaryFor}
-   * inverts it.
+   * `remoteToLocalSeq` table is the authority; {@link #remoteBoundaryFor} applies
+   * its exact-or-last-visible rule and refuses a point it cannot express, rather
+   * than forwarding a number from a different numbering space.
    *
    * @param localSessionId - the mirrored Session the fork was requested on.
    * @param request - optional local boundary and migration permission.
@@ -4416,7 +4504,23 @@ export class RemoteMirrorService {
       throw outdatedAgent('fork', hostId, localSessionId)
     }
     const runtime = await this.#forkableRuntime(localSessionId)
-    const atSeq = request.atSeq === undefined ? undefined : this.#remoteBoundaryFor(runtime, request.atSeq)
+    const boundary = this.#remoteBoundaryFor(runtime, request.atSeq)
+    if (boundary.kind === 'refused') {
+      // The cut the caller asked for cannot be expressed in the host's numbering,
+      // and forwarding a number from another numbering space would either land on
+      // an unrelated event or fail with a misleading "event N does not exist".
+      // Nothing is cut, and the failure says which side of the mapping failed.
+      throw new LocalError(
+        'mirror/unsupported',
+        `session/fork: ${boundary.reason}`,
+        {
+          retryable: false,
+          ui: { key: 'error.mirrorUnsupported' },
+          details: { localSessionId, hostId },
+        },
+      )
+    }
+    const atSeq = boundary.kind === 'seq' ? boundary.seq : undefined
     let child: { readonly sessionId: string }
     try {
       child = await this.#hosts.forkSession(hostId, target.remoteSessionId, {
@@ -4424,15 +4528,19 @@ export class RemoteMirrorService {
         ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
       })
     } catch (error) {
-      // The host's own sentence is the useful one ("no completed turn to fork
-      // from", "event 42 does not exist"), so it travels untouched.
       this.#ctx.logger.warn(
         'dsh-waypoint: fork of remote session %s failed on %s: %s',
         target.remoteSessionId,
         hostId,
         String(error),
       )
-      throw error
+      // The browser branches on DSH's own fork codes: `migration-required` raises
+      // the "open the source Session, then fork" toast with an action, and
+      // `fork-unavailable` reports the missing completed turn. The Host Gateway
+      // keeps a code only for an error carrying the RemoteError marker, so the
+      // refusal is rebuilt in that shape here — a bare rethrow would arrive as
+      // `gateway/internal` and turn the actionable case into a silent dead end.
+      throw forkRefusalFor(error, target.remoteSessionId) ?? error
     }
     const localChild = await this.ensureRemoteSession(hostId, child.sessionId)
     if (localChild === undefined) {
@@ -4485,30 +4593,44 @@ export class RemoteMirrorService {
   /**
    * Translate a projection seq into the source event seq a remote fork names.
    *
-   * `remoteToLocalSeq` is the mirror's record of where each remote event landed,
-   * and it is not injective: several remote events can map to one local seq (noise
-   * that was filtered, or an event that projected nothing), and local-only events
-   * (the question anchor, optimistic queue messages) have no entry at all. The
-   * rule is therefore "the latest remote event this projection has shown up to and
-   * including the requested point":
+   * The two logs are different numbering spaces, so this is a translation and
+   * never a guess. `remoteToLocalSeq` is the authority: the mirror records where
+   * every remote event landed, and it is not injective — several remote events can
+   * map to one local seq (noise that was filtered, or an event that projected
+   * nothing) — while a few local events have no remote counterpart at all (the
+   * question anchor, optimistic queue messages, and the synthetic `turn/end`
+   * `mirror/recovery.ts` writes for a turn the host abandoned).
    *
-   * - an exact match answers the largest remote seq that landed there, so a local
-   *   seq standing for several remote events forks after all of them;
-   * - otherwise the greatest mapped local seq below the request answers, which is
-   *   the fork the user is looking at when they picked a boundary that is itself
-   *   local-only;
-   * - with nothing mapped below it, the requested number travels unchanged. The
-   *   local log is at its first events, and the host's own boundary validation is
-   *   the honest authority — guessing here could only invent a cut.
+   * The rule, in order:
    *
-   * `undefined` means the runtime is gone, so no boundary can be named: the caller
-   * lets the host choose its latest completed turn rather than guess a number.
+   * 1. **Exact** — the requested local seq is where remote events landed: answer
+   *    the largest of them, so a point standing for several events includes all.
+   * 2. **Last visible** — the point is local-only (the abandoned-turn case the
+   *    chat's "branch from here" can actually produce): answer the greatest remote
+   *    seq whose position is *below* the request. That is "the last remote event
+   *    this projection had shown", and the host supports it: a cut inside an open
+   *    turn is closed with synthetic `forked` closers (`buildForkSeed`), which is
+   *    part of its contract rather than a degradation.
+   * 3. **Refuse** — nothing is mapped at or below the request, or the mirror is not
+   *    mounted so the table cannot be read. Forwarding a number from another
+   *    numbering space could land on an unrelated event, or fail with a misleading
+   *    "event N does not exist"; both are the silent-wrong-cut class this plugin
+   *    refuses elsewhere.
+   *
    * @param runtime - mounted runtime whose table to read, when there is one.
-   * @param localSeq - boundary in the local projection's numbering.
-   * @returns the remote boundary to forward, or undefined to omit it.
+   * @param localSeq - boundary in the local projection's numbering, if any.
+   * @returns the boundary to forward, "none" when the caller named none, or the
+   *   reason no boundary can be expressed.
    */
-  #remoteBoundaryFor(runtime: MirrorRuntime | undefined, localSeq: number): number | undefined {
-    if (runtime === undefined) return undefined
+  #remoteBoundaryFor(runtime: MirrorRuntime | undefined, localSeq: number | undefined): ForkBoundary {
+    if (localSeq === undefined) return { kind: 'none' }
+    if (runtime === undefined) {
+      return {
+        kind: 'refused',
+        reason: 'this mirror is not mounted, so the requested fork point cannot be translated into the '
+          + 'host\'s numbering; open the Session and try again',
+      }
+    }
     let exact: number | undefined
     let below: { remoteSeq: number; localSeq: number } | undefined
     for (const [remoteSeq, mappedLocal] of runtime.remoteToLocalSeq) {
@@ -4519,17 +4641,21 @@ export class RemoteMirrorService {
       if (mappedLocal > localSeq) continue
       if (below === undefined || remoteSeq > below.remoteSeq) below = { remoteSeq, localSeq: mappedLocal }
     }
-    if (exact !== undefined) return exact
+    if (exact !== undefined) return { kind: 'seq', seq: exact }
     if (below !== undefined) {
       this.#ctx.logger.debug(
-        'dsh-waypoint: fork boundary local %d has no remote event; using remote %d (local %d)',
+        'dsh-waypoint: fork boundary local %d is local-only; cutting at remote %d (local %d)',
         localSeq,
         below.remoteSeq,
         below.localSeq,
       )
-      return below.remoteSeq
+      return { kind: 'seq', seq: below.remoteSeq }
     }
-    return localSeq
+    return {
+      kind: 'refused',
+      reason: `local event ${String(localSeq)} has no remote event at or before it, so the host cannot `
+        + 'express this cut',
+    }
   }
 
   /**

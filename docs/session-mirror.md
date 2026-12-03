@@ -882,18 +882,26 @@ Session nothing on this machine can resolve. If the child cannot be mirrored —
 hides or has removed — the fork has still happened, so the failure names the branch and says it is
 available in the remote UI (`error.mirrorForkFailed`); it never invents a local id.
 
-**The boundary needs translating.** The chat's "branch from here" passes the seq of a `turn/end` in the
-**client's projection**, while the host cuts its own log. The two numberings diverge in both
-directions: mirror seeds drop events (`request/header`, mirror noise such as `agent/inbox/spliced`) and
-inject local ones (the question anchor, optimistic queue messages). `#remoteBoundaryFor` inverts the
-runtime's `remoteToLocalSeq` and picks, in order:
+**The boundary needs translating, exactly.** Three entry points exist and only the chat's passes a
+boundary: the sidebar's session-row menu (`ForkSessionInjected`, `menu.fork`) and the `session.fork`
+shortcut fork at whatever the host considers the latest completed turn, while the chat turn footer
+("branch from here") passes the seq of a local `turn/end`. That seq is exact **in the projection's
+numbering**, and the host cuts **its own** log: mirror seeds drop events (`request/header`, mirror
+noise such as `agent/inbox/spliced`) and inject local ones (the question anchor, optimistic queue
+messages), so the numbers differ. `#remoteBoundaryFor` translates through the runtime's
+`remoteToLocalSeq`, which is the authority, and the answer is determined — no guessing:
 
-- the largest remote seq that landed exactly on the requested local seq (several remote events can map
-  to one local seq, and forking after all of them is what the user is looking at);
-- failing that, the greatest mapped local seq below it, which is the cut implied by a boundary that is
-  itself local-only;
-- failing that, the requested number unchanged — the projection is at its first events, and the host's
-  own boundary validation is the honest authority.
+- **Exact** — the requested local seq is where remote events landed: the largest of them answers, so
+  a point standing for several events includes all of them.
+- **Last visible** — the point is local-only, which one real path produces: the synthetic `turn/end`
+  `mirror/recovery.ts` writes when the host abandoned a turn. The greatest remote seq positioned
+  *below* the request answers, i.e. "the last remote event this projection had shown". The host
+  supports that cut: a boundary inside an open turn is closed with synthetic `forked` closers by
+  `buildForkSeed`, which is part of its contract rather than a degradation.
+- **Refuse** — nothing is mapped at or below the request, or the mirror is not mounted so the table
+  cannot be read. Forwarding a number from another numbering space could land on an unrelated event
+  or fail with a misleading "event N does not exist", so the fork is refused
+  (`mirror/unsupported`) and nothing is cut. No UI path reaches this.
 
 A request with **no** boundary stays without one, so the host applies its own "latest completed turn"
 rule.
@@ -901,11 +909,21 @@ rule.
 **A draft delegates.** A draft mirror has no remote Session, and its log is genuinely this machine's
 (§4, §11), so `forwardFork` answers `undefined` and the stock controller runs. In practice DSH refuses
 that fork for want of a completed turn, which is the same answer a local empty Session gets; the point
-is that no remote Session is created merely to be refused.
+is that no remote Session is created merely to be refused. This is a deliberate, optional-to-improve
+limitation: a draft could say "send one message first" instead, and that would be a copy change, not a
+correctness one.
 
 **What degrades, and how.** An agent without `session.fork` is refused like a disconnected host
 (`error.agentOutdated`, "reinstall the agent"), never delegated: the delegation is the empty child this
-section exists to remove. A refused cut — no completed turn, an `atSeq` naming no event, a source that
-needs migration — arrives as `session/fork-unavailable` carrying the host's own sentence. The client's
-fork path is silent on failure by DSH's own design ("fork or child-title failure leaves the source view
-unchanged"), so the local log records the host and reason.
+section exists to remove.
+
+A refused cut arrives as one of **two** codes, and they are not interchangeable because the browser
+branches on them (`SessionForkError.rpcError.code`): `session/migration-required` raises the sidebar's
+"open the source Session to finish migrating, then fork" notice **with that Session as an action**,
+while `session/fork-unavailable` only reports the missing completed turn in the shortcut path. The
+Host Gateway keeps a code only for an error carrying the structured `isDSHRemoteError` marker, so
+`forwardFork` re-raises both in that shape (`forkRefusalFor`, the same mechanism `remote/rename.ts`
+uses for a rejected title) instead of rethrowing the raw protocol error, which would arrive as
+`gateway/internal` and silently swallow the actionable case. The chat footer's own failure path stays
+silent by DSH's design ("fork or child-title failure leaves the source view unchanged"), so the local
+log records the host and the reason.

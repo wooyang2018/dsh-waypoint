@@ -247,6 +247,81 @@ describe('mirrored Session refusals', () => {
     }
   })
 
+  it('cuts at the last visible remote event when the boundary is local-only', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      // A local-only event is what `mirror/recovery.ts` writes for a turn the host
+      // abandoned: the projection has a point the remote log does not. The fork
+      // must include everything the user could see up to it, so it cuts at the
+      // last remote event below — never at a number from the other numbering space.
+      const local = f.localSession()
+      const localOnly = local.append('todo/write', { todos: [] })
+      await f.services.sessionController.fork({ sessionId: f.localSessionId, atSeq: localOnly })
+      assert.equal(f.calls.forks[0]?.atSeq, 3, 'the seeded turn end is the last remote event shown')
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('refuses a fork point before every remote event instead of guessing', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      // DSH's own seq type forbids a negative boundary, so no UI can send this; the
+      // case stands for "the projection holds no remote event at or before the
+      // request", which is unrepresentable on the host. Forwarding the number
+      // anyway would cut somewhere unrelated.
+      await assert.rejects(
+        async () => await f.services.sessionController.fork({ sessionId: f.localSessionId, atSeq: -1 }),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError, `expected LocalError, got ${String(error)}`)
+          assert.equal(error.code, 'mirror/unsupported')
+          assert.deepEqual(error.ui, { key: 'error.mirrorUnsupported' })
+          return true
+        },
+      )
+      assert.deepEqual(f.calls.forks, [], 'nothing is asked of the host')
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  for (const [code, message] of [
+    ['session/migration-required', 'Open the source Session to complete migration before forking'],
+    ['session/fork-unavailable', 'session "session-parent" has no completed turn to fork from'],
+  ] as const) {
+    it(`carries the host's ${code} code to the browser`, async () => {
+      const f = await mirroredNamespaceFixture()
+      try {
+        f.setForkFailure({ code, message })
+        let failure: unknown
+        try {
+          await f.services.sessionController.fork({ sessionId: f.localSessionId })
+          assert.fail('a refused fork must not answer an id')
+        } catch (error: unknown) {
+          failure = error
+        }
+        const refusal = failure as {
+          name?: unknown
+          code?: unknown
+          details?: unknown
+          isDSHRemoteError?: unknown
+          message?: unknown
+        }
+        // The Gateway keeps a code only for this structural shape; the sidebar
+        // branches on `migration-required` to offer "open the source Session", so
+        // a `LocalError` here would turn that action into silence.
+        assert.equal(refusal.name, 'RemoteError')
+        assert.equal(refusal.isDSHRemoteError, true)
+        assert.equal(refusal.code, code)
+        assert.deepEqual(refusal.details, { sessionId: 'session-parent' })
+        assert.equal(refusal.message, message, 'the host sentence travels verbatim')
+        assert.deepEqual(f.services.sessionController.calls, [], 'the replay was not cut either')
+      } finally {
+        await f.teardown()
+      }
+    })
+  }
+
   it('forks a Session that is not mirrored', async () => {
     const f = await mirroredNamespaceFixture()
     try {

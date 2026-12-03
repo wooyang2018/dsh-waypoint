@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import type { Context } from '@deepseek-ai/cordis'
 import type { RemoteJobFollowFrame, RemoteJobListFrame, RemoteGoalRequest, RemoteGoalResult } from '@dsh-waypoint/protocol'
 import { harness, child, descriptorSnapshot, parent, parentSnapshot } from './mirror-fixture.ts'
+import { LocalError } from '../../src/errors.ts'
 import {
   installMirroredGoals,
   installMirroredJobs,
@@ -109,8 +110,21 @@ export interface MirroredNamespaceFixture {
   pushEvent(event: { seq: number; type: string; data?: unknown }): void
   /** Run exactly one poll so the pushed event is projected. */
   poll(): Promise<void>
+  /**
+   * Make the next forwarded fork fail the way the host refuses one.
+   *
+   * The double throws the shape the host client's `#remoteFailure` produces: a
+   * `LocalError` whose `details.remoteCode` names the wire code and whose `cause`
+   * is the host's own sentence. That is what `forwardFork` actually catches in
+   * production, so the test exercises the reader that matters.
+   */
+  setForkFailure(failure: { code: string; message: string } | undefined): void
   /** The local Session the mirror created for the parent. */
-  localSession(): { snapshotEvents(): Array<{ seq: number; type: string; data: unknown }> }
+  localSession(): {
+    snapshotEvents(): Array<{ seq: number; type: string; data: unknown }>
+    /** Append one local-only event, which the remote never receives. */
+    append(type: string, data: unknown): number
+  }
   teardown(): Promise<void>
   readonly services: {
     readonly goals: FakeGoalService
@@ -311,6 +325,7 @@ export async function mirroredNamespaceFixture(
   const calls: HostCalls = { goals: [], team: [], jobs: [], jobOutput: [], forks: [] }
   let goalFailure: Error | undefined
   let forkChildUnlisted = false
+  let forkFailure: { code: string; message: string } | undefined
   let forkSeq = 0
   Object.assign(f.hosts as unknown as object, {
     /**
@@ -333,6 +348,18 @@ export async function mirroredNamespaceFixture(
         ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
         ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
       })
+      if (forkFailure !== undefined) {
+        throw new LocalError(
+          'agent/error',
+          `remote agent: ${forkFailure.message}`,
+          {
+            details: { remoteCode: forkFailure.code },
+            retryable: false,
+            ui: { key: 'error.agentError' },
+            cause: new Error(forkFailure.message),
+          },
+        )
+      }
       forkSeq += 1
       const childId = `session-forked-${forkSeq}`
       if (forkChildUnlisted) return { sessionId: childId }
@@ -423,6 +450,7 @@ export async function mirroredNamespaceFixture(
     setJobOutput(frames) { output = frames },
     setGoalFailure(error) { goalFailure = error },
     setForkChildUnlisted(unlisted) { forkChildUnlisted = unlisted },
+    setForkFailure(failure) { forkFailure = failure },
     setHostPhase(phase) { f.setHostPhase(phase) },
     pushEvent(event) { f.pushEvent('session-parent', event) },
     async poll() { await f.poll('session-parent') },

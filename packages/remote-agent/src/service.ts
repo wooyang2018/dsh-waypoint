@@ -717,30 +717,7 @@ export class RemoteAgentService {
    * @throws RemoteProtocolError when this host will not fork the source.
    */
   async forkSession(sessionId: string, request: ForkSessionRequest): Promise<ForkSessionResult> {
-    const controller = this.ctx.sessionController as unknown as {
-      fork?: (request: {
-        readonly sessionId: SessionId
-        readonly atSeq?: number
-        readonly allowMigration?: boolean
-      }) => Promise<{ readonly sessionId: SessionId }>
-    }
-    if (controller.fork === undefined) {
-      throw new RemoteProtocolError({
-        code: 'session/fork-unavailable',
-        message: `this host's DSH cannot fork a Session; ${sessionId} was not forked`,
-        details: { sessionId },
-      })
-    }
-    try {
-      const child = await controller.fork({
-        sessionId: sessionId as SessionId,
-        ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
-        ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
-      })
-      return { sessionId: String(child.sessionId) }
-    } catch (error) {
-      throw translateForkError(error, sessionId)
-    }
+    return forkForwardedSession(this.ctx, sessionId, request)
   }
 
   /** Archive one remote session and stop its activity when requested. */
@@ -1843,6 +1820,57 @@ export async function renameForwardedSession(
 }
 
 /**
+ * Fork one Session on this host through its own Session controller.
+ *
+ * The cut is the owner's: `sessionController.fork` reads the source prefix from
+ * *this* log, composes the source Agent's preset here, and attaches the child to
+ * the source Session's workspace. That is precisely what a mirrored client cannot
+ * do from its replay, and why the operation travels instead of being emulated.
+ *
+ * Separated from {@link RemoteAgentService.forkSession} so the forwarding and its
+ * two refusals can be exercised without booting Cordis.
+ *
+ * @param ctx - host context carrying `sessionController`.
+ * @param sessionId - Session to fork.
+ * @param request - optional inclusive boundary in this log's numbering, plus
+ *   permission to migrate the source as a side effect.
+ * @returns the new Session's remote id.
+ * @throws RemoteProtocolError when this host will not fork the source.
+ */
+export async function forkForwardedSession(
+  ctx: Context,
+  sessionId: string,
+  request: ForkSessionRequest,
+): Promise<ForkSessionResult> {
+  const controller = (ctx as unknown as {
+    sessionController?: {
+      fork?: (request: {
+        readonly sessionId: SessionId
+        readonly atSeq?: number
+        readonly allowMigration?: boolean
+      }) => Promise<{ readonly sessionId: SessionId }>
+    }
+  }).sessionController
+  if (controller?.fork === undefined) {
+    throw new RemoteProtocolError({
+      code: 'session/fork-unavailable',
+      message: `this host's DSH cannot fork a Session; ${sessionId} was not forked`,
+      details: { sessionId },
+    })
+  }
+  try {
+    const child = await controller.fork({
+      sessionId: sessionId as SessionId,
+      ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
+      ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
+    })
+    return { sessionId: String(child.sessionId) }
+  } catch (error) {
+    throw translateForkError(error, sessionId)
+  }
+}
+
+/**
  * Translate the controller's rename rejections into protocol codes.
  *
  * `sessionController.rename` answers two codes a caller can act on:
@@ -1890,9 +1918,13 @@ function translateForkError(error: unknown, sessionId: string): unknown {
   if (code === 'session/not-found') {
     return new RemoteProtocolError({ code: 'session/not-found', message, details: { sessionId } })
   }
+  // Both fork refusals travel as themselves. They are not interchangeable: the
+  // browser offers "open the source Session and finish migrating" for the second
+  // one and only reports "no completed turn" for the first, so folding them here
+  // would take an actionable failure and present it as a dead end.
   if (code === 'session/fork-unavailable' || code === 'session/migration-required') {
     return new RemoteProtocolError({
-      code: 'session/fork-unavailable',
+      code,
       message: message === '' ? `session "${sessionId}" could not be forked on this host` : message,
       details: { sessionId },
     })
