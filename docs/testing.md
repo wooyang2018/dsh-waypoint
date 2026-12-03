@@ -532,7 +532,8 @@ real host and then drives the exact call a mirror makes — `RemoteHostsService.
   and on the raw wire.
 
 A fork needs a *completed turn*, and no fixture can produce one, so the run prompts the
-host once and is gated on that cost:
+host once and is gated on that cost. It needs `DEEPSEEK_API_KEY` in the invoking process
+(the key is written into the throwaway remote home's environment, which the run deletes):
 
 ```sh
 SESSION_FORK_E2E_MODEL=1 pnpm test:e2e:fork -- <ssh-target>

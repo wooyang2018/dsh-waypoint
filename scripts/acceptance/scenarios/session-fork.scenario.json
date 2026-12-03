@@ -6,7 +6,14 @@
     "agent": true,
     "driver": "ui",
     "model": true,
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": {
+      "mirrorSessions": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-acceptance/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-acceptance/global",
+      "remoteStart": "nohup",
+      "copyModelKey": true
+    }
   },
   "steps": [
     { "verb": "env.certify" },

@@ -28,7 +28,9 @@
  * `nohup`-started `dsh web` — lives under `/tmp/waypoint-e2e`. The fork needs a
  * *completed turn* on the source Session, and no fixture can produce one: a
  * prompt has to run on the host's model, so the run is gated on
- * `SESSION_FORK_E2E_MODEL=1` and spends one model call.
+ * `SESSION_FORK_E2E_MODEL=1` and spends one model call. That call needs
+ * `DEEPSEEK_API_KEY` in this process, and the key is written into the throwaway
+ * home's environment — never into the user's profile or their running agent.
  *
  * Usage:
  *   SESSION_FORK_E2E_MODEL=1 node --import tsx \
@@ -131,10 +133,11 @@ async function awaitTurnEnd(
 }
 
 async function main(): Promise<void> {
-  if (process.env.SESSION_FORK_E2E_MODEL !== '1') {
+  if (process.env.SESSION_FORK_E2E_MODEL !== '1' || (process.env.DEEPSEEK_API_KEY ?? '') === '') {
     process.stdout.write(
       'session-fork e2e: a fork needs a completed turn, so this run prompts the host once.\n'
-        + 'Run it with SESSION_FORK_E2E_MODEL=1 when a model call on the target is acceptable.\n',
+        + 'It needs DEEPSEEK_API_KEY in this process and SESSION_FORK_E2E_MODEL=1, which is the\n'
+        + 'statement that one model call on the target is acceptable.\n',
     )
     process.exit(2)
   }
@@ -147,11 +150,12 @@ async function main(): Promise<void> {
     autoProvision: true,
     reconnect: false,
     connectTimeoutMs: 20_000,
-    // The isolated DSH gets its model route through this machine's credential
-    // proxy: the key is never written to the throwaway home, and nothing in the
-    // user's own remote profile is touched.
-    credentialProxy: true,
-    copyModelKey: false,
+    // The single prompt runs on the throwaway DSH home, so its model key is
+    // written into that home's environment and dies with it. `copyModelKey`
+    // never reaches the user's own profile, and `remoteDshHome` below is the
+    // `/tmp` directory this run deletes.
+    credentialProxy: false,
+    copyModelKey: true,
     // The documented isolated variant: a throwaway global npm prefix and DSH home
     // under /tmp, started with nohup. A host the desktop app manages must not be
     // touched — the app re-pushes its own agent on every connection.
@@ -162,7 +166,12 @@ async function main(): Promise<void> {
   const service = new RemoteHostsService(
     { logger: { info() {}, warn() {}, error() {}, debug() {} } } as never,
     config,
-    { localDshVersion: '0.2.2-rc.5' },
+    {
+      localDshVersion: '0.2.2-rc.5',
+      // Stands in for the Host's own credential resolver: the DSH app answers
+      // from its credential store, and this run answers from its environment.
+      resolveModelKey: async () => process.env.DEEPSEEK_API_KEY,
+    },
   )
   cleanup.push(() => service.dispose())
 
