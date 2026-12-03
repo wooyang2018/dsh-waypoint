@@ -120,7 +120,7 @@ duration.
 | `session-lazy` | `host` | opening a blank Session against a mirrored workspace creates a local Session and nothing on the remote, while the mirror lookup already attributes it to its host — which is what lets a dev-server link forward before the first message exists |
 | `terminal-remote` | `ui` | a terminal opened in a mirrored Session is a shell on the **remote** host: the panel is titled `Remote ·`, and its prompt sits at the remote workspace path |
 | `session-archive` | `ui` | `Ctrl+Alt+A` on an open mirrored Session removes it from the **remote** list, which is the local→remote archive promise of [session-mirror.md](session-mirror.md) §8 |
-| `session-fork` | `ui` | `Ctrl+Shift+F` (the web binding; the desktop carrier uses `Ctrl+Alt+F`) forks the open mirrored Session from the sidebar, the **remote** catalog gains exactly one child seeded from the source prefix, and the sidebar shows its row — the local cut, the boundary translation and the two refusal codes are pinned by unit tests in `remote-refusals.test.ts` / `agent.test.ts` and, over a real host, by `test-e2e/session-fork.e2e.ts` |
+| `session-fork` | `ui` | `Ctrl+Shift+F` (the web binding; the desktop carrier uses `Ctrl+Alt+F`) forks the open mirrored Session from the sidebar, the **remote** catalog gains exactly one child seeded from the source prefix, and the sidebar shows its row. Runs against a throwaway `/tmp/waypoint-acceptance` home, because the fork route only exists in this build's agent; the local cut, the boundary translation and the two refusal codes are pinned by unit tests in `remote-refusals.test.ts` / `agent.test.ts` and, over a real host, by `test-e2e/session-fork.e2e.ts` |
 | `attachment-roundtrip` | `ui` | a file dropped on a mirrored Session's composer arrives in the remote log as file parts — the bytes crossed the tunnel, and the receipt the remote cites is its own |
 | `model-menu` | `ui` | the composer's model menu in a mirrored Session offers the **remote** host's models as selectable rows, and choosing one still creates no remote Session |
 
@@ -247,6 +247,13 @@ changing a line. `env-certify` is the whole idea in one file:
   which the driver applies to the throwaway profile). A requirement that is not declared is not
   checked — that is why a scenario which spends a model call must say `model: true` to be refused
   without `--allow-model`.
+- `requires.pluginConfig.remoteDshHome` changes *which* agent the run talks to: an absolute path under
+  `/tmp` makes the plugin provision and use a throwaway home there instead of the operator's `~/.dsh`,
+  and the certification and every `agent.state` step read that home. Use it when the scenario needs a
+  build the host does not already run — otherwise the operator's own agent is the subject, and a
+  scenario that installs into it cannot be run twice without noticing. That home must exist and be
+  current *before* the run (the certification happens before the driver starts); the scenario's
+  `autoProvision` only keeps a connect-time reconcile from being an install.
 - `steps` is the run: `verb`, optional `args`, optional `expect`, optional `gate`.
 - `expect` keys name an **observation** and compare it. Four comparison forms are supported: a literal
   (or a marker) for equality, `{ min: n }` for a floor, `{ matches: "…" }` for a regular expression,

@@ -46,3 +46,70 @@ test('the collision check names the key it would lose', () => {
     /x\.y claimed by more than one registry/u,
   )
 })
+
+/**
+ * One `env.certify` run over a host description, returning its checks.
+ *
+ * @param {Array<{ pid: string, home: string, cwd: string }>} processes
+ * @returns {Promise<import('./checks.mjs').Check[]>}
+ */
+async function certifyWith(processes) {
+  /** @type {import('./checks.mjs').Check[]} */
+  const checks = []
+  const certify = CORE_VERBS['env.certify']
+  assert.ok(certify !== undefined, 'the certify verb must exist')
+  await certify({
+    step: 'step1',
+    destination: 'native3',
+    checks,
+    args: {},
+    scratch: {},
+    requirements: {},
+    outDir: '.',
+    api: undefined,
+    page: undefined,
+    hostLogPath: undefined,
+    state: { present: false, agentVersion: '', dshVersion: '', port: 0, pid: 0, pidAlive: false, startedAt: '' },
+    facts: {
+      user: 'user00',
+      os: 'Linux',
+      arch: 'x86_64',
+      kernel: '5.4',
+      nodePath: '/usr/bin/node',
+      nodeVersion: 'v22',
+      npmPrefix: '/usr/lib/node_modules',
+      dshPath: '/usr/bin/dsh',
+      dshVersion: '0.2.2-rc.5',
+      pnpm: '11.21.0',
+      python: 'Python 3.11',
+      git: 'git version 2.43',
+      profiles: 'web',
+      deepseekModules: 0,
+      npmLockfile: false,
+      pnpmLockfile: true,
+      systemdBus: true,
+      tmpFreeGb: 10,
+      homeFreeGb: 20,
+      processes,
+    },
+  })
+  return checks
+}
+
+test('certification counts dsh web processes per DSH_HOME, not host-wide', async () => {
+  // The operator's own agent and the run's throwaway home are two separate
+  // deployments. Counting them together failed every scenario on a host that was
+  // already in use, while the failure this rule names is two processes writing
+  // *one* agent.json.
+  const pass = await certifyWith([
+    { pid: '1', home: '/home/user00/.dsh', cwd: '/home/user00' },
+    { pid: '2', home: '/tmp/waypoint-acceptance/dsh-home', cwd: '/tmp' },
+  ])
+  assert.equal(pass.find(check => check.id === 'step1.core.process-hygiene')?.status, 'pass')
+
+  const fail = await certifyWith([
+    { pid: '3', home: '/tmp/waypoint-acceptance/dsh-home', cwd: '/tmp' },
+    { pid: '4', home: '/tmp/waypoint-acceptance/dsh-home', cwd: '/tmp' },
+  ])
+  assert.equal(fail.find(check => check.id === 'step1.core.process-hygiene')?.status, 'fail')
+})

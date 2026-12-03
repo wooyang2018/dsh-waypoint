@@ -219,6 +219,19 @@ try {
 }
 
 const requirements = scenario.requires ?? {}
+/**
+ * The remote home this run talks to, when the scenario declares an isolated one.
+ *
+ * A scenario that provisions a throwaway home under `/tmp` reads its agent state
+ * from *that* home: the identity checks have to describe the agent the run
+ * actually reaches, not whatever the operator's `~/.dsh` holds. An absolute path
+ * is the only usable form here, because the remote shell does not expand `~`
+ * inside the state-path template.
+ */
+const configuredRemoteHome = String(
+  /** @type {{ pluginConfig?: { remoteDshHome?: unknown } }} */ (requirements).pluginConfig?.remoteDshHome ?? '',
+)
+const remoteHome = configuredRemoteHome.startsWith('/') ? configuredRemoteHome : ''
 const driver = stringArg(args, 'driver', requirements.driver ?? 'agent')
 if (!DRIVERS.has(driver)) {
   process.stderr.write(`run.mjs: unknown driver ${JSON.stringify(driver)} (known: ${[...DRIVERS].join(', ')})\n`)
@@ -300,7 +313,7 @@ try {
 writeArtifact('env.json', facts)
 log(`env os=${facts.os} arch=${facts.arch} node=${facts.nodeVersion} dsh=${facts.dshVersion} pnpm=${facts.pnpm}`)
 
-const state = await readAgentState(target, {})
+const state = await readAgentState(target, remoteHome === '' ? {} : { remoteHome })
 writeArtifact('agent-state.json', state)
 log(`agent present=${String(state.present)} version=${state.agentVersion} dsh=${state.dshVersion} pid=${String(state.pid)}`)
 
@@ -479,6 +492,7 @@ try {
         state,
         requirements,
         checks,
+        ...remoteHome === '' ? {} : { remoteHome },
         args: /** @type {Record<string, unknown>} */ (expandMarkers(step.args ?? {}, markers)),
         scratch,
         api,
@@ -528,7 +542,7 @@ try {
 // The remote must still be the build this run measured. A connection can reinstall
 // the agent when versions disagree, and the desktop app pushes its own build on
 // every connect, so a changed pid means the next run would measure something else.
-const afterState = await readAgentState(target, {})
+const afterState = await readAgentState(target, remoteHome === '' ? {} : { remoteHome })
 if (requirements.fault === true) {
   // A fault scenario restarts the agent deliberately. Reporting `skipped` rather
   // than dropping the check keeps it visible: the scenario itself asserts the new

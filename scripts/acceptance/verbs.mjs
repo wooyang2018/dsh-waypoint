@@ -75,6 +75,8 @@ import { requireApi } from './verb-context.mjs'
  * @property {import('@playwright/test').Page | undefined} page Present only under the `ui` driver.
  * @property {string | undefined} hostLogPath The DSH host's own log, for diagnosing a failure.
  * @property {string} outDir Where a ui verb writes its screenshots.
+ * @property {string} [remoteHome] The isolated remote home this run talks to, when
+ *   the scenario declares one. Absent means the operator's own `~/.dsh`.
  */
 
 /**
@@ -196,7 +198,15 @@ export const CORE_VERBS = {
    */
   'env.certify': async context => {
     const facts = context.facts
-    const processes = facts.processes.length
+    // The rule is *per DSH_HOME*: two `dsh web` processes sharing one home
+    // overwrite each other's `agent.json`, which is the failure this guards
+    // against. Two processes in two homes are two separate deployments, and the
+    // one this run does not use (the operator's own agent, or another run's
+    // throwaway home) must not fail certification — the message said "per
+    // DSH_HOME" long before the count said otherwise.
+    const perHome = new Map()
+    for (const process of facts.processes) perHome.set(process.home, (perHome.get(process.home) ?? 0) + 1)
+    const processes = Math.max(0, ...perHome.values())
     exact(
       context.checks,
       `${context.step}.core.reachable`,
@@ -248,7 +258,13 @@ export const CORE_VERBS = {
    * can name a pid that no longer exists.
    */
   'agent.state': async context => {
-    const state = await readAgentState(context.destination)
+    // A scenario with an isolated remote home must read the agent it talks to,
+    // not the operator's own: the file under `~/.dsh` describes a different
+    // process entirely.
+    const state = await readAgentState(
+      context.destination,
+      context.remoteHome === undefined ? {} : { remoteHome: context.remoteHome },
+    )
     context.state = state
     exact(
       context.checks,
