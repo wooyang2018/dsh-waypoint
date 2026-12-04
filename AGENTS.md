@@ -26,6 +26,13 @@ obvious reading was wrong. A body that restates the diff adds nothing a reader c
 Merge commits keep the `merge:` prefix and say which lines of work landed and how the conflicts
 resolved — not which files changed.
 
+## Reporting back
+
+Write the reply, a plan submitted for review included, in the language the user wrote in; the
+repository's files stay English. End every reply with one line naming the branch, whether
+`git status --porcelain` is empty, and any commit the remote does not have yet: an unpushed commit is
+state the user has to act on, and "is it merged and clean?" is a question they should not have to ask.
+
 ## Where to work
 
 **Give a substantial feature its own worktree; do not pile features into the main checkout.** Several
