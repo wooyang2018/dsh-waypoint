@@ -155,6 +155,16 @@ export type AdmitForwardedFile = (
 ) => Promise<string>
 
 /**
+ * Resolves one Session id to the live Agent that owns it, resuming a cold one.
+ *
+ * {@link RemoteAgentService} supplies `resolveLiveAgent` here. The distinction
+ * this type makes possible is the whole point: a catalog *read* answers a cold
+ * Session from what its log recorded, while a command *execution* appends to that
+ * log and therefore needs the live Agent.
+ */
+export type ResolveSessionAgent = (sessionId: string) => Promise<unknown>
+
+/**
  * Remote-side catalog and command-execution bridge.
  *
  * Constructed by {@link RemoteAgentService}, which owns the file admission this
@@ -166,10 +176,12 @@ export class RemoteCatalogService {
   /**
    * @param ctx - Host context.
    * @param admitFile - this host's file admission, shared with the prompt path.
+   * @param resolveAgent - resolves a Session to its live Agent, resuming a cold one.
    */
   constructor(
     private readonly ctx: Context,
     private readonly admitFile: AdmitForwardedFile,
+    private readonly resolveAgent: ResolveSessionAgent,
   ) {}
 
   /** Whether this host composes a command registry at all. */
@@ -238,18 +250,30 @@ export class RemoteCatalogService {
    * The registry writes `command/run` and `command/done` into the remote log, so
    * the lifecycle a mirrored transcript renders comes from here, not from the
    * local side.
+   *
+   * A cold Session is RESUMED rather than refused. Every command handler mutates
+   * Session state through its `invocation.agent`, and the log those handlers
+   * append to is on this host, so waking it is the same act a prompt performs.
+   * Refusing with `session/not-live` was how a mirrored Session's permission
+   * preset went unsynced: the local composer submits `/permission <preset>`, the
+   * remote answered "not live", and the chip — which the client reverts on any
+   * failure — looked exactly like a switch that silently did nothing while the
+   * remote Session stayed on its old preset. Catalog *reads* keep the old
+   * behavior on purpose (see {@link #resolve}): opening a menu must not wake a
+   * Session, but a write the user asked for must reach the owner.
+   *
    * @param request - target Session, complete line, and ordered attachments.
    * @param signal - cancellation carried from the tunnel request.
    * @returns the settled execution, or `unknown` when the line resolved to nothing.
    */
   async execute(request: RemoteCommandExecuteRequest, signal: AbortSignal): Promise<RemoteCommandExecuteResult> {
     const registry = this.#requireCommands()
-    const session = this.#liveSession(request.sessionId)
+    const agent = await this.resolveAgent(request.sessionId)
     const attachments: RawCommandAttachment[] = []
     for (const part of request.attachments ?? []) attachments.push(await this.#attachment(part, request.sessionId))
     let settled: Awaited<ReturnType<CommandRegistry['execute']>>
     try {
-      settled = await registry.execute(session.agent as never, request.line, attachments, signal)
+      settled = await registry.execute(agent as never, request.line, attachments, signal)
     } catch (error) {
       throw translateCommandError(error)
     }
@@ -442,10 +466,11 @@ export class RemoteCatalogService {
   /**
    * The Agent bound to one Session on this host, or undefined when it is cold.
    *
-   * `commands` and `skills` accept a cold Session — they answer from the recorded
-   * preset — but `execute` cannot: the registry appends the command lifecycle to
-   * the Session, which needs the live object. The two callers therefore ask
-   * different questions, and this answers the weaker one.
+   * The catalog reads and `skills` accept a cold Session — they answer from the
+   * recorded preset — so they ask this weaker question. `execute` does not: it
+   * appends the command lifecycle to the Session, which needs the live object, and
+   * it therefore resolves (and, when cold, resumes) the Agent through
+   * {@link resolveAgent} instead.
    */
   #liveAgent(sessionId: string): object | undefined {
     const agents = (this.ctx as unknown as { get(name: string): unknown }).get('agents') as
@@ -459,11 +484,13 @@ export class RemoteCatalogService {
   }
 
   /**
-   * Require the live Session and its Agent for one command.
+   * Require the live Session and its Agent, for the one reader that demands them.
    *
-   * Both are needed and they are not interchangeable: the registry appends the
-   * command lifecycle to the Session, while the scope that decides *which*
-   * definitions are visible is the Agent's.
+   * Only the working-directory fallback calls this, and only after {@link #resolve}
+   * has already found the Session live: the value it reads is the header of the
+   * in-memory Session, which does not exist for a cold one. Command execution used
+   * to come through here too, which is what made a mirrored `/permission` fail on a
+   * cold remote Session; it now resumes instead.
    */
   #liveSession(sessionId: string): { readonly agent: object; readonly session: { readonly header: { readonly cwd?: unknown } } } {
     const session = this.ctx.sessions.get(sessionId as SessionId)

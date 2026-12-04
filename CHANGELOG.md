@@ -27,6 +27,21 @@
 
 ### Fixed
 
+- **Changing a mirrored Session's permission preset now reaches the Session that owns it.** The
+  composer's permission chip submits `/permission <preset>`, which the mirror forwards as
+  `POST /commands/execute` — but that route, and `/sessions/:id/sandbox` beside it, demanded a *live*
+  in-memory Session and answered `session/not-live` for a cold one. A cold Session is the ordinary state
+  after a remote restart or any Session nobody has prompted since, and the chip reverts on any failure,
+  so the symptom was not an error but nothing at all: the local preset stayed where it was, the remote
+  Session kept running tools under the old one, and syncing required opening the remote UI — which
+  resumes the Session — and switching it there. Every sibling write route (goals, Team mode, rename, a
+  forwarded working directory) already resumes a cold Session first, which is why only this one looked
+  broken. Both routes now resolve through the same `resolveLiveAgent` the others use, so a forwarded
+  command or mode change wakes the Session exactly as a prompt does. The mirror's sandbox-mode forward
+  and its mount-time mode reconciliation were silently losing the same race and are fixed with it.
+  Catalog reads keep answering a cold Session from what its log recorded: opening a `/` menu must not
+  wake anything, while a write the user asked for must reach its owner.
+
 - **A question asked in a mirrored Session now shows up even when that Session is not the one on
   screen.** The bridge takes the question away from the remote's own browser UI the moment its stream is
   attached, and then only published a card if a client reported that Session *visible*. A heartbeat that

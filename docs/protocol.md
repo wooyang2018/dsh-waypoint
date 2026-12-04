@@ -111,7 +111,7 @@ Failure:
 | `route/not-found` | 404 | Unknown path |
 | `workspace/not-found` | 404 | Workspace id is not registered on the host |
 | `session/not-found` | 404 | Session is neither live nor resolvable through persistence |
-| `session/not-live` | 409 | A live-only route was used on a cold session: `/sessions/:id/events`, `/sessions/:id/assistant-events`, `/sessions/:id/sandbox`, or `/commands/execute`. `POST /catalog/commands` and `POST /catalog/skills` deliberately answer cold from the preset and directory the log recorded, which is why a menu can be composed before a Session is resumed |
+| `session/not-live` | 409 | A live-only route was used on a cold session: `/sessions/:id/events` and `/sessions/:id/assistant-events` (following needs the in-memory log). The write routes that append to a Session's own log — `/commands/execute`, `/sessions/:id/sandbox`, `/sessions/:id/goals`, `/sessions/:id/team`, `/sessions/:id/rename`, `/sessions/:id/working-directory` — resolve the Session first and resume it when it is cold, so they answer this only when the Session cannot be owned here at all. `POST /catalog/commands` and `POST /catalog/skills` deliberately answer cold from the preset and directory the log recorded, which is why a menu can be composed before a Session is resumed |
 | `session/model-unavailable` | 400 | The selected provider/model is absent from this host's catalog. `retryable: false`, `details: { provider, model }`; resending the same selection cannot succeed |
 | `session/title-invalid` | 400 | The host's title service refused the text (it normalizes to nothing visible). `details: { sessionId }`. A malformed body is `request/invalid` instead: this code means the *title* was unacceptable, not the request |
 | `session/fork-unavailable` | 409 | The host would not cut the requested fork: no completed turn to fork from, an `atSeq` naming no event, or a composition without the controller method. `details: { sessionId }`, and the message is the host's own sentence ("no completed turn to fork from"). A malformed body — a non-integer `atSeq` — is `request/invalid` instead |
@@ -170,7 +170,7 @@ Read routes use `GET`. Write routes use `POST` with a JSON body:
 | `POST` | `/workspaces/:workspaceId/delete` | `{}` | `DeleteWorkspaceResult`: `{ "deleted": true \| false }`; `false` means the id was already unknown, which is the idempotent answer rather than a miss |
 | `POST` | `/sessions` | `{ "workspaceId"?: "…", "cwd"?: "/abs/dir", "agentPreset"?: "…" }` | `CreateSessionResult` |
 | `POST` | `/sessions/:id/model` | `{ "provider": "…", "model": "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }`; `session/model-unavailable` when the host cannot route it |
-| `POST` | `/sessions/:id/sandbox` | `{ "mode": "read-only" \| "workspace-write" \| "danger-full-access" }` | `{ "accepted": true }` |
+| `POST` | `/sessions/:id/sandbox` | `{ "mode": "read-only" \| "workspace-write" \| "danger-full-access" }` | `{ "accepted": true }`; a cold Session is resumed, because the mode is a Session-log event |
 | `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: [{ "type": "text", "text": "…" } \| { "type": "image", "data": "<base64>", "mediaType": "image/png", "name"?: "…" } \| { "type": "file", "data": "<base64>", "name"?: "…" }], "mode"?: "queue" \| "steer", "provider"?: "…", "model"?: "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/cancel` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/fork` | `{ "atSeq"?: 42, "allowMigration"?: false }` | `ForkSessionResult`: `{ "sessionId": "…" }` — the **remote** child, which the caller mirrors before it answers a local fork; `session/fork-unavailable` when the host will not cut there |
@@ -748,7 +748,14 @@ Naming both shapes, or a draft without `cwd`, is `request/invalid`.
 
 `POST /commands/execute` requires a real remote Session because the registry appends the
 `command/run`/`command/done` lifecycle to it. A draft therefore materializes its remote Session first —
-the same act as sending its first message, which is what invoking a command means.
+the same act as sending its first message, which is what invoking a command means. A Session that went
+**cold** — the ordinary state after a remote restart, or one nobody has prompted since — is resumed
+before the handler runs, exactly as a prompt would resume it. Refusing it used to be the difference
+between a mirrored `/permission <preset>` that worked and one that silently did nothing: the local
+composer submits that line, the chip reverts on any failure, and the remote Session kept its old preset
+while nothing anywhere said why. Catalog *reads* deliberately keep the old behaviour (they answer a cold
+Session from what its log recorded, above), because opening a menu must not wake anything; a write the
+user asked for must reach the machine that owns it.
 
 **Results.** Execution answers either `{ "kind": "settled", commandId, result }` or
 `{ "kind": "unknown" }`. `unknown` is not an error: the line did not parse or named no registered

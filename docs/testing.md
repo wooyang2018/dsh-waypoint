@@ -510,7 +510,20 @@ script, not part of `pnpm test`, and each is covered by `pnpm typecheck` through
 | `compaction-card.e2e.ts` | the client's own join of command row, summary and checkpoint |
 | `command-attachments.e2e.ts` | bytes crossing a real loopback hop through the shipped command runtime |
 | `session-fork.e2e.ts` | a fork cut by the host's own DSH at the boundary that was asked for, and DSH's refusal code surviving the wire |
+| `cold-command.e2e.ts` | a write reaching a Session whose Agent a restart unloaded: `/commands/execute` and `/sessions/:id/sandbox` on a genuinely cold Session |
 | `local-terminal-invocation.e2e.mjs` | the terminal a local Session gets, which is the branch no mirror touches |
+
+### A cold Session, and why a write has to reach it
+
+`packages/local-plugin/test-e2e/cold-command.e2e.ts` covers the state no fixture can produce: a Session
+whose log is on the host while its Agent is not in memory. It provisions a throwaway `/tmp` DSH home,
+creates a Session, **restarts that instance** (never the installer-owned production unit — the script
+writes the bootstrap's own `nohup` start line instead of calling `RemoteHostsService.restart`), and then
+drives the two routes a mirror's permission chip uses: `POST /commands/execute` with
+`/permission workspace-write`, and `POST /sessions/:id/sandbox`. Both must answer success and leave the
+knob event in the remote log; both used to answer `session/not-live`, which the chip's client swallows —
+so the mirror looked like a switch that silently did nothing while the remote kept its old preset.
+Run it with `node --import tsx packages/local-plugin/test-e2e/cold-command.e2e.ts <ssh-target>`.
 
 ### Session fork across the boundary, end to end
 

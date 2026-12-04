@@ -23,7 +23,12 @@ import {
   toWireEvent,
 } from '../src/projection.ts'
 import { AsyncQueue } from '../src/queue.ts'
-import { forkForwardedSession, renameForwardedSession, setForwardedWorkingDirectory } from '../src/service.ts'
+import {
+  forkForwardedSession,
+  renameForwardedSession,
+  setForwardedSandboxMode,
+  setForwardedWorkingDirectory,
+} from '../src/service.ts'
 import {
   openState,
   parseState,
@@ -407,6 +412,90 @@ describe('forwarded session fork', () => {
       return true
     })
     assert.deepEqual(host.forkCalls, [])
+  })
+})
+
+/**
+ * A Host composed of exactly the services a forwarded sandbox-mode change touches.
+ *
+ * The Agent double carries the Session whose log receives the knob, and
+ * `sessionController.resolveAgent` stands in for the cold-Session resume — which
+ * is where the whole bug lived: the route used to assert liveness instead of
+ * resolving, so a mirrored Session's mode never reached the machine that runs its
+ * tools.
+ */
+function sandboxHost(options: {
+  readonly resolution?: { readonly agent?: unknown; readonly error?: { readonly code: string } }
+} = {}) {
+  /** One append as the Session log received it. */
+  const appended: Array<{ readonly type: string; readonly data: unknown }> = []
+  /** Sessions the controller was asked to resolve (and therefore to resume). */
+  const resolves: string[] = []
+  const session = {
+    header: { cwd: '/srv/project' },
+    append(type: string, data: unknown) {
+      appended.push({ type, data })
+    },
+  }
+  const resolved = { id: 'agent-remote', session }
+  const services = new Map<string, unknown>([
+    ['sessionController', {
+      async resolveAgent(id: string) {
+        resolves.push(id)
+        return options.resolution ?? { agent: resolved }
+      },
+    }],
+    ['agents', { get: () => undefined }],
+  ])
+  return {
+    ctx: { get: (name: string) => services.get(name) } as unknown as Context,
+    appended,
+    resolves,
+  }
+}
+
+describe('forwarded sandbox-mode change', () => {
+  it('records the mode on the Session that owns it', async () => {
+    const host = sandboxHost()
+    await setForwardedSandboxMode(host.ctx, 'session-remote', 'workspace-write')
+    assert.deepEqual(host.appended, [{ type: 'sandbox/mode', data: { mode: 'workspace-write' } }])
+    assert.deepEqual(host.resolves, ['session-remote'], 'the change goes through the live-Agent resolution')
+  })
+
+  it('resumes a cold Session instead of refusing the change', async () => {
+    // A cold Session is the ordinary state after a remote restart, and this route
+    // is how a mirrored composer's mode change travels. Refusing it left the
+    // mirror showing the new mode (it had appended its own event) while the remote
+    // kept executing under the old one.
+    const host = sandboxHost()
+    await setForwardedSandboxMode(host.ctx, 'session-cold', 'read-only')
+    assert.deepEqual(host.resolves, ['session-cold'], 'a cold Session is resolved, not asserted live')
+    assert.deepEqual(host.appended, [{ type: 'sandbox/mode', data: { mode: 'read-only' } }])
+  })
+
+  it('reports a Session this host cannot resolve without touching the log', async () => {
+    for (const [code, expected] of [
+      [{ code: 'session/not-found' }, 'session/not-found'],
+      [{ code: 'session/not-live' }, 'session/not-live'],
+    ] as const) {
+      const host = sandboxHost({ resolution: { error: code } })
+      await assert.rejects(setForwardedSandboxMode(host.ctx, 'session-gone', 'read-only'), (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError)
+        assert.equal(error.code, expected)
+        return true
+      })
+      assert.deepEqual(host.appended, [], 'an unresolvable Session never reaches the log')
+    }
+  })
+
+  it('refuses an Agent that resolved without a Session to record the mode on', async () => {
+    const host = sandboxHost({ resolution: { agent: { id: 'agent-remote' } } })
+    await assert.rejects(setForwardedSandboxMode(host.ctx, 'session-remote', 'read-only'), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'session/not-live')
+      return true
+    })
+    assert.deepEqual(host.appended, [])
   })
 })
 

@@ -151,6 +151,9 @@ function host() {
     },
   }
 
+  /** Sessions the controller was asked to resolve (and therefore to resume). */
+  const resolves: string[] = []
+
   const ctx = {
     webServer,
     commands,
@@ -170,7 +173,17 @@ function host() {
     },
     agents: { get: (id: string) => id === session.id ? agent : undefined },
     workspaceRegistry: { list: () => [] },
-    sessionController: { async prompt() { return { accepted: true } } },
+    sessionController: {
+      async prompt() { return { accepted: true } },
+      /**
+       * Stand in for the controller's cold-Session resume: the same identity,
+       * answered with the Agent a resume would have published.
+       */
+      async resolveAgent(id: string) {
+        resolves.push(id)
+        return id === session.id ? { agent } : { error: { code: 'session/not-found' } }
+      },
+    },
     logger: { info() {}, warn() {}, debug() {} },
     effect(fn: () => unknown) {
       const dispose = fn()
@@ -183,11 +196,12 @@ function host() {
       if (key === 'webServer' || key === 'fileUploads' || key === 'attachments') return services[key]
       if (key === 'commands' || key === 'skills' || key === 'agentPresets') return services[key]
       if (key === 'sessions' || key === 'agents' || key === 'workingDirectory' || key === 'sessionQuery') return services[key]
+      if (key === 'sessionController') return services[key]
       return undefined
     },
   }
 
-  return { ctx, staged, executions, listScopes, disposedLeases, draftKey }
+  return { ctx, staged, executions, listScopes, disposedLeases, draftKey, resolves }
 }
 
 async function agentFor(h: ReturnType<typeof host>): Promise<RemoteAgentService> {
@@ -354,10 +368,16 @@ describe('remote skill catalog', () => {
     }
   })
 
-  it('still refuses to execute on a cold Session', async () => {
-    // Reading a menu must not wake anything, but a command appends its lifecycle
-    // to the Session and therefore genuinely needs the live object.
+  it('resumes a cold Session so a forwarded command reaches its owner', async () => {
+    // The command registry appends its lifecycle to the Session, so execution
+    // needs the live Agent — but "cold" is the ordinary state after a remote
+    // restart, and refusing it was how a mirrored Session's permission preset
+    // went unsynced: the local composer submits `/permission <preset>` here, the
+    // answer was `session/not-live`, and the chip reverted with nothing changed on
+    // either side. A command the user asked for must resume the Session the way a
+    // prompt does, while a catalog *read* still must not wake anything.
     const h = host()
+    // Detach the Agent only: the Session and its observation still exist.
     ;(h.ctx as unknown as { agents: unknown }).agents = { get: () => undefined }
     const service = await agentFor(h)
     const stop = await serve(service, h.ctx)
@@ -366,8 +386,26 @@ describe('remote skill catalog', () => {
         sessionId: 'session-remote',
         line: '/goal do X',
       }, service.token)
-      assert.equal(response.status, 409, 'session/not-live maps to 409')
-      assert.equal(h.executions.length, 0, 'nothing ran')
+      assert.equal(response.status, 200, await response.clone().text())
+      assert.deepEqual(h.resolves, ['session-remote'], 'the cold Session is resolved, not refused')
+      assert.equal(h.executions.length, 1, 'the command runs against the resumed Agent')
+      assert.equal(h.executions[0]?.line, '/goal do X')
+    } finally {
+      await stop()
+    }
+  })
+
+  it('reports a Session the host cannot resolve instead of running anything', async () => {
+    const h = host()
+    const service = await agentFor(h)
+    const stop = await serve(service, h.ctx)
+    try {
+      const response = await post('/dsh-waypoint-agent/api/v1/commands/execute', {
+        sessionId: 'session-gone',
+        line: '/goal do X',
+      }, service.token)
+      assert.equal(response.status, 404, 'session/not-found maps to 404')
+      assert.equal(h.executions.length, 0, 'nothing ran for a Session this host does not have')
     } finally {
       await stop()
     }
@@ -471,8 +509,13 @@ describe('remote command execution', () => {
     }
   })
 
-  it('refuses a Session that is not live on this host', async () => {
+  it('maps a Session that exists but cannot be owned here onto session/not-live', async () => {
     const h = host()
+    // The resolver distinguishes the two failures; a Session whose log the host
+    // has but which cannot take an Agent here (a child Session under subagent
+    // routing, for instance) is a state conflict, not a missing path.
+    ;(h.ctx as unknown as { sessionController: { resolveAgent: unknown } }).sessionController.resolveAgent =
+      async () => ({ error: { code: 'session/not-live' } })
     const service = await agentFor(h)
     const stop = await serve(service, h.ctx)
     try {
@@ -483,6 +526,7 @@ describe('remote command execution', () => {
       // `session/not-live` maps to 409: the Session exists in the catalogue but
       // has no Agent here, which is a state conflict rather than a bad path.
       assert.equal(response.status, 409)
+      assert.equal(h.executions.length, 0)
     } finally {
       await stop()
     }

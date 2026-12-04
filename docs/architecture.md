@@ -83,7 +83,7 @@ names them.
 | Limit | Direct cause |
 |---|---|
 | Remote sessions over `mirrorMaxEvents` mirror only the tail | The snapshot is "the newest page"; earlier history stays in the remote UI |
-| Cold sessions have no event stream, only polling | The remote answers `session/not-live`; cold resume is not implemented |
+| Cold sessions have no event stream, only polling | Following needs the in-memory log, so the remote answers `session/not-live`; writes are unaffected, because the routes that append to a Session resume it first ([session-mirror.md](session-mirror.md#5-upward-sse-following-seq-mapping-and-gaps)) |
 | The anchor is empty, so reading `fs` locally sees nothing | Remote content never lands on local disk |
 | A renamed `workspaceFiles` method would silently switch file routing off | The install step checks the live service and reports `fileRouting: 'bypassed'` ([files-and-terminals.md](files-and-terminals.md#2-the-native-file-panel-and-why-one-interception-layer-is-enough)) |
 | A renamed `workingDirectory` method would validate a remote cwd against local disk again | Checked against `REQUIRED_WORKING_DIRECTORY_METHODS` and reported as `workingDirectoryRouting: 'bypassed'` ([files-and-terminals.md](files-and-terminals.md#1-files)) |

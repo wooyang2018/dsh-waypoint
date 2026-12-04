@@ -213,7 +213,9 @@ test half pins the release's Agent-addressed inventory (`HOST_REMOTE_NAMESPACES`
 Step 5 is what prevents a duplicated bubble: the replayed remote `user/message` consumes `pendingUsers`
 and reuses the position of that local message instead of appending another (`appendRemoteEvent`).
 Images, model selection, and sandbox mode each have their own local-event → remote-call bypass as well
-(`#onLocalSessionEvent`).
+(`#onLocalSessionEvent`). Each of those remote writes resumes a cold Session on the other side (see
+[§5](#5-upward-sse-following-seq-mapping-and-gaps)), because the change the user made is a Session-log
+fact and the log belongs to the process that runs the conversation.
 
 That pairing key is **text plus an attachment signature**. A prompt carrying only an image or only a
 file forwards `text: ''`, so comparing text alone left its entry unmatched and the replayed echo was
@@ -508,6 +510,13 @@ Two remote-failure cases are worth remembering separately:
 - **A cold session cannot be followed.** The remote `assertCanFollow` only accepts a session that is
   live in memory (`session/not-live`), so the mirror catches up on a finished session by polling only and
   stops once it is caught up (`#poll`).
+- **A cold session can still be written.** Following needs the in-memory log; appending to it does not,
+  because the remote resumes first. Every write the mirror forwards — a prompt, a model selection, a
+  sandbox mode, a command such as `/permission <preset>` — therefore reaches a Session whose Agent was
+  unloaded, which is the ordinary state after a remote restart. This distinction was learned the hard
+  way: `/commands/execute` and `/sessions/:id/sandbox` used to refuse cold Sessions while their sibling
+  writes resumed them, so switching a mirrored Session's permission preset did nothing on either side
+  (the local composer had already submitted the line, and the remote never ran it).
 - **A remote restart mid-turn leaves a turn with no `turn/end`.** `#closeAbandonedTurn` synthesizes an
   `aborted/disposed` `turn/end` from the local `turnBoundary` projection; without it the mirror would
   believe it is running forever, and every later prompt would queue into the inbox without following
