@@ -180,9 +180,9 @@ That form works on Windows too, where `VAR=1 command` is not understood by the s
 ## Installing a local build into a profile
 
 ```sh
-node scripts/build/package-agent.mjs             # remote agent, dsh-waypoint-agent-1.2.1-dev-<stamp>-<rand>.tgz
-node scripts/release/release-plugin.mjs            # dsh-waypoint-1.2.1-dev-<stamp>-<rand>.tgz
-node scripts/release/release-plugin.mjs --release  # dsh-waypoint-1.2.1.tgz, for publishing
+node scripts/build/package-agent.mjs             # remote agent, dsh-waypoint-agent-1.3.0-dev-<stamp>-<rand>.tgz
+node scripts/release/release-plugin.mjs            # dsh-waypoint-1.3.0-dev-<stamp>-<rand>.tgz
+node scripts/release/release-plugin.mjs --release  # dsh-waypoint-1.3.0.tgz, for publishing
 node scripts/release/release-plugin.mjs --out /tmp/pack  # somewhere other than the package directory
 ```
 

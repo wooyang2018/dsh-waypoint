@@ -1,6 +1,6 @@
 {
   "name": "dsh-waypoint",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "SSH remote development that behaves like a local session: register a host and the plugin installs the remote DSH runtime itself, mirrors remote workspaces and Sessions into the sidebar, and routes remote terminals, files and dev servers over one tunnel.",
   "keywords": [
     "dsh",

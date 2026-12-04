@@ -95,6 +95,14 @@
   60-second wait for a state file, which that mode can never produce; it now skips the wait, because
   the start block already says nobody starts the DSH web.
 
+- **Every refusal points at the control the card actually carries.** Four Chinese sentences embedded
+  the English verb (`请点击 Reinstall 更新。`), and the same four plus the attachment refusal told the
+  reader to "click Reinstall", which is not the menu entry's label: it is **Reinstall remote agent** /
+  「重装远端 Agent」. A reader who followed the sentence looked for a control that does not exist. Both
+  languages now name the entry, and `i18n.test.ts` pins the label in each and forbids the Latin verb in
+  the Chinese copy — the same assertion the Node.js install line already carried. `dialog.selectedFallback`
+  says 「远端工作区」 where it said 「远端 workspace」.
+
 ### Changed
 
 - **Remote script output is split into lines in one place.** `createLineEmitter` replaces the two
@@ -109,7 +117,7 @@
   error table and export inventory match the code again, and the four package READMEs no longer promise
   controls or tools the plugin does not have.
 
-## 1.2.1
+## 1.3.0
 
 ### Added
 
