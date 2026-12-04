@@ -51,6 +51,14 @@ The CHANGELOG section heading must be exactly `## <version>`. `scripts/release/r
 Release workflow fails at "Extract release notes" *after* npm has already accepted an immutable
 publish.
 
+**Rename the top `## Unreleased` heading; do not write a new one.** That is the whole edit, and getting
+it wrong is invisible to every check that only looks for a heading and text under it: the 1.3.0 release
+matched on the version string instead of the place and renamed the `## 1.2.1` heading further down, so
+the real notes stayed under `Unreleased` and the previous release's text was published as the release
+body — after npm had already accepted the publish, and past a preflight that was green. Two checks now
+fail first: the release section has to be the first `## ` section in the file, and no `## Unreleased`
+may sit above it.
+
 ## Preflight
 
 ```sh
@@ -61,10 +69,10 @@ pnpm release:preflight
 exists for checking early — before the tag, or while a version is still unpublished.
 
 Every check corresponds to a mistake that has actually happened: an `AGENT_VERSION` that drifted from
-its manifest, a CHANGELOG heading the notes extractor cannot match, a version already on the registry,
-a tag already used, a dirty tree that a tag could not reproduce, and READMEs that do not quote the
-version. Fixing them locally costs a minute; discovering them after `npm publish` costs a version,
-because a published version cannot be replaced.
+its manifest, a CHANGELOG heading the notes extractor cannot match, a release section that is not the
+newest one, a version already on the registry, a tag already used, a dirty tree that a tag could not
+reproduce, and READMEs that do not quote the version. Fixing them locally costs a minute; discovering
+them after `npm publish` costs a version, because a published version cannot be replaced.
 
 ## Publish
 
