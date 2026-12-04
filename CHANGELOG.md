@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 ### Added
 
@@ -117,7 +117,7 @@
   error table and export inventory match the code again, and the four package READMEs no longer promise
   controls or tools the plugin does not have.
 
-## 1.3.0
+## 1.2.1
 
 ### Added
 

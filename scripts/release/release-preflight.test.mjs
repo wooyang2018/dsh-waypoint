@@ -15,6 +15,7 @@ import { describe, it } from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 import { repoRoot } from '../lib/paths.mjs'
+import { changelogNewestProblem, unreleasedAbove } from './release-preflight.mjs'
 
 const PREFLIGHT = join(repoRoot, 'scripts', 'release', 'release-preflight.mjs')
 // A bare Windows path is not a valid ESM specifier; the import needs a file URL.
@@ -103,5 +104,102 @@ describe('release preflight', () => {
       assert.match(problem, /already published/u)
       assert.match(problem, new RegExp(version.replaceAll('.', '\\.'), 'u'))
     }
+  })
+})
+
+describe('the release section has to be the newest one', () => {
+  // The 1.3.0 release renamed the wrong heading: the edit that was supposed to
+  // turn the top `## Unreleased` into `## 1.3.0` matched the version string and
+  // landed on the 1.2.1 heading further down. Every preflight check that existed
+  // at the time passed — the heading was there, the section was not empty, the
+  // extractor produced output — and the 1.2.1 notes were published as the 1.3.0
+  // release body. These cases are that incident, and the repaired file.
+  const HEALTHY = [
+    '# Changelog',
+    '',
+    '## Unreleased',
+    '',
+    '- the work nobody has released yet',
+    '',
+    '## 1.2.1',
+    '',
+    '- the previous release',
+    '',
+  ].join('\n')
+
+  it('accepts the unreleased section while a version is still being written', () => {
+    // Nothing is wrong with this file on its own: `Unreleased` at the top is the
+    // ordinary mid-cycle state, and only a *release* of that version is refused.
+    assert.equal(changelogNewestProblem('Unreleased', HEALTHY), null)
+  })
+
+  it('rejects a version heading that sits below a newer section', () => {
+    // Exactly the published 1.3.0 file: `Unreleased` on top holds the real notes
+    // and a `## 1.3.0` heading was carved out of the 1.2.1 section.
+    const broken = [
+      '# Changelog',
+      '',
+      '## Unreleased',
+      '',
+      '- the real 1.3.0 notes, still unreleased',
+      '',
+      '## 1.3.0',
+      '',
+      '- the previous release, now mislabelled',
+      '',
+      '## 1.2.0',
+      '',
+    ].join('\n')
+    const problem = changelogNewestProblem('1.3.0', broken)
+    if (problem === null) assert.fail('expected the misplaced heading to be reported')
+    assert.match(problem, /## 1\.3\.0/u)
+    assert.match(problem, /## Unreleased/u)
+    assert.match(problem, /must be the newest one/u)
+  })
+
+  it('accepts the file once the heading has been renamed in place', () => {
+    const released = HEALTHY.replace('## Unreleased', '## 1.3.0')
+    assert.equal(changelogNewestProblem('1.3.0', released), null)
+  })
+
+  it('names a still-Unreleased section above the release', () => {
+    const stillUnreleased = [
+      '# Changelog',
+      '',
+      '## Unreleased',
+      '',
+      '- entries in no release',
+      '',
+      '## 1.3.0',
+      '',
+      '- the release',
+      '',
+    ].join('\n')
+    const problem = unreleasedAbove('1.3.0', stillUnreleased)
+    if (problem === null) assert.fail('expected the leftover heading to be reported')
+    assert.match(problem, /rename that heading/u)
+  })
+
+  it('leaves an old Unreleased heading alone when it is history', () => {
+    // A `## Unreleased` below the version it was released as is an old, repaired
+    // file — not the state this check is about.
+    const historical = [
+      '# Changelog',
+      '',
+      '## 1.3.0',
+      '',
+      '- the release',
+      '',
+      '## Unreleased',
+      '',
+    ].join('\n')
+    assert.equal(unreleasedAbove('1.3.0', historical), null)
+  })
+
+  it('passes both checks against the repository as it stands', () => {
+    // A guard that only rejects a fixture proves nothing about the file being
+    // published: each tag has to run these against the real CHANGELOG.
+    assert.equal(runCheck('the CHANGELOG section is the newest one'), null)
+    assert.equal(runCheck('no Unreleased section is left at tag time'), null)
   })
 })

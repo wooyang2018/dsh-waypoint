@@ -96,6 +96,62 @@ check('the CHANGELOG section is not empty', () => {
   return `"## ${version}" is empty; the release body would be blank`
 })
 
+/**
+ * Why the section carrying this version is not the newest section, if it is not.
+ *
+ * The rename at release time is "turn the top `## Unreleased` into `## <version>`".
+ * An edit that lands on a *different* heading instead — the 1.3.0 release did
+ * exactly this, renaming the 1.2.1 heading because the edit matched the version
+ * rather than the place — leaves the real notes under `Unreleased` and the
+ * previous version's text under the new heading. Every other check passes: the
+ * heading exists, the section is not empty, the notes extractor produces output,
+ * and the wrong body is published once the tag is pushed. Nothing in the file
+ * says which section belongs to this version, but its *position* does.
+ *
+ * Pure, so `release-preflight.test.mjs` can drive the failing path without
+ * leaving a broken CHANGELOG on disk.
+ *
+ * @param {string} version - exact version.
+ * @param {string} text - CHANGELOG contents.
+ * @returns {string | null} the problem, or null when the section is the newest.
+ */
+export function changelogNewestProblem(version, text) {
+  const bounds = changelogBounds(version, text)
+  if (bounds === undefined) return 'no section to inspect'
+  const lines = text.split(/\r?\n/u)
+  const first = lines.findIndex(line => line.startsWith('## '))
+  if (first === -1) return 'CHANGELOG.md has no "## " headings at all'
+  if (bounds.start === first) return null
+  return `"## ${version}" sits at line ${bounds.start + 1}, but "${lines[first]}" is the first section. The release section must be the newest one — an earlier version's text under this heading would be published as the release body`
+}
+
+/**
+ * Whether an `## Unreleased` heading is still holding entries above this version.
+ *
+ * The other half of the same mistake: the rename has to happen, and a section
+ * still titled `Unreleased` above the release's own means it did not.
+ *
+ * @param {string} version - exact version.
+ * @param {string} text - CHANGELOG contents.
+ * @returns {string | null} the problem, or null when nothing is left unreleased.
+ */
+export function unreleasedAbove(version, text) {
+  const bounds = changelogBounds(version, text)
+  if (bounds === undefined) return 'no section to inspect'
+  const unreleased = changelogBounds('Unreleased', text)
+  if (unreleased === undefined) return null
+  if (unreleased.start > bounds.start) return null // history: an old release, not this one
+  return 'an "## Unreleased" section sits above this version\'s section; those entries are in no release — rename that heading instead of adding a new one'
+}
+
+check('the CHANGELOG section is the newest one', () => (
+  changelogNewestProblem(version, read(join(repoRoot, 'CHANGELOG.md')))
+))
+
+check('no Unreleased section is left at tag time', () => (
+  unreleasedAbove(version, read(join(repoRoot, 'CHANGELOG.md')))
+))
+
 check('the release notes render', () => {
   try {
     const out = execFileSync(process.execPath, [join(repoRoot, 'scripts', 'release', 'release-notes.mjs')], {
