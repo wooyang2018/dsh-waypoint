@@ -120,7 +120,7 @@ export function installRemoteWorkspaceFiles(
   const changes: WorkspaceFilesLike['changes'] = (scope, path, signal) => {
     const target = targetOf(mirrors, scope.workspaceRoot, path)
     if (target === undefined) return originalChanges(scope, path, signal)
-    return watchAgent(agentFor(hosts, target.hostId, 'file.watch'), target, signal)
+    return watchAgent(agentFor(hosts, target.hostId, 'file.watch'), target, signal, ctx.logger)
   }
 
   // Search is the one operation the panel asks for that the stock service would
@@ -234,15 +234,67 @@ function targetOf(
   })
 }
 
+/** First wait after a failed watch attempt; the ladder doubles from here. */
+const WATCH_RETRY_BASE_MS = 2_000
+
+/** Longest wait between watch attempts; the stream itself is the recovery. */
+const WATCH_RETRY_MAX_MS = 30_000
+
+/**
+ * Wire codes a watch request answers the same way on every attempt.
+ *
+ * Same rule `service.ts` applies to an agent failure, plus `route/not-found`: an
+ * agent that lost a route is an agent that needs reinstalling, and retrying it
+ * every two seconds only hides that behind a watch that never updates.
+ */
+const PERMANENT_WATCH_CODES = new Set([
+  'auth/missing',
+  'auth/invalid',
+  'auth/forbidden',
+  'route/not-found',
+  'protocol/version-mismatch',
+  'request/invalid',
+])
+
+/** Whether a watch failure cannot be fixed by trying again. */
+function watchFailureIsPermanent(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  if ((error as { retryable?: unknown }).retryable === false) return true
+  const direct = (error as { code?: unknown }).code
+  if (typeof direct === 'string') return PERMANENT_WATCH_CODES.has(direct)
+  const remote = (error as { details?: { remoteCode?: unknown } }).details?.remoteCode
+  return typeof remote === 'string' && PERMANENT_WATCH_CODES.has(remote)
+}
+
+/**
+ * Follow one remote path, reconnecting while the consumer still wants it.
+ *
+ * A failure is reported once and then retried on a doubling delay; an answer a
+ * retry cannot change ends the stream instead of being retried forever. Only a
+ * stream that actually opened is announced as `ready` — a failed attempt used to
+ * be announced that way too, which made a dead watch look idle.
+ * @param client - the host's agent client.
+ * @param target - the watched path in both namespaces.
+ * @param signal - aborts the watch.
+ * @param logger - where a failure is reported; repeats drop to debug.
+ */
 async function* watchAgent(
   client: RemoteAgentClient,
   target: RemoteFileTarget,
   signal: AbortSignal,
+  logger: Context['logger'],
 ): AsyncGenerator<WorkspaceFileWatchFrame> {
   let ready = false
+  let delay = WATCH_RETRY_BASE_MS
+  let lastFailure = ''
   while (!signal.aborted) {
+    let completed = false
     try {
       for await (const frame of client.followFileChanges(target.remotePath, signal)) {
+        // Any frame proves the stream opened: the retry ladder and the reported
+        // failure are over.
+        delay = WATCH_RETRY_BASE_MS
+        lastFailure = ''
         if (frame.kind === 'ready') {
           if (!ready) {
             ready = true
@@ -257,14 +309,29 @@ async function* watchAgent(
             : { absolutePath: target.localPath, version: frame.change.version },
         }
       }
-    } catch {
-      // Reconnect the agent watch until the consumer aborts.
+      completed = true
+    } catch (error) {
+      if (signal.aborted) return
+      // A permission or capability answer is the same on every attempt, and
+      // retrying it forever both hides the failure and issues a request every
+      // two seconds for as long as the workspace is open.
+      if (watchFailureIsPermanent(error)) throw error
+      const message = error instanceof Error ? error.message : String(error)
+      if (lastFailure === message) {
+        logger.debug('dsh-waypoint: watching %s still failing: %s', target.remotePath, message)
+      } else {
+        lastFailure = message
+        logger.warn('dsh-waypoint: watching %s failed: %s', target.remotePath, message)
+      }
     }
-    if (!ready) {
+    // A stream that ended without ever announcing readiness is still a working
+    // watch; a failed attempt must not claim the watch is live.
+    if (completed && !ready) {
       ready = true
       yield { kind: 'ready' }
     }
     if (signal.aborted) return
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 2_000))
+    await new Promise(resolvePromise => setTimeout(resolvePromise, delay))
+    delay = Math.min(delay * 2, WATCH_RETRY_MAX_MS)
   }
 }
