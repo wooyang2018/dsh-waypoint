@@ -206,6 +206,39 @@ interface SyncPassStats {
 }
 
 /**
+ * The remote facts every seed branch of `#ensureMirrorOnce` shares.
+ *
+ * Grouped into one object because the four helpers below each need three or four
+ * of them; threading them as loose parameters made the call sites longer than the
+ * code they replaced.
+ */
+interface SeedContext {
+  readonly host: HostView
+  readonly remote: RemoteSessionSummary
+  readonly target: MirrorTarget
+  readonly anchor: string
+}
+
+/**
+ * What `#buildSeedWindow` answers: the seed's events and the tables both the seed
+ * and the mounted runtime read.
+ *
+ * `events` and `filtered` are the same list today — nothing strips headers after
+ * the window filter — and are kept apart because they are read for different
+ * reasons: `events` is what `toSeedEvent` converts, `filtered` is the window whose
+ * attachments are fetched.
+ */
+interface SeedBuild {
+  readonly events: RemoteSessionEvent[]
+  readonly filtered: RemoteSessionEvent[]
+  readonly seqMap: Map<number, number>
+  readonly latestTurn: number
+  readonly seedEndSeq: number | undefined
+  readonly questionAnchor: SessionEvent | undefined
+  readonly seededChanges: ReadonlyMap<number, number>
+}
+
+/**
  * One thing the UI should tell the user, queued for the next client poll.
  *
  * These are memory-only and never persisted: a notice describes an action the
@@ -4640,26 +4673,106 @@ export class RemoteMirrorService {
         }
         return existing
       }
-      const stalled = this.#runtimes.get(existing.localSessionId)
-      if (stalled !== undefined) {
-        stalled.stopped = true
-        if (stalled.timer !== undefined) clearTimeout(stalled.timer)
-        stalled.stream?.abort()
-        stalled.assistant?.abort()
-        this.#runtimes.delete(existing.localSessionId)
-      }
-      const registration = this.#registrations.get(existing.localSessionId)
-      if (registration !== undefined) {
-        await registration()
-        this.#registrations.delete(existing.localSessionId)
-      }
-      if (live !== undefined) reuse = live
+      reuse = await this.#teardownStalled(existing)
     }
 
     const snapshot = await this.#hosts.snapshot(host.id, remote.sessionId, this.#config.mirrorMaxEvents)
     const anchor = target.anchor
     await mkdir(anchor, { recursive: true })
     if (this.#anchorRemoved(host.id, anchor) || this.#disposed) return undefined
+    const built = this.#buildSeedWindow(snapshot, parentLocalId, remote.sessionId)
+    if (built === undefined) return undefined
+    // The recording `#appendEvent` makes, for the window that never reaches it: a
+    // seeded projection is what `workingDirectory.get` answers with after a
+    // restart, so the `/cd` it carries is the panel's first runner directory.
+    for (const event of built.events) this.#attribution.noteReplayedDirectory(host.id, event)
+    // Seeded history carries attachment references too — the reason a mirrored
+    // Session opened after a restart showed blank images until now. There is no
+    // runtime yet, so these are fetched by coordinates and the failures are
+    // logged rather than thrown: one unreachable object must not stop the seed.
+    await seedAttachments(this.#ctx, this.#hosts, host.id, built.filtered)
+
+    const context: SeedContext = { host, remote, target, anchor }
+    if (reuse !== undefined) {
+      return this.#reattachExisting(context, existing as MirrorRecord, reuse, snapshot, built, migrateFrom)
+    }
+
+    const localId = existing?.localSessionId
+      ?? (parentLocalId === undefined ? `session-${randomUUID()}` : remote.sessionId)
+    const session = await this.#createSeeded(context, localId, built, parentLocalId)
+    if (session === undefined) return undefined
+    const record = this.#persistRecord(context, ref, existing, session, localId, built, snapshot, parentLocalId)
+    if (this.#anchorRemoved(host.id, anchor) || this.#disposed) {
+      await this.#save()
+      return undefined
+    }
+    await this.#mountRuntime(record, session, snapshot, built.seqMap, built.latestTurn, remote.live, built.seededChanges, migrateFrom)
+    // A seed announced these turns without passing through the projection, so
+    // their summaries were never fetched. Doing it here keeps the card readable
+    // the moment a client can see the event, which is what the other two paths
+    // guarantee by fetching before they append.
+    for (const turn of built.seededChanges.values()) {
+      await this.#prefetchTurn(localId, {
+        hostId: host.id,
+        remoteSessionId: remote.sessionId,
+        turn,
+      })
+    }
+    this.#ctx.logger.info(
+      'dsh-waypoint: mirrored remote session %s as local %s',
+      remote.sessionId,
+      localId,
+    )
+    return record
+  }
+
+  /**
+   * Tear down whatever is still attached for a record whose runtime is gone.
+   *
+   * The local Session itself survives — a re-attach reuses it — so this stops the
+   * timer, aborts the streams, and runs the pending detach registration before
+   * answering the Session the re-attach will reuse.
+   *
+   * @param existing - the persisted record whose runtime is not usable.
+   * @returns the local Session to re-attach to, when the store still has it.
+   */
+  async #teardownStalled(existing: MirrorRecord): Promise<Session | undefined> {
+    const live = this.#sessions.get(existing.localSessionId as SessionId)
+    const stalled = this.#runtimes.get(existing.localSessionId)
+    if (stalled !== undefined) {
+      stalled.stopped = true
+      if (stalled.timer !== undefined) clearTimeout(stalled.timer)
+      stalled.stream?.abort()
+      stalled.assistant?.abort()
+      this.#runtimes.delete(existing.localSessionId)
+    }
+    const registration = this.#registrations.get(existing.localSessionId)
+    if (registration !== undefined) {
+      await registration()
+      this.#registrations.delete(existing.localSessionId)
+    }
+    return live
+  }
+
+  /**
+   * Build the seed window, its filters and the tables both seed paths read.
+   *
+   * Pure with respect to the service: it reads the snapshot, the parent Session id
+   * and the remote Session id, and touches no mirror state. That is what lets the
+   * window rule be exercised from one `SessionSnapshot`, and it is why the two
+   * side effects of seeding — recording replayed directories and fetching
+   * attachments — stay in the caller.
+   *
+   * @param snapshot - the remote snapshot the mirror just fetched.
+   * @param parentLocalId - the parent Session, when this mirror is a subagent.
+   * @param remoteSessionId - the remote Session, for diagnostics only.
+   * @returns the window and its tables, or undefined when the child cannot be seeded.
+   */
+  #buildSeedWindow(
+    snapshot: SessionSnapshot,
+    parentLocalId: string | undefined,
+    remoteSessionId: string,
+  ): SeedBuild | undefined {
     // A long remote Session may only be available as a truncated tail; older
     // history stays in the remote UI. `seedWindow` is the whole rule.
     const seedWindowResult = seedWindow(snapshot)
@@ -4708,7 +4821,7 @@ export class RemoteMirrorService {
     if (parentLocalId !== undefined && !withoutRemoteHeaders.some(event => event.type === 'subagent/descriptor')) {
       this.#ctx.logger.warn(
         'dsh-waypoint: subagent %s has no descriptor in its mirror window; skipping its local mirror',
-        remote.sessionId,
+        remoteSessionId,
       )
       return undefined
     }
@@ -4735,70 +4848,97 @@ export class RemoteMirrorService {
       const turn = (event.data as { turn?: unknown } | undefined)?.turn
       if (typeof turn === 'number') seededChanges.set(index, turn)
     }
-    // The recording `#appendEvent` makes, for the window that never reaches it: a
-    // seeded projection is what `workingDirectory.get` answers with after a
-    // restart, so the `/cd` it carries is the panel's first runner directory.
-    for (const event of withoutRemoteHeaders) this.#attribution.noteReplayedDirectory(host.id, event)
-    // Seeded history carries attachment references too — the reason a mirrored
-    // Session opened after a restart showed blank images until now. There is no
-    // runtime yet, so these are fetched by coordinates and the failures are
-    // logged rather than thrown: one unreachable object must not stop the seed.
-    await seedAttachments(this.#ctx, this.#hosts, host.id, filtered)
+    return { events: withoutRemoteHeaders, filtered, seqMap, latestTurn, seedEndSeq, questionAnchor, seededChanges }
+  }
 
-    if (reuse !== undefined) {
-      // Re-attaching reuses the local Session, so the mapping must describe the
-      // events actually in it. Positional rebuilding (local[i] ↔ remote[i]) only
-      // holds when both logs have the same length and order, which they do not:
-      // the local log contains `model/selection`, optimistic user messages, and
-      // other events the remote never sent. An offset there silently pointed
-      // every later remote seq at the wrong local node.
-      //
-      // What this positional table is still good for is *placement*, and only
-      // when nothing better exists: a table restored from the record describes
-      // the log this process actually built, so it wins whenever it verifies.
-      // Neither may decide `lastSeq` — an unrelated mapping says nothing about
-      // where the mirror had got to, and lowering the replay floor on that basis
-      // appends history the transcript already holds. `#reconcileMapping` leaves
-      // `lastSeq` alone for that reason, and `#transcriptBeyondRecord` answers the
-      // same question from the log instead.
-      const record = existing as MirrorRecord
-      await this.#attach(target.workspace, reuse.id)
-      if (this.#anchorRemoved(host.id, anchor) || this.#disposed) return undefined
-      const restored = this.#restoredMapping(record, reuse, snapshot)
-      await this.#mountRuntime(
-        record,
-        reuse,
-        snapshot,
-        restored?.mapping ?? new Map(),
-        latestTurn,
-        false,
-        undefined,
-        migrateFrom,
-      )
-      const runtime = this.#runtimes.get(record.localSessionId)
-      if (runtime === undefined || runtime.stopped) return undefined
-      if (restored !== undefined) runtime.replayWindow = restored.window
-      // Re-add must replay the suffix produced while this workspace was removed,
-      // including completed sessions which no longer have a live event stream.
-      await this.#replaySnapshot(runtime, snapshot)
-      await this.#save()
-      if (remote.live) {
-        this.#startStream(runtime)
-        this.#startAssistantStream(runtime)
-      }
-      this.#ctx.logger.info(
-        'dsh-waypoint: reattached remote session %s to local %s',
-        remote.sessionId,
-        reuse.id,
-      )
-      return record
+  /**
+   * Re-attach a local Session the record already points at, and replay its suffix.
+   *
+   * Re-attaching reuses the local Session, so the mapping must describe the
+   * events actually in it. Positional rebuilding (local[i] ↔ remote[i]) only
+   * holds when both logs have the same length and order, which they do not:
+   * the local log contains `model/selection`, optimistic user messages, and
+   * other events the remote never sent. An offset there silently pointed
+   * every later remote seq at the wrong local node.
+   *
+   * What this positional table is still good for is *placement*, and only
+   * when nothing better exists: a table restored from the record describes
+   * the log this process actually built, so it wins whenever it verifies.
+   * Neither may decide `lastSeq` — an unrelated mapping says nothing about
+   * where the mirror had got to, and lowering the replay floor on that basis
+   * appends history the transcript already holds. `#reconcileMapping` leaves
+   * `lastSeq` alone for that reason, and `#transcriptBeyondRecord` answers the
+   * same question from the log instead.
+   *
+   * @param context - the host, remote Session, placement and anchor.
+   * @param record - the persisted mirror record.
+   * @param reuse - the local Session to attach to.
+   * @param snapshot - the snapshot this mount received.
+   * @param built - the seed window built for the same snapshot.
+   * @param migrateFrom - a draft's queue, when one is being adopted.
+   * @returns the record, or undefined once the anchor or mount no longer exists.
+   */
+  async #reattachExisting(
+    context: SeedContext,
+    record: MirrorRecord,
+    reuse: Session,
+    snapshot: SessionSnapshot,
+    built: SeedBuild,
+    migrateFrom: MirrorInbox | undefined,
+  ): Promise<MirrorRecord | undefined> {
+    const { remote, target, anchor } = context
+    await this.#attach(target.workspace, reuse.id)
+    if (this.#anchorRemoved(context.host.id, anchor) || this.#disposed) return undefined
+    const restored = this.#restoredMapping(record, reuse, snapshot)
+    await this.#mountRuntime(
+      record,
+      reuse,
+      snapshot,
+      restored?.mapping ?? new Map(),
+      built.latestTurn,
+      false,
+      undefined,
+      migrateFrom,
+    )
+    const runtime = this.#runtimes.get(record.localSessionId)
+    if (runtime === undefined || runtime.stopped) return undefined
+    if (restored !== undefined) runtime.replayWindow = restored.window
+    // Re-add must replay the suffix produced while this workspace was removed,
+    // including completed sessions which no longer have a live event stream.
+    await this.#replaySnapshot(runtime, snapshot)
+    await this.#save()
+    if (remote.live) {
+      this.#startStream(runtime)
+      this.#startAssistantStream(runtime)
     }
+    this.#ctx.logger.info(
+      'dsh-waypoint: reattached remote session %s to local %s',
+      remote.sessionId,
+      reuse.id,
+    )
+    return record
+  }
 
-    const localId = existing?.localSessionId
-      ?? (parentLocalId === undefined ? `session-${randomUUID()}` : remote.sessionId)
+  /**
+   * Create the local Session a fresh mirror is seeded into, and attach it.
+   *
+   * @param context - the host, remote Session, placement and anchor.
+   * @param localId - the local Session id this mirror is being given.
+   * @param built - the seed window built for the same snapshot.
+   * @param parentLocalId - the parent Session, when this mirror is a subagent.
+   * @returns the created Session, or undefined when seeding failed.
+   */
+  async #createSeeded(
+    context: SeedContext,
+    localId: string,
+    built: SeedBuild,
+    parentLocalId: string | undefined,
+  ): Promise<Session | undefined> {
+    const { remote, target, anchor } = context
+    const { events, seqMap, questionAnchor } = built
     let session: Session
     try {
-      const seed = withoutRemoteHeaders.map((event, index) => toSeedEvent(event, index, seqMap))
+      const seed = events.map((event, index) => toSeedEvent(event, index, seqMap))
       // The anchor must precede every `tool/call` in the folded log, so it goes
       // first. It is a local-only event: it is never sent to the remote and
       // carries no remote seq, which is why it is not in `seqMap`.
@@ -4824,7 +4964,38 @@ export class RemoteMirrorService {
     } catch (error) {
       this.#ctx.logger.debug('dsh-waypoint: mirror flush failed: %s', String(error))
     }
+    return session
+  }
 
+  /**
+   * Write the record one freshly seeded mirror is mapped by, and return it.
+   *
+   * The record is stored before the caller's last anchor check, so a workspace
+   * removed during seeding still leaves a record for the removal pass to retire
+   * rather than an unmapped local Session.
+   *
+   * @param context - the host, remote Session, placement and anchor.
+   * @param ref - the mirror key of that remote Session.
+   * @param existing - the record this mount replaces, when one was already stored.
+   * @param session - the local Session just seeded.
+   * @param localId - its id, as the record stores it.
+   * @param built - the seed window the session was seeded from.
+   * @param snapshot - the snapshot the window came from.
+   * @param parentLocalId - the parent Session, when this mirror is a subagent.
+   * @returns the stored record.
+   */
+  #persistRecord(
+    context: SeedContext,
+    ref: string,
+    existing: MirrorRecord | undefined,
+    session: Session,
+    localId: string,
+    built: SeedBuild,
+    snapshot: SessionSnapshot,
+    parentLocalId: string | undefined,
+  ): MirrorRecord {
+    const { host, remote, anchor } = context
+    const seedEndSeq = built.seedEndSeq
     const record: MirrorRecord = existing === undefined
       ? {
           hostId: host.id,
@@ -4847,27 +5018,6 @@ export class RemoteMirrorService {
           updatedAt: this.#clock.stamp(),
         }
     this.#state.sessions[ref] = record
-    if (this.#anchorRemoved(host.id, anchor) || this.#disposed) {
-      await this.#save()
-      return undefined
-    }
-    await this.#mountRuntime(record, session, snapshot, remoteToLocalSeq, latestTurn, remote.live, seededChanges, migrateFrom)
-    // A seed announced these turns without passing through the projection, so
-    // their summaries were never fetched. Doing it here keeps the card readable
-    // the moment a client can see the event, which is what the other two paths
-    // guarantee by fetching before they append.
-    for (const turn of seededChanges.values()) {
-      await this.#prefetchTurn(localId, {
-        hostId: host.id,
-        remoteSessionId: remote.sessionId,
-        turn,
-      })
-    }
-    this.#ctx.logger.info(
-      'dsh-waypoint: mirrored remote session %s as local %s',
-      remote.sessionId,
-      localId,
-    )
     return record
   }
 
