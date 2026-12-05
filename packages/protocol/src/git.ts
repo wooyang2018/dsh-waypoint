@@ -19,6 +19,16 @@
  * @module @dsh-waypoint/protocol/git
  */
 
+/**
+ * Largest number of bytes the agent collects from one output stream.
+ *
+ * `stdout` and `stderr` are each cut here and the result says so with
+ * `truncated`. The local adapter reads the same number as the default
+ * `maxBytes` of the handle it builds, so the caller's default is exactly what
+ * the agent can send instead of asking for more than exists.
+ */
+export const AGENT_STREAM_BYTES = 8 * 1024 * 1024
+
 /** One Git invocation in the remote host's execution world. */
 export interface RemoteGitRequest {
   /** Absolute directory the command runs in. */
@@ -66,4 +76,3 @@ export interface RemoteGitResult {
    */
   readonly timedOut?: true
 }
-

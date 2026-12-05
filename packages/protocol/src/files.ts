@@ -9,6 +9,16 @@
  */
 
 /**
+ * Largest byte window one `files/bytes` request may carry.
+ *
+ * Both ends read it: the agent truncates a larger window to this size, and the
+ * local adapter pages a bigger read at exactly this size. A page larger than the
+ * cap would come back short — which reads as a truncated file — so the two
+ * numbers cannot be allowed to drift apart.
+ */
+export const AGENT_PAGE_BYTES = 5_000_000
+
+/**
  * What one path is, on the wire.
  *
  * Not exported: it names one union three exported shapes already spell out, and

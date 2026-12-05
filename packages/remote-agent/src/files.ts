@@ -15,6 +15,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import {
+  AGENT_PAGE_BYTES,
   RemoteProtocolError,
   type RemoteDirectoryListing,
   type RemoteFileBytes,
@@ -27,7 +28,6 @@ import {
 
 const MAX_LINE = 32 * 1024
 const MAX_PAGE = 1024 * 1024
-const MAX_BYTES = 5_000_000
 const MAX_ENTRIES = 2_000
 const MAX_DIRECTORY_ENTRIES = 500
 const WATCH_INTERVAL_MS = 2_000
@@ -219,7 +219,7 @@ export async function readBytes(path: string, offsetInput?: number, lengthInput?
   // before the handle is opened.
   const info = await statRegular(path)
   const offset = Math.max(0, Math.trunc(offsetInput ?? 0))
-  const length = Math.max(0, Math.min(Math.trunc(lengthInput ?? MAX_BYTES), MAX_BYTES))
+  const length = Math.max(0, Math.min(Math.trunc(lengthInput ?? AGENT_PAGE_BYTES), AGENT_PAGE_BYTES))
   const handle = await open(path, 'r')
   try {
     const buffer = Buffer.alloc(length)

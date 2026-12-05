@@ -40,7 +40,7 @@ import type {
   SubprocessOutputRead,
   SubprocessSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
-import type { RemoteGitResult } from '@dsh-waypoint/protocol'
+import { AGENT_STREAM_BYTES, type RemoteGitResult } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort } from '../mirror/ports.ts'
 import { LocalError } from '../errors.ts'
@@ -52,9 +52,6 @@ const FORWARDED_ENV = /^(GIT_|LC_ALL$)/
 
 /** Executable names this adapter is willing to run remotely. */
 const GIT_BASENAMES: ReadonlySet<string> = new Set(['git', 'git.exe'])
-
-/** Largest stream the agent will return; also the handle's default cap. */
-const MAX_STREAM_BYTES = 8 * 1024 * 1024
 
 /** What a deadline kill reads as, once the wire said `timedOut`. */
 const TIMEOUT_DIAGNOSTIC = 'dsh-waypoint: the remote git command timed out and was killed on the host'
@@ -295,10 +292,10 @@ function maxBytesOf(mode: unknown): number {
   if (typeof mode === 'object' && mode !== null && 'maxBytes' in mode) {
     const value = (mode as { maxBytes?: unknown }).maxBytes
     if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-      return Math.min(Math.trunc(value), MAX_STREAM_BYTES)
+      return Math.min(Math.trunc(value), AGENT_STREAM_BYTES)
     }
   }
-  return MAX_STREAM_BYTES
+  return AGENT_STREAM_BYTES
 }
 
 /**

@@ -43,7 +43,7 @@ import {
   type FsPathInfo,
   type FsTarget,
 } from '@deepseek-ai/dsh-fs'
-import type { AgentCapability, RemoteAgentClient, RemoteFileStat } from '@dsh-waypoint/protocol'
+import { AGENT_PAGE_BYTES, type AgentCapability, type RemoteAgentClient, type RemoteFileStat } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort } from '../mirror/ports.ts'
 import { LocalError } from '../errors.ts'
@@ -55,9 +55,6 @@ const REMOTE_TARGET_PREFIX = 'wp-remote:'
 
 /** Largest single file this adapter will assemble from paged reads. */
 const MAX_ASSEMBLED_BYTES = 32 * 1024 * 1024
-
-/** The agent's per-request byte ceiling; a bigger read is paged. */
-const AGENT_PAGE_BYTES = 5_000_000
 
 /** One decoded remote target. */
 interface DecodedTarget {

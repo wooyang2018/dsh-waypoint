@@ -45,11 +45,12 @@ import type {
   WorkspaceFileText,
   WorkspaceFileWatchFrame,
 } from '@deepseek-ai/dsh-api-workspace-files'
-import type {
-  AgentCapability,
-  RemoteAgentClient,
-  RemoteFileSearchRequest,
-  RemoteFileSearchResult,
+import {
+  AGENT_PAGE_BYTES,
+  type AgentCapability,
+  type RemoteAgentClient,
+  type RemoteFileSearchRequest,
+  type RemoteFileSearchResult,
 } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
@@ -97,7 +98,7 @@ export function installRemoteWorkspaceFiles(
     const result = await agentFor(hosts, target.hostId, 'file.bytes').fileBytes(
       target.remotePath,
       options.range?.offset ?? 0,
-      options.range?.length ?? 5_000_000,
+      options.range?.length ?? AGENT_PAGE_BYTES,
       signal,
     )
     return { ...result, absolutePath: target.localPath, data: Buffer.from(result.data, 'base64') }

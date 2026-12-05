@@ -870,13 +870,13 @@ only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
 bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
 therefore carries two different kinds of export, and they should be read differently.
 
-`index.ts` exports 216 symbols in total. They split into 90 contract symbols and 126 symbols that no
+`index.ts` exports 218 symbols in total. They split into 92 contract symbols and 126 symbols that no
 other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
 explicitly and in exactly one group, and `scripts/check/protocol-surface.mjs` recomputes these numbers
 from the source tree; run it whenever you add or remove an export, and a test fails if the two
 disagree.
 
-**Import contract (90 symbols).** Consumed by another package's production code through a named
+**Import contract (92 symbols).** Consumed by another package's production code through a named
 import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
 cross-package change. Test files are not counted as consumers: a test that imports a path builder to
 build a URL does not make it part of the contract.
@@ -899,10 +899,10 @@ build a URL does not make it part of the contract.
   `RemoteSkillCatalogResult`, `RemoteCatalogRequest`, `RemoteCommandExecuteRequest`,
   `isRemoteCommandAttachmentList`
 - Remote command parts (1): `RemoteCommandAttachment`
-- Files (12): `RemoteFileReferenceRequest`, `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`,
+- Files (13): `AGENT_PAGE_BYTES`, `RemoteFileReferenceRequest`, `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`,
   `RemoteFileListing`, `RemoteFileReferenceCandidate`, `RemoteFileWatchFrame`, `RemoteDirectoryListing`,
   `RemoteFileSearchRequest`, `RemoteFileSearchResult`, `RemoteFileSearchMatch`
-- Git (2): `RemoteGitRequest`, `RemoteGitResult`
+- Git (3): `AGENT_STREAM_BYTES`, `RemoteGitRequest`, `RemoteGitResult`
 - Review data (4): `RemoteWorkspaceChangesSummary`, `RemoteWorkspaceFileDiff`,
   `RemoteChangesSummaryRequest`, `RemoteChangesDiffRequest`
 - Terminals (4): `RemoteTerminalCreateRequest`, `RemoteTerminalFrame`, `RemoteTerminalInfo`,

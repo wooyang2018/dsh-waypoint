@@ -48,7 +48,7 @@
 
 import { spawn } from 'node:child_process'
 import type { RemoteGitRequest, RemoteGitResult } from '@dsh-waypoint/protocol'
-import { RemoteProtocolError } from '@dsh-waypoint/protocol'
+import { AGENT_STREAM_BYTES, RemoteProtocolError } from '@dsh-waypoint/protocol'
 
 /**
  * Subcommands an installed panel is allowed to run.
@@ -234,9 +234,6 @@ const CLIENT_LOCAL_ENV: ReadonlySet<string> = new Set([
   'HOME', 'PATH', 'PATHEXT', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'USERPROFILE', 'WINDIR',
 ])
 
-/** Per-stream byte cap; a larger stream is truncated and flagged. */
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
-
 /** Default and maximum wall clock for one command. */
 const DEFAULT_TIMEOUT_MS = 10_000
 const MAX_TIMEOUT_MS = 30_000
@@ -315,7 +312,7 @@ export async function runGit(
 ): Promise<RemoteGitResult> {
   const { global, subcommand, rest } = assertAllowed(request.args)
   const timeoutMs = Math.min(Math.max(1, request.timeoutMs ?? policy.timeoutMs ?? DEFAULT_TIMEOUT_MS), MAX_TIMEOUT_MS)
-  const maxBytes = policy.maxOutputBytes ?? MAX_OUTPUT_BYTES
+  const maxBytes = policy.maxOutputBytes ?? AGENT_STREAM_BYTES
 
   return await new Promise<RemoteGitResult>((resolve, reject) => {
     if (signal?.aborted === true) {
