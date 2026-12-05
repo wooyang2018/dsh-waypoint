@@ -8,9 +8,9 @@
  * @module dsh-waypoint/ssh/tunnel
  */
 
-import { spawn, type ChildProcess } from 'node:child_process'
-import { createServer, connect } from 'node:net'
+import { createServer } from 'node:net'
 import { LocalError } from '../errors.ts'
+import { SshChild } from './child-process.ts'
 import { resolveCommand } from './command.ts'
 import { baseSshArgs } from './probe.ts'
 import type { ParsedSshTarget } from './target.ts'
@@ -66,29 +66,14 @@ export async function allocateLocalPort(): Promise<number> {
   })
 }
 
-/** Wait until a loopback port accepts a TCP connection. */
-export async function waitForPort(port: number, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const connected = await tryConnect(port)
-    if (connected) return
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for 127.0.0.1:${port}`)
-    await new Promise(resolve => setTimeout(resolve, 80))
-  }
-}
-
-function tryConnect(port: number): Promise<boolean> {
-  return new Promise<boolean>(resolve => {
-    const socket = connect({ host: '127.0.0.1', port })
-    const finish = (value: boolean): void => {
-      socket.removeAllListeners()
-      socket.destroy()
-      resolve(value)
-    }
-    socket.once('connect', () => finish(true))
-    socket.once('error', () => finish(false))
-    socket.setTimeout(500, () => finish(false))
-  })
+/**
+ * Wait until a loopback port accepts a TCP connection.
+ *
+ * Re-exported from `child-process.ts` so this module's surface is unchanged;
+ * nothing in the repository imports it.
+ */
+export function waitForPort(port: number, timeoutMs: number): Promise<void> {
+  return SshChild.awaitLoopbackPort(port, timeoutMs)
 }
 
 /** A started SSH tunnel. */
@@ -97,30 +82,13 @@ export class Tunnel {
   readonly localUrl: string
 
   readonly #options: TunnelOptions
-  readonly #child: ChildProcess
-  readonly #stderr: Buffer[] = []
-  #stderrBytes = 0
-  #stopping = false
-  #exited = false
+  readonly #child: SshChild
 
-  private constructor(options: TunnelOptions, localPort: number, child: ChildProcess) {
+  private constructor(options: TunnelOptions, localPort: number, child: SshChild) {
     this.#options = options
     this.localPort = localPort
     this.localUrl = `http://127.0.0.1:${localPort}`
     this.#child = child
-    child.stderr?.on('data', (chunk: Buffer) => {
-      this.#stderr.push(chunk)
-      this.#stderrBytes += chunk.length
-      while (this.#stderrBytes > 8 * 1024 && this.#stderr.length > 1) {
-        const removed = this.#stderr.shift()
-        this.#stderrBytes -= removed?.length ?? 0
-      }
-    })
-    child.once('exit', (code, signal) => {
-      this.#exited = true
-      if (this.#stopping) return
-      options.onExit?.({ code, signal, stderr: this.stderr })
-    })
   }
 
   /** Start a tunnel, retrying port allocation if the first bind races. */
@@ -129,9 +97,15 @@ export class Tunnel {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const localPort = await allocateLocalPort()
       const invocation = resolveCommand(options.sshBinary)
-      const child = spawn(invocation.command, [...invocation.prefixArgs, ...tunnelArgs(options, localPort)], {
-        stdio: ['ignore', 'ignore', 'pipe'],
-        windowsHide: true,
+      const child = SshChild.spawn(invocation, tunnelArgs(options, localPort), {
+        onExit: options.onExit,
+        failure: {
+          spawnFailed: error => new LocalError('ssh/tunnel-failed', `SSH tunnel failed to spawn: ${String(error)}`, { cause: error }),
+          exitedBeforeReady: exit => new LocalError('ssh/tunnel-failed', [
+            `SSH tunnel exited before it was ready (code ${String(exit.code)}, signal ${String(exit.signal)})`,
+            exit.stderr === '' ? '' : `: ${exit.stderr.split('\n')[0]}`,
+          ].join('')),
+        },
       })
       const tunnel = new Tunnel(options, localPort, child)
       try {
@@ -157,58 +131,22 @@ export class Tunnel {
 
   /** Captured stderr tail. */
   get stderr(): string {
-    return Buffer.concat(this.#stderr).toString('utf8').trim()
+    return this.#child.stderr
   }
 
   /** Stop the tunnel; idempotent. */
   async stop(): Promise<void> {
-    if (this.#stopping) return
-    this.#stopping = true
-    if (this.#exited) return
-    this.#child.kill('SIGTERM')
-    const exited = await waitForExit(this.#child, 2_000)
-    if (!exited) {
-      this.#child.kill('SIGKILL')
-      await waitForExit(this.#child, 1_000)
-    }
+    await this.#child.stop()
   }
 
   async #awaitReady(): Promise<void> {
-    const exited = new Promise<never>((_, reject) => {
-      this.#child.once('error', error => {
-        reject(new LocalError('ssh/tunnel-failed', `SSH tunnel failed to spawn: ${String(error)}`, { cause: error }))
-      })
-      this.#child.once('exit', (code, signal) => {
-        if (this.#stopping) return
-        const detail = this.stderr
-        reject(new LocalError('ssh/tunnel-failed', [
-          `SSH tunnel exited before it was ready (code ${String(code)}, signal ${String(signal)})`,
-          detail === '' ? '' : `: ${detail.split('\n')[0]}`,
-        ].join('')))
-      })
-    })
     await Promise.race([
       waitForPort(this.localPort, this.#options.connectTimeoutMs),
-      exited,
+      this.#child.failure(),
     ])
     // A port-forward is only useful if ssh is still alive after the bind.
-    if (this.#exited) {
+    if (this.#child.exited) {
       throw new LocalError('ssh/tunnel-failed', `SSH tunnel exited immediately: ${this.stderr.split('\n')[0] ?? 'unknown error'}`)
     }
   }
-}
-
-function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
-  return new Promise<boolean>(resolve => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      resolve(true)
-      return
-    }
-    const timer = setTimeout(() => resolve(false), timeoutMs)
-    timer.unref?.()
-    child.once('exit', () => {
-      clearTimeout(timer)
-      resolve(true)
-    })
-  })
 }
