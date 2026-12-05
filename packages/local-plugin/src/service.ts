@@ -70,7 +70,7 @@ import { defaultSelectionFor, mirroredRouteIds, projectProviders, renderModelOve
 import { LocalError, asLocalError } from './errors.ts'
 import { hostIdFor } from './hosts/id.ts'
 import { singleFlight } from './mirror/inflight.ts'
-import { HostStore } from './hosts/store.ts'
+import { HostStore, duplicateHostProblem } from './hosts/store.ts'
 import {
   idleRuntime,
   idleForward,
@@ -512,10 +512,13 @@ export class RemoteHostsService {
   async add(input: AddHostInput): Promise<HostView> {
     this.#assertAlive()
     const target = parseSshTarget(input.sshTarget)
-    if (this.#records.has(hostIdFor(target.canonical, input.label))) {
-      throw new LocalError('host/duplicate', `host ${target.canonical} already exists`)
-    }
-    if ([...this.#records.values()].some(record => record.sshTarget === target.canonical)) {
+    // The id is derived from the label as typed, not from the validated one
+    // below: an unlabelled add reaches the destination rule instead, which is
+    // what this check did before the two rules shared a predicate.
+    if (duplicateHostProblem(
+      [...this.#records.values()],
+      { id: hostIdFor(target.canonical, input.label), sshTarget: target.canonical },
+    ) !== undefined) {
       throw new LocalError('host/duplicate', `host ${target.canonical} already exists`)
     }
     if (input.token !== undefined && input.token.trim() !== '' && input.token.trim().length < 16) {

@@ -55,6 +55,29 @@ export function isHostRecord(value: unknown): value is HostRecord {
     && typeof record.updatedAt === 'string'
 }
 
+/**
+ * Which uniqueness rule a record would break, if any.
+ *
+ * A host is identified two ways — the id the registry keys on and the SSH
+ * destination a person types — and both are unique. The rule lives here because
+ * this file owns the registry; the answer is the colliding value, so a caller
+ * can name what it found while keeping its own error type and wording.
+ *
+ * @param hosts - registered records, in registry order.
+ * @param record - candidate record's identity.
+ * @returns the colliding id or destination; `undefined` when neither repeats.
+ */
+export function duplicateHostProblem(
+  hosts: readonly HostRecord[],
+  record: { readonly id: string; readonly sshTarget: string },
+): string | undefined {
+  // Whole-list passes rather than one pass with both tests: a record that collides
+  // on both counts is reported as the id, exactly as the two separate checks did.
+  for (const host of hosts) if (host.id === record.id) return record.id
+  for (const host of hosts) if (host.sshTarget === record.sshTarget) return record.sshTarget
+  return undefined
+}
+
 /** Serialized host registry. */
 export class HostStore {
   readonly file: string
@@ -117,12 +140,8 @@ export class HostStore {
   /** Add one record, rejecting a duplicate id or destination. */
   async add(record: HostRecord): Promise<HostRecord> {
     await this.#mutate(hosts => {
-      if (hosts.some(host => host.id === record.id)) {
-        throw new Error(`host ${record.id} already exists`)
-      }
-      if (hosts.some(host => host.sshTarget === record.sshTarget)) {
-        throw new Error(`host ${record.sshTarget} already exists`)
-      }
+      const duplicate = duplicateHostProblem(hosts, record)
+      if (duplicate !== undefined) throw new Error(`host ${duplicate} already exists`)
       return [...hosts, record]
     })
     return record
