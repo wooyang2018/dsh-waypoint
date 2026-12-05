@@ -252,6 +252,14 @@ From there, the normal composer and transcript are used. The remote DSH executes
 mirror appends its committed events, so tool cards, usage, follow-ups, and stop behave like a local
 session. A prompt arriving for a mirror that is not mounted in this process mounts it first.
 
+A mirrored Session has **two ids**, and its sidebar row menu can copy either. **Copy Session ID** is
+DSH's own action and copies the local mirror's id — the value local session search answers to —
+while **Copy remote Session ID** sits beside it and copies the id the Session on the host answers to,
+which is what `remote_session_snapshot`, `remote_session_prompt` and `remote_session_cancel` expect.
+The second item exists only on a row already backed by a remote Session (a draft still has only the
+local id), and it names no host: the row's workspace group already reads
+`<host label> · <remote title>`.
+
 The **Workspace files** and **New terminal** panels are Session-scoped:
 
 - local Session: stock local workspace files and local PTY;
