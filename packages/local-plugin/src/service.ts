@@ -2092,10 +2092,15 @@ export class RemoteHostsService {
     return { proxy: undefined, proxyToken: undefined, direct: await this.#ensureDirectModel() }
   }
 
-  async #ensureDirectModel(): Promise<{ readonly baseUrl: string; readonly apiKey: string } | undefined> {
-    if (!this.config.copyModelKey) return undefined
-    if (this.#directModelAttempted) return this.#directModel
-    this.#directModelAttempted = true
+  /**
+   * Resolve this machine's model credential, warning where it cannot.
+   *
+   * Both credential paths start here — the direct key a host's service receives
+   * and the shared proxy's upstream key — and both read a failure the same way:
+   * say why once, then run without a local key. One copy keeps the two warnings
+   * from drifting apart while they describe the same condition.
+   */
+  async #resolveLocalModelKey(): Promise<string | undefined> {
     let key: string | undefined
     try {
       key = await this.#resolveModelKey?.()
@@ -2107,6 +2112,15 @@ export class RemoteHostsService {
       this.ctx.logger.warn('dsh-waypoint: no local DEEPSEEK_API_KEY; remote host must use its own credentials')
       return undefined
     }
+    return key
+  }
+
+  async #ensureDirectModel(): Promise<{ readonly baseUrl: string; readonly apiKey: string } | undefined> {
+    if (!this.config.copyModelKey) return undefined
+    if (this.#directModelAttempted) return this.#directModel
+    this.#directModelAttempted = true
+    const key = await this.#resolveLocalModelKey()
+    if (key === undefined) return undefined
     this.#directModel = { baseUrl: this.config.remoteModelBaseUrl, apiKey: key }
     return this.#directModel
   }
@@ -2276,17 +2290,8 @@ export class RemoteHostsService {
    */
   async #ensureModelProxy(): Promise<CredentialProxyAddress | undefined> {
     if (this.#proxyAddress !== undefined) return this.#proxyAddress
-    let key: string | undefined
-    try {
-      key = await this.#resolveModelKey?.()
-    } catch (error) {
-      this.ctx.logger.warn('dsh-waypoint: could not resolve local model credential: %s', String(error))
-      return undefined
-    }
-    if (key === undefined || key.trim() === '') {
-      this.ctx.logger.warn('dsh-waypoint: no local DEEPSEEK_API_KEY; remote host must use its own credentials')
-      return undefined
-    }
+    const key = await this.#resolveLocalModelKey()
+    if (key === undefined) return undefined
     try {
       const routes = await this.#proxyRoutes(key)
       const proxy = new ModelCredentialProxy({
