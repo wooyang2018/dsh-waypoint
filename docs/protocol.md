@@ -875,13 +875,13 @@ only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
 bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
 therefore carries two different kinds of export, and they should be read differently.
 
-`index.ts` exports 216 symbols in total. They split into 90 contract symbols and 126 symbols that no
+`index.ts` exports 221 symbols in total. They split into 91 contract symbols and 130 symbols that no
 other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
 explicitly and in exactly one group, and `scripts/check/protocol-surface.mjs` recomputes these numbers
 from the source tree; run it whenever you add or remove an export, and a test fails if the two
 disagree.
 
-**Import contract (90 symbols).** Consumed by another package's production code through a named
+**Import contract (91 symbols).** Consumed by another package's production code through a named
 import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
 cross-package change. Test files are not counted as consumers: a test that imports a path builder to
 build a URL does not make it part of the contract.
@@ -895,11 +895,11 @@ build a URL does not make it part of the contract.
 - Envelopes and errors (3): `ApiSuccess`, `ApiFailure`, `RemoteProtocolError`
 - Host and workspace (7): `AgentCapability`, `HostInfo`, `RemoteWorkspace`, `CreateWorkspaceRequest`,
   `ListWorkspacesResult`, `RenameWorkspaceResult`, `DeleteWorkspaceResult`
-- Sessions and prompts (16): `RemoteSessionSummary`, `RemoteSessionEvent`, `SessionSnapshot`,
+- Sessions and prompts (17): `RemoteSessionSummary`, `RemoteSessionEvent`, `SessionSnapshot`,
   `SessionStreamFrame`, `ListSessionsResult`, `RemoteAssistantFrame`, `AcceptedResult`,
   `CreateSessionRequest`, `CreateSessionResult`, `PromptSessionRequest`, `PromptContentPart`,
   `PromptFilePart`, `PromptDeliveryMode`, `SelectModelRequest`, `AttachmentReadRequest`,
-  `RenameSessionResult`
+  `RenameSessionResult`, `StartSubagentRequest`
 - Remote catalogs (5): `RemoteCommandCatalogResult`,
   `RemoteSkillCatalogResult`, `RemoteCatalogRequest`, `RemoteCommandExecuteRequest`,
   `isRemoteCommandAttachmentList`
@@ -923,13 +923,13 @@ build a URL does not make it part of the contract.
   `RemoteJobListFrame`, `RemoteJobFollowFrame`
 
 
-**Internal (126 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
+**Internal (130 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
 private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
 start importing them without promoting them to the contract above.
 
-*Used inside `packages/protocol/src` (124).*
+*Used inside `packages/protocol/src` (128).*
 
-- Guards (45): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
+- Guards (46): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
   `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isForkSessionResult`,
   `isHostInfoValue`, `isListSessionsResult`,
   `isListWorkspacesResult`, `isModelCatalogResult`, `isProtocolSupported`, `isRecord`,
@@ -942,15 +942,16 @@ start importing them without promoting them to the contract above.
   `isRemoteTeamModeResult`, `isRemoteTerminalFrame`, `isRemoteTerminalInfo`,
   `isRemoteTerminalListResult`, `isRemoteWorkingDirectoryResult`, `isRemoteWorkspace`,
   `isRenameSessionResult`, `isRenameWorkspaceResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`,
-  `isWebUrlResult`
-- Path builders (25): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
+  `isStartSubagentResult`, `isWebUrlResult`
+- Path builders (26): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
   `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionForkPath`,
   `sessionGoalsPath`,
   `sessionJobFollowPath`, `sessionJobsPath`, `sessionModelPath`, `sessionPath`, `sessionPromptPath`,
-  `sessionRenamePath`, `sessionTeamPath`, `sessionUnarchivePath`, `sessionWorkingDirectoryPath`,
+  `sessionRenamePath`, `sessionSubagentStartPath`, `sessionTeamPath`, `sessionUnarchivePath`,
+  `sessionWorkingDirectoryPath`,
   `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`,
   `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
-- Types, constants, and functions used inside the package (54): `AttachmentReadResult`,
+- Types, constants, and functions used inside the package (56): `AttachmentReadResult`,
   `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `ForkSessionRequest`,
   `ForkSessionResult`, `httpStatusForCode`,
   `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`,
@@ -965,7 +966,7 @@ start importing them without promoting them to the contract above.
   `RemoteTerminalListResult`, `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`,
   `RemoteWorkingDirectoryResult`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`,
   `RenameWorkspaceRequest`, `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetSandboxModeRequest`,
-  `SseMessage`, `parseSseStream`
+  `SseMessage`, `StartSubagentResult`, `SubagentPromptPart`, `parseSseStream`
 
 *Referenced nowhere (2).*
 
