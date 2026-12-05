@@ -15,6 +15,7 @@ import {
   sessionAssistantEventsPath,
   sessionCancelPath,
   sessionForkPath,
+  sessionSubagentStartPath,
   sessionArchivePath,
   sessionEventsPath,
   sessionModelPath,
@@ -76,6 +77,8 @@ import type {
   SessionSnapshot,
   SessionSnapshotOptions,
   SessionStreamFrame,
+  StartSubagentRequest,
+  StartSubagentResult,
   WebUrlResult,
 } from './types.ts'
 import type {
@@ -123,6 +126,7 @@ import {
   isApiFailure,
   isCreateSessionResult,
   isForkSessionResult,
+  isStartSubagentResult,
   isHostInfoValue,
   isListSessionsResult,
   isListWorkspacesResult,
@@ -341,6 +345,36 @@ export class RemoteAgentClient {
       body: {
         ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
         ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
+      },
+    })
+  }
+
+  /**
+   * Start one subagent under a Session on the host that owns it.
+   *
+   * A subagent is bound to the live parent Agent and runs in its execution world,
+   * so a child created anywhere else would carry this machine's directory and
+   * none of the parent's tools. The host resolves the parent Session itself and
+   * reports the child's remote Session id, which the caller mirrors before it
+   * answers its own caller.
+   *
+   * @param sessionId - remote Session that becomes the child's parent.
+   * @param request - backend name, first prompt, and the optional task options.
+   * @returns the child's remote Session id and the name the host assigned.
+   */
+  startSubagent(sessionId: string, request: StartSubagentRequest): Promise<StartSubagentResult> {
+    return this.#request(sessionSubagentStartPath(sessionId), isStartSubagentResult, {
+      method: 'POST',
+      body: {
+        provider: request.provider,
+        label: request.label,
+        prompt: request.prompt,
+        delivery: request.delivery,
+        ...request.name === undefined ? {} : { name: request.name },
+        ...request.cwd === undefined ? {} : { cwd: request.cwd },
+        ...request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset },
+        ...request.maxDepth === undefined ? {} : { maxDepth: request.maxDepth },
+        ...request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema },
       },
     })
   }

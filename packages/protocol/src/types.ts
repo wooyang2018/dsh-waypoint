@@ -53,6 +53,19 @@ export type AgentCapability =
    * the mirrored child is created from the host's own answer.
    */
   | 'session.fork'
+  /**
+   * The agent serves `/sessions/:id/subagents`, starting a subagent on the host
+   * that owns the Session.
+   *
+   * A subagent belongs to the process that owns the parent conversation: DSH
+   * binds it to the live parent Agent, seeds a `fork` child from that log, and
+   * runs the child's tools in that execution world. A child created locally
+   * under a mirrored parent therefore has no remote Session, a directory the
+   * local side cannot write to, and none of the tools that make the parent's
+   * workspace real — so the only honest answer is to start it where the parent
+   * runs. Advertised only when the host's own `subagents` service can start one.
+   */
+  | 'subagent.start'
   | 'session.prompt'
   | 'session.cancel'
   | 'session.archive'
@@ -635,6 +648,47 @@ export interface ForkSessionRequest {
 export interface ForkSessionResult {
   /** New remote Session id, which the local side mirrors before it answers. */
   readonly sessionId: string
+}
+
+/**
+ * Request to start one subagent under a remote Session.
+ *
+ * The live parent Agent never crosses the wire: the host resolves that Session
+ * itself, which is also what lets it seed a `fork` child from its own log. The
+ * fields are the serializable half of DSH's `SubagentActivationSpec`; `parent`
+ * and `signal` stay on the calling side, and `cwd` arrives already translated
+ * into the remote namespace because a local anchor means nothing there.
+ */
+export interface StartSubagentRequest {
+  /** Registered backend name on the host (`spawn`, `fork`, …). */
+  readonly provider: string
+  /** Short label retained in the child's catalog entry. */
+  readonly label: string
+  /** Ordered content delivered as the child's first user message. */
+  readonly prompt: readonly PromptContentPart[]
+  /**
+   * DSH's own delivery policy: `parent` notifies the model that spawned the
+   * child, `caller` returns the result to the caller alone.
+   */
+  readonly delivery: 'parent' | 'caller'
+  /** Requested model-facing name, unique among the parent's children. */
+  readonly name?: string
+  /** Initial child directory, in the remote (POSIX) namespace. */
+  readonly cwd?: string
+  /** Independent preset id, for a backend that supports one. */
+  readonly agentPreset?: string
+  /** Optional absolute delegation-depth cap for the child. */
+  readonly maxDepth?: number
+  /** Object-rooted JSON Schema the child submits its structured result against. */
+  readonly outputSchema?: Record<string, unknown>
+}
+
+/** Identity of a subagent a host just started. */
+export interface StartSubagentResult {
+  /** Remote Session id of the child, which the local side mirrors before it answers. */
+  readonly childId: string
+  /** Model-facing name the host assigned, for display only. */
+  readonly name: string
 }
 
 /** Delivery mode for a remote prompt. */

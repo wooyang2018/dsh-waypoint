@@ -32,11 +32,13 @@ import {
   sessionPromptPath,
   sessionRenamePath,
   sessionSandboxModePath,
+  sessionSubagentStartPath,
   sessionTeamPath,
   sessionUnarchivePath,
   sessionWorkingDirectoryPath,
   workspaceSessionsPath,
 } from '../src/routes.ts'
+import { httpStatusForCode, isRetryableCode } from '../src/errors.ts'
 
 function listen(server: Server): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -132,6 +134,7 @@ describe('route table', () => {
       prompt: id => sessionPromptPath(id),
       cancel: id => sessionCancelPath(id),
       fork: id => sessionForkPath(id),
+      subagents: id => sessionSubagentStartPath(id),
       archive: id => sessionArchivePath(id),
       unarchive: id => sessionUnarchivePath(id),
       rename: id => sessionRenamePath(id),
@@ -144,6 +147,21 @@ describe('route table', () => {
       const path = builders[suffix]('s-1').split('?')[0] ?? ''
       assert.deepEqual(matchAgentRoute(path), { kind: SESSION_ROUTE_SUFFIXES[suffix], sessionId: 's-1' }, suffix)
     }
+  })
+})
+
+/**
+ * A subagent start fails for reasons a caller has to tell apart: a backend the
+ * host never composed, a host that cannot start one at all, and the host's own
+ * refusal. Each gets its own status so a proxy log and the panel agree.
+ */
+describe('subagent error taxonomy', () => {
+  it('separates an unknown backend from an incapable host and a refusal', () => {
+    assert.equal(httpStatusForCode('subagent/unknown-provider'), 404)
+    assert.equal(httpStatusForCode('subagent/unsupported'), 501)
+    assert.equal(httpStatusForCode('subagent/refused'), 409)
+    assert.equal(isRetryableCode('subagent/unknown-provider'), false)
+    assert.equal(isRetryableCode('subagent/refused'), false)
   })
 })
 
@@ -232,6 +250,8 @@ describe('RemoteAgentClient', () => {
   let archivedPath: string | undefined
   let unarchivedPath: string | undefined
   let answeredQuestion: unknown
+  let startedSubagentPath: string | undefined
+  let startedSubagentBody: unknown
   const token = 'test-token'
 
   before(async () => {
@@ -311,6 +331,19 @@ describe('RemoteAgentClient', () => {
           protocolVersion: PROTOCOL_VERSION,
           serverTime: new Date().toISOString(),
           data: { accepted: true },
+        })
+        return
+      }
+      if (url.pathname === sessionSubagentStartPath('s1')) {
+        startedSubagentPath = url.pathname
+        void readBody(req).then(body => {
+          startedSubagentBody = body
+          json(res, 200, {
+            ok: true,
+            protocolVersion: PROTOCOL_VERSION,
+            serverTime: new Date().toISOString(),
+            data: { childId: 'child-remote-1', name: 'agent-1' },
+          })
         })
         return
       }
@@ -399,6 +432,28 @@ describe('RemoteAgentClient', () => {
     const client = new RemoteAgentClient({ baseUrl, token })
     await client.unarchiveSession('s1')
     assert.equal(unarchivedPath, sessionUnarchivePath('s1'))
+  })
+
+  it('starts a subagent through the agent route and drops the absent options', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    const started = await client.startSubagent('s1', {
+      provider: 'fork',
+      label: 'Handoff document',
+      prompt: [{ type: 'text', text: 'write the handoff document' }],
+      delivery: 'caller',
+      maxDepth: 1,
+    })
+    assert.equal(startedSubagentPath, sessionSubagentStartPath('s1'))
+    // Only the fields the caller set cross the wire: an explicit `undefined`
+    // would read as "the host should decide" in the body it parses.
+    assert.deepEqual(startedSubagentBody, {
+      provider: 'fork',
+      label: 'Handoff document',
+      prompt: [{ type: 'text', text: 'write the handoff document' }],
+      delivery: 'caller',
+      maxDepth: 1,
+    })
+    assert.deepEqual(started, { childId: 'child-remote-1', name: 'agent-1' })
   })
 
   it('routes an unarchive path distinctly from an archive path', () => {

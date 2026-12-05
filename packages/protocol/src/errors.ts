@@ -56,6 +56,35 @@ export const PROTOCOL_ERROR_CODES = [
    */
   'session/migration-required',
   /**
+   * The host composes no subagent backend under the requested name.
+   *
+   * Which backends exist (`spawn`, `fork`, …) is a property of that profile's
+   * composition, not of this plugin, so the name a caller asked for can be
+   * perfectly valid and still absent there. Its own code because the caller's
+   * next move differs from every other failure: retrying cannot help, and the
+   * answer to "why can't I hand off from this Session" is "that host never
+   * mounted the backend", not "this request was wrong".
+   */
+  'subagent/unknown-provider',
+  /**
+   * The host cannot start a subagent at all — no `subagents` service, or a
+   * release whose runtime has no start method.
+   *
+   * Separate from `subagent/unknown-provider`: this one means upgrading or
+   * re-provisioning the host fixes it, while the other names a backend that must
+   * be composed.
+   */
+  'subagent/unsupported',
+  /**
+   * The host's own subagent runtime refused the start.
+   *
+   * Depth and concurrency limits, a duplicate child id, a replaced provider and a
+   * child that needs its parent live all arrive as DSH's own rejection; the
+   * host's sentence travels with the code, because only it can say which limit
+   * was hit.
+   */
+  'subagent/refused',
+  /**
    * The remote rejected a working-directory change: the path is empty or
    * otherwise malformed.
    */
@@ -119,6 +148,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'workspace-file/not-found':
     case 'workspace-file/not-regular-file':
     case 'workspace-file/not-text':
+    case 'subagent/unknown-provider':
     case 'working-directory/not-found':
     case 'attachment/not-found':
     case 'directory/unreadable':
@@ -126,12 +156,15 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'session/not-live':
     case 'session/fork-unavailable':
     case 'session/migration-required':
+    case 'subagent/refused':
     case 'changes/unavailable':
     case 'terminal/unavailable':
       return 409
     case 'agent/not-ready':
     case 'git/unavailable':
       return 503
+    case 'subagent/unsupported':
+      return 501
     case 'terminal/error':
     case 'internal':
       return 500

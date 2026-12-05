@@ -54,6 +54,7 @@ export type AgentRoute =
   | { readonly kind: 'session-prompt'; readonly sessionId: string }
   | { readonly kind: 'session-cancel'; readonly sessionId: string }
   | { readonly kind: 'session-fork'; readonly sessionId: string }
+  | { readonly kind: 'session-subagents'; readonly sessionId: string }
   | { readonly kind: 'session-archive'; readonly sessionId: string }
   | { readonly kind: 'session-unarchive'; readonly sessionId: string }
   | { readonly kind: 'session-rename'; readonly sessionId: string }
@@ -142,6 +143,7 @@ export const SESSION_ROUTE_SUFFIXES = {
   prompt: 'session-prompt',
   cancel: 'session-cancel',
   fork: 'session-fork',
+  subagents: 'session-subagents',
   archive: 'session-archive',
   unarchive: 'session-unarchive',
   rename: 'session-rename',
@@ -191,6 +193,17 @@ export function sessionCancelPath(sessionId: string): string {
  */
 export function sessionForkPath(sessionId: string): string {
   return sessionSuffixPath(sessionId, 'fork')
+}
+
+/**
+ * Path that starts one subagent under a remote session.
+ *
+ * The backend is named in the body rather than the path: a host composes its own
+ * set of subagent backends (`spawn`, `fork`, …), so which names exist is a fact
+ * about that profile and not about this route.
+ */
+export function sessionSubagentStartPath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'subagents')
 }
 
 /** Path that archives one remote session. */
