@@ -1,0 +1,291 @@
+/**
+ * Attachment forwarding: the bytes a prompt carries out, and the bytes an event
+ * carries back in.
+ *
+ * Two directions of one rule. Outbound, a staged image or file part becomes a
+ * `PromptContentPart`, and a file is refused before sending when the remote
+ * cannot admit one. Inbound, an event whose payload can carry a reference has
+ * its bytes fetched into the local store *before* the projection runs, so the
+ * card that renders from that reference finds something there.
+ *
+ * Both directions lived inside the mirror's state machine, where the only thing
+ * they used was the context's attachment store and the hosts service. They are
+ * here as functions with those two passed in, so the rule can be read — and
+ * argued about — without the 6k-line class around it.
+ *
+ * @module dsh-waypoint/mirror/attachments
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import type { PromptContentPart, RemoteSessionEvent } from '@dsh-waypoint/protocol'
+import { LocalError } from '../errors.ts'
+import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
+import { syncRemoteAttachment } from '../remote/attachments.ts'
+import type { RemoteHostsService } from '../service.ts'
+import { attachmentIdentity, readAllBytes } from './events.ts'
+import type { MirrorRuntime } from './types.ts'
+
+/**
+ * Event types whose payload can carry an attachment reference.
+ *
+ * The gate asks "can this event type carry a reference?", not "is it the one
+ * type that happens to today". It was the latter, so a remote `read_image`
+ * result — whose `tool/result` payload carries an `ImageAttachmentRef` — never
+ * had its bytes fetched: the local tool card rendered from the reference, found
+ * nothing in the local store, and stayed blank for the life of the Session.
+ *
+ * `assistant/message` is listed although nothing produces an assistant image
+ * reference yet. The cost is one `Array.isArray` check per event; the
+ * alternative is a third silent omission the next time an event type gains a
+ * reference. The accessor table below is keyed by the same union, so a new
+ * member cannot arrive without its content entry.
+ */
+const ATTACHMENT_BEARING_EVENTS = new Set(['user/message', 'assistant/message', 'tool/result'])
+
+/** The event types {@link ATTACHMENT_BEARING_EVENTS} names. */
+type AttachmentBearingEvent = 'user/message' | 'assistant/message' | 'tool/result'
+
+/**
+ * Where each attachment-bearing event type keeps its content blocks.
+ *
+ * Reading the wrong field is indistinguishable from "this event has no
+ * attachments", which is why this is a table rather than a guess: a
+ * `user/message` *is* the message and keeps `content` on the payload, while an
+ * `assistant/message` and a `tool/result` wrap theirs in `message.content`
+ * (`SessionEventMap` in `@deepseek-ai/dsh-session`).
+ */
+const ATTACHMENT_CONTENT: Readonly<Record<AttachmentBearingEvent, (data: unknown) => unknown>> = {
+  'user/message': data => eventRecord(data)?.content,
+  'assistant/message': data => eventMessageContent(data),
+  'tool/result': data => eventMessageContent(data),
+}
+
+/** One event payload as a plain record, or undefined when it is not one. */
+function eventRecord(data: unknown): Record<string, unknown> | undefined {
+  return typeof data === 'object' && data !== null && !Array.isArray(data)
+    ? data as Record<string, unknown>
+    : undefined
+}
+
+/** `data.message.content` of an event that wraps its blocks in a message. */
+function eventMessageContent(data: unknown): unknown {
+  const message = eventRecord(eventRecord(data)?.message)
+  return message?.content
+}
+
+/**
+ * The content blocks one event carries, when its type can carry a reference.
+ *
+ * Shared by the live and seed paths, and by every member of
+ * {@link ATTACHMENT_BEARING_EVENTS}: a type whose payload does not look the way
+ * the table expects answers `undefined`, which the caller treats as "nothing to
+ * sync" rather than as an error. A shape disagreement must never cost an event
+ * its projection.
+ *
+ * @param type - remote event type.
+ * @param data - the event's payload.
+ * @returns the blocks, or undefined when this event cannot carry one.
+ */
+function attachmentEventContent(type: string, data: unknown): readonly unknown[] | undefined {
+  if (!ATTACHMENT_BEARING_EVENTS.has(type)) return undefined
+  const read = ATTACHMENT_CONTENT[type as AttachmentBearingEvent]
+  if (read === undefined) return undefined
+  const content = read(data)
+  return Array.isArray(content) ? content : undefined
+}
+
+/**
+ * The attachment store, as the composer and this module read it.
+ *
+ * Declared structurally rather than imported: the service is reached through
+ * `ctx.get('attachments')`, and a test double supplies only these two reads.
+ */
+export interface AttachmentStore {
+  readImage(ref: unknown): Promise<{
+    data: Uint8Array
+    mediaType?: unknown
+    ref?: { mediaType?: unknown; name?: unknown }
+  }>
+  readFileStream(ref: unknown, signal?: AbortSignal): AsyncIterable<Uint8Array>
+}
+
+/** One non-text prompt part, as the local composer staged it. */
+interface StagedAttachmentPart {
+  readonly attachment: unknown
+  readonly name?: string
+}
+
+/**
+ * Turn one staged image into the part the remote accepts.
+ *
+ * The store's own `mediaType` wins over the part's, because it is what the bytes
+ * actually are; the part's `name` wins over the store's for the same reason a
+ * user's filename does.
+ * @param part - staged image part.
+ * @param store - attachment store holding the bytes.
+ * @returns the image part to forward.
+ */
+export async function forwardImagePart(
+  part: StagedAttachmentPart,
+  store: AttachmentStore,
+): Promise<PromptContentPart> {
+  const stored = await store.readImage(part.attachment)
+  const mediaType = typeof stored.mediaType === 'string'
+    ? stored.mediaType
+    : typeof stored.ref?.mediaType === 'string' ? stored.ref.mediaType : undefined
+  if (mediaType === undefined) {
+    throw new LocalError('request/invalid', 'image attachment carries no media type', {
+      retryable: false,
+      ui: { key: 'error.mirrorImageMediaTypeMissing' },
+    })
+  }
+  const name = part.name ?? (typeof stored.ref?.name === 'string' ? stored.ref.name : undefined)
+  return {
+    type: 'image',
+    data: Buffer.from(stored.data).toString('base64'),
+    mediaType,
+    ...name === undefined ? {} : { name },
+  }
+}
+
+/**
+ * Turn one staged file into the part the remote accepts.
+ *
+ * A file part needs the remote to admit bytes into its own store. Refuse before
+ * sending so the user sees a cause, not a message that arrived half-empty.
+ * @param part - staged file part.
+ * @param hostId - host the prompt is going to.
+ * @param hosts - hosts service, for the capability check.
+ * @param store - attachment store holding the bytes.
+ * @param forwarded - identities already carried in this prompt; updated here.
+ * @returns the file part, or undefined when this file was already carried.
+ */
+export async function forwardFilePart(
+  part: StagedAttachmentPart,
+  hostId: string,
+  hosts: RemoteHostsService,
+  store: AttachmentStore,
+  forwarded: Set<string>,
+): Promise<PromptContentPart | undefined> {
+  if (!hosts.supportsAgent(hostId, 'session.file-attachment')) {
+    throw new LocalError('agent/unavailable', 'the remote agent cannot forward file attachments', {
+      retryable: false,
+      ui: { key: 'error.mirrorAttachmentUnsupported' },
+    })
+  }
+  const data = await readAllBytes(
+    store.readFileStream(part.attachment),
+    MAX_FORWARDED_FILE_BYTES,
+    () => new LocalError(
+      'request/invalid',
+      `attachment exceeds the ${String(MAX_FORWARDED_FILE_MB)} MB forward limit`,
+      {
+        retryable: false,
+        ui: { key: 'error.mirrorAttachmentTooLarge', params: { limit: MAX_FORWARDED_FILE_MB } },
+      },
+    ),
+  )
+  // An attached file is keyed by its own identity, so the same file arriving
+  // again as an `@` reference is not carried twice.
+  const identity = attachmentIdentity(part.attachment)
+  if (identity !== undefined && forwarded.has(identity)) return undefined
+  if (identity !== undefined) forwarded.add(identity)
+  return {
+    type: 'file',
+    data: data.toString('base64'),
+    ...part.name === undefined ? {} : { name: part.name },
+  }
+}
+
+/**
+ * Fetch every attachment one event references, before it becomes visible.
+ *
+ * Prefetch, like `#prefetchChanges` and for a stronger reason: the transcript's
+ * image loader is *not* retried. `HistoricalImageCache` drops a failed entry and
+ * leaves the picture blank for the life of the Session, so a byte fetch started
+ * after the event is visible loses the race permanently. Warming the store
+ * before the projection is what makes the image render.
+ *
+ * A file does not strictly need this — its card renders from the reference's
+ * `name` and `bytes` — but fetching it here is what lets the user actually
+ * open the attachment, and it reuses the same round trip.
+ *
+ * Never throws: an unreachable host or a pruned object degrades that one
+ * attachment, and losing a whole event over it would be worse than a blank
+ * image.
+ * @param ctx - context, for the logger.
+ * @param hosts - hosts service that fetches the bytes.
+ * @param runtime - mirror that will project the event.
+ * @param event - the event about to be projected.
+ */
+export async function prefetchAttachments(
+  ctx: Context,
+  hosts: RemoteHostsService,
+  runtime: MirrorRuntime,
+  event: RemoteSessionEvent,
+): Promise<void> {
+  if (!ATTACHMENT_BEARING_EVENTS.has(event.type)) return
+  await syncEventAttachments(ctx, hosts, runtime.record.hostId, event)
+}
+
+/** Seed-time counterpart of {@link prefetchAttachments}, without a runtime. */
+export async function seedAttachments(
+  ctx: Context,
+  hosts: RemoteHostsService,
+  hostId: string,
+  events: readonly RemoteSessionEvent[],
+): Promise<void> {
+  for (const event of events) await syncEventAttachments(ctx, hosts, hostId, event)
+}
+
+/**
+ * Sync every attachment one event references.
+ *
+ * Shared by the live stream, the snapshot replay and the seed so the three
+ * cannot drift: whichever path makes an event visible must reach the same
+ * local store first. Which events are worth looking at is decided by
+ * {@link ATTACHMENT_BEARING_EVENTS}, not by a list of types hard-coded here.
+ *
+ * Never throws — an unreachable host or a pruned object degrades that one
+ * attachment, and losing a whole event over it would be worse than a blank
+ * image.
+ * @param ctx - context, for the logger.
+ * @param hosts - hosts service that fetches the bytes.
+ * @param hostId - host owning the referenced bytes.
+ * @param event - candidate event.
+ */
+async function syncEventAttachments(
+  ctx: Context,
+  hosts: RemoteHostsService,
+  hostId: string,
+  event: RemoteSessionEvent,
+): Promise<void> {
+  const content = attachmentEventContent(event.type, event.data)
+  if (content === undefined) return
+  for (const part of content) {
+    if (typeof part !== 'object' || part === null) continue
+    const type = (part as { type?: unknown }).type
+    if (type !== 'image' && type !== 'file') continue
+    const ref = (part as { attachment?: unknown }).attachment
+    if (typeof ref !== 'object' || ref === null) continue
+    const attachmentId = (ref as { attachmentId?: unknown }).attachmentId
+    if (typeof attachmentId !== 'string') continue
+    try {
+      // The log's reference travels whole. Rebuilding it from a field list is
+      // what made every mirrored image unreadable: the host's store compares
+      // `mediaType`, `bytes` and `width`/`height` against the object it read,
+      // so the projection's missing fields read there as a corrupt object.
+      await syncRemoteAttachment(ctx, hosts, hostId, type, {
+        ...ref as Record<string, unknown>,
+        attachmentId,
+      })
+    } catch (error) {
+      ctx.logger.warn(
+        'dsh-waypoint: could not sync attachment %s from %s: %s',
+        attachmentId,
+        hostId,
+        String(error),
+      )
+    }
+  }
+}
