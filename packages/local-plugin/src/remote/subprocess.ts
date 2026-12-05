@@ -306,6 +306,12 @@ function maxBytesOf(mode: unknown): number {
  * which is what an offset-based reader over an unfinished stream means. The
  * panel always awaits `done` first.
  *
+ * Offsets are **bytes**, which is what the `SubprocessOutputReader` contract
+ * says: `fromByte` is a whole-stream byte coordinate and `nextOffset` continues
+ * from it. The streams are therefore held as `Buffer`s and sliced with
+ * `subarray`; a `String#slice` offset would land in the wrong place as soon as
+ * the output carries a non-ASCII path or a `core.quotePath=false` diff.
+ *
  * A stream the agent truncated, or one longer than the requested cap, reports
  * `lossy` so the caller cannot mistake a tail for the whole output.
  */
@@ -314,11 +320,11 @@ function collectedOf(
   stdoutCap: number,
   stderrCap: number,
 ): SubprocessCollectedOutputs {
-  const state = { stdout: '', stderr: '', truncated: false }
+  const state = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), truncated: false }
   void payload.then(
     (result) => {
-      state.stdout = result.stdout
-      state.stderr = result.stderr
+      state.stdout = Buffer.from(result.stdout, 'utf8')
+      state.stderr = Buffer.from(result.stderr, 'utf8')
       state.truncated = result.truncated
     },
     () => {
@@ -328,19 +334,19 @@ function collectedOf(
   const reader = (side: 'stdout' | 'stderr', cap: number) => ({
     readFrom(fromByte: number): SubprocessOutputRead {
       const whole = state[side]
-      const text = limitTail(whole, cap)
-      const lossy = state.truncated || text.length < whole.length
-      if (fromByte >= text.length) return { text: '', nextOffset: text.length, lossy }
-      return { text: text.slice(fromByte), nextOffset: text.length, lossy }
+      const tail = limitTail(whole, cap)
+      const lossy = state.truncated || tail.length < whole.length
+      if (fromByte >= tail.length) return { text: '', nextOffset: tail.length, lossy }
+      return { text: tail.subarray(fromByte).toString('utf8'), nextOffset: tail.length, lossy }
     },
   })
   return { stdout: reader('stdout', stdoutCap), stderr: reader('stderr', stderrCap) }
 }
 
 /** Keep the tail of a stream at a byte cap, matching collect-mode semantics. */
-function limitTail(text: string, cap: number): string {
-  if (cap <= 0 || text.length <= cap) return text
-  return text.slice(text.length - cap)
+function limitTail(bytes: Buffer, cap: number): Buffer {
+  if (cap <= 0 || bytes.length <= cap) return bytes
+  return bytes.subarray(bytes.length - cap)
 }
 
 /**

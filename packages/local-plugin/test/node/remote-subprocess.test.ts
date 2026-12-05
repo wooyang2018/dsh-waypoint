@@ -224,6 +224,41 @@ describe('remote subprocess routing', () => {
     restore()
   })
 
+  it('counts the stream cap in bytes, not UTF-16 units', async () => {
+    // 2 000 CJK characters are 2 000 UTF-16 units but 6 000 bytes, so a cap of
+    // 3 000 has to cut them in half even though `text.length` says the stream
+    // fits. A character budget kept the whole string and called it complete.
+    const service = fakeSubprocess()
+    const hosts = fakeHosts({ stdout: '中'.repeat(2_000) })
+    const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
+    const restore = installRemoteSubprocess(ctx, fakeMirrors() as any, hosts as any)
+
+    const request = spec(MIRROR_ANCHOR, ['git', 'status'])
+    const handle = service.spawn({ ...request, stdio: { ...request.stdio, stdout: { maxBytes: 3_000 } } } as any)
+    await handle.done
+    const read = handle.collected.stdout!.readFrom(0)
+    assert.equal(read.text.length, 1_000, 'the tail holds 3 000 bytes, i.e. 1 000 characters')
+    assert.equal(Buffer.byteLength(read.text), 3_000)
+    assert.equal(read.lossy, true, 'bytes were dropped, so the read is not the whole stream')
+    restore()
+  })
+
+  it('resumes from a byte offset rather than a character offset', async () => {
+    const service = fakeSubprocess()
+    const hosts = fakeHosts({ stdout: '中文abc' })
+    const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
+    const restore = installRemoteSubprocess(ctx, fakeMirrors() as any, hosts as any)
+
+    const handle = service.spawn(spec(MIRROR_ANCHOR, ['git', 'status']))
+    await handle.done
+    const first = handle.collected.stdout!.readFrom(0)
+    assert.equal(first.text, '中文abc')
+    assert.equal(first.nextOffset, 9, 'the offset is whole-stream bytes')
+    const resumed = handle.collected.stdout!.readFrom(3)
+    assert.equal(resumed.text, '文abc', 'a byte offset lands on a character boundary here')
+    restore()
+  })
+
   it('forwards only git environment entries', async () => {
     const service = fakeSubprocess()
     const hosts = fakeHosts()
