@@ -21,6 +21,17 @@
 
 ### Fixed
 
+- **A mirrored Session keeps its remote→local numbering across a re-attach.** The table that
+  translates a fork boundary, and the span a compaction checkpoint replaces, was rebuilt positionally
+  when the mirror re-mounted — `local[i] ↔ remote[i]` — which only holds while both logs have the same
+  length and order. They never do: the local log carries events the remote never sent, and a sliding
+  window restarts the remote numbering at the window's first event, so a replayed replacement deleted
+  the wrong history and a fork cut landed on the wrong event. The record now carries the contiguous
+  tail of the table it actually built (`replayWindow`), and a re-attach uses it only after checking
+  every pair against both logs. When the check fails, nothing is placed and no cut is expressed: a
+  replacement is dropped rather than misapplied, and the fork is refused with a reason instead of
+  forwarding a number from another numbering space.
+
 - **A mirrored Session no longer replays history it already holds.** The replay floor is the record's
   `lastSeq`, and the mount path used to lower it whenever the snapshot's remote→local mapping proved
   less — including when it proved *nothing*, which is what a cold remote or a window made only of

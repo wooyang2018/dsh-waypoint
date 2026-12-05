@@ -21,14 +21,25 @@ import { harness, parent } from '../support/mirror-fixture.ts'
  * these assertions count events rather than trusting any projection.
  */
 
-type RawEvent = { seq: number; type: string; data: unknown }
+type RawEvent = {
+  seq: number
+  type: string
+  data: unknown
+  surfaceOp?: { op: 'replace'; startSeq: number; endSeq: number }
+  sourceEventSeqs?: readonly number[]
+}
 
 /** Build the snapshot the fixture will serve for `parent.sessionId`. */
-function snapshotOf(events: RawEvent[], live = false, cursor?: number) {
+function snapshotOf(
+  events: RawEvent[],
+  live = false,
+  cursor?: number,
+  truncated = false,
+) {
   return {
     cursor: cursor ?? (events.length === 0 ? 0 : (events.at(-1)?.seq ?? 0) + 1),
     live,
-    truncated: false,
+    truncated,
     events: events.map(event => ({ ...event, time: '2026-11-19T00:00:00.000Z' })),
   }
 }
@@ -67,8 +78,31 @@ const HISTORY: RawEvent[] = [
   goal(3, 'complete', 2, 'complete'),
 ]
 
+/** A remote `/compact` checkpoint: a `user/message` that replaces a remote span. */
+const checkpoint = (seq: number, from: number, to: number): RawEvent => ({
+  seq,
+  type: 'user/message',
+  data: {
+    source: { kind: 'compact-checkpoint', compactionId: 'compaction-1', sourceCommandId: 'command-1' },
+    content: [{ type: 'text', text: 'Summary of the compacted history' }],
+  },
+  surfaceOp: { op: 'replace', startSeq: from, endSeq: to },
+  sourceEventSeqs: [from, to],
+})
+
+/** Ten remote events, enough for a window to slide over. */
+const TEN: RawEvent[] = Array.from({ length: 5 }, (_, index) => [
+  start(index + 1, index * 2),
+  say(index + 1, `m${String(index + 1)}`, index * 2 + 1),
+]).flat()
+
 type Fixture = ReturnType<typeof harness>
-type SessionRecord = { lastSeq: number; localSeqAtLastSeq?: number; localSessionId: string }
+type SessionRecord = {
+  lastSeq: number
+  localSeqAtLastSeq?: number
+  localSessionId: string
+  replayWindow?: Array<[number, number]>
+}
 
 /** The persisted mirror state as `mirrors.json` holds it, field for field. */
 function persistedState(test: Fixture): { sessions: Record<string, SessionRecord> } {
@@ -77,11 +111,11 @@ function persistedState(test: Fixture): { sessions: Record<string, SessionRecord
   }
 }
 
-/** Mount one mirror over `HISTORY`. */
-async function mounted() {
+/** Mount one mirror over `events`. */
+async function mounted(events: RawEvent[] = HISTORY) {
   const test = harness()
   test.setRemote([parent])
-  test.setSnapshot(parent.sessionId, snapshotOf(HISTORY))
+  test.setSnapshot(parent.sessionId, snapshotOf(events))
   await test.service.start()
   const ref = Object.keys(persistedState(test).sessions)[0]
   assert.ok(ref !== undefined, 'the remote Session was mirrored')
@@ -123,6 +157,76 @@ describe('a re-attach served a window with nothing to map', () => {
 
       assert.deepEqual(typesOf(test, localSessionId), before, 'the transcript is replayed once, not twice')
       assert.equal(before.filter(type => type === 'goal/change').length, 2, 'one create and one complete')
+    } finally {
+      await second?.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('the replay table a re-attach restores', () => {
+  it('places a replayed compaction over the span the record proves', async () => {
+    // A re-attach cannot rebuild the remote→local table positionally: the local
+    // log carries events the remote never sent, and a sliding window restarts the
+    // remote numbering at the window's first event. Translating a replacement's
+    // span through such a table replaces the wrong history — here it would delete
+    // the ten events the user already read instead of the ten being summarised.
+    const { test, localSessionId } = await mounted(TEN)
+    let second: ReturnType<Fixture['newService']> | undefined
+    try {
+      await test.service.dispose()
+
+      // The remote grew, so the window this mount is served starts mid-log.
+      const served = [...TEN, checkpoint(10, 5, 9)]
+      second = test.newService()
+      test.setSnapshot(parent.sessionId, snapshotOf(served.slice(5), false, 11, true))
+      await second.start()
+      await second.advance(parent.sessionId)
+
+      const placed = test.sessions.get(localSessionId)!.snapshotEvents()
+        .find(event => (event.data as { source?: { kind?: string } }).source?.kind === 'compact-checkpoint')
+      assert.ok(placed !== undefined, 'the checkpoint is placed, not dropped')
+      assert.deepEqual(
+        placed.surfaceOp,
+        { op: 'replace', startSeq: 5, endSeq: 9 },
+        'the replacement covers the local nodes for remote seqs 5–9',
+      )
+    } finally {
+      await second?.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('drops a replacement rather than placing it through a table it cannot verify', async () => {
+    // A record that describes a different log is worse than no record: the
+    // replacement would delete whatever happens to sit at the seqs it names.
+    const { test, ref, localSessionId } = await mounted(TEN)
+    let second: ReturnType<Fixture['newService']> | undefined
+    try {
+      await test.service.dispose()
+
+      const path = join(test.stateDir, 'mirrors.json')
+      const state = persistedState(test)
+      const record = state.sessions[ref]
+      assert.ok(record !== undefined && record.replayWindow !== undefined, 'the mount stored a table')
+      record.replayWindow = record.replayWindow.map(pair => [pair[0], pair[1] === 0 ? 1 : pair[1] - 1])
+      writeFileSync(path, JSON.stringify(state))
+
+      second = test.newService()
+      test.setSnapshot(parent.sessionId, snapshotOf([...TEN, checkpoint(10, 5, 9)], false, 11))
+      await second.start()
+      await second.advance(parent.sessionId)
+
+      const after = test.sessions.get(localSessionId)!.snapshotEvents()
+      const placed = after.filter(
+        event => (event.data as { source?: { kind?: string } }).source?.kind === 'compact-checkpoint',
+      )
+      assert.deepEqual(placed, [], 'an unverifiable table places nothing')
+      assert.equal(
+        after.filter(event => event.type === 'user/message').length,
+        5,
+        'the messages the checkpoint would have replaced are still there',
+      )
     } finally {
       await second?.dispose()
       await test.ctx.fiber.dispose()

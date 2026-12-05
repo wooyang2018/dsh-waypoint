@@ -508,6 +508,28 @@ as a hole; duplicating them cannot be described at all, so the floor only ever m
 `#transcriptBeyondRecord` finds remote content above that watermark, the floor moves past it and the
 range is recorded as a hole instead of being replayed.
 
+### The remote→local table is kept, not rebuilt
+
+Two decisions need the table that maps a remote seq to its local node: a fork boundary (the client
+names a local `turn/end`, the host cuts its own log) and a compaction checkpoint (whose `surfaceOp`
+names a remote span that has to become local bounds). A re-attach has no runtime, so it used to rebuild
+the table positionally — `local[i] ↔ remote[i]` over the same snapshot — which is only right while both
+logs have the same length and order. They never do, and the failure is silent: the replacement deletes
+the wrong history, or the fork lands on an unrelated event.
+
+Records therefore carry the contiguous tail of the table they built (`replayWindow`,
+`MIRROR_REPLAY_WINDOW` entries), written with `#save()` so it is exactly as fresh as `lastSeq`.
+`#restoredMapping` accepts it only after checking each pair against both logs — the remote event type
+at that remote seq, and the local event type at the local seq it claims — and shrinks it to what the
+snapshot window can still prove. One mismatch discards the whole table.
+
+A restored table covers a range, not the whole log, and every consumer respects that: `runtime.replayWindow`
+makes `#spanInsideWindow` drop a replacement whose span reaches outside it (the intersection rule would
+otherwise replace only part of a compacted span, leaving the messages visible beside their summary), and
+`#remoteBoundaryFor` refuses a cut below it rather than approximating one. Dropping a checkpoint and
+refusing a fork are both worse than working, and both far better than silently rewriting the wrong
+messages.
+
 Every hole is recorded rather than lost: a `plugin:dsh-waypoint/log-gap` record in the local Session log
 carrying `{ reason: 'gap' | 'event-skipped' | 'diverged' | 'record-behind', fromSeq, toSeq }`, written by
 `#noteGap`, `#noteSkipped` and `#appendPlaceholder` (which falls back to a warning when a test double
