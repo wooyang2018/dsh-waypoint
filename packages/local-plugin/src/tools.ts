@@ -9,7 +9,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@dsh-waypoint/protocol'
 import type { AgentToolGroup } from './agent-tools.ts'
 import type { RemoteHostsService } from './service.ts'
@@ -19,6 +19,24 @@ type JsonObject = Record<string, JsonValue>
 const renderJson = (_args: unknown, value: unknown): { type: 'text'; text: string }[] => [
   { type: 'text', text: JSON.stringify(value, null, 2) },
 ]
+
+/**
+ * One tool result: a closed object root holding exactly the declared keys.
+ *
+ * Every tool here answers with an object rendered as indented JSON, so the
+ * envelope is written once. `properties` stays generic rather than a widened
+ * record, because the declared shape is also the type each tool's own `execute`
+ * is checked against.
+ */
+const jsonOutput = <const P extends ParameterSchemaSpec>(properties: P) => ({
+  schema: { type: 'object' as const, additionalProperties: false as const, properties },
+  render: renderJson,
+})
+
+/** The five host endpoints all answer with the one view, under `host`. */
+const hostResult = jsonOutput({
+  host: { type: 'object', additionalProperties: true, required: true },
+})
 
 /** Strip class/prototype identity so tool output matches its JSON-schema type. */
 function toJsonObject(value: unknown): JsonObject {
@@ -73,17 +91,10 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     name: 'remote_hosts_list',
     description: 'List configured remote development hosts, their SSH destinations, connection phases, and remote host facts. Use this before connecting or listing remote workspaces.',
     parameters: {},
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          protocolVersion: { type: 'number', required: true },
-          hosts: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } },
-        },
-      },
-      render: renderJson,
-    },
+    output: jsonOutput({
+      protocolVersion: { type: 'number', required: true },
+      hosts: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } },
+    }),
     async execute() {
       const state = service.state()
       return { protocolVersion: state.protocolVersion, hosts: state.hosts.map(toJsonObject) }
@@ -104,16 +115,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       remoteAgentPort: { type: 'number', description: 'Optional remote agent port when discovery is unavailable.' },
       autoConnect: { type: 'boolean', description: 'Connect immediately. Agent tool calls default to false and require approval.' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          host: { type: 'object', additionalProperties: true, required: true },
-        },
-      },
-      render: renderJson,
-    },
+    output: hostResult,
     async execute(args) {
       return { host: toJsonObject(await service.add({ ...args, autoConnect: args.autoConnect ?? false })) }
     },
@@ -125,16 +127,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     parameters: {
       hostId: { type: 'string', required: true, description: 'Host id returned by remote_hosts_list or remote_host_add.' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          host: { type: 'object', additionalProperties: true, required: true },
-        },
-      },
-      render: renderJson,
-    },
+    output: hostResult,
     async execute(args) {
       return { host: toJsonObject(await service.connect(args.hostId)) }
     },
@@ -146,14 +139,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     parameters: {
       hostId: { type: 'string', required: true, description: 'Registered host id.' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: { host: { type: 'object', additionalProperties: true, required: true } },
-      },
-      render: renderJson,
-    },
+    output: hostResult,
     async execute(args) {
       return { host: toJsonObject(await service.provision(args.hostId)) }
     },
@@ -166,14 +152,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       hostId: { type: 'string', required: true, description: 'Registered host id.' },
       enabled: { type: 'boolean', required: true, description: 'false to stop this plugin from writing to the host.' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: { host: { type: 'object', additionalProperties: true, required: true } },
-      },
-      render: renderJson,
-    },
+    output: hostResult,
     async execute(args) {
       return { host: toJsonObject(await service.setAutoProvision(args.hostId, args.enabled)) }
     },
@@ -184,14 +163,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     parameters: {
       hostId: { type: 'string', required: true, description: 'Registered host id.' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: { host: { type: 'object', additionalProperties: true, required: true } },
-      },
-      render: renderJson,
-    },
+    output: hostResult,
     async execute(args) {
       return { host: toJsonObject(await service.restart(args.hostId)) }
     },
@@ -203,16 +175,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     parameters: {
       hostId: { type: 'string', required: true, description: 'Connected remote host id.' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          workspaces: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } },
-        },
-      },
-      render: renderJson,
-    },
+    output: jsonOutput({
+      workspaces: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } },
+    }),
     async execute(args) {
       return { workspaces: (await service.workspaces(args.hostId)).map(toJsonObject) }
     },
@@ -226,16 +191,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       path: { type: 'string', required: true, description: 'Absolute remote directory path.' },
       title: { type: 'string', description: 'Optional display title.' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          workspace: { type: 'object', additionalProperties: true, required: true },
-        },
-      },
-      render: renderJson,
-    },
+    output: jsonOutput({
+      workspace: { type: 'object', additionalProperties: true, required: true },
+    }),
     async execute(args) {
       return { workspace: toJsonObject(await service.createWorkspace(args.hostId, {
         path: args.path,
@@ -251,16 +209,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       hostId: { type: 'string', required: true, description: 'Connected remote host id.' },
       workspaceId: { type: 'string', description: 'Optional remote workspace id.' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          sessions: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } },
-        },
-      },
-      render: renderJson,
-    },
+    output: jsonOutput({
+      sessions: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } },
+    }),
     async execute(args) {
       const { sessions } = await service.sessions(args.hostId, args.workspaceId)
       return { sessions: sessions.map(toJsonObject) }
@@ -275,16 +226,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       sessionId: { type: 'string', required: true, description: 'Remote session id.' },
       limit: { type: 'number', description: 'Maximum events to return (default 500, capped by the agent).' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          snapshot: { type: 'object', additionalProperties: true, required: true },
-        },
-      },
-      render: renderJson,
-    },
+    output: jsonOutput({
+      snapshot: { type: 'object', additionalProperties: true, required: true },
+    }),
     async execute(args) {
       return { snapshot: toJsonObject(await service.snapshot(args.hostId, args.sessionId, args.limit)) }
     },
@@ -299,17 +243,10 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       cwd: { type: 'string', description: 'Remote directory for an ungrouped session; exclusive with workspaceId.' },
       agentPreset: { type: 'string', description: 'Optional remote agent preset.' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          sessionId: { type: 'string', required: true },
-          agentPreset: { type: 'string' },
-        },
-      },
-      render: renderJson,
-    },
+    output: jsonOutput({
+      sessionId: { type: 'string', required: true },
+      agentPreset: { type: 'string' },
+    }),
     async execute(args) {
       return service.createSession(args.hostId, {
         ...args.workspaceId === undefined ? {} : { workspaceId: args.workspaceId },
@@ -328,14 +265,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       text: { type: 'string', required: true, description: 'Prompt text.' },
       mode: { type: 'string', enum: ['queue', 'steer'], description: 'Delivery mode (default queue).' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: { accepted: { type: 'boolean', required: true } },
-      },
-      render: renderJson,
-    },
+    output: jsonOutput({
+      accepted: { type: 'boolean', required: true },
+    }),
     async execute(args) {
       return service.promptSession(args.hostId, args.sessionId, args.text, args.mode)
     },
@@ -348,14 +280,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       hostId: { type: 'string', required: true, description: 'Connected remote host id.' },
       sessionId: { type: 'string', required: true, description: 'Remote session id.' },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: { accepted: { type: 'boolean', required: true } },
-      },
-      render: renderJson,
-    },
+    output: jsonOutput({
+      accepted: { type: 'boolean', required: true },
+    }),
     async execute(args) {
       return service.cancelSession(args.hostId, args.sessionId)
     },
