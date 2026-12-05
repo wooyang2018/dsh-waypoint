@@ -1082,6 +1082,9 @@ export class RemoteAgentService {
     }
     return new Promise<ApprovalOutcome>(resolve => {
       let settled = false
+      // Declared before `finish`, because a listener of the emit below may answer
+      // synchronously through `answerApproval`, and `finish` clears this timer.
+      let timer: NodeJS.Timeout | undefined
       const finish = (outcome: ApprovalOutcome): void => {
         if (settled) return
         settled = true
@@ -1099,7 +1102,7 @@ export class RemoteAgentService {
       this.#pendingApprovals.set(id, { request: projected, resolve: finish })
       this.#approvalEvents.emit('request', projected)
       const timeout = this.config.approvalTimeoutMs
-      const timer = timeout > 0
+      timer = timeout > 0
         ? setTimeout(() => { finish('unavailable') }, timeout)
         : undefined
       timer?.unref?.()

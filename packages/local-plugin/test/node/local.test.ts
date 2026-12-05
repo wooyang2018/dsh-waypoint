@@ -162,6 +162,18 @@ describe('host store', () => {
     assert.deepEqual((await store.load()).hosts, [])
   })
 
+  it('answers a concurrent remove exactly once', async () => {
+    // `remove` answered "did I delete it?" from a read taken before the serialised
+    // write, so two concurrent removals both reported true although the second
+    // deleted nothing. The existence check now happens inside the write.
+    const dir = await tempDir()
+    const store = new HostStore(join(dir, 'hosts.json'))
+    await store.add(record)
+    const [first, second] = await Promise.all([store.remove(record.id), store.remove(record.id)])
+    assert.deepEqual([first, second].sort(), [false, true], 'exactly one call removed the record')
+    assert.deepEqual((await store.load()).hosts, [])
+  })
+
   it('rejects duplicate ids and destinations', async () => {
     const dir = await tempDir()
     const store = new HostStore(join(dir, 'hosts.json'))

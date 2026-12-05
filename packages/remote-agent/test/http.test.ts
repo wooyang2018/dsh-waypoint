@@ -25,6 +25,7 @@ import {
   workspaceDeletePath,
   workspaceRenamePath,
 } from '@dsh-waypoint/protocol'
+import { asGoalRequest } from '../src/http-bodies.ts'
 import { handleAgentRequest } from '../src/http.ts'
 import type { RemoteAgentService } from '../src/service.ts'
 import { RemoteTerminalManager } from '../src/terminal.ts'
@@ -542,5 +543,46 @@ describe('agent HTTP file and terminal surface', () => {
     await client.renameTerminal('http-t1', 'renamed')
     await client.closeTerminal('http-t1')
     await reader
+  })
+})
+
+/**
+ * The goal route's body guard.
+ *
+ * `maxGoalRounds` and `ref.revision` used to be checked with `typeof ===
+ * 'number'` alone, so a negative or fractional value was forwarded verbatim and
+ * the host's own goal service rejected it — or, worse for a round budget, did
+ * not. The legal domain is the one the service enforces: a positive safe integer.
+ */
+describe('forwarded goal request validation', () => {
+  it('refuses a round budget that is not a positive safe integer', () => {
+    for (const maxGoalRounds of [0, -1, 3.7, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(
+        () => asGoalRequest({ op: 'create', objective: 'ship it', maxGoalRounds }),
+        (error: any) => error.code === 'request/invalid',
+        `maxGoalRounds ${String(maxGoalRounds)} must be refused`,
+      )
+    }
+  })
+
+  it('refuses a revision that is not a positive integer', () => {
+    for (const revision of [0, -2, 2.5, Number.NaN]) {
+      assert.throws(
+        () => asGoalRequest({ op: 'resume', ref: { id: 'goal-1', revision } }),
+        (error: any) => error.code === 'request/invalid',
+        `revision ${String(revision)} must be refused`,
+      )
+    }
+  })
+
+  it('carries the legal values through unchanged', () => {
+    // No artificial upper bound: the goal tool itself only asks for a positive
+    // safe integer, and a 100-round budget is a legitimate forward.
+    const created = asGoalRequest({ op: 'create', objective: 'ship it', maxGoalRounds: 100 })
+    assert.equal(created.maxGoalRounds, 100)
+    const resumed = asGoalRequest({ op: 'resume', ref: { id: 'goal-1', revision: 7 } })
+    assert.deepEqual(resumed.ref, { id: 'goal-1', revision: 7 })
+    // Omission stays legal: absent means "the service's own default".
+    assert.equal(asGoalRequest({ op: 'create', objective: 'ship it' }).maxGoalRounds, undefined)
   })
 })

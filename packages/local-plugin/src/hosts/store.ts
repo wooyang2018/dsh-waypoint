@@ -141,12 +141,22 @@ export class HostStore {
     }).then(records => records.find(host => host.id === id)!)
   }
 
-  /** Remove one record. */
+  /**
+   * Remove one record, answering whether this call removed it.
+   *
+   * The existence check runs inside the serialised write, so two concurrent
+   * removals of the same id answer `true` and `false` rather than both claiming
+   * to have deleted it. An id that is not there still costs one write of an
+   * unchanged registry: skipping it would need `#mutate` to report whether the
+   * list changed, which no caller needs yet.
+   */
   async remove(id: string): Promise<boolean> {
-    const before = await this.list()
-    if (!before.some(host => host.id === id)) return false
-    await this.#mutate(hosts => hosts.filter(host => host.id !== id))
-    return true
+    let removed = false
+    await this.#mutate(hosts => {
+      removed = hosts.some(host => host.id === id)
+      return removed ? hosts.filter(host => host.id !== id) : hosts
+    })
+    return removed
   }
 
   async #mutate(change: (hosts: HostRecord[]) => HostRecord[]): Promise<HostRecord[]> {

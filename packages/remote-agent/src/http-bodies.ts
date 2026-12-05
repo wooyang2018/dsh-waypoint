@@ -246,9 +246,12 @@ export function asWorkingDirectoryRequest(value: unknown): string {
  *
  * Only the envelope is validated here; whether the operation is allowed in the
  * goal's current phase is the owning service's decision, and duplicating those
- * rules would let the two disagree. The one shape this must enforce is that a
- * ref is a `{ id, revision }` pair: a malformed one would reach a
- * compare-and-set as `undefined` and read as a stale revision.
+ * rules would let the two disagree. What this guard does own is the *shape*: a
+ * ref is a `{ id, revision }` pair, and the two numbers are positive safe
+ * integers. A malformed ref would reach a compare-and-set as `undefined` and
+ * read as a stale revision; a `0` round budget is outside the domain the goal
+ * service accepts (`GOAL_INVALID_MAX_ROUNDS`), and a `-1` would quietly mean
+ * something the caller never asked for.
  * @param value - parsed JSON body.
  * @returns the operation plus the fields it carries.
  */
@@ -263,15 +266,24 @@ export function asGoalRequest(value: unknown): RemoteGoalRequest {
     if (body.objective !== undefined && (typeof body.objective !== 'string' || body.objective.trim() === '')) {
       throw new RemoteProtocolError({ code: 'request/invalid', message: 'objective must be a non-empty string' })
     }
-    if (body.maxGoalRounds !== undefined && typeof body.maxGoalRounds !== 'number') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'maxGoalRounds must be a number' })
+    if (body.maxGoalRounds !== undefined
+      && (typeof body.maxGoalRounds !== 'number'
+        || !Number.isSafeInteger(body.maxGoalRounds)
+        || body.maxGoalRounds < 1)) {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'maxGoalRounds must be a positive safe integer',
+      })
     }
   }
   let ref: RemoteGoalRequest['ref']
   if (body.ref !== undefined) {
     const record = objectBody(body.ref)
-    if (typeof record.id !== 'string' || record.id === '' || typeof record.revision !== 'number') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'ref must carry an id and a revision' })
+    if (typeof record.id !== 'string' || record.id === ''
+      || typeof record.revision !== 'number'
+      || !Number.isSafeInteger(record.revision)
+      || record.revision < 1) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'ref must carry an id and a positive integer revision' })
     }
     ref = { id: record.id, revision: record.revision }
   }

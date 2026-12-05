@@ -62,6 +62,7 @@ function fakeMirrors(options: { ambiguous?: boolean; remoteSessionId?: string } 
  * @param options.kind - the type `file.stat` reports.
  * @param options.cwd - what `session.snapshot` reports as the remote Session's cwd.
  * @param options.failure - make `file.stat` reject with this error instead.
+ * @param options.snapshotFailure - make `session.snapshot` reject with this error instead.
  * @param options.supports - what `supportsAgent` answers for any capability.
  * @param options.commit - canonicalize the path a forwarded `set` commits.
  * @param options.setFailure - make the forwarded `set` reject with this error.
@@ -70,6 +71,7 @@ function fakeHosts(options: {
   kind?: 'file' | 'directory' | 'other'
   cwd?: string | null
   failure?: unknown
+  snapshotFailure?: unknown
   supports?: boolean
   commit?: (path: string) => string
   setFailure?: unknown
@@ -101,6 +103,7 @@ function fakeHosts(options: {
         },
         snapshotSession(sessionId: string) {
           calls.push({ op: 'snapshot', sessionId })
+          if (options.snapshotFailure !== undefined) return Promise.reject(options.snapshotFailure)
           return Promise.resolve({ hostId: 'host-1', sessionId, cwd: options.cwd ?? null, events: [], cursor: 0, live: true, workspaceId: null, truncated: false })
         },
       }
@@ -233,6 +236,48 @@ describe('remote working directory routing', () => {
     // Delegating would have validated the remote path against local disk and
     // committed a recovery that rewrites the projection.
     assert.deepEqual(service.calls, ['get'])
+    restore()
+  })
+
+  it('reports a snapshot failure in the working-directory vocabulary', async () => {
+    // `ensure()` already translates a failed `file.stat` into
+    // `WORKING_DIRECTORY_UNAVAILABLE`; the snapshot it reads first was left
+    // untranslated, so the hosts service's `host/not-connected` reached a caller
+    // that branches on `WORKING_DIRECTORY_*` and fell down an unknown branch.
+    const service = fakeWorkingDirectory(ANCHOR)
+    const snapshotFailure = Object.assign(new Error('host is not connected'), { code: 'host/not-connected' })
+    const hosts = fakeHosts({ snapshotFailure })
+    const { restore } = install(service, fakeMirrors(), hosts)
+    await assert.rejects(
+      () => service.ensure(agentOf(mirrorSession())),
+      (error: any) => {
+        assert.equal(error.code, 'WORKING_DIRECTORY_UNAVAILABLE')
+        assert.equal(error.cause, snapshotFailure)
+        assert.match(error.message, /not connected/)
+        return true
+      },
+    )
+    assert.deepEqual(hosts.calls.map(call => call.op), ['snapshot'])
+    restore()
+  })
+
+  it('does not wrap a code this adapter already raised', async () => {
+    // An agent that does not advertise `session.snapshot` raises
+    // `WORKING_DIRECTORY_UNAVAILABLE` from `agentFor` itself. Wrapping it again
+    // would stack two messages and point `cause` at the wrong error.
+    const service = fakeWorkingDirectory(ANCHOR)
+    const hosts = fakeHosts({ supports: false })
+    const { restore } = install(service, fakeMirrors(), hosts)
+    await assert.rejects(
+      () => service.ensure(agentOf(mirrorSession())),
+      (error: any) => {
+        assert.equal(error.code, 'WORKING_DIRECTORY_UNAVAILABLE')
+        assert.match(error.message, /does not advertise session\.snapshot/u)
+        assert.doesNotMatch(error.message, /could not read the remote working directory/u)
+        assert.equal(error.cause, undefined)
+        return true
+      },
+    )
     restore()
   })
 

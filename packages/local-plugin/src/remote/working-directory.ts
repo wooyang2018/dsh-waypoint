@@ -240,7 +240,24 @@ export function installRemoteWorkingDirectory(
     const workspace = workspaceOf(session)
     if (workspace === undefined) return await original.ensure(agent, signal)
     const projection = original.get(session)
-    const remotePath = await remotePathOf(session, workspace, projection)
+    let remotePath: string
+    try {
+      remotePath = await remotePathOf(session, workspace, projection)
+    } catch (error) {
+      // A snapshot that cannot be read is the same user-visible fact as a stat
+      // that cannot be read: this directory cannot be used from here. Handing
+      // the hosts service's own `LocalError` (`host/not-connected`,
+      // `session/not-found`) to a caller that branches on `WORKING_DIRECTORY_*`
+      // sends it down an unknown branch. A failure this adapter already
+      // translated is passed through untouched, or the message and `cause` would
+      // be stacked twice.
+      if (error instanceof RemoteWorkingDirectoryError) throw error
+      throw new RemoteWorkingDirectoryError(
+        `working-directory: could not read the remote working directory on ${workspace.hostId}: ${messageOf(error)}`,
+        'WORKING_DIRECTORY_UNAVAILABLE',
+        { cause: error },
+      )
+    }
     let info
     try {
       info = await agentFor(hosts, workspace.hostId, 'file.stat').fileStat(remotePath, signal)
