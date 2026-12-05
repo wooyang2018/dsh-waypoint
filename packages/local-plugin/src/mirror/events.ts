@@ -1054,16 +1054,6 @@ export function promptParts(message: unknown): MirrorPromptPart[] {
   return parts
 }
 
-/** Whether the picker should stop offering a selection the remote refused. */
-export function selectionRejected(runtime: MirrorRuntime, selection: MirrorModelSelection): boolean {
-  return runtime.rejectedSelections.has(selectionKey(selection))
-}
-
-/** Hide a refused selection from the picker; it does not gate sending. */
-export function rejectSelection(runtime: MirrorRuntime, selection: MirrorModelSelection): void {
-  runtime.rejectedSelections.add(selectionKey(selection))
-}
-
 export function selectionKey(selection: MirrorModelSelection): string {
   return `${selection.provider}/${selection.model}`
 }

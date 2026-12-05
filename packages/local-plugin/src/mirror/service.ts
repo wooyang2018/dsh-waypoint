@@ -108,11 +108,9 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   promptParts,
   promptText,
   readAllBytes,
-  rejectSelection,
   remapRemoteEvent,
   safe,
   selectionKey,
-  selectionRejected,
   toSeedEvent,
   unplaceableCheckpoint,
 } from './events.ts'
@@ -547,6 +545,16 @@ interface PromotionState {
   remoteSessionId?: string
   mirrorLocalId?: string
   readonly sentMessageIds: Set<string>
+}
+
+/** Whether the picker should stop offering a selection the remote refused. */
+function selectionRejected(runtime: MirrorRuntime, selection: MirrorModelSelection): boolean {
+  return runtime.rejectedSelections.has(selectionKey(selection))
+}
+
+/** Hide a refused selection from the picker; it does not gate sending. */
+function rejectSelection(runtime: MirrorRuntime, selection: MirrorModelSelection): void {
+  runtime.rejectedSelections.add(selectionKey(selection))
 }
 
 /** A locally-created blank Session whose remote counterpart is created on the first prompt. */
