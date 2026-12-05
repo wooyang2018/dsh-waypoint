@@ -115,7 +115,10 @@ Failure:
 | `session/model-unavailable` | 400 | The selected provider/model is absent from this host's catalog. `retryable: false`, `details: { provider, model }`; resending the same selection cannot succeed |
 | `session/title-invalid` | 400 | The host's title service refused the text (it normalizes to nothing visible). `details: { sessionId }`. A malformed body is `request/invalid` instead: this code means the *title* was unacceptable, not the request |
 | `session/fork-unavailable` | 409 | The host would not cut the requested fork: no completed turn to fork from, an `atSeq` naming no event, or a composition without the controller method. `details: { sessionId }`, and the message is the host's own sentence ("no completed turn to fork from"). A malformed body — a non-integer `atSeq` — is `request/invalid` instead |
-| `session/migration-required` | 409 | The source log is from an older format and the caller withheld permission to migrate it (`allowMigration: false`). `details: { sessionId }`. Its own code, not another `fork-unavailable`: the browser offers "open the source Session to finish migrating, then fork" only for this one, so folding them would turn an actionable refusal into a dead end |
+| `session/migration-required` | 409 | The source log is from an older format and the caller withheld permission to migrate it (`allowMigration: false`). `details: { sessionId }`. Its own code, not another `fork-unavailable`: the browser offers "open the source Session to finish migrating, then fork" only for this one, so folding them into one would turn an actionable refusal into a dead end |
+| `subagent/unknown-provider` | 404 | This host composes no subagent backend under the requested name (`spawn`, `fork`, …). `details: { sessionId, provider }`. Which backends exist is a property of that profile's composition, so the name can be valid and still absent; no retry fixes it |
+| `subagent/unsupported` | 501 | This host cannot start a subagent at all: no `subagents` service, or a release whose runtime has no start method. Re-provisioning the agent fixes it. Advertised as absent from `agent.info` too, so a caller that checks the capability never sends the request |
+| `subagent/refused` | 409 | The host's own subagent runtime refused the start (a depth or concurrency limit, a duplicate child, a replaced provider, a parent that stopped being live). `details: { sessionId, provider, reason }`, and the message is the host's sentence, because only it can say which limit was hit |
 | `working-directory/invalid` | 400 | The owning service classified the path as invalid (empty or otherwise malformed). The body guard answers `request/invalid` for an empty string first; this code exists so the service's own vocabulary travels intact. `details: { sessionId, path }` |
 | `working-directory/not-found` | 404 | The path the host resolved does not exist, or is not a directory. `details: { sessionId, path }` |
 | `agent/not-ready` | 503 | The agent has no bound web listener. Raised while mounting, so a client normally never observes it as a response |
@@ -174,6 +177,7 @@ Read routes use `GET`. Write routes use `POST` with a JSON body:
 | `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: [{ "type": "text", "text": "…" } \| { "type": "image", "data": "<base64>", "mediaType": "image/png", "name"?: "…" } \| { "type": "file", "data": "<base64>", "name"?: "…" }], "mode"?: "queue" \| "steer", "provider"?: "…", "model"?: "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/cancel` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/fork` | `{ "atSeq"?: 42, "allowMigration"?: false }` | `ForkSessionResult`: `{ "sessionId": "…" }` — the **remote** child, which the caller mirrors before it answers a local fork; `session/fork-unavailable` when the host will not cut there |
+| `POST` | `/sessions/:id/subagents` | `{ "provider": "fork", "label": "…", "prompt": [{ "type": "text", "text": "…" }], "delivery": "parent" \| "caller", "name"?: "agent-1", "cwd"?: "/abs/dir", "agentPreset"?: "…", "maxDepth"?: 2, "outputSchema"?: { … } }` | `StartSubagentResult`: `{ "childId": "…", "name": "…" }` — the **remote** child, which the caller mirrors before it answers; `subagent/unknown-provider` when this host composes no such backend. The prompt is text-only: an attachment reaches a host through the prompt route's upload admission, and this route has no staging step |
 | `POST` | `/sessions/:id/archive` | `{ "stopActivity"?: true }` (default `true`) | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/unarchive` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/rename` | `{ "title": "…" }` | `RenameSessionResult`: `{ "title": "…" }` — the title the host accepted, after its own normalization |
@@ -611,6 +615,16 @@ never logged or stored by the local plugin.
   then fork" notice with that Session as an action, while `session/fork-unavailable` only reports the
   missing completed turn. A mirror re-raises both with the structural `isDSHRemoteError` marker,
   since the Host Gateway keeps a code only for that shape.
+- `subagent.start` is advertised only when this host's `subagents` service exists *and* exposes
+  `startActivation`. A subagent belongs to the process that owns its parent conversation — DSH binds it
+  to the live parent Agent, seeds a `fork` child from that log, and runs the child's tools in that
+  execution world — so the child is created here and this side mirrors it under the mirrored parent.
+  The live parent Agent and the caller's signal stay local: the parent travels as a Session id, and
+  this host resolves it through the same `resolveLiveAgent` every session-scoped write uses, which is
+  also what wakes a cold parent. The prompt is text-only, because attachments are admitted through
+  the prompt route's upload staging and this route has none. A backend this profile never composed is
+  `subagent/unknown-provider` rather than a generic failure: no retry can fix it, and the useful answer
+  is "that host mounts a different set".
 
 ## Mirrored Session state: goals, Team mode, jobs, and the working directory
 

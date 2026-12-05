@@ -4,6 +4,25 @@
 
 ### Added
 
+- **A mirrored Session starts its subagents on the host that owns it.** Delegation from a mirrored
+  Session used to die before the child existed: DSH's subagent manager created the child here, derived
+  its directory from the parent's *remote* one, and `workingDirectory.set` refused it — the child
+  inherits the local anchor in its header and has no mirror record, so the adapter read it as a draft
+  that had no remote Session yet. Refusing the local child was right, because creating it here gives it
+  an empty directory and none of the parent's tools; the missing half was that nothing created it
+  anywhere else. `subagents.startActivation` is now intercepted: a start under a mirrored parent travels
+  as `POST /sessions/:id/subagents`, the host resolves its own live Agent — waking a cold Session the
+  same way every session-scoped write does — starts the child in its own `subagents` service, and the
+  returned child is mirrored under the mirrored parent, where the client can open it. The caller
+  receives an activation addressed locally: `childId` is that mirror, `result` settles from the child's
+  mirrored `turn/end` (a child that already finished answers immediately, rather than leaving its caller
+  waiting for an event it missed), and `dispose` cancels the remote child and settles the same promise.
+  A backend the host's profile never composed is refused by name (`subagent/unknown-provider`), because
+  no retry fixes it and "that host mounts a different set" is the only useful answer; an agent older
+  than the route is the reinstall case every other forwarded route reports, and a child the host started
+  but this side could not mirror is cancelled instead of left running invisibly. The prompt is text-only
+  on purpose: an attachment is admitted through the prompt route's upload staging, which this route does
+  not have, so bytes are refused rather than silently dropped.
 - **A mirrored Session's row menu can copy the id the remote side answers to.** The menu's own
   "Copy Session ID" copies the id the row is stored under on this machine — the local projection —
   because that item cannot tell the row is a projection at all, and that id means nothing to the

@@ -156,6 +156,7 @@ stock behaviour, which is what makes a new namespace an omission rather than a d
 | `job/kill` | refuse | Stopping a job needs the registry that owns it; carried ids are the remote's, and this version has no remote-id route for task control |
 | `agentTeams` | forward | `POST /sessions/:id/team` appends `team/mode` on the owning host |
 | `subagents/prompt`, `subagents/interruptByUser` | refuse | Child-Session control acts on live remote process state; a local prompt would fill this process's inbox for a conversation the remote drives |
+| `subagents/startActivation` | forward | Starting a child creates it in the world its parent runs in: `POST /sessions/:id/subagents` has the owning host start it (parent resolved there, tools there), and the returned child is mirrored under the mirrored parent ([§12](#12-fork-the-host-cuts-the-branch) covers the same placement for a fork) |
 | `messageFeedback/put`, `messageFeedback/delete` | refuse | Feedback is written into the Session log, whose owner is the other machine. A local record would exist nowhere else |
 | `messageFeedback/list` | delegate | A read of what the host already wrote; the local answer is the replayed state, and inventing one would be worse |
 | `sessionFeedback/record` | refuse | Session-level feedback is another log write on the owning machine |
