@@ -263,7 +263,7 @@ export function harness() {
     // behind this check; a fixture that answered `false` would silently skip the
     // code those tests exist to guard.
     'question.follow', 'question.answer',
-    'session.catalog', 'session.command',
+    'session.catalog', 'session.command', 'session.fork',
   ]
   /** Durable objects the fake remote can serve for reverse synchronization. */
   const remoteAttachments = new Map<string, Buffer>()
@@ -296,6 +296,8 @@ export function harness() {
   const archivedSessionIds: string[] = []
   /** Remote Sessions whose active turn was cancelled. */
   const cancelled: string[] = []
+  /** Forks forwarded to the fake host, in order, with the boundary this side chose. */
+  const forks: Array<{ hostId: string; sessionId: string; atSeq?: number }> = []
   const remoteArchived: string[] = []
   const warnings: string[] = []
   /**
@@ -619,6 +621,23 @@ export function harness() {
     },
     async archiveSession(_host: string, sessionId: string) { remoteArchived.push(sessionId) },
     /**
+     * Cut a branch out of the fake remote Session's own log.
+     *
+     * Recorded rather than executed: what a fork test has to observe is the
+     * *boundary* this side forwards, which is a translation between two numbering
+     * spaces — the cut itself belongs to the host. The child it answers with is a
+     * fixed id so a caller can list it in the remote catalog and mirror it like any
+     * other Session.
+     */
+    async forkSession(hostId: string, sessionId: string, options: { atSeq?: number } = {}) {
+      forks.push({
+        hostId,
+        sessionId,
+        ...options.atSeq === undefined ? {} : { atSeq: options.atSeq },
+      })
+      return { sessionId: FORKED_SESSION_ID }
+    },
+    /**
      * Forward one rename to the fake remote Session.
      *
      * Returns the text with its surrounding whitespace trimmed, standing in for
@@ -702,6 +721,7 @@ export function harness() {
     archivedSessionIds,
     cancelled,
     remoteArchived,
+    forks,
     renames,
     order,
     warnings,
@@ -803,6 +823,9 @@ export function harness() {
     },
   }
 }
+
+/** The Session id a fake fork answers with, so a test can list and mirror it. */
+export const FORKED_SESSION_ID = 'session-forked-1'
 
 export const parent: Summary = {
   sessionId: 'session-parent',

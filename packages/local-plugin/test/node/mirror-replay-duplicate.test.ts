@@ -3,7 +3,9 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { harness, parent } from '../support/mirror-fixture.ts'
+import { LocalError } from '../../src/errors.ts'
+
+import { FORKED_SESSION_ID, harness, parent } from '../support/mirror-fixture.ts'
 
 /**
  * A replay must never append an event the transcript already holds.
@@ -227,6 +229,77 @@ describe('the replay table a re-attach restores', () => {
         5,
         'the messages the checkpoint would have replaced are still there',
       )
+    } finally {
+      await second?.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('a fork cut that needs the remote numbering', () => {
+  it('forwards the boundary the restored table proves', async () => {
+    // The client names a boundary in this projection's numbering; the host cuts
+    // its own log. A positional table would answer local 7 with remote 9 — the
+    // end of the window rather than the event the user pointed at — because the
+    // window this mount was served starts at remote seq 5.
+    const { test, localSessionId } = await mounted(TEN)
+    let second: ReturnType<Fixture['newService']> | undefined
+    try {
+      await test.service.dispose()
+
+      second = test.newService()
+      test.setSnapshot(parent.sessionId, snapshotOf(TEN.slice(5), false, 10, true))
+      test.setRemote([parent, {
+        sessionId: FORKED_SESSION_ID,
+        workspaceId: 'remote-workspace',
+        cwd: '/srv/project',
+        createdAt: '2026-11-19T00:00:00.000Z',
+        live: true,
+        eventCount: 1,
+      }])
+      test.setSnapshot(FORKED_SESSION_ID, snapshotOf(TEN.slice(0, 2)))
+      await second.start()
+
+      const child = await second.forwardFork(localSessionId, { atSeq: 7 })
+      assert.ok(child !== undefined, 'a mirrored Session answers with its local child')
+      assert.deepEqual(test.forks, [{ hostId: 'host-test', sessionId: parent.sessionId, atSeq: 7 }])
+      assert.notEqual(child.sessionId, localSessionId, 'the answer is the local child, not the parent')
+    } finally {
+      await second?.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('refuses the cut rather than forwarding a number from another numbering', async () => {
+    // With no table the mirror cannot say which remote event a local seq is, and
+    // a forwarded guess lands on an unrelated event or on none. The host is not
+    // asked at all.
+    const { test, ref, localSessionId } = await mounted(TEN)
+    let second: ReturnType<Fixture['newService']> | undefined
+    try {
+      await test.service.dispose()
+
+      const path = join(test.stateDir, 'mirrors.json')
+      const state = persistedState(test)
+      const record = state.sessions[ref]
+      assert.ok(record !== undefined && record.replayWindow !== undefined, 'the mount stored a table')
+      record.replayWindow = record.replayWindow.map(pair => [pair[0], pair[1] === 0 ? 1 : pair[1] - 1])
+      writeFileSync(path, JSON.stringify(state))
+
+      second = test.newService()
+      test.setSnapshot(parent.sessionId, snapshotOf(TEN, false, 10))
+      await second.start()
+
+      await assert.rejects(
+        async () => await second!.forwardFork(localSessionId, { atSeq: 7 }),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError, 'the refusal is a named error')
+          assert.equal(error.code, 'mirror/unsupported')
+          assert.match(error.message, /no remote event at or before it/u)
+          return true
+        },
+      )
+      assert.deepEqual(test.forks, [], 'nothing is asked of the host')
     } finally {
       await second?.dispose()
       await test.ctx.fiber.dispose()
