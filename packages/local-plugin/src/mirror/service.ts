@@ -55,13 +55,15 @@ import type {
   PromptContentPart,
   PromptDeliveryMode,
   PromptFilePart,
+  StartSubagentRequest,
 } from '@dsh-waypoint/protocol'
 import { resolveDshHome, type ResolvedConfig } from '../config.ts'
-import { LocalError } from '../errors.ts'
+import { LocalError, asLocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { syncRemoteAttachment } from '../remote/attachments.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { singleFlight } from './inflight.ts'
+import { belowAnchor } from './anchor-path.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { abandonedTurnEnd } from './recovery.ts'
 import type { HostView } from '../hosts/types.ts'
@@ -1316,6 +1318,102 @@ class LazyRemoteMirrorAgent implements MirrorAgent {
       if (this.#materializing === operation) this.#materializing = undefined
     }
   }
+}
+
+/**
+ * The part of DSH's activation spec a forwarded start carries.
+ *
+ * Structural, because this package carries no dependency on `dsh-subagent`: the
+ * live parent Agent and the cancellation signal stay on the calling side, and
+ * everything here is what survives JSON.
+ */
+export interface ForwardedSubagentSpec {
+  readonly provider: string
+  readonly label: string
+  readonly prompt: readonly ForwardedSubagentPromptPart[]
+  readonly delivery: 'parent' | 'caller'
+  readonly name?: string
+  readonly cwd?: string
+  readonly agentPreset?: string
+  readonly maxDepth?: number
+  readonly outputSchema?: unknown
+}
+
+/** One block of a forwarded subagent prompt, as DSH hands it over. */
+export interface ForwardedSubagentPromptPart {
+  readonly type: string
+  readonly text?: string
+  /**
+   * Whatever else a content block carries (an attachment's bytes and media type,
+   * for instance). Only text is forwardable, so the rest is read but never sent.
+   */
+  readonly [key: string]: unknown
+}
+
+/** One child this side started on a host, as the interposer needs it. */
+export interface ForwardedSubagentStart {
+  /** Host that owns the child. */
+  readonly hostId: string
+  /** The child's Session id on that host, which `dispose` cancels. */
+  readonly remoteSessionId: string
+  /** The child's mirrored Session id here, which the caller opens. */
+  readonly localSessionId: string
+  /** Model-facing name the host assigned. */
+  readonly name: string
+}
+
+/**
+ * The text half of one activation prompt, or a refusal.
+ *
+ * A mirrored child runs on the host, and a host prompt carries attachments
+ * through an upload admission step this route does not have. Refusing here is
+ * better than letting DSH drop the bytes: the caller still knows what it sent,
+ * and the message says which kind of prompt is unsupported.
+ */
+function subagentPromptParts(
+  prompt: readonly ForwardedSubagentPromptPart[],
+): readonly StartSubagentRequest['prompt'][number][] {
+  const parts: StartSubagentRequest['prompt'][number][] = []
+  for (const part of prompt) {
+    if (part.type !== 'text' || typeof part.text !== 'string') {
+      throw new LocalError(
+        'mirror/unsupported',
+        'subagent start: a mirrored Session can forward a text prompt only; attachments have no admission path on the host',
+        { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
+      )
+    }
+    parts.push({ type: 'text', text: part.text })
+  }
+  return parts
+}
+
+/**
+ * Translate a host's start refusal into something a caller can act on.
+ *
+ * A backend the host never composed is the failure users will actually meet, and
+ * its own sentence ("compares no subagent backend named …") is the whole answer,
+ * so it replaces the generic agent-error wrapper. An incapable host is the
+ * reinstall case every other forwarded route already reports. Everything else —
+ * a refused start, a directory this host does not have — keeps the host's code
+ * and message, which the panel already knows how to show.
+ */
+function translatedSubagentStartFailure(
+  error: unknown,
+  hostId: string,
+  localSessionId: string,
+  provider: string,
+): unknown {
+  const code = (error as { details?: { remoteCode?: unknown } }).details?.remoteCode
+  if (code === 'subagent/unknown-provider') {
+    return new LocalError(
+      'mirror/unsupported',
+      `subagent start: ${hostId} composes no subagent backend named "${provider}", so no child was started; `
+        + 'that host\'s profile mounts a different set of backends',
+      { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId, provider } },
+    )
+  }
+  if (code === 'subagent/unsupported') return outdatedAgent('subagent start', hostId, localSessionId)
+  return asLocalError(error)
 }
 
 /** Mirror remote sessions into local Sessions and custom Agents. */
@@ -4793,6 +4891,124 @@ export class RemoteMirrorService {
       localChild,
     )
     return { sessionId: localChild }
+  }
+
+  /**
+   * Start one subagent under a mirrored Session on the host that owns it.
+   *
+   * A subagent is bound to the live parent Agent and runs in the parent's
+   * execution world, so a child started here would inherit this machine's empty
+   * anchor, none of the parent's tools, and an id no host knows. The host starts
+   * it instead, and this side mirrors the child under the mirrored parent — the
+   * same placement a remote subagent gets when the remote agent creates one while
+   * running a tool.
+   *
+   * Nothing is written locally before the host answers, and the local mirror is
+   * built from the host's own answer, so a refusal leaves both logs unchanged.
+   *
+   * @param localSessionId - the mirrored Session that becomes the child's parent.
+   * @param spec - DSH's activation spec, minus the live Agent and the signal.
+   * @returns the child's identity on both sides, or undefined when this Session is
+   *   not a mirror (the caller then delegates to DSH's own local start).
+   * @throws LocalError for a draft parent, an agent that predates the route, a
+   *   backend the host never composed, or a child that could not be mirrored.
+   */
+  async forwardSubagentStart(
+    localSessionId: string,
+    spec: ForwardedSubagentSpec,
+  ): Promise<ForwardedSubagentStart | undefined> {
+    const target = this.mirrorFor(localSessionId)
+    // Not a mirror: an ordinary local Session starts its child locally, exactly as
+    // it always did, and DSH's own parent binding is already correct there.
+    if (target === undefined) return undefined
+    if (target.remoteSessionId === '') {
+      // A draft's log is this machine's, but a child started under it would still
+      // inherit the anchor as its directory — a subagent that looks started and
+      // cannot reach the project. Refusing says what to do instead.
+      throw new LocalError(
+        'mirror/unsupported',
+        'subagent start: this Session has no remote Session yet; send its first message before starting a subagent',
+        { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId } },
+      )
+    }
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'subagent.start')) {
+      throw outdatedAgent('subagent start', hostId, localSessionId)
+    }
+    const directory = spec.cwd === undefined
+      ? undefined
+      : this.#remoteSubagentDirectory(localSessionId, hostId, spec.cwd)
+    const request: StartSubagentRequest = {
+      provider: spec.provider,
+      label: spec.label,
+      prompt: subagentPromptParts(spec.prompt),
+      delivery: spec.delivery,
+      ...spec.name === undefined ? {} : { name: spec.name },
+      ...directory === undefined ? {} : { cwd: directory },
+      ...spec.agentPreset === undefined ? {} : { agentPreset: spec.agentPreset },
+      ...spec.maxDepth === undefined ? {} : { maxDepth: spec.maxDepth },
+      ...spec.outputSchema === undefined ? {} : { outputSchema: spec.outputSchema as Record<string, unknown> },
+    }
+    let child: { readonly childId: string; readonly name: string }
+    try {
+      child = await this.#hosts.startRemoteSubagent(hostId, target.remoteSessionId, request)
+    } catch (error) {
+      throw translatedSubagentStartFailure(error, hostId, localSessionId, spec.provider)
+    }
+    const localChild = await this.ensureRemoteSession(hostId, child.childId)
+    if (localChild === undefined) {
+      // The child is real and running on the host; only this side's mirror is
+      // missing. The caller is told its start failed, so nothing will ever read
+      // that child — stop it rather than leaving an invisible one behind.
+      void this.#hosts.cancelSession(hostId, child.childId).catch((error: unknown) => {
+        this.#ctx.logger.warn(
+          'dsh-waypoint: could not cancel the orphaned remote subagent %s on %s: %s',
+          child.childId,
+          hostId,
+          String(error),
+        )
+      })
+      throw new LocalError(
+        'mirror/unsupported',
+        `subagent start: the host started ${child.childId} under ${target.remoteSessionId}, but its child could not be `
+          + `mirrored here (host ${hostId}); it is still available in the remote DSH web UI`,
+        {
+          retryable: false,
+          ui: { key: 'error.mirrorUnsupported' },
+          details: { localSessionId, hostId, remoteSessionId: child.childId },
+        },
+      )
+    }
+    this.#ctx.logger.info(
+      'dsh-waypoint: started remote subagent %s for %s, mirrored locally as %s',
+      child.childId,
+      target.remoteSessionId,
+      localChild,
+    )
+    return { hostId, remoteSessionId: child.childId, localSessionId: localChild, name: child.name }
+  }
+
+  /**
+   * Translate the directory a caller asked a child to start in.
+   *
+   * DSH resolves a relative request against the parent, so an absent `cwd` needs
+   * no translation. What arrives here is either a path in the anchor's namespace
+   * (a caller that read the Session's header) or one already in the remote world
+   * (a child of a `/cd`ed parent); only the first has to be rewritten, and a path
+   * outside this host's mirrored workspaces cannot name a directory there.
+   */
+  #remoteSubagentDirectory(localSessionId: string, hostId: string, cwd: string): string {
+    // A remote absolute path is already in the namespace the host resolves in.
+    if (cwd.startsWith('/')) return cwd
+    const workspace = this.remoteFileContext(cwd)
+    if (workspace === undefined || workspace.hostId !== hostId) {
+      throw new LocalError(
+        'mirror/unsupported',
+        `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,
+        { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId } },
+      )
+    }
+    return belowAnchor(workspace.anchor, workspace.remoteRoot, cwd)
   }
 
   /**

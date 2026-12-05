@@ -54,6 +54,8 @@ import {
   type RemoteJobListFrame,
   type SessionSnapshot,
   type SessionStreamFrame,
+  type StartSubagentRequest,
+  type StartSubagentResult,
   type WebUrlResult,
 } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from './config.ts'
@@ -1266,6 +1268,26 @@ export class RemoteHostsService {
     signal?: AbortSignal,
   ): Promise<import('@dsh-waypoint/protocol').RemoteWorkingDirectoryResult> {
     return this.#withClient(id, client => client.setWorkingDirectory(sessionId, path, signal))
+  }
+
+  /**
+   * Start one subagent under a remote Session on the host that owns it.
+   *
+   * The child has to be born on the host: DSH binds it to the live parent Agent
+   * and runs its tools in the remote execution world, so a child created here
+   * would carry this machine's anchor and none of the parent's tools. The host
+   * resolves the parent itself, which is also what lets it wake a cold Session.
+   * @param id - host id.
+   * @param sessionId - remote Session that becomes the child's parent.
+   * @param request - backend, first prompt and the optional task options.
+   * @returns the child's remote Session id and the name the host assigned.
+   */
+  async startRemoteSubagent(
+    id: string,
+    sessionId: string,
+    request: StartSubagentRequest,
+  ): Promise<StartSubagentResult> {
+    return this.#withClient(id, client => client.startSubagent(sessionId, request))
   }
 
   /**
