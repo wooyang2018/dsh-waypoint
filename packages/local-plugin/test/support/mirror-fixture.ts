@@ -8,7 +8,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
-import { RemoteMirrorService } from '../../src/mirror/service.ts'
+import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
 
 /**
@@ -216,7 +216,13 @@ export function provideSessionController(ctx: Context) {
   return { controller, calls }
 }
 
-export function harness() {
+/**
+ * Build one mirror service over an isolated state directory.
+ *
+ * @param clock - time source for cooldowns and TTLs; defaults to the system
+ *   clock. Persisted record stamps keep the real clock either way.
+ */
+export function harness(clock?: MirrorClock) {
   const stateDir = mkdtempSync(join(tmpdir(), 'dsh-waypoint-mirror-subagents-'))
   tempDirs.push(stateDir)
 
@@ -286,6 +292,8 @@ export function harness() {
   let catalogDisabled = false
   let blankRemoteSeq = 0
   let failPrompt = false
+  /** Failure the fake host answers `snapshot` with, while one is set. */
+  let failSnapshot: Error | undefined
   let failEnter = false
   let createdPreset: string | undefined
   const attached: string[] = []
@@ -480,6 +488,7 @@ export function harness() {
       sessions: workspaceId === undefined ? remote : remote.filter(summary => summary.workspaceId === workspaceId),
     }),
     snapshot: async (_hostId: string, sessionId: string) => {
+      if (failSnapshot !== undefined) throw failSnapshot
       const snapshot = snapshots.get(sessionId)
       if (snapshot === undefined) throw new Error(`missing snapshot for ${sessionId}`)
       return {
@@ -701,8 +710,8 @@ export function harness() {
     mirrorSessions: true,
   } as unknown as ResolvedConfig
 
-  const service = new RemoteMirrorService(ctx, hosts, config)
-  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hosts, config)
+  const service = new RemoteMirrorService(ctx, hosts, config, clock)
+  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hosts, config, clock)
 
   return {
     service,
@@ -729,6 +738,8 @@ export function harness() {
     setFailRename(value: Error | undefined) { failRename = value },
     setRemote(next: Summary[]) { remote = next },
     setFailPrompt(value: boolean) { failPrompt = value },
+    /** Answer `snapshot` with this failure until it is cleared, as a dead host does. */
+    setSnapshotFailure(value: Error | undefined) { failSnapshot = value },
     setRejectSelection(value: { provider: string; model: string } | undefined) { rejectSelection = value },
     setLegacyRejection(value: boolean) { legacyRejection = value },
     setCatalog(value: typeof catalog) { catalog = value; catalogCalls = 0 },

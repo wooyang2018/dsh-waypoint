@@ -114,6 +114,41 @@ const VISIBLE_SESSION_TTL_MS = 5_000
 const NOTICE_TTL_MS = 60_000
 /** Cap on queued notices, so a failing host cannot flood the next poll. */
 const MAX_PENDING_NOTICES = 5
+
+/**
+ * Longest a mirror waits between polls after repeated failures.
+ *
+ * Equal to the configured upper bound of `mirrorPollMs`, so a backed-off mirror
+ * is never slower than the slowest poll anyone can configure and a host that
+ * comes back is picked up within half a minute. A dead host with twenty mirrors
+ * then costs 40 requests a minute instead of 800.
+ */
+const POLL_BACKOFF_MAX_MS = 30_000
+
+/**
+ * Poll delay for one mirror with `failures` consecutive failed polls.
+ *
+ * The floor matches the interval a healthy mirror already uses, the ladder
+ * doubles from there, and nothing a host can do makes a poll cheaper than the
+ * configured interval.
+ * @param failures - consecutive failures; 0 while the host answers.
+ * @param pollMs - configured base interval.
+ * @returns milliseconds to wait before the next poll.
+ */
+export function pollDelayMs(failures: number, pollMs: number): number {
+  const base = Math.max(500, pollMs)
+  if (failures <= 0) return base
+  return Math.min(base * 2 ** Math.min(failures - 1, 16), POLL_BACKOFF_MAX_MS)
+}
+
+/**
+ * Consecutive `session/not-found` answers that mean the Session is really gone.
+ *
+ * One is not enough: a host that has just restarted, or a log read that raced a
+ * write, reports it once and then answers again.
+ */
+const NOT_FOUND_STOP_STREAK = 2
+
 /**
  * How long the "archived on the host" notice stays quiet after one showing.
  *
@@ -496,6 +531,10 @@ export interface MirrorRuntime {
   running: boolean
   stopped: boolean
   lastError: string | null
+  /** Consecutive poll failures; 0 after any poll the remote answered. */
+  pollFailures: number
+  /** Consecutive `session/not-found` answers, so one transient read is not a death sentence. */
+  notFoundStreak: number
   pendingUsers: PendingUser[]
   waiters: Array<() => void>
   /**
@@ -931,6 +970,31 @@ function forkRefusalCodeOf(error: unknown): ForkRefusalCode | undefined {
 }
 
 /**
+ * The wire code a forwarded mirror failure carries, wherever it was preserved.
+ *
+ * `RemoteHostsService` wraps a remote refusal in a `LocalError` whose own `code`
+ * names the local taxonomy (`agent/error`) and whose `details.remoteCode` names
+ * what the host actually said; a caller that bypassed that wrapper still holds
+ * the protocol error itself, whose `code` is the wire code. Both shapes are read
+ * here, the same way {@link forkRefusalCodeOf} reads a fork refusal.
+ * @param error - whatever the poll rejected with.
+ * @returns the wire code, or undefined when the failure names none.
+ */
+function remoteFailureCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  // The forwarded code first: on a `LocalError` the top-level `code` names this
+  // plugin's taxonomy (`agent/error`), and the host's own code — the one that
+  // says whether the Session still exists — is the one in `details`.
+  const details = (error as { details?: unknown }).details
+  if (typeof details === 'object' && details !== null) {
+    const remote = (details as { remoteCode?: unknown }).remoteCode
+    if (typeof remote === 'string') return remote
+  }
+  const direct = (error as { code?: unknown }).code
+  return typeof direct === 'string' ? direct : undefined
+}
+
+/**
  * Rebuild one forwarded fork refusal in the shape the Gateway preserves a code in.
  *
  * Discrimination is structural — `isDSHRemoteError` plus a string `code` — never
@@ -1318,6 +1382,34 @@ class LazyRemoteMirrorAgent implements MirrorAgent {
   }
 }
 
+/**
+ * Where the mirror reads time from.
+ *
+ * Two entries rather than one. `now` drives cooldowns, TTLs and how fresh a
+ * resolved Session is, all of which a test has to be able to move without
+ * waiting for real seconds. `stamp` is what a persisted record field is written
+ * from, and it keeps writing real wall-clock time: a test that moves the clock
+ * must not rewrite `mirrors.json` with dates from 1970 and break every ordering
+ * assertion that reads it.
+ */
+export interface MirrorClock {
+  /** Epoch milliseconds, for cooldowns and TTLs. */
+  readonly now: () => number
+  /** ISO wall-clock stamp for a persisted record field. */
+  readonly stamp: () => string
+}
+
+/**
+ * The clock a running mirror uses unless one is injected.
+ *
+ * Exported so a test can replace one entry and keep the other, which is what
+ * "the fake clock must not touch what is persisted" means in practice.
+ */
+export const SYSTEM_CLOCK: MirrorClock = {
+  now: Date.now,
+  stamp: () => new Date().toISOString(),
+}
+
 /** Mirror remote sessions into local Sessions and custom Agents. */
 export class RemoteMirrorService {
   get #sessions(): Context['sessions'] {
@@ -1341,6 +1433,8 @@ export class RemoteMirrorService {
   #ctx: Context
   #hosts: RemoteHostsService
   #config: ResolvedConfig
+  /** Wall clock; injectable so cooldowns and TTLs are testable without waiting. */
+  readonly #clock: MirrorClock
   #state: MirrorState = { version: MIRROR_VERSION, sessions: {}, workspaces: {}, testHidden: [] }
   #testVisibility: TestVisibility = { hiddenPaths: [], hiddenWorkspaceIds: [] }
   #runtimes = new Map<string, MirrorRuntime>()
@@ -1478,10 +1572,11 @@ export class RemoteMirrorService {
    */
   readonly #questionStreamWarnings = new Map<string, string>()
 
-  constructor(ctx: Context, hosts: RemoteHostsService, config: ResolvedConfig) {
+  constructor(ctx: Context, hosts: RemoteHostsService, config: ResolvedConfig, clock: MirrorClock = SYSTEM_CLOCK) {
     this.#ctx = ctx
     this.#hosts = hosts
     this.#config = config
+    this.#clock = clock
   }
 
   /** Load mappings and begin periodic discovery. */
@@ -2318,7 +2413,7 @@ export class RemoteMirrorService {
     const context = this.remoteFileContext(anchor)
     if (context === undefined) return
     this.#sessionHosts.set(sessionId, context.hostId)
-    this.#lastResolved = { sessionId, at: Date.now() }
+    this.#lastResolved = { sessionId, at: this.#clock.now() }
   }
 
   /**
@@ -2338,7 +2433,7 @@ export class RemoteMirrorService {
    * @param now - clock override for tests and diagnostics.
    * @returns the Session id, or undefined when none resolved one recently enough.
    */
-  lastResolvedSession(now = Date.now()): string | undefined {
+  lastResolvedSession(now = this.#clock.now()): string | undefined {
     const last = this.#lastResolved
     if (last === undefined) return undefined
     return now - last.at > LAST_RESOLVED_TTL_MS ? undefined : last.sessionId
@@ -2428,7 +2523,7 @@ export class RemoteMirrorService {
    * question or approval is published against its own Session.
    */
   reportVisibleSession(sessionId: string | undefined): void {
-    const now = Date.now()
+    const now = this.#clock.now()
     for (const [id, at] of this.#visibleSessions) {
       if (now - at > VISIBLE_SESSION_TTL_MS) this.#visibleSessions.delete(id)
     }
@@ -2462,7 +2557,7 @@ export class RemoteMirrorService {
   #warnIfRemoteArchived(localSessionId: string): void {
     const record = this.#mirrorRecordForSession(localSessionId)
     if (record === undefined || record.remoteArchived !== true) return
-    const now = Date.now()
+    const now = this.#clock.now()
     const last = this.#archivedNotices.get(localSessionId)
     if (last !== undefined && now - last < ARCHIVED_NOTICE_COOLDOWN_MS) return
     this.#archivedNotices.set(localSessionId, now)
@@ -2525,12 +2620,12 @@ export class RemoteMirrorService {
   /** Whether a connected client reported this Session visible within the freshness window. */
   isSessionVisible(sessionId: string): boolean {
     const at = this.#visibleSessions.get(sessionId)
-    return at !== undefined && Date.now() - at <= VISIBLE_SESSION_TTL_MS
+    return at !== undefined && this.#clock.now() - at <= VISIBLE_SESSION_TTL_MS
   }
 
   /** Consume one mirror Session that should be revealed after promotion. */
   takeOpenSession(): { localSessionId?: string; sourceSessionId?: string } {
-    const now = Date.now()
+    const now = this.#clock.now()
     while (this.#openSessions.length > 0 && (this.#openSessions[0]?.expiresAt ?? 0) <= now) this.#openSessions.shift()
     const claim = this.#openSessions.shift()
     return claim === undefined
@@ -2544,7 +2639,7 @@ export class RemoteMirrorService {
   }
 
   #queueOpenSession(localSessionId: string, sourceSessionId: string): void {
-    const now = Date.now()
+    const now = this.#clock.now()
     this.#openSessions = this.#openSessions.filter(claim => claim.expiresAt > now)
     this.#openSessions.push({ localSessionId, sourceSessionId, expiresAt: now + 60_000 })
     if (this.#openSessions.length > 8) this.#openSessions.splice(0, this.#openSessions.length - 8)
@@ -3880,7 +3975,7 @@ export class RemoteMirrorService {
       sessionId: remoteSessionId,
       workspaceId: target.remoteWorkspaceId,
       cwd: target.remoteRoot ?? target.anchor,
-      createdAt: new Date().toISOString(),
+      createdAt: this.#clock.stamp(),
       live: true,
       eventCount: 0,
     }
@@ -3972,14 +4067,14 @@ export class RemoteMirrorService {
         anchor: pending.anchor,
         lastSeq: 0,
         localSeqAtLastSeq: 0,
-        updatedAt: new Date().toISOString(),
+        updatedAt: this.#clock.stamp(),
       }
     }
     const summary: RemoteSessionSummary = {
       sessionId: remoteSessionId,
       workspaceId: pending.remoteWorkspaceId,
       cwd: pending.remoteRoot,
-      createdAt: new Date().toISOString(),
+      createdAt: this.#clock.stamp(),
       live: true,
       eventCount: 0,
     }
@@ -4657,7 +4752,7 @@ export class RemoteMirrorService {
       remoteRoot: remote.path,
       title,
       remoteTitle: remote.title,
-      updatedAt: new Date().toISOString(),
+      updatedAt: this.#clock.stamp(),
     }
     if (this.#workspaceRemoved(this.#state.workspaces[ref]!)) return undefined
     await this.#save()
@@ -5173,7 +5268,7 @@ export class RemoteMirrorService {
    * @param notice - what happened, for the client to localize.
    */
   #queueNotice(notice: MirrorNotice): void {
-    const now = Date.now()
+    const now = this.#clock.now()
     this.#notices = this.#notices.filter(entry => entry.expiresAt > now)
     this.#notices.push({ ...notice, expiresAt: now + NOTICE_TTL_MS })
     // A burst of failures must not become a wall of toasts.
@@ -5190,7 +5285,7 @@ export class RemoteMirrorService {
    * @returns notices to show, oldest first.
    */
   takeNotices(): MirrorNotice[] {
-    const now = Date.now()
+    const now = this.#clock.now()
     const ready = this.#notices.filter(entry => entry.expiresAt > now)
     this.#notices = []
     return ready
@@ -6080,7 +6175,7 @@ export class RemoteMirrorService {
           ...parentLocalId === undefined ? {} : { parentSessionId: parentLocalId },
           lastSeq: (seedEndSeq ?? snapshot.cursor - 1) + 1,
           localSeqAtLastSeq: session.seq,
-          updatedAt: new Date().toISOString(),
+          updatedAt: this.#clock.stamp(),
         }
       : {
           ...existing,
@@ -6089,7 +6184,7 @@ export class RemoteMirrorService {
           ...parentLocalId === undefined ? {} : { parentSessionId: parentLocalId },
           lastSeq: (seedEndSeq ?? snapshot.cursor - 1) + 1,
           localSeqAtLastSeq: session.seq,
-          updatedAt: new Date().toISOString(),
+          updatedAt: this.#clock.stamp(),
         }
     this.#state.sessions[ref] = record
     if (this.#anchorRemoved(host.id, anchor) || this.#disposed) {
@@ -6362,6 +6457,8 @@ export class RemoteMirrorService {
       running: false,
       stopped: false,
       lastError: null,
+      pollFailures: 0,
+      notFoundStreak: 0,
       pendingUsers: [],
       waiters: [],
       rejectedSelections: new Set(),
@@ -6478,7 +6575,10 @@ export class RemoteMirrorService {
     // the last one, so an orphan outlives the mirror and keeps the process alive
     // for a whole poll interval after the work is done.
     if (runtime.timer !== undefined) clearTimeout(runtime.timer)
-    runtime.timer = setTimeout(() => { void this.#poll(runtime) }, Math.max(500, this.#config.mirrorPollMs))
+    runtime.timer = setTimeout(
+      () => { void this.#poll(runtime) },
+      pollDelayMs(runtime.pollFailures, this.#config.mirrorPollMs),
+    )
   }
 
   /**
@@ -6528,7 +6628,12 @@ export class RemoteMirrorService {
         return
       }
       await this.#replaySnapshot(runtime, snapshot)
-      runtime.record.updatedAt = new Date().toISOString()
+      // The remote answered: the ladder, the streak and the reported failure are
+      // over until something fails again.
+      runtime.pollFailures = 0
+      runtime.notFoundStreak = 0
+      runtime.lastError = null
+      runtime.record.updatedAt = this.#clock.stamp()
       if (!snapshot.live && runtime.record.lastSeq >= snapshot.cursor) {
         if (runtime.running) this.#closeAbandonedTurn(runtime)
         // Backstop: a cold remote that is fully caught up cannot be running,
@@ -6553,12 +6658,35 @@ export class RemoteMirrorService {
         this.#startAssistantStream(runtime)
       }
     } catch (error) {
-      runtime.lastError = error instanceof Error ? error.message : String(error)
-      this.#ctx.logger.warn(
-        'dsh-waypoint: mirror poll %s failed: %s',
-        runtime.record.remoteSessionId,
-        runtime.lastError,
-      )
+      if (this.#disposed) return
+      const message = error instanceof Error ? error.message : String(error)
+      // One report per distinct failure: `runtime.lastError` is the previous
+      // round's message, so a repeat is a log line nobody needs at warn level.
+      if (runtime.lastError === message) {
+        this.#ctx.logger.debug('dsh-waypoint: mirror poll %s still failing: %s', runtime.record.remoteSessionId, message)
+      } else {
+        this.#ctx.logger.warn('dsh-waypoint: mirror poll %s failed: %s', runtime.record.remoteSessionId, message)
+      }
+      runtime.lastError = message
+      runtime.pollFailures += 1
+      // Only "the Session is gone" ends the follow. Authentication and protocol
+      // failures are repaired on the host (a reinstall, a new token) and the
+      // mirror must pick itself back up when they are, so they back off instead
+      // of stopping for good.
+      const code = remoteFailureCode(error)
+      runtime.notFoundStreak = code === 'session/not-found' ? runtime.notFoundStreak + 1 : 0
+      if (runtime.notFoundStreak >= NOT_FOUND_STOP_STREAK) {
+        runtime.stopped = true
+        runtime.stream?.abort()
+        runtime.assistant?.abort()
+        this.#ctx.logger.warn(
+          'dsh-waypoint: remote Session %s is gone from its host; mirror stopped following it',
+          runtime.record.remoteSessionId,
+        )
+        return
+      }
+      this.#schedule(runtime)
+      return
     }
     this.#schedule(runtime)
   }
@@ -6902,7 +7030,7 @@ export class RemoteMirrorService {
         this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
         runtime.record.lastSeq = event.seq + 1
         this.#markPlaced(runtime.record, runtime.session)
-        runtime.record.updatedAt = new Date().toISOString()
+        runtime.record.updatedAt = this.#clock.stamp()
         await this.#save()
       }
     } catch (error) {
