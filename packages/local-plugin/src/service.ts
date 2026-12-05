@@ -1719,6 +1719,9 @@ export class RemoteHostsService {
 
     const target = parseSshTarget(record.sshTarget)
     const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
+    // A dispose can land in any of these awaits. Each one is a checkpoint:
+    // nothing below may write into tables that dispose has already cleared.
+    this.#assertAlive()
     this.#setRuntime(id, {
       ...this.#runtimeFor(id),
       modelProxy: proxy !== undefined,
@@ -1729,6 +1732,9 @@ export class RemoteHostsService {
       : { remotePort: this.config.credentialProxyRemotePort, localPort: proxy.port }
 
     const { remotePort, token } = await this.#resolveAgentEndpoint(id, record, target, { proxy, proxyToken, direct })
+    // Provisioning can run for minutes, which is the longest window a dispose
+    // has to land in.
+    this.#assertAlive()
     this.#setRuntime(id, {
       ...this.#runtimeFor(id),
       phase: 'connecting',
@@ -1762,6 +1768,10 @@ export class RemoteHostsService {
       if (await this.#reconcileModelEnvironment(id, target, health, proxy, proxyToken, direct, tunnel) === 'restarted') {
         return this.#doConnect(id)
       }
+      // The child is running and the agent answered: from here the resources are
+      // real, so a dispose that happened while they were being built must close
+      // them here rather than leave an orphan ssh holding a local port.
+      this.#assertAlive()
       this.#tunnels.set(id, tunnel)
       this.#clients.set(id, client)
       this.#setConnected(id, health)
@@ -1776,6 +1786,11 @@ export class RemoteHostsService {
       return this.view(id)
     } catch (error) {
       await tunnel?.stop()
+      // Disposal already cleared every table: marking an error would recreate a
+      // runtime row nobody reads, and a reconnect is refused anyway.
+      if (this.#disposed) {
+        throw new LocalError('internal', 'remote host service is disposed', { cause: error })
+      }
       const failure = stage === 'health'
         ? this.#markError(id, new LocalError(
           'host/connect-failed',
