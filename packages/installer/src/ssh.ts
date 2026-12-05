@@ -144,8 +144,24 @@ export interface RemoteResult {
   readonly code: number
 }
 
-/** Build the common ssh argv. */
-export function sshArgs(target: ParsedTarget, options: SshOptions): string[] {
+/**
+ * Build the common ssh argv.
+ *
+ * This is the one copy of the option list. The plugin's tunnel, port forwards and
+ * discovery start from it through `baseSshArgs`, and it has to live on this side:
+ * the plugin may depend on the installer, never the reverse, so the other
+ * direction would be a package-level cycle.
+ *
+ * The timeout stays a caller parameter rather than a constant here, because
+ * rounding it to whole seconds is a policy each caller sets for its own command.
+ *
+ * @param target - the validated destination whose port goes on the argv.
+ * @param options - connect timeout and host-key policy.
+ */
+export function sshBaseArgs(
+  target: ParsedTarget,
+  options: { readonly timeoutMs: number; readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new' },
+): string[] {
   return [
     '-o', 'BatchMode=yes',
     '-o', `ConnectTimeout=${Math.max(1, Math.ceil(options.timeoutMs / 1_000))}`,
@@ -154,6 +170,11 @@ export function sshArgs(target: ParsedTarget, options: SshOptions): string[] {
     '-o', 'ServerAliveCountMax=3',
     ...target.port === null ? [] : ['-p', String(target.port)],
   ]
+}
+
+/** Build the ssh argv for a command that carries the installer's own options. */
+export function sshArgs(target: ParsedTarget, options: SshOptions): string[] {
+  return sshBaseArgs(target, options)
 }
 
 /** Build the common scp argv. */

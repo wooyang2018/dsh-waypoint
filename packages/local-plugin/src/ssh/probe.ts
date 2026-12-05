@@ -9,6 +9,7 @@
 
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { sshBaseArgs } from '@dsh-waypoint/installer'
 import {
   isAgentDiscoveryState,
   isAgentLive,
@@ -56,19 +57,18 @@ export function discoveryCommand(remoteStateFile: string): string {
   return `cat -- ${shellQuote(path)} 2>/dev/null || true`
 }
 
-/** SSH argv shared by discovery and tunnel startup. */
+/**
+ * SSH argv shared by discovery and tunnel startup.
+ *
+ * Forwarded from `@dsh-waypoint/installer` rather than repeated here: the two
+ * copies were identical, and the one that drifted would have been the one whose
+ * host-key or keepalive option silently stopped matching the installer's.
+ */
 export function baseSshArgs(target: ParsedSshTarget, options: {
   timeoutMs: number
   strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
 }): string[] {
-  return [
-    '-o', 'BatchMode=yes',
-    '-o', `ConnectTimeout=${Math.max(1, Math.ceil(options.timeoutMs / 1_000))}`,
-    '-o', `StrictHostKeyChecking=${options.strictHostKeyChecking}`,
-    '-o', 'ServerAliveInterval=15',
-    '-o', 'ServerAliveCountMax=3',
-    ...target.port === null ? [] : ['-p', String(target.port)],
-  ]
+  return sshBaseArgs(target, options)
 }
 
 /** Discover one host's running agent. */
