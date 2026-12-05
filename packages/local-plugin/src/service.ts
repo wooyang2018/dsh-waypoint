@@ -69,6 +69,7 @@ import { readLocalModelConfig } from './model/collect.ts'
 import { defaultSelectionFor, mirroredRouteIds, projectProviders, renderModelOverlay, type MirroredProvider } from './model/providers.ts'
 import { LocalError, asLocalError } from './errors.ts'
 import { hostIdFor } from './hosts/id.ts'
+import { singleFlight } from './mirror/inflight.ts'
 import { HostStore } from './hosts/store.ts'
 import {
   idleRuntime,
@@ -103,6 +104,25 @@ import { dshUpdateFor, resolveLocalDshVersion } from './version.ts'
 
 function fingerprintKey(value: string): string {
   return createHash('sha256').update(value).digest('hex')
+}
+
+/** What one port-forward child reports when it ends on its own. */
+interface ForwardExitInfo {
+  readonly code: number | null
+  readonly signal: NodeJS.Signals | null
+  readonly stderr: string
+}
+
+/**
+ * One line naming why a forward child ended, for the row the panel shows.
+ *
+ * Shared by the exit callback and the "exited before it was registered" path so
+ * the two cannot describe the same failure differently.
+ */
+function describeForwardExit(info: ForwardExitInfo): string {
+  const detail = info.stderr.trim()
+  if (detail === '') return 'port forward process exited'
+  return detail.split('\n')[0] ?? 'port forward process exited'
 }
 
 /**
@@ -231,6 +251,16 @@ export interface RemoteHostsServiceOptions {
    * over SSH and differ in which script they run.
    */
   readonly provisioner?: RemoteProvisioner
+  /**
+   * Start one agent tunnel; defaults to {@link Tunnel.start}.
+   *
+   * The lifecycle is the subject of several tests — a dispose that lands in the
+   * middle of a connect — and spawning `ssh` to observe it would make the test
+   * depend on a reachable host instead of on the ordering.
+   */
+  readonly startTunnel?: typeof Tunnel.start
+  /** Start one port forward; defaults to {@link PortForwardTunnel.start}. */
+  readonly startForward?: typeof PortForwardTunnel.start
 }
 
 /**
@@ -250,6 +280,8 @@ export class RemoteHostsService {
   readonly #store: HostStore
   readonly #preferences: PreferencesStore
   readonly #provisioner: RemoteProvisioner
+  readonly #startTunnel: typeof Tunnel.start
+  readonly #startForward: typeof PortForwardTunnel.start
   readonly #resolveModelKey: (() => Promise<string | undefined>) | undefined
   readonly #localDshVersion: string | undefined
   #proxy: ModelCredentialProxy | undefined
@@ -285,6 +317,15 @@ export class RemoteHostsService {
    * makes that restart a visible failure rather than a rare one.
    */
   readonly #forwards = new Map<string, Map<number, PortForwardTunnel>>()
+  /**
+   * Publishes in flight, keyed by host and port.
+   *
+   * Two clicks on the same loopback link are one intent. Letting both run
+   * started two ssh children and kept only the second: the first lost its last
+   * reference, kept the local port bound, and its later exit deleted the entry
+   * of the child that was still listening.
+   */
+  readonly #publishInFlight = new Map<string, Promise<PortForwardRuntime>>()
   readonly #clients = new Map<string, RemoteAgentClient>()
   readonly #connectPromises = new Map<string, Promise<HostView>>()
   readonly #healthTimers = new Map<string, NodeJS.Timeout>()
@@ -318,6 +359,8 @@ export class RemoteHostsService {
     this.#preferences = new PreferencesStore(`${config.stateDir}/preferences.json`)
     this.#localDshVersion = options.localDshVersion ?? resolveLocalDshVersion()
     this.#provisioner = options.provisioner ?? new RemoteProvisioner(config, this.#localDshVersion, ctx.logger)
+    this.#startTunnel = options.startTunnel ?? Tunnel.start
+    this.#startForward = options.startForward ?? PortForwardTunnel.start
     this.#resolveModelKey = options.resolveModelKey
   }
 
@@ -1401,6 +1444,12 @@ export class RemoteHostsService {
     const existing = this.#runtimeFor(id).forwards.find(forward => forward.remotePort === remotePort)
     if (existing?.phase === 'listening' && children?.has(remotePort) === true) return existing
 
+    return singleFlight(this.#publishInFlight, `${id}\u0000${String(remotePort)}`, () => this.#publishPortOnce(id, remotePort))
+  }
+
+  /** The body of one publication, run once per (host, port) while it is unsettled. */
+  async #publishPortOnce(id: string, remotePort: number): Promise<PortForwardRuntime> {
+    const children = this.#forwards.get(id)
     const live = children?.size ?? 0
     if (!children?.has(remotePort) && live >= MAX_FORWARDS) {
       throw new LocalError('port/invalid', `at most ${String(MAX_FORWARDS)} ports can be published per host`, {
@@ -1427,14 +1476,29 @@ export class RemoteHostsService {
 
     const record = this.#requireRecord(id)
     try {
-      const tunnel = await PortForwardTunnel.start({
+      // `start` registers its exit callback before it resolves, so an exit in that
+      // window has no table entry to delete yet; it is recorded here and the
+      // registration below writes the row instead.
+      const launched: { tunnel?: PortForwardTunnel; exited?: ForwardExitInfo } = {}
+      const tunnel = await this.#startForward({
         sshBinary: this.config.sshBinary,
         target: parseSshTarget(record.sshTarget),
         forwards: [{ localPort, remotePort }],
         connectTimeoutMs: this.config.connectTimeoutMs,
         strictHostKeyChecking: this.config.strictHostKeyChecking,
-        onExit: info => this.#onForwardExit(id, remotePort, info),
+        onExit: info => {
+          if (launched.tunnel === undefined) {
+            launched.exited = info
+            return
+          }
+          this.#onForwardExit(id, remotePort, launched.tunnel, info)
+        },
       })
+      launched.tunnel = tunnel
+      if (launched.exited !== undefined) {
+        this.#setForwardRow(id, idleForward(remotePort, describeForwardExit(launched.exited)))
+        return this.#forwardRow(id, remotePort)
+      }
       const bound = tunnel.localPorts[0] ?? localPort
       const map = this.#forwards.get(id) ?? new Map<number, PortForwardTunnel>()
       map.set(remotePort, tunnel)
@@ -1498,11 +1562,23 @@ export class RemoteHostsService {
   #onForwardExit(
     id: string,
     remotePort: number,
-    info: { code: number | null; signal: NodeJS.Signals | null; stderr: string },
+    owner: PortForwardTunnel,
+    info: ForwardExitInfo,
   ): void {
     const map = this.#forwards.get(id)
-    map?.delete(remotePort)
-    if (map !== undefined && map.size === 0) this.#forwards.delete(id)
+    if (map === undefined || map.get(remotePort) !== owner) {
+      // Not the child this port currently publishes: a concurrent publish replaced
+      // it, or it was superseded. Deleting the entry and rewriting the row would
+      // erase the state of the child that is still listening.
+      this.ctx.logger.debug(
+        'dsh-waypoint: ignored exit of a superseded port forward for %s (port %s)',
+        id,
+        String(remotePort),
+      )
+      return
+    }
+    map.delete(remotePort)
+    if (map.size === 0) this.#forwards.delete(id)
     if (this.#disposed) return
     const detail = info.stderr.trim()
     this.ctx.logger.warn(
@@ -1513,8 +1589,7 @@ export class RemoteHostsService {
       String(info.signal),
       detail === '' ? '' : `: ${detail.split('\n')[0]}`,
     )
-    const reason = detail === '' ? 'port forward process exited' : detail.split('\n')[0] ?? 'port forward process exited'
-    this.#setForwardRow(id, idleForward(remotePort, reason))
+    this.#setForwardRow(id, idleForward(remotePort, describeForwardExit(info)))
   }
 
   /**
@@ -1664,7 +1739,7 @@ export class RemoteHostsService {
     let tunnel: Tunnel | undefined
     let stage: 'tunnel' | 'health' = 'tunnel'
     try {
-      tunnel = await Tunnel.start({
+      tunnel = await this.#startTunnel({
         sshBinary: this.config.sshBinary,
         target,
         remotePort,

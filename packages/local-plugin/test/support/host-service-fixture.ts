@@ -1,0 +1,165 @@
+/**
+ * A host service whose tunnel and port-forward children are injected.
+ *
+ * The lifecycle cases here are about ordering — a dispose landing in the middle
+ * of a connect, two clicks publishing one port — and spawning `ssh` to observe
+ * that ordering would turn each case into a question about the host instead.
+ * The agent is a real HTTP server answering `health`, so the connect path under
+ * test is the shipped one from `Tunnel.start`'s return value onwards.
+ *
+ * Not a test case: `test/support/` holds fixtures only.
+ */
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { PROTOCOL_VERSION } from '@dsh-waypoint/protocol'
+import { resolveConfig } from '../../src/config.ts'
+import { RemoteHostsService } from '../../src/service.ts'
+import type { PortForwardOptions, PortForwardTunnel } from '../../src/ssh/forward.ts'
+import type { Tunnel, TunnelOptions } from '../../src/ssh/tunnel.ts'
+
+/** The smallest health document `isHostInfoValue` accepts. */
+export function healthDocument(): Record<string, unknown> {
+  return {
+    hostId: 'host-test',
+    hostname: 'example-host',
+    platform: 'linux',
+    arch: 'x64',
+    dshVersion: '0.2.2-rc.5',
+    agentVersion: '1.3.0',
+    home: '/home/alice',
+    loginShell: '/bin/bash',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    protocolVersion: PROTOCOL_VERSION,
+    capabilities: ['health'],
+    workspaceCount: 0,
+  }
+}
+
+/** A stand-in agent answering `GET <prefix>/health`. */
+export async function fakeAgent(): Promise<{ url: string; close(): Promise<void> }> {
+  const server = createServer((request, response) => {
+    if (request.url === '/dsh-waypoint-agent/api/v1/health') {
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ ok: true, protocolVersion: PROTOCOL_VERSION, data: healthDocument() }))
+      return
+    }
+    response.statusCode = 404
+    response.setHeader('content-type', 'application/json')
+    response.end(JSON.stringify({ ok: false, error: { code: 'route/not-found', message: 'no such route' } }))
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as AddressInfo).port
+  return {
+    url: `http://127.0.0.1:${String(port)}`,
+    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+  }
+}
+
+/** One agent tunnel the service started. */
+export interface RecordedTunnel {
+  readonly child: Tunnel
+  /** How many times the service asked this child to stop. */
+  readonly stopCount: () => number
+}
+
+/** One port-forward child the service started. */
+export interface RecordedForward {
+  readonly options: PortForwardOptions
+  readonly child: PortForwardTunnel
+  /** How many times the service asked this child to stop. */
+  readonly stopCount: () => number
+}
+
+export interface HostServiceFixture {
+  readonly service: RemoteHostsService
+  readonly hostId: string
+  readonly agentUrl: string
+  /** Port-forward children the service started, in order. */
+  readonly forwards: RecordedForward[]
+  /** Agent tunnels the service started, in order. */
+  readonly tunnels: RecordedTunnel[]
+  /** Dispose the service, stop the agent and remove the fixture's directory. */
+  close(): Promise<void>
+}
+
+/**
+ * Register one host over an isolated state directory.
+ *
+ * The host is not connected: a case that needs a connection calls `connect`, so
+ * it can decide what lands in the middle of it.
+ */
+export async function hostServiceFixture(overrides: {
+  readonly startTunnel?: (options: TunnelOptions) => Promise<Tunnel>
+  readonly startForward?: (options: PortForwardOptions) => Promise<PortForwardTunnel>
+} = {}): Promise<HostServiceFixture> {
+  const home = await mkdtemp(join(tmpdir(), 'dshwp-host-service-'))
+  const config = resolveConfig({
+    stateDir: join(home, 'waypoint'),
+    sshConfigPath: join(home, 'ssh-config'),
+    // Discovery is meant to fail: the fixture host is unreachable, and the
+    // endpoint comes from the record's own port and token.
+    sshBinary: 'dshwp-no-such-ssh',
+    autoProvision: false,
+    probeTimeoutMs: 1_000,
+    connectTimeoutMs: 1_000,
+  }, { DSH_HOME: home })
+  const agent = await fakeAgent()
+  const tunnels: RecordedTunnel[] = []
+  const forwards: RecordedForward[] = []
+  const startTunnel = overrides.startTunnel ?? (async () => {
+    let stops = 0
+    const tunnel = {
+      localUrl: agent.url,
+      localPort: 51_000,
+      pid: 4_242,
+      stderr: '',
+      stop: async () => { stops += 1 },
+    }
+    const recorded: RecordedTunnel = { child: tunnel as unknown as Tunnel, stopCount: () => stops }
+    tunnels.push(recorded)
+    return recorded.child
+  })
+  const startForward = overrides.startForward ?? (async (options: PortForwardOptions) => {
+    let stops = 0
+    const child = {
+      localPorts: options.forwards.map(forward => forward.localPort),
+      pid: 4_243,
+      stderr: '',
+      stop: async () => { stops += 1 },
+    } as unknown as PortForwardTunnel
+    forwards.push({ options, child, stopCount: () => stops })
+    return child
+  })
+  const service = new RemoteHostsService({
+    get: () => undefined,
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+  } as never, config, {
+    localDshVersion: '0.2.2-rc.5',
+    resolveModelKey: async () => undefined,
+    startTunnel,
+    startForward,
+  })
+  await service.start()
+  const host = await service.add({
+    sshTarget: 'user@127.0.0.1:1',
+    autoConnect: false,
+    token: 'test-token-0123456789',
+    remoteAgentPort: 40_001,
+  })
+  return {
+    service,
+    hostId: host.id,
+    agentUrl: agent.url,
+    forwards,
+    tunnels,
+    async close() {
+      await service.dispose()
+      await agent.close()
+      await rm(home, { recursive: true, force: true })
+    },
+  }
+}
