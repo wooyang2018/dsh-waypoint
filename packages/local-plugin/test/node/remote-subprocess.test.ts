@@ -54,7 +54,7 @@ function fakeMirrors() {
   }
 }
 
-function fakeHosts(result: { stdout?: string; stderr?: string; exitCode?: number | null; truncated?: boolean } = {}) {
+function fakeHosts(result: { stdout?: string; stderr?: string; exitCode?: number | null; truncated?: boolean; timedOut?: boolean } = {}) {
   const calls: Array<{ cwd: string; args: readonly string[]; env?: Record<string, string> }> = []
   const hosts = {
     calls,
@@ -68,6 +68,9 @@ function fakeHosts(result: { stdout?: string; stderr?: string; exitCode?: number
             stderr: result.stderr ?? '',
             exitCode: result.exitCode === undefined ? 0 : result.exitCode,
             truncated: result.truncated ?? false,
+            // An agent that predates the field sends no `timedOut` at all, so
+            // `undefined` here is the old-agent shape after validation.
+            ...result.timedOut === undefined ? {} : { timedOut: result.timedOut },
           })
         },
       }
@@ -256,6 +259,39 @@ describe('remote subprocess routing', () => {
     assert.equal(first.nextOffset, 9, 'the offset is whole-stream bytes')
     const resumed = handle.collected.stdout!.readFrom(3)
     assert.equal(resumed.text, '文abc', 'a byte offset lands on a character boundary here')
+    restore()
+  })
+
+  it('names a timeout in the collected stderr instead of a silent kill', async () => {
+    // `SubprocessOutcome` has no place to say "timed out": a killed child is
+    // `{ exitCode: null, signal: 'SIGKILL' }` whether the remote agent timed it
+    // out, the caller terminated it, or the process was signalled for its own
+    // reasons. The wire carries the reason, and stderr is where a reader looks.
+    const service = fakeSubprocess()
+    const hosts = fakeHosts({ stdout: '', exitCode: null, timedOut: true })
+    const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
+    const restore = installRemoteSubprocess(ctx, fakeMirrors() as any, hosts as any)
+
+    const handle = service.spawn(spec(MIRROR_ANCHOR, ['git', 'status']))
+    const outcome = await handle.done
+    assert.deepEqual(outcome, { exitCode: null, signal: 'SIGKILL' })
+    const read = handle.collected.stderr!.readFrom(0)
+    assert.match(read.text, /timed out/u, 'the panel must be able to say why the output is empty')
+    restore()
+  })
+
+  it('keeps an older agent\'s bare exit working, without inventing a timeout', async () => {
+    // `timedOut` is optional on the wire. An agent one release behind does not
+    // send it, and the local side must behave exactly as it did before the field
+    // existed: the outcome is unchanged and stderr stays empty.
+    const service = fakeSubprocess()
+    const hosts = fakeHosts({ stdout: 'partial\n', exitCode: null })
+    const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
+    const restore = installRemoteSubprocess(ctx, fakeMirrors() as any, hosts as any)
+
+    const handle = service.spawn(spec(MIRROR_ANCHOR, ['git', 'status']))
+    assert.deepEqual(await handle.done, { exitCode: null, signal: 'SIGKILL' })
+    assert.equal(handle.collected.stderr!.readFrom(0).text, '')
     restore()
   })
 

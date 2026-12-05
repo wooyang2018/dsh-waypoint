@@ -55,5 +55,15 @@ export interface RemoteGitResult {
   readonly exitCode: number | null
   /** True when either stream exceeded its cap and lost bytes. */
   readonly truncated: boolean
+  /**
+   * Present and `true` only when the agent's own deadline killed the child.
+   *
+   * Optional on purpose: `exitCode: null` already means "ended without a code",
+   * and a caller cannot tell a deadline kill from a cancelled request without
+   * this bit. An agent that predates it omits the field, an older client ignores
+   * it, and both then read the result exactly as they did before — the field is
+   * a strictly additive diagnosis, never a required one.
+   */
+  readonly timedOut?: true
 }
 

@@ -56,6 +56,9 @@ const GIT_BASENAMES: ReadonlySet<string> = new Set(['git', 'git.exe'])
 /** Largest stream the agent will return; also the handle's default cap. */
 const MAX_STREAM_BYTES = 8 * 1024 * 1024
 
+/** What a deadline kill reads as, once the wire said `timedOut`. */
+const TIMEOUT_DIAGNOSTIC = 'dsh-waypoint: the remote git command timed out and was killed on the host'
+
 /**
  * Cap on remote paths remembered as "already warned about".
  *
@@ -324,7 +327,16 @@ function collectedOf(
   void payload.then(
     (result) => {
       state.stdout = Buffer.from(result.stdout, 'utf8')
-      state.stderr = Buffer.from(result.stderr, 'utf8')
+      state.stderr = Buffer.from(
+        // `SubprocessOutcome` has no field for a cause, so a deadline kill says
+        // so where a reader of the collected streams will see it. An agent that
+        // predates `timedOut` never sets it, and nothing is added.
+        result.timedOut === true
+          ? `${result.stderr}${result.stderr === '' || result.stderr.endsWith('\n') ? '' : '\n'}`
+            + `${TIMEOUT_DIAGNOSTIC}\n`
+          : result.stderr,
+        'utf8',
+      )
       state.truncated = result.truncated
     },
     () => {

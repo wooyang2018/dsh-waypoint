@@ -745,13 +745,19 @@ export function isRemoteJobFollowFrame(value: unknown): value is RemoteJobFollow
     && (value.lossy === undefined || value.lossy === true)
 }
 
-/** Whether a value carries the fields {@link RemoteGitResult} promises. */
+/**
+ * Whether a value carries the fields {@link RemoteGitResult} promises.
+ *
+ * `timedOut` is optional in both directions: at most `true` when present, and
+ * absent is the answer an agent that predates it gives.
+ */
 export function isRemoteGitResult(value: unknown): value is RemoteGitResult {
   if (!isRecord(value)) return false
   return typeof value.stdout === 'string'
     && typeof value.stderr === 'string'
     && (value.exitCode === null || typeof value.exitCode === 'number')
     && typeof value.truncated === 'boolean'
+    && (value.timedOut === undefined || value.timedOut === true)
 }
 
 /**

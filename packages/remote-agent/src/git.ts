@@ -304,7 +304,8 @@ function childEnv(input: Readonly<Record<string, string>> | undefined): Record<s
  * @param policy - executable and limits.
  * @param request - directory, argv, environment overlay, and optional bound.
  * @param signal - cancels the command.
- * @returns collected output, exit code, and the truncation flag.
+ * @returns collected output, exit code, the truncation flag, and `timedOut`
+ *   when this bridge killed the child at its deadline.
  * @throws `git/rejected` for an argv outside the allowlist, `git/unavailable` when Git cannot start.
  */
 export async function runGit(
@@ -337,6 +338,10 @@ export async function runGit(
     let stderrBytes = 0
     let truncated = false
     let settled = false
+    // Set by the deadline below and by nothing else. A caller's abort kills the
+    // child too, and that is a different fact: the request was withdrawn, not
+    // too slow, and only this flag keeps the two apart downstream.
+    let timedOut = false
     let timer: NodeJS.Timeout | undefined
 
     const finish = (result: RemoteGitResult): void => {
@@ -372,7 +377,7 @@ export async function runGit(
       if (chunk.length > room) truncated = true
     })
 
-    timer = setTimeout(() => { child.kill('SIGKILL') }, timeoutMs)
+    timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, timeoutMs)
     signal?.addEventListener('abort', onAbort, { once: true })
 
     child.on('error', (error) => {
@@ -388,6 +393,9 @@ export async function runGit(
         stderr: Buffer.concat(stderr).toString('utf8'),
         exitCode: code,
         truncated,
+        // Additive and optional on the wire: an older client ignores an unknown
+        // field, and this agent omits it when the child ended on its own.
+        ...timedOut ? { timedOut: true as const } : {},
       })
     })
   })

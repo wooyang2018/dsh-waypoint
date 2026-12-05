@@ -553,7 +553,11 @@ it cannot be a privilege boundary.
   Treat this paragraph as a claim to re-check whenever a panel reports a git failure on a mirrored
   workspace — the error names the argument, and the caller is whichever panel is installed.
 - One invocation is bounded twice: `timeoutMs` is clamped to 30 000 ms (default 10 000), and collected
-  output to 8 MiB with the result's `truncated` flag set. A timeout kills the child.
+  output to 8 MiB with the result's `truncated` flag set. A timeout kills the child and sets the
+  result's optional `timedOut: true`, which is the only way a caller can tell a deadline kill from a
+  cancelled request — both arrive as `exitCode: null`. The field is additive: an agent that predates
+  it omits it, and the local adapter then adds nothing to stderr and settles the handle exactly as
+  before.
 - `env` drops only entries that describe the *client's* machine (`PATH`, `HOME`, `TMPDIR`,
   `USERPROFILE`, …), for a functional reason: a Windows path is meaningless to a Linux shell and
   would stop Git finding its own helpers. Everything else survives, including the `GIT_CONFIG_KEY_n`

@@ -127,6 +127,28 @@ describe('remote git bridge', () => {
     assert.ok(result.stderr.length > 0)
   })
 
+  it('says a timeout was a timeout instead of reporting a bare exit', async () => {
+    // The kill used to be indistinguishable from an ordinary signal exit: no
+    // exit code, empty stderr, `truncated: false`. The caller mapped that to
+    // `{ exitCode: null, signal: 'SIGKILL' }`, the same shape as a cancelled
+    // request, so nothing downstream could tell "this took too long" from "the
+    // user stopped it".
+    const result = await runGit({ gitCommand: 'git' }, { cwd: CWD, args: ['status'], timeoutMs: 1 })
+    assert.equal(result.exitCode, null)
+    assert.equal(result.timedOut, true)
+  })
+
+  it('leaves an ordinary signal exit unflagged', async () => {
+    // The field is optional and only ever present when this bridge killed the
+    // child itself; a command Git terminated for its own reasons must not carry
+    // it, or every aborted subprocess would read as a timeout.
+    const result = await runGit({ gitCommand: 'git' }, {
+      cwd: CWD,
+      args: ['rev-parse', '--verify', 'refs/heads/definitely-not-a-branch'],
+    })
+    assert.equal(result.timedOut, undefined)
+  })
+
   it('reports git/unavailable for a missing executable', async () => {
     await assert.rejects(
       () => runGit({ gitCommand: 'definitely-not-git-xyz' }, { cwd: CWD, args: ['status'] }),
