@@ -1,0 +1,167 @@
+/**
+ * The approval bridge: one remote approval in, one local card, one answer out.
+ *
+ * It lived inside the mirror's state machine, where the only thing it actually
+ * used from it was three derived questions — is this remote Session mounted, is
+ * it a mirror at all, and was its workspace removed locally. Those arrive here as
+ * closures, so this module owns the streams, the replay dedup and the queue that
+ * waits for a mount, and nothing else.
+ *
+ * @module dsh-waypoint/mirror/approval-bridge
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { scopeTarget } from '@deepseek-ai/dsh-scope'
+import type { ApprovalOutcome, RemoteApprovalRequest } from '@dsh-waypoint/protocol'
+import { key } from './events.ts'
+import type { MirrorRecord, MirrorRuntime } from './types.ts'
+import type { HostView } from '../hosts/types.ts'
+import type { RemoteHostsService } from '../service.ts'
+
+/** What the bridge reads from the mirror, as closures because it holds no state. */
+export interface ApprovalBridgeDeps {
+  readonly ctx: Context
+  readonly hosts: RemoteHostsService
+  /** The mounted runtime of one remote Session, if it has one. */
+  readonly runtimeFor: (hostId: string, remoteSessionId: string) => MirrorRuntime | undefined
+  /** The persisted mirror record of one remote Session, if it has one. */
+  readonly recordFor: (hostId: string, remoteSessionId: string) => MirrorRecord | undefined
+  /** Whether this host has a locally removed workspace under this anchor. */
+  readonly workspaceRemovedForAnchor: (hostId: string, anchor: string) => boolean
+  readonly isSessionVisible: (localSessionId: string) => boolean
+}
+
+/** Bridge remote approvals to the local approval UI. */
+export class ApprovalBridge {
+  readonly #ctx: Context
+  readonly #hosts: RemoteHostsService
+  readonly #runtimeFor: ApprovalBridgeDeps['runtimeFor']
+  readonly #recordFor: ApprovalBridgeDeps['recordFor']
+  readonly #workspaceRemovedForAnchor: ApprovalBridgeDeps['workspaceRemovedForAnchor']
+  readonly #isSessionVisible: ApprovalBridgeDeps['isSessionVisible']
+  #pendingApprovals = new Map<string, RemoteApprovalRequest[]>()
+  #approvingApprovals = new Set<string>()
+  #approvalStreams = new Map<string, AbortController>()
+
+  constructor(deps: ApprovalBridgeDeps) {
+    this.#ctx = deps.ctx
+    this.#hosts = deps.hosts
+    this.#runtimeFor = deps.runtimeFor
+    this.#recordFor = deps.recordFor
+    this.#workspaceRemovedForAnchor = deps.workspaceRemovedForAnchor
+    this.#isSessionVisible = deps.isSessionVisible
+  }
+
+  /** Stop every host's approval stream, so `dispose` leaves nothing running. */
+  dispose(): void {
+    for (const controller of this.#approvalStreams.values()) controller.abort()
+    this.#approvalStreams.clear()
+  }
+
+  ensureStream(host: HostView): void {
+    if (this.#approvalStreams.has(host.id)) return
+    const controller = new AbortController()
+    this.#approvalStreams.set(host.id, controller)
+    void (async () => {
+      try {
+        for await (const frame of this.#hosts.followApprovals(host.id, controller.signal)) {
+          if (frame.type === 'request') void this.handle(host.id, frame.request)
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          this.#ctx.logger.warn('dsh-waypoint: approval stream %s failed: %s', host.id, String(error))
+        }
+      } finally {
+        this.#approvalStreams.delete(host.id)
+      }
+    })()
+  }
+
+  async handle(hostId: string, request: RemoteApprovalRequest): Promise<void> {
+    // A reconnecting approval stream replays pending requests. The same remote
+    // approval must become one local pending event, not one per replay/client.
+    const approvalKey = `${hostId}\u0000${request.sessionId}\u0000${request.id}`
+    if (this.#approvingApprovals.has(approvalKey)) return
+    this.#approvingApprovals.add(approvalKey)
+    try {
+      await this.#dispatch(hostId, request)
+    } finally {
+      this.#approvingApprovals.delete(approvalKey)
+    }
+  }
+
+  async #dispatch(hostId: string, request: RemoteApprovalRequest): Promise<void> {
+    const runtime = this.#runtimeFor(hostId, request.sessionId)
+    if (runtime === undefined) {
+      const mirror = this.#recordFor(hostId, request.sessionId)
+      // Detaching the local mirror must not reject later remote tool calls.
+      // Leave this decision to another client or the remote approval policy.
+      if (mirror !== undefined && this.#workspaceRemovedForAnchor(hostId, mirror.anchor)) return
+      // The mirror Session may not be mounted yet (the approval stream starts
+      // before the first session sync). Hold the request and dispatch it when
+      // the local runtime exists instead of denying it here.
+      this.#enqueue(hostId, request)
+      return
+    }
+    // The Session's visibility is not a gate, for the reason `#dispatchQuestion`
+    // spells out: a pending approval belongs to its Session, so it is published
+    // against that Session and the Session list reports it as `等待审批`. Holding
+    // it back until the user happened to open the Session left the remote tool
+    // call blocked with no sign anywhere. Never answer it on the user's behalf.
+    if (!this.#isSessionVisible(runtime.record.localSessionId)) {
+      this.#ctx.logger.debug(
+        'dsh-waypoint: approval %s belongs to %s, which is not on screen; publishing it anyway so the Session list reports it',
+        request.id,
+        runtime.record.localSessionId,
+      )
+    }
+    const local = new AbortController()
+    let outcome: ApprovalOutcome = 'unavailable'
+    try {
+      const waterfall = this.#ctx.waterfall as unknown as (
+        thisArg: unknown,
+        name: string,
+        request: unknown,
+        next: () => Promise<unknown>,
+      ) => Promise<unknown>
+      outcome = await waterfall(
+        scopeTarget(runtime.agent as never, runtime.agent as never),
+        'approval/request',
+        {
+          agent: runtime.agent as never,
+          toolName: request.toolName,
+          ...request.callId === undefined ? {} : { callId: request.callId as never },
+          ...request.reason === undefined ? {} : { reason: request.reason },
+          ...request.displayReason === undefined ? {} : { displayReason: request.displayReason },
+          signal: local.signal,
+        },
+        async () => 'unavailable',
+      ) as ApprovalOutcome
+    } catch (error) {
+      this.#ctx.logger.warn('dsh-waypoint: local approval bridge failed: %s', String(error))
+      outcome = 'unavailable'
+    }
+    if (runtime.stopped) return
+    await this.#hosts.answerApproval(hostId, request.id, outcome).catch(error => {
+      this.#ctx.logger.warn('dsh-waypoint: approval answer failed: %s', String(error))
+    })
+  }
+
+  /** Hold one approval until its mirror runtime exists and a client shows it. */
+  #enqueue(hostId: string, request: RemoteApprovalRequest): void {
+    const pendingKey = key(hostId, request.sessionId)
+    const queued = this.#pendingApprovals.get(pendingKey)
+    if (queued === undefined) this.#pendingApprovals.set(pendingKey, [request])
+    else if (!queued.some(item => item.id === request.id)) queued.push(request)
+  }
+
+  /** Hand queued approvals to the local UI once the mirror runtime exists. */
+  flush(record: MirrorRecord): void {
+    if (this.#runtimeFor(record.hostId, record.remoteSessionId) === undefined) return
+    const pendingKey = key(record.hostId, record.remoteSessionId)
+    const queued = this.#pendingApprovals.get(pendingKey)
+    if (queued === undefined) return
+    this.#pendingApprovals.delete(pendingKey)
+    for (const request of queued) void this.handle(record.hostId, request)
+  }
+}

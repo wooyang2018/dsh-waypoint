@@ -38,8 +38,6 @@ import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { Workspace, WorkspaceId, WorkspaceDomainState } from '@deepseek-ai/dsh-workspace'
 import type {
-  ApprovalOutcome,
-  RemoteApprovalRequest,
   RemoteQuestionAnswerItem,
   RemoteQuestionOutcome,
   RemoteQuestionRequest,
@@ -61,6 +59,7 @@ import { LocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { syncRemoteAttachment } from '../remote/attachments.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
+import { ApprovalBridge } from './approval-bridge.ts'
 import { singleFlight } from './inflight.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { abandonedTurnEnd } from './recovery.ts'
@@ -1192,8 +1191,8 @@ export class RemoteMirrorService {
    * client can see the event, its summary is already there.
    */
   #changesPrefetch: ((sessionId: string, target: RemoteChangeTarget) => Promise<void>) | undefined
-  #pendingApprovals = new Map<string, RemoteApprovalRequest[]>()
-  #approvingApprovals = new Set<string>()
+  /** Approval streams, replay dedup and the queue that waits for a mount. */
+  readonly #approvals: ApprovalBridge
   /**
    * The local Sessions a client reported showing, with the time of the report.
    *
@@ -1204,14 +1203,13 @@ export class RemoteMirrorService {
    */
   #visibleSessions = new Map<string, number>()
   #registrations = new Map<string, () => Promise<void>>()
-  #approvalStreams = new Map<string, AbortController>()
   /**
    * Questions waiting for their mirror runtime to mount, keyed by host and remote
    * Session.
    *
-   * The counterpart of {@link #pendingApprovals}: without a runtime there is no
-   * local Session to publish a card against, so the request waits for the mount
-   * (which flushes it) and for nothing else.
+   * The counterpart of the approval queue in `ApprovalBridge`: without a runtime
+   * there is no local Session to publish a card against, so the request waits for
+   * the mount (which flushes it) and for nothing else.
    */
   #pendingQuestions = new Map<string, RemoteQuestionRequest[]>()
   /** Question ids currently being dispatched, so a replayed id cannot double-dispatch. */
@@ -1321,6 +1319,20 @@ export class RemoteMirrorService {
     this.#hosts = hosts
     this.#config = config
     this.#clock = clock
+    // Every collaborator is built here, from closures over this instance: the
+    // constructor stays `(ctx, hosts, config)` for the fixtures that call it, and
+    // none of them holds the state file.
+    this.#approvals = new ApprovalBridge({
+      ctx,
+      hosts,
+      runtimeFor: (hostId, remoteSessionId) => [...this.#runtimes.values()].find(
+        item => item.record.hostId === hostId && item.record.remoteSessionId === remoteSessionId,
+      ),
+      recordFor: (hostId, remoteSessionId) => this.#state.sessions[key(hostId, remoteSessionId)],
+      workspaceRemovedForAnchor: (hostId, anchor) => Object.values(this.#state.workspaces).some(workspace =>
+        workspace.hostId === hostId && workspace.anchor === anchor && workspace.removed),
+      isSessionVisible: localSessionId => this.isSessionVisible(localSessionId),
+    })
   }
 
   /** Load mappings and begin periodic discovery. */
@@ -1446,8 +1458,7 @@ export class RemoteMirrorService {
     }
     for (const dispose of this.#registrations.values()) await dispose()
     this.#registrations.clear()
-    for (const controller of this.#approvalStreams.values()) controller.abort()
-    this.#approvalStreams.clear()
+    this.#approvals.dispose()
     for (const controller of this.#questionStreams.values()) controller.abort()
     this.#questionStreams.clear()
     this.#runtimes.clear()
@@ -2281,7 +2292,7 @@ export class RemoteMirrorService {
     this.#visibleSessions.set(sessionId, now)
     const runtime = [...this.#runtimes.values()].find(item => item.record.localSessionId === sessionId)
     if (runtime !== undefined) {
-      this.#flushPendingApprovals(runtime.record)
+      this.#approvals.flush(runtime.record)
       this.#flushPendingQuestions(runtime.record)
     }
     this.#remountOnVisible(sessionId)
@@ -4129,7 +4140,7 @@ export class RemoteMirrorService {
     for (const record of Object.values(this.#state.workspaces)) {
       if (record.hostId === host.id) this.#workspaceRemoved(record)
     }
-    this.#ensureApprovalStream(host)
+    this.#approvals.ensureStream(host)
     this.#ensureQuestionStream(host)
     await this.#reconcileTestHidden(host)
     // Read once per pass: the getter returns the durable array, so consulting
@@ -5092,98 +5103,6 @@ export class RemoteMirrorService {
     this.#registrations.delete(localSessionId)
     void registration().catch(error => {
       this.#ctx.logger.debug('dsh-waypoint: mirror detach failed: %s', String(error))
-    })
-  }
-
-  #ensureApprovalStream(host: HostView): void {
-    if (this.#approvalStreams.has(host.id)) return
-    const controller = new AbortController()
-    this.#approvalStreams.set(host.id, controller)
-    void (async () => {
-      try {
-        for await (const frame of this.#hosts.followApprovals(host.id, controller.signal)) {
-          if (frame.type === 'request') void this.#handleApproval(host.id, frame.request)
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          this.#ctx.logger.warn('dsh-waypoint: approval stream %s failed: %s', host.id, String(error))
-        }
-      } finally {
-        this.#approvalStreams.delete(host.id)
-      }
-    })()
-  }
-
-  async #handleApproval(hostId: string, request: RemoteApprovalRequest): Promise<void> {
-    // A reconnecting approval stream replays pending requests. The same remote
-    // approval must become one local pending event, not one per replay/client.
-    const approvalKey = `${hostId}\u0000${request.sessionId}\u0000${request.id}`
-    if (this.#approvingApprovals.has(approvalKey)) return
-    this.#approvingApprovals.add(approvalKey)
-    try {
-      await this.#dispatchApproval(hostId, request)
-    } finally {
-      this.#approvingApprovals.delete(approvalKey)
-    }
-  }
-
-  async #dispatchApproval(hostId: string, request: RemoteApprovalRequest): Promise<void> {
-    const runtime = [...this.#runtimes.values()].find(
-      item => item.record.hostId === hostId && item.record.remoteSessionId === request.sessionId,
-    )
-    if (runtime === undefined) {
-      const mirror = this.#state.sessions[key(hostId, request.sessionId)]
-      // Detaching the local mirror must not reject later remote tool calls.
-      // Leave this decision to another client or the remote approval policy.
-      if (mirror !== undefined && Object.values(this.#state.workspaces).some(workspace =>
-        workspace.hostId === hostId && workspace.anchor === mirror.anchor && workspace.removed)) return
-      // The mirror Session may not be mounted yet (the approval stream starts
-      // before the first session sync). Hold the request and dispatch it when
-      // the local runtime exists instead of denying it here.
-      this.#enqueueApproval(hostId, request)
-      return
-    }
-    // The Session's visibility is not a gate, for the reason `#dispatchQuestion`
-    // spells out: a pending approval belongs to its Session, so it is published
-    // against that Session and the Session list reports it as `等待审批`. Holding
-    // it back until the user happened to open the Session left the remote tool
-    // call blocked with no sign anywhere. Never answer it on the user's behalf.
-    if (!this.isSessionVisible(runtime.record.localSessionId)) {
-      this.#ctx.logger.debug(
-        'dsh-waypoint: approval %s belongs to %s, which is not on screen; publishing it anyway so the Session list reports it',
-        request.id,
-        runtime.record.localSessionId,
-      )
-    }
-    const local = new AbortController()
-    let outcome: ApprovalOutcome = 'unavailable'
-    try {
-      const waterfall = this.#ctx.waterfall as unknown as (
-        thisArg: unknown,
-        name: string,
-        request: unknown,
-        next: () => Promise<unknown>,
-      ) => Promise<unknown>
-      outcome = await waterfall(
-        scopeTarget(runtime.agent as never, runtime.agent as never),
-        'approval/request',
-        {
-          agent: runtime.agent as never,
-          toolName: request.toolName,
-          ...request.callId === undefined ? {} : { callId: request.callId as never },
-          ...request.reason === undefined ? {} : { reason: request.reason },
-          ...request.displayReason === undefined ? {} : { displayReason: request.displayReason },
-          signal: local.signal,
-        },
-        async () => 'unavailable',
-      ) as ApprovalOutcome
-    } catch (error) {
-      this.#ctx.logger.warn('dsh-waypoint: local approval bridge failed: %s', String(error))
-      outcome = 'unavailable'
-    }
-    if (runtime.stopped) return
-    await this.#hosts.answerApproval(hostId, request.id, outcome).catch(error => {
-      this.#ctx.logger.warn('dsh-waypoint: approval answer failed: %s', String(error))
     })
   }
 
@@ -6217,7 +6136,7 @@ export class RemoteMirrorService {
     if (migrateFrom !== undefined) migrateMirrorInbox(migrateFrom, agent.inbox)
     this.#runtimes.set(record.localSessionId, runtime)
     this.#registrations.set(record.localSessionId, async () => { detach(); await agent.scope.dispose() })
-    this.#flushPendingApprovals(record)
+    this.#approvals.flush(record)
     this.#flushPendingQuestions(record)
     // A draft's queue is migrated just above and is already in step with the
     // turn that is about to start, so only a mount of an existing mirror reads
@@ -6240,24 +6159,6 @@ export class RemoteMirrorService {
       this.#startStream(runtime)
       this.#startAssistantStream(runtime)
     }
-  }
-
-  /** Hold one approval until its mirror runtime exists and a client shows it. */
-  #enqueueApproval(hostId: string, request: RemoteApprovalRequest): void {
-    const pendingKey = key(hostId, request.sessionId)
-    const queued = this.#pendingApprovals.get(pendingKey)
-    if (queued === undefined) this.#pendingApprovals.set(pendingKey, [request])
-    else if (!queued.some(item => item.id === request.id)) queued.push(request)
-  }
-
-  /** Hand queued approvals to the local UI once the mirror runtime exists. */
-  #flushPendingApprovals(record: MirrorRecord): void {
-    if (!this.#runtimes.has(record.localSessionId)) return
-    const pendingKey = key(record.hostId, record.remoteSessionId)
-    const queued = this.#pendingApprovals.get(pendingKey)
-    if (queued === undefined) return
-    this.#pendingApprovals.delete(pendingKey)
-    for (const request of queued) void this.#handleApproval(record.hostId, request)
   }
 
   #schedule(runtime: MirrorRuntime): void {
