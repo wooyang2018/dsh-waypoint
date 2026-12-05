@@ -36,6 +36,16 @@
   argument is now accepted; `--ext-diff`, `--textconv` and `--output` still are not, and the agent's
   test asserts the exact argv the HUD sends.
 
+- **A mirrored workspace's commit, merge and branch controls reach the real checkout.** The git
+  bridge accepted only the writes the worktree service and the change recorder issue, so a status
+  panel's own controls — `commit`, `merge`, `checkout`, `restore`, `clean`, `init` — were refused with
+  `git subcommand "…" is not permitted over the remote agent` while the same person could run the same
+  command in the terminal beside the panel. They are accepted now, which does mean `reset --hard` and
+  `clean -fdx` are reachable: that was already true through the PTY, and the bridge has never been a
+  privilege boundary. Commands that publish or rewrite shared history (`push`, `rebase`,
+  `filter-branch`) and anything that fetches are still refused, because no installed panel offers
+  them and keeping them out is what still makes such a call look like a mistake.
+
 - **A mirrored Session keeps its remote→local numbering across a re-attach.** The table that
   translates a fork boundary, and the span a compaction checkpoint replaces, was rebuilt positionally
   when the mirror re-mounted — `local[i] ↔ remote[i]` — which only holds while both logs have the same

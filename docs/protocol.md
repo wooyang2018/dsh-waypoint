@@ -528,9 +528,14 @@ it cannot be a privilege boundary.
   as UTF-8 instead of C-quoted escapes, and `--work-tree` names the checkout a worktree `reset`
   applies to. `args[0]` must be in the subcommand allowlist, which covers the read-only plumbing
   (`status`, `diff`, `log`, `show`, `rev-parse`, `show-ref`, `for-each-ref`, `ls-files`,
-  `merge-base`, `cat-file`, `config`, `hash-object`, `check-ref-format`, …) plus the writes the
-  worktree service and change recorder need (`worktree`, `reset`, `add`). `status` and `diff` can
-  refresh the index, so the agent pins `GIT_OPTIONAL_LOCKS=0` to keep that refresh non-persistent.
+  `merge-base`, `cat-file`, `config`, `hash-object`, `check-ref-format`, …) plus the writes a panel
+  offers: the worktree service's and change recorder's (`worktree`, `reset`, `add`) and a status
+  panel's commit/merge/branch controls (`commit`, `merge`, `checkout`, `restore`, `clean`, `init`).
+  `status` and `diff` can refresh the index, so the agent pins `GIT_OPTIONAL_LOCKS=0` to keep that
+  refresh non-persistent. The write half is not "safe", and saying otherwise would be dishonest:
+  `reset --hard` and `clean -fdx` reach the real checkout through this route, exactly as they would
+  from the terminal beside it. What stays out is a class no panel offers — publishing or rewriting
+  shared history (`push`, `rebase`, `filter-branch`) and anything that fetches.
 - The allowlist is **not a security control** and is documented as such. The agent already offers a
   full PTY on the same host, and a repository's own `.git/config` can run a program through an
   ordinary `git diff` (a `.gitattributes` rule plus `filter.<name>.clean`), so narrowing argv buys no

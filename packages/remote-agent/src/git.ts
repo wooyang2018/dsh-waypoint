@@ -51,11 +51,22 @@ import type { RemoteGitRequest, RemoteGitResult } from '@dsh-waypoint/protocol'
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 
 /**
- * Subcommands the Host's services are allowed to run.
+ * Subcommands an installed panel is allowed to run.
  *
- * Read-only plumbing first; the write commands after it are what worktree
- * creation/cleanup and the change recorder need. They are listed explicitly
- * rather than by omission so an unexpected command still fails loudly.
+ * Read-only plumbing first; the write commands after it are what the panels
+ * themselves offer — worktree creation and change-recorder staging, and the
+ * commit/merge/branch controls of a status panel such as the Awesome HUD. They
+ * are listed explicitly rather than by omission so an unexpected command still
+ * fails loudly.
+ *
+ * The write half is not "safe": `reset --hard` and `clean -fdx` reach the real
+ * checkout once this route is open, exactly as they would from a local terminal.
+ * That is the intended trade — the alternative is a mirrored workspace where the
+ * panel's buttons fail while the same person can run the same command in the
+ * terminal beside it, which this module's header already concedes is not a
+ * boundary. What it still refuses is a *class* of command no panel offers:
+ * anything that publishes or rewrites shared history (`push`, `rebase`,
+ * `filter-branch`) and anything that fetches from a remote.
  */
 const ALLOWED_SUBCOMMANDS: ReadonlySet<string> = new Set([
   // Read-only.
@@ -84,6 +95,13 @@ const ALLOWED_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'add',
   'reset',
   'worktree',
+  // Write: the commit/merge/branch controls a status panel offers.
+  'checkout',
+  'clean',
+  'commit',
+  'init',
+  'merge',
+  'restore',
 ])
 
 /** Global flags that take no value. */

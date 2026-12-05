@@ -27,11 +27,12 @@ describe('remote git bridge', () => {
     )
   })
 
-  it('refuses the subcommands no Host service issues', async () => {
-    // The allowlist spans read-only plumbing plus the writes worktree creation
-    // and change tracking need. Network and history-rewriting commands stay out:
-    // nothing in the Host sends them, so refusing keeps a mistake loud.
-    for (const args of [['commit', '-m', 'x'], ['push'], ['checkout', 'x'], ['rebase', 'main']]) {
+  it('refuses the subcommands no panel issues', async () => {
+    // The allowlist spans read-only plumbing, the writes worktree creation and
+    // change tracking need, and the writes a panel's commit/merge controls need.
+    // Commands that publish or rewrite shared history stay out: nothing installed
+    // sends them, so refusing keeps a mistake loud.
+    for (const args of [['push'], ['rebase', 'main'], ['filter-branch', '--all'], ['fetch']]) {
       await assert.rejects(
         () => runGit({ gitCommand: 'git' }, { cwd: CWD, args }),
         (error: any) => error.code === 'git/rejected',
@@ -55,6 +56,23 @@ describe('remote git bridge', () => {
         await runGit({ gitCommand: 'git' }, { cwd: CWD, args })
       } catch (error: any) {
         assert.fail(`${args[0]} was refused: ${error.message}`)
+      }
+    }
+  })
+
+  it('accepts the commit/merge/branch writes a status panel offers', async () => {
+    // The Awesome HUD panel is a second caller of `ctx.subprocess`, and its git
+    // card offers commit, merge, branch switching, restore and clean. Every one
+    // of them was refused with `git subcommand "…" is not permitted over the
+    // remote agent`, which the panel surfaces as a failed action rather than a
+    // missing feature. Each argv below carries an option Git itself rejects, so
+    // validation is all that runs: a refusal throws `git/rejected`, while Git's
+    // own usage error is an ordinary exit code.
+    for (const subcommand of ['commit', 'merge', 'checkout', 'restore', 'clean', 'init']) {
+      try {
+        await runGit({ gitCommand: 'git' }, { cwd: CWD, args: [subcommand, '--definitely-not-an-option'] })
+      } catch (error: any) {
+        assert.fail(`${subcommand} was refused: ${error.message}`)
       }
     }
   })
