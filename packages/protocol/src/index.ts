@@ -110,6 +110,7 @@ export type {
   ForkSessionResult,
   StartSubagentRequest,
   StartSubagentResult,
+  SubagentPromptPart,
   RemoteApprovalFrame,
   RemoteApprovalRequest,
   RemoteQuestionAnswerItem,

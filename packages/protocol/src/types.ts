@@ -651,6 +651,19 @@ export interface ForkSessionResult {
 }
 
 /**
+ * One text block of a subagent's first prompt.
+ *
+ * Text only, unlike {@link PromptContentPart}: an attachment reaches a host
+ * through the prompt route's upload admission, which stages the bytes under the
+ * receiving Agent. A subagent start has no such staging step, so accepting bytes
+ * here would either drop them or invent a second path into the attachment store.
+ */
+export interface SubagentPromptPart {
+  readonly type: 'text'
+  readonly text: string
+}
+
+/**
  * Request to start one subagent under a remote Session.
  *
  * The live parent Agent never crosses the wire: the host resolves that Session
@@ -665,7 +678,7 @@ export interface StartSubagentRequest {
   /** Short label retained in the child's catalog entry. */
   readonly label: string
   /** Ordered content delivered as the child's first user message. */
-  readonly prompt: readonly PromptContentPart[]
+  readonly prompt: readonly SubagentPromptPart[]
   /**
    * DSH's own delivery policy: `parent` notifies the model that spawned the
    * child, `caller` returns the result to the caller alone.

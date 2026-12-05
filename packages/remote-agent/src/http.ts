@@ -48,6 +48,7 @@ import {
   asSandboxModeRequest,
   asSearchRequest,
   asSelectModelRequest,
+  asSubagentStartRequest,
   asTeamModeRequest,
   asTerminalCreate,
   asTerminalInput,
@@ -102,6 +103,7 @@ const POST_ONLY_KINDS: ReadonlySet<AgentRoute['kind']> = new Set([
   'session-prompt',
   'session-cancel',
   'session-fork',
+  'session-subagents',
   'session-goals',
   'session-team',
   'session-archive',
@@ -237,6 +239,9 @@ export async function handleAgentRequest(
           return
         case 'session-fork':
           sendJson(res, await service.forkSession(route.sessionId, asForkRequest(body)))
+          return
+        case 'session-subagents':
+          sendJson(res, await service.startSubagent(route.sessionId, asSubagentStartRequest(body)))
           return
         case 'session-goals':
           sendJson(res, await service.goalOperation(route.sessionId, asGoalRequest(body)))
