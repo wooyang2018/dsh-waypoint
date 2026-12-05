@@ -76,7 +76,30 @@ async function mounted() {
   return { ...test, record, agent }
 }
 
-const settle = () => new Promise(resolve => setTimeout(resolve, 60))
+/**
+ * Wait until `condition` holds, or fail naming what was being waited for.
+ *
+ * Every case here observes an asynchronous hop — a prompt forwarded to the host, a
+ * refusal logged, an event projected. A fixed sleep made those assertions depend
+ * on machine load: they passed on an idle machine and failed in a loaded suite,
+ * blaming the code under test for a wait that was too short. The projection cases
+ * are the strictest of all, because the mirror fetches an event's bytes *before*
+ * it projects the event (`#prefetchAttachments` then `#appendEvent`, with
+ * `publishVerbatim` renaming the object into place before it answers) — so "the
+ * node exists" is exactly the signal that the bytes are readable.
+ *
+ * @param condition - read-only predicate over the fixture.
+ * @param reason - what the wait is for, used in the failure.
+ * @param timeoutMs - upper bound before the failure is raised.
+ */
+async function waitFor(condition: () => boolean, reason: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (condition()) return
+    if (Date.now() > deadline) throw new Error(`timed out waiting until ${reason}`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
 
 describe('forwarding a prompt attachment to the remote Session', () => {
   it('sends a file as its own content part instead of dropping it', async () => {
@@ -88,7 +111,7 @@ describe('forwarding a prompt attachment to the remote Session', () => {
         { type: 'text', text: 'see the file' },
         { type: 'file', attachment: ref },
       ]))
-      await settle()
+      await waitFor(() => test.prompts.length === 1, 'the prompt reaches the remote')
 
       assert.equal(test.prompts.length, 1, 'the prompt must reach the remote')
       const content = test.prompts[0]?.content ?? []
@@ -106,7 +129,7 @@ describe('forwarding a prompt attachment to the remote Session', () => {
       const ref = fileRef('only.txt')
       test.setLocalAttachment(ref, { data: Buffer.from('xc'), name: 'only.txt' })
       test.agent.send(userMessage([{ type: 'file', attachment: ref }]))
-      await settle()
+      await waitFor(() => test.prompts.length === 1, 'the file-only prompt reaches the remote')
 
       assert.equal(test.prompts.length, 1, 'a prompt carrying only a file is still a prompt')
       const content = test.prompts[0]?.content ?? []
@@ -122,7 +145,7 @@ describe('forwarding a prompt attachment to the remote Session', () => {
       const ref = fileRef('notes.txt')
       test.setLocalAttachment(ref, { data: Buffer.from('data'), name: 'notes.txt' })
       test.agent.send(userMessage([{ type: 'file', attachment: ref }]))
-      await settle()
+      await waitFor(() => test.warnings.length > 0, 'the refusal is reported')
 
       assert.equal(test.prompts.length, 0, 'nothing may be delivered half-empty')
       assert.ok(
@@ -139,7 +162,7 @@ describe('forwarding a prompt attachment to the remote Session', () => {
       const ref = imageRef()
       test.setLocalAttachment(ref, { data: Buffer.from([1, 2, 3]), mediaType: 'image/png' })
       test.agent.send(userMessage([{ type: 'image', attachment: ref }]))
-      await settle()
+      await waitFor(() => test.prompts.length === 1, 'the image prompt reaches the remote')
 
       assert.equal(test.prompts.length, 1)
       const image = (test.prompts[0]?.content ?? []).find(part => part.type === 'image')
@@ -410,7 +433,12 @@ describe('synchronizing the attachments any arrival path carries', () => {
         step: 1,
         message: { toolCallId: 'call-live', content: [{ type: 'image', attachment: image.ref }] },
       }))
-      await settle()
+      // The projection is the contract's own signal that the bytes arrived: the
+      // live path fetches before it appends, so a timer here only raced it.
+      await waitFor(
+        () => test.local.snapshotEvents().some(entry => entry.type === 'tool/result'),
+        'the live event is projected',
+      )
 
       assert.equal(test.attachmentReads.length, 1, 'the live event fetches its image before it is projected')
       assert.deepEqual(await readPublished(test.ctx, image.attachmentId), image.data)
