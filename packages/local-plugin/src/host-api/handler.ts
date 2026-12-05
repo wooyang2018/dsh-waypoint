@@ -32,6 +32,7 @@ import {
   type HostApiRequest,
   type HostApiResult,
   type HostApiValues,
+  type MirrorFileResult,
 } from './contract.ts'
 
 /**
@@ -103,6 +104,339 @@ async function handleHostApi(
   }
 }
 
+/**
+ * What one endpoint may read from the request.
+ *
+ * Passed as one record rather than five positional arguments: the handlers are a
+ * table, and a positional call is where an argument order goes wrong unnoticed.
+ */
+interface EndpointCall {
+  readonly ctx: Context
+  readonly service: RemoteHostsService
+  readonly mirrors: MirrorPorts | undefined
+  /** The request's payload, still unvalidated: each handler asserts its own. */
+  readonly payload: unknown
+  readonly signal: AbortSignal
+}
+
+/**
+ * One handler per contract endpoint.
+ *
+ * A mapped type rather than a plain `Record`, because each entry must answer
+ * with the value its own endpoint declares — a handler that starts returning
+ * another endpoint's shape fails here instead of reaching a browser that decodes
+ * it as something else.
+ *
+ * A handler may answer directly or asynchronously; only the ones that await the
+ * service need to.
+ */
+type EndpointHandlers = {
+  readonly [Endpoint in HostApiEndpoint]: (
+    call: EndpointCall,
+  ) => HostApiValues[Endpoint] | Promise<HostApiValues[Endpoint]>
+}
+
+/**
+ * Every endpoint, keyed by the name the browser sends.
+ *
+ * A table rather than a `switch`: an endpoint added to the contract without a
+ * handler is then a missing property, which `tsc` reports. The `switch` it
+ * replaces fell through to the `unknown endpoint` refusal, so a forgotten case
+ * looked exactly like a caller who mistyped a name.
+ */
+const HANDLERS: EndpointHandlers = {
+  state: async ({ service, mirrors }) => {
+    const mirroredWorkspaces = mirrors?.mirroredWorkspaces() ?? []
+    return {
+      ...service.state(),
+      mirroredWorkspaceIds: mirroredWorkspaces.map(workspace => workspace.id),
+      mirroredWorkspaces,
+    }
+  },
+  'agent-tools': async ({ service, payload }) => {
+    const body = requireRecord(payload)
+    const patch: { hosts?: boolean; workspaces?: boolean; sessions?: boolean } = {}
+    for (const group of AGENT_TOOL_GROUP_ORDER) {
+      const value = optionalBooleanField(body, group)
+      if (value !== undefined) patch[group] = value
+    }
+    if (Object.keys(patch).length === 0) {
+      throw new LocalError('request/invalid', 'agent-tools needs at least one group boolean')
+    }
+    return service.setAgentTools(patch)
+  },
+  'target/validate': ({ service, payload }) => service.validateTarget(requireStringField(payload, 'sshTarget')),
+  'host/discover': ({ service, payload }) => {
+    const refresh = payload === undefined ? undefined : optionalBooleanField(payload, 'refresh')
+    return service.discover(refresh ?? false)
+  },
+  'host/add': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    return service.add({
+      sshTarget: requireStringField(body, 'sshTarget'),
+      ...optionalTrimmedField(body, 'label') === undefined ? {} : { label: optionalTrimmedField(body, 'label') },
+      ...optionalStringField(body, 'token') === undefined ? {} : { token: optionalStringField(body, 'token') },
+      ...optionalNumberField(body, 'remoteAgentPort') === undefined
+        ? {}
+        : { remoteAgentPort: optionalNumberField(body, 'remoteAgentPort') },
+      ...optionalBooleanField(body, 'autoConnect') === undefined
+        ? {}
+        : { autoConnect: optionalBooleanField(body, 'autoConnect') },
+    })
+  },
+  'host/remove': async ({ service, payload }) => {
+    const body = requireRecord(payload)
+    await service.remove(requireStringField(body, 'hostId'))
+    return { removed: true }
+  },
+  'host/connect': ({ service, payload }) => service.connect(requireStringField(payload, 'hostId')),
+  'host/disconnect': ({ service, payload }) => service.disconnect(requireStringField(payload, 'hostId')),
+  'host/refresh': ({ service, payload }) => service.refresh(requireStringField(payload, 'hostId')),
+  'host/provision': ({ service, payload }) => service.provision(requireStringField(payload, 'hostId')),
+  'host/upgrade': ({ service, payload }) => service.upgrade(requireStringField(payload, 'hostId')),
+  'host/restart': ({ service, payload }) => service.restart(requireStringField(payload, 'hostId')),
+  'host/workspaces': async ({ service, mirrors, payload }) => {
+    const hostId = requireStringField(payload, 'hostId')
+    const workspaces = await service.workspaces(hostId)
+    return {
+      workspaces: workspaces
+        .filter(workspace => mirrors?.isTestHidden(workspace.workspaceId, workspace.path) !== true)
+        .map(workspace => {
+          const localWorkspaceId = mirrors?.localWorkspaceId(hostId, workspace.workspaceId)
+          // `mirror` is what turns "the sidebar does not show this row" into an
+          // answer: active / removed / unmirrored each call for a different
+          // action, and a removed row will never come back on its own.
+          const mirror = mirrors?.mirrorState(hostId, workspace.workspaceId, workspace.path) ?? 'unmirrored'
+          return localWorkspaceId === undefined
+            ? { ...workspace, mirror }
+            : { ...workspace, localWorkspaceId, mirror }
+        }),
+    }
+  },
+  'host/mirror/sync': ({ mirrors, payload }) => {
+    if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    return mirrors.syncHostNow(requireStringField(payload, 'hostId'))
+  },
+  'host/workspace/create': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    return service.createWorkspace(requireStringField(body, 'hostId'), {
+      path: requireStringField(body, 'path'),
+      ...optionalTrimmedField(body, 'title') === undefined ? {} : { title: optionalTrimmedField(body, 'title') },
+    })
+  },
+  'host/workspace/rename': async ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const hostId = requireStringField(body, 'hostId')
+    const workspaceId = requireStringField(body, 'workspaceId')
+    const renamed = await service.renameWorkspace(hostId, workspaceId, requireStringField(body, 'title'))
+    // The host accepted the title; the local mirror row is named after it, so
+    // the rename lands here too instead of waiting for the next catalog read.
+    await mirrors?.applyRemoteTitle(hostId, workspaceId, renamed.title)
+    return renamed
+  },
+  'host/workspace/delete': async ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const hostId = requireStringField(body, 'hostId')
+    const workspaceId = requireStringField(body, 'workspaceId')
+    // Remote first. The host keeps the directory and the session logs; only the
+    // registration goes. The local mirror is retired *after* that succeeded, so
+    // a failed delete leaves both sides untouched.
+    const deleted = await service.deleteWorkspace(hostId, workspaceId)
+    await mirrors?.remoteWorkspaceGone(hostId, workspaceId)
+    return deleted
+  },
+  'host/directory/list': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    return listRemoteDirectories(service, requireStringField(body, 'hostId'), optionalStringField(body, 'path') ?? '~')
+  },
+  'local/directory/list': ({ payload }) => {
+    const body = requireRecord(payload)
+    return listLocalDirectories(optionalStringField(body, 'path'))
+  },
+  'local/workspace/create': async ({ ctx, payload }) => {
+    const body = requireRecord(payload)
+    const registry = ctx.get('workspaceRegistry') as
+      | { create(path: string, title?: string): Promise<{ id: string }> }
+      | undefined
+    if (registry === undefined) throw new LocalError('agent/unavailable', 'workspace registry is unavailable')
+    const workspace = await registry.create(
+      requireStringField(body, 'path'),
+      optionalStringField(body, 'title'),
+    )
+    return { workspaceId: String(workspace.id) }
+  },
+  'host/sessions': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    return service.sessions(
+      requireStringField(body, 'hostId'),
+      optionalStringField(body, 'workspaceId'),
+    )
+  },
+  'host/session': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    return service.snapshot(
+      requireStringField(body, 'hostId'),
+      requireStringField(body, 'sessionId'),
+      optionalNumberField(body, 'limit'),
+    )
+  },
+  'host/session/create': async ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const hostId = requireStringField(body, 'hostId')
+    if (mirrors?.isSessionWorkspaceRemoved(hostId, optionalStringField(body, 'workspaceId'), optionalStringField(body, 'cwd'))) {
+      throw new LocalError('request/invalid', 'This workspace was removed locally. Add it again before creating a session.', {
+        ui: { key: 'error.workspaceRemoved' },
+      })
+    }
+    const created = await service.createSession(hostId, {
+      ...optionalStringField(body, 'workspaceId') === undefined
+        ? {}
+        : { workspaceId: optionalStringField(body, 'workspaceId') },
+      ...optionalStringField(body, 'cwd') === undefined ? {} : { cwd: optionalStringField(body, 'cwd') },
+      ...optionalStringField(body, 'agentPreset') === undefined
+        ? {}
+        : { agentPreset: optionalStringField(body, 'agentPreset') },
+    })
+    const localSessionId = await mirrors?.ensureRemoteSession(hostId, created.sessionId)
+    return { ...created, ...localSessionId === undefined ? {} : { localSessionId } }
+  },
+  'host/session/open/claim': ({ mirrors, payload }) => {
+    const body = payload === undefined ? undefined : requireRecord(payload)
+    mirrors?.reportVisibleSession(body === undefined ? undefined : optionalStringField(body, 'visibleSessionId'))
+    // Notices ride this heartbeat so no extra request is needed to surface a
+    // failed remote archive. They are additive: the claim itself still drives
+    // navigation exactly as before.
+    const notices = mirrors?.takeNotices() ?? []
+    return {
+      ...mirrors?.takeOpenSession() ?? {},
+      ...notices.length === 0 ? {} : { notices },
+    }
+  },
+  'host/session/blank': ({ mirrors, payload }) => {
+    if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    const body = requireRecord(payload)
+    return mirrors.startBlankSession(requireStringField(body, 'hostId'), {
+      ...optionalStringField(body, 'localWorkspaceId') === undefined
+        ? {}
+        : { localWorkspaceId: optionalStringField(body, 'localWorkspaceId') },
+      ...optionalStringField(body, 'workspaceId') === undefined
+        ? {}
+        : { workspaceId: optionalStringField(body, 'workspaceId') },
+      ...optionalStringField(body, 'agentPreset') === undefined
+        ? {}
+        : { agentPreset: optionalStringField(body, 'agentPreset') },
+    })
+  },
+  'host/session/prompt': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    const mode = optionalStringField(body, 'mode')
+    if (mode !== undefined && mode !== 'queue' && mode !== 'steer') {
+      throw new LocalError('request/invalid', 'mode must be queue or steer')
+    }
+    const provider = optionalStringField(body, 'provider')
+    const model = optionalStringField(body, 'model')
+    const reasoningEffort = optionalStringField(body, 'reasoningEffort')
+    return service.promptSession(
+      requireStringField(body, 'hostId'),
+      requireStringField(body, 'sessionId'),
+      requireText(body, 'text'),
+      mode,
+      provider === undefined || model === undefined
+        ? undefined
+        : { provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort } },
+    )
+  },
+  'host/session/cancel': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    return service.cancelSession(
+      requireStringField(body, 'hostId'),
+      requireStringField(body, 'sessionId'),
+    )
+  },
+  'host/web-url': ({ service, payload }) => service.webUrl(requireStringField(payload, 'hostId')),
+  'host/ports/publish': async ({ service, payload }) => {
+    const body = requireRecord(payload)
+    const hostId = requireStringField(body, 'hostId')
+    const forward = await service.publishPort(hostId, requireNumberField(body, 'remotePort'))
+    return { forward }
+  },
+  'host/model-catalog': ({ service, payload }) => service.modelCatalog(requireStringField(payload, 'hostId')),
+  'host/model-source': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    const source = requireStringField(body, 'source')
+    if (source !== 'proxy' && source !== 'direct') {
+      throw new LocalError('request/invalid', 'source must be "proxy" or "direct"')
+    }
+    return service.setModelSource(requireStringField(body, 'hostId'), source)
+  },
+  'host/auto-provision': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    return service.setAutoProvision(
+      requireStringField(body, 'hostId'),
+      requireBooleanField(body, 'enabled'),
+    )
+  },
+  'host/node-install': ({ service, payload }) => service.installNode(requireStringField(payload, 'hostId')),
+  'host/session/mirror': ({ service, mirrors, payload }) => {
+    const localSessionId = requireStringField(payload, 'localSessionId')
+    const target = mirrors?.mirrorFor(localSessionId)
+    if (target === undefined) return null
+    // The label is what the menu shows the user; fall back to the raw id so a
+    // stale host record never renders an empty group title.
+    const host = service.state().hosts.find(item => item.id === target.hostId)
+    return {
+      hostId: target.hostId,
+      hostLabel: host?.label ?? target.hostId,
+      remoteSessionId: target.remoteSessionId,
+    }
+  },
+  'host/session/model': ({ mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const localSessionId = requireStringField(body, 'localSessionId')
+    const provider = requireStringField(body, 'provider')
+    const model = requireStringField(body, 'model')
+    const reasoningEffort = optionalStringField(body, 'reasoningEffort')
+    if (mirrors === undefined) throw new LocalError('internal', 'remote mirror service is unavailable')
+    mirrors.setSelection(localSessionId, {
+      provider,
+      model,
+      ...reasoningEffort === undefined ? {} : { reasoningEffort },
+    })
+    return { accepted: true as const }
+  },
+  'host/files/search': async ({ ctx, mirrors, payload, signal }) => {
+    const body = requireRecord(payload)
+    const sessionId = requireStringField(body, 'sessionId')
+    const sessions = ctx.get('sessions')
+    const session = sessions?.get(sessionId as SessionId)
+    const root = session?.header.cwd
+    if (root === undefined || mirrors?.remoteFileContext(root) === undefined) return { mirrored: false }
+    const files = ctx.get('workspaceFiles')
+    if (files === undefined || typeof files.search !== 'function') return { mirrored: false }
+    const scope: WorkspaceFileScope = { sessionId: sessionId as SessionId, workspaceRoot: root }
+    const excluded = body.excludedPaths
+    if (excluded !== undefined && (!Array.isArray(excluded) || !excluded.every(item => typeof item === 'string'))) {
+      throw new LocalError('request/invalid', 'payload.excludedPaths must be an array of strings')
+    }
+    return {
+      mirrored: true,
+      value: await files.search(scope, {
+        query: requireStringField(body, 'query'),
+        // The service's request type has every field required; this plugin's
+        // wire type makes the filters optional so a caller can omit them and
+        // let the agent apply its own defaults. Resolve the difference here.
+        excludedPaths: (excluded ?? []) as readonly string[],
+        includeHidden: optionalBooleanField(body, 'includeHidden') ?? false,
+        respectGitignore: optionalBooleanField(body, 'respectGitignore') ?? false,
+      }, signal),
+    }
+  },
+  'host/files/list': filesHandler('host/files/list'),
+  'host/files/read': filesHandler('host/files/read'),
+  'host/files/stat': filesHandler('host/files/stat'),
+  'host/files/bytes': filesHandler('host/files/bytes'),
+}
+
 async function dispatch(
   ctx: Context,
   service: RemoteHostsService,
@@ -111,352 +445,88 @@ async function dispatch(
   payload: unknown,
   signal: AbortSignal,
 ): Promise<HostApiValues[HostApiEndpoint]> {
-  switch (endpoint as HostApiEndpoint) {
-    case 'state': {
-      const mirroredWorkspaces = mirrors?.mirroredWorkspaces() ?? []
-      return {
-        ...service.state(),
-        mirroredWorkspaceIds: mirroredWorkspaces.map(workspace => workspace.id),
-        mirroredWorkspaces,
-      }
-    }
-    case 'agent-tools': {
-      const body = requireRecord(payload)
-      const patch: { hosts?: boolean; workspaces?: boolean; sessions?: boolean } = {}
-      for (const group of AGENT_TOOL_GROUP_ORDER) {
-        const value = optionalBooleanField(body, group)
-        if (value !== undefined) patch[group] = value
-      }
-      if (Object.keys(patch).length === 0) {
-        throw new LocalError('request/invalid', 'agent-tools needs at least one group boolean')
-      }
-      return service.setAgentTools(patch)
-    }
-    case 'target/validate':
-      return service.validateTarget(requireStringField(payload, 'sshTarget'))
-    case 'host/discover': {
-      const refresh = payload === undefined ? undefined : optionalBooleanField(payload, 'refresh')
-      return service.discover(refresh ?? false)
-    }
-    case 'host/add': {
-      const body = requireRecord(payload)
-      return service.add({
-        sshTarget: requireStringField(body, 'sshTarget'),
-        ...optionalTrimmedField(body, 'label') === undefined ? {} : { label: optionalTrimmedField(body, 'label') },
-        ...optionalStringField(body, 'token') === undefined ? {} : { token: optionalStringField(body, 'token') },
-        ...optionalNumberField(body, 'remoteAgentPort') === undefined
-          ? {}
-          : { remoteAgentPort: optionalNumberField(body, 'remoteAgentPort') },
-        ...optionalBooleanField(body, 'autoConnect') === undefined
-          ? {}
-          : { autoConnect: optionalBooleanField(body, 'autoConnect') },
-      })
-    }
-    case 'host/remove': {
-      const body = requireRecord(payload)
-      await service.remove(requireStringField(body, 'hostId'))
-      return { removed: true }
-    }
-    case 'host/connect':
-      return service.connect(requireStringField(payload, 'hostId'))
-    case 'host/disconnect':
-      return service.disconnect(requireStringField(payload, 'hostId'))
-    case 'host/refresh':
-      return service.refresh(requireStringField(payload, 'hostId'))
-    case 'host/provision':
-      return service.provision(requireStringField(payload, 'hostId'))
-    case 'host/upgrade':
-      return service.upgrade(requireStringField(payload, 'hostId'))
-    case 'host/restart':
-      return service.restart(requireStringField(payload, 'hostId'))
-    case 'host/workspaces': {
-      const hostId = requireStringField(payload, 'hostId')
-      const workspaces = await service.workspaces(hostId)
-      return {
-        workspaces: workspaces
-          .filter(workspace => mirrors?.isTestHidden(workspace.workspaceId, workspace.path) !== true)
-          .map(workspace => {
-            const localWorkspaceId = mirrors?.localWorkspaceId(hostId, workspace.workspaceId)
-            // `mirror` is what turns "the sidebar does not show this row" into an
-            // answer: active / removed / unmirrored each call for a different
-            // action, and a removed row will never come back on its own.
-            const mirror = mirrors?.mirrorState(hostId, workspace.workspaceId, workspace.path) ?? 'unmirrored'
-            return localWorkspaceId === undefined
-              ? { ...workspace, mirror }
-              : { ...workspace, localWorkspaceId, mirror }
-          }),
-      }
-    }
-    case 'host/mirror/sync': {
-      if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
-      return mirrors.syncHostNow(requireStringField(payload, 'hostId'))
-    }
-    case 'host/workspace/create': {
-      const body = requireRecord(payload)
-      return service.createWorkspace(requireStringField(body, 'hostId'), {
-        path: requireStringField(body, 'path'),
-        ...optionalTrimmedField(body, 'title') === undefined ? {} : { title: optionalTrimmedField(body, 'title') },
-      })
-    }
-    case 'host/workspace/rename': {
-      const body = requireRecord(payload)
-      const hostId = requireStringField(body, 'hostId')
-      const workspaceId = requireStringField(body, 'workspaceId')
-      const renamed = await service.renameWorkspace(hostId, workspaceId, requireStringField(body, 'title'))
-      // The host accepted the title; the local mirror row is named after it, so
-      // the rename lands here too instead of waiting for the next catalog read.
-      await mirrors?.applyRemoteTitle(hostId, workspaceId, renamed.title)
-      return renamed
-    }
-    case 'host/workspace/delete': {
-      const body = requireRecord(payload)
-      const hostId = requireStringField(body, 'hostId')
-      const workspaceId = requireStringField(body, 'workspaceId')
-      // Remote first. The host keeps the directory and the session logs; only the
-      // registration goes. The local mirror is retired *after* that succeeded, so
-      // a failed delete leaves both sides untouched.
-      const deleted = await service.deleteWorkspace(hostId, workspaceId)
-      await mirrors?.remoteWorkspaceGone(hostId, workspaceId)
-      return deleted
-    }
-    case 'host/directory/list': {
-      const body = requireRecord(payload)
-      return listRemoteDirectories(service, requireStringField(body, 'hostId'), optionalStringField(body, 'path') ?? '~')
-    }
-    case 'local/directory/list': {
-      const body = requireRecord(payload)
-      return listLocalDirectories(optionalStringField(body, 'path'))
-    }
-    case 'local/workspace/create': {
-      const body = requireRecord(payload)
-      const registry = ctx.get('workspaceRegistry') as
-        | { create(path: string, title?: string): Promise<{ id: string }> }
-        | undefined
-      if (registry === undefined) throw new LocalError('agent/unavailable', 'workspace registry is unavailable')
-      const workspace = await registry.create(
-        requireStringField(body, 'path'),
-        optionalStringField(body, 'title'),
-      )
-      return { workspaceId: String(workspace.id) }
-    }
-    case 'host/sessions': {
-      const body = requireRecord(payload)
-      return service.sessions(
-        requireStringField(body, 'hostId'),
-        optionalStringField(body, 'workspaceId'),
-      )
-    }
-    case 'host/session': {
-      const body = requireRecord(payload)
-      return service.snapshot(
-        requireStringField(body, 'hostId'),
-        requireStringField(body, 'sessionId'),
-        optionalNumberField(body, 'limit'),
-      )
-    }
-    case 'host/session/create': {
-      const body = requireRecord(payload)
-      const hostId = requireStringField(body, 'hostId')
-      if (mirrors?.isSessionWorkspaceRemoved(hostId, optionalStringField(body, 'workspaceId'), optionalStringField(body, 'cwd'))) {
-        throw new LocalError('request/invalid', 'This workspace was removed locally. Add it again before creating a session.', {
-          ui: { key: 'error.workspaceRemoved' },
-        })
-      }
-      const created = await service.createSession(hostId, {
-        ...optionalStringField(body, 'workspaceId') === undefined
-          ? {}
-          : { workspaceId: optionalStringField(body, 'workspaceId') },
-        ...optionalStringField(body, 'cwd') === undefined ? {} : { cwd: optionalStringField(body, 'cwd') },
-        ...optionalStringField(body, 'agentPreset') === undefined
-          ? {}
-          : { agentPreset: optionalStringField(body, 'agentPreset') },
-      })
-      const localSessionId = await mirrors?.ensureRemoteSession(hostId, created.sessionId)
-      return { ...created, ...localSessionId === undefined ? {} : { localSessionId } }
-    }
-    case 'host/session/open/claim': {
-      const body = payload === undefined ? undefined : requireRecord(payload)
-      mirrors?.reportVisibleSession(body === undefined ? undefined : optionalStringField(body, 'visibleSessionId'))
-      // Notices ride this heartbeat so no extra request is needed to surface a
-      // failed remote archive. They are additive: the claim itself still drives
-      // navigation exactly as before.
-      const notices = mirrors?.takeNotices() ?? []
-      return {
-        ...mirrors?.takeOpenSession() ?? {},
-        ...notices.length === 0 ? {} : { notices },
-      }
-    }
-    case 'host/session/blank': {
-      if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
-      const body = requireRecord(payload)
-      return mirrors.startBlankSession(requireStringField(body, 'hostId'), {
-        ...optionalStringField(body, 'localWorkspaceId') === undefined
-          ? {}
-          : { localWorkspaceId: optionalStringField(body, 'localWorkspaceId') },
-        ...optionalStringField(body, 'workspaceId') === undefined
-          ? {}
-          : { workspaceId: optionalStringField(body, 'workspaceId') },
-        ...optionalStringField(body, 'agentPreset') === undefined
-          ? {}
-          : { agentPreset: optionalStringField(body, 'agentPreset') },
-      })
-    }
-    case 'host/session/prompt': {
-      const body = requireRecord(payload)
-      const mode = optionalStringField(body, 'mode')
-      if (mode !== undefined && mode !== 'queue' && mode !== 'steer') {
-        throw new LocalError('request/invalid', 'mode must be queue or steer')
-      }
-      const provider = optionalStringField(body, 'provider')
-      const model = optionalStringField(body, 'model')
-      const reasoningEffort = optionalStringField(body, 'reasoningEffort')
-      return service.promptSession(
-        requireStringField(body, 'hostId'),
-        requireStringField(body, 'sessionId'),
-        requireText(body, 'text'),
-        mode,
-        provider === undefined || model === undefined
-          ? undefined
-          : { provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort } },
-      )
-    }
-    case 'host/session/cancel': {
-      const body = requireRecord(payload)
-      return service.cancelSession(
-        requireStringField(body, 'hostId'),
-        requireStringField(body, 'sessionId'),
-      )
-    }
-    case 'host/web-url':
-      return service.webUrl(requireStringField(payload, 'hostId'))
-    case 'host/ports/publish': {
-      const body = requireRecord(payload)
-      const hostId = requireStringField(body, 'hostId')
-      const forward = await service.publishPort(hostId, requireNumberField(body, 'remotePort'))
-      return { forward }
-    }
-    case 'host/model-catalog':
-      return service.modelCatalog(requireStringField(payload, 'hostId'))
-    case 'host/model-source': {
-      const body = requireRecord(payload)
-      const source = requireStringField(body, 'source')
-      if (source !== 'proxy' && source !== 'direct') {
-        throw new LocalError('request/invalid', 'source must be "proxy" or "direct"')
-      }
-      return service.setModelSource(requireStringField(body, 'hostId'), source)
-    }
-    case 'host/auto-provision': {
-      const body = requireRecord(payload)
-      return service.setAutoProvision(
-        requireStringField(body, 'hostId'),
-        requireBooleanField(body, 'enabled'),
-      )
-    }
-    case 'host/node-install':
-      return service.installNode(requireStringField(payload, 'hostId'))
-    case 'host/session/mirror': {
-      const localSessionId = requireStringField(payload, 'localSessionId')
-      const target = mirrors?.mirrorFor(localSessionId)
-      if (target === undefined) return null
-      // The label is what the menu shows the user; fall back to the raw id so a
-      // stale host record never renders an empty group title.
-      const host = service.state().hosts.find(item => item.id === target.hostId)
-      return {
-        hostId: target.hostId,
-        hostLabel: host?.label ?? target.hostId,
-        remoteSessionId: target.remoteSessionId,
-      }
-    }
-    case 'host/session/model': {
-      const body = requireRecord(payload)
-      const localSessionId = requireStringField(body, 'localSessionId')
-      const provider = requireStringField(body, 'provider')
-      const model = requireStringField(body, 'model')
-      const reasoningEffort = optionalStringField(body, 'reasoningEffort')
-      if (mirrors === undefined) throw new LocalError('internal', 'remote mirror service is unavailable')
-      mirrors.setSelection(localSessionId, {
-        provider,
-        model,
-        ...reasoningEffort === undefined ? {} : { reasoningEffort },
-      })
-      return { accepted: true as const }
-    }
-    case 'host/files/search': {
-      const body = requireRecord(payload)
-      const sessionId = requireStringField(body, 'sessionId')
-      const sessions = ctx.get('sessions')
-      const session = sessions?.get(sessionId as SessionId)
-      const root = session?.header.cwd
-      if (root === undefined || mirrors?.remoteFileContext(root) === undefined) return { mirrored: false }
-      const files = ctx.get('workspaceFiles')
-      if (files === undefined || typeof files.search !== 'function') return { mirrored: false }
-      const scope: WorkspaceFileScope = { sessionId: sessionId as SessionId, workspaceRoot: root }
-      const excluded = body.excludedPaths
-      if (excluded !== undefined && (!Array.isArray(excluded) || !excluded.every(item => typeof item === 'string'))) {
-        throw new LocalError('request/invalid', 'payload.excludedPaths must be an array of strings')
-      }
-      return {
-        mirrored: true,
-        value: await files.search(scope, {
-          query: requireStringField(body, 'query'),
-          // The service's request type has every field required; this plugin's
-          // wire type makes the filters optional so a caller can omit them and
-          // let the agent apply its own defaults. Resolve the difference here.
-          excludedPaths: (excluded ?? []) as readonly string[],
-          includeHidden: optionalBooleanField(body, 'includeHidden') ?? false,
-          respectGitignore: optionalBooleanField(body, 'respectGitignore') ?? false,
-        }, signal),
-      }
-    }
-    case 'host/files/list':
-    case 'host/files/read':
-    case 'host/files/stat':
-    case 'host/files/bytes': {
-      const body = requireRecord(payload)
-      const sessionId = requireStringField(body, 'sessionId')
-      // A workspace path is relative to the workspace root and EMPTY for the
-      // root itself (`WorkspaceDirectoryListing.path` in
-      // `@deepseek-ai/dsh-api-workspace-files`). `requireStringField` rejects an
-      // empty string, which made the root unlistable: every "Remote files" tab
-      // opened on a remote workspace answered `request/invalid` ("invalid
-      // request") instead of listing the directory it names.
-      const path = requireWorkspacePath(body, 'path')
-      const sessions = ctx.get('sessions')
-      const session = sessions?.get(sessionId as SessionId)
-      const root = session?.header.cwd
-      if (root === undefined || mirrors?.remoteFileContext(root) === undefined) return { mirrored: false }
-      // The real service type, not a hand-copied face: `range`/`options` as
-      // `unknown` let an offset or limit of the wrong shape reach the service
-      // and surface as `internal` instead of `request/invalid`, and a signature
-      // change here would have compiled silently.
-      const files = ctx.get('workspaceFiles')
-      if (files === undefined) return { mirrored: false }
-      const scope: WorkspaceFileScope = { sessionId: sessionId as SessionId, workspaceRoot: root }
-      const offset = optionalNumberField(body, 'offset')
-      const length = optionalNumberField(body, 'length')
-      const limit = optionalNumberField(body, 'limit')
-      if (endpoint === 'host/files/list') return { mirrored: true, value: await files.list(scope, path, signal) }
-      if (endpoint === 'host/files/stat') return { mirrored: true, value: await files.stat(scope, path, signal) }
-      if (endpoint === 'host/files/bytes') return {
-        mirrored: true,
-        value: await files.readBytes(scope, path, {
-          range: {
-            ...offset === undefined ? {} : { offset },
-            ...length === undefined ? {} : { length },
-          },
-        }, signal),
-      }
-      return {
-        mirrored: true,
-        value: await files.read(scope, path, {
-          ...offset === undefined ? {} : { offset },
-          ...limit === undefined ? {} : { limit },
-        }, signal),
-      }
-    }
-    default:
-      throw new LocalError('request/invalid', `unknown remote-host endpoint: ${JSON.stringify(endpoint)}`)
+  const handler = handlerFor(endpoint)
+  if (handler === undefined) {
+    throw new LocalError('request/invalid', `unknown remote-host endpoint: ${JSON.stringify(endpoint)}`)
   }
+  return await handler({ ctx, service, mirrors, payload, signal })
+}
+
+/** The four `host/files/*` endpoints, which differ only in the call they end on. */
+type FilesEndpoint = 'host/files/bytes' | 'host/files/list' | 'host/files/read' | 'host/files/stat'
+
+/**
+ * One `host/files/*` endpoint.
+ *
+ * The four validate identically — session, mirrored root, service availability,
+ * and the offset/length fields — and differ only in which method answers, so the
+ * checks are written once and the handler is told which endpoint asked.
+ *
+ * @param endpoint - the endpoint this handler answers for.
+ * @returns a handler whose result carries the files answer.
+ */
+function filesHandler(endpoint: FilesEndpoint): (call: EndpointCall) => Promise<MirrorFileResult> {
+  return async ({ ctx, mirrors, payload, signal }) => {
+    const body = requireRecord(payload)
+    const sessionId = requireStringField(body, 'sessionId')
+    // A workspace path is relative to the workspace root and EMPTY for the
+    // root itself (`WorkspaceDirectoryListing.path` in
+    // `@deepseek-ai/dsh-api-workspace-files`). `requireStringField` rejects an
+    // empty string, which made the root unlistable: every "Remote files" tab
+    // opened on a remote workspace answered `request/invalid` ("invalid
+    // request") instead of listing the directory it names.
+    const path = requireWorkspacePath(body, 'path')
+    const sessions = ctx.get('sessions')
+    const session = sessions?.get(sessionId as SessionId)
+    const root = session?.header.cwd
+    if (root === undefined || mirrors?.remoteFileContext(root) === undefined) return { mirrored: false }
+    // The real service type, not a hand-copied face: `range`/`options` as
+    // `unknown` let an offset or limit of the wrong shape reach the service
+    // and surface as `internal` instead of `request/invalid`, and a signature
+    // change here would have compiled silently.
+    const files = ctx.get('workspaceFiles')
+    if (files === undefined) return { mirrored: false }
+    const scope: WorkspaceFileScope = { sessionId: sessionId as SessionId, workspaceRoot: root }
+    const offset = optionalNumberField(body, 'offset')
+    const length = optionalNumberField(body, 'length')
+    const limit = optionalNumberField(body, 'limit')
+    if (endpoint === 'host/files/list') return { mirrored: true, value: await files.list(scope, path, signal) }
+    if (endpoint === 'host/files/stat') return { mirrored: true, value: await files.stat(scope, path, signal) }
+    if (endpoint === 'host/files/bytes') return {
+      mirrored: true,
+      value: await files.readBytes(scope, path, {
+        range: {
+          ...offset === undefined ? {} : { offset },
+          ...length === undefined ? {} : { length },
+        },
+      }, signal),
+    }
+    return {
+      mirrored: true,
+      value: await files.read(scope, path, {
+        ...offset === undefined ? {} : { offset },
+        ...limit === undefined ? {} : { limit },
+      }, signal),
+    }
+  }
+}
+
+/** The widest handler shape: the union of everything the contract declares. */
+type AnyEndpointHandler = (call: EndpointCall) => HostApiValues[HostApiEndpoint] | Promise<HostApiValues[HostApiEndpoint]>
+
+/**
+ * Look one endpoint up by the raw string the wire carried.
+ *
+ * The table is total over `HostApiEndpoint`, so this answers `undefined` only
+ * for a name that is not an endpoint at all. The lookup still widens to
+ * `string`: the name arrives from JSON, where the type system sees a string.
+ *
+ * @param endpoint - the endpoint name from the request body.
+ * @returns its handler, or `undefined` when no endpoint is called that.
+ */
+function handlerFor(endpoint: string): AnyEndpointHandler | undefined {
+  const table: Readonly<Record<string, AnyEndpointHandler | undefined>> = HANDLERS
+  return table[endpoint]
 }
 
 function jsonResult(result: HostApiResult<unknown>): Response {
