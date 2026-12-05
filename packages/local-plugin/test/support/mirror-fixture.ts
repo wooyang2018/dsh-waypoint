@@ -10,6 +10,7 @@ import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
 import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
+import { recordArchived, recordUnarchived } from './archive-bookkeeping.ts'
 
 /**
  * Build the failure the mirror actually observes for an unusable selection.
@@ -362,12 +363,11 @@ export function harness(clock?: MirrorClock) {
     async delete() {},
     async archiveSession(id: string) {
       archived.push(id)
-      if (!archivedSessionIds.includes(id)) archivedSessionIds.push(id)
+      recordArchived(archivedSessionIds, id)
     },
     async unarchiveSession(id: string) {
       unarchived.push(id)
-      const at = archivedSessionIds.indexOf(id)
-      if (at >= 0) archivedSessionIds.splice(at, 1)
+      recordUnarchived(archivedSessionIds, id)
     },
     /** Registry-global archive set; a sync pass reads it to skip archived mirrors. */
     archivedSessionIds: archivedSessionIds as readonly string[],

@@ -8,6 +8,7 @@ import type { ResolvedConfig } from '../../src/config.ts'
 import { RemoteMirrorService } from '../../src/mirror/service.ts'
 import { installRemoteSessionArchive } from '../../src/remote/archive.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
+import { recordArchived, recordUnarchived } from './archive-bookkeeping.ts'
 
 export function deferred<T>() {
   let resolve!: (value: T) => void
@@ -85,12 +86,11 @@ export async function removalFixture(
     archivedSessionIds: archivedSessionIds as readonly string[],
     async archiveSession(id: string, _options?: { stopActivity?: boolean }) {
       effects.archives++
-      if (!archivedSessionIds.includes(id)) archivedSessionIds.push(id)
+      recordArchived(archivedSessionIds, id)
     },
     async unarchiveSession(id: string) {
       effects.unarchives++
-      const at = archivedSessionIds.indexOf(id)
-      if (at >= 0) archivedSessionIds.splice(at, 1)
+      recordUnarchived(archivedSessionIds, id)
     },
   }
   ctx.provide('sessions', {
