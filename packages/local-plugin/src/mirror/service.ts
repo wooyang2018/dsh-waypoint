@@ -61,6 +61,7 @@ import { syncRemoteAttachment } from '../remote/attachments.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import { singleFlight } from './inflight.ts'
+import { QuestionWaits } from './question-waits.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { abandonedTurnEnd } from './recovery.ts'
 import {
@@ -1214,23 +1215,8 @@ export class RemoteMirrorService {
   #pendingQuestions = new Map<string, RemoteQuestionRequest[]>()
   /** Question ids currently being dispatched, so a replayed id cannot double-dispatch. */
   #answeringQuestions = new Set<string>()
-  /**
-   * The local wait each in-flight question is holding, keyed by host and remote
-   * question id.
-   *
-   * Kept so an expiry frame can abort exactly the card whose window closed. The
-   * wait is otherwise unreachable: `#dispatchQuestion` blocks on it, and nothing
-   * else knows which question a given card belongs to.
-   *
-   * The host is part of the key because a question id belongs to the *remote*
-   * that minted it, not to this process. Keyed on the id alone, an expiry reported
-   * by one host aborted another host's card for the same id, and that abort path
-   * reports `cancelled` unless its own runtime carries a tombstone — so a question
-   * still pending on the second host was answered with "the user did not answer".
-   * The queue next door is already keyed by host and Session; this table has to be
-   * at least as narrow.
-   */
-  #questionWaits = new Map<string, Map<string, QuestionWait>>()
+  /** The local wait each in-flight question holds, and its tombstone. */
+  readonly #questionWaits: QuestionWaits
   #questionStreams = new Map<string, AbortController>()
   #mirrorsInFlight = new Map<string, Promise<MirrorRecord | undefined>>()
   #pendingBlanks = new Map<string, PendingBlankSession>()
@@ -1333,6 +1319,7 @@ export class RemoteMirrorService {
         workspace.hostId === hostId && workspace.anchor === anchor && workspace.removed),
       isSessionVisible: localSessionId => this.isSessionVisible(localSessionId),
     })
+    this.#questionWaits = new QuestionWaits(ctx)
   }
 
   /** Load mappings and begin periodic discovery. */
@@ -5176,80 +5163,22 @@ export class RemoteMirrorService {
     }
   }
 
-  /**
-   * Record one question's local wait, so an expiry or a `snapshot` can reach it.
-   *
-   * A question id is unique within one agent process (`docs/protocol.md`), which is
-   * what makes one wait per id per host total. If that invariant is ever broken, a
-   * second card silently takes the first one's place and neither frame can say
-   * which Session an expiry meant — so the collision is named rather than left
-   * invisible. Re-dispatching the *same* card (a reconnect replay) is not a
-   * collision and stays silent.
-   */
+  // The wait table itself lives in `question-waits.ts`; these four stay as the
+  // class's own spelling of it until the question bridge moves too.
   #openQuestionWait(hostId: string, questionId: string, wait: QuestionWait): void {
-    const waits = this.#questionWaits.get(hostId)
-    if (waits === undefined) {
-      this.#questionWaits.set(hostId, new Map([[questionId, wait]]))
-      return
-    }
-    const held = waits.get(questionId)
-    if (held !== undefined && held.runtime !== wait.runtime) {
-      this.#ctx.logger.warn(
-        'dsh-waypoint: two Sessions on %s both hold question %s (%s, %s); a frame naming that id cannot tell them apart',
-        hostId,
-        questionId,
-        held.runtime.record.remoteSessionId,
-        wait.runtime.record.remoteSessionId,
-      )
-    }
-    waits.set(questionId, wait)
+    this.#questionWaits.open(hostId, questionId, wait)
   }
 
-  /**
-   * Remove one question's wait and hand it back.
-   *
-   * Both callers need the entry rather than only the removal: the expiry and the
-   * `snapshot` each abort it themselves, with their own reason, so the card's
-   * composer clears with the explanation that actually applies.
-   */
   #takeQuestionWait(hostId: string, questionId: string): QuestionWait | undefined {
-    const waits = this.#questionWaits.get(hostId)
-    const wait = waits?.get(questionId)
-    if (waits === undefined || wait === undefined) return undefined
-    waits.delete(questionId)
-    if (waits.size === 0) this.#questionWaits.delete(hostId)
-    return wait
+    return this.#questionWaits.take(hostId, questionId)
   }
 
-  /**
-   * The question ids one host currently has a card open for.
-   *
-   * The `snapshot` frame needs the whole set rather than one lookup: it is the
-   * difference between "this card is still the remote's" and "this card is a
-   * leftover from a stream that ended".
-   */
   #questionWaitIds(hostId: string): ReadonlySet<string> {
-    const waits = this.#questionWaits.get(hostId)
-    return waits === undefined ? new Set<string>() : new Set(waits.keys())
+    return this.#questionWaits.ids(hostId)
   }
 
-  /**
-   * Record that the remote no longer holds this question.
-   *
-   * The abort path in `#dispatchQuestion` reports `cancelled` unless its runtime
-   * carries this marker, and `cancelled` claims the user declined a question the
-   * remote may still be waiting on. Two sources set it: an `expired` frame (the
-   * window closed) and a `snapshot` that omits an open card (the remote forgot it,
-   * which is what a restart does to its pending table).
-   *
-   * Only the card's own runtime is marked. The dispatch that will read the marker
-   * is the one that opened the card, so marking its siblings would leave entries
-   * no code ever removes.
-   * @param runtime - the runtime whose card is being closed.
-   * @param questionId - the question the remote dropped.
-   */
   #markQuestionGone(runtime: MirrorRuntime, questionId: string): void {
-    runtime.expiredQuestions.add(questionId)
+    this.#questionWaits.gone(runtime, questionId)
   }
 
   /**
