@@ -24,6 +24,18 @@
 
 ### Fixed
 
+- **A mirrored workspace's git panel no longer dies on an untracked file.** The remote agent refused
+  `--no-index` anywhere in a Git argv, on the reasoning that it compares paths outside a repository and
+  that no service asks for it. The second half was wrong: the Awesome HUD panel reaches the same
+  `ctx.subprocess` the Forge panel does, and counts each untracked file's lines with
+  `git diff --no-index --numstat /dev/null <path>` — plus `git check-ignore -q --no-index`. Because a
+  refusal rejects the round trip instead of returning an exit code, the panel's own `await child.done`
+  threw and its whole snapshot collapsed to the refusal itself:
+  `git argument "--no-index" is not permitted over the remote agent`, shown over a workspace that was
+  otherwise perfectly healthy. The
+  argument is now accepted; `--ext-diff`, `--textconv` and `--output` still are not, and the agent's
+  test asserts the exact argv the HUD sends.
+
 - **A mirrored Session keeps its remote→local numbering across a re-attach.** The table that
   translates a fork boundary, and the span a compaction checkpoint replaces, was rebuilt positionally
   when the mirror re-mounted — `local[i] ↔ remote[i]` — which only holds while both logs have the same

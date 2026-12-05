@@ -536,10 +536,16 @@ it cannot be a privilege boundary.
   ordinary `git diff` (a `.gitattributes` rule plus `filter.<name>.clean`), so narrowing argv buys no
   containment. It exists to turn a mistake into a clear error instead of a surprising side effect,
   which is why everything the Host's services actually send is accepted.
-- `-c` and `GIT_*` are therefore forwarded rather than narrowed. `--ext-diff`, `--textconv`, `--output`
-  and `--no-index` are refused anywhere in the argv: the first two hand the comparison to a program the
-  repository configures, the third writes the result to a file, and the fourth compares paths outside a
-  repository, which no Host service asks for. No Host service sends any of them.
+- `-c` and `GIT_*` are therefore forwarded rather than narrowed. `--ext-diff`, `--textconv` and
+  `--output` are refused anywhere in the argv: the first two hand the comparison to a program the
+  repository configures and the third writes the result to a file. `--no-index` is accepted — the
+  Awesome HUD panel counts an untracked file's lines with
+  `git diff --no-index --numstat /dev/null <path>` and adds it to its `check-ignore` self-check, and
+  refusing it rejected that panel's whole snapshot ("git status could not be read") for any mirrored
+  workspace holding one untracked file. A refusal is not graceful: the call rejects instead of
+  answering an exit code, so an argument nobody accepted costs the calling panel its entire refresh.
+  Treat this paragraph as a claim to re-check whenever a panel reports a git failure on a mirrored
+  workspace — the error names the argument, and the caller is whichever panel is installed.
 - One invocation is bounded twice: `timeoutMs` is clamped to 30 000 ms (default 10 000), and collected
   output to 8 MiB with the result's `truncated` flag set. A timeout kills the child.
 - `env` drops only entries that describe the *client's* machine (`PATH`, `HOME`, `TMPDIR`,

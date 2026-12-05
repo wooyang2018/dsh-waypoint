@@ -24,8 +24,11 @@
  *
  * So the allowlist exists to reject *nonsense and accidents* with a clear error
  * instead of a surprising side effect, never to contain a hostile caller. It is
- * deliberately permissive: everything the Host's own services issue is accepted,
- * including the write commands worktree creation and change tracking need.
+ * deliberately permissive: everything an installed panel issues is accepted — the
+ * Host's own services, and third-party ones that reach the same `ctx.subprocess`,
+ * such as the Awesome HUD panel's untracked-file line counts. A refusal here is
+ * not a degraded feature: the caller's `await child.done` rejects instead of
+ * answering an exit code, so one unaccepted argument costs the whole panel.
  *
  * WHY GLOBAL OPTIONS ARE PARSED AND FORWARDED
  * The Host never calls `git <subcommand>`: `gitIn()` builds
@@ -158,6 +161,16 @@ function parseSubcommand(args: readonly string[]): {
  * service sends them, so refusing them costs nothing and stops a future caller
  * that copied a shell command from having a surprising effect.
  *
+ * `--no-index` used to be refused here too, on the reasoning that it compares
+ * paths outside a repository and "no Host service asks for it". The second half
+ * was wrong: the Awesome HUD panel counts an untracked file's lines with
+ * `git diff --no-index --numstat /dev/null <path>` and adds `--no-index` to its
+ * `check-ignore` self-check, and it does so through `ctx.subprocess` — which this
+ * plugin routes here for a mirrored workspace. One refusal aborted that panel's
+ * whole snapshot, so a mirrored workspace with a single untracked file reported
+ * "git status could not be read". The argument only names two paths to compare;
+ * it neither writes nor starts another program, so it is accepted.
+ *
  * This is the only argv-level restriction, and it is not a security control: a
  * repository can reach an external driver through its own configuration too, as
  * the module header says.
@@ -166,7 +179,6 @@ const FORBIDDEN_ARGUMENTS: readonly RegExp[] = [
   /^--ext-diff$/,
   /^--textconv$/,
   /^--output(=|$)/,
-  /^--no-index$/,
 ]
 
 /**

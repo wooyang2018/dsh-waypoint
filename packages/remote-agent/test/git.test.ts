@@ -69,6 +69,30 @@ describe('remote git bridge', () => {
     }
   })
 
+  it('accepts the --no-index diff a status panel uses for untracked files', async () => {
+    // Two callers outside the Host's own services reach this route for the same
+    // reason the Forge panel does: `ctx.subprocess` is what their Git reads go
+    // through, and a mirrored workspace routes that here. The Awesome HUD panel
+    // counts an untracked file's lines with
+    // `git diff --no-index --numstat /dev/null <path>` and offers `--no-index`
+    // to its own `check-ignore` self-check. Refusing the argument rejected the
+    // panel's whole snapshot — not just the line counts — for any mirrored
+    // workspace holding one untracked file.
+    for (const args of [
+      ['diff', '--no-index', '--numstat', '/dev/null', 'README.md'],
+      ['check-ignore', '-q', '--no-index', '--', 'README.md'],
+    ]) {
+      // Acceptance is the assertion: a refusal throws `git/rejected`, while an
+      // ordinary non-zero exit is a number. `check-ignore` answers 1 for a path
+      // that is not ignored, which is the expected outcome here.
+      try {
+        await runGit({ gitCommand: 'git' }, { cwd: CWD, args })
+      } catch (error: any) {
+        assert.fail(`${args.join(' ')} was refused: ${error.message}`)
+      }
+    }
+  })
+
   it('refuses an empty argv', async () => {
     await assert.rejects(
       () => runGit({ gitCommand: 'git' }, { cwd: CWD, args: [] }),
