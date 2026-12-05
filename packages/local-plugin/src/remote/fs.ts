@@ -391,9 +391,13 @@ export function installRemoteFileSystem(
     const decoded = decodeTarget(target)
     if (decoded === undefined) return await original.readText(target, signal)
     // The agent's text read is line-paged, so read every page. `eof` is the
-    // authority on termination; a page cap would silently truncate a file.
+    // authority on termination; a page cap would silently truncate a file. A
+    // budget that runs out refuses the read instead — the contract returns one
+    // string with no truncation flag, and half a file reported as the whole of
+    // it is the silent wrong answer this adapter must not give.
     const client = agentFor(hosts, decoded.hostId, 'file.read')
     const chunks: string[] = []
+    let assembled = 0
     let offset = 1
     for (;;) {
       // Through `reading` so a directory or a missing path reaches the caller in
@@ -401,6 +405,14 @@ export function installRemoteFileSystem(
       // above does.
       const page = await reading(() => client.fileRead(decoded.remotePath, offset, 2_000, signal), decoded.remotePath)
       if (page.lines === 0) break
+      // `+ 1` for the `\n` the join inserts between chunks.
+      assembled += Buffer.byteLength(page.text) + 1
+      if (assembled > MAX_ASSEMBLED_BYTES) {
+        throw new FsError(
+          `remote text exceeds ${MAX_ASSEMBLED_BYTES} bytes, this adapter's assembly limit: ${decoded.remotePath}`,
+          'FS_TOO_LARGE',
+        )
+      }
       chunks.push(page.text)
       if (page.eof) break
       offset += page.lines
@@ -418,7 +430,17 @@ export function installRemoteFileSystem(
         'FS_TOO_LARGE',
       )
     }
-    return await reading(() => readWindow(hosts, decoded, 0, Math.min(maxBytes, AGENT_PAGE_BYTES, info.bytes ?? maxBytes), signal), decoded.remotePath)
+    // What the caller asked for, capped by the file itself. The agent's page
+    // ceiling is `readWindow`'s business: clamping to one page here made the
+    // paging loop run once and hand back a prefix of a larger file.
+    const wanted = Math.min(maxBytes, info.bytes ?? maxBytes)
+    if (wanted > MAX_ASSEMBLED_BYTES) {
+      throw new FsError(
+        `remote file exceeds ${MAX_ASSEMBLED_BYTES} bytes, this adapter's assembly limit: ${decoded.remotePath}`,
+        'FS_TOO_LARGE',
+      )
+    }
+    return await reading(() => readWindow(hosts, decoded, 0, wanted, signal), decoded.remotePath)
   }
 
   const readByteRange = async (
@@ -428,8 +450,13 @@ export function installRemoteFileSystem(
   ): Promise<Uint8Array> => {
     const decoded = decodeTarget(target)
     if (decoded === undefined) return await original.readByteRange(target, range, signal)
-    const length = Math.min(range.length, AGENT_PAGE_BYTES)
-    return await reading(() => readWindow(hosts, decoded, range.offset, length, signal), decoded.remotePath)
+    if (range.length > MAX_ASSEMBLED_BYTES) {
+      throw new FsError(
+        `remote range of ${range.length} bytes exceeds this adapter's assembly limit of ${MAX_ASSEMBLED_BYTES}: ${decoded.remotePath}`,
+        'FS_TOO_LARGE',
+      )
+    }
+    return await reading(() => readWindow(hosts, decoded, range.offset, range.length, signal), decoded.remotePath)
   }
 
   const listDir = async (target: FsTarget, signal?: AbortSignal): Promise<FsDirEntry[]> => {
@@ -468,6 +495,9 @@ async function readWindow(
   const client = agentFor(hosts, decoded.hostId, 'file.bytes')
   const chunks: Buffer[] = []
   let cursor = offset
+  // A backstop only: both callers refuse a length above the limit before they
+  // get here, so this clamp is no longer the single thing standing between a
+  // caller and an oversized assembly.
   let remaining = Math.min(length, MAX_ASSEMBLED_BYTES)
   while (remaining > 0) {
     const page = await client.fileBytes(decoded.remotePath, cursor, Math.min(remaining, AGENT_PAGE_BYTES), signal)

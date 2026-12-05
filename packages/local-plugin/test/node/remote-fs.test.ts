@@ -245,6 +245,64 @@ describe('remote filesystem routing', () => {
     restore()
   })
 
+  it('pages a read larger than one agent request instead of stopping at 5 MB', async () => {
+    // `maxBytes` above the agent's per-request ceiling used to be clamped to that
+    // ceiling before `readWindow` ran, so the paging loop executed once and the
+    // caller received the first 5 MB of a larger file with no error at all.
+    const service = fakeFs()
+    const bytes = Buffer.alloc(6_000_000, 7)
+    const hosts = fakeHosts('x', bytes)
+    const restore = install(service, hosts)
+    const target = await service.resolve('large.bin', { cwd: ANCHOR })
+    const read = await service.readBytes(target, undefined, bytes.length)
+    assert.equal(read.length, 6_000_000)
+    restore()
+  })
+
+  it('reads a byte range wider than one agent page', async () => {
+    const service = fakeFs()
+    const bytes = Buffer.alloc(6_000_000, 7)
+    const hosts = fakeHosts('x', bytes)
+    const restore = install(service, hosts)
+    const target = await service.resolve('large.bin', { cwd: ANCHOR })
+    const read = await service.readByteRange(target, { offset: 0, length: 6_000_000 })
+    assert.equal(read.length, 6_000_000)
+    restore()
+  })
+
+  it('refuses a read that exceeds the assembly limit instead of truncating it', async () => {
+    const service = fakeFs()
+    const bytes = Buffer.alloc(33 * 1024 * 1024, 7)
+    const hosts = fakeHosts('x', bytes)
+    const restore = install(service, hosts)
+    const target = await service.resolve('huge.bin', { cwd: ANCHOR })
+    await assert.rejects(
+      () => service.readBytes(target, undefined, bytes.length),
+      (error: any) => error.code === 'FS_TOO_LARGE',
+    )
+    await assert.rejects(
+      () => service.readByteRange(target, { offset: 0, length: bytes.length }),
+      (error: any) => error.code === 'FS_TOO_LARGE',
+    )
+    restore()
+  })
+
+  it('refuses a text read larger than the assembly limit', async () => {
+    // `readText` followed `eof` with no budget at all: a large file was assembled
+    // into one string, which is an out-of-memory failure rather than a refusal.
+    const service = fakeFs()
+    const line = 'x'.repeat(20_000)
+    const text = Array.from({ length: 1_800 }, () => line).join('\n')
+    const hosts = fakeHosts(text)
+    const restore = install(service, hosts)
+    const target = await service.resolve('huge.log', { cwd: ANCHOR })
+    await assert.rejects(
+      () => service.readText(target),
+      (error: any) => error.code === 'FS_TOO_LARGE',
+    )
+    restore()
+  })
+
   it('delegates a local target to the stock service', async () => {
     const service = fakeFs()
     const hosts = fakeHosts()
