@@ -176,22 +176,6 @@ const NOT_FOUND_STOP_STREAK = 2
  * Session later says why a prompt is refused.
  */
 const ARCHIVED_NOTICE_COOLDOWN_MS = 5 * 60_000
-/**
- * How long the most recent sandbox-policy resolve may still answer for a spawn.
- *
- * Forge resolves a Session's policy and binds its Git runner in one synchronous
- * step, so a fresh value names the Session whose commands are about to run. An
- * older one names whoever resolved before it, which is a different Session's work.
- */
-const LAST_RESOLVED_TTL_MS = 5_000
-/**
- * Cap on remote paths remembered as "observed on this host".
- *
- * One panel refresh produces on the order of twenty and a Session sees a handful
- * of checkouts, so the cap guards against a runaway producer rather than a real
- * bound. The oldest entry goes first: it names the least recent work.
- */
-const MINTED_PATH_LIMIT = 1024
 
 /** Local placement for one mirror; a subagent child shares its parent's anchor. */
 interface MirrorTarget {
@@ -343,17 +327,6 @@ export interface MirrorLogGap {
 
 /** The plugin-record name carrying {@link MirrorLogGap}. */
 const PLUGIN_RECORD = 'plugin:dsh-waypoint/log-gap' as const
-
-/**
- * A path that belonged to a mirrored workspace but was served by the local
- * service anyway.
- *
- * The reads then describe the empty anchor, which is why Forge concludes there is
- * no checkout and hides the changed-files card without raising. Kept in the
- * Session log because the only other signal is a console the desktop app does not
- * keep.
- */
-const ROUTING_RECORD = 'plugin:dsh-waypoint/routing-miss' as const
 
 /** Every plugin record this mirror writes is local-only, by definition. */
 const PLUGIN_RECORD_PREFIX = 'plugin:dsh-waypoint/' as const
@@ -1178,15 +1151,6 @@ export class RemoteMirrorService {
   #selectionOff: (() => void) | undefined
   #disposed = false
 
-  // Fields that used to sit between methods: a reader looking for the class's
-  // state had to scroll past a whole method to find the next field.
-  /** Misses already recorded, so a polling panel cannot repeat them. */
-  readonly #routingMisses = new Set<string>()
-  /** Remote paths observed in a host's world, oldest first, keyed by spelling. */
-  readonly #mintedPaths = new Map<string, string>()
-  /** Session id to host, learned from each mirror Session's anchor. */
-  readonly #sessionHosts = new Map<string, string>()
-
   constructor(ctx: Context, hosts: RemoteHostsService, config: ResolvedConfig, clock: MirrorClock = SYSTEM_CLOCK) {
     this.#ctx = ctx
     this.#hosts = hosts
@@ -1217,9 +1181,12 @@ export class RemoteMirrorService {
       ...queries,
     })
     this.#attribution = new WorkspaceAttribution({
+      ctx,
+      clock,
       records: () => Object.values(this.#state.workspaces),
+      sessionRecords: () => Object.values(this.#state.sessions),
+      runtimes: () => this.#runtimes.values(),
       isRemoved: record => this.#workspaceRemoved(record),
-      hostForPathOnBehalfOf: (path, sessionId) => this.hostForRemotePathOnBehalfOf(path, sessionId),
     })
   }
 
@@ -1610,39 +1577,7 @@ export class RemoteMirrorService {
    *   the host the caller had already pinned down, when it had one.
    */
   noteRoutingMiss(miss: MirrorRoutingMiss): void {
-    const key = `${miss.operation}\u0000${miss.path}\u0000${miss.base}`
-    if (this.#routingMisses.has(key)) return
-    this.#routingMisses.add(key)
-    const local = this.remoteFileContext(miss.base)
-    const hostId = local?.hostId ?? miss.hostId
-    if (hostId === undefined) return
-    for (const runtime of this.#runtimes.values()) {
-      if (hostId !== runtime.record.hostId) continue
-      const detail = { operation: miss.operation, path: miss.path, base: miss.base }
-      try {
-        appendPluginRecord(runtime.session, ROUTING_RECORD, detail)
-        return
-      } catch (error) {
-        // Same reasoning as `#appendPlaceholder`: a real Session cannot fail here for
-        // a reason this fallback could fix, and a double implements only the public
-        // surface. A diagnostic that quietly fails is worse than none.
-        if (!isSessionLike(runtime.session)) {
-          try {
-            const append = runtime.session.append.bind(runtime.session) as (...args: unknown[]) => unknown
-            append(ROUTING_RECORD, detail)
-            return
-          } catch {
-            // Fall through to the warning below.
-          }
-        }
-        this.#ctx.logger.warn(
-          'dsh-waypoint: could not record a routing miss for %s: %s',
-          runtime.record.remoteSessionId,
-          String(error),
-        )
-        return
-      }
-    }
+    this.#attribution.noteRoutingMiss(miss)
   }
 
   /**
@@ -1776,35 +1711,16 @@ export class RemoteMirrorService {
   /**
    * Remember that a remote absolute path was observed inside one host's world.
    *
-   * A remote string cannot name a host: two hosts can serve the same directory,
-   * and in an isomorphic deployment even a local path can collide with a remote
-   * one. What the string *can* carry is provenance — who produced it here. The
-   * adapters are in that position constantly: `remote/fs.ts` canonicalizes the
-   * paths Git printed while it knows which workspace's anchor it was called from,
-   * and `remote/subprocess.ts` later receives that same string as a `cwd` with no
-   * workspace attached.
-   *
-   * Recording the pair turns "which host does this string name" into a fact for
-   * every later use of it. It is keyed on the path rather than on a moment in
-   * time, so the seven Git commands a panel refresh issues concurrently cannot be
-   * attributed to each other's Session the way a "most recent resolve" can.
-   *
    * Evidence, not authority: layering still decides first when the string alone
    * names one real workspace, so this cannot reopen the defect where a Session
-   * overruled a longer root. It settles only what the string could not.
+   * overruled a longer root. It settles only what the string could not, and it is
+   * keyed on the path rather than on a moment in time.
    *
    * @param path - the remote absolute path an adapter produced.
    * @param hostId - the host whose world it was produced in.
    */
   noteMintedRemotePath(path: string, hostId: string): void {
-    if (!path.startsWith('/')) return
-    // Re-inserting moves the entry to the newest position, so the eviction order
-    // below stays "least recently produced".
-    this.#mintedPaths.delete(path)
-    this.#mintedPaths.set(path, hostId)
-    if (this.#mintedPaths.size <= MINTED_PATH_LIMIT) return
-    const oldest = this.#mintedPaths.keys().next()
-    if (!oldest.done) this.#mintedPaths.delete(oldest.value)
+    this.#attribution.noteMintedRemotePath(path, hostId)
   }
 
   /**
@@ -1812,47 +1728,15 @@ export class RemoteMirrorService {
    *
    * The persistent counterpart of {@link noteMintedRemotePath}: unlike a resolve,
    * it needs no Session, because the producer of the string is the fact being
-   * recalled. It is still validated against the live workspace table, so a removed
-   * workspace cannot keep answering for its old paths.
-   *
-   * Catch-all records *are* consulted here, which is the one place they may
-   * answer: the host is an input (it was observed), and the record only confirms
-   * that the path is still inside that host's world. That is what lets a Session
-   * started in an uncovered directory route its own checkout.
+   * recalled. Catch-all records *are* consulted here, which is the one place they
+   * may answer — the host is an input, only the record is confirmed.
    *
    * @param path - a remote absolute path, typically a subprocess `cwd`.
    * @returns its covering workspace on the producing host, or undefined when
    *   nothing produced it, or its workspace is gone.
    */
   mintedContextForPath(path: string): { hostId: string; remoteRoot: string; anchor: string } | undefined {
-    const hostId = this.#mintedPaths.get(path)
-    if (hostId === undefined) return undefined
-    return this.#attribution.contextForPathOnHost(path, hostId, true)
-  }
-
-  /**
-   * Remember the directory a replayed `working-directory/change` commits to.
-   *
-   * The event is the remote's own commit, and the host is the record's, so both
-   * halves of the pair are in hand at the moment it is projected. That pair matters
-   * because this path becomes the panel's runner directory afterwards
-   * (`inspectCheckout` runs in `workingDirectory.get`, whose answer is this
-   * projection) and after a restart the seeded projection answers the same string.
-   * It reaches `spawn` as a `cwd` with no Session attached, exactly like the paths
-   * `remote/fs.ts` mints.
-   *
-   * Records and decides nothing: `mintedContextForPath` drops a path outside every
-   * workspace when it is read, so a `/cd` to somewhere unmirrored keeps today's
-   * fallback. Cannot throw — it writes one map entry.
-   *
-   * @param hostId - the host whose Session committed the change.
-   * @param event - the remote event about to be projected.
-   */
-  #noteReplayedDirectory(hostId: string, event: RemoteSessionEvent): void {
-    if (event.type !== 'working-directory/change') return
-    const cwd = (event.data as { cwd?: unknown } | undefined)?.cwd
-    if (typeof cwd !== 'string') return
-    this.noteMintedRemotePath(cwd, hostId)
+    return this.#attribution.mintedContextForPath(path)
   }
 
   /**
@@ -1861,17 +1745,13 @@ export class RemoteMirrorService {
    * A mirror Session's `header.cwd` is its local anchor, and an anchor maps to
    * exactly one host — which is how a Session whose record is still being
    * written can still be attributed. The Session is also remembered as the most
-   * recent asker, which is the only signal available to a spawn that starts from
-   * a remote path none of this plugin's code chose.
+   * recent asker.
    *
    * @param sessionId - the Session's id.
    * @param anchor - the Session's current working directory.
    */
   noteSessionAnchor(sessionId: string, anchor: string): void {
-    const context = this.remoteFileContext(anchor)
-    if (context === undefined) return
-    this.#sessionHosts.set(sessionId, context.hostId)
-    this.#lastResolved = { sessionId, at: this.#clock.now() }
+    this.#attribution.noteSessionAnchor(sessionId, anchor)
   }
 
   /**
@@ -1879,22 +1759,14 @@ export class RemoteMirrorService {
    *
    * Used only where the path cannot decide on its own: to break a tie between hosts
    * that serve the same exact directory, and to confirm a Session's own host covers
-   * a path only a catch-all record encloses. Forge resolves a Session's policy and
-   * binds its Git runner in one synchronous step, so the most recent asker is the
-   * Session whose commands are about to run.
-   *
-   * The value expires because that ordering is the whole argument: another
-   * Session's policy resolve a minute ago says nothing about who is spawning now,
-   * and using it would let one Session's catch-all root attribute another Session's
-   * command.
+   * a path only a catch-all record encloses. The value expires because that
+   * ordering is the whole argument.
    *
    * @param now - clock override for tests and diagnostics.
    * @returns the Session id, or undefined when none resolved one recently enough.
    */
   lastResolvedSession(now = this.#clock.now()): string | undefined {
-    const last = this.#lastResolved
-    if (last === undefined) return undefined
-    return now - last.at > LAST_RESOLVED_TTL_MS ? undefined : last.sessionId
+    return this.#attribution.lastResolvedSession(now)
   }
 
   /**
@@ -1904,66 +1776,24 @@ export class RemoteMirrorService {
    * @returns the host id, or undefined when this Session is not mirrored.
    */
   hostIdForSession(sessionId: string): string | undefined {
-    const record = this.#mirrorRecordForSession(sessionId)
-    return record?.hostId ?? this.#sessionHosts.get(sessionId)
+    return this.#attribution.hostIdForSession(sessionId)
   }
 
   /**
    * The host to attribute a remote path to, for work done on a Session's behalf.
    *
-   * Three layers, in the order `docs/mirror-host-resolution.md` fixes:
-   *
-   * 1. One real workspace claims the path — exact root first, then the longest
-   *    enclosing one. That answer wins outright; a Session on another host that
-   *    merely encloses the path must not overrule it, which is what made Git and
-   *    file reads disagree about the same directory.
-   * 2. Two real workspaces tie on the winning root. Only the Session can settle
-   *    that, and only by naming one of the claimants — a Session on a third host
-   *    proves nothing about a tie it is not part of.
-   * 3. No real workspace claims it. The Session's own host still answers when it
-   *    mirrors the path through any record, `ungrouped` included: that record
-   *    never names a checkout, but the host here is an input, not an inference.
+   * Three layers, in the order `docs/mirror-host-resolution.md` fixes: one real
+   * workspace claims the path (exact root, then longest enclosing); two tie and
+   * only the Session can settle it by naming one of the claimants; none claims it
+   * and the Session's own host answers through any record, `ungrouped` included.
    *
    * @param path - an absolute POSIX path in some host's execution world.
    * @param sessionId - the Session the work is for, when known.
    * @returns the host id, or undefined when it cannot be established.
    */
   hostForRemotePathOnBehalfOf(path: string, sessionId?: string): string | undefined {
-    const claimants = this.#attribution.realClaimants(path)
-    if (claimants.length === 1) return claimants[0]
-    const own = sessionId === undefined ? undefined : this.hostIdForSession(sessionId)
-    if (claimants.length > 1) {
-      return own !== undefined && claimants.includes(own) ? own : undefined
-    }
-    if (own !== undefined && this.#attribution.contextForPathOnHost(path, own, true) !== undefined) return own
-    return undefined
+    return this.#attribution.hostForRemotePathOnBehalfOf(path, sessionId)
   }
-
-  /**
-   * The mirror record for a local Session id.
-   *
-   * A Session's own record is the strongest statement available about which
-   * host it is working on: it was created for that host and carries that host's
-   * anchor. Resolutions for the Session's paths should use it rather than
-   * matching the path against every host at once.
-   *
-   * @param sessionId - the local Session id.
-   * @returns the record, or undefined when this Session is not mirrored.
-   */
-  #mirrorRecordForSession(sessionId: string): MirrorRecord | undefined {
-    for (const record of Object.values(this.#state.sessions)) {
-      if (record.localSessionId === sessionId) return record
-    }
-    return undefined
-  }
-
-  /**
-   * The Session whose sandbox policy was resolved most recently, and when.
-   *
-   * A pair rather than a bare id because the value is only meaningful while it is
-   * fresh — see {@link lastResolvedSession}.
-   */
-  #lastResolved: { readonly sessionId: string; readonly at: number } | undefined
 
   /**
    * The Session the client last reported visible, so a switch can be told apart
@@ -2013,7 +1843,7 @@ export class RemoteMirrorService {
    * @param localSessionId - Session the client just opened.
    */
   #warnIfRemoteArchived(localSessionId: string): void {
-    const record = this.#mirrorRecordForSession(localSessionId)
+    const record = this.#attribution.recordForSession(localSessionId)
     if (record === undefined || record.remoteArchived !== true) return
     const now = this.#clock.now()
     const last = this.#archivedNotices.get(localSessionId)
@@ -2068,7 +1898,7 @@ export class RemoteMirrorService {
   #remountOnVisible(sessionId: string): void {
     if (this.#lastVisibleReported === sessionId) return
     this.#lastVisibleReported = sessionId
-    if (this.#runtimes.has(sessionId) || this.#mirrorRecordForSession(sessionId) === undefined) return
+    if (this.#runtimes.has(sessionId) || this.#attribution.recordForSession(sessionId) === undefined) return
     void this.remountMirror(sessionId).catch(() => {
       // remountMirror logs and never rejects; this keeps a heartbeat from ever
       // becoming an unhandled rejection if that contract changes.
@@ -2504,7 +2334,7 @@ export class RemoteMirrorService {
    */
   async remountMirror(localSessionId: string): Promise<boolean> {
     if (this.#disposed) return false
-    const record = this.#mirrorRecordForSession(localSessionId)
+    const record = this.#attribution.recordForSession(localSessionId)
     // A draft has no remote Session to snapshot, and an archived row must stay
     // dark: mounting it would hand the client an Agent whose every step the
     // ArchivedSessionGate rejects, which is the state this method exists to end.
@@ -4908,7 +4738,7 @@ export class RemoteMirrorService {
     // The recording `#appendEvent` makes, for the window that never reaches it: a
     // seeded projection is what `workingDirectory.get` answers with after a
     // restart, so the `/cd` it carries is the panel's first runner directory.
-    for (const event of withoutRemoteHeaders) this.#noteReplayedDirectory(host.id, event)
+    for (const event of withoutRemoteHeaders) this.#attribution.noteReplayedDirectory(host.id, event)
     // Seeded history carries attachment references too — the reason a mirrored
     // Session opened after a restart showed blank images until now. There is no
     // runtime yet, so these are fetched by coordinates and the failures are
@@ -5855,7 +5685,7 @@ export class RemoteMirrorService {
     // spelling first becomes a string the rest of the process will spawn from.
     // Recorded before the projection below: the pair describes the remote, not this
     // log, so it stays correct even if the append is rejected.
-    this.#noteReplayedDirectory(runtime.record.hostId, event)
+    this.#attribution.noteReplayedDirectory(runtime.record.hostId, event)
     const before = (runtime.session as unknown as { seq: number }).seq
     runtime.applyingRemote = true
     let mappedSeq: number | undefined
