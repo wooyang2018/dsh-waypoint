@@ -20,9 +20,9 @@
  * @module dsh-waypoint/ssh/forward
  */
 
-import { spawn, type ChildProcess } from 'node:child_process'
-import { createServer, connect } from 'node:net'
+import { createServer } from 'node:net'
 import { LocalError } from '../errors.ts'
+import { SshChild } from './child-process.ts'
 import { resolveCommand } from './command.ts'
 import { baseSshArgs } from './probe.ts'
 import type { ParsedSshTarget } from './target.ts'
@@ -169,59 +169,18 @@ export async function planLocalPort(
   return await allocate()
 }
 
-/** Wait until a loopback port accepts a TCP connection. */
-async function waitForPort(port: number, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    if (await tryConnect(port)) return
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for 127.0.0.1:${String(port)}`)
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 80))
-  }
-}
-
-function tryConnect(port: number): Promise<boolean> {
-  return new Promise<boolean>(resolvePromise => {
-    const socket = connect({ host: '127.0.0.1', port })
-    const finish = (value: boolean): void => {
-      socket.removeAllListeners()
-      socket.destroy()
-      resolvePromise(value)
-    }
-    socket.once('connect', () => { finish(true) })
-    socket.once('error', () => { finish(false) })
-    socket.setTimeout(500, () => { finish(false) })
-  })
-}
-
 /** A started forward-carrying ssh child. */
 export class PortForwardTunnel {
   /** Local loopback ports this child publishes, in `forwards` order. */
   readonly localPorts: readonly number[]
 
   readonly #options: PortForwardOptions
-  readonly #child: ChildProcess
-  readonly #stderr: Buffer[] = []
-  #stderrBytes = 0
-  #stopping = false
-  #exited = false
+  readonly #child: SshChild
 
-  private constructor(options: PortForwardOptions, child: ChildProcess) {
+  private constructor(options: PortForwardOptions, child: SshChild) {
     this.#options = options
     this.#child = child
     this.localPorts = options.forwards.map(forward => forward.localPort)
-    child.stderr?.on('data', (chunk: Buffer) => {
-      this.#stderr.push(chunk)
-      this.#stderrBytes += chunk.length
-      while (this.#stderrBytes > 8 * 1024 && this.#stderr.length > 1) {
-        const removed = this.#stderr.shift()
-        this.#stderrBytes -= removed?.length ?? 0
-      }
-    })
-    child.once('exit', (code, signal) => {
-      this.#exited = true
-      if (this.#stopping) return
-      options.onExit?.({ code, signal, stderr: this.stderr })
-    })
   }
 
   /**
@@ -233,9 +192,15 @@ export class PortForwardTunnel {
    */
   static async start(options: PortForwardOptions): Promise<PortForwardTunnel> {
     const invocation = resolveCommand(options.sshBinary)
-    const child = spawn(invocation.command, [...invocation.prefixArgs, ...forwardArgs(options)], {
-      stdio: ['ignore', 'ignore', 'pipe'],
-      windowsHide: true,
+    const child = SshChild.spawn(invocation, forwardArgs(options), {
+      onExit: options.onExit,
+      failure: {
+        spawnFailed: error => new LocalError('port/forward-failed', `port forward failed to spawn: ${String(error)}`, { cause: error }),
+        exitedBeforeReady: exit => new LocalError('port/forward-failed', [
+          `port forward exited before it was ready (code ${String(exit.code)}, signal ${String(exit.signal)})`,
+          exit.stderr === '' ? '' : `: ${exit.stderr.split('\n')[0]}`,
+        ].join(''), { ui: { key: 'error.portForwardFailed' } }),
+      },
     })
     const tunnel = new PortForwardTunnel(options, child)
     try {
@@ -260,62 +225,27 @@ export class PortForwardTunnel {
 
   /** Captured stderr tail. */
   get stderr(): string {
-    return Buffer.concat(this.#stderr).toString('utf8').trim()
+    return this.#child.stderr
   }
 
   /** Stop the child; idempotent. */
   async stop(): Promise<void> {
-    if (this.#stopping) return
-    this.#stopping = true
-    if (this.#exited) return
-    this.#child.kill('SIGTERM')
-    const exited = await waitForExit(this.#child, 2_000)
-    if (!exited) {
-      this.#child.kill('SIGKILL')
-      await waitForExit(this.#child, 1_000)
-    }
+    await this.#child.stop()
   }
 
   async #awaitReady(): Promise<void> {
-    const exited = new Promise<never>((_, rejectPromise) => {
-      this.#child.once('error', error => {
-        rejectPromise(new LocalError('port/forward-failed', `port forward failed to spawn: ${String(error)}`, { cause: error }))
-      })
-      this.#child.once('exit', (code, signal) => {
-        if (this.#stopping) return
-        const detail = this.stderr
-        rejectPromise(new LocalError('port/forward-failed', [
-          `port forward exited before it was ready (code ${String(code)}, signal ${String(signal)})`,
-          detail === '' ? '' : `: ${detail.split('\n')[0]}`,
-        ].join(''), { ui: { key: 'error.portForwardFailed' } }))
-      })
-    })
+    const exited = this.#child.failure()
     const first = this.localPorts[0]
     if (first === undefined) throw new LocalError('port/invalid', 'a port forward needs at least one entry')
     await Promise.race([
-      waitForPort(first, this.#options.connectTimeoutMs),
+      SshChild.awaitLoopbackPort(first, this.#options.connectTimeoutMs),
       exited,
     ])
     // A forward is only useful if ssh is still alive after the bind.
-    if (this.#exited) {
+    if (this.#child.exited) {
       throw new LocalError('port/forward-failed', `port forward exited immediately: ${this.stderr.split('\n')[0] ?? 'unknown error'}`, {
         ui: { key: 'error.portForwardFailed' },
       })
     }
   }
-}
-
-function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
-  return new Promise<boolean>(resolvePromise => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      resolvePromise(true)
-      return
-    }
-    const timer = setTimeout(() => resolvePromise(false), timeoutMs)
-    timer.unref?.()
-    child.once('exit', () => {
-      clearTimeout(timer)
-      resolvePromise(true)
-    })
-  })
 }
