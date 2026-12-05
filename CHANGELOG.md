@@ -21,6 +21,20 @@
 
 ### Fixed
 
+- **A mirrored Session no longer replays history it already holds.** The replay floor is the record's
+  `lastSeq`, and the mount path used to lower it whenever the snapshot's remote→local mapping proved
+  less — including when it proved *nothing*, which is what a cold remote or a window made only of
+  headers and noise answers with. `lastSeq` was then clamped to 1 and the next poll appended the
+  whole remote log a second time. The cost is not a longer transcript: DSH's goal fold is strict and
+  latches its first error, so a replayed `goal/change` create froze the local goal banner at
+  "active" forever while the host had long since completed the goal — and every later goal mutation
+  was rejected there as a stale revision, which is why the banner could not be dismissed. The floor
+  is now never lowered: an over-claiming record skips events, a hole `plugin:dsh-waypoint/log-gap`
+  can describe, instead of duplicating them, which nothing can undo. A record that under-reports what
+  the transcript already holds (a `#save()` that never landed) is detected from the log itself and
+  moved past that content, with the uncertain range marked as a hole. Both cases are covered by
+  `test/node/mirror-replay-duplicate.test.ts`.
+
 - **`pnpm test` no longer fails for a CHANGELOG carrying unreleased notes.** The two checks added
   after the 1.3.0 mis-rename — "the release section is the newest one" and "no Unreleased section is
   left at tag time" — were also asserted against the working tree, which demanded the file always

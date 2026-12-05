@@ -484,17 +484,36 @@ Four states are distinguished, and only one of them is silent:
 | gap | `seq > lastSeq` | record the hole, then adopt the new sequence |
 | skipped event | the local projection rejected one event | record which type, keep going |
 | diverged | the snapshot's cursor is behind the mirrored log | stop following, keep the history |
+| record behind | the transcript holds remote content past `localSeqAtLastSeq` | move the floor past it, record the hole |
 
 A gap ends the **stream** (`#followStream`), and the repair is the next snapshot: `#replaySnapshot`
 adopts the snapshot's sequence (`#adoptSnapshotSequence`) and rebuilds the seq mapping from it
 (`#reconcileMapping`) rather than throwing. Throwing here used to make `#poll` replay the same snapshot
 forever, reporting the same gap on every tick.
 
+`#reconcileMapping` drops mapping entries the local log cannot vouch for, and deliberately **never**
+lowers `lastSeq`. It used to, on the reasoning that a record claiming more progress than the mapping
+could explain had recorded progress it never persisted — but `lastSeq` is the replay floor, so lowering
+it appends history the transcript already holds, and appending is the one operation with no way back. A
+window that proves *nothing* (a cold remote answering with no events, or one whose whole window is
+headers and noise) was read as proof that `lastSeq` was unjustified, clamped it to 1, and the next poll
+re-appended the entire remote log. Because DSH's goal fold latches its first strict error, a replayed
+`goal/change` create then froze the local goal banner at "active" while the host had completed the goal,
+and every later goal mutation was rejected there as a stale revision. Skipping events can be described
+as a hole; duplicating them cannot be described at all, so the floor only ever moves forward.
+
+`localSeqAtLastSeq` is the other half of that: the record also stores how long the local log was when
+`lastSeq` last advanced, which is what lets a mount see that the transcript has grown past the record.
+`#save()` is fail-soft, so a lost write leaves the two behind a log that kept going; when
+`#transcriptBeyondRecord` finds remote content above that watermark, the floor moves past it and the
+range is recorded as a hole instead of being replayed.
+
 Every hole is recorded rather than lost: a `plugin:dsh-waypoint/log-gap` record in the local Session log
-carrying `{ reason: 'gap' | 'event-skipped' | 'diverged', fromSeq, toSeq }`, written by `#noteGap`,
-`#noteSkipped` and `#appendPlaceholder` (which falls back to a warning when a test double cannot take a
-plugin record). A projection that throws on one event is recorded as `event-skipped` with its type,
-because a message that silently vanished is indistinguishable from a model that never sent one.
+carrying `{ reason: 'gap' | 'event-skipped' | 'diverged' | 'record-behind', fromSeq, toSeq }`, written by
+`#noteGap`, `#noteSkipped` and `#appendPlaceholder` (which falls back to a warning when a test double
+cannot take a plugin record). A projection that throws on one event is recorded as `event-skipped` with
+its type, because a message that silently vanished is indistinguishable from a model that never sent
+one.
 
 `#noteProjection` covers the opposite failure: an event that advanced `lastSeq` without appending
 anything locally. Nothing else in the pipeline can see that, and a mirror that quietly falls behind
