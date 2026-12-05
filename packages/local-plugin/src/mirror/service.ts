@@ -73,6 +73,10 @@ import type {
   MirrorQueues,
   MirrorQueueTarget,
   MirrorRecord,
+  MirrorAgent,
+  MirrorRuntime,
+  PendingUser,
+  QuestionWait,
 } from './types.ts'
 import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   attachmentIdentity,
@@ -114,11 +118,11 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
 } from './events.ts'
 
 /**
- * The selection shape is part of this module's public surface: `events.ts` and
- * the Settings page both name it, and it moved to `types.ts` only so the two
+ * These shapes are part of this module's public surface: `events.ts` and the
+ * adapters in `remote/` name them, and they moved to `types.ts` only so the two
  * halves of the mirror do not have to reach through each other.
  */
-export type { MirrorModelSelection } from './types.ts'
+export type { MirrorAgent, MirrorModelSelection, MirrorRuntime, PendingUser } from './types.ts'
 
 
 const MIRROR_VERSION = 1
@@ -324,76 +328,6 @@ export type MirrorNotice = HostNotice
 /** A queued notice plus the moment it stops being worth showing. */
 type QueuedNotice = MirrorNotice & { readonly expiresAt: number }
 
-export interface PendingUser {
-  readonly message: unknown
-  /**
-   * Flattened text of the prompt, used to tell which remote `user/message`
-   * this optimistic entry belongs to.
-   *
-   * Pairing by position alone is what let a cancelled prompt claim the next
-   * message another client sent: the queue shifted whatever arrived. Matching
-   * on text cannot bind the wrong entry, and an unmatched remote message then
-   * falls through to a normal append instead of overwriting a local one.
-   *
-   * Mutable because the forwarded text is not always the composed text: a local
-   * file reference is replaced on the way out, and the remote echoes the
-   * replacement. `#sendPrompt` settles this to the text it actually sent before
-   * the request leaves, so the echo still pairs with this entry.
-   *
-   * It is empty for a prompt that carries only attachments, which is why
-   * {@link PendingUser.signature} exists.
-   */
-  text: string
-  /**
-   * Stable signature of the parts this prompt sent, so a prompt with no text
-   * still has an identity the echo can be matched against.
-   *
-   * A prompt carrying only an image has `text === ''`, so the text comparison
-   * cannot bind it and the replayed `user/message` used to be appended as a
-   * second node — one image, two bubbles. The empty-text guard cannot simply be
-   * dropped: an empty entry would then claim the first empty-text remote
-   * message whatever it carried, which is worse than the duplicate.
-   *
-   * Derived from {@link attachmentSignature}, which both sides compute from the
-   * same parts, so the two agree by construction — until the remote re-encodes
-   * the image on admission, which is exactly what {@link PendingUser.shape} is
-   * for.
-   */
-  signature: string
-  /**
-   * The ordered *kinds* of attachment parts, with no media type and no name.
-   *
-   * The exact signature above names the media type and display name, and the
-   * remote is entitled to change both: admission normalizes an image (alpha
-   * routing picks JPEG or WebP) and may sanitize a name. For a prompt that also
-   * carries text that drift is harmless, because text alone identifies it — but
-   * an attachment-only prompt has no text to fall back on, so a strict signature
-   * would duplicate every image the remote re-encoded. This tier survives that:
-   * a re-encode changes the media type, not the fact that the prompt carried one
-   * image.
-   */
-  shape: string
-  localSeq: number
-  /**
-   * The remote echo consumed this entry before `promptSession` answered.
-   *
-   * Both sides race: the pump is an independent async iterator, so the replayed
-   * `user/message` can arrive while the send is still awaiting its RPC. The echo
-   * path cannot return a local seq yet (`localSeq` is still -1), so it records the
-   * fact here instead of leaving the sender to conclude, from an array the entry
-   * has already left, that the user cancelled.
-   */
-  echoed?: boolean
-  /**
-   * A cancel invalidated this entry before its RPC answered.
-   *
-   * Set by `cancel()` just before it clears the queue: without it, "the entry is
-   * gone" would have to mean both "cancelled" and "echoed", and the sender could
-   * not tell a stopped prompt from a successfully forwarded one.
-   */
-  cancelled?: boolean
-}
-
 /**
  * Where one remote change summary lives, as the mirror knows it.
  *
@@ -454,112 +388,6 @@ export interface MirrorQueueTextBlock {
 /** Receipt one committed queue mutation returns. */
 export interface MirrorQueueMutationValue {
   readonly accepted: true
-}
-
-/**
- * One open question card: the wait to abort, and the runtime its marker belongs on.
- *
- * The runtime travels with the controller because both callers that abort a card —
- * an `expired` frame and a `snapshot` that omits it — have to mark exactly that
- * card's runtime. Marking every runtime of the host instead left a tombstone on
- * Sessions that never had the card, and nothing ever removed those.
- */
-interface QuestionWait {
-  readonly controller: AbortController
-  readonly runtime: MirrorRuntime
-}
-
-export interface MirrorRuntime {
-  readonly record: MirrorRecord
-  readonly agent: MirrorAgent
-  readonly session: Session
-  timer: NodeJS.Timeout | undefined
-  stream: AbortController | undefined
-  assistant: AbortController | undefined
-  remoteToLocalSeq: Map<number, number>
-  /**
-   * The contiguous remote range `remoteToLocalSeq` was restored for, when the
-   * table was rebuilt from the record instead of from this process's own seed.
-   *
-   * A restored table covers the tail of the remote log and nothing before it, so
-   * a layering decision must not be taken outside this range: a replacement whose
-   * span reaches past `first` would be shrunk to the part of the log that happens
-   * to be mapped, and a fork cut asked for below `first` would translate to no
-   * remote seq at all. Both are answered by refusing rather than guessing.
-   */
-  replayWindow?: { readonly first: number; readonly last: number }
-  pendingAssistantEnds: Map<number, RemoteAssistantFrame>
-  assistantAttempt: { attemptId: string; revision: number; turn: number; step: number; index: number; ended: boolean; settled: boolean; emitted: boolean } | undefined
-  durableAssistantSteps: Set<string>
-  latestTurn: number
-  awaitingTurn: number | null
-  awaitingStarted: boolean
-  applyingRemote: boolean
-  running: boolean
-  stopped: boolean
-  lastError: string | null
-  /** Consecutive poll failures; 0 after any poll the remote answered. */
-  pollFailures: number
-  /** Consecutive `session/not-found` answers, so one transient read is not a death sentence. */
-  notFoundStreak: number
-  pendingUsers: PendingUser[]
-  waiters: Array<() => void>
-  /**
-   * Selections this mirror already learned the remote cannot serve, keyed by
-   * `provider/model`.
-   *
-   * This is a **display-only** record: it keeps the model selector from
-   * offering a model the remote just refused. It must never decide whether a
-   * prompt is sent — that is the remote catalog's job (`#selectionUnavailable`)
-   * with the rejection fallback as the backstop. Cache-only by design: it dies
-   * with the runtime, and losing it costs nothing but showing a stale option
-   * again. An explicit choice clears its entry (`forgetRejectedSelection`).
-   */
-  rejectedSelections: Set<string>
-  /**
-   * Remote seqs this mirror deliberately did not project.
-   *
-   * Two things land here: an event whose local append threw (a poison event
-   * must not freeze every later one), and a remote `turn/end` for a turn this
-   * mirror already closed itself. Both are consumed when remapping
-   * `sourceEventSeqs`, so an event citing a skipped seq degrades instead of
-   * pointing at a node that never existed.
-   */
-  skippedRemoteSeqs: Set<number>
-  /**
-   * Local sequence of each projected `workspace/changes` event, and the turn it
-   * announced.
-   *
-   * The native change card is addressed by `(sessionId, seq)`, and that seq is
-   * the LOCAL one — the card reads it off the event it is rendering. The remote
-   * recorder, however, is addressed by its own seq, which the mirror does not
-   * keep in the local log. This map is the bridge: it records the pairing while
-   * the mapping is still fresh, so a later summary read can reverse it without
-   * scanning the whole log.
-   */
-  changesTurns: Map<number, number>
-  /**
-   * Turns this mirror closed on its own behalf, so the remote's own `turn/end`
-   * for the same turn is skipped rather than closing it twice.
-   */
-  closedTurns: Set<number>
-  /**
-   * Remote question ids the host reported closed while the local card was up.
-   *
-   * A closed question is answered by nobody: the remote dropped its record, so a
-   * submission would be rejected as `not pending`. Listing the id here keeps the
-   * abort path from reporting `cancelled` for a wait it did not cause.
-   */
-  expiredQuestions: Set<string>
-  /**
-   * Set once the remote log is observed moving backwards.
-   *
-   * A remote that restarts can resume its sequence numbers from the start. That
-   * is a different history under the same session id, so the mirror stops
-   * following and says so instead of silently overwriting what the user already
-   * read. Cleared only by re-mounting the mirror.
-   */
-  diverged: { readonly reason: string } | undefined
 }
 
 type ReasoningEffort = NonNullable<ModelSelection['reasoningEffort']>
@@ -710,26 +538,6 @@ declare module '@deepseek-ai/dsh-session' {
      */
     'plugin:dsh-waypoint/routing-miss': MirrorRoutingMiss
   }
-}
-
-export interface MirrorAgent {
-  readonly id: SessionId
-  readonly session: Session
-  readonly options: MirrorModelSelection
-  readonly model: {
-    current(): MirrorModelSelection | undefined
-    select(selection: MirrorModelSelection): void
-  }
-  readonly ctx: Context
-  readonly inbox: MirrorInbox
-  readonly status: 'idle' | 'running'
-  cancel(cause?: unknown): void
-  whenIdle(): Promise<void>
-  runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>
-  send(message: unknown, target?: unknown, wakeup?: boolean): void
-  followup(message: unknown): void
-  steer(message: unknown): void
-  inject(message: unknown): void
 }
 
 /** In-flight promotion state for a native draft, retained across a failed retry. */
