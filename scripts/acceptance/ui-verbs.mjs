@@ -38,6 +38,38 @@ function isNameList(value) {
 }
 
 /**
+ * The pointer button a click step uses.
+ *
+ * A right click is how a scenario reaches the context menu a row owns, and the
+ * menu is the only surface the Session-level copy actions live on. The default
+ * stays `left` so no existing step changes meaning.
+ *
+ * @param {Record<string, unknown>} args Scenario arguments.
+ * @returns {'left' | 'right' | 'middle'}
+ */
+function pointerButton(args) {
+  if (args.button === 'right') return 'right'
+  if (args.button === 'middle') return 'middle'
+  return 'left'
+}
+
+/**
+ * One line saying what the clipboard held when it held the wrong thing.
+ *
+ * Session ids are short opaque strings, so quoting them is enough to tell "the
+ * other id" — the interesting failure, where the two copy actions were swapped —
+ * from "nothing was copied at all".
+ *
+ * @param {string} text What was read.
+ * @param {string} expected The id the step asked for.
+ * @returns {string}
+ */
+function heldAgainst(text, expected) {
+  const held = text === '' ? '(empty)' : JSON.stringify(text.slice(0, 80))
+  return `held ${held}, expected ${JSON.stringify(expected.slice(0, 80))}`
+}
+
+/**
  * Resolve one visible element by accessible role and name.
  *
  * @param {VerbContext} context
@@ -47,6 +79,21 @@ function isNameList(value) {
 function target(context, args) {
   if (context.page === undefined) throw new Error('a ui verb needs the ui driver')
   const page = context.page
+  const row = args.row
+  if (row !== undefined) {
+    if (row !== 'created' && row !== 'blank') {
+      throw new Error(`a ui verb does not know row ${JSON.stringify(row)}; expected "created" or "blank"`)
+    }
+    const id = row === 'created' ? context.scratch.localSessionId : context.scratch.blankLocalSessionId
+    if (typeof id !== 'string' || id === '') {
+      throw new Error(`a ui verb asked for the ${row} Session row, but no preceding step created one`)
+    }
+    // `data-row-key="session:<local id>"` is the only unambiguous handle a row
+    // offers: a freshly mirrored Session has no title yet, the default workspace
+    // keeps a blank row rendering the same "new Session" copy, and the id is what
+    // the step that created it already knows.
+    return page.locator(`[data-row-key="session:${id}"]`).first()
+  }
   const selector = args.selector
   if (typeof selector === 'string' && selector !== '') return page.locator(selector).first()
   const role = args.role
@@ -172,6 +219,7 @@ export const UI_VERBS = {
    */
   'ui.click': async context => {
     const locator = target(context, context.args)
+    const button = pointerButton(context.args)
     if (context.args.optional === true) {
       const present = await locator.isVisible().catch(() => false)
       if (!present) {
@@ -182,18 +230,18 @@ export const UI_VERBS = {
         exact(context.checks, `${context.step}.core.present`, 'the optional target was absent, so nothing needed clicking', true, 'absent — nothing to do')
         return { clicked: false, present: false }
       }
-      const clicked = await locator.click({ timeout: 15_000 }).then(() => true).catch(() => false)
-      exact(context.checks, `${context.step}.core.retried`, 'the optional target was clicked', clicked, clicked ? 'clicked' : 'present but not clickable')
-      return { clicked, present: true }
+      const clicked = await locator.click({ button, timeout: 15_000 }).then(() => true).catch(() => false)
+      exact(context.checks, `${context.step}.core.retried`, 'the optional target was clicked', clicked, clicked ? `${button} click` : 'present but not clickable')
+      return { clicked, present: true, button }
     }
     /** @type {string} */
     let failure = ''
-    const clicked = await locator.click({ timeout: 30_000 }).then(() => true).catch((error) => {
+    const clicked = await locator.click({ button, timeout: 30_000 }).then(() => true).catch((error) => {
       failure = redact(String(error)).slice(0, 300)
       return false
     })
-    exact(context.checks, `${context.step}.core.clicked`, 'the target was clicked', clicked, clicked ? 'clicked' : failure)
-    return { clicked }
+    exact(context.checks, `${context.step}.core.clicked`, 'the target was clicked', clicked, clicked ? `${button} click` : failure)
+    return { clicked, button }
   },
 
   /**
@@ -221,6 +269,91 @@ export const UI_VERBS = {
       text = (await context.page.innerText('body')).slice(0, limit)
     }
     return { text, contains: wanted.length === 0 ? false : found(), wanted }
+  },
+
+  /**
+   * Read what a click left on the page's clipboard, and say which id it is.
+   *
+   * The two copy actions exist to hand a caller one of two ids — the id this
+   * machine stores the row under, and the one the **host** answers to — and
+   * neither is on screen. The clipboard is the only place the assertion can look.
+   *
+   * `args.compare: "created"` compares what it read against the ids a preceding
+   * `session.create` left in scratch, which is the comparison a scenario cannot
+   * state itself: `expect` sees a verb's observations, never scratch values. That
+   * is the same reason `mirror.lookup` answers `matchesCreated`.
+   *
+   * `args.want` (`"remote"` or `"local"`) is the id the step is waiting for. The
+   * write happens in a click handler and resolves a moment later, so the read
+   * polls until the clipboard holds it — or until the timeout says it never did.
+   */
+  'ui.clipboard': async context => {
+    if (context.page === undefined) throw new Error('ui.clipboard needs the ui driver')
+    const compare = String(context.args.compare ?? 'none')
+    if (compare !== 'none' && compare !== 'created') {
+      throw new Error(`ui.clipboard does not know compare ${JSON.stringify(compare)}; expected "none" or "created"`)
+    }
+    const remoteSessionId = compare === 'created' ? String(context.scratch.remoteSessionId ?? '') : ''
+    const localSessionId = compare === 'created' ? String(context.scratch.localSessionId ?? '') : ''
+    if (compare === 'created' && remoteSessionId === '') {
+      throw new Error('ui.clipboard compare:"created" needs a preceding session.create')
+    }
+    // `mode` is the word the step used; `want` is the id it is waiting for. Keeping
+    // them apart matters: comparing the id against "local" silently selected the
+    // remote one and made the native copy look wrong.
+    const mode = context.args.want === 'local' ? 'local' : 'remote'
+    const want = mode === 'local' ? localSessionId : remoteSessionId
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 10_000
+    const deadline = Date.now() + timeoutMs
+    let text = ''
+    let failure = ''
+    for (;;) {
+      failure = ''
+      text = await context.page.evaluate(async () => {
+        // The page context is the browser's, not this process's: `scripts/` is
+        // type-checked without the DOM library, so the global is read as data.
+        /** @type {any} */
+        const host = globalThis
+        const clipboard = host.navigator?.clipboard
+        if (clipboard === undefined) throw new Error('this page has no navigator.clipboard')
+        return await clipboard.readText()
+      }).then(value => String(value ?? '')).catch((error) => {
+        failure = redact(String(error)).slice(0, 300)
+        return ''
+      })
+      if (failure !== '' || want === '' || text === want || Date.now() >= deadline) break
+      await new Promise(done => setTimeout(done, 250))
+    }
+    exact(
+      context.checks,
+      `${context.step}.core.readable`,
+      'the page clipboard could be read',
+      failure === '',
+      failure === '' ? `${String(text.length)} chars` : failure,
+    )
+    const equalsRemote = remoteSessionId !== '' && text === remoteSessionId
+    const equalsLocal = localSessionId !== '' && text === localSessionId
+    // Only the id the step is *waiting for* is asserted here. The other one is an
+    // observation the scenario compares through `expect` — a copy action that
+    // correctly leaves the other id behind must not fail its own check.
+    if (want !== '') {
+      exact(
+        context.checks,
+        `${context.step}.core.id`,
+        `the clipboard holds the ${mode} Session id`,
+        text === want,
+        text === want ? want : heldAgainst(text, want),
+      )
+    }
+    return {
+      text,
+      equalsRemote,
+      equalsLocal,
+      differsFromRemote: !equalsRemote,
+      differsFromLocal: !equalsLocal,
+      want,
+      mode,
+    }
   },
 
   /**
@@ -327,6 +460,15 @@ export const UI_VERBS = {
     if (context.page === undefined) throw new Error('ui.screenshot needs the ui driver')
     const name = String(context.args.name ?? 'screenshot').replace(/[^A-Za-z0-9._-]/gu, '-')
     const path = join(context.outDir, `${name}.png`)
+    // Let the next frame paint before capturing. A popup fades in over ~40ms, so a
+    // capture taken the instant its DOM nodes exist produced a screenshot of an
+    // empty rounded box — the assertion above it had already matched the item, which
+    // is what made the blank image look impossible.
+    await context.page.evaluate(() => new Promise((done) => {
+      /** @type {any} */
+      const view = globalThis
+      view.requestAnimationFrame(() => view.requestAnimationFrame(() => { done(null) }))
+    })).catch(() => {})
     await context.page.screenshot({ path, type: 'png', fullPage: false })
     exact(context.checks, `${context.step}.core.captured`, 'the page was captured', true, path)
     return { path, captured: true }

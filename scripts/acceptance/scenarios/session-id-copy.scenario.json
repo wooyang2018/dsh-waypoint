@@ -1,0 +1,234 @@
+{
+  "id": "session-id-copy",
+  "title": "A mirrored Session's row menu copies the id the host answers to, beside the local one",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "mirror.lookup",
+      "expect": {
+        "mirrored": true,
+        "matchesCreated": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Reply with the single word: ok"
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "user/message"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-acceptance",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[role=\"treeitem\"][aria-expanded=\"false\"]:has-text(\"dsh-waypoint-acceptance\")",
+        "optional": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "row": "created",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.hover",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "hovered": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created",
+        "button": "right"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "复制远端 Session ID",
+          "Copy remote Session ID"
+        ],
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "session-row-menu"
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "复制远端 Session ID",
+          "Copy remote Session ID"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.clipboard",
+      "args": {
+        "compare": "created",
+        "want": "remote",
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "equalsRemote": true,
+        "equalsLocal": false
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": [
+          "已复制远端 Session ID",
+          "Remote Session ID copied"
+        ],
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created",
+        "button": "right"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "复制 Session ID",
+          "Copy Session ID"
+        ],
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "复制 Session ID",
+          "Copy Session ID"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.clipboard",
+      "args": {
+        "compare": "created",
+        "want": "local",
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "equalsLocal": true,
+        "equalsRemote": false
+      }
+    }
+  ]
+}

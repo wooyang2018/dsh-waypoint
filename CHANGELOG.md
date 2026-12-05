@@ -17,7 +17,10 @@
   `host/session/mirror` answers with `hostLabel: host?.label ?? hostId`, so a removed host record
   arrives as an id pretending to be a name, and the row's workspace group already reads
   `<host label> · <title>`. A failed clipboard write is reported rather than thrown, since a
-  rejecting menu action becomes a persistent error card over the UI.
+  rejecting menu action becomes a persistent error card over the UI. The path has a real-host
+  scenario — `session-id-copy` — because the seam-level tests fake the menu service, which leaves the
+  one premise they cannot reach unproven: that an external client plugin registers into DSH's real
+  Session menu at all.
 
 ### Fixed
 

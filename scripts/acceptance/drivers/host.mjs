@@ -376,7 +376,13 @@ export async function startHost(options) {
   try {
     const url = await waitForUrl(child, logPath)
     const browser = await chromium.launch({ executablePath: chromiumPath, headless: true })
-    const page = await browser.newPage()
+    // Clipboard APIs are how `ui.clipboard` reads what a menu action copied, and a
+    // stock context denies the read. The grant is best-effort on purpose: a carrier
+    // that cannot grant it should fail the step that needs the clipboard, not the
+    // run that boots, so every other `ui` scenario keeps working there.
+    const context = await browser.newContext()
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {})
+    const page = await context.newPage()
     await page.goto(url, { waitUntil: 'domcontentloaded' })
     if (options.addHost !== false) await addAndWaitConnected(page, destination)
     return {
