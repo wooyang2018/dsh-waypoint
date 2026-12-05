@@ -17,7 +17,13 @@ import { LocalError, asLocalError } from '../errors.ts'
 import { AGENT_TOOL_GROUP_ORDER } from '../agent-tools.ts'
 import { uiForErrorCode } from '../messages.ts'
 import type { RemoteHostsService } from '../service.ts'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type {
+  ClientClaimPort,
+  PathAttributionPort,
+  SessionLaunchPort,
+  SessionRoutingPort,
+  WorkspaceMirrorPort,
+} from '../mirror/ports.ts'
 import { listRemoteDirectories } from '../remote/directory.ts'
 import { listLocalDirectories } from '../remote/local-directory.ts'
 import {
@@ -28,11 +34,22 @@ import {
   type HostApiValues,
 } from './contract.ts'
 
+/**
+ * The mirror surfaces this API reads: the Settings page's three console concerns
+ * plus the two lookups a file request and a session lookup need.
+ */
+type MirrorPorts =
+  & WorkspaceMirrorPort
+  & SessionLaunchPort
+  & ClientClaimPort
+  & PathAttributionPort
+  & SessionRoutingPort
+
 /** Register the route; returns its asynchronous disposer. */
 export function registerHostApi(
   ctx: Context,
   service: RemoteHostsService,
-  mirrors?: RemoteMirrorService,
+  mirrors?: MirrorPorts,
 ): () => Promise<void> {
   return ctx.connection.fetch.register({
     path: HOST_API_PATH,
@@ -45,7 +62,7 @@ export function registerHostApi(
 async function handleHostApi(
   ctx: Context,
   service: RemoteHostsService,
-  mirrors: RemoteMirrorService | undefined,
+  mirrors: MirrorPorts | undefined,
   request: Request,
 ): Promise<Response> {
   let body: HostApiRequest
@@ -89,7 +106,7 @@ async function handleHostApi(
 async function dispatch(
   ctx: Context,
   service: RemoteHostsService,
-  mirrors: RemoteMirrorService | undefined,
+  mirrors: MirrorPorts | undefined,
   endpoint: string,
   payload: unknown,
   signal: AbortSignal,

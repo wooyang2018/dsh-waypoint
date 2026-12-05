@@ -1,22 +1,29 @@
 /**
- * The narrow surfaces the `remote/*` adapters need from the mirror.
+ * The narrow surfaces a caller of the mirror needs, split by concern.
  *
  * Every adapter was typed against `RemoteMirrorService`, so an fs patch, a
  * terminal patch and a goal bridge all named the class that owns approvals,
  * questions, polling and attribution — 50-odd members to call one or two. That
- * coupling is invisible until the class changes: the adapter's own needs are what
+ * coupling is invisible until the class changes: the caller's own needs are what
  * should decide, and the compiler cannot say so while the parameter is the class.
  *
- * Four ports, split by concern rather than by file: attribution (which host and
- * workspace a path belongs to), session routing (which mirror a local Session
- * is), archive/rename bookkeeping, and forwarding a local action to the host
- * that owns the Session. A module that needs two of them names both
+ * The first four ports are what the `remote/*` adapters ask for: attribution
+ * (which host and workspace a path belongs to), session routing (which mirror a
+ * local Session is), archive/rename bookkeeping, and forwarding a local action to
+ * the host that owns the Session. A module that needs two of them names both
  * (`ArchivePort & SessionRoutingPort`), which is still a statement of the two
  * things it asks for and nothing else.
  *
+ * The last three are the Settings page's side of the mirror, and they exist for
+ * one reason: `host-api/handler.ts` drives the page through fourteen members that
+ * belong to three different jobs — the mirrored-workspace inventory, launching a
+ * mirrored Session, and the claim/notice exchange a client performs. Keeping them
+ * as one interface would have been the 14-method god-interface the split is meant
+ * to avoid.
+ *
  * These are type-level only: `index.ts` passes the real `RemoteMirrorService`,
  * and structure is what makes it fit. `service.ts` does not import this module,
- * so the dependency runs one way — adapters → ports → the shapes they name.
+ * so the dependency runs one way — callers → ports → the shapes they name.
  *
  * @module dsh-waypoint/mirror/ports
  */
@@ -28,7 +35,8 @@ import type {
   RemoteJobListFrame,
 } from '@dsh-waypoint/protocol'
 import type { MirrorQueueMutationRequest, MirrorQueueMutationValue, RemoteChangeTarget } from './service.ts'
-import type { MirrorRuntime } from './types.ts'
+import type { MirrorModelSelection, MirrorRuntime } from './types.ts'
+import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
 
 /** One workspace's remote filesystem context, as attribution answers it. */
 export interface RemoteFileContext {
@@ -177,4 +185,77 @@ export interface ForwardingPort {
   ): { hostId: string; remoteSessionId: string; turn: number } | undefined
   /** Install the change-summary prefetch hook. */
   setChangesPrefetch(hook: (sessionId: string, target: RemoteChangeTarget) => Promise<void>): void
+}
+
+/**
+ * The mirrored workspaces a Settings row is built from, and the operations that
+ * follow a change on the host's side of one.
+ *
+ * `mirroredWorkspaces`, `mirrorState`, `isTestHidden` and `localWorkspaceId`
+ * answer "what does this side hold for that host's workspace", and the three
+ * actions are the outcomes the page can ask for or report: reconcile the host
+ * now, drop a mirror whose workspace the host no longer registers, and adopt a
+ * title the host accepted. They stay together because each of the actions is only
+ * meaningful next to the state it edits.
+ */
+export interface WorkspaceMirrorPort {
+  /** Reconcile one host immediately, on request. */
+  syncHostNow(hostId: string): Promise<SyncHostResult>
+  /** Active mirrored workspaces with the titles shown in the local sidebar. */
+  mirroredWorkspaces(): Array<{ id: string; hostId: string; title: string }>
+  /** How one remote workspace stands against the local mirror. */
+  mirrorState(hostId: string, remoteWorkspaceId: string, remotePath: string): MirrorWorkspaceState
+  /** Whether the test-only manifest excludes this remote workspace from UI listings. */
+  isTestHidden(remoteWorkspaceId: string, remotePath: string): boolean
+  /** Find the local mirror workspace for one remote workspace. */
+  localWorkspaceId(hostId: string, remoteWorkspaceId: string): string | undefined
+  /** Retire the local mirror of a workspace the host no longer registers. */
+  remoteWorkspaceGone(hostId: string, remoteWorkspaceId: string): Promise<void>
+  /** Apply a title the host accepted for one workspace rename. */
+  applyRemoteTitle(hostId: string, remoteWorkspaceId: string, remoteTitle: string): Promise<void>
+}
+
+/**
+ * Bringing one mirrored Session into existence, and recording the model it runs.
+ *
+ * A Session the host created, and a blank draft this side asked for, arrive by
+ * different routes but end the same way: a local mirror that the sidebar can
+ * open. `isSessionWorkspaceRemoved` is the guard both share — a workspace the user
+ * deleted locally must not be resurrected by a prompt — and `setSelection` is the
+ * one thing the page writes back to it.
+ */
+export interface SessionLaunchPort {
+  /** Whether a remote session belongs to a workspace that was removed locally. */
+  isSessionWorkspaceRemoved(
+    hostId: string,
+    remoteWorkspaceId?: string | null,
+    cwd?: string | null,
+  ): boolean
+  /** Create a mirror on demand and return its local session id. */
+  ensureRemoteSession(hostId: string, remoteSessionId: string): Promise<string | undefined>
+  /** Create a blank local Session for a mirrored workspace. */
+  startBlankSession(
+    hostId: string,
+    request: { localWorkspaceId?: string; workspaceId?: string; agentPreset?: string },
+  ): Promise<{ localSessionId: string }>
+  /** Record a model selection chosen for one mirrored Session. */
+  setSelection(localSessionId: string, selection: MirrorModelSelection): void
+}
+
+/**
+ * The exchange a client performs when it claims a Session.
+ *
+ * Three answers, all produced by the same heartbeat: which Session the person is
+ * looking at (which is what makes its approvals and questions dispatchable), the
+ * notices queued since the last claim, and any mirror that should be revealed
+ * after a promotion. They are grouped because a caller that does one of them is
+ * always the caller that does the other two.
+ */
+export interface ClientClaimPort {
+  /** Record the local Session a client currently shows. */
+  reportVisibleSession(sessionId: string | undefined): void
+  /** Consume every notice the client has not seen yet. */
+  takeNotices(): HostNotice[]
+  /** Consume one mirror Session that should be revealed after promotion. */
+  takeOpenSession(): { localSessionId?: string; sourceSessionId?: string }
 }
