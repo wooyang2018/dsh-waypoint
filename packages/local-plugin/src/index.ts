@@ -39,7 +39,7 @@ import {
   installMirroredToolResultStream,
   reportUnclassifiedNamespaces,
 } from './remote/namespaces.ts'
-import { RemoteHostsService } from './service.ts'
+import { RemoteHostsService, type AdapterRoutingState } from './service.ts'
 import { installRemoteToolGuards, registerRemoteTools } from './tools.ts'
 
 export const name = 'dsh-waypoint'
@@ -88,29 +88,12 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   await mirrors.start()
   await service.start()
   await mirrors.sync()
-  ctx.inject(['workspaceFiles'], child => {
-    child.effect(() => {
-      const files = child.get('workspaceFiles') as unknown as object | undefined
-      const report = files === undefined
-        ? { active: false, missing: [{ method: 'workspaceFiles', reason: 'absent' as const }] }
-        : checkPatchContract(files)
-      if (!report.active) {
-        ctx.logger.warn(
-          'dsh-waypoint: remote file routing is %s; mirrored workspaces will show the empty local anchor',
-          describePatchContract(report),
-        )
-      }
-      service.setFileRouting({
-        status: report.active ? 'active' : 'bypassed',
-        ...report.missing.length === 0 ? {} : { missing: report.missing.map(item => item.method) },
-      })
-      const restore = installRemoteWorkspaceFiles(child, mirrors, service)
-      return () => {
-        restore()
-        service.setFileRouting({ status: 'bypassed' })
-      }
-    }, 'dsh-waypoint: remote workspace files')
-  })
+  installChecked(ctx, {
+    service: 'workspaceFiles',
+    label: 'remote workspace files',
+    warning: 'dsh-waypoint: remote file routing is %s; mirrored workspaces will show the empty local anchor',
+    routing: state => { service.setFileRouting(state) },
+  }, child => installRemoteWorkspaceFiles(child, mirrors, service))
   // The Forge panel reads a mirrored checkout through `ctx.subprocess` (Git) and
   // `ctx.fs` (file contents), and the change card reads its summary through
   // `ctx.workspaceChanges`. Each adapter routes only mirrored workspaces and
@@ -149,29 +132,13 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // the path of every tool that resolves a cwd, of the `@` menu and of the `/`
   // skill list. The adapter answers from the owning host instead, and is skipped
   // entirely in a composition that mounts no `workingDirectory`.
-  ctx.inject(['workingDirectory'], child => {
-    child.effect(() => {
-      const directory = child.get('workingDirectory') as unknown as object | undefined
-      const report = directory === undefined
-        ? { active: false, missing: [{ method: 'workingDirectory', reason: 'absent' as const }] }
-        : checkPatchContract(directory, REQUIRED_WORKING_DIRECTORY_METHODS)
-      if (!report.active) {
-        ctx.logger.warn(
-          'dsh-waypoint: remote working-directory routing is %s; a mirrored Session validates its remote cwd against this disk',
-          describePatchContract(report),
-        )
-      }
-      service.setWorkingDirectoryRouting({
-        status: report.active ? 'active' : 'bypassed',
-        ...report.missing.length === 0 ? {} : { missing: report.missing.map(item => item.method) },
-      })
-      const restore = installRemoteWorkingDirectory(child, mirrors, service)
-      return () => {
-        restore()
-        service.setWorkingDirectoryRouting({ status: 'bypassed' })
-      }
-    }, 'dsh-waypoint: remote working directory')
-  })
+  installChecked(ctx, {
+    service: 'workingDirectory',
+    label: 'remote working directory',
+    warning: 'dsh-waypoint: remote working-directory routing is %s; a mirrored Session validates its remote cwd against this disk',
+    methods: REQUIRED_WORKING_DIRECTORY_METHODS,
+    routing: state => { service.setWorkingDirectoryRouting(state) },
+  }, child => installRemoteWorkingDirectory(child, mirrors, service))
   ctx.inject(['workspaceChanges'], child => {
     child.effect(
       () => installRemoteWorkspaceChanges(child, mirrors, service, changesCache),
@@ -182,41 +149,23 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // provider, which walks *this* machine's tree. The Session works in a remote
   // directory, so the adapter asks the owning host for its own provider's answer
   // instead. A composition without the service is skipped entirely.
-  ctx.inject(['sessionFileReferences'], child => {
-    child.effect(() => {
-      const references = child.get('sessionFileReferences') as unknown as object | undefined
-      const report = references === undefined
-        ? { active: false, missing: [{ method: 'sessionFileReferences', reason: 'absent' as const }] }
-        : checkPatchContract(references, REQUIRED_FILE_REFERENCE_METHODS)
-      if (!report.active) {
-        ctx.logger.warn(
-          'dsh-waypoint: remote file-reference menu is %s; a mirrored Session lists this machine\'s files',
-          describePatchContract(report),
-        )
-      }
-      return installRemoteFileReferences(child, mirrors, service)
-    }, 'dsh-waypoint: remote file references')
-  })
+  installChecked(ctx, {
+    service: 'sessionFileReferences',
+    label: 'remote file references',
+    warning: 'dsh-waypoint: remote file-reference menu is %s; a mirrored Session lists this machine\'s files',
+    methods: REQUIRED_FILE_REFERENCE_METHODS,
+  }, child => installRemoteFileReferences(child, mirrors, service))
   // A follow-up queued while a mirrored turn runs waits in the façade's own inbox
   // until `turn/end` flushes it. Editing or deleting it in the composer therefore
   // has to reach that inbox, and the flush has to read the inbox as it sends: the
   // pair is what makes the remote receive the message the user left queued. The
   // mirror answers the call itself, so both halves belong to this plugin.
-  ctx.inject(['sessionController'], child => {
-    child.effect(() => {
-      const controller = child.get('sessionController') as unknown as object | undefined
-      const report = controller === undefined
-        ? { active: false, missing: [{ method: 'sessionController', reason: 'absent' as const }] }
-        : checkPatchContract(controller, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS)
-      if (!report.active) {
-        ctx.logger.warn(
-          'dsh-waypoint: mirrored queue editing is %s; a queued message is handled by the Host command instead of by the mirror',
-          describePatchContract(report),
-        )
-      }
-      return installRemoteSessionQueue(child, mirrors)
-    }, 'dsh-waypoint: remote queue mutations')
-  })
+  installChecked(ctx, {
+    service: 'sessionController',
+    label: 'remote queue mutations',
+    warning: 'dsh-waypoint: mirrored queue editing is %s; a queued message is handled by the Host command instead of by the mirror',
+    methods: REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS,
+  }, child => installRemoteSessionQueue(child, mirrors))
   ctx.inject(['terminalController'], child => {
     const controller = child.get('terminalController')
     if (controller === undefined) return
@@ -326,4 +275,56 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     service.list().length,
     resolved.stateDir,
   )
+}
+
+/** One service this plugin replaces methods on, as `installChecked` needs it. */
+interface CheckedInstall {
+  /** Service name, used for both `ctx.inject` and `child.get`. */
+  readonly service: string
+  /** Tail of the effect label: `dsh-waypoint: <label>`. */
+  readonly label: string
+  /** `logger.warn` format; the report fills its single `%s`. */
+  readonly warning: string
+  /** Methods the caller intends to replace; omitted means the workspace-file list. */
+  readonly methods?: readonly string[]
+  /** Records the outcome for the Settings card, when this adapter has a field. */
+  readonly routing?: (next: AdapterRoutingState) => void
+}
+
+/**
+ * Check one service surface, report a missing method, install, and record it.
+ *
+ * These five statements were repeated per adapter, and the order between them is
+ * the contract: the report has to be written before the replacement is installed
+ * (or a check that fails after the install reports the wrong state), and both
+ * have to be undone together. Only the wording, the method list and whether the
+ * outcome is recorded differ per service, so those are the parameters.
+ *
+ * @param ctx - the Host context the adapter is installed into.
+ * @param spec - service name, effect label, warning copy, methods and routing sink.
+ * @param install - builds the replacement's restorer from the injected context.
+ */
+function installChecked(
+  ctx: Context,
+  spec: CheckedInstall,
+  install: (child: Context) => () => void,
+): void {
+  ctx.inject([spec.service], child => {
+    child.effect(() => {
+      const target = child.get(spec.service) as unknown as object | undefined
+      const report = target === undefined
+        ? { active: false, missing: [{ method: spec.service, reason: 'absent' as const }] }
+        : checkPatchContract(target, spec.methods)
+      if (!report.active) ctx.logger.warn(spec.warning, describePatchContract(report))
+      spec.routing?.({
+        status: report.active ? 'active' : 'bypassed',
+        ...report.missing.length === 0 ? {} : { missing: report.missing.map(item => item.method) },
+      })
+      const restore = install(child)
+      return () => {
+        restore()
+        spec.routing?.({ status: 'bypassed' })
+      }
+    }, `dsh-waypoint: ${spec.label}`)
+  })
 }
