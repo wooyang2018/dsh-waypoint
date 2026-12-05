@@ -141,6 +141,7 @@ export interface MirroredNamespaceFixture {
       calls: string[]
       prompt(request: { childSessionId: string }): unknown
       interruptByUser(childSessionId: string): unknown
+      startActivation(spec: { parent?: { session?: { id?: string } } }): Promise<unknown>
     }
     readonly feedback: {
       calls: string[]
@@ -260,6 +261,15 @@ export async function mirroredNamespaceFixture(
     calls: subagentCalls,
     prompt: (request: { childSessionId: string }) => { subagentCalls.push('prompt'); return { accepted: true, child: request.childSessionId } },
     interruptByUser: (childSessionId: string) => { subagentCalls.push('interrupt'); return { accepted: true, child: childSessionId } },
+    startActivation: async (spec: { parent?: { session?: { id?: string } } }) => {
+      subagentCalls.push(`start:${spec.parent?.session?.id}`)
+      return {
+        childId: 'local-subagent-child',
+        name: 'agent-local',
+        result: Promise.resolve({ output: [], stopReason: 'completed' }),
+        dispose: async () => {},
+      }
+    },
   }
 
   const feedbackCalls: string[] = []

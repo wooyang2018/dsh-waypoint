@@ -86,9 +86,41 @@ interface JobControllerLike {
 }
 
 /** The subagent runtime's two control writes. */
+/**
+ * The subagent runtime, as far as this plugin has to know it.
+ *
+ * `startActivation` is the one method that *creates* rather than controls: its
+ * spec carries the live parent Agent and the caller's signal, which is exactly
+ * what cannot cross a tunnel — so the header of the adopting adapter explains why
+ * the parent is named by Session id instead.
+ */
 interface SubagentRuntimeLike {
   prompt(request: { readonly childSessionId: string }): unknown
   interruptByUser(childSessionId: string): unknown
+  startActivation(spec: SubagentActivationSpecLike): Promise<SubagentActivationLike>
+}
+
+/** The serializable half of DSH's activation spec, plus the parent it names. */
+interface SubagentActivationSpecLike {
+  readonly provider: string
+  readonly label: string
+  readonly prompt: readonly { readonly type: string; readonly text?: string }[]
+  readonly delivery: 'parent' | 'caller'
+  readonly name?: string
+  readonly cwd?: string
+  readonly agentPreset?: string
+  readonly maxDepth?: number
+  readonly outputSchema?: unknown
+  readonly parent: { readonly session: { readonly id: string } }
+}
+
+/** What DSH's activation hands its caller back. */
+interface SubagentActivationLike {
+  readonly childId: string
+  readonly name: string
+  readonly messageId?: string
+  readonly result: Promise<unknown>
+  dispose(): Promise<void>
 }
 
 /** The Session-log feedback service. */
@@ -330,12 +362,18 @@ export function installMirroredJobs(ctx: Context, mirrors: RemoteMirrorService):
 }
 
 /**
- * Refuse child-Session control on a mirrored Session.
+ * Refuse child-Session control on a mirrored Session, and start its children on
+ * the host that owns it.
  *
  * A forwarded prompt would need a route addressed by child Session; a local one
  * delivers into the mirrored child's inbox, which is this process's queue for a
  * conversation the remote drives. Neither is acceptable, so the operation is
  * refused with a reason that says where to do it instead.
+ *
+ * A *start* is the opposite problem: the child has to exist, and creating it here
+ * binds it to this machine — its directory is the empty anchor and its tools are
+ * the local ones. The parent Agent and the caller's signal cannot cross the wire,
+ * so the parent is named by Session id and the host resolves it itself.
  * @param ctx - host context owning the service.
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
@@ -346,7 +384,8 @@ export function installMirroredSubagentControl(ctx: Context, mirrors: RemoteMirr
   const report = checkPatchContract(subagents, REQUIRED_SUBAGENT_METHODS)
   if (!report.active) {
     ctx.logger.warn(
-      'dsh-waypoint: subagent control refusals are inactive (%s); a mirrored child Session accepts local control',
+      'dsh-waypoint: subagent control and start forwarding are inactive (%s); a mirrored child Session accepts '
+        + 'local control and a mirrored parent starts its children locally',
       report.missing.map(item => item.method).join(', '),
     )
     return () => {}
@@ -354,6 +393,7 @@ export function installMirroredSubagentControl(ctx: Context, mirrors: RemoteMirr
   const original = {
     prompt: subagents.prompt.bind(subagents),
     interruptByUser: subagents.interruptByUser.bind(subagents),
+    startActivation: subagents.startActivation.bind(subagents),
   }
   /**
    * Whether a child Session belongs to a mirror.
@@ -383,6 +423,40 @@ export function installMirroredSubagentControl(ctx: Context, mirrors: RemoteMirr
         method: 'interruptByUser',
         localSessionId: String(childSessionId),
       })
+    },
+    /**
+     * Start a child on the host that owns the parent Session.
+     *
+     * The returned activation is built here rather than relayed: its `childId` is
+     * the *local* mirror the client can open, its result settles from the child's
+     * mirrored `turn/end`, and its dispose cancels the remote child. Nothing DSH
+     * checks about a local activation survives the tunnel, so none of it is
+     * pretended to.
+     */
+    startActivation: async (spec: SubagentActivationSpecLike): Promise<SubagentActivationLike> => {
+      const parentSessionId = spec.parent?.session?.id
+      // A caller that names no parent is not one this adapter can forward.
+      if (parentSessionId === undefined) return original.startActivation(spec)
+      const forwarded = await mirrors.forwardSubagentStart(String(parentSessionId), {
+        provider: spec.provider,
+        label: spec.label,
+        prompt: spec.prompt.map(part => ({ type: part.type, text: part.text })),
+        delivery: spec.delivery,
+        ...spec.name === undefined ? {} : { name: spec.name },
+        ...spec.cwd === undefined ? {} : { cwd: spec.cwd },
+        ...spec.agentPreset === undefined ? {} : { agentPreset: spec.agentPreset },
+        ...spec.maxDepth === undefined ? {} : { maxDepth: spec.maxDepth },
+        ...spec.outputSchema === undefined ? {} : { outputSchema: spec.outputSchema },
+      })
+      if (forwarded === undefined) return original.startActivation(spec)
+      return {
+        childId: forwarded.localSessionId,
+        name: forwarded.name,
+        // No `messageId`: this child has no inbox here, and inventing one would
+        // let a caller address a queue that never receives it.
+        result: mirrors.awaitForwardedSubagent(forwarded),
+        dispose: () => mirrors.stopForwardedSubagent(forwarded),
+      }
     },
   })
 }

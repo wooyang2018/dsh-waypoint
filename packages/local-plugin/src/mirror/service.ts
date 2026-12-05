@@ -1362,6 +1362,16 @@ export interface ForwardedSubagentStart {
   readonly name: string
 }
 
+/** Why one forwarded child's run ended, in DSH's own vocabulary. */
+export type ForwardedSubagentStopReason = 'completed' | 'aborted' | 'error' | 'max-tokens' | 'refusal'
+
+/** What DSH's activation result carries, as far as this side can reproduce it. */
+export interface ForwardedSubagentResult {
+  /** The child's final assistant content; empty when it said nothing. */
+  readonly output: readonly unknown[]
+  readonly stopReason: ForwardedSubagentStopReason
+}
+
 /**
  * The text half of one activation prompt, or a refusal.
  *
@@ -1414,6 +1424,46 @@ function translatedSubagentStartFailure(
   }
   if (code === 'subagent/unsupported') return outdatedAgent('subagent start', hostId, localSessionId)
   return asLocalError(error)
+}
+
+/**
+ * Fold one mirrored child's log into the result DSH's activation reports.
+ *
+ * The last `turn/end` says whether the child finished and why; the last
+ * `assistant/message` is what it said. Nothing is synthesized: a child that
+ * produced no text reports an empty output rather than an apology it never wrote.
+ *
+ * @param events - the child's mirrored events, in order.
+ * @returns the result, or undefined while no turn has ended yet.
+ */
+function forwardedResultFrom(events: readonly SessionEvent[]): ForwardedSubagentResult | undefined {
+  let end: SessionEvent | undefined
+  let said: unknown
+  for (const event of events) {
+    if (event.type === 'turn/end') end = event
+    else if (event.type === 'assistant/message') said = eventMessageContent(event.data)
+  }
+  if (end === undefined) return undefined
+  return {
+    output: Array.isArray(said) ? said : [],
+    stopReason: forwardedStopReason((end.data as { readonly reason?: unknown }).reason),
+  }
+}
+
+/**
+ * Translate a remote `turn/end` reason into DSH's stop vocabulary.
+ *
+ * An unknown kind is `error` rather than `completed`: reporting success for a
+ * reason this side cannot read would tell a caller its child finished when the
+ * host said something else entirely.
+ */
+function forwardedStopReason(reason: unknown): ForwardedSubagentStopReason {
+  const kind = eventRecord(reason)?.kind
+  if (kind === 'completed') return 'completed'
+  if (kind === 'aborted' || kind === 'cancelled') return 'aborted'
+  if (kind === 'max-tokens') return 'max-tokens'
+  if (kind === 'refusal') return 'refusal'
+  return 'error'
 }
 
 /** Mirror remote sessions into local Sessions and custom Agents. */
@@ -1564,6 +1614,18 @@ export class RemoteMirrorService {
   // state had to scroll past a whole method to find the next field.
   /** Misses already recorded, so a polling panel cannot repeat them. */
   readonly #routingMisses = new Set<string>()
+  /**
+   * Activation results still waiting for their child's turn to end.
+   *
+   * Kept beside the mirror's other per-Session bookkeeping because the child is a
+   * local Session like any other: its `turn/end` is the only settlement signal
+   * available on this side, and a dispose has to be able to settle a promise that
+   * will never receive one.
+   */
+  readonly #forwardedResults = new Map<string, {
+    settle: (result: ForwardedSubagentResult) => void
+    off: () => void
+  }>()
   /** Remote paths observed in a host's world, oldest first, keyed by spelling. */
   readonly #mintedPaths = new Map<string, string>()
   /** Session id to host, learned from each mirror Session's anchor. */
@@ -5009,6 +5071,63 @@ export class RemoteMirrorService {
       )
     }
     return belowAnchor(workspace.anchor, workspace.remoteRoot, cwd)
+  }
+
+  /**
+   * Wait for one forwarded child's turn to end and report what it produced.
+   *
+   * The settlement signal is the child's mirrored log: `turn/end` is appended
+   * there whether the mirror streamed it or polled for it, so this needs no
+   * second route to the host. A child whose turn already ended before anyone
+   * asked answers immediately — a fast child otherwise leaves the caller waiting
+   * for an event it has already missed.
+   *
+   * @param start - the child this side started.
+   * @returns the child's final answer and stop reason.
+   */
+  awaitForwardedSubagent(start: ForwardedSubagentStart): Promise<ForwardedSubagentResult> {
+    const localId = start.localSessionId
+    const local = this.#sessions.get(localId as SessionId)
+    if (local === undefined) {
+      // The mirror was dropped between the start and this call; there is nothing
+      // left that could ever record a turn end, so the caller is told, not hung.
+      return Promise.resolve({ output: [], stopReason: 'error' })
+    }
+    const settled = forwardedResultFrom(local.snapshotEvents())
+    if (settled !== undefined) return Promise.resolve(settled)
+    return new Promise<ForwardedSubagentResult>(resolve => {
+      const settle = (result: ForwardedSubagentResult): void => {
+        const entry = this.#forwardedResults.get(localId)
+        if (entry === undefined) return
+        this.#forwardedResults.delete(localId)
+        entry.off()
+        resolve(result)
+      }
+      const off = this.#ctx.on('session/event' as never, ((session: { readonly id: string }, event: SessionEvent) => {
+        if (String(session.id) !== localId) return
+        if (event.type !== 'turn/end') return
+        settle(forwardedResultFrom(local.snapshotEvents()) ?? { output: [], stopReason: 'aborted' })
+      }) as never)
+      this.#forwardedResults.set(localId, { settle, off })
+    })
+  }
+
+  /**
+   * Stop one child this side started, and settle its activation result.
+   *
+   * Two steps that must not be separated: the host owns the child's process, and
+   * the promise a caller awaits is settled here. A cancel the host refuses still
+   * settles it, because a result that never arrives is worse than `aborted` — the
+   * caller would keep a workflow alive on a child nobody can stop.
+   *
+   * @param start - the child this side started.
+   */
+  async stopForwardedSubagent(start: ForwardedSubagentStart): Promise<void> {
+    try {
+      await this.#hosts.cancelSession(start.hostId, start.remoteSessionId)
+    } finally {
+      this.#forwardedResults.get(start.localSessionId)?.settle({ output: [], stopReason: 'aborted' })
+    }
   }
 
   /**

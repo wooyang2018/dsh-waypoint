@@ -134,6 +134,14 @@ describe('mirrored namespace policy', () => {
     assert.equal(policyFor('session', 'prompt'), 'delegate')
   })
 
+  it('forwards a subagent start and keeps refusing child control', () => {
+    // A start creates the child where its parent runs; control acts on that
+    // child's live process, which this side can read but not own.
+    assert.equal(policyFor('subagents', 'startActivation'), 'forward')
+    assert.equal(policyFor('subagents', 'prompt'), 'refuse')
+    assert.equal(policyFor('subagents', 'interruptByUser'), 'refuse')
+  })
+
   it('leaves the namespaces another adapter already routes', () => {
     for (const namespace of ['terminal', 'workspaceFiles', 'fileReferences', 'skills', 'directoryPicker']) {
       assert.equal(policyFor(namespace), 'delegate', `${namespace} is routed elsewhere`)

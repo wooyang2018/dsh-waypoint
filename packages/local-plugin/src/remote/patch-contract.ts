@@ -208,13 +208,21 @@ export const REQUIRED_JOB_CONTROLLER_METHODS = ['list', 'follow', 'kill'] as con
 export const REQUIRED_AGENT_TEAM_METHODS = ['setEnabled'] as const
 
 /**
- * The `subagents` methods refused for a mirrored Session.
+ * The `subagents` methods this plugin replaces.
  *
- * Both act on a child Session's live process state, which the mirror can read but
- * does not own. `list` and the catalog reads are absent: they answer from the
- * mirrored projection and are already correct.
+ * `prompt` and `interruptByUser` act on a child Session's live process state,
+ * which the mirror can read but does not own. `startActivation` is the reverse
+ * direction: it creates the child, and creating it locally binds it to this
+ * machine — the empty anchor and none of the parent's tools. `list` and the
+ * catalog reads are absent because they answer from the mirrored projection and
+ * are already correct.
+ *
+ * A release that renames any of the three disables the whole installer, which is
+ * the intended alarm: losing `startActivation` alone would quietly restore the
+ * local child this adapter exists to prevent, while losing the refusals would let
+ * a mirrored child accept local control.
  */
-export const REQUIRED_SUBAGENT_METHODS = ['prompt', 'interruptByUser'] as const
+export const REQUIRED_SUBAGENT_METHODS = ['prompt', 'interruptByUser', 'startActivation'] as const
 
 /**
  * The `messageFeedback` writes refused for a mirrored Session.

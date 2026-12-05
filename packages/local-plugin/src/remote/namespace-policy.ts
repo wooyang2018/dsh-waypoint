@@ -168,6 +168,15 @@ export const MIRRORED_METHOD_POLICY = {
   /** Child-Session control acts on live remote process state. */
   'subagents/prompt': 'refuse',
   'subagents/interruptByUser': 'refuse',
+  /**
+   * A start creates the child where its parent runs.
+   *
+   * Forwarded rather than delegated: a local child would bind to a local Agent,
+   * inherit this machine's empty anchor, and run none of the parent's tools. The
+   * live parent Agent and the caller's signal stay here — the parent travels as a
+   * Session id and the host resolves it.
+   */
+  'subagents/startActivation': 'forward',
   /** Feedback is a write into the Session log the remote owns… */
   'messageFeedback/put': 'refuse',
   'messageFeedback/delete': 'refuse',
