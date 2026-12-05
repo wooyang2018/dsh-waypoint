@@ -64,6 +64,13 @@ import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { singleFlight } from './inflight.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { abandonedTurnEnd } from './recovery.ts'
+import {
+  agentPresetState,
+  inboxState,
+  modelSelectionState,
+  sandboxModeState,
+  turnBoundaryState,
+} from './projections.ts'
 import type { HostView } from '../hosts/types.ts'
 import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
 import type { RemoteHostsService } from '../service.ts'
@@ -2852,22 +2859,7 @@ export class RemoteMirrorService {
    * @returns the two queues, or undefined when no projection answers for it.
    */
   queuedInput(session: Session): MirrorQueues | undefined {
-    const projections = this.#ctx.get('sessionProjections') as unknown as {
-      stateOf?: (session: Session, key: string) => unknown
-    } | undefined
-    // The projection's state is the two lists themselves in the pinned release.
-    // A later release that nests them beside other bookkeeping must change this
-    // line; the release-adaptation checklist is where that belongs, not a second
-    // shape guessed at here.
-    const state = projections?.stateOf?.(session, 'inbox') as
-      | { 'next-turn'?: unknown; 'next-step'?: unknown }
-      | undefined
-    const nextTurn = state?.['next-turn']
-    const nextStep = state?.['next-step']
-    // A host that answers with a different shape is not a queue this inbox can
-    // act on; the inbox keeps its own arrays rather than editing the wrong list.
-    if (!Array.isArray(nextTurn) || !Array.isArray(nextStep)) return undefined
-    return { 'next-turn': nextTurn, 'next-step': nextStep }
+    return inboxState(this.#ctx, session)
   }
 
   /**
@@ -3539,13 +3531,7 @@ export class RemoteMirrorService {
    * ordinary history (see `cancel`).
    */
   #closeTurnForCancel(runtime: MirrorRuntime): void {
-    const projections = this.#ctx.get('sessionProjections') as unknown as {
-      stateOf?: (session: Session, key: string) => unknown
-    } | undefined
-    const boundary = projections?.stateOf?.(runtime.session, 'turnBoundary') as
-      | { openTurnStartSeq?: unknown }
-      | undefined
-    const event = abandonedTurnEnd(boundary, runtime.latestTurn)
+    const event = abandonedTurnEnd(turnBoundaryState(this.#ctx, runtime.session), runtime.latestTurn)
     if (event === undefined) return
     try {
       runtime.session.append('turn/end', event as never)
@@ -3906,11 +3892,8 @@ export class RemoteMirrorService {
 
   /** Read the blank Session's selected Agent preset, falling back to its header. */
   #agentPresetFor(session: Session): string | undefined {
-    const projections = this.#ctx.get('sessionProjections') as unknown as {
-      stateOf?: (session: Session, key: string) => unknown
-    } | undefined
-    const selected = projections?.stateOf?.(session, 'agentPreset')
-    if (typeof selected === 'string' && selected !== '') return selected
+    const selected = agentPresetState(this.#ctx, session)
+    if (selected !== undefined) return selected
     const header = session.header as { agentPreset?: unknown }
     return typeof header.agentPreset === 'string' && header.agentPreset !== '' ? header.agentPreset : undefined
   }
@@ -3945,12 +3928,7 @@ export class RemoteMirrorService {
 
   /** Initial model selection used by a blank Agent before the mirror exists. */
   selectionForBlank(session: Session): MirrorModelSelection | undefined {
-    const projections = this.#ctx.get('sessionProjections') as unknown as {
-      stateOf?: (session: Session, key: string) => unknown
-    } | undefined
-    const state = projections?.stateOf?.(session, 'modelSelection') as
-      | { pending?: unknown; lastUsed?: unknown }
-      | undefined
+    const state = modelSelectionState(this.#ctx, session)
     const read = (candidate: unknown): MirrorModelSelection | undefined => {
       if (typeof candidate !== 'object' || candidate === null) return undefined
       const record = candidate as { provider?: unknown; model?: unknown; reasoningEffort?: unknown }
@@ -4123,12 +4101,7 @@ export class RemoteMirrorService {
   }
 
   selectionFor(runtime: MirrorRuntime, fallbackToOptions = true): { provider: string; model: string; reasoningEffort?: string } | undefined {
-    const projections = this.#ctx.get('sessionProjections') as unknown as {
-      stateOf?: (session: Session, key: string) => unknown
-    } | undefined
-    const state = projections?.stateOf?.(runtime.session, 'modelSelection') as
-      | { pending?: unknown; lastUsed?: unknown }
-      | undefined
+    const state = modelSelectionState(this.#ctx, runtime.session)
     const read = (candidate: unknown): { provider: string; model: string; reasoningEffort?: string } | undefined => {
       if (typeof candidate !== 'object' || candidate === null) return undefined
       const record = candidate as { provider?: unknown; model?: unknown; reasoningEffort?: unknown }
@@ -6693,13 +6666,7 @@ export class RemoteMirrorService {
    * every later prompt in its local inbox, and never follows the remote again.
    */
   #closeAbandonedTurn(runtime: MirrorRuntime): void {
-    const projections = this.#ctx.get('sessionProjections') as unknown as {
-      stateOf?: (session: Session, key: string) => unknown
-    } | undefined
-    const boundary = projections?.stateOf?.(runtime.session, 'turnBoundary') as
-      | { openTurnStartSeq?: unknown }
-      | undefined
-    const event = abandonedTurnEnd(boundary, runtime.latestTurn)
+    const event = abandonedTurnEnd(turnBoundaryState(this.#ctx, runtime.session), runtime.latestTurn)
     if (event === undefined) return
     try {
       runtime.session.append('turn/end', event as never)
@@ -6946,13 +6913,7 @@ export class RemoteMirrorService {
   }
 
   #localSandboxMode(session: Session): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
-    const projections = this.#ctx.get('sessionProjections') as unknown as {
-      stateOf?: (session: Session, key: string) => unknown
-    } | undefined
-    const mode = projections?.stateOf?.(session, 'sandboxMode')
-    return mode === 'read-only' || mode === 'workspace-write' || mode === 'danger-full-access'
-      ? mode
-      : undefined
+    return sandboxModeState(this.#ctx, session)
   }
 
   #defaultSelection(): { provider: string; model: string; reasoningEffort?: string } | undefined {
