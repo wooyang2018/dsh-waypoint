@@ -47,9 +47,9 @@ export function seedWindow(snapshot: {
  * the class file readable — it is about the state machine, and these are about
  * turning one remote log into a local replay.
  *
- * Type-only import from `./service.ts` on purpose: the runtime dependency runs the
- * other way (the service imports these functions), and a value import would make
- * the two files a cycle.
+ * The shapes they name come from `./types.ts`, not from the service: this module
+ * imports nothing from it, so the runtime dependency runs in one direction only
+ * (the service imports these functions).
  *
  * @module dsh-waypoint/mirror/events
  */
@@ -75,7 +75,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import type { MirrorAgent, MirrorModelSelection, MirrorRuntime, PendingUser } from './service.ts'
+import type { MirrorAgent, MirrorModelSelection, MirrorRuntime, PendingUser } from './types.ts'
 
 /**
  * The `id` a queued message carries, whatever type it has.
@@ -1129,4 +1129,3 @@ export async function readAllBytes(
 export function safe(value: string): string {
   return createHash('sha1').update(value).digest('hex').slice(0, 16)
 }
-
