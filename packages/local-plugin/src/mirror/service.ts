@@ -29,7 +29,7 @@ import type { Stats } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { createScope, scopeTarget, type Scope } from '@deepseek-ai/dsh-scope'
+import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions/types'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
@@ -38,8 +38,6 @@ import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { Workspace, WorkspaceId, WorkspaceDomainState } from '@deepseek-ai/dsh-workspace'
 import type {
-  RemoteQuestionAnswerItem,
-  RemoteQuestionOutcome,
   RemoteQuestionRequest,
   RemoteAssistantFrame,
   RemoteSessionEvent,
@@ -61,6 +59,7 @@ import { syncRemoteAttachment } from '../remote/attachments.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import { singleFlight } from './inflight.ts'
+import { QuestionBridge } from './question-bridge.ts'
 import { QuestionWaits } from './question-waits.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { abandonedTurnEnd } from './recovery.ts'
@@ -96,7 +95,6 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   isCompactionCheckpoint,
   isLocalAbsolutePath,
   isMirrorNoise,
-  isNoLocalAnswerer,
   isSelectionRejection,
   isSessionLike,
   isUserPromptMessage,
@@ -111,7 +109,6 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   messageIdentity,
   messageIdentityOf,
   modelOptions,
-  noLocalAnswerer,
   promptParts,
   promptText,
   readAllBytes,
@@ -1199,7 +1196,7 @@ export class RemoteMirrorService {
    *
    * Diagnostic only: it no longer decides whether a human-interaction request is
    * dispatched, because a card belongs to its Session whether or not that Session
-   * is on screen (see `#dispatchQuestion`). It stays so the bridge can say which
+   * is on screen (see `QuestionBridge`). It stays so the bridge can say which
    * Session a parked-looking request belonged to.
    */
   #visibleSessions = new Map<string, number>()
@@ -1213,11 +1210,10 @@ export class RemoteMirrorService {
    * the mount (which flushes it) and for nothing else.
    */
   #pendingQuestions = new Map<string, RemoteQuestionRequest[]>()
-  /** Question ids currently being dispatched, so a replayed id cannot double-dispatch. */
-  #answeringQuestions = new Set<string>()
   /** The local wait each in-flight question holds, and its tombstone. */
   readonly #questionWaits: QuestionWaits
-  #questionStreams = new Map<string, AbortController>()
+  /** Question streams, replay dedup and the dispatch that opens a card. */
+  readonly #questions: QuestionBridge
   #mirrorsInFlight = new Map<string, Promise<MirrorRecord | undefined>>()
   #pendingBlanks = new Map<string, PendingBlankSession>()
   /**
@@ -1292,13 +1288,6 @@ export class RemoteMirrorService {
   readonly #mintedPaths = new Map<string, string>()
   /** Session id to host, learned from each mirror Session's anchor. */
   readonly #sessionHosts = new Map<string, string>()
-  /**
-   * The failure each host's question stream last reported.
-   *
-   * Only the message that was logged lives here, so a repeating failure stays at
-   * debug level until the stream delivers a frame or reports something else.
-   */
-  readonly #questionStreamWarnings = new Map<string, string>()
 
   constructor(ctx: Context, hosts: RemoteHostsService, config: ResolvedConfig, clock: MirrorClock = SYSTEM_CLOCK) {
     this.#ctx = ctx
@@ -1307,19 +1296,33 @@ export class RemoteMirrorService {
     this.#clock = clock
     // Every collaborator is built here, from closures over this instance: the
     // constructor stays `(ctx, hosts, config)` for the fixtures that call it, and
-    // none of them holds the state file.
+    // none of them holds the state file. The queries they share are written once,
+    // so two bridges cannot read the same state two slightly different ways.
+    const queries = {
+      runtimeFor: (hostId: string, remoteSessionId: string) => [...this.#runtimes.values()].find(
+        item => item.record.hostId === hostId && item.record.remoteSessionId === remoteSessionId,
+      ),
+      recordFor: (hostId: string, remoteSessionId: string) => this.#state.sessions[key(hostId, remoteSessionId)],
+      workspaceRemovedForAnchor: (hostId: string, anchor: string) =>
+        Object.values(this.#state.workspaces).some(workspace =>
+          workspace.hostId === hostId && workspace.anchor === anchor && workspace.removed),
+      isSessionVisible: (localSessionId: string) => this.isSessionVisible(localSessionId),
+    }
     this.#approvals = new ApprovalBridge({
       ctx,
       hosts,
-      runtimeFor: (hostId, remoteSessionId) => [...this.#runtimes.values()].find(
-        item => item.record.hostId === hostId && item.record.remoteSessionId === remoteSessionId,
-      ),
-      recordFor: (hostId, remoteSessionId) => this.#state.sessions[key(hostId, remoteSessionId)],
-      workspaceRemovedForAnchor: (hostId, anchor) => Object.values(this.#state.workspaces).some(workspace =>
-        workspace.hostId === hostId && workspace.anchor === anchor && workspace.removed),
-      isSessionVisible: localSessionId => this.isSessionVisible(localSessionId),
+      ...queries,
     })
     this.#questionWaits = new QuestionWaits(ctx)
+    this.#questions = new QuestionBridge({
+      ctx,
+      hosts,
+      ...queries,
+      waits: this.#questionWaits,
+      enqueue: (hostId, request) => { this.#enqueueQuestion(hostId, request) },
+      expire: (hostId, questionId, reason) => { this.#expireQuestion(hostId, questionId, reason) },
+      reconcile: (hostId, pending) => { this.#reconcileQuestions(hostId, pending) },
+    })
   }
 
   /** Load mappings and begin periodic discovery. */
@@ -1446,8 +1449,7 @@ export class RemoteMirrorService {
     for (const dispose of this.#registrations.values()) await dispose()
     this.#registrations.clear()
     this.#approvals.dispose()
-    for (const controller of this.#questionStreams.values()) controller.abort()
-    this.#questionStreams.clear()
+    this.#questions.dispose()
     this.#runtimes.clear()
     const pendingBlanks = [...this.#pendingBlanks.values()]
     this.#pendingBlanks.clear()
@@ -4128,7 +4130,7 @@ export class RemoteMirrorService {
       if (record.hostId === host.id) this.#workspaceRemoved(record)
     }
     this.#approvals.ensureStream(host)
-    this.#ensureQuestionStream(host)
+    this.#questions.ensureStream(host)
     await this.#reconcileTestHidden(host)
     // Read once per pass: the getter returns the durable array, so consulting
     // it per Session would be O(sessions x archived).
@@ -5093,82 +5095,6 @@ export class RemoteMirrorService {
     })
   }
 
-  #ensureQuestionStream(host: HostView): void {
-    if (this.#questionStreams.has(host.id)) return
-    // An agent that cannot answer has nothing to say; the remote browser keeps
-    // the question and this host behaves exactly as it did before the bridge.
-    // A hosts service that cannot answer the capability question at all (a test
-    // double, or a host whose info has not arrived) is treated the same way:
-    // the bridge is an addition, never a reason to fail a sync pass.
-    let supported = false
-    try {
-      supported = this.#hosts.supportsAgent(host.id, 'question.follow')
-    } catch {
-      supported = false
-    }
-    if (!supported) return
-    const controller = new AbortController()
-    this.#questionStreams.set(host.id, controller)
-    void (async () => {
-      try {
-        for await (const frame of this.#hosts.followQuestions(host.id, controller.signal)) {
-          // Any frame proves the stream opened, so a failure that was being reported
-          // is over and a later one of the same shape is news again.
-          this.#questionStreamWarnings.delete(host.id)
-          if (frame.type === 'request') void this.#handleQuestion(host.id, frame.request)
-          // A closed window arrives while the local card is still showing. Abort
-          // that card's wait so it disappears with its own explanation instead of
-          // accepting an answer the remote can no longer receive.
-          else if (frame.type === 'expired') this.#expireQuestion(host.id, frame.id, frame.reason)
-          // The replay is over. Every card absent from that list, and not closed by
-          // a tombstone above, belongs to a question this host no longer holds.
-          else if (frame.type === 'snapshot') this.#reconcileQuestions(host.id, frame.pending)
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          // A stream that keeps failing re-opens on every sync pass, so the same
-          // failure would otherwise be logged at that cadence. One line per
-          // distinct message per host is enough to make it visible; a stream that
-          // opens again clears it (any frame below does), so a new failure type
-          // reports itself.
-          const message = String(error)
-          if (this.#questionStreamWarnings.get(host.id) === message) {
-            this.#ctx.logger.debug('dsh-waypoint: question stream %s still failing: %s', host.id, message)
-          } else {
-            this.#questionStreamWarnings.set(host.id, message)
-            this.#ctx.logger.warn('dsh-waypoint: question stream %s failed: %s', host.id, message)
-          }
-        }
-      } finally {
-        this.#questionStreams.delete(host.id)
-      }
-    })()
-  }
-
-  /**
-   * Dispatch one remote question at most once.
-   *
-   * A reconnecting stream replays every unanswered question, so the same id
-   * arrives again while its card may still be on screen. Dispatching it twice
-   * would stack a second card over the first and send two competing outcomes.
-   */
-  async #handleQuestion(hostId: string, request: RemoteQuestionRequest): Promise<void> {
-    const questionKey = `${hostId}\u0000${request.sessionId}\u0000${request.id}`
-    if (this.#answeringQuestions.has(questionKey)) return
-    this.#answeringQuestions.add(questionKey)
-    try {
-      await this.#dispatchQuestion(hostId, request)
-    } finally {
-      this.#answeringQuestions.delete(questionKey)
-    }
-  }
-
-  // The wait table itself lives in `question-waits.ts`; these four stay as the
-  // class's own spelling of it until the question bridge moves too.
-  #openQuestionWait(hostId: string, questionId: string, wait: QuestionWait): void {
-    this.#questionWaits.open(hostId, questionId, wait)
-  }
-
   #takeQuestionWait(hostId: string, questionId: string): QuestionWait | undefined {
     return this.#questionWaits.take(hostId, questionId)
   }
@@ -5198,134 +5124,6 @@ export class RemoteMirrorService {
       if (remaining.length === 0) this.#pendingQuestions.delete(pendingKey)
       else this.#pendingQuestions.set(pendingKey, remaining)
     }
-  }
-
-  /**
-   * Bridge one remote question to the local question UI.
-   *
-   * The local waterfall is rebuilt rather than forwarded: `dsh-api-remotes`
-   * forwards `user-questions/request` to the browser for us, but only for a
-   * request carrying its scoped Agent, which only this side can supply.
-   *
-   * Three outcomes reach the remote, and the difference matters:
-   *
-   * - `answer` — the batch the local card produced.
-   * - `delegated` — no mirror can take it (removed workspace, unmounted
-   *   Session, no attached Client that could answer, no local answerer at all).
-   *   The remote then falls through to its own browser UI instead of parking the
-   *   turn for a question this side will never show.
-   * - `cancelled` — the card was closed, or the local wait aborted.
-   *
-   * The mirrored Session's visibility is deliberately **not** a gate. DSH
-   * publishes a question card against the Session it belongs to, so a card for a
-   * Session the Client is not currently showing is not wasted: it is the
-   * Session list's "waiting answer" status, and it is still there when the user
-   * opens that Session. Holding the request back until the Session happened to
-   * be on screen hid the question from everywhere instead — the claim above has
-   * already taken it away from the remote UI, so nothing rendered it and nothing
-   * told the user it was waiting. A visibility heartbeat that stopped, or a user
-   * reading the remote UI rather than the mirror, then parked the remote turn
-   * indefinitely, which is the failure this whole bridge exists to prevent. The
-   * queue is now only for the one case that resolves itself: a mirror whose
-   * runtime has not mounted yet.
-   */
-  async #dispatchQuestion(hostId: string, request: RemoteQuestionRequest): Promise<void> {
-    const runtime = [...this.#runtimes.values()].find(
-      item => item.record.hostId === hostId && item.record.remoteSessionId === request.sessionId,
-    )
-    if (runtime === undefined) {
-      const mirror = this.#state.sessions[key(hostId, request.sessionId)]
-      // A removed workspace will never show this Session again, so hand the
-      // question to the remote UI rather than queueing it forever.
-      const removed = mirror !== undefined && Object.values(this.#state.workspaces).some(workspace =>
-        workspace.hostId === hostId && workspace.anchor === mirror.anchor && workspace.removed)
-      if (removed) {
-        await this.#answerRemoteQuestion(hostId, request.id, { kind: 'delegated' })
-        return
-      }
-      // The mirror has not mounted yet, so there is no card to publish against;
-      // the mount flushes this queue. Anything longer-lived is a Session this
-      // mirror will never show, and `#reconcileQuestions` drops it on the next
-      // stream replay rather than leaving a card nobody can answer.
-      this.#enqueueQuestion(hostId, request)
-      return
-    }
-    // A forwarded waterfall is answered by an attached owner Client and by
-    // nothing else. With none attached, the local wait never settles — no card
-    // appears anywhere and the remote turn is parked for as long as it lives,
-    // which is exactly the state `delegated` exists to break.
-    if (!this.#answeringClientAttached()) {
-      this.#ctx.logger.warn(
-        'dsh-waypoint: no Client is attached to answer question %s from %s; handing it back to the remote UI',
-        request.id,
-        hostId,
-      )
-      await this.#answerRemoteQuestion(hostId, request.id, { kind: 'delegated' })
-      return
-    }
-    if (!this.isSessionVisible(runtime.record.localSessionId)) {
-      this.#ctx.logger.debug(
-        'dsh-waypoint: question %s belongs to %s, which is not on screen; publishing its card anyway so the Session list reports it',
-        request.id,
-        runtime.record.localSessionId,
-      )
-    }
-    const local = new AbortController()
-    this.#openQuestionWait(hostId, request.id, { controller: local, runtime })
-    let outcome: RemoteQuestionOutcome = { kind: 'delegated' }
-    try {
-      const waterfall = this.#ctx.waterfall as unknown as (
-        thisArg: unknown,
-        name: string,
-        request: unknown,
-        next: () => Promise<unknown>,
-      ) => Promise<unknown>
-      const answer = await waterfall(
-        scopeTarget(runtime.agent as never, runtime.agent as never),
-        'user-questions/request',
-        {
-          questions: request.questions as never,
-          agent: runtime.agent as never,
-          signal: local.signal,
-          // `wait` carries the call id only. A `timed: true` here would have the
-          // local card attach to a foreground wait stream on *this* Host's
-          // userQuestions service, which never heard of a remote call, so the
-          // countdown stays on the remote and the card renders as blocking.
-          ...request.callId === undefined ? {} : { wait: { callId: request.callId as never } },
-        },
-        async () => {
-          throw noLocalAnswerer()
-        },
-      ) as { answers?: RemoteQuestionAnswerItem[] }
-      const answers = Array.isArray(answer?.answers) ? answer.answers : []
-      outcome = answers.length === 0
-        ? { kind: 'cancelled' }
-        : { kind: 'answer', answers }
-    } catch (error) {
-      // A closed card and a cancelled turn both surface here, and so does a
-      // local rejection. Two of those are facts about a human, one is a fact
-      // about this side:
-      //
-      // - `NO_PROVIDER` — the answerer chain ran out. No local card ever opened,
-      //   so nobody declined anything; reporting `cancelled` would tell the model
-      //   a human decided against a question they never saw, and would leave the
-      //   remote UI that could have shown it permanently bypassed.
-      // - anything else — a card that was closed, an aborted wait, a rejected
-      //   batch. `cancelled` is what lets the remote tool call finish instead of
-      //   waiting for an answer that is no longer coming.
-      this.#ctx.logger.debug('dsh-waypoint: local question bridge ended: %s', String(error))
-      outcome = isNoLocalAnswerer(error) ? { kind: 'delegated' } : { kind: 'cancelled' }
-    } finally {
-      this.#takeQuestionWait(hostId, request.id)
-    }
-    if (runtime.stopped) return
-    if (runtime.expiredQuestions.delete(request.id)) {
-      // The remote already reported this question closed and has dropped its
-      // record, so answering would only earn a `not pending` rejection. The card
-      // was aborted for the same reason; there is nothing left to tell anyone.
-      return
-    }
-    await this.#answerRemoteQuestion(hostId, request.id, outcome)
   }
 
   /**
@@ -5416,7 +5214,7 @@ export class RemoteMirrorService {
    *
    * Mounting is the only gate that is still real: without a runtime there is no
    * Session to publish a card against. Whether the Client is showing that
-   * Session is not — see `#dispatchQuestion` for why.
+   * Session is not — see `QuestionBridge` for why.
    */
   #flushPendingQuestions(record: MirrorRecord): void {
     if (!this.#runtimes.has(record.localSessionId)) return
@@ -5424,48 +5222,7 @@ export class RemoteMirrorService {
     const queued = this.#pendingQuestions.get(pendingKey)
     if (queued === undefined) return
     this.#pendingQuestions.delete(pendingKey)
-    for (const request of queued) void this.#handleQuestion(record.hostId, request)
-  }
-
-  /** Report one question outcome, logging rather than throwing on failure. */
-  async #answerRemoteQuestion(
-    hostId: string,
-    questionId: string,
-    outcome: RemoteQuestionOutcome,
-  ): Promise<void> {
-    await this.#hosts.answerQuestion(hostId, questionId, outcome).catch(error => {
-      // The remote may have timed the wait out already; that is not retryable,
-      // because a resent answer would land on whatever question now holds the id.
-      this.#ctx.logger.warn('dsh-waypoint: question answer failed: %s', String(error))
-    })
-  }
-
-  /**
-   * Whether any attached Client could answer a forwarded question.
-   *
-   * `user-questions/request` reaches a Client as a forwarded waterfall, and the
-   * Host delivers one to owner Clients only. With none attached the forward is
-   * never settled by either side: no card opens anywhere, and the local wait
-   * parks the remote turn for the rest of its life. That is not a rare state —
-   * it is every headless run and every closed window — so the bridge asks before
-   * claiming, and hands the question back when the answer is no.
-   *
-   * A Host without the probe (an older release, or a test double that provides
-   * only the seams the mirror patches) answers `undefined`, and the bridge keeps
-   * the behaviour it had before this check existed.
-   * @returns whether a Client that can answer a forwarded waterfall is attached.
-   */
-  #answeringClientAttached(): boolean {
-    const gateway = this.#ctx.get('typertGateway') as { hasLiveClient?: () => boolean } | undefined
-    if (gateway === undefined || typeof gateway.hasLiveClient !== 'function') return true
-    try {
-      return gateway.hasLiveClient()
-    } catch (error) {
-      // A probe that fails must not turn a question into a refusal: assume the
-      // Client is there and let the ordinary path decide.
-      this.#ctx.logger.debug('dsh-waypoint: Client probe failed: %s', String(error))
-      return true
-    }
+    for (const request of queued) void this.#questions.handle(record.hostId, request)
   }
 
   /**
