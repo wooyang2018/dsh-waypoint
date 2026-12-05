@@ -48,6 +48,34 @@ function ctxWith(options: {
   } as never
 }
 
+/**
+ * Context whose Session log records every `snapshotEvents` window it is read
+ * through, so a test can tell one scan from one scan per file.
+ */
+function countingCtx(initial: { seq: number; events: Array<{ seq: number; type: string; data?: unknown }> }) {
+  const events = [...initial.events]
+  const reads: Array<readonly [number, number]> = []
+  const session = {
+    seq: initial.seq,
+    snapshotEvents(from: number, end: number) {
+      reads.push([from, end])
+      return events.filter(event => event.seq >= from && event.seq <= end)
+    },
+  }
+  const service = {
+    summary: () => ({ turn: 1, cwd: '/srv/project', files: [], total: 0, added: 0, deleted: 0 }),
+    diff: async () => ({ kind: 'text', path: 'f.txt', display: 'f.txt', before: true, after: true, hunks: [], coarse: false }),
+  }
+  const ctx = {
+    get(name: string) {
+      if (name === 'sessions') return { get: (id: string) => id === 's1' ? session : undefined }
+      if (name === 'workspaceChanges') return service
+      return undefined
+    },
+  } as never
+  return { ctx, reads, session, events }
+}
+
 const CHANGES_EVENT = { seq: 28, type: 'workspace/changes', data: { turn: 1 } }
 
 const SUMMARY = {
@@ -168,5 +196,36 @@ describe('remote workspace-changes service', () => {
       () => summaryFor(ctx, { sessionId: 's1', turn: 1 }),
       (error: any) => error.code === 'changes/unavailable',
     )
+  })
+})
+
+describe('turn lookup is indexed per Session', () => {
+  it('reads the log once per turn instead of once per file', async () => {
+    // A change card asks for one diff per listed file, and each request used to
+    // walk the whole Session log from the newest event backwards: opening a card
+    // for a twenty-file turn scanned the log twenty times.
+    const { ctx, reads } = countingCtx({
+      seq: 30,
+      events: [
+        { seq: 1, type: 'turn/start', data: { turn: 1 } },
+        { seq: 28, type: 'workspace/changes', data: { turn: 1 } },
+      ],
+    })
+    await summaryFor(ctx, { sessionId: 's1', turn: 1 })
+    await diffFor(ctx, { sessionId: 's1', turn: 1, index: 0 }, new AbortController().signal)
+    await diffFor(ctx, { sessionId: 's1', turn: 1, index: 1 }, new AbortController().signal)
+    assert.deepEqual(reads, [[0, 30]], 'the first read is the whole log; the rest are answered from the index')
+  })
+
+  it('reads only what was appended since the last scan', async () => {
+    const { ctx, reads, session, events } = countingCtx({
+      seq: 20,
+      events: [{ seq: 10, type: 'workspace/changes', data: { turn: 1 } }],
+    })
+    await summaryFor(ctx, { sessionId: 's1', turn: 1 })
+    events.push({ seq: 21, type: 'workspace/changes', data: { turn: 2 } })
+    session.seq = 22
+    await summaryFor(ctx, { sessionId: 's1', turn: 2 })
+    assert.deepEqual(reads, [[0, 20], [20, 22]])
   })
 })

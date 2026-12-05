@@ -74,6 +74,30 @@ function sessionOf(ctx: Context, sessionId: string): SessionLike {
 }
 
 /**
+ * Turns remembered per Session; the newest win and the oldest go first.
+ *
+ * Matches the local side's `MAX_CACHED_SUMMARIES`, which is how many cards a
+ * client keeps: a session rarely looks at a card from more than 256 turns ago.
+ */
+const MAX_INDEXED_TURNS = 256
+
+/** What one Session's log has been scanned for so far. */
+interface TurnIndex {
+  /** Newest announcement per turn. */
+  readonly byTurn: Map<number, number>
+  /** Highest `session.seq` value the scan has consumed. */
+  scannedTo: number
+}
+
+/**
+ * Per-Session index, keyed by the live Session object (it owns the log).
+ *
+ * A `WeakMap` because a disposed Session must take its index with it, and the
+ * index is a pure optimization: losing it costs one extra scan.
+ */
+const turnIndexes = new WeakMap<object, TurnIndex>()
+
+/**
  * Find the sequence of the newest `workspace/changes` event for one turn.
  *
  * The log is read through `snapshotEvents(from, end)`, which is the Session's
@@ -83,6 +107,10 @@ function sessionOf(ctx: Context, sessionId: string): SessionLike {
  * The search walks backwards from the newest event so the recorder's own "the
  * latest announcement for one turn replaces earlier ones" rule is the loop's
  * shape rather than a comparison a reader has to trust.
+ *
+ * A change card asks once per listed file, so what is looked up is kept per
+ * Session and each read only covers what was appended since the last one: the
+ * per-file cost of a card is a map lookup instead of a walk over the whole log.
  * @param session - the remote Session's log.
  * @param turn - the summarized turn.
  * @returns the announcing sequence, or undefined when the turn recorded none.
@@ -90,14 +118,38 @@ function sessionOf(ctx: Context, sessionId: string): SessionLike {
 function seqOfTurn(session: SessionLike, turn: number): number | undefined {
   const end = session.seq
   if (end === undefined || typeof session.snapshotEvents !== 'function') return undefined
-  const events = session.snapshotEvents(0, end)
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    if (event === undefined || event.type !== 'workspace/changes') continue
-    const data = event.data as { turn?: unknown } | undefined
-    if (data?.turn === turn) return event.seq
+  let index = turnIndexes.get(session as object)
+  // A log that moved backwards is a different history under the same object.
+  if (index === undefined || index.scannedTo > end) {
+    index = { byTurn: new Map(), scannedTo: 0 }
+    turnIndexes.set(session as object, index)
   }
-  return undefined
+  const cached = index.byTurn.get(turn)
+  if (cached !== undefined) return cached
+  if (index.scannedTo >= end) return undefined
+  // Only the delta is read; the first call for a Session is the whole log, which
+  // the Session itself memoizes.
+  const fresh = session.snapshotEvents(index.scannedTo, end)
+  const found = new Map<number, number>()
+  for (let position = fresh.length - 1; position >= 0; position -= 1) {
+    const event = fresh[position]
+    if (event === undefined || event.type !== 'workspace/changes') continue
+    const value = (event.data as { turn?: unknown } | undefined)?.turn
+    // Newest wins: the scan runs backwards, so the first sighting of a turn is
+    // the announcement the recorder keeps.
+    if (typeof value !== 'number' || found.has(value)) continue
+    found.set(value, event.seq)
+  }
+  for (const [key, seq] of found) {
+    index.byTurn.set(key, seq)
+    // A key already present keeps its position, which is the one a rewrite of
+    // this turn would have taken.
+    if (index.byTurn.size <= MAX_INDEXED_TURNS) continue
+    const oldest = index.byTurn.keys().next()
+    if (!oldest.done) index.byTurn.delete(oldest.value)
+  }
+  index.scannedTo = end
+  return index.byTurn.get(turn)
 }
 
 /** Resolve the recorder coordinates for one request, or fail with "unavailable". */
