@@ -31,7 +31,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { ForwardingPort, SessionRoutingPort } from '../mirror/ports.ts'
 import { replaceMethods } from './install.ts'
 import { mirrorRefusal, remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './namespace-policy.ts'
 import {
@@ -142,7 +142,7 @@ function sessionIdOf(agent: unknown): string | undefined {
  * @param mirrors - mirror registry, which resolves the owning host.
  * @returns a restorer; calling it twice is safe.
  */
-export function installMirroredGoals(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installMirroredGoals(ctx: Context, mirrors: ForwardingPort): () => void {
   const goals = ctx.get('goals') as unknown as GoalServiceLike | undefined
   if (goals === undefined) return () => {}
   const report = checkPatchContract(goals, REQUIRED_GOAL_METHODS)
@@ -179,7 +179,7 @@ export function installMirroredGoals(ctx: Context, mirrors: RemoteMirrorService)
    */
   const forward = async (
     agent: unknown,
-    request: Parameters<RemoteMirrorService['forwardGoal']>[1],
+    request: Parameters<ForwardingPort['forwardGoal']>[1],
     delegated: () => unknown,
   ): Promise<unknown> => {
     const sessionId = sessionIdOf(agent)
@@ -257,7 +257,7 @@ export function installMirroredGoals(ctx: Context, mirrors: RemoteMirrorService)
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
  */
-export function installMirroredTeamMode(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installMirroredTeamMode(ctx: Context, mirrors: ForwardingPort): () => void {
   const teams = ctx.get('agentTeams') as unknown as TeamServiceLike | undefined
   if (teams === undefined) return () => {}
   const report = checkPatchContract(teams, REQUIRED_AGENT_TEAM_METHODS)
@@ -292,7 +292,7 @@ export function installMirroredTeamMode(ctx: Context, mirrors: RemoteMirrorServi
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
  */
-export function installMirroredJobs(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installMirroredJobs(ctx: Context, mirrors: ForwardingPort & SessionRoutingPort): () => void {
   const controller = ctx.get('jobController') as unknown as JobControllerLike | undefined
   if (controller === undefined) return () => {}
   const report = checkPatchContract(controller, REQUIRED_JOB_CONTROLLER_METHODS)
@@ -340,7 +340,7 @@ export function installMirroredJobs(ctx: Context, mirrors: RemoteMirrorService):
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
  */
-export function installMirroredSubagentControl(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installMirroredSubagentControl(ctx: Context, mirrors: SessionRoutingPort): () => void {
   const subagents = ctx.get('subagents') as unknown as SubagentRuntimeLike | undefined
   if (subagents === undefined) return () => {}
   const report = checkPatchContract(subagents, REQUIRED_SUBAGENT_METHODS)
@@ -398,7 +398,7 @@ export function installMirroredSubagentControl(ctx: Context, mirrors: RemoteMirr
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
  */
-export function installMirroredMessageFeedback(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installMirroredMessageFeedback(ctx: Context, mirrors: SessionRoutingPort): () => void {
   const feedback = ctx.get('messageFeedback') as unknown as MessageFeedbackServiceLike | undefined
   if (feedback === undefined) return () => {}
   const report = checkPatchContract(feedback, REQUIRED_MESSAGE_FEEDBACK_METHODS)
@@ -451,7 +451,7 @@ export function installMirroredMessageFeedback(ctx: Context, mirrors: RemoteMirr
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
  */
-export function installMirroredSessionFeedback(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installMirroredSessionFeedback(ctx: Context, mirrors: SessionRoutingPort): () => void {
   const feedback = ctx.get('sessionFeedback') as unknown as SessionFeedbackServiceLike | undefined
   if (feedback === undefined) return () => {}
   const report = checkPatchContract(feedback, REQUIRED_SESSION_FEEDBACK_METHODS)
@@ -493,7 +493,7 @@ export function installMirroredSessionFeedback(ctx: Context, mirrors: RemoteMirr
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
  */
-export function installMirroredToolResultStream(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installMirroredToolResultStream(ctx: Context, mirrors: SessionRoutingPort): () => void {
   const results = ctx.get('sessionToolResults') as unknown as ToolResultServiceLike | undefined
   if (results === undefined) return () => {}
   const report = checkPatchContract(results, REQUIRED_TOOL_RESULT_METHODS)
@@ -525,7 +525,7 @@ export function installMirroredToolResultStream(ctx: Context, mirrors: RemoteMir
  * Session with no remote counterpart, no remote preset composition, and this
  * machine's anchor as its working directory: a Session that looks like a
  * successful fork and cannot run. Forwarding makes the owning host perform the
- * cut, and {@link RemoteMirrorService.forwardFork} binds the returned remote child
+ * cut, and {@link ForwardingPort.forwardFork} binds the returned remote child
  * to a local mirror before answering, so the id this method returns is the one
  * the client opens.
  *
@@ -539,7 +539,7 @@ export function installMirroredToolResultStream(ctx: Context, mirrors: RemoteMir
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
  */
-export function installMirroredSessionFork(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installMirroredSessionFork(ctx: Context, mirrors: ForwardingPort): () => void {
   const controller = ctx.get('sessionController') as unknown as SessionControllerLike | undefined
   if (controller === undefined) return () => {}
   const report = checkPatchContract(controller, REQUIRED_SESSION_FORK_METHODS)

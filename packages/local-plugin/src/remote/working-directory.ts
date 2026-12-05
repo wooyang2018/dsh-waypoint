@@ -39,7 +39,7 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import type { AgentCapability, RemoteAgentClient } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { PathAttributionPort, SessionRoutingPort } from '../mirror/ports.ts'
 import { replaceMethods } from './install.ts'
 
 /** One service that can tell this adapter which host owns a Session's directory. */
@@ -127,7 +127,7 @@ function agentFor(hosts: RemoteHostsService, hostId: string, capability: AgentCa
  */
 export function installRemoteWorkingDirectory(
   ctx: Context,
-  mirrors: RemoteMirrorService,
+  mirrors: PathAttributionPort & SessionRoutingPort,
   hosts: RemoteHostsService,
 ): () => void {
   const service = ctx.get('workingDirectory') as unknown as WorkingDirectoryLike | undefined

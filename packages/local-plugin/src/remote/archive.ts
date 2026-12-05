@@ -33,7 +33,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { LocalError } from '../errors.ts'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { ArchivePort, SessionRoutingPort } from '../mirror/ports.ts'
 import { checkPatchContract, REQUIRED_WORKSPACE_REGISTRY_METHODS, type PatchContractReport } from './patch-contract.ts'
 
 interface ArchiveOptions {
@@ -67,7 +67,7 @@ export function checkArchiveContract(registry: object): PatchContractReport {
  * @returns a restorer that puts each method back the way it was found. Calling
  * it twice is safe and idempotent: the second call is a no-op.
  */
-export function installRemoteSessionArchive(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort & SessionRoutingPort): () => void {
   const registry = ctx.get('workspaceRegistry') as unknown as WorkspaceRegistryLike | undefined
   if (registry === undefined) return () => {}
   if (!checkArchiveContract(registry).active) return () => {}

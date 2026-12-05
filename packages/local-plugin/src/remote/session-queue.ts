@@ -23,8 +23,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {
   MirrorQueueMutationRequest,
   MirrorQueueMutationValue,
-  RemoteMirrorService,
 } from '../mirror/service.ts'
+import type { SessionRoutingPort } from '../mirror/ports.ts'
 import { replaceMethods } from './install.ts'
 
 /**
@@ -47,7 +47,7 @@ interface SessionControllerLike {
  * @returns a restorer that puts back exactly the property it replaced; safe to
  *   call twice.
  */
-export function installRemoteSessionQueue(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installRemoteSessionQueue(ctx: Context, mirrors: SessionRoutingPort): () => void {
   const controller = ctx.get('sessionController') as SessionControllerLike | undefined
   if (controller === undefined) return () => {}
 

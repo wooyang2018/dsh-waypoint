@@ -53,7 +53,7 @@ import type {
 } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { PathAttributionPort } from '../mirror/ports.ts'
 import { resolveRemoteFileTarget, type RemoteFileTarget } from './remote-path.ts'
 import { addMethod, replaceMethods } from './install.ts'
 
@@ -65,7 +65,7 @@ import { addMethod, replaceMethods } from './install.ts'
  */
 export function installRemoteWorkspaceFiles(
   ctx: Context,
-  mirrors: RemoteMirrorService,
+  mirrors: PathAttributionPort,
   hosts: RemoteHostsService,
 ): () => void {
   const service = ctx.get('workspaceFiles') as unknown as WorkspaceFilesLike | undefined
@@ -218,7 +218,7 @@ function agentFor(hosts: RemoteHostsService, hostId: string, capability: AgentCa
  * recurse. Every caller holds that original for exactly this reason.
  */
 function targetOf(
-  mirrors: RemoteMirrorService,
+  mirrors: PathAttributionPort,
   workspaceRoot: string,
   path: string,
 ): RemoteFileTarget | undefined {

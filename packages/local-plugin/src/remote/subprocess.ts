@@ -42,7 +42,7 @@ import type {
 } from '@deepseek-ai/dsh-subprocess'
 import type { RemoteGitResult } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { PathAttributionPort } from '../mirror/ports.ts'
 import { LocalError } from '../errors.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { replaceMethods } from './install.ts'
@@ -118,7 +118,7 @@ interface RoutedSpec {
  *   workspace and nothing else settles it.
  */
 function contextOf(
-  mirrors: RemoteMirrorService,
+  mirrors: PathAttributionPort,
   cwd: string,
   /**
    * Called when a *mirrored* path cannot be attributed to a host.
@@ -169,7 +169,7 @@ function contextOf(
  */
 export function installRemoteSubprocess(
   ctx: Context,
-  mirrors: RemoteMirrorService,
+  mirrors: PathAttributionPort,
   hosts: RemoteHostsService,
 ): () => void {
   const service = ctx.get('subprocess') as unknown as SubprocessLike | undefined

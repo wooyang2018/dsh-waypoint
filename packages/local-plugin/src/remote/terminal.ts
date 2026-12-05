@@ -16,7 +16,7 @@ import type { TerminalFrame, TerminalInput, TerminalShell, WebTerminalInfo } fro
 import type { RemoteAgentClient } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { PathAttributionPort } from '../mirror/ports.ts'
 
 interface AgentTerminalRecord {
   readonly sessionId: string
@@ -41,10 +41,10 @@ function userTerminal(info: WebTerminalInfo): WebTerminalInfo {
 export class RemoteTerminals {
   #ctx: Context
   #hosts: RemoteHostsService
-  #mirrors: RemoteMirrorService
+  #mirrors: PathAttributionPort
   #terminals = new Map<string, AgentTerminalRecord>()
 
-  constructor(ctx: Context, hosts: RemoteHostsService, mirrors: RemoteMirrorService) {
+  constructor(ctx: Context, hosts: RemoteHostsService, mirrors: PathAttributionPort) {
     this.#ctx = ctx
     this.#hosts = hosts
     this.#mirrors = mirrors

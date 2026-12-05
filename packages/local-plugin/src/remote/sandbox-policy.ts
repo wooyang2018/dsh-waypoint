@@ -26,7 +26,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { PathAttributionPort } from '../mirror/ports.ts'
 import { replaceMethods } from './install.ts'
 
 /** The slice of `ctx.sandboxPolicy` this installer replaces. */
@@ -41,7 +41,7 @@ interface SandboxPolicyLike {
  * @param mirrors - receives the Session's anchor whenever a policy is resolved.
  * @returns a restorer that puts back exactly the method it replaced.
  */
-export function installRemoteSandboxPolicy(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installRemoteSandboxPolicy(ctx: Context, mirrors: PathAttributionPort): () => void {
   const service = ctx.get('sandboxPolicy') as unknown as SandboxPolicyLike | undefined
   if (service === undefined) return () => {}
   if (typeof service.resolve !== 'function') return () => {}

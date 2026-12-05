@@ -37,7 +37,8 @@ import type {
 } from '@deepseek-ai/dsh-workspace-changes/types'
 import type { RemoteWorkspaceChangesSummary, RemoteWorkspaceFileDiff } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
-import type { RemoteChangeTarget, RemoteMirrorService } from '../mirror/service.ts'
+import type { RemoteChangeTarget } from '../mirror/service.ts'
+import type { ForwardingPort } from '../mirror/ports.ts'
 import { replaceMethods } from './install.ts'
 
 /** Cached summaries; one entry per `(localSessionId, turn)`. */
@@ -186,7 +187,7 @@ export async function prefetchChangesSummary(
  */
 export function installRemoteWorkspaceChanges(
   ctx: Context,
-  mirrors: RemoteMirrorService,
+  mirrors: ForwardingPort,
   hosts: RemoteHostsService,
   cache: RemoteChangesCache,
 ): () => void {

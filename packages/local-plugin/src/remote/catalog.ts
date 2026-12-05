@@ -41,7 +41,7 @@ import { LocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import type { RemoteHostsService } from '../service.ts'
 import { singleFlight } from '../mirror/inflight.ts'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { SessionRoutingPort } from '../mirror/ports.ts'
 import { replaceMethods } from './install.ts'
 
 /**
@@ -161,7 +161,7 @@ interface CatalogAddress {
  */
 export function installRemoteCatalog(
   ctx: Context,
-  mirrors: RemoteMirrorService,
+  mirrors: SessionRoutingPort,
   hosts: RemoteHostsService,
   config: ResolvedConfig,
   service: 'commands' | 'sessionSkillCatalog',

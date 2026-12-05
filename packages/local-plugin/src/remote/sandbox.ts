@@ -30,7 +30,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConfinedArgv, SandboxExecutionPolicy, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { PathAttributionPort } from '../mirror/ports.ts'
 import { replaceMethods } from './install.ts'
 
 /** The slice of `ctx.sandbox` this installer replaces. */
@@ -45,7 +45,7 @@ interface SandboxLike {
  * @param mirrors - resolves a workspace root to its remote workspace.
  * @returns a restorer that puts back exactly the method it replaced.
  */
-export function installRemoteConfine(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installRemoteConfine(ctx: Context, mirrors: PathAttributionPort): () => void {
   const service = ctx.get('sandbox') as unknown as SandboxLike | undefined
   if (service === undefined) return () => {}
   if (typeof service.confine !== 'function') return () => {}

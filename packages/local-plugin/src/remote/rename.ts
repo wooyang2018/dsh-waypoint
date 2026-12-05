@@ -27,7 +27,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { ArchivePort, SessionRoutingPort } from '../mirror/ports.ts'
 import { replaceMethods } from './install.ts'
 import {
   checkPatchContract,
@@ -73,7 +73,7 @@ export function checkRenameContract(controller: object): PatchContractReport {
  * @returns a restorer that puts the method back the way it was found. Calling it
  * twice is safe: `replaceMethods` owns that idempotence.
  */
-export function installRemoteSessionRename(ctx: Context, mirrors: RemoteMirrorService): () => void {
+export function installRemoteSessionRename(ctx: Context, mirrors: ArchivePort & SessionRoutingPort): () => void {
   const controller = ctx.get('sessionController') as unknown as SessionControllerLike | undefined
   if (controller === undefined) return () => {}
   if (!checkRenameContract(controller).active) return () => {}

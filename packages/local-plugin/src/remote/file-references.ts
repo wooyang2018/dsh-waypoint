@@ -37,7 +37,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { RemoteFileReferenceCandidate } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
-import type { RemoteMirrorService } from '../mirror/service.ts'
+import type { SessionRoutingPort } from '../mirror/ports.ts'
 import { replaceMethods } from './install.ts'
 
 /**
@@ -68,7 +68,7 @@ interface FileReferencesLike {
  */
 export function installRemoteFileReferences(
   ctx: Context,
-  mirrors: RemoteMirrorService,
+  mirrors: SessionRoutingPort,
   hosts: RemoteHostsService,
 ): () => void {
   const service = ctx.get('sessionFileReferences') as unknown as FileReferencesLike | undefined
