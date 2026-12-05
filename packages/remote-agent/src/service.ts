@@ -87,11 +87,9 @@ import {
   type WebUrlResult,
   type AttachmentReadRequest,
   type AttachmentReadResult,
-  type RemoteGoalBlockReason,
   type RemoteGoalRef,
   type RemoteGoalRequest,
   type RemoteGoalResult,
-  type RemoteGoalView,
   type RemoteTeamModeRequest,
   type RemoteTeamModeResult,
   type RemoteWorkingDirectoryResult,
@@ -105,6 +103,15 @@ import {
   type Config,
   type ResolvedConfig,
 } from './config.ts'
+import {
+  contextService,
+  type ForwardedAttachmentStore,
+  type ForwardedFileUploads,
+  type ForwardedGoalService,
+  type ForwardedJobController,
+  type ForwardedTeamService,
+  type ForwardedWorkingDirectoryService,
+} from './forwarded.ts'
 import {
   findWorkspaceId,
   projectSession,
@@ -137,106 +144,6 @@ const COLD_SCAN_LIMIT = 100_000
 interface PendingApproval {
   readonly request: RemoteApprovalRequest
   resolve(outcome: ApprovalOutcome): void
-}
-
-/**
- * The slice of the Host's `fileUploads` service a forwarded attachment needs.
- *
- * Declared structurally rather than imported: the service is reached through
- * `ctx.get` and only two members matter here. The `agent` parameter is typed
- * `never` at the call site because this package does not depend on the Agent
- * package's nominal type, and Typert already resolved the same dependency from
- * the Agent scope for every browser upload.
- */
-interface ForwardedFileUploads {
-  /**
-   * Persist raw chunks for one Session without aggregating the upload.
-   *
-   * Takes a Session id rather than an Agent on purpose: this overload resolves
-   * the Agent itself (`resolveAgent`), and that resolution wakes a cold Session
-   * through the controller's registered resolver. The `upload(agent, …)` form
-   * below requires a caller who already holds a live Agent, which is exactly
-   * what a mirrored prompt does not have on a Session nobody has opened yet.
-   */
-  uploadStream(request: {
-    readonly sessionId: never
-    readonly data: AsyncIterable<Uint8Array>
-    readonly signal?: AbortSignal
-    readonly name?: string
-  }): Promise<{ readonly receiptId: unknown }>
-  upload(
-    agent: never,
-    request: { readonly data: string; readonly name?: string },
-    signal: AbortSignal,
-  ): Promise<{ readonly receiptId: unknown }>
-}
-
-/**
- * The slice of the Host's attachment store reverse synchronization reads.
- *
- * `readImage` returns the *normalized* bytes, and that matters: an image's
- * `attachmentId` is the sha256 of exactly those bytes, so the local side must
- * publish them verbatim. Re-encoding on the way in would change the digest and
- * the reference would stop resolving. `readFileStream` is verbatim by contract
- * for the same reason, which is why a file survives the trip unchanged.
- */
-interface ForwardedAttachmentStore {
-  readImage(ref: never, signal?: AbortSignal): Promise<{ readonly data: Uint8Array }>
-  readFileStream(ref: never, signal?: AbortSignal): AsyncIterable<Uint8Array>
-}
-
-/**
- * The slice of this Host's goal service a forwarded operation calls.
- *
- * Declared structurally rather than imported for the same reason
- * {@link ForwardedFileUploads} is: `@deepseek-ai/dsh-goal` is a peer this profile
- * may not compose at all, and a value import would fail to load on a host that
- * simply has no goals. Every method takes the live `Agent` first, which is the
- * signature the service's own `assertLive` defends.
- */
-interface ForwardedGoalService {
-  create(agent: unknown, request: { readonly objective: string; readonly maxGoalRounds?: number }): RemoteGoalView
-  edit(
-    agent: unknown,
-    ref: RemoteGoalRef,
-    request: { readonly objective?: string; readonly maxGoalRounds?: number },
-  ): RemoteGoalView
-  pause(agent: unknown, ref: RemoteGoalRef): RemoteGoalView
-  resume(agent: unknown, ref: RemoteGoalRef): RemoteGoalView
-  complete(agent: unknown, ref: RemoteGoalRef): RemoteGoalView
-  clear(agent: unknown, ref: RemoteGoalRef): RemoteGoalRef
-  block(agent: unknown, ref: RemoteGoalRef, reason: RemoteGoalBlockReason): RemoteGoalView
-}
-
-/** The slice of this Host's Team service a forwarded selection calls. */
-interface ForwardedTeamService {
-  setEnabled(agent: unknown, enabled: boolean, signal?: AbortSignal): Promise<void>
-}
-
-/**
- * The slice of this Host's working-directory service a forwarded change calls.
- *
- * `set` is the only entry point that matters here: the service resolves the
- * path against the Session's current directory, validates it, and appends
- * `working-directory/change`, which the mirror replays.
- */
-interface ForwardedWorkingDirectoryService {
-  set(agent: unknown, path: string, signal?: AbortSignal): Promise<string>
-}
-
-/**
- * The slice of this Host's `job` Remote owner the roster streams forward.
- *
- * `list` and `follow` are the owner's own stream methods: they already produce
- * whole-set roster frames and coalesced output batches, so forwarding them keeps
- * this route byte-identical to what the remote Web UI consumes.
- */
-interface ForwardedJobController {
-  list(request: { readonly sessionId: string }, signal: AbortSignal): AsyncIterable<unknown>
-  follow(
-    request: { readonly sessionId: string; readonly jobId: string; readonly from?: number },
-    signal: AbortSignal,
-  ): AsyncIterable<unknown>
 }
 
 /**
@@ -947,14 +854,11 @@ export class RemoteAgentService {
   /**
    * The Host's file-upload service, when this profile composes it.
    *
-   * Reached through `ctx.get` rather than `ctx.fileUploads` for two reasons: a
-   * profile that omits `file-upload` must still run this agent for sessions and
-   * terminals, so it cannot be a static `inject` entry; and Cordis refuses a
-   * direct property read for a service the fiber never declared — it throws
-   * "cannot get property without inject" instead of answering `undefined`.
+   * Reached through {@link contextService} for the reason stated there: a profile
+   * that omits `file-upload` must still run this agent for sessions and terminals.
    */
   #fileUploadsService(): ForwardedFileUploads | undefined {
-    return this.ctx.get('fileUploads') as ForwardedFileUploads | undefined
+    return contextService<ForwardedFileUploads>(this.ctx, 'fileUploads')
   }
 
   /**
@@ -965,7 +869,7 @@ export class RemoteAgentService {
    * than failing a mirrored Session's whole history.
    */
   #attachmentStore(): ForwardedAttachmentStore | undefined {
-    return this.ctx.get('attachments') as ForwardedAttachmentStore | undefined
+    return contextService<ForwardedAttachmentStore>(this.ctx, 'attachments')
   }
 
   /**
@@ -1343,26 +1247,22 @@ export class RemoteAgentService {
 
   /** The goal service this profile composes, if any. */
   #goalsService(): ForwardedGoalService | undefined {
-    return this.ctx.get('goals') as ForwardedGoalService | undefined
+    return contextService<ForwardedGoalService>(this.ctx, 'goals')
   }
 
   /** The Team service this profile composes, if any. */
   #teamService(): ForwardedTeamService | undefined {
-    return this.ctx.get('agentTeams') as ForwardedTeamService | undefined
+    return contextService<ForwardedTeamService>(this.ctx, 'agentTeams')
   }
 
   /** The working-directory service this profile composes, if any. */
   #workingDirectoryService(): ForwardedWorkingDirectoryService | undefined {
-    return this.ctx.get('workingDirectory') as
-      | ForwardedWorkingDirectoryService
-      | undefined
+    return contextService<ForwardedWorkingDirectoryService>(this.ctx, 'workingDirectory')
   }
 
   /** The Host's `job` Remote owner, if this profile composes one. */
   #jobController(): ForwardedJobController | undefined {
-    return this.ctx.get('jobController') as
-      | ForwardedJobController
-      | undefined
+    return contextService<ForwardedJobController>(this.ctx, 'jobController')
   }
 
   /** Require the compare-and-set reference a goal mutation names. */
