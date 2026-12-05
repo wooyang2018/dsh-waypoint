@@ -227,6 +227,32 @@ interface MirrorRecord {
    */
   remoteArchived?: boolean
   lastSeq: number
+  /**
+   * The local log's length at the moment `lastSeq` last advanced.
+   *
+   * `lastSeq` alone cannot be checked: it says where the mirror had got to, not
+   * whether the transcript it describes is the one still loaded. A mount that
+   * replays from a `lastSeq` the log has already passed appends history a second
+   * time, and a second `goal/change` create is enough to freeze the local goal
+   * projection for good. This number is the evidence a later mount needs to see
+   * the log grow past what the record accounts for, and the only durable witness
+   * a mirror has — its Session log lives in memory.
+   *
+   * Absent on records written before this field existed; such a record cannot be
+   * checked, so it is trusted as it stands rather than rewritten.
+   */
+  localSeqAtLastSeq?: number
+  /**
+   * The tail of the remote→local seq table, as it stood at the last save.
+   *
+   * A re-attach has to place a replaying replacement, and cut a fork boundary, in
+   * the numbering of a log this process did not build. Rebuilding that table
+   * positionally (`local[i] ↔ remote[i]`) is wrong — the local log carries events
+   * the remote never sent — so the mirror keeps the table it actually recorded and
+   * verifies it against both logs before using it ({@link #restoredMapping}).
+   * Contiguous by construction; absent when the table had a hole.
+   */
+  replayWindow?: ReadonlyArray<readonly [remoteSeq: number, localSeq: number]>
   updatedAt: string
 }
 
@@ -449,6 +475,17 @@ export interface MirrorRuntime {
   stream: AbortController | undefined
   assistant: AbortController | undefined
   remoteToLocalSeq: Map<number, number>
+  /**
+   * The contiguous remote range `remoteToLocalSeq` was restored for, when the
+   * table was rebuilt from the record instead of from this process's own seed.
+   *
+   * A restored table covers the tail of the remote log and nothing before it, so
+   * a layering decision must not be taken outside this range: a replacement whose
+   * span reaches past `first` would be shrunk to the part of the log that happens
+   * to be mapped, and a fork cut asked for below `first` would translate to no
+   * remote seq at all. Both are answered by refusing rather than guessing.
+   */
+  replayWindow?: { readonly first: number; readonly last: number }
   pendingAssistantEnds: Map<number, RemoteAssistantFrame>
   assistantAttempt: { attemptId: string; revision: number; turn: number; step: number; index: number; ended: boolean; settled: boolean; emitted: boolean } | undefined
   durableAssistantSteps: Set<string>
@@ -547,9 +584,11 @@ function isAlreadyRegisteredError(error: unknown): boolean {
  * snapshot window, or a real jump). `event-skipped` — the remote sent an event
  * the local projection rejected. `diverged` — the remote's sequence numbers
  * moved backwards, so the log is a different history under the same id.
+ * `record-behind` — the transcript already held remote events past `lastSeq`, so
+ * the replay floor was moved past them instead of appending them again.
  */
 export interface MirrorLogGap {
-  readonly reason: 'gap' | 'event-skipped' | 'diverged'
+  readonly reason: 'gap' | 'event-skipped' | 'diverged' | 'record-behind'
   /** First remote seq the mirror does not have. */
   readonly fromSeq: number
   /** Last remote seq the mirror does not have; equal to `fromSeq` for one event. */
@@ -571,6 +610,74 @@ const PLUGIN_RECORD = 'plugin:dsh-waypoint/log-gap' as const
  * keep.
  */
 const ROUTING_RECORD = 'plugin:dsh-waypoint/routing-miss' as const
+
+/** Every plugin record this mirror writes is local-only, by definition. */
+const PLUGIN_RECORD_PREFIX = 'plugin:dsh-waypoint/' as const
+
+/**
+ * Event types a mirrored Session's log can hold that the mirror appended itself.
+ *
+ * Used to read the transcript backwards: everything in this set can appear in a
+ * local log without the remote having sent it, so its presence says nothing
+ * about whether the record's `lastSeq` is up to date. Everything *outside* it
+ * (an assistant message, a tool call, a goal change, a turn start) can only have
+ * arrived from the remote, so finding one above `localSeqAtLastSeq` proves the
+ * record under-reports where the mirror had got to.
+ *
+ * `user/message` and `turn/end` belong here because the mirror writes both: an
+ * optimistic prompt appended before the remote echoes it, and the closed turn an
+ * interrupted one leaves behind. Membership is deliberately generous — a false
+ * member costs a missed detection, while a false non-member would stop the
+ * mirror from replaying a legitimate history.
+ */
+const MIRROR_LOCAL_APPENDS: ReadonlySet<string> = new Set([
+  'agent/inbox/spliced',
+  'model/selection',
+  'request/header',
+  'turn/end',
+  'user/message',
+])
+
+/**
+ * How many remote seqs of the replay table a record keeps.
+ *
+ * Bounded by the same window a mount is served (`mirrorMaxEvents`), because that
+ * is the only range a re-attach can be asked about: a snapshot never spans more,
+ * so a longer table would describe events the restore has no way to verify.
+ */
+const MIRROR_REPLAY_WINDOW = 2_000
+
+/**
+ * Take the contiguous tail of a replay table, for storage.
+ *
+ * The table is keyed by remote seq and a gap means an event the mirror
+ * deliberately skipped, so only the run ending at the newest entry is contiguous
+ * enough to be trusted later. A record with a hole gets no window at all rather
+ * than a window that would translate a spacing the remote does not have.
+ *
+ * @param mapping - the runtime's remote→local table.
+ * @param limit - how many entries to keep at most.
+ * @returns the pairs, oldest first, or undefined when there is nothing to keep.
+ */
+function replayWindowPairs(
+  mapping: ReadonlyMap<number, number>,
+  limit: number,
+): Array<[number, number]> | undefined {
+  if (mapping.size === 0) return undefined
+  const entries = [...mapping.entries()].sort((left, right) => left[0] - right[0])
+  const pairs: Array<[number, number]> = []
+  let previousRemote: number | undefined
+  for (let index = entries.length - 1; index >= 0 && pairs.length < limit; index -= 1) {
+    const [remote, local] = entries[index]!
+    if (previousRemote !== undefined && previousRemote - remote !== 1) break
+    // A window is only meaningful while it is strictly increasing on both sides.
+    const next = pairs[0]
+    if (next !== undefined && next[1] <= local) break
+    pairs.unshift([remote, local])
+    previousRemote = remote
+  }
+  return pairs.length === 0 ? undefined : pairs
+}
 
 /** One routing miss: the operation, the path, and the base it did not map against. */
 interface MirrorRoutingMiss {
@@ -3843,6 +3950,7 @@ export class RemoteMirrorService {
         remoteWorkspaceId: pending.remoteWorkspaceId,
         anchor: pending.anchor,
         lastSeq: 0,
+        localSeqAtLastSeq: 0,
         updatedAt: new Date().toISOString(),
       }
     }
@@ -4751,7 +4859,12 @@ export class RemoteMirrorService {
     }
     let exact: number | undefined
     let below: { remoteSeq: number; localSeq: number } | undefined
+    const window = runtime.replayWindow
     for (const [remoteSeq, mappedLocal] of runtime.remoteToLocalSeq) {
+      // A restored table covers the tail of the remote log only. Outside that
+      // range the absence of an entry means "not known", not "not there", so a
+      // cut below it has to be refused rather than approximated.
+      if (window !== undefined && (remoteSeq < window.first || remoteSeq > window.last)) continue
       if (mappedLocal === localSeq) {
         if (exact === undefined || remoteSeq > exact) exact = remoteSeq
         continue
@@ -4771,8 +4884,12 @@ export class RemoteMirrorService {
     }
     return {
       kind: 'refused',
-      reason: `local event ${String(localSeq)} has no remote event at or before it, so the host cannot `
-        + 'express this cut',
+      reason: window === undefined
+        ? `local event ${String(localSeq)} has no remote event at or before it, so the host cannot `
+          + 'express this cut'
+        : `local event ${String(localSeq)} falls outside the remote range this mount could verify `
+          + `(remote ${String(window.first)}–${String(window.last)}), so the host cannot express it; `
+          + 'open the Session and try again',
     }
   }
 
@@ -5860,15 +5977,31 @@ export class RemoteMirrorService {
       // other events the remote never sent. An offset there silently pointed
       // every later remote seq at the wrong local node.
       //
-      // So reuse only what the runtime recorded, and let `#replaySnapshot`
-      // continue strictly from `lastSeq`. `#mountRuntime` loads the persisted
-      // mapping; `#trustedMapping` decides whether it may be believed.
+      // What this positional table is still good for is *placement*, and only
+      // when nothing better exists: a table restored from the record describes
+      // the log this process actually built, so it wins whenever it verifies.
+      // Neither may decide `lastSeq` — an unrelated mapping says nothing about
+      // where the mirror had got to, and lowering the replay floor on that basis
+      // appends history the transcript already holds. `#reconcileMapping` leaves
+      // `lastSeq` alone for that reason, and `#transcriptBeyondRecord` answers the
+      // same question from the log instead.
       const record = existing as MirrorRecord
       await this.#attach(target.workspace, reuse.id)
       if (this.#anchorRemoved(host.id, anchor) || this.#disposed) return undefined
-      await this.#mountRuntime(record, reuse, snapshot, remoteToLocalSeq, latestTurn, false, undefined, migrateFrom)
+      const restored = this.#restoredMapping(record, reuse, snapshot)
+      await this.#mountRuntime(
+        record,
+        reuse,
+        snapshot,
+        restored?.mapping ?? new Map(),
+        latestTurn,
+        false,
+        undefined,
+        migrateFrom,
+      )
       const runtime = this.#runtimes.get(record.localSessionId)
       if (runtime === undefined || runtime.stopped) return undefined
+      if (restored !== undefined) runtime.replayWindow = restored.window
       // Re-add must replay the suffix produced while this workspace was removed,
       // including completed sessions which no longer have a live event stream.
       await this.#replaySnapshot(runtime, snapshot)
@@ -5925,6 +6058,7 @@ export class RemoteMirrorService {
           anchor,
           ...parentLocalId === undefined ? {} : { parentSessionId: parentLocalId },
           lastSeq: (seedEndSeq ?? snapshot.cursor - 1) + 1,
+          localSeqAtLastSeq: session.seq,
           updatedAt: new Date().toISOString(),
         }
       : {
@@ -5933,6 +6067,7 @@ export class RemoteMirrorService {
           anchor,
           ...parentLocalId === undefined ? {} : { parentSessionId: parentLocalId },
           lastSeq: (seedEndSeq ?? snapshot.cursor - 1) + 1,
+          localSeqAtLastSeq: session.seq,
           updatedAt: new Date().toISOString(),
         }
     this.#state.sessions[ref] = record
@@ -5961,17 +6096,30 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Drop mapping entries that the local log cannot vouch for, and clamp
-   * `lastSeq` so a replay cannot duplicate history.
+   * Drop mapping entries that the local log cannot vouch for.
    *
-   * Two independent failures are covered here. A mapping entry above the local
-   * log's last seq points at a node that does not exist. A `lastSeq` above what
-   * the local log can explain means the mirror recorded progress it never
-   * persisted, and replaying from it would append events the user already sees.
+   * A mapping entry above the local log's last seq points at a node that does
+   * not exist, so it is dropped; the snapshot re-supplies the placement.
    *
-   * Both are conservative: unprovable entries are dropped, and `lastSeq` is
-   * lowered to the highest remote seq the local log can justify. The snapshot
-   * re-supplies anything above it.
+   * What this deliberately does **not** do is lower `lastSeq` to match. It used
+   * to, on the reasoning that a record claiming more progress than the log can
+   * explain must have recorded progress it never persisted. That reasoning is
+   * backwards for a mirror, because `lastSeq` is the replay floor: lowering it
+   * makes the next `#replaySnapshot` append events the transcript already holds,
+   * and append is the one operation nothing can undo. The window that showed the
+   * problem was an *absent* mapping — an empty snapshot, or one that was nothing
+   * but headers and noise — which proved "nothing" and clamped `lastSeq` to 1,
+   * so the following poll re-appended the entire remote history. A second
+   * `goal/change` create is enough for DSH's strict goal fold to latch
+   * `failure`, which freezes the local goal banner permanently and makes every
+   * later goal mutation a stale-revision rejection on the host that owns it.
+   *
+   * An over-claiming record is therefore left as it is: replaying from it can
+   * skip events, which is a hole {@link #noteGap} can describe, instead of
+   * duplicating them, which nothing can undo. Whether the transcript really has
+   * run past the record is answered by {@link #transcriptBeyondRecord}, which
+   * reads the log rather than guessing from a mapping that a re-attach can only
+   * build positionally.
    */
   #reconcileMapping(
     record: MirrorRecord,
@@ -5981,7 +6129,9 @@ export class RemoteMirrorService {
     const events = session.snapshotEvents()
     const lastLocalSeq = events.at(-1)?.seq
     if (lastLocalSeq === undefined) {
-      // No local events at all: nothing the mapping claims can be honoured.
+      // No local events at all: nothing the mapping claims can be honoured, and
+      // nothing can be duplicated either — an empty log is the one case where
+      // replaying the whole window is the correct answer.
       if (remoteToLocal.size > 0) {
         this.#ctx.logger.warn(
           'dsh-waypoint: dropping %d mapping entries for %s; the local log is empty',
@@ -5991,17 +6141,15 @@ export class RemoteMirrorService {
         remoteToLocal.clear()
       }
       record.lastSeq = 0
+      record.localSeqAtLastSeq = 0
       return
     }
     let dropped = 0
-    let highest = 0
     for (const [remoteSeq, localSeq] of [...remoteToLocal.entries()]) {
       if (localSeq > lastLocalSeq) {
         remoteToLocal.delete(remoteSeq)
         dropped += 1
-        continue
       }
-      highest = Math.max(highest, remoteSeq)
     }
     if (dropped > 0) {
       this.#ctx.logger.warn(
@@ -6011,19 +6159,137 @@ export class RemoteMirrorService {
         String(lastLocalSeq),
       )
     }
-    // The mirror can only have seen the remote seqs it mapped, plus the one that
-    // was in flight. Anything higher is progress this process never persisted.
-    const provable = Math.max(highest + 1, remoteToLocal.size)
-    if (record.lastSeq > provable) {
-      this.#ctx.logger.warn(
-        'dsh-waypoint: clamping lastSeq for %s from %s to %s; the local log explains less',
-        record.remoteSessionId,
-        String(record.lastSeq),
-        String(provable),
-      )
-      record.lastSeq = provable
+  }
+
+  /**
+   * Whether the transcript holds remote events from beyond `lastSeq`.
+   *
+   * The mirror's Session log is memory-only, so `mirrors.json` is the only
+   * durable statement about where the mirror had got to — and `#save()` is
+   * fail-soft, so it can lag the runtime. When it does, replaying from
+   * `lastSeq` appends events the transcript already holds.
+   *
+   * `localSeqAtLastSeq` is the local log length at the moment `lastSeq` last
+   * advanced, which makes the check cheap: anything appended since then is
+   * either the mirror's own bookkeeping — `model/selection`, a spliced inbox, an
+   * abandoned-turn `turn/end`, the optimistic `user/message` a prompt appends
+   * before the remote echoes it, a plugin record — or evidence that the
+   * transcript already contains mirrored content the record does not account
+   * for. Only the second case means the floor is behind the log, and it is
+   * exactly the one a duplicated replay leaves behind: an assistant message or a
+   * tool call cannot be produced locally.
+   *
+   * @param record - the persisted mirror record.
+   * @param session - its live local Session.
+   * @returns the first unaccounted local seq, or undefined when the record is
+   *   consistent with the transcript.
+   */
+  #transcriptBeyondRecord(record: MirrorRecord, session: Session): number | undefined {
+    const placed = record.localSeqAtLastSeq
+    if (placed === undefined) return undefined
+    if (session.seq <= placed) return undefined
+    for (const event of session.snapshotEvents()) {
+      if (event.seq < placed) continue
+      if (MIRROR_LOCAL_APPENDS.has(event.type)) continue
+      if (event.type.startsWith(PLUGIN_RECORD_PREFIX)) continue
+      return event.seq
+    }
+    return undefined
+  }
+
+  /**
+   * Note the local log length that the current `lastSeq` was reached at.
+   *
+   * Called wherever `lastSeq` advances, so {@link #transcriptBeyondRecord} can
+   * tell afterwards whether the transcript grew from mirror bookkeeping or from
+   * mirrored content the record does not know about.
+   */
+  #markPlaced(record: MirrorRecord, session: Session): void {
+    record.localSeqAtLastSeq = session.seq
+  }
+
+  /**
+   * Rebuild a replay table from the record, and prove it against both logs.
+   *
+   * The positional table a re-attach can build — `local[i] ↔ remote[i]` over the
+   * same snapshot — is only right while both logs have the same length and order,
+   * which they never do: the local log holds `model/selection`, optimistic
+   * messages, and the mirror's own records. So the table the runtime *recorded*
+   * is kept instead, and every pair is checked against the two logs before it is
+   * believed: the real remote event type at that remote seq, and the real local
+   * event type at the local seq it claims. One mismatch means the record
+   * describes a different log, and no table is better than a wrong one.
+   *
+   * @param record - the persisted mirror record.
+   * @param session - its live local Session.
+   * @param snapshot - the snapshot this mount received.
+   * @returns the verified table and the remote range it covers, or undefined.
+   */
+  #restoredMapping(
+    record: MirrorRecord,
+    session: Session,
+    snapshot: SessionSnapshot,
+  ): { mapping: Map<number, number>; window: { first: number; last: number } } | undefined {
+    const pairs = record.replayWindow
+    if (pairs === undefined || pairs.length === 0) return undefined
+    const remoteType = new Map<number, string>()
+    for (const event of snapshot.events) remoteType.set(event.seq, event.type)
+    const localType = new Map<number, string>()
+    for (const event of session.snapshotEvents()) localType.set(event.seq, event.type)
+    const mapping = new Map<number, number>()
+    let first = Number.POSITIVE_INFINITY
+    let last = -1
+    for (const [remote, local] of pairs) {
+      const expected = remoteType.get(remote)
+      // A pair the snapshot window no longer reaches cannot be checked, so it is
+      // dropped rather than trusted: the range only ever shrinks to what both
+      // sides can still prove.
+      if (expected === undefined) continue
+      if (localType.get(local) !== expected) return undefined
+      mapping.set(remote, local)
+      first = Math.min(first, remote)
+      last = Math.max(last, remote)
+    }
+    if (mapping.size === 0) return undefined
+    return { mapping, window: { first, last } }
+  }
+
+  /**
+   * Whether a replacement's remote span lies inside the restored table.
+   *
+   * `{@link localSpan}` takes the intersection with what the table maps, which is
+   * the right reading for a table covering the whole log and a wrong one for a
+   * restored tail: a span reaching past its start would be replaced only in part,
+   * leaving the compacted messages visible beside their summary. Inside the window
+   * the table is complete, so the intersection is the span itself.
+   *
+   * @param runtime - the mirror that would place the event.
+   * @param event - the remote event about to be replayed.
+   * @returns false when the event must be dropped instead of placed.
+   */
+  #spanInsideWindow(runtime: MirrorRuntime, event: RemoteSessionEvent): boolean {
+    const window = runtime.replayWindow
+    if (window === undefined) return true
+    const span = event.surfaceOp
+    if (typeof span !== 'object') return true
+    return span.startSeq >= window.first && span.endSeq <= window.last
+  }
+
+  /**
+   * Store each live runtime's replay table on its record, for the next mount.
+   *
+   * Called from {@link #save} rather than from every advance: the table is only
+   * read when a re-attach has no runtime of its own, so it has to be no fresher
+   * than the file that carries `lastSeq`.
+   */
+  #rememberReplayWindows(): void {
+    for (const runtime of this.#runtimes.values()) {
+      const pairs = replayWindowPairs(runtime.remoteToLocalSeq, MIRROR_REPLAY_WINDOW)
+      if (pairs === undefined) delete runtime.record.replayWindow
+      else runtime.record.replayWindow = pairs
     }
   }
+
   async #mountRuntime(
     record: MirrorRecord,
     session: Session,
@@ -6040,6 +6306,23 @@ export class RemoteMirrorService {
     // step: replaying from a stale `lastSeq` then duplicates history, and
     // trusting a mapping whose nodes are gone points at nothing.
     this.#reconcileMapping(record, session, remoteToLocalSeq)
+    // A record that under-reports where the mirror had got to turns the replay
+    // below into a second copy of history the transcript already holds. That is
+    // the one failure with no way back: DSH's goal fold latches its first
+    // strict-fold error, so a replayed `goal/change` create freezes the banner
+    // for good and every later goal mutation is rejected as a stale revision.
+    //
+    // The content the transcript holds past `localSeqAtLastSeq` is, by
+    // definition, already there — so the answer is to move the floor past it
+    // rather than to replay it. The exact remote seqs of those local nodes were
+    // never recorded, so the range is marked as a hole: uncertain beats
+    // duplicated, and the mirror keeps following instead of stopping dead.
+    const beyondRecord = this.#transcriptBeyondRecord(record, session)
+    const repairedFrom = record.lastSeq
+    if (beyondRecord !== undefined) {
+      record.lastSeq = Math.max(record.lastSeq, snapshot.cursor)
+      record.localSeqAtLastSeq = session.seq
+    }
     const runtime = {
       record,
       agent: null as unknown as MirrorAgent,
@@ -6067,6 +6350,21 @@ export class RemoteMirrorService {
       expiredQuestions: new Set(),
       diverged: undefined,
     } satisfies MirrorRuntime
+    if (beyondRecord !== undefined) {
+      this.#ctx.logger.warn(
+        'dsh-waypoint: %s holds mirrored content from local seq %s past lastSeq %s; moving the '
+          + 'replay floor to %s instead of appending it again',
+        record.remoteSessionId,
+        String(beyondRecord),
+        String(repairedFrom),
+        String(record.lastSeq),
+      )
+      this.#appendPlaceholder(runtime, {
+        reason: 'record-behind',
+        fromSeq: repairedFrom,
+        toSeq: Math.max(repairedFrom, record.lastSeq - 1),
+      })
+    }
     // The remote log is the authority on which model this Session actually used.
     // A local deployment default only fills in when the remote log carries no
     // header (an empty tail, or a session too old to have one) — otherwise the
@@ -6294,6 +6592,7 @@ export class RemoteMirrorService {
       )
       this.#noteGap(runtime, runtime.record.lastSeq, (first ?? snapshot.cursor) - 1)
       runtime.record.lastSeq = first ?? snapshot.cursor
+      this.#markPlaced(runtime.record, runtime.session)
     }
     for (const event of snapshot.events) {
       if (event.seq < runtime.record.lastSeq) continue
@@ -6311,6 +6610,7 @@ export class RemoteMirrorService {
         // `turn/end` would close it twice.
         runtime.skippedRemoteSeqs.add(event.seq)
         runtime.record.lastSeq = event.seq + 1
+        this.#markPlaced(runtime.record, runtime.session)
         continue
       }
       // Where the local log stood before this event. `#appendEvent` appends
@@ -6336,6 +6636,7 @@ export class RemoteMirrorService {
       }
       this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
       runtime.record.lastSeq = event.seq + 1
+      this.#markPlaced(runtime.record, runtime.session)
     }
   }
 
@@ -6372,6 +6673,7 @@ export class RemoteMirrorService {
     // says nothing.
     const previous = runtime.record.lastSeq
     runtime.record.lastSeq = nextSeq
+    this.#markPlaced(runtime.record, runtime.session)
     this.#ctx.logger.warn(
       'dsh-waypoint: remote log for %s jumped to seq %s (was %s); realigned from the snapshot',
       runtime.record.remoteSessionId,
@@ -6578,6 +6880,7 @@ export class RemoteMirrorService {
         }
         this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
         runtime.record.lastSeq = event.seq + 1
+        this.#markPlaced(runtime.record, runtime.session)
         runtime.record.updatedAt = new Date().toISOString()
         await this.#save()
       }
@@ -6602,7 +6905,8 @@ export class RemoteMirrorService {
     runtime.applyingRemote = true
     let mappedSeq: number | undefined
     try {
-      if (!isMirrorNoise(event) && !unplaceableCheckpoint(event, runtime.remoteToLocalSeq)) {
+      if (!isMirrorNoise(event) && !unplaceableCheckpoint(event, runtime.remoteToLocalSeq)
+        && this.#spanInsideWindow(runtime, event)) {
         mappedSeq = appendRemoteEvent(
           runtime.session,
           remapRemoteEvent(event, runtime.remoteToLocalSeq, runtime.skippedRemoteSeqs),
@@ -7034,6 +7338,9 @@ export class RemoteMirrorService {
   }
 
   async #save(): Promise<void> {
+    // The replay tables travel with the records that carry `lastSeq`: both
+    // describe the same moment, and a mount that reads one has to read the other.
+    this.#rememberReplayWindows()
     const snapshot = `${JSON.stringify(this.#state, null, 2)}\n`
     const task = this.#saveQueue.then(async () => {
       await mkdir(this.#config.stateDir, { recursive: true })
