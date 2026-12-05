@@ -313,3 +313,31 @@ export interface QuestionWait {
   readonly controller: AbortController
   readonly runtime: MirrorRuntime
 }
+
+/**
+ * One locally mirrored remote workspace.
+ *
+ * Declared here rather than in the service because attribution reads it: a
+ * path is answered from these records, and a module that decides which host a
+ * path belongs to should not have to name the class that also polls.
+ */
+export interface WorkspaceRecord {
+  readonly hostId: string
+  readonly remoteWorkspaceId: string | null
+  localWorkspaceId?: string
+  /** A native local removal pauses discovery until an explicit remote workspace add. */
+  removed?: boolean
+  readonly anchor: string
+  remoteRoot?: string
+  /** Local sidebar title, `<host label> · <remote title>`. */
+  title: string
+  /**
+   * The remote title this record was last seen under.
+   *
+   * Absent for records written before this field existed, which is what keeps a
+   * user's local rename safe: only a title that actually changed on the host
+   * rewrites the local row. A rename performed here sets it explicitly.
+   */
+  remoteTitle?: string
+  readonly updatedAt: string
+}

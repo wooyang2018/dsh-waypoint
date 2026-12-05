@@ -57,6 +57,7 @@ import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import { forwardFilePart, forwardImagePart, prefetchAttachments, seedAttachments, type AttachmentStore } from './attachments.ts'
+import { WorkspaceAttribution } from './attribution.ts'
 import { singleFlight } from './inflight.ts'
 import { QuestionBridge } from './question-bridge.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
@@ -80,6 +81,7 @@ import type {
   MirrorAgent,
   MirrorRuntime,
   PendingUser,
+  WorkspaceRecord,
 } from './types.ts'
 import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   attachmentShape,
@@ -196,27 +198,6 @@ interface MirrorTarget {
   /** Workspace row a top-level mirror attaches to; a subagent child stays unattached. */
   readonly workspace?: Workspace
   readonly anchor: string
-}
-
-interface WorkspaceRecord {
-  readonly hostId: string
-  readonly remoteWorkspaceId: string | null
-  localWorkspaceId?: string
-  /** A native local removal pauses discovery until an explicit remote workspace add. */
-  removed?: boolean
-  readonly anchor: string
-  remoteRoot?: string
-  /** Local sidebar title, `<host label> · <remote title>`. */
-  title: string
-  /**
-   * The remote title this record was last seen under.
-   *
-   * Absent for records written before this field existed, which is what keeps a
-   * user's local rename safe: only a title that actually changed on the host
-   * rewrites the local row. A rename performed here sets it explicitly.
-   */
-  remoteTitle?: string
-  readonly updatedAt: string
 }
 
 interface MirrorState {
@@ -1129,6 +1110,8 @@ export class RemoteMirrorService {
   #registrations = new Map<string, () => Promise<void>>()
   /** Question streams, waits, replay dedup and the cards they open and close. */
   readonly #questions: QuestionBridge
+  /** Which host and workspace a path belongs to: layers 1–3 of the routing rule. */
+  readonly #attribution: WorkspaceAttribution
   #mirrorsInFlight = new Map<string, Promise<MirrorRecord | undefined>>()
   #pendingBlanks = new Map<string, PendingBlankSession>()
   /**
@@ -1232,6 +1215,11 @@ export class RemoteMirrorService {
       ctx,
       hosts,
       ...queries,
+    })
+    this.#attribution = new WorkspaceAttribution({
+      records: () => Object.values(this.#state.workspaces),
+      isRemoved: record => this.#workspaceRemoved(record),
+      hostForPathOnBehalfOf: (path, sessionId) => this.hostForRemotePathOnBehalfOf(path, sessionId),
     })
   }
 
@@ -1711,59 +1699,22 @@ export class RemoteMirrorService {
     await hook(localSessionId, target)
   }
 
-  /** Resolve a local workspace anchor to its remote filesystem context. */
-  remoteFileContext(workspaceRoot: string): { hostId: string; remoteRoot: string; anchor: string } | undefined {
-    const root = canonicalPath(workspaceRoot)
-    for (const record of Object.values(this.#state.workspaces)) {
-      if (record.remoteRoot === undefined || this.#workspaceRemoved(record)) continue
-      const anchor = canonicalPath(record.anchor)
-      // `canonicalPath` is `realpathSync`, which returns backslash paths on
-      // Windows. Without the second form a child of an anchor looks unrelated,
-      // and the adapters serve it from the empty local anchor instead of the
-      // remote checkout the Forge panel needs to read.
-      if (root === anchor || root.startsWith(`${anchor}/`) || root.startsWith(`${anchor}\\`)) {
-        return { hostId: record.hostId, remoteRoot: record.remoteRoot, anchor }
-      }
-    }
-    return undefined
-  }
-
   /**
-   * Whether a workspace record is a real remote workspace rather than the
-   * catch-all created for a Session that started in an uncovered directory.
+   * Resolve a local workspace anchor to its remote filesystem context.
    *
-   * An `ungrouped` record names no remote workspace, and its `remoteRoot` is
-   * whatever directory that Session began in — often an entire home directory.
-   * It exists to host Sessions and to appear in the sidebar; it names no
-   * checkout, so it must never answer "which workspace does this remote path
-   * belong to". Treating it as an ordinary root is what let `/data/home/user00`
-   * claim every project beneath it on every host.
-   *
-   * Both markers are checked because the record shape differs by origin: a
-   * synthesized record carries no remote workspace id, while one discovered from
-   * a remote listing keeps the `ungrouped:` id it was registered under.
-   *
-   * @param record - the workspace record to classify.
-   * @returns whether the record describes a real remote workspace.
+   * The rule lives in `attribution.ts`; the method stays here because the
+   * `remote/*` adapters reach attribution through the mirror.
    */
-  #isRealWorkspace(record: WorkspaceRecord): boolean {
-    if (record.remoteRoot === undefined) return false
-    if (record.remoteWorkspaceId === null) return false
-    return !record.remoteWorkspaceId.startsWith('ungrouped:')
+  remoteFileContext(workspaceRoot: string): { hostId: string; remoteRoot: string; anchor: string } | undefined {
+    return this.#attribution.remoteFileContext(workspaceRoot)
   }
 
   /**
    * Resolve a *remote* absolute path on one known host to the workspace that mirrors it.
    *
-   * The Forge panel canonicalizes the paths Git printed on the remote host
-   * (`--show-toplevel`, `--git-common-dir`). Those strings are in the remote
-   * namespace, so `remoteFileContext` cannot see them: it matches local anchors.
-   *
-   * WHY `hostId` IS REQUIRED
-   * A remote path alone does not identify a host. Two hosts can serve the same
-   * directory name — `/data/home/user00/my-trex-skills` exists on two of them —
-   * so the string cannot separate them. The caller knows which host it means,
-   * from the Session it is working for; this method does not guess.
+   * `hostId` is required for the reason `docs/mirror-host-resolution.md` gives: a
+   * remote path alone does not identify a host — two hosts can serve the same
+   * directory name — so the caller supplies the host its Session is working for.
    *
    * @param path - an absolute POSIX path in that host's execution world.
    * @param hostId - the host whose workspaces may answer for this path.
@@ -1773,18 +1724,14 @@ export class RemoteMirrorService {
     path: string,
     hostId: string,
   ): { hostId: string; remoteRoot: string; anchor: string } | undefined {
-    return this.#contextForPathOnHost(path, hostId, false)
+    return this.#attribution.remoteContextForRemotePath(path, hostId)
   }
 
   /**
    * The workspace a Session's own remote path resolves to, catch-all records included.
    *
-   * `remoteContextForRemotePath` answers "which of this host's *real* workspaces
-   * mirrors the path" — the right question for attribution, and the wrong one for
-   * a Session that started inside an `ungrouped` record: no real workspace names
-   * that directory, yet the Session demonstrably lives there. The host comes from
-   * the Session (layer 3), and only then is that one host asked. The path never
-   * picks a host.
+   * Layer 3 of the rule: the host comes from the Session, and only then is that
+   * one host asked — the path never picks a host.
    *
    * @param sessionId - the Session the work is for.
    * @param path - an absolute POSIX path in some host's execution world.
@@ -1794,85 +1741,22 @@ export class RemoteMirrorService {
     sessionId: string,
     path: string,
   ): { hostId: string; remoteRoot: string; anchor: string } | undefined {
-    const hostId = this.hostForRemotePathOnBehalfOf(path, sessionId)
-    if (hostId === undefined) return undefined
-    // A real workspace answers first — that is the checkout the user sees. Only
-    // when this host names none does its catch-all record answer, which is sound
-    // because the Session is known to be on this host and the path is in its world.
-    return this.#contextForPathOnHost(path, hostId, false)
-      ?? this.#contextForPathOnHost(path, hostId, true)
-  }
-
-  /**
-   * The longest workspace root on one host that covers a remote path.
-   *
-   * @param path - an absolute POSIX path in that host's execution world.
-   * @param hostId - the host whose records may answer.
-   * @param includeUngrouped - whether catch-all records may answer too.
-   * @returns the covering workspace, when one exists.
-   */
-  #contextForPathOnHost(
-    path: string,
-    hostId: string,
-    includeUngrouped: boolean,
-  ): { hostId: string; remoteRoot: string; anchor: string } | undefined {
-    if (!path.startsWith('/')) return undefined
-    let best: { hostId: string; remoteRoot: string; anchor: string } | undefined
-    for (const record of Object.values(this.#state.workspaces)) {
-      if (record.hostId !== hostId || this.#workspaceRemoved(record)) continue
-      if (!includeUngrouped && !this.#isRealWorkspace(record)) continue
-      if (record.remoteRoot === undefined) continue
-      const remoteRoot = record.remoteRoot
-      const root = remoteRoot.endsWith('/') ? remoteRoot : `${remoteRoot}/`
-      if (path !== remoteRoot && !path.startsWith(root)) continue
-      if (best !== undefined && remoteRoot.length <= best.remoteRoot.length) continue
-      best = { hostId: record.hostId, remoteRoot, anchor: canonicalPath(record.anchor) }
-    }
-    return best
+    return this.#attribution.remoteContextForSessionPath(sessionId, path)
   }
 
   /**
    * The hosts whose *real* workspaces claim a remote path.
    *
-   * This is layers 1–2 of the routing rule and its single source: a caller that
-   * needs one host asks whether the answer is a single entry, and one that needs to
-   * tell a genuine tie from "no real workspace names this" reads the length. It is
-   * the unfurled form on purpose — collapsing it here left every caller re-deriving
-   * the distinction it had thrown away.
+   * Layers 1–2 of the routing rule and its single source, in the unfurled form:
+   * a caller that needs one host asks whether the answer is a single entry, and
+   * one that needs to tell a genuine tie from "no real workspace names this"
+   * reads the length.
    *
    * @param path - an absolute POSIX path in some host's execution world.
    * @returns one entry per claiming host, after the exact-then-longest match.
    */
   remotePathClaimants(path: string): string[] {
-    return this.#realClaimants(path)
-  }
-
-  /**
-   * The claiming hosts for a remote path, before any Session is consulted.
-   *
-   * @param path - an absolute POSIX path in some host's execution world.
-   * @returns the distinct claiming hosts, in no particular order.
-   */
-  #realClaimants(path: string): string[] {
-    if (!path.startsWith('/')) return []
-    const real = Object.values(this.#state.workspaces)
-      .filter(record => !this.#workspaceRemoved(record) && this.#isRealWorkspace(record))
-    // An exact root names one workspace outright; prefer it over any root that
-    // merely encloses the path.
-    const exact = real.filter(record => record.remoteRoot === path)
-    const candidates = exact.length > 0 ? exact : this.#longestEnclosing(real, path)
-    return [...new Set(candidates.map(record => record.hostId))]
-  }
-
-  /** The records sharing the longest root that encloses a path. */
-  #longestEnclosing(records: readonly WorkspaceRecord[], path: string): WorkspaceRecord[] {
-    const enclosing = records.filter(record => {
-      const root = (record.remoteRoot as string).endsWith('/') ? record.remoteRoot as string : `${record.remoteRoot}/`
-      return path.startsWith(root)
-    })
-    if (enclosing.length === 0) return []
-    const longest = Math.max(...enclosing.map(record => (record.remoteRoot as string).length))
-    return enclosing.filter(record => (record.remoteRoot as string).length === longest)
+    return this.#attribution.remotePathClaimants(path)
   }
 
   /**
@@ -1880,19 +1764,13 @@ export class RemoteMirrorService {
    *
    * A different question from "whose is it": diagnostics and confinement checks
    * need to know that a path belongs to *some* mirror without deciding which
-   * host, since they never route anything. Ungrouped records count here — a
-   * confinement decision must still recognise a path inside one.
+   * host, since they never route anything. Ungrouped records count here.
    *
    * @param path - an absolute POSIX path in some host's execution world.
    * @returns whether at least one mirrored workspace encloses it.
    */
   ownsMirroredRemotePath(path: string): boolean {
-    if (!path.startsWith('/')) return false
-    return Object.values(this.#state.workspaces).some(record => {
-      if (record.remoteRoot === undefined || this.#workspaceRemoved(record)) return false
-      const root = record.remoteRoot.endsWith('/') ? record.remoteRoot : `${record.remoteRoot}/`
-      return path === record.remoteRoot || path.startsWith(root)
-    })
+    return this.#attribution.ownsMirroredRemotePath(path)
   }
 
   /**
@@ -1949,7 +1827,7 @@ export class RemoteMirrorService {
   mintedContextForPath(path: string): { hostId: string; remoteRoot: string; anchor: string } | undefined {
     const hostId = this.#mintedPaths.get(path)
     if (hostId === undefined) return undefined
-    return this.#contextForPathOnHost(path, hostId, true)
+    return this.#attribution.contextForPathOnHost(path, hostId, true)
   }
 
   /**
@@ -2051,13 +1929,13 @@ export class RemoteMirrorService {
    * @returns the host id, or undefined when it cannot be established.
    */
   hostForRemotePathOnBehalfOf(path: string, sessionId?: string): string | undefined {
-    const claimants = this.#realClaimants(path)
+    const claimants = this.#attribution.realClaimants(path)
     if (claimants.length === 1) return claimants[0]
     const own = sessionId === undefined ? undefined : this.hostIdForSession(sessionId)
     if (claimants.length > 1) {
       return own !== undefined && claimants.includes(own) ? own : undefined
     }
-    if (own !== undefined && this.#contextForPathOnHost(path, own, true) !== undefined) return own
+    if (own !== undefined && this.#attribution.contextForPathOnHost(path, own, true) !== undefined) return own
     return undefined
   }
 
