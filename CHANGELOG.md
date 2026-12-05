@@ -43,6 +43,15 @@
 
 ### Fixed
 
+- **"Change its directory" no longer blames a draft for a Session that is not a mirror.** The
+  working-directory adapter classified a Session by its path, so a Session whose header named a
+  mirrored anchor counted as a mirror even with no mirror record behind it — the exact shape a local
+  subagent of a mirrored parent had. `set` then refused with "the mirrored Session has no remote
+  Session yet; change its directory after the first message", which named a state the Session was
+  never in and sent whoever read it looking for a draft. The two cases are apart now: no mirror record
+  means this process owns the log, so the stock service writes it — its validation still reaches the
+  host because `ctx.fs` routes a remote path — and only a real draft (a pending blank whose remote
+  Session does not exist yet) is refused, in a sentence that says so.
 - **A mirrored workspace's git panel no longer dies on an untracked file.** The remote agent refused
   `--no-index` anywhere in a Git argv, on the reasoning that it compares paths outside a repository and
   that no service asks for it. The second half was wrong: the Awesome HUD panel reaches the same
