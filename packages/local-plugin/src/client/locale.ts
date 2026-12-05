@@ -81,6 +81,11 @@ export const zh = {
   'error.remoteUnarchiveFailed': '远端会话恢复失败，它仍保持归档状态；请检查远端主机后重试',
   'error.mirrorAttachmentUnsupported':
     '远端 Agent 版本过旧，无法把附件转发到远端会话；请点击「重装远端 Agent」更新后再发送。',
+  'error.mirrorAttachmentServiceUnavailable':
+    '这个安装没有本地附件服务，读不到附件内容，因此无法转发到远端会话；请移除附件后重新发送。',
+  'error.mirrorImageMediaTypeMissing':
+    '无法确定这张图片的媒体类型，不能转发到远端会话；请重新附加这张图片后再发送。',
+  'error.mirrorPromptEmpty': '这条消息没有可转发的内容；请先输入文字或附加文件再发送。',
   'error.mirrorAttachmentNotStaged':
     '这个附件已不在暂存区，无法转发到远端会话；请重新附加后再发送。',
   'error.mirrorAttachmentTooLarge':
@@ -350,6 +355,11 @@ export const en: Record<CopyKey, string> = {
   'error.remoteUnarchiveFailed': 'The remote Session could not be restored, so it stays archived. Check the remote host and retry.',
   'error.mirrorAttachmentUnsupported':
     'The remote agent is too old to forward attachments to the remote Session; use "Reinstall remote agent" and send again.',
+  'error.mirrorAttachmentServiceUnavailable':
+    'This installation composes no local attachment service, so the attachment cannot be read and forwarded to the remote Session; remove the attachment and send again.',
+  'error.mirrorImageMediaTypeMissing':
+    'The media type of this image could not be determined, so it cannot be forwarded to the remote Session; re-attach the image and send again.',
+  'error.mirrorPromptEmpty': 'This message has nothing to forward; type some text or attach a file, then send again.',
   'error.mirrorAttachmentNotStaged':
     'That attachment is no longer staged, so it cannot be forwarded; re-attach it and send again.',
   'error.mirrorAttachmentTooLarge':

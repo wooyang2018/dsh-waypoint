@@ -31,6 +31,17 @@ export type LocalErrorCode =
    * something a user can act on.
    */
   | 'mirror/unsupported'
+  /**
+   * This installation composes no attachment store, so an attachment cannot be
+   * forwarded at all.
+   *
+   * Its own code rather than `mirror/unsupported`: the mirror supports
+   * attachments, this host simply has nothing to read them from, and the fix is
+   * on the local side (the request itself is well formed). Paired with
+   * `error.mirrorAttachmentServiceUnavailable` so the panel names the cause
+   * instead of the generic "not forwarded" sentence.
+   */
+  | 'mirror/attachments-unavailable'
   | 'directory/unreadable'
   | 'port/invalid'
   | 'port/forward-failed'

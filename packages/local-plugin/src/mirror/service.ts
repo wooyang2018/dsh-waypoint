@@ -3425,13 +3425,26 @@ export class RemoteMirrorService {
         content.push(...resolved.files)
         continue
       }
-      if (attachments === undefined) throw new Error('本地附件服务不可用')
+      if (attachments === undefined) {
+        // The attachment cannot become bytes on this machine at all, and the
+        // generic "the message was not forwarded" sentence would send the user
+        // looking at the remote host instead of at this installation.
+        throw new LocalError('mirror/attachments-unavailable', 'this installation composes no attachment service', {
+          retryable: false,
+          ui: { key: 'error.mirrorAttachmentServiceUnavailable' },
+        })
+      }
       if (part.type === 'image') {
         const stored = await attachments.readImage(part.attachment)
         const mediaType = typeof stored.mediaType === 'string'
           ? stored.mediaType
           : typeof stored.ref?.mediaType === 'string' ? stored.ref.mediaType : undefined
-        if (mediaType === undefined) throw new Error('图片缺少 mediaType')
+        if (mediaType === undefined) {
+          throw new LocalError('request/invalid', 'image attachment carries no media type', {
+            retryable: false,
+            ui: { key: 'error.mirrorImageMediaTypeMissing' },
+          })
+        }
         const name = part.name ?? (typeof stored.ref?.name === 'string' ? stored.ref.name : undefined)
         content.push({
           type: 'image',
@@ -3478,7 +3491,15 @@ export class RemoteMirrorService {
       .map(part => part.text)
       .join('\n')
       .trim()
-    if (content.length === 0) throw new Error('消息内容为空')
+    if (content.length === 0) {
+      // Every part was dropped before it could be carried (an empty text part,
+      // for instance), so sending this prompt would deliver nothing while the
+      // local transcript shows an accepted message.
+      throw new LocalError('request/invalid', 'the prompt has no content to forward', {
+        retryable: false,
+        ui: { key: 'error.mirrorPromptEmpty' },
+      })
+    }
     return { text, content }
   }
 

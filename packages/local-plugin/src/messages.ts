@@ -67,6 +67,9 @@ export const UI_TEXT_KEYS = [
   'error.workspaceRemoved',
   'error.remoteUnarchiveFailed',
   'error.mirrorAttachmentUnsupported',
+  'error.mirrorAttachmentServiceUnavailable',
+  'error.mirrorImageMediaTypeMissing',
+  'error.mirrorPromptEmpty',
   'error.mirrorAttachmentNotStaged',
   'error.mirrorAttachmentTooLarge',
   'error.mirrorLocalPathUnavailable',
@@ -140,6 +143,9 @@ export const ERROR_CODE_KEYS = {
   // for a caller that only has the code, and it still says the operation is
   // not available for a mirrored Session rather than "operation failed".
   'mirror/unsupported': 'error.mirrorUnsupported',
+  // The local installation has no attachment store, so the fallback still names
+  // the attachment service rather than "unsupported operation".
+  'mirror/attachments-unavailable': 'error.mirrorAttachmentServiceUnavailable',
   'directory/unreadable': 'error.directoryUnreadable',
   'port/invalid': 'error.portInvalid',
   'port/forward-failed': 'error.portForwardFailed',

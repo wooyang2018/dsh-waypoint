@@ -156,6 +156,38 @@ describe('forwarding a prompt attachment to the remote Session', () => {
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
+  it('names the missing attachment service instead of a generic failure', async () => {
+    // Without the local store the image cannot become the bytes the remote
+    // needs, and a bare `Error` fell through to `error.mirrorPromptFailed`, so
+    // the user was told "the message was not forwarded" and nothing about why.
+    const test = await mounted()
+    try {
+      test.ctx.set('attachments' as never, undefined)
+      test.agent.send(userMessage([{ type: 'image', attachment: imageRef() }]))
+      await waitFor(() => test.warnings.length > 0, 'the refusal is reported')
+
+      assert.equal(test.prompts.length, 0, 'nothing may be delivered without its image')
+      const notice = test.service.takeNotices().find(entry => entry.kind === 'mirrorPromptFailed')
+      assert.equal(notice?.ui?.key, 'error.mirrorAttachmentServiceUnavailable')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('names an image whose media type is unknown', async () => {
+    const test = await mounted()
+    try {
+      const ref = imageRef()
+      // Stored without a media type, which the remote cannot be handed: the
+      // content part requires one.
+      test.setLocalAttachment(ref, { data: Buffer.from([1, 2, 3]) })
+      test.agent.send(userMessage([{ type: 'image', attachment: ref }]))
+      await waitFor(() => test.warnings.length > 0, 'the refusal is reported')
+
+      assert.equal(test.prompts.length, 0)
+      const notice = test.service.takeNotices().find(entry => entry.kind === 'mirrorPromptFailed')
+      assert.equal(notice?.ui?.key, 'error.mirrorImageMediaTypeMissing')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
   it('still forwards an image the way it always did', async () => {
     const test = await mounted()
     try {

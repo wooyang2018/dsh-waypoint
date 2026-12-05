@@ -150,7 +150,7 @@ export class RemoteProvisioner {
       })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      throw new LocalError('agent/unavailable', `远端自动安装失败：${detail}`, {
+      throw new LocalError('agent/unavailable', `remote auto-install failed: ${detail}`, {
         details: { host: target.canonical, installerCode: installerCodeOf(error) ?? null },
         retryable: true,
         cause: error,
@@ -228,7 +228,7 @@ export class RemoteProvisioner {
       })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      throw new LocalError('agent/unavailable', `远端模型环境未能应用：${detail}`, {
+      throw new LocalError('agent/unavailable', `remote model environment was not applied: ${detail}`, {
         details: { host: target.canonical, installerCode: installerCodeOf(error) ?? null },
         retryable: true,
         cause: error,
@@ -315,7 +315,7 @@ export class RemoteProvisioner {
     let lastError: unknown
     onProgress?.('waitingAgent')
     while (Date.now() < deadline) {
-      if (signal?.aborted === true) throw new LocalError('internal', '远端安装已取消')
+      if (signal?.aborted === true) throw new LocalError('internal', 'the remote install was cancelled')
       try {
         const discovered = await discoverAgent(target, {
           sshBinary: this.#config.sshBinary,
@@ -337,7 +337,7 @@ export class RemoteProvisioner {
           }
           const mismatch = () => new LocalError(
             'agent/unavailable',
-            `远端 agent 版本不符：期望 ${expectedVersion}，实际 ${discovered.state.agentVersion}`,
+            `remote agent version mismatch: expected ${expectedVersion}, found ${discovered.state.agentVersion}`,
             {
               details: { expectedVersion, actualVersion: discovered.state.agentVersion },
               ui: {
@@ -368,8 +368,8 @@ export class RemoteProvisioner {
     throw new LocalError(
       'agent/unavailable',
       expectedVersion === undefined
-        ? '远端 DSH web 未能在 120 秒内启动'
-        : `远端 agent 未在 120 秒内升级到 ${expectedVersion}`,
+        ? 'remote DSH web did not start within 120 seconds'
+        : `remote agent did not upgrade to ${expectedVersion} within 120 seconds`,
       {
         details: {
           host: target.canonical,
@@ -668,13 +668,13 @@ export function findAgentTarball(): string {
       .sort()
     if (tarballs.length === 1) return join(dir, tarballs[0]!)
     if (tarballs.length > 1) {
-      throw new LocalError('internal', `本地插件包含多个 agent 安装包：${tarballs.join(', ')}`, {
+      throw new LocalError('internal', `the local plugin ships more than one agent tarball: ${tarballs.join(', ')}`, {
         details: { assets: tarballs },
       })
     }
   }
   throw new LocalError(
     'internal',
-    '本地插件没有内置 dsh-waypoint-agent 安装包；请重新执行 pnpm build 生成 assets',
+    'the local plugin has no bundled dsh-waypoint-agent tarball; run pnpm build to generate assets',
   )
 }
