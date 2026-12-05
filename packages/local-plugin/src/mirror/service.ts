@@ -38,7 +38,6 @@ import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { Workspace, WorkspaceId, WorkspaceDomainState } from '@deepseek-ai/dsh-workspace'
 import type {
-  RemoteQuestionRequest,
   RemoteAssistantFrame,
   RemoteSessionEvent,
   RemoteSessionSummary,
@@ -60,7 +59,6 @@ import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import { singleFlight } from './inflight.ts'
 import { QuestionBridge } from './question-bridge.ts'
-import { QuestionWaits } from './question-waits.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { abandonedTurnEnd } from './recovery.ts'
 import {
@@ -82,7 +80,6 @@ import type {
   MirrorAgent,
   MirrorRuntime,
   PendingUser,
-  QuestionWait,
 } from './types.ts'
 import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   attachmentIdentity,
@@ -1201,18 +1198,7 @@ export class RemoteMirrorService {
    */
   #visibleSessions = new Map<string, number>()
   #registrations = new Map<string, () => Promise<void>>()
-  /**
-   * Questions waiting for their mirror runtime to mount, keyed by host and remote
-   * Session.
-   *
-   * The counterpart of the approval queue in `ApprovalBridge`: without a runtime
-   * there is no local Session to publish a card against, so the request waits for
-   * the mount (which flushes it) and for nothing else.
-   */
-  #pendingQuestions = new Map<string, RemoteQuestionRequest[]>()
-  /** The local wait each in-flight question holds, and its tombstone. */
-  readonly #questionWaits: QuestionWaits
-  /** Question streams, replay dedup and the dispatch that opens a card. */
+  /** Question streams, waits, replay dedup and the cards they open and close. */
   readonly #questions: QuestionBridge
   #mirrorsInFlight = new Map<string, Promise<MirrorRecord | undefined>>()
   #pendingBlanks = new Map<string, PendingBlankSession>()
@@ -1313,15 +1299,10 @@ export class RemoteMirrorService {
       hosts,
       ...queries,
     })
-    this.#questionWaits = new QuestionWaits(ctx)
     this.#questions = new QuestionBridge({
       ctx,
       hosts,
       ...queries,
-      waits: this.#questionWaits,
-      enqueue: (hostId, request) => { this.#enqueueQuestion(hostId, request) },
-      expire: (hostId, questionId, reason) => { this.#expireQuestion(hostId, questionId, reason) },
-      reconcile: (hostId, pending) => { this.#reconcileQuestions(hostId, pending) },
     })
   }
 
@@ -2282,7 +2263,7 @@ export class RemoteMirrorService {
     const runtime = [...this.#runtimes.values()].find(item => item.record.localSessionId === sessionId)
     if (runtime !== undefined) {
       this.#approvals.flush(runtime.record)
-      this.#flushPendingQuestions(runtime.record)
+      this.#questions.flush(runtime.record)
     }
     this.#remountOnVisible(sessionId)
     this.#warnIfRemoteArchived(sessionId)
@@ -5095,136 +5076,6 @@ export class RemoteMirrorService {
     })
   }
 
-  #takeQuestionWait(hostId: string, questionId: string): QuestionWait | undefined {
-    return this.#questionWaits.take(hostId, questionId)
-  }
-
-  #questionWaitIds(hostId: string): ReadonlySet<string> {
-    return this.#questionWaits.ids(hostId)
-  }
-
-  #markQuestionGone(runtime: MirrorRuntime, questionId: string): void {
-    this.#questionWaits.gone(runtime, questionId)
-  }
-
-  /**
-   * Drop one host's queued copy of a question the remote no longer holds.
-   *
-   * A queued question has no card yet, so nothing aborts; leaving it would make a
-   * later flush dispatch a card whose answer the remote rejects as `not pending`.
-   * The match is `(host, Session)` because a queue entry is keyed that way, and an
-   * id alone would let one host's expiry clear another's queue.
-   */
-  #dropQueuedQuestion(hostId: string, questionId: string): void {
-    for (const [pendingKey, queued] of this.#pendingQuestions) {
-      const remaining = queued.filter(request => !(
-        request.id === questionId && pendingKey === key(hostId, request.sessionId)
-      ))
-      if (remaining.length === queued.length) continue
-      if (remaining.length === 0) this.#pendingQuestions.delete(pendingKey)
-      else this.#pendingQuestions.set(pendingKey, remaining)
-    }
-  }
-
-  /**
-   * Close the local card whose remote window expired.
-   *
-   * The abort is what the card actually sees: its wait rejects, the composer
-   * clears the draft, and the user is left with the explanation rather than an
-   * input that would be rejected on submit.
-   * @param hostId - host that reported the expiry.
-   * @param questionId - remote question id, as sent on the stream.
-   * @param reason - operator-facing sentence for why it closed.
-   */
-  #expireQuestion(hostId: string, questionId: string, reason: string): void {
-    // A question that is still queued never got a card: the mirror was not mounted,
-    // or no client was watching. Drop it so a later flush does not dispatch one the
-    // remote can no longer receive an answer for.
-    this.#dropQueuedQuestion(hostId, questionId)
-    const wait = this.#takeQuestionWait(hostId, questionId)
-    if (wait === undefined) return
-    // Mark it so the abort path does not report `cancelled`: the remote knows
-    // already, and a second report would be rejected as `not pending`.
-    this.#markQuestionGone(wait.runtime, questionId)
-    this.#ctx.logger.info('dsh-waypoint: question %s closed on the remote: %s', questionId, reason)
-    wait.controller.abort(new Error(reason))
-  }
-
-  /**
-   * Close the local cards this host no longer holds.
-   *
-   * An expiry tombstone covers a window that shut while this bridge was away, but
-   * the tombstone map is bounded and lives in memory: an agent restart clears it,
-   * and a disconnect longer than its TTL outlives it. In both cases the next stream
-   * replays neither a request nor an expiry for that question, so a card left over
-   * from the previous stream would wait for an answer nobody will read. The
-   * `snapshot` frame is what makes that state visible, and it arrives after the
-   * replay — so anything a tombstone closed above was closed with the remote's own
-   * reason, and only the silent losses reach here.
-   *
-   * A card closed here is marked gone first, for the same reason an expiry marks it:
-   * the abort path reports `cancelled` otherwise, and `cancelled` claims a human
-   * declined a question the remote never got an answer for.
-   *
-   * @param hostId - host that just finished its replay.
-   * @param pending - the question ids that host still holds.
-   */
-  #reconcileQuestions(hostId: string, pending: readonly string[]): void {
-    const held = new Set(pending)
-    let closed = 0
-    for (const questionId of [...this.#questionWaitIds(hostId)]) {
-      if (held.has(questionId)) continue
-      const wait = this.#takeQuestionWait(hostId, questionId)
-      if (wait === undefined) continue
-      this.#markQuestionGone(wait.runtime, questionId)
-      wait.controller.abort(new Error('the question is no longer pending on the remote'))
-      closed++
-    }
-    let dropped = 0
-    // A queued question has no card, so nothing aborts: it is simply a card the
-    // flush would have opened for a question the remote cannot receive an answer to.
-    for (const [pendingKey, queued] of [...this.#pendingQuestions]) {
-      for (const request of queued) {
-        if (pendingKey !== key(hostId, request.sessionId)) continue
-        if (held.has(request.id)) continue
-        this.#dropQueuedQuestion(hostId, request.id)
-        dropped++
-      }
-    }
-    if (closed === 0 && dropped === 0) return
-    this.#ctx.logger.debug(
-      'dsh-waypoint: %d question(s) on %s were no longer pending after its replay (%d closed, %d dropped)',
-      closed + dropped,
-      hostId,
-      closed,
-      dropped,
-    )
-  }
-
-  /** Hold one question until its mirror runtime exists and a client shows it. */
-  #enqueueQuestion(hostId: string, request: RemoteQuestionRequest): void {
-    const pendingKey = key(hostId, request.sessionId)
-    const queued = this.#pendingQuestions.get(pendingKey)
-    if (queued === undefined) this.#pendingQuestions.set(pendingKey, [request])
-    else if (!queued.some(item => item.id === request.id)) queued.push(request)
-  }
-
-  /**
-   * Hand queued questions to the local UI once the mirror runtime exists.
-   *
-   * Mounting is the only gate that is still real: without a runtime there is no
-   * Session to publish a card against. Whether the Client is showing that
-   * Session is not — see `QuestionBridge` for why.
-   */
-  #flushPendingQuestions(record: MirrorRecord): void {
-    if (!this.#runtimes.has(record.localSessionId)) return
-    const pendingKey = key(record.hostId, record.remoteSessionId)
-    const queued = this.#pendingQuestions.get(pendingKey)
-    if (queued === undefined) return
-    this.#pendingQuestions.delete(pendingKey)
-    for (const request of queued) void this.#questions.handle(record.hostId, request)
-  }
-
   /**
    * Ensure exactly one local mirror per remote Session.
    *
@@ -5823,7 +5674,7 @@ export class RemoteMirrorService {
     this.#runtimes.set(record.localSessionId, runtime)
     this.#registrations.set(record.localSessionId, async () => { detach(); await agent.scope.dispose() })
     this.#approvals.flush(record)
-    this.#flushPendingQuestions(record)
+    this.#questions.flush(record)
     // A draft's queue is migrated just above and is already in step with the
     // turn that is about to start, so only a mount of an existing mirror reads
     // the log: it clears rows the log says were delivered, then hands the oldest
