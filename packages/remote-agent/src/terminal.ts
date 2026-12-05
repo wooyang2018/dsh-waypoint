@@ -363,13 +363,18 @@ export class RemoteTerminalManager {
    * not stop it, and returning while it is still closing its PTY is what let a
    * reset land after the caller had moved on.
    *
+   * The final frame is `state: 'exited'` with `exitCode: null`, exactly as a
+   * process that ended by itself without a code would be, so `info.reason` names
+   * the close (`closed` or `idle`). `state` cannot gain a fourth value: it
+   * mirrors the Host's own `TerminalFrame`.
+   *
    * @param id - terminal to close; unknown ids are a no-op.
-   * @param reason - why it closed, for the audit line.
+   * @param reason - why it closed, for the audit line and the final frame.
    */
   async close(id: string, reason: 'client' | 'idle' = 'client'): Promise<void> {
     const record = this.#terminals.get(id)
     if (record === undefined) return
-    this.#finish(record, 'exited', record.info.exitCode)
+    this.#finish(record, 'exited', record.info.exitCode, reason === 'idle' ? 'idle' : 'closed')
     this.#terminals.delete(id)
     this.#log(`terminal ${id} closed reason=${reason} code=${record.info.exitCode === null ? 'null' : String(record.info.exitCode)}`)
     await this.#terminate(record)
@@ -507,9 +512,22 @@ export class RemoteTerminalManager {
     for (const listener of record.listeners) listener(frame)
   }
 
-  #finish(record: TerminalRecord, state: 'exited' | 'failed', exitCode: number | null): void {
+  /**
+   * Publish a terminal's final state.
+   * @param record - terminal that finished.
+   * @param state - `exited` or `failed`.
+   * @param exitCode - the child's code, when it had one.
+   * @param reason - set only when this plugin closed the terminal itself, so a
+   *   reader can tell that from a process that ended on its own.
+   */
+  #finish(
+    record: TerminalRecord,
+    state: 'exited' | 'failed',
+    exitCode: number | null,
+    reason?: 'closed' | 'idle',
+  ): void {
     if (record.closed) return
-    record.info = { ...record.info, state, exitCode }
+    record.info = { ...record.info, state, exitCode, ...reason === undefined ? {} : { reason } }
     const frame: RemoteTerminalFrame = { type: 'state', info: record.info, writable: false }
     record.history.push(frame)
     record.closed = true

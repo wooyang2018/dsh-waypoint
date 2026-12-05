@@ -9,6 +9,7 @@ import {
   directoryListPath,
   fileWatchPath,
   isRemoteFileStat,
+  isRemoteTerminalInfo,
   matchAgentRoute,
   terminalAttachPath,
   terminalInputPath,
@@ -150,5 +151,35 @@ describe('file stat guard', () => {
 
   it('rejects a type outside the union', () => {
     assert.equal(isRemoteFileStat({ absolutePath: '/x', version: '1:2', type: 'symlink' }), false)
+  })
+})
+
+describe('terminal info guard', () => {
+  const base = {
+    id: 't1',
+    title: 'T',
+    shell: { path: '/bin/bash', args: [], name: 'bash' },
+    cwd: '/srv',
+    cols: 80,
+    rows: 24,
+    state: 'exited',
+    exitCode: null,
+  }
+
+  // `reason` is optional in both directions, so version skew cannot turn a
+  // diagnosis into a protocol error: an agent that predates the field sends
+  // none, and a client that predates it ignores one.
+  it('accepts a terminal without a reason', () => {
+    assert.equal(isRemoteTerminalInfo(base), true)
+  })
+
+  it('accepts the reasons this agent produces', () => {
+    for (const reason of ['closed', 'idle']) {
+      assert.equal(isRemoteTerminalInfo({ ...base, reason }), true, reason)
+    }
+  })
+
+  it('rejects a reason outside the union', () => {
+    assert.equal(isRemoteTerminalInfo({ ...base, reason: 'killed' }), false)
   })
 })

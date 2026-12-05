@@ -522,6 +522,9 @@ export function isRemoteTerminalInfo(value: unknown): value is RemoteTerminalInf
     && (value.state === 'running' || value.state === 'exited' || value.state === 'failed')
     && (value.exitCode === null || typeof value.exitCode === 'number')
     && (value.error === undefined || isString(value.error))
+    // Optional on the wire: absent is an agent that predates the field, and the
+    // two values are the only ones this plugin ever sets.
+    && (value.reason === undefined || value.reason === 'closed' || value.reason === 'idle')
 }
 
 /** Guard for one terminal attachment frame. */

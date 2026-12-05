@@ -26,6 +26,17 @@ export interface RemoteTerminalInfo {
   readonly state: 'running' | 'exited' | 'failed'
   readonly exitCode: number | null
   readonly error?: string
+  /**
+   * Why this terminal was closed, when this plugin closed it.
+   *
+   * `state: 'exited'` with `exitCode: null` is also what a process that ended
+   * without a code looks like, so the closing reason rides here instead of in a
+   * fourth `state` value: `RemoteTerminalFrame` structurally mirrors the Host's
+   * own `TerminalFrame`, and a state the Host's union does not know would be an
+   * invented value in a foreign type. Optional in both directions — an agent
+   * that predates it sends none, and a client that predates it ignores one.
+   */
+  readonly reason?: 'closed' | 'idle'
 }
 
 /** Request to allocate one remote PTY. */

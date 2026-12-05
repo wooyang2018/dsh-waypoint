@@ -223,9 +223,13 @@ login shell or one of `/bin/{bash,sh,zsh,fish}`, `/usr/bin/{bash,sh,zsh,fish}`; 
 `400 request/invalid` and starts no process. `cols` and `rows` are clamped rather than refused (1–240
 and 1–80). A terminal that receives no client input for `terminalIdleTimeoutMs` milliseconds (30
 minutes by default; `0` disables) is closed by the agent, and an attached stream receives the same
-final `state` frame a `POST /terminals/:id/close` produces. Every creation, exit, and close is written
-to the agent log with the pid, cwd, and shell; a refusal logs the directory or the shell it refused,
-and no pid because no process was started.
+final `state` frame a `POST /terminals/:id/close` produces. That frame cannot say *who* closed it with
+its state alone — `exited` with `exitCode: null` is also what a process that ended without a code looks
+like — so `info.reason` names the close (`closed` or `idle`) when this plugin closed the terminal. The
+field is optional in both directions: an agent that predates it omits it, and a client that does not
+know it ignores it, which is why the state union keeps its three Host-mirrored values. Every creation,
+exit, and close is written to the agent log with the pid, cwd, and shell; a refusal logs the directory
+or the shell it refused, and no pid because no process was started.
 
 `/files/stat` answers what a path **is**: `type` is `file`, `directory` or `other`, `version` is a
 freshness token for every kind, and `bytes` is present for a regular file only — no size is defined

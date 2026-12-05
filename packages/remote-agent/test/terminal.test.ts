@@ -314,11 +314,41 @@ describe('terminal manager', () => {
       ])
       assert.equal(end.value?.type, 'state')
       assert.equal(end.value?.type === 'state' ? end.value.writable : true, false)
+      assert.equal(end.value?.type === 'state' ? end.value.info.reason : undefined, 'idle',
+        'the sweep names itself, so the frame is distinguishable from a natural exit')
       assert.equal(manager.list().length, 0)
       controller.abort()
       assert.equal(spawned[0]!.killed(), true)
       assert.match(logs.join('\n'), /terminal idle closed reason=idle/)
     } finally {
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports a client close as an exit that names the close', async () => {
+    // `state: 'exited', exitCode: null` is what a process that exited without a
+    // code looks like, so another observer of this terminal could not tell a
+    // user's close from a shell that ended by itself. `state` cannot gain a
+    // fourth value — it mirrors the Host's own `TerminalFrame` — so the frame
+    // carries an optional `reason` instead.
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-term-'))
+    const manager = new RemoteTerminalManager({ spawnPty: () => fakePty().pty, roots: async () => [dir] })
+    const controller = new AbortController()
+    try {
+      await manager.create({ id: 't1', cwd: dir, cols: 80, rows: 24 })
+      const frames = manager.attach('t1', controller.signal)
+      assert.equal((await frames.next()).value?.type, 'snapshot')
+      const pending = frames.next()
+      await manager.close('t1')
+      const end = await pending
+      assert.equal(end.value?.type, 'state')
+      const info = end.value?.type === 'state' ? end.value.info : undefined
+      assert.equal(info?.state, 'exited')
+      assert.equal(info?.exitCode, null)
+      assert.equal(info?.reason, 'closed')
+    } finally {
+      controller.abort()
       await manager.dispose()
       await rm(dir, { recursive: true, force: true })
     }
