@@ -130,6 +130,22 @@ describe('workspace search', () => {
     }
   })
 
+  it('fails the request when the root cannot be read, instead of answering empty', async () => {
+    // The root is not a subtree this walk skipped: nothing was covered at all,
+    // so `{ matches: [], incomplete }` would be a claim the walk cannot support.
+    // A revoked permission or a deleted workspace is exactly this case.
+    const root = await workspace({ 'a.txt': 'x' })
+    try {
+      await assert.rejects(
+        () => searchFiles(join(root, 'gone'), { query: 'a' }),
+        (error: any) => error.code === 'directory/unreadable',
+        'an unlistable root is a failed request, not an empty result',
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('marks a budget-stopped walk incomplete rather than empty', async () => {
     const files: Record<string, string> = {}
     for (let index = 0; index < 12; index += 1) files[`dir${index}/file${index}.txt`] = 'x'

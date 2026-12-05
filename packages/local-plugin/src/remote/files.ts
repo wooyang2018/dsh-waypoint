@@ -143,7 +143,18 @@ export function installRemoteWorkspaceFiles(
     return agentFor(hosts, target.hostId, 'file.search').fileSearch(
       { ...request, path: target.remotePath },
       signal,
-    )
+    ).catch((error: unknown) => {
+      // The agent answers an unlistable search root with `directory/unreadable`.
+      // The host API only preserves a code it recognizes on a `LocalError`, so a
+      // RemoteProtocolError would arrive as `internal`, losing the one sentence
+      // the panel can render for it. Every other failure keeps its own mapping.
+      if ((error as { code?: unknown } | null)?.code !== 'directory/unreadable') throw error
+      throw new LocalError(
+        'directory/unreadable',
+        error instanceof Error ? error.message : String(error),
+        { retryable: false, cause: error },
+      )
+    })
   }
 
   const restore = replaceMethods(service as unknown as object, { read, readBytes, stat, list, changes })

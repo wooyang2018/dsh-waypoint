@@ -11,7 +11,9 @@
  * - **A short walk is not an empty result.** The walk stops at an entry budget, a
  *   depth limit, a deadline, or an unreadable subtree, and each of those sets
  *   `incomplete`. A caller that renders "no matches" for a stopped walk tells the
- *   user a file does not exist when it merely was not reached.
+ *   user a file does not exist when it merely was not reached. A root that cannot
+ *   be listed at all is not a short walk: nothing was covered, so the call fails
+ *   with `directory/unreadable` rather than reporting an empty result.
  * - **Nothing leaves the workspace root.** Every path this module returns is
  *   derived from a `readdir` performed inside the root; symlinks are classified
  *   with `lstat` and are never followed, so a link to `/etc` cannot turn a
@@ -277,10 +279,24 @@ export async function searchFiles(
     let entries
     try {
       entries = await readdir(level.absolute, { withFileTypes: true })
-    } catch {
-      // An unreadable directory is not "empty": it is a subtree this search did
-      // not cover, so the caller must not read absence below it as absence.
-      if (level.relative !== '') incomplete = true
+    } catch (error) {
+      // The root is not a subtree this walk skipped: nothing was covered at all,
+      // so a result object would answer "this workspace has no matches", which is
+      // a claim no readdir here supports. A revoked permission, a deleted
+      // workspace, or an unmounted share is exactly that case, and it is a failed
+      // request rather than an incomplete walk.
+      if (level.relative === '') {
+        throw new RemoteProtocolError({
+          code: 'directory/unreadable',
+          message: `could not read the search root ${level.absolute}`,
+          details: { path: level.absolute },
+          cause: error,
+        })
+      }
+      // An unreadable subdirectory is not "empty" either: it is a subtree this
+      // search did not cover, so the caller must not read absence below it as
+      // absence, and `incomplete` is how the result says so.
+      incomplete = true
       continue
     }
 

@@ -123,7 +123,7 @@ Failure:
 | `workspace-file/not-regular-file` | 404 | Target exists but is a directory or another non-regular file. `details.kind` is `directory` or `other` |
 | `workspace-file/not-text` | 404 | `files/read` decoded a page containing a NUL byte, so it is not text |
 | `attachment/not-found` | 404 | `attachment.read` named an object the store no longer holds. An incomplete `ref` is `request/invalid` instead — that is this plugin's bug, not a pruned object |
-| `directory/unreadable` | 404 | `directories?path=` could not be listed |
+| `directory/unreadable` | 404 | A directory could not be listed: `directories?path=`, or the root of `files/search`. An unreadable *subtree* of a search is different — that walk still answers, with `incomplete: true` |
 | `git/unavailable` | 503 | The Git executable could not be started on the host |
 | `git/rejected` | 400 | The argv named a refused option, no subcommand, or a subcommand outside the allowlist — before anything is spawned |
 | `changes/unavailable` | 409 | The changed-files summary or comparison for that Session and turn is not (or no longer) available |
@@ -237,10 +237,11 @@ on an older host. `read` and `bytes` still refuse a non-regular file with
 
 `/files/search` answers the file panel's search box. Its result carries two independent flags rather
 than one: `truncated` means the match list hit its cap, `incomplete` means the walk stopped early — at
-its entry budget, its depth limit, its deadline, or an unreadable directory. A client must not render a
-stopped walk as "no results": absence of a match after an incomplete walk is not evidence that the file
-does not exist. The walk never follows a symbolic link and never leaves the root it was given, so a link
-inside a workspace cannot widen a search to the host.
+its entry budget, its depth limit, its deadline, or an unreadable subdirectory. A client must not render
+a stopped walk as "no results": absence of a match after an incomplete walk is not evidence that the
+file does not exist. A root that cannot be listed is not a stopped walk — nothing was covered — and the
+route answers `directory/unreadable` instead of an empty result. The walk never follows a symbolic link
+and never leaves the root it was given, so a link inside a workspace cannot widen a search to the host.
 
 `/file-references` answers the `@` completion menu from the remote's own `fileReferences` provider, and
 it is a separate route rather than a form of `/files/search` on purpose: search is a bounded walk of a
