@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, it } from 'node:test'
+import { describe, it, mock } from 'node:test'
 
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import type { RemoteTerminalFrame } from '@dsh-waypoint/protocol'
@@ -350,6 +350,79 @@ describe('terminal manager', () => {
     } finally {
       controller.abort()
       await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps a finished terminal long enough for a refresh, then drops it', async () => {
+    // A shell that ends on its own used to stay in the roster forever: its
+    // record (with up to 512 KiB of history) was never reclaimed, so the agent's
+    // terminal table and every later roster read grew without bound.
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-term-'))
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 0 })
+    const spawned: FakePty[] = []
+    const manager = new RemoteTerminalManager({
+      spawnPty: () => {
+        const fake = fakePty()
+        spawned.push(fake)
+        return fake.pty
+      },
+      roots: async () => [dir],
+    })
+    const controller = new AbortController()
+    try {
+      await manager.create({ id: 'gone', cwd: dir, cols: 80, rows: 24 })
+      spawned[0]!.exitEvent(0)
+      // Inside the window a reload can still list the shell and read its screen.
+      assert.deepEqual(manager.list().map(info => [info.id, info.state]), [['gone', 'exited']])
+      const frames = manager.attach('gone', controller.signal)
+      assert.equal((await frames.next()).value?.type, 'snapshot')
+      const last = await frames.next()
+      assert.equal(last.value?.type, 'state')
+      assert.equal(last.value?.type === 'state' ? last.value.info.state : undefined, 'exited')
+
+      mock.timers.tick(60_000)
+      assert.deepEqual(manager.list(), [])
+    } finally {
+      controller.abort()
+      await manager.dispose()
+      mock.timers.reset()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('starts a new shell when an id is reused after the old one ended', async () => {
+    // `create` is idempotent while the shell is alive. Handing back a dead
+    // record instead made every later `input` fail with "terminal is not
+    // running", while the caller believed it had a terminal.
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-term-'))
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 0 })
+    const spawned: FakePty[] = []
+    const logs: string[] = []
+    const manager = new RemoteTerminalManager({
+      spawnPty: () => {
+        const fake = fakePty()
+        spawned.push(fake)
+        return fake.pty
+      },
+      roots: async () => [dir],
+      log: line => logs.push(line),
+    })
+    try {
+      const first = await manager.create({ id: 'reused', cwd: dir, cols: 80, rows: 24 })
+      assert.equal(first.state, 'running')
+      // Same id while the shell is alive stays a repeat, not a restart.
+      assert.equal((await manager.create({ id: 'reused', cwd: dir, cols: 80, rows: 24 })).state, 'running')
+      assert.equal(spawned.length, 1)
+      spawned[0]!.exitEvent(0)
+      const second = await manager.create({ id: 'reused', cwd: dir, cols: 80, rows: 24 })
+      assert.equal(second.state, 'running')
+      assert.equal(spawned.length, 2)
+      assert.deepEqual(manager.list().map(info => [info.id, info.state]), [['reused', 'running']])
+      assert.match(logs.join('\n'), /terminal reused replaced after exit/)
+    } finally {
+      await manager.dispose()
+      mock.timers.reset()
       await rm(dir, { recursive: true, force: true })
     }
   })

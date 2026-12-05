@@ -113,7 +113,10 @@ export class RemoteTerminals {
           retryable: false,
         })
       }
-      return existing.info
+      // A finished shell is not a terminal: the agent keeps one for a refresh, so
+      // this record may outlive the process it names. Asking again replaces the
+      // record below, while a running one stays a repeat.
+      if (existing.info.state === 'running') return existing.info
     }
     const info = userTerminal(await this.#client(context.hostId).createTerminal({
       id,

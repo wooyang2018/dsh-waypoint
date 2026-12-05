@@ -248,6 +248,38 @@ describe('remote terminal over the agent', () => {
     assert.deepEqual(calls, ['create:t1', 'input:t1:write', 'rename:t1:new', 'close:t1'])
   })
 
+  it('asks the agent again when a reused id belongs to a finished terminal', async () => {
+    // The agent keeps a finished terminal for a refresh, so this side can hold a
+    // record whose shell is gone. Returning it made `create` answer with a dead
+    // terminal, and the caller's next `input` failed against it.
+    const calls: string[] = []
+    const infoFor = (state: 'running' | 'exited') => ({
+      id: 't1',
+      title: 'T',
+      shell: { path: '/bin/bash', name: 'bash', args: [] },
+      cwd: '/remote/work',
+      cols: 80,
+      rows: 24,
+      state,
+      exitCode: null,
+    })
+    const client = {
+      async createTerminal(request: { id?: string }) {
+        calls.push(`create:${request.id ?? ''}`)
+        return infoFor(calls.length === 1 ? 'exited' : 'running')
+      },
+      async listTerminals() { return [] },
+    }
+    const hosts = { supportsAgent: () => true, agentFor: () => client, hostInfoFor: () => undefined }
+    const sessions = { get: () => ({ header: { cwd: '/anchor/work' } }) }
+    const ctx = { get: (name: string) => name === 'sessions' ? sessions : undefined }
+    const mirrors = { remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote/work' }) }
+    const terminals = new RemoteTerminals(ctx as never, hosts as never, mirrors as never)
+    assert.equal((await terminals.create('s1', { id: 't1' })).state, 'exited')
+    assert.equal((await terminals.create('s1', { id: 't1' })).state, 'running')
+    assert.deepEqual(calls, ['create:t1', 'create:t1'])
+  })
+
   it('prunes one host\'s roster without touching another host\'s terminals', async () => {
     // `listTerminals` answers one host's whole roster, so only that host's
     // records may be judged by it. Pruning every key is what emptied the other

@@ -52,6 +52,19 @@ const MIN_IDLE_SWEEP_MS = 10
 const MAX_IDLE_SWEEP_MS = 60_000
 
 /**
+ * How long a finished terminal stays attachable before its record is dropped.
+ *
+ * A client that reloads lists the roster and re-attaches to the terminal it was
+ * showing; that round trip completes in seconds. Keeping the last screen for a
+ * minute costs at most 512 KiB per dead terminal and lets a refresh still
+ * explain how a shell ended.
+ */
+const RETIRED_RETENTION_MS = 60_000
+
+/** Sweep period when idle close is switched off (`idleTimeoutMs: 0`). */
+const RETIRED_SWEEP_MS = 15_000
+
+/**
  * Shells accepted for an explicit `shellPath`, besides the host's login shell.
  *
  * The local plugin only ever offers the login shell it discovered on this host,
@@ -84,6 +97,13 @@ interface TerminalRecord {
   closed: boolean
   /** When the client last typed into this terminal; drives the idle timeout. */
   lastActivity: number
+  /**
+   * When the shell finished, or null while it is still running.
+   *
+   * Drives the retention window: a record is kept for a reload to attach to and
+   * then dropped, because its history is the largest thing it holds.
+   */
+  retiredAt: number | null
   /** Resolves once the PTY child has exited, for `close`/`dispose` to await. */
   readonly exited: Promise<void>
 }
@@ -236,12 +256,14 @@ export class RemoteTerminalManager {
   constructor(options: RemoteTerminalManagerOptions) {
     this.#options = options
     const idle = options.idleTimeoutMs ?? 0
-    if (idle > 0) {
-      const period = clamp(Math.floor(idle / 4), MIN_IDLE_SWEEP_MS, MAX_IDLE_SWEEP_MS)
-      this.#sweep = setInterval(() => this.#expireIdle(idle), period)
-      // The sweep must never be why the agent process stays alive.
-      this.#sweep.unref()
-    }
+    // The sweep runs even with idle close switched off: a terminal that ended on
+    // its own still has to be reclaimed, and nothing else removes it.
+    const period = idle > 0
+      ? clamp(Math.floor(idle / 4), MIN_IDLE_SWEEP_MS, MAX_IDLE_SWEEP_MS)
+      : RETIRED_SWEEP_MS
+    this.#sweep = setInterval(() => this.#expireIdle(idle), period)
+    // The sweep must never be why the agent process stays alive.
+    this.#sweep.unref()
   }
 
   /**
@@ -255,7 +277,14 @@ export class RemoteTerminalManager {
   async create(request: RemoteTerminalCreateRequest): Promise<RemoteTerminalInfo> {
     const id = request.id?.trim() === '' || request.id === undefined ? randomUUID() : request.id
     const existing = this.#terminals.get(id)
-    if (existing !== undefined) return existing.info
+    if (existing !== undefined) {
+      // Idempotent only while the shell is alive: a caller that reuses an id
+      // after the shell ended is asking for a terminal, and handing back a
+      // corpse made every later `input` fail with "not running".
+      if (existing.info.state === 'running') return existing.info
+      this.#terminals.delete(id)
+      this.#log(`terminal ${id} replaced after exit`)
+    }
     const cwd = resolve(request.cwd)
     const cols = clamp(request.cols ?? 80, 1, MAX_COLS)
     const rows = clamp(request.rows ?? 24, 1, MAX_ROWS)
@@ -302,6 +331,7 @@ export class RemoteTerminalManager {
       sequence: 0,
       closed: false,
       lastActivity: Date.now(),
+      retiredAt: null,
       exited,
     }
     this.#terminals.set(id, record)
@@ -494,7 +524,14 @@ export class RemoteTerminalManager {
   #expireIdle(idleMs: number): void {
     const now = Date.now()
     for (const record of [...this.#terminals.values()]) {
-      if (record.closed || record.info.state !== 'running') continue
+      if (record.closed) {
+        // A finished terminal is kept for a refresh, not forever: its history is
+        // the largest thing the record holds.
+        if (record.retiredAt !== null && now - record.retiredAt >= RETIRED_RETENTION_MS) this.#terminals.delete(record.id)
+        continue
+      }
+      if (record.info.state !== 'running') continue
+      if (idleMs <= 0) continue
       if (now - record.lastActivity < idleMs) continue
       void this.close(record.id, 'idle')
     }
@@ -531,6 +568,7 @@ export class RemoteTerminalManager {
     const frame: RemoteTerminalFrame = { type: 'state', info: record.info, writable: false }
     record.history.push(frame)
     record.closed = true
+    record.retiredAt = Date.now()
     for (const listener of record.listeners) listener(frame)
   }
 
