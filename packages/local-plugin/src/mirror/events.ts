@@ -611,6 +611,33 @@ export function modelOptions(events: readonly RemoteSessionEvent[]): MirrorAgent
   return undefined
 }
 
+/**
+ * Read one model selection out of a value this release does not type.
+ *
+ * Three sources hand the mirror a selection it must treat identically — the
+ * `modelSelection` projection, a runtime's Agent options and
+ * `agentDefaultModel.currentSelection()` — and each arrives either as untyped
+ * projection data or as a shape declared structurally elsewhere. The fields are
+ * the same three in every case, so the narrowing is one function.
+ *
+ * `reasoningEffort` is carried only when it is a string. "No effort" and "an
+ * effort of undefined" are different keys to whatever forwards this onwards, and
+ * always emitting the key would clear the remote's own default.
+ *
+ * @param value - candidate, typically a projection state or a service answer.
+ * @returns the selection, or undefined when the value does not describe one.
+ */
+export function toMirrorSelection(value: unknown): MirrorModelSelection | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as { provider?: unknown; model?: unknown; reasoningEffort?: unknown }
+  if (typeof record.provider !== 'string' || typeof record.model !== 'string') return undefined
+  return {
+    provider: record.provider,
+    model: record.model,
+    ...typeof record.reasoningEffort === 'string' ? { reasoningEffort: record.reasoningEffort } : {},
+  }
+}
+
 export function latestSelection(session: Session): { provider: string; model: string; reasoningEffort?: string } | undefined {
   const events = session.snapshotEvents()
   for (let index = events.length - 1; index >= 0; index -= 1) {

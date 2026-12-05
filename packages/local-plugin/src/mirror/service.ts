@@ -119,6 +119,7 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   safe,
   selectionKey,
   toSeedEvent,
+  toMirrorSelection,
   unplaceableCheckpoint,
 } from './events.ts'
 
@@ -3929,17 +3930,10 @@ export class RemoteMirrorService {
   /** Initial model selection used by a blank Agent before the mirror exists. */
   selectionForBlank(session: Session): MirrorModelSelection | undefined {
     const state = modelSelectionState(this.#ctx, session)
-    const read = (candidate: unknown): MirrorModelSelection | undefined => {
-      if (typeof candidate !== 'object' || candidate === null) return undefined
-      const record = candidate as { provider?: unknown; model?: unknown; reasoningEffort?: unknown }
-      if (typeof record.provider !== 'string' || typeof record.model !== 'string') return undefined
-      return {
-        provider: record.provider,
-        model: record.model,
-        ...typeof record.reasoningEffort === 'string' ? { reasoningEffort: record.reasoningEffort } : {},
-      }
-    }
-    return read(state?.pending) ?? read(state?.lastUsed) ?? latestSelection(session) ?? this.#defaultSelection()
+    return toMirrorSelection(state?.pending)
+      ?? toMirrorSelection(state?.lastUsed)
+      ?? latestSelection(session)
+      ?? this.#defaultSelection()
   }
 
   /**
@@ -4095,28 +4089,18 @@ export class RemoteMirrorService {
    * @param localSessionId - local mirror Session.
    * @returns the selection to forward, or undefined when none applies.
    */
-  forwardedSelection(localSessionId: string): { provider: string; model: string; reasoningEffort?: string } | undefined {
+  forwardedSelection(localSessionId: string): MirrorModelSelection | undefined {
     const runtime = this.#runtimes.get(localSessionId)
     return runtime === undefined ? undefined : this.selectionFor(runtime)
   }
 
-  selectionFor(runtime: MirrorRuntime, fallbackToOptions = true): { provider: string; model: string; reasoningEffort?: string } | undefined {
+  selectionFor(runtime: MirrorRuntime, fallbackToOptions = true): MirrorModelSelection | undefined {
     const state = modelSelectionState(this.#ctx, runtime.session)
-    const read = (candidate: unknown): { provider: string; model: string; reasoningEffort?: string } | undefined => {
-      if (typeof candidate !== 'object' || candidate === null) return undefined
-      const record = candidate as { provider?: unknown; model?: unknown; reasoningEffort?: unknown }
-      if (typeof record.provider !== 'string' || typeof record.model !== 'string') return undefined
-      return {
-        provider: record.provider,
-        model: record.model,
-        ...typeof record.reasoningEffort === 'string' ? { reasoningEffort: record.reasoningEffort } : {},
-      }
-    }
-    const resolve = (): { provider: string; model: string; reasoningEffort?: string } | undefined =>
-      read(state?.pending)
-      ?? read(state?.lastUsed)
+    const resolve = (): MirrorModelSelection | undefined =>
+      toMirrorSelection(state?.pending)
+      ?? toMirrorSelection(state?.lastUsed)
       ?? latestSelection(runtime.session)
-      ?? (fallbackToOptions ? read(runtime.agent.options) : undefined)
+      ?? (fallbackToOptions ? toMirrorSelection(runtime.agent.options) : undefined)
     const selection = resolve()
     // A selection the remote already refused is a local preference it cannot
     // serve; treat it as no selection so prompts fall back to the model the
@@ -6897,13 +6881,8 @@ export class RemoteMirrorService {
       })
       return
     }
-    const record = candidate.data as { provider?: unknown; model?: unknown; reasoningEffort?: unknown }
-    if (typeof record.provider !== 'string' || typeof record.model !== 'string') return
-    const selection = {
-      provider: record.provider,
-      model: record.model,
-      ...typeof record.reasoningEffort === 'string' ? { reasoningEffort: record.reasoningEffort } : {},
-    }
+    const selection = toMirrorSelection(candidate.data)
+    if (selection === undefined) return
     delete runtime.agent.options.reasoningEffort
     Object.assign(runtime.agent.options, selection)
     void this.#hosts.selectModel(runtime.record.hostId, runtime.record.remoteSessionId, selection).catch(error => {
@@ -6916,19 +6895,11 @@ export class RemoteMirrorService {
     return sandboxModeState(this.#ctx, session)
   }
 
-  #defaultSelection(): { provider: string; model: string; reasoningEffort?: string } | undefined {
+  #defaultSelection(): MirrorModelSelection | undefined {
     const defaults = this.#ctx.get('agentDefaultModel') as unknown as {
       currentSelection?: () => unknown
     } | undefined
-    const candidate = defaults?.currentSelection?.()
-    if (typeof candidate !== 'object' || candidate === null) return undefined
-    const record = candidate as { provider?: unknown; model?: unknown; reasoningEffort?: unknown }
-    if (typeof record.provider !== 'string' || typeof record.model !== 'string') return undefined
-    return {
-      provider: record.provider,
-      model: record.model,
-      ...typeof record.reasoningEffort === 'string' ? { reasoningEffort: record.reasoningEffort } : {},
-    }
+    return toMirrorSelection(defaults?.currentSelection?.())
   }
 
   #flushAssistantEnd(runtime: MirrorRuntime, remoteSeq: number): void {
