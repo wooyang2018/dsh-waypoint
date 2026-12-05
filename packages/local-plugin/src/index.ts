@@ -21,8 +21,8 @@ import { installRemoteSandboxPolicy } from './remote/sandbox-policy.ts'
 import { installRemoteFileSystem } from './remote/fs.ts'
 import { installRemoteSubprocess } from './remote/subprocess.ts'
 import { installRemoteWorkspaceChanges, prefetchChangesSummary, RemoteChangesCache } from './remote/workspace-changes.ts'
-import { checkPatchContract, describePatchContract, REQUIRED_COMMAND_METHODS, REQUIRED_FILE_REFERENCE_METHODS, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, REQUIRED_SKILL_CATALOG_METHODS, REQUIRED_WORKING_DIRECTORY_METHODS } from './remote/patch-contract.ts'
-import { installRemoteTerminalController } from './remote/terminal-controller.ts'
+import { checkPatchContract, describePatchContract, REQUIRED_COMMAND_METHODS, REQUIRED_FILE_REFERENCE_METHODS, REQUIRED_FS_METHODS, REQUIRED_SANDBOX_METHODS, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, REQUIRED_SKILL_CATALOG_METHODS, REQUIRED_SUBPROCESS_METHODS, REQUIRED_WORKING_DIRECTORY_METHODS, REQUIRED_WORKSPACE_CHANGES_METHODS } from './remote/patch-contract.ts'
+import { installRemoteTerminalController, PATCHED_TERMINAL_METHODS } from './remote/terminal-controller.ts'
 import { installRemoteCatalog } from './remote/catalog.ts'
 import { installRemoteWorkingDirectory } from './remote/working-directory.ts'
 import { installRemoteFileReferences } from './remote/file-references.ts'
@@ -98,18 +98,18 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // `ctx.fs` (file contents), and the change card reads its summary through
   // `ctx.workspaceChanges`. Each adapter routes only mirrored workspaces and
   // delegates everything else, so local Sessions keep the stock behaviour.
-  ctx.inject(['subprocess'], child => {
-    child.effect(
-      () => installRemoteSubprocess(child, mirrors, service),
-      'dsh-waypoint: gateway git routing',
-    )
-  })
-  ctx.inject(['sandbox'], child => {
-    child.effect(
-      () => installRemoteConfine(child, mirrors),
-      'dsh-waypoint: remote process confinement bypass',
-    )
-  })
+  installChecked(ctx, {
+    service: 'subprocess',
+    label: 'gateway git routing',
+    warning: 'dsh-waypoint: gateway git routing is %s; a mirrored Session would run git against this machine\'s checkout',
+    methods: REQUIRED_SUBPROCESS_METHODS,
+  }, child => installRemoteSubprocess(child, mirrors, service))
+  installChecked(ctx, {
+    service: 'sandbox',
+    label: 'remote process confinement bypass',
+    warning: 'dsh-waypoint: remote process confinement bypass is %s; a mirrored Session\'s git runner is confined by this machine\'s sandbox policy',
+    methods: REQUIRED_SANDBOX_METHODS,
+  }, child => installRemoteConfine(child, mirrors))
   // The Forge panel resolves a Session's sandbox policy once per Git runner and
   // never tells `subprocess.spawn` which Session it is working for. That resolve
   // is the only place a mirrored Session's host can be learned from its anchor,
@@ -120,12 +120,12 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
       'dsh-waypoint: mirrored Session host registry',
     )
   })
-  ctx.inject(['fs'], child => {
-    child.effect(
-      () => installRemoteFileSystem(child, mirrors, service),
-      'dsh-waypoint: remote filesystem reads',
-    )
-  })
+  installChecked(ctx, {
+    service: 'fs',
+    label: 'remote filesystem reads',
+    warning: 'dsh-waypoint: remote filesystem reads are %s; the Forge panel reads a mirrored checkout from this machine\'s disk',
+    methods: REQUIRED_FS_METHODS,
+  }, child => installRemoteFileSystem(child, mirrors, service))
   // A mirrored Session's committed directory is the *remote* absolute path: the
   // mirror replays the remote's own `working-directory/change` events. The stock
   // `ensure` then validates that path with this machine's `ctx.fs`, and it is on
@@ -139,12 +139,12 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     methods: REQUIRED_WORKING_DIRECTORY_METHODS,
     routing: state => { service.setWorkingDirectoryRouting(state) },
   }, child => installRemoteWorkingDirectory(child, mirrors, service))
-  ctx.inject(['workspaceChanges'], child => {
-    child.effect(
-      () => installRemoteWorkspaceChanges(child, mirrors, service, changesCache),
-      'dsh-waypoint: remote workspace changes',
-    )
-  })
+  installChecked(ctx, {
+    service: 'workspaceChanges',
+    label: 'remote workspace changes',
+    warning: 'dsh-waypoint: remote workspace changes are %s; a mirrored Session\'s changed-files card stays empty',
+    methods: REQUIRED_WORKSPACE_CHANGES_METHODS,
+  }, child => installRemoteWorkspaceChanges(child, mirrors, service, changesCache))
   // A mirrored Session's `@` menu is answered by this Host's `fileReferences`
   // provider, which walks *this* machine's tree. The Session works in a remote
   // directory, so the adapter asks the owning host for its own provider's answer
@@ -166,13 +166,14 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     warning: 'dsh-waypoint: mirrored queue editing is %s; a queued message is handled by the Host command instead of by the mirror',
     methods: REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS,
   }, child => installRemoteSessionQueue(child, mirrors))
-  ctx.inject(['terminalController'], child => {
+  installChecked(ctx, {
+    service: 'terminalController',
+    label: 'gateway terminal routing',
+    warning: 'dsh-waypoint: gateway terminal routing is %s; a mirrored Session\'s terminals run on this machine',
+    methods: PATCHED_TERMINAL_METHODS,
+  }, child => {
     const controller = child.get('terminalController')
-    if (controller === undefined) return
-    child.effect(
-      () => installRemoteTerminalController(child, controller, terminals),
-      'dsh-waypoint: gateway terminal routing',
-    )
+    return controller === undefined ? () => {} : installRemoteTerminalController(child, controller, terminals)
   })
 
   ctx.effect(

@@ -74,31 +74,32 @@ manifest (pin `3.18.5`, lockfile `3.19.0`).
 ## 3. Confirm the patched method lists still hold
 
 Interposition replaces methods on live Host service instances, so the coupling is the **method list**,
-not the artifact shape. `remote/patch-contract.ts` exports 21 of them:
+not the artifact shape. `remote/patch-contract.ts` exports 20 of them, and
+`remote/terminal-controller.ts` owns `PATCHED_TERMINAL_METHODS`:
 
 | Group | Lists |
 |---|---|
-| Files, terminals, runtime | `PATCHED_TERMINAL_METHODS`, `REQUIRED_WORKSPACE_FILE_METHODS`, `ADDED_WORKSPACE_FILE_METHODS`, `REQUIRED_SUBPROCESS_METHODS`, `REQUIRED_SANDBOX_METHODS`, `REQUIRED_FS_METHODS`, `REQUIRED_WORKSPACE_CHANGES_METHODS`, `REQUIRED_WORKING_DIRECTORY_METHODS`, `REQUIRED_FILE_REFERENCE_METHODS` |
+| Files, terminals, runtime | `PATCHED_TERMINAL_METHODS`, `REQUIRED_WORKSPACE_FILE_METHODS`, `REQUIRED_SUBPROCESS_METHODS`, `REQUIRED_SANDBOX_METHODS`, `REQUIRED_FS_METHODS`, `REQUIRED_WORKSPACE_CHANGES_METHODS`, `REQUIRED_WORKING_DIRECTORY_METHODS`, `REQUIRED_FILE_REFERENCE_METHODS` |
 | Session-owned state | `REQUIRED_WORKSPACE_REGISTRY_METHODS`, `REQUIRED_COMMAND_METHODS`, `REQUIRED_SKILL_CATALOG_METHODS`, `REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS`, `REQUIRED_SESSION_CONTROLLER_RENAME_METHODS`, `REQUIRED_SESSION_FORK_METHODS` |
 | Mirrored-namespace policy | `REQUIRED_GOAL_METHODS`, `REQUIRED_AGENT_TEAM_METHODS`, `REQUIRED_JOB_CONTROLLER_METHODS`, `REQUIRED_SUBAGENT_METHODS`, `REQUIRED_MESSAGE_FEEDBACK_METHODS`, `REQUIRED_SESSION_FEEDBACK_METHODS`, `REQUIRED_TOOL_RESULT_METHODS` |
 
-**Sixteen are enforced at runtime** through `checkPatchContract()`, each by its own adapter. A missing
-method does not crash the Host: the adapter reports `bypassed (<method>: absent)` into the state the
-Settings page reads, and that surface keeps answering locally — an unexplained empty file tree becomes a
-named routing problem. `workspaceFiles` and `workspaceRegistry` drive `fileRouting` /
-`workingDirectoryRouting`; archive is logged rather than thrown, because mirrored Sessions then archive
-locally only and the degradation is visible.
+**All of them are enforced at runtime** through `checkPatchContract()`, each by its own adapter in
+`apply()`. A missing method does not crash the Host: the adapter reports `bypassed (<method>: absent)`
+into the state the Settings page reads, or into a `dsh-waypoint: … is bypassed (…)` startup warning, and
+that surface keeps answering locally — an unexplained empty file tree becomes a named routing problem.
+`workspaceFiles` and `workingDirectory` drive `fileRouting` / `workingDirectoryRouting`; every other list
+is logged rather than thrown, because each of those adapters degrades to "the stock method answers" and
+the log line is the only symptom there is.
 
-**`PATCHED_TERMINAL_METHODS` is checked by a test.** `remote-terminal-controller.test.ts` compares the
-list against the Host's generated typert face, so an added terminal method fails there instead of
-silently running on the local PTY. When it fails, add the method and decide whether it can be answered
+**`PATCHED_TERMINAL_METHODS` is checked twice.** `remote-terminal-controller.test.ts` compares the list
+against the Host's generated typert face, so an added terminal method fails there instead of silently
+running on the local PTY, and its `ctx.inject` runs the same list through `checkPatchContract()` so a
+renamed one is logged too. When the test fails, add the method and decide whether it can be answered
 remotely; never remove it from the comparison.
 
-**Four are never read outside their own declarations**: `REQUIRED_SUBPROCESS_METHODS`,
-`REQUIRED_SANDBOX_METHODS`, `REQUIRED_FS_METHODS` and `REQUIRED_WORKSPACE_CHANGES_METHODS`. Their
-adapters call `replaceMethods()` and report nothing, so a renamed method in `subprocess`, `sandbox`, `fs`
-or `workspaceChanges` fails *silently* — that is the group to check by hand. `ADDED_WORKSPACE_FILE_METHODS`
-is not a requirement at all: it lists the method this plugin supplies when the Host lacks it.
+**`search` is not a requirement.** A Host that predates it is still serviceable for every other file
+operation, so `remote/files.ts` adds the method with its own tracked restorer instead of listing it here,
+where a Host without it would be reported as broken.
 
 Hence one manual pass after a baseline move — file panel, a remote terminal, the Forge panel, and one
 archive/unarchive round trip on a mirrored Session — rather than a green unit suite. The real-host

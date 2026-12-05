@@ -282,12 +282,12 @@ where a deletion check exists, it is stated.
 - `packages/local-plugin/src/client/env.d.ts` has no importer, but its ambient
   `declare module '*.css'` is what lets `RemoteDevelopmentPanel.tsx` import `panel.css`. Deleting it
   fails the client typecheck with "Cannot find module './panel.css'".
-- `packages/local-plugin/src/remote/patch-contract.ts` names `workspaceFiles` methods as string
-  literals, so no reference search connects them to the assignments in `remote/files.ts` or to the
-  Host's own declarations. That duplication is the point: the check compares what the plugin *intends*
-  to replace against what the live service actually exposes, and a method quietly dropped from the
-  installer must still fail it. `ADDED_WORKSPACE_FILE_METHODS` is the separate list for methods this
-  plugin supplies when the Host lacks them.
+- `packages/local-plugin/src/remote/patch-contract.ts` names each patched service's methods as string
+  literals, so no reference search connects them to the assignments in `remote/*.ts` or to the Host's
+  own declarations. That duplication is the point: the check compares what the plugin *intends* to
+  replace against what the live service actually exposes, and a method quietly dropped from the
+  installer must still fail it. `apply()` runs every list through it, so the list a release renames
+  costs a `dsh-waypoint: … is bypassed (…)` log line rather than a silent no-op.
 - There is deliberately **no** browser-side `workspaceFiles` proxy. The Host's Typert Gateway resolves
   a Remote method per call (`Reflect.get(receiver, method)` in `prepareInvocation`), so the host-side
   adapter in `remote/files.ts` already reaches the native tree, the document preview and search. A

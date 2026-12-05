@@ -22,6 +22,10 @@
  * It is deliberately a literal list rather than `Object.keys` of the installer:
  * the point is to compare the Host's shape against what the plugin *intends* to
  * patch, so a method silently dropped from the installer still fails the check.
+ *
+ * `search` is deliberately absent: a Host that lacks it is still serviceable, so
+ * `remote/files.ts` adds it with its own tracked restorer instead of requiring it
+ * here, where a Host without it would be reported as broken.
  */
 export const REQUIRED_WORKSPACE_FILE_METHODS = [
   'read',
@@ -30,17 +34,6 @@ export const REQUIRED_WORKSPACE_FILE_METHODS = [
   'list',
   'changes',
 ] as const
-
-/**
- * Methods this plugin *adds* when the Host does not offer them.
- *
- * `search` is in this group rather than the required one because a Host that
- * lacks it is still perfectly serviceable for every other file operation - the
- * plugin supplies the implementation either way. The only thing that can go
- * wrong is the instance refusing a new property, which is why it is checked for
- * writability instead of for presence.
- */
-export const ADDED_WORKSPACE_FILE_METHODS = ['search'] as const
 
 /**
  * The `subprocess` methods the Forge panel's Git routing depends on.
