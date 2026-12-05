@@ -196,10 +196,61 @@ describe('the release section has to be the newest one', () => {
     assert.equal(unreleasedAbove('1.3.0', historical), null)
   })
 
+  /**
+   * The plugin version this checkout is at — the manifest the preflight reads.
+   * @returns {string} the version the checks below are about.
+   */
+  const manifestVersion = () => JSON.parse(
+    readFileSync(join(repoRoot, 'packages', 'local-plugin', 'package.json'), 'utf8'),
+  ).version
+
+  /** @returns {string} the CHANGELOG as committed. */
+  const changelog = () => readFileSync(join(repoRoot, 'CHANGELOG.md'), 'utf8')
+
+  /**
+   * The CHANGELOG as it reads once the release step has consumed the notes.
+   *
+   * Work between releases accumulates under a top `## Unreleased`, and the release
+   * renames that heading — the only shape AGENTS.md describes. Both checks below
+   * describe the file *after* that step, so a standing assertion has to look at it
+   * the same way; without this, merely carrying an unreleased note fails the
+   * suite for a state the release flow itself creates.
+   *
+   * @param {string} text - committed contents.
+   * @returns {string} the same contents with a leading `## Unreleased` section dropped.
+   */
+  const afterRelease = (text) => {
+    const lines = text.split(/\r?\n/u)
+    const start = lines.findIndex(line => line.trim() === '## Unreleased')
+    if (start === -1) return text
+    const end = lines.findIndex((line, index) => index > start && line.startsWith('## '))
+    return [...lines.slice(0, start), ...lines.slice(end === -1 ? lines.length : end)].join('\n')
+  }
+
   it('passes both checks against the repository as it stands', () => {
     // A guard that only rejects a fixture proves nothing about the file being
-    // published: each tag has to run these against the real CHANGELOG.
-    assert.equal(runCheck('the CHANGELOG section is the newest one'), null)
-    assert.equal(runCheck('no Unreleased section is left at tag time'), null)
+    // published: each tag has to run these against the real CHANGELOG. Measured
+    // after the release rename, so a note waiting under `## Unreleased` is not a
+    // failure of a file nobody is tagging.
+    const text = afterRelease(changelog())
+    assert.equal(changelogNewestProblem(manifestVersion(), text), null)
+    assert.equal(unreleasedAbove(manifestVersion(), text), null)
+  })
+
+  it('still refuses the committed file at tag time while notes sit under Unreleased', () => {
+    // The other half, and the reason the relaxation above is a measurement choice
+    // rather than a weaker guard: the checks stay strict on the file as committed,
+    // so a tag whose notes never left `## Unreleased` is refused — which is the
+    // incident these were written for.
+    const text = changelog()
+    const newest = runCheck('the CHANGELOG section is the newest one')
+    const unreleased = runCheck('no Unreleased section is left at tag time')
+    if (afterRelease(text) === text) {
+      assert.equal(newest, null)
+      assert.equal(unreleased, null)
+      return
+    }
+    assert.match(newest ?? '', /must be the newest one/u)
+    assert.match(unreleased ?? '', /rename that heading/u)
   })
 })

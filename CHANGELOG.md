@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A mirrored Session's row menu can copy the id the remote side answers to.** The menu's own
+  "Copy Session ID" copies the id the row is stored under on this machine — the local projection —
+  because that item cannot tell the row is a projection at all, and that id means nothing to the
+  Session running on the host. Pasting it into a request for `remote_session_snapshot`,
+  `remote_session_prompt` or `remote_session_cancel` asked the Host about a Session it had never
+  heard of, while the id the caller needed was the one the menu could not offer. A second item now
+  sits beside the native one, appears only on rows backed by a materialized remote Session, and
+  copies that value; a local Session and a draft (host known, remote Session not created yet) keep
+  exactly the menu they had. Nothing is replaced: the local id is still the right answer for local
+  search, so both stay reachable. The label deliberately names no host —
+  `host/session/mirror` answers with `hostLabel: host?.label ?? hostId`, so a removed host record
+  arrives as an id pretending to be a name, and the row's workspace group already reads
+  `<host label> · <title>`. A failed clipboard write is reported rather than thrown, since a
+  rejecting menu action becomes a persistent error card over the UI.
+
+### Fixed
+
+- **`pnpm test` no longer fails for a CHANGELOG carrying unreleased notes.** The two checks added
+  after the 1.3.0 mis-rename — "the release section is the newest one" and "no Unreleased section is
+  left at tag time" — were also asserted against the working tree, which demanded the file always
+  look tagged. That made the documented workflow unreachable: recording a change under
+  `## Unreleased`, exactly what `AGENTS.md` asks for, turned the suite red until the next release
+  renamed the heading. The repository assertion now measures the file after that rename (the section
+  is dropped first), while the checks themselves stay strict and a new case proves they still refuse
+  the committed file — the mis-renamed 1.3.0 shape included. Tag time is unchanged: preflight sees
+  the real heading.
+
 ## 1.3.0
 
 ### Added
