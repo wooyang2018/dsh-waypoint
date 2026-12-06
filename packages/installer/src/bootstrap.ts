@@ -454,7 +454,7 @@ fi`
  * @param field the option name, for the error message.
  * @throws when the value contains a control character.
  */
-function assertConfigSafe(value: string, field: string): void {
+export function assertConfigSafe(value: string, field: string): void {
   if (/[\u0000-\u001f\u007f]/u.test(value)) {
     throw new Error(
       `${field} must not contain control characters (a newline there would inject a line into the remote service definition)`,

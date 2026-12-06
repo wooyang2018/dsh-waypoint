@@ -17,6 +17,7 @@
  */
 
 import {
+  assertConfigSafe,
   globalPrefixPrelude,
   nodePathPrelude,
   renderModelRoutesBlock,
@@ -59,6 +60,20 @@ export interface RestartScriptOptions {
  * @returns one bash script for `bash -s`.
  */
 export function renderRestartScript(options: RestartScriptOptions): string {
+  // The same guard, with the same implementation, as the install path: this
+  // script rewrites the very same systemd unit with an expanding heredoc, so a
+  // newline in any of these values ends one `Environment=` line and starts a
+  // directive the remote account then runs. `modelRoutes` is exempt for the same
+  // reason it is there — it is base64-encoded and never reaches the script as
+  // text.
+  assertConfigSafe(options.dshHome, 'dshHome')
+  assertConfigSafe(options.profile, 'profile')
+  assertConfigSafe(options.dshVersion, 'dshVersion')
+  if (options.globalPrefix !== undefined) assertConfigSafe(options.globalPrefix, 'globalPrefix')
+  if (options.modelBaseUrl !== undefined) assertConfigSafe(options.modelBaseUrl, 'modelBaseUrl')
+  if (options.modelApiKey !== undefined) assertConfigSafe(options.modelApiKey, 'modelApiKey')
+  if (options.proxyUrl !== undefined) assertConfigSafe(options.proxyUrl, 'proxyUrl')
+  if (options.noProxy !== undefined) assertConfigSafe(options.noProxy, 'noProxy')
   // `remoteStart: none` means nobody starts the DSH web, so waiting for a state
   // file would always sit out the full 60 seconds and then warn about a process
   // the operator chose not to start. The start block already says so in that
