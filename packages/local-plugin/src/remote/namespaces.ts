@@ -773,10 +773,13 @@ export function installMirroredPathOpening(ctx: Context, mirrors: RemoteMirrorSe
 /**
  * Refuse a local answer to a question a host is holding.
  *
- * The mirror bridges questions over its own route; the stock `answer` would steer a
- * reply message into this process's inbox for a wait it does not hold — and the
- * replayed conversation drops that message as mirror noise, so the answer is
- * accepted and then quietly disappears.
+ * The mirror bridges questions over its own route (`hosts.answerQuestion` against
+ * the host's `/questions/answer`). The stock `answer` cannot: it validates the batch
+ * against this side's replayed copy of the question, then steers its reply message
+ * into the façade — and a reply is an ordinary text prompt as far as the transport
+ * is concerned, so the host receives the answer JSON as a *user message* while its
+ * own question stays open. The caller is told it succeeded, and the remote model
+ * reads a turn nobody asked for.
  *
  * @param ctx - host context owning the question service.
  * @param mirrors - mirror registry.

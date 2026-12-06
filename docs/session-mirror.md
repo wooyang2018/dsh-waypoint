@@ -234,9 +234,13 @@ last two are recorded decisions.
   notice with `agent.inject`, which the façade performs as a no-op. `POST /sessions/:id/approval`
   records it where the agent loop reads it, and the replayed event carries both the policy and its
   notice back.
-- **`userQuestions.answer` is refused for a mirror.** A local answer steers a reply into this process's
-  inbox for a wait it does not hold, and the replayed conversation drops that message as mirror noise —
-  accepted and then gone. The bridge that forwarded the question is the only answer channel.
+- **`userQuestions.answer` is refused for a mirror.** A local answer validates its
+  batch against this side's replayed copy of the question and then steers its reply
+  into the façade — and that reply is an ordinary text prompt to the transport, so the
+  host receives the answer JSON as a *user message* while its own question stays open,
+  and the caller is told it succeeded. The bridge that forwarded the question
+  (`hosts.answerQuestion` against the host's `/questions/answer`) is the only channel
+  the host acts on.
 - **The native file-manager family is refused for a host path.** `openWorkspacePath` verified a remote
   path through this Host's filesystem and handed it to this desktop's opener: either a `bad-request`
   naming a file this machine does not have, or — when the spelling happened to exist — the wrong
