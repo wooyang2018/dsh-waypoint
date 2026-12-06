@@ -449,6 +449,8 @@ for moving the host registry and cleaning up the old `dsh-remote-agent.service` 
 - [Testing](docs/testing.md)
 - [Acceptance runs](docs/acceptance.md) — certifying a real host before a run, and why an
   environment failure must not be reported as a product failure
+- [Known quirks](docs/quirks.md) — the things that look like dead code but must not be deleted, and
+  the check that still covers each one
 - [Adapting to a new DSH release](docs/adapting-to-dsh-releases.md)
 - [Releasing](RELEASING.md)
 - [Security policy](SECURITY.md)

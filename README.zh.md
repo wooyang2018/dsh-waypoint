@@ -279,6 +279,7 @@ pnpm verify
 - [开发](docs/development.md)
 - [测试](docs/testing.md)
 - [验收运行](docs/acceptance.md)——运行前如何认证真实主机，以及为什么环境故障不能报成产品故障
+- [看似死代码的例外](docs/quirks.md)——看起来是死代码却不能删的条目，以及仍覆盖每一条的检查
 - [适配新的 DSH 版本](docs/adapting-to-dsh-releases.md)
 - [发版](RELEASING.md)
 - [安全策略](SECURITY.md)
