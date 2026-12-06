@@ -179,6 +179,22 @@ describe('a mirrored Session starting a subagent', () => {
     })
   })
 
+  it('settles dispose when the host refuses to cancel a finished child', async () => {
+    await withMounted(async test => {
+      // DSH refuses to cancel a Session with no active turn, which is exactly the
+      // child a fast handoff leaves behind. Dispose has no recovery step to offer
+      // there, and an unhandled rejection would surface over a workflow that
+      // already succeeded.
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, SPEC)
+      assert.ok(started !== undefined)
+      // The activation's result is this promise; dispose has to settle it.
+      const pending = test.service.awaitForwardedSubagent(started)
+      test.setCancelFailure(new Error('session has no active turn'))
+      await test.service.stopForwardedSubagent(started)
+      assert.deepEqual(await pending, { output: [], stopReason: 'aborted' })
+    })
+  })
+
   it('translates a directory named below the anchor into the remote world', async () => {
     await withMounted(async test => {
       // A caller that read the Session's own header names the local anchor; the

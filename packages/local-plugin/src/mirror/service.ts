@@ -5116,15 +5116,24 @@ export class RemoteMirrorService {
    * Stop one child this side started, and settle its activation result.
    *
    * Two steps that must not be separated: the host owns the child's process, and
-   * the promise a caller awaits is settled here. A cancel the host refuses still
-   * settles it, because a result that never arrives is worse than `aborted` — the
-   * caller would keep a workflow alive on a child nobody can stop.
+   * the promise a caller awaits is settled here. A cancel the host refuses — and
+   * it refuses one for a child that already finished, because there is no active
+   * turn left — is not a teardown failure: the child is stopped either way, and
+   * `dispose` has no recovery step to offer. An unhandled rejection here would
+   * become a plugin error card over a workflow that already succeeded.
    *
    * @param start - the child this side started.
    */
   async stopForwardedSubagent(start: ForwardedSubagentStart): Promise<void> {
     try {
       await this.#hosts.cancelSession(start.hostId, start.remoteSessionId)
+    } catch (error) {
+      this.#ctx.logger.debug(
+        'dsh-waypoint: could not cancel the remote subagent %s on %s: %s',
+        start.remoteSessionId,
+        start.hostId,
+        String(error),
+      )
     } finally {
       this.#forwardedResults.get(start.localSessionId)?.settle({ output: [], stopReason: 'aborted' })
     }

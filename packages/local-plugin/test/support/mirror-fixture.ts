@@ -310,6 +310,8 @@ export function harness() {
   const subagentStarts: Array<{ hostId: string; sessionId: string; request: Record<string, unknown> }> = []
   /** When set, a forwarded subagent start fails with this error instead of a child. */
   let failSubagentStart: Error | undefined
+  /** When set, cancelling a remote Session fails, as DSH refuses an idle one. */
+  let cancelFailure: Error | undefined
   /** Answer a start with a child the fake catalog never lists, as a lost listing would. */
   let startSubagentUnlisted = false
   const remoteArchived: string[] = []
@@ -618,7 +620,10 @@ export function harness() {
       },
     }),
     /** Cancel the active turn; the fixture records it so tests can assert it. */
-    async cancelSession(_host: string, sessionId: string) { cancelled.push(sessionId) },
+    async cancelSession(_host: string, sessionId: string) {
+      if (cancelFailure !== undefined) throw cancelFailure
+      cancelled.push(sessionId)
+    },
     async selectModel(_host: string, _session: string, selection: unknown) { selections.push(selection) },
     async createSession(_host: string, request: { workspaceId?: string; cwd?: string; agentPreset?: string }) {
       remoteCreates.push(request)
@@ -766,6 +771,7 @@ export function harness() {
     forks,
     subagentStarts,
     setFailSubagentStart(value: Error | undefined) { failSubagentStart = value },
+    setCancelFailure(value: Error | undefined) { cancelFailure = value },
     setStartSubagentUnlisted(value: boolean) { startSubagentUnlisted = value },
     renames,
     order,
