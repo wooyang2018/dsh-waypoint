@@ -41,7 +41,7 @@ import { LocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import type { RemoteHostsService } from '../service.ts'
 import { singleFlight } from '../mirror/inflight.ts'
-import type { SessionRoutingPort } from '../mirror/ports.ts'
+import type { SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
 
 /**

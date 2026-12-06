@@ -24,7 +24,7 @@ import type {
   MirrorQueueMutationRequest,
   MirrorQueueMutationValue,
 } from '../mirror/service.ts'
-import type { SessionRoutingPort } from '../mirror/ports.ts'
+import type { SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
 
 /**

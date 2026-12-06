@@ -20,7 +20,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { canonicalPath, isSessionLike } from './events.ts'
-import type { RemoteFileContext, RoutingMiss } from './ports.ts'
+import type { RemoteFileContext, RoutingMiss } from './contracts.ts'
 import type { MirrorRecord, MirrorRuntime, WorkspaceRecord } from './types.ts'
 import type { MirrorClock } from './service.ts'
 

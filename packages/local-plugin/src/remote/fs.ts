@@ -45,7 +45,7 @@ import {
 } from '@deepseek-ai/dsh-fs'
 import { AGENT_PAGE_BYTES, type AgentCapability, type RemoteAgentClient, type RemoteFileStat } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
-import type { PathAttributionPort } from '../mirror/ports.ts'
+import type { PathAttributionPort } from '../mirror/contracts.ts'
 import { LocalError } from '../errors.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { replaceMethods } from './install.ts'

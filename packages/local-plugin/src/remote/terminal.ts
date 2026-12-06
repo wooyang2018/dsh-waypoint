@@ -16,7 +16,7 @@ import type { TerminalFrame, TerminalInput, TerminalShell, WebTerminalInfo } fro
 import type { RemoteAgentClient } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
-import type { PathAttributionPort } from '../mirror/ports.ts'
+import type { PathAttributionPort } from '../mirror/contracts.ts'
 
 interface AgentTerminalRecord {
   readonly sessionId: string

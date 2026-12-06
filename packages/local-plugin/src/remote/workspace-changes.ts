@@ -38,7 +38,7 @@ import type {
 import type { RemoteWorkspaceChangesSummary, RemoteWorkspaceFileDiff } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
 import type { RemoteChangeTarget } from '../mirror/service.ts'
-import type { ForwardingPort } from '../mirror/ports.ts'
+import type { ForwardingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
 
 /** Cached summaries; one entry per `(localSessionId, turn)`. */

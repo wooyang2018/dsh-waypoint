@@ -1,18 +1,27 @@
 /**
  * The narrow surfaces a caller of the mirror needs, split by concern.
  *
+ * These are contracts, not ports. This tree uses "port" twice: a hex port is the
+ * seam a caller depends on and the implementation satisfies, and a forwarded TCP
+ * port is a dev server published over the tunnel (`ssh/forward.ts`,
+ * `service.ts`'s `publishPort`). This module is only the first, and while it was
+ * named `ports.ts` a reader looking for the forwarding implementation found a set
+ * of interfaces instead.
+ *
  * Every adapter was typed against `RemoteMirrorService`, so an fs patch, a
  * terminal patch and a goal bridge all named the class that owns approvals,
  * questions, polling and attribution — 50-odd members to call one or two. That
  * coupling is invisible until the class changes: the caller's own needs are what
  * should decide, and the compiler cannot say so while the parameter is the class.
  *
- * The first four ports are what the `remote/*` adapters ask for: attribution
+ * The first four contracts are what the `remote/*` adapters ask for: attribution
  * (which host and workspace a path belongs to), session routing (which mirror a
  * local Session is), archive/rename bookkeeping, and forwarding a local action to
  * the host that owns the Session. A module that needs two of them names both
  * (`ArchivePort & SessionRoutingPort`), which is still a statement of the two
- * things it asks for and nothing else.
+ * things it asks for and nothing else. The `*Port` suffixes stay: they are the
+ * hexagonal name for this seam, and it was the file's name rather than the type
+ * names that carried the ambiguity.
  *
  * The last three are the Settings page's side of the mirror, and they exist for
  * one reason: `host-api/handler.ts` drives the page through fourteen members that
@@ -23,9 +32,9 @@
  *
  * These are type-level only: `index.ts` passes the real `RemoteMirrorService`,
  * and structure is what makes it fit. `service.ts` does not import this module,
- * so the dependency runs one way — callers → ports → the shapes they name.
+ * so the dependency runs one way — callers → contracts → the shapes they name.
  *
- * @module dsh-waypoint/mirror/ports
+ * @module dsh-waypoint/mirror/contracts
  */
 
 import type {

@@ -23,7 +23,7 @@ import type {
   SessionLaunchPort,
   SessionRoutingPort,
   WorkspaceMirrorPort,
-} from '../mirror/ports.ts'
+} from '../mirror/contracts.ts'
 import { listRemoteDirectories } from '../remote/directory.ts'
 import { listLocalDirectories } from '../remote/local-directory.ts'
 import {

@@ -37,7 +37,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { RemoteFileReferenceCandidate } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
-import type { SessionRoutingPort } from '../mirror/ports.ts'
+import type { SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
 
 /**
