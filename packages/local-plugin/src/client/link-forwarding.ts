@@ -33,6 +33,17 @@
  * The capture-phase listener and the `closest()` lookup follow
  * `workspace-add.ts`, which intercepts the sidebar's own buttons the same way.
  *
+ * ## Why the click claims its own window
+ *
+ * `window.open` is allowed only while a click's transient activation is alive,
+ * and `publishPort` is a network round trip. Opening the forwarded address once
+ * it answers is therefore refused, and the refusal is silent: the tab never
+ * appears and the user reports "the link did nothing". When the sidebar cannot
+ * take the URL (`sidebarCanOpen`), the click claims a blank window before it
+ * asks for the port and steers it to the forwarded address afterwards —
+ * `location.replace` is not gated on activation. A sidebar tab created inside
+ * the client needs no such trick, so that path keeps opening it directly.
+ *
  * @module dsh-waypoint/client/link-forwarding
  */
 
@@ -40,6 +51,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { HostsApi } from './api.ts'
 import { isSameOrigin, parseLoopbackUrl, rewriteToLocal } from './loopback-url.ts'
 import type { Translate } from './locale.ts'
+import { sidebarCanOpen } from './open-browser.ts'
 
 /** How often the visible Session's mirror target is re-read. */
 const REFRESH_MS = 1_000
@@ -126,6 +138,10 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi, t: Trans
       const sessionId = currentSessionId(ctx)
       if (sessionId === undefined) return
 
+      // Read the carrier synchronously: `open()` acts on it before its first
+      // `await`, and after one the click's activation is already gone.
+      const sidebar = (ctx as unknown as { sidebarRight?: unknown }).sidebarRight
+
       const known = targets.get(sessionId)
       if (known === null) return
 
@@ -140,14 +156,14 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi, t: Trans
         event.stopImmediatePropagation()
         void lookup(sessionId).then(hostId => {
           if (hostId === null) { navigate(); return }
-          return open(api, hostId, parsed.remotePort, parsed.url, event)
+          return open(api, hostId, parsed.remotePort, parsed.url, event, sidebar)
         })
         return
       }
 
       event.preventDefault()
       event.stopImmediatePropagation()
-      void open(api, known, parsed.remotePort, parsed.url, event)
+      void open(api, known, parsed.remotePort, parsed.url, event, sidebar)
     }
 
     document.addEventListener('click', onClick, true)
@@ -182,18 +198,53 @@ function nativeNavigation(event: MouseEvent, anchor: Element, href: string): () 
   }
 }
 
+/**
+ * Publish the port, then hand the address to whichever carrier can take it.
+ *
+ * The window claim below is synchronous, before `publishPort` resolves. On a
+ * cold cache it still follows the mirror lookup, so that first click can be too
+ * late — the poll warms the cache within a second of mount, and a window
+ * claimed earlier would open blank for every local Session too.
+ */
 async function open(
   api: HostsApi,
   hostId: string,
   remotePort: number,
   url: URL,
   event: MouseEvent,
+  sidebar: unknown,
 ): Promise<void> {
   const newTab = event.ctrlKey || event.metaKey || event.shiftKey
+  // The browser only lets `window.open` through while the click's transient
+  // activation is alive, and `publishPort` is a network round trip: opening the
+  // address afterwards is refused silently, so the click looks like it did
+  // nothing. A blank window is claimed now and steered to the forwarded address
+  // once the port is known — `location.replace` is not gated on activation.
+  //
+  // Only without a sidebar: one of its tabs is created inside the client, which
+  // has no such restriction, and a placeholder it would ignore is a stray blank
+  // tab the user has to close.
+  const held = sidebarCanOpen(sidebar) ? undefined : claimWindow()
   try {
     const { forward } = await api.publishPort(hostId, remotePort)
-    if (forward.localPort === null) return
+    if (forward.localPort === null) {
+      held?.close()
+      return
+    }
     const rewritten = rewriteToLocal(url, forward.localPort)
+    if (held !== undefined) {
+      if (held !== null) {
+        // The claimed tab is the new tab a modifier asked for, so no branch is
+        // needed for `newTab` while it exists.
+        held.location.replace(rewritten)
+        return
+      }
+      // The browser refused the placeholder itself. Nothing better is available
+      // than the pre-existing carrier; it is refused the same way, and the
+      // forward still lands on the host's `forwards` row.
+      api.openForwardedUrl(rewritten)
+      return
+    }
     if (newTab) {
       window.open(rewritten, '_blank', 'noopener,noreferrer')
       return
@@ -203,7 +254,24 @@ async function open(
     // The panel's host row carries the reason. Sending the user to
     // `127.0.0.1:<remotePort>` on this machine would land on an unrelated
     // service or a blank page with no explanation.
+    held?.close()
   }
+}
+
+/**
+ * Claim the window this click will be forwarded in.
+ *
+ * `noopener` is deliberately not requested: it makes `window.open` answer
+ * `null`, and the handle is the whole point. The opener is severed immediately
+ * instead, which is the isolation `noopener` would have given the new page.
+ *
+ * @returns the window, or `null` when the browser refused to open one.
+ */
+function claimWindow(): Window | null {
+  const win = window.open('', '_blank')
+  if (win === null) return null
+  win.opener = null
+  return win
 }
 
 /** The Session the conversation surface currently shows. */

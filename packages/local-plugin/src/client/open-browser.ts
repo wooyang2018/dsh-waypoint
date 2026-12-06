@@ -22,7 +22,7 @@
 
 /** The slice of `ctx.sidebarRight` this plugin calls. */
 interface SidebarRightFace {
-  openTab?(kind: string, options?: { readonly params?: Record<string, unknown> }): void
+  openTab(kind: string, options?: { readonly params?: Record<string, unknown> }): void
 }
 
 /** Tab kind registered by `@deepseek-ai/dsh-client-ui-sidebar-browser`. */
@@ -30,6 +30,22 @@ const BROWSER_KIND = 'browser'
 
 /** Where an attempt ended, so callers can say what actually happened. */
 export type OpenForwardedResult = 'sidebar' | 'external'
+
+/**
+ * Whether this sidebar can carry a forwarded address at all.
+ *
+ * Exported because the answer is needed *synchronously*, before any `await`:
+ * `window.open` is allowed only while a click's transient activation is alive,
+ * and a port publish is a network round trip. `link-forwarding.ts` asks this
+ * before the publish and claims its own window when the answer is `false`;
+ * {@link openForwardedPort} asks the same question, so the two decisions cannot
+ * drift into disagreeing about which carrier a URL takes.
+ *
+ * @param sidebar - the client context's `sidebarRight`, when the profile has one.
+ */
+export function sidebarCanOpen(sidebar: unknown): boolean {
+  return typeof (sidebar as { openTab?: unknown } | undefined)?.openTab === 'function'
+}
 
 /**
  * Open one forwarded URL beside the conversation.
@@ -44,8 +60,8 @@ export function openForwardedPort(
   sidebar: unknown,
   open: (url: string) => unknown = candidate => window.open(candidate, '_blank', 'noopener,noreferrer'),
 ): OpenForwardedResult {
-  const face = sidebar as SidebarRightFace | undefined
-  if (typeof face?.openTab === 'function') {
+  if (sidebarCanOpen(sidebar)) {
+    const face = sidebar as SidebarRightFace
     try {
       face.openTab(BROWSER_KIND, { params: { url } })
       return 'sidebar'
