@@ -156,22 +156,28 @@ stock behaviour, which is what makes a new namespace an omission rather than a d
 | `job/kill` | refuse | Stopping a job needs the registry that owns it; carried ids are the remote's, and this version has no remote-id route for task control |
 | `agentTeams` | forward | `POST /sessions/:id/team` appends `team/mode` on the owning host |
 | `subagents/prompt`, `subagents/interruptByUser` | refuse | Child-Session control acts on live remote process state; a local prompt would fill this process's inbox for a conversation the remote drives |
-| `subagents/startActivation` | forward | Starting a child creates it in the world its parent runs in: `POST /sessions/:id/subagents` has the owning host start it (parent resolved there, tools there), and the returned child is mirrored under the mirrored parent ([§12](#12-fork-the-host-cuts-the-branch) covers the same placement for a fork) |
 | `messageFeedback/put`, `messageFeedback/delete` | refuse | Feedback is written into the Session log, whose owner is the other machine. A local record would exist nowhere else |
 | `messageFeedback/list` | delegate | A read of what the host already wrote; the local answer is the replayed state, and inventing one would be worse |
 | `sessionFeedback/record` | refuse | Session-level feedback is another log write on the owning machine |
 | `toolResults/watch` | refuse (empty stream) | Live tool values are held in the memory of the process that ran the tool. The stream ends without a frame, which is the contract's way of saying "no more live values" |
 | `session/fork` | forward | `POST /sessions/:id/fork` makes the owning host cut the child out of **its** log, with the source preset and workspace; the returned remote child is mirrored before the local fork answers, and a local `atSeq` is translated into the remote numbering first ([§12](#12-fork-the-host-cuts-the-branch)) |
 | `workspace/pinSession`, `workspace/unpinSession` | local view | Pin order is a sidebar preference of the machine the user sits at; the remote user keeps their own set |
-| `session` (except `fork`) | delegate | The mirror's own transport: prompts, cancel, and rename already have their paths |
+| `workspace/archiveSession`, `workspace/unarchiveSession` | forward | Sent to the owning host by `remote/archive.ts`, which replaces the registry's methods so the sidebar's own button routes; a host that can archive must also unarchive, or the mirror could never restore it |
+| `session` (except `fork`) | delegate | The mirror's own transport for prompts and cancel. Two members differ and are adapted elsewhere rather than forwarded here: `rename` is sent to the owning host by `remote/rename.ts`, and `selectModel` stays local — the client's directory merge commits a pick through `POST /sessions/:id/model`, while the service method itself still checks *this* Host's model catalog ([limited-routing audit](session-mirror.md#the-gaps-this-table-does-not-cover)) |
 | `terminal`, `workspaceFiles`, `fileReferences`, `skills`, `directoryPicker` | delegate | Adapted elsewhere ([§1](files-and-terminals.md#1-files), [§2](files-and-terminals.md#2-the-native-file-panel-and-why-one-interception-layer-is-enough), §11) or local by nature |
 | `commands` | delegate | Forwarded by `remote/catalog.ts`, which replaces `list` and `execute` itself |
 | `fileUploads` | delegate | The mirror forwards a prompt's *bytes* and lets the remote mint its own receipt, so a local upload is the right local answer |
 | `userQuestions` | delegate | Questions reach the local card through the mirror's own host-API route; a local `answer` would resolve a wait this process does not hold |
 | `actionCards` | delegate | A card action dispatches into the Agent that produced the card; the façade has no handler, so a click fails loudly |
-| `agentPresets` | delegate | Known gap: on a draft it chooses the preset the remote Session is created with, so it must stay local; on a materialized mirror it changes this side only |
+| `agentPresets` | delegate | A draft chooses the preset the remote Session is created with, so it must stay local. A materialized mirror does not silently diverge: DSH's own registry refuses with `agent-preset/locked` once the Session has started a turn |
 | `dynamicCordisRunner`, `sessionReferenceResolver`, `pluginRecommendations` | delegate | Agent-scoped reads and inspector actions on *this* Host's own composition; none of them carries Session state |
 | `schedule` | delegate | Deliberately not adapted: `remote.schedule.*` is one host-global registry rather than Session-addressed state |
+
+One entry is absent on purpose: `subagents.startActivation` is **not a wire endpoint** (the
+`subagents` Remote face is `prompt` and `interruptByUser`), so a start cannot arrive through the
+Gateway at all — the caller holds the live parent Agent in this process. It is intercepted on the
+service instance instead, and `REQUIRED_SUBAGENT_METHODS` is where that intent is recorded; a
+`forward` row here would claim a surface the Host does not expose.
 
 Two properties of this table are load-bearing and both are tested:
 
@@ -196,6 +202,43 @@ and Client-only namespaces are not reported: they
 cannot reach a mirror through the façade, and listing them would bury the one line that matters. The
 test half pins the release's Agent-addressed inventory (`HOST_REMOTE_NAMESPACES`, derived from
 `scope.context === 'agent'`) and fails when a name appears there without a policy.
+
+### The gaps this table does not cover
+
+This table classifies the **Remote namespaces**: what a mirrored Session reaches through the Host's
+Typert Gateway. That is not the whole surface a mirror touches. The façade Agent lives in this
+process, so any service that takes an `Agent` or `Session` and writes to it can be called *in
+process*, without ever passing the Gateway — and a table of wire names can neither route those calls
+nor prove them routed. A 2026-12 audit driven by the `subagents.startActivation` defect (a handoff
+child was created locally, inherited the empty anchor, and died in `workingDirectory.set`) found the
+following. None of them is closed yet; each names the layer a fix would touch.
+
+- **A generation continuation never reaches the host.** `sessionController.prompt` treats an empty
+  content array as "continue the current turn" (`dsh-api-session-controller/src/commands.ts`, the
+  `content.length === 0` branch), and the mirror façade drops a message with no prompt parts
+  (`mirror/service.ts`, `prompt()` returns early). A retry/continue action on a mirrored Session is a
+  silent no-op, and the client never learns. **Layer:** the façade's transport.
+- **`sessionTitle` is not adapted.** Its `session/event` listener fires on every replayed
+  `user/message` and, with no title recorded yet, appends `session/title` to *this* machine's log
+  (`dsh-session-title/src/index.ts`, `onUserMessage` → `ensureFallback`); a deployment that registers
+  a title provider also schedules generation with the replayed request's route. That is a local write
+  and possibly a local model call for a conversation the host owns. **Layer:** a mirrored-namespace
+  adapter (refuse or short-circuit), next to `messageFeedback`.
+- **`sessionController.selectModel` still answers from this Host's catalog and writes this Host's
+  default model** (`catalog.ts` `modelAvailable`, `commands.ts`). The client's directory merge hides
+  it for the model picker by committing through `POST /sessions/:id/model`, so the gap survives only
+  for every other caller: CLI, another plugin, in-process code. **Layer:** the session controller.
+- **`userApproval.setPolicy` diverges silently.** It appends `approval/policy` here and queues a
+  notice with `agent.inject`, which the façade implements as a no-op — so this machine shows a policy
+  the host never adopted, and the user is never told. **Layer:** the approval service.
+
+Two more are decisions rather than defects: `workspaceChanges`' turn recorder runs on every replayed
+event and fails its `realpath` each turn (noise, no wrong writes), and `userQuestions.answer` is
+classified `delegate` although a local answer cannot close a wait this process does not hold. The
+native "open in file manager" family (`openWorkspacePath`, `workspacePathApplications`) still hands a
+remote path to this machine's opener. On the client, the sidebar's add-workspace interceptor matches
+translated button labels, so it covers `Add workspace` and `添加工作区` and misses the other six
+locales, and the shortcut and picker entry points are not intercepted at all.
 
 ## 4. Downward: prompts, model, cancel
 
