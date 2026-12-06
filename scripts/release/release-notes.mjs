@@ -19,6 +19,9 @@ import { readManifest, repoRoot } from '../lib/paths.mjs'
 
 const CHANGELOG = join(repoRoot, 'CHANGELOG.md')
 
+/** A line that opens or closes a fenced block. */
+const FENCE = /^\s*(?:```|~~~)/u
+
 /**
  * Where one version's section sits in the CHANGELOG, and what it says.
  *
@@ -39,8 +42,18 @@ export function changelogBounds(version, text = readFileSync(CHANGELOG, 'utf8'))
   const start = lines.findIndex(line => heading.test(line))
   if (start === -1) return undefined
   let end = lines.length
+  // A fenced example in the section can contain a line that looks like a heading —
+  // the migration note in this CHANGELOG has one — and stopping there cut the
+  // release body at that line: every entry after the example silently did not
+  // reach the release page.
+  let fenced = false
   for (let index = start + 1; index < lines.length; index += 1) {
-    if (lines[index]?.startsWith('## ')) {
+    const line = lines[index] ?? ''
+    if (FENCE.test(line)) {
+      fenced = !fenced
+      continue
+    }
+    if (!fenced && line.startsWith('## ')) {
       end = index
       break
     }
