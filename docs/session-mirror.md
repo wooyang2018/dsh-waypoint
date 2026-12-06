@@ -151,7 +151,7 @@ stock behaviour, which is what makes a new namespace an omission rather than a d
 
 | Namespace (`namespace/method` for an override) | Policy | What that means |
 |---|---|---|
-| `goals` | forward | `POST /sessions/:id/goals` runs the operation on the owning host, which appends `goal/change`; the replay updates the local banner. `goals.get` stays a projection read, and `goals.remoteExportCreate` (the wire twin of `create`) forwards like any other mutation |
+| `goals` | forward | `POST /sessions/:id/goals` runs the operation on the owning host, which appends `goal/change`; the replay updates the local banner. `goals.get` stays a projection read, and `goals.remoteExportCreate` (the wire twin of `create`) forwards like any other mutation. The call *shape* is part of the contract: the stock methods are synchronous, so a Session this Host owns answers with the stock `GoalView` (or throws `GoalError` synchronously), and only a mirrored Session yields a promise. That promise is handled where it is created, so a refusal is logged and still reaches the Gateway — never an unhandled rejection, which DSH answers with `process.exit(1)` |
 | `job` | forward | `GET /sessions/:id/jobs` streams the owning host's own roster (`list`), and `GET /sessions/:id/jobs/:jobId` its output (`follow`) |
 | `job/kill` | refuse | Stopping a job needs the registry that owns it; carried ids are the remote's, and this version has no remote-id route for task control |
 | `agentTeams` | forward | `POST /sessions/:id/team` appends `team/mode` on the owning host |

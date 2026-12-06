@@ -11,16 +11,15 @@
  * other adapter in `remote/` is: read the live service through `ctx.get`, capture
  * the property descriptor, assign a replacement, and restore it on unload.
  *
- * - **Forward** — hand the operation to the host that owns the Session. The
- *   replacement may be asynchronous where the original was not, which is fine for
- *   the wire path (DSH's gateway awaits every Remote result) and deliberate for the
- *   in-process one: a truthful answer requires a round trip. The consequence is
- *   recorded rather than hidden: a caller *inside* this process that expects a
- *   synchronous `GoalView` from a patched method now receives a Promise. The two
- *   known callers are the `/goal` command (which a mirrored Session runs on the
- *   remote through the command bridge, so it does not reach this method unless that
- *   host mounts goals without a command catalog) and the goal-round driver (which
- *   ignores the return value).
+ * - **Forward** — hand the operation to the host that owns the Session. A truthful
+ *   answer requires a round trip, so the answer is a promise — but only on a path
+ *   that can await it: DSH's gateway does `await Reflect.apply` on every Remote
+ *   result, and the wire is the only caller that gets the forwarded promise. The
+ *   in-process path stays on the stock method and the stock shape. That split is
+ *   load-bearing, not stylistic: `dsh-tool-goal` reads the returned `GoalView`
+ *   synchronously and relies on `GoalError` being thrown synchronously, so an
+ *   `async` wrapper turns a reportable stale reference into a rejection nobody
+ *   holds — which DSH's fail-loud bootstrap answers with `process.exit(1)`.
  * - **Refuse** — throw `LocalError('mirror/unsupported')` with a `ui` key, or, for
  *   a live-value stream, return an iterator that ends without a frame.
  * - **Leave alone** — no adapter is installed at all. Pin/unpin is a sidebar
@@ -37,6 +36,7 @@ import { replaceMethods } from './install.ts'
 import { mirrorRefusal, remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './namespace-policy.ts'
 import {
   checkPatchContract,
+  checkReplacementShape,
   REQUIRED_AGENT_TEAM_METHODS,
   REQUIRED_GOAL_METHODS,
   REQUIRED_JOB_CONTROLLER_METHODS,
@@ -204,31 +204,82 @@ export function installMirroredGoals(ctx: Context, mirrors: ForwardingPort): () 
   }
 
   /**
-   * Forward one mutation, or run the stock implementation.
+   * Forward one mutation for a Session this registry already called a mirror.
    *
-   * `undefined` from the mirror means "not a mirror", which is the only case that
-   * delegates. A disconnected host, a remote refusal and an agent too old to serve
-   * the route all throw, so nothing is written here on the way out.
+   * There is deliberately no "not a mirror" fallback: `isMirrored` answered yes a
+   * moment ago, so an `undefined` answer means the record disappeared in between
+   * and the write has no owner. Delegating would hand it to this machine's service
+   * — the local banner that never leaves, which this adapter exists to remove.
    */
-  const forward = async (
-    agent: unknown,
+  const forwardMirror = async (
+    sessionId: string,
     request: Parameters<ForwardingPort['forwardGoal']>[1],
-    delegated: () => unknown,
   ): Promise<unknown> => {
-    const sessionId = sessionIdOf(agent)
-    if (sessionId === undefined) return delegated()
     const result = await mirrors.forwardGoal(sessionId, request)
-    if (result === undefined) return delegated()
+    if (result === undefined) {
+      // Not a refusal to report to a user: `isMirrored` answered yes a moment ago,
+      // so this is a record that disappeared mid-call. `internal` rather than
+      // `mirror/unsupported`, because the mirror does support the operation — it
+      // simply stopped existing, and the caller can retry against whatever state it
+      // now has.
+      throw new LocalError(
+        'internal',
+        `Session ${sessionId} stopped being mirrored during goal ${request.op}; nothing was written`,
+        { details: { sessionId, op: request.op } },
+      )
+    }
     return result.op === 'clear' ? result.cleared : result.view
   }
 
-  return replaceMethods(goals as unknown as object, {
-    create: async (agent: unknown, request: { readonly objective: string; readonly maxGoalRounds?: number }) =>
-      await forward(agent, {
+  /**
+   * Make one forwarded write safe to ignore, without hiding it.
+   *
+   * Every stock goal caller reads the value synchronously — the tools wrap it in
+   * `Promise.resolve(goalValue(goal))`, `/goal` renders it, the round driver drops
+   * it — so a rejection on a promise they never hold has no handler at all, and
+   * DSH's fail-loud bootstrap answers an unhandled rejection with
+   * `process.exit(1)` for the whole Host. Attaching the handler here marks the
+   * promise handled and returns the original one, so the Gateway (which awaits
+   * every Remote result) still observes the rejection and reports it to the client
+   * instead of the write reporting a success it never had.
+   */
+  const settle = (pending: Promise<unknown>, op: string, sessionId: string): Promise<unknown> => {
+    void pending.catch((error: unknown) => {
+      ctx.logger.warn(
+        'dsh-waypoint: goal %s failed on mirrored Session %s: %s',
+        op,
+        sessionId,
+        String(error),
+      )
+    })
+    return pending
+  }
+
+  /** The Session this Agent names, when this Host mirrors it. */
+  const mirroredSessionOf = (agent: unknown): string | undefined => {
+    const sessionId = sessionIdOf(agent)
+    return sessionId !== undefined && mirrors.isMirrored(sessionId) ? sessionId : undefined
+  }
+
+  /**
+   * The replacements, in the shape DSH declares.
+   *
+   * Not one of these may be an `async` function: the stock methods are
+   * synchronous, and the callers depend on that. A plain function that returns a
+   * promise only on the mirrored branch keeps both contracts — a local caller gets
+   * a `GoalView` or a synchronous `GoalError`, and the mirrored branch keeps its
+   * round trip.
+   */
+  const replacements: Readonly<Record<string, unknown>> = {
+    create: (agent: unknown, request: { readonly objective: string; readonly maxGoalRounds?: number }) => {
+      const sessionId = mirroredSessionOf(agent)
+      if (sessionId === undefined) return original.create(agent, request)
+      return settle(forwardMirror(sessionId, {
         op: 'create',
         objective: request.objective,
         ...request.maxGoalRounds === undefined ? {} : { maxGoalRounds: request.maxGoalRounds },
-      }, () => original.create(agent, request)),
+      }), 'create', sessionId)
+    },
     /**
      * The wire endpoint `goals/create`.
      *
@@ -236,37 +287,56 @@ export function installMirroredGoals(ctx: Context, mirrors: ForwardingPort): () 
      * without changing the caller's contract; the forwarded view carries the same
      * identity.
      */
-    remoteExportCreate: async (agent: unknown, request: { readonly objective: string; readonly maxGoalRounds?: number }) => {
-      const sessionId = sessionIdOf(agent)
-      const result = sessionId === undefined
-        ? undefined
-        : await mirrors.forwardGoal(sessionId, {
-          op: 'create',
-          objective: request.objective,
-          ...request.maxGoalRounds === undefined ? {} : { maxGoalRounds: request.maxGoalRounds },
-        })
-      if (result === undefined) return original.remoteExportCreate(agent, request)
-      const view = result.view as { readonly id?: unknown; readonly revision?: unknown } | undefined
-      return { ref: { id: view?.id, revision: view?.revision } }
+    remoteExportCreate: (agent: unknown, request: { readonly objective: string; readonly maxGoalRounds?: number }) => {
+      const sessionId = mirroredSessionOf(agent)
+      if (sessionId === undefined) return original.remoteExportCreate(agent, request)
+      return settle(forwardMirror(sessionId, {
+        op: 'create',
+        objective: request.objective,
+        ...request.maxGoalRounds === undefined ? {} : { maxGoalRounds: request.maxGoalRounds },
+      }).then((view) => {
+        const identity = view as { readonly id?: unknown; readonly revision?: unknown } | undefined
+        return { ref: { id: identity?.id, revision: identity?.revision } }
+      }), 'create', sessionId)
     },
-    edit: async (
+    edit: (
       agent: unknown,
       ref: GoalRefLike,
       request: { readonly objective?: string; readonly maxGoalRounds?: number },
-    ) => await forward(agent, {
-      op: 'edit',
-      ref,
-      ...request.objective === undefined ? {} : { objective: request.objective },
-      ...request.maxGoalRounds === undefined ? {} : { maxGoalRounds: request.maxGoalRounds },
-    }, () => original.edit(agent, ref, request)),
-    pause: async (agent: unknown, ref: GoalRefLike) =>
-      await forward(agent, { op: 'pause', ref }, () => original.pause(agent, ref)),
-    resume: async (agent: unknown, ref: GoalRefLike) =>
-      await forward(agent, { op: 'resume', ref }, () => original.resume(agent, ref)),
-    complete: async (agent: unknown, ref: GoalRefLike) =>
-      await forward(agent, { op: 'complete', ref }, () => original.complete(agent, ref)),
-    clear: async (agent: unknown, ref: GoalRefLike) =>
-      await forward(agent, { op: 'clear', ref }, () => original.clear(agent, ref)),
+    ) => {
+      const sessionId = mirroredSessionOf(agent)
+      if (sessionId === undefined) return original.edit(agent, ref, request)
+      return settle(forwardMirror(sessionId, {
+        op: 'edit',
+        ref,
+        ...request.objective === undefined ? {} : { objective: request.objective },
+        ...request.maxGoalRounds === undefined ? {} : { maxGoalRounds: request.maxGoalRounds },
+      }), 'edit', sessionId)
+    },
+    pause: (agent: unknown, ref: GoalRefLike) => {
+      const sessionId = mirroredSessionOf(agent)
+      return sessionId === undefined
+        ? original.pause(agent, ref)
+        : settle(forwardMirror(sessionId, { op: 'pause', ref }), 'pause', sessionId)
+    },
+    resume: (agent: unknown, ref: GoalRefLike) => {
+      const sessionId = mirroredSessionOf(agent)
+      return sessionId === undefined
+        ? original.resume(agent, ref)
+        : settle(forwardMirror(sessionId, { op: 'resume', ref }), 'resume', sessionId)
+    },
+    complete: (agent: unknown, ref: GoalRefLike) => {
+      const sessionId = mirroredSessionOf(agent)
+      return sessionId === undefined
+        ? original.complete(agent, ref)
+        : settle(forwardMirror(sessionId, { op: 'complete', ref }), 'complete', sessionId)
+    },
+    clear: (agent: unknown, ref: GoalRefLike) => {
+      const sessionId = mirroredSessionOf(agent)
+      return sessionId === undefined
+        ? original.clear(agent, ref)
+        : settle(forwardMirror(sessionId, { op: 'clear', ref }), 'clear', sessionId)
+    },
     /**
      * The blocker path.
      *
@@ -275,13 +345,28 @@ export function installMirroredGoals(ctx: Context, mirrors: ForwardingPort): () 
      * when the round budget runs out. Leaving it local would keep one silent write
      * alive while the others were fixed.
      */
-    block: async (agent: unknown, ref: GoalRefLike, reason: unknown) =>
-      await forward(agent, {
-        op: 'block',
-        ref,
-        reason: reason as { code: string; message: string },
-      }, () => original.block(agent, ref, reason)),
-  })
+    block: (agent: unknown, ref: GoalRefLike, reason: unknown) => {
+      const sessionId = mirroredSessionOf(agent)
+      return sessionId === undefined
+        ? original.block(agent, ref, reason)
+        : settle(forwardMirror(sessionId, {
+          op: 'block',
+          ref,
+          reason: reason as { code: string; message: string },
+        }), 'block', sessionId)
+    },
+  }
+
+  const shapes = checkReplacementShape(goals as unknown as object, replacements)
+  if (shapes.length > 0) {
+    ctx.logger.warn(
+      'dsh-waypoint: goal forwarding is inactive (a replaced method changed shape: %s); a mirrored Session writes goals locally',
+      shapes.map(item => `${item.method} (stock ${item.stock}, replacement ${item.replacement})`).join(', '),
+    )
+    return () => {}
+  }
+
+  return replaceMethods(goals as unknown as object, replacements)
 }
 
 /**

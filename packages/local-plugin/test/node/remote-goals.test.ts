@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { LocalError } from '../../src/errors.ts'
-import { mirroredNamespaceFixture, REMOTE_GOAL } from '../support/mirrored-namespace-fixture.ts'
+import { mirroredNamespaceFixture, LOCAL_GOAL, REMOTE_GOAL } from '../support/mirrored-namespace-fixture.ts'
 
 /**
  * `/goal` on a mirrored Session.
@@ -112,7 +112,7 @@ describe('mirrored Session goals', () => {
     f.setForwardingEnabled(false)
     try {
       await assert.rejects(
-        () => f.services.goals.create({ id: f.localSessionId }, { objective: 'do X' }),
+        async () => await f.services.goals.create({ id: f.localSessionId }, { objective: 'do X' }),
         (error: unknown): true => {
           assert.equal((error as { code?: string }).code, 'mirror/unsupported')
           assert.match((error as Error).message, /predates this route/)
@@ -258,6 +258,109 @@ describe('mirrored Session Team mode', () => {
         },
       )
       assert.deepEqual(f.services.teams.calls, [], 'the remote state must not be contradicted silently')
+    } finally {
+      await f.teardown()
+    }
+  })
+})
+
+/**
+ * The call shape of a goal method, which is the part that crashed the Host.
+ *
+ * `@deepseek-ai/dsh-goal` declares every one of these as a synchronous function,
+ * and its callers depend on that: `dsh-tool-goal` reads the `GoalView` out of the
+ * return value and learns about a stale reference by catching the throw. An
+ * `async` replacement turns that throw into a rejection nobody holds, and DSH's
+ * fail-loud bootstrap answers an unhandled rejection with `process.exit(1)`: the
+ * Host exits and the desktop writes a crash log. Both December 2026 crashes came
+ * through exactly that path, so the shape is pinned here rather than left to a
+ * comment in the adapter.
+ */
+describe('goal forwarding keeps the stock call shape', () => {
+  /**
+   * Run one call and report the process-level rejections it left behind.
+   *
+   * One macrotask is enough: Node reports an unhandled rejection at the end of the
+   * turn that produced it, so a single timer turn observes one.
+   */
+  async function unhandledWhile(run: () => void): Promise<readonly unknown[]> {
+    const seen: unknown[] = []
+    const onUnhandled = (reason: unknown): void => { seen.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      run()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+    return seen
+  }
+
+  it('answers a Session this Host owns synchronously, with the view', async () => {
+    const f = await mirroredNamespaceFixture()
+    try {
+      const answer = f.services.goals.complete({ id: 'session-native' }, REF)
+      assert.equal(
+        (answer as { then?: unknown }).then,
+        undefined,
+        'a local caller must never receive a promise: dsh-tool-goal reads the view now',
+      )
+      assert.deepEqual(answer, LOCAL_GOAL)
+      assert.deepEqual(f.services.goals.calls.map(call => call.op), ['complete'])
+      assert.deepEqual(f.calls.goals, [], 'the host is not asked about a Session that lives here')
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('rethrows a stale reference synchronously, leaving no rejection behind', async () => {
+    const f = await mirroredNamespaceFixture()
+    f.setLocalGoalFailure(new Error('stale goal ref "goal-1" revision 3; current is "goal-2" revision 1'))
+    try {
+      let thrown: unknown
+      const rejected = await unhandledWhile(() => {
+        try {
+          f.services.goals.complete({ id: 'session-native' }, REF)
+        } catch (error) {
+          thrown = error
+        }
+      })
+      assert.ok(thrown instanceof Error, 'the throw is the contract, and it must not become a rejection')
+      assert.match(thrown.message, /stale goal ref/)
+      assert.deepEqual(rejected, [])
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('handles a forwarded failure where it is created, so ignoring the promise cannot crash the Host', async () => {
+    const f = await mirroredNamespaceFixture()
+    f.setGoalFailure(new Error('GOAL_STALE_REVISION: refused by the owning host'))
+    try {
+      const rejected = await unhandledWhile(() => {
+        // The stock callers never await: `/goal` renders the return value and the
+        // round driver drops it entirely, so nothing would be watching this one.
+        void f.services.goals.complete({ id: f.localSessionId }, REF)
+      })
+      assert.deepEqual(
+        rejected.map(reason => String(reason)),
+        [],
+        'an unhandled rejection here is the Host exiting with status 1',
+      )
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('still rejects for the wire, which awaits every Remote result', async () => {
+    const f = await mirroredNamespaceFixture()
+    f.setGoalFailure(new Error('GOAL_STALE_REVISION: refused by the owning host'))
+    try {
+      await assert.rejects(
+        async () => await f.services.goals.complete({ id: f.localSessionId }, REF),
+        /refused by the owning host/,
+        'the Gateway awaits the replacement, so a refusal must still reach the client',
+      )
     } finally {
       await f.teardown()
     }

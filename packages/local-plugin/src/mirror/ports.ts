@@ -185,6 +185,8 @@ export interface ForwardingPort {
   stopForwardedSubagent(start: ForwardedSubagentStart): Promise<void>
   /** Record one approval policy on the host that runs a mirrored Session. */
   forwardApprovalPolicy(localSessionId: string, policy: 'ask' | 'never'): Promise<boolean>
+  /** Whether this Host mirrors the Session, answered synchronously. */
+  isMirrored(localSessionId: string): boolean
   /** Perform one goal operation on the host that owns the Session. */
   forwardGoal(localSessionId: string, request: RemoteGoalRequest): Promise<RemoteGoalResult | undefined>
   /** Save one Team mode selection on the host that owns the Session. */

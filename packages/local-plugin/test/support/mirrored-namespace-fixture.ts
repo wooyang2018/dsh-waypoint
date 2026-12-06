@@ -37,7 +37,7 @@ interface GoalCall {
 /** The goal service double. */
 export interface FakeGoalService {
   calls: GoalCall[]
-  create(agent: unknown, request: { objective: string; maxGoalRounds?: number }): Promise<unknown>
+  create(agent: unknown, request: { objective: string; maxGoalRounds?: number }): unknown
   remoteExportCreate(agent: unknown, request: { objective: string; maxGoalRounds?: number }): unknown
   get(agent: unknown): unknown
   edit(agent: unknown, ref: unknown, request: { objective?: string; maxGoalRounds?: number }): unknown
@@ -93,6 +93,14 @@ export interface MirroredNamespaceFixture {
   setJobOutput(frames: readonly RemoteJobFollowFrame[]): void
   /** Make the next forwarded goal operation reject, as a remote validation would. */
   setGoalFailure(error: Error | undefined): void
+  /**
+   * Make the next local goal mutation throw, as a stale reference does.
+   *
+   * The stock methods are synchronous and `dsh-tool-goal` depends on that: it
+   * learns about `GOAL_STALE_REVISION` by catching the throw. This is the hook a
+   * test uses to prove the adapter did not turn it into a rejection.
+   */
+  setLocalGoalFailure(error: Error | undefined): void
   /** Whether the fake host advertises the forwarding capabilities. */
   setForwardingEnabled(enabled: boolean): void
   /**
@@ -209,20 +217,27 @@ export async function mirroredNamespaceFixture(
   const childSessionId: string = childRecord.localSessionId
 
   const goalCalls: GoalCall[] = []
+  // The fake's stock methods are synchronous on purpose: `@deepseek-ai/dsh-goal`
+  // declares all of them that way (including the `remoteExportCreate` wire twin),
+  // and the adapter's whole contract rests on that shape being preserved.
+  const checkLocalGoal = (): void => {
+    if (localGoalFailure !== undefined) throw localGoalFailure
+  }
   const goals: FakeGoalService = {
     calls: goalCalls,
-    create: async (_agent, request) => { goalCalls.push({ op: 'create', request: { op: 'create', ...request } }); return LOCAL_GOAL },
+    create: (_agent, request) => { checkLocalGoal(); goalCalls.push({ op: 'create', request: { op: 'create', ...request } }); return LOCAL_GOAL },
     remoteExportCreate: (_agent, request) => {
+      checkLocalGoal()
       goalCalls.push({ op: 'remoteExportCreate', request: { op: 'create', ...request } })
       return { ref: { id: LOCAL_GOAL.id, revision: LOCAL_GOAL.revision } }
     },
     get: () => LOCAL_GOAL,
-    edit: (_agent, _ref, request) => { goalCalls.push({ op: 'edit', request: { op: 'edit', ...request } }); return LOCAL_GOAL },
-    pause: () => { goalCalls.push({ op: 'pause', request: { op: 'pause' } }); return LOCAL_GOAL },
-    resume: () => { goalCalls.push({ op: 'resume', request: { op: 'resume' } }); return LOCAL_GOAL },
-    complete: () => { goalCalls.push({ op: 'complete', request: { op: 'complete' } }); return LOCAL_GOAL },
-    clear: () => { goalCalls.push({ op: 'clear', request: { op: 'clear' } }); return { id: LOCAL_GOAL.id, revision: 2 } },
-    block: () => { goalCalls.push({ op: 'block', request: { op: 'block' } }); return LOCAL_GOAL },
+    edit: (_agent, _ref, request) => { checkLocalGoal(); goalCalls.push({ op: 'edit', request: { op: 'edit', ...request } }); return LOCAL_GOAL },
+    pause: () => { checkLocalGoal(); goalCalls.push({ op: 'pause', request: { op: 'pause' } }); return LOCAL_GOAL },
+    resume: () => { checkLocalGoal(); goalCalls.push({ op: 'resume', request: { op: 'resume' } }); return LOCAL_GOAL },
+    complete: () => { checkLocalGoal(); goalCalls.push({ op: 'complete', request: { op: 'complete' } }); return LOCAL_GOAL },
+    clear: () => { checkLocalGoal(); goalCalls.push({ op: 'clear', request: { op: 'clear' } }); return { id: LOCAL_GOAL.id, revision: 2 } },
+    block: () => { checkLocalGoal(); goalCalls.push({ op: 'block', request: { op: 'block' } }); return LOCAL_GOAL },
   }
 
   const teamCalls: Array<{ enabled: boolean }> = []
@@ -334,6 +349,7 @@ export async function mirroredNamespaceFixture(
 
   const calls: HostCalls = { goals: [], team: [], jobs: [], jobOutput: [], forks: [] }
   let goalFailure: Error | undefined
+  let localGoalFailure: Error | undefined
   let forkChildUnlisted = false
   let forkFailure: { code: string; message: string } | undefined
   let forkSeq = 0
@@ -459,6 +475,7 @@ export async function mirroredNamespaceFixture(
     setJobRoster(frames) { roster = frames },
     setJobOutput(frames) { output = frames },
     setGoalFailure(error) { goalFailure = error },
+    setLocalGoalFailure(error) { localGoalFailure = error },
     setForkChildUnlisted(unlisted) { forkChildUnlisted = unlisted },
     setForkFailure(failure) { forkFailure = failure },
     setHostPhase(phase) { f.setHostPhase(phase) },
