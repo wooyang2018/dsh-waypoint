@@ -51,6 +51,20 @@
     credentialProxyRemotePort: 47821
     modelCredentialRef: DEEPSEEK_API_KEY
 
+    # Proxy mode also publishes this machine's provider list on the remote, so a
+    # mirrored Session can pick any model this machine can run. Set false to
+    # leave the remote's own catalog alone; mirrorProviderIds narrows the set.
+    mirrorLocalProviders: true
+    mirrorProviderIds: []
+
     mirrorSessions: true
+    # Master switch for click-to-forward of dev-server ports.
+    portForwarding: true
     mirrorPollMs: 1500
     mirrorMaxEvents: 2000
+
+    # Answer a mirrored Session's `/` menu and command execution from its host.
+    # Set false to leave the menu to this machine's own composition; the
+    # timeout bounds one forwarded command, which may run for minutes.
+    mirrorRemoteCatalog: true
+    mirrorCommandTimeoutMs: 120000
