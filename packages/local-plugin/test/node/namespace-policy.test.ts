@@ -18,6 +18,7 @@ import {
   uncoveredEndpoints,
 } from '../../src/remote/namespace-policy.ts'
 import { reportUnclassifiedNamespaces } from '../../src/remote/namespaces.ts'
+import { REQUIRED_SUBAGENT_METHODS } from '../../src/remote/patch-contract.ts'
 import { LocalError } from '../../src/errors.ts'
 import { UI_TEXT_KEYS } from '../../src/messages.ts'
 
@@ -134,12 +135,17 @@ describe('mirrored namespace policy', () => {
     assert.equal(policyFor('session', 'prompt'), 'delegate')
   })
 
-  it('forwards a subagent start and keeps refusing child control', () => {
-    // A start creates the child where its parent runs; control acts on that
-    // child's live process, which this side can read but not own.
-    assert.equal(policyFor('subagents', 'startActivation'), 'forward')
+  it('keeps a service-level start out of the wire table', () => {
+    // Child control acts on that child's live process, which this side can read
+    // but not own — so both are refused through the Gateway. A *start* has no
+    // wire face at all: the caller holds the live parent Agent in this process,
+    // so it is intercepted on the service instance and recorded as a patch
+    // contract instead. A `forward` entry here would claim a route that the
+    // Host's Typert registry does not expose.
     assert.equal(policyFor('subagents', 'prompt'), 'refuse')
     assert.equal(policyFor('subagents', 'interruptByUser'), 'refuse')
+    assert.equal(policyFor('subagents', 'startActivation'), undefined)
+    assert.ok(REQUIRED_SUBAGENT_METHODS.includes('startActivation'))
   })
 
   it('leaves the namespaces another adapter already routes', () => {
