@@ -203,6 +203,28 @@ describe('the release section has to be the newest one', () => {
     assert.equal(changelogNewestProblem('1.3.0', released), null)
   })
 
+  it('ignores a heading that only appears inside a fenced example', () => {
+    // A preamble that shows the heading shape — the warning this CHANGELOG writes —
+    // was read as the first section, so the real top section was reported as a
+    // misplaced older one and a correctly ordered file was refused.
+    const text = [
+      '# Changelog',
+      '',
+      'The unreleased heading is renamed at release time:',
+      '',
+      '```md',
+      '## 1.2.1',
+      '- the previous release',
+      '```',
+      '',
+      '## 1.3.0',
+      '',
+      '- the release',
+      '',
+    ].join('\n')
+    assert.equal(changelogNewestProblem('1.3.0', text), null)
+  })
+
   it('names a still-Unreleased section above the release', () => {
     const stillUnreleased = [
       '# Changelog',

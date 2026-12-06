@@ -509,7 +509,8 @@ export function harness(clock?: MirrorClock) {
   } = {}
 
   const hosts = {
-    list: () => (catalogExtra.hosts === undefined ? [host] : [...catalogExtra.hosts]),    workspaces: async (hostId: string) => {
+    list: () => (catalogExtra.hosts === undefined ? [host] : [...catalogExtra.hosts]),
+    workspaces: async (hostId: string) => {
       const scoped = catalogExtra.perHost?.[hostId]
       if (scoped !== undefined) return [...scoped]
       return catalogExtra.workspaces === undefined ? [workspace] : [...catalogExtra.workspaces]

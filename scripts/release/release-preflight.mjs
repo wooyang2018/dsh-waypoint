@@ -25,7 +25,7 @@ import { join } from 'node:path'
 
 import { npmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
-import { changelogBounds } from './release-notes.mjs'
+import { changelogBounds, changelogHeadings } from './release-notes.mjs'
 
 /**
  * One check: a label, and a thunk that returns an error string or null.
@@ -118,11 +118,14 @@ check('the CHANGELOG section is not empty', () => {
 export function changelogNewestProblem(version, text) {
   const bounds = changelogBounds(version, text)
   if (bounds === undefined) return 'no section to inspect'
-  const lines = text.split(/\r?\n/u)
-  const first = lines.findIndex(line => line.startsWith('## '))
-  if (first === -1) return 'CHANGELOG.md has no "## " headings at all'
-  if (bounds.start === first) return null
-  return `"## ${version}" sits at line ${bounds.start + 1}, but "${lines[first]}" is the first section. The release section must be the newest one — an earlier version's text under this heading would be published as the release body`
+  // The headings the bounds above came from, not a second scan: a `## ` line inside
+  // a fenced example is not a section, and the fence-blind scan that found one first
+  // refused a correctly ordered file, naming text from an example as "the first
+  // section".
+  const [first] = changelogHeadings(text)
+  if (first === undefined) return 'no section to inspect' // the bounds proved one exists
+  if (bounds.start === first.index) return null
+  return `"## ${version}" sits at line ${bounds.start + 1}, but "${first.line}" is the first section. The release section must be the newest one — an earlier version's text under this heading would be published as the release body`
 }
 
 /**

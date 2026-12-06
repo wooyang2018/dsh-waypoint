@@ -23,6 +23,38 @@ const CHANGELOG = join(repoRoot, 'CHANGELOG.md')
 const FENCE = /^\s*(?:```|~~~)/u
 
 /**
+ * The `## ` headings that open sections, and the line each one sits on.
+ *
+ * One walk serves every question this file's neighbours ask about a CHANGELOG —
+ * where a version's section starts and stops (`changelogBounds`) and which
+ * section is the newest one (`changelogNewestProblem` in
+ * `release-preflight.mjs`). A line inside a fenced example that looks like a
+ * heading is not a section, and the example showing the dated-heading mistake is
+ * exactly the text this file is written to warn about, so a second, fence-blind
+ * scan is how an example became "the first section" and refused a correctly
+ * ordered file.
+ *
+ * @param {string} text - CHANGELOG contents.
+ * @returns {{ index: number, line: string }[]} Headings outside fenced blocks, in
+ *   file order.
+ */
+export function changelogHeadings(text) {
+  const lines = text.split(/\r?\n/u)
+  /** @type {{ index: number, line: string }[]} */
+  const headings = []
+  let fenced = false
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? ''
+    if (FENCE.test(line)) {
+      fenced = !fenced
+      continue
+    }
+    if (!fenced && line.startsWith('## ')) headings.push({ index, line })
+  }
+  return headings
+}
+
+/**
  * Where one version's section sits in the CHANGELOG, and what it says.
  *
  * The heading is matched as `^## <version>$` with an optional bracket pair around
@@ -39,26 +71,16 @@ export function changelogBounds(version, text = readFileSync(CHANGELOG, 'utf8'))
   const lines = text.split(/\r?\n/u)
   const escaped = version.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
   const heading = new RegExp(`^##\\s+\\[?${escaped}\\]?\\s*$`, 'u')
-  const start = lines.findIndex(line => heading.test(line))
-  if (start === -1) return undefined
-  let end = lines.length
+  const headings = changelogHeadings(text)
+  const found = headings.find(entry => heading.test(entry.line))
+  if (found === undefined) return undefined
   // A fenced example in the section can contain a line that looks like a heading —
   // the migration note in this CHANGELOG has one — and stopping there cut the
   // release body at that line: every entry after the example silently did not
   // reach the release page.
-  let fenced = false
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index] ?? ''
-    if (FENCE.test(line)) {
-      fenced = !fenced
-      continue
-    }
-    if (!fenced && line.startsWith('## ')) {
-      end = index
-      break
-    }
-  }
-  return { start, end, body: lines.slice(start + 1, end).join('\n').trim() }
+  const next = headings.find(entry => entry.index > found.index)
+  const end = next === undefined ? lines.length : next.index
+  return { start: found.index, end, body: lines.slice(found.index + 1, end).join('\n').trim() }
 }
 
 /**

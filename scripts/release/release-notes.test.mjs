@@ -77,6 +77,32 @@ describe('changelogBounds', () => {
     assert.equal(body.includes('older'), false)
   })
 
+  it('starts at the real heading, not at one inside a fenced example above it', () => {
+    // The same walk, asked at the other end. An example that shows the heading
+    // shape sat above the section, and the fence-blind start read the example as
+    // the section: the body it produced was example text plus everything after the
+    // closing fence, which is what a release would have published.
+    const text = [
+      '# Changelog',
+      '',
+      'Shown for reference:',
+      '',
+      '```md',
+      '## 1.3.0',
+      '- an example entry',
+      '```',
+      '',
+      '## 1.3.0',
+      '',
+      '- the release',
+      '',
+    ].join('\n')
+    const bounds = changelogBounds('1.3.0', text)
+    assert.ok(bounds !== undefined)
+    assert.equal(bounds.start, 9, 'the section starts at the real heading')
+    assert.equal(bounds.body, '- the release', 'the example is not part of the body')
+  })
+
   it('carries an unterminated fence to the end of the file, as a reader would', () => {
     // Nothing closes the block, so every later line is example text; a `## `
     // inside it is not a heading and must not end the section.

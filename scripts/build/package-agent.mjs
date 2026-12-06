@@ -90,5 +90,10 @@ if (packedManifest.version !== version) {
   throw new Error(`packed agent version ${packedManifest.version} does not match expected ${version}`)
 }
 const packedIndex = execFileSync('tar', ['-xOzf', packedPath, 'package/lib/index.js'], { encoding: 'utf8' })
-if (!packedIndex.includes(version)) throw new Error(`packed agent bundle does not contain ${version}`)
+// The last assertion before a tarball ships, matched the same way as the guard
+// above: `includes` also accepts `1.2.30` for a `1.2.3` pack and a `1.3.0-dev-…`
+// stamp for a release, so it could not fail for the version it asserts.
+if (!agentVersionDeclaration(version).test(packedIndex)) {
+  throw new Error(`packed agent bundle does not declare AGENT_VERSION ${version}`)
+}
 process.stdout.write(`packed remote agent ${version} into ${assetsDir}\n`)
