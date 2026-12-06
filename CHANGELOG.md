@@ -50,6 +50,58 @@
 
 ### Fixed
 
+- **A refused terminal attachment reports `terminal/unavailable` instead of a protocol error.** The
+  attach stream committed to `text/event-stream` before it asked the host for the terminal, so an id
+  the host did not hold — the ordinary case after a reconnect — arrived as a 200 carrying a single
+  `event: error` frame. No terminal frame guard accepts that frame, so the local side reported
+  `request/invalid`, "remote agent sent an unknown terminal frame", for a host that had answered
+  `terminal/unavailable`. The two mean different things: the first is a refusal a caller can act on
+  (the controller re-creates the terminal), the second accuses the protocol of a malformed frame and
+  sends whoever reads it to the wrong layer. The first frame is now pulled before the headers are
+  written, so a refusal is still the JSON envelope with its own code; a failure after the stream has
+  opened closes it, which is the only report the terminal frame contract has for that.
+
+- **A malformed model catalog is refused at the boundary instead of blanking the model list.**
+  `isModelCatalogResult` checked that `failures` was an array and never looked inside it, while the
+  Settings card renders each entry's `id`, `name` and `message` directly. A `null` element — an entry
+  this version did not expect from that host — therefore threw inside the render and took the whole
+  model section of the card with it: no list, no error, on a host that answered every other route
+  normally. The guard now requires those three strings, so such an envelope fails where the caller can
+  still fall back to the remote default.
+
+- **The manual installer uploads the agent package where the card does, and `plan` previews that
+  path.** `dsh-waypoint-install install` wrote the packed agent to a timestamped
+  `/tmp/dsh-waypoint-agent-<epochMs>.tgz` while the plugin's card wrote
+  `<remoteDshHome>/waypoint-agent/agent-package.tgz`. `dsh plugin --profile add` records whichever path
+  it was given in the remote profile's `pnpm-lock.yaml`, and pnpm resolves that record before it looks
+  at the package a later run has just uploaded — so one manual install made every later provision fail
+  with ENOENT on a file `/tmp` had already reclaimed, and the failure pointed at the plugin, which
+  uploads somewhere else entirely. Both flows now resolve the directory on the host through the same
+  function, and `plan` — which named the scratch file it would never use — previews the durable
+  location instead. Nothing in the repository accumulates temporary packages on a host any more, so
+  `docs/testing.md` no longer offers them as a way to spot an overwritten agent.
+
+- **A queued message the host does not accept stays queued.** The queue flush records the removal
+  before it sends, deliberately: a removal the log cannot persist after a successful send is a row a
+  later mount would deliver a second time. But the send was fire-and-forget, so when the host refused
+  it the row was already gone, no bubble had been appended, and nothing but a toast said the message
+  had failed — the text could be neither recovered nor retried. A failed send now puts the row back at
+  the front of the queue, which keeps the order the queue exists to express. Only a send the host never
+  took is restored: a failure that arrives after acceptance — the mirror detached, or the prompt
+  cancelled while the request was out — is a turn the remote already has, and re-queuing it would
+  deliver that turn twice.
+
+- **A branch taken from a message that arrived after the Session was re-opened cuts there.** The
+  remote→local table a re-attach restores carries the remote range it can vouch for, and that range's
+  upper end was fixed at the moment the mount replayed. Everything the mirror placed afterwards
+  therefore sat outside it, so "branch from here" on a message that had arrived since the re-open was
+  answered by the newest event inside the range: the child Session silently began one turn earlier than
+  the message the user pointed at. A remote `/compact` whose span covered those events was dropped the
+  same way, leaving the compacted messages standing beside the summary that replaced them. The range
+  now grows with every event the mount consumes, one contiguous step at a time; an event that does not
+  continue it — the remote log skipped ahead — still does not extend it, so a cut the table cannot
+  prove is refused with a reason instead of being approximated at the nearest event it knows.
+
 - **A Host that renamed a method this plugin replaces is named in the log instead of going quiet.**
   Five of the lists that record what the plugin substitutes were read only by the code doing the
   patching, and four of those installed their replacement without reporting anything, so a DSH
