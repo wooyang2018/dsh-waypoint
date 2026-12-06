@@ -16,7 +16,6 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 
 import {
   forwardNeedsWindow,
-  openForwardedPort,
   sidebarCanOpen,
   type ForwardCarrier,
 } from '../../src/client/open-browser.ts'
@@ -190,7 +189,6 @@ function harness(options: {
         },
       }
     },
-    openForwardedUrl: (url: string) => { calls.push(`open:${url}`) },
   }
 
   const ctx: Record<string, unknown> = {
@@ -304,7 +302,11 @@ describe('a Session promoted to a mirror', () => {
     // cache that kept its first `null` would pin it as local for ever.
     const h = harness({ hostId: null })
     await h.settle()
-    assert.equal(h.calls.some(call => call.startsWith('open:')), false)
+    assert.equal(
+      h.calls.some(call => call.startsWith('window.open:') || call.startsWith('sidebar:')),
+      false,
+      'nothing is opened before the promotion',
+    )
     h.setHostId('host-1')
     await h.tick()
     await h.settle()
@@ -350,7 +352,10 @@ describe('a loopback click in a mirrored Session', () => {
       'publish:host-1:5173',
       'window.replace:http://127.0.0.1:5173/',
     ])
-    assert.ok(!h.calls.some(call => call.startsWith('open:')), 'no sidebar tab for a new-tab click')
+    assert.ok(
+      !h.calls.some(call => call.startsWith('sidebar:')),
+      'no sidebar tab for a new-tab click',
+    )
   })
 
   it('gives the modifier its own tab even when the sidebar could take the address', async () => {
@@ -541,7 +546,9 @@ describe('failures', () => {
       'publish:host-1:5173',
       'window.close',
     ])
-    assert.ok(!h.calls.some(call => call.startsWith('open:') || call.startsWith('window.replace:')))
+    assert.ok(
+      !h.calls.some(call => call.startsWith('sidebar:') || call.startsWith('window.replace:')),
+    )
   })
 
   it('closes the claimed window for a row that came back in error', async () => {
@@ -554,7 +561,9 @@ describe('failures', () => {
       'publish:host-1:5173',
       'window.close',
     ])
-    assert.ok(!h.calls.some(call => call.startsWith('open:') || call.startsWith('window.replace:')))
+    assert.ok(
+      !h.calls.some(call => call.startsWith('sidebar:') || call.startsWith('window.replace:')),
+    )
   })
 
   it('replays the native navigation when the mirror lookup fails', async () => {
@@ -582,8 +591,17 @@ describe('the carrier decisions', () => {
     const carrier = (sidebar: unknown, tabs: unknown, newTab = false): ForwardCarrier =>
       ({ sidebar, tabs, newTab })
 
+    // A face counts as a sidebar only when `openTab` is callable; the claim
+    // decision is wrong in both directions if this is loosened.
+    assert.equal(sidebarCanOpen(undefined), false)
+    assert.equal(sidebarCanOpen({}), false)
+    assert.equal(sidebarCanOpen({ openTab: 'not callable' }), false)
+    assert.equal(sidebarCanOpen(face), true)
+
     assert.equal(forwardNeedsWindow(carrier(undefined, undefined), false), true,
       'no sidebar at all: the click owns the tab')
+    assert.equal(forwardNeedsWindow(carrier({ openTab: 'not callable' }, registry), false), true,
+      'a face without a callable openTab is no sidebar')
     assert.equal(forwardNeedsWindow(carrier(face, undefined), false), true,
       'an unreadable registry has proved nothing yet')
     assert.equal(forwardNeedsWindow(carrier(face, undefined), true), false,
@@ -594,37 +612,5 @@ describe('the carrier decisions', () => {
       'a Web profile has the column but no browser type')
     assert.equal(forwardNeedsWindow(carrier(face, registry, true), true), true,
       'a tab of the click\'s own is always claimed')
-  })
-
-  it('agrees with the fallback carrier about what a sidebar is', () => {
-    // `link-forwarding.ts` claims a window only when `sidebarCanOpen` says the
-    // face is missing, and `openForwardedPort` asks the same question. Asking a
-    // second, separately written one would let the two paths disagree, leaving
-    // either a refused `window.open` or a stray blank tab.
-    assert.equal(sidebarCanOpen(undefined), false)
-    assert.equal(sidebarCanOpen({}), false)
-    assert.equal(sidebarCanOpen({ openTab: 'not callable' }), false)
-
-    const opened: string[] = []
-    const sidebar = {
-      openTab: (kind: string, options?: { readonly params?: Record<string, unknown> }) => {
-        opened.push(`${kind}:${String(options?.params?.url)}`)
-      },
-    }
-    assert.equal(sidebarCanOpen(sidebar), true)
-    assert.equal(
-      openForwardedPort('http://127.0.0.1:5173/x', sidebar, url => {
-        opened.push(`external:${url}`)
-      }),
-      'sidebar',
-    )
-    assert.deepEqual(opened, ['browser:http://127.0.0.1:5173/x'])
-
-    const external: string[] = []
-    assert.equal(
-      openForwardedPort('http://127.0.0.1:5173/x', undefined, url => { external.push(url) }),
-      'external',
-    )
-    assert.deepEqual(external, ['http://127.0.0.1:5173/x'])
   })
 })
