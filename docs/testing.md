@@ -110,10 +110,10 @@ entry and the `tsx` dependency together once DSH ships a built `./projection`.
 
 ### What this machine cannot prove
 
-A Windows development machine runs the suite with thirteen cases skipped — six in `installer` and
-seven in `remote-agent`. That is a coverage gap of the host, not a failure: the `verify` job
-runs the same files on ubuntu ([What CI runs](#what-ci-runs)), so everything below is proven
-there and on any POSIX host, and a green local `pnpm test` says nothing about it.
+A Windows development machine runs the suite with fourteen cases skipped — six in `installer`, seven
+in `remote-agent` and one in `local-plugin`. That is a coverage gap of the host, not a failure: the
+`verify` job runs the same files on ubuntu ([What CI runs](#what-ci-runs)), so everything below is
+proven there and on any POSIX host, and a green local `pnpm test` says nothing about it.
 
 | Group | Case | Skip reason |
 |---|---|---|
@@ -130,12 +130,14 @@ there and on any POSIX host, and a green local `pnpm test` says nothing about it
 | `remote-agent` | `serves terminal create, attach, input, list, and close` | `requires a POSIX pty` |
 | `remote-agent` | `does not follow a symlink out of the workspace` | `this host cannot create symlinks without elevation` |
 | `remote-agent` | `runs a login shell through the native binding` | `requires a POSIX pty` |
+| `local-plugin` | `writes the file owner-read-write only` | `POSIX mode bits are not modelled on Windows` |
 
 The installer rows run the bootstrap's shell text through a real `sh`; the remote-agent rows need a
 POSIX pty, the mode bits a Windows filesystem does not enforce, a unix socket path, or the right to
-create a symlink.
+create a symlink. The `local-plugin` row asserts the `0600` mode of the sidecar file the replay
+window keeps, which only a filesystem that records mode bits can answer.
 
-`pnpm test` prints each of these as a `﹣` line with the reason after a `#`, so thirteen such lines
+`pnpm test` prints each of these as a `﹣` line with the reason after a `#`, so fourteen such lines
 are the expected shape of a run here — the count is the check, not their absence.
 
 ### What CI runs
