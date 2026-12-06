@@ -12,6 +12,14 @@ import {
 } from '../../src/client/model-catalog-merge.ts'
 import type { ModelCatalogResult } from '@dsh-waypoint/protocol'
 
+/**
+ * Bound on one pending wait, in milliseconds.
+ *
+ * Only a case that can never settle reaches it; the pump itself returns as soon as
+ * the state it names is visible.
+ */
+const SETTLE_TIMEOUT_MS = 2_000
+
 /** A catalog shaped like the one native1 reports. */
 function catalog(): ModelCatalogResult {
   return {
@@ -247,6 +255,51 @@ describe('installed merge commit path', () => {
     return { ctx, api, store, committed, sent, resolver }
   }
 
+  /**
+   * Wait for the merge to publish what the case needs, one event-loop turn at a
+   * time.
+   *
+   * `merge()` awaits `sessionMirror` and then `modelCatalog` before it writes, so
+   * the state the cases assert on appears some turns later — how many depends on
+   * the doubles and on the machine. The `setTimeout(…, 50)` this replaces was a
+   * guess at that: a loaded machine ran the assertion first, and every run paid
+   * ~50ms per case whether the work had finished or not. Checking the observable
+   * state each turn stops as soon as it holds and fails by name when it never
+   * does, so neither a fast machine nor a slow one changes the outcome.
+   *
+   * The deadline is a bound on a case that will never settle, not a guess at how
+   * long the merge takes: the pump returns the moment `done` holds, so a fast run
+   * costs one turn and a slow one still finishes.
+   *
+   * @param done - state to wait for; the pump stops as soon as it holds.
+   * @param reason - what the case waited for, named when it never arrives.
+   */
+  async function settle(done: () => boolean, reason: string): Promise<void> {
+    const deadline = Date.now() + SETTLE_TIMEOUT_MS
+    while (Date.now() < deadline) {
+      if (done()) return
+      await new Promise(resolve => { setImmediate(resolve) })
+    }
+    assert.fail(`the merge never settled: ${reason}`)
+  }
+
+  /**
+   * Let already-scheduled work finish.
+   *
+   * For the case that asserts a *stale* answer is not published: there is no state
+   * to wait for, only work to let run, and a stale merge that reached the store
+   * would have done so within these turns.
+   * @param turns - event-loop turns to give that work.
+   */
+  async function drain(turns = 20): Promise<void> {
+    for (let turn = 0; turn < turns; turn += 1) await new Promise(resolve => { setImmediate(resolve) })
+  }
+
+  /** Whether the directory currently offers a remote provider group. */
+  function offersRemote(h: ReturnType<typeof harness>): boolean {
+    return h.store.getSnapshot().groups.some(group => isRemoteProvider(group.id))
+  }
+
   it('forwards a remote pick to the mirror bridge and records it locally', async () => {
     const h = harness()
     installModelCatalogMerge(h.ctx as never, h.api as never)
@@ -256,7 +309,7 @@ describe('installed merge commit path', () => {
     const wrapped = h.resolver.directoryFor() as unknown as {
       select: (selection: { provider: string; model: string }) => Promise<{ ok: boolean }>
     }
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => offersRemote(h), 'the remote group is published')
 
     const groups = h.store.getSnapshot().groups
     assert.ok(groups.some(group => group.id === 'remote:deepseek-official'),
@@ -286,18 +339,16 @@ describe('installed merge commit path', () => {
     const wrapped = h.resolver.directoryFor() as unknown as {
       select: (selection: { provider: string; model: string }) => Promise<{ ok: boolean }>
     }
-    await new Promise(resolve => { setTimeout(resolve, 50) })
-    const hasRemote = (): boolean =>
-      h.store.getSnapshot().groups.some(group => group.id.startsWith('remote:'))
-    assert.equal(hasRemote(), true, 'step 1: the remote group is offered')
+    await settle(() => offersRemote(h), 'the remote group is published')
+    assert.equal(offersRemote(h), true, 'step 1: the remote group is offered')
 
     await wrapped.select({ provider: 'remote:deepseek-official', model: 'deepseek-v4-pro' })
-    assert.equal(hasRemote(), true, 'step 1: picking a remote model keeps the group')
+    assert.equal(offersRemote(h), true, 'step 1: picking a remote model keeps the group')
 
     await wrapped.select({ provider: 'deepseek-official', model: 'deepseek-flash' })
     // The subscription re-runs the merge asynchronously.
-    await new Promise(resolve => { setTimeout(resolve, 50) })
-    assert.equal(hasRemote(), true,
+    await settle(() => offersRemote(h), 'the merge re-applies the remote group after a local pick')
+    assert.equal(offersRemote(h), true,
       'step 2: after a local pick the remote group must still be offered')
   })
 
@@ -318,16 +369,16 @@ describe('installed merge commit path', () => {
 
     // Two refreshes start before either catalog read answers.
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 0) })
+    await settle(() => pending.length === 1, 'the first refresh starts its catalog read')
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 0) })
+    await settle(() => pending.length === 2, 'the second refresh starts its catalog read')
     assert.equal(pending.length, 2, 'each refresh starts its own catalog read')
 
     // The newer merge answers first, then the older one — which must not publish.
     pending[1]!(readWithModel('new-model'))
-    await new Promise(resolve => { setTimeout(resolve, 20) })
+    await settle(() => h.store.getSnapshot().current?.model === 'new-model', 'the newer answer publishes')
     pending[0]!(readWithModel('old-model'))
-    await new Promise(resolve => { setTimeout(resolve, 20) })
+    await drain()
 
     const models = h.store.getSnapshot().groups
       .filter(group => group.id.startsWith('remote:'))
@@ -340,7 +391,7 @@ describe('installed merge commit path', () => {
     const h = harness()
     installModelCatalogMerge(h.ctx as never, h.api as never)
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => offersRemote(h), 'the remote groups are published')
 
     const ids = h.store.getSnapshot().groups.map(group => group.id)
     assert.deepEqual(ids, ['remote:deepseek-official'],
@@ -353,7 +404,7 @@ describe('installed merge commit path', () => {
     const h = harness()
     installModelCatalogMerge(h.ctx as never, h.api as never)
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => offersRemote(h), 'the remote groups are published')
 
     assert.deepEqual(h.store.getSnapshot().current, {
       provider: 'remote:deepseek-official',
@@ -371,7 +422,7 @@ describe('installed merge commit path', () => {
     })
     installModelCatalogMerge(h.ctx as never, h.api as never)
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => offersRemote(h), 'the remote groups are published')
 
     assert.deepEqual(h.store.getSnapshot().current, {
       provider: 'remote:deepseek-official',
@@ -385,7 +436,7 @@ describe('installed merge commit path', () => {
     const h = harness({ catalogFails: true })
     installModelCatalogMerge(h.ctx as never, h.api as never)
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => h.store.getSnapshot().groups.length === 0, 'the failed catalog empties the list')
 
     assert.deepEqual(h.store.getSnapshot().groups, [],
       'an unreachable remote must leave the list empty, not borrow the Host providers')
@@ -407,7 +458,7 @@ describe('installed merge commit path', () => {
     })
     installModelCatalogMerge(h.ctx as never, h.api as never)
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => h.store.getSnapshot().groups.length === 0, 'the failed catalog empties the list')
 
     assert.deepEqual(h.store.getSnapshot().groups, [], 'nothing is listable')
     assert.equal(h.store.getSnapshot().current, null, 'so nothing may stay selected')
@@ -424,13 +475,13 @@ describe('installed merge commit path', () => {
     const wrapped = h.resolver.directoryFor() as unknown as {
       select: (selection: { provider: string; model: string }) => Promise<{ ok: boolean }>
     }
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => offersRemote(h), 'the remote group is published')
     await wrapped.select({ provider: 'remote:deepseek-official', model: 'deepseek-v4-pro' })
 
     // The host drops out; the next merge has no catalog to answer with.
     h.api.modelCatalog = async () => { throw new Error('host unreachable') }
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => h.store.getSnapshot().groups.length === 0, 'the failed catalog empties the list')
 
     assert.deepEqual(h.store.getSnapshot().current, {
       provider: 'remote:deepseek-official',
@@ -446,7 +497,7 @@ describe('installed merge commit path', () => {
     const wrapped = h.resolver.directoryFor() as unknown as {
       select: (selection: { provider: string; model: string }) => Promise<{ ok: boolean }>
     }
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => offersRemote(h), 'the remote group is published')
 
     const result = await wrapped.select({ provider: 'tt-switch-local', model: 'deepseek-v4.1-flash' })
 
@@ -470,7 +521,7 @@ describe('installed merge commit path', () => {
     })
     installModelCatalogMerge(h.ctx as never, h.api as never)
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => offersRemote(h), 'the remote groups are published')
 
     assert.deepEqual(h.store.getSnapshot().current, {
       provider: 'remote:deepseek-official',
@@ -493,7 +544,7 @@ describe('installed merge commit path', () => {
     })
     installModelCatalogMerge(h.ctx as never, h.api as never)
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => offersRemote(h), 'the remote groups are published')
 
     assert.deepEqual(h.store.getSnapshot().current, {
       provider: 'remote:deepseek-official',
@@ -512,7 +563,7 @@ describe('installed merge commit path', () => {
     })
     installModelCatalogMerge(h.ctx as never, h.api as never)
     h.resolver.directoryFor()
-    await new Promise(resolve => { setTimeout(resolve, 50) })
+    await settle(() => offersRemote(h), 'the remote groups are published')
 
     assert.deepEqual(h.store.getSnapshot().current, {
       provider: 'remote:deepseek-official',

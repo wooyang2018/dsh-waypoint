@@ -163,24 +163,15 @@ describe('remote file references', () => {
   })
 
   it('delegates when the agent is older than the capability', async () => {
+    // `supportsAgent` answers false for a host with no health document, so "not
+    // connected" and "not capable" are one road here — which is why the same
+    // harness covers both: forwarding anyway would send a query to a machine the
+    // record only half names.
     const h = harness({ capability: 'unknown' })
     try {
       assert.deepEqual(await h.fileReferences.list(h.agent, 'src', undefined), LOCAL_CANDIDATES)
-      assert.deepEqual(h.forwarded, [], 'an older agent reproduces the behaviour it had')
+      assert.deepEqual(h.forwarded, [], 'an older or unknown agent reproduces the behaviour it had')
       assert.deepEqual(h.warnings, [], 'a negotiated absence is not a fault')
-    } finally {
-      h.restore()
-    }
-  })
-
-  it('refuses to guess when the hosting machine is unknown', async () => {
-    // `supportsAgent` answers false for a host with no health document, so the
-    // "not connected" and "not capable" cases take the same road. Forwarding
-    // anyway would send a query to a machine the record only half names.
-    const h = harness({ capability: 'unknown' })
-    try {
-      assert.deepEqual(await h.fileReferences.list(h.agent, 'src', undefined), LOCAL_CANDIDATES)
-      assert.deepEqual(h.forwarded, [])
     } finally {
       h.restore()
     }

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import type { SessionStore } from '@deepseek-ai/dsh-session'
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import type { SubagentObservation } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
@@ -435,7 +436,16 @@ export function harness(clock?: MirrorClock) {
       return () => { liveAgents.delete(agent.id) }
     },
   }
-  ctx.provide('sessions', store as never)
+  /**
+   * The `sessions` store, widened to the Host's own service type.
+   *
+   * `SessionStore` is a `Service` over real `Session` objects and this double holds
+   * `FakeSession` records instead — the two cannot be structurally reconciled — so
+   * the injection has to widen once. It names the real service rather than passing
+   * the double as `never`: `never` accepted any shape at all, so a renamed member
+   * here was invisible to the compiler and the mirror simply found nothing.
+   */
+  ctx.provide('sessions', store as unknown as SessionStore)
   // The local title service is provided so the mirror's pinning path is exercised:
   // DSH's own service stands down on a user-sourced title, and this double records
   // the pin instead of folding a log.
@@ -817,7 +827,27 @@ export function harness(clock?: MirrorClock) {
       order.push(`prompt:${sessionId}`)
       return { accepted: true }
     },
-  } as unknown as RemoteHostsService
+  }
+
+  /**
+   * Fake-host members the Host's own declaration does not have.
+   *
+   * This double is not a `RemoteHostsService` and cannot be made one: the class
+   * carries private state (tunnels, the host store, the agent-client map) and its
+   * methods answer the Host's wire records (`HostView`, `SessionSnapshot`,
+   * `RemoteWorkspace`), while the fake answers the narrower records the mirror
+   * reads. What it must not do is invent a *name*: every member below stands in for
+   * a method of that service, so a rename in `src/service.ts` has to land here too.
+   * Anything that shows up in this union is a name that drifted.
+   */
+  type UnknownHostMembers = Exclude<keyof typeof hosts, keyof RemoteHostsService>
+  // `Record<never, never>` is `{}`, so an empty object type-checks only while no
+  // member above is unknown to the real service.
+  const hostMembersAreReal: Record<UnknownHostMembers, never> = {}
+  void hostMembersAreReal
+
+  /** The Host's own service type, which is what `RemoteMirrorService` takes. */
+  const hostsService = hosts as unknown as RemoteHostsService
 
   const config = {
     stateDir,
@@ -826,14 +856,16 @@ export function harness(clock?: MirrorClock) {
     mirrorSessions: true,
   } as unknown as ResolvedConfig
 
-  const service = new RemoteMirrorService(ctx, hosts, config, clock)
-  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hosts, config, clock)
+  const service = new RemoteMirrorService(ctx, hostsService, config, clock)
+  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock)
 
   return {
     service,
     newService,
     ctx,
-    hosts,
+    // The widened view, because callers pass it back into the plugin's own
+    // `RemoteHostsService` parameters.
+    hosts: hostsService,
     liveAgents,
     selections,
     remoteCreates,

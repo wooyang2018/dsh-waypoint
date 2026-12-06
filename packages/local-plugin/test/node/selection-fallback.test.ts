@@ -38,6 +38,33 @@ function userMessage(text: string) {
   return { role: 'user', content: [{ type: 'text', text }] }
 }
 
+/**
+ * Wait for the forwarded prompt path to reach the state a case asserts on.
+ *
+ * `agent.send()` returns before the prompt crosses the tunnel: the mirror hands
+ * the delivery to `#sendPrompt` and reports its failure afterwards. Each case used
+ * to sleep 50–60ms for that, which is a guess at how long an awaited double takes —
+ * long enough on an idle machine, and a coin flip on a busy one. Checking the
+ * observable instead stops as soon as it appears and fails by name when it never
+ * does.
+ *
+ * @param done - state to wait for.
+ * @param reason - what the case waited for, named on failure.
+ */
+async function settle(done: () => boolean, reason: string): Promise<void> {
+  const deadline = Date.now() + 2_000
+  while (Date.now() < deadline) {
+    if (done()) return
+    await new Promise(resolve => { setImmediate(resolve) })
+  }
+  assert.fail(`the prompt path never settled: ${reason}`)
+}
+
+/** The warning `#reportPromptError` writes when a forward fails. */
+function promptFailureReported(test: { warnings: string[] }): boolean {
+  return test.warnings.some(line => line.includes('remote prompt failed'))
+}
+
 describe('remote model-selection fallback', () => {
   it('resends the prompt without a selection the remote rejects, and delivers it once', async () => {
     const test = await mounted()
@@ -48,7 +75,7 @@ describe('remote model-selection fallback', () => {
       test.agent.model.select(unavailable)
       test.agent.send(userMessage('first message'))
       await test.service.sync()
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await settle(() => test.prompts.length === 1, 'the retry is delivered')
 
       // The remote refused the selection once, then accepted the retry.
       assert.equal(test.rejectedPrompts.length, 1, 'the selection must be tried first')
@@ -69,7 +96,7 @@ describe('remote model-selection fallback', () => {
       assert.deepEqual(test.selection(), unavailable)
 
       test.agent.send(userMessage('first'))
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await settle(() => test.prompts.length === 1, 'the fallback prompt is delivered')
       assert.equal(test.rejectedPrompts.length, 1)
       assert.equal(test.prompts.length, 1)
 
@@ -90,7 +117,7 @@ describe('remote model-selection fallback', () => {
     try {
       test.agent.model.select(selection)
       test.agent.send(userMessage('transport fault'))
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await settle(() => promptFailureReported(test), 'the internal fault is reported')
 
       // `internal` is the remote HTTP layer's catch-all for any unexpected
       // throw, so it must surface as an error instead of silently dropping the
@@ -113,7 +140,7 @@ describe('remote model-selection fallback', () => {
     try {
       test.agent.model.select(unavailable)
       test.agent.send(userMessage('first'))
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await settle(() => test.selection() === undefined, 'the refused selection is forgotten')
       assert.equal(test.rejectedPrompts.length, 1)
       assert.equal(test.selection(), undefined)
 
@@ -135,7 +162,7 @@ describe('remote model-selection fallback', () => {
     try {
       test.agent.model.select({ provider: 'local-only', model: 'not-on-remote' })
       test.agent.send(userMessage('catalog precheck'))
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(() => test.prompts.length === 1, 'the prompt is delivered without the selection')
 
       // The catalog already proves the model is absent, so nothing is refused.
       assert.equal(test.rejectedPrompts.length, 0, 'no failed round trip when the catalog knows')
@@ -155,7 +182,7 @@ describe('remote model-selection fallback', () => {
     try {
       test.agent.model.select({ provider: 'remote-provider', model: 'remote-model' })
       test.agent.send(userMessage('known good'))
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(() => test.prompts.length === 1, 'the advertised selection is forwarded')
       assert.equal(test.prompts.length, 1)
       assert.deepEqual(test.prompts[0]!.selection, { provider: 'remote-provider', model: 'remote-model' })
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
@@ -170,7 +197,7 @@ describe('remote model-selection fallback', () => {
       // First reaching the fallback records the rejection.
       test.agent.model.select(unavailable)
       test.agent.send(userMessage('first'))
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await settle(() => test.selection() === undefined, 'the refused selection is forgotten')
       assert.equal(test.rejectedPrompts.length, 1)
       assert.equal(test.selection(), undefined)
 
@@ -204,7 +231,7 @@ describe('remote model-selection fallback', () => {
       test.agent.model.select({ provider: 'fixture', model: 'model' })
       test.setFailPrompt(true)
       test.agent.send(userMessage('transport failure'))
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await settle(() => promptFailureReported(test), 'the transport fault is reported')
 
       // A genuine failure must not be retried: resending would risk delivering
       // the same prompt twice once the transport recovers.
