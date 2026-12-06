@@ -32,7 +32,6 @@ import {
 import type { HostView, SshDiscoveryResult } from '../hosts/types.ts'
 import type { AgentToolSettings } from '../agent-tools.ts'
 import type { UiText } from '../messages.ts'
-import { openForwardedPort, type OpenForwardedResult } from './open-browser.ts'
 
 /** Error surfaced by one host call. */
 export class RemoteUiError extends Error {
@@ -84,8 +83,6 @@ export interface HostsApi {
    * pair with it. Idempotent for a port that is already listening.
    */
   readonly publishPort: (hostId: string, remotePort: number) => Promise<PublishPortResult>
-  /** Open a published port in the sidebar Browser tab, else in a normal tab. */
-  readonly openForwardedUrl: (url: string) => OpenForwardedResult
   /**
    * Probe the remote's Node.js and install nvm plus the latest LTS when the
    * probe says it is needed; a satisfied host installs nothing.
@@ -211,7 +208,6 @@ export function createHostsApi(ctx: Context): HostsApi {
     }),
     webUrl: hostId => call('host/web-url', { hostId }),
     publishPort: (hostId, remotePort) => call('host/ports/publish', { hostId, remotePort }),
-    openForwardedUrl: url => openForwardedPort(url, (ctx as unknown as { sidebarRight?: unknown }).sidebarRight),
     installNode: hostId => call('host/node-install', { hostId }),
     modelCatalog: hostId => call('host/model-catalog', { hostId }),
     sessionMirror: localSessionId => call('host/session/mirror', { localSessionId }),

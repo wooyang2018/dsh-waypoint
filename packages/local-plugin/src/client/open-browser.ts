@@ -55,9 +55,6 @@ interface SidebarRightTabsFace {
 /** Tab kind registered by `@deepseek-ai/dsh-client-ui-sidebar-browser`. */
 const BROWSER_KIND = 'browser'
 
-/** Where an attempt ended, so callers can say what actually happened. */
-export type OpenForwardedResult = 'sidebar' | 'external'
-
 /** Where a forwarded address ended up once its port was known. */
 export type ForwardDelivery = 'sidebar' | 'window' | 'none'
 
@@ -216,36 +213,4 @@ export function deliverForwardedUrl(options: {
     }
   }
   return steerClaimedWindow(held, url) ? 'window' : 'none'
-}
-
-/**
- * Open one forwarded URL beside the conversation, from a live click.
- *
- * For callers whose click is still dispatching and can therefore use
- * `window.open`; the transcript's click path cannot, and uses the two-phase
- * helpers above instead.
- *
- * @param url - an `http://127.0.0.1:<port>/` address from `host/ports`.
- * @param sidebar - the client context's `sidebarRight`, when the profile has one.
- * @param open - window opener, injected for tests.
- * @returns which carrier took the URL.
- */
-export function openForwardedPort(
-  url: string,
-  sidebar: unknown,
-  open: (url: string) => unknown = candidate => window.open(candidate, '_blank', 'noopener,noreferrer'),
-): OpenForwardedResult {
-  if (sidebarCanOpen(sidebar)) {
-    const face = sidebar as SidebarRightFace
-    try {
-      face.openTab(BROWSER_KIND, { params: { url } })
-      return 'sidebar'
-    } catch {
-      // No `browser` type is registered in this profile, or this session has no
-      // sidebar surface yet. Open the address directly rather than report a
-      // failure the port forward did not cause.
-    }
-  }
-  open(url)
-  return 'external'
 }
