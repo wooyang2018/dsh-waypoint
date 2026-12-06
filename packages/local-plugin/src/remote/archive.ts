@@ -33,7 +33,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { LocalError } from '../errors.ts'
-import type { ArchivePort, SessionRoutingPort } from '../mirror/ports.ts'
+import type { ArchivePort, SessionRoutingPort } from '../mirror/contracts.ts'
 import { checkPatchContract, REQUIRED_WORKSPACE_REGISTRY_METHODS, type PatchContractReport } from './patch-contract.ts'
 
 interface ArchiveOptions {

@@ -54,7 +54,7 @@ import {
 } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
-import type { PathAttributionPort } from '../mirror/ports.ts'
+import type { PathAttributionPort } from '../mirror/contracts.ts'
 import { resolveRemoteFileTarget, type PathApi, type RemoteFileTarget } from './remote-path.ts'
 import { addMethod, replaceMethods } from './install.ts'
 

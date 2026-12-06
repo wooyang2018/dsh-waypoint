@@ -26,7 +26,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
-import type { PathAttributionPort } from '../mirror/ports.ts'
+import type { PathAttributionPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
 
 /** The slice of `ctx.sandboxPolicy` this installer replaces. */

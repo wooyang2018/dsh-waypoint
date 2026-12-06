@@ -27,7 +27,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { ArchivePort, SessionRoutingPort } from '../mirror/ports.ts'
+import type { ArchivePort, SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
 import {
   checkPatchContract,

@@ -42,7 +42,7 @@ import type {
 } from '@deepseek-ai/dsh-subprocess'
 import { AGENT_STREAM_BYTES, type RemoteGitResult } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
-import type { PathAttributionPort } from '../mirror/ports.ts'
+import type { PathAttributionPort } from '../mirror/contracts.ts'
 import { LocalError } from '../errors.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { belowAnchor, toPosix } from '../mirror/anchor-path.ts'
