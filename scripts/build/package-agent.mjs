@@ -21,6 +21,7 @@
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { agentVersionDeclaration } from '../lib/agent-version.mjs'
 import { developmentVersion } from '../lib/dev-version.mjs'
 import { packTarball } from '../lib/npm-pack.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
@@ -36,8 +37,10 @@ const built = join(agentDir, 'lib', 'index.js')
 if (!existsSync(built)) {
   throw new Error('dsh-waypoint-agent is not built; run `pnpm --filter dsh-waypoint-agent build` first')
 }
-if (!readFileSync(built, 'utf8').includes(manifest.version)) {
-  throw new Error(`packaged agent build does not contain its manifest version ${manifest.version}; rebuild the agent`)
+// The declaration, not a substring: a bundle built for 1.2.30 contains "1.2.3",
+// so `includes` let a stale build through the guard written to catch one.
+if (!agentVersionDeclaration(manifest.version).test(readFileSync(built, 'utf8'))) {
+  throw new Error(`packaged agent build does not declare AGENT_VERSION ${manifest.version}; rebuild the agent`)
 }
 
 // Pack from a copy: the workspace manifest and built bundle must keep reporting
@@ -64,10 +67,7 @@ writeFileSync(join(staging, 'package.json'), `${JSON.stringify(stagingManifest, 
 const versionFile = join(staging, 'lib', 'index.js')
 const versionText = readFileSync(versionFile, 'utf8')
 if (!release) {
-  const pattern = new RegExp(
-    `(?<decl>\\b(?:var|const|let) AGENT_VERSION = )${JSON.stringify(manifest.version).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}`,
-    'u',
-  )
+  const pattern = agentVersionDeclaration(manifest.version)
   if (!pattern.test(versionText)) {
     throw new Error('packed agent bundle does not expose a replaceable AGENT_VERSION; rebuild the agent')
   }
