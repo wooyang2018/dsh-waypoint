@@ -2585,7 +2585,8 @@ export class RemoteMirrorService {
     }
   }
 
-  #detached(runtime: MirrorRuntime): boolean {    return this.#disposed || this.#runtimes.get(runtime.record.localSessionId) !== runtime
+  #detached(runtime: MirrorRuntime): boolean {
+    return this.#disposed || this.#runtimes.get(runtime.record.localSessionId) !== runtime
       || this.#anchorRemoved(runtime.record.hostId, runtime.record.anchor)
   }
 
@@ -4098,7 +4099,6 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Apply the test-only manifest to already-mirrored workspaces. Hidden entries  /**
    * Apply the test-only manifest to already-mirrored workspaces. Hidden entries
    * archive local Sessions and remove the local workspace row; removing an
    * entry unarchives the Sessions and lets the normal sync rebuild the row.
@@ -6882,6 +6882,3 @@ export class RemoteMirrorService {
     return task
   }
 }
-
-
-/** Whether a mapped replacement range covers every seq it claims to. */
