@@ -1,5 +1,5 @@
 /**
- * End-to-end check: starting a subagent for a Session, over one real SSH host.
+ * End-to-end check: a Session's forwarded subagent, over one real SSH host.
  *
  * The unit tests stub one side of every boundary, and this feature's failure mode
  * lives exactly there: a child that exists nowhere, or one that exists here with
@@ -12,18 +12,24 @@
  *     → `ctx.subagents.startActivation`          (the host's own subagent runtime)
  *     → the child is listed by `GET /sessions`   (what mirroring the child reads)
  *
- * Two questions only a real host can answer, and both are asked below: whether the
- * installed agent advertises `subagent.start`, and whether that host's profile
- * composes the backend a caller names — `fork` in particular, because a guest
- * profile that mounts no such backend makes the handoff impossible no matter how
- * correct this side is.
+ * and then the handle that start created:
+ *
+ *   `observeSubagent`                            (GET …/subagents/:childId)
+ *   `disposeSubagent`                            (POST …/subagents/:childId/dispose)
+ *
+ * Three questions only a real host can answer, and all are asked below: whether the
+ * installed agent advertises `subagent.start` and `subagent.control`, whether that
+ * host's profile composes the backend a caller names — `fork` in particular — and
+ * whether closing a **finished** child is the legal release `dispose()` promises,
+ * which is exactly what a Session cancel was not.
  *
  * No model call is required for the plumbing: a `spawn` child is created before its
  * first step runs, and `fork`-without-a-completed-turn tells "backend missing" apart
  * from "backend refused" (the first is `subagent/unknown-provider`, the second is
- * anything else). The one case that needs a completed parent turn — a real `fork`
- * child — is gated on `SUBAGENT_START_E2E_MODEL=1` plus `DEEPSEEK_API_KEY`, the
- * statement that two model calls on the target are acceptable.
+ * anything else). The cases that need a completed parent turn — a real `fork` child
+ * and closing a *running* one — are gated on `SUBAGENT_START_E2E_MODEL=1` plus
+ * `DEEPSEEK_API_KEY`, the statement that a couple of model calls on the target are
+ * acceptable.
  *
  * Isolated on purpose: the host is added and removed inside one process, and the
  * remote side — a throwaway global npm prefix, a throwaway DSH home, a `nohup`
@@ -126,6 +132,35 @@ async function awaitTurnEnd(
   return undefined
 }
 
+/**
+ * Poll one forwarded child's activation until the host reports it settled.
+ *
+ * The observation answers immediately — the host reads the promise it attached to
+ * at creation — so waiting is this caller's job, exactly as DSH's own `result`
+ * makes it the caller's job.
+ * @param service - hosts service connected to the host.
+ * @param hostId - the host under test.
+ * @param parentSessionId - Session that owns the activation.
+ * @param childId - the child the start answered with.
+ * @param timeoutMs - how long the child may take.
+ * @returns the last observation, or `timeout` when none settled in time.
+ */
+async function awaitSettled(
+  service: RemoteHostsService,
+  hostId: string,
+  parentSessionId: string,
+  childId: string,
+  timeoutMs = 20_000,
+): Promise<{ state: string; result?: { stopReason?: unknown }; message?: string }> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const observation = await service.observeRemoteSubagent(hostId, parentSessionId, childId)
+    if (observation.state !== 'running') return observation
+    await new Promise(resolve => setTimeout(resolve, 500))
+  }
+  return { state: 'timeout' }
+}
+
 const START = {
   label: 'Handoff document',
   prompt: [{ type: 'text' as const, text: 'Say ok.' }],
@@ -213,6 +248,9 @@ async function main(): Promise<void> {
   // Advertised only when this host's own `subagents` service can start a child;
   // the mirror checks it before it forwards anything.
   check('the host advertises subagent.start', health.capabilities.includes('subagent.start'))
+  // The other half of the handle: without it a caller can create a child and can
+  // neither observe what it said nor close it.
+  check('the host advertises subagent.control', health.capabilities.includes('subagent.control'))
 
   const workspaces = await client.listWorkspaces()
   const workspace = workspaces.find(entry => entry.path === WORKSPACE)
@@ -227,7 +265,7 @@ async function main(): Promise<void> {
   // 1. The backend this host certainly has: `spawn` needs no completed turn, so the
   //    child exists before its first step runs. No model key is needed to prove it.
   const spawned = await service.startRemoteSubagent(added.id, parent, { ...START, provider: 'spawn' })
-  cleanup.push(async () => { await service.cancelSession(added.id, spawned.childId).catch(() => {}) })
+  cleanup.push(async () => { await service.disposeRemoteSubagent(added.id, parent, spawned.childId).catch(() => {}) })
   check('the host starts a spawn child and answers its id', spawned.childId !== '' && spawned.childId !== parent, spawned.childId)
 
   // 2. The catalog the mirror reads has to list that child as a subagent of the
@@ -260,20 +298,36 @@ async function main(): Promise<void> {
   )
   process.stdout.write(`  note  fork on a turn-less parent answered: ${forkOnColdParent}\n`)
 
-  // 5. Stop is a cancel of the remote child, and the host answers it. A child that
-  //    already finished has no active turn, and DSH refuses to cancel one — so the
-  //    assertion is that the call reaches DSH and comes back, not that it always
-  //    succeeds. The mirror's own `dispose` tolerates that refusal and still settles
-  //    its result, which is what a caller waiting on it needs.
-  const cancelled = await service.cancelSession(added.id, spawned.childId).then(
-    () => 'accepted',
-    (error: unknown) => String(remoteCodeOf(error) ?? error),
-  )
+  // 5. The handle the start created is observable and closable, which is the whole
+  //    point of keeping it host-side. A child that already finished is exactly where
+  //    a Session cancel used to be refused as "no active turn", so closing it here
+  //    is the regression this run pins.
+  const opened = await service.observeRemoteSubagent(added.id, parent, spawned.childId)
   check(
-    'the child can be told to stop (accepted, or refused by DSH for an idle turn)',
-    cancelled === 'accepted' || cancelled === 'internal',
-    cancelled,
+    'the host reports the activation it created',
+    opened.state === 'running' || opened.state === 'settled',
+    opened.state,
   )
+  const closed = await service.disposeRemoteSubagent(added.id, parent, spawned.childId)
+    .then(() => 'closed', (error: unknown) => String(remoteCodeOf(error) ?? error))
+  check('closing the activation succeeds, finished child or not', closed === 'closed', closed)
+  const settled = await awaitSettled(service, added.id, parent, spawned.childId)
+  check('the activation settles after being closed', settled.state === 'settled', JSON.stringify(settled))
+  check(
+    'the result carries the host\u2019s own stop reason',
+    settled.state === 'settled' && typeof settled.result?.stopReason === 'string',
+    JSON.stringify(settled),
+  )
+  process.stdout.write(`  note  the spawn child settled as ${JSON.stringify(settled)}\n`)
+
+  // An activation this host never created is `unknown-child`, not a retryable
+  // fault: there is nothing to observe and nothing to close.
+  const missing = await service.observeRemoteSubagent(added.id, parent, 'session-never-started')
+    .then(() => 'answered', (error: unknown) => String(remoteCodeOf(error) ?? error))
+  check('an activation this host never created is unknown-child', missing === 'subagent/unknown-child', missing)
+  const disposedMissing = await service.disposeRemoteSubagent(added.id, parent, 'session-never-started')
+    .then(() => 'closed', (error: unknown) => String(remoteCodeOf(error) ?? error))
+  check('closing one is unknown-child too', disposedMissing === 'subagent/unknown-child', disposedMissing)
 
   if (!wantsModel) {
     process.stdout.write(
@@ -292,8 +346,17 @@ async function main(): Promise<void> {
   if (endSeq === undefined) return
 
   const forked = await service.startRemoteSubagent(added.id, parent, { ...START, provider: 'fork' })
-  cleanup.push(async () => { await service.cancelSession(added.id, forked.childId).catch(() => {}) })
+  cleanup.push(async () => { await service.disposeRemoteSubagent(added.id, parent, forked.childId).catch(() => {}) })
   check('the host starts a fork child under the completed turn', forked.childId !== '', forked.childId)
+
+  // A child with a prompt to run is a *live* activation: closing it has to stop the
+  // run, and the host's own result has to say so.
+  const running = await service.observeRemoteSubagent(added.id, parent, forked.childId)
+  check('a running fork child reports running', running.state === 'running', running.state)
+  await service.disposeRemoteSubagent(added.id, parent, forked.childId)
+  const stopped = await awaitSettled(service, added.id, parent, forked.childId)
+  check('closing a running child settles it', stopped.state === 'settled', JSON.stringify(stopped))
+  process.stdout.write(`  note  the closed fork child settled as ${JSON.stringify(stopped)}\n`)
   const forkedListed = await service.sessions(added.id, undefined, true)
   const forkedSummary = forkedListed.sessions.find(session => session.sessionId === forked.childId)
   check('the fork child is listed as a subagent of the parent', forkedSummary?.origin === 'subagent', String(forkedSummary?.origin))
