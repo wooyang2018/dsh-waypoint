@@ -33,7 +33,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { repoRoot } from '../lib/paths.mjs'
-import { redact } from './redact.mjs'
+import { redact, redactDeep } from './redact.mjs'
 
 /** Where the scenarios live. */
 const SCENARIO_DIR = join(repoRoot, 'scripts', 'acceptance', 'scenarios')
@@ -208,10 +208,18 @@ const summary = {
   exitCode,
   rows,
 }
-writeFileSync(join(suiteDir, 'suite.json'), `${JSON.stringify(summary, null, 2)}\n`)
+// Both destinations are redacted, and they have to be: the table below has always
+// passed each `detail` through `redact`, while the document written to
+// `suite.json` and printed by `--json` carried the raw versions of the same
+// strings. A row's detail is the child's `environment.problems`, which includes
+// the probe's own error text — `ssh … exited 255: <stderr>` echoes a command line,
+// and this harness's history has a `?token=` and a `DEEPSEEK_API_KEY=…` in exactly
+// that shape. `redactDeep` is the same net `run.mjs` uses for `verdict.json`, and
+// it also masks by key name, so a field added later cannot slip through.
+writeFileSync(join(suiteDir, 'suite.json'), `${JSON.stringify(redactDeep(summary), null, 2)}\n`)
 
 if (args.json === true) {
-  process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
+  process.stdout.write(`${JSON.stringify(redactDeep(summary), null, 2)}\n`)
 } else {
   const width = Math.max(...rows.map(row => row.id.length), 8)
   process.stdout.write(`\n${'scenario'.padEnd(width)}  verdict              detail\n`)
