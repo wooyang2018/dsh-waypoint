@@ -135,6 +135,36 @@ function npmEnv(token) {
 }
 
 /**
+ * The environment one publish runs with, carrying the one-time password.
+ *
+ * The code travels in the environment rather than on the command line. An argv is
+ * readable by every user of the machine through the process list, it survives in
+ * shell history and in a crash dump, and — here — it was printed verbatim by this
+ * script's own dry run. npm reads every config key from `npm_config_<key>`, so
+ * `NPM_CONFIG_OTP` is the same setting `--otp` names.
+ *
+ * @param {NodeJS.ProcessEnv} env - the environment already built for this run.
+ * @param {string | undefined} otp - the code, when this run has one.
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function envWithOtp(env, otp) {
+  return otp === undefined ? env : { ...env, NPM_CONFIG_OTP: otp }
+}
+
+/**
+ * The arguments one `npm publish` runs with.
+ *
+ * Exported so a test can assert what is *not* in them: the one-time password has
+ * no place in an argv.
+ *
+ * @param {string} tarball - the packed file to publish.
+ * @returns {string[]}
+ */
+export function publishArgs(tarball) {
+  return ['publish', tarball, '--access', 'public']
+}
+
+/**
  * Print a step the operator can follow.
  * @param {string} text
  * @param {(line: string) => void} sink
@@ -196,10 +226,16 @@ function npmQuery(npm, env, args) {
  * @param {NodeJS.ProcessEnv} env
  * @returns {string | undefined}
  */
-function oneTimePassword(flags, env) {
+export function oneTimePassword(flags, env) {
   const value = (flags.otp ?? env.NPM_OTP ?? '').trim()
   if (value === '') return undefined
-  if (!/^\d{6,8}$/u.test(value)) throw new Error(`--otp/NPM_OTP is not a one-time code: ${value}`)
+  // Never echoed. The value that reaches here is whatever the operator typed or
+  // exported, which is often a token pasted into the wrong variable — and an error
+  // message is the one place such a value gets copied into a log, a terminal
+  // scrollback or a bug report.
+  if (!/^\d{6,8}$/u.test(value)) {
+    throw new Error('--otp/NPM_OTP must be the 6-8 digit code npm printed; the value was not one')
+  }
   return value
 }
 
@@ -477,7 +513,7 @@ export async function main(argv) {
         sink(`   ${spec} is already on npm, skipping\n`)
         return
       }
-      npmInteractive(npm, env, ['publish', tarball, '--access', 'public', ...otp === undefined ? [] : ['--otp', otp]], flags.dryRun, sink)
+      npmInteractive(npm, envWithOtp(env, otp), publishArgs(tarball), flags.dryRun, sink)
     },
     verify: async spec => await tarballIsDownloadable(query, spec),
   })

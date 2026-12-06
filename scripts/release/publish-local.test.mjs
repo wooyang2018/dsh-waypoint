@@ -14,7 +14,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
-import { readFlags, releasePlan, runPublish } from './publish-local.mjs'
+import {
+  envWithOtp,
+  oneTimePassword,
+  publishArgs,
+  readFlags,
+  releasePlan,
+  runPublish,
+} from './publish-local.mjs'
 
 /** @type {string[]} */
 const dirs = []
@@ -52,6 +59,44 @@ describe('readFlags', () => {
 
   it('refuses an unknown argument with the usage line', () => {
     assert.throws(() => readFlags(['--publsh-only']), /unknown argument --publsh-only; usage:/u)
+  })
+})
+
+describe('the one-time password', () => {
+  // The code is a credential for thirty seconds. Two places it must not reach:
+  // an error message (which gets copied into logs and bug reports) and the child's
+  // argv (which every user of the machine can read, and which the dry run prints).
+  it('never repeats the value it refused', () => {
+    const mistyped = 'npm_0123456789abcdef0123456789abcdef'
+    assert.throws(
+      () => oneTimePassword({ otp: mistyped }, {}),
+      (error) => {
+        assert.ok(error instanceof Error)
+        assert.equal(String(error.message).includes(mistyped), false, 'the refused value reached the message')
+        assert.match(String(error.message), /6-8 digit/u)
+        return true
+      },
+    )
+  })
+
+  it('reads the code from the flag or the environment, and ignores an empty one', () => {
+    assert.equal(oneTimePassword({ otp: '123456' }, {}), '123456')
+    assert.equal(oneTimePassword({ otp: undefined }, { NPM_OTP: ' 654321 ' }), '654321')
+    assert.equal(oneTimePassword({ otp: undefined }, {}), undefined)
+  })
+
+  it('keeps the code out of the publish arguments and in the child environment', () => {
+    const args = publishArgs('/tmp/dsh-waypoint-1.2.3.tgz')
+    assert.deepEqual(args, ['publish', '/tmp/dsh-waypoint-1.2.3.tgz', '--access', 'public'])
+    const env = envWithOtp({ NPM_CONFIG_AUTH_TYPE: 'legacy' }, '123456')
+    assert.equal('NPM_CONFIG_OTP' in env, true)
+    assert.equal(env.NPM_CONFIG_OTP, '123456')
+    assert.equal(env.NPM_CONFIG_AUTH_TYPE, 'legacy', 'the rest of the environment is untouched')
+  })
+
+  it('leaves the environment alone when the run has no code', () => {
+    const base = { NPM_CONFIG_AUTH_TYPE: 'legacy' }
+    assert.equal(envWithOtp(base, undefined), base)
   })
 })
 
