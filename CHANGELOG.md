@@ -102,6 +102,26 @@
   typed by hand, so both are now checked against the scenario directory before anything runs: an
   unknown id exits 2 and prints the ids that do exist.
 
+- **A suite whose every row was skipped is inconclusive instead of a pass.** `suite.mjs` exits with
+  the worst verdict in its matrix, and `skipped` carried no weight in that fold: a run that excluded
+  every row with `--skip`, or every row needing `--allow-model` on a run without it, printed
+  `0/16 pass` and exited 0 — the same green the empty-filter guard already refuses, one row further
+  out, and with the rows present that guard never fired. Nothing was certified, so the run is
+  inconclusive (3): not a failure (1, nothing proved the product wrong) and not an environment
+  verdict (2, the machine answered nothing), which is the code `run.mjs` returns for a run that
+  settled nothing and the verdict the matrix already prints as `INCONCLUSIVE`. A stderr line now
+  says why. A partly skipped suite is unchanged — one certified row still decides the code.
+
+- **The screenshot capture's connect-log diagnostic reads the home the run installed into.** When a
+  host never showed a connected dot, `screenshots.mjs` tailed `$HOME/.dsh/waypoint-agent/web.log`,
+  spelled by hand. `remoteHomeExpression` is the acceptance harness's one place that turns a run's
+  declared remote home into a shell word on a host — it exists because sites spelling `$HOME/.dsh`
+  themselves printed the operator's own agent while the run used a throwaway home — and this file
+  bypassed it, so a capture that ever declared another home would have attached the operator's log
+  and called it the run's. The path now comes from that function, with the home this run declares
+  (none, so the plugin's default) stated once beside it. Shipped behaviour is unchanged: the default
+  is still `~/.dsh`, now derived from the one decision instead of spelled a second time.
+
 - **A failed pack no longer destroys the agent tarball the last build produced.** `package-agent.mjs`
   emptied `packages/local-plugin/assets/` and then packed into it, so every later failure — npm
   erroring, a version that does not match, an `AGENT_VERSION` that never reached the bundle, a
