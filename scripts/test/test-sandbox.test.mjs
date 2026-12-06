@@ -83,7 +83,12 @@ describe('test-sandbox.mjs', () => {
     assert.match(SOURCE, /dshInvocation\(\)/u)
     const runtime = readFileSync(join(repoRoot, 'scripts', 'lib', 'dsh-runtime.mjs'), 'utf8')
     assert.match(runtime, /app\.asar/u)
-    assert.match(runtime, /prefixArgs: \[asarCliEntry\(executable\)\]/u)
+    assert.match(runtime, /electronCliLaunch\(executable, asarCliEntry\(executable\)\)/u)
+    // The application binary behaves as Node only while this is set, and the
+    // sandbox has to pass the resolved environment to every spawn it makes.
+    assert.match(runtime, /ELECTRON_RUN_AS_NODE: '1'/u)
+    assert.match(SOURCE, /\.\.\.dsh\.env/u)
+    assert.match(SOURCE, /\.\.\.invocation\.env/u)
     assert.equal(/existsSync\(entry\) &&/u.test(runtime), false)
   })
 

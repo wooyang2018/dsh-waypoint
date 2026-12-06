@@ -33,6 +33,7 @@ import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium } from '@playwright/test'
+import { electronCliLaunch } from '../../lib/dsh-runtime.mjs'
 import { readManifest, repoRoot } from '../../lib/paths.mjs'
 import { newestPluginTarball } from '../package-contract.mjs'
 import { redact } from '../redact.mjs'
@@ -71,6 +72,11 @@ const WIN_CLI_ENTRY = ['..', '..', '..', 'app.asar', 'dsh', 'node_modules', '@de
  * changes how stdio is inherited. `dsh.cmd` is a two-line forwarder, so the
  * honest fix is to start what it forwards to.
  *
+ * What it forwards to is `electronCliLaunch()` in `scripts/lib/dsh-runtime.mjs`;
+ * only the CLI entry differs (this driver starts the desktop-host CLI, not the
+ * tarball's `bin.js`), and that entry is a parameter rather than a second copy of
+ * the launch shape.
+ *
  * @param {string} dshPath Launcher path.
  * @param {NodeJS.Platform} [platform] Injectable for tests.
  * @returns {Launch} A spawnable command.
@@ -78,12 +84,7 @@ const WIN_CLI_ENTRY = ['..', '..', '..', 'app.asar', 'dsh', 'node_modules', '@de
 export function toLaunch(dshPath, platform = process.platform) {
   if (platform === 'win32' && /\.(cmd|bat)$/iu.test(dshPath)) {
     const binDir = join(dshPath, '..')
-    return {
-      command: join(binDir, ...WIN_APP_ROOT, 'DeepSeek Harness.exe'),
-      // Without this Electron opens a window instead of running the CLI.
-      prefixArgs: ['--expose-internals', join(binDir, ...WIN_CLI_ENTRY)],
-      env: { ELECTRON_RUN_AS_NODE: '1' },
-    }
+    return electronCliLaunch(join(binDir, ...WIN_APP_ROOT, 'DeepSeek Harness.exe'), join(binDir, ...WIN_CLI_ENTRY))
   }
   return { command: dshPath, prefixArgs: [], env: {} }
 }

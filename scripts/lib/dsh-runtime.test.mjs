@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
-import { appExecutable, appRoot, asarCliEntry, asarModulesRoots, dshInvocation, launcherCli } from './dsh-runtime.mjs'
+import { appExecutable, appRoot, asarCliEntry, asarModulesRoots, dshInvocation, electronCliLaunch, launcherCli } from './dsh-runtime.mjs'
 
 /** @type {string[]} */
 const dirs = []
@@ -79,12 +79,24 @@ describe('app root', () => {
 describe('dsh invocation', () => {
   it('prefers an explicit DSH_BIN and adds no prefix arguments', () => {
     const binary = fakeBinary('dsh')
-    assert.deepEqual(dshInvocation({ DSH_BIN: binary }), { command: binary, prefixArgs: [] })
+    assert.deepEqual(dshInvocation({ DSH_BIN: binary }), { command: binary, prefixArgs: [], env: {} })
   })
 
   it('falls back to a bare command rather than guessing a path', () => {
     const invocation = dshInvocation({ DSH_BIN: '', DSH_APP_ROOT: '/definitely/not/here' })
     assert.equal(invocation.prefixArgs.length, 0)
     assert.ok(invocation.command === 'dsh' || process.platform !== 'win32')
+  })
+
+  it('starts the application binary as Node, with internals exposed', () => {
+    // What `resources/runtime/cli/bin/dsh.cmd` forwards to. Without the variable
+    // the binary opens the desktop window instead of running the CLI, and the
+    // caller sees a command that never exits rather than an error.
+    const launch = electronCliLaunch('D:\\apps\\DeepSeek Harness.exe', 'D:\\apps\\resources\\app.asar\\cli.js')
+    assert.deepEqual(launch, {
+      command: 'D:\\apps\\DeepSeek Harness.exe',
+      prefixArgs: ['--expose-internals', 'D:\\apps\\resources\\app.asar\\cli.js'],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    })
   })
 })
