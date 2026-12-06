@@ -15,7 +15,12 @@ import { describe, it } from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 import { repoRoot } from '../lib/paths.mjs'
-import { changelogNewestProblem, unreleasedAbove } from './release-preflight.mjs'
+import {
+  changelogNewestProblem,
+  classifyViewFailure,
+  registryProblem,
+  unreleasedAbove,
+} from './release-preflight.mjs'
 
 const PREFLIGHT = join(repoRoot, 'scripts', 'release', 'release-preflight.mjs')
 // A bare Windows path is not a valid ESM specifier; the import needs a file URL.
@@ -104,6 +109,42 @@ describe('release preflight', () => {
       assert.match(problem, /already published/u)
       assert.match(problem, new RegExp(version.replaceAll('.', '\\.'), 'u'))
     }
+  })
+})
+
+describe('what a failed registry lookup means', () => {
+  // The check used to treat any non-zero exit from `npm view` as "not published".
+  // A refused proxy, an expired token and a DNS failure all took that path, so a
+  // release could begin on a machine that never reached the registry — the one
+  // question this check exists to answer was never asked.
+  it('reads an E404 as an absent version', () => {
+    assert.deepEqual(
+      classifyViewFailure('npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/dsh-waypoint'),
+      { published: false },
+    )
+  })
+
+  it('refuses to call any other failure an absent version', () => {
+    const answer = classifyViewFailure(
+      'npm error code EAI_AGAIN\nnpm error network request to https://registry.npmjs.org/dsh-waypoint failed',
+    )
+    assert.equal(answer.published, false)
+    assert.match(answer.failure ?? '', /network request/u)
+  })
+
+  it('fails the check when the registry could not be read', () => {
+    const problem = registryProblem(['dsh-waypoint@9.9.9'], () => ({
+      published: false,
+      failure: 'ECONNREFUSED 127.0.0.1:1',
+    }))
+    assert.match(problem ?? '', /could not read the registry/u)
+    assert.match(problem ?? '', /ECONNREFUSED/u)
+  })
+
+  it('passes when every version is absent and names the ones that are not', () => {
+    assert.equal(registryProblem(['a@1.0.0', 'b@1.0.0'], () => ({ published: false })), null)
+    const taken = registryProblem(['a@1.0.0', 'b@1.0.0'], spec => ({ published: spec === 'b@1.0.0' }))
+    assert.match(taken ?? '', /already published: b@1\.0\.0/u)
   })
 })
 
