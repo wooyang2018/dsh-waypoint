@@ -43,6 +43,8 @@ import type {
   SessionSnapshot,
   SessionStreamFrame,
   StartSubagentResult,
+  SubagentObservation,
+  SubagentStopReason,
   WebUrlResult,
 } from './types.ts'
 import type {
@@ -319,6 +321,34 @@ export function isForkSessionResult(value: unknown): value is ForkSessionResult 
 export function isStartSubagentResult(value: unknown): value is StartSubagentResult {
   return isRecord(value) && isString(value.childId) && value.childId !== ''
 }
+
+/**
+ * Guard for one activation observation.
+ *
+ * The settled arm validates the two fields a caller branches on — that the output
+ * is a list and the stop reason is one this release knows — and passes the rest
+ * through. A stop reason outside this release's union is treated as a malformed
+ * answer rather than guessed at: `completed` and `error` are not interchangeable,
+ * and a caller that mistook one for the other would report a failure as a success.
+ */
+export function isSubagentObservation(value: unknown): value is SubagentObservation {
+  if (!isRecord(value)) return false
+  if (value.state === 'running') return true
+  if (value.state === 'failed') return isString(value.message)
+  if (value.state !== 'settled') return false
+  const result = value.result
+  if (!isRecord(result) || !Array.isArray(result.output)) return false
+  return SUBAGENT_STOP_REASONS.has(result.stopReason as SubagentStopReason)
+}
+
+/** Stop reasons this release can report, as a runtime set. */
+const SUBAGENT_STOP_REASONS: ReadonlySet<SubagentStopReason> = new Set([
+  'completed',
+  'aborted',
+  'error',
+  'max-tokens',
+  'refusal',
+])
 
 /**
  * Guard for `workspace.rename`.

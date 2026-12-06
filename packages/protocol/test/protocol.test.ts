@@ -9,6 +9,7 @@ import {
   RemoteAgentClient,
   RemoteProtocolError,
   isRemoteQuestionFrame,
+  isSubagentObservation,
   negotiateProtocol,
   parseSseStream,
 } from '../src/index.ts'
@@ -33,6 +34,8 @@ import {
   sessionRenamePath,
   sessionSandboxModePath,
   sessionSubagentStartPath,
+  sessionSubagentPath,
+  sessionSubagentDisposePath,
   sessionTeamPath,
   sessionUnarchivePath,
   sessionWorkingDirectoryPath,
@@ -115,6 +118,19 @@ describe('route table', () => {
       kind: 'workspace-sessions',
       workspaceId: 'workspace/a',
     })
+    // A forwarded child's activation is addressed under the parent Session that
+    // owns it, and its close is one segment deeper.
+    assert.deepEqual(matchAgentRoute(sessionSubagentPath('session-1', 'child-1')), {
+      kind: 'session-subagent',
+      sessionId: 'session-1',
+      childId: 'child-1',
+    })
+    assert.deepEqual(matchAgentRoute(sessionSubagentDisposePath('session-1', 'child-1')), {
+      kind: 'session-subagent-dispose',
+      sessionId: 'session-1',
+      childId: 'child-1',
+    })
+    assert.equal(matchAgentRoute(`${sessionSubagentStartPath('session-1')}/child-1/other`), undefined)
   })
 
   it('rejects unknown paths and malformed escapes', () => {
@@ -163,6 +179,21 @@ describe('subagent error taxonomy', () => {
     assert.equal(httpStatusForCode('subagent/refused'), 409)
     assert.equal(isRetryableCode('subagent/unknown-provider'), false)
     assert.equal(isRetryableCode('subagent/refused'), false)
+    // The activation is gone, not the backend: the caller must stop asking.
+    assert.equal(httpStatusForCode('subagent/unknown-child'), 404)
+  })
+})
+
+describe('subagent observation guard', () => {
+  it('accepts the two states and rejects anything else', () => {
+    assert.equal(isSubagentObservation({ state: 'running' }), true)
+    assert.equal(isSubagentObservation({ state: 'settled', result: { output: [], stopReason: 'aborted' } }), true)
+    assert.equal(isSubagentObservation({ state: 'settled', result: { output: [], stopReason: 'nope' } }), false)
+    assert.equal(isSubagentObservation({ state: 'settled', result: { output: 'text', stopReason: 'error' } }), false)
+    assert.equal(isSubagentObservation({ state: 'running', result: {} }), true, 'the running arm carries no result')
+    assert.equal(isSubagentObservation({ state: 'failed', message: 'capture failed' }), true)
+    assert.equal(isSubagentObservation({ state: 'failed' }), false)
+    assert.equal(isSubagentObservation({}), false)
   })
 })
 
@@ -253,6 +284,10 @@ describe('RemoteAgentClient', () => {
   let answeredQuestion: unknown
   let startedSubagentPath: string | undefined
   let startedSubagentBody: unknown
+  let observedSubagentPath: string | undefined
+  let disposedSubagentPath: string | undefined
+  /** What the fake observation route answers next; a case may make it settled. */
+  let observation: unknown = { state: 'running' }
   const token = 'test-token'
 
   before(async () => {
@@ -345,6 +380,26 @@ describe('RemoteAgentClient', () => {
             serverTime: new Date().toISOString(),
             data: { childId: 'child-remote-1', name: 'agent-1' },
           })
+        })
+        return
+      }
+      if (url.pathname === sessionSubagentPath('s1', 'child-remote-1')) {
+        observedSubagentPath = url.pathname
+        json(res, 200, {
+          ok: true,
+          protocolVersion: PROTOCOL_VERSION,
+          serverTime: new Date().toISOString(),
+          data: observation,
+        })
+        return
+      }
+      if (url.pathname === sessionSubagentDisposePath('s1', 'child-remote-1')) {
+        disposedSubagentPath = url.pathname
+        json(res, 200, {
+          ok: true,
+          protocolVersion: PROTOCOL_VERSION,
+          serverTime: new Date().toISOString(),
+          data: { accepted: true },
         })
         return
       }
@@ -455,6 +510,38 @@ describe('RemoteAgentClient', () => {
       maxDepth: 1,
     })
     assert.deepEqual(started, { childId: 'child-remote-1', name: 'agent-1' })
+  })
+
+  it('observes a forwarded child and closes its activation', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    observation = { state: 'running' }
+    assert.deepEqual(await client.observeSubagent('s1', 'child-remote-1'), { state: 'running' })
+    assert.equal(observedSubagentPath, sessionSubagentPath('s1', 'child-remote-1'))
+
+    observation = { state: 'settled', result: { output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' } }
+    assert.deepEqual(await client.observeSubagent('s1', 'child-remote-1'), {
+      state: 'settled',
+      result: { output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' },
+    })
+
+    await client.disposeSubagent('s1', 'child-remote-1')
+    assert.equal(disposedSubagentPath, sessionSubagentDisposePath('s1', 'child-remote-1'))
+    observation = { state: 'running' }
+  })
+
+  it('rejects a settled observation whose stop reason this release cannot read', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    observation = { state: 'settled', result: { output: [], stopReason: 'teleported' } }
+    await assert.rejects(client.observeSubagent('s1', 'child-remote-1'), (error: unknown) => {
+      // A reason outside the union is not guessed at: `error` and `completed` are
+      // not interchangeable, and a caller that mistook one for the other would
+      // report a failed delegation as a successful one. The client treats the
+      // unusable answer as a malformed response, which is what it is.
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'request/invalid')
+      return true
+    })
+    observation = { state: 'running' }
   })
 
   it('routes an unarchive path distinctly from an archive path', () => {
