@@ -28,7 +28,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions/types'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
@@ -58,6 +57,7 @@ import { resolveDshHome, type ResolvedConfig } from '../config.ts'
 import { LocalError, asLocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
+import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 import { belowAnchor } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import {
@@ -68,7 +68,7 @@ import {
   type AttachmentStore,
 } from './attachments.ts'
 import { WorkspaceAttribution } from './attribution.ts'
-import { createMirrorInbox, migrateMirrorInbox } from './inbox.ts'
+import { migrateMirrorInbox } from './inbox.ts'
 import { singleFlight } from './inflight.ts'
 import { MAX_CONCURRENT_POLLS, PollGate } from './poll-gate.ts'
 import {
@@ -338,7 +338,7 @@ export interface MirrorQueueMutationValue {
   readonly accepted: true
 }
 
-type ReasoningEffort = NonNullable<ModelSelection['reasoningEffort']>
+export type ReasoningEffort = NonNullable<ModelSelection['reasoningEffort']>
 
 /**
  * Model selection used only when neither the remote log nor this deployment
@@ -503,7 +503,7 @@ interface PromotionState {
 }
 
 /** A locally-created blank Session whose remote counterpart is created on the first prompt. */
-interface PendingBlankSession {
+export interface PendingBlankSession {
   readonly hostId: string
   readonly localSessionId: string
   readonly localWorkspaceId: string
@@ -539,106 +539,6 @@ type ForkBoundary =
   | { readonly kind: 'none' }
   | { readonly kind: 'seq'; readonly seq: number }
   | { readonly kind: 'refused'; readonly reason: string }
-
-/** One custom Agent façade backed by the remote agent's session. */
-class RemoteMirrorAgent implements MirrorAgent {
-  readonly id: SessionId
-  readonly session: Session
-  readonly options: MirrorAgent['options']
-  readonly scope: Scope
-  readonly ctx: Context
-  readonly inbox: MirrorInbox
-  #runtime: MirrorRuntime
-  #mirror: RemoteMirrorService
-
-  constructor(mirror: RemoteMirrorService, runtime: MirrorRuntime, ctx: Context, options: MirrorAgent['options']) {
-    this.#mirror = mirror
-    this.#runtime = runtime
-    this.id = runtime.session.id
-    this.session = runtime.session
-    this.scope = createScope(ctx, this)
-    this.ctx = this.scope.ctx
-    this.options = options
-    this.inbox = createMirrorInbox(runtime.session, () => mirror.queuedInput(runtime.session))
-  }
-
-  /**
-   * The model this Agent reports to *its own* Host, which is deliberately none.
-   *
-   * A mirrored Session executes on the remote Host: the route that actually
-   * runs is the remote's, recorded in the remote log and forwarded by
-   * `#sendPrompt` through `RemoteMirrorService.selectionFor`. Reporting a
-   * remote route here made the local Host believe it owned that route, and the
-   * local prompt admission asks `ctx.llm` about whatever this returns. For a
-   * `direct`-mode host that provider exists only on the remote, so resolution
-   * threw `LlmError NO_ADAPTER`; prompt admission wraps an unrecognized throw as
-   * `session/agent-busy`, which is why an ordinary text prompt worked while any
-   * image prompt was rejected as "agent busy".
-   *
-   * `undefined` is the contract's honest answer — "this Agent expresses no local
-   * route" — and every local consumer already guards for it (prompt admission
-   * checks `current !== undefined` before resolving). Nothing is lost: the
-   * selector reads `modelDirectories` (fed by the remote catalog), and the
-   * forward path reads `selectionFor` directly, so neither consults this.
-   */
-  readonly model = {
-    current: (): MirrorModelSelection | undefined => undefined,
-    // Record choices in the mirror log so the existing bridge forwards them to the remote.
-    select: (selection: MirrorModelSelection): void => {
-      // An explicit choice supersedes an earlier rejection: the user may have
-      // just installed that model on the remote, so retry the selection once
-      // instead of silently ignoring their intent forever.
-      this.#mirror.forgetRejectedSelection(this.#runtime, selection)
-      const previous = this.#mirror.selectionFor(this.#runtime, false)
-      if (previous?.provider === selection.provider && previous.model === selection.model
-        && previous.reasoningEffort === selection.reasoningEffort) return
-      this.session.append('model/selection', {
-        provider: selection.provider,
-        model: selection.model,
-        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort as ReasoningEffort },
-      })
-    },
-  }
-
-  get status(): 'idle' | 'running' {
-    return this.#runtime.running ? 'running' : 'idle'
-  }
-
-  cancel(): void {
-    this.inbox.clear()
-    this.#mirror.cancel(this.#runtime)
-  }
-
-  whenIdle(): Promise<void> {
-    if (!this.#runtime.running) return Promise.resolve()
-    return new Promise(resolve => { this.#runtime.waiters.push(resolve) })
-  }
-
-  runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    return task(new AbortController().signal)
-  }
-
-  send(message: unknown, _target?: unknown, wakeup = false): void {
-    if (wakeup || this.#runtime.running) this.followup(message)
-    else this.#mirror.prompt(this.#runtime, message, 'queue')
-  }
-
-  followup(message: unknown): void {
-    if (this.#runtime.running) {
-      this.inbox.splice('next-turn', this.inbox.nextTurn.length, 0, [message])
-      return
-    }
-    this.#mirror.prompt(this.#runtime, message, 'queue')
-  }
-
-  steer(message: unknown): void {
-    this.#mirror.prompt(this.#runtime, message, 'steer')
-  }
-
-  inject(): void {
-    // Remote context injection is not part of the mirror protocol yet.
-  }
-}
 
 /**
  * The error an abandoned draft's materialization reports.
@@ -677,128 +577,6 @@ function isAbandonedBlank(pending: PendingBlankSession): boolean {
  */
 function isAbandonedPromotion(promotion: PromotionState): boolean {
   return promotion.abandoned === true
-}
-
-/** A blank local Agent that creates its remote Session on the first prompt. */
-class LazyRemoteMirrorAgent implements MirrorAgent {
-  readonly id: SessionId
-  readonly session: Session
-  readonly options: MirrorModelSelection
-  readonly scope: Scope
-  readonly ctx: Context
-  readonly inbox: MirrorInbox
-  #mirror: RemoteMirrorService
-  #pending: PendingBlankSession
-  #delegate: RemoteMirrorAgent | undefined
-  #materializing: Promise<RemoteMirrorAgent> | undefined
-
-  constructor(mirror: RemoteMirrorService, pending: PendingBlankSession, ctx: Context, options: MirrorModelSelection) {
-    this.#mirror = mirror
-    this.#pending = pending
-    this.id = pending.session.id
-    this.session = pending.session
-    this.options = options
-    this.scope = createScope(ctx, this)
-    this.ctx = this.scope.ctx
-    this.inbox = createMirrorInbox(pending.session, () => mirror.queuedInput(pending.session))
-    this.#delegate = pending.delegate
-  }
-
-  /**
-   * No local route, for the same reason {@link RemoteMirrorAgent.model} has
-   * none: this Agent's Session runs on the remote Host, so the local admission
-   * must not try to resolve its model. The recorded choice still forwards —
-   * `#sendPrompt` reads it from the mirror record, not from here.
-   */
-  readonly model = {
-    current: (): MirrorModelSelection | undefined => undefined,
-    /** The preset is selected by the native blank-session surface, not here. */
-    select: (selection: MirrorModelSelection): void => {
-      const previous = this.#mirror.selectionForBlank(this.session)
-      if (previous?.provider === selection.provider && previous.model === selection.model
-        && previous.reasoningEffort === selection.reasoningEffort) return
-      this.session.append('model/selection', {
-        provider: selection.provider,
-        model: selection.model,
-        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort as ReasoningEffort },
-      })
-    },
-  }
-
-  get status(): 'idle' | 'running' {
-    return this.#delegate?.status ?? 'idle'
-  }
-
-  cancel(): void {
-    if (this.#delegate !== undefined) {
-      this.#delegate.cancel()
-      return
-    }
-    this.inbox.clear()
-  }
-
-  whenIdle(): Promise<void> {
-    return this.#delegate?.whenIdle() ?? Promise.resolve()
-  }
-
-  runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    if (this.#delegate !== undefined) return this.#delegate.runMaintenance(task)
-    return task(new AbortController().signal)
-  }
-
-  send(message: unknown, target?: unknown, wakeup = false): void {
-    void this.#deliver('send', message, target, wakeup).catch(error => {
-      this.#reportBlank(error)
-    })
-  }
-
-  followup(message: unknown): void {
-    void this.#deliver('followup', message).catch(error => {
-      this.#reportBlank(error)
-    })
-  }
-
-  steer(message: unknown): void {
-    void this.#deliver('steer', message).catch(error => {
-      this.#reportBlank(error)
-    })
-  }
-
-  /**
-   * Report a failed materialization, unless the draft was abandoned on purpose.
-   *
-   * The user archived the Session, so the prompt behind this call went with it;
-   * a failure toast would describe work nobody is waiting for.
-   * @param error - the materialization failure.
-   */
-  #reportBlank(error: unknown): void {
-    if (this.#pending.abandoned === true) return
-    this.#mirror.reportBlankFailure(this, error)
-  }
-
-  inject(): void {}
-
-  async #deliver(kind: 'send' | 'followup' | 'steer', message: unknown, target?: unknown, wakeup = false): Promise<void> {
-    const delegate = await this.#ensure()
-    if (kind === 'send') delegate.send(message, target, wakeup)
-    else if (kind === 'followup') delegate.followup(message)
-    else delegate.steer(message)
-  }
-
-  async #ensure(): Promise<RemoteMirrorAgent> {
-    if (this.#delegate !== undefined) return this.#delegate
-    if (this.#materializing !== undefined) return this.#materializing
-    const operation = this.#mirror.materializeBlank(this.#pending)
-    this.#materializing = operation
-    try {
-      const delegate = await operation
-      this.#delegate = delegate
-      this.#pending.delegate = delegate
-      return delegate
-    } finally {
-      if (this.#materializing === operation) this.#materializing = undefined
-    }
-  }
 }
 
 /**
