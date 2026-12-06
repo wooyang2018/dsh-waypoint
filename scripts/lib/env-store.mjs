@@ -29,6 +29,19 @@ import { execFileSync } from 'node:child_process'
  */
 
 /**
+ * What one Windows store answered.
+ *
+ * `error` exists because "this store does not hold the variable" and "this store
+ * could not be read" are different answers with different remedies, and a single
+ * `undefined` made the caller report the first when the second had happened: "you
+ * never set it" to an operator looking at the value in System Properties.
+ *
+ * @typedef {object} StoreRead
+ * @property {string} [value] The trimmed value, when the store holds one.
+ * @property {string} [error] Why the store could not be read.
+ */
+
+/**
  * Read one Windows environment store.
  *
  * The variable name travels in the child's **environment**, not in the script
@@ -37,7 +50,7 @@ import { execFileSync } from 'node:child_process'
  *
  * @param {'Machine' | 'User'} scope
  * @param {string} name
- * @returns {string | undefined} The value, or undefined when unset or unreadable.
+ * @returns {StoreRead} The value, nothing when unset, or the reason it was unreadable.
  */
 export function readWindowsEnv(scope, name) {
   const script = '$v = [Environment]::GetEnvironmentVariable($env:DSH_ENV_LOOKUP_NAME, $env:DSH_ENV_LOOKUP_SCOPE);'
@@ -51,11 +64,13 @@ export function readWindowsEnv(scope, name) {
       env: { ...process.env, DSH_ENV_LOOKUP_NAME: name, DSH_ENV_LOOKUP_SCOPE: scope },
     })
     const value = out.trim()
-    return value === '' ? undefined : value
-  } catch {
-    // No PowerShell, a locked-down policy, or a timeout. The caller reports the
-    // variable as missing rather than failing the whole command.
-    return undefined
+    return value === '' ? {} : { value }
+  } catch (error) {
+    // No PowerShell, a locked-down policy, or a timeout. Reported as a failed
+    // lookup, not as an unset variable: the caller can tell the operator which one
+    // happened, and only one of them means "set the variable".
+    const detail = error instanceof Error ? error.message.split('\n')[0] : String(error)
+    return { error: detail ?? 'PowerShell could not be run' }
   }
 }
 
@@ -70,17 +85,32 @@ export function readWindowsEnv(scope, name) {
  * @param {object} [options]
  * @param {NodeJS.Platform} [options.platform]
  * @param {NodeJS.ProcessEnv} [options.env]
- * @param {(scope: 'Machine' | 'User', name: string) => string | undefined} [options.readStore]
- * @returns {PersistedValue | undefined}
+ * @param {(scope: 'Machine' | 'User', name: string) => StoreRead} [options.readStore]
+ * @returns {PersistedValue | { error: string } | undefined} The value, the reason a
+ *   store could not be read, or undefined when every store answered that it is unset.
  */
 export function findPersistedEnv(name, options = {}) {
   const { platform = process.platform, env = process.env, readStore = readWindowsEnv } = options
   const direct = (env[name] ?? '').trim()
   if (direct !== '') return { value: direct, source: 'the process environment' }
   if (platform !== 'win32') return undefined
-  const machine = (readStore('Machine', name) ?? '').trim()
-  if (machine !== '') return { value: machine, source: 'the Windows machine-scope environment' }
-  const user = (readStore('User', name) ?? '').trim()
-  if (user !== '') return { value: user, source: 'the Windows user-scope environment' }
+  /** @type {string[]} */
+  const failures = []
+  for (const scope of /** @type {const} */ (['Machine', 'User'])) {
+    const read = readStore(scope, name)
+    if (read.error !== undefined) {
+      failures.push(`the Windows ${scope.toLowerCase()}-scope environment: ${read.error}`)
+      continue
+    }
+    const value = (read.value ?? '').trim()
+    if (value === '') continue
+    return {
+      value,
+      source: scope === 'Machine' ? 'the Windows machine-scope environment' : 'the Windows user-scope environment',
+    }
+  }
+  // A store that could not be read may well be holding the value, so a caller must
+  // not be told the variable is missing.
+  if (failures.length > 0) return { error: failures.join('; ') }
   return undefined
 }

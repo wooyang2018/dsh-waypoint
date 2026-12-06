@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import type { RemoteSessionSummary } from '@dsh-waypoint/protocol'
 import { removalFixture, type MutableSnapshot } from '../support/workspace-removal-fixture.ts'
@@ -142,6 +144,27 @@ describe('mirrored Session archive round trip', () => {
       await f.add()
 
       assert.deepEqual(f.remoteUnarchived, [], 'workspace re-add must not unarchive remotely')
+    } finally { await f.close() }
+  })
+
+  it('does not forward the unarchive sweep that un-hides a test workspace', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      // The manifest that hid this workspace is gone, but the record still names
+      // the ref as hidden — the state the next start reconciles by unarchiving the
+      // mirrors in it.
+      await f.restart(async () => {
+        const state = await f.state() as { testHidden?: string[] }
+        state.testHidden = [`${f.host.id}:${f.workspace.workspaceId}`]
+        await writeFile(join(f.stateDir, 'mirrors.json'), `${JSON.stringify(state, null, 2)}\n`)
+      })
+
+      assert.equal(f.effects.unarchives > 0, true, 'the local unarchive must still happen')
+      assert.deepEqual(f.remoteUnarchived, [], 'un-hiding a test workspace must not unarchive remotely')
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localId)
     } finally { await f.close() }
   })
 

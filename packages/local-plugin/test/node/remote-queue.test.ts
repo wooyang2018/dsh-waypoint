@@ -414,6 +414,40 @@ describe('a queue item the flush already took', () => {
   })
 })
 
+describe('a steer on a mirror that is no longer mounted', () => {
+  it('refuses instead of deleting the item and answering accepted', async () => {
+    // The item was removed from the inbox, `prompt` returned without sending
+    // anything because the runtime was detached, and the client was told the
+    // steer was accepted: the message the user typed existed nowhere afterwards.
+    const view = await mountedRunning()
+    try {
+      view.agent.send(queuedMessage('item-detached', 'steer me'))
+      const runtime = view.test.service.runtimeForLocalSession(view.sessionId)
+      assert.ok(runtime !== undefined)
+      assert.equal(runtime.running, true, 'the refusal must come from the detach, not from an idle turn')
+      // Disposing detaches every runtime from the service while leaving this
+      // object — and its inbox — readable, which is exactly the window the queue
+      // seam can still be called in.
+      await view.test.service.dispose()
+
+      assert.throws(
+        () => view.test.service.applyMirrorQueueMutation(runtime, {
+          sessionId: view.sessionId,
+          itemId: 'item-detached',
+          action: { kind: 'steer' },
+        }),
+        (error: unknown) => {
+          assert.equal((error as { code?: unknown }).code, 'session/steer-unavailable')
+          return true
+        },
+      )
+      assert.equal(view.agent.inbox.nextTurn.length, 1, 'the refused steer must leave the message queued')
+    } finally {
+      await view.dispose()
+    }
+  })
+})
+
 describe('a Session that is not mirrored', () => {
   it('runs the stock method instead of the mirror seam', async () => {
     // Identity, not behaviour: the stock implementation is spied on before the

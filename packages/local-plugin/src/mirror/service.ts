@@ -473,6 +473,17 @@ interface PromotionState {
   remoteSessionId?: string
   mirrorLocalId?: string
   readonly sentMessageIds: Set<string>
+  /**
+   * The draft was archived (or the plugin released it) while its first prompt
+   * was still being promoted.
+   *
+   * Set by `agent/disposed` and by {@link dispose}, and read after every await in
+   * `#promoteNativeDraft`: the promotion holds this object by reference, so the
+   * marker survives the map removal that both paths perform. Without it the
+   * promotion carried on after the draft was gone and mounted a mirror — and a
+   * remote Session — that nothing could ever show.
+   */
+  abandoned?: boolean
 }
 
 /** Whether the picker should stop offering a selection the remote refused. */
@@ -922,6 +933,19 @@ function blankAbandonedError(): Error {
  */
 function isAbandonedBlank(pending: PendingBlankSession): boolean {
   return pending.abandoned === true
+}
+
+/**
+ * Whether a native draft was abandoned while its first prompt was being promoted.
+ *
+ * A function for the same reason as {@link isAbandonedBlank}: the flag is written
+ * while this promotion is suspended at an `await`, which no control-flow analysis
+ * can see.
+ * @param promotion - the promotion in flight.
+ * @returns whether the draft is gone.
+ */
+function isAbandonedPromotion(promotion: PromotionState): boolean {
+  return promotion.abandoned === true
 }
 
 /** A blank local Agent that creates its remote Session on the first prompt. */
@@ -1433,7 +1457,13 @@ export class RemoteMirrorService {
     const offDisposed = this.#ctx.on('agent/disposed' as never, ((agent: { id: SessionId }) => {
       const abandoned = this.#promotions.get(String(agent.id))
       this.#promotions.delete(String(agent.id))
-      if (abandoned !== undefined) void this.#archiveAbandonedPromotion(abandoned)
+      if (abandoned !== undefined) {
+        // Marked before the archive is scheduled: a promotion suspended at
+        // `createSession` has no remote id to archive yet, and the marker is what
+        // stops it from mounting a mirror once that call answers.
+        abandoned.abandoned = true
+        void this.#archiveAbandonedPromotion(abandoned)
+      }
       if (this.#disposed || !this.#pendingBlanks.has(String(agent.id))) return
       const pending = this.#pendingBlanks.get(String(agent.id))
       const hasMirror = pending !== undefined
@@ -1504,6 +1534,7 @@ export class RemoteMirrorService {
     const unfinishedPromotions = [...this.#promotions.entries()]
     this.#promotions.clear()
     for (const [sessionId, promotion] of unfinishedPromotions) {
+      promotion.abandoned = true
       await this.#archive(sessionId as SessionId)
       await this.#archiveAbandonedPromotion(promotion)
     }
@@ -2585,7 +2616,8 @@ export class RemoteMirrorService {
     }
   }
 
-  #detached(runtime: MirrorRuntime): boolean {    return this.#disposed || this.#runtimes.get(runtime.record.localSessionId) !== runtime
+  #detached(runtime: MirrorRuntime): boolean {
+    return this.#disposed || this.#runtimes.get(runtime.record.localSessionId) !== runtime
       || this.#anchorRemoved(runtime.record.hostId, runtime.record.anchor)
   }
 
@@ -2701,7 +2733,12 @@ export class RemoteMirrorService {
       // The native guard: only a next-turn item, and only while the Agent is
       // running. A mirror's `status` follows the remote turn, so the same guard
       // means the same thing here.
-      if (located.target !== 'next-turn' || !runtime.running) {
+      //
+      // A detached mirror is refused here rather than inside `prompt`, and before
+      // the item is removed: that method cannot deliver anything (it has no
+      // runtime to send through any more), and the deletion that preceded it
+      // would already have destroyed the only copy of the user's message.
+      if (located.target !== 'next-turn' || !runtime.running || this.#detached(runtime)) {
         throw queueMutationError('session/steer-unavailable', 'current turn no longer accepts steering', {
           itemId: request.itemId,
         })
@@ -2769,7 +2806,15 @@ export class RemoteMirrorService {
 
   /** Route one prompt from the local Agent façade to the remote session. */
   prompt(runtime: MirrorRuntime, message: unknown, mode: PromptDeliveryMode): void {
-    if (this.#detached(runtime)) return
+    if (this.#detached(runtime)) {
+      // A steered message has already been taken off the caller's queue, so a
+      // silent return destroys the only copy of it — the failure this fixes. A
+      // queued send is deliberately inert instead: a stale Agent the Host still
+      // holds after its workspace was removed must not reach the remote, and must
+      // not fail inside a Session the user can no longer open either.
+      if (mode === 'steer') throw new Error('remote mirror is no longer active')
+      return
+    }
     if (promptParts(message).length === 0) {
       // DSH's own "continue the turn that just ended": an empty-content prompt is
       // a continuation, not a prompt with nothing in it. Dropping it here is what
@@ -2837,12 +2882,7 @@ export class RemoteMirrorService {
     if (promptParts(message).length === 0) throw new Error('prompt has no content')
     const pending: PendingUser = { message, text: promptText(message), signature: '', shape: '', localSeq: -1 }
     runtime.pendingUsers.push(pending)
-    if (!runtime.running) {
-      runtime.awaitingTurn = runtime.latestTurn + 1
-      runtime.awaitingStarted = false
-    } else {
-      runtime.awaitingStarted = true
-    }
+    if (!runtime.running) runtime.awaitingTurn = runtime.latestTurn + 1
     this.#setRunning(runtime, true)
     if (runtime.stopped || runtime.timer === undefined) {
       runtime.stopped = false
@@ -3244,7 +3284,6 @@ export class RemoteMirrorService {
     if (this.#detached(runtime)) return
     void this.#hosts.cancelSession(runtime.record.hostId, runtime.record.remoteSessionId).then(() => {
       runtime.awaitingTurn = null
-      runtime.awaitingStarted = false
       // Drop the optimistic entries the cancel just invalidated. They are the
       // prompts the remote may or may not have accepted; keeping them would let
       // one of them pair with the next message another client sends.
@@ -3420,6 +3459,7 @@ export class RemoteMirrorService {
     } else if (promotion.hostId !== target.hostId || promotion.remoteWorkspaceId !== target.remoteWorkspaceId) {
       throw new Error('remote promotion target changed')
     }
+    if (isAbandonedPromotion(promotion)) throw blankAbandonedError()
     const host = this.#hosts.list().find(item => item.id === target.hostId && item.phase === 'connected')
     if (host === undefined) throw new Error('remote host is not connected')
     const workspace = this.#workspaceRegistry.get(target.localWorkspaceId as WorkspaceId)
@@ -3434,6 +3474,11 @@ export class RemoteMirrorService {
         throw new Error(`remote agent selected preset ${created.agentPreset ?? 'unknown'}, expected ${preset}`)
       }
       promotion.remoteSessionId = created.sessionId
+      // The draft can be archived (or released) during the await above, and the
+      // entry that carried it is already gone from `#promotions`. The remote
+      // Session exists now and will never receive its first prompt, so it is
+      // archived instead of left live and invisible.
+      if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
     }
     const remoteSessionId = promotion.remoteSessionId
     const summary: RemoteSessionSummary = {
@@ -3450,6 +3495,9 @@ export class RemoteMirrorService {
     const record = await this.#ensureMirror(host, summary, { workspace, anchor: target.anchor })
     if (record === undefined) throw new Error('could not create the remote mirror')
     promotion.mirrorLocalId = record.localSessionId
+    // The archive landed while the mirror was mounting: tear it down rather than
+    // handing the caller a Session the sidebar cannot show.
+    if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
     const runtime = this.#runtimes.get(record.localSessionId)
     if (runtime === undefined) throw new Error('remote mirror Agent is unavailable')
     const selection = this.selectionForBlank(agent.session)
@@ -3462,6 +3510,7 @@ export class RemoteMirrorService {
       Object.assign(runtime.agent.options, selection)
     }
     for (const message of messages) {
+      if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
       const id = messageIdentityOf(message)
       if (id !== undefined && promotion.sentMessageIds.has(id)) continue
       await this.#sendPrompt(runtime, message, 'queue')
@@ -4104,7 +4153,6 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Apply the test-only manifest to already-mirrored workspaces. Hidden entries  /**
    * Apply the test-only manifest to already-mirrored workspaces. Hidden entries
    * archive local Sessions and remove the local workspace row; removing an
    * entry unarchives the Sessions and lets the normal sync rebuild the row.
@@ -4135,10 +4183,17 @@ export class RemoteMirrorService {
         for (const session of Object.values(this.#state.sessions)) {
           if (session.hostId !== host.id) continue
           if (session.anchor !== record.anchor) continue
+          // Local-only, exactly like the archive half above and the workspace
+          // restore in `#restoreWorkspace`: un-hiding a test workspace is this
+          // side's own bookkeeping, not a user restoring one conversation, so it
+          // must not wake the remote host either.
+          this.#localOnlyUnarchives.add(session.localSessionId)
           try {
             await this.#workspaceRegistry.unarchiveSession(session.localSessionId as SessionId)
           } catch {
             // Removed local Sessions are simply rebuilt by the next sync.
+          } finally {
+            this.#localOnlyUnarchives.delete(session.localSessionId)
           }
         }
         this.#state.testHidden = this.#state.testHidden.filter(item => item !== ref)
@@ -4195,10 +4250,37 @@ export class RemoteMirrorService {
     return workspace
   }
 
-  /** Best-effort archive of a remote Session created before its local mirror existed. */
+  /**
+   * Best-effort archive of what an abandoned promotion left behind.
+   *
+   * Two shapes, depending on how far the promotion got: a remote Session created
+   * before its local mirror existed, and — when the draft was archived after the
+   * mirror mounted — that mirror with it. Both sides go, because the promotion
+   * exists for one draft and that draft is gone; the protocol has no route to
+   * delete a Session, so the remote half is archived rather than left live.
+   * @param promotion - the abandoned promotion.
+   */
   async #archiveAbandonedPromotion(promotion: PromotionState): Promise<void> {
-    if (promotion.remoteSessionId === undefined || promotion.mirrorLocalId !== undefined) return
+    if (promotion.remoteSessionId === undefined) return
+    const local = promotion.mirrorLocalId
+    if (local !== undefined) {
+      this.#stopRuntime(local)
+      await this.#archive(local as SessionId)
+    }
     await this.#archiveRemoteSession(promotion.hostId, promotion.remoteSessionId)
+  }
+
+  /**
+   * Clean up a promotion whose draft was archived while it was in flight.
+   *
+   * Called from the checks after each await in `#promoteNativeDraft`, which must
+   * stop there instead of finishing work for a draft nobody can see.
+   * @param promotion - the abandoned promotion.
+   * @throws the marker error the promotion path reports, always.
+   */
+  async #stopAbandonedPromotion(promotion: PromotionState): Promise<never> {
+    await this.#archiveAbandonedPromotion(promotion)
+    throw blankAbandonedError()
   }
 
   /** Archive one remote Session left behind by a failed materialization. */
@@ -5766,7 +5848,6 @@ export class RemoteMirrorService {
       durableAssistantSteps: new Set(),
       latestTurn,
       awaitingTurn: null,
-      awaitingStarted: false,
       applyingRemote: false,
       running: false,
       stopped: false,
@@ -5925,13 +6006,19 @@ export class RemoteMirrorService {
         await this.#save()
         return
       }
+      // What this pass can persist, read before the replay. An idle mirror polls
+      // about every 1.5s and almost every pass finds nothing new; writing
+      // mirrors.json for those rewrote the whole catalog — a temp file, a rename
+      // and a fresh `updatedAt` — several times a second, on the same disk the
+      // Session logs live on.
+      const lastSeqBefore = runtime.record.lastSeq
+      const remoteArchivedBefore = runtime.record.remoteArchived === true
       await this.#replaySnapshot(runtime, snapshot)
       // The remote answered: the ladder, the streak and the reported failure are
       // over until something fails again.
       runtime.pollFailures = 0
       runtime.notFoundStreak = 0
       runtime.lastError = null
-      runtime.record.updatedAt = this.#clock.stamp()
       if (!snapshot.live && runtime.record.lastSeq >= snapshot.cursor) {
         if (runtime.running) this.#closeAbandonedTurn(runtime)
         // Backstop: a cold remote that is fully caught up cannot be running,
@@ -5950,7 +6037,11 @@ export class RemoteMirrorService {
           runtime.assistant?.abort()
         }
       }
-      await this.#save()
+      if (runtime.record.lastSeq !== lastSeqBefore
+        || (runtime.record.remoteArchived === true) !== remoteArchivedBefore) {
+        runtime.record.updatedAt = this.#clock.stamp()
+        await this.#save()
+      }
       if (snapshot.live && !runtime.stopped) {
         this.#startStream(runtime)
         this.#startAssistantStream(runtime)
@@ -6395,7 +6486,6 @@ export class RemoteMirrorService {
     runtime.latestTurn = Math.max(runtime.latestTurn, turn)
     if (runtime.awaitingTurn === null || turn >= runtime.awaitingTurn) {
       runtime.awaitingTurn = null
-      runtime.awaitingStarted = false
       this.#setRunning(runtime, false)
       const reason = typeof event.data === 'object' && event.data !== null
         ? (event.data as { reason?: { kind?: unknown } }).reason?.kind
@@ -6670,7 +6760,6 @@ export class RemoteMirrorService {
       )) {
         if (runtime.stopped || this.#disposed || signal.aborted) return
         if (frame.type === 'start') {
-          runtime.awaitingStarted = true
           this.#setRunning(runtime, true)
           const start = frame as RemoteAssistantFrame & { startedAfterSeq?: number }
           const startedAfterSeq = typeof start.startedAfterSeq === 'number'
@@ -6891,6 +6980,3 @@ export class RemoteMirrorService {
     return task
   }
 }
-
-
-/** Whether a mapped replacement range covers every seq it claims to. */

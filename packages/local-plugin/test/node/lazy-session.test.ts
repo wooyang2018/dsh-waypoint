@@ -363,6 +363,61 @@ describe('lazy remote Session creation', () => {
     }
   })
 
+  it('archives the remote Session when the draft closes while createSession is in flight', async () => {
+    // The promotion had created a remote Session; the draft was disposed before
+    // that answer arrived, which drops the map entry carrying the promotion. With
+    // no marker on the promotion itself the work carried on and mounted a mirror
+    // — and left a live remote Session — for a draft nobody can open again.
+    const test = harness()
+    try {
+      await test.service.start()
+      const state = await test.state() as { workspaces: Record<string, { anchor: string }> }
+      const anchor = Object.values(state.workspaces)[0]?.anchor
+      assert.ok(anchor)
+      const sessions = test.ctx.get('sessions') as unknown as {
+        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+      }
+      const native = sessions.create('native-closed', { meta: { cwd: anchor } })
+      const agent = { id: native.id, session: native, ctx: test.ctx }
+      const agentScope = createScope(test.ctx, agent)
+      agent.ctx = agentScope.ctx
+      try {
+        const dispatch = agentEvents(test.ctx, agent as unknown as Agent)
+        const message = { id: 'closed-message', role: 'user', content: [{ type: 'text', text: 'close me' }] }
+        let release = (): void => {}
+        const gate = new Promise<void>(resolve => { release = resolve })
+        let entered = false
+        test.gateCreateSession(gate, () => { entered = true })
+        const promotion = preStep(dispatch, [message], 1)
+        await waitFor(() => entered)
+
+        // The user closes the draft while its remote Session is still being created.
+        test.ctx.emit('agent/disposed' as never, agent as never)
+        release()
+
+        await assert.rejects(promotion)
+        assert.equal(test.remoteCreates.length, 1)
+        assert.deepEqual(test.prompts.map(prompt => prompt.text), [], 'nothing is forwarded for a closed draft')
+        assert.deepEqual(
+          test.remoteArchived,
+          ['session-local-blank-1'],
+          'the Session it created is archived instead of left live and invisible',
+        )
+        assert.equal(
+          Object.values((await test.state()).sessions).length,
+          0,
+          'no mirror may be mounted for the closed draft',
+        )
+      } finally {
+        test.releaseCreateSession()
+        await agentScope.dispose()
+      }
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
   it('retries after an early host-disconnected promotion failure', async () => {
     const test = harness()
     try {

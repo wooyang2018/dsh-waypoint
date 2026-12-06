@@ -30,6 +30,14 @@ const ROOT_DOCUMENTS = [
   'CHANGELOG.md',
 ]
 
+/**
+ * Directories whose markdown is scanned in full.
+ *
+ * `.github` is here because a pull-request template is a document people read and
+ * link to, and a heading renamed inside it rots exactly like any other anchor.
+ */
+const SCANNED_DIRECTORIES = ['docs', '.github']
+
 /** The two files that must name every document under `docs/`. */
 const INDEX_DOCUMENTS = ['README.md', 'README.zh.md']
 
@@ -192,7 +200,7 @@ export function documentFiles(root) {
     const file = join(root, name)
     if (existsSync(file)) files.push(file)
   }
-  files.push(...markdownUnder(join(root, 'docs')))
+  for (const directory of SCANNED_DIRECTORIES) files.push(...markdownUnder(join(root, directory)))
   const packages = join(root, 'packages')
   if (existsSync(packages)) {
     for (const entry of readdirSync(packages, { withFileTypes: true })) {
@@ -260,7 +268,13 @@ export function checkDocumentation(options = {}) {
         continue
       }
       const known = anchors.get(resolved)
-      if (known === undefined) continue
+      if (known === undefined) {
+        // A markdown target no scan reads has no anchor table, so the anchor is
+        // unverified — and skipping it meant a renamed heading in such a document
+        // passed in silence. Say so: the fix is to bring the file into the scan.
+        report(file, line, target, 'that document is not scanned, so its anchors cannot be checked')
+        continue
+      }
       if (!known.has(anchor)) report(file, line, target, 'no heading in that file has this anchor')
     }
   }
