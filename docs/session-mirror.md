@@ -179,6 +179,19 @@ Gateway at all — the caller holds the live parent Agent in this process. It is
 service instance instead, and `REQUIRED_SUBAGENT_METHODS` is where that intent is recorded; a
 `forward` row here would claim a surface the Host does not expose.
 
+**A forwarded child is a handle, not a Session.** A start creates a `SubagentActivation` on the host,
+and that object has two verbs besides its identity. `result` is DSH's *computed* contract value — the
+last non-empty assistant content, a staged `structured` payload, a stop reason decided at teardown —
+so this side observes it (`GET …/subagents/:childId`) instead of folding it out of the mirrored log,
+which is a sliding window and not what DSH computed. `dispose` closes *that activation*
+(`POST …/dispose`); it is not a Session cancel, and the difference is visible: DSH refuses a cancel
+for a child that already finished, while closing a finished activation is the legal release it
+promises. Because the handle lives in the host process, a restart loses it — the answer is then
+`subagent/unknown-child`, which the local side turns into `subagent/receipt-lost`: DSH's contract for
+a lost capture is a rejected result, never a synthesized value. Only an agent that predates
+`subagent.control` still falls back to a Session cancel, and only because such a host has no
+activation to close.
+
 Two properties of this table are load-bearing and both are tested:
 
 - **A refusal is a named error.** Each one is a `LocalError` with the code `mirror/unsupported`,

@@ -33,9 +33,9 @@ import type {
   RemoteGoalResult,
   RemoteJobFollowFrame,
   RemoteJobListFrame,
+  SubagentResultValue,
 } from '@dsh-waypoint/protocol'
 import type {
-  ForwardedSubagentResult,
   ForwardedSubagentSpec,
   ForwardedSubagentStart,
   MirrorQueueMutationRequest,
@@ -180,7 +180,7 @@ export interface ForwardingPort {
    */
   forwardSubagentStart(localSessionId: string, spec: ForwardedSubagentSpec): Promise<ForwardedSubagentStart | undefined>
   /** Wait for one forwarded child's mirrored turn to end, and report what it said. */
-  awaitForwardedSubagent(start: ForwardedSubagentStart): Promise<ForwardedSubagentResult>
+  awaitForwardedSubagent(start: ForwardedSubagentStart): Promise<SubagentResultValue>
   /** Cancel one forwarded child on its host and settle the promise its caller holds. */
   stopForwardedSubagent(start: ForwardedSubagentStart): Promise<void>
   /** Record one approval policy on the host that runs a mirrored Session. */

@@ -119,7 +119,8 @@ Failure:
 | `session/migration-required` | 409 | The source log is from an older format and the caller withheld permission to migrate it (`allowMigration: false`). `details: { sessionId }`. Its own code, not another `fork-unavailable`: the browser offers "open the source Session to finish migrating, then fork" only for this one, so folding them into one would turn an actionable refusal into a dead end |
 | `subagent/unknown-provider` | 404 | This host composes no subagent backend under the requested name (`spawn`, `fork`, …). `details: { sessionId, provider }`. Which backends exist is a property of that profile's composition, so the name can be valid and still absent; no retry fixes it |
 | `subagent/unsupported` | 501 | This host cannot start a subagent at all: no `subagents` service, or a release whose runtime has no start method. Re-provisioning the agent fixes it. Advertised as absent from `agent.info` too, so a caller that checks the capability never sends the request |
-| `subagent/refused` | 409 | The host's own subagent runtime refused the start (a depth or concurrency limit, a duplicate child, a replaced provider, a parent that stopped being live). `details: { sessionId, provider, reason }`, and the message is the host's sentence, because only it can say which limit was hit |
+| `subagent/refused` | 409 | The host's own subagent runtime refused (a depth or concurrency limit, a duplicate child, a replaced provider, a parent that stopped being live), or a teardown the close route could not perform. `details: { sessionId, provider?, childId?, reason? }`, and the message is the host's sentence, because only it can say which limit was hit |
+| `subagent/unknown-child` | 404 | The host holds no activation for that child: it was never started by this process, or the process restarted and the handle died with it. `details: { sessionId, childId }`. Its own code because the caller's move differs from every other refusal — the result is unobtainable, so it is not retried |
 | `working-directory/invalid` | 400 | The owning service classified the path as invalid (empty or otherwise malformed). The body guard answers `request/invalid` for an empty string first; this code exists so the service's own vocabulary travels intact. `details: { sessionId, path }` |
 | `working-directory/not-found` | 404 | The path the host resolved does not exist, or is not a directory. `details: { sessionId, path }` |
 | `agent/not-ready` | 503 | The agent has no bound web listener. Raised while mounting, so a client normally never observes it as a response |
@@ -180,7 +181,9 @@ Read routes use `GET`. Write routes use `POST` with a JSON body:
 | `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: [{ "type": "text", "text": "…" } \| { "type": "image", "data": "<base64>", "mediaType": "image/png", "name"?: "…" } \| { "type": "file", "data": "<base64>", "name"?: "…" }], "mode"?: "queue" \| "steer", "provider"?: "…", "model"?: "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/cancel` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/fork` | `{ "atSeq"?: 42, "allowMigration"?: false }` | `ForkSessionResult`: `{ "sessionId": "…" }` — the **remote** child, which the caller mirrors before it answers a local fork; `session/fork-unavailable` when the host will not cut there |
-| `POST` | `/sessions/:id/subagents` | `{ "provider": "fork", "label": "…", "prompt": [{ "type": "text", "text": "…" }], "delivery": "parent" \| "caller", "name"?: "agent-1", "cwd"?: "/abs/dir", "agentPreset"?: "…", "maxDepth"?: 2, "outputSchema"?: { … } }` | `StartSubagentResult`: `{ "childId": "…", "name": "…" }` — the **remote** child, which the caller mirrors before it answers; `subagent/unknown-provider` when this host composes no such backend. The prompt is text-only: an attachment reaches a host through the prompt route's upload admission, and this route has no staging step |
+| `POST` | `/sessions/:id/subagents` | `{ "provider": "fork", "label": "…", "prompt": [{ "type": "text", "text": "…" }], "delivery": "parent" \| "caller", "name"?: "agent-1", "cwd"?: "/abs/dir", "agentPreset"?: "…", "maxDepth"?: 2, "outputSchema"?: { … } }` | `StartSubagentResult`: `{ "childId": "…", "name": "…", "messageId"?: "…" }` — the **remote** child, which the caller mirrors before it answers; `subagent/unknown-provider` when this host composes no such backend. The prompt is text-only: an attachment reaches a host through the prompt route's upload admission, and this route has no staging step |
+| `GET` | `/sessions/:id/subagents/:childId` | — | `SubagentObservation`: `{ "state": "running" }`, `{ "state": "settled", "result": { "output": [ … ], "stopReason": "completed" \| "aborted" \| "error" \| "max-tokens" \| "refusal", "structured"?: … } }`, or `{ "state": "failed", "message": "…" }` when DSH lost the capture. `subagent/unknown-child` when this process holds no receipt |
+| `POST` | `/sessions/:id/subagents/:childId/dispose` | `{}` | `{ "accepted": true }` — `activation.dispose()` on the host that owns it, not a Session cancel. Idempotent; `subagent/refused` when the teardown itself failed, `subagent/unknown-child` when there is no receipt to close |
 | `POST` | `/sessions/:id/archive` | `{ "stopActivity"?: true }` (default `true`) | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/unarchive` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/rename` | `{ "title": "…" }` | `RenameSessionResult`: `{ "title": "…" }` — the title the host accepted, after its own normalization |
@@ -641,6 +644,16 @@ never logged or stored by the local plugin.
   the prompt route's upload staging and this route has none. A backend this profile never composed is
   `subagent/unknown-provider` rather than a generic failure: no retry can fix it, and the useful answer
   is "that host mounts a different set".
+- `subagent.control` is advertised with `subagent.start`, and it says this host **keeps the activation
+  a start created**. That handle is the only place two verbs exist: `result` is DSH's computed contract
+  value (last non-empty assistant content, a staged `structured` payload, a stop reason decided at
+  teardown) and `dispose` closes *that activation*. Neither is recoverable from a Session id, and a
+  Session cancel is not a substitute — DSH refuses one for a child that already finished. So the
+  result is observed (`running` / `settled` / `failed`) rather than re-derived from the mirrored log,
+  and a host that no longer holds the receipt answers `subagent/unknown-child`: the result is
+  unobtainable, which the caller must see as a failure rather than as an invented value. The receipts
+  are in-process and bounded (256, oldest dropped), so a host restart loses them — documented, not
+  papered over.
 
 ## Mirrored Session state: goals, Team mode, jobs, and the working directory
 
@@ -891,13 +904,13 @@ only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
 bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
 therefore carries two different kinds of export, and they should be read differently.
 
-`index.ts` exports 225 symbols in total. They split into 110 contract symbols and 115 symbols that no
+`index.ts` exports 231 symbols in total. They split into 113 contract symbols and 118 symbols that no
 other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
 explicitly and in exactly one group, and `scripts/check/protocol-surface.mjs` recomputes these numbers
 from the source tree; run it whenever you add or remove an export, and a test fails if the two
 disagree.
 
-**Import contract (110 symbols).** Consumed by another package's production code through a named
+**Import contract (113 symbols).** Consumed by another package's production code through a named
 import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
 cross-package change. A type-only import counts exactly like a value import — `import type { Foo}`
 and `import { type Foo }` name the same dependency, and which spelling a consumer chose never decides
@@ -943,15 +956,17 @@ builder to build a URL does not make it part of the contract.
   `RemoteGoalView`, `RemoteGoalRef`, `RemoteGoalBlockReason`, `RemoteTeamModeRequest`,
   `RemoteTeamModeResult`,
   `RemoteJobListFrame`, `RemoteJobFollowFrame`
+- Forwarded subagents (4): `StartSubagentResult`, `SubagentObservation`, `SubagentResultValue`,
+  `SubagentStopReason`
 
 
-**Internal (115 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
+**Internal (118 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
 private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
 start importing them without promoting them to the contract above.
 
-*Used inside `packages/protocol/src` (113).*
+*Used inside `packages/protocol/src` (116).*
 
-- Guards (46): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
+- Guards (47): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
   `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isForkSessionResult`,
   `isHostInfoValue`, `isListSessionsResult`,
   `isListWorkspacesResult`, `isModelCatalogResult`, `isProtocolSupported`, `isRecord`,
@@ -964,12 +979,12 @@ start importing them without promoting them to the contract above.
   `isRemoteTeamModeResult`, `isRemoteTerminalFrame`, `isRemoteTerminalInfo`,
   `isRemoteTerminalListResult`, `isRemoteWorkingDirectoryResult`, `isRemoteWorkspace`,
   `isRenameSessionResult`, `isRenameWorkspaceResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`,
-  `isStartSubagentResult`, `isWebUrlResult`
-- Path builders (26): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
+  `isStartSubagentResult`, `isSubagentObservation`, `isWebUrlResult`
+- Path builders (28): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
   `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionForkPath`,
   `sessionGoalsPath`,
   `sessionJobFollowPath`, `sessionJobsPath`, `sessionModelPath`, `sessionPath`, `sessionPromptPath`,
-  `sessionRenamePath`, `sessionSubagentStartPath`, `sessionTeamPath`, `sessionUnarchivePath`,
+  `sessionRenamePath`, `sessionSubagentStartPath`, `sessionSubagentPath`, `sessionSubagentDisposePath`, `sessionTeamPath`, `sessionUnarchivePath`,
   `sessionWorkingDirectoryPath`,
   `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`,
   `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`

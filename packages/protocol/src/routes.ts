@@ -56,6 +56,8 @@ export type AgentRoute =
   | { readonly kind: 'session-cancel'; readonly sessionId: string }
   | { readonly kind: 'session-fork'; readonly sessionId: string }
   | { readonly kind: 'session-subagents'; readonly sessionId: string }
+  | { readonly kind: 'session-subagent'; readonly sessionId: string; readonly childId: string }
+  | { readonly kind: 'session-subagent-dispose'; readonly sessionId: string; readonly childId: string }
   | { readonly kind: 'session-archive'; readonly sessionId: string }
   | { readonly kind: 'session-unarchive'; readonly sessionId: string }
   | { readonly kind: 'session-rename'; readonly sessionId: string }
@@ -219,6 +221,21 @@ export function sessionForkPath(sessionId: string): string {
  */
 export function sessionSubagentStartPath(sessionId: string): string {
   return sessionSuffixPath(sessionId, 'subagents')
+}
+
+/**
+ * Path of one forwarded child's activation observation.
+ *
+ * Kept under the parent Session, not under the child: the activation was created
+ * for that parent, and a receipt is only addressable by the Session that owns it.
+ */
+export function sessionSubagentPath(sessionId: string, childId: string): string {
+  return `${sessionSubagentStartPath(sessionId)}/${encodeURIComponent(childId)}`
+}
+
+/** Path that closes one forwarded child's activation. */
+export function sessionSubagentDisposePath(sessionId: string, childId: string): string {
+  return `${sessionSubagentPath(sessionId, childId)}/dispose`
 }
 
 /** Path that archives one remote session. */
@@ -457,6 +474,21 @@ export function matchAgentRoute(pathname: string): AgentRoute | undefined {
       const jobId = segment(parts[2] ?? '')
       if (sessionId === undefined || jobId === undefined) return undefined
       return { kind: 'session-job-follow', sessionId, jobId }
+    }
+    // `/sessions/:id/subagents/:childId` — one forwarded child's activation, and
+    // `/…/dispose` its close. Addressed under the parent because that is who owns
+    // the activation; the child id is a Session id and is decoded like one.
+    if (parts.length === 3 && parts[1] === 'subagents') {
+      const sessionId = segment(parts[0] ?? '')
+      const childId = segment(parts[2] ?? '')
+      if (sessionId === undefined || childId === undefined) return undefined
+      return { kind: 'session-subagent', sessionId, childId }
+    }
+    if (parts.length === 4 && parts[1] === 'subagents' && parts[3] === 'dispose') {
+      const sessionId = segment(parts[0] ?? '')
+      const childId = segment(parts[2] ?? '')
+      if (sessionId === undefined || childId === undefined) return undefined
+      return { kind: 'session-subagent-dispose', sessionId, childId }
     }
     return undefined
   }

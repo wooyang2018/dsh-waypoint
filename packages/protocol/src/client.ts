@@ -16,6 +16,8 @@ import {
   sessionCancelPath,
   sessionForkPath,
   sessionSubagentStartPath,
+  sessionSubagentPath,
+  sessionSubagentDisposePath,
   sessionArchivePath,
   sessionEventsPath,
   sessionModelPath,
@@ -81,6 +83,7 @@ import type {
   SessionStreamFrame,
   StartSubagentRequest,
   StartSubagentResult,
+  SubagentObservation,
   WebUrlResult,
 } from './types.ts'
 import type {
@@ -129,6 +132,7 @@ import {
   isCreateSessionResult,
   isForkSessionResult,
   isStartSubagentResult,
+  isSubagentObservation,
   isHostInfoValue,
   isListSessionsResult,
   isListWorkspacesResult,
@@ -407,6 +411,36 @@ export class RemoteAgentClient {
         ...request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema },
       },
     })
+  }
+
+  /**
+   * Observe the activation a start created on the host.
+   *
+   * `running` means the host still holds it and its run has not settled; `settled`
+   * carries DSH's own result. A `subagent/unknown-child` answer is not an error to
+   * retry: the activation was never created here, or the host restarted and the
+   * receipt died with it, so its result is no longer obtainable at all.
+   *
+   * @param sessionId - remote Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   * @returns the observation.
+   */
+  observeSubagent(sessionId: string, childId: string): Promise<SubagentObservation> {
+    return this.#request(sessionSubagentPath(sessionId, childId), isSubagentObservation, { method: 'GET' })
+  }
+
+  /**
+   * Close one forwarded child's activation on the host.
+   *
+   * This is `activation.dispose()` on the process that owns it — release the run
+   * and its slot — not a cancel of the child Session's current turn. Idempotent:
+   * closing an activation that already finished releases nothing and succeeds.
+   *
+   * @param sessionId - remote Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   */
+  async disposeSubagent(sessionId: string, childId: string): Promise<void> {
+    await this.#request(sessionSubagentDisposePath(sessionId, childId), isAcceptedResult, { method: 'POST' })
   }
 
   /** Archive a remote session so it no longer appears in the workspace list. */

@@ -107,6 +107,7 @@ const POST_ONLY_KINDS: ReadonlySet<AgentRoute['kind']> = new Set([
   'session-cancel',
   'session-fork',
   'session-subagents',
+  'session-subagent-dispose',
   'session-goals',
   'session-team',
   'session-archive',
@@ -248,6 +249,10 @@ export async function handleAgentRequest(
           return
         case 'session-subagents':
           sendJson(res, await service.startSubagent(route.sessionId, asSubagentStartRequest(body)))
+          return
+        case 'session-subagent-dispose':
+          await service.disposeSubagent(route.sessionId, route.childId)
+          sendJson(res, { accepted: true })
           return
         case 'session-goals':
           sendJson(res, await service.goalOperation(route.sessionId, asGoalRequest(body)))
@@ -398,6 +403,11 @@ export async function handleAgentRequest(
         sendJson(res, await service.snapshotSession(hostId, route.sessionId, limit))
         return
       }
+      case 'session-subagent':
+        // An observation, not a stream: the host answers from the activation it
+        // holds, so there is nothing to follow and nothing to wait for.
+        sendJson(res, service.observeSubagent(route.sessionId, route.childId))
+        return
       case 'session-events': {
         let cursor: number
         try {

@@ -66,6 +66,19 @@ export type AgentCapability =
    * runs. Advertised only when the host's own `subagents` service can start one.
    */
   | 'subagent.start'
+  /**
+   * The agent keeps the activation a start created, so it can be observed and
+   * closed by the side that owns the parent Session.
+   *
+   * A `SubagentActivation` has two verbs besides its identity — `result` and
+   * `dispose` — and neither can be emulated: `result` is DSH's own computed
+   * contract value (last non-empty assistant content, staged `structured`, a
+   * teardown-decided stop reason), and `dispose` closes **that activation**, not
+   * the Session's current turn. A host without this capability can still start a
+   * child, but the caller has to fall back to the Session primitives it does have.
+   * Advertised with `subagent.start`: both need the same runtime.
+   */
+  | 'subagent.control'
   | 'session.prompt'
   | 'session.cancel'
   | 'session.archive'
@@ -713,7 +726,46 @@ export interface StartSubagentResult {
   readonly childId: string
   /** Model-facing name the host assigned, for display only. */
   readonly name: string
+  /**
+   * Inbox message id of the child's first prompt, when the backend has one.
+   *
+   * Absent for an external backend. Present here because the child is started by
+   * this host's own in-process runtime, which is also why the local activation can
+   * answer with an id the caller could address.
+   */
+  readonly messageId?: string
 }
+
+/** Why one forwarded child's run ended, in DSH's own vocabulary. */
+export type SubagentStopReason = 'completed' | 'aborted' | 'error' | 'max-tokens' | 'refusal'
+
+/**
+ * What DSH's activation reports once its teardown settled.
+ *
+ * `output` is passed through unvalidated in shape: DSH's content-block union grows
+ * with releases, and a closed union here would make an older client reject a newer
+ * host's perfectly valid answer. `structured` is the child's staged structured
+ * result, which exists only when the caller asked for a schema.
+ */
+export interface SubagentResultValue {
+  readonly output: readonly unknown[]
+  readonly stopReason: SubagentStopReason
+  readonly structured?: unknown
+}
+
+/**
+ * One observation of a forwarded child's activation.
+ *
+ * `running` means the host still holds the activation and its run has not settled;
+ * it is not "the child is speaking", which the mirrored log already answers.
+ * `failed` reports a teardown that lost the result: DSH rejects the activation's
+ * `result` when it cannot capture one, and this host passes that rejection on
+ * rather than inventing a value for it.
+ */
+export type SubagentObservation =
+  | { readonly state: 'running' }
+  | { readonly state: 'settled'; readonly result: SubagentResultValue }
+  | { readonly state: 'failed'; readonly message: string }
 
 /** Delivery mode for a remote prompt. */
 export type PromptDeliveryMode = 'queue' | 'steer'

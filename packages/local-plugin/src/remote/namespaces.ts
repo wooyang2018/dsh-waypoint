@@ -456,8 +456,10 @@ export function installMirroredSubagentControl(
       return {
         childId: forwarded.localSessionId,
         name: forwarded.name,
-        // No `messageId`: this child has no inbox here, and inventing one would
-        // let a caller address a queue that never receives it.
+        // The host's own inbox id, when it has one. The child's queue lives there,
+        // so the id is truthful; a fork child on a backend without an inbox simply
+        // has none, and the caller falls back to the result promise.
+        ...forwarded.messageId === undefined ? {} : { messageId: forwarded.messageId },
         result: mirrors.awaitForwardedSubagent(forwarded),
         dispose: () => mirrors.stopForwardedSubagent(forwarded),
       }

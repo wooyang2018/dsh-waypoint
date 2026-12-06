@@ -94,6 +94,15 @@ export const PROTOCOL_ERROR_CODES = [
    */
   'subagent/refused',
   /**
+   * The host holds no activation for this child.
+   *
+   * It was never started by this host process, or the process restarted and the
+   * receipt died with it. Separate from `subagent/unknown-provider` because the
+   * caller's move differs: there the backend must be composed, here the activation
+   * is simply gone and its result is no longer obtainable.
+   */
+  'subagent/unknown-child',
+  /**
    * The remote rejected a working-directory change: the path is empty or
    * otherwise malformed.
    */
@@ -158,6 +167,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'workspace-file/not-regular-file':
     case 'workspace-file/not-text':
     case 'subagent/unknown-provider':
+    case 'subagent/unknown-child':
     case 'working-directory/not-found':
     case 'attachment/not-found':
     case 'directory/unreadable':

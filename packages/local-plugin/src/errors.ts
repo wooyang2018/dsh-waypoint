@@ -42,6 +42,16 @@ export type LocalErrorCode =
    * instead of the generic "not forwarded" sentence.
    */
   | 'mirror/attachments-unavailable'
+  /**
+   * A forwarded subagent's result cannot be obtained any more.
+   *
+   * DSH's contract for an activation whose result was lost is a rejected result,
+   * not an invented value. Its own code so a caller can tell "the child's answer
+   * is gone" (the host restarted, or could not capture it) from "this operation is
+   * not supported on a mirror" — the first is about a run that existed, the second
+   * about one that never could.
+   */
+  | 'subagent/receipt-lost'
   | 'directory/unreadable'
   | 'port/invalid'
   | 'port/forward-failed'

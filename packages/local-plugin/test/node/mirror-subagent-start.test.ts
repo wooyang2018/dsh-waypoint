@@ -179,19 +179,114 @@ describe('a mirrored Session starting a subagent', () => {
     })
   })
 
-  it('settles dispose when the host refuses to cancel a finished child', async () => {
+  it('reports the host\u2019s own result, and closes the activation rather than cancelling a Session', async () => {
     await withMounted(async test => {
-      // DSH refuses to cancel a Session with no active turn, which is exactly the
-      // child a fast handoff leaves behind. Dispose has no recovery step to offer
-      // there, and an unhandled rejection would surface over a workflow that
-      // already succeeded.
       const started = await test.service.forwardSubagentStart(test.record.localSessionId, SPEC)
       assert.ok(started !== undefined)
-      // The activation's result is this promise; dispose has to settle it.
-      const pending = test.service.awaitForwardedSubagent(started)
-      test.setCancelFailure(new Error('session has no active turn'))
+      // The host's inbox id travels with the handle, so the local activation is a
+      // faithful one rather than a guess at which queue the child listens on.
+      assert.equal(started.messageId, 'message-1')
+      assert.equal(started.parentRemoteSessionId, parent.sessionId)
+
+      test.setSubagentObservation({
+        state: 'settled',
+        result: { output: [{ type: 'text', text: 'done' }], stopReason: 'completed' },
+      })
+      assert.deepEqual(await test.service.awaitForwardedSubagent(started), {
+        output: [{ type: 'text', text: 'done' }],
+        stopReason: 'completed',
+      })
+
       await test.service.stopForwardedSubagent(started)
-      assert.deepEqual(await pending, { output: [], stopReason: 'aborted' })
+      // The activation route, not `cancelSession`: closing a finished child is a
+      // legal release, and DSH refuses to cancel one with no active turn.
+      assert.deepEqual(test.subagentDisposals, [{
+        hostId: 'host-test',
+        sessionId: parent.sessionId,
+        childId: started.remoteSessionId,
+      }])
+      assert.deepEqual(test.cancelled, [])
+    })
+  })
+
+  it('asks the host until the activation settles instead of folding the mirrored log', async () => {
+    await withMounted(async test => {
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, SPEC)
+      assert.ok(started !== undefined)
+      const pending = test.service.awaitForwardedSubagent(started)
+      await new Promise(resolve => setTimeout(resolve, 50))
+      assert.equal(test.subagentObservations.length, 1, 'the first answer was asked for, not derived')
+      test.setSubagentObservation({ state: 'settled', result: { output: [], stopReason: 'max-tokens' } })
+      assert.deepEqual(await pending, { output: [], stopReason: 'max-tokens' })
+    })
+  })
+
+  it('rejects when the host no longer holds the activation, rather than inventing a result', async () => {
+    await withMounted(async test => {
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, SPEC)
+      assert.ok(started !== undefined)
+      test.setSubagentUnknown(true)
+      await assert.rejects(test.service.awaitForwardedSubagent(started), (error: unknown) => {
+        assert.ok(error instanceof LocalError)
+        assert.equal(error.code, 'subagent/receipt-lost')
+        assert.match(error.message, /no longer holds the activation/u)
+        return true
+      })
+    })
+  })
+
+  it('rejects with the host\u2019s own capture failure', async () => {
+    await withMounted(async test => {
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, SPEC)
+      assert.ok(started !== undefined)
+      test.setSubagentObservation({ state: 'failed', message: 'the run could not be captured' })
+      await assert.rejects(test.service.awaitForwardedSubagent(started), (error: unknown) => {
+        assert.ok(error instanceof LocalError)
+        assert.equal(error.code, 'subagent/receipt-lost')
+        assert.match(error.message, /could not be captured/u)
+        return true
+      })
+    })
+  })
+
+  it('treats a host that holds nothing as an idempotent release', async () => {
+    await withMounted(async test => {
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, SPEC)
+      assert.ok(started !== undefined)
+      test.setSubagentUnknown(true)
+      // Closing an activation that is already gone releases nothing, which is the
+      // success `dispose()` promises — and it must not fall back to a Session cancel.
+      await test.service.stopForwardedSubagent(started)
+      assert.deepEqual(test.cancelled, [])
+      // It did ask the host first.
+      assert.equal(test.subagentDisposals.length, 1)
+    })
+  })
+
+  it('propagates a real teardown failure instead of pretending the child stopped', async () => {
+    await withMounted(async test => {
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, SPEC)
+      assert.ok(started !== undefined)
+      test.setFailSubagentDispose(new Error('teardown failed'))
+      await assert.rejects(test.service.stopForwardedSubagent(started), /teardown failed/u)
+    })
+  })
+
+  it('degrades to a Session cancel only for an agent that predates the control route', async () => {
+    await withMounted(async test => {
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, SPEC)
+      assert.ok(started !== undefined)
+      // An agent with `subagent.start` but no `subagent.control` is a mixed-version
+      // host: it can create the child and cannot let anyone close or observe it.
+      test.setCapabilities(DEFAULT_CAPABILITIES.filter(capability => capability !== 'subagent.control'))
+      await assert.rejects(test.service.awaitForwardedSubagent(started), (error: unknown) => {
+        assert.ok(error instanceof LocalError)
+        assert.equal(error.code, 'subagent/receipt-lost')
+        assert.match(error.message, /cannot report a forwarded child's result/u)
+        return true
+      })
+      await test.service.stopForwardedSubagent(started)
+      assert.deepEqual(test.cancelled, [started.remoteSessionId], 'the only stop such a host has')
     })
   })
 

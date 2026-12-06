@@ -51,6 +51,9 @@ import type {
   PromptDeliveryMode,
   PromptFilePart,
   StartSubagentRequest,
+  StartSubagentResult,
+  SubagentObservation,
+  SubagentResultValue,
 } from '@dsh-waypoint/protocol'
 import { resolveDshHome, type ResolvedConfig } from '../config.ts'
 import { LocalError, asLocalError } from '../errors.ts'
@@ -59,8 +62,6 @@ import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { belowAnchor } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import {
-  eventMessageContent,
-  eventRecord,
   forwardFilePart,
   forwardImagePart,
   prefetchAttachments,
@@ -1132,22 +1133,16 @@ export interface ForwardedSubagentPromptPart {
 export interface ForwardedSubagentStart {
   /** Host that owns the child. */
   readonly hostId: string
-  /** The child's Session id on that host, which `dispose` cancels. */
+  /** The Session on that host which owns the activation. */
+  readonly parentRemoteSessionId: string
+  /** The child's Session id on that host. */
   readonly remoteSessionId: string
   /** The child's mirrored Session id here, which the caller opens. */
   readonly localSessionId: string
   /** Model-facing name the host assigned. */
   readonly name: string
-}
-
-/** Why one forwarded child's run ended, in DSH's own vocabulary. */
-export type ForwardedSubagentStopReason = 'completed' | 'aborted' | 'error' | 'max-tokens' | 'refusal'
-
-/** What DSH's activation result carries, as far as this side can reproduce it. */
-export interface ForwardedSubagentResult {
-  /** The child's final assistant content; empty when it said nothing. */
-  readonly output: readonly unknown[]
-  readonly stopReason: ForwardedSubagentStopReason
+  /** Inbox message id of the child's first prompt, when the backend has one. */
+  readonly messageId?: string
 }
 
 /**
@@ -1202,46 +1197,6 @@ function translatedSubagentStartFailure(
   }
   if (code === 'subagent/unsupported') return outdatedAgent('subagent start', hostId, localSessionId)
   return asLocalError(error)
-}
-
-/**
- * Fold one mirrored child's log into the result DSH's activation reports.
- *
- * The last `turn/end` says whether the child finished and why; the last
- * `assistant/message` is what it said. Nothing is synthesized: a child that
- * produced no text reports an empty output rather than an apology it never wrote.
- *
- * @param events - the child's mirrored events, in order.
- * @returns the result, or undefined while no turn has ended yet.
- */
-function forwardedResultFrom(events: readonly SessionEvent[]): ForwardedSubagentResult | undefined {
-  let end: SessionEvent | undefined
-  let said: unknown
-  for (const event of events) {
-    if (event.type === 'turn/end') end = event
-    else if (event.type === 'assistant/message') said = eventMessageContent(event.data)
-  }
-  if (end === undefined) return undefined
-  return {
-    output: Array.isArray(said) ? said : [],
-    stopReason: forwardedStopReason((end.data as { readonly reason?: unknown }).reason),
-  }
-}
-
-/**
- * Translate a remote `turn/end` reason into DSH's stop vocabulary.
- *
- * An unknown kind is `error` rather than `completed`: reporting success for a
- * reason this side cannot read would tell a caller its child finished when the
- * host said something else entirely.
- */
-function forwardedStopReason(reason: unknown): ForwardedSubagentStopReason {
-  const kind = eventRecord(reason)?.kind
-  if (kind === 'completed') return 'completed'
-  if (kind === 'aborted' || kind === 'cancelled') return 'aborted'
-  if (kind === 'max-tokens') return 'max-tokens'
-  if (kind === 'refusal') return 'refusal'
-  return 'error'
 }
 
 /** Mirror remote sessions into local Sessions and custom Agents. */
@@ -1364,18 +1319,6 @@ export class RemoteMirrorService {
   #selectionOff: (() => void) | undefined
   #disposed = false
 
-  /**
-   * Activation results still waiting for their child's turn to end.
-   *
-   * Kept beside the mirror's other per-Session bookkeeping because the child is a
-   * local Session like any other: its `turn/end` is the only settlement signal
-   * available on this side, and a dispose has to be able to settle a promise that
-   * will never receive one.
-   */
-  readonly #forwardedResults = new Map<string, {
-    settle: (result: ForwardedSubagentResult) => void
-    off: () => void
-  }>()
 
   constructor(ctx: Context, hosts: RemoteHostsService, config: ResolvedConfig, clock: MirrorClock = SYSTEM_CLOCK) {
     this.#ctx = ctx
@@ -4485,7 +4428,7 @@ export class RemoteMirrorService {
       ...spec.maxDepth === undefined ? {} : { maxDepth: spec.maxDepth },
       ...spec.outputSchema === undefined ? {} : { outputSchema: spec.outputSchema as Record<string, unknown> },
     }
-    let child: { readonly childId: string; readonly name: string }
+    let child: StartSubagentResult
     try {
       child = await this.#hosts.startRemoteSubagent(hostId, target.remoteSessionId, request)
     } catch (error) {
@@ -4521,7 +4464,14 @@ export class RemoteMirrorService {
       target.remoteSessionId,
       localChild,
     )
-    return { hostId, remoteSessionId: child.childId, localSessionId: localChild, name: child.name }
+    return {
+      hostId,
+      parentRemoteSessionId: target.remoteSessionId,
+      remoteSessionId: child.childId,
+      localSessionId: localChild,
+      name: child.name,
+      ...child.messageId === undefined ? {} : { messageId: child.messageId },
+    }
   }
 
   /**
@@ -4625,57 +4575,124 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Wait for one forwarded child's turn to end and report what it produced.
+   * Report what the activation a start created settled on, as the host computed it.
    *
-   * The settlement signal is the child's mirrored log: `turn/end` is appended
-   * there whether the mirror streamed it or polled for it, so this needs no
-   * second route to the host. A child whose turn already ended before anyone
-   * asked answers immediately — a fast child otherwise leaves the caller waiting
-   * for an event it has already missed.
+   * The result is not reconstructed here. DSH's `SubagentResult` is a computed
+   * contract value — the last non-empty assistant content, a staged `structured`
+   * payload, a stop reason decided at teardown — while this side holds a
+   * *projection* of the child's log, which is neither complete (the mirror window
+   * slides) nor the thing DSH computed. So the loop asks the host until it answers,
+   * which is the same wait DSH's own promise gives a caller.
+   *
+   * A host that answers `subagent/unknown-child` holds no activation: it restarted
+   * since the start, or never created this one. DSH's contract for a lost capture
+   * is a rejection, so that is what a caller gets — never an invented result.
    *
    * @param start - the child this side started.
-   * @returns the child's final answer and stop reason.
+   * @returns the host's result.
+   * @throws LocalError when the activation is gone, or when the host's agent cannot
+   *   report one at all (an agent that predates `subagent.control`).
    */
-  awaitForwardedSubagent(start: ForwardedSubagentStart): Promise<ForwardedSubagentResult> {
-    const localId = start.localSessionId
-    const local = this.#sessions.get(localId as SessionId)
-    if (local === undefined) {
-      // The mirror was dropped between the start and this call; there is nothing
-      // left that could ever record a turn end, so the caller is told, not hung.
-      return Promise.resolve({ output: [], stopReason: 'error' })
+  async awaitForwardedSubagent(start: ForwardedSubagentStart): Promise<SubagentResultValue> {
+    if (!this.#hosts.supportsAgent(start.hostId, 'subagent.control')) {
+      throw new LocalError(
+        'subagent/receipt-lost',
+        `subagent start: the remote agent on ${start.hostId} cannot report a forwarded child's result; reinstall it`,
+        {
+          retryable: false,
+          ui: { key: 'error.agentOutdated' },
+          details: { hostId: start.hostId, localSessionId: start.localSessionId },
+        },
+      )
     }
-    const settled = forwardedResultFrom(local.snapshotEvents())
-    if (settled !== undefined) return Promise.resolve(settled)
-    return new Promise<ForwardedSubagentResult>(resolve => {
-      const settle = (result: ForwardedSubagentResult): void => {
-        const entry = this.#forwardedResults.get(localId)
-        if (entry === undefined) return
-        this.#forwardedResults.delete(localId)
-        entry.off()
-        resolve(result)
+    const begun = Date.now()
+    for (;;) {
+      let observation: SubagentObservation
+      try {
+        observation = await this.#hosts.observeRemoteSubagent(
+          start.hostId,
+          start.parentRemoteSessionId,
+          start.remoteSessionId,
+        )
+      } catch (error) {
+        throw this.#subagentResultFailure(error, start)
       }
-      const off = this.#ctx.on('session/event' as never, ((session: { readonly id: string }, event: SessionEvent) => {
-        if (String(session.id) !== localId) return
-        if (event.type !== 'turn/end') return
-        settle(forwardedResultFrom(local.snapshotEvents()) ?? { output: [], stopReason: 'aborted' })
-      }) as never)
-      this.#forwardedResults.set(localId, { settle, off })
-    })
+      if (observation.state === 'settled') return observation.result
+      if (observation.state === 'failed') {
+        throw new LocalError(
+          'subagent/receipt-lost',
+          `subagent start: the host could not capture the child's result: ${observation.message}`,
+          {
+            retryable: false,
+            ui: { key: 'error.agentError' },
+            details: { hostId: start.hostId, localSessionId: start.localSessionId },
+          },
+        )
+      }
+      // A child is usually quick after its turn ends; a long run falls back to the
+      // mirror's own polling cadence rather than hammering the tunnel.
+      const waitMs = Date.now() - begun < 10_000 ? 1_000 : 5_000
+      await new Promise(resolve => setTimeout(resolve, waitMs))
+    }
   }
 
   /**
-   * Stop one child this side started, and settle its activation result.
+   * Turn an observation failure into the caller's vocabulary.
    *
-   * Two steps that must not be separated: the host owns the child's process, and
-   * the promise a caller awaits is settled here. A cancel the host refuses — and
-   * it refuses one for a child that already finished, because there is no active
-   * turn left — is not a teardown failure: the child is stopped either way, and
-   * `dispose` has no recovery step to offer. An unhandled rejection here would
-   * become a plugin error card over a workflow that already succeeded.
+   * `subagent/unknown-child` is the one answer that is not a transport or host
+   * fault: the activation is gone, so the result is unobtainable, which DSH
+   * reports as a rejected result rather than a value. Everything else — a
+   * disconnected host, a route an older agent lacks — keeps its own reporting path.
+   *
+   * @param error - whatever the observation call rejected with.
+   * @param start - the child this side started.
+   * @returns the error to throw.
+   */
+  #subagentResultFailure(error: unknown, start: ForwardedSubagentStart): unknown {
+    const remoteCode = (error as { details?: { remoteCode?: unknown } }).details?.remoteCode
+    if (remoteCode !== 'subagent/unknown-child') return error
+    return new LocalError(
+      'subagent/receipt-lost',
+      `subagent start: the host no longer holds the activation for subagent ${start.remoteSessionId}; `
+        + 'its result is unavailable (the host may have restarted)',
+      {
+        retryable: false,
+        ui: { key: 'error.agentError' },
+        details: { hostId: start.hostId, localSessionId: start.localSessionId, remoteSessionId: start.remoteSessionId },
+      },
+    )
+  }
+
+  /**
+   * Close one child's activation on the host that owns it.
+   *
+   * This is `dispose()` on the object the host's runtime returned — release the run
+   * and its slot — not a cancel of the child Session's current turn, which DSH
+   * refuses once the child has finished. A host that answers `unknown-child` holds
+   * no activation, and releasing nothing is the idempotent success `dispose()`
+   * promises. Any other failure travels: a teardown that did not happen may have
+   * left a child running, and hiding that would make it invisible.
+   *
+   * An agent that predates `subagent.control` has no activation to close, so the
+   * only stop left is a Session cancel. That is the semantic substitution this seam
+   * exists to remove; it survives for a mixed-version host, and only there.
    *
    * @param start - the child this side started.
    */
   async stopForwardedSubagent(start: ForwardedSubagentStart): Promise<void> {
+    if (this.#hosts.supportsAgent(start.hostId, 'subagent.control')) {
+      try {
+        await this.#hosts.disposeRemoteSubagent(start.hostId, start.parentRemoteSessionId, start.remoteSessionId)
+      } catch (error) {
+        if ((error as { details?: { remoteCode?: unknown } }).details?.remoteCode !== 'subagent/unknown-child') throw error
+        this.#ctx.logger.debug(
+          'dsh-waypoint: %s holds no activation for subagent %s; nothing to release',
+          start.hostId,
+          start.remoteSessionId,
+        )
+      }
+      return
+    }
     try {
       await this.#hosts.cancelSession(start.hostId, start.remoteSessionId)
     } catch (error) {
@@ -4685,8 +4702,6 @@ export class RemoteMirrorService {
         start.hostId,
         String(error),
       )
-    } finally {
-      this.#forwardedResults.get(start.localSessionId)?.settle({ output: [], stopReason: 'aborted' })
     }
   }
 
