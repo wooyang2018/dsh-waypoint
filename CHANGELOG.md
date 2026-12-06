@@ -110,13 +110,19 @@
   gated on activation — while the sidebar path still opens its own tab directly, because a
   placeholder it would ignore is a stray blank tab the user has to close. A portless or failed
   publish closes the claimed window instead of leaving an empty one behind, and a placeholder the
-  browser itself refused falls back to the previous carrier: refused the same way, but the forward
-  still lands on the host's `forwards` row. The claim and `openForwardedPort` read one
-  `sidebarCanOpen` predicate, so the two cannot drift into disagreeing about which carrier a URL
-  takes. One case is still late, and it is the reason the claim is not made earlier: a cold mirror
-  cache has to ask the Host which Session this is, so that first click can miss its activation — the
-  poll warms the cache within a second of mount, while claiming ahead of the lookup would open a
-  blank tab for every local Session too.
+  browser itself refused falls back to whatever carrier remains: refused the same way, but the
+  forward still lands on the host's `forwards` row. Whether a window is needed at all is decided
+  synchronously, before the publish, from `ctx.sidebarRight`, from
+  `ctx.sidebarRightTabs.get('browser')` — the registry lookup `openTab` would otherwise answer by
+  throwing, which is what a Web profile does with the column present and the browser tab type
+  absent — and from whether a sidebar has already taken an address in this page. A sidebar that
+  reports the tab type is therefore trusted on the first click, so the steady state shows no
+  placeholder tab, and the profile whose sidebar cannot take the address still gets its page. One
+  case is still late, and it is the reason the claim is not made earlier: a cold mirror cache has
+  to ask the Host which Session this is, so that first click can miss its activation — the poll
+  warms the cache within a second of mount, while claiming ahead of the lookup would open a blank
+  tab for every local Session too. The Settings page's **Open remote Web UI** action had the same
+  shape around its own `host/web-url` round trip and now claims the same way.
 
 - **A realignment's change-card clean-up could never discard anything.** `#adoptSnapshotSequence`
   drops the `remoteToLocalSeq` entries at or beyond a real gap, then built a set from that same map
