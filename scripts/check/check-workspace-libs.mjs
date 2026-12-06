@@ -9,10 +9,11 @@
  * exists in source.
  *
  * This check turns that into one actionable message. It is advisory: it only
- * inspects workspace links and compares modification times.
+ * inspects workspace links and compares what the artifacts say about themselves.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { repoRoot } from '../lib/paths.mjs'
 
 /**
@@ -57,12 +58,13 @@ function newestSource(dir) {
 /**
  * Workspace package directories, by package name.
  *
+ * @param {string} root Repository root.
  * @returns {Map<string, { dir: string, manifest: any }>} One entry per published package.
  */
-function workspacePackages() {
+function workspacePackages(root) {
   /** @type {Map<string, { dir: string, manifest: any }>} */
   const packages = new Map()
-  const packagesDir = join(repoRoot, 'packages')
+  const packagesDir = join(root, 'packages')
   if (!existsSync(packagesDir)) return packages
   for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue
@@ -80,50 +82,128 @@ function workspacePackages() {
 }
 
 /**
- * Entry points a consumer resolves through the package `main`/`types` fields.
+ * Entry points a consumer resolves through the package manifest.
+ *
+ * `main` and `types` are the two fields the typecheck reads directly. `exports` is
+ * where the rest of a package's public surface lives — `./client` is a bundle that
+ * no `main` names — so a target there is just as much a build product as
+ * `lib/index.js`, and leaving it out was how the client bundle went unbuilt and
+ * unnoticed. Two kinds of value are skipped: `./package.json`, which is source
+ * content rather than a product, and the `*.d.ts` conditions, which restate the
+ * declarations `types` already names (a client-only declaration is emitted by no
+ * build here at all, so checking it would fail on a healthy checkout).
  *
  * @param {any} manifest Parsed `package.json`.
  * @returns {string[]} Relative entry paths that should exist after a build.
  */
-function builtEntries(manifest) {
+export function builtEntries(manifest) {
   /** @type {string[]} */
   const entries = []
-  for (const field of ['main', 'types']) {
-    const value = manifest[field]
-    if (typeof value === 'string' && value !== '') entries.push(value)
+  /**
+   * Record one manifest value as an entry path.
+   *
+   * @param {unknown} value The field value.
+   * @param {boolean} fromExports Whether it came out of `exports`.
+   */
+  const add = (value, fromExports) => {
+    if (typeof value !== 'string' || value === '') return
+    // `./lib/x` and `lib/x` name the same file; a package uses both spellings
+    // across `main` and `exports`, and the same entry must not be reported twice.
+    const relative = value.startsWith('./') ? value.slice(2) : value
+    if (relative === 'package.json') return
+    if (fromExports && relative.endsWith('.d.ts')) return
+    entries.push(relative)
   }
-  return entries
+  for (const field of ['main', 'types']) add(manifest[field], false)
+  /** @param {unknown} value */
+  const visit = value => {
+    if (typeof value === 'string') add(value, true)
+    else if (Array.isArray(value)) for (const item of value) visit(item)
+    else if (typeof value === 'object' && value !== null) for (const item of Object.values(value)) visit(item)
+  }
+  visit(manifest.exports)
+  return [...new Set(entries)]
 }
 
-/** @type {{ name: string, relative: string, reason: string }[]} */
-const problems = []
-for (const [name, { dir, manifest }] of workspacePackages()) {
-  const built = builtEntries(manifest)
-  if (built.length === 0) continue
-  const sourceMtime = newestSource(join(dir, 'src'))
-  if (sourceMtime === 0) continue
-  for (const relative of built) {
-    const target = join(dir, relative)
-    if (!existsSync(target)) {
-      problems.push({ name, relative, reason: 'missing' })
+/**
+ * The manifest version a built bundle says it was built from.
+ *
+ * `build-host.mjs` writes `/* name@version — bundled host entry *\/` at the top of
+ * every bundle it produces, so the artifact carries the version it was built for.
+ * A tsc-emitted file carries none, which is why this answers `undefined` rather
+ * than guessing.
+ *
+ * @param {string} file Absolute path to a built entry.
+ * @returns {string | undefined} The version, when the file declares one.
+ */
+function declaredVersion(file) {
+  // The banner is the first line; reading the whole bundle to find it would read a
+  // megabyte of JavaScript per package on every typecheck.
+  const head = readFileSync(file, 'utf8').slice(0, 400)
+  return /\/\* \S+@([^\s]+) — bundled host entry \*\//u.exec(head)?.[1]
+}
+
+/**
+ * Every workspace package whose built entries are missing or behind their source.
+ *
+ * @param {{ root?: string }} [options] Repository root; defaults to this checkout.
+ * @returns {{ name: string, relative: string, reason: string }[]} One entry per problem.
+ */
+export function workspaceLibProblems(options = {}) {
+  const root = options.root ?? repoRoot
+  /** @type {{ name: string, relative: string, reason: string }[]} */
+  const problems = []
+  for (const [name, { dir, manifest }] of workspacePackages(root)) {
+    const built = builtEntries(manifest)
+    if (built.length === 0) continue
+    const sourceDir = join(dir, 'src')
+    // A package that declares built entries but holds no source cannot be rebuilt
+    // into them: every consumer resolves a `lib/` the repository cannot reproduce.
+    // This used to `continue`, so the package silently left the check.
+    if (!existsSync(sourceDir)) {
+      problems.push({ name, relative: 'src', reason: 'missing, so its entries cannot be built from source' })
       continue
     }
-    if (statSync(target).mtimeMs < sourceMtime) {
-      problems.push({ name, relative, reason: 'stale' })
+    const sourceMtime = newestSource(sourceDir)
+    for (const relative of built) {
+      const target = join(dir, relative)
+      if (!existsSync(target)) {
+        problems.push({ name, relative, reason: 'missing' })
+        continue
+      }
+      // A bundle records the version it was built from. A mismatch is a version
+      // bump nobody rebuilt, which a timestamp cannot prove: a fresh checkout, a
+      // copied tree and a clock skew all give a stale entry a plausible mtime.
+      const declared = declaredVersion(target)
+      if (declared !== undefined && declared !== manifest.version) {
+        problems.push({
+          name,
+          relative,
+          reason: `stale (built for ${declared}, the manifest is ${manifest.version})`,
+        })
+        continue
+      }
+      if (sourceMtime !== 0 && statSync(target).mtimeMs < sourceMtime) {
+        problems.push({ name, relative, reason: 'stale' })
+      }
     }
   }
+  return problems
 }
 
-if (problems.length > 0) {
-  process.stderr.write('Workspace builds are out of date:\n')
-  for (const problem of problems) {
-    process.stderr.write(`  ${problem.name}  ${problem.relative} is ${problem.reason}\n`)
+if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const problems = workspaceLibProblems()
+  if (problems.length > 0) {
+    process.stderr.write('Workspace builds are out of date:\n')
+    for (const problem of problems) {
+      process.stderr.write(`  ${problem.name}  ${problem.relative} is ${problem.reason}\n`)
+    }
+    const names = [...new Set(problems.map(problem => problem.name))]
+    process.stderr.write(
+      `\nRun "pnpm build" (or build ${names.join(', ')}) before typechecking.\n` +
+      'Consumers resolve these packages through main/types/exports, so an unbuilt src change\n' +
+      'surfaces as a confusing "no exported member" error in the consuming package.\n',
+    )
+    process.exitCode = 1
   }
-  const names = [...new Set(problems.map(problem => problem.name))]
-  process.stderr.write(
-    `\nRun "pnpm build" (or build ${names.join(', ')}) before typechecking.\n` +
-    'Consumers resolve these packages through main/types, so an unbuilt src change\n' +
-    'surfaces as a confusing "no exported member" error in the consuming package.\n',
-  )
-  process.exitCode = 1
 }
