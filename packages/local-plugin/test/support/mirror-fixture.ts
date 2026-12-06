@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { after } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
+import type { SubagentObservation } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
 import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
@@ -231,7 +232,7 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // behind this check; a fixture that answered `false` would silently skip the
   // code those tests exist to guard.
   'question.follow', 'question.answer',
-  'session.catalog', 'session.command', 'session.fork', 'subagent.start',
+  'session.catalog', 'session.command', 'session.fork', 'subagent.start', 'subagent.control',
 ]
 
 /**
@@ -329,6 +330,18 @@ export function harness(clock?: MirrorClock) {
   let cancelFailure: Error | undefined
   /** Answer a start with a child the fake catalog never lists, as a lost listing would. */
   let startSubagentUnlisted = false
+  /** What the fake host reports for a forwarded child's activation. */
+  let subagentObservation: SubagentObservation = { state: 'running' }
+  /** Observations the mirror asked for, in order. */
+  const subagentObservations: Array<{ hostId: string; sessionId: string; childId: string }> = []
+  /** Activations the mirror closed, in order — the route, not a Session cancel. */
+  const subagentDisposals: Array<{ hostId: string; sessionId: string; childId: string }> = []
+  /** When set, an observation fails with this error instead of answering. */
+  let failSubagentObserve: Error | undefined
+  /** When set, a dispose fails with this error. */
+  let failSubagentDispose: Error | undefined
+  /** Answer both activation routes as a restarted host would: no receipt. */
+  let subagentUnknown = false
   const remoteArchived: string[] = []
   const warnings: string[] = []
   /**
@@ -712,7 +725,35 @@ export function harness(clock?: MirrorClock) {
         parentSession: sessionId,
       }]
       snapshots.set(childId, descriptorSnapshot())
-      return { childId, name: 'agent-1' }
+      return { childId, name: 'agent-1', messageId: 'message-1' }
+    },
+    /**
+     * Report one activation the fake host holds.
+     *
+     * A real host keeps the handle a start created, so the answer is a state and
+     * not a reconstruction: `running` until its own result settled, then DSH's
+     * value. `subagentObservation` is what the case set, and `subagentUnknown`
+     * models the receipt a restart took with it.
+     */
+    async observeRemoteSubagent(hostId: string, sessionId: string, childId: string) {
+      subagentObservations.push({ hostId, sessionId, childId })
+      if (failSubagentObserve !== undefined) throw failSubagentObserve
+      if (subagentUnknown) {
+        throw new LocalError('agent/error', 'remote agent: this host holds no activation', {
+          details: { remoteCode: 'subagent/unknown-child', sessionId, childId },
+        })
+      }
+      return subagentObservation
+    },
+    /** Close one activation; recorded so a case can assert the route, not a cancel. */
+    async disposeRemoteSubagent(hostId: string, sessionId: string, childId: string) {
+      subagentDisposals.push({ hostId, sessionId, childId })
+      if (failSubagentDispose !== undefined) throw failSubagentDispose
+      if (subagentUnknown) {
+        throw new LocalError('agent/error', 'remote agent: this host holds no activation', {
+          details: { remoteCode: 'subagent/unknown-child', sessionId, childId },
+        })
+      }
     },
     /**
      * Forward one rename to the fake remote Session.
@@ -803,8 +844,14 @@ export function harness(clock?: MirrorClock) {
     approvalPolicies,
     pinnedTitles,
     subagentStarts,
+    subagentObservations,
+    subagentDisposals,
     setFailSubagentStart(value: Error | undefined) { failSubagentStart = value },
     setCancelFailure(value: Error | undefined) { cancelFailure = value },
+    setSubagentObservation(value: typeof subagentObservation) { subagentObservation = value },
+    setFailSubagentObserve(value: Error | undefined) { failSubagentObserve = value },
+    setFailSubagentDispose(value: Error | undefined) { failSubagentDispose = value },
+    setSubagentUnknown(value: boolean) { subagentUnknown = value },
     setStartSubagentUnlisted(value: boolean) { startSubagentUnlisted = value },
     renames,
     order,

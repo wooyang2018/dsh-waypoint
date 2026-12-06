@@ -56,6 +56,7 @@ import {
   type SessionStreamFrame,
   type StartSubagentRequest,
   type StartSubagentResult,
+  type SubagentObservation,
   type RemoteApprovalPolicy,
   type WebUrlResult,
 } from '@dsh-waypoint/protocol'
@@ -1369,6 +1370,38 @@ export class RemoteHostsService {
     request: StartSubagentRequest,
   ): Promise<StartSubagentResult> {
     return this.#withClient(id, client => client.startSubagent(sessionId, request))
+  }
+
+  /**
+   * Report one activation this host started, when it still holds the handle.
+   *
+   * `running` means the child's run has not settled; `settled` carries DSH's own
+   * result. `subagent/unknown-child` is the answer when the host restarted — not a
+   * fault to retry, because the handle died with that process.
+   * @param id - host id.
+   * @param sessionId - remote Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   * @returns the observation.
+   */
+  async observeRemoteSubagent(
+    id: string,
+    sessionId: string,
+    childId: string,
+  ): Promise<SubagentObservation> {
+    return this.#withClient(id, client => client.observeSubagent(sessionId, childId))
+  }
+
+  /**
+   * Close one activation this host started.
+   *
+   * The host's own `dispose()`, not a cancel of the child Session's turn: the two
+   * are different operations, and only one of them is legal on a finished child.
+   * @param id - host id.
+   * @param sessionId - remote Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   */
+  async disposeRemoteSubagent(id: string, sessionId: string, childId: string): Promise<void> {
+    await this.#withClient(id, client => client.disposeSubagent(sessionId, childId))
   }
 
   /**
