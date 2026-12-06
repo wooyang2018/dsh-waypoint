@@ -265,6 +265,79 @@
   has no entry to delete yet, so its exit is recorded and the registration writes the error row
   instead. `test/node/publish-port-concurrency.test.ts` covers the interleaved cases.
 
+- **A steer typed as the mirror detaches is refused instead of deleting the message.** The queue
+  seam removed the item from the inbox and then called `prompt()`, which returned silently once the
+  runtime was no longer mounted — the mirror archived, its workspace removed, or the plugin
+  disposed. A steer typed in that window destroyed the only copy of the text, sent nothing, and
+  answered `accepted: true`, with nothing in any log to say so. The detach is now checked before
+  anything is removed and refused with `session/steer-unavailable`, the code a turn that cannot
+  accept a steer already answers. `prompt()` throws for a steer against a detached runtime, and
+  stays deliberately inert for a queued send: a stale Agent the Host still holds after its workspace
+  was removed must not reach the remote and has no caller left to report a failure to.
+  `test/node/remote-queue.test.ts` asserts the item is still queued after the refusal.
+
+- **A preflight that could not ask the registry no longer reports the version as free.** The check
+  ran `npm view <spec> version` and read any non-zero exit as "not published" — but npm exits
+  non-zero for E404 and, just as loudly, for a proxy that refused, an expired token, a DNS failure
+  or a machine with no network, so the one question the check exists to ask could go unasked while
+  the release proceeded. Only an E404 line is a green light now; every other failure becomes a
+  preflight failure naming what npm wrote. A connection, DNS, proxy or TLS failure, a registry
+  authentication or authorisation failure, a registry 5xx and a missing `npm` all stop the run: a
+  blocked preflight costs a re-run, and a republished version cannot be undone.
+
+- **The release script keeps the one-time password out of its messages and out of every command
+  line.** A value that was not 6-8 digits was interpolated into the refusal, and the reader of that
+  refusal is usually the person who just pasted an npm token into `--otp`, so the credential landed
+  in scrollback and in whatever they send when asking for help. The accepted code also travelled to
+  npm as `--otp <code>` on the child's argv, readable from the process list and recorded in shell
+  history. The refusal now states the required shape and never the value, the code travels in the
+  child environment as `NPM_CONFIG_OTP`, and a `--otp` with nothing after it is refused at
+  argument-parse time instead of running the release without its second factor.
+
+- **A credential lookup that could not run no longer reports the variable as missing.** The Windows
+  environment store answered `undefined` both when it said "not here" and when PowerShell could not
+  run at all, so a locked-down session, a missing `pwsh` or a timeout produced "NPM_TOKEN was not
+  found: neither the user scope nor the machine scope defines it" — a false statement about a
+  machine whose System Properties show the variable. A store now answers a value, an absence or an
+  error, and the publish path reports an unreadable lookup with its reason and remedy, separately
+  from a variable nobody set. A value one scope holds is still returned when the other scope cannot
+  be read.
+
+- **A release body no longer ends at a heading shown inside a fenced example.** The section scan
+  looked for the next `## ` line without knowing whether it sat inside a fence, so an entry
+  demonstrating the heading format — the accident that cost 1.3.0 its release body — cut everything
+  after the example out of the published notes, and nothing failed, because the rendered body was
+  still non-empty. Fence lines now toggle a flag and are skipped, and only a `## ` line outside a
+  fence ends the section; an unterminated fence runs to the end of the file, which is what a reader
+  of the page sees.
+
+- **A packed agent nobody had rebuilt is refused on its exact version.** The guard against shipping
+  a stale agent bundle asked whether the built file *contains* the manifest version, and `1.2.30`
+  contains `1.2.3` — so a bump to 1.2.3 passed on a bundle built for 1.2.30, and the packed agent
+  reported a version its package no longer had. The `AGENT_VERSION` declaration is now matched by
+  one anchored pattern, shared with the stamp a development build writes, so the text after the
+  digits has to end the literal rather than continue it.
+
+- **The export inventory counts a type-only import as the named import it is.** A specifier written
+  `import { type Foo }` names `Foo` exactly as `import type { Foo }` does, but the contract scan read
+  the specifier's own `type` marker as part of the name, so the same dependency scored differently
+  depending on how its consumer spelled the import: 16 names were published as consumed by no other
+  package while `remote-agent` imports every one of them by name. The keyword is stripped before the
+  name is read, and `docs/protocol.md` is recounted from the source tree — 225 exports, 110 of them
+  contract.
+
+- **The three checks that gate `pnpm typecheck` now see what they claimed to.** The workspace-lib
+  gate ignored `exports`, so the `./client` bundle no `main` names could be stale with nobody
+  reporting it; skipped a package with no `src/` even when it declares `lib/` targets; and compared
+  timestamps only, which cannot prove the version a bundle records in its banner — a mismatch is now
+  reported as `stale (built for 1.0.0, the manifest is 1.1.0)`. The test-project gate read its
+  configs with `JSON.parse`, so `extends`, `exclude`, `files` and a JSONC comment were invisible,
+  and it accepted any glob that began with `test/<world>/`, which a narrow recursive glob satisfied
+  while reading four files out of the directory; both configs are now read by TypeScript itself, and
+  coverage is judged against the compiler's file list. The link check scans `.github/` and reports
+  an anchor on a document no scan reads instead of skipping it — a stale anchor was the one outcome
+  it must not produce.
+
 ### Changed
 
 - **A long Session's change card reads the log once instead of once per listed file.** The change
@@ -277,6 +350,17 @@
   lookup is the same whole-log read as before, so a fresh Session behaves exactly as it did, a log
   that moves backwards starts a new index rather than answering from a history that no longer
   exists, and the index is process memory keyed by the Session, so it dies with it.
+
+- **A poll that finds nothing new no longer rewrites `mirrors.json`.** Every successful poll saved
+  the whole catalog and restamped `record.updatedAt`, whether or not the snapshot carried anything
+  new. An active mirror polls about every 1.5 seconds, so an idle one rewrote the file — a temp
+  file, a rename and a full serialization of every workspace and Session — several times a second
+  for no state change at all, on the disk the Session logs live on; and `updatedAt` moved forward on
+  every tick, which makes the field useless for the one question it looks like it answers. The pass
+  now reads `lastSeq` and `remoteArchived` before the replay and saves, with a fresh `updatedAt`,
+  only when one of them moved; the divergence branch keeps its own save, since that is a durable
+  change on a path that returns early. `test/node/mirror-lifecycle.test.ts` compares `updatedAt` and
+  the file mtime across a poll that finds nothing new.
 
 ## 1.3.0
 
