@@ -5135,6 +5135,31 @@ export class RemoteMirrorService {
   }
 
   /**
+   * Extend the verified replay range over one remote event this mount consumed.
+   *
+   * `replayWindow` bounds what a fork boundary and a replacement span are proved
+   * against, and the table a re-attach restores ends at the newest event the
+   * restore could verify. Everything this mount consumes afterwards has been
+   * proved by construction, so the range has to grow with it: with the upper end
+   * frozen, a fork asked for at a message that arrived after the re-attach fell
+   * outside the range and was answered by the "last remote event shown" rule —
+   * a cut one turn earlier than the user pointed at, silently — and a remote
+   * `/compact` spanning those events was dropped as unprovable.
+   *
+   * Only a contiguous step extends the range. A gap means the events in between
+   * were never seen here (the snapshot skipped ahead, or the log moved), and the
+   * range must not start claiming them.
+   *
+   * @param runtime - mirror that consumed the event.
+   * @param remoteSeq - the event's remote seq.
+   */
+  #consumed(runtime: MirrorRuntime, remoteSeq: number): void {
+    const window = runtime.replayWindow
+    if (window === undefined || remoteSeq !== window.last + 1) return
+    runtime.replayWindow = { first: window.first, last: remoteSeq }
+  }
+
+  /**
    * Rebuild a replay table from the record, and prove it against both logs.
    *
    * The positional table a re-attach can build — `local[i] ↔ remote[i]` over the
@@ -5551,6 +5576,7 @@ export class RemoteMirrorService {
         // `turn/end` would close it twice.
         runtime.skippedRemoteSeqs.add(event.seq)
         runtime.record.lastSeq = event.seq + 1
+        this.#consumed(runtime, event.seq)
         this.#markPlaced(runtime.record, runtime.session)
         continue
       }
@@ -5577,6 +5603,7 @@ export class RemoteMirrorService {
       }
       this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
       runtime.record.lastSeq = event.seq + 1
+      this.#consumed(runtime, event.seq)
       this.#markPlaced(runtime.record, runtime.session)
     }
   }
@@ -5815,6 +5842,7 @@ export class RemoteMirrorService {
         }
         this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
         runtime.record.lastSeq = event.seq + 1
+        this.#consumed(runtime, event.seq)
         this.#markPlaced(runtime.record, runtime.session)
         runtime.record.updatedAt = this.#clock.stamp()
         await this.#save()

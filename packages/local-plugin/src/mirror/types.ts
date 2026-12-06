@@ -225,6 +225,10 @@ export interface MirrorRuntime {
    * span reaches past `first` would be shrunk to the part of the log that happens
    * to be mapped, and a fork cut asked for below `first` would translate to no
    * remote seq at all. Both are answered by refusing rather than guessing.
+   *
+   * `last` is not fixed at restore time: it follows the events this mount
+   * consumes, one contiguous seq at a time (see `#consumed`). Everything above
+   * the restored end was placed by this process, so it is proved.
    */
   replayWindow?: { readonly first: number; readonly last: number }
   pendingAssistantEnds: Map<number, RemoteAssistantFrame>

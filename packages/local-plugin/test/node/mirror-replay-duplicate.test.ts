@@ -307,6 +307,122 @@ describe('a fork cut that needs the remote numbering', () => {
   })
 })
 
+describe('a replay range that keeps growing with the mount', () => {
+  /**
+   * Re-attach over a sliding window, with `grown` as the snapshot it is served.
+   *
+   * The window starts mid-log, so the table the record restores can prove remote
+   * seqs 5–9 only. Every event above 9 is one this mount placed itself.
+   */
+  async function reattached(grown: RawEvent[]) {
+    const view = await mounted(TEN)
+    await view.test.service.dispose()
+    const second = view.test.newService()
+    view.test.setSnapshot(parent.sessionId, snapshotOf(grown.slice(5), false, (grown.at(-1)?.seq ?? 0) + 1, true))
+    view.test.setRemote([parent, {
+      sessionId: FORKED_SESSION_ID,
+      workspaceId: 'remote-workspace',
+      cwd: '/srv/project',
+      createdAt: '2026-11-19T00:00:00.000Z',
+      live: true,
+      eventCount: 1,
+    }])
+    view.test.setSnapshot(FORKED_SESSION_ID, snapshotOf(TEN.slice(0, 2)))
+    await second.start()
+    return { ...view, second }
+  }
+
+  it('cuts a fork at an event the window did not cover when it was restored', async () => {
+    // The restored range ends at remote 9; events 10 and 11 arrived on this
+    // mount and are in the table. With the upper end frozen at 9 they fell
+    // outside it, so the `below` rule answered "the last remote event this
+    // projection had shown" — remote 9 — and the host cut the log one turn
+    // earlier than the user pointed at, silently. The event is in the table, so
+    // the honest answer is that event.
+    const view = await reattached([...TEN, start(6, 10), say(6, 'm6', 11)])
+    try {
+      const local = view.test.sessions.get(view.localSessionId)
+      assert.ok(local !== undefined)
+      const newest = local.snapshotEvents().at(-1)
+      assert.ok(newest !== undefined, 'the events that arrived on this mount were placed')
+      const child = await view.second.forwardFork(view.localSessionId, { atSeq: newest.seq })
+      assert.ok(child !== undefined, 'a mirrored Session answers with its local child')
+      assert.deepEqual(view.test.forks, [{ hostId: 'host-test', sessionId: parent.sessionId, atSeq: 11 }])
+    } finally {
+      await view.second.dispose()
+      await view.test.ctx.fiber.dispose()
+    }
+  })
+
+  it('refuses a fork below the restored range instead of cutting at its first event', async () => {
+    // The other side of the same bound. Remote 0 and 1 are in this log but not
+    // in the table the record restored, so their local nodes have no remote
+    // counterpart to name; cutting at remote 5 would fork away history the user
+    // is looking at while telling nobody.
+    const view = await reattached([...TEN, start(6, 10), say(6, 'm6', 11)])
+    try {
+      await assert.rejects(
+        async () => await view.second.forwardFork(view.localSessionId, { atSeq: 0 }),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError, 'the refusal is a named error')
+          assert.equal(error.code, 'mirror/unsupported')
+          assert.match(error.message, /falls outside the remote range this mount could verify/u)
+          return true
+        },
+      )
+      assert.deepEqual(view.test.forks, [], 'nothing is asked of the host')
+    } finally {
+      await view.second.dispose()
+      await view.test.ctx.fiber.dispose()
+    }
+  })
+
+  it('places a replacement that spans events which arrived on this mount', async () => {
+    // A remote `/compact` is placed as a replacement over the remote range it
+    // summarises. Spanning 10–11 made it reach past the restored window's end,
+    // which is the one case that must be dropped — but only because an unproved
+    // span cannot be replaced in part. These events were placed by this mount, so
+    // the span is proved, and dropping the checkpoint leaves the compacted
+    // messages standing beside the summary that replaced them.
+    const view = await reattached([...TEN, start(6, 10), say(6, 'm6', 11), checkpoint(12, 10, 11)])
+    try {
+      const placed = view.test.sessions.get(view.localSessionId)!.snapshotEvents()
+        .find(event => (event.data as { source?: { kind?: string } }).source?.kind === 'compact-checkpoint')
+      assert.ok(placed !== undefined, 'the checkpoint is placed, not dropped')
+      assert.equal((placed.surfaceOp as { op?: string } | undefined)?.op, 'replace')
+    } finally {
+      await view.second.dispose()
+      await view.test.ctx.fiber.dispose()
+    }
+  })
+
+  it('extends the range over an event the live stream delivered', async () => {
+    // The live path advances `lastSeq` itself and never re-reads the snapshot, so
+    // it is the one that has to report its own coverage. Without that, a mirror
+    // that mounted once grows a permanent hole below everything it has shown, and
+    // the fork test above would pass here and fail in the field.
+    const view = await reattached([...TEN])
+    try {
+      view.test.pushEvent(parent.sessionId, start(6, 10))
+      view.test.pushEvent(parent.sessionId, say(6, 'live text', 11))
+      const local = view.test.sessions.get(view.localSessionId)
+      assert.ok(local !== undefined)
+      const deadline = Date.now() + 2_000
+      while (!local.snapshotEvents().some(event => JSON.stringify(event.data).includes('live text'))) {
+        assert.ok(Date.now() < deadline, 'the live event reached the mirror')
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      const newest = local.snapshotEvents().at(-1)
+      assert.ok(newest !== undefined)
+      await view.second.forwardFork(view.localSessionId, { atSeq: newest.seq })
+      assert.deepEqual(view.test.forks, [{ hostId: 'host-test', sessionId: parent.sessionId, atSeq: 11 }])
+    } finally {
+      await view.second.dispose()
+      await view.test.ctx.fiber.dispose()
+    }
+  })
+})
+
 describe('a record that lags its own transcript', () => {
   it('moves the replay floor past the content it already holds', async () => {
     // The record is written by `#save()`, which is fail-soft: a lost write leaves
