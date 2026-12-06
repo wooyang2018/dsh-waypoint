@@ -16,8 +16,10 @@ where a deletion check exists, it is stated.
   literals, so no reference search connects them to the assignments in `remote/*.ts` or to the Host's
   own declarations. That duplication is the point: the check compares what the plugin *intends* to
   replace against what the live service actually exposes, and a method quietly dropped from the
-  installer must still fail it. `apply()` runs every list through it, so the list a release renames
-  costs a `dsh-waypoint: … is bypassed (…)` log line rather than a silent no-op.
+  installer must still fail it. Each adapter checks its list before replacing anything — the runtime
+  and file groups share `installChecked`, and the namespace, catalog, archive and rename installers
+  call `checkPatchContract()` themselves — so the list a release renames costs a
+  `dsh-waypoint: … is bypassed (…)` log line rather than a silent no-op.
 - There is deliberately **no** browser-side `workspaceFiles` proxy. The Host's Typert Gateway resolves
   a Remote method per call (`Reflect.get(receiver, method)` in `prepareInvocation`), so the host-side
   adapter in `remote/files.ts` already reaches the native tree, the document preview and search. A

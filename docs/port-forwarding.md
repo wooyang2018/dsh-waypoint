@@ -100,8 +100,13 @@ The click path lives in `src/client/link-forwarding.ts`:
    natively and only the second one forward — the manual retry this feature exists to remove. The cache
    is also **not** one-shot: a Session can start local and be promoted to a mirror, so a stale `null` is
    overwritten on the next poll rather than pinned for the life of the page.
-3. It calls `publishPort` and then `openForwardedPort` (`src/client/open-browser.ts`), which is the same
-   sidebar-then-`window.open` carrier the **Open remote Web UI** action uses.
+3. It calls `publishPort` and then `openForwardedPort` (`src/client/open-browser.ts`), which is the
+   same sidebar-then-`window.open` carrier the **Open remote Web UI** action uses. Without a sidebar
+   Browser tab the click claims a blank window *before* the publish and steers it with
+   `location.replace` once the port is known: `window.open` is allowed only while the click's
+   activation is alive, so opening the forwarded address after the round trip would be refused
+   silently. The sidebar path still opens its tab directly, because the client creates that one
+   itself.
 
 `rewriteToLocal` preserves the scheme, path, query and fragment, and always spells the host
 `127.0.0.1`. The scheme is preserved because a forward carries raw TCP: an `https:` dev server keeps its
