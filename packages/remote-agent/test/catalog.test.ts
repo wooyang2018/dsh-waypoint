@@ -360,9 +360,10 @@ describe('remote skill catalog', () => {
       assert.equal(response.status, 200, await response.clone().text())
       const listed = await payload<{ skills: Array<{ name: string }> }>(response)
       // The observation reports agentPreset 'standard', so the preset branch
-      // answers with that composition rather than the host default.
-      assert.equal(listed.skills.length > 0, true, 'a cold Session still has a menu')
-      assert.equal(listed.skills[0]?.name, 'dsh-doc')
+      // answers with that composition rather than the host default. Naming the
+      // entry is the assertion: "not empty" also passes when the branch answers
+      // with the host's own list, which is the outcome this case exists to rule out.
+      assert.deepEqual(listed.skills.map(skill => skill.name), ['dsh-doc'])
     } finally {
       await stop()
     }
