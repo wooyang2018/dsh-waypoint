@@ -4129,10 +4129,17 @@ export class RemoteMirrorService {
         for (const session of Object.values(this.#state.sessions)) {
           if (session.hostId !== host.id) continue
           if (session.anchor !== record.anchor) continue
+          // Local-only, exactly like the archive half above and the workspace
+          // restore in `#restoreWorkspace`: un-hiding a test workspace is this
+          // side's own bookkeeping, not a user restoring one conversation, so it
+          // must not wake the remote host either.
+          this.#localOnlyUnarchives.add(session.localSessionId)
           try {
             await this.#workspaceRegistry.unarchiveSession(session.localSessionId as SessionId)
           } catch {
             // Removed local Sessions are simply rebuilt by the next sync.
+          } finally {
+            this.#localOnlyUnarchives.delete(session.localSessionId)
           }
         }
         this.#state.testHidden = this.#state.testHidden.filter(item => item !== ref)
