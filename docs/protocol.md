@@ -891,16 +891,18 @@ only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
 bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
 therefore carries two different kinds of export, and they should be read differently.
 
-`index.ts` exports 225 symbols in total. They split into 94 contract symbols and 131 symbols that no
+`index.ts` exports 225 symbols in total. They split into 110 contract symbols and 115 symbols that no
 other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
 explicitly and in exactly one group, and `scripts/check/protocol-surface.mjs` recomputes these numbers
 from the source tree; run it whenever you add or remove an export, and a test fails if the two
 disagree.
 
-**Import contract (94 symbols).** Consumed by another package's production code through a named
+**Import contract (110 symbols).** Consumed by another package's production code through a named
 import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
-cross-package change. Test files are not counted as consumers: a test that imports a path builder to
-build a URL does not make it part of the contract.
+cross-package change. A type-only import counts exactly like a value import — `import type { Foo}`
+and `import { type Foo }` name the same dependency, and which spelling a consumer chose never decides
+which group a name falls into. Test files are not counted as consumers: a test that imports a path
+builder to build a URL does not make it part of the contract.
 
 - Version and headers (9): `PROTOCOL_VERSION`, `AGENT_API_PREFIX`, `HEADER_PROTOCOL_VERSION`,
   `HEADER_SERVER_PROTOCOL_VERSION`, `HEADER_HOST_ID`, `HEADER_AGENT_VERSION`, `HEADER_REQUEST_ID`,
@@ -909,18 +911,21 @@ build a URL does not make it part of the contract.
   `EventCursor`, `parseCursorQuery`
 - Discovery (3): `AgentDiscoveryState`, `isAgentDiscoveryState`, `isAgentLive`
 - Envelopes and errors (3): `ApiSuccess`, `ApiFailure`, `RemoteProtocolError`
-- Host and workspace (7): `AgentCapability`, `HostInfo`, `RemoteWorkspace`, `CreateWorkspaceRequest`,
-  `ListWorkspacesResult`, `RenameWorkspaceResult`, `DeleteWorkspaceResult`
-- Sessions and prompts (17): `RemoteSessionSummary`, `RemoteSessionEvent`, `SessionSnapshot`,
+- Host and workspace (8): `AgentCapability`, `HostInfo`, `RemoteWorkspace`, `CreateWorkspaceRequest`,
+  `ListWorkspacesResult`, `RenameWorkspaceResult`, `RenameWorkspaceRequest`, `DeleteWorkspaceResult`
+- Sessions and prompts (22): `RemoteSessionSummary`, `RemoteSessionEvent`, `SessionSnapshot`,
   `SessionStreamFrame`, `ListSessionsResult`, `RemoteAssistantFrame`, `AcceptedResult`,
   `CreateSessionRequest`, `CreateSessionResult`, `PromptSessionRequest`, `PromptContentPart`,
   `PromptFilePart`, `PromptDeliveryMode`, `SelectModelRequest`, `AttachmentReadRequest`,
-  `RenameSessionResult`, `StartSubagentRequest`
-- Remote catalogs (5): `RemoteCommandCatalogResult`,
-  `RemoteSkillCatalogResult`, `RemoteCatalogRequest`, `RemoteCommandExecuteRequest`,
-  `isRemoteCommandAttachmentList`
+  `AttachmentReadResult`, `RenameSessionResult`, `ForkSessionRequest`, `ForkSessionResult`,
+  `StartSubagentRequest`, `StartSubagentResult`, `RemoteWorkingDirectoryResult`
+- Remote catalogs (7): `RemoteCommandCatalogResult`,
+  `RemoteSkillCatalogResult`, `RemoteSkillEntry`, `RemoteCatalogRequest`, `RemoteCommandDescriptor`,
+  `RemoteCommandExecuteRequest`, `isRemoteCommandAttachmentList`
+- Remote command execution (2): `RemoteCommandExecuteResult`, `RemoteCommandOutcome`
 - Remote command parts (1): `RemoteCommandAttachment`
-- Files (13): `AGENT_PAGE_BYTES`, `RemoteFileReferenceRequest`, `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`,
+- Files (14): `AGENT_PAGE_BYTES`, `RemoteFileReferenceRequest`, `RemoteFileReferenceResult`,
+  `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`,
   `RemoteFileListing`, `RemoteFileReferenceCandidate`, `RemoteFileWatchFrame`, `RemoteDirectoryListing`,
   `RemoteFileSearchRequest`, `RemoteFileSearchResult`, `RemoteFileSearchMatch`
 - Git (3): `AGENT_STREAM_BYTES`, `RemoteGitRequest`, `RemoteGitResult`
@@ -932,18 +937,19 @@ build a URL does not make it part of the contract.
   `RemoteModelReasoning`
 - Approvals, JSON, and Web UI (6): `ApprovalOutcome`, `RemoteApprovalPolicy`, `RemoteApprovalFrame`,
   `RemoteApprovalRequest`, `JsonValue`, `WebUrlResult`
-- Questions (4): `RemoteQuestionAnswerItem`, `RemoteQuestionItem`, `RemoteQuestionOutcome`,
-  `RemoteQuestionRequest`
-- Forwarded Session state and job streams (5): `RemoteGoalRequest`, `RemoteGoalResult`,
-  `RemoteTeamModeRequest`,
+- Questions (5): `RemoteQuestionAnswerItem`, `RemoteQuestionFrame`, `RemoteQuestionItem`,
+  `RemoteQuestionOutcome`, `RemoteQuestionRequest`
+- Forwarded Session state and job streams (9): `RemoteGoalRequest`, `RemoteGoalResult`,
+  `RemoteGoalView`, `RemoteGoalRef`, `RemoteGoalBlockReason`, `RemoteTeamModeRequest`,
+  `RemoteTeamModeResult`,
   `RemoteJobListFrame`, `RemoteJobFollowFrame`
 
 
-**Internal (131 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
+**Internal (115 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
 private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
 start importing them without promoting them to the contract above.
 
-*Used inside `packages/protocol/src` (129).*
+*Used inside `packages/protocol/src` (113).*
 
 - Guards (46): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
   `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isForkSessionResult`,
@@ -967,22 +973,18 @@ start importing them without promoting them to the contract above.
   `sessionWorkingDirectoryPath`,
   `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`,
   `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
-- Types, constants, and functions used inside the package (57): `AttachmentReadResult`,
-  `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `ForkSessionRequest`,
-  `ForkSessionResult`, `httpStatusForCode`,
+- Types, constants, and functions used inside the package (41): `CursorAcceptance`,
+  `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `httpStatusForCode`,
   `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`,
   `PROTOCOL_ERROR_CODES`, `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`,
-  `RemoteAgentClientOptions`, `RemoteCommandDescriptor`, `RemoteCommandExecuteResult`,
-  `RemoteCommandInput`, `RemoteCommandOutcome`, `RemoteDirectoryEntry`, `RemoteFailure`,
-  `RemoteFileReferenceResult`, `RemoteFileSearchEntryType`, `RemoteGoalActivation`,
-  `RemoteGoalBlockReason`, `RemoteGoalOperation`, `RemoteGoalPhase`, `RemoteGoalRef`, `RemoteGoalView`,
+  `RemoteAgentClientOptions`, `RemoteCommandInput`, `RemoteDirectoryEntry`, `RemoteFailure`,
+  `RemoteFileSearchEntryType`, `RemoteGoalActivation`, `RemoteGoalOperation`, `RemoteGoalPhase`,
   `RemoteJobChannel`, `RemoteJobChunk`, `RemoteJobOutput`, `RemoteJobStatus`, `RemoteJobView`,
-  `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionFrame`, `RemoteQuestionOption`,
-  `RemoteReasoningEffort`, `RemoteSandboxMode`, `RemoteSkillEntry`, `RemoteTeamModeResult`,
-  `RemoteTerminalListResult`, `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`,
-  `RemoteWorkingDirectoryResult`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`,
-  `RenameWorkspaceRequest`, `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetSandboxModeRequest`,
-  `SetApprovalPolicyRequest`, `SseMessage`, `StartSubagentResult`, `SubagentPromptPart`, `parseSseStream`
+  `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionOption`,
+  `RemoteReasoningEffort`, `RemoteSandboxMode`, `RemoteTerminalListResult`, `RemoteTerminalShell`,
+  `RemoteWorkingDirectoryRequest`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`,
+  `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetSandboxModeRequest`,
+  `SetApprovalPolicyRequest`, `SseMessage`, `SubagentPromptPart`, `parseSseStream`
 
 *Referenced nowhere (2).*
 

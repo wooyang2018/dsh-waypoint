@@ -31,11 +31,17 @@ const DOCUMENT = join(repoRoot, 'docs', 'protocol.md')
 const SKIP = new Set(['node_modules', 'lib', 'dist', '.git', '.agents'])
 
 /**
- * Names the document classifies as contract because a consumer receives them
- * from `RemoteAgentClient` rather than importing them by name.
+ * Names the document classifies as contract because a consumer reaches them
+ * through `RemoteAgentClient`'s signatures rather than depending on them by
+ * name.
  *
  * Kept as an explicit list on purpose: it records a judgement, and a silent
  * recomputation cannot make that judgement. Adding to it is a decision.
+ *
+ * Every name here is now also counted as a named import — the scan reads
+ * type-only specifiers — so the list no longer decides any of their groups. It
+ * stays as the record of the signature judgement and as the answer for a name a
+ * consumer stops importing by name.
  *
  * @type {ReadonlySet<string>}
  */
@@ -137,7 +143,13 @@ function outsideImports(names) {
         /import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['"]@dsh-waypoint\/protocol['"]/gsu,
       )) {
         for (const part of (block[1] ?? '').split(',')) {
-          const trimmed = part.trim()
+          // A specifier may carry its own `type` marker — `import { type Foo }`
+          // means exactly what `import type { Foo }` means, and both are a named
+          // import of `Foo`. Reading the keyword as part of the name dropped every
+          // inline-typed specifier from the contract count, so the same dependency
+          // written two ways scored differently and the code had to follow the
+          // spelling rather than the rule.
+          const trimmed = part.trim().replace(/^type\s+/u, '')
           if (trimmed === '') continue
           // `import { Foo as Bar }` names the package export on the **left**, which
           // is the opposite side from the export-list scan above (`export { Foo as
