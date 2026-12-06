@@ -245,9 +245,14 @@ last two are recorded decisions.
 - **`workspaceChanges`' turn recorder still runs on replayed turns.** It subscribes to `session/event`
   itself and has no public seam; its `realpath` of the remote cwd fails once per turn and is logged.
   Nothing is written wrongly, so this is accepted noise rather than a defect.
-- **On the client, the add-workspace entry now goes through DSH's directory-flow slots** instead of
-  matching translated button labels; see [§1](session-mirror.md#1-four-ways-a-session-appears-two-origins)
-  and the plan's client section for the fallback used when a build declares no such slot.
+- **On the client, the add-workspace entry now goes through DSH's directory-flow slots.** The sidebar
+  header, the empty-state picker and every `workspace.picker` occurrence render whatever occupies
+  `sidebar.workspaces.directoryFlow`, `conversation.hero.workspace.directoryFlow` and
+  `workspace.picker.directoryFlow`, so occupying them covers every entry point in every language. The
+  previous interception matched the button's translated label, which only ever knew two of DSH's eight
+  locales. A build that declares no such slot falls back to a DOM match ordered by `aria-keyshortcuts`,
+  then the `project-add` icon, then the translated label — and the label layer logs a warning, because
+  reaching it means one of the two structural signals moved.
 
 ## 4. Downward: prompts, model, cancel
 

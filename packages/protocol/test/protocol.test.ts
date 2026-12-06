@@ -131,6 +131,7 @@ describe('route table', () => {
       'assistant-events': id => sessionAssistantEventsPath(id),
       model: id => sessionModelPath(id),
       sandbox: id => sessionSandboxModePath(id),
+      approval: id => `${sessionPath(id)}/approval`,
       prompt: id => sessionPromptPath(id),
       cancel: id => sessionCancelPath(id),
       fork: id => sessionForkPath(id),
