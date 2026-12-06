@@ -118,6 +118,20 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 }
 
+/**
+ * How many dialogs are visibly covering the page.
+ *
+ * A `[role="dialog"]` that is present but has no box (a closed modal left in the
+ * DOM) intercepts nothing, so the count is by bounding box rather than by node.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<number>}
+ */
+async function visibleDialogs(page) {
+  return await page.locator('[role="dialog"]').evaluateAll(elements => elements
+    .filter(element => element.getBoundingClientRect().width > 0).length).catch(() => 0)
+}
+
 /** @type {Record<string, (context: VerbContext) => Promise<Record<string, unknown>>>} */
 export const UI_VERBS = {
   /**
@@ -157,15 +171,28 @@ export const UI_VERBS = {
         // what a person would try, and it costs nothing when there is no dialog.
         await page.keyboard.press('Escape').catch(() => {})
         await page.waitForTimeout(150)
-        const stillBlocking = await page.locator('[role="dialog"]').evaluateAll(elements => elements
-          .filter(element => element.getBoundingClientRect().width > 0).length).catch(() => 0)
+        const stillBlocking = await visibleDialogs(page)
         if (stillBlocking === 0) break
         dismissed.push('Escape')
         continue
       }
     }
-    exact(context.checks, `${context.step}.core.ready`, 'no first-run overlay intercepts the page', true, dismissed.join(', ') || 'none present')
-    return { dismissed }
+    // Measured again, not remembered: the loop's own count only ever described the
+    // last pass that clicked nothing, and a pass that dismissed something left it
+    // stale. The check used to assert `true` regardless, so a modal that outlived
+    // all eight passes reported "ready" and every later click timed out behind it.
+    const blocking = await visibleDialogs(page)
+    const ready = blocking === 0
+    exact(
+      context.checks,
+      `${context.step}.core.ready`,
+      'no first-run overlay intercepts the page',
+      ready,
+      ready
+        ? dismissed.join(', ') || 'none present'
+        : `${String(blocking)} dialog(s) still cover the page after ${String(dismissed.length)} dismissal(s)`,
+    )
+    return { dismissed, blocking }
   },
 
   /**
