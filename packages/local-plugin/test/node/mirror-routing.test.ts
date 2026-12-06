@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
+import { isLocalAbsolutePath, localPathReferences } from '../../src/mirror/events.ts'
 
 /** Temporary roots each case writes into; removed once the file finishes. */
 const roots: string[] = []
@@ -720,16 +721,21 @@ describe('a path inside the Session workspace belongs to the remote menu', () =>
 })
 
 describe('a local absolute reference is still rewritten', () => {
-  // Windows-only: the point is that a drive-letter reference keeps working while
-  // a POSIX one does not, and only a Windows client can spell both. A POSIX
-  // client has one spelling for both, which the case above covers.
-  it('forwards the bytes of a drive-letter path while leaving the remote one alone', { skip: process.platform !== 'win32' }, async () => {
+  /** A reference inside the Session's workspace: the remote `@` menu's own shape. */
+  const WORKSPACE_REFERENCE = '@/srv/project/README.md'
+
+  it('forwards the bytes of a local path while leaving the workspace reference alone', async () => {
+    // Which references are local is decided by ownership plus this client's path
+    // syntax, not by the machine the suite runs on: `join` spells the file as a
+    // drive letter on Windows and as `/…` on POSIX, and both are "a path this
+    // machine can hold". The case therefore runs everywhere instead of only where
+    // a drive exists; the drive-letter arm's *rule* is asserted below.
     const test = await mounted()
     const dir = await scratch()
     const file = join(dir, 'notes.md')
     await writeFile(file, '# hello\n', 'utf8')
     try {
-      test.agent.send(userMessage(`@${file} and ${REMOTE_REFERENCE} compare`))
+      test.agent.send(userMessage(`@${file} and ${WORKSPACE_REFERENCE} compare`))
       await settle()
       assert.equal(test.prompts.length, 1)
       const content = test.prompts[0]?.content ?? []
@@ -738,12 +744,26 @@ describe('a local absolute reference is still rewritten', () => {
       assert.equal(sent?.data, Buffer.from('# hello\n').toString('base64'), 'the local bytes travel')
       assert.equal(
         test.prompts[0]?.text,
-        `[notes.md] and ${REMOTE_REFERENCE} compare`,
-        'the local path is replaced, the remote one is not',
+        `[notes.md] and ${WORKSPACE_REFERENCE} compare`,
+        'the local path is replaced, the workspace reference is not',
       )
     } finally {
       await test.service.dispose(); await test.ctx.fiber.dispose()
     }
   })
-})
 
+  it('reads a drive letter and a POSIX path in the platform it is told about', () => {
+    // The drive letter is the one spelling a POSIX machine cannot produce, so its
+    // rule is asserted against an explicit platform rather than against whichever
+    // machine runs the suite: the Windows arm of the case above used to be skipped
+    // everywhere but Windows, which in CI meant never.
+    const windows = String.raw`C:\Users\alice\notes.md`
+    const posix = '/data/home/u/proj/README.md'
+    const references = (platform: string): string[] =>
+      localPathReferences(`@${windows} @${posix}`, platform).map(reference => reference.path)
+    assert.deepEqual(references('win32'), [windows], 'a Windows client treats the POSIX path as remote')
+    assert.deepEqual(references('linux'), [windows, posix], 'a POSIX client can hold both')
+    assert.equal(isLocalAbsolutePath(String.raw`\\server\share\file.txt`, 'linux'), true,
+      'a UNC path is Windows-spelled whatever platform reads it')
+  })
+})

@@ -992,12 +992,16 @@ interface LocalPathReference {
  * the remote to resolve.
  *
  * @param path - the candidate path, with quotes already removed.
- * @returns whether this machine could hold that path.
+ * @param platform - the machine whose spellings count; defaults to the one this
+ *   process runs on. Only the POSIX arm reads it: a drive letter or a UNC share
+ *   is a Windows path whatever platform reads it, which is precisely why a
+ *   Windows client can be simulated from a POSIX one.
+ * @returns whether that machine could hold that path.
  */
-export function isLocalAbsolutePath(path: string): boolean {
+export function isLocalAbsolutePath(path: string, platform: string = process.platform): boolean {
   if (/^[A-Za-z]:[\\/]/u.test(path)) return true
   if (path.startsWith('\\\\')) return true
-  return process.platform !== 'win32' && path.startsWith('/')
+  return platform !== 'win32' && path.startsWith('/')
 }
 
 /**
@@ -1016,9 +1020,11 @@ export function isLocalAbsolutePath(path: string): boolean {
  * absolute-path test decides.
  *
  * @param text - one text content part.
+ * @param platform - the machine whose spellings count; defaults to the one this
+ *   process runs on, which is what the mirror wants.
  * @returns distinct references in the order they appear.
  */
-export function localPathReferences(text: string): LocalPathReference[] {
+export function localPathReferences(text: string, platform: string = process.platform): LocalPathReference[] {
   const found: LocalPathReference[] = []
   const seen = new Set<string>()
   // Quoted first so a path with spaces is taken whole rather than up to the
@@ -1037,7 +1043,7 @@ export function localPathReferences(text: string): LocalPathReference[] {
       const path = raw.trim()
       // A lone separator or a bare drive root is not a file request.
       if (path === '' || /^[A-Za-z]:[\\/]?$/u.test(path) || /^\/{1,2}$/u.test(path)) continue
-      if (!isLocalAbsolutePath(path)) continue
+      if (!isLocalAbsolutePath(path, platform)) continue
       seen.add(token)
       found.push({ token, path })
     }
