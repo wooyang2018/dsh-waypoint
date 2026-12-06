@@ -29,14 +29,18 @@ import { installRemoteFileReferences } from './remote/file-references.ts'
 import { installRemoteSessionQueue } from './remote/session-queue.ts'
 import { RemoteTerminals } from './remote/terminal.ts'
 import {
+  installMirroredApprovalPolicy,
   installMirroredGoals,
   installMirroredJobs,
   installMirroredMessageFeedback,
+  installMirroredModelSelection,
+  installMirroredPathOpening,
   installMirroredSessionFeedback,
   installMirroredSessionFork,
   installMirroredSubagentControl,
   installMirroredTeamMode,
   installMirroredToolResultStream,
+  installMirroredUserQuestionAnswer,
   reportUnclassifiedNamespaces,
 } from './remote/namespaces.ts'
 import { RemoteHostsService } from './service.ts'
@@ -281,6 +285,13 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     ['sessionFeedback', installMirroredSessionFeedback, 'session feedback refusal'],
     ['sessionToolResults', installMirroredToolResultStream, 'live tool-result refusal'],
     ['sessionController', installMirroredSessionFork, 'fork forwarding'],
+    // A second pass over the same service is deliberate: each installer replaces
+    // its own methods, and `replaceMethods` restores exactly what it took, so two
+    // adapters on one service never clobber each other.
+    ['sessionController', installMirroredModelSelection, 'model forwarding'],
+    ['sessionController', installMirroredPathOpening, 'native path-opening refusal'],
+    ['userApproval', installMirroredApprovalPolicy, 'approval forwarding'],
+    ['userQuestions', installMirroredUserQuestionAnswer, 'question-answer refusal'],
   ] as const) {
     ctx.inject([serviceName], child => {
       child.effect(() => install(child, mirrors), `dsh-waypoint: mirrored Session ${what}`)

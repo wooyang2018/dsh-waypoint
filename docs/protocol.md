@@ -111,7 +111,8 @@ Failure:
 | `route/not-found` | 404 | Unknown path |
 | `workspace/not-found` | 404 | Workspace id is not registered on the host |
 | `session/not-found` | 404 | Session is neither live nor resolvable through persistence |
-| `session/not-live` | 409 | A live-only route was used on a cold session: `/sessions/:id/events` and `/sessions/:id/assistant-events` (following needs the in-memory log). The write routes that append to a Session's own log — `/commands/execute`, `/sessions/:id/sandbox`, `/sessions/:id/goals`, `/sessions/:id/team`, `/sessions/:id/rename`, `/sessions/:id/working-directory` — resolve the Session first and resume it when it is cold, so they answer this only when the Session cannot be owned here at all. `POST /catalog/commands` and `POST /catalog/skills` deliberately answer cold from the preset and directory the log recorded, which is why a menu can be composed before a Session is resumed |
+| `session/not-live` | 409 | A live-only route was used on a cold session: `/sessions/:id/events` and `/sessions/:id/assistant-events` (following needs the in-memory log). The write routes that append to a Session's own log — `/commands/execute`, `/sessions/:id/sandbox`, `/sessions/:id/approval`, `/sessions/:id/goals`, `/sessions/:id/team`, `/sessions/:id/rename`, `/sessions/:id/working-directory` — resolve the Session first and resume it when it is cold, so they answer this only when the Session cannot be owned here at all. `POST /catalog/commands` and `POST /catalog/skills` deliberately answer cold from the preset and directory the log recorded, which is why a menu can be composed before a Session is resumed |
+| `session/agent-busy` | 409 | A generation continuation was refused: no failed turn to continue, or the inbox already holds input the continuation would skip past. `retryable: true` — the same call succeeds once that turn ends. `details: { sessionId }`, and the message is the host's own sentence |
 | `session/model-unavailable` | 400 | The selected provider/model is absent from this host's catalog. `retryable: false`, `details: { provider, model }`; resending the same selection cannot succeed |
 | `session/title-invalid` | 400 | The host's title service refused the text (it normalizes to nothing visible). `details: { sessionId }`. A malformed body is `request/invalid` instead: this code means the *title* was unacceptable, not the request |
 | `session/fork-unavailable` | 409 | The host would not cut the requested fork: no completed turn to fork from, an `atSeq` naming no event, or a composition without the controller method. `details: { sessionId }`, and the message is the host's own sentence ("no completed turn to fork from"). A malformed body — a non-integer `atSeq` — is `request/invalid` instead |
@@ -174,6 +175,8 @@ Read routes use `GET`. Write routes use `POST` with a JSON body:
 | `POST` | `/sessions` | `{ "workspaceId"?: "…", "cwd"?: "/abs/dir", "agentPreset"?: "…" }` | `CreateSessionResult` |
 | `POST` | `/sessions/:id/model` | `{ "provider": "…", "model": "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }`; `session/model-unavailable` when the host cannot route it |
 | `POST` | `/sessions/:id/sandbox` | `{ "mode": "read-only" \| "workspace-write" \| "danger-full-access" }` | `{ "accepted": true }`; a cold Session is resumed, because the mode is a Session-log event |
+| `POST` | `/sessions/:id/approval` | `{ "policy": "ask" \| "never" }` | `{ "accepted": true }`; a cold Session is resumed, because the policy is a Session-log event that the agent loop reads on its next step |
+| `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: […], "mode"?… }` **or** `{ "continuation": true }` | `{ "accepted": true }`. A continuation carries no text and no content: it is DSH's own "continue the turn that ended without an answer", and the host answers `session/agent-busy` when there is nothing to continue or input is already queued |
 | `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: [{ "type": "text", "text": "…" } \| { "type": "image", "data": "<base64>", "mediaType": "image/png", "name"?: "…" } \| { "type": "file", "data": "<base64>", "name"?: "…" }], "mode"?: "queue" \| "steer", "provider"?: "…", "model"?: "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/cancel` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/fork` | `{ "atSeq"?: 42, "allowMigration"?: false }` | `ForkSessionResult`: `{ "sessionId": "…" }` — the **remote** child, which the caller mirrors before it answers a local fork; `session/fork-unavailable` when the host will not cut there |
@@ -605,6 +608,10 @@ never logged or stored by the local plugin.
   a client that cannot forward must fail the change instead of committing one locally. The committed
   change also injects a `working-directory` user notice into the remote conversation; the mirror drops
   it as model context (the `source.kind !== 'user'` rule), so neither side shows a duplicate bubble.
+- `session.approval` is advertised only when this host composes an approval service with `setPolicy`.
+  The policy is a Session-log fact the agent loop reads on its next step, and the notice explaining the
+  change is injected into the remote conversation — where the mirror replays it. A mirror that recorded
+  the policy locally instead would show one this host never adopted, and the façade swallows the notice.
 - `session.fork` is advertised only when this host's own controller has a `fork` method, and the
   route's `atSeq` is in **this host's** event numbering. The child is created here — cut from this
   log, composed from the source Session's preset, attached to the source Session's workspace — and
@@ -875,13 +882,13 @@ only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
 bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
 therefore carries two different kinds of export, and they should be read differently.
 
-`index.ts` exports 221 symbols in total. They split into 91 contract symbols and 130 symbols that no
+`index.ts` exports 223 symbols in total. They split into 92 contract symbols and 131 symbols that no
 other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
 explicitly and in exactly one group, and `scripts/check/protocol-surface.mjs` recomputes these numbers
 from the source tree; run it whenever you add or remove an export, and a test fails if the two
 disagree.
 
-**Import contract (91 symbols).** Consumed by another package's production code through a named
+**Import contract (92 symbols).** Consumed by another package's production code through a named
 import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
 cross-package change. Test files are not counted as consumers: a test that imports a path builder to
 build a URL does not make it part of the contract.
@@ -914,7 +921,7 @@ build a URL does not make it part of the contract.
   `RemoteTerminalInput`
 - Models (5): `ModelCatalogResult`, `RemoteModel`, `RemoteModelFailure`, `RemoteModelGroup`,
   `RemoteModelReasoning`
-- Approvals, JSON, and Web UI (5): `ApprovalOutcome`, `RemoteApprovalFrame`,
+- Approvals, JSON, and Web UI (6): `ApprovalOutcome`, `RemoteApprovalPolicy`, `RemoteApprovalFrame`,
   `RemoteApprovalRequest`, `JsonValue`, `WebUrlResult`
 - Questions (4): `RemoteQuestionAnswerItem`, `RemoteQuestionItem`, `RemoteQuestionOutcome`,
   `RemoteQuestionRequest`
@@ -923,11 +930,11 @@ build a URL does not make it part of the contract.
   `RemoteJobListFrame`, `RemoteJobFollowFrame`
 
 
-**Internal (130 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
+**Internal (131 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
 private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
 start importing them without promoting them to the contract above.
 
-*Used inside `packages/protocol/src` (128).*
+*Used inside `packages/protocol/src` (129).*
 
 - Guards (46): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
   `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isForkSessionResult`,
@@ -951,7 +958,7 @@ start importing them without promoting them to the contract above.
   `sessionWorkingDirectoryPath`,
   `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`,
   `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
-- Types, constants, and functions used inside the package (56): `AttachmentReadResult`,
+- Types, constants, and functions used inside the package (57): `AttachmentReadResult`,
   `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `ForkSessionRequest`,
   `ForkSessionResult`, `httpStatusForCode`,
   `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`,
@@ -966,7 +973,7 @@ start importing them without promoting them to the contract above.
   `RemoteTerminalListResult`, `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`,
   `RemoteWorkingDirectoryResult`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`,
   `RenameWorkspaceRequest`, `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetSandboxModeRequest`,
-  `SseMessage`, `StartSubagentResult`, `SubagentPromptPart`, `parseSseStream`
+  `SetApprovalPolicyRequest`, `SseMessage`, `StartSubagentResult`, `SubagentPromptPart`, `parseSseStream`
 
 *Referenced nowhere (2).*
 

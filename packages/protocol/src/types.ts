@@ -194,6 +194,17 @@ export type AgentCapability =
    * predates this route must fail the change loudly.
    */
   | 'session.working-directory'
+  /**
+   * The agent serves `/sessions/:id/approval`, recording a new approval policy on
+   * the Session that owns it.
+   *
+   * The policy is a Session-log fact the agent loop reads on its next step, and
+   * the notice explaining the change is injected into the remote conversation.
+   * A local record would show this machine a policy the host never adopted while
+   * the no-op façade swallowed the notice, so the change is forwarded and an
+   * agent that predates the route refuses it.
+   */
+  | 'session.approval'
 
 /** Identity and environment of the remote DSH host serving the agent API. */
 export interface HostInfo {
@@ -722,6 +733,14 @@ export interface SetSandboxModeRequest {
   readonly mode: RemoteSandboxMode
 }
 
+/** DSH's approval policy for one Session. */
+export type RemoteApprovalPolicy = 'ask' | 'never'
+
+/** Request to change one Session's approval policy on the host that owns it. */
+export interface SetApprovalPolicyRequest {
+  readonly policy: RemoteApprovalPolicy
+}
+
 /** One image part forwarded with a remote prompt. */
 export interface PromptImagePart {
   readonly type: 'image'
@@ -756,7 +775,12 @@ export type PromptContentPart =
 
 /** Request to send a prompt to a remote session. */
 export interface PromptSessionRequest {
-  readonly text: string
+  /**
+   * Prompt text. Required unless {@link continuation} is set: a continuation
+   * carries no text at all, which is exactly what DSH's own empty-content prompt
+   * means.
+   */
+  readonly text?: string
   /** Ordered content; when omitted the agent uses `text` alone. */
   readonly content?: readonly PromptContentPart[]
   readonly mode?: PromptDeliveryMode
@@ -764,6 +788,17 @@ export interface PromptSessionRequest {
   readonly provider?: string
   readonly model?: string
   readonly reasoningEffort?: string
+  /**
+   * Continue the turn that ended without a usable answer, exactly as DSH's own
+   * empty-content prompt does.
+   *
+   * A continuation carries no text and no content: the host replays its own
+   * "generation continuation" path against the Session, which refuses when there
+   * is nothing to continue or the inbox already holds input. The mirror needs this
+   * as a distinct request because its normal path drops a message with no parts —
+   * a drop that reads to the user as a retry button doing nothing.
+   */
+  readonly continuation?: true
 }
 
 /** Accepted prompt/cancel receipt. */

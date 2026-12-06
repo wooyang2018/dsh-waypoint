@@ -304,6 +304,12 @@ export function harness() {
   const archivedSessionIds: string[] = []
   /** Remote Sessions whose active turn was cancelled. */
   const cancelled: string[] = []
+  /** Generation continuations forwarded to the fake host. */
+  const continuations: Array<{ hostId: string; sessionId: string }> = []
+  /** Approval policies forwarded to the fake host. */
+  const approvalPolicies: Array<{ hostId: string; sessionId: string; policy: string }> = []
+  /** Titles this side pinned on the local title service, in order. */
+  const pinnedTitles: Array<{ sessionId: string; title: string }> = []
   /** Forks forwarded to the fake host, in order, with the boundary this side chose. */
   const forks: Array<{ hostId: string; sessionId: string; atSeq?: number }> = []
   /** Subagent starts forwarded to the fake host, with the request this side sent. */
@@ -405,6 +411,13 @@ export function harness() {
     },
   }
   ctx.provide('sessions', store as never)
+  // The local title service is provided so the mirror's pinning path is exercised:
+  // DSH's own service stands down on a user-sourced title, and this double records
+  // the pin instead of folding a log.
+  ctx.provide('sessionTitle', {
+    get: () => undefined,
+    rename: (session: { id: string }, title: string) => { pinnedTitles.push({ sessionId: String(session.id), title }) },
+  } as never)
   ctx.provide('workspaceRegistry', registry as never)
   ctx.provide('agents', agents as never)
   /**
@@ -625,6 +638,14 @@ export function harness() {
       cancelled.push(sessionId)
     },
     async selectModel(_host: string, _session: string, selection: unknown) { selections.push(selection) },
+    /** One generation continuation forwarded to the fake host. */
+    async promptContinuation(hostId: string, sessionId: string) {
+      continuations.push({ hostId, sessionId })
+    },
+    /** One approval policy forwarded to the fake host. */
+    async setApprovalPolicy(hostId: string, sessionId: string, policy: string) {
+      approvalPolicies.push({ hostId, sessionId, policy })
+    },
     async createSession(_host: string, request: { workspaceId?: string; cwd?: string; agentPreset?: string }) {
       remoteCreates.push(request)
       blankRemoteSeq += 1
@@ -769,6 +790,9 @@ export function harness() {
     cancelled,
     remoteArchived,
     forks,
+    continuations,
+    approvalPolicies,
+    pinnedTitles,
     subagentStarts,
     setFailSubagentStart(value: Error | undefined) { failSubagentStart = value },
     setCancelFailure(value: Error | undefined) { cancelFailure = value },

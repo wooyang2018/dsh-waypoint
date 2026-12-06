@@ -211,34 +211,43 @@ process, so any service that takes an `Agent` or `Session` and writes to it can 
 process*, without ever passing the Gateway — and a table of wire names can neither route those calls
 nor prove them routed. A 2026-12 audit driven by the `subagents.startActivation` defect (a handoff
 child was created locally, inherited the empty anchor, and died in `workingDirectory.set`) found the
-following. None of them is closed yet; each names the layer a fix would touch.
+surfaces below. The first four are closed by adapters in `remote/namespaces.ts` and the mirror; the
+last two are recorded decisions.
 
-- **A generation continuation never reaches the host.** `sessionController.prompt` treats an empty
-  content array as "continue the current turn" (`dsh-api-session-controller/src/commands.ts`, the
-  `content.length === 0` branch), and the mirror façade drops a message with no prompt parts
-  (`mirror/service.ts`, `prompt()` returns early). A retry/continue action on a mirrored Session is a
-  silent no-op, and the client never learns. **Layer:** the façade's transport.
-- **`sessionTitle` is not adapted.** Its `session/event` listener fires on every replayed
-  `user/message` and, with no title recorded yet, appends `session/title` to *this* machine's log
-  (`dsh-session-title/src/index.ts`, `onUserMessage` → `ensureFallback`); a deployment that registers
-  a title provider also schedules generation with the replayed request's route. That is a local write
-  and possibly a local model call for a conversation the host owns. **Layer:** a mirrored-namespace
-  adapter (refuse or short-circuit), next to `messageFeedback`.
-- **`sessionController.selectModel` still answers from this Host's catalog and writes this Host's
-  default model** (`catalog.ts` `modelAvailable`, `commands.ts`). The client's directory merge hides
-  it for the model picker by committing through `POST /sessions/:id/model`, so the gap survives only
-  for every other caller: CLI, another plugin, in-process code. **Layer:** the session controller.
-- **`userApproval.setPolicy` diverges silently.** It appends `approval/policy` here and queues a
-  notice with `agent.inject`, which the façade implements as a no-op — so this machine shows a policy
-  the host never adopted, and the user is never told. **Layer:** the approval service.
-
-Two more are decisions rather than defects: `workspaceChanges`' turn recorder runs on every replayed
-event and fails its `realpath` each turn (noise, no wrong writes), and `userQuestions.answer` is
-classified `delegate` although a local answer cannot close a wait this process does not hold. The
-native "open in file manager" family (`openWorkspacePath`, `workspacePathApplications`) still hands a
-remote path to this machine's opener. On the client, the sidebar's add-workspace interceptor matches
-translated button labels, so it covers `Add workspace` and `添加工作区` and misses the other six
-locales, and the shortcut and picker entry points are not intercepted at all.
+- **A generation continuation now reaches the host.** `sessionController.prompt` treats an empty
+  content array as "continue the current turn" (`dsh-api-session-controller/src/commands.ts`), and the
+  mirror façade used to drop a message with no prompt parts. It forwards `continuation: true` instead,
+  and the host answers `session/agent-busy` when there is nothing to continue — the refusal travels to
+  the notice surface, because a retry that cannot happen has to say why.
+- **`sessionTitle` no longer writes for a mirrored Session.** Its `session/event` listener fires on
+  every replayed `user/message`; with no title recorded yet it appends `session/title` to *this*
+  machine's log, and with a provider registered (the desktop composes one) it starts a generation
+  through the *replayed* remote route. The mirror pins every title it sees — the replayed one and the
+  fallback the service itself writes — with `sessionTitle.rename`, which is the service's own way to
+  stand down: both paths short-circuit on a user-sourced title. The cost is one extra local
+  `session/title` event per remote title change, discarded when the projection is rebuilt.
+- **`sessionController.selectModel` is forwarded.** The stock method validated the pick against *this*
+  Host's registry and then wrote this Host's default model; the client's directory merge hid that for
+  the model picker only. A mirrored Session now sends the selection to `POST /sessions/:id/model`, and
+  the replayed `model/selection` updates this side.
+- **`userApproval.setPolicy` is forwarded.** It used to append `approval/policy` here and queue a
+  notice with `agent.inject`, which the façade performs as a no-op. `POST /sessions/:id/approval`
+  records it where the agent loop reads it, and the replayed event carries both the policy and its
+  notice back.
+- **`userQuestions.answer` is refused for a mirror.** A local answer steers a reply into this process's
+  inbox for a wait it does not hold, and the replayed conversation drops that message as mirror noise —
+  accepted and then gone. The bridge that forwarded the question is the only answer channel.
+- **The native file-manager family is refused for a host path.** `openWorkspacePath` verified a remote
+  path through this Host's filesystem and handed it to this desktop's opener: either a `bad-request`
+  naming a file this machine does not have, or — when the spelling happened to exist — the wrong
+  machine's file. It now answers with a refusal naming the host, and `workspacePathApplications`
+  offers no applications for such a path.
+- **`workspaceChanges`' turn recorder still runs on replayed turns.** It subscribes to `session/event`
+  itself and has no public seam; its `realpath` of the remote cwd fails once per turn and is logged.
+  Nothing is written wrongly, so this is accepted noise rather than a defect.
+- **On the client, the add-workspace entry now goes through DSH's directory-flow slots** instead of
+  matching translated button labels; see [§1](session-mirror.md#1-four-ways-a-session-appears-two-origins)
+  and the plan's client section for the fallback used when a build declares no such slot.
 
 ## 4. Downward: prompts, model, cancel
 

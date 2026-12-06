@@ -32,6 +32,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { RemoteMirrorService } from '../mirror/service.ts'
+import { LocalError } from '../errors.ts'
 import { replaceMethods } from './install.ts'
 import { mirrorRefusal, remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './namespace-policy.ts'
 import {
@@ -638,6 +639,212 @@ export function installMirroredSessionFork(ctx: Context, mirrors: RemoteMirrorSe
       return forwarded === undefined ? original(request) : forwarded
     },
   })
+}
+
+/**
+ * Forward a mirrored Session's model selection to the host that runs it.
+ *
+ * The stock method validates the pick against *this* Host's model registry and
+ * then writes this Host's default model, so a model only the remote serves is
+ * refused before it leaves and a remote pick silently becomes the local default.
+ * The remote validates and commits; the replayed `model/selection` updates this
+ * side. The client's model picker reaches the same route through its own directory
+ * merge, so this adapter is what makes the service face agree with it.
+ *
+ * @param ctx - host context owning the session controller.
+ * @param mirrors - mirror registry.
+ * @returns a restorer; calling it twice is safe.
+ */
+export function installMirroredModelSelection(ctx: Context, mirrors: RemoteMirrorService): () => void {
+  const controller = ctx.get('sessionController') as unknown as SessionControllerModelLike | undefined
+  if (controller === undefined) return () => {}
+  const report = checkPatchContract(controller, ['selectModel'])
+  if (!report.active) {
+    ctx.logger.warn(
+      'dsh-waypoint: model forwarding is inactive (%s); a mirrored Session validates its pick against this Host',
+      report.missing.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
+  const original = controller.selectModel.bind(controller)
+  return replaceMethods(controller as unknown as object, {
+    selectModel: async (request: SessionSelectModelLike) => {
+      const forwarded = await mirrors.forwardModelSelection(String(request.sessionId), {
+        provider: String(request.provider),
+        model: String(request.model),
+        ...typeof request.reasoningEffort === 'string' ? { reasoningEffort: request.reasoningEffort } : {},
+      })
+      return forwarded ? { accepted: true } : await original(request)
+    },
+  })
+}
+
+/**
+ * Forward a mirrored Session's approval policy to the host that runs it.
+ *
+ * The stock method appends `approval/policy` to this machine's copy of the log and
+ * then injects the notice that explains the change — an injection the façade
+ * performs as a no-op. The user is left looking at a policy the host never adopted,
+ * told nothing about the change. Forwarding records it where the agent loop reads
+ * it, and the replayed event carries both the policy and its notice back.
+ *
+ * `setPolicy` is synchronous in DSH, so a failed forward is logged rather than
+ * thrown: what matters is that nothing local is written on that path.
+ *
+ * @param ctx - host context owning the approval service.
+ * @param mirrors - mirror registry.
+ * @returns a restorer; calling it twice is safe.
+ */
+export function installMirroredApprovalPolicy(ctx: Context, mirrors: RemoteMirrorService): () => void {
+  const approvals = ctx.get('userApproval') as unknown as UserApprovalLike | undefined
+  if (approvals === undefined) return () => {}
+  const report = checkPatchContract(approvals, ['setPolicy'])
+  if (!report.active) {
+    ctx.logger.warn(
+      'dsh-waypoint: approval forwarding is inactive (%s); a mirrored Session records its policy locally',
+      report.missing.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
+  const original = approvals.setPolicy.bind(approvals)
+  return replaceMethods(approvals as unknown as object, {
+    setPolicy: (agent: unknown, policy: 'ask' | 'never') => {
+      const sessionId = sessionIdOf(agent)
+      if (sessionId === undefined || mirrors.mirrorFor(sessionId) === undefined) {
+        return original(agent, policy)
+      }
+      void mirrors.forwardApprovalPolicy(sessionId, policy).catch((error: unknown) => {
+        ctx.logger.warn('dsh-waypoint: approval policy forward failed: %s', String(error))
+      })
+      return undefined
+    },
+  })
+}
+
+/** The approval service slice this adapter replaces. */
+interface UserApprovalLike {
+  setPolicy(agent: unknown, policy: 'ask' | 'never'): unknown
+}
+
+/**
+ * Refuse this machine's file manager for a path that belongs to a host.
+ *
+ * `openWorkspacePath` verifies the path through this Host's filesystem and then
+ * hands it to the native opener. A remote path either fails that check (a
+ * `gateway/bad-request` naming a file this machine does not have) or, worse,
+ * happens to exist here and opens a different machine's file under the same
+ * spelling. A refusal that names the host is the only honest answer.
+ *
+ * @param ctx - host context owning the session controller.
+ * @param mirrors - mirror registry.
+ * @returns a restorer; calling it twice is safe.
+ */
+export function installMirroredPathOpening(ctx: Context, mirrors: RemoteMirrorService): () => void {
+  const controller = ctx.get('sessionController') as unknown as SessionControllerPathLike | undefined
+  if (controller === undefined) return () => {}
+  const replacements: Record<string, unknown> = {}
+  if (typeof controller.openWorkspacePath === 'function') {
+    const original = controller.openWorkspacePath.bind(controller)
+    replacements.openWorkspacePath = async (request: { readonly path: string }, signal: AbortSignal) => {
+      const owner = pathOwnerOf(mirrors, request.path)
+      if (owner !== undefined) {
+        throw remoteRefusal(
+          'gateway/bad-request',
+          `"${request.path}" lives on ${owner}; open it there`,
+        )
+      }
+      return await original(request, signal)
+    }
+  }
+  if (typeof controller.workspacePathApplications === 'function') {
+    const original = controller.workspacePathApplications.bind(controller)
+    replacements.workspacePathApplications = async (request: { readonly path: string }, signal: AbortSignal) => {
+      if (pathOwnerOf(mirrors, request.path) !== undefined) {
+        // No applications to offer: every one of them would run on the wrong desk.
+        return []
+      }
+      return await original(request, signal)
+    }
+  }
+  if (Object.keys(replacements).length === 0) return () => {}
+  return replaceMethods(controller as unknown as object, replacements)
+}
+
+/**
+ * Refuse a local answer to a question a host is holding.
+ *
+ * The mirror bridges questions over its own route; the stock `answer` would steer a
+ * reply message into this process's inbox for a wait it does not hold — and the
+ * replayed conversation drops that message as mirror noise, so the answer is
+ * accepted and then quietly disappears.
+ *
+ * @param ctx - host context owning the question service.
+ * @param mirrors - mirror registry.
+ * @returns a restorer; calling it twice is safe.
+ */
+export function installMirroredUserQuestionAnswer(ctx: Context, mirrors: RemoteMirrorService): () => void {
+  const questions = ctx.get('userQuestions') as unknown as { answer(request: { readonly sessionId: string }): unknown } | undefined
+  if (questions === undefined) return () => {}
+  const original = questions.answer.bind(questions)
+  return replaceMethods(questions as unknown as object, {
+    answer: (request: { readonly sessionId: string }) => {
+      if (mirrors.mirrorFor(String(request.sessionId)) === undefined) return original(request)
+      throw new LocalError(
+        'mirror/unsupported',
+        'userQuestions/answer: a mirrored Session answers its questions through the bridge that forwarded them',
+        { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
+      )
+    },
+  })
+}
+
+/** The session-controller slice that records a model selection. */
+interface SessionControllerModelLike {
+  selectModel(request: SessionSelectModelLike): Promise<unknown>
+}
+
+/** One model selection as the service receives it. */
+interface SessionSelectModelLike {
+  readonly sessionId: string
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+}
+
+/** The session-controller slice that hands a path to the native opener. */
+interface SessionControllerPathLike {
+  openWorkspacePath?(request: { readonly path: string }, signal: AbortSignal): Promise<unknown>
+  workspacePathApplications?(request: { readonly path: string }, signal: AbortSignal): Promise<unknown>
+}
+
+/** One refusal in the shape the Host Gateway recognizes as a Remote error. */
+function remoteRefusal(code: string, message: string): Error {
+  return Object.assign(new Error(message), {
+    name: 'RemoteError',
+    isDSHRemoteError: true,
+    code,
+    details: {},
+  })
+}
+
+/**
+ * The host a path belongs to, when one owns it.
+ *
+ * An anchor path names its workspace outright. A remote absolute path names a host
+ * only through its claimants, so a genuine tie answers the generic phrase instead
+ * of a guess — the same rule every other adapter applies to a path string.
+ *
+ * @param mirrors - mirror registry.
+ * @param path - the path a caller asked to open.
+ * @returns the host id, a generic phrase for a claimed-but-ambiguous path, or
+ *   undefined when the path belongs to this machine.
+ */
+function pathOwnerOf(mirrors: RemoteMirrorService, path: string): string | undefined {
+  const workspace = mirrors.remoteFileContext(path)
+  if (workspace !== undefined) return workspace.hostId
+  if (!mirrors.ownsMirroredRemotePath(path)) return undefined
+  const claimants = mirrors.remotePathClaimants(path)
+  return claimants.length === 1 ? (claimants[0] ?? 'a mirrored host') : 'a mirrored host'
 }
 
 /**

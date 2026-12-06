@@ -43,6 +43,20 @@
 
 ### Fixed
 
+- **In-process work that belongs to the host no longer happens here.** The façade Agent lives in this
+  process, so local services treat a mirrored Session as a local one. A generation continuation was
+  dropped by the mirror's transport — a retry on a mirrored Session did nothing, silently. The title
+  service appended a `session/title` for replayed user messages and, with the session-titles bundle
+  the desktop composes, started a generation through the *remote* request's route on this machine.
+  `sessionController.selectModel` validated a pick against this Host's catalog and then wrote this
+  Host's default model. `userApproval.setPolicy` recorded a policy the host never adopted, and the
+  notice it queued went to a no-op `inject`. Each now reaches the Session that owns it:
+  `POST /sessions/:id/prompt` accepts `{ "continuation": true }` (and answers `session/agent-busy`
+  when there is nothing to continue, which the notice surface shows), titles are pinned with the title
+  service's own `rename` so both automatic paths stand down, `POST /sessions/:id/model` takes the
+  selection, and `POST /sessions/:id/approval` records the policy where the host's agent loop reads it.
+  Two surfaces that can only be wrong here are refused instead of served: a local answer to a question
+  a host is holding, and this desktop's file manager for a path that belongs to a host.
 - **"Change its directory" no longer blames a draft for a Session that is not a mirror.** The
   working-directory adapter classified a Session by its path, so a Session whose header named a
   mirrored anchor counted as a mirror even with no mirror record behind it — the exact shape a local

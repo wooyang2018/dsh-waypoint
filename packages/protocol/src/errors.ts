@@ -22,6 +22,15 @@ export const PROTOCOL_ERROR_CODES = [
   'workspace/not-found',
   'session/not-found',
   'session/not-live',
+  /**
+   * The host refused a generation continuation on a Session it will not continue.
+   *
+   * DSH answers `session/agent-busy` when there is no failed turn to continue, or
+   * when the inbox already holds input the continuation would skip past. Its own
+   * code and message travel because the caller's next move depends on which one
+   * it is: wait for the turn to end, or read the queued message.
+   */
+  'session/agent-busy',
   'session/model-unavailable',
   /**
    * The remote refused a title.
@@ -154,6 +163,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'directory/unreadable':
       return 404
     case 'session/not-live':
+    case 'session/agent-busy':
     case 'session/fork-unavailable':
     case 'session/migration-required':
     case 'subagent/refused':
@@ -176,6 +186,9 @@ export function isRetryableCode(code: ProtocolErrorCode): boolean {
   // A model the remote does not advertise stays unavailable until the caller
   // picks another one, so replaying the same selection cannot recover.
   return code === 'agent/not-ready' || code === 'internal'
+    // A continuation refused for a busy inbox becomes available once that turn
+    // ends, which is exactly what "retry" means for it.
+    || code === 'session/agent-busy'
 }
 
 /** Fields accepted by {@link RemoteProtocolError}. */

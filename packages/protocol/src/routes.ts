@@ -51,6 +51,7 @@ export type AgentRoute =
   | { readonly kind: 'session-assistant-events'; readonly sessionId: string }
   | { readonly kind: 'session-model'; readonly sessionId: string }
   | { readonly kind: 'session-sandbox'; readonly sessionId: string }
+  | { readonly kind: 'session-approval'; readonly sessionId: string }
   | { readonly kind: 'session-prompt'; readonly sessionId: string }
   | { readonly kind: 'session-cancel'; readonly sessionId: string }
   | { readonly kind: 'session-fork'; readonly sessionId: string }
@@ -140,6 +141,7 @@ export const SESSION_ROUTE_SUFFIXES = {
   'assistant-events': 'session-assistant-events',
   model: 'session-model',
   sandbox: 'session-sandbox',
+  approval: 'session-approval',
   prompt: 'session-prompt',
   cancel: 'session-cancel',
   fork: 'session-fork',
@@ -171,6 +173,19 @@ export function sessionModelPath(sessionId: string): string {
 /** Path that accepts a sandbox mode for one session. */
 export function sessionSandboxModePath(sessionId: string): string {
   return sessionSuffixPath(sessionId, 'sandbox')
+}
+
+/**
+ * Path that changes one session's approval policy.
+ *
+ * The policy is a Session-log fact (`approval/policy`) that the agent loop reads
+ * on its next step, so it belongs to the process that runs the conversation. A
+ * mirrored Session that recorded it here would show a policy the host never
+ * adopted — and the notice that explains the change is injected into the remote
+ * conversation, where it can be read.
+ */
+export function sessionApprovalPath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'approval')
 }
 
 /** Path that accepts a prompt for one session. */

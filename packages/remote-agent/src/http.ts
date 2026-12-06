@@ -46,6 +46,7 @@ import {
   asQuestionAnswer,
   asRenameRequest,
   asSandboxModeRequest,
+  asApprovalPolicyRequest,
   asSearchRequest,
   asSelectModelRequest,
   asSubagentStartRequest,
@@ -100,6 +101,7 @@ const POST_ONLY_KINDS: ReadonlySet<AgentRoute['kind']> = new Set([
   'workspace-delete',
   'session-model',
   'session-sandbox',
+  'session-approval',
   'session-prompt',
   'session-cancel',
   'session-fork',
@@ -230,6 +232,9 @@ export async function handleAgentRequest(
           return
         case 'session-sandbox':
           sendJson(res, await service.setSandboxMode(route.sessionId, asSandboxModeRequest(body)))
+          return
+        case 'session-approval':
+          sendJson(res, await service.setApprovalPolicy(route.sessionId, asApprovalPolicyRequest(body)))
           return
         case 'session-prompt':
           sendJson(res, await service.promptSession(route.sessionId, asPromptRequest(body)))

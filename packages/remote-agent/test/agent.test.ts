@@ -28,9 +28,10 @@ import {
   renameForwardedSession,
   setForwardedSandboxMode,
   setForwardedWorkingDirectory,
+  setForwardedApprovalPolicy,
   startForwardedSubagent,
 } from '../src/service.ts'
-import { asSubagentStartRequest } from '../src/http-bodies.ts'
+import { asPromptRequest, asSubagentStartRequest } from '../src/http-bodies.ts'
 import {
   openState,
   parseState,
@@ -839,5 +840,62 @@ describe('subagent start body', () => {
     assert.throws(() => asSubagentStartRequest({ ...base, maxDepth: -1 }), /non-negative/u)
     assert.throws(() => asSubagentStartRequest({ ...base, provider: 'not a name' }), /registered backend name/u)
     assert.throws(() => asSubagentStartRequest({ ...base, delivery: 'parentish' }), /parent or caller/u)
+  })
+})
+
+/**
+ * A Host whose approval service records the policy it was asked for.
+ *
+ * The double answers through `resolveAgent` so a cold Session reaches the same
+ * resolution every other session-scoped write uses.
+ */
+function approvalHost(options: { readonly withoutService?: boolean } = {}) {
+  const policies: Array<{ agentId: string; policy: string }> = []
+  const services = new Map<string, unknown>([
+    ['sessionController', { resolveAgent: async () => ({ agent: { id: 'agent-remote' } }) }],
+  ])
+  if (options.withoutService !== true) {
+    services.set('userApproval', {
+      setPolicy(agent: { id?: unknown }, policy: string) {
+        policies.push({ agentId: String(agent.id), policy })
+      },
+    })
+  }
+  return { ctx: { get: (name: string) => services.get(name) } as unknown as Context, policies }
+}
+
+describe('forwarded approval policy', () => {
+  it('records the policy on the Agent the Session resolves to', async () => {
+    const host = approvalHost()
+    await setForwardedApprovalPolicy(host.ctx, 'session-remote', 'never')
+    assert.deepEqual(host.policies, [{ agentId: 'agent-remote', policy: 'never' }])
+  })
+
+  it('refuses a host that composes no approval service', async () => {
+    const host = approvalHost({ withoutService: true })
+    await assert.rejects(setForwardedApprovalPolicy(host.ctx, 'session-remote', 'ask'), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'request/invalid')
+      assert.match(error.message, /no approval service/u)
+      return true
+    })
+    assert.deepEqual(host.policies, [])
+  })
+})
+
+describe('prompt body continuations', () => {
+  it('accepts an empty continuation and rejects one that carries text or parts', () => {
+    assert.deepEqual(asPromptRequest({ continuation: true }), { continuation: true })
+    assert.deepEqual(asPromptRequest({ continuation: true, mode: 'queue' }), { continuation: true, mode: 'queue' })
+    assert.throws(() => asPromptRequest({ continuation: true, text: 'hi' }), /carries no text/u)
+    assert.throws(
+      () => asPromptRequest({ continuation: true, content: [{ type: 'text', text: 'hi' }] }),
+      /carries no content/u,
+    )
+  })
+
+  it('still requires text or an attachment for an ordinary prompt', () => {
+    assert.throws(() => asPromptRequest({ text: '   ' }), /non-empty string/u)
+    assert.deepEqual(asPromptRequest({ text: 'hello' }), { text: 'hello' })
   })
 })

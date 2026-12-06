@@ -141,6 +141,8 @@ export type {
   RemoteModelReasoning,
   RemoteReasoningEffort,
   SetSandboxModeRequest,
+  SetApprovalPolicyRequest,
+  RemoteApprovalPolicy,
   SelectModelRequest,
   RemoteFailure,
   RemoteSessionEvent,

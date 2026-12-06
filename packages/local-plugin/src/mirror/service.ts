@@ -3360,10 +3360,38 @@ export class RemoteMirrorService {
   /** Route one prompt from the local Agent façade to the remote session. */
   prompt(runtime: MirrorRuntime, message: unknown, mode: PromptDeliveryMode): void {
     if (this.#detached(runtime)) return
-    if (promptParts(message).length === 0) return
+    if (promptParts(message).length === 0) {
+      // DSH's own "continue the turn that just ended": an empty-content prompt is
+      // a continuation, not a prompt with nothing in it. Dropping it here is what
+      // made a retry on a mirrored Session do nothing at all.
+      void this.#sendContinuation(runtime).catch(error => {
+        this.#reportPromptError(runtime, error)
+      })
+      return
+    }
     void this.#sendPrompt(runtime, message, mode).catch(error => {
       this.#reportPromptError(runtime, error)
     })
+  }
+
+  /**
+   * Ask the host to continue the turn that ended without a usable answer.
+   *
+   * Nothing is committed locally before the host answers: a continuation adds no
+   * user bubble (nothing was typed), and the host's own turn events arrive through
+   * the replay like any other step. A refusal — `session/agent-busy` when a turn is
+   * running or input is already queued — travels to the notice surface, because a
+   * retry that cannot happen has to say why.
+   */
+  async #sendContinuation(runtime: MirrorRuntime): Promise<void> {
+    if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
+    if (runtime.record.remoteArchived === true) {
+      throw new LocalError('mirror/unsupported', 'the remote Session is archived on its host', {
+        retryable: false,
+        ui: { key: 'error.remoteSessionArchived' },
+      })
+    }
+    await this.#hosts.promptContinuation(runtime.record.hostId, runtime.record.remoteSessionId)
   }
 
   /** Awaitable prompt used by promotion, which must not archive before acceptance. */
@@ -5048,6 +5076,61 @@ export class RemoteMirrorService {
       localChild,
     )
     return { hostId, remoteSessionId: child.childId, localSessionId: localChild, name: child.name }
+  }
+
+  /**
+   * Record one model selection on the host that runs a mirrored Session.
+   *
+   * The stock method checks the selection against *this* Host's model registry and
+   * then writes this Host's default model. Neither is the remote's answer: a model
+   * the host serves and this machine does not would be refused before it left, and
+   * a mirrored Session's pick would silently become the default for local
+   * Sessions. Forwarding instead lets the owning host validate and commit, and the
+   * replayed `model/selection` updates this side.
+   *
+   * @param localSessionId - Session whose model changes.
+   * @param selection - exact provider, model and optional reasoning effort.
+   * @returns false when this Session is not a mirror (the caller then delegates).
+   */
+  async forwardModelSelection(
+    localSessionId: string,
+    selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string },
+  ): Promise<boolean> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined || target.remoteSessionId === '') return false
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    // No capability gate: `POST /sessions/:id/model` predates this plugin's
+    // capabilities, and the existing façade path already forwards through it. An
+    // agent too old to serve it answers its own 404, which the caller sees.
+    await this.#hosts.selectModel(hostId, target.remoteSessionId, selection)
+    return true
+  }
+
+  /**
+   * Record one approval policy on the host that runs a mirrored Session.
+   *
+   * The stock method appends `approval/policy` here and then injects the notice
+   * that explains the change — an injection the façade implements as a no-op. The
+   * result is a policy this machine shows, a host that never adopted it, and a user
+   * who was told nothing. Forwarding keeps the record where the agent loop reads
+   * it, and the replayed event carries both the policy and its notice back.
+   *
+   * @param localSessionId - Session whose policy changes.
+   * @param policy - `ask` or `never`.
+   * @returns false when this Session is not a mirror (the caller then delegates).
+   */
+  async forwardApprovalPolicy(
+    localSessionId: string,
+    policy: 'ask' | 'never',
+  ): Promise<boolean> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined || target.remoteSessionId === '') return false
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'session.approval')) {
+      throw outdatedAgent('approval policy', hostId, localSessionId)
+    }
+    await this.#hosts.setApprovalPolicy(hostId, target.remoteSessionId, policy)
+    return true
   }
 
   /**
@@ -6749,6 +6832,7 @@ export class RemoteMirrorService {
     // flush to send it.
     if (migrateFrom !== undefined) migrateMirrorInbox(migrateFrom, agent.inbox)
     this.#runtimes.set(record.localSessionId, runtime)
+    this.#pinSeededTitle(runtime)
     this.#registrations.set(record.localSessionId, async () => { detach(); await agent.scope.dispose() })
     this.#flushPendingApprovals(record)
     this.#flushPendingQuestions(record)
@@ -7377,9 +7461,21 @@ export class RemoteMirrorService {
 
   #onLocalSessionEvent(session: Session, event: SessionEvent): void {
     const candidate = event as unknown as { type?: string; data?: unknown }
-    if (candidate.type !== 'model/selection' && candidate.type !== 'sandbox/mode') return
     const runtime = [...this.#runtimes.values()].find(item => item.session.id === session.id)
-    if (runtime === undefined || runtime.stopped || runtime.applyingRemote) return
+    if (runtime === undefined || runtime.stopped) return
+    if (candidate.type === 'session/title') {
+      // A mirrored Session is a real local Session, so the local title service
+      // treats it as one: it appends a fallback title on the first replayed user
+      // message and, with a provider registered (the desktop composes one), starts
+      // a generation whose route came from the *remote* request header. Pinning the
+      // title is that service's own way to stand down — both paths short-circuit on
+      // a user-sourced title — and it is what keeps this machine from writing a
+      // title or spending a model call for a conversation the host owns.
+      this.#pinMirroredTitle(runtime, candidate.data)
+      return
+    }
+    if (candidate.type !== 'model/selection' && candidate.type !== 'sandbox/mode') return
+    if (runtime.applyingRemote) return
     if (candidate.type === 'sandbox/mode') {
       const mode = (candidate.data as { mode?: unknown }).mode
       if (mode !== 'read-only' && mode !== 'workspace-write' && mode !== 'danger-full-access') return
@@ -7404,8 +7500,56 @@ export class RemoteMirrorService {
     })
   }
 
-  #localSandboxMode(session: Session): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
-    const projections = this.#ctx.get('sessionProjections') as unknown as {
+  /**
+   * Pin one title on a mirrored Session so the local title service stands down.
+   *
+   * `rename` is the service's own pin: it appends a user-sourced `session/title`
+   * and supersedes any automatic work already scheduled. Our own pinned append
+   * comes back through the same listener, so a user-sourced event is ignored here.
+   *
+   * @param runtime - the mirror whose title is being pinned.
+   * @param data - the `session/title` payload that was just appended.
+   */
+  #pinMirroredTitle(runtime: MirrorRuntime, data: unknown): void {
+    const record = data as { title?: unknown; source?: { kind?: unknown } }
+    if (record.source?.kind === 'user') return
+    if (typeof record.title !== 'string' || record.title === '') return
+    const service = this.#ctx.get('sessionTitle') as
+      | { rename?: (session: Session, title: string) => unknown }
+      | undefined
+    if (service === undefined || typeof service.rename !== 'function') return
+    try {
+      service.rename(runtime.session, record.title)
+    } catch (error) {
+      // A rejected pin (a title that normalizes to empty, a disposed service) is a
+      // missed optimisation, not a reason to fail the mount or the replay.
+      this.#ctx.logger.debug(
+        'dsh-waypoint: could not pin the mirrored title of %s: %s',
+        runtime.record.remoteSessionId,
+        String(error),
+      )
+    }
+  }
+
+  /**
+   * Pin the title a freshly mounted mirror was seeded with.
+   *
+   * A seed does not emit events, so the listener that pins replayed titles never
+   * runs for the window this mount was built from. Without this, the first user
+   * message the user reads would still drive the local title service.
+   *
+   * @param runtime - the mirror that was just mounted.
+   */
+  #pinSeededTitle(runtime: MirrorRuntime): void {
+    const service = this.#ctx.get('sessionTitle') as
+      | { get?: (session: Session) => { title?: unknown; source?: { kind?: unknown } } | undefined }
+      | undefined
+    const current = service?.get?.(runtime.session)
+    if (current === undefined) return
+    this.#pinMirroredTitle(runtime, { title: current.title, source: current.source })
+  }
+
+  #localSandboxMode(session: Session): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {    const projections = this.#ctx.get('sessionProjections') as unknown as {
       stateOf?: (session: Session, key: string) => unknown
     } | undefined
     const mode = projections?.stateOf?.(session, 'sandboxMode')

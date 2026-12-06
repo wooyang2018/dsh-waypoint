@@ -22,6 +22,7 @@ import {
   sessionRenamePath,
   sessionWorkingDirectoryPath,
   sessionSandboxModePath,
+  sessionApprovalPath,
   sessionPath,
   sessionPromptPath,
   sessionUnarchivePath,
@@ -70,6 +71,7 @@ import type {
   PromptSessionRequest,
   SelectModelRequest,
   SetSandboxModeRequest,
+  SetApprovalPolicyRequest,
   RemoteWorkspace,
   RenameSessionResult,
   RenameWorkspaceRequest,
@@ -311,11 +313,39 @@ export class RemoteAgentClient {
     })
   }
 
+  /**
+   * Record one approval policy on the Session that owns it.
+   *
+   * The policy is a Session-log fact the host's agent loop reads on its next step,
+   * and the host injects the notice that explains the change into the remote
+   * conversation — which the mirror then replays. A local record would instead
+   * show a policy that host never adopted.
+   */
+  async setApprovalPolicy(sessionId: string, request: SetApprovalPolicyRequest): Promise<void> {
+    await this.#request(sessionApprovalPath(sessionId), isAcceptedResult, {
+      method: 'POST',
+      body: request,
+    })
+  }
+
   /** Send a text prompt to a remote session. */
   async promptSession(sessionId: string, request: PromptSessionRequest): Promise<void> {
     await this.#request(sessionPromptPath(sessionId), isAcceptedResult, {
       method: 'POST',
-      body: request,
+      body: {
+        // A continuation has no text and no content by definition; sending an
+        // empty `text` alongside it would read as an empty prompt.
+        ...request.continuation === true
+          ? { continuation: true as const }
+          : {
+            text: request.text ?? '',
+            ...request.content === undefined ? {} : { content: request.content },
+            ...request.provider === undefined ? {} : { provider: request.provider },
+            ...request.model === undefined ? {} : { model: request.model },
+            ...request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort },
+          },
+        ...request.mode === undefined ? {} : { mode: request.mode },
+      },
     })
   }
 

@@ -56,6 +56,7 @@ import {
   type SessionStreamFrame,
   type StartSubagentRequest,
   type StartSubagentResult,
+  type RemoteApprovalPolicy,
   type WebUrlResult,
 } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from './config.ts'
@@ -1165,6 +1166,40 @@ export class RemoteHostsService {
         ...content === undefined ? {} : { content },
         ...selection === undefined ? {} : selection,
       })
+      return { accepted: true }
+    })
+  }
+
+  /**
+   * Ask the host to continue the turn that ended without a usable answer.
+   *
+   * A continuation carries no content: it is DSH's own "generation continuation",
+   * and the host decides whether anything is left to continue (answering
+   * `session/agent-busy` when a turn is running or input is already queued).
+   * @param id - host id.
+   * @param sessionId - remote Session to continue.
+   */
+  async promptContinuation(id: string, sessionId: string): Promise<AcceptedResult> {
+    return this.#withClient(id, async client => {
+      await client.promptSession(sessionId, { continuation: true })
+      return { accepted: true }
+    })
+  }
+
+  /**
+   * Record one approval policy on the Session that owns it.
+   *
+   * The policy is a Session-log fact the host's agent loop reads on its next step,
+   * and the notice that explains the change is injected into the remote
+   * conversation — where the mirror can replay it. A local record would instead
+   * show a policy that host never adopted.
+   * @param id - host id.
+   * @param sessionId - remote Session whose policy changes.
+   * @param policy - the policy to record.
+   */
+  async setApprovalPolicy(id: string, sessionId: string, policy: RemoteApprovalPolicy): Promise<AcceptedResult> {
+    return this.#withClient(id, async client => {
+      await client.setApprovalPolicy(sessionId, { policy })
       return { accepted: true }
     })
   }

@@ -27,6 +27,7 @@ import type {
   RemoteFileSearchRequest,
   RemoteGitRequest,
   RemoteGoalRequest,
+  RemoteApprovalPolicy,
   RemoteTeamModeRequest,
   RemoteTerminalCreateRequest,
   RemoteTerminalInput,
@@ -152,6 +153,24 @@ export function asSandboxModeRequest(value: unknown): 'read-only' | 'workspace-w
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'mode is invalid' })
   }
   return mode
+}
+
+/**
+ * Read one approval-policy change.
+ *
+ * The two values are DSH's whole policy union; anything else is a malformed body
+ * rather than a policy the host would reject, because no future release can grow
+ * the union without the plugin learning about it.
+ */
+export function asApprovalPolicyRequest(value: unknown): RemoteApprovalPolicy {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const policy = (value as Record<string, unknown>).policy
+  if (policy !== 'ask' && policy !== 'never') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'policy must be ask or never' })
+  }
+  return policy
 }
 
 
@@ -636,6 +655,28 @@ export function asPromptRequest(value: unknown): PromptSessionRequest {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
   }
   const body = value as Record<string, unknown>
+  if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'steer') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'mode must be queue or steer' })
+  }
+  if (body.continuation !== undefined && typeof body.continuation !== 'boolean') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'continuation must be a boolean' })
+  }
+  if (body.continuation === true) {
+    // A continuation is DSH's empty-content prompt: no text, no parts, nothing to
+    // admit. Carrying either would let a caller send an ordinary prompt and have
+    // it silently treated as "continue", which is the opposite of what it said.
+    const text = body.text
+    if (text !== undefined && (typeof text !== 'string' || text.trim() !== '')) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'a continuation carries no text' })
+    }
+    if (Array.isArray(body.content) && body.content.length > 0) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'a continuation carries no content' })
+    }
+    return {
+      continuation: true,
+      ...body.mode === undefined ? {} : { mode: body.mode },
+    }
+  }
   const content = Array.isArray(body.content) ? body.content : undefined
   // An attachment of any kind satisfies the non-empty requirement: a prompt may
   // carry an image or a file with no text at all.
@@ -643,9 +684,6 @@ export function asPromptRequest(value: unknown): PromptSessionRequest {
     && ((part as { type?: unknown }).type === 'image' || (part as { type?: unknown }).type === 'file')) === true
   if ((typeof body.text !== 'string' || body.text.trim() === '') && !hasAttachment) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'text must be a non-empty string or content must include an attachment' })
-  }
-  if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'steer') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'mode must be queue or steer' })
   }
   for (const key of ['text', 'provider', 'model', 'reasoningEffort'] as const) {
     if (body[key] !== undefined && typeof body[key] !== 'string') {
