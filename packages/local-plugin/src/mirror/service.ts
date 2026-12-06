@@ -5938,13 +5938,19 @@ export class RemoteMirrorService {
         await this.#save()
         return
       }
+      // What this pass can persist, read before the replay. An idle mirror polls
+      // about every 1.5s and almost every pass finds nothing new; writing
+      // mirrors.json for those rewrote the whole catalog — a temp file, a rename
+      // and a fresh `updatedAt` — several times a second, on the same disk the
+      // Session logs live on.
+      const lastSeqBefore = runtime.record.lastSeq
+      const remoteArchivedBefore = runtime.record.remoteArchived === true
       await this.#replaySnapshot(runtime, snapshot)
       // The remote answered: the ladder, the streak and the reported failure are
       // over until something fails again.
       runtime.pollFailures = 0
       runtime.notFoundStreak = 0
       runtime.lastError = null
-      runtime.record.updatedAt = this.#clock.stamp()
       if (!snapshot.live && runtime.record.lastSeq >= snapshot.cursor) {
         if (runtime.running) this.#closeAbandonedTurn(runtime)
         // Backstop: a cold remote that is fully caught up cannot be running,
@@ -5963,7 +5969,11 @@ export class RemoteMirrorService {
           runtime.assistant?.abort()
         }
       }
-      await this.#save()
+      if (runtime.record.lastSeq !== lastSeqBefore
+        || (runtime.record.remoteArchived === true) !== remoteArchivedBefore) {
+        runtime.record.updatedAt = this.#clock.stamp()
+        await this.#save()
+      }
       if (snapshot.live && !runtime.stopped) {
         this.#startStream(runtime)
         this.#startAssistantStream(runtime)

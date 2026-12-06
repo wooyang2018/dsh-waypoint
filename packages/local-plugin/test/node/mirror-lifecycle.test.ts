@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { statSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -397,3 +398,36 @@ describe('mirror subagent sessions', () => {
   })
 })
 
+describe('mirror state writeback', () => {
+  it('leaves mirrors.json alone when a poll finds nothing new', async () => {
+    // An idle mirror polls roughly every 1.5s, and almost every pass answers the
+    // snapshot with a state that has not moved. Writing the catalog for those
+    // rewrote the file, and restamped `updatedAt`, several times a second on the
+    // disk the Session logs are kept on.
+    const test = harness()
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, parentSnapshot([]))
+    await test.service.start()
+    try {
+      // Settle the cursor first: the mount seeds history without consuming it, so
+      // the first pass is a real state change and has to persist.
+      await test.poll(parent.sessionId)
+      type StoredRecord = { readonly updatedAt?: string }
+      const before = Object.values((await test.state()).sessions)[0] as StoredRecord | undefined
+      assert.ok(before?.updatedAt !== undefined, 'the mount persisted a record')
+      const path = join(test.stateDir, 'mirrors.json')
+      const mtime = statSync(path).mtimeMs
+      // A whole tick apart, so a rewrite cannot hide inside one timestamp.
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      await test.poll(parent.sessionId)
+
+      const after = Object.values((await test.state()).sessions)[0] as StoredRecord | undefined
+      assert.equal(after?.updatedAt, before.updatedAt, 'an unchanged poll must not restamp the record')
+      assert.equal(statSync(path).mtimeMs, mtime, 'an unchanged poll must not rewrite the catalog')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
