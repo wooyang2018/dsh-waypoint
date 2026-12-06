@@ -587,14 +587,19 @@ describe('menu freshness', () => {
     }
   })
 
-  it('announces a change once the remote catalog differs and the cache lapses', async () => {
+  it('announces a change once the remote catalog differs and the cache lapses', async (t) => {
+    // The answer is cached for five seconds and a change can only be observed
+    // after that lapses, which is the same bound a user sees. Sleeping through it
+    // made this the slowest case in the suite and pinned the wait to a number the
+    // test cannot import: the constant is not exported, and nothing outside the
+    // adapter may depend on it. The clock the cache compares against is mocked
+    // instead, so the lapse happens at a named instant and the case costs nothing.
+    t.mock.timers.enable({ apis: ['Date'], now: 0 })
     const h = harness()
     try {
       await h.commands.list(h.agent)
       h.host.commands = [...h.host.commands, { name: 'plan', description: 'Enter plan mode' }]
-      // The answer is cached for five seconds; a change can only be observed
-      // after it lapses, which is the same bound a user sees.
-      await new Promise(resolve => setTimeout(resolve, 5_050))
+      t.mock.timers.tick(5_001)
       const listed = await h.commands.list(h.agent) as { name: string }[]
       assert.ok(listed.some(command => command.name === 'plan'), 'the new command must be offered')
       assert.deepEqual(h.emitted, ['commands/change'], 'the client cache is invalidated exactly once')
