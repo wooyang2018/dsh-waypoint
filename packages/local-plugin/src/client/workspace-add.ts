@@ -217,6 +217,19 @@ export function installWorkspaceAddMenu(
   ensureStyles()
 
   ctx.effect(() => {
+    /**
+     * Announced at most once per install.
+     *
+     * A fallback click leaves no other trace: it opens the same dialog the slot
+     * route would, and no slot reports the difference. This line — naming which
+     * signal matched — is therefore the only evidence outside a DOM (a log from
+     * the user's machine, a support report) that the fallback fired at all. It
+     * is also as fragile as what it reports: the `headerActions` ancestor,
+     * `aria-keyshortcuts`, the icon symbol and the translated label are all DSH
+     * markup, so an upgrade that changes one silences the line while the
+     * sidebar "+" simply stops opening this dialog.
+     */
+    let announced = false
     const onClick = (event: MouseEvent): void => {
       // The slot occupant is the primary route and reports through the owner
       // contract; a second dialog from here would sit on top of it.
@@ -238,6 +251,10 @@ export function installWorkspaceAddMenu(
         ctx.logger.warn('dsh-waypoint: add-workspace click matched only the translated label; the directory-flow slot is unavailable')
       } else {
         ctx.logger.debug('dsh-waypoint: add-workspace click matched the %s signal', signal)
+      }
+      if (!announced) {
+        announced = true
+        ctx.logger.info('dsh-waypoint: add-workspace fallback intercepted its first click (%s signal)', signal)
       }
       event.preventDefault()
       event.stopImmediatePropagation()
