@@ -59,7 +59,7 @@ import {
   stageDevTarball,
 } from '../lib/dev-install.mjs'
 import { pnpmInvocation } from '../lib/package-manager.mjs'
-import { appExecutable, asarCliEntry, launcherCli } from '../lib/dsh-runtime.mjs'
+import { appExecutable, asarCliEntry, dshInvocation } from '../lib/dsh-runtime.mjs'
 import { repoRoot } from '../lib/paths.mjs'
 import { parseTarballPath } from '../lib/tarball-path.mjs'
 
@@ -288,35 +288,6 @@ async function installDesktop(tarball, profile) {
 }
 
 /**
- * Locate a CLI that may manage an ordinary profile.
- *
- * The packaged application ships one, and using it is the point: a machine that
- * installed the application but never put `dsh` on `PATH` can still install a
- * development build into a Web profile. On Windows that CLI is a `.cmd` shim
- * beside the installation (`resources/runtime/cli/bin/dsh.cmd`), which sets
- * `ELECTRON_RUN_AS_NODE` itself and therefore needs the shell the caller already
- * uses; on macOS it is a plain executable inside the app bundle.
- *
- * @returns {string} Path of a CLI, or the bare name as a last resort.
- */
-function resolveDshCli() {
-  const candidates = [process.env.DSH_BIN]
-  if (process.platform === 'darwin') {
-    candidates.push('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh')
-  }
-  const executable = appExecutable()
-  if (executable !== undefined) candidates.push(launcherCli(executable))
-  const usable = candidates
-    .filter(/** @returns {value is string} */ value => typeof value === 'string' && value !== '')
-  for (const candidate of usable) {
-    if (existsSync(candidate)) return candidate
-  }
-  // Fall back to the name: a `dsh` on PATH is a `.cmd` shim on Windows, which
-  // needs a shell, so this is the last resort rather than the first choice.
-  return 'dsh'
-}
-
-/**
  * Deal with the record left in the profile by an earlier install.
  *
  * A record pointing at a missing file is a landmine, not an immediate failure: a
@@ -436,12 +407,22 @@ async function main() {
     return
   }
 
-  const cli = resolveDshCli()
+  // The CLI that may manage an ordinary profile. `dshInvocation()` is the
+  // repository's one answer to "how do I start `dsh` here": on Windows it is the
+  // application binary with `--expose-internals` and `ELECTRON_RUN_AS_NODE`,
+  // which is what `dsh.cmd` forwards to — and unlike the `.cmd`, it can be
+  // started without a shell.
+  const launch = dshInvocation()
   progress(`installing into profile ${profile}`)
-  execFileSync(cli, ['plugin', '--profile', profile, 'add', tarball], {
+  // No shell, on any platform. Asking `child_process` to go through one joins the
+  // arguments into a single command line, so a tarball under a path with a space
+  // in it (`C:\Users\…\My Build\…`) arrived as two arguments, and a `&` or `%` in
+  // the path ran or expanded instead of being installed. The launch above needs
+  // no shell to work.
+  execFileSync(launch.command, [...launch.prefixArgs, 'plugin', '--profile', profile, 'add', tarball], {
     cwd: repoRoot,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    env: { ...process.env, ...launch.env },
   })
   verifyInstall({ dshHome, profile, staged: tarball })
 

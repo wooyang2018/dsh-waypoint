@@ -38,7 +38,7 @@
  * @module scripts/acceptance/verbs
  */
 import { exact } from './checks.mjs'
-import { readAgentState } from './env.mjs'
+import { readAgentState, remoteHomeExpression } from './env.mjs'
 import { sshRun } from './env.mjs'
 import { FAULT_VERBS } from './fault-verbs.mjs'
 import { FORWARD_VERBS } from './forward-verbs.mjs'
@@ -137,12 +137,17 @@ function safeRemotePath(path) {
  *
  * @param {string} destination
  * @param {string} route `health` or `host`.
+ * @param {string} [remoteHome] The home the run declared, when it declared one.
  * @returns {Promise<{ status: number, body: Record<string, unknown> } | { error: string }>} One response.
  */
-async function agentRoute(destination, route) {
+async function agentRoute(destination, route, remoteHome) {
+  // The agent a scenario talks to lives in the run's home: reading the
+  // operator's `~/.dsh` answered for a completely different process, and a
+  // scenario that provisioned its own home was measuring someone else's agent.
+  const home = remoteHomeExpression(remoteHome)
   const script = [
     'set +e',
-    'AJ="$HOME/.dsh/waypoint-agent/agent.json"',
+    `AJ="${home}/waypoint-agent/agent.json"`,
     'if [ ! -f "$AJ" ]; then printf "%s" \'{"error":"agent.json absent"}\'; exit 0; fi',
     'python3 - "$AJ" "$ROUTE" <<"PY"',
     'import json, sys, urllib.request, urllib.error',
@@ -306,7 +311,7 @@ export const CORE_VERBS = {
    * agent failure.
    */
   'agent.health': async context => {
-    const answer = await agentRoute(context.destination, 'health')
+    const answer = await agentRoute(context.destination, 'health', context.remoteHome)
     if ('error' in answer) {
       exact(context.checks, `${context.step}.core.reachable`, 'GET /health answers', false, answer.error)
       return { httpStatus: 0, error: answer.error }
@@ -329,7 +334,7 @@ export const CORE_VERBS = {
    * scenario pins the ones it depends on.
    */
   'agent.info': async context => {
-    const answer = await agentRoute(context.destination, 'host')
+    const answer = await agentRoute(context.destination, 'host', context.remoteHome)
     if ('error' in answer) {
       exact(context.checks, `${context.step}.core.reachable`, 'GET /host answers', false, answer.error)
       return { httpStatus: 0, error: answer.error }

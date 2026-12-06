@@ -98,6 +98,7 @@ and no check enforces the rule.
 | `package-manager.mjs` | Resolves a spawnable npm/pnpm (the Windows `.cmd` problem) |
 | `dsh-runtime.mjs` | Resolves a spawnable `dsh` — the CLI, or the desktop app under `ELECTRON_RUN_AS_NODE` |
 | `env-store.mjs` | Reads an environment value stored at Windows machine/user scope (the `NPM_TOKEN` case) |
+| `agent-version.mjs` | The `AGENT_VERSION` declaration both halves of the agent packer match, and the `dev-version` stamp rewrites |
 | `dev-version.mjs` | The `-dev-<stamp>-<random>` version stamp both packers apply |
 | `dev-install.mjs` | The durable per-profile staging path a development install hands to a profile |
 | `tarball-path.mjs` | The "tarball path on stdout, nothing else" contract and its parser |

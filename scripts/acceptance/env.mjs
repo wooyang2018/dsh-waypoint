@@ -140,17 +140,48 @@ function safeProfile(profile) {
 }
 
 /**
+ * The remote DSH home as a shell word.
+ *
+ * Every site that reads a path under the run's `remoteDshHome` used to spell
+ * `$HOME/.dsh` itself, so a scenario that declares a throwaway home
+ * (`requires.pluginConfig.remoteDshHome`) read the operator's own agent in some
+ * places and the run's in others — a run that measured the wrong process and
+ * reported it as the right one. This is the one place that decides.
+ *
+ * The default is the `$HOME` expression rather than a resolved path: the home
+ * is reached by the remote account's own login shell, and only that shell knows
+ * where it is. A declared home is an absolute path from the scenario, and it
+ * reaches a shell, so it is validated rather than trusted.
+ *
+ * @param {string} [remoteHome] Absolute home the run declared, or nothing.
+ * @returns {string} A shell word for the home, safe inside double quotes.
+ */
+export function remoteHomeExpression(remoteHome) {
+  if (remoteHome === undefined || remoteHome === '') return '$HOME/.dsh'
+  if (!/^\/[A-Za-z0-9._/-]{1,200}$/u.test(remoteHome)) {
+    throw new Error(`refusing an unsafe remote home: ${JSON.stringify(remoteHome)}`)
+  }
+  return remoteHome
+}
+
+/**
  * The probe.
  *
  * Emits `fact<TAB>key<TAB>value` and `proc<TAB>pid<TAB>home<TAB>cwd` lines, so
  * one parse handles both shapes and a value containing `=` stays intact.
  *
  * @param {string} profile Profile name to inspect.
+ * @param {string} [remoteHome] DSH home to inspect, when the run declared one.
  * @returns {string} The shell body.
  */
-function probeScript(profile) {
+function probeScript(profile, remoteHome) {
+  // The profile checks are about the DSH home the *run* installs into, which is
+  // not necessarily the operator's: a scenario that provisions a throwaway home
+  // under `/tmp` was certifying a profile inside a home it never used.
+  const home = remoteHomeExpression(remoteHome)
   return [
     'set +e',
+    `WP_HOME="${home}"`,
     'say() { printf "fact\\t%s\\t%s\\n" "$1" "$2"; }',
     'say os "$(. /etc/os-release 2>/dev/null; printf "%s" "$PRETTY_NAME")"',
     'say arch "$(uname -m)"',
@@ -164,10 +195,10 @@ function probeScript(profile) {
     'say python "$(bash -lic "python3 -V" 2>/dev/null | tail -1)"',
     'say git "$(git --version 2>/dev/null)"',
     `say profile "${safeProfile(profile)}"`,
-    `say profiles "$(ls -1 "$HOME/.dsh/profiles" 2>/dev/null | tr "\\n" " ")"`,
-    `say deepseekModules "$(ls -1 "$HOME/.dsh/profiles/${safeProfile(profile)}/node_modules/@deepseek-ai" 2>/dev/null | wc -l | tr -d " ")"`,
-    `say npmLockfile "$(test -e "$HOME/.dsh/profiles/${safeProfile(profile)}/package-lock.json" && echo yes || echo no)"`,
-    `say pnpmLockfile "$(test -e "$HOME/.dsh/profiles/${safeProfile(profile)}/pnpm-lock.yaml" && echo yes || echo no)"`,
+    `say profiles "$(ls -1 "$WP_HOME/profiles" 2>/dev/null | tr "\\n" " ")"`,
+    `say deepseekModules "$(ls -1 "$WP_HOME/profiles/${safeProfile(profile)}/node_modules/@deepseek-ai" 2>/dev/null | wc -l | tr -d " ")"`,
+    `say npmLockfile "$(test -e "$WP_HOME/profiles/${safeProfile(profile)}/package-lock.json" && echo yes || echo no)"`,
+    `say pnpmLockfile "$(test -e "$WP_HOME/profiles/${safeProfile(profile)}/pnpm-lock.yaml" && echo yes || echo no)"`,
     // A unit file on disk proves nothing: without a user bus, `systemctl --user`
     // cannot run, and the deployment is really nohup.
     'say systemdBus "$(test -d /run/user/$(id -u) && echo yes || echo no)"',
@@ -185,11 +216,11 @@ function probeScript(profile) {
  * Probe one host.
  *
  * @param {string} destination SSH destination.
- * @param {{ profile?: string, timeoutMs?: number }} [options]
+ * @param {{ profile?: string, remoteHome?: string, timeoutMs?: number }} [options]
  * @returns {Promise<EnvFacts>} The host's facts.
  */
 export async function probe(destination, options = {}) {
-  const output = await sshRun(destination, probeScript(options.profile ?? 'web'), options)
+  const output = await sshRun(destination, probeScript(options.profile ?? 'web', options.remoteHome), options)
   /** @type {Record<string, string>} */
   const facts = {}
   /** @type {RemoteProcess[]} */
@@ -257,7 +288,7 @@ export async function probe(destination, options = {}) {
  * @returns {Promise<AgentState>} The state, or `present: false` when absent.
  */
 export async function readAgentState(destination, options = {}) {
-  const statePath = `${options.remoteHome ?? '$HOME/.dsh'}/waypoint-agent/agent.json`
+  const statePath = `${remoteHomeExpression(options.remoteHome)}/waypoint-agent/agent.json`
   const script = [
     'set +e',
     `AJ="${statePath}"`,
@@ -305,7 +336,9 @@ export async function readAgentState(destination, options = {}) {
  * @property {boolean} [agent] The remote agent must be installed and live.
  * @property {boolean} [python3] The scenario needs a Python interpreter on the host
  *   (the launch/fixture scripts, not the terminal).
- * @property {boolean} [singleProcess] At most one `dsh web` per `DSH_HOME`.
+ * @property {boolean} [singleProcess] At most one `dsh web` **on the host**. The
+ *   per-`DSH_HOME` rule is always enforced; this is the stricter fact a scenario
+ *   states when it needs the machine to itself.
  * @property {'agent' | 'host' | 'ui'} [driver] Which driver must run the scenario.
  * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
  * @property {boolean} [fault] The scenario changes the host on purpose (a restart), so
@@ -362,6 +395,18 @@ export function certify(facts, state, requirements) {
   for (const process of facts.processes) byHome.set(process.home, (byHome.get(process.home) ?? 0) + 1)
   for (const [home, count] of byHome) {
     if (count > 1) problems.push(`${String(count)} dsh web processes share DSH_HOME=${home} (they overwrite one agent.json)`)
+  }
+  // The same rule across every home is what a scenario can ask for. A second
+  // process in *another* home is usually the operator's own agent and harmless —
+  // which is why this is not the default — but a scenario that restarts the
+  // remote, or reads `agent.json` from one home while another client is managing
+  // it, cannot tell which process answered. `requires.singleProcess` is how it
+  // says so; without the requirement the fact is not checked at all.
+  if (requirements.singleProcess === true && facts.processes.length > 1) {
+    problems.push(
+      `${String(facts.processes.length)} dsh web processes are running; this scenario declares `
+      + 'requires.singleProcess (at most one on the host)',
+    )
   }
   if (facts.processes.length === 0) warnings.push('no dsh web process is running; provisioning or a restart is required')
 

@@ -10,9 +10,9 @@ Linked issue: #
 
 ## Verification
 
-- [ ] `pnpm -r typecheck`
-- [ ] `pnpm -r test`
-- [ ] `pnpm -r build`
+- [ ] `pnpm typecheck`
+- [ ] `pnpm test`
+- [ ] `pnpm build`
 - [ ] Tested in an isolated DSH profile
 
 ## Security

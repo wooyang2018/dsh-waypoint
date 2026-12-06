@@ -21,7 +21,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { exact } from './checks.mjs'
-import { sshRun } from './env.mjs'
+import { remoteHomeExpression, sshRun } from './env.mjs'
 import { field, requireApi } from './verb-context.mjs'
 import { redact } from './redact.mjs'
 
@@ -54,10 +54,19 @@ function readTail(path) {
  * script at module scope: fifty lines of shell in the middle of an assertion
  * function hides the four lines that read the answers. The comments inside are
  * part of the script (they explain SIGKILL and the duplicate-process wait).
+ *
+ * @param {string} [remoteHome] The home the run declared; the state file it reads
+ *   and the log it appends to both live under it.
+ * @returns {string} The shell body.
  */
-const RESTART_REMOTE_SCRIPT = [
+function restartRemoteScript(remoteHome) {
+  // A hardcoded `$HOME/.dsh` killed and restarted the *operator's* agent while a
+  // scenario with its own throwaway home watched a process it had not touched.
+  const home = remoteHomeExpression(remoteHome)
+  return [
     'set +e',
-    'AJ="$HOME/.dsh/waypoint-agent/agent.json"',
+    `WP_HOME="${home}"`,
+    'AJ="$WP_HOME/waypoint-agent/agent.json"',
     'OLDPID=$(python3 -c "import json;print(json.load(open(\'$AJ\')).get(\'pid\') or 0)" 2>/dev/null)',
     'OLDPORT=$(python3 -c "import json;print(json.load(open(\'$AJ\')).get(\'port\') or 0)" 2>/dev/null)',
     'echo "oldpid=$OLDPID"',
@@ -75,7 +84,7 @@ const RESTART_REMOTE_SCRIPT = [
     'cd "$HOME" || exit 1',
     'set -a; . "$ENVF"; set +a',
     'rm -f "$ENVF"',
-    'nohup dsh web --host 127.0.0.1 --port 0 --no-open >> "$HOME/.dsh/waypoint-agent/web.log" 2>&1 &',
+    'nohup dsh web --host 127.0.0.1 --port 0 --no-open >> "$WP_HOME/waypoint-agent/web.log" 2>&1 &',
     'NEWPID=$!',
     'echo "newpid=$NEWPID"',
     'for i in $(seq 1 60); do',
@@ -103,7 +112,8 @@ const RESTART_REMOTE_SCRIPT = [
     '  [ "$QH" = "$DSH_HOME" ] && DUP=$((DUP+1))',
     'done',
     'echo "duplicates=$DUP"',
-].join('\n')
+  ].join('\n')
+}
 
 /** @type {Record<string, (context: VerbContext) => Promise<Record<string, unknown>>>} */
 export const FAULT_VERBS = {
@@ -158,7 +168,7 @@ export const FAULT_VERBS = {
    * reasons the plugin never caused.
    */
   'fault.restart-remote': async context => {
-    const script = RESTART_REMOTE_SCRIPT
+    const script = restartRemoteScript(context.remoteHome)
     const output = await sshRun(context.destination, script, { timeoutMs: 180_000 })
     const oldPid = Number(field(output, 'oldpid'))
     const oldPort = Number(field(output, 'oldport'))

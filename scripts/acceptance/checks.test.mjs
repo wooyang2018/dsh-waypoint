@@ -69,6 +69,23 @@ test('an answer outside the fixed set is ignored rather than read as a verdict',
   assert.equal(checks[0]?.status, 'inconclusive')
 })
 
+test('a judgement without an evidence key decides the check instead of crashing the fold', () => {
+  // `{"card": {"answer": "not met"}}` is what a reader writes when there is no
+  // artefact to cite. Reading `.evidence.length` on it threw a TypeError out of
+  // `--resume`, so the run reported a crash and no checks at all.
+  const failed = createChecks()
+  judged(failed, 'card', 'the card renders', 'does it?')
+  assert.deepEqual(applyJudgement(failed, { card: /** @type {any} */ ({ answer: 'not met' }) }), [])
+  assert.equal(failed[0]?.status, 'fail')
+  assert.equal(failed[0]?.evidence, undefined)
+
+  const unsure = createChecks()
+  judged(unsure, 'card', 'the card renders', 'does it?')
+  applyJudgement(unsure, { card: /** @type {any} */ ({ answer: 'cannot tell' }) })
+  assert.equal(unsure[0]?.status, 'inconclusive')
+  assert.equal(fold(unsure), 'inconclusive')
+})
+
 test('judgements never touch exact checks', () => {
   const checks = createChecks()
   exact(checks, 'status', 'GET /health answers 200', true)

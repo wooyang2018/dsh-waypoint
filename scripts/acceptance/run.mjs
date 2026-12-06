@@ -293,7 +293,7 @@ log(`identity manifest=${markers.manifest} dshTarget=${markers.dshTarget}`)
 /** @type {EnvFacts} */
 let facts
 try {
-  facts = await probe(target, { profile })
+  facts = await probe(target, { profile, remoteHome })
 } catch (error) {
   writeArtifact('verdict.json', {
     runId,
@@ -313,7 +313,7 @@ try {
 writeArtifact('env.json', facts)
 log(`env os=${facts.os} arch=${facts.arch} node=${facts.nodeVersion} dsh=${facts.dshVersion} pnpm=${facts.pnpm}`)
 
-const state = await readAgentState(target, remoteHome === '' ? {} : { remoteHome })
+const state = await readAgentState(target, { remoteHome })
 writeArtifact('agent-state.json', state)
 log(`agent present=${String(state.present)} version=${state.agentVersion} dsh=${state.dshVersion} pid=${String(state.pid)}`)
 
@@ -562,7 +562,7 @@ try {
 // The remote must still be the build this run measured. A connection can reinstall
 // the agent when versions disagree, and the desktop app pushes its own build on
 // every connect, so a changed pid means the next run would measure something else.
-const afterState = await readAgentState(target, remoteHome === '' ? {} : { remoteHome })
+const afterState = await readAgentState(target, { remoteHome })
 if (requirements.fault === true) {
   // A fault scenario restarts the agent deliberately. Reporting `skipped` rather
   // than dropping the check keeps it visible: the scenario itself asserts the new
@@ -577,7 +577,7 @@ if (requirements.fault === true) {
     `${state.agentVersion}/${String(state.pid)} -> ${afterState.agentVersion}/${String(afterState.pid)}`,
   )
 }
-const afterFacts = await probe(target, { profile })
+const afterFacts = await probe(target, { profile, remoteHome })
 exact(
   checks,
   'run.process-hygiene',

@@ -7,7 +7,13 @@
  *
  * Usage:
  *   node scripts/test/test-sandbox.mjs
+ *
+ * With overrides, in a POSIX shell, then the two Windows shells — `cmd.exe` has
+ * no inline `NAME=value` prefix, and pasting one into it fails with
+ * "'PORT' is not recognized as an internal or external command":
  *   PORT=9123 TEST_DSH_HOME=/tmp/foo node scripts/test/test-sandbox.mjs
+ *   set PORT=9123 && set TEST_DSH_HOME=C:\tmp\foo && node scripts/test/test-sandbox.mjs
+ *   $env:PORT=9123; $env:TEST_DSH_HOME='C:\tmp\foo'; node scripts/test/test-sandbox.mjs
  *
  * This replaces `test-sandbox.sh`. The shell version did four things that do not
  * translate to Windows and were each a separate failure there: `mktemp -d`,
@@ -77,7 +83,7 @@ function assertIsolated(home) {
  * `'D:\deepseek-harness\DeepSeek'` — so the resolved pair is spawned directly
  * instead.
  *
- * @returns {{ command: string, prefixArgs: string[] }}
+ * @returns {{ command: string, prefixArgs: string[], env: Record<string, string> }}
  */
 function resolveDshInvocation() {
   return dshInvocation()
@@ -89,7 +95,7 @@ function resolveDshInvocation() {
  * No shell: every argument here is already a separate string, and a shell would
  * re-split the ones containing spaces (a Windows application path, most of all).
  *
- * @param {{ command: string, prefixArgs: string[] }} invocation
+ * @param {{ command: string, prefixArgs: string[], env?: Record<string, string> }} invocation
  * @param {string[]} args Arguments after the resolved prefix.
  * @param {Record<string, string>} [extraEnv]
  */
@@ -97,7 +103,9 @@ function run(invocation, args, extraEnv) {
   const result = spawnSync(invocation.command, [...invocation.prefixArgs, ...args], {
     cwd: repoRoot,
     stdio: ['ignore', process.stderr, process.stderr],
-    env: extraEnv === undefined ? process.env : { ...process.env, ...extraEnv },
+    // `invocation.env` is what the application binary needs to behave as Node;
+    // without it the binary starts the desktop app instead of the CLI.
+    env: { ...process.env, ...invocation.env, ...extraEnv },
   })
   if (result.status !== 0) {
     const label = [invocation.command, ...invocation.prefixArgs, ...args].join(' ')
@@ -173,6 +181,7 @@ const child = spawn(
     // No shell here either: it would re-split a Windows application path.
     env: {
       ...process.env,
+      ...dsh.env,
       DSH_HOME: testHome,
       DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY ?? 'test-sandbox-key',
     },

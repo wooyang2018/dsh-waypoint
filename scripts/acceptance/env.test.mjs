@@ -95,6 +95,25 @@ test('two dsh web processes with separate homes are normal', () => {
   assert.equal(certify(separate, state(), { agent: true }).status, 'ok')
 })
 
+test('a scenario that declares singleProcess refuses a second process in another home', () => {
+  // The default rule is per DSH_HOME, because a second home is usually the
+  // operator's own agent. A scenario that restarts the remote cannot tell which
+  // process answered, so it asks for the stricter fact — and until this was read,
+  // `requires.singleProcess` changed nothing at all.
+  const separate = facts({
+    processes: [
+      { pid: '111', home: '/data/home/dev/.dsh', cwd: '/' },
+      { pid: '222', home: '/tmp/other-home', cwd: '/' },
+    ],
+  })
+  const strict = certify(separate, state(), { agent: true, singleProcess: true })
+  assert.equal(strict.status, 'invalid')
+  assert.match(strict.problems.join(' '), /requires\.singleProcess/u)
+
+  // One process satisfies both readings.
+  assert.equal(certify(facts(), state(), { agent: true, singleProcess: true }).status, 'ok')
+})
+
 test('an old node is a hard stop, because the installer refuses it too', () => {
   const result = certify(facts({ nodeVersion: 'v20.11.0' }), state(), { agent: true })
   assert.equal(result.status, 'invalid')

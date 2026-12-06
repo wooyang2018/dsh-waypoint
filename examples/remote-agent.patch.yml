@@ -1,6 +1,7 @@
 # Example: remote agent profile patch
 #
 # The bundle already inserts the row; use this patch only to override defaults.
+# Every key the agent's schema accepts appears below, in schema order.
 - id: dsh-waypoint-agent
   config:
     stateFile: ''
@@ -9,4 +10,8 @@
     defaultSnapshotEvents: 500
     maxSnapshotEvents: 2000
     heartbeatMs: 15000
+    gitCommand: git
+    # 0 waits forever, which is what DSH itself does.
+    questionTimeoutMs: 0
     terminalIdleTimeoutMs: 1800000
+    approvalTimeoutMs: 0

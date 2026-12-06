@@ -120,30 +120,53 @@ export function launcherCli(executable) {
 }
 
 /**
+ * How to start a CLI entry that lives inside `app.asar`, on Windows.
+ *
+ * The packaged launcher (`resources/runtime/cli/bin/dsh.cmd`) is a two-line
+ * forwarder to exactly this, and it is the shape the CLI needs: the application
+ * binary behaves as Node only while `ELECTRON_RUN_AS_NODE` is set, and
+ * `--expose-internals` is what the CLI's own launcher passes because parts of the
+ * runtime read internals a plain Node start does not expose. Getting either
+ * wrong is not a loud failure — without the variable the binary starts the
+ * desktop application and opens a window — so the shape is stated once here and
+ * every caller asks for it.
+ *
+ * @param {string} executable The Electron binary.
+ * @param {string} entry CLI entry inside the archive, as an argument.
+ * @returns {{ command: string, prefixArgs: string[], env: Record<string, string> }}
+ */
+export function electronCliLaunch(executable, entry) {
+  return { command: executable, prefixArgs: ['--expose-internals', entry], env: { ELECTRON_RUN_AS_NODE: '1' } }
+}
+
+/**
  * How to run the DSH CLI on this machine, without a shell.
  *
  * The order is what each caller needs: an explicit `DSH_BIN` wins; on macOS the
  * unpacked launcher inside the bundle is a plain executable; on Windows the packaged
  * CLI is only reachable through the Electron binary plus the asar entry as a
  * prefix argument (`ELECTRON_RUN_AS_NODE` makes that binary behave as Node).
+ * `env` carries whatever the command needs beyond its argv — empty for a real
+ * launcher, `ELECTRON_RUN_AS_NODE` for the application binary — so a caller can
+ * spawn the result without knowing which case it got.
  *
  * @param {NodeJS.ProcessEnv} [env] Environment override, for tests.
- * @returns {{ command: string, prefixArgs: string[] }}
+ * @returns {{ command: string, prefixArgs: string[], env: Record<string, string> }}
  */
 export function dshInvocation(env = process.env) {
   const configured = env.DSH_BIN
   if (typeof configured === 'string' && configured !== '' && existsSync(configured)) {
-    return { command: configured, prefixArgs: [] }
+    return { command: configured, prefixArgs: [], env: {} }
   }
   if (process.platform === 'darwin') {
     // The bundle puts its runtime under `Contents/Resources`, capitalised, and the
     // launcher there is a real file rather than an asar entry.
     const macCli = join(appRoot(env), 'Contents', 'Resources', 'runtime', 'cli', 'bin', 'dsh')
-    if (existsSync(macCli)) return { command: macCli, prefixArgs: [] }
+    if (existsSync(macCli)) return { command: macCli, prefixArgs: [], env: {} }
   }
   const executable = appExecutable(env)
   if (process.platform === 'win32' && executable !== undefined) {
-    return { command: executable, prefixArgs: [asarCliEntry(executable)] }
+    return electronCliLaunch(executable, asarCliEntry(executable))
   }
-  return { command: 'dsh', prefixArgs: [] }
+  return { command: 'dsh', prefixArgs: [], env: {} }
 }

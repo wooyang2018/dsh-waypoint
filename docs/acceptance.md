@@ -65,6 +65,7 @@ token. Both are judged by `certify()` in [`scripts/acceptance/env.mjs`](../scrip
 | `dsh` on a login-shell PATH, at the target version | the run measures a build, so a different `dsh` measures a different product |
 | no `node_modules/@deepseek-ai` in the profile, no `package-lock.json` | the npm-install damage above |
 | at most one `dsh web` per `DSH_HOME` | two overwrite one `agent.json` |
+| at most one `dsh web` **on the host**, when a scenario declares `requires.singleProcess` | a second process in another `DSH_HOME` is usually the operator's own agent, so the per-home rule is the default; a scenario that restarts the remote, or reads one home while another client manages it, cannot tell which process answered |
 | `agent.json` present and its `pid` alive, when a scenario declares `requires.agent` | a stale state file is the residue of the row above. `port > 0` is checked by the `agent.state` verb, not by certification |
 
 Reported but not blocking: a missing `systemd --user` bus (the deployment is
@@ -84,8 +85,17 @@ different half:
 
 The `host` driver still needs Chromium, which is easy to assume it does not: it issues each API call
 from a page on the host's own origin, because the `/api` route is cookie-authenticated. `findChromium()`
-therefore fails the run with an explicit message on a machine without Chrome or Edge
-(`DSH_WAYPOINT_E2E_CHROME` overrides the path).
+therefore fails the run with an explicit message on a machine without Chrome or Edge.
+
+Four environment variables override what the drivers discover. They exist so that a machine which does
+not match the defaults does not require editing a script:
+
+| Variable | What it overrides |
+|---|---|
+| `DSH_WAYPOINT_E2E_CHROME` | The browser `findChromium()` starts: Chrome or Edge at a path its candidate list does not contain |
+| `DSH_WAYPOINT_E2E_DSH_CLI` | The `dsh` launcher `findDshCli()` starts the throwaway host with, for an installation outside the list (a portable build, a second copy) |
+| `DSH_WAYPOINT_E2E_KEEP_HOME` | `1` keeps the throwaway `DSH_HOME` after the run instead of deleting it, so the host log, the installed plugin and the profile can be inspected afterwards. The directory is the `dsh-waypoint-acceptance-*` one under the system temp directory |
+| `DSH_WAYPOINT_DESKTOP_ENDPOINT` | The DevTools endpoint `connectDesktop()` attaches to, when the desktop carrier was started on a port other than `9222` ([the desktop carrier](#the-desktop-carrier)) |
 
 `scripts/acceptance/drivers/host.mjs` is the `host`/`ui` boot path: a throwaway
 `DSH_HOME`, the freshly packed plugin, one `Host` block in a temporary SSH config

@@ -62,7 +62,10 @@ await build({
   format: 'cjs',
   target: 'es2022',
   jsx: 'automatic',
-  sourcemap: true,
+  // Nothing consumes these maps. The bundle is not minified, so a map adds no
+  // names back — all it does is add `lib/client.js.map` to the published tarball,
+  // which ships `lib/` whole (445 KB, half the artifact).
+  sourcemap: false,
   legalComments: 'none',
   logLevel: 'info',
   loader: { '.css': 'text' },

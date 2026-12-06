@@ -19,6 +19,10 @@
  * because the table already says which rows are open. The suite process itself
  * therefore never returns 4.
  *
+ * A filter that names no scenario is a usage error (exit 2), not a pass: a
+ * misspelled `--only` used to select nothing and print `0/0 pass`, which every
+ * reader takes as "green".
+ *
  * Each row's verdict is read back from the run's `verdict.json`, not derived from
  * the child's exit code: `run.mjs` is the one writer, and a gate plus a later
  * `--resume` fold can change the verdict after the process has exited.
@@ -29,7 +33,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { repoRoot } from '../lib/paths.mjs'
-import { redact } from './redact.mjs'
+import { redact, redactDeep } from './redact.mjs'
 
 /** Where the scenarios live. */
 const SCENARIO_DIR = join(repoRoot, 'scripts', 'acceptance', 'scenarios')
@@ -96,6 +100,18 @@ if (target === '') {
 }
 const only = typeof args.only === 'string' ? splitList(args.only) : undefined
 const skip = typeof args.skip === 'string' ? splitList(args.skip) : new Set()
+const scenarios = loadScenarios()
+// `--only`/`--skip` are typed by hand, so an id that does not exist is checked
+// against the scenario directory rather than silently ignored: a filter that
+// matches nothing produces an empty table whose summary reads "pass".
+const unknownIds = [...only ?? [], ...skip].filter(id => !scenarios.some(scenario => String(scenario.id) === id))
+if (unknownIds.length > 0) {
+  process.stderr.write(
+    `suite.mjs: unknown scenario id(s) ${unknownIds.join(', ')}; `
+    + `known: ${scenarios.map(scenario => String(scenario.id)).join(', ')}\n`,
+  )
+  process.exit(2)
+}
 const allowModel = args['allow-model'] === true
 // A judged check cannot be answered by the runner, so a suite would always end
 // `inconclusive` without this: the reader writes `<scenario>.json` per scenario and
@@ -118,7 +134,7 @@ mkdirSync(suiteDir, { recursive: true })
 /** @type {Row[]} */
 const rows = []
 
-for (const scenario of loadScenarios()) {
+for (const scenario of scenarios) {
   const id = String(scenario.id)
   if (only !== undefined && !only.has(id)) continue
   if (skip.has(id)) {
@@ -174,6 +190,11 @@ for (const scenario of loadScenarios()) {
   rows.push({ id, verdict, code, detail, runDir })
 }
 
+if (rows.length === 0) {
+  process.stderr.write('suite.mjs: the filter selected no scenario, so nothing was run\n')
+  process.exit(2)
+}
+
 const failures = rows.filter(row => row.verdict === 'fail' || row.verdict === 'error')
 const invalid = rows.filter(row => row.verdict === 'environment-invalid')
 const open = rows.filter(row => row.verdict === 'inconclusive' || row.verdict === 'awaiting-judgement')
@@ -187,10 +208,18 @@ const summary = {
   exitCode,
   rows,
 }
-writeFileSync(join(suiteDir, 'suite.json'), `${JSON.stringify(summary, null, 2)}\n`)
+// Both destinations are redacted, and they have to be: the table below has always
+// passed each `detail` through `redact`, while the document written to
+// `suite.json` and printed by `--json` carried the raw versions of the same
+// strings. A row's detail is the child's `environment.problems`, which includes
+// the probe's own error text — `ssh … exited 255: <stderr>` echoes a command line,
+// and this harness's history has a `?token=` and a `DEEPSEEK_API_KEY=…` in exactly
+// that shape. `redactDeep` is the same net `run.mjs` uses for `verdict.json`, and
+// it also masks by key name, so a field added later cannot slip through.
+writeFileSync(join(suiteDir, 'suite.json'), `${JSON.stringify(redactDeep(summary), null, 2)}\n`)
 
 if (args.json === true) {
-  process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
+  process.stdout.write(`${JSON.stringify(redactDeep(summary), null, 2)}\n`)
 } else {
   const width = Math.max(...rows.map(row => row.id.length), 8)
   process.stdout.write(`\n${'scenario'.padEnd(width)}  verdict              detail\n`)

@@ -19,8 +19,8 @@
  * package version. `--release` keeps the manifest version for publishing.
  */
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { agentVersionDeclaration } from '../lib/agent-version.mjs'
 import { developmentVersion } from '../lib/dev-version.mjs'
 import { packTarball } from '../lib/npm-pack.mjs'
@@ -74,26 +74,37 @@ if (!release) {
   writeFileSync(versionFile, versionText.replace(pattern, `$<decl>${JSON.stringify(version)}`))
 }
 
-rmSync(assetsDir, { recursive: true, force: true })
-mkdirSync(assetsDir, { recursive: true })
-packTarball({ cwd: staging, destination: assetsDir })
+// Pack into a scratch directory, verify there, and only then replace the assets
+// directory. The old order emptied `assets/` first and packed into it, so any
+// failure afterwards — npm's own error, a version that does not match, an
+// `AGENT_VERSION` that did not make it into the bundle, even a missing `tar` for
+// the read-back — left the checkout with no agent tarball at all. That is the one
+// artifact `release-plugin.mjs` requires and the one a running host installed, so
+// a failed build took the last working copy with it and the next `pnpm build`
+// could not pack a plugin either.
+const outDir = join(repoRoot, 'node_modules', '.cache', 'dsh-waypoint-agent-out')
+rmSync(outDir, { recursive: true, force: true })
+mkdirSync(outDir, { recursive: true })
+const packed = packTarball({ cwd: staging, destination: outDir })
 rmSync(staging, { recursive: true, force: true })
 
-const tarballs = readdirSync(assetsDir).filter(name => name.endsWith('.tgz'))
-const [tarball] = tarballs
-if (tarball === undefined || tarballs.length !== 1) {
-  throw new Error(`expected one packed agent tarball, found ${tarballs.length}`)
-}
-const packedPath = join(assetsDir, tarball)
-const packedManifest = JSON.parse(execFileSync('tar', ['-xOzf', packedPath, 'package/package.json'], { encoding: 'utf8' }))
+const packedManifest = JSON.parse(execFileSync('tar', ['-xOzf', packed, 'package/package.json'], { encoding: 'utf8' }))
 if (packedManifest.version !== version) {
   throw new Error(`packed agent version ${packedManifest.version} does not match expected ${version}`)
 }
-const packedIndex = execFileSync('tar', ['-xOzf', packedPath, 'package/lib/index.js'], { encoding: 'utf8' })
+const packedIndex = execFileSync('tar', ['-xOzf', packed, 'package/lib/index.js'], { encoding: 'utf8' })
 // The last assertion before a tarball ships, matched the same way as the guard
 // above: `includes` also accepts `1.2.30` for a `1.2.3` pack and a `1.3.0-dev-…`
 // stamp for a release, so it could not fail for the version it asserts.
 if (!agentVersionDeclaration(version).test(packedIndex)) {
   throw new Error(`packed agent bundle does not declare AGENT_VERSION ${version}`)
 }
+
+// Verified, so the swap is safe: the directory is emptied and refilled now, and a
+// copy rather than a rename because the scratch directory and the checkout can be
+// on different volumes.
+rmSync(assetsDir, { recursive: true, force: true })
+mkdirSync(assetsDir, { recursive: true })
+copyFileSync(packed, join(assetsDir, basename(packed)))
+rmSync(outDir, { recursive: true, force: true })
 process.stdout.write(`packed remote agent ${version} into ${assetsDir}\n`)
