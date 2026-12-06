@@ -101,13 +101,29 @@ type SessionRecord = {
   lastSeq: number
   localSeqAtLastSeq?: number
   localSessionId: string
-  replayWindow?: Array<[number, number]>
 }
 
 /** The persisted mirror state as `mirrors.json` holds it, field for field. */
 function persistedState(test: Fixture): { sessions: Record<string, SessionRecord> } {
   return JSON.parse(readFileSync(join(test.stateDir, 'mirrors.json'), 'utf8')) as {
     sessions: Record<string, SessionRecord>
+  }
+}
+
+/**
+ * The replay tables as the sidecar holds them.
+ *
+ * Since the tables moved out of `mirrors.json` (they were the one unbounded
+ * part of a file rewritten per event), a case that wants to damage a table does
+ * it in `mirror-windows.json` — the file `#load` reads it from.
+ */
+function persistedWindows(test: Fixture): {
+  version: number
+  windows: Record<string, Array<[number, number]>>
+} {
+  return JSON.parse(readFileSync(join(test.stateDir, 'mirror-windows.json'), 'utf8')) as {
+    version: number
+    windows: Record<string, Array<[number, number]>>
   }
 }
 
@@ -205,12 +221,12 @@ describe('the replay table a re-attach restores', () => {
     try {
       await test.service.dispose()
 
-      const path = join(test.stateDir, 'mirrors.json')
-      const state = persistedState(test)
-      const record = state.sessions[ref]
-      assert.ok(record !== undefined && record.replayWindow !== undefined, 'the mount stored a table')
-      record.replayWindow = record.replayWindow.map(pair => [pair[0], pair[1] === 0 ? 1 : pair[1] - 1])
-      writeFileSync(path, JSON.stringify(state))
+      const path = join(test.stateDir, 'mirror-windows.json')
+      const stored = persistedWindows(test)
+      const table = stored.windows[ref]
+      assert.ok(table !== undefined, 'the mount stored a table')
+      stored.windows[ref] = table.map(pair => [pair[0], pair[1] === 0 ? 1 : pair[1] - 1])
+      writeFileSync(path, JSON.stringify(stored))
 
       second = test.newService()
       test.setSnapshot(parent.sessionId, snapshotOf([...TEN, checkpoint(10, 5, 9)], false, 11))
@@ -277,12 +293,12 @@ describe('a fork cut that needs the remote numbering', () => {
     try {
       await test.service.dispose()
 
-      const path = join(test.stateDir, 'mirrors.json')
-      const state = persistedState(test)
-      const record = state.sessions[ref]
-      assert.ok(record !== undefined && record.replayWindow !== undefined, 'the mount stored a table')
-      record.replayWindow = record.replayWindow.map(pair => [pair[0], pair[1] === 0 ? 1 : pair[1] - 1])
-      writeFileSync(path, JSON.stringify(state))
+      const path = join(test.stateDir, 'mirror-windows.json')
+      const stored = persistedWindows(test)
+      const table = stored.windows[ref]
+      assert.ok(table !== undefined, 'the mount stored a table')
+      stored.windows[ref] = table.map(pair => [pair[0], pair[1] === 0 ? 1 : pair[1] - 1])
+      writeFileSync(path, JSON.stringify(stored))
 
       second = test.newService()
       test.setSnapshot(parent.sessionId, snapshotOf(TEN, false, 10))
