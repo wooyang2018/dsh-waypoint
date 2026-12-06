@@ -12,6 +12,6 @@
     "src/host-api/contract.ts",
     "src/hosts/types.ts",
     "src/errors.ts",
-    "test/client/*.ts"
+    "test/client/**/*.ts"
   ]
 }

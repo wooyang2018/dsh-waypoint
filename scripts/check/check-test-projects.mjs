@@ -78,8 +78,17 @@ for (const [world, project] of Object.entries(PROJECTS)) {
   }
   const include = Array.isArray(config.include) ? config.include : []
   const names = include.filter(entry => typeof entry === 'string')
-  if (!names.includes(`test/${world}`) && !names.some(entry => entry.startsWith(`test/${world}/`))) {
-    problems.push(`${relative(repoRoot, project)} does not include "test/${world}"`)
+  // A directory include is recursive by definition; a glob has to say so. A
+  // single-level glob (`test/client/*.ts`) covers the files directly inside the
+  // directory and nothing below them, which is the blind spot this check exists
+  // for: a `test/client/<sub>/…` file would be checked by no project while the
+  // whole gate still exited 0.
+  const covers = names.some(entry => entry === `test/${world}` || entry.startsWith(`test/${world}/**`))
+  if (!covers) {
+    problems.push(
+      `${relative(repoRoot, project)} must include "test/${world}" or "test/${world}/**/*.ts"`
+        + ' (a single-level glob leaves subdirectories unchecked)',
+    )
   }
 }
 
