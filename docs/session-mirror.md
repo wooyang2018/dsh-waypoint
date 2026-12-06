@@ -639,6 +639,31 @@ Two remote-failure cases are worth remembering separately:
   believe it is running forever, and every later prompt would queue into the inbox without following
   again (`#closeAbandonedTurn` in `service.ts`, `abandonedTurnEnd` in `src/mirror/recovery.ts`).
 
+### What one mirror costs to follow
+
+A mounted Session is cheap but not free, and its three costs are bounded in three different places.
+
+**Time**: one `setTimeout` per mounted Session, re-armed from the end of every poll at `mirrorPollMs`
+(1.5 s by default; `pollDelayMs` doubles it while a host keeps failing, up to half a minute). It stops on
+its own — a cold Session that is fully caught up sets `runtime.stopped` and is never scheduled again — so
+finished Sessions in a sidebar cost nothing while the process runs.
+
+**Concurrency**: every timer callback used to open its own `snapshot` request, so N Sessions on one host
+were N reads at the same instant down one SSH tunnel; the congestion then showed up as timeouts, backoff,
+and a mirror that looked stuck rather than busy. `PollGate` (`packages/local-plugin/src/mirror/poll-gate.ts`)
+queues them FIFO behind a process-wide ceiling, `MAX_CONCURRENT_POLLS` (4). The limit is per process and
+not per host: the tunnel is per host, but the event loop and the remote's own log reads are shared, and
+four lanes drain a queue of dozens well inside one interval. `#schedule` is the only caller, so `advance()`
+— the on-demand path `sync()` and the tests use — deliberately runs outside the queue.
+
+**Memory**: a poll's snapshot is one page of at most `mirrorMaxEvents` (default 2 000), and the replay
+table — the only part of a record that grows — does not live in `mirrors.json`. It is written to the
+`mirror-windows.json` sidecar (`packages/local-plugin/src/mirror/windows-store.ts`), at most
+`MIRROR_REPLAY_WINDOW` (512) pairs per Session. A stale or missing sidecar is safe by construction: it
+only shrinks the span `#restoredMapping` can prove, and a range it cannot prove is refused with "open the
+Session and try again" rather than guessed. `lastSeq` stays in `mirrors.json`, written with the event that
+advanced it, so how far the mirror has got never depends on the sidecar.
+
 ## 6. Approvals: the prompt is local, the decision goes back
 
 The remote agent catches DSH's `approval/request` waterfall with `{ prepend: true }`
