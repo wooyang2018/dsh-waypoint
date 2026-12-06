@@ -73,6 +73,50 @@
 
 ### Fixed
 
+- **The suite's own artifacts no longer carry the credentials its table masked.** `suite.mjs` passed
+  each row's `detail` through `redact` for the table it printed, and wrote the same document to
+  `suite.json` and to stdout under `--json` unredacted — so the two artifacts people attach to a
+  report carried the raw text the screen had just hidden. A row's detail is the child's
+  `environment.problems` joined, which is where a probe's own error lands (`ssh <destination> exited
+  255: <stderr>`), and this harness's history records a `?token=` from a `dsh web` startup line
+  there — a working session credential for the Web UI — and a `DEEPSEEK_API_KEY=` from a systemd
+  unit. Both writes, and the print, now run the whole document through `redactDeep`, the guard
+  `run.mjs` already uses for `verdict.json`: it masks by value (key shapes, `?token=`,
+  `Authorization`, environment assignments) and by key name, so a field added to a row later is
+  covered without anyone remembering the line.
+
+- **Installing into a profile builds its command line without a shell, so a path stays a path.** The
+  non-desktop install ran `execFileSync(cli, argv, {shell: process.platform === 'win32'})`; a shell
+  concatenates arguments into one command line instead of preserving them, so a tarball under a path
+  with a space arrived as two arguments and `pnpm add` failed on a file that does not exist, while an
+  `&` or `%` in the path was interpreted — measured here, `<dir>& echo INJECTED` ran `echo`. That
+  shell was also why the Windows `.cmd` launcher needed one, so the script carried a third copy of
+  "how to start dsh here" that disagreed with the other two; `dshInvocation()` is now the only
+  resolution, its prefix arguments and environment reach `execFileSync` directly on every platform,
+  and the second resolution it existed to serve, `resolveDshCli()`, is gone.
+
+- **An acceptance filter that names no scenario is a usage error instead of a verdict.** `suite.mjs
+  --only session-lzy` (a typo) selected nothing, printed `0/0 pass` and exited 0, so a suite asked
+  whether a build was acceptable answered PASS without having run a scenario; the same hole swallowed
+  a misspelled `--skip`, which silently ran the scenario it was meant to exclude. Both lists are
+  typed by hand, so both are now checked against the scenario directory before anything runs: an
+  unknown id exits 2 and prints the ids that do exist.
+
+- **A failed pack no longer destroys the agent tarball the last build produced.** `package-agent.mjs`
+  emptied `packages/local-plugin/assets/` and then packed into it, so every later failure — npm
+  erroring, a version that does not match, an `AGENT_VERSION` that never reached the bundle, a
+  missing `tar` for the read-back — took the last working copy with it, and the next `pnpm build`
+  failed in `release-plugin.mjs` on a checkout that had a good agent a minute earlier. The pack now
+  goes to `node_modules/.cache/dsh-waypoint-agent-out`, the version and the bundle are read back
+  there, and only then is `assets/` emptied and refilled (copied rather than renamed, because the
+  cache and the checkout can sit on different volumes).
+
+- **A test wait that times out fails its case instead of returning into it.** The mirror fixture's
+  `waitFor` was bounded so a case could not hang, but on expiry it returned normally: every assertion
+  after it then ran against a state the mirror had never reached, so a hung promotion looked exactly
+  like a finished one. It throws now. With the predicate replaced by `() => false`, the old helper
+  kept the two draft-archive cases green (42/42) while the new one fails both by name.
+
 - **A refused terminal attachment reports `terminal/unavailable` instead of a protocol error.** The
   attach stream committed to `text/event-stream` before it asked the host for the terminal, so an id
   the host did not hold — the ordinary case after a reconnect — arrived as a 200 carrying a single
@@ -343,6 +387,13 @@
   it must not produce.
 
 ### Changed
+
+- **The published plugin no longer carries a sourcemap for a bundle that is not minified.**
+  `build-client.mjs` built with `sourcemap: true` and the plugin's `files` list ships `lib/` whole,
+  so every tarball carried `lib/client.js.map` — 445,627 bytes beside a 218.8 KB bundle a reader can
+  already follow. The artifact drops from 857.9 KB to 746.8 KB and nothing changes at runtime; a
+  debugger that wants the map should ask for one out of the tree rather than put it in what users
+  install.
 
 - **A long Session's change card reads the log once instead of once per listed file.** The change
   recorder's `seqOfTurn` walked the whole Session log backwards from the newest event on every
