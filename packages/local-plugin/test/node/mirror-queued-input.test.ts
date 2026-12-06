@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
 import { deliveredQueuedInput } from '../../src/mirror/events.ts'
 import { installRemoteSessionQueue } from '../../src/remote/session-queue.ts'
@@ -24,7 +25,7 @@ import { harness, parent } from '../support/mirror-fixture.ts'
  */
 
 /** A remote event as these cases write it. */
-type RawEvent = { seq: number; type: string; data: unknown }
+type RawEvent = Omit<RemoteSessionEvent, 'time'>
 
 /** Snapshot the fixture will serve, in the shape the remote contract uses. */
 function snapshotOf(events: RawEvent[], live = false, cursor?: number) {
@@ -32,7 +33,7 @@ function snapshotOf(events: RawEvent[], live = false, cursor?: number) {
     cursor: cursor ?? (events.length === 0 ? 0 : (events.at(-1)?.seq ?? 0) + 1),
     live,
     truncated: false,
-    events: events.map(event => ({ ...event, time: '2026-11-27T00:00:00.000Z' })),
+    events: events.map(event => ({ ...event, time: Date.parse('2026-11-27T00:00:00.000Z') })),
   }
 }
 

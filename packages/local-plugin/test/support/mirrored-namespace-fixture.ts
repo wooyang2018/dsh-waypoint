@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import type { Context } from '@deepseek-ai/cordis'
-import type { RemoteJobFollowFrame, RemoteJobListFrame, RemoteGoalRequest, RemoteGoalResult } from '@dsh-waypoint/protocol'
-import { harness, child, descriptorSnapshot, parent, parentSnapshot } from './mirror-fixture.ts'
+import type {
+  RemoteJobFollowFrame,
+  RemoteJobListFrame,
+  RemoteGoalRequest,
+  RemoteGoalResult,
+  RemoteSessionEvent,
+} from '@dsh-waypoint/protocol'
+import { harness, child, descriptorSnapshot, parent, parentSnapshot, REMOTE_EVENT_TIME } from './mirror-fixture.ts'
 import { LocalError } from '../../src/errors.ts'
 import {
   installMirroredGoals,
@@ -115,7 +121,7 @@ export interface MirroredNamespaceFixture {
   /** Take the owning host offline, as a dropped tunnel does. */
   setHostPhase(phase: 'connected' | 'disconnected'): void
   /** Hand one event to the mirror's live follower for the parent Session. */
-  pushEvent(event: { seq: number; type: string; data?: unknown }): void
+  pushEvent(event: Omit<RemoteSessionEvent, 'time'>): void
   /** Run exactly one poll so the pushed event is projected. */
   poll(): Promise<void>
   /**
@@ -405,10 +411,10 @@ export async function mirroredNamespaceFixture(
         live: true,
         truncated: false,
         events: [
-          { seq: 0, type: 'turn/start', data: { turn: 1 } },
-          { seq: 1, type: 'user/message', data: { id: 'm1', role: 'user', content: [], source: { kind: 'user' } } },
-          { seq: 2, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-          { seq: 3, type: 'session/end-seed', data: { inherited: true } },
+          { seq: 0, time: REMOTE_EVENT_TIME, type: 'turn/start', data: { turn: 1 } },
+          { seq: 1, time: REMOTE_EVENT_TIME, type: 'user/message', data: { id: 'm1', role: 'user', content: [], source: { kind: 'user' } } },
+          { seq: 2, time: REMOTE_EVENT_TIME, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+          { seq: 3, time: REMOTE_EVENT_TIME, type: 'session/end-seed', data: { inherited: true } },
         ],
       })
       return { sessionId: childId }

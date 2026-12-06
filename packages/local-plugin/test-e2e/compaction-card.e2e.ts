@@ -21,23 +21,19 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
 import { harness, parent } from '../test/support/mirror-fixture.ts'
 
-type RawEvent = {
-  seq: number
-  type: string
-  data: unknown
-  surfaceOp?: 'append' | { op: 'replace'; startSeq: number; endSeq: number }
-  sourceEventSeqs?: readonly number[]
-}
+/** A remote event before the fake host stamps it: everything but its time. */
+type RawEvent = Omit<RemoteSessionEvent, 'time'>
 
 function snapshotOf(events: RawEvent[], live = false) {
   return {
     cursor: events.length === 0 ? 0 : (events.at(-1)?.seq ?? 0) + 1,
     live,
     truncated: false,
-    events: events.map(event => ({ ...event, time: '2026-11-19T00:00:00.000Z' })),
+    events: events.map(event => ({ ...event, time: Date.parse('2026-11-19T00:00:00.000Z') })),
   }
 }
 

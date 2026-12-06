@@ -20,6 +20,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 import { publishVerbatim, readPublished, syncRemoteAttachment } from '../../src/remote/attachments.ts'
 
@@ -43,8 +44,8 @@ function userMessage(content: readonly unknown[]) {
 }
 
 /** One raw remote event, as the fake host's log serves it. */
-function remoteEvent(seq: number, type: string, data: unknown) {
-  return { seq, type, data, time: '2026-11-27T00:00:00.000Z' }
+function remoteEvent(seq: number, type: string, data: RemoteSessionEvent['data']) {
+  return { seq, type, data, time: Date.parse('2026-11-27T00:00:00.000Z') }
 }
 
 /** A snapshot holding exactly `events`, caught up to their end. */
@@ -426,11 +427,19 @@ describe('synchronizing the attachments any arrival path carries', () => {
     // distinguishable from "the object is gone": one is a warning that names the
     // attachment, the other an ordinary debug-level degradation.
     const image = storedImage(41, 42, 43)
+    // A reference missing `width`, which is what the wire can carry: JSON has no
+    // `undefined`, so an absent field is the only way a real log spells this.
+    const unverifiable = {
+      attachmentId: image.attachmentId,
+      mediaType: image.ref.mediaType,
+      bytes: image.ref.bytes,
+      height: image.ref.height,
+    }
     const test = await mountedOver([
       remoteEvent(0, 'user/message', {
         turn: 1,
         source: { kind: 'user' },
-        content: [{ type: 'image', attachment: { ...image.ref, width: undefined } }],
+        content: [{ type: 'image', attachment: unverifiable }],
       }),
     ], candidate => candidate.setRemoteAttachment(image.attachmentId, image.data))
     try {

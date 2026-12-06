@@ -16,6 +16,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 import { isLocalAbsolutePath, localPathReferences } from '../../src/mirror/events.ts'
 
@@ -93,8 +94,8 @@ describe('remote path resolution', () => {
   }
 
   /** One remote event, as the fake host's log serves it. */
-  function remoteEvent(seq: number, type: string, data: unknown) {
-    return { seq, type, data, time: '2026-11-27T00:00:00.000Z' }
+  function remoteEvent(seq: number, type: string, data: RemoteSessionEvent['data']) {
+    return { seq, type, data, time: Date.parse('2026-11-27T00:00:00.000Z') }
   }
 
   /** A snapshot holding exactly `events`, caught up to their end. */

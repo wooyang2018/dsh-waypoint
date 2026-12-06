@@ -2,7 +2,13 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { installRemoteSessionRename } from '../../src/remote/rename.ts'
-import { harness, parent, parentSnapshot, provideSessionController } from '../support/mirror-fixture.ts'
+import {
+  harness,
+  parent,
+  parentSnapshot,
+  provideSessionController,
+  REMOTE_EVENT_TIME,
+} from '../support/mirror-fixture.ts'
 
 /**
  * Renaming a mirrored Session has to rename its remote Session.
@@ -101,6 +107,7 @@ describe('mirrored Session rename', () => {
           ...seeded.events,
           {
             seq: seeded.cursor,
+            time: REMOTE_EVENT_TIME,
             type: 'session/title',
             data: { title: 'Renamed on the remote', messageSeqs: [], source: { kind: 'user' } },
           },
@@ -261,6 +268,7 @@ describe('mirrored Session rename', () => {
           ...seeded.events,
           {
             seq: seeded.cursor,
+            time: REMOTE_EVENT_TIME,
             type: 'session/title',
             data: { title: 'Renamed before the rebuild', messageSeqs: [], source: { kind: 'user' } },
           },

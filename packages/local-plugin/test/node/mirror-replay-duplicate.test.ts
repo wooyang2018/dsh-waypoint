@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
 import { LocalError } from '../../src/errors.ts'
 
@@ -23,12 +24,9 @@ import { FORKED_SESSION_ID, harness, parent } from '../support/mirror-fixture.ts
  * these assertions count events rather than trusting any projection.
  */
 
-type RawEvent = {
-  seq: number
-  type: string
-  data: unknown
+/** A remote event before the fake host stamps it: everything but its time. */
+type RawEvent = Omit<RemoteSessionEvent, 'time'> & {
   surfaceOp?: { op: 'replace'; startSeq: number; endSeq: number }
-  sourceEventSeqs?: readonly number[]
 }
 
 /** Build the snapshot the fixture will serve for `parent.sessionId`. */
@@ -42,7 +40,7 @@ function snapshotOf(
     cursor: cursor ?? (events.length === 0 ? 0 : (events.at(-1)?.seq ?? 0) + 1),
     live,
     truncated,
-    events: events.map(event => ({ ...event, time: '2026-11-19T00:00:00.000Z' })),
+    events: events.map(event => ({ ...event, time: Date.parse('2026-11-19T00:00:00.000Z') })),
   }
 }
 

@@ -251,7 +251,7 @@ describe('lazy remote Session creation', () => {
           events: [{
             seq: 0,
             type: 'workspace/changes',
-            time: '2026-11-29T00:00:00.000Z',
+            time: Date.parse('2026-11-29T00:00:00.000Z'),
             data: { turn: 1, changes: [] },
           }],
         } as never)

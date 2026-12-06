@@ -7,9 +7,21 @@ import { after } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import type { SessionStore } from '@deepseek-ai/dsh-session'
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
-import type { SubagentObservation } from '@dsh-waypoint/protocol'
+import type {
+  AcceptedResult,
+  PromptContentPart,
+  RemoteAgentClient,
+  RemoteQuestionFrame,
+  RemoteSessionEvent,
+  RemoteSessionSummary,
+  RemoteWorkspace,
+  SessionSnapshot,
+  StartSubagentRequest,
+  SubagentObservation,
+} from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
+import type { HostView } from '../../src/hosts/types.ts'
 import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
 import { remoteFailureFor, type RemoteHostsService } from '../../src/service.ts'
 import { recordArchived, recordUnarchived } from './archive-bookkeeping.ts'
@@ -50,18 +62,15 @@ interface FixtureAgent {
 /**
  * One appended event as this double records it.
  *
- * The placement members are optional because most events append, but a
+ * The Host's own record, not a look-alike: `RemoteSessionEvent` is what a
+ * `SessionSnapshot` and every follow frame carry, so a field the mirror reads
+ * off a real event (its `time`, its placement) cannot go missing from the fake
+ * one. The placement members are optional because most events append, but a
  * replacement's range is the whole subject of the compaction tests: without
- * them here, `appendRemoteEvent` would look like it had discarded the range and
+ * them, `appendRemoteEvent` would look like it had discarded the range and
  * every assertion about it would pass vacuously.
  */
-interface RecordedEvent {
-  seq: number
-  type: string
-  data: unknown
-  surfaceOp?: 'append' | { op: 'replace'; startSeq: number; endSeq: number }
-  sourceEventSeqs?: readonly number[]
-}
+type RecordedEvent = RemoteSessionEvent
 
 interface FakeSession {
   id: string
@@ -69,7 +78,7 @@ interface FakeSession {
   seq: number
   append(
     type: string,
-    data: unknown,
+    data: RecordedEvent['data'],
     opts?: {
       surfaceOp?: RecordedEvent['surfaceOp']
       sourceEventSeqs?: readonly number[]
@@ -84,33 +93,23 @@ interface FakeSession {
    * otherwise the only way to observe a marker in a test would be to stop
    * writing one.
    */
-  appendRecord(type: string, data: unknown): number
+  appendRecord(type: string, data: RecordedEvent['data']): number
   snapshotEvents(): RecordedEvent[]
 }
 
-interface Summary {
-  sessionId: string
-  workspaceId: string | null
-  cwd: string | null
-  createdAt: string
-  live: boolean
-  eventCount: number | null
-  origin?: 'subagent'
-  parentSession?: string
-}
+/** One remote Session as the fake host lists it: the Host's own summary record. */
+type Summary = RemoteSessionSummary
 
-interface Snapshot {
-  cursor: number
-  live: boolean
-  truncated: boolean
-  events: Array<{
-    seq: number
-    type: string
-    data?: unknown
-    surfaceOp?: RecordedEvent['surfaceOp']
-    sourceEventSeqs?: readonly number[]
-  }>
-}
+/**
+ * What a case supplies for one snapshot, minus what the Host computes.
+ *
+ * `hostId`, `sessionId`, `workspaceId` and `cwd` are the *host's* answer about
+ * its own world — which host it is, which Session, which workspace and
+ * directory — and `snapshot()` fills them in exactly as the real route does, so
+ * a case states only the log. The rest is `SessionSnapshot` itself, which is
+ * why a seeded event has to carry the `time` a real remote event carries.
+ */
+type Snapshot = Omit<SessionSnapshot, 'hostId' | 'sessionId' | 'workspaceId' | 'cwd'>
 
 const tempDirs: string[] = []
 
@@ -119,13 +118,15 @@ after(async () => {
 })
 
 function session(id: string, meta: Record<string, unknown>, seed: Snapshot['events'] = []): FakeSession {
-  // Seed events carry their placement: a replacement's range is what a seeded
-  // checkpoint is placed by, and dropping it here would make the seed path look
-  // like it had appended something it actually replaced.
+  // Seed events carry their placement and their time: a replacement's range is
+  // what a seeded checkpoint is placed by, and dropping either field here would
+  // make the seed path look like it had appended something it actually replaced
+  // — or, for `time`, like it had replayed an event the Host never stamped.
   const events: RecordedEvent[] = seed.map((event, index) => ({
     seq: index,
     type: event.type,
-    data: event.data ?? {},
+    time: event.time,
+    data: event.data,
     ...event.surfaceOp === undefined ? {} : { surfaceOp: event.surfaceOp },
     ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },
   }))
@@ -147,6 +148,9 @@ function session(id: string, meta: Record<string, unknown>, seed: Snapshot['even
       events.push({
         seq,
         type,
+        // A real `Session.append` stamps the wall clock; an event without one
+        // would be a record the Host cannot produce.
+        time: Date.now(),
         data,
         ...opts?.surfaceOp === undefined ? {} : { surfaceOp: opts.surfaceOp },
         ...opts?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: opts.sourceEventSeqs },
@@ -160,7 +164,7 @@ function session(id: string, meta: Record<string, unknown>, seed: Snapshot['even
      */
     appendRecord(type, data) {
       const seq = record.seq
-      events.push({ seq, type, data })
+      events.push({ seq, type, time: Date.now(), data })
       record.seq += 1
       return seq
     },
@@ -170,6 +174,15 @@ function session(id: string, meta: Record<string, unknown>, seed: Snapshot['even
 }
 
 export const pollMs = 40
+
+/**
+ * When the fake remote stamped the events its own helpers build.
+ *
+ * A remote log carries the instant the Host appended each event, and the
+ * snapshot's record has no "unset" state for it. Nothing compares the value;
+ * a fixed instant only keeps a failure reproducible.
+ */
+export const REMOTE_EVENT_TIME = Date.parse('2026-10-25T10:00:00.000Z')
 
 /**
  * Supply a `sessionController` whose `rename` behaves like the Host's own.
@@ -242,6 +255,86 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
 ]
 
 /**
+ * The part of a host a case chooses.
+ *
+ * The routing questions these cases ask are about a host's identity — which id
+ * owns which workspace — so a case names those three fields and `list()` answers
+ * the Host's own {@link HostView} for it. The identity is a `Pick` of that view
+ * rather than a record of its own: a renamed or dropped field fails here.
+ */
+type HostChoice = Pick<HostView, 'id' | 'label' | 'phase'>
+
+/** The chosen host itself, mutable because `setHostPhase` moves it. */
+type ChosenHost = { -readonly [K in keyof HostChoice]: HostChoice[K] }
+
+/** What {@link hostView} fills in: a host that connected and published nothing. */
+const CONNECTED_HOST: Omit<HostView, keyof HostChoice> = {
+  sshTarget: 'test@example.invalid',
+  sshPort: null,
+  remoteAgentPort: null,
+  autoConnect: true,
+  createdAt: '2026-10-25T09:00:00.000Z',
+  updatedAt: '2026-10-25T09:00:00.000Z',
+  hasToken: false,
+  // The local model answers every request, so no credential proxy is composed.
+  modelSource: 'direct',
+  autoProvision: false,
+  localPort: null,
+  localUrl: null,
+  hostInfo: null,
+  workspaceCount: null,
+  error: null,
+  errorCode: null,
+  connectedAt: '2026-10-25T09:00:01.000Z',
+  detail: null,
+  errorUi: null,
+  agentOutdated: false,
+  modelProxy: false,
+  modelDirect: false,
+  dshUpdate: null,
+  retry: null,
+  forwards: [],
+  node: null,
+}
+
+/**
+ * Project one chosen host the way `RemoteHostsService.list` answers it.
+ *
+ * @param choice - the identity a case picked.
+ * @returns the full host projection, with that identity in it.
+ */
+function hostView(choice: HostChoice): HostView {
+  return { ...CONNECTED_HOST, ...choice }
+}
+
+/**
+ * The part of a remote workspace a case chooses.
+ *
+ * A case cares about the path its Sessions are attributed by and the title it
+ * shows; the host's own record also accounts for the Sessions it holds and its
+ * timestamps, which `workspaces()` completes so a routing case does not have to
+ * spell three fields it never reads.
+ */
+type WorkspaceChoice = Pick<RemoteWorkspace, 'workspaceId' | 'path' | 'title'>
+
+/** What {@link workspaceRecord} fills in for a workspace no case asked about. */
+const WORKSPACE_RECORD: Omit<RemoteWorkspace, keyof WorkspaceChoice> = {
+  sessionIds: [],
+  createdAt: '2026-10-25T09:00:00.000Z',
+  updatedAt: '2026-10-25T09:00:00.000Z',
+}
+
+/**
+ * Project one chosen workspace the way `RemoteHostsService.workspaces` answers it.
+ *
+ * @param choice - the path and title a case picked.
+ * @returns the full workspace record, with that path and title in it.
+ */
+function workspaceRecord(choice: WorkspaceChoice): RemoteWorkspace {
+  return { ...WORKSPACE_RECORD, ...choice }
+}
+
+/**
  * Build one mirror service over an isolated state directory.
  *
  * @param clock - time source for cooldowns and TTLs; defaults to the system
@@ -275,7 +368,7 @@ export function harness(clock?: MirrorClock) {
      * file travels as its own content part, and a prompt admission that dropped
      * one would still look identical by text alone.
      */
-    content?: readonly { readonly type: string; readonly [key: string]: unknown }[]
+    content?: readonly PromptContentPart[]
   }> = []
   /** Prompts the fixture refused because the selection was "unavailable". */
   const rejectedPrompts: Array<{ sessionId: string; text: string }> = []
@@ -333,7 +426,7 @@ export function harness(clock?: MirrorClock) {
   /** Forks forwarded to the fake host, in order, with the boundary this side chose. */
   const forks: Array<{ hostId: string; sessionId: string; atSeq?: number }> = []
   /** Subagent starts forwarded to the fake host, with the request this side sent. */
-  const subagentStarts: Array<{ hostId: string; sessionId: string; request: Record<string, unknown> }> = []
+  const subagentStarts: Array<{ hostId: string; sessionId: string; request: StartSubagentRequest }> = []
   /** When set, a forwarded subagent start fails with this error instead of a child. */
   let failSubagentStart: Error | undefined
   /** When set, cancelling a remote Session fails, as DSH refuses an idle one. */
@@ -501,12 +594,12 @@ export function harness(clock?: MirrorClock) {
   const debugLines: string[] = []
   ctx.logger.debug = (message: unknown, ...args: unknown[]) => { debugLines.push([message, ...args].map(String).join(' ')) }
 
-  const host: { id: string; label: string; phase: 'connected' | 'disconnected' } = { id: 'host-test', label: 'Test host', phase: 'connected' }
-  const workspace = { workspaceId: 'remote-workspace', path: '/srv/project', title: 'project' }
+  const host: ChosenHost = { id: 'host-test', label: 'Test host', phase: 'connected' }
+  const workspace: WorkspaceChoice = { workspaceId: 'remote-workspace', path: '/srv/project', title: 'project' }
   let remote: Summary[] = []
   const snapshots = new Map<string, Snapshot>()
   /** Events pushed to a live follower, keyed by remote Session id. */
-  const liveEvents = new Map<string, Array<{ seq: number; type: string; data?: unknown; time?: string }>>()
+  const liveEvents = new Map<string, RemoteSessionEvent[]>()
   /** Pending wake-ups for `followSessionEvents` generators, per remote Session. */
   const liveWaiters = new Map<string, Set<() => void>>()
   /**
@@ -515,10 +608,7 @@ export function harness(clock?: MirrorClock) {
    * The real agent delivers `request` and `expired` on one SSE route; this stands in
    * for that route so a case can drive the mirror's expiry handling without a host.
    */
-  const questionFrames: Array<
-    | { readonly type: 'request'; readonly request: unknown }
-    | { readonly type: 'expired'; readonly id: string; readonly reason: string }
-  > = []
+  const questionFrames: RemoteQuestionFrame[] = []
   /** Wake-ups for the open `followQuestions` generator. */
   const questionWaiters = new Set<() => void>()
   /**
@@ -530,18 +620,18 @@ export function harness(clock?: MirrorClock) {
    * one-host, one-workspace behaviour every other suite relies on.
    */
   let catalogExtra: {
-    hosts?: readonly { id: string; label: string; phase: 'connected' | 'disconnected' }[]
-    workspaces?: readonly { workspaceId: string; path: string; title: string }[]
+    hosts?: readonly HostChoice[]
+    workspaces?: readonly WorkspaceChoice[]
     /** Workspaces each host serves, keyed by host id; overrides `workspaces`. */
-    perHost?: Readonly<Record<string, readonly { workspaceId: string; path: string; title: string }[]>>
+    perHost?: Readonly<Record<string, readonly WorkspaceChoice[]>>
   } = {}
 
   const hosts = {
-    list: () => (catalogExtra.hosts === undefined ? [host] : [...catalogExtra.hosts]),
-    workspaces: async (hostId: string) => {
+    list: (): HostView[] => (catalogExtra.hosts ?? [host]).map(hostView),
+    workspaces: async (hostId: string): Promise<readonly RemoteWorkspace[]> => {
       const scoped = catalogExtra.perHost?.[hostId]
-      if (scoped !== undefined) return [...scoped]
-      return catalogExtra.workspaces === undefined ? [workspace] : [...catalogExtra.workspaces]
+      if (scoped !== undefined) return scoped.map(workspaceRecord)
+      return (catalogExtra.workspaces ?? [workspace]).map(workspaceRecord)
     },
     // Faithful to the agent: the per-workspace route filters by ownership, which
     // is what `#ensureMirrorFor` relies on to tell a workspace Session from an
@@ -549,7 +639,7 @@ export function harness(clock?: MirrorClock) {
     sessions: async (_hostId: string, workspaceId?: string) => ({
       sessions: workspaceId === undefined ? remote : remote.filter(summary => summary.workspaceId === workspaceId),
     }),
-    snapshot: async (_hostId: string, sessionId: string) => {
+    snapshot: async (_hostId: string, sessionId: string): Promise<SessionSnapshot> => {
       if (failSnapshot !== undefined) throw failSnapshot
       const snapshot = snapshots.get(sessionId)
       if (snapshot === undefined) throw new Error(`missing snapshot for ${sessionId}`)
@@ -582,7 +672,7 @@ export function harness(clock?: MirrorClock) {
         await Promise.race([aborted, new Promise<void>(resolve => { questionWaiters.add(resolve) })])
       }
     },
-    async answerQuestion() { return { accepted: true } },
+    async answerQuestion(): Promise<AcceptedResult> { return { accepted: true } },
     async *followSessionEvents(_hostId: string, sessionId: string, cursor: number, signal: AbortSignal) {
       // The live path is not the replay path: `#followStream` projects events
       // above `cursor` and advances `lastSeq` itself, so anything it skips is
@@ -675,18 +765,21 @@ export function harness(clock?: MirrorClock) {
       },
     }),
     /** Cancel the active turn; the fixture records it so tests can assert it. */
-    async cancelSession(_host: string, sessionId: string) {
+    async cancelSession(_host: string, sessionId: string): Promise<AcceptedResult> {
       if (cancelFailure !== undefined) throw cancelFailure
       cancelled.push(sessionId)
+      return { accepted: true }
     },
     async selectModel(_host: string, _session: string, selection: unknown) { selections.push(selection) },
     /** One generation continuation forwarded to the fake host. */
-    async promptContinuation(hostId: string, sessionId: string) {
+    async promptContinuation(hostId: string, sessionId: string): Promise<AcceptedResult> {
       continuations.push({ hostId, sessionId })
+      return { accepted: true }
     },
     /** One approval policy forwarded to the fake host. */
-    async setApprovalPolicy(hostId: string, sessionId: string, policy: string) {
+    async setApprovalPolicy(hostId: string, sessionId: string, policy: string): Promise<AcceptedResult> {
       approvalPolicies.push({ hostId, sessionId, policy })
+      return { accepted: true }
     },
     async createSession(_host: string, request: { workspaceId?: string; cwd?: string; agentPreset?: string }) {
       remoteCreates.push(request)
@@ -731,7 +824,7 @@ export function harness(clock?: MirrorClock) {
      * Named after the hosts-service method the mirror calls, not the client's:
      * this literal stands in for `RemoteHostsService`.
      */
-    async startRemoteSubagent(hostId: string, sessionId: string, request: Record<string, unknown>) {
+    async startRemoteSubagent(hostId: string, sessionId: string, request: StartSubagentRequest) {
       subagentStarts.push({ hostId, sessionId, request })
       if (failSubagentStart !== undefined) throw failSubagentStart
       if (startSubagentUnlisted) return { childId: 'session-subagent-unlisted', name: 'agent-1' }
@@ -814,8 +907,8 @@ export function harness(clock?: MirrorClock) {
       text: string,
       mode?: unknown,
       selection?: { provider: string; model: string },
-      content?: readonly { readonly type: string; readonly [key: string]: unknown }[],
-    ) {
+      content?: readonly PromptContentPart[],
+    ): Promise<AcceptedResult> {
       if (failPrompt) throw new Error('remote prompt failed')
       if (selection !== undefined && rejectSelection !== undefined
         && selection.provider === rejectSelection.provider && selection.model === rejectSelection.model) {
@@ -835,21 +928,48 @@ export function harness(clock?: MirrorClock) {
   }
 
   /**
-   * Fake-host members the Host's own declaration does not have.
+   * The fake host, held to the Host's own declaration twice over.
    *
    * This double is not a `RemoteHostsService` and cannot be made one: the class
-   * carries private state (tunnels, the host store, the agent-client map) and its
-   * methods answer the Host's wire records (`HostView`, `SessionSnapshot`,
-   * `RemoteWorkspace`), while the fake answers the narrower records the mirror
-   * reads. What it must not do is invent a *name*: every member below stands in for
-   * a method of that service, so a rename in `src/service.ts` has to land here too.
-   * Anything that shows up in this union is a name that drifted.
+   * carries private state (tunnels, the host store, the agent-client map), and one
+   * of its methods answers a class instance no object literal can stand in for.
+   * Every member below still stands in for a method of that service, so a rename
+   * in `src/service.ts` has to land here too: {@link UnknownHostMembers} catches a
+   * name the real service does not have, and the signature check below catches a
+   * member whose answer no longer matches what the real one returns.
    */
   type UnknownHostMembers = Exclude<keyof typeof hosts, keyof RemoteHostsService>
   // `Record<never, never>` is `{}`, so an empty object type-checks only while no
   // member above is unknown to the real service.
   const hostMembersAreReal: Record<UnknownHostMembers, never> = {}
   void hostMembersAreReal
+
+  /**
+   * Members whose Host declaration no object literal can satisfy.
+   *
+   * `agentFor` answers a `RemoteAgentClient`, and that class carries private
+   * state, so it is nominal: a double cannot be assignable to it whatever shape
+   * it has. Its one member the mirror reads is checked instead, by name and by
+   * signature, in `agentMembersAreReal` below — a rename there still fails the
+   * build.
+   */
+  type NominalHostMember = 'agentFor'
+  type CheckableHostMembers = Exclude<Extract<keyof typeof hosts, keyof RemoteHostsService>, NominalHostMember>
+  /**
+   * Every remaining member, checked against the declaration the mirror calls.
+   *
+   * Each fake member must be assignable to the Host's own: a renamed method, a
+   * missing field on an answered record, or a `time` that is a string where the
+   * wire carries epoch milliseconds all fail here. Parameters keep the
+   * declaration's bivariance, so a *wider* fake parameter still passes — what
+   * this pins is what the mirror receives.
+   */
+  const hostSignaturesAreReal: Partial<Pick<RemoteHostsService, CheckableHostMembers>> = hosts
+  void hostSignaturesAreReal
+
+  /** The one `RemoteAgentClient` member the mirror calls, named and typed. */
+  const agentMembersAreReal: Pick<RemoteAgentClient, 'readAttachment'> = hosts.agentFor('host-test')
+  void agentMembersAreReal
 
   /** The Host's own service type, which is what `RemoteMirrorService` takes. */
   const hostsService = hosts as unknown as RemoteHostsService
@@ -971,9 +1091,11 @@ export function harness(clock?: MirrorClock) {
      * @param sessionId - remote Session the event belongs to.
      * @param event - event the mirror has not seen yet.
      */
-    pushEvent(sessionId: string, event: { seq: number; type: string; data?: unknown }): void {
+    pushEvent(sessionId: string, event: Omit<RemoteSessionEvent, 'time'>): void {
       const log = liveEvents.get(sessionId) ?? []
-      log.push({ ...event, time: '2026-11-27T00:00:00.000Z' })
+      // The instant the fake remote stamped it: a live frame carries the same
+      // event record a snapshot does, `time` included.
+      log.push({ ...event, time: Date.parse('2026-11-27T00:00:00.000Z') })
       liveEvents.set(sessionId, log)
       const waiters = liveWaiters.get(sessionId)
       if (waiters === undefined) return
@@ -1055,14 +1177,20 @@ export function parentSnapshot(childIds: string[]): Snapshot {
     live: true,
     truncated: false,
     events: [
-      { seq: 0, type: 'turn/start', data: { turn: 1 } },
-      { seq: 1, type: 'user/message', data: { id: 'm1', role: 'user', content: [] } },
+      { seq: 0, time: REMOTE_EVENT_TIME, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, time: REMOTE_EVENT_TIME, type: 'user/message', data: { id: 'm1', role: 'user', content: [] } },
       ...childIds.map((childId, index) => ({
         seq: 2 + index,
+        time: REMOTE_EVENT_TIME,
         type: 'subagent/catalog',
         data: { version: 0, childId, childCreatedAt: 1, mode: 'continuable', label: `child ${childId}` },
       })),
-      { seq: childIds.length + 2, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      {
+        seq: childIds.length + 2,
+        time: REMOTE_EVENT_TIME,
+        type: 'turn/end',
+        data: { turn: 1, reason: { kind: 'completed' } },
+      },
     ],
   }
 }
@@ -1075,10 +1203,11 @@ export function descriptorSnapshot(): Snapshot {
     events: [
       {
         seq: 0,
+        time: REMOTE_EVENT_TIME,
         type: 'subagent/descriptor',
         data: { version: 3, mode: 'continuable', provider: 'spawn', label: 'child', agentProvider: 'deepseek-official', agentModel: 'deepseek-flash' },
       },
-      { seq: 1, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, time: REMOTE_EVENT_TIME, type: 'turn/start', data: { turn: 1 } },
     ],
   }
 }

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { apply } from '../../src/index.ts'
-import { harness, parent, child, grandchild, parentSnapshot, descriptorSnapshot } from '../support/mirror-fixture.ts'
+import { harness, parent, child, grandchild, parentSnapshot, descriptorSnapshot, REMOTE_EVENT_TIME } from '../support/mirror-fixture.ts'
 import { abandonedTurnEnd } from '../../src/mirror/recovery.ts'
 
 async function mounted(children = false) {
@@ -123,6 +123,7 @@ describe('mirror Agent integration', () => {
           ...seeded.events,
           {
             seq: seeded.cursor,
+            time: REMOTE_EVENT_TIME,
             type: 'session/title',
             data: { title: 'Renamed on the remote', messageSeqs: [], source: { kind: 'user' } },
           },
@@ -378,8 +379,8 @@ describe('mirror subagent sessions', () => {
       live: true,
       truncated: true,
       events: [
-        { seq: 2_500, type: 'turn/start', data: { turn: 9 } },
-        { seq: 2_501, type: 'user/message', data: { id: 'u9', role: 'user', content: [] } },
+        { seq: 2_500, time: REMOTE_EVENT_TIME, type: 'turn/start', data: { turn: 9 } },
+        { seq: 2_501, time: REMOTE_EVENT_TIME, type: 'user/message', data: { id: 'u9', role: 'user', content: [] } },
       ],
     })
 

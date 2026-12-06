@@ -15,15 +15,15 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 
-
-
-type RawEvent = { seq: number; type: string; data: unknown }
+/** A remote event before the fake host stamps it: everything but its time. */
+type RawEvent = Omit<RemoteSessionEvent, 'time'>
 
 /** One event of the fake remote log. */
-function event(seq: number, type: string, data: unknown): RawEvent {
+function event(seq: number, type: string, data: RemoteSessionEvent['data']): RawEvent {
   return { seq, type, data }
 }
 
@@ -36,7 +36,7 @@ const end = (seq: number, turn: number): RawEvent => event(seq, 'turn/end', { tu
  * `source.kind === 'user'` is what keeps it out of `isMirrorNoise`: an injected
  * remote message is dropped, so a fixture echo without it would test nothing.
  */
-const echo = (seq: number, content: readonly unknown[]): RawEvent => event(seq, 'user/message', {
+const echo = (seq: number, content: RemoteSessionEvent['data'][]): RawEvent => event(seq, 'user/message', {
   turn: 1,
   source: { kind: 'user' },
   content,
@@ -55,7 +55,7 @@ function snapshotOf(events: readonly RawEvent[], live = false) {
     cursor: (events.at(-1)?.seq ?? -1) + 1,
     live,
     truncated: false,
-    events: events.map(entry => ({ ...entry, time: '2026-11-27T00:00:00.000Z' })),
+    events: events.map(entry => ({ ...entry, time: Date.parse('2026-11-27T00:00:00.000Z') })),
   }
 }
 

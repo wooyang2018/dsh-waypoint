@@ -15,18 +15,20 @@
 
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
 // DSH's own fold, so these cases assert the projection's real behaviour rather
 // than a reimplementation of it. It is reachable through the package's `src/*`
 // export; the package entry only surfaces the service.
 import { foldUserQuestions } from '@deepseek-ai/dsh-user-questions/src/projection.ts'
 
-import { harness, parent } from '../support/mirror-fixture.ts'
+import { harness, parent, REMOTE_EVENT_TIME } from '../support/mirror-fixture.ts'
 
 /** One remote header whose tool list declares the timed question schema. */
 function timedHeader(seq: number) {
   return {
     seq,
+    time: REMOTE_EVENT_TIME,
     type: 'request/header',
     data: {
       header: {
@@ -45,6 +47,7 @@ function timedHeader(seq: number) {
 function legacyHeader(seq: number) {
   return {
     seq,
+    time: REMOTE_EVENT_TIME,
     type: 'request/header',
     data: {
       header: {
@@ -62,6 +65,7 @@ function legacyHeader(seq: number) {
 function questionCall(seq: number, callId: string) {
   return {
     seq,
+    time: REMOTE_EVENT_TIME,
     type: 'tool/call',
     data: {
       callId,
@@ -74,6 +78,7 @@ function questionCall(seq: number, callId: string) {
 function pendingResult(seq: number, callId: string) {
   return {
     seq,
+    time: REMOTE_EVENT_TIME,
     type: 'tool/result',
     data: {
       message: {
@@ -85,7 +90,7 @@ function pendingResult(seq: number, callId: string) {
 }
 
 /** Mirror one Session seeded from this exact event window. */
-async function seeded(events: Array<{ seq: number; type: string; data?: unknown }>) {
+async function seeded(events: RemoteSessionEvent[]) {
   const test = harness()
   test.setRemote([parent])
   test.setSnapshot(parent.sessionId, {
@@ -150,6 +155,7 @@ describe('mirrored question anchor', () => {
       questionCall(1, 'call-1'),
       {
         seq: 2,
+        time: REMOTE_EVENT_TIME,
         type: 'tool/result',
         data: {
           message: {

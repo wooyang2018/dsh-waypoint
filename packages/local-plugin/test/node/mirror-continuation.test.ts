@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { harness, parent } from '../support/mirror-fixture.ts'
+import { harness, parent, REMOTE_EVENT_TIME } from '../support/mirror-fixture.ts'
 
 /** Mirror `parent` and hand back the mounted fixture and its record. */
 async function mounted() {
@@ -89,11 +89,13 @@ describe('a mirrored Session continuing a turn', () => {
         events: [
           {
             seq: 0,
+            time: REMOTE_EVENT_TIME,
             type: 'user/message',
             data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] },
           },
           {
             seq: 1,
+            time: REMOTE_EVENT_TIME,
             type: 'session/title',
             data: { title: 'Remote title', messageSeqs: [0], source: { kind: 'fallback' } },
           },
