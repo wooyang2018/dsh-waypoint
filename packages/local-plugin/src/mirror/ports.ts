@@ -34,7 +34,14 @@ import type {
   RemoteJobFollowFrame,
   RemoteJobListFrame,
 } from '@dsh-waypoint/protocol'
-import type { MirrorQueueMutationRequest, MirrorQueueMutationValue, RemoteChangeTarget } from './service.ts'
+import type {
+  ForwardedSubagentResult,
+  ForwardedSubagentSpec,
+  ForwardedSubagentStart,
+  MirrorQueueMutationRequest,
+  MirrorQueueMutationValue,
+  RemoteChangeTarget,
+} from './service.ts'
 import type { MirrorModelSelection, MirrorRuntime } from './types.ts'
 import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
 
@@ -165,6 +172,19 @@ export interface ForwardingPort {
     localSessionId: string,
     request: { readonly atSeq?: number; readonly allowMigration?: boolean },
   ): Promise<{ readonly sessionId: string } | undefined>
+  /**
+   * Start one subagent under a mirrored Session on the host that owns it.
+   *
+   * `undefined` means this Session is not a mirror, which is the answer that
+   * leaves DSH's own local start in place.
+   */
+  forwardSubagentStart(localSessionId: string, spec: ForwardedSubagentSpec): Promise<ForwardedSubagentStart | undefined>
+  /** Wait for one forwarded child's mirrored turn to end, and report what it said. */
+  awaitForwardedSubagent(start: ForwardedSubagentStart): Promise<ForwardedSubagentResult>
+  /** Cancel one forwarded child on its host and settle the promise its caller holds. */
+  stopForwardedSubagent(start: ForwardedSubagentStart): Promise<void>
+  /** Record one approval policy on the host that runs a mirrored Session. */
+  forwardApprovalPolicy(localSessionId: string, policy: 'ask' | 'never'): Promise<boolean>
   /** Perform one goal operation on the host that owns the Session. */
   forwardGoal(localSessionId: string, request: RemoteGoalRequest): Promise<RemoteGoalResult | undefined>
   /** Save one Team mode selection on the host that owns the Session. */
@@ -221,8 +241,10 @@ export interface WorkspaceMirrorPort {
  * A Session the host created, and a blank draft this side asked for, arrive by
  * different routes but end the same way: a local mirror that the sidebar can
  * open. `isSessionWorkspaceRemoved` is the guard both share — a workspace the user
- * deleted locally must not be resurrected by a prompt — and `setSelection` is the
- * one thing the page writes back to it.
+ * deleted locally must not be resurrected by a prompt — and the two selection
+ * writes are what the page, and the Host's own `selectModel`, send back to it:
+ * `installSelection` for a user pick (it decides whether the host must hear about
+ * it), `setSelection` for the record-only half.
  */
 export interface SessionLaunchPort {
   /** Whether a remote session belongs to a workspace that was removed locally. */
@@ -240,6 +262,13 @@ export interface SessionLaunchPort {
   ): Promise<{ localSessionId: string }>
   /** Record a model selection chosen for one mirrored Session. */
   setSelection(localSessionId: string, selection: MirrorModelSelection): void
+  /**
+   * Install one model selection on the Session that owns it.
+   *
+   * `false` means this Session is not a mirror, which is the answer that leaves
+   * the stock implementation in place.
+   */
+  installSelection(localSessionId: string, selection: MirrorModelSelection): Promise<boolean>
 }
 
 /**

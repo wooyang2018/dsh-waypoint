@@ -162,15 +162,22 @@ stock behaviour, which is what makes a new namespace an omission rather than a d
 | `toolResults/watch` | refuse (empty stream) | Live tool values are held in the memory of the process that ran the tool. The stream ends without a frame, which is the contract's way of saying "no more live values" |
 | `session/fork` | forward | `POST /sessions/:id/fork` makes the owning host cut the child out of **its** log, with the source preset and workspace; the returned remote child is mirrored before the local fork answers, and a local `atSeq` is translated into the remote numbering first ([§12](#12-fork-the-host-cuts-the-branch)) |
 | `workspace/pinSession`, `workspace/unpinSession` | local view | Pin order is a sidebar preference of the machine the user sits at; the remote user keeps their own set |
-| `session` (except `fork`) | delegate | The mirror's own transport: prompts, cancel, and rename already have their paths |
+| `workspace/archiveSession`, `workspace/unarchiveSession` | forward | Sent to the owning host by `remote/archive.ts`, which replaces the registry's methods so the sidebar's own button routes; a host that can archive must also unarchive, or the mirror could never restore it |
+| `session` (except `fork`) | delegate | The mirror's own transport for prompts and cancel. Two members differ and are adapted elsewhere rather than forwarded here: `rename` is sent to the owning host by `remote/rename.ts`, and `selectModel` stays local — the client's directory merge commits a pick through `POST /sessions/:id/model`, while the service method itself still checks *this* Host's model catalog ([limited-routing audit](session-mirror.md#the-gaps-this-table-does-not-cover)) |
 | `terminal`, `workspaceFiles`, `fileReferences`, `skills`, `directoryPicker` | delegate | Adapted elsewhere ([§1](files-and-terminals.md#1-files), [§2](files-and-terminals.md#2-the-native-file-panel-and-why-one-interception-layer-is-enough), §11) or local by nature |
 | `commands` | delegate | Forwarded by `remote/catalog.ts`, which replaces `list` and `execute` itself |
 | `fileUploads` | delegate | The mirror forwards a prompt's *bytes* and lets the remote mint its own receipt, so a local upload is the right local answer |
 | `userQuestions` | delegate | Questions reach the local card through the mirror's own host-API route; a local `answer` would resolve a wait this process does not hold |
 | `actionCards` | delegate | A card action dispatches into the Agent that produced the card; the façade has no handler, so a click fails loudly |
-| `agentPresets` | delegate | Known gap: on a draft it chooses the preset the remote Session is created with, so it must stay local; on a materialized mirror it changes this side only |
+| `agentPresets` | delegate | A draft chooses the preset the remote Session is created with, so it must stay local. A materialized mirror does not silently diverge: DSH's own registry refuses with `agent-preset/locked` once the Session has started a turn |
 | `dynamicCordisRunner`, `sessionReferenceResolver`, `pluginRecommendations` | delegate | Agent-scoped reads and inspector actions on *this* Host's own composition; none of them carries Session state |
 | `schedule` | delegate | Deliberately not adapted: `remote.schedule.*` is one host-global registry rather than Session-addressed state |
+
+One entry is absent on purpose: `subagents.startActivation` is **not a wire endpoint** (the
+`subagents` Remote face is `prompt` and `interruptByUser`), so a start cannot arrive through the
+Gateway at all — the caller holds the live parent Agent in this process. It is intercepted on the
+service instance instead, and `REQUIRED_SUBAGENT_METHODS` is where that intent is recorded; a
+`forward` row here would claim a surface the Host does not expose.
 
 Two properties of this table are load-bearing and both are tested:
 
@@ -195,6 +202,62 @@ and Client-only namespaces are not reported: they
 cannot reach a mirror through the façade, and listing them would bury the one line that matters. The
 test half pins the release's Agent-addressed inventory (`HOST_REMOTE_NAMESPACES`, derived from
 `scope.context === 'agent'`) and fails when a name appears there without a policy.
+
+### The gaps this table does not cover
+
+This table classifies the **Remote namespaces**: what a mirrored Session reaches through the Host's
+Typert Gateway. That is not the whole surface a mirror touches. The façade Agent lives in this
+process, so any service that takes an `Agent` or `Session` and writes to it can be called *in
+process*, without ever passing the Gateway — and a table of wire names can neither route those calls
+nor prove them routed. A 2026-12 audit driven by the `subagents.startActivation` defect (a handoff
+child was created locally, inherited the empty anchor, and died in `workingDirectory.set`) found the
+surfaces below. The first four are closed by adapters in `remote/namespaces.ts` and the mirror; the
+last two are recorded decisions.
+
+- **A generation continuation now reaches the host.** `sessionController.prompt` treats an empty
+  content array as "continue the current turn" (`dsh-api-session-controller/src/commands.ts`), and the
+  mirror façade used to drop a message with no prompt parts. It forwards `continuation: true` instead,
+  and the host answers `session/agent-busy` when there is nothing to continue — the refusal travels to
+  the notice surface, because a retry that cannot happen has to say why.
+- **`sessionTitle` no longer writes for a mirrored Session.** Its `session/event` listener fires on
+  every replayed `user/message`; with no title recorded yet it appends `session/title` to *this*
+  machine's log, and with a provider registered (the desktop composes one) it starts a generation
+  through the *replayed* remote route. The mirror pins every title it sees — the replayed one and the
+  fallback the service itself writes — with `sessionTitle.rename`, which is the service's own way to
+  stand down: both paths short-circuit on a user-sourced title. The cost is one extra local
+  `session/title` event per remote title change, discarded when the projection is rebuilt.
+- **`sessionController.selectModel` is forwarded.** The stock method validated the pick against *this*
+  Host's registry and then wrote this Host's default model; the client's directory merge hid that for
+  the model picker only. A mirrored Session now sends the selection to `POST /sessions/:id/model`, and
+  the replayed `model/selection` updates this side.
+- **`userApproval.setPolicy` is forwarded.** It used to append `approval/policy` here and queue a
+  notice with `agent.inject`, which the façade performs as a no-op. `POST /sessions/:id/approval`
+  records it where the agent loop reads it, and the replayed event carries both the policy and its
+  notice back.
+- **`userQuestions.answer` is refused for a mirror.** A local answer validates its
+  batch against this side's replayed copy of the question and then steers its reply
+  into the façade — and that reply is an ordinary text prompt to the transport, so the
+  host receives the answer JSON as a *user message* while its own question stays open,
+  and the caller is told it succeeded. The bridge that forwarded the question
+  (`hosts.answerQuestion` against the host's `/questions/answer`) is the only channel
+  the host acts on.
+- **The native file-manager family is refused for a host path.** `openWorkspacePath` verified a remote
+  path through this Host's filesystem and handed it to this desktop's opener: either a `bad-request`
+  naming a file this machine does not have, or — when the spelling happened to exist — the wrong
+  machine's file. It now answers with a refusal naming the host, and `workspacePathApplications`
+  offers no applications for such a path.
+- **`workspaceChanges`' turn recorder still runs on replayed turns.** It subscribes to `session/event`
+  itself and has no public seam; its `realpath` of the remote cwd fails once per turn and is logged.
+  Nothing is written wrongly, so this is accepted noise rather than a defect.
+- **On the client, the add-workspace entry now goes through DSH's directory-flow slots.** The sidebar
+  header, the empty-state picker and every `workspace.picker` occurrence render whatever occupies
+  `sidebar.workspaces.directoryFlow`, `conversation.hero.workspace.directoryFlow` and
+  `workspace.picker.directoryFlow`, so occupying them covers every entry point in every language. The
+  previous interception matched the button's translated label, which only ever knew two of DSH's eight
+  locales. The click listener survives for one case the slot cannot cover — a composition where another
+  plugin already holds the rank, so the trigger on screen was drawn by something else — and it matches
+  `aria-keyshortcuts` first, then the `project-add` icon, then the translated label; the label layer
+  logs a warning, because reaching it means one of the two structural signals moved.
 
 ## 4. Downward: prompts, model, cancel
 

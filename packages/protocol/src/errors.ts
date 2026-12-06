@@ -22,6 +22,15 @@ export const PROTOCOL_ERROR_CODES = [
   'workspace/not-found',
   'session/not-found',
   'session/not-live',
+  /**
+   * The host refused a generation continuation on a Session it will not continue.
+   *
+   * DSH answers `session/agent-busy` when there is no failed turn to continue, or
+   * when the inbox already holds input the continuation would skip past. Its own
+   * code and message travel because the caller's next move depends on which one
+   * it is: wait for the turn to end, or read the queued message.
+   */
+  'session/agent-busy',
   'session/model-unavailable',
   /**
    * The remote refused a title.
@@ -55,6 +64,35 @@ export const PROTOCOL_ERROR_CODES = [
    * the two would silently turn the actionable case into a dead end.
    */
   'session/migration-required',
+  /**
+   * The host composes no subagent backend under the requested name.
+   *
+   * Which backends exist (`spawn`, `fork`, …) is a property of that profile's
+   * composition, not of this plugin, so the name a caller asked for can be
+   * perfectly valid and still absent there. Its own code because the caller's
+   * next move differs from every other failure: retrying cannot help, and the
+   * answer to "why can't I hand off from this Session" is "that host never
+   * mounted the backend", not "this request was wrong".
+   */
+  'subagent/unknown-provider',
+  /**
+   * The host cannot start a subagent at all — no `subagents` service, or a
+   * release whose runtime has no start method.
+   *
+   * Separate from `subagent/unknown-provider`: this one means upgrading or
+   * re-provisioning the host fixes it, while the other names a backend that must
+   * be composed.
+   */
+  'subagent/unsupported',
+  /**
+   * The host's own subagent runtime refused the start.
+   *
+   * Depth and concurrency limits, a duplicate child id, a replaced provider and a
+   * child that needs its parent live all arrive as DSH's own rejection; the
+   * host's sentence travels with the code, because only it can say which limit
+   * was hit.
+   */
+  'subagent/refused',
   /**
    * The remote rejected a working-directory change: the path is empty or
    * otherwise malformed.
@@ -119,19 +157,24 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'workspace-file/not-found':
     case 'workspace-file/not-regular-file':
     case 'workspace-file/not-text':
+    case 'subagent/unknown-provider':
     case 'working-directory/not-found':
     case 'attachment/not-found':
     case 'directory/unreadable':
       return 404
     case 'session/not-live':
+    case 'session/agent-busy':
     case 'session/fork-unavailable':
     case 'session/migration-required':
+    case 'subagent/refused':
     case 'changes/unavailable':
     case 'terminal/unavailable':
       return 409
     case 'agent/not-ready':
     case 'git/unavailable':
       return 503
+    case 'subagent/unsupported':
+      return 501
     case 'terminal/error':
     case 'internal':
       return 500
@@ -143,6 +186,9 @@ export function isRetryableCode(code: ProtocolErrorCode): boolean {
   // A model the remote does not advertise stays unavailable until the caller
   // picks another one, so replaying the same selection cannot recover.
   return code === 'agent/not-ready' || code === 'internal'
+    // A continuation refused for a busy inbox becomes available once that turn
+    // ends, which is exactly what "retry" means for it.
+    || code === 'session/agent-busy'
 }
 
 /** Fields accepted by {@link RemoteProtocolError}. */

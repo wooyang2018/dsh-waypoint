@@ -42,6 +42,7 @@ import type {
   RenameWorkspaceResult,
   SessionSnapshot,
   SessionStreamFrame,
+  StartSubagentResult,
   WebUrlResult,
 } from './types.ts'
 import type {
@@ -304,6 +305,19 @@ export function isRenameSessionResult(value: unknown): value is RenameSessionRes
  */
 export function isForkSessionResult(value: unknown): value is ForkSessionResult {
   return isRecord(value) && isString(value.sessionId) && value.sessionId !== ''
+}
+
+/**
+ * Guard for `subagent.start`.
+ *
+ * The child id is a remote Session id, so it is required and non-empty for the
+ * same reason a fork's is: it is the address the local side mirrors and the
+ * client opens. The name is display text and stays optional in the guard even
+ * though this release always sends one — an older host that names no child must
+ * not make a working start look malformed.
+ */
+export function isStartSubagentResult(value: unknown): value is StartSubagentResult {
+  return isRecord(value) && isString(value.childId) && value.childId !== ''
 }
 
 /**

@@ -14,7 +14,9 @@ import {
   sessionGoalsPath,
   sessionModelPath,
   sessionPromptPath,
+  sessionPath,
   sessionRenamePath,
+  sessionSubagentStartPath,
   sessionTeamPath,
   sessionUnarchivePath,
   sessionWorkingDirectoryPath,
@@ -46,6 +48,12 @@ describe('agent HTTP file and terminal surface', () => {
   const unarchiveCalls: Array<{ sessionId: string }> = []
   const renameCalls: Array<{ sessionId: string; title: string }> = []
   const forkCalls: Array<{ sessionId: string; atSeq?: number; allowMigration?: boolean }> = []
+  /** One subagent start as the route forwarded it to the service. */
+  const subagentStarts: Array<Record<string, unknown>> = []
+  /** One prompt or continuation as the route delivered it. */
+  const prompts: Array<{ sessionId: string; request: Record<string, unknown> }> = []
+  /** One approval policy as the route delivered it. */
+  const approvalPolicies: Array<{ sessionId: string; policy: string }> = []
   /** A fork refusal the fake service answers instead of a child. */
   let forkFailure: RemoteProtocolError | undefined
   const questionAnswers: Array<{ id: string; outcome: unknown }> = []
@@ -87,6 +95,20 @@ describe('agent HTTP file and terminal surface', () => {
       })
       if (forkFailure !== undefined) throw forkFailure
       return { sessionId: `${sessionId}-fork` }
+    },
+    async startSubagent(sessionId: string, request: Record<string, unknown>) {
+      subagentStarts.push({ sessionId, ...request })
+      return { childId: `${sessionId}-child`, name: 'agent-1' }
+    },
+    /** One prompt or continuation as the route delivered it. */
+    async promptSession(sessionId: string, request: Record<string, unknown>) {
+      prompts.push({ sessionId, request })
+      return { accepted: true }
+    },
+    /** One approval policy as the route delivered it. */
+    async setApprovalPolicy(sessionId: string, policy: string) {
+      approvalPolicies.push({ sessionId, policy })
+      return { accepted: true }
     },
     attachQuestionStream: () => () => {},
     questionRequests: () => replayRequests,
@@ -168,6 +190,75 @@ describe('agent HTTP file and terminal surface', () => {
     const created = await client.forkSession('s1', { atSeq: 3 })
     assert.equal(created.sessionId, 's1-fork')
     assert.deepEqual(forkCalls, [{ sessionId: 's1', atSeq: 3 }])
+  })
+
+  it('starts a subagent through the agent route and returns its child id', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    const started = await client.startSubagent('s1', {
+      provider: 'fork',
+      label: 'Handoff document',
+      prompt: [{ type: 'text', text: 'write the handoff document' }],
+      delivery: 'caller',
+    })
+    assert.deepEqual(started, { childId: 's1-child', name: 'agent-1' })
+    assert.deepEqual(subagentStarts, [{
+      sessionId: 's1',
+      provider: 'fork',
+      label: 'Handoff document',
+      prompt: [{ type: 'text', text: 'write the handoff document' }],
+      delivery: 'caller',
+    }])
+  })
+
+  it('sends a continuation as a continuation, with no text attached', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    await client.promptSession('s1', { continuation: true })
+    assert.deepEqual(prompts.at(-1), { sessionId: 's1', request: { continuation: true } })
+  })
+
+  it('forwards an approval policy through the agent route', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    await client.setApprovalPolicy('s1', { policy: 'never' })
+    assert.deepEqual(approvalPolicies, [{ sessionId: 's1', policy: 'never' }])
+  })
+
+  it('refuses an approval policy outside the union before it reaches the host', async () => {
+    const before = approvalPolicies.length
+    const response = await fetch(`${baseUrl}${sessionPath('s1')}/approval`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ policy: 'sometimes' }),
+    })
+    assert.equal(response.status, 400)
+    assert.equal((await response.json() as { error?: { code?: string } }).error?.code, 'request/invalid')
+    assert.equal(approvalPolicies.length, before, 'nothing reached the host')
+  })
+
+  it('refuses a subagent prompt carrying bytes this route cannot stage', async () => {
+    const before = subagentStarts.length
+    const response = await fetch(`${baseUrl}${sessionSubagentStartPath('s1')}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        provider: 'fork',
+        label: 'Handoff',
+        prompt: [{ type: 'file', data: 'AAAA' }],
+        delivery: 'caller',
+      }),
+    })
+    // A subagent start has no upload admission step, so a file part would be
+    // dropped silently — framing this as a malformed body keeps it loud.
+    assert.equal(response.status, 400)
+    assert.equal((await response.json() as { error?: { code?: string } }).error?.code, 'request/invalid')
+    assert.equal(subagentStarts.length, before, 'nothing reached the host')
   })
 
   it('refuses a fork boundary that is not an event seq', async () => {

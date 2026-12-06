@@ -390,18 +390,22 @@ const HANDLERS: EndpointHandlers = {
       remoteSessionId: target.remoteSessionId,
     }
   },
-  'host/session/model': ({ mirrors, payload }) => {
+  'host/session/model': async ({ mirrors, payload }) => {
     const body = requireRecord(payload)
     const localSessionId = requireStringField(body, 'localSessionId')
     const provider = requireStringField(body, 'provider')
     const model = requireStringField(body, 'model')
     const reasoningEffort = optionalStringField(body, 'reasoningEffort')
     if (mirrors === undefined) throw new LocalError('internal', 'remote mirror service is unavailable')
-    mirrors.setSelection(localSessionId, {
+    // The same operation the Host's `sessionController.selectModel` reaches: one
+    // method decides whether the choice is recorded for a draft or forwarded to a
+    // materialized Session, so the two entry points cannot drift.
+    const installed = await mirrors.installSelection(localSessionId, {
       provider,
       model,
       ...reasoningEffort === undefined ? {} : { reasoningEffort },
     })
+    if (!installed) throw new LocalError('request/invalid', `${localSessionId} is not a mirrored Session`)
     return { accepted: true as const }
   },
   'host/files/search': async ({ ctx, mirrors, payload, signal }) => {

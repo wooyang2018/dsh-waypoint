@@ -28,7 +28,10 @@ import {
   renameForwardedSession,
   setForwardedSandboxMode,
   setForwardedWorkingDirectory,
+  setForwardedApprovalPolicy,
+  startForwardedSubagent,
 } from '../src/service.ts'
+import { asPromptRequest, asSubagentStartRequest } from '../src/http-bodies.ts'
 import {
   openState,
   parseState,
@@ -627,5 +630,272 @@ describe('forwarded working-directory change', () => {
       assert.equal(error.code, 'request/invalid')
       return true
     })
+  })
+})
+
+/**
+ * A Host whose subagent runtime starts a child, or refuses the way DSH does.
+ *
+ * The doubles throw DSH's own structural RemoteError shape (marker plus `code`),
+ * because that is what the real runtime throws and what the translation reads.
+ */
+function subagentHost(options: {
+  readonly withoutService?: boolean
+  /** Name the registry reports as absent; the runtime is otherwise present. */
+  readonly missingProvider?: string
+  /** Drop `getProvider`, as a release that predates the registry lookup would. */
+  readonly withoutRegistry?: boolean
+  readonly refuse?: 'DUPLICATE_CHILD' | 'UNAUTHORIZED' | 'UNSUPPORTED_CAPABILITY' | 'PROVIDER_CHANGED'
+    | 'NO_PROVIDER' | 'WORKING_DIRECTORY_NOT_FOUND' | 'WORKING_DIRECTORY_INVALID'
+    | 'unknown'
+  readonly parent?: unknown
+} = {}) {
+  /** One activation as the runtime received it. */
+  const starts: Array<Record<string, unknown>> = []
+  const parent = options.parent ?? { id: 'agent-remote', session: { id: 'session-remote' } }
+  const refuseWith = (code: string, message: string): Error => Object.assign(new Error(message), {
+    name: 'RemoteError',
+    isDSHRemoteError: true,
+    code,
+  })
+  const runtime = {
+    ...options.withoutRegistry === true ? {} : {
+      getProvider: (name: string) => (name === options.missingProvider ? undefined : { name }),
+    },
+    async startActivation(spec: Record<string, unknown>) {
+      starts.push(spec)
+      if (options.refuse === 'unknown') throw new Error('model backend is closed')
+      if (options.refuse !== undefined) {
+        throw refuseWith(options.refuse, `runtime refused: ${options.refuse}`)
+      }
+      return { childId: 'session-child', name: 'agent-1' }
+    },
+  }
+  const services = new Map<string, unknown>([
+    ['sessionController', { resolveAgent: async () => ({ agent: parent }) }],
+  ])
+  if (options.withoutService !== true) services.set('subagents', runtime)
+  const ctx = { get: (name: string) => services.get(name) } as unknown as Context
+  return { ctx, starts, parent }
+}
+
+const SUBAGENT_REQUEST = {
+  provider: 'fork',
+  label: 'Handoff document',
+  prompt: [{ type: 'text' as const, text: 'write the handoff document' }],
+  delivery: 'caller' as const,
+}
+
+describe('forwarded subagent start', () => {
+  it('starts the child under the resolved live parent and reports its id and name', async () => {
+    const host = subagentHost()
+    const started = await startForwardedSubagent(host.ctx, 'session-remote', {
+      ...SUBAGENT_REQUEST,
+      cwd: '/srv/project',
+      maxDepth: 2,
+    })
+    assert.equal(started.childId, 'session-child')
+    assert.equal(started.name, 'agent-1')
+    assert.equal(host.starts.length, 1)
+    const spec = host.starts[0] as Record<string, unknown>
+    // The live parent is this host's own instance: DSH rejects a start whose
+    // parent is not the registry's live Agent, so forwarding an id would fail.
+    assert.deepEqual(spec.parent, host.parent)
+    assert.equal(spec.provider, 'fork')
+    assert.equal(spec.label, 'Handoff document')
+    assert.equal(spec.delivery, 'caller')
+    assert.equal(spec.cwd, '/srv/project')
+    assert.equal(spec.maxDepth, 2)
+    assert.ok(spec.signal instanceof AbortSignal)
+    assert.deepEqual(spec.prompt, [{ type: 'text', text: 'write the handoff document' }])
+  })
+
+  it('omits the options the caller did not set instead of forwarding undefined', async () => {
+    const host = subagentHost()
+    await startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST)
+    const spec = host.starts[0] as Record<string, unknown>
+    for (const key of ['cwd', 'name', 'agentPreset', 'maxDepth', 'outputSchema']) {
+      assert.equal(key in spec, false, key)
+    }
+  })
+
+  it('names a backend this host never composed', async () => {
+    const host = subagentHost({ missingProvider: 'fork' })
+    await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/unknown-provider')
+      assert.equal(error.httpStatus, 404)
+      assert.deepEqual(error.details, { sessionId: 'session-remote', provider: 'fork' })
+      return true
+    })
+    assert.deepEqual(host.starts, [])
+  })
+
+  it('turns the runtime\u2019s own NO_PROVIDER into the same code when the registry cannot answer', async () => {
+    const host = subagentHost({ withoutRegistry: true, refuse: 'NO_PROVIDER' })
+    await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/unknown-provider')
+      return true
+    })
+  })
+
+  it('refuses a host that composes no subagent runtime', async () => {
+    const host = subagentHost({ withoutService: true })
+    await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/unsupported')
+      assert.equal(error.httpStatus, 501)
+      return true
+    })
+  })
+
+  it('keeps the limits DSH refused as subagent/refused, with its own reason', async () => {
+    for (const reason of ['DUPLICATE_CHILD', 'UNAUTHORIZED', 'UNSUPPORTED_CAPABILITY', 'PROVIDER_CHANGED'] as const) {
+      const host = subagentHost({ refuse: reason })
+      await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError)
+        assert.equal(error.code, 'subagent/refused')
+        assert.equal(error.httpStatus, 409)
+        assert.deepEqual(error.details, { sessionId: 'session-remote', provider: 'fork', reason })
+        return true
+      })
+    }
+  })
+
+  it('reports a child directory this host does not have in the working-directory vocabulary', async () => {
+    const missing = subagentHost({ refuse: 'WORKING_DIRECTORY_NOT_FOUND' })
+    await assert.rejects(startForwardedSubagent(missing.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'working-directory/not-found')
+      return true
+    })
+    const invalid = subagentHost({ refuse: 'WORKING_DIRECTORY_INVALID' })
+    await assert.rejects(startForwardedSubagent(invalid.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'working-directory/invalid')
+      return true
+    })
+  })
+
+  it('reports a genuine fault as internal with its own message', async () => {
+    const host = subagentHost({ refuse: 'unknown' })
+    await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'internal')
+      assert.equal(error.message, 'model backend is closed')
+      return true
+    })
+  })
+})
+
+describe('subagent start body', () => {
+  it('accepts the text prompt a caller sends and drops absent options', () => {
+    assert.deepEqual(asSubagentStartRequest({
+      provider: 'fork',
+      label: ' Handoff ',
+      prompt: [{ type: 'text', text: 'write it' }],
+      delivery: 'caller',
+    }), {
+      provider: 'fork',
+      label: ' Handoff ',
+      prompt: [{ type: 'text', text: 'write it' }],
+      delivery: 'caller',
+    })
+  })
+
+  it('refuses an attachment, which this route cannot stage', () => {
+    assert.throws(() => asSubagentStartRequest({
+      provider: 'fork',
+      label: 'Handoff',
+      prompt: [{ type: 'image', data: 'AAAA', mediaType: 'image/png' }],
+      delivery: 'caller',
+    }), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'request/invalid')
+      assert.match(error.message, /text parts only/u)
+      return true
+    })
+  })
+
+  it('refuses a prompt with no visible text', () => {
+    assert.throws(() => asSubagentStartRequest({
+      provider: 'fork',
+      label: 'Handoff',
+      prompt: [{ type: 'text', text: '   ' }],
+      delivery: 'caller',
+    }), /visible text/u)
+  })
+
+  it('refuses a name, directory or depth DSH would reject anyway', () => {
+    const base = {
+      provider: 'fork',
+      label: 'Handoff',
+      prompt: [{ type: 'text', text: 'write it' }],
+      delivery: 'caller',
+    }
+    assert.throws(() => asSubagentStartRequest({ ...base, name: 'lead' }), /other than "lead"/u)
+    assert.throws(() => asSubagentStartRequest({ ...base, name: 'Agent-1' }), /lower-case/u)
+    assert.throws(() => asSubagentStartRequest({ ...base, cwd: 'relative/dir' }), /absolute path/u)
+    assert.throws(() => asSubagentStartRequest({ ...base, maxDepth: -1 }), /non-negative/u)
+    assert.throws(() => asSubagentStartRequest({ ...base, provider: 'not a name' }), /registered backend name/u)
+    assert.throws(() => asSubagentStartRequest({ ...base, delivery: 'parentish' }), /parent or caller/u)
+  })
+})
+
+/**
+ * A Host whose approval service records the policy it was asked for.
+ *
+ * The double answers through `resolveAgent` so a cold Session reaches the same
+ * resolution every other session-scoped write uses.
+ */
+function approvalHost(options: { readonly withoutService?: boolean } = {}) {
+  const policies: Array<{ agentId: string; policy: string }> = []
+  const services = new Map<string, unknown>([
+    ['sessionController', { resolveAgent: async () => ({ agent: { id: 'agent-remote' } }) }],
+  ])
+  if (options.withoutService !== true) {
+    services.set('userApproval', {
+      setPolicy(agent: { id?: unknown }, policy: string) {
+        policies.push({ agentId: String(agent.id), policy })
+      },
+    })
+  }
+  return { ctx: { get: (name: string) => services.get(name) } as unknown as Context, policies }
+}
+
+describe('forwarded approval policy', () => {
+  it('records the policy on the Agent the Session resolves to', async () => {
+    const host = approvalHost()
+    await setForwardedApprovalPolicy(host.ctx, 'session-remote', 'never')
+    assert.deepEqual(host.policies, [{ agentId: 'agent-remote', policy: 'never' }])
+  })
+
+  it('refuses a host that composes no approval service', async () => {
+    const host = approvalHost({ withoutService: true })
+    await assert.rejects(setForwardedApprovalPolicy(host.ctx, 'session-remote', 'ask'), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'request/invalid')
+      assert.match(error.message, /no approval service/u)
+      return true
+    })
+    assert.deepEqual(host.policies, [])
+  })
+})
+
+describe('prompt body continuations', () => {
+  it('accepts an empty continuation and rejects one that carries text or parts', () => {
+    assert.deepEqual(asPromptRequest({ continuation: true }), { continuation: true })
+    assert.deepEqual(asPromptRequest({ continuation: true, mode: 'queue' }), { continuation: true, mode: 'queue' })
+    assert.throws(() => asPromptRequest({ continuation: true, text: 'hi' }), /carries no text/u)
+    assert.throws(
+      () => asPromptRequest({ continuation: true, content: [{ type: 'text', text: 'hi' }] }),
+      /carries no content/u,
+    )
+  })
+
+  it('still requires text or an attachment for an ordinary prompt', () => {
+    assert.throws(() => asPromptRequest({ text: '   ' }), /non-empty string/u)
+    assert.deepEqual(asPromptRequest({ text: 'hello' }), { text: 'hello' })
   })
 })

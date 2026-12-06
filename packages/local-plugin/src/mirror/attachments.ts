@@ -61,14 +61,14 @@ const ATTACHMENT_CONTENT: Readonly<Record<AttachmentBearingEvent, (data: unknown
 }
 
 /** One event payload as a plain record, or undefined when it is not one. */
-function eventRecord(data: unknown): Record<string, unknown> | undefined {
+export function eventRecord(data: unknown): Record<string, unknown> | undefined {
   return typeof data === 'object' && data !== null && !Array.isArray(data)
     ? data as Record<string, unknown>
     : undefined
 }
 
 /** `data.message.content` of an event that wraps its blocks in a message. */
-function eventMessageContent(data: unknown): unknown {
+export function eventMessageContent(data: unknown): unknown {
   const message = eventRecord(eventRecord(data)?.message)
   return message?.content
 }

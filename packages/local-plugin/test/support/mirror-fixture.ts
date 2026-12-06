@@ -218,6 +218,23 @@ export function provideSessionController(ctx: Context) {
 }
 
 /**
+ * What the fake host advertises unless a case narrows it.
+ *
+ * Exported so a case can subtract exactly one capability — the "older agent"
+ * shape — instead of restating the list and drifting from this one.
+ */
+export const DEFAULT_CAPABILITIES: readonly string[] = [
+  'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
+  'session.prompt', 'session.cancel', 'session.archive', 'session.rename', 'file.read',
+  'llm.catalog', 'session.file-attachment', 'attachment.read',
+  // The question bridge is optional, so the mirror only starts its stream
+  // behind this check; a fixture that answered `false` would silently skip the
+  // code those tests exist to guard.
+  'question.follow', 'question.answer',
+  'session.catalog', 'session.command', 'session.fork', 'subagent.start',
+]
+
+/**
  * Build one mirror service over an isolated state directory.
  *
  * @param clock - time source for cooldowns and TTLs; defaults to the system
@@ -262,16 +279,7 @@ export function harness(clock?: MirrorClock) {
    * negotiation guards by accident; `setCapabilities` narrows it to exercise an
    * older agent.
    */
-  let capabilities: string[] = [
-    'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
-    'session.prompt', 'session.cancel', 'session.archive', 'session.rename', 'file.read',
-    'llm.catalog', 'session.file-attachment', 'attachment.read',
-    // The question bridge is optional, so the mirror only starts its stream
-    // behind this check; a fixture that answered `false` would silently skip the
-    // code those tests exist to guard.
-    'question.follow', 'question.answer',
-    'session.catalog', 'session.command', 'session.fork',
-  ]
+  let capabilities: string[] = [...DEFAULT_CAPABILITIES]
   /** Durable objects the fake remote can serve for reverse synchronization. */
   const remoteAttachments = new Map<string, Buffer>()
   /** Bytes served without the store's reference check, for a store that skips it. */
@@ -305,8 +313,22 @@ export function harness(clock?: MirrorClock) {
   const archivedSessionIds: string[] = []
   /** Remote Sessions whose active turn was cancelled. */
   const cancelled: string[] = []
+  /** Generation continuations forwarded to the fake host. */
+  const continuations: Array<{ hostId: string; sessionId: string }> = []
+  /** Approval policies forwarded to the fake host. */
+  const approvalPolicies: Array<{ hostId: string; sessionId: string; policy: string }> = []
+  /** Titles this side pinned on the local title service, in order. */
+  const pinnedTitles: Array<{ sessionId: string; title: string }> = []
   /** Forks forwarded to the fake host, in order, with the boundary this side chose. */
   const forks: Array<{ hostId: string; sessionId: string; atSeq?: number }> = []
+  /** Subagent starts forwarded to the fake host, with the request this side sent. */
+  const subagentStarts: Array<{ hostId: string; sessionId: string; request: Record<string, unknown> }> = []
+  /** When set, a forwarded subagent start fails with this error instead of a child. */
+  let failSubagentStart: Error | undefined
+  /** When set, cancelling a remote Session fails, as DSH refuses an idle one. */
+  let cancelFailure: Error | undefined
+  /** Answer a start with a child the fake catalog never lists, as a lost listing would. */
+  let startSubagentUnlisted = false
   const remoteArchived: string[] = []
   const warnings: string[] = []
   /**
@@ -397,6 +419,13 @@ export function harness(clock?: MirrorClock) {
     },
   }
   ctx.provide('sessions', store as never)
+  // The local title service is provided so the mirror's pinning path is exercised:
+  // DSH's own service stands down on a user-sourced title, and this double records
+  // the pin instead of folding a log.
+  ctx.provide('sessionTitle', {
+    get: () => undefined,
+    rename: (session: { id: string }, title: string) => { pinnedTitles.push({ sessionId: String(session.id), title }) },
+  } as never)
   ctx.provide('workspaceRegistry', registry as never)
   ctx.provide('agents', agents as never)
   /**
@@ -613,8 +642,19 @@ export function harness(clock?: MirrorClock) {
       },
     }),
     /** Cancel the active turn; the fixture records it so tests can assert it. */
-    async cancelSession(_host: string, sessionId: string) { cancelled.push(sessionId) },
+    async cancelSession(_host: string, sessionId: string) {
+      if (cancelFailure !== undefined) throw cancelFailure
+      cancelled.push(sessionId)
+    },
     async selectModel(_host: string, _session: string, selection: unknown) { selections.push(selection) },
+    /** One generation continuation forwarded to the fake host. */
+    async promptContinuation(hostId: string, sessionId: string) {
+      continuations.push({ hostId, sessionId })
+    },
+    /** One approval policy forwarded to the fake host. */
+    async setApprovalPolicy(hostId: string, sessionId: string, policy: string) {
+      approvalPolicies.push({ hostId, sessionId, policy })
+    },
     async createSession(_host: string, request: { workspaceId?: string; cwd?: string; agentPreset?: string }) {
       remoteCreates.push(request)
       blankRemoteSeq += 1
@@ -645,6 +685,34 @@ export function harness(clock?: MirrorClock) {
         ...options.atSeq === undefined ? {} : { atSeq: options.atSeq },
       })
       return { sessionId: FORKED_SESSION_ID }
+    },
+    /**
+     * Start one child under the fake remote Session.
+     *
+     * The request is recorded as this side forwarded it, then answered with a
+     * child the fake catalog lists and a descriptor snapshot carries — so the
+     * caller's own mirroring step runs exactly as it does against a real host.
+     *
+     * Named after the hosts-service method the mirror calls, not the client's:
+     * this literal stands in for `RemoteHostsService`.
+     */
+    async startRemoteSubagent(hostId: string, sessionId: string, request: Record<string, unknown>) {
+      subagentStarts.push({ hostId, sessionId, request })
+      if (failSubagentStart !== undefined) throw failSubagentStart
+      if (startSubagentUnlisted) return { childId: 'session-subagent-unlisted', name: 'agent-1' }
+      const childId = `session-subagent-${subagentStarts.length}`
+      remote = [...remote, {
+        sessionId: childId,
+        workspaceId: null,
+        cwd: '/srv/project',
+        createdAt: '2026-10-25T10:03:00.000Z',
+        live: true,
+        eventCount: 2,
+        origin: 'subagent' as const,
+        parentSession: sessionId,
+      }]
+      snapshots.set(childId, descriptorSnapshot())
+      return { childId, name: 'agent-1' }
     },
     /**
      * Forward one rename to the fake remote Session.
@@ -731,6 +799,13 @@ export function harness(clock?: MirrorClock) {
     cancelled,
     remoteArchived,
     forks,
+    continuations,
+    approvalPolicies,
+    pinnedTitles,
+    subagentStarts,
+    setFailSubagentStart(value: Error | undefined) { failSubagentStart = value },
+    setCancelFailure(value: Error | undefined) { cancelFailure = value },
+    setStartSubagentUnlisted(value: boolean) { startSubagentUnlisted = value },
     renames,
     order,
     warnings,

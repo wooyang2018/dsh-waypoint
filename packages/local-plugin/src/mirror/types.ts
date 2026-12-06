@@ -260,6 +260,15 @@ export interface MirrorRuntime {
    */
   rejectedSelections: Set<string>
   /**
+   * True while this mirror is installing a selection it will forward itself.
+   *
+   * A selection is recorded locally first — the log entry is what a prompt sent a
+   * moment later reads — and the service's `#onLocalSessionEvent` forwards every
+   * such append. When the installer is about to forward the same selection itself,
+   * that flag keeps the listener from sending it twice.
+   */
+  handlingSelection: boolean
+  /**
    * Remote seqs this mirror deliberately did not project.
    *
    * Two things land here: an event whose local append threw (a poison event

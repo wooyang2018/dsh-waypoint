@@ -50,13 +50,23 @@ import type {
   PromptContentPart,
   PromptDeliveryMode,
   PromptFilePart,
+  StartSubagentRequest,
 } from '@dsh-waypoint/protocol'
 import { resolveDshHome, type ResolvedConfig } from '../config.ts'
-import { LocalError } from '../errors.ts'
+import { LocalError, asLocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
+import { belowAnchor } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
-import { forwardFilePart, forwardImagePart, prefetchAttachments, seedAttachments, type AttachmentStore } from './attachments.ts'
+import {
+  eventMessageContent,
+  eventRecord,
+  forwardFilePart,
+  forwardImagePart,
+  prefetchAttachments,
+  seedAttachments,
+  type AttachmentStore,
+} from './attachments.ts'
 import { WorkspaceAttribution } from './attribution.ts'
 import { singleFlight } from './inflight.ts'
 import { QuestionBridge } from './question-bridge.ts'
@@ -1064,6 +1074,152 @@ export const SYSTEM_CLOCK: MirrorClock = {
   stamp: () => new Date().toISOString(),
 }
 
+/**
+ * The part of DSH's activation spec a forwarded start carries.
+ *
+ * Structural, because this package carries no dependency on `dsh-subagent`: the
+ * live parent Agent and the cancellation signal stay on the calling side, and
+ * everything here is what survives JSON.
+ */
+export interface ForwardedSubagentSpec {
+  readonly provider: string
+  readonly label: string
+  readonly prompt: readonly ForwardedSubagentPromptPart[]
+  readonly delivery: 'parent' | 'caller'
+  readonly name?: string
+  readonly cwd?: string
+  readonly agentPreset?: string
+  readonly maxDepth?: number
+  readonly outputSchema?: unknown
+}
+
+/** One block of a forwarded subagent prompt, as DSH hands it over. */
+export interface ForwardedSubagentPromptPart {
+  readonly type: string
+  readonly text?: string
+  /**
+   * Whatever else a content block carries (an attachment's bytes and media type,
+   * for instance). Only text is forwardable, so the rest is read but never sent.
+   */
+  readonly [key: string]: unknown
+}
+
+/** One child this side started on a host, as the interposer needs it. */
+export interface ForwardedSubagentStart {
+  /** Host that owns the child. */
+  readonly hostId: string
+  /** The child's Session id on that host, which `dispose` cancels. */
+  readonly remoteSessionId: string
+  /** The child's mirrored Session id here, which the caller opens. */
+  readonly localSessionId: string
+  /** Model-facing name the host assigned. */
+  readonly name: string
+}
+
+/** Why one forwarded child's run ended, in DSH's own vocabulary. */
+export type ForwardedSubagentStopReason = 'completed' | 'aborted' | 'error' | 'max-tokens' | 'refusal'
+
+/** What DSH's activation result carries, as far as this side can reproduce it. */
+export interface ForwardedSubagentResult {
+  /** The child's final assistant content; empty when it said nothing. */
+  readonly output: readonly unknown[]
+  readonly stopReason: ForwardedSubagentStopReason
+}
+
+/**
+ * The text half of one activation prompt, or a refusal.
+ *
+ * A mirrored child runs on the host, and a host prompt carries attachments
+ * through an upload admission step this route does not have. Refusing here is
+ * better than letting DSH drop the bytes: the caller still knows what it sent,
+ * and the message says which kind of prompt is unsupported.
+ */
+function subagentPromptParts(
+  prompt: readonly ForwardedSubagentPromptPart[],
+): readonly StartSubagentRequest['prompt'][number][] {
+  const parts: StartSubagentRequest['prompt'][number][] = []
+  for (const part of prompt) {
+    if (part.type !== 'text' || typeof part.text !== 'string') {
+      throw new LocalError(
+        'mirror/unsupported',
+        'subagent start: a mirrored Session can forward a text prompt only; attachments have no admission path on the host',
+        { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
+      )
+    }
+    parts.push({ type: 'text', text: part.text })
+  }
+  return parts
+}
+
+/**
+ * Translate a host's start refusal into something a caller can act on.
+ *
+ * A backend the host never composed is the failure users will actually meet, and
+ * its own sentence ("compares no subagent backend named …") is the whole answer,
+ * so it replaces the generic agent-error wrapper. An incapable host is the
+ * reinstall case every other forwarded route already reports. Everything else —
+ * a refused start, a directory this host does not have — keeps the host's code
+ * and message, which the panel already knows how to show.
+ */
+function translatedSubagentStartFailure(
+  error: unknown,
+  hostId: string,
+  localSessionId: string,
+  provider: string,
+): unknown {
+  const code = (error as { details?: { remoteCode?: unknown } }).details?.remoteCode
+  if (code === 'subagent/unknown-provider') {
+    return new LocalError(
+      'mirror/unsupported',
+      `subagent start: ${hostId} composes no subagent backend named "${provider}", so no child was started; `
+        + 'that host\'s profile mounts a different set of backends',
+      { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId, provider } },
+    )
+  }
+  if (code === 'subagent/unsupported') return outdatedAgent('subagent start', hostId, localSessionId)
+  return asLocalError(error)
+}
+
+/**
+ * Fold one mirrored child's log into the result DSH's activation reports.
+ *
+ * The last `turn/end` says whether the child finished and why; the last
+ * `assistant/message` is what it said. Nothing is synthesized: a child that
+ * produced no text reports an empty output rather than an apology it never wrote.
+ *
+ * @param events - the child's mirrored events, in order.
+ * @returns the result, or undefined while no turn has ended yet.
+ */
+function forwardedResultFrom(events: readonly SessionEvent[]): ForwardedSubagentResult | undefined {
+  let end: SessionEvent | undefined
+  let said: unknown
+  for (const event of events) {
+    if (event.type === 'turn/end') end = event
+    else if (event.type === 'assistant/message') said = eventMessageContent(event.data)
+  }
+  if (end === undefined) return undefined
+  return {
+    output: Array.isArray(said) ? said : [],
+    stopReason: forwardedStopReason((end.data as { readonly reason?: unknown }).reason),
+  }
+}
+
+/**
+ * Translate a remote `turn/end` reason into DSH's stop vocabulary.
+ *
+ * An unknown kind is `error` rather than `completed`: reporting success for a
+ * reason this side cannot read would tell a caller its child finished when the
+ * host said something else entirely.
+ */
+function forwardedStopReason(reason: unknown): ForwardedSubagentStopReason {
+  const kind = eventRecord(reason)?.kind
+  if (kind === 'completed') return 'completed'
+  if (kind === 'aborted' || kind === 'cancelled') return 'aborted'
+  if (kind === 'max-tokens') return 'max-tokens'
+  if (kind === 'refusal') return 'refusal'
+  return 'error'
+}
+
 /** Mirror remote sessions into local Sessions and custom Agents. */
 export class RemoteMirrorService {
   get #sessions(): Context['sessions'] {
@@ -1183,6 +1339,19 @@ export class RemoteMirrorService {
   #pendingWorkspaceDeletion: string | undefined
   #selectionOff: (() => void) | undefined
   #disposed = false
+
+  /**
+   * Activation results still waiting for their child's turn to end.
+   *
+   * Kept beside the mirror's other per-Session bookkeeping because the child is a
+   * local Session like any other: its `turn/end` is the only settlement signal
+   * available on this side, and a dispose has to be able to settle a promise that
+   * will never receive one.
+   */
+  readonly #forwardedResults = new Map<string, {
+    settle: (result: ForwardedSubagentResult) => void
+    off: () => void
+  }>()
 
   constructor(ctx: Context, hosts: RemoteHostsService, config: ResolvedConfig, clock: MirrorClock = SYSTEM_CLOCK) {
     this.#ctx = ctx
@@ -2601,10 +2770,38 @@ export class RemoteMirrorService {
   /** Route one prompt from the local Agent façade to the remote session. */
   prompt(runtime: MirrorRuntime, message: unknown, mode: PromptDeliveryMode): void {
     if (this.#detached(runtime)) return
-    if (promptParts(message).length === 0) return
+    if (promptParts(message).length === 0) {
+      // DSH's own "continue the turn that just ended": an empty-content prompt is
+      // a continuation, not a prompt with nothing in it. Dropping it here is what
+      // made a retry on a mirrored Session do nothing at all.
+      void this.#sendContinuation(runtime).catch(error => {
+        this.#reportPromptError(runtime, error)
+      })
+      return
+    }
     void this.#sendPrompt(runtime, message, mode).catch(error => {
       this.#reportPromptError(runtime, error)
     })
+  }
+
+  /**
+   * Ask the host to continue the turn that ended without a usable answer.
+   *
+   * Nothing is committed locally before the host answers: a continuation adds no
+   * user bubble (nothing was typed), and the host's own turn events arrive through
+   * the replay like any other step. A refusal — `session/agent-busy` when a turn is
+   * running or input is already queued — travels to the notice surface, because a
+   * retry that cannot happen has to say why.
+   */
+  async #sendContinuation(runtime: MirrorRuntime): Promise<void> {
+    if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
+    if (runtime.record.remoteArchived === true) {
+      throw new LocalError('mirror/unsupported', 'the remote Session is archived on its host', {
+        retryable: false,
+        ui: { key: 'error.remoteSessionArchived' },
+      })
+    }
+    await this.#hosts.promptContinuation(runtime.record.hostId, runtime.record.remoteSessionId)
   }
 
   /**
@@ -3590,12 +3787,13 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Install a model selection chosen from the remote catalog.
+   * Record a model selection on the mirror's own log.
    *
-   * Writes the mirror's own `model/selection` event so the existing bridge
-   * forwards it to the remote host, exactly as a pick in the native selector
-   * would. The recorded rejection is cleared first: an explicit choice asserts
-   * the model should work, so it must not be silently skipped.
+   * The record-only half of {@link installSelection}: it writes the mirror's
+   * `model/selection` event, which the existing bridge forwards when nobody else
+   * already has, and which a prompt sent in the same tick reads. A user pick
+   * belongs in `installSelection` instead — this method does not decide whether
+   * the remote needs to be told.
    */
   setSelection(localSessionId: string, selection: MirrorModelSelection): void {
     const runtime = this.#runtimes.get(localSessionId)
@@ -4147,6 +4345,267 @@ export class RemoteMirrorService {
       localChild,
     )
     return { sessionId: localChild }
+  }
+
+  /**
+   * Start one subagent under a mirrored Session on the host that owns it.
+   *
+   * A subagent is bound to the live parent Agent and runs in the parent's
+   * execution world, so a child started here would inherit this machine's empty
+   * anchor, none of the parent's tools, and an id no host knows. The host starts
+   * it instead, and this side mirrors the child under the mirrored parent — the
+   * same placement a remote subagent gets when the remote agent creates one while
+   * running a tool.
+   *
+   * Nothing is written locally before the host answers, and the local mirror is
+   * built from the host's own answer, so a refusal leaves both logs unchanged.
+   *
+   * @param localSessionId - the mirrored Session that becomes the child's parent.
+   * @param spec - DSH's activation spec, minus the live Agent and the signal.
+   * @returns the child's identity on both sides, or undefined when this Session is
+   *   not a mirror (the caller then delegates to DSH's own local start).
+   * @throws LocalError for a draft parent, an agent that predates the route, a
+   *   backend the host never composed, or a child that could not be mirrored.
+   */
+  async forwardSubagentStart(
+    localSessionId: string,
+    spec: ForwardedSubagentSpec,
+  ): Promise<ForwardedSubagentStart | undefined> {
+    const target = this.mirrorFor(localSessionId)
+    // Not a mirror: an ordinary local Session starts its child locally, exactly as
+    // it always did, and DSH's own parent binding is already correct there.
+    if (target === undefined) return undefined
+    if (target.remoteSessionId === '') {
+      // A draft's log is this machine's, but a child started under it would still
+      // inherit the anchor as its directory — a subagent that looks started and
+      // cannot reach the project. Refusing says what to do instead.
+      throw new LocalError(
+        'mirror/unsupported',
+        'subagent start: this Session has no remote Session yet; send its first message before starting a subagent',
+        { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId } },
+      )
+    }
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'subagent.start')) {
+      throw outdatedAgent('subagent start', hostId, localSessionId)
+    }
+    const directory = spec.cwd === undefined
+      ? undefined
+      : this.#remoteSubagentDirectory(localSessionId, hostId, spec.cwd)
+    const request: StartSubagentRequest = {
+      provider: spec.provider,
+      label: spec.label,
+      prompt: subagentPromptParts(spec.prompt),
+      delivery: spec.delivery,
+      ...spec.name === undefined ? {} : { name: spec.name },
+      ...directory === undefined ? {} : { cwd: directory },
+      ...spec.agentPreset === undefined ? {} : { agentPreset: spec.agentPreset },
+      ...spec.maxDepth === undefined ? {} : { maxDepth: spec.maxDepth },
+      ...spec.outputSchema === undefined ? {} : { outputSchema: spec.outputSchema as Record<string, unknown> },
+    }
+    let child: { readonly childId: string; readonly name: string }
+    try {
+      child = await this.#hosts.startRemoteSubagent(hostId, target.remoteSessionId, request)
+    } catch (error) {
+      throw translatedSubagentStartFailure(error, hostId, localSessionId, spec.provider)
+    }
+    const localChild = await this.ensureRemoteSession(hostId, child.childId)
+    if (localChild === undefined) {
+      // The child is real and running on the host; only this side's mirror is
+      // missing. The caller is told its start failed, so nothing will ever read
+      // that child — stop it rather than leaving an invisible one behind.
+      void this.#hosts.cancelSession(hostId, child.childId).catch((error: unknown) => {
+        this.#ctx.logger.warn(
+          'dsh-waypoint: could not cancel the orphaned remote subagent %s on %s: %s',
+          child.childId,
+          hostId,
+          String(error),
+        )
+      })
+      throw new LocalError(
+        'mirror/unsupported',
+        `subagent start: the host started ${child.childId} under ${target.remoteSessionId}, but its child could not be `
+          + `mirrored here (host ${hostId}); it is still available in the remote DSH web UI`,
+        {
+          retryable: false,
+          ui: { key: 'error.mirrorUnsupported' },
+          details: { localSessionId, hostId, remoteSessionId: child.childId },
+        },
+      )
+    }
+    this.#ctx.logger.info(
+      'dsh-waypoint: started remote subagent %s for %s, mirrored locally as %s',
+      child.childId,
+      target.remoteSessionId,
+      localChild,
+    )
+    return { hostId, remoteSessionId: child.childId, localSessionId: localChild, name: child.name }
+  }
+
+  /**
+   * Install one model selection on the Session that owns it.
+   *
+   * The one operation behind both entry points — the Host's own
+   * `sessionController.selectModel` (interposed by `remote/namespaces.ts`) and the
+   * plugin's `host/session/model` route the model directory commits through. Its
+   * state split is the part that cannot be shared with either caller:
+   *
+   * - a **draft** has no remote Session yet, so the choice is recorded on the blank
+   *   Session the first prompt materializes (the remote then runs that model);
+   * - a **materialized** mirror records the selection locally *and* forwards it, so a
+   *   prompt sent in the same tick already carries it while the remote's own log
+   *   gains the choice — the local append is what keeps those two from disagreeing
+   *   during the round trip, and `handlingSelection` keeps the local-event listener
+   *   from forwarding the same choice a second time.
+   *
+   * @param localSessionId - the mirrored Session whose model changes.
+   * @param selection - exact provider, model and optional reasoning effort.
+   * @returns false when this Session is not a mirror (the caller then delegates).
+   */
+  async installSelection(localSessionId: string, selection: MirrorModelSelection): Promise<boolean> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined) return false
+    if (target.remoteSessionId === '') {
+      this.setSelection(localSessionId, selection)
+      return true
+    }
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    const runtime = this.#runtimes.get(localSessionId)
+    if (runtime === undefined) {
+      // A materialized mirror with no mounted runtime cannot update a live façade;
+      // the fresh record is what the next prompt reads, and the remote receives it
+      // with that prompt.
+      this.setSelection(localSessionId, selection)
+      return true
+    }
+    runtime.handlingSelection = true
+    try {
+      this.setSelection(localSessionId, selection)
+    } finally {
+      runtime.handlingSelection = false
+    }
+    await this.#hosts.selectModel(hostId, target.remoteSessionId, {
+      provider: selection.provider,
+      model: selection.model,
+      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+    })
+    return true
+  }
+
+  /**
+   * Record one approval policy on the host that runs a mirrored Session.
+   *
+   * The stock method appends `approval/policy` here and then injects the notice
+   * that explains the change — an injection the façade implements as a no-op. The
+   * result is a policy this machine shows, a host that never adopted it, and a user
+   * who was told nothing. Forwarding keeps the record where the agent loop reads
+   * it, and the replayed event carries both the policy and its notice back.
+   *
+   * @param localSessionId - Session whose policy changes.
+   * @param policy - `ask` or `never`.
+   * @returns false when this Session is not a mirror (the caller then delegates).
+   */
+  async forwardApprovalPolicy(
+    localSessionId: string,
+    policy: 'ask' | 'never',
+  ): Promise<boolean> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined || target.remoteSessionId === '') return false
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'session.approval')) {
+      throw outdatedAgent('approval policy', hostId, localSessionId)
+    }
+    await this.#hosts.setApprovalPolicy(hostId, target.remoteSessionId, policy)
+    return true
+  }
+
+  /**
+   * Translate the directory a caller asked a child to start in.
+   *
+   * DSH resolves a relative request against the parent, so an absent `cwd` needs
+   * no translation. What arrives here is either a path in the anchor's namespace
+   * (a caller that read the Session's header) or one already in the remote world
+   * (a child of a `/cd`ed parent); only the first has to be rewritten, and a path
+   * outside this host's mirrored workspaces cannot name a directory there.
+   */
+  #remoteSubagentDirectory(localSessionId: string, hostId: string, cwd: string): string {
+    // A remote absolute path is already in the namespace the host resolves in.
+    if (cwd.startsWith('/')) return cwd
+    const workspace = this.remoteFileContext(cwd)
+    if (workspace === undefined || workspace.hostId !== hostId) {
+      throw new LocalError(
+        'mirror/unsupported',
+        `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,
+        { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId } },
+      )
+    }
+    return belowAnchor(workspace.anchor, workspace.remoteRoot, cwd)
+  }
+
+  /**
+   * Wait for one forwarded child's turn to end and report what it produced.
+   *
+   * The settlement signal is the child's mirrored log: `turn/end` is appended
+   * there whether the mirror streamed it or polled for it, so this needs no
+   * second route to the host. A child whose turn already ended before anyone
+   * asked answers immediately — a fast child otherwise leaves the caller waiting
+   * for an event it has already missed.
+   *
+   * @param start - the child this side started.
+   * @returns the child's final answer and stop reason.
+   */
+  awaitForwardedSubagent(start: ForwardedSubagentStart): Promise<ForwardedSubagentResult> {
+    const localId = start.localSessionId
+    const local = this.#sessions.get(localId as SessionId)
+    if (local === undefined) {
+      // The mirror was dropped between the start and this call; there is nothing
+      // left that could ever record a turn end, so the caller is told, not hung.
+      return Promise.resolve({ output: [], stopReason: 'error' })
+    }
+    const settled = forwardedResultFrom(local.snapshotEvents())
+    if (settled !== undefined) return Promise.resolve(settled)
+    return new Promise<ForwardedSubagentResult>(resolve => {
+      const settle = (result: ForwardedSubagentResult): void => {
+        const entry = this.#forwardedResults.get(localId)
+        if (entry === undefined) return
+        this.#forwardedResults.delete(localId)
+        entry.off()
+        resolve(result)
+      }
+      const off = this.#ctx.on('session/event' as never, ((session: { readonly id: string }, event: SessionEvent) => {
+        if (String(session.id) !== localId) return
+        if (event.type !== 'turn/end') return
+        settle(forwardedResultFrom(local.snapshotEvents()) ?? { output: [], stopReason: 'aborted' })
+      }) as never)
+      this.#forwardedResults.set(localId, { settle, off })
+    })
+  }
+
+  /**
+   * Stop one child this side started, and settle its activation result.
+   *
+   * Two steps that must not be separated: the host owns the child's process, and
+   * the promise a caller awaits is settled here. A cancel the host refuses — and
+   * it refuses one for a child that already finished, because there is no active
+   * turn left — is not a teardown failure: the child is stopped either way, and
+   * `dispose` has no recovery step to offer. An unhandled rejection here would
+   * become a plugin error card over a workflow that already succeeded.
+   *
+   * @param start - the child this side started.
+   */
+  async stopForwardedSubagent(start: ForwardedSubagentStart): Promise<void> {
+    try {
+      await this.#hosts.cancelSession(start.hostId, start.remoteSessionId)
+    } catch (error) {
+      this.#ctx.logger.debug(
+        'dsh-waypoint: could not cancel the remote subagent %s on %s: %s',
+        start.remoteSessionId,
+        start.hostId,
+        String(error),
+      )
+    } finally {
+      this.#forwardedResults.get(start.localSessionId)?.settle({ output: [], stopReason: 'aborted' })
+    }
   }
 
   /**
@@ -5317,6 +5776,7 @@ export class RemoteMirrorService {
       pendingUsers: [],
       waiters: [],
       rejectedSelections: new Set(),
+      handlingSelection: false,
       skippedRemoteSeqs: new Set(),
       changesTurns: new Map(seededChanges),
       closedTurns: new Set(),
@@ -5378,6 +5838,7 @@ export class RemoteMirrorService {
     // flush to send it.
     if (migrateFrom !== undefined) migrateMirrorInbox(migrateFrom, agent.inbox)
     this.#runtimes.set(record.localSessionId, runtime)
+    this.#pinSeededTitle(runtime)
     this.#registrations.set(record.localSessionId, async () => { detach(); await agent.scope.dispose() })
     this.#approvals.flush(record)
     this.#questions.flush(record)
@@ -6065,9 +6526,21 @@ export class RemoteMirrorService {
 
   #onLocalSessionEvent(session: Session, event: SessionEvent): void {
     const candidate = event as unknown as { type?: string; data?: unknown }
-    if (candidate.type !== 'model/selection' && candidate.type !== 'sandbox/mode') return
     const runtime = [...this.#runtimes.values()].find(item => item.session.id === session.id)
-    if (runtime === undefined || runtime.stopped || runtime.applyingRemote) return
+    if (runtime === undefined || runtime.stopped) return
+    if (candidate.type === 'session/title') {
+      // A mirrored Session is a real local Session, so the local title service
+      // treats it as one: it appends a fallback title on the first replayed user
+      // message and, with a provider registered (the desktop composes one), starts
+      // a generation whose route came from the *remote* request header. Pinning the
+      // title is that service's own way to stand down — both paths short-circuit on
+      // a user-sourced title — and it is what keeps this machine from writing a
+      // title or spending a model call for a conversation the host owns.
+      this.#pinMirroredTitle(runtime, candidate.data)
+      return
+    }
+    if (candidate.type !== 'model/selection' && candidate.type !== 'sandbox/mode') return
+    if (runtime.applyingRemote) return
     if (candidate.type === 'sandbox/mode') {
       const mode = (candidate.data as { mode?: unknown }).mode
       if (mode !== 'read-only' && mode !== 'workspace-write' && mode !== 'danger-full-access') return
@@ -6081,10 +6554,62 @@ export class RemoteMirrorService {
     if (selection === undefined) return
     delete runtime.agent.options.reasoningEffort
     Object.assign(runtime.agent.options, selection)
+    // The installer already forwarded this exact choice (it records locally first);
+    // forwarding again would send the same selection twice for one pick.
+    if (runtime.handlingSelection) return
     void this.#hosts.selectModel(runtime.record.hostId, runtime.record.remoteSessionId, selection).catch(error => {
       runtime.lastError = error instanceof Error ? error.message : String(error)
       this.#ctx.logger.warn('dsh-waypoint: remote model selection failed: %s', runtime.lastError)
     })
+  }
+
+  /**
+   * Pin one title on a mirrored Session so the local title service stands down.
+   *
+   * `rename` is the service's own pin: it appends a user-sourced `session/title`
+   * and supersedes any automatic work already scheduled. Our own pinned append
+   * comes back through the same listener, so a user-sourced event is ignored here.
+   *
+   * @param runtime - the mirror whose title is being pinned.
+   * @param data - the `session/title` payload that was just appended.
+   */
+  #pinMirroredTitle(runtime: MirrorRuntime, data: unknown): void {
+    const record = data as { title?: unknown; source?: { kind?: unknown } }
+    if (record.source?.kind === 'user') return
+    if (typeof record.title !== 'string' || record.title === '') return
+    const service = this.#ctx.get('sessionTitle') as
+      | { rename?: (session: Session, title: string) => unknown }
+      | undefined
+    if (service === undefined || typeof service.rename !== 'function') return
+    try {
+      service.rename(runtime.session, record.title)
+    } catch (error) {
+      // A rejected pin (a title that normalizes to empty, a disposed service) is a
+      // missed optimisation, not a reason to fail the mount or the replay.
+      this.#ctx.logger.debug(
+        'dsh-waypoint: could not pin the mirrored title of %s: %s',
+        runtime.record.remoteSessionId,
+        String(error),
+      )
+    }
+  }
+
+  /**
+   * Pin the title a freshly mounted mirror was seeded with.
+   *
+   * A seed does not emit events, so the listener that pins replayed titles never
+   * runs for the window this mount was built from. Without this, the first user
+   * message the user reads would still drive the local title service.
+   *
+   * @param runtime - the mirror that was just mounted.
+   */
+  #pinSeededTitle(runtime: MirrorRuntime): void {
+    const service = this.#ctx.get('sessionTitle') as
+      | { get?: (session: Session) => { title?: unknown; source?: { kind?: unknown } } | undefined }
+      | undefined
+    const current = service?.get?.(runtime.session)
+    if (current === undefined) return
+    this.#pinMirroredTitle(runtime, { title: current.title, source: current.source })
   }
 
   #localSandboxMode(session: Session): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {

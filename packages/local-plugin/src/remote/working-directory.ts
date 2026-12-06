@@ -299,9 +299,20 @@ export function installRemoteWorkingDirectory(
     const workspace = workspaceOf(agent.session)
     if (workspace === undefined) return await original.set(agent, path, signal)
     const mirror = mirrors.mirrorFor(agent.session.id)
-    if (mirror === undefined || mirror.remoteSessionId === '') {
+    if (mirror === undefined) {
+      // No mirror record means this is *not* a mirrored Session, even though its
+      // header names a path below an anchor: a local subagent a mirrored parent
+      // once started has exactly that shape, and so does a local Session opened in
+      // an anchor directory. This process owns that log, so the stock service is
+      // the right writer — and its validation still reaches the owning host,
+      // because `ctx.fs` routes a remote path there. Refusing instead is what
+      // turned a subagent's own directory setup into "this draft has no remote
+      // Session", which named a state the Session was never in.
+      return await original.set(agent, path, signal)
+    }
+    if (mirror.remoteSessionId === '') {
       throw new RemoteWorkingDirectoryError(
-        `working-directory: the mirrored Session has no remote Session yet; change its directory after the first message`,
+        `working-directory: this mirrored Session has no remote Session yet; send its first message before changing its directory`,
         'WORKING_DIRECTORY_REMOTE',
       )
     }

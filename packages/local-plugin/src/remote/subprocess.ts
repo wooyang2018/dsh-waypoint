@@ -45,6 +45,7 @@ import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort } from '../mirror/ports.ts'
 import { LocalError } from '../errors.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
+import { belowAnchor, toPosix } from '../mirror/anchor-path.ts'
 import { replaceMethods } from './install.ts'
 
 /** Environment entries forwarded to the remote Git process. */
@@ -356,38 +357,6 @@ function collectedOf(
 function limitTail(bytes: Buffer, cap: number): Buffer {
   if (cap <= 0 || bytes.length <= cap) return bytes
   return bytes.subarray(bytes.length - cap)
-}
-
-/**
- * A path as the agent's POSIX world spells it.
- *
- * A remote path never contains a backslash, but the local anchor can: on Windows
- * `realpathSync` returns `C:\Users\…`, and the mapping below compares it against
- * the caller's spelling character by character.
- * @param path - a path in either namespace.
- * @returns the same path with `/` as its only separator.
- */
-function toPosix(path: string): string {
-  return path.split('\\').join('/')
-}
-
-/**
- * Map a directory named below a local anchor to the same place in the remote world.
- *
- * Everything below the anchor is the same relative path in both namespaces, so only
- * the prefix is replaced. A `cwd` the anchor does not contain is handed over
- * unchanged rather than joined onto the root, which would invent a location.
- * @param anchor - the workspace's local anchor.
- * @param remoteRoot - the directory the anchor stands in for.
- * @param cwd - the caller's directory, in the anchor's namespace.
- * @returns an absolute POSIX path in the remote execution world.
- */
-function belowAnchor(anchor: string, remoteRoot: string, cwd: string): string {
-  const normalized = toPosix(cwd)
-  const base = toPosix(anchor)
-  if (normalized === base) return remoteRoot
-  if (!normalized.startsWith(`${base}/`)) return normalized
-  return remotePath.join(remoteRoot, normalized.slice(base.length + 1))
 }
 
 /** Forward only the environment entries the remote Git bridge accepts. */
