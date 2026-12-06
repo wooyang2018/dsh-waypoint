@@ -69,6 +69,7 @@ import {
 } from './attachments.ts'
 import { WorkspaceAttribution } from './attribution.ts'
 import { singleFlight } from './inflight.ts'
+import { MAX_CONCURRENT_POLLS, PollGate } from './poll-gate.ts'
 import { QuestionBridge } from './question-bridge.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { localSeq } from './util.ts'
@@ -1375,6 +1376,17 @@ export class RemoteMirrorService {
   #windowsWrite: Promise<void> | undefined
   /** A window write was asked for while one was already in flight. */
   #windowsDirty = false
+  /**
+   * The ceiling on polls in flight, shared by every mirror in this process.
+   *
+   * Every mounted Session owns a timer, and each tick used to open its own
+   * `snapshot` request, so a host with N mirrors saw N reads at the same instant
+   * on one SSH tunnel: the tunnel saturates, single polls time out, the backoff
+   * ladder spreads them out, and the mirror reads as stuck rather than busy.
+   * {@link PollGate} queues them instead (see `mirror/poll-gate.ts` for why the
+   * limit belongs here rather than in the SSH layer).
+   */
+  #polls = new PollGate(MAX_CONCURRENT_POLLS)
   #timer: NodeJS.Timeout | undefined
   #workspaceOff: Array<() => void> = []
   #internalWorkspaceDeletes = new Set<string>()
@@ -1539,6 +1551,10 @@ export class RemoteMirrorService {
   /** Stop mirrors and timers. */
   async dispose(): Promise<void> {
     this.#disposed = true
+    // Before anything is cleared: a poll still waiting for a lane must settle
+    // unrun rather than start against tables that are about to be emptied, and
+    // its timer callback is `void`, so an invented rejection would be unhandled.
+    this.#polls.dispose()
     if (this.#timer !== undefined) clearInterval(this.#timer)
     for (const off of this.#workspaceOff.splice(0)) off()
     this.#selectionOff?.()
@@ -6066,7 +6082,21 @@ export class RemoteMirrorService {
     // for a whole poll interval after the work is done.
     if (runtime.timer !== undefined) clearTimeout(runtime.timer)
     runtime.timer = setTimeout(
-      () => { void this.#poll(runtime) },
+      // Through the gate, which is why this is the only place a scheduled poll
+      // starts: a tick that cannot get a lane waits instead of adding another
+      // `snapshot` to the tunnel. `#poll` catches everything it can fail with,
+      // and the trailing `catch` is the second belt — the promise now comes from
+      // the gate, and an unhandled rejection on it would end the process during
+      // a teardown race that is already shutting the mirror down.
+      () => {
+        void this.#polls.run(() => this.#poll(runtime)).catch((error: unknown) => {
+          this.#ctx.logger.warn(
+            'dsh-waypoint: mirror poll %s threw: %s',
+            runtime.record.remoteSessionId,
+            String(error),
+          )
+        })
+      },
       pollDelayMs(runtime.pollFailures, this.#config.mirrorPollMs),
     )
   }
