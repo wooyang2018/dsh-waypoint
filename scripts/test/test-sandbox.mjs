@@ -7,7 +7,13 @@
  *
  * Usage:
  *   node scripts/test/test-sandbox.mjs
+ *
+ * With overrides, in a POSIX shell, then the two Windows shells — `cmd.exe` has
+ * no inline `NAME=value` prefix, and pasting one into it fails with
+ * "'PORT' is not recognized as an internal or external command":
  *   PORT=9123 TEST_DSH_HOME=/tmp/foo node scripts/test/test-sandbox.mjs
+ *   set PORT=9123 && set TEST_DSH_HOME=C:\tmp\foo && node scripts/test/test-sandbox.mjs
+ *   $env:PORT=9123; $env:TEST_DSH_HOME='C:\tmp\foo'; node scripts/test/test-sandbox.mjs
  *
  * This replaces `test-sandbox.sh`. The shell version did four things that do not
  * translate to Windows and were each a separate failure there: `mktemp -d`,
