@@ -2702,7 +2702,12 @@ export class RemoteMirrorService {
       // The native guard: only a next-turn item, and only while the Agent is
       // running. A mirror's `status` follows the remote turn, so the same guard
       // means the same thing here.
-      if (located.target !== 'next-turn' || !runtime.running) {
+      //
+      // A detached mirror is refused here rather than inside `prompt`, and before
+      // the item is removed: that method cannot deliver anything (it has no
+      // runtime to send through any more), and the deletion that preceded it
+      // would already have destroyed the only copy of the user's message.
+      if (located.target !== 'next-turn' || !runtime.running || this.#detached(runtime)) {
         throw queueMutationError('session/steer-unavailable', 'current turn no longer accepts steering', {
           itemId: request.itemId,
         })
@@ -2770,7 +2775,15 @@ export class RemoteMirrorService {
 
   /** Route one prompt from the local Agent façade to the remote session. */
   prompt(runtime: MirrorRuntime, message: unknown, mode: PromptDeliveryMode): void {
-    if (this.#detached(runtime)) return
+    if (this.#detached(runtime)) {
+      // A steered message has already been taken off the caller's queue, so a
+      // silent return destroys the only copy of it — the failure this fixes. A
+      // queued send is deliberately inert instead: a stale Agent the Host still
+      // holds after its workspace was removed must not reach the remote, and must
+      // not fail inside a Session the user can no longer open either.
+      if (mode === 'steer') throw new Error('remote mirror is no longer active')
+      return
+    }
     if (promptParts(message).length === 0) {
       // DSH's own "continue the turn that just ended": an empty-content prompt is
       // a continuation, not a prompt with nothing in it. Dropping it here is what
