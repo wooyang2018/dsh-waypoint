@@ -6273,19 +6273,14 @@ export class RemoteMirrorService {
     for (const seq of [...runtime.remoteToLocalSeq.keys()]) {
       if (seq >= nextSeq) runtime.remoteToLocalSeq.delete(seq)
     }
-    // `changesTurns` is keyed by LOCAL seq while `nextSeq` is a REMOTE seq, so the
-    // two cannot be compared directly. Translating through `remoteToLocalSeq` (which
-    // runs above and is keyed by remote seq) drops exactly the announcements whose
-    // source event is at or beyond the gap.
-    const localAtOrBeyond = new Set(
-      [...runtime.remoteToLocalSeq.entries()]
-        .filter(([remoteSeq]) => remoteSeq >= nextSeq)
-        .map(([, localSeq]) => localSeq),
-    )
-    for (const localSeq of [...runtime.changesTurns.keys()]) {
-      if (!localAtOrBeyond.has(localSeq)) continue
-      runtime.changesTurns.delete(localSeq)
-    }
+    // `changesTurns` is deliberately left alone here. It is keyed by LOCAL seq
+    // while `nextSeq` is a REMOTE seq, so the two cannot be compared at all, and
+    // translating through `remoteToLocalSeq` cannot name an entry to drop either:
+    // the entries filtered above are remote events past the gap, and a remote
+    // event past the gap was never appended, so no announcement was ever keyed
+    // for it. An announcement that did land still has its node in the local log,
+    // and a local seq is never reused — so the changed-files card for a turn the
+    // transcript already shows survives a realignment.
     for (const seq of [...runtime.skippedRemoteSeqs]) {
       if (seq >= nextSeq) runtime.skippedRemoteSeqs.delete(seq)
     }

@@ -389,6 +389,75 @@ describe('the projection diagnostic accounts for consumed events', () => {
   })
 
 /**
+ * A realignment must not forget a card the transcript already shows.
+ *
+ * `#adoptSnapshotSequence` drops mapping entries at or beyond a remote gap,
+ * because a node past the gap is not provably on the local surface. The
+ * changed-files card keeps its own lead instead — the local seq the announcing
+ * event landed on — in `changesTurns`, and that map is keyed by LOCAL seqs while
+ * a gap is a REMOTE position. The invariant pinned here: adopting the snapshot's
+ * position discards nothing from it. A remote seq past the gap was never
+ * appended, so no entry can name one, and a local seq is never reused, so an
+ * announcement that did land stays resolvable for as long as its node is in the
+ * log — which is exactly as long as a client can still ask for its card.
+ *
+ * The announcement arrives by the seed path here, which writes the same
+ * `changesTurns` key through `#buildSeedWindow` that `#appendEvent` writes for a
+ * live event (`mirror-robustness`'s seeded-announcement cases cover that path
+ * itself). What is new is the gap afterwards.
+ */
+describe('a realignment keeps the change cards that already landed', () => {
+  /** An announcement, as the remote records it. */
+  const changes = (turn: number, seq: number): RawEvent => ({
+    seq,
+    type: 'workspace/changes',
+    data: { turn, files: [], total: 0, added: 0, deleted: 0 },
+  })
+
+  it('still resolves an announcement projected before the jump', async () => {
+    const history = [start(1, 0), say(1, 'hello', 1), changes(1, 2), end(1, 3)]
+    const test = harness()
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, snapshotOf(history, true, 4))
+    await test.service.start()
+    try {
+      const record = Object.values((await test.state()).sessions)
+        .find(candidate => candidate.remoteSessionId === parent.sessionId)
+      assert.ok(record !== undefined, 'the remote session was mirrored')
+      const local = test.sessions.get(record.localSessionId)
+      assert.ok(local !== undefined, 'the local mirror session exists')
+      const announcement = local.snapshotEvents().find(event => event.type === 'workspace/changes')
+      assert.ok(announcement !== undefined, 'the log carries the announcement')
+      assert.equal(
+        test.service.changesEvent(record.localSessionId, announcement.seq)?.turn,
+        1,
+        'the card resolves before the jump',
+      )
+
+      // The remote jumps from seq 4 straight to seq 9: seqs 4..8 never existed
+      // for this mirror, so the replay has to adopt the snapshot's position.
+      const baseline = local.snapshotEvents().length
+      test.setSnapshot(parent.sessionId, snapshotOf([
+        ...history,
+        say(2, 'after the hole', 9),
+      ], true, 10))
+      await test.poll(parent.sessionId)
+
+      assert.match(test.warnings.join('\n'), /jumped|realigned/iu, 'the gap was adopted')
+      assert.ok(
+        appended(local, baseline).includes('user/message'),
+        'the event after the hole was projected, so the realignment really ran',
+      )
+      const resolved = test.service.changesEvent(record.localSessionId, announcement.seq)
+      assert.ok(resolved !== undefined, 'the landed card survives the realignment')
+      assert.equal(resolved.turn, 1, 'and still names the same turn')
+    } finally {
+      await test.service.dispose()
+    }
+  })
+})
+
+/**
  * A routing miss must be readable after the fact.
  *
  * The desktop app keeps no console, so `logger.warn` alone leaves the operator with
