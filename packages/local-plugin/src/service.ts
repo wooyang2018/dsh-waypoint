@@ -275,6 +275,40 @@ export interface RemoteHostsServiceOptions {
  */
 type ReconcileResult = 'ready' | 'restarted'
 
+/**
+ * Normalize one failure a host call reported into this plugin's taxonomy.
+ *
+ * A `RemoteProtocolError` crosses the tunnel with the host's own code, so the
+ * wrapper keeps it in `details.remoteCode`: that field is the only place the
+ * mirror can still see what the host actually said once the failure has been
+ * restated as a `LocalError` (`isSelectionRejection` reads exactly it), and the
+ * local `code` names this plugin's taxonomy instead of the wire's. Everything
+ * else — a dropped tunnel, a timeout — becomes `agent/unavailable`.
+ *
+ * This is the mapping on its own, without the runtime bookkeeping
+ * {@link RemoteHostsService} attaches to it, so a caller that has to reproduce
+ * the failure a host call would have thrown — the mirror fixture, for one — asks
+ * for the real shape instead of restating it.
+ *
+ * @param error - whatever the call rejected with.
+ * @returns the failure to throw; a `LocalError` is already normalized.
+ */
+export function remoteFailureFor(error: unknown): LocalError {
+  if (error instanceof LocalError) return error
+  if (error instanceof RemoteProtocolError) {
+    return new LocalError('agent/error', `remote agent: ${error.message}`, {
+      details: { remoteCode: error.code, ...error.details },
+      retryable: error.retryable,
+      cause: error,
+      ui: { key: 'error.agentError' },
+    })
+  }
+  return new LocalError('agent/unavailable', 'remote agent request failed', {
+    cause: error,
+    ui: { key: 'error.agentUnavailable' },
+  })
+}
+
 /** One host registry service. */
 export class RemoteHostsService {
   readonly ctx: Context
@@ -2621,17 +2655,7 @@ export class RemoteHostsService {
 
   #remoteFailure(id: string, error: unknown): LocalError {
     if (error instanceof LocalError) return error
-    const failure = error instanceof RemoteProtocolError
-      ? new LocalError('agent/error', `remote agent: ${error.message}`, {
-        details: { remoteCode: error.code, ...error.details },
-        retryable: error.retryable,
-        cause: error,
-        ui: { key: 'error.agentError' },
-      })
-      : new LocalError('agent/unavailable', 'remote agent request failed', {
-        cause: error,
-        ui: { key: 'error.agentUnavailable' },
-      })
+    const failure = remoteFailureFor(error)
     // Ordinary remote calls can fail while the host is being installed or
     // reconnected; that transient failure must not replace the install/retry
     // status on the host card with a red "remote agent request failed".

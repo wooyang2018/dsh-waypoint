@@ -10,24 +10,29 @@ import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
 import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
-import type { RemoteHostsService } from '../../src/service.ts'
+import { remoteFailureFor, type RemoteHostsService } from '../../src/service.ts'
 import { recordArchived, recordUnarchived } from './archive-bookkeeping.ts'
 
 /**
  * Build the failure the mirror actually observes for an unusable selection.
  *
- * `RemoteHostsService.promptSession` normalizes remote failures into a
- * `LocalError` carrying `details.remoteCode`, so the fixture reproduces that
- * final shape rather than the raw protocol error.
+ * `RemoteHostsService.promptSession` normalizes every remote failure through
+ * {@link remoteFailureFor}, so the fixture asks that function for the shape
+ * rather than restating it: the wrapper's code, its `details.remoteCode` and its
+ * retryable flag are what the mirror branches on (`isSelectionRejection`), and a
+ * hand-written copy kept the cases green through a change to any of them.
+ * @param selection - the model the fake host refuses.
+ * @param legacy - report it the way a pre-fix agent did, as a bare `internal`.
  */
 function selectionRejection(selection: { provider: string; model: string }, legacy = false): LocalError {
-  const code = legacy ? 'internal' : 'session/model-unavailable'
-  return new LocalError('agent/error', legacy
-    ? 'remote agent: remote agent request failed'
-    : `remote agent: model ${selection.provider}/${selection.model} is not available on this remote host`, {
-    details: { remoteCode: code },
+  return remoteFailureFor(new RemoteProtocolError({
+    code: legacy ? 'internal' : 'session/model-unavailable',
+    message: legacy
+      ? 'remote agent request failed'
+      : `model ${selection.provider}/${selection.model} is not available on this remote host`,
+    // The legacy agent reported the refusal as a retryable internal fault.
     retryable: legacy,
-  })
+  }))
 }
 
 interface FixtureSelection { provider: string; model: string; reasoningEffort?: string }
