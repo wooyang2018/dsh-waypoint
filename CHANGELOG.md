@@ -45,7 +45,7 @@
   one premise they cannot reach unproven: that an external client plugin registers into DSH's real
   Session menu at all.
 
-- **The two byte ceilings both sides of the wire share are part of the protocol package.**
+- **The four byte ceilings both sides of the wire share are part of the protocol package.**
   `AGENT_PAGE_BYTES` (5 MB, the largest page one `/files/bytes` request returns) and
   `AGENT_STREAM_BYTES` (8 MiB, the largest Git stream the agent collects) were each written more
   than once — in the local adapter, in the agent, and the file window again as `readBytes`'s
@@ -53,9 +53,21 @@
   been answered by a shorter page from the agent, which reads as a truncated file; raising the
   agent's cap alone would have asked for more than the client's handle keeps. Both ends already
   agree on everything in `@dsh-waypoint/protocol`, so each constant now sits beside the wire type
-  that depends on it and both sides import it. The documented export inventory was recounted with
-  them — 218 symbols, 92 of them contract — and `scripts/check/protocol-surface.mjs` recomputes the
-  same numbers.
+  that depends on it and both sides import it. The same seam took in the two caps a prompt and a
+  terminal cost, each of which was also stated twice. `AGENT_PROMPT_BODY_BYTES` (12 MiB) existed
+  only as a literal in the agent's POST limits, while the local plugin's forwarding ceiling was a
+  second, hand-derived literal — 9 MiB reasoned about in payload bytes against an encoded bound in
+  another package, with base64's 4/3 expansion spelled out only in prose. Raising the agent's cap
+  therefore left the local refusal behind, and the failure arrived as a file the prompt path still
+  sent and the command path refused, reported as a wire size nobody could connect to their own file.
+  The terminal buffer had the same shape: 512 KiB in the agent's history trim and again in the local
+  controller's `maxBufferedBytes`, where either side moving alone silently truncated screens the
+  agent still held, or let the local buffer overrun the ceiling the agent enforces.
+  `AGENT_TERMINAL_BUFFER_BYTES` (512 KiB) is now the one number, and the forwarding ceiling is
+  derived rather than restated — `AGENT_PROMPT_BODY_BYTES * 3 / 4`, exactly the payload cap under
+  base64's 4/3 — so raising one moves the other. Tests on both sides pin the values and the
+  arithmetic. The documented export inventory was recounted with them — 233 symbols, 115 of them
+  contract — and `scripts/check/protocol-surface.mjs` recomputes the same numbers.
 
 - **A remote Git timeout and a terminal this plugin closed now say so in the result.** Both used the
   only shape their contract had: a Git command killed at the agent's own deadline came back as
@@ -72,6 +84,63 @@
   it did before.
 
 ### Fixed
+
+- **A failure in the first half of a bridge dispatch ended the Host.** Both bridges hand each stream
+  frame to `handle()` with `void`, because the `for await` loop must not wait on a card a person may
+  take minutes to answer — and `handle()` has no catch of its own. It was safe only by accident: the
+  guard sits at the *end* of `#dispatch`, around the waterfall and the answer. The half before it —
+  the runtime lookup, the record lookup, any service call somebody adds later — had no owner, and
+  nothing awaits the promise that half rejects. Node treats an unhandled rejection as fatal, so one
+  throw there would have exited the whole Host instead of logging a line, and every reconnect, flush
+  or queued decision would have brought it back. All four call sites — two per bridge, the stream's
+  dispatch and the flush that replays what was queued while the user was away — now chain a `.catch`
+  that logs the host and the request id in the existing `dsh-waypoint:` warn style.
+  `test/node/bridge-rejections.test.ts` drives each bridge's real stream with a `runtimeFor` that
+  throws, and asserts both halves of that: no `unhandledRejection` is emitted, and the warning names
+  the host and the request.
+
+- **Clicking a loopback link in a mirrored Session did nothing unless the sidebar could take it.**
+  The click published the port and then opened the forwarded address, and `window.open` is allowed
+  only while the click's transient activation is alive — which the publish's round trip has already
+  spent. The browser then refuses the tab silently: no error the page can see, nothing in a log, and
+  the user reports a link that did not respond. The sidebar carrier was never affected, because the
+  client creates that tab itself, which is why the failure looked like one broken link rather than a
+  broken path. Without a sidebar tab, the click now claims a blank window *before* it asks for the
+  port and steers it with `location.replace` once the answer arrives — a navigation that is not
+  gated on activation — while the sidebar path still opens its own tab directly, because a
+  placeholder it would ignore is a stray blank tab the user has to close. A portless or failed
+  publish closes the claimed window instead of leaving an empty one behind, and a placeholder the
+  browser itself refused falls back to the previous carrier: refused the same way, but the forward
+  still lands on the host's `forwards` row. The claim and `openForwardedPort` read one
+  `sidebarCanOpen` predicate, so the two cannot drift into disagreeing about which carrier a URL
+  takes. One case is still late, and it is the reason the claim is not made earlier: a cold mirror
+  cache has to ask the Host which Session this is, so that first click can miss its activation — the
+  poll warms the cache within a second of mount, while claiming ahead of the lookup would open a
+  blank tab for every local Session too.
+
+- **A realignment's change-card clean-up could never discard anything.** `#adoptSnapshotSequence`
+  drops the `remoteToLocalSeq` entries at or beyond a real gap, then built a set from that same map
+  to find the `changesTurns` entries to delete; the first loop had already removed every entry the
+  second could match, so it iterated an empty table while the comment beside it described a
+  guarantee nothing maintained. No clean-up was needed, which is why deleting it costs nothing:
+  `changesTurns` is keyed by local seq, which a Session never reuses, and the entries just dropped
+  describe remote events past the gap that were never appended — so no announcement was ever keyed
+  for them. An announcement that did land keeps its node, and the changed-files card for a turn the
+  transcript already shows survives a realignment. The prune is gone and the invariant is written
+  where it stood, and a `mirror-robustness` case pins it end to end: after the mirror adopts a
+  jumped snapshot, a card whose turn already landed still resolves to that turn. The five
+  `(session as unknown as { seq }).seq` casts on the same lines became one `localSeq()` helper,
+  because a cast is what let the field's meaning change while `undefined` kept reading as a number.
+
+- **The add-workspace fallback now says in the log that it fired.** A click on the sidebar's "+" has
+  two routes — the directory-flow slot, and a DOM fallback that recognises the button by DSH's own
+  markup — and a fallback click leaves no other trace: it opens the same dialog the slot route
+  would, and nothing reports which one ran. Outside a browser, one `info` line naming the signal
+  that matched is the only evidence a support report can carry, so the first intercept per install
+  now logs it. The fallback inherits that markup, which means an upgrade that changes the
+  `headerActions` ancestor, the `aria-keyshortcuts` attribute, the icon symbol or the translated
+  label silences the line while the "+" simply stops opening this dialog — so the silence is worth
+  reading as the symptom it is.
 
 - **The suite's own artifacts no longer carry the credentials its table masked.** `suite.mjs` passed
   each row's `detail` through `redact` for the table it printed, and wrote the same document to
@@ -428,6 +497,37 @@
   it must not produce.
 
 ### Changed
+
+- **N mirrored Sessions on one host opened N reads down a single tunnel at the same instant.** Every
+  mounted Session owns its own `mirrorPollMs` timer (1.5 s by default) and each tick sent a
+  `snapshot` request straight away, so the cost of following a Session grew with how many the user
+  had merely *opened*: a few dozen mirrors saturated the tunnel, individual polls timed out, the
+  failure ladder backed their timers off, and the mirror read as stuck rather than busy — which is
+  why the obvious diagnosis, the tunnel or the remote agent, was the wrong one. There was no ceiling
+  at all. Polls now queue FIFO in one process-wide `PollGate` behind `MAX_CONCURRENT_POLLS` (4): the
+  limit is per process rather than per host, because the event loop and the remote's own log reads
+  are shared by every tunnel, and four lanes drain a queue of dozens well inside one interval. A
+  failing task releases its lane before the next one starts and its rejection reaches the caller
+  unchanged, so one dead Session cannot stall the queue. `advance()` — the on-demand path `sync()`
+  and the tests use — deliberately stays outside it. `dispose()` settles queued work as `undefined`
+  instead of running it, because these callers are `void` timer callbacks and a rejection invented
+  at teardown would be an unhandled one during a shutdown that was otherwise clean.
+
+- **Every remote event rewrote a multi-megabyte `mirrors.json`.** Each `MirrorRecord` carried its
+  replay table — up to 2,000 `[remoteSeq, localSeq]` pairs — and every remote event reached
+  `#save()`, which serialized the whole catalog and replaced the file through a temp file and a
+  rename: twenty mirrored Sessions meant a ~2 MB document stringified and written once per event, on
+  the same disk that holds the Session logs. The poll path had already been taught not to write when
+  nothing changed; the stream path had not. The tables now live in `mirror-windows.json`, still
+  written whole but through a merged queue — one write in flight, and one trailing write that folds
+  a burst of requests — so an event costs a record write of a few hundred bytes instead: twenty
+  Sessions measure 9.9 KB where the old shape was 2.1 MB. A stale table is safe by construction,
+  which is what makes the merge allowed: `#restoredMapping` verifies every pair against both logs
+  before using it, and one that falls short only narrows the span a fork boundary or a compaction
+  span can be *proved* against — refused with the existing "open the Session and try again" rather
+  than guessed. `lastSeq` still travels with the record, written with the event that advanced it, so
+  how far the mirror has got never depends on the sidecar. The table's cap also drops from 2,000
+  pairs to 512, a bound on what can be proved rather than on what is correct.
 
 - **The published plugin no longer carries a sourcemap for a bundle that is not minified.**
   `build-client.mjs` built with `sourcemap: true` and the plugin's `files` list ships `lib/` whole,
