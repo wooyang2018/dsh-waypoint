@@ -108,6 +108,36 @@ and Node's own type stripping refuses files under `node_modules`
 `tsc` read that import without pulling the dependency's source into the program; delete it, the `paths`
 entry and the `tsx` dependency together once DSH ships a built `./projection`.
 
+### What this machine cannot prove
+
+A Windows development machine runs the suite with thirteen cases skipped — six in `installer` and
+seven in `remote-agent`. That is a coverage gap of the host, not a failure: the `verify` job
+runs the same files on ubuntu ([What CI runs](#what-ci-runs)), so everything below is proven
+there and on any POSIX host, and a green local `pnpm test` says nothing about it.
+
+| Group | Case | Skip reason |
+|---|---|---|
+| `installer` | `continues past a missing nvm installation` | `requires a POSIX shell` |
+| `installer` | `asks npm for the prefix and derives the command path` | `requires a POSIX shell` |
+| `installer` | `strips a CR that npm can leave in its output` | `requires a POSIX shell` |
+| `installer` | `fails instead of installing into an empty prefix` | `requires a POSIX shell` |
+| `installer` | `honours an explicit prefix without asking npm` | `requires a POSIX shell` |
+| `installer` | `expands a tilde prefix against the remote HOME` | `requires a POSIX shell` |
+| `remote-agent` | `reports a denied directory as unreadable, not missing` | `needs POSIX mode bits` |
+| `remote-agent` | `classifies a non-regular file as other` | `needs a POSIX socket path` |
+| `remote-agent` | `allocates a PTY, sends input, and streams output` | `requires a POSIX pty` |
+| `remote-agent` | `waits for the child when a terminal is closed` | `requires a POSIX pty` |
+| `remote-agent` | `serves terminal create, attach, input, list, and close` | `requires a POSIX pty` |
+| `remote-agent` | `does not follow a symlink out of the workspace` | `this host cannot create symlinks without elevation` |
+| `remote-agent` | `runs a login shell through the native binding` | `requires a POSIX pty` |
+
+The installer rows run the bootstrap's shell text through a real `sh`; the remote-agent rows need a
+POSIX pty, the mode bits a Windows filesystem does not enforce, a unix socket path, or the right to
+create a symlink.
+
+`pnpm test` prints each of these as a `﹣` line with the reason after a `#`, so thirteen such lines
+are the expected shape of a run here — the count is the check, not their absence.
+
 ### What CI runs
 
 One job, `verify`, against the current target in the workflow's `DSH_TARGET`:
