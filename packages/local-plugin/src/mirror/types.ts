@@ -236,7 +236,6 @@ export interface MirrorRuntime {
   durableAssistantSteps: Set<string>
   latestTurn: number
   awaitingTurn: number | null
-  awaitingStarted: boolean
   applyingRemote: boolean
   running: boolean
   stopped: boolean

@@ -2837,12 +2837,7 @@ export class RemoteMirrorService {
     if (promptParts(message).length === 0) throw new Error('prompt has no content')
     const pending: PendingUser = { message, text: promptText(message), signature: '', shape: '', localSeq: -1 }
     runtime.pendingUsers.push(pending)
-    if (!runtime.running) {
-      runtime.awaitingTurn = runtime.latestTurn + 1
-      runtime.awaitingStarted = false
-    } else {
-      runtime.awaitingStarted = true
-    }
+    if (!runtime.running) runtime.awaitingTurn = runtime.latestTurn + 1
     this.#setRunning(runtime, true)
     if (runtime.stopped || runtime.timer === undefined) {
       runtime.stopped = false
@@ -3244,7 +3239,6 @@ export class RemoteMirrorService {
     if (this.#detached(runtime)) return
     void this.#hosts.cancelSession(runtime.record.hostId, runtime.record.remoteSessionId).then(() => {
       runtime.awaitingTurn = null
-      runtime.awaitingStarted = false
       // Drop the optimistic entries the cancel just invalidated. They are the
       // prompts the remote may or may not have accepted; keeping them would let
       // one of them pair with the next message another client sends.
@@ -5766,7 +5760,6 @@ export class RemoteMirrorService {
       durableAssistantSteps: new Set(),
       latestTurn,
       awaitingTurn: null,
-      awaitingStarted: false,
       applyingRemote: false,
       running: false,
       stopped: false,
@@ -6395,7 +6388,6 @@ export class RemoteMirrorService {
     runtime.latestTurn = Math.max(runtime.latestTurn, turn)
     if (runtime.awaitingTurn === null || turn >= runtime.awaitingTurn) {
       runtime.awaitingTurn = null
-      runtime.awaitingStarted = false
       this.#setRunning(runtime, false)
       const reason = typeof event.data === 'object' && event.data !== null
         ? (event.data as { reason?: { kind?: unknown } }).reason?.kind
@@ -6670,7 +6662,6 @@ export class RemoteMirrorService {
       )) {
         if (runtime.stopped || this.#disposed || signal.aborted) return
         if (frame.type === 'start') {
-          runtime.awaitingStarted = true
           this.#setRunning(runtime, true)
           const start = frame as RemoteAssistantFrame & { startedAfterSeq?: number }
           const startedAfterSeq = typeof start.startedAfterSeq === 'number'
