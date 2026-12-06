@@ -527,7 +527,12 @@
   span can be *proved* against — refused with the existing "open the Session and try again" rather
   than guessed. `lastSeq` still travels with the record, written with the event that advanced it, so
   how far the mirror has got never depends on the sidecar. The table's cap also drops from 2,000
-  pairs to 512, a bound on what can be proved rather than on what is correct.
+  pairs to 512, a bound on what can be proved rather than on what is correct. Where a user meets it:
+  after a restart, a fork or a compaction whose span reaches past the tail the sidecar kept is
+  refused, not approximated, with the message the fork path already had:
+  `falls outside the remote range this mount could verify … open the Session and try again`.
+  A replacement whose span reaches outside the proved range is dropped rather than partly applied,
+  so a smaller window costs a retry and never a wrong result.
 
 - **The published plugin no longer carries a sourcemap for a bundle that is not minified.**
   `build-client.mjs` built with `sourcemap: true` and the plugin's `files` list ships `lib/` whole,
