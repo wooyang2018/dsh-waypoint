@@ -43,11 +43,22 @@ function preStep(dispatch: AgentEventDispatch, messages: TurnMessage[], turn: nu
   )
 }
 
-/** Pump timers until `done` holds, bounded so a hung case fails instead of hanging. */
+/**
+ * Pump timers until `done` holds.
+ *
+ * The bound exists so a case cannot hang, and reaching it must FAIL: returning
+ * quietly let the assertions that followed run against a state the mirror had
+ * never reached, so a wait that timed out read as a passing case. `assert.fail`
+ * carries this call site in its stack, which is what names the wait that hung.
+ * @param done - condition the case is waiting for.
+ * @param attempts - how many 5ms ticks to give it before failing.
+ */
 async function waitFor(done: () => boolean, attempts = 200): Promise<void> {
-  for (let attempt = 0; attempt < attempts && !done(); attempt += 1) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (done()) return
     await new Promise(resolve => setTimeout(resolve, 5))
   }
+  assert.fail(`waitFor: the condition did not hold within ${attempts} ticks`)
 }
 
 describe('lazy remote Session creation', () => {
