@@ -15,6 +15,11 @@
  *   set PORT=9123 && set TEST_DSH_HOME=C:\tmp\foo && node scripts/test/test-sandbox.mjs
  *   $env:PORT=9123; $env:TEST_DSH_HOME='C:\tmp\foo'; node scripts/test/test-sandbox.mjs
  *
+ * `PROFILE` names the DSH profile the plugin is installed into, and defaults to
+ * `web`. The reserved `desktop` profile is refused by the CLI, which is one of
+ * the reasons this script's own home is safe to point the CLI at:
+ *   PROFILE=headless node scripts/test/test-sandbox.mjs
+ *
  * This replaces `test-sandbox.sh`. The shell version did four things that do not
  * translate to Windows and were each a separate failure there: `mktemp -d`,
  * backgrounding with `&` plus `kill`, polling a log with `grep -o`, and writing a
