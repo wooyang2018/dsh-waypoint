@@ -13,16 +13,15 @@
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { repoRoot } from '../lib/paths.mjs'
 
-const PACKAGE = join(repoRoot, 'packages', 'local-plugin')
-const TEST_ROOT = join(PACKAGE, 'test')
 /** Directories under `test/` that hold test cases. Everything else is support data. */
 const WORLDS = ['node', 'client']
-/** The project that reads each world. */
+/** The project that reads each world, relative to the package directory. */
 const PROJECTS = {
-  node: join(PACKAGE, 'tsconfig.test.json'),
-  client: join(PACKAGE, 'tsconfig.test.dom.json'),
+  node: 'tsconfig.test.json',
+  client: 'tsconfig.test.dom.json',
 }
 
 /**
@@ -48,52 +47,87 @@ function testFiles(dir) {
   return found
 }
 
-/** @type {string[]} */
-const problems = []
-
-const files = existsSync(TEST_ROOT) ? testFiles(TEST_ROOT) : []
-if (files.length === 0) problems.push(`no *.test.ts under ${relative(repoRoot, TEST_ROOT)}`)
-
-for (const file of files) {
-  const parts = relative(TEST_ROOT, file).split(sep)
-  if (parts.length < 2 || !WORLDS.includes(parts[0] ?? '')) {
-    problems.push(
-      `${relative(repoRoot, file)} is outside ${WORLDS.map(world => `test/${world}/`).join(' and ')}`,
-    )
-  }
+/**
+ * Whether one `include` entry reads a whole world directory.
+ *
+ * Only the directory itself and its two recursive spellings count. The check used
+ * to ask `entry.startsWith('test/node/**')`, which accepts `test/node/**\/*-helper.ts`:
+ * a glob that begins with the world's path and reads a handful of files, after
+ * which the gate reported a directory nobody was checking as covered. The part
+ * that matters is everything *after* the world's name, so the pattern is compared
+ * as a whole rather than by prefix.
+ *
+ * @param {string} entry One `include` pattern, as written in the config.
+ * @param {string} world Directory under `test/` the project must read.
+ * @returns {boolean} true when every file under that directory is included.
+ */
+export function coversWorld(entry, world) {
+  const base = `test/${world}`
+  return entry === base || entry === `${base}/**` || entry === `${base}/**/*.ts`
 }
 
-for (const [world, project] of Object.entries(PROJECTS)) {
-  if (!existsSync(project)) {
-    problems.push(`${relative(repoRoot, project)} is missing`)
-    continue
+/**
+ * Every reason the test projects do not cover the test suite.
+ *
+ * @param {{ root?: string }} [options] Repository root; defaults to this checkout.
+ * @returns {string[]} One line per problem, empty when the split holds.
+ */
+export function testProjectProblems(options = {}) {
+  const root = options.root ?? repoRoot
+  const packageDir = join(root, 'packages', 'local-plugin')
+  const testRoot = join(packageDir, 'test')
+  /** @type {string[]} */
+  const problems = []
+
+  const files = existsSync(testRoot) ? testFiles(testRoot) : []
+  if (files.length === 0) problems.push(`no *.test.ts under ${relative(root, testRoot)}`)
+
+  for (const file of files) {
+    const parts = relative(testRoot, file).split(sep)
+    if (parts.length < 2 || !WORLDS.includes(parts[0] ?? '')) {
+      problems.push(
+        `${relative(root, file)} is outside ${WORLDS.map(world => `test/${world}/`).join(' and ')}`,
+      )
+    }
   }
-  /** @type {{ include?: unknown }} */
-  let config
-  try {
-    config = JSON.parse(readFileSync(project, 'utf8'))
-  } catch (error) {
-    problems.push(`${relative(repoRoot, project)} is not readable JSON: ${String(error)}`)
-    continue
+
+  for (const [world, name] of Object.entries(PROJECTS)) {
+    const project = join(packageDir, name)
+    if (!existsSync(project)) {
+      problems.push(`${relative(root, project)} is missing`)
+      continue
+    }
+    /** @type {{ include?: unknown }} */
+    let config
+    try {
+      config = JSON.parse(readFileSync(project, 'utf8'))
+    } catch (error) {
+      problems.push(`${relative(root, project)} is not readable JSON: ${String(error)}`)
+      continue
+    }
+    const include = Array.isArray(config.include) ? config.include : []
+    const names = include.filter(entry => typeof entry === 'string')
+    // A directory include is recursive by definition; a glob has to say so. A
+    // single-level glob (`test/client/*.ts`) covers the files directly inside the
+    // directory and nothing below them, which is the blind spot this check exists
+    // for: a `test/client/<sub>/…` file would be checked by no project while the
+    // whole gate still exited 0.
+    if (!names.some(entry => coversWorld(entry, world))) {
+      problems.push(
+        `${relative(root, project)} must include "test/${world}", "test/${world}/**" `
+          + `or "test/${world}/**/*.ts" (nothing narrower reads the whole directory)`,
+      )
+    }
   }
-  const include = Array.isArray(config.include) ? config.include : []
-  const names = include.filter(entry => typeof entry === 'string')
-  // A directory include is recursive by definition; a glob has to say so. A
-  // single-level glob (`test/client/*.ts`) covers the files directly inside the
-  // directory and nothing below them, which is the blind spot this check exists
-  // for: a `test/client/<sub>/…` file would be checked by no project while the
-  // whole gate still exited 0.
-  const covers = names.some(entry => entry === `test/${world}` || entry.startsWith(`test/${world}/**`))
-  if (!covers) {
-    problems.push(
-      `${relative(repoRoot, project)} must include "test/${world}" or "test/${world}/**/*.ts"`
-        + ' (a single-level glob leaves subdirectories unchecked)',
-    )
-  }
+
+  return problems
 }
 
-if (problems.length > 0) {
-  console.error(`Every test file must live in ${WORLDS.map(world => `test/${world}/`).join(' or ')}:`)
-  for (const problem of problems) console.error(`  ${problem}`)
-  process.exitCode = 1
+if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const problems = testProjectProblems()
+  if (problems.length > 0) {
+    console.error(`Every test file must live in ${WORLDS.map(world => `test/${world}/`).join(' or ')}:`)
+    for (const problem of problems) console.error(`  ${problem}`)
+    process.exitCode = 1
+  }
 }
