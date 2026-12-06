@@ -6,15 +6,21 @@
  * and the Host lookup is a network call. That design is what these cases pin:
  * a cached mirror target hijacks the click, anything else navigates natively.
  *
- * The window claim is the second invariant: without a sidebar browser the click
- * must take its blank window *before* the publish, because a window opened after
- * the `await` is refused and the click looks like it did nothing.
+ * The window claim is the second invariant: no path may call `window.open`
+ * after an `await`, because the click's activation is gone by then and the
+ * browser refuses the tab silently. So every case below either proves the claim
+ * happened before the publish, or proves the path needs no window at all.
  */
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 
+import {
+  forwardNeedsWindow,
+  openForwardedPort,
+  sidebarCanOpen,
+  type ForwardCarrier,
+} from '../../src/client/open-browser.ts'
 import { installLoopbackLinkRouting } from '../../src/client/link-forwarding.ts'
-import { openForwardedPort, sidebarCanOpen } from '../../src/client/open-browser.ts'
 
 const SESSION = 'session-mirrored'
 
@@ -104,7 +110,10 @@ afterEach(() => {
  * Install the interceptor against a stub DOM.
  *
  * `sessionMirror` answers from `options`, and every other call is recorded so a
- * test asserts on the sequence rather than on invisible side effects.
+ * test asserts on the sequence rather than on invisible side effects. The
+ * sidebar options model the profiles that matter: one with the `browser` tab
+ * type registered, one whose column exists without it, and one whose `openTab`
+ * throws the way that column does.
  */
 function harness(options: {
   readonly sessionId?: string | undefined
@@ -114,8 +123,12 @@ function harness(options: {
   readonly mirrorThrows?: boolean
   /** `false` leaves the cache cold, so the click itself has to ask. */
   readonly settlePoll?: boolean
-  /** `true` supplies the `sidebarRight` face a profile with the browser tab has. */
+  /** `true` supplies the `sidebarRight` face every non-Web profile has. */
   readonly sidebar?: boolean
+  /** `true` makes the tab registry report the `browser` kind it is asked for. */
+  readonly browserTab?: boolean
+  /** `true` makes `openTab` throw, which is what a Web profile without the row does. */
+  readonly openTabThrows?: boolean
   /** `true` makes `window.open` answer `null`, the way a blocked popup does. */
   readonly blockWindows?: boolean
 } = {}): Harness {
@@ -180,12 +193,20 @@ function harness(options: {
     openForwardedUrl: (url: string) => { calls.push(`open:${url}`) },
   }
 
-  const ctx = {
+  const ctx: Record<string, unknown> = {
     uiSession: { adapter: { current: { getSnapshot: () => ({ key: options.sessionId ?? SESSION }) } } },
     effect: (callback: () => unknown) => callback(),
-    ...options.sidebar === true
-      ? { sidebarRight: { openTab: () => { calls.push('sidebar:openTab') } } }
-      : {},
+  }
+  if (options.sidebar === true) {
+    ctx.sidebarRight = {
+      openTab: (_kind: string, tabOptions?: { readonly params?: Record<string, unknown> }) => {
+        calls.push(`sidebar:openTab:${String(tabOptions?.params?.url)}`)
+        if (options.openTabThrows === true) throw new Error('no browser tab type is registered')
+      },
+    }
+  }
+  if (options.browserTab === true) {
+    ctx.sidebarRightTabs = { get: (kind: string) => (kind === 'browser' ? { kind } : undefined) }
   }
 
   // The poll is a self-rescheduling timer; the test captures the callback so a
@@ -236,17 +257,23 @@ function click(href: string, modifiers: { readonly ctrlKey?: boolean } = {}) {
   return { event, prevented: () => prevented, stopped: () => stopped }
 }
 
+/** Everything a click did, minus the cache warm-up's own Host call. */
+function steps(h: Harness): string[] {
+  return h.calls.filter(call => !call.startsWith('mirror:'))
+}
+
 describe('the first click already forwards', () => {
   it('publishes and opens without waiting for the cache to warm up', async () => {
     // The cache starts empty. The click is held, the Host is asked, and the
     // forward happens on that same click — requiring a second click would have
-    // reintroduced exactly the manual step this feature replaces.
+    // reintroduced exactly the manual step this feature replaces. The window is
+    // claimed before the lookup, because activation does not survive it.
     const h = harness({ settlePoll: false })
     const { event, prevented } = click('http://localhost:5173/app')
     h.fire(event)
     await h.settle()
     assert.equal(prevented(), true, 'the native navigation must not happen')
-    assert.deepEqual(h.calls.filter(call => !call.startsWith('mirror:')), [
+    assert.deepEqual(steps(h), [
       'window.open:',
       'publish:host-1:5173',
       'window.replace:http://127.0.0.1:5173/app',
@@ -254,7 +281,8 @@ describe('the first click already forwards', () => {
   })
 
   it('replays the native navigation when the Session turns out to be local', async () => {
-    // Held, then released: the click still lands where the user pointed.
+    // Held, then released: the click still lands where the user pointed, and the
+    // window claimed for a forward that will not happen is closed.
     const h = harness({ hostId: null, settlePoll: false })
     const { event, prevented } = click('http://localhost:5173/docs')
     h.fire(event)
@@ -262,7 +290,11 @@ describe('the first click already forwards', () => {
     assert.equal(prevented(), true, 'the click was held while the answer was pending')
     assert.ok(h.calls.includes('navigate:http://localhost:5173/docs'), 'the browser navigation is replayed')
     assert.ok(!h.calls.some(call => call.startsWith('publish:')))
-    assert.ok(!h.calls.some(call => call.startsWith('window.open:')), 'a local Session claims no window')
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'window.close',
+      'navigate:http://localhost:5173/docs',
+    ])
   })
 })
 
@@ -291,7 +323,7 @@ describe('a loopback click in a mirrored Session', () => {
     await h.settle()
     assert.equal(prevented(), true, 'the native navigation must not happen')
     assert.equal(stopped(), true, 'no other click handler may act on it either')
-    assert.deepEqual(h.calls.filter(call => !call.startsWith('mirror:')), [
+    assert.deepEqual(steps(h), [
       'window.open:',
       'publish:host-1:5173',
       'window.replace:http://127.0.0.1:5173/app',
@@ -313,7 +345,7 @@ describe('a loopback click in a mirrored Session', () => {
     await h.settle()
     h.fire(click('http://localhost:5173/', { ctrlKey: true }).event)
     await h.settle()
-    assert.deepEqual(h.calls.filter(call => !call.startsWith('mirror:')), [
+    assert.deepEqual(steps(h), [
       'window.open:',
       'publish:host-1:5173',
       'window.replace:http://127.0.0.1:5173/',
@@ -321,17 +353,19 @@ describe('a loopback click in a mirrored Session', () => {
     assert.ok(!h.calls.some(call => call.startsWith('open:')), 'no sidebar tab for a new-tab click')
   })
 
-  it('still opens a fresh tab for a modifier when the sidebar can take the click', async () => {
-    // The sidebar path never claims a placeholder, so a modifier keeps the
-    // previous behaviour: one `window.open` with the final address.
-    const h = harness({ sidebar: true })
+  it('gives the modifier its own tab even when the sidebar could take the address', async () => {
+    // The sidebar cannot honour a "new tab" request, and `window.open` after
+    // the publish is refused, so the claimed window is the only carrier.
+    const h = harness({ sidebar: true, browserTab: true })
     await h.settle()
     h.fire(click('http://localhost:5173/', { ctrlKey: true }).event)
     await h.settle()
-    assert.deepEqual(h.calls.filter(call => !call.startsWith('mirror:')), [
+    assert.deepEqual(steps(h), [
+      'window.open:',
       'publish:host-1:5173',
-      'window.open:http://127.0.0.1:5173/',
+      'window.replace:http://127.0.0.1:5173/',
     ])
+    assert.ok(!h.calls.some(call => call.startsWith('sidebar:')), 'the sidebar is not asked for it')
   })
 })
 
@@ -353,31 +387,80 @@ describe('the window a click is forwarded in', () => {
     assert.equal(h.windows[0]!.opener, null, 'the opener is severed while the handle is kept')
   })
 
-  it('creates no placeholder when the sidebar can take the address', async () => {
+  it('claims nothing when the tab registry already reports the browser type', async () => {
+    // The registry's `get` is the synchronous proof `openTab` will not throw,
+    // so a Desktop-shaped profile never flashes a placeholder.
+    const h = harness({ sidebar: true, browserTab: true })
+    await h.settle()
+    h.fire(click('http://localhost:5173/app').event)
+    await h.settle()
+    assert.deepEqual(steps(h), [
+      'publish:host-1:5173',
+      'sidebar:openTab:http://127.0.0.1:5173/app',
+    ])
+    assert.ok(!h.calls.some(call => call.startsWith('window.open:')), 'no placeholder is created')
+  })
+
+  it('claims once for a sidebar that has not proved itself, then stops', async () => {
+    // A profile whose registry cannot be read needs one observation before the
+    // next click may skip the placeholder. The first click closes it after the
+    // sidebar takes the address; the second click never creates one.
     const h = harness({ sidebar: true })
     await h.settle()
     h.fire(click('http://localhost:5173/app').event)
     await h.settle()
-    assert.deepEqual(h.calls.filter(call => !call.startsWith('mirror:')), [
+    assert.deepEqual(steps(h), [
+      'window.open:',
       'publish:host-1:5173',
-      'open:http://127.0.0.1:5173/app',
-    ], 'a sidebar tab needs no window, and a stray blank one would be left behind')
-    assert.ok(!h.calls.some(call => call.startsWith('window.open:')))
+      'sidebar:openTab:http://127.0.0.1:5173/app',
+      'window.close',
+    ], 'the placeholder is closed once the sidebar carries the address')
+
+    h.fire(click('http://localhost:5173/app').event)
+    await h.settle()
+    const second = steps(h).slice(4)
+    assert.deepEqual(second, [
+      'publish:host-1:5173',
+      'sidebar:openTab:http://127.0.0.1:5173/app',
+    ], 'a proven sidebar needs no placeholder')
   })
 
-  it('falls back to the plain carrier when the browser refuses the placeholder', async () => {
-    // A blocked popup cannot be helped; the pre-existing path is attempted, and
-    // the port's Settings row still records what happened.
+  it('steers the claimed window when the sidebar refuses the tab', async () => {
+    // A Web profile keeps the column but disables the browser row, so `openTab`
+    // throws. The claimed window is the carrier that still works, and the throw
+    // must not escape the click.
+    const h = harness({ sidebar: true, openTabThrows: true })
+    await h.settle()
+    const { event, prevented } = click('http://localhost:5173/app')
+    h.fire(event)
+    await h.settle()
+    assert.equal(prevented(), true)
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'publish:host-1:5173',
+      'sidebar:openTab:http://127.0.0.1:5173/app',
+      'window.replace:http://127.0.0.1:5173/app',
+    ], 'the page still opens, in the window the click claimed')
+    assert.equal(h.windows.length, 1)
+    assert.equal(h.windows[0]!.opener, null)
+  })
+
+  it('leaves nothing behind when the browser refuses the placeholder', async () => {
+    // A blocked popup has no handle to steer, and a second `window.open` after
+    // the publish would be refused the same way. The forward itself still lands
+    // on the host's `forwards` row in Settings.
     const h = harness({ blockWindows: true })
     await h.settle()
     h.fire(click('http://localhost:5173/app').event)
     await h.settle()
-    assert.deepEqual(h.calls.filter(call => !call.startsWith('mirror:')), [
+    assert.deepEqual(steps(h), [
       'window.open:',
       'publish:host-1:5173',
-      'open:http://127.0.0.1:5173/app',
     ])
     assert.equal(h.windows.length, 0, 'nothing was handed back to steer or close')
+    assert.ok(
+      !h.calls.some(call => call.startsWith('window.replace:') || call.startsWith('window.close')),
+    )
   })
 })
 
@@ -390,6 +473,7 @@ describe('navigation that must stay native', () => {
     await h.settle()
     assert.equal(prevented(), false, 'a local dev server is already on this machine')
     assert.ok(!h.calls.some(call => call.startsWith('publish:')))
+    assert.ok(!h.calls.some(call => call.startsWith('window.open:')), 'no window is claimed for it')
   })
 
   it('leaves a non-loopback address alone', async () => {
@@ -452,7 +536,7 @@ describe('failures', () => {
     h.fire(event)
     await h.settle()
     assert.equal(prevented(), true, 'the forward was attempted, so navigation stays suppressed')
-    assert.deepEqual(h.calls.filter(call => !call.startsWith('mirror:')), [
+    assert.deepEqual(steps(h), [
       'window.open:',
       'publish:host-1:5173',
       'window.close',
@@ -465,7 +549,7 @@ describe('failures', () => {
     await h.settle()
     h.fire(click('http://localhost:5173/').event)
     await h.settle()
-    assert.deepEqual(h.calls.filter(call => !call.startsWith('mirror:')), [
+    assert.deepEqual(steps(h), [
       'window.open:',
       'publish:host-1:5173',
       'window.close',
@@ -484,14 +568,39 @@ describe('failures', () => {
     assert.equal(prevented(), true, 'the click was held while the answer was pending')
     assert.ok(h.calls.includes('navigate:http://localhost:5173/docs'))
     assert.ok(!h.calls.some(call => call.startsWith('publish:')))
+    assert.ok(h.calls.includes('window.close'), 'the window claimed for it is closed')
   })
 })
 
-describe('the sidebar decision and the fallback carrier', () => {
-  it('share one predicate, so they cannot pick different carriers', () => {
-    // `link-forwarding.ts` claims a window only when this answers false. Asking
-    // a second, separately written question would let the two paths disagree,
-    // leaving either a refused `window.open` or a stray blank tab.
+describe('the carrier decisions', () => {
+  it('claims a window exactly when the address cannot be delivered without one', () => {
+    // The pure half of the two-phase split: what the click does synchronously,
+    // and what it is allowed to do after the publish.
+    const face = { openTab: () => {} }
+    const registry = { get: (kind: string) => (kind === 'browser' ? { kind } : undefined) }
+    const noBrowser = { get: () => undefined }
+    const carrier = (sidebar: unknown, tabs: unknown, newTab = false): ForwardCarrier =>
+      ({ sidebar, tabs, newTab })
+
+    assert.equal(forwardNeedsWindow(carrier(undefined, undefined), false), true,
+      'no sidebar at all: the click owns the tab')
+    assert.equal(forwardNeedsWindow(carrier(face, undefined), false), true,
+      'an unreadable registry has proved nothing yet')
+    assert.equal(forwardNeedsWindow(carrier(face, undefined), true), false,
+      'one successful open is proof enough')
+    assert.equal(forwardNeedsWindow(carrier(face, registry), false), false,
+      'a registered browser type needs no placeholder')
+    assert.equal(forwardNeedsWindow(carrier(face, noBrowser), false), true,
+      'a Web profile has the column but no browser type')
+    assert.equal(forwardNeedsWindow(carrier(face, registry, true), true), true,
+      'a tab of the click\'s own is always claimed')
+  })
+
+  it('agrees with the fallback carrier about what a sidebar is', () => {
+    // `link-forwarding.ts` claims a window only when `sidebarCanOpen` says the
+    // face is missing, and `openForwardedPort` asks the same question. Asking a
+    // second, separately written one would let the two paths disagree, leaving
+    // either a refused `window.open` or a stray blank tab.
     assert.equal(sidebarCanOpen(undefined), false)
     assert.equal(sidebarCanOpen({}), false)
     assert.equal(sidebarCanOpen({ openTab: 'not callable' }), false)
