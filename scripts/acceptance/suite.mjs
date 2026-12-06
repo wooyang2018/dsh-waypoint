@@ -21,7 +21,8 @@
  *
  * A filter that names no scenario is a usage error (exit 2), not a pass: a
  * misspelled `--only` used to select nothing and print `0/0 pass`, which every
- * reader takes as "green".
+ * reader takes as "green". A suite in which every row came out `skipped` is the
+ * same mistake with rows in it, so it returns 3 rather than 0.
  *
  * Each row's verdict is read back from the run's `verdict.json`, not derived from
  * the child's exit code: `run.mjs` is the one writer, and a gate plus a later
@@ -198,7 +199,15 @@ if (rows.length === 0) {
 const failures = rows.filter(row => row.verdict === 'fail' || row.verdict === 'error')
 const invalid = rows.filter(row => row.verdict === 'environment-invalid')
 const open = rows.filter(row => row.verdict === 'inconclusive' || row.verdict === 'awaiting-judgement')
-const exitCode = failures.length > 0 ? 1 : invalid.length > 0 ? 2 : open.length > 0 ? 3 : 0
+// A suite whose every row was skipped certified nothing, so it is not a pass:
+// `--skip` of the whole list, or a run without `--allow-model` when every
+// scenario needs one, printed `0/8 pass` and exited 0 — the same "green" the
+// empty-filter guard above exists to refuse, one row further out. The verdict
+// `skipped` is not in the runner's code table, and the run is not broken (1) nor
+// unanswerable because of the machine (2): it is inconclusive (3), which is what
+// `run.mjs` returns for a run that settled nothing.
+const certified = rows.some(row => row.verdict !== 'skipped')
+const exitCode = failures.length > 0 ? 1 : invalid.length > 0 ? 2 : open.length > 0 || !certified ? 3 : 0
 
 /** @type {{ target: string, generated: string, verdict: string, exitCode: number, rows: Row[] }} */
 const summary = {
@@ -234,5 +243,8 @@ if (args.json === true) {
     + `${String(invalid.length)} environment-invalid, ${String(open.length)} awaiting judgement\n`
     + `suite      ${summary.verdict.toUpperCase()}\nartifacts  ${suiteDir}\n`,
   )
+}
+if (!certified) {
+  process.stderr.write('suite.mjs: every scenario was skipped, so nothing was certified\n')
 }
 process.exit(exitCode)

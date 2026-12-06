@@ -434,7 +434,9 @@ no scenario can depend on another's order — which is how a suite starts passin
 the wrong reason. The suite writes `suite.json` beside the per-scenario artifacts and
 prints a matrix; its exit code is the worst verdict in it (`fail` > `environment-invalid`
 > `inconclusive` > `pass`). `awaiting-judgement` (4) is folded into 3: the matrix already
-says which rows are open, so the suite process never returns 4.
+says which rows are open, so the suite process never returns 4. A suite whose every row
+was `skipped` — the whole list excluded, or nothing allowed to spend a model call —
+returns 3 as well: nothing was certified, so there is no verdict to report as a pass.
 
 Flags beyond `--target`:
 
