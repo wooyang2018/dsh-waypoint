@@ -594,7 +594,13 @@ logs have the same length and order. They never do, and the failure is silent: t
 the wrong history, or the fork lands on an unrelated event.
 
 Records therefore carry the contiguous tail of the table they built (`replayWindow`,
-`MIRROR_REPLAY_WINDOW` entries), written with `#save()` so it is exactly as fresh as `lastSeq`.
+`MIRROR_REPLAY_WINDOW` entries). Its durable home is the `mirror-windows.json` sidecar
+(`windows-store.ts`), written by `#requestWindowsSave` through one in-flight write and one
+trailing write that folds a burst — so unlike `lastSeq`, which stays in `mirrors.json` and is
+written with the event that advanced it, the table can lag behind the log. That lag is safe for the
+reason the rest of this section gives: the table is a claim to be checked before use, never a fact
+taken on trust.
+
 `#restoredMapping` accepts it only after checking each pair against both logs — the remote event type
 at that remote seq, and the local event type at the local seq it claims — and shrinks it to what the
 snapshot window can still prove. One mismatch discards the whole table.

@@ -612,6 +612,9 @@ order.
 - Remote nohup: `$DSH_HOME/waypoint-agent/web.log`.
 - Local host registry: `$DSH_HOME/waypoint/hosts.json` (contains tokens; do not paste).
 - Local mirror map: `$DSH_HOME/waypoint/mirrors.json` (contains local/remote session ids).
+- Local replay tables: `$DSH_HOME/waypoint/mirror-windows.json` (one `[remoteSeq, localSeq]` table
+  per mirrored Session; advisory, so deleting it is safe — it only shrinks the span a fork or a
+  compaction can prove after a restart).
 - Local agent-tool switches: `$DSH_HOME/waypoint/preferences.json`.
 - Remote state: `$DSH_HOME/waypoint-agent/agent.json` (contains a token; do not paste).
 
