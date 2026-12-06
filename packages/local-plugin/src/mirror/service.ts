@@ -28,7 +28,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions/types'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
@@ -58,6 +57,7 @@ import { resolveDshHome, type ResolvedConfig } from '../config.ts'
 import { LocalError, asLocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
+import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 import { belowAnchor } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import {
@@ -68,13 +68,22 @@ import {
   type AttachmentStore,
 } from './attachments.ts'
 import { WorkspaceAttribution } from './attribution.ts'
+import { migrateMirrorInbox } from './inbox.ts'
 import { singleFlight } from './inflight.ts'
 import { MAX_CONCURRENT_POLLS, PollGate } from './poll-gate.ts'
+import {
+  locateQueuedItem,
+  queueMutationError,
+  queueRecordError,
+  rejectSelection,
+  selectionRejected,
+} from './queue-mutations.ts'
 import { QuestionBridge } from './question-bridge.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { localSeq } from './util.ts'
 import { loadWindows, saveWindows, windowsFile } from './windows-store.ts'
 import { abandonedTurnEnd } from './recovery.ts'
+import { forkRefusalFor, remoteFailureCode } from './refusals.ts'
 import {
   agentPresetState,
   inboxState,
@@ -89,7 +98,6 @@ import type {
   MirrorInbox,
   MirrorModelSelection,
   MirrorQueues,
-  MirrorQueueTarget,
   MirrorRecord,
   MirrorAgent,
   MirrorRuntime,
@@ -330,7 +338,7 @@ export interface MirrorQueueMutationValue {
   readonly accepted: true
 }
 
-type ReasoningEffort = NonNullable<ModelSelection['reasoningEffort']>
+export type ReasoningEffort = NonNullable<ModelSelection['reasoningEffort']>
 
 /**
  * Model selection used only when neither the remote log nor this deployment
@@ -494,18 +502,8 @@ interface PromotionState {
   abandoned?: boolean
 }
 
-/** Whether the picker should stop offering a selection the remote refused. */
-function selectionRejected(runtime: MirrorRuntime, selection: MirrorModelSelection): boolean {
-  return runtime.rejectedSelections.has(selectionKey(selection))
-}
-
-/** Hide a refused selection from the picker; it does not gate sending. */
-function rejectSelection(runtime: MirrorRuntime, selection: MirrorModelSelection): void {
-  runtime.rejectedSelections.add(selectionKey(selection))
-}
-
 /** A locally-created blank Session whose remote counterpart is created on the first prompt. */
-interface PendingBlankSession {
+export interface PendingBlankSession {
   readonly hostId: string
   readonly localSessionId: string
   readonly localWorkspaceId: string
@@ -530,91 +528,6 @@ interface PendingBlankSession {
 }
 
 /**
- * Find one queued item the way the native command does: next-turn first, then
- * next-step.
- *
- * The target is returned with the message because `steer` is only legal on a
- * next-turn item, and the caller must name the list it is about to touch rather
- * than search a second time.
- *
- * @param inbox the mirror's queue.
- * @param itemId identity the caller named.
- * @returns the list it is in and the message itself, or undefined.
- */
-function locateQueuedItem(
-  inbox: MirrorInbox,
-  itemId: unknown,
-): { readonly target: 'next-turn' | 'next-step'; readonly message: unknown } | undefined {
-  for (const target of ['next-turn', 'next-step'] as const) {
-    const list = target === 'next-turn' ? inbox.nextTurn : inbox.nextStep
-    const message = list.find(candidate => messageIdentity(candidate) === itemId)
-    if (message !== undefined) return { target, message }
-  }
-  return undefined
-}
-
-/**
- * Build one queue refusal in the shape the Gateway's `RemoteError` has.
- *
- * Discrimination is structural — the marker plus a string `code` — never
- * `instanceof`; that is `dsh-typert-protocol`'s own contract (`remoteErrorOf`),
- * written so a bundle that does not share the Gateway's copy of the class can
- * still answer a typed failure. It cannot be imported here: the package is not a
- * dependency of this plugin, and pulling one in for four refusals would be a
- * runtime dependency the released bundle does not need.
- *
- * @param code stable failure code the client already branches on.
- * @param message human diagnostic carried across the wire.
- * @param details structured payload typed by the code.
- * @returns the error to throw.
- */
-function queueMutationError(code: string, message: string, details: Record<string, unknown>): Error {
-  return Object.assign(new Error(message), {
-    name: 'RemoteError',
-    code,
-    details,
-    isDSHRemoteError: true as const,
-  })
-}
-
-/**
- * The refusal for a queue change the Session log would not accept.
- *
- * The queue is durable only through the splice events, so a mutation whose event
- * was refused has not happened. Answering success anyway would leave the dock
- * showing a row the mirror no longer tracks, which is the failure this seam
- * exists to prevent; a LocalError-shaped refusal lets the client say so.
- *
- * @param itemId - the queued item the caller named.
- * @returns the error to throw.
- */
-function queueRecordError(itemId: unknown): Error {
-  return queueMutationError(
-    'gateway/internal',
-    `queued item ${String(itemId)} could not be updated because the Session log refused the change`,
-    {},
-  )
-}
-
-/**
- * The fork refusals whose code the browser branches on.
- *
- * `dsh-client-ui-workspace` reads them off `SessionForkError.rpcError.code`:
- * `migration-required` raises "open the source Session to finish migrating" with
- * that Session as an action, and `fork-unavailable` only reports the missing
- * completed turn. A third code, `session/not-found`, is carried too so a stale
- * mirror reports a stale Session rather than a generic failure.
- */
-const FORK_REFUSAL_CODES = [
-  'session/fork-unavailable',
-  'session/migration-required',
-  'session/not-found',
-] as const
-
-/** One code from {@link FORK_REFUSAL_CODES}. */
-type ForkRefusalCode = (typeof FORK_REFUSAL_CODES)[number]
-
-/**
  * The result of translating one projection boundary into the host's numbering.
  *
  * A discriminated union rather than a nullable number because "no boundary was
@@ -626,296 +539,6 @@ type ForkBoundary =
   | { readonly kind: 'none' }
   | { readonly kind: 'seq'; readonly seq: number }
   | { readonly kind: 'refused'; readonly reason: string }
-
-/** Whether one value is a fork code the browser knows how to present. */
-function isForkRefusalCode(value: unknown): value is ForkRefusalCode {
-  return typeof value === 'string' && (FORK_REFUSAL_CODES as readonly string[]).includes(value)
-}
-
-/**
- * The fork code a forwarded failure carries, wherever it was preserved.
- *
- * The host client turns a `RemoteProtocolError` into a `LocalError` whose
- * `details.remoteCode` names the wire code (`#remoteFailure`), while a caller that
- * bypasses that wrapper still holds the protocol error itself. Both shapes are read
- * here so the refusal cannot be lost to which layer answered.
- * @param error - whatever the forwarded call rejected with.
- * @returns the fork code, or undefined for a failure the browser has no branch for.
- */
-function forkRefusalCodeOf(error: unknown): ForkRefusalCode | undefined {
-  if (typeof error !== 'object' || error === null) return undefined
-  const direct = (error as { code?: unknown }).code
-  if (isForkRefusalCode(direct)) return direct
-  const details = (error as { details?: unknown }).details
-  if (typeof details !== 'object' || details === null) return undefined
-  const remote = (details as { remoteCode?: unknown }).remoteCode
-  return isForkRefusalCode(remote) ? remote : undefined
-}
-
-/**
- * The wire code a forwarded mirror failure carries, wherever it was preserved.
- *
- * `RemoteHostsService` wraps a remote refusal in a `LocalError` whose own `code`
- * names the local taxonomy (`agent/error`) and whose `details.remoteCode` names
- * what the host actually said; a caller that bypassed that wrapper still holds
- * the protocol error itself, whose `code` is the wire code. Both shapes are read
- * here, the same way {@link forkRefusalCodeOf} reads a fork refusal.
- * @param error - whatever the poll rejected with.
- * @returns the wire code, or undefined when the failure names none.
- */
-function remoteFailureCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) return undefined
-  // The forwarded code first: on a `LocalError` the top-level `code` names this
-  // plugin's taxonomy (`agent/error`), and the host's own code — the one that
-  // says whether the Session still exists — is the one in `details`.
-  const details = (error as { details?: unknown }).details
-  if (typeof details === 'object' && details !== null) {
-    const remote = (details as { remoteCode?: unknown }).remoteCode
-    if (typeof remote === 'string') return remote
-  }
-  const direct = (error as { code?: unknown }).code
-  return typeof direct === 'string' ? direct : undefined
-}
-
-/**
- * Rebuild one forwarded fork refusal in the shape the Gateway preserves a code in.
- *
- * Discrimination is structural — `isDSHRemoteError` plus a string `code` — never
- * `instanceof`: `dsh-typert-protocol`'s own contract (`remoteErrorOf`) exists so a
- * bundle that does not share the Gateway's class copy can still answer a typed
- * failure, and this package deliberately carries no value dependency on it. The
- * host's own sentence travels as the message, because the browser renders the
- * local copy for these codes and the message is what reaches the log.
- *
- * @param error - the forwarded failure.
- * @param remoteSessionId - remote Session the fork addressed, for `details`.
- * @returns the error to throw, or undefined when the failure is not a fork refusal.
- */
-function forkRefusalFor(error: unknown, remoteSessionId: string): Error | undefined {
-  const code = forkRefusalCodeOf(error)
-  if (code === undefined) return undefined
-  const cause = (error as { cause?: unknown }).cause
-  const message = cause instanceof Error && cause.message !== ''
-    ? cause.message
-    : error instanceof Error && error.message !== ''
-      ? error.message
-      : `session "${remoteSessionId}" could not be forked on its host`
-  return Object.assign(new Error(message), {
-    name: 'RemoteError',
-    code,
-    details: { sessionId: remoteSessionId },
-    isDSHRemoteError: true as const,
-  })
-}
-
-/**
- * Move one mirror's queued messages onto another Agent's queue.
- *
- * A draft mirror and its materialized counterpart are different Agent objects with
- * separate `MirrorInbox` instances over the same Session, so a message queued
- * before the first prompt lives in the one the flush will never read. Moving the
- * items across — in order, oldest first, through the inbox API so the splice is
- * announced — is what keeps "edit a queued message" true across materialization.
- *
- * @param from - the draft Agent's inbox, drained.
- * @param to - the runtime Agent's inbox, which the flush reads.
- */
-function migrateMirrorInbox(from: MirrorInbox, to: MirrorInbox): void {
-  const nextTurn = [...from.nextTurn]
-  const nextStep = [...from.nextStep]
-  if (nextTurn.length === 0 && nextStep.length === 0) return
-  from.clear()
-  if (nextTurn.length > 0) to.splice('next-turn', to.nextTurn.length, 0, nextTurn)
-  if (nextStep.length > 0) to.splice('next-step', to.nextStep.length, 0, nextStep)
-}
-
-/**
- * Build the queue surface for one mirrored Session.
- *
- * @param session - local Session the splices are recorded in.
- * @param readQueues - the Session's `inbox` projection, or undefined when this
- *   composition has none (test doubles). The arrays handed back are then the
- *   inbox's own, exactly as before the projection became the owner.
- */
-function createMirrorInbox(session: Session, readQueues: () => MirrorQueues | undefined): MirrorInbox {
-  const own: { 'next-turn': unknown[]; 'next-step': unknown[] } = { 'next-turn': [], 'next-step': [] }
-  const queues = (): MirrorQueues => readQueues() ?? own
-  /** Whether no projection answers for this Session, so this inbox owns the arrays. */
-  const local = (): boolean => readQueues() === undefined
-  const list = (target: MirrorQueueTarget): readonly unknown[] => queues()[target]
-  const locate = (id: unknown): { target: MirrorQueueTarget; index: number } | undefined => {
-    for (const target of ['next-turn', 'next-step'] as const) {
-      const index = list(target).findIndex(message => messageIdentity(message) === id)
-      if (index >= 0) return { target, index }
-    }
-    return undefined
-  }
-  /**
-   * Record one splice in the Session log.
-   *
-   * The log is the queue when a projection answers: a removal this call cannot
-   * persist must not be reported as done, or the dock would keep a row the
-   * mirror no longer holds — the "bad queued message" this owner exists to
-   * prevent.
-   * @returns whether the event was accepted.
-   */
-  const record = (target: MirrorQueueTarget, start: number, inserted: unknown[], removedCount = 0): boolean => {
-    try {
-      ;(session as unknown as { append(type: string, data: unknown): unknown }).append('agent/inbox/spliced', {
-        target,
-        start,
-        ...removedCount === 0 ? {} : { removedCount },
-        inserted,
-      })
-      return true
-    } catch {
-      // The local Session may be disposing; leave the projection untouched.
-      return false
-    }
-  }
-  const inbox: MirrorInbox = {
-    get 'next-turn'() { return list('next-turn') },
-    get 'next-step'() { return list('next-step') },
-    get nextTurn() { return list('next-turn') },
-    get nextStep() { return list('next-step') },
-    get hasPending() {
-      const current = queues()
-      return current['next-turn'].length > 0 || current['next-step'].length > 0
-    },
-    remove(id) {
-      const found = locate(id)
-      if (found === undefined) return false
-      if (!record(found.target, found.index, [], 1)) return false
-      if (local()) own[found.target].splice(found.index, 1)
-      return true
-    },
-    replace(id, message) {
-      const found = locate(id)
-      if (found === undefined) return false
-      if (!record(found.target, found.index, [message], 1)) return false
-      if (local()) own[found.target].splice(found.index, 1, message)
-      return true
-    },
-    splice(target, start, deleteCount, inserted) {
-      const name: MirrorQueueTarget = target === 'next-turn' ? 'next-turn' : 'next-step'
-      const removed = [...list(name).slice(start, start + deleteCount)]
-      if (!record(name, start, inserted, removed.length)) return []
-      if (local()) own[name].splice(start, deleteCount, ...inserted)
-      return removed
-    },
-    clear() {
-      // next-step first, so a cancellation that empties both leaves the same
-      // order in the log as the order this method clears them.
-      for (const target of ['next-step', 'next-turn'] as const) {
-        const count = list(target).length
-        if (count === 0) continue
-        if (!record(target, 0, [], count)) continue
-        if (local()) own[target].length = 0
-      }
-    },
-  }
-  return inbox
-}
-
-/** One custom Agent façade backed by the remote agent's session. */
-class RemoteMirrorAgent implements MirrorAgent {
-  readonly id: SessionId
-  readonly session: Session
-  readonly options: MirrorAgent['options']
-  readonly scope: Scope
-  readonly ctx: Context
-  readonly inbox: MirrorInbox
-  #runtime: MirrorRuntime
-  #mirror: RemoteMirrorService
-
-  constructor(mirror: RemoteMirrorService, runtime: MirrorRuntime, ctx: Context, options: MirrorAgent['options']) {
-    this.#mirror = mirror
-    this.#runtime = runtime
-    this.id = runtime.session.id
-    this.session = runtime.session
-    this.scope = createScope(ctx, this)
-    this.ctx = this.scope.ctx
-    this.options = options
-    this.inbox = createMirrorInbox(runtime.session, () => mirror.queuedInput(runtime.session))
-  }
-
-  /**
-   * The model this Agent reports to *its own* Host, which is deliberately none.
-   *
-   * A mirrored Session executes on the remote Host: the route that actually
-   * runs is the remote's, recorded in the remote log and forwarded by
-   * `#sendPrompt` through `RemoteMirrorService.selectionFor`. Reporting a
-   * remote route here made the local Host believe it owned that route, and the
-   * local prompt admission asks `ctx.llm` about whatever this returns. For a
-   * `direct`-mode host that provider exists only on the remote, so resolution
-   * threw `LlmError NO_ADAPTER`; prompt admission wraps an unrecognized throw as
-   * `session/agent-busy`, which is why an ordinary text prompt worked while any
-   * image prompt was rejected as "agent busy".
-   *
-   * `undefined` is the contract's honest answer — "this Agent expresses no local
-   * route" — and every local consumer already guards for it (prompt admission
-   * checks `current !== undefined` before resolving). Nothing is lost: the
-   * selector reads `modelDirectories` (fed by the remote catalog), and the
-   * forward path reads `selectionFor` directly, so neither consults this.
-   */
-  readonly model = {
-    current: (): MirrorModelSelection | undefined => undefined,
-    // Record choices in the mirror log so the existing bridge forwards them to the remote.
-    select: (selection: MirrorModelSelection): void => {
-      // An explicit choice supersedes an earlier rejection: the user may have
-      // just installed that model on the remote, so retry the selection once
-      // instead of silently ignoring their intent forever.
-      this.#mirror.forgetRejectedSelection(this.#runtime, selection)
-      const previous = this.#mirror.selectionFor(this.#runtime, false)
-      if (previous?.provider === selection.provider && previous.model === selection.model
-        && previous.reasoningEffort === selection.reasoningEffort) return
-      this.session.append('model/selection', {
-        provider: selection.provider,
-        model: selection.model,
-        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort as ReasoningEffort },
-      })
-    },
-  }
-
-  get status(): 'idle' | 'running' {
-    return this.#runtime.running ? 'running' : 'idle'
-  }
-
-  cancel(): void {
-    this.inbox.clear()
-    this.#mirror.cancel(this.#runtime)
-  }
-
-  whenIdle(): Promise<void> {
-    if (!this.#runtime.running) return Promise.resolve()
-    return new Promise(resolve => { this.#runtime.waiters.push(resolve) })
-  }
-
-  runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    return task(new AbortController().signal)
-  }
-
-  send(message: unknown, _target?: unknown, wakeup = false): void {
-    if (wakeup || this.#runtime.running) this.followup(message)
-    else this.#mirror.prompt(this.#runtime, message, 'queue')
-  }
-
-  followup(message: unknown): void {
-    if (this.#runtime.running) {
-      this.inbox.splice('next-turn', this.inbox.nextTurn.length, 0, [message])
-      return
-    }
-    this.#mirror.prompt(this.#runtime, message, 'queue')
-  }
-
-  steer(message: unknown): void {
-    this.#mirror.prompt(this.#runtime, message, 'steer')
-  }
-
-  inject(): void {
-    // Remote context injection is not part of the mirror protocol yet.
-  }
-}
 
 /**
  * The error an abandoned draft's materialization reports.
@@ -954,128 +577,6 @@ function isAbandonedBlank(pending: PendingBlankSession): boolean {
  */
 function isAbandonedPromotion(promotion: PromotionState): boolean {
   return promotion.abandoned === true
-}
-
-/** A blank local Agent that creates its remote Session on the first prompt. */
-class LazyRemoteMirrorAgent implements MirrorAgent {
-  readonly id: SessionId
-  readonly session: Session
-  readonly options: MirrorModelSelection
-  readonly scope: Scope
-  readonly ctx: Context
-  readonly inbox: MirrorInbox
-  #mirror: RemoteMirrorService
-  #pending: PendingBlankSession
-  #delegate: RemoteMirrorAgent | undefined
-  #materializing: Promise<RemoteMirrorAgent> | undefined
-
-  constructor(mirror: RemoteMirrorService, pending: PendingBlankSession, ctx: Context, options: MirrorModelSelection) {
-    this.#mirror = mirror
-    this.#pending = pending
-    this.id = pending.session.id
-    this.session = pending.session
-    this.options = options
-    this.scope = createScope(ctx, this)
-    this.ctx = this.scope.ctx
-    this.inbox = createMirrorInbox(pending.session, () => mirror.queuedInput(pending.session))
-    this.#delegate = pending.delegate
-  }
-
-  /**
-   * No local route, for the same reason {@link RemoteMirrorAgent.model} has
-   * none: this Agent's Session runs on the remote Host, so the local admission
-   * must not try to resolve its model. The recorded choice still forwards —
-   * `#sendPrompt` reads it from the mirror record, not from here.
-   */
-  readonly model = {
-    current: (): MirrorModelSelection | undefined => undefined,
-    /** The preset is selected by the native blank-session surface, not here. */
-    select: (selection: MirrorModelSelection): void => {
-      const previous = this.#mirror.selectionForBlank(this.session)
-      if (previous?.provider === selection.provider && previous.model === selection.model
-        && previous.reasoningEffort === selection.reasoningEffort) return
-      this.session.append('model/selection', {
-        provider: selection.provider,
-        model: selection.model,
-        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort as ReasoningEffort },
-      })
-    },
-  }
-
-  get status(): 'idle' | 'running' {
-    return this.#delegate?.status ?? 'idle'
-  }
-
-  cancel(): void {
-    if (this.#delegate !== undefined) {
-      this.#delegate.cancel()
-      return
-    }
-    this.inbox.clear()
-  }
-
-  whenIdle(): Promise<void> {
-    return this.#delegate?.whenIdle() ?? Promise.resolve()
-  }
-
-  runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    if (this.#delegate !== undefined) return this.#delegate.runMaintenance(task)
-    return task(new AbortController().signal)
-  }
-
-  send(message: unknown, target?: unknown, wakeup = false): void {
-    void this.#deliver('send', message, target, wakeup).catch(error => {
-      this.#reportBlank(error)
-    })
-  }
-
-  followup(message: unknown): void {
-    void this.#deliver('followup', message).catch(error => {
-      this.#reportBlank(error)
-    })
-  }
-
-  steer(message: unknown): void {
-    void this.#deliver('steer', message).catch(error => {
-      this.#reportBlank(error)
-    })
-  }
-
-  /**
-   * Report a failed materialization, unless the draft was abandoned on purpose.
-   *
-   * The user archived the Session, so the prompt behind this call went with it;
-   * a failure toast would describe work nobody is waiting for.
-   * @param error - the materialization failure.
-   */
-  #reportBlank(error: unknown): void {
-    if (this.#pending.abandoned === true) return
-    this.#mirror.reportBlankFailure(this, error)
-  }
-
-  inject(): void {}
-
-  async #deliver(kind: 'send' | 'followup' | 'steer', message: unknown, target?: unknown, wakeup = false): Promise<void> {
-    const delegate = await this.#ensure()
-    if (kind === 'send') delegate.send(message, target, wakeup)
-    else if (kind === 'followup') delegate.followup(message)
-    else delegate.steer(message)
-  }
-
-  async #ensure(): Promise<RemoteMirrorAgent> {
-    if (this.#delegate !== undefined) return this.#delegate
-    if (this.#materializing !== undefined) return this.#materializing
-    const operation = this.#mirror.materializeBlank(this.#pending)
-    this.#materializing = operation
-    try {
-      const delegate = await operation
-      this.#delegate = delegate
-      this.#pending.delegate = delegate
-      return delegate
-    } finally {
-      if (this.#materializing === operation) this.#materializing = undefined
-    }
-  }
 }
 
 /**

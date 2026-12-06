@@ -127,7 +127,7 @@ every list.
 | Connection phases, retry, credential path | `packages/local-plugin/src/service.ts` (`#doConnect`, `#modelPathFor`) |
 | Remote installation and restart | `packages/installer/src/bootstrap.ts`, `src/provision.ts`, `src/restart.ts` ([connection.md](connection.md)) |
 | Workspace/session mapping and sync | `packages/local-plugin/src/mirror/service.ts` (`sync`, `#syncHost`, `#ensureMirrorOnce`) |
-| Local prompt → remote | `#sendPrompt`, `RemoteMirrorAgent` |
+| Local prompt → remote | `#sendPrompt` in `packages/local-plugin/src/mirror/service.ts`, `RemoteMirrorAgent` in `packages/local-plugin/src/mirror/agents.ts` |
 | Remote events → local session | `#appendEvent`, `toSeedEvent`, `isMirrorNoise`, `seedWindow` |
 | Adding a remote capability | `packages/protocol/src/routes.ts` + `packages/remote-agent/src/http.ts` + `RemoteAgentClient` |
 | File/terminal routing | `src/remote/files.ts`, `src/remote/terminal-controller.ts` ([files-and-terminals.md](files-and-terminals.md)) |
