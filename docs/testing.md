@@ -202,16 +202,22 @@ grows back to the previously shipped size, and the new route answers `route/not-
 
 Two fingerprints identify it:
 
-- **`/tmp/dsh-waypoint-agent-<epochMs>-<pid>.tgz` files accumulate on the remote.** The numeric suffix
-  is the *local* installer's PID, so a run of them with one repeated value means one local process has
-  pushed repeatedly.
+- **The tarball staged at `$DSH_HOME/waypoint-agent/agent-package.tgz` stops carrying your version.**
+  Both the CLI and the host card upload to that one fixed path — the remote profile's
+  `pnpm-lock.yaml` keeps a `file:` spec for it — so there is no growing pile of names to count. Its
+  mtime moves on every provision, and
+  `tar -xzOf "$DSH_HOME/waypoint-agent/agent-package.tgz" package/package.json` prints the version of
+  the build staged there: a version other than yours means the desktop has already overwritten it.
 - **`agent.json`'s `agentVersion` returns to the old value** while `dshVersion` stays correct, and the
   file size of `node_modules/dsh-waypoint-agent/lib/index.js` is the old build's.
 
 A connected host's profile depends on the packed asset at a fixed path
 (`$DSH_HOME/waypoint-agent/agent-package.tgz`), and the plugin re-provisions that file and reinstalls
 the profile whenever it reconnects. The push is a plain tarball install, so nothing on the remote
-records "this was a test build".
+records "this was a test build". The one place a `/tmp` upload path can still turn up is a profile
+provisioned by an older build, which recorded it in `pnpm-lock.yaml`; that is a stale record rather
+than a sign of this overwrite, and
+[development.md](development.md#installing-a-local-build-into-a-profile) has the one-time cleanup.
 
 ### The profile that matters is `desktop`
 
