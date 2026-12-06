@@ -65,6 +65,7 @@ token. Both are judged by `certify()` in [`scripts/acceptance/env.mjs`](../scrip
 | `dsh` on a login-shell PATH, at the target version | the run measures a build, so a different `dsh` measures a different product |
 | no `node_modules/@deepseek-ai` in the profile, no `package-lock.json` | the npm-install damage above |
 | at most one `dsh web` per `DSH_HOME` | two overwrite one `agent.json` |
+| at most one `dsh web` **on the host**, when a scenario declares `requires.singleProcess` | a second process in another `DSH_HOME` is usually the operator's own agent, so the per-home rule is the default; a scenario that restarts the remote, or reads one home while another client manages it, cannot tell which process answered |
 | `agent.json` present and its `pid` alive, when a scenario declares `requires.agent` | a stale state file is the residue of the row above. `port > 0` is checked by the `agent.state` verb, not by certification |
 
 Reported but not blocking: a missing `systemd --user` bus (the deployment is

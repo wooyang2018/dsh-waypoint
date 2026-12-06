@@ -336,7 +336,9 @@ export async function readAgentState(destination, options = {}) {
  * @property {boolean} [agent] The remote agent must be installed and live.
  * @property {boolean} [python3] The scenario needs a Python interpreter on the host
  *   (the launch/fixture scripts, not the terminal).
- * @property {boolean} [singleProcess] At most one `dsh web` per `DSH_HOME`.
+ * @property {boolean} [singleProcess] At most one `dsh web` **on the host**. The
+ *   per-`DSH_HOME` rule is always enforced; this is the stricter fact a scenario
+ *   states when it needs the machine to itself.
  * @property {'agent' | 'host' | 'ui'} [driver] Which driver must run the scenario.
  * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
  * @property {boolean} [fault] The scenario changes the host on purpose (a restart), so
@@ -393,6 +395,18 @@ export function certify(facts, state, requirements) {
   for (const process of facts.processes) byHome.set(process.home, (byHome.get(process.home) ?? 0) + 1)
   for (const [home, count] of byHome) {
     if (count > 1) problems.push(`${String(count)} dsh web processes share DSH_HOME=${home} (they overwrite one agent.json)`)
+  }
+  // The same rule across every home is what a scenario can ask for. A second
+  // process in *another* home is usually the operator's own agent and harmless —
+  // which is why this is not the default — but a scenario that restarts the
+  // remote, or reads `agent.json` from one home while another client is managing
+  // it, cannot tell which process answered. `requires.singleProcess` is how it
+  // says so; without the requirement the fact is not checked at all.
+  if (requirements.singleProcess === true && facts.processes.length > 1) {
+    problems.push(
+      `${String(facts.processes.length)} dsh web processes are running; this scenario declares `
+      + 'requires.singleProcess (at most one on the host)',
+    )
   }
   if (facts.processes.length === 0) warnings.push('no dsh web process is running; provisioning or a restart is required')
 
