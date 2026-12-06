@@ -2607,8 +2607,24 @@ export class RemoteMirrorService {
     })
   }
 
-  /** Awaitable prompt used by promotion, which must not archive before acceptance. */
-  async #sendPrompt(runtime: MirrorRuntime, message: unknown, mode: PromptDeliveryMode): Promise<void> {
+  /**
+   * Awaitable prompt used by promotion, which must not archive before acceptance,
+   * and by the queue flush, which has to know whether the host ever took the
+   * message before it decides what a failure means.
+   *
+   * @param runtime - mirror to send through.
+   * @param message - the local user message.
+   * @param mode - how the remote should treat it.
+   * @param onAccepted - called once the host has accepted the prompt. Everything
+   *   this method throws after that point is a local reporting problem, not a
+   *   delivery the caller may replay.
+   */
+  async #sendPrompt(
+    runtime: MirrorRuntime,
+    message: unknown,
+    mode: PromptDeliveryMode,
+    onAccepted?: () => void,
+  ): Promise<void> {
     if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
     // Refused here rather than left to the host. The host's `ArchivedSessionGate`
     // rejects the step anyway, but only after this side has queued the message and
@@ -2707,6 +2723,10 @@ export class RemoteMirrorService {
           content,
         )
       }
+      // The host has the prompt from here on. What this method can still throw
+      // below is about this side's bookkeeping, so a caller must not read it as
+      // "nothing was delivered".
+      onAccepted?.()
       if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
       // Three outcomes, not one. The echo may have consumed this entry while the
       // send was awaiting its RPC; that is a success whose node is already in the
@@ -5943,7 +5963,9 @@ export class RemoteMirrorService {
    *
    * The removal splice is recorded *before* the send and its verdict is honoured:
    * a send the log could not mark as delivered would leave a row that a later
-   * mount sends a second time.
+   * mount sends a second time. {@link #deliverQueued} owns what that order costs
+   * — the row is the only copy of the message, so a send that never reached the
+   * host has to put it back.
    *
    * @param runtime - mirror whose queue is read.
    */
@@ -5963,7 +5985,54 @@ export class RemoteMirrorService {
       )
       return
     }
-    this.prompt(runtime, next, 'queue')
+    void this.#deliverQueued(runtime, next)
+  }
+
+  /**
+   * Forward one queued message, putting it back when the host never took it.
+   *
+   * {@link #drainInbox} removes the row first, so a rejected send used to leave
+   * nothing behind: no bubble was appended (the append happens only after
+   * acceptance), and the row holding the text the user wrote was already gone —
+   * the toast named a failure, and the message it failed to deliver could not be
+   * recovered or retried.
+   *
+   * Restoration is deliberately limited to a send the host never took. A failure
+   * that arrives *after* acceptance — the mirror detached, or the prompt was
+   * cancelled while the RPC was out — is a turn the remote already has, and
+   * re-queuing it would deliver it twice. The one ambiguous case is a request
+   * whose answer never came back: the row wins there, because losing what the
+   * user wrote is what this method exists to prevent, and a later mount drops a
+   * row whose prompt is already in the log (`#reconcileQueuedInput`).
+   *
+   * @param runtime - mirror whose queue the message belongs to.
+   * @param message - the queued message, removed from the queue by the caller.
+   */
+  async #deliverQueued(runtime: MirrorRuntime, message: unknown): Promise<void> {
+    if (this.#detached(runtime) || promptParts(message).length === 0) return
+    let accepted = false
+    try {
+      await this.#sendPrompt(runtime, message, 'queue', () => { accepted = true })
+    } catch (error) {
+      this.#reportPromptError(runtime, error)
+      if (accepted) return
+      // Back at the front: the queue is ordered to describe the turns the user
+      // asked for, and this one was asked for first.
+      let restored = false
+      try {
+        runtime.agent.inbox.splice('next-turn', 0, 0, [message])
+        restored = runtime.agent.inbox.nextTurn[0] === message
+      } catch {
+        // A session disposing under the restore leaves nothing to put it in;
+        // the warning below is the only report left.
+      }
+      if (!restored) {
+        this.#ctx.logger.warn(
+          'dsh-waypoint: could not restore a queued message after a failed send for %s',
+          runtime.record.remoteSessionId,
+        )
+      }
+    }
   }
 
   /**

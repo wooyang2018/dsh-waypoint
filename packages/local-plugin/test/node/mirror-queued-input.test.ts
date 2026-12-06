@@ -272,6 +272,57 @@ describe('a queue restored from the Session log', () => {
   })
 })
 
+describe('a queued message whose delivery fails', () => {
+  it('stays queued instead of disappearing with the failed send', async () => {
+    // The removal splice is recorded before the send, because a send the log
+    // cannot mark as delivered leaves a row a later mount delivers a second
+    // time. What that order costs is this case: the host refuses the prompt, so
+    // nothing was appended to the transcript and nothing reached the remote —
+    // and the row holding the only copy of what the user wrote was already gone
+    // from the dock.
+    const view = await mountedRunning()
+    try {
+      view.agent.send(queued('item-failed', 'do not lose me'))
+      assert.equal(view.agent.inbox.nextTurn.length, 1, 'the follow-up is queued')
+      view.test.setFailPrompt(true)
+
+      // The running turn ends, which is what hands the queue to the remote.
+      view.test.setSnapshot(parent.sessionId, snapshotOf([...HISTORY, ...OPEN, end(2, 5)], true, 6))
+      await view.test.poll(parent.sessionId)
+      await settle()
+
+      assert.equal(view.test.prompts.length, 0, 'the send failed')
+      assert.equal(view.agent.inbox.nextTurn.length, 1, 'the message the user wrote is still queued')
+      assert.equal(
+        (view.agent.inbox.nextTurn[0] as { id?: unknown }).id,
+        'item-failed',
+        'and it is the same row, not a copy of it',
+      )
+      // The dock is told to keep it: one removal and one re-insertion, so a
+      // reader folding the log sees the row exactly where it was.
+      const folded = projectInbox(view.local)
+      assert.deepEqual(folded['next-turn'].map(item => (item as { id?: unknown }).id), ['item-failed'])
+
+      // It is delivered once the host answers again, and only once.
+      view.test.setFailPrompt(false)
+      view.test.setSnapshot(parent.sessionId, snapshotOf([
+        ...HISTORY,
+        ...OPEN,
+        end(2, 5),
+        start(3, 6),
+        end(3, 7),
+      ], true, 8))
+      await view.test.poll(parent.sessionId)
+      await waitFor(() => view.test.prompts.length === 1, 'the restored row is delivered once')
+      assert.equal(view.test.prompts[0]?.text, 'do not lose me')
+      assert.equal(view.agent.inbox.nextTurn.length, 0, 'the queue is empty once delivered')
+    } finally {
+      await view.test.service.dispose()
+      await view.test.ctx.fiber.dispose()
+    }
+  })
+})
+
 describe('a restored row whose prompt the log already delivered', () => {
   it('is dropped at mount instead of being sent a second time', async () => {
     const view = await mountedRunning()
