@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { describe, it } from 'node:test'
 import { installRemoteWorkspaceFiles } from '../../src/remote/files.ts'
 import { checkPatchContract, describePatchContract } from '../../src/remote/patch-contract.ts'
@@ -98,37 +98,74 @@ describe('remote workspace files over the agent', () => {
     assert.equal(result.absolutePath, join(anchor, 'a.txt'))
   })
 
-  it('serves a local-only absolute path from the stock service', { skip: process.platform !== 'win32' }, async () => {
+  it('decides a local-only absolute path in the namespaces it was installed with', async () => {
     // A mirrored Session's transcript can hold this machine's own absolute paths
     // (the Desktop composer references picked files by path). Such a path has no
     // remote counterpart, so the call must reach the stock service — not the
     // agent, which would name a file the remote does not have, and not a
     // refusal, which is what the sidebar showed as "读取失败" for a local path.
-    let stockReads = 0
-    const service = {
-      async read(
-        _scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal,
-      ) {
-        stockReads += 1
-        return { absolutePath: 'local', version: 'v', bytes: 1, offset: 1, lines: 1, text: 'local', eof: true }
-      },
-      async readBytes() { throw new Error('unused') },
-      async stat() { throw new Error('unused') },
-      async list() { throw new Error('unused') },
-      async changes() { throw new Error('unused') },
+    //
+    // Which spellings are "only this machine's" is a property of the client's path
+    // namespace, so both arms are asserted here against an installed namespace
+    // rather than against the machine running the suite: the Windows arm used to be
+    // skipped everywhere but Windows, which in CI meant it never ran.
+    /**
+     * One adapter over a service that records whether the stock method answered.
+     * @param namespaces - path namespaces the adapter was installed with.
+     * @param workspaceRoot - anchor in that local namespace.
+     * @param path - the path the caller spells.
+     * @returns what answered, and in which namespace the agent was addressed.
+     */
+    async function decide(
+      namespaces: Parameters<typeof installRemoteWorkspaceFiles>[3],
+      workspaceRoot: string,
+      path: string,
+    ): Promise<{ stockReads: number; calls: string[] }> {
+      let stockReads = 0
+      const service = {
+        async read(
+          _scope: unknown, _path: string, _range?: unknown, _signal?: AbortSignal,
+        ) {
+          stockReads += 1
+          return { absolutePath: 'local', version: 'v', bytes: 1, offset: 1, lines: 1, text: 'local', eof: true }
+        },
+        async readBytes() { throw new Error('unused') },
+        async stat() { throw new Error('unused') },
+        async list() { throw new Error('unused') },
+        async changes() { throw new Error('unused') },
+      }
+      const calls: string[] = []
+      const client = {
+        async fileRead(remote: string) {
+          calls.push(`read:${remote}`)
+          return { absolutePath: remote, version: 'v', bytes: 1, offset: 1, lines: 1, text: 'remote', eof: true }
+        },
+      }
+      const hosts = { supportsAgent: () => true, agentFor: () => client }
+      const mirrors = { remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote' }) }
+      installRemoteWorkspaceFiles({ get: () => service } as never, mirrors as never, hosts as never, namespaces)
+      await service.read(
+        { workspaceRoot },
+        path,
+        { offset: 1, limit: 2 },
+        new AbortController().signal,
+      )
+      return { stockReads, calls }
     }
-    const calls: string[] = []
-    const client = {
-      async fileRead(path: string) { calls.push(`read:${path}`); return { absolutePath: path, version: 'v', bytes: 1, offset: 1, lines: 1, text: 'remote', eof: true } },
-    }
-    const hosts = { supportsAgent: () => true, agentFor: () => client }
-    const mirrors = { remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote' }) }
-    installRemoteWorkspaceFiles({ get: () => service } as never, mirrors as never, hosts as never)
-    const scope = { workspaceRoot: anchor }
+
     const localOnly = String.raw`C:\Users\alice\appdata\plugin.json`
-    assert.equal((await service.read(scope, localOnly, { offset: 1, limit: 2 }, new AbortController().signal)).text, 'local')
-    assert.equal(stockReads, 1, 'the stock service answers a local-only path')
-    assert.deepEqual(calls, [], 'the agent is never asked for a path only this machine can spell')
+
+    // A Windows client: the drive letter is absolute there and nowhere else, so the
+    // stock service answers and the agent is never addressed.
+    const windows = await decide({ localPath: win32, remotePath: posix }, String.raw`C:\work\anchor`, localOnly)
+    assert.equal(windows.stockReads, 1, 'the stock service answers a local-only path')
+    assert.deepEqual(windows.calls, [], 'the agent is never asked for a path only this machine can spell')
+
+    // A POSIX client: the same text is not absolute, so it is a name inside the
+    // mirror and the agent answers — the branch a drive letter cannot reach.
+    const linux = await decide({ localPath: posix, remotePath: posix }, '/work/anchor', localOnly)
+    assert.equal(linux.stockReads, 0, 'the stock service is not consulted')
+    assert.deepEqual(linux.calls, [`read:/remote/${localOnly}`], 'the agent answers for the mirrored name')
   })
 
   it('restores prototype methods and leaves a foreign replacement alone', async () => {

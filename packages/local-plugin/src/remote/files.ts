@@ -55,12 +55,33 @@ import {
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort } from '../mirror/ports.ts'
-import { resolveRemoteFileTarget, type RemoteFileTarget } from './remote-path.ts'
+import { resolveRemoteFileTarget, type PathApi, type RemoteFileTarget } from './remote-path.ts'
 import { addMethod, replaceMethods } from './install.ts'
+
+/** The two path namespaces one mirrored-workspace path is resolved in. */
+export interface RemotePathNamespaces {
+  /** Syntax of the local anchor: the machine the sidebar runs on. */
+  readonly localPath: PathApi
+  /** Syntax of the remote root, which is always POSIX. */
+  readonly remotePath: PathApi
+}
+
+/**
+ * The namespaces a production install resolves against.
+ *
+ * Named rather than inlined so the default is visible at the signature: this is
+ * the real machine, and a caller that passes something else is stating which
+ * machine's spellings it wants the adapter to decide on.
+ */
+const PLATFORM_PATH_NAMESPACES: RemotePathNamespaces = { localPath, remotePath }
 
 /**
  * Install the adapter over the host's workspace-files service.
  *
+ * @param ctx - host context that owns the service being replaced.
+ * @param mirrors - resolves a workspace root to the mirror that owns it.
+ * @param hosts - remote agent clients.
+ * @param paths - path namespaces to decide in; defaults to this machine's.
  * @returns a restorer that puts each method back the way it was found. Calling
  * it twice is safe and idempotent: the second call is a no-op.
  */
@@ -68,6 +89,7 @@ export function installRemoteWorkspaceFiles(
   ctx: Context,
   mirrors: PathAttributionPort,
   hosts: RemoteHostsService,
+  paths: RemotePathNamespaces = PLATFORM_PATH_NAMESPACES,
 ): () => void {
   const service = ctx.get('workspaceFiles') as unknown as WorkspaceFilesLike | undefined
   if (service === undefined) return () => {}
@@ -81,7 +103,7 @@ export function installRemoteWorkspaceFiles(
   // Each implementation is typed from the service contract, which is what keeps
   // the parameter shapes after the assignment is replaced by a local.
   const read: WorkspaceFilesLike['read'] = async (scope, path, range, signal) => {
-    const target = targetOf(mirrors, scope.workspaceRoot, path)
+    const target = targetOf(mirrors, paths, scope.workspaceRoot, path)
     if (target === undefined) return originalRead(scope, path, range, signal)
     const result = await agentFor(hosts, target.hostId, 'file.read').fileRead(
       target.remotePath,
@@ -93,7 +115,7 @@ export function installRemoteWorkspaceFiles(
   }
 
   const readBytes: WorkspaceFilesLike['readBytes'] = async (scope, path, options, signal) => {
-    const target = targetOf(mirrors, scope.workspaceRoot, path)
+    const target = targetOf(mirrors, paths, scope.workspaceRoot, path)
     if (target === undefined) return originalReadBytes(scope, path, options, signal)
     const result = await agentFor(hosts, target.hostId, 'file.bytes').fileBytes(
       target.remotePath,
@@ -105,21 +127,21 @@ export function installRemoteWorkspaceFiles(
   }
 
   const stat: WorkspaceFilesLike['stat'] = async (scope, path, signal) => {
-    const target = targetOf(mirrors, scope.workspaceRoot, path)
+    const target = targetOf(mirrors, paths, scope.workspaceRoot, path)
     if (target === undefined) return originalStat(scope, path, signal)
     const result = await agentFor(hosts, target.hostId, 'file.stat').fileStat(target.remotePath, signal)
     return { ...result, absolutePath: target.localPath }
   }
 
   const list: WorkspaceFilesLike['list'] = async (scope, path, signal) => {
-    const target = targetOf(mirrors, scope.workspaceRoot, path)
+    const target = targetOf(mirrors, paths, scope.workspaceRoot, path)
     if (target === undefined) return originalList(scope, path, signal)
     const result = await agentFor(hosts, target.hostId, 'file.list').fileList(target.remotePath, signal)
     return { ...result, path: target.relativePath, entries: result.entries.slice(0, 2_000) }
   }
 
   const changes: WorkspaceFilesLike['changes'] = (scope, path, signal) => {
-    const target = targetOf(mirrors, scope.workspaceRoot, path)
+    const target = targetOf(mirrors, paths, scope.workspaceRoot, path)
     if (target === undefined) return originalChanges(scope, path, signal)
     return watchAgent(agentFor(hosts, target.hostId, 'file.watch'), target, signal, ctx.logger)
   }
@@ -133,7 +155,7 @@ export function installRemoteWorkspaceFiles(
   // no mirror state, and a request carrying only a query would let it search
   // whatever directory it happened to default to.
   const search: NonNullable<WorkspaceFilesLike['search']> = async (scope, request, signal) => {
-    const target = targetOf(mirrors, scope.workspaceRoot, '')
+    const target = targetOf(mirrors, paths, scope.workspaceRoot, '')
     if (target === undefined) {
       // A local workspace keeps the stock behaviour when the service offers one;
       // on a build without `search` there is nothing to fall back to, and
@@ -217,9 +239,16 @@ function agentFor(hosts: RemoteHostsService, hostId: string, capability: AgentCa
  * A delegated call must reach the binding taken before installation, never the
  * replacement installed above it; calling back through the service would
  * recurse. Every caller holds that original for exactly this reason.
+ *
+ * @param mirrors - resolves the anchor to its mirror.
+ * @param paths - the two namespaces the path is decided in.
+ * @param workspaceRoot - the local anchor the caller addressed.
+ * @param path - the path as the caller spelled it.
+ * @returns the target, or `undefined` for the stock service.
  */
 function targetOf(
   mirrors: PathAttributionPort,
+  paths: RemotePathNamespaces,
   workspaceRoot: string,
   path: string,
 ): RemoteFileTarget | undefined {
@@ -230,8 +259,8 @@ function targetOf(
     workspaceRoot,
     remoteRoot: context.remoteRoot,
     path,
-    localPath,
-    remotePath,
+    localPath: paths.localPath,
+    remotePath: paths.remotePath,
   })
 }
 
