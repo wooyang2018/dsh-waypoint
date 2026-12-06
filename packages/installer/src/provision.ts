@@ -13,7 +13,7 @@ import { access } from 'node:fs/promises'
 import { renderBootstrapScript, shellPath } from './bootstrap.ts'
 import type { StartMode } from './options.ts'
 import { createLineEmitter } from './progress.ts'
-import { parseTarget, runRemote, runRemoteScript, uploadFile } from './ssh.ts'
+import { parseTarget, runRemote, runRemoteScript, uploadFile, type ParsedTarget } from './ssh.ts'
 
 /**
  * Name of the uploaded agent package, inside the state directory.
@@ -23,8 +23,20 @@ import { parseTarget, runRemote, runRemoteScript, uploadFile } from './ssh.ts'
  * of that profile. A timestamped name would leave every older package referenced
  * and, once the operating system reclaimed it, make the next install fail on a
  * path that can never come back. One fixed name means one file, always present.
+ *
+ * Exported because the manual CLI previews the same location: an operator who
+ * reads `plan` has to see the path the install will actually use.
  */
-const AGENT_PACKAGE_NAME = 'agent-package.tgz'
+export const AGENT_PACKAGE_NAME = 'agent-package.tgz'
+
+/** SSH settings needed to resolve the durable upload path. */
+export interface RemotePackagePathOptions {
+  readonly target: ParsedTarget
+  readonly dshHome: string
+  readonly sshBinary: string
+  readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  readonly verbose?: boolean
+}
 
 /** Inputs for one remote provisioning run. */
 export interface ProvisionRemoteOptions {
@@ -102,19 +114,18 @@ export function preparePackageDirectoryCommand(dshHome: string): string {
  * file the operating system may reclaim turns every later install into a
  * failure, so the location has to outlive the install.
  *
- * @param target - Validated SSH destination.
- * @param options - Provisioning options supplying SSH settings and the state dir.
+ * Shared by the programmatic provisioner and the manual CLI, so the two flows
+ * cannot upload to different places.
+ *
+ * @param options - validated SSH destination, SSH settings and the state dir.
  * @returns Absolute remote path of the uploaded package.
  * @throws When the directory cannot be prepared, which makes any upload attempt
  * pointless and should be reported before spending time on one.
  */
-async function prepareRemotePackagePath(
-  target: ReturnType<typeof parseTarget>,
-  options: ProvisionRemoteOptions,
-): Promise<string> {
+export async function prepareRemoteAgentPackagePath(options: RemotePackagePathOptions): Promise<string> {
   // stdout carries the resolved path alone; echoStdout is off so a verbose run
   // cannot interleave it with diagnostics.
-  const probe = await runRemote(target, preparePackageDirectoryCommand(options.dshHome), {
+  const probe = await runRemote(options.target, preparePackageDirectoryCommand(options.dshHome), {
     binary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,
     timeoutMs: 30_000,
@@ -134,7 +145,13 @@ export async function provisionRemoteAgent(options: ProvisionRemoteOptions): Pro
   await access(options.agentTarballPath)
   const timeoutMs = Math.max(options.timeoutMs ?? 600_000, 600_000)
 
-  const remoteTarball = await prepareRemotePackagePath(target, options)
+  const remoteTarball = await prepareRemoteAgentPackagePath({
+    target,
+    dshHome: options.dshHome,
+    sshBinary: options.sshBinary,
+    strictHostKeyChecking: options.strictHostKeyChecking,
+    verbose: options.verbose,
+  })
 
   options.onProgress?.('dsh-waypoint: uploading agent package')
   await uploadFile(options.agentTarballPath, remoteTarball, target, {

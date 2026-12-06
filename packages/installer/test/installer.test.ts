@@ -511,18 +511,19 @@ describe('bootstrap rendering', () => {
     assert.match(script, /DSH_HOME='\/srv\/dsh-home'/)
   })
 
-  it('names the planned tarball after the real agent version', async () => {
+  it('previews the durable upload path the card also resolves', async () => {
+    // `plan` is what an operator reads before running `install` by hand, so the
+    // path it previews has to be the one the run uploads to. pnpm records the
+    // upload path in the profile lockfile and keeps that record for the life of
+    // the profile: a scratch name under /tmp describes an install whose next run
+    // fails on a file the operating system reclaimed.
     const { commandPlan } = await import('../src/commands.ts')
-    const { agentVersion } = await import('../src/commands.ts')
-    const version = agentVersion()
     const script = commandPlan(parseArgs(baseArgs))
-    if (version === undefined) {
-      // An unreadable manifest must drop the version rather than invent one.
-      assert.match(script, /AGENT_TARBALL='\/tmp\/dsh-waypoint-agent\.tgz'/u)
-      return
-    }
-    assert.notEqual(version, '0.2.0')
-    assert.ok(script.includes(`AGENT_TARBALL='/tmp/dsh-waypoint-agent-${version}.tgz'`), script.slice(0, 600))
+    assert.doesNotMatch(script, /\/tmp\//u, 'a temporary path is reclaimed and breaks the next install')
+    assert.ok(
+      script.includes(`AGENT_TARBALL='$HOME/.dsh/waypoint-agent/agent-package.tgz'`),
+      script.slice(0, 600),
+    )
   })
 
   it('passes a requested port through the programmatic provisioner', () => {

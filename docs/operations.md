@@ -488,7 +488,10 @@ package but cannot create `<prefix>/bin/dsh`, which is exactly the prefix to ove
 `remoteGlobalPrefix`.
 
 The normal plugin flow calls the same provisioning library, so a manual run and a card click cannot
-diverge.
+diverge: both resolve the upload directory on the host and put the agent package at
+`<remoteDshHome>/waypoint-agent/agent-package.tgz`, the fixed path the remote profile's `pnpm-lock.yaml`
+records. `plan` previews that same path; it cannot print the absolute one because only the remote
+shell can expand `~`.
 
 ## 11. Updating
 

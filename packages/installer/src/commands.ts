@@ -5,7 +5,6 @@
  */
 
 import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,6 +19,7 @@ import { fromOptions, nodePathPrelude, shellPath } from './bootstrap.ts'
 import { minimumNodeCheckScript } from './node-runtime.ts'
 import { npmInvocation } from './npm.ts'
 import type { InstallerOptions } from './options.ts'
+import { AGENT_PACKAGE_NAME, prepareRemoteAgentPackagePath } from './provision.ts'
 import {
   parseTarget,
   runRemote,
@@ -31,35 +31,21 @@ import {
 
 const execFileAsync = promisify(execFile)
 
-/** Remote directory used for the uploaded plugin tarball. */
-const REMOTE_TMP_DIR = '/tmp'
-
 /** Package root of dsh-waypoint-agent, resolved from source or bundled CLI. */
 function agentPackageDir(): string {
   return fileURLToPath(new URL('../../remote-agent', import.meta.url))
 }
 
-/** Version of the bundled dsh-waypoint-agent, or `undefined` when unreadable. */
-export function agentVersion(): string | undefined {
-  try {
-    const manifest = JSON.parse(readFileSync(join(agentPackageDir(), 'package.json'), 'utf8')) as { version?: unknown }
-    return typeof manifest.version === 'string' && manifest.version !== '' ? manifest.version : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /**
  * Remote tarball name for `plan` output.
  *
- * Only a preview: `install` names the real upload after the running process.
- * When the version cannot be read the name drops it rather than inventing one.
+ * The durable location `install` uploads to — the one the profile lockfile keeps
+ * a `file:` spec for — spelled with the configured `dshHome`, because only the
+ * remote shell can expand `~`. `install` resolves the absolute directory on the
+ * host; this is the preview of that answer, not a second convention.
  */
-function plannedTarballName(): string {
-  const version = agentVersion()
-  return version === undefined
-    ? `${REMOTE_TMP_DIR}/dsh-waypoint-agent.tgz`
-    : `${REMOTE_TMP_DIR}/dsh-waypoint-agent-${version}.tgz`
+function plannedTarballName(dshHome: string): string {
+  return `${dshHome.trim().replace(/\/+$/u, '')}/waypoint-agent/${AGENT_PACKAGE_NAME}`
 }
 
 function sshOptions(options: InstallerOptions): SshOptions {
@@ -97,7 +83,7 @@ export function commandPlan(options: InstallerOptions): string {
   // Validate the target first: an unusable destination must fail here, not in
   // the generated script the operator pastes into a remote shell.
   requireTarget(options)
-  return fromOptions(options, plannedTarballName())
+  return fromOptions(options, plannedTarballName(options.dshHome))
 }
 
 /** Pack and print the tarball path. */
@@ -111,7 +97,18 @@ export async function commandPack(options: InstallerOptions): Promise<string> {
 export async function commandInstall(options: InstallerOptions): Promise<string> {
   const target = requireTarget(options)
   const tarball = options.agentTarball ?? await packAgent()
-  const remoteTarball = `${REMOTE_TMP_DIR}/dsh-waypoint-agent-${Date.now()}.tgz`
+  // The same durable path the Settings card uses. A timestamped scratch name
+  // under /tmp used to be uploaded here instead, and pnpm then recorded that
+  // name in the remote profile's lockfile: once the operating system reclaimed
+  // the file, every later provision failed with ENOENT on a path that could
+  // never come back — including runs of the plugin, which uploads elsewhere.
+  const remoteTarball = await prepareRemoteAgentPackagePath({
+    target,
+    dshHome: options.dshHome,
+    sshBinary: options.sshBinary,
+    strictHostKeyChecking: options.strictHostKeyChecking,
+    verbose: options.verbose,
+  })
   if (options.verbose) process.stderr.write(`uploading ${tarball} -> ${target.canonical}:${remoteTarball}\n`)
   await uploadFile(tarball, remoteTarball, target, {
     binary: options.scpBinary,
