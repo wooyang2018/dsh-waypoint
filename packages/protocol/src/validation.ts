@@ -360,6 +360,13 @@ export function isModelCatalogResult(value: unknown): value is ModelCatalogResul
   if (!Array.isArray(value.routableProviders)) return false
   const fallback = value.default
   if (!isRecord(fallback) || !isString(fallback.provider) || !isString(fallback.model)) return false
+  // The settings card indexes every failure directly — `failure.id` as the key,
+  // then `failure.name` and `failure.message` as text — so an entry that is not
+  // an object with those three strings throws in the renderer, or prints
+  // `undefined` where a provider name belongs. That is a malformed envelope and
+  // belongs here, where the caller can still fall back to the remote default.
+  if (!value.failures.every(failure => isRecord(failure)
+    && isString(failure.id) && isString(failure.name) && isString(failure.message))) return false
   return value.groups.every((group) => {
     if (!isRecord(group) || !isString(group.id) || !Array.isArray(group.models)) return false
     return group.models.every(model => isRecord(model) && isString(model.id))

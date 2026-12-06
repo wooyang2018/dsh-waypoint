@@ -38,6 +38,19 @@ describe('model catalog route', () => {
     }), true)
   })
 
+  it('rejects a failure entry the settings card would index', () => {
+    // `panel-models.tsx` renders each entry as `key={failure.id}` and
+    // `{failure.name}: {failure.message}`. Checking only that `failures` was an
+    // array let a null — or an entry missing those strings — reach the renderer,
+    // which throws there: the whole model section of the Settings card disappears
+    // while the envelope that caused it passed every guard on the way in.
+    assert.equal(isModelCatalogResult({ ...catalog, failures: [null] }), false)
+    assert.equal(isModelCatalogResult({ ...catalog, failures: ['unreachable'] }), false)
+    assert.equal(isModelCatalogResult({ ...catalog, failures: [{}] }), false)
+    assert.equal(isModelCatalogResult({ ...catalog, failures: [{ id: 'p', name: 'P' }] }), false)
+    assert.equal(isModelCatalogResult({ ...catalog, failures: [{ id: 'p', name: 'P', message: 3 }] }), false)
+  })
+
   it('rejects a malformed catalog instead of rendering a half-empty picker', () => {
     assert.equal(isModelCatalogResult(undefined), false)
     assert.equal(isModelCatalogResult({}), false)
