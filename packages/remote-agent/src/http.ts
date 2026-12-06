@@ -27,6 +27,7 @@ import {
   parseProtocolHeader,
   type ApiFailure,
   type ApiSuccess,
+  type RemoteTerminalFrame,
 } from '@dsh-waypoint/protocol'
 import type { AgentRoute } from '@dsh-waypoint/protocol'
 import {
@@ -346,7 +347,7 @@ export async function handleAgentRequest(
       return
     }
     if (route.kind === 'terminal-attach') {
-      await streamTerminal(service, req, res, route.terminalId)
+      await streamTerminal(ctx, service, req, res, route.terminalId)
       return
     }
     if (route.kind === 'session-assistant-events') {
@@ -839,28 +840,62 @@ async function streamFileWatch(req: IncomingMessage, res: ServerResponse, path: 
   }
 }
 
+/**
+ * Stream one terminal attachment.
+ *
+ * The first frame is pulled **before** the headers are written, like every other
+ * frame stream in this file: `attach` refuses an unknown or finished terminal at
+ * that first pull, and a response that has already committed to `text/event-stream`
+ * cannot report why. It used to write an `event: error` frame instead, which no
+ * terminal frame guard accepts — so a host saying `terminal/unavailable` (409, a
+ * refusal the caller can act on) reached the local side as `request/invalid`,
+ * "remote agent sent an unknown terminal frame". Everything after the first frame
+ * is a drop, and the closed carrier is the honest report of it.
+ *
+ * The event name stays `frame` rather than the frame's own `type`, which is what
+ * docs/protocol.md contracts.
+ *
+ * @param ctx - Host context, for the diagnostic log.
+ * @param service - agent service owning the terminals.
+ * @param req - caller request, whose close event cancels the source.
+ * @param res - response to write frames to.
+ * @param id - terminal to attach.
+ */
 async function streamTerminal(
+  ctx: Context,
   service: RemoteAgentService,
   req: IncomingMessage,
   res: ServerResponse,
   id: string,
 ): Promise<void> {
   const controller = new AbortController()
-  const onClose = (): void => controller.abort()
+  const onClose = (): void => { controller.abort() }
+  const iterator = service.terminals.attach(id, controller.signal)[Symbol.asyncIterator]()
+  let first: IteratorResult<RemoteTerminalFrame>
+  try {
+    first = await iterator.next()
+  } catch (error) {
+    await iterator.return?.(undefined)
+    throw error
+  }
   req.on('close', onClose)
   const sse = openSseStream(res, { cache: 'no-store' })
   try {
-    for await (const frame of service.terminals.attach(id, controller.signal)) {
+    if (!first.done) sse.write('frame', first.value)
+    for (;;) {
+      const next = await iterator.next()
+      if (next.done) break
       if (res.writableEnded) break
-      sse.write('frame', frame)
+      sse.write('frame', next.value)
     }
     sse.close()
   } catch (error) {
-    sse.write('error', { message: error instanceof Error ? error.message : String(error) })
+    ctx.logger.warn('dsh-waypoint-agent: terminal %s stream failed: %s', id, String(error))
     sse.close()
   } finally {
     req.off('close', onClose)
     controller.abort()
+    await iterator.return?.(undefined)
   }
 }
 

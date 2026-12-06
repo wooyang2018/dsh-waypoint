@@ -159,7 +159,7 @@ check and tunnel watcher schedule a bounded reconnect on any transport failure.
 | `GET` | `/files/watch?path=...` | SSE `event: file` with `{ kind: "ready" \| "change" }` |
 | `GET` | `/directories?path=...` | `RemoteDirectoryListing` |
 | `GET` | `/terminals` | `{ terminals: RemoteTerminalInfo[] }` |
-| `GET` | `/terminals/:id/attach` | SSE `event: frame` with terminal frames, or one `event: error` carrying `{ message }` when the attach fails after the headers were written |
+| `GET` | `/terminals/:id/attach` | SSE `event: frame` with terminal frames; an attach the host refuses (unknown, closed, or not running) answers the JSON error envelope with `terminal/unavailable` before the stream opens |
 
 Read routes use `GET`. Write routes use `POST` with a JSON body:
 

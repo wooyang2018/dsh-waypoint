@@ -521,6 +521,27 @@ describe('agent HTTP file and terminal surface', () => {
     )
   })
 
+  it('refuses an unknown terminal attachment with the protocol error, not a broken stream', async () => {
+    // The attach stream opens its own response, so an id the agent does not know
+    // used to be reported after the SSE headers had gone out: the client saw a
+    // 200 with one `event: error` frame, which is not a frame any terminal guard
+    // accepts, and a refusal it could act on (`terminal/unavailable`) arrived as
+    // "remote agent sent an unknown terminal frame".
+    const client = new RemoteAgentClient({ baseUrl, token })
+    await assert.rejects(
+      async () => {
+        for await (const frame of client.attachTerminal('not-a-terminal', new AbortController().signal)) {
+          assert.fail(`an unknown terminal streamed ${JSON.stringify(frame)}`)
+        }
+      },
+      (error: unknown) => {
+        assert.ok(error instanceof RemoteProtocolError, `expected a protocol error, got ${String(error)}`)
+        assert.equal(error.code, 'terminal/unavailable')
+        return true
+      },
+    )
+  })
+
   // The terminal surface forks a POSIX login shell, so it cannot run on Windows.
   // Skip rather than weaken: the assertions only mean something on a host that
   // can actually allocate a pty.
