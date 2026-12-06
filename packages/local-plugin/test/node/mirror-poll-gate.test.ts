@@ -1,0 +1,197 @@
+/**
+ * One queue for every poll in the process.
+ *
+ * Problem: each mounted mirror owned its own `mirrorPollMs` timer and its
+ * callback called `#poll` directly, so N mounted Sessions on one host opened N
+ * `snapshot` requests at the same instant down one SSH tunnel. Nothing bounded
+ * that: a heavy user with a few dozen followable Sessions saw the tunnel
+ * congested, individual polls time out, and the backoff ladder (`pollDelayMs`)
+ * turn "busy" into "stuck". The gate below is the bound, and these cases pin its
+ * contract: at most `limit` running, FIFO, a rejection frees the lane, and a
+ * teardown settles the queue instead of starting it.
+ *
+ * Wiring: a service-level test of the timer is not reachable from here without
+ * changing `test/support/mirror-fixture.ts` — its config is a fixed
+ * `mirrorPollMs: 60_000`, so a real tick is a minute away, and the gate is a
+ * `#`-private field that a test must not be handed. The wiring is instead covered
+ * by there being exactly one caller: `RemoteMirrorService.#schedule`'s timer
+ * callback is `void this.#polls.run(() => this.#poll(runtime))`, and `advance()`
+ * — the other way a poll runs, used by `sync()` and by the fixture's `poll()`
+ * helper — deliberately bypasses the queue so a caller can settle one Session on
+ * demand. A queue of one is exactly what those callers ask for.
+ */
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+
+import { MAX_CONCURRENT_POLLS, PollGate } from '../../src/mirror/poll-gate.ts'
+
+interface Deferred<T> {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (error: unknown) => void
+}
+
+/** A promise the test settles by hand, so "still running" is observable. */
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done
+    reject = fail
+  })
+  return { promise, resolve, reject }
+}
+
+/** Let the gate's own `then` chain and every queued microtask run. */
+async function settle(): Promise<void> {
+  await new Promise(resolve => { setImmediate(resolve) })
+}
+
+describe('PollGate', () => {
+  it('runs only up to the limit and admits the next task when a lane frees', async () => {
+    const gate = new PollGate(2)
+    const started: string[] = []
+    const gates = [deferred<string>(), deferred<string>(), deferred<string>()]
+    const runs = gates.map((item, index) => gate.run(() => {
+      started.push(`#${index}`)
+      return item.promise
+    }))
+    await settle()
+    assert.deepEqual(started, ['#0', '#1'], 'the third task waits for a lane')
+    assert.equal(gate.running, 2)
+
+    gates[0]!.resolve('first')
+    await settle()
+    assert.deepEqual(started, ['#0', '#1', '#2'], 'settling one task starts the next')
+    assert.equal(await runs[0], 'first', 'the settled value reaches its own caller')
+    assert.equal(gate.running, 2)
+
+    gates[1]!.resolve('second')
+    gates[2]!.resolve('third')
+    assert.deepEqual(await Promise.all(runs), ['first', 'second', 'third'])
+    assert.equal(gate.running, 0)
+  })
+
+  it('starts waiting tasks in the order they arrived', async () => {
+    const gate = new PollGate(1)
+    const order: number[] = []
+    const gates = [deferred<number>(), deferred<number>(), deferred<number>(), deferred<number>()]
+    const runs = gates.map((item, index) => gate.run(() => {
+      order.push(index)
+      return item.promise
+    }))
+    await settle()
+    assert.deepEqual(order, [0])
+    for (const [index, item] of gates.entries()) {
+      item.resolve(index)
+      await settle()
+    }
+    assert.deepEqual(order, [0, 1, 2, 3], 'FIFO, not whichever promise settles first')
+    assert.deepEqual(await Promise.all(runs), [0, 1, 2, 3])
+    assert.equal(gate.running, 0)
+  })
+
+  it('frees the lane on a rejection and hands that rejection to the caller', async () => {
+    const gate = new PollGate(1)
+    const failure = new Error('snapshot failed')
+    const queued = deferred<string>()
+    const first = gate.run(async () => { throw failure })
+    const second = gate.run(() => queued.promise)
+    await assert.rejects(first, /snapshot failed/, 'the caller sees the original failure')
+    await settle()
+    assert.equal(gate.running, 1, 'one task, not a leaked lane')
+    queued.resolve('recovered')
+    assert.equal(await second, 'recovered', 'the queue keeps moving after a failure')
+    assert.equal(gate.running, 0)
+  })
+
+  it('turns a synchronous throw into a caller-visible rejection that frees the lane', async () => {
+    const gate = new PollGate(1)
+    const first = gate.run((() => { throw new Error('sync boom') }) as () => Promise<number>)
+    const second = gate.run(async () => 2)
+    await assert.rejects(first, /sync boom/)
+    assert.equal(await second, 2)
+    assert.equal(gate.running, 0)
+  })
+
+  it('starts nothing queued after dispose, and settles it as undefined', async () => {
+    const gate = new PollGate(1)
+    const started: string[] = []
+    const running = deferred<string>()
+    const first = gate.run(() => {
+      started.push('running')
+      return running.promise
+    })
+    const queued = ['a', 'b'].map(name => gate.run(() => {
+      started.push(name)
+      return Promise.resolve(name)
+    }))
+    await settle()
+    assert.deepEqual(started, ['running'])
+
+    gate.dispose()
+    assert.deepEqual(await Promise.all(queued), [undefined, undefined], 'queued work settles unrun')
+    await settle()
+    assert.deepEqual(started, ['running'], 'a queued task never started')
+
+    running.resolve('done')
+    assert.equal(await first, 'done', 'the in-flight task is left to finish')
+
+    const after = gate.run(() => {
+      started.push('after')
+      return Promise.resolve('after')
+    })
+    assert.equal(await after, undefined, 'a run after dispose does not start')
+    await settle()
+    assert.deepEqual(started, ['running'])
+    assert.equal(gate.running, 0)
+  })
+
+  it('admits work queued from inside a running task once that task settles', async () => {
+    const gate = new PollGate(1)
+    const started: string[] = []
+    const outer = deferred<void>()
+    let inner: Promise<string | undefined> | undefined
+    const first = gate.run(async () => {
+      started.push('outer')
+      inner = gate.run(async () => {
+        started.push('inner')
+        return 'inner'
+      })
+      await outer.promise
+      return 'outer'
+    })
+    await settle()
+    assert.deepEqual(started, ['outer'], 'a run from inside a task takes its place in the queue')
+    assert.equal(gate.running, 1)
+    outer.resolve()
+    assert.equal(await first, 'outer')
+    assert.equal(await inner, 'inner', 'a re-entrant run is queued behind, not rejected')
+    assert.equal(gate.running, 0)
+  })
+
+  it('defaults to the process-wide ceiling of four polls', async () => {
+    assert.equal(MAX_CONCURRENT_POLLS, 4)
+    const gate = new PollGate()
+    const started: number[] = []
+    const gates = Array.from({ length: MAX_CONCURRENT_POLLS + 1 }, () => deferred<number>())
+    const runs = gates.map((item, index) => gate.run(() => {
+      started.push(index)
+      return item.promise
+    }))
+    await settle()
+    assert.deepEqual(started, [0, 1, 2, 3], 'the fifth poll waits')
+    assert.equal(gate.running, MAX_CONCURRENT_POLLS)
+    gates[MAX_CONCURRENT_POLLS - 1]!.resolve(MAX_CONCURRENT_POLLS - 1)
+    await settle()
+    assert.deepEqual(started, [0, 1, 2, 3, 4], 'the freed lane admits the fifth')
+    for (const [index, item] of gates.entries()) item.resolve(index)
+    assert.deepEqual(await Promise.all(runs), [0, 1, 2, 3, 4])
+    assert.equal(gate.running, 0)
+  })
+
+  it('refuses a limit that is not a positive integer', () => {
+    assert.throws(() => new PollGate(0), RangeError)
+    assert.throws(() => new PollGate(1.5), RangeError)
+  })
+})
