@@ -300,6 +300,10 @@ export function harness(clock?: MirrorClock) {
   /** When true the fixture reports no routable models, like an unreachable host. */
   let catalogDisabled = false
   let blankRemoteSeq = 0
+  /** Hold `createSession` open so a case can act while a draft is being promoted. */
+  let createSessionGate: Promise<void> | undefined
+  /** Called once the fake host is inside a gated `createSession`. */
+  let createSessionEntered: (() => void) | undefined
   let failPrompt = false
   /** Failure the fake host answers `snapshot` with, while one is set. */
   let failSnapshot: Error | undefined
@@ -657,6 +661,8 @@ export function harness(clock?: MirrorClock) {
     },
     async createSession(_host: string, request: { workspaceId?: string; cwd?: string; agentPreset?: string }) {
       remoteCreates.push(request)
+      createSessionEntered?.()
+      if (createSessionGate !== undefined) await createSessionGate
       blankRemoteSeq += 1
       const id = `session-local-blank-${blankRemoteSeq}`
       remote = [...remote, {
@@ -848,6 +854,20 @@ export function harness(clock?: MirrorClock) {
     setFailEnter(value: boolean) { failEnter = value },
     setHostPhase(value: 'connected' | 'disconnected') { host.phase = value },
     setCreatedPreset(value: string | undefined) { createdPreset = value },
+    /**
+     * Delay every `createSession` until the gate resolves.
+     *
+     * A promotion's remote Session is created before anything local exists, so
+     * this is the only window in which a case can archive the draft mid-flight.
+     * @param gate - promise the fake host waits on.
+     * @param entered - called once the host is inside the gated call.
+     */
+    gateCreateSession(gate: Promise<void>, entered: () => void) {
+      createSessionGate = gate
+      createSessionEntered = entered
+    },
+    /** Stop delaying `createSession`. */
+    releaseCreateSession() { createSessionGate = undefined; createSessionEntered = undefined },
     adoptWorkspace,
     /**
      * Replace the fake remote host/workspace catalog with several of each.

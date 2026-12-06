@@ -473,6 +473,17 @@ interface PromotionState {
   remoteSessionId?: string
   mirrorLocalId?: string
   readonly sentMessageIds: Set<string>
+  /**
+   * The draft was archived (or the plugin released it) while its first prompt
+   * was still being promoted.
+   *
+   * Set by `agent/disposed` and by {@link dispose}, and read after every await in
+   * `#promoteNativeDraft`: the promotion holds this object by reference, so the
+   * marker survives the map removal that both paths perform. Without it the
+   * promotion carried on after the draft was gone and mounted a mirror — and a
+   * remote Session — that nothing could ever show.
+   */
+  abandoned?: boolean
 }
 
 /** Whether the picker should stop offering a selection the remote refused. */
@@ -922,6 +933,19 @@ function blankAbandonedError(): Error {
  */
 function isAbandonedBlank(pending: PendingBlankSession): boolean {
   return pending.abandoned === true
+}
+
+/**
+ * Whether a native draft was abandoned while its first prompt was being promoted.
+ *
+ * A function for the same reason as {@link isAbandonedBlank}: the flag is written
+ * while this promotion is suspended at an `await`, which no control-flow analysis
+ * can see.
+ * @param promotion - the promotion in flight.
+ * @returns whether the draft is gone.
+ */
+function isAbandonedPromotion(promotion: PromotionState): boolean {
+  return promotion.abandoned === true
 }
 
 /** A blank local Agent that creates its remote Session on the first prompt. */
@@ -1433,7 +1457,13 @@ export class RemoteMirrorService {
     const offDisposed = this.#ctx.on('agent/disposed' as never, ((agent: { id: SessionId }) => {
       const abandoned = this.#promotions.get(String(agent.id))
       this.#promotions.delete(String(agent.id))
-      if (abandoned !== undefined) void this.#archiveAbandonedPromotion(abandoned)
+      if (abandoned !== undefined) {
+        // Marked before the archive is scheduled: a promotion suspended at
+        // `createSession` has no remote id to archive yet, and the marker is what
+        // stops it from mounting a mirror once that call answers.
+        abandoned.abandoned = true
+        void this.#archiveAbandonedPromotion(abandoned)
+      }
       if (this.#disposed || !this.#pendingBlanks.has(String(agent.id))) return
       const pending = this.#pendingBlanks.get(String(agent.id))
       const hasMirror = pending !== undefined
@@ -1504,6 +1534,7 @@ export class RemoteMirrorService {
     const unfinishedPromotions = [...this.#promotions.entries()]
     this.#promotions.clear()
     for (const [sessionId, promotion] of unfinishedPromotions) {
+      promotion.abandoned = true
       await this.#archive(sessionId as SessionId)
       await this.#archiveAbandonedPromotion(promotion)
     }
@@ -3428,6 +3459,7 @@ export class RemoteMirrorService {
     } else if (promotion.hostId !== target.hostId || promotion.remoteWorkspaceId !== target.remoteWorkspaceId) {
       throw new Error('remote promotion target changed')
     }
+    if (isAbandonedPromotion(promotion)) throw blankAbandonedError()
     const host = this.#hosts.list().find(item => item.id === target.hostId && item.phase === 'connected')
     if (host === undefined) throw new Error('remote host is not connected')
     const workspace = this.#workspaceRegistry.get(target.localWorkspaceId as WorkspaceId)
@@ -3442,6 +3474,11 @@ export class RemoteMirrorService {
         throw new Error(`remote agent selected preset ${created.agentPreset ?? 'unknown'}, expected ${preset}`)
       }
       promotion.remoteSessionId = created.sessionId
+      // The draft can be archived (or released) during the await above, and the
+      // entry that carried it is already gone from `#promotions`. The remote
+      // Session exists now and will never receive its first prompt, so it is
+      // archived instead of left live and invisible.
+      if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
     }
     const remoteSessionId = promotion.remoteSessionId
     const summary: RemoteSessionSummary = {
@@ -3458,6 +3495,9 @@ export class RemoteMirrorService {
     const record = await this.#ensureMirror(host, summary, { workspace, anchor: target.anchor })
     if (record === undefined) throw new Error('could not create the remote mirror')
     promotion.mirrorLocalId = record.localSessionId
+    // The archive landed while the mirror was mounting: tear it down rather than
+    // handing the caller a Session the sidebar cannot show.
+    if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
     const runtime = this.#runtimes.get(record.localSessionId)
     if (runtime === undefined) throw new Error('remote mirror Agent is unavailable')
     const selection = this.selectionForBlank(agent.session)
@@ -3470,6 +3510,7 @@ export class RemoteMirrorService {
       Object.assign(runtime.agent.options, selection)
     }
     for (const message of messages) {
+      if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
       const id = messageIdentityOf(message)
       if (id !== undefined && promotion.sentMessageIds.has(id)) continue
       await this.#sendPrompt(runtime, message, 'queue')
@@ -4209,10 +4250,37 @@ export class RemoteMirrorService {
     return workspace
   }
 
-  /** Best-effort archive of a remote Session created before its local mirror existed. */
+  /**
+   * Best-effort archive of what an abandoned promotion left behind.
+   *
+   * Two shapes, depending on how far the promotion got: a remote Session created
+   * before its local mirror existed, and — when the draft was archived after the
+   * mirror mounted — that mirror with it. Both sides go, because the promotion
+   * exists for one draft and that draft is gone; the protocol has no route to
+   * delete a Session, so the remote half is archived rather than left live.
+   * @param promotion - the abandoned promotion.
+   */
   async #archiveAbandonedPromotion(promotion: PromotionState): Promise<void> {
-    if (promotion.remoteSessionId === undefined || promotion.mirrorLocalId !== undefined) return
+    if (promotion.remoteSessionId === undefined) return
+    const local = promotion.mirrorLocalId
+    if (local !== undefined) {
+      this.#stopRuntime(local)
+      await this.#archive(local as SessionId)
+    }
     await this.#archiveRemoteSession(promotion.hostId, promotion.remoteSessionId)
+  }
+
+  /**
+   * Clean up a promotion whose draft was archived while it was in flight.
+   *
+   * Called from the checks after each await in `#promoteNativeDraft`, which must
+   * stop there instead of finishing work for a draft nobody can see.
+   * @param promotion - the abandoned promotion.
+   * @throws the marker error the promotion path reports, always.
+   */
+  async #stopAbandonedPromotion(promotion: PromotionState): Promise<never> {
+    await this.#archiveAbandonedPromotion(promotion)
+    throw blankAbandonedError()
   }
 
   /** Archive one remote Session left behind by a failed materialization. */
