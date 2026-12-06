@@ -86,6 +86,7 @@ import {
   type SessionStreamFrame,
   type StartSubagentRequest,
   type StartSubagentResult,
+  type SubagentObservation,
   type RemoteApprovalPolicy,
   type WebUrlResult,
   type AttachmentReadRequest,
@@ -100,6 +101,7 @@ import {
   type RemoteJobListFrame,
 } from '@dsh-waypoint/protocol'
 import { isLoopbackAddress } from './auth.ts'
+import { SubagentReceipts, type ForwardedSubagentActivation } from './subagent-receipts.ts'
 import {
   resolveConfig,
   resolveDshHome,
@@ -258,6 +260,15 @@ export class RemoteAgentService {
   /** Pending and expired questions, plus the streams that can answer them. */
   readonly #questions: QuestionBridge
 
+  /**
+   * Activation handles this host started.
+   *
+   * A start's `result` and `dispose` belong to the object the runtime returned, and
+   * nothing rebuilds them from a Session id afterwards — so the handle stays here,
+   * bounded, for as long as this process lives.
+   */
+  readonly #subagentReceipts = new SubagentReceipts()
+
   private constructor(ctx: Context, config: ResolvedConfig, state: AgentState, token: string, dshVersion: string) {
     this.#questions = new QuestionBridge(config.questionTimeoutMs)
     this.ctx = ctx
@@ -381,7 +392,7 @@ export class RemoteAgentService {
         // Same argument as the fork above: the route is always here, but the
         // child is started by this profile's own `subagents` service, so a host
         // that composes none must not invite a start the mirror would trust.
-        ...this.#canStartSubagent() ? ['subagent.start' as const] : [],
+        ...this.#canStartSubagent() ? ['subagent.start' as const, 'subagent.control' as const] : [],
         ...this.#canSetApprovalPolicy() ? ['session.approval' as const] : [],
         'session.prompt',
         'session.cancel',
@@ -670,7 +681,35 @@ export class RemoteAgentService {
    * @returns the child's Session id and the name DSH assigned it.
    */
   startSubagent(sessionId: string, request: StartSubagentRequest): Promise<StartSubagentResult> {
-    return startForwardedSubagent(this.ctx, sessionId, request)
+    return startForwardedSubagent(this.ctx, sessionId, request, this.#subagentReceipts)
+  }
+
+  /**
+   * Report one activation a start created on this host.
+   *
+   * `running` means the host still holds it and its run has not settled. A missing
+   * receipt answers `subagent/unknown-child`: the activation was never created
+   * here, or this process restarted and the handle died with it.
+   * @param sessionId - Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   * @returns the observation.
+   */
+  observeSubagent(sessionId: string, childId: string): SubagentObservation {
+    return observeForwardedSubagent(this.#subagentReceipts, sessionId, childId)
+  }
+
+  /**
+   * Close one activation a start created on this host.
+   *
+   * This is `dispose()` on the object the runtime handed back — release the run and
+   * its slot — not a cancel of the child Session's current turn, which DSH refuses
+   * once the child has finished.
+   * @param sessionId - Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   * @returns nothing; a rejection is DSH's own teardown failure.
+   */
+  async disposeSubagent(sessionId: string, childId: string): Promise<void> {
+    await disposeForwardedSubagent(this.#subagentReceipts, sessionId, childId)
   }
 
   /** Archive one remote session and stop its activity when requested. */
@@ -1941,7 +1980,7 @@ interface ForwardedSubagentRuntime {
     readonly agentPreset?: string
     readonly maxDepth?: number
     readonly outputSchema?: unknown
-  }): Promise<{ readonly childId: unknown; readonly name: unknown }>
+  }): Promise<ForwardedSubagentActivation>
 }
 
 /**
@@ -1956,7 +1995,9 @@ interface ForwardedSubagentRuntime {
  * @param ctx - host context carrying `subagents`, `sessionController` and `agents`.
  * @param sessionId - Session that becomes the child's parent.
  * @param request - backend, first prompt and the optional task options.
- * @returns the child's Session id and the name DSH assigned it.
+ * @param receipts - registry the returned activation is kept in, so its result and
+ *   its `dispose` stay reachable after this request answers.
+ * @returns the child's Session id, the name DSH assigned it, and its first message.
  * @throws RemoteProtocolError for an incapable host, an unknown backend, a
  *   refused start, or a parent that cannot be resolved.
  */
@@ -1964,6 +2005,7 @@ export async function startForwardedSubagent(
   ctx: Context,
   sessionId: string,
   request: StartSubagentRequest,
+  receipts: SubagentReceipts,
 ): Promise<StartSubagentResult> {
   const subagents = ctx.get('subagents') as ForwardedSubagentRuntime | undefined
   if (subagents === undefined || typeof subagents.startActivation !== 'function') {
@@ -1980,7 +2022,7 @@ export async function startForwardedSubagent(
     throw unknownSubagentProvider(request.provider, sessionId)
   }
   const parent = await resolveLiveAgent(ctx, sessionId)
-  let activation: { readonly childId: unknown; readonly name: unknown }
+  let activation: ForwardedSubagentActivation
   try {
     activation = await subagents.startActivation({
       provider: request.provider,
@@ -1988,11 +2030,11 @@ export async function startForwardedSubagent(
       prompt: request.prompt.map(part => ({ type: 'text' as const, text: part.text })),
       delivery: request.delivery,
       parent,
-      // Publication happens inside this call, and the child is cancelled later
-      // through `dispose()` on the side that owns the activation — here, the
-      // mirror cancelling the remote child Session. A signal that never fires is
-      // therefore the honest value: aborting it would cancel the caller's request
-      // rather than the child it already started.
+      // Publication happens inside this call, and the child is closed later through
+      // `dispose()` on the activation this returns — which the caller reaches over
+      // `POST …/subagents/:childId/dispose`, not as a cancel of the child's turn. A
+      // signal that never fires is therefore the honest value: aborting it would
+      // cancel the caller's request rather than the child it already started.
       signal: new AbortController().signal,
       ...request.name === undefined ? {} : { name: request.name },
       ...request.cwd === undefined ? {} : { cwd: request.cwd },
@@ -2004,9 +2046,77 @@ export async function startForwardedSubagent(
     throw translateSubagentStartError(error, sessionId, request)
   }
   const childId = String(activation.childId)
+  // Keep the handle. `result` and `dispose` are the verbs the caller owns, and
+  // neither can be rebuilt later from the child's log: one is DSH's computed
+  // contract value, the other closes *this* activation rather than a turn.
+  receipts.record(sessionId, activation)
   // The name is display text only; a runtime that answers without one still gets
   // a usable address back rather than an empty label in the client.
-  return { childId, name: typeof activation.name === 'string' && activation.name !== '' ? activation.name : childId }
+  return {
+    childId,
+    name: typeof activation.name === 'string' && activation.name !== '' ? activation.name : childId,
+    ...typeof activation.messageId === 'string' ? { messageId: activation.messageId } : {},
+  }
+}
+
+/**
+ * Report one activation this host started.
+ *
+ * A missing receipt is not a fault to retry: the activation was never created
+ * here, or this process restarted and the handle died with it, so its result is
+ * no longer obtainable at all.
+ *
+ * @param receipts - this process's activation handles.
+ * @param sessionId - Session that owns the child.
+ * @param childId - the child Session id the start answered with.
+ * @returns the observation.
+ * @throws RemoteProtocolError `subagent/unknown-child` when no receipt is addressable.
+ */
+export function observeForwardedSubagent(
+  receipts: SubagentReceipts,
+  sessionId: string,
+  childId: string,
+): SubagentObservation {
+  return receipts.observe(sessionId, childId) ?? (() => { throw unknownSubagentChild(sessionId, childId) })()
+}
+
+/**
+ * Close one activation this host started — `activation.dispose()` on the process
+ * that owns it.
+ *
+ * A teardown failure travels as `subagent/refused` with DSH's own sentence: the
+ * child may still be running, and hiding that would leave it running invisibly.
+ *
+ * @param receipts - this process's activation handles.
+ * @param sessionId - Session that owns the child.
+ * @param childId - the child Session id the start answered with.
+ * @throws RemoteProtocolError `subagent/unknown-child`, or `subagent/refused`.
+ */
+export async function disposeForwardedSubagent(
+  receipts: SubagentReceipts,
+  sessionId: string,
+  childId: string,
+): Promise<void> {
+  try {
+    if (!await receipts.close(sessionId, childId)) throw unknownSubagentChild(sessionId, childId)
+  } catch (error) {
+    if (error instanceof RemoteProtocolError) throw error
+    throw new RemoteProtocolError({
+      code: 'subagent/refused',
+      message: messageOf(error) === '' ? `could not close the subagent activation ${childId}` : messageOf(error),
+      details: { sessionId, childId },
+      cause: error,
+    })
+  }
+}
+
+/** The refusal for an activation this process does not hold for that parent. */
+function unknownSubagentChild(sessionId: string, childId: string): RemoteProtocolError {
+  return new RemoteProtocolError({
+    code: 'subagent/unknown-child',
+    message: `this host holds no activation for subagent ${childId} under ${sessionId}`,
+    details: { sessionId, childId },
+  })
 }
 
 /** The refusal for a backend this host's composition does not mount. */

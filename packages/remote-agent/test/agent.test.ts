@@ -30,7 +30,10 @@ import {
   setForwardedWorkingDirectory,
   setForwardedApprovalPolicy,
   startForwardedSubagent,
+  observeForwardedSubagent,
+  disposeForwardedSubagent,
 } from '../src/service.ts'
+import { SUBAGENT_RECEIPT_LIMIT, SubagentReceipts } from '../src/subagent-receipts.ts'
 import { asPromptRequest, asSubagentStartRequest } from '../src/http-bodies.ts'
 import {
   openState,
@@ -668,7 +671,14 @@ function subagentHost(options: {
       if (options.refuse !== undefined) {
         throw refuseWith(options.refuse, `runtime refused: ${options.refuse}`)
       }
-      return { childId: 'session-child', name: 'agent-1' }
+      // A real runtime answers with the whole activation, not just its identity:
+      // `result` and `dispose` are what the caller reaches over the wire.
+      return {
+        childId: 'session-child',
+        name: 'agent-1',
+        result: Promise.resolve({ output: [], stopReason: 'completed' }),
+        dispose: async () => {},
+      }
     },
   }
   const services = new Map<string, unknown>([
@@ -687,9 +697,14 @@ const SUBAGENT_REQUEST = {
 }
 
 describe('forwarded subagent start', () => {
+  /** One registry per case, so a handle cannot leak between them. */
+  const receipts = new SubagentReceipts()
+  const start = (ctx: Context, request: Parameters<typeof startForwardedSubagent>[2]) =>
+    startForwardedSubagent(ctx, 'session-remote', request, receipts)
+
   it('starts the child under the resolved live parent and reports its id and name', async () => {
     const host = subagentHost()
-    const started = await startForwardedSubagent(host.ctx, 'session-remote', {
+    const started = await start(host.ctx, {
       ...SUBAGENT_REQUEST,
       cwd: '/srv/project',
       maxDepth: 2,
@@ -712,7 +727,7 @@ describe('forwarded subagent start', () => {
 
   it('omits the options the caller did not set instead of forwarding undefined', async () => {
     const host = subagentHost()
-    await startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST)
+    await start(host.ctx, SUBAGENT_REQUEST)
     const spec = host.starts[0] as Record<string, unknown>
     for (const key of ['cwd', 'name', 'agentPreset', 'maxDepth', 'outputSchema']) {
       assert.equal(key in spec, false, key)
@@ -721,7 +736,7 @@ describe('forwarded subagent start', () => {
 
   it('names a backend this host never composed', async () => {
     const host = subagentHost({ missingProvider: 'fork' })
-    await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+    await assert.rejects(start(host.ctx, SUBAGENT_REQUEST), (error: unknown) => {
       assert.ok(error instanceof RemoteProtocolError)
       assert.equal(error.code, 'subagent/unknown-provider')
       assert.equal(error.httpStatus, 404)
@@ -733,7 +748,7 @@ describe('forwarded subagent start', () => {
 
   it('turns the runtime\u2019s own NO_PROVIDER into the same code when the registry cannot answer', async () => {
     const host = subagentHost({ withoutRegistry: true, refuse: 'NO_PROVIDER' })
-    await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+    await assert.rejects(start(host.ctx, SUBAGENT_REQUEST), (error: unknown) => {
       assert.ok(error instanceof RemoteProtocolError)
       assert.equal(error.code, 'subagent/unknown-provider')
       return true
@@ -742,7 +757,7 @@ describe('forwarded subagent start', () => {
 
   it('refuses a host that composes no subagent runtime', async () => {
     const host = subagentHost({ withoutService: true })
-    await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+    await assert.rejects(start(host.ctx, SUBAGENT_REQUEST), (error: unknown) => {
       assert.ok(error instanceof RemoteProtocolError)
       assert.equal(error.code, 'subagent/unsupported')
       assert.equal(error.httpStatus, 501)
@@ -753,7 +768,7 @@ describe('forwarded subagent start', () => {
   it('keeps the limits DSH refused as subagent/refused, with its own reason', async () => {
     for (const reason of ['DUPLICATE_CHILD', 'UNAUTHORIZED', 'UNSUPPORTED_CAPABILITY', 'PROVIDER_CHANGED'] as const) {
       const host = subagentHost({ refuse: reason })
-      await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+      await assert.rejects(start(host.ctx, SUBAGENT_REQUEST), (error: unknown) => {
         assert.ok(error instanceof RemoteProtocolError)
         assert.equal(error.code, 'subagent/refused')
         assert.equal(error.httpStatus, 409)
@@ -765,13 +780,13 @@ describe('forwarded subagent start', () => {
 
   it('reports a child directory this host does not have in the working-directory vocabulary', async () => {
     const missing = subagentHost({ refuse: 'WORKING_DIRECTORY_NOT_FOUND' })
-    await assert.rejects(startForwardedSubagent(missing.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+    await assert.rejects(start(missing.ctx, SUBAGENT_REQUEST), (error: unknown) => {
       assert.ok(error instanceof RemoteProtocolError)
       assert.equal(error.code, 'working-directory/not-found')
       return true
     })
     const invalid = subagentHost({ refuse: 'WORKING_DIRECTORY_INVALID' })
-    await assert.rejects(startForwardedSubagent(invalid.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+    await assert.rejects(start(invalid.ctx, SUBAGENT_REQUEST), (error: unknown) => {
       assert.ok(error instanceof RemoteProtocolError)
       assert.equal(error.code, 'working-directory/invalid')
       return true
@@ -780,7 +795,7 @@ describe('forwarded subagent start', () => {
 
   it('reports a genuine fault as internal with its own message', async () => {
     const host = subagentHost({ refuse: 'unknown' })
-    await assert.rejects(startForwardedSubagent(host.ctx, 'session-remote', SUBAGENT_REQUEST), (error: unknown) => {
+    await assert.rejects(start(host.ctx, SUBAGENT_REQUEST), (error: unknown) => {
       assert.ok(error instanceof RemoteProtocolError)
       assert.equal(error.code, 'internal')
       assert.equal(error.message, 'model backend is closed')
@@ -897,5 +912,165 @@ describe('prompt body continuations', () => {
   it('still requires text or an attachment for an ordinary prompt', () => {
     assert.throws(() => asPromptRequest({ text: '   ' }), /non-empty string/u)
     assert.deepEqual(asPromptRequest({ text: 'hello' }), { text: 'hello' })
+  })
+})
+
+/**
+ * A host whose start answers an activation this test can settle and close.
+ *
+ * The double is structural exactly like the real one: a `result` promise that
+ * settles later, and a `dispose` that records itself. That is what the registry
+ * has to keep alive across requests.
+ */
+function receiptHost(options: { readonly childId?: string; readonly refuseDispose?: boolean } = {}) {
+  let settle!: (value: unknown) => void
+  let fail!: (error: unknown) => void
+  const disposed: string[] = []
+  const childId = options.childId ?? 'session-child'
+  const activation = {
+    childId,
+    name: 'agent-1',
+    messageId: 'message-1',
+    result: new Promise<unknown>((resolve, reject) => { settle = resolve; fail = reject }),
+    async dispose() {
+      if (options.refuseDispose === true) {
+        throw Object.assign(new Error('subagent teardown failed for 1 activation(s): model backend is closed'), {
+          name: 'RemoteError',
+          isDSHRemoteError: true,
+          code: 'ACTIVATION_TEARDOWN_FAILED',
+        })
+      }
+      disposed.push(childId)
+    },
+  }
+  const services = new Map<string, unknown>([
+    ['sessionController', { resolveAgent: async () => ({ agent: { id: 'agent-remote', session: { id: 'session-remote' } } }) }],
+    ['subagents', { getProvider: () => ({}), startActivation: async () => activation }],
+  ])
+  const ctx = { get: (name: string) => services.get(name) } as unknown as Context
+  return { ctx, settle, fail, disposed }
+}
+
+const RECEIPT_REQUEST = {
+  provider: 'fork',
+  label: 'Handoff document',
+  prompt: [{ type: 'text' as const, text: 'write the handoff document' }],
+  delivery: 'caller' as const,
+}
+
+describe('a forwarded subagent activation', () => {
+  it('reports running until the host settled it, then DSH\u2019s own result', async () => {
+    const host = receiptHost()
+    const receipts = new SubagentReceipts()
+    const started = await startForwardedSubagent(host.ctx, 'session-remote', RECEIPT_REQUEST, receipts)
+    assert.equal(started.childId, 'session-child')
+    // The inbox id travels too, so the local activation can be faithful.
+    assert.equal(started.messageId, 'message-1')
+    assert.deepEqual(observeForwardedSubagent(receipts, 'session-remote', 'session-child'), { state: 'running' })
+
+    host.settle({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed', structured: { ok: true } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.deepEqual(observeForwardedSubagent(receipts, 'session-remote', 'session-child'), {
+      state: 'settled',
+      result: { output: [{ type: 'text', text: 'ok' }], stopReason: 'completed', structured: { ok: true } },
+    })
+  })
+
+  it('reports a capture failure instead of inventing a result', async () => {
+    const host = receiptHost()
+    const receipts = new SubagentReceipts()
+    await startForwardedSubagent(host.ctx, 'session-remote', RECEIPT_REQUEST, receipts)
+    host.fail(new Error('the run could not be captured'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.deepEqual(observeForwardedSubagent(receipts, 'session-remote', 'session-child'), {
+      state: 'failed',
+      message: 'the run could not be captured',
+    })
+  })
+
+  it('treats a stop reason this release cannot carry as a capture failure', async () => {
+    const host = receiptHost()
+    const receipts = new SubagentReceipts()
+    await startForwardedSubagent(host.ctx, 'session-remote', RECEIPT_REQUEST, receipts)
+    host.settle({ output: [], stopReason: 'teleported' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const observation = observeForwardedSubagent(receipts, 'session-remote', 'session-child')
+    // Never `error` by default: that would report a completed child as a failure.
+    assert.equal(observation.state, 'failed')
+    assert.match((observation as { message: string }).message, /cannot carry: teleported/u)
+  })
+
+  it('closes the activation itself, and keeps the receipt readable afterwards', async () => {
+    const host = receiptHost()
+    const receipts = new SubagentReceipts()
+    await startForwardedSubagent(host.ctx, 'session-remote', RECEIPT_REQUEST, receipts)
+    host.settle({ output: [], stopReason: 'aborted' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await disposeForwardedSubagent(receipts, 'session-remote', 'session-child')
+    assert.deepEqual(host.disposed, ['session-child'])
+    // Closing a finished activation is legal, and its result stays readable: a
+    // caller often disposes first and collects afterwards.
+    assert.deepEqual(observeForwardedSubagent(receipts, 'session-remote', 'session-child'), {
+      state: 'settled',
+      result: { output: [], stopReason: 'aborted' },
+    })
+  })
+
+  it('reports a teardown failure rather than pretending the child stopped', async () => {
+    const host = receiptHost({ refuseDispose: true })
+    const receipts = new SubagentReceipts()
+    await startForwardedSubagent(host.ctx, 'session-remote', RECEIPT_REQUEST, receipts)
+    await assert.rejects(disposeForwardedSubagent(receipts, 'session-remote', 'session-child'), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/refused')
+      assert.equal(error.httpStatus, 409)
+      assert.match(error.message, /teardown failed/u)
+      return true
+    })
+  })
+
+  it('answers unknown-child for a child addressed through another Session', async () => {
+    const host = receiptHost()
+    const receipts = new SubagentReceipts()
+    await startForwardedSubagent(host.ctx, 'session-remote', RECEIPT_REQUEST, receipts)
+    assert.throws(() => observeForwardedSubagent(receipts, 'session-other', 'session-child'), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/unknown-child')
+      assert.equal(error.httpStatus, 404)
+      return true
+    })
+    await assert.rejects(disposeForwardedSubagent(receipts, 'session-other', 'session-child'), (error: unknown) => {
+      assert.equal((error as { code?: unknown }).code, 'subagent/unknown-child')
+      return true
+    })
+    assert.deepEqual(host.disposed, [], 'another Session cannot close this activation')
+  })
+
+  it('answers unknown-child after a restart, because the handles died with the process', async () => {
+    const host = receiptHost()
+    const before = new SubagentReceipts()
+    await startForwardedSubagent(host.ctx, 'session-remote', RECEIPT_REQUEST, before)
+    const restarted = new SubagentReceipts()
+    assert.throws(() => observeForwardedSubagent(restarted, 'session-remote', 'session-child'), (error: unknown) => {
+      assert.equal((error as { code?: unknown }).code, 'subagent/unknown-child')
+      return true
+    })
+  })
+
+  it('drops the oldest handle rather than growing without bound', async () => {
+    const receipts = new SubagentReceipts()
+    const activation = (childId: string) => ({
+      childId,
+      name: childId,
+      result: new Promise<unknown>(() => {}),
+      dispose: async () => {},
+    })
+    const first = 'child-first'
+    receipts.record('session-remote', activation(first))
+    for (let index = 0; index < SUBAGENT_RECEIPT_LIMIT; index += 1) {
+      receipts.record('session-remote', activation(`child-${String(index)}`))
+    }
+    assert.equal(receipts.observe('session-remote', first), undefined, 'the oldest handle was evicted')
+    assert.deepEqual(receipts.observe('session-remote', 'child-0'), { state: 'running' })
   })
 })

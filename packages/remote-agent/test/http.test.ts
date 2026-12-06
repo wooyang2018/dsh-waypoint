@@ -17,6 +17,8 @@ import {
   sessionPath,
   sessionRenamePath,
   sessionSubagentStartPath,
+  sessionSubagentPath,
+  sessionSubagentDisposePath,
   sessionTeamPath,
   sessionUnarchivePath,
   sessionWorkingDirectoryPath,
@@ -50,6 +52,10 @@ describe('agent HTTP file and terminal surface', () => {
   const forkCalls: Array<{ sessionId: string; atSeq?: number; allowMigration?: boolean }> = []
   /** One subagent start as the route forwarded it to the service. */
   const subagentStarts: Array<Record<string, unknown>> = []
+  /** Children whose activation the observation route asked about. */
+  const subagentObserved: string[] = []
+  /** Children whose activation the dispose route closed. */
+  const subagentDisposed: string[] = []
   /** One prompt or continuation as the route delivered it. */
   const prompts: Array<{ sessionId: string; request: Record<string, unknown> }> = []
   /** One approval policy as the route delivered it. */
@@ -99,6 +105,20 @@ describe('agent HTTP file and terminal surface', () => {
     async startSubagent(sessionId: string, request: Record<string, unknown>) {
       subagentStarts.push({ sessionId, ...request })
       return { childId: `${sessionId}-child`, name: 'agent-1' }
+    },
+    observeSubagent(sessionId: string, childId: string) {
+      subagentObserved.push(childId)
+      if (childId !== `${sessionId}-child`) {
+        throw new RemoteProtocolError({
+          code: 'subagent/unknown-child',
+          message: 'this host holds no activation for that child',
+          details: { sessionId, childId },
+        })
+      }
+      return { state: 'running' as const }
+    },
+    async disposeSubagent(_sessionId: string, childId: string) {
+      subagentDisposed.push(childId)
     },
     /** One prompt or continuation as the route delivered it. */
     async promptSession(sessionId: string, request: Record<string, unknown>) {
@@ -236,6 +256,34 @@ describe('agent HTTP file and terminal surface', () => {
     assert.equal(response.status, 400)
     assert.equal((await response.json() as { error?: { code?: string } }).error?.code, 'request/invalid')
     assert.equal(approvalPolicies.length, before, 'nothing reached the host')
+  })
+
+  it('observes and closes a forwarded child through the agent routes', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    assert.deepEqual(await client.observeSubagent('s1', 's1-child'), { state: 'running' })
+    assert.deepEqual(subagentObserved, ['s1-child'])
+    await client.disposeSubagent('s1', 's1-child')
+    assert.deepEqual(subagentDisposed, ['s1-child'])
+  })
+
+  it('answers unknown-child for an activation this host does not hold', async () => {
+    const client = new RemoteAgentClient({ baseUrl, token })
+    await assert.rejects(client.observeSubagent('s1', 'session-nowhere'), (error: unknown) => {
+      // Not a 404 route miss: the route exists and the host answered with the code
+      // that says this activation is simply not here.
+      assert.equal((error as { code?: string }).code, 'subagent/unknown-child')
+      return true
+    })
+  })
+
+  it('answers 405 for a GET on the dispose route', async () => {
+    const response = await fetch(`${baseUrl}${sessionSubagentDisposePath('s1', 's1-child')}`, {
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+      },
+    })
+    assert.equal(response.status, 405)
   })
 
   it('refuses a subagent prompt carrying bytes this route cannot stage', async () => {
