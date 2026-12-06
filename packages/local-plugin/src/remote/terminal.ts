@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { TerminalFrame, TerminalInput, TerminalShell, WebTerminalInfo } from '@deepseek-ai/dsh-api-terminal-controller'
-import type { RemoteAgentClient } from '@dsh-waypoint/protocol'
+import { AGENT_TERMINAL_BUFFER_BYTES, type RemoteAgentClient } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort } from '../mirror/contracts.ts'
@@ -61,7 +61,7 @@ export class RemoteTerminals {
     return {
       cwd: context?.remoteRoot ?? '/',
       maxInputBytes: 64 * 1024,
-      maxBufferedBytes: 512 * 1024,
+      maxBufferedBytes: AGENT_TERMINAL_BUFFER_BYTES,
       maxCols: 240,
       maxRows: 80,
       scrollback: 4_000,

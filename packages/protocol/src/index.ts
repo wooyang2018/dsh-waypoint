@@ -21,7 +21,11 @@ export {
 } from './version.ts'
 export type { ProtocolNegotiation } from './version.ts'
 
-export { AGENT_PAGE_BYTES } from './files.ts'
+export {
+  AGENT_PAGE_BYTES,
+  AGENT_PROMPT_BODY_BYTES,
+  AGENT_TERMINAL_BUFFER_BYTES,
+} from './files.ts'
 export type {
   RemoteFileBytes,
   RemoteFileEntry,

@@ -21,11 +21,10 @@ import { accessSync, constants, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { userInfo } from 'node:os'
 import { basename, isAbsolute, resolve, sep } from 'node:path'
-import { RemoteProtocolError, type RemoteTerminalCreateRequest, type RemoteTerminalFrame, type RemoteTerminalInfo, type RemoteTerminalInput } from '@dsh-waypoint/protocol'
+import { AGENT_TERMINAL_BUFFER_BYTES, RemoteProtocolError, type RemoteTerminalCreateRequest, type RemoteTerminalFrame, type RemoteTerminalInfo, type RemoteTerminalInput } from '@dsh-waypoint/protocol'
 import { AsyncQueue } from './queue.ts'
 import type { PtyProcess } from './pty.ts'
 
-const MAX_BUFFERED_BYTES = 512 * 1024
 const MAX_COLS = 240
 const MAX_ROWS = 80
 
@@ -542,7 +541,7 @@ export class RemoteTerminalManager {
     const frame: RemoteTerminalFrame = { type: 'output', sequence: ++record.sequence, data }
     record.history.push(frame)
     record.historyBytes += Buffer.byteLength(JSON.stringify(frame))
-    while (record.history.length > 1 && record.historyBytes > MAX_BUFFERED_BYTES) {
+    while (record.history.length > 1 && record.historyBytes > AGENT_TERMINAL_BUFFER_BYTES) {
       const dropped = record.history.shift()
       record.historyBytes -= dropped === undefined ? 0 : Buffer.byteLength(JSON.stringify(dropped))
     }
