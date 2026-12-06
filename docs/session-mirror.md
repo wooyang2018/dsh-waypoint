@@ -250,9 +250,10 @@ last two are recorded decisions.
   `sidebar.workspaces.directoryFlow`, `conversation.hero.workspace.directoryFlow` and
   `workspace.picker.directoryFlow`, so occupying them covers every entry point in every language. The
   previous interception matched the button's translated label, which only ever knew two of DSH's eight
-  locales. A build that declares no such slot falls back to a DOM match ordered by `aria-keyshortcuts`,
-  then the `project-add` icon, then the translated label — and the label layer logs a warning, because
-  reaching it means one of the two structural signals moved.
+  locales. The click listener survives for one case the slot cannot cover — a composition where another
+  plugin already holds the rank, so the trigger on screen was drawn by something else — and it matches
+  `aria-keyshortcuts` first, then the `project-add` icon, then the translated label; the label layer
+  logs a warning, because reaching it means one of the two structural signals moved.
 
 ## 4. Downward: prompts, model, cancel
 
