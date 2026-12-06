@@ -308,6 +308,22 @@ describe('remote working directory routing', () => {
     restore()
   })
 
+  it('lets a Session under an anchor without a mirror record change its directory locally', async () => {
+    // A local subagent of a mirrored parent has exactly this shape: its header
+    // names the anchor, but this process owns its log. The stock service is the
+    // right writer, and its validation still reaches the owning host because
+    // `ctx.fs` routes a remote path there. Refusing instead is what reported a
+    // subagent's own directory setup as "this draft has no remote Session".
+    const service = fakeWorkingDirectory(REMOTE_CWD)
+    const hosts = fakeHosts()
+    const { restore } = install(service, fakeMirrors(), hosts)
+    const child = { id: 'child-1', header: { cwd: ANCHOR } }
+    assert.equal(await service.set(agentOf(child), REMOTE_CWD), REMOTE_CWD)
+    assert.deepEqual(hosts.setCalls, [], 'nothing is forwarded: no remote Session can be changed')
+    assert.deepEqual(service.calls, [`set:${REMOTE_CWD}`], 'the stock writer committed it')
+    restore()
+  })
+
   it('refuses set when the agent predates the route instead of falling back locally', async () => {
     const service = fakeWorkingDirectory(REMOTE_CWD)
     const hosts = fakeHosts({ supports: false })

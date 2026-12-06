@@ -15,12 +15,14 @@ import {
   sessionAssistantEventsPath,
   sessionCancelPath,
   sessionForkPath,
+  sessionSubagentStartPath,
   sessionArchivePath,
   sessionEventsPath,
   sessionModelPath,
   sessionRenamePath,
   sessionWorkingDirectoryPath,
   sessionSandboxModePath,
+  sessionApprovalPath,
   sessionPath,
   sessionPromptPath,
   sessionUnarchivePath,
@@ -69,6 +71,7 @@ import type {
   PromptSessionRequest,
   SelectModelRequest,
   SetSandboxModeRequest,
+  SetApprovalPolicyRequest,
   RemoteWorkspace,
   RenameSessionResult,
   RenameWorkspaceRequest,
@@ -76,6 +79,8 @@ import type {
   SessionSnapshot,
   SessionSnapshotOptions,
   SessionStreamFrame,
+  StartSubagentRequest,
+  StartSubagentResult,
   WebUrlResult,
 } from './types.ts'
 import type {
@@ -123,6 +128,7 @@ import {
   isApiFailure,
   isCreateSessionResult,
   isForkSessionResult,
+  isStartSubagentResult,
   isHostInfoValue,
   isListSessionsResult,
   isListWorkspacesResult,
@@ -307,11 +313,39 @@ export class RemoteAgentClient {
     })
   }
 
+  /**
+   * Record one approval policy on the Session that owns it.
+   *
+   * The policy is a Session-log fact the host's agent loop reads on its next step,
+   * and the host injects the notice that explains the change into the remote
+   * conversation — which the mirror then replays. A local record would instead
+   * show a policy that host never adopted.
+   */
+  async setApprovalPolicy(sessionId: string, request: SetApprovalPolicyRequest): Promise<void> {
+    await this.#request(sessionApprovalPath(sessionId), isAcceptedResult, {
+      method: 'POST',
+      body: request,
+    })
+  }
+
   /** Send a text prompt to a remote session. */
   async promptSession(sessionId: string, request: PromptSessionRequest): Promise<void> {
     await this.#request(sessionPromptPath(sessionId), isAcceptedResult, {
       method: 'POST',
-      body: request,
+      body: {
+        // A continuation has no text and no content by definition; sending an
+        // empty `text` alongside it would read as an empty prompt.
+        ...request.continuation === true
+          ? { continuation: true as const }
+          : {
+            text: request.text ?? '',
+            ...request.content === undefined ? {} : { content: request.content },
+            ...request.provider === undefined ? {} : { provider: request.provider },
+            ...request.model === undefined ? {} : { model: request.model },
+            ...request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort },
+          },
+        ...request.mode === undefined ? {} : { mode: request.mode },
+      },
     })
   }
 
@@ -341,6 +375,36 @@ export class RemoteAgentClient {
       body: {
         ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
         ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
+      },
+    })
+  }
+
+  /**
+   * Start one subagent under a Session on the host that owns it.
+   *
+   * A subagent is bound to the live parent Agent and runs in its execution world,
+   * so a child created anywhere else would carry this machine's directory and
+   * none of the parent's tools. The host resolves the parent Session itself and
+   * reports the child's remote Session id, which the caller mirrors before it
+   * answers its own caller.
+   *
+   * @param sessionId - remote Session that becomes the child's parent.
+   * @param request - backend name, first prompt, and the optional task options.
+   * @returns the child's remote Session id and the name the host assigned.
+   */
+  startSubagent(sessionId: string, request: StartSubagentRequest): Promise<StartSubagentResult> {
+    return this.#request(sessionSubagentStartPath(sessionId), isStartSubagentResult, {
+      method: 'POST',
+      body: {
+        provider: request.provider,
+        label: request.label,
+        prompt: request.prompt,
+        delivery: request.delivery,
+        ...request.name === undefined ? {} : { name: request.name },
+        ...request.cwd === undefined ? {} : { cwd: request.cwd },
+        ...request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset },
+        ...request.maxDepth === undefined ? {} : { maxDepth: request.maxDepth },
+        ...request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema },
       },
     })
   }

@@ -84,6 +84,9 @@ import {
   type RemoteWorkspace,
   type SessionSnapshot,
   type SessionStreamFrame,
+  type StartSubagentRequest,
+  type StartSubagentResult,
+  type RemoteApprovalPolicy,
   type WebUrlResult,
   type AttachmentReadRequest,
   type AttachmentReadResult,
@@ -468,6 +471,11 @@ export class RemoteAgentService {
         // profile whose controller cannot fork (an older DSH composition) must not
         // advertise a capability the mirror would then trust.
         ...this.#canFork() ? ['session.fork' as const] : [],
+        // Same argument as the fork above: the route is always here, but the
+        // child is started by this profile's own `subagents` service, so a host
+        // that composes none must not invite a start the mirror would trust.
+        ...this.#canStartSubagent() ? ['subagent.start' as const] : [],
+        ...this.#canSetApprovalPolicy() ? ['session.approval' as const] : [],
         'session.prompt',
         'session.cancel',
         'session.archive',
@@ -517,6 +525,31 @@ export class RemoteAgentService {
   #canFork(): boolean {
     const controller = this.ctx.get('sessionController') as { fork?: unknown } | undefined
     return typeof controller?.fork === 'function'
+  }
+
+  /**
+   * Whether this host can start a subagent for a Session.
+   *
+   * Both halves are required: the service, and the method on it. A profile can
+   * compose `dsh-subagent` from a release whose runtime has no activation API,
+   * and advertising the capability then would turn a missing plugin into a
+   * failure the user meets *after* committing to a handoff.
+   */
+  #canStartSubagent(): boolean {
+    const subagents = this.ctx.get('subagents') as { startActivation?: unknown } | undefined
+    return typeof subagents?.startActivation === 'function'
+  }
+
+  /**
+   * Whether this host can record an approval policy for a Session.
+   *
+   * Advertised conditionally like the other session-scoped writers: the route is
+   * always here, but the policy belongs to this profile's approval service, and a
+   * composition without one must not invite a change the mirror would then trust.
+   */
+  #canSetApprovalPolicy(): boolean {
+    const approvals = this.ctx.get('userApproval') as { setPolicy?: unknown } | undefined
+    return typeof approvals?.setPolicy === 'function'
   }
 
   /**
@@ -720,6 +753,19 @@ export class RemoteAgentService {
     return forkForwardedSession(this.ctx, sessionId, request)
   }
 
+  /**
+   * Start one subagent under a Session on this host.
+   *
+   * Delegates to {@link startForwardedSubagent}, so the live-parent resolution
+   * this needs is shared with the module-level test that proves it.
+   * @param sessionId - Session that becomes the child's parent.
+   * @param request - backend, first prompt and the optional task options.
+   * @returns the child's Session id and the name DSH assigned it.
+   */
+  startSubagent(sessionId: string, request: StartSubagentRequest): Promise<StartSubagentResult> {
+    return startForwardedSubagent(this.ctx, sessionId, request)
+  }
+
   /** Archive one remote session and stop its activity when requested. */
   async archiveSession(sessionId: string, stopActivity: boolean): Promise<AcceptedResult> {
     try {
@@ -838,6 +884,19 @@ export class RemoteAgentService {
     return { accepted: true }
   }
 
+  /**
+   * Record one approval policy on the Session that owns it.
+   *
+   * Delegates to {@link setForwardedApprovalPolicy}, so the cold-Session resume
+   * this needs is shared with the module-level test that proves it.
+   * @param sessionId - remote Session whose policy changes.
+   * @param policy - the policy to record.
+   */
+  async setApprovalPolicy(sessionId: string, policy: RemoteApprovalPolicy): Promise<AcceptedResult> {
+    await setForwardedApprovalPolicy(this.ctx, sessionId, policy)
+    return { accepted: true }
+  }
+
   // --------------------------------------------------------------------------
   // Prompts and forwarded attachments
   // --------------------------------------------------------------------------
@@ -854,7 +913,24 @@ export class RemoteAgentService {
    * admission answers `FILE_NOT_STAGED`.
    */
   async promptSession(sessionId: string, request: PromptSessionRequest): Promise<AcceptedResult> {
-    const text = request.text.trim()
+    if (request.continuation === true) {
+      // DSH's own continuation: an empty-content prompt continues the turn that
+      // ended without a usable answer. Its refusals (`session/agent-busy`) are the
+      // caller's to act on, so they travel as themselves instead of becoming a
+      // generic internal failure.
+      try {
+        await this.ctx.sessionController.prompt({
+          requestId: randomUUID() as never,
+          sessionId: sessionId as SessionId,
+          mode: 'queue',
+          content: [] as never,
+        }, new AbortController().signal)
+      } catch (error) {
+        throw translateContinuationError(error, sessionId)
+      }
+      return { accepted: true }
+    }
+    const text = (request.text ?? '').trim()
     const content = request.content === undefined || request.content.length === 0
       ? text === '' ? [] : [{ type: 'text' as const, text }]
       : await Promise.all(request.content.map(async part => {
@@ -1942,6 +2018,152 @@ function translateForkError(error: unknown, sessionId: string): unknown {
 }
 
 /**
+ * The subagent runtime as far as one start needs it.
+ *
+ * Structural rather than an import: this package deliberately carries no
+ * dependency on `dsh-subagent`, and a profile that composes none must fail the
+ * route instead of the module.
+ */
+interface ForwardedSubagentRuntime {
+  getProvider?(name: string): unknown
+  startActivation(spec: {
+    readonly provider: string
+    readonly label: string
+    readonly prompt: readonly { readonly type: 'text'; readonly text: string }[]
+    readonly delivery: 'parent' | 'caller'
+    readonly parent: unknown
+    readonly signal: AbortSignal
+    readonly name?: string
+    readonly cwd?: string
+    readonly agentPreset?: string
+    readonly maxDepth?: number
+    readonly outputSchema?: unknown
+  }): Promise<{ readonly childId: unknown; readonly name: unknown }>
+}
+
+/**
+ * Start one subagent under a Session on this host.
+ *
+ * The child belongs here: DSH binds it to the live parent Agent, seeds a `fork`
+ * child from that Session's own log, and runs the child's tools in this
+ * execution world. Separated from the route so the start and its translations
+ * can be exercised without booting Cordis, and so a cold parent goes through the
+ * same {@link resolveLiveAgent} resolution every other session-scoped write uses.
+ *
+ * @param ctx - host context carrying `subagents`, `sessionController` and `agents`.
+ * @param sessionId - Session that becomes the child's parent.
+ * @param request - backend, first prompt and the optional task options.
+ * @returns the child's Session id and the name DSH assigned it.
+ * @throws RemoteProtocolError for an incapable host, an unknown backend, a
+ *   refused start, or a parent that cannot be resolved.
+ */
+export async function startForwardedSubagent(
+  ctx: Context,
+  sessionId: string,
+  request: StartSubagentRequest,
+): Promise<StartSubagentResult> {
+  const subagents = ctx.get('subagents') as ForwardedSubagentRuntime | undefined
+  if (subagents === undefined || typeof subagents.startActivation !== 'function') {
+    throw new RemoteProtocolError({
+      code: 'subagent/unsupported',
+      message: `this host's DSH composes no subagent runtime; no child was started for ${sessionId}`,
+      details: { sessionId },
+    })
+  }
+  // Ask the registry first when this release exposes one: the answer can name the
+  // backend the caller asked for, while DSH's own refusal sentence is the same
+  // for every absent name.
+  if (typeof subagents.getProvider === 'function' && subagents.getProvider(request.provider) === undefined) {
+    throw unknownSubagentProvider(request.provider, sessionId)
+  }
+  const parent = await resolveLiveAgent(ctx, sessionId)
+  let activation: { readonly childId: unknown; readonly name: unknown }
+  try {
+    activation = await subagents.startActivation({
+      provider: request.provider,
+      label: request.label,
+      prompt: request.prompt.map(part => ({ type: 'text' as const, text: part.text })),
+      delivery: request.delivery,
+      parent,
+      // Publication happens inside this call, and the child is cancelled later
+      // through `dispose()` on the side that owns the activation — here, the
+      // mirror cancelling the remote child Session. A signal that never fires is
+      // therefore the honest value: aborting it would cancel the caller's request
+      // rather than the child it already started.
+      signal: new AbortController().signal,
+      ...request.name === undefined ? {} : { name: request.name },
+      ...request.cwd === undefined ? {} : { cwd: request.cwd },
+      ...request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset },
+      ...request.maxDepth === undefined ? {} : { maxDepth: request.maxDepth },
+      ...request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema },
+    })
+  } catch (error) {
+    throw translateSubagentStartError(error, sessionId, request)
+  }
+  const childId = String(activation.childId)
+  // The name is display text only; a runtime that answers without one still gets
+  // a usable address back rather than an empty label in the client.
+  return { childId, name: typeof activation.name === 'string' && activation.name !== '' ? activation.name : childId }
+}
+
+/** The refusal for a backend this host's composition does not mount. */
+function unknownSubagentProvider(provider: string, sessionId: string): RemoteProtocolError {
+  return new RemoteProtocolError({
+    code: 'subagent/unknown-provider',
+    message: `this host composes no subagent backend named "${provider}"; no child was started for ${sessionId}`,
+    details: { sessionId, provider },
+  })
+}
+
+/**
+ * Translate the runtime's rejections into codes the caller can act on.
+ *
+ * A missing or invalid child directory is the caller's to fix and keeps the
+ * working-directory vocabulary the panel already has. Everything DSH refuses for
+ * its own reasons — depth and concurrency caps, a duplicate child, a parent that
+ * stopped being live, a replaced provider — travels as `subagent/refused` with
+ * its own sentence, because only that sentence says which limit was hit.
+ * Anything else is this host's fault and keeps its normal reporting path.
+ */
+function translateSubagentStartError(
+  error: unknown,
+  sessionId: string,
+  request: StartSubagentRequest,
+): unknown {
+  const code = remoteErrorCode(error)
+  const message = messageOf(error)
+  if (code === 'NO_PROVIDER') return unknownSubagentProvider(request.provider, sessionId)
+  if (code === 'WORKING_DIRECTORY_NOT_FOUND') {
+    return new RemoteProtocolError({
+      code: 'working-directory/not-found',
+      message: message === '' ? `no such directory for the child of ${sessionId}` : message,
+      details: { sessionId, cwd: request.cwd ?? null },
+    })
+  }
+  if (code === 'WORKING_DIRECTORY_INVALID') {
+    return new RemoteProtocolError({
+      code: 'working-directory/invalid',
+      message: message === '' ? `invalid directory for the child of ${sessionId}` : message,
+      details: { sessionId, cwd: request.cwd ?? null },
+    })
+  }
+  if (code === 'DUPLICATE_CHILD' || code === 'UNAUTHORIZED' || code === 'UNSUPPORTED_CAPABILITY'
+    || code === 'PROVIDER_CHANGED' || code === 'CONTINUATION_UNAVAILABLE') {
+    return new RemoteProtocolError({
+      code: 'subagent/refused',
+      message: message === '' ? `this host refused to start a subagent for ${sessionId}` : message,
+      details: { sessionId, provider: request.provider, reason: code },
+    })
+  }
+  return new RemoteProtocolError({
+    code: 'internal',
+    message: message === '' ? `failed to start a subagent for ${sessionId}` : message,
+    details: { sessionId },
+    cause: error,
+  })
+}
+
+/**
  * Resolve the live Agent behind one Session id.
  *
  * Through `sessionController.resolveAgent` when this release offers it, which
@@ -2055,6 +2277,80 @@ export async function setForwardedSandboxMode(
     })
   }
   session.append('sandbox/mode', { mode })
+}
+
+/**
+ * Record one approval policy on the Session that owns it.
+ *
+ * The policy is a Session-log fact (`approval/policy`) the agent loop reads on its
+ * next step, and the notice explaining the change is injected into the remote
+ * conversation — which is why a mirror that recorded it locally instead would show
+ * a policy this host never adopted. A cold Session is resumed rather than refused,
+ * exactly like the sandbox mode above.
+ *
+ * Module-level so the resume is exercised without booting Cordis.
+ *
+ * @param ctx - host context carrying the approval service and the agent registry.
+ * @param sessionId - Session whose policy changes.
+ * @param policy - the policy to record.
+ * @throws RemoteProtocolError when the host composes no approval service or the
+ *   Session cannot be resolved.
+ */
+export async function setForwardedApprovalPolicy(
+  ctx: Context,
+  sessionId: string,
+  policy: RemoteApprovalPolicy,
+): Promise<void> {
+  const approvals = ctx.get('userApproval') as
+    | { setPolicy(agent: unknown, policy: RemoteApprovalPolicy): void }
+    | undefined
+  if (approvals === undefined || typeof approvals.setPolicy !== 'function') {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'this host composes no approval service',
+      details: { sessionId },
+    })
+  }
+  const agent = await resolveLiveAgent(ctx, sessionId)
+  try {
+    approvals.setPolicy(agent, policy)
+  } catch (error) {
+    throw new RemoteProtocolError({
+      code: 'internal',
+      message: messageOf(error) === '' ? `failed to record the approval policy of ${sessionId}` : messageOf(error),
+      details: { sessionId },
+      cause: error,
+    })
+  }
+}
+
+/**
+ * Translate a refused generation continuation into the caller's own vocabulary.
+ *
+ * `session/agent-busy` is the answer for "nothing to continue, or input is already
+ * queued" — a state the user acts on, not a fault — so it travels as itself with
+ * the host's sentence. A missing Session keeps its own code for the same reason.
+ *
+ * @param error - whatever the host's prompt path rejected with.
+ * @param sessionId - Session the continuation named.
+ * @returns the error to throw.
+ */
+function translateContinuationError(error: unknown, sessionId: string): unknown {
+  const code = remoteErrorCode(error)
+  const message = messageOf(error)
+  if (code === 'session/agent-busy' || code === 'session/not-found' || code === 'session/not-live') {
+    return new RemoteProtocolError({
+      code,
+      message: message === '' ? `session "${sessionId}" cannot continue` : message,
+      details: { sessionId },
+    })
+  }
+  return new RemoteProtocolError({
+    code: 'internal',
+    message: message === '' ? `failed to continue session "${sessionId}"` : message,
+    details: { sessionId },
+    cause: error,
+  })
 }
 
 /**

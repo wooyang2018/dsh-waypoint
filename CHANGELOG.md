@@ -4,6 +4,25 @@
 
 ### Added
 
+- **A mirrored Session starts its subagents on the host that owns it.** Delegation from a mirrored
+  Session used to die before the child existed: DSH's subagent manager created the child here, derived
+  its directory from the parent's *remote* one, and `workingDirectory.set` refused it — the child
+  inherits the local anchor in its header and has no mirror record, so the adapter read it as a draft
+  that had no remote Session yet. Refusing the local child was right, because creating it here gives it
+  an empty directory and none of the parent's tools; the missing half was that nothing created it
+  anywhere else. `subagents.startActivation` is now intercepted: a start under a mirrored parent travels
+  as `POST /sessions/:id/subagents`, the host resolves its own live Agent — waking a cold Session the
+  same way every session-scoped write does — starts the child in its own `subagents` service, and the
+  returned child is mirrored under the mirrored parent, where the client can open it. The caller
+  receives an activation addressed locally: `childId` is that mirror, `result` settles from the child's
+  mirrored `turn/end` (a child that already finished answers immediately, rather than leaving its caller
+  waiting for an event it missed), and `dispose` cancels the remote child and settles the same promise.
+  A backend the host's profile never composed is refused by name (`subagent/unknown-provider`), because
+  no retry fixes it and "that host mounts a different set" is the only useful answer; an agent older
+  than the route is the reinstall case every other forwarded route reports, and a child the host started
+  but this side could not mirror is cancelled instead of left running invisibly. The prompt is text-only
+  on purpose: an attachment is admitted through the prompt route's upload staging, which this route does
+  not have, so bytes are refused rather than silently dropped.
 - **A mirrored Session's row menu can copy the id the remote side answers to.** The menu's own
   "Copy Session ID" copies the id the row is stored under on this machine — the local projection —
   because that item cannot tell the row is a projection at all, and that id means nothing to the
@@ -24,6 +43,29 @@
 
 ### Fixed
 
+- **In-process work that belongs to the host no longer happens here.** The façade Agent lives in this
+  process, so local services treat a mirrored Session as a local one. A generation continuation was
+  dropped by the mirror's transport — a retry on a mirrored Session did nothing, silently. The title
+  service appended a `session/title` for replayed user messages and, with the session-titles bundle
+  the desktop composes, started a generation through the *remote* request's route on this machine.
+  `sessionController.selectModel` validated a pick against this Host's catalog and then wrote this
+  Host's default model. `userApproval.setPolicy` recorded a policy the host never adopted, and the
+  notice it queued went to a no-op `inject`. Each now reaches the Session that owns it:
+  `POST /sessions/:id/prompt` accepts `{ "continuation": true }` (and answers `session/agent-busy`
+  when there is nothing to continue, which the notice surface shows), titles are pinned with the title
+  service's own `rename` so both automatic paths stand down, `POST /sessions/:id/model` takes the
+  selection, and `POST /sessions/:id/approval` records the policy where the host's agent loop reads it.
+  Two surfaces that can only be wrong here are refused instead of served: a local answer to a question
+  a host is holding, and this desktop's file manager for a path that belongs to a host.
+- **"Change its directory" no longer blames a draft for a Session that is not a mirror.** The
+  working-directory adapter classified a Session by its path, so a Session whose header named a
+  mirrored anchor counted as a mirror even with no mirror record behind it — the exact shape a local
+  subagent of a mirrored parent had. `set` then refused with "the mirrored Session has no remote
+  Session yet; change its directory after the first message", which named a state the Session was
+  never in and sent whoever read it looking for a draft. The two cases are apart now: no mirror record
+  means this process owns the log, so the stock service writes it — its validation still reaches the
+  host because `ctx.fs` routes a remote path — and only a real draft (a pending blank whose remote
+  Session does not exist yet) is refused, in a sentence that says so.
 - **A mirrored workspace's git panel no longer dies on an untracked file.** The remote agent refused
   `--no-index` anywhere in a Git argv, on the reasoning that it compares paths outside a repository and
   that no service asks for it. The second half was wrong: the Awesome HUD panel reaches the same

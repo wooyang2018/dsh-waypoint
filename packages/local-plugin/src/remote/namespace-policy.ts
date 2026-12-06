@@ -145,6 +145,11 @@ export const MIRRORED_NAMESPACE_POLICY = {
  * An endpoint that is missing here has no policy, so a Host that grows `job` with
  * a mutation reports it instead of inheriting the roster's forward — the failure
  * mode a namespace-level default cannot express.
+ *
+ * Only endpoints the Host's Typert registry actually exposes belong here. A
+ * service method with no wire face (`subagents.startActivation`) is a
+ * patch-contract entry instead: it is reached by an in-process caller, so a table
+ * of Remote namespaces could neither route it nor prove it routed.
  */
 export const MIRRORED_METHOD_POLICY = {
   /** Goal mutations are appended by the process that runs the conversation. */
@@ -168,6 +173,14 @@ export const MIRRORED_METHOD_POLICY = {
   /** Child-Session control acts on live remote process state. */
   'subagents/prompt': 'refuse',
   'subagents/interruptByUser': 'refuse',
+  // `subagents.startActivation` is deliberately absent: it is not a wire
+  // endpoint. The Remote face of `subagents` exposes only the two refusals above
+  // (`dsh-subagent/lib/typert.host.js`), so a start never arrives through the
+  // Gateway — the caller holds the live parent Agent in this process. It is
+  // intercepted on the service instance instead, and `REQUIRED_SUBAGENT_METHODS`
+  // is where that intent is recorded. Listing it here would claim a wire surface
+  // that does not exist, and `uncoveredEndpoints` would never prove it either
+  // way.
   /** Feedback is a write into the Session log the remote owns… */
   'messageFeedback/put': 'refuse',
   'messageFeedback/delete': 'refuse',

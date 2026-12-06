@@ -53,6 +53,19 @@ export type AgentCapability =
    * the mirrored child is created from the host's own answer.
    */
   | 'session.fork'
+  /**
+   * The agent serves `/sessions/:id/subagents`, starting a subagent on the host
+   * that owns the Session.
+   *
+   * A subagent belongs to the process that owns the parent conversation: DSH
+   * binds it to the live parent Agent, seeds a `fork` child from that log, and
+   * runs the child's tools in that execution world. A child created locally
+   * under a mirrored parent therefore has no remote Session, a directory the
+   * local side cannot write to, and none of the tools that make the parent's
+   * workspace real — so the only honest answer is to start it where the parent
+   * runs. Advertised only when the host's own `subagents` service can start one.
+   */
+  | 'subagent.start'
   | 'session.prompt'
   | 'session.cancel'
   | 'session.archive'
@@ -181,6 +194,17 @@ export type AgentCapability =
    * predates this route must fail the change loudly.
    */
   | 'session.working-directory'
+  /**
+   * The agent serves `/sessions/:id/approval`, recording a new approval policy on
+   * the Session that owns it.
+   *
+   * The policy is a Session-log fact the agent loop reads on its next step, and
+   * the notice explaining the change is injected into the remote conversation.
+   * A local record would show this machine a policy the host never adopted while
+   * the no-op façade swallowed the notice, so the change is forwarded and an
+   * agent that predates the route refuses it.
+   */
+  | 'session.approval'
 
 /** Identity and environment of the remote DSH host serving the agent API. */
 export interface HostInfo {
@@ -637,6 +661,60 @@ export interface ForkSessionResult {
   readonly sessionId: string
 }
 
+/**
+ * One text block of a subagent's first prompt.
+ *
+ * Text only, unlike {@link PromptContentPart}: an attachment reaches a host
+ * through the prompt route's upload admission, which stages the bytes under the
+ * receiving Agent. A subagent start has no such staging step, so accepting bytes
+ * here would either drop them or invent a second path into the attachment store.
+ */
+export interface SubagentPromptPart {
+  readonly type: 'text'
+  readonly text: string
+}
+
+/**
+ * Request to start one subagent under a remote Session.
+ *
+ * The live parent Agent never crosses the wire: the host resolves that Session
+ * itself, which is also what lets it seed a `fork` child from its own log. The
+ * fields are the serializable half of DSH's `SubagentActivationSpec`; `parent`
+ * and `signal` stay on the calling side, and `cwd` arrives already translated
+ * into the remote namespace because a local anchor means nothing there.
+ */
+export interface StartSubagentRequest {
+  /** Registered backend name on the host (`spawn`, `fork`, …). */
+  readonly provider: string
+  /** Short label retained in the child's catalog entry. */
+  readonly label: string
+  /** Ordered content delivered as the child's first user message. */
+  readonly prompt: readonly SubagentPromptPart[]
+  /**
+   * DSH's own delivery policy: `parent` notifies the model that spawned the
+   * child, `caller` returns the result to the caller alone.
+   */
+  readonly delivery: 'parent' | 'caller'
+  /** Requested model-facing name, unique among the parent's children. */
+  readonly name?: string
+  /** Initial child directory, in the remote (POSIX) namespace. */
+  readonly cwd?: string
+  /** Independent preset id, for a backend that supports one. */
+  readonly agentPreset?: string
+  /** Optional absolute delegation-depth cap for the child. */
+  readonly maxDepth?: number
+  /** Object-rooted JSON Schema the child submits its structured result against. */
+  readonly outputSchema?: Record<string, unknown>
+}
+
+/** Identity of a subagent a host just started. */
+export interface StartSubagentResult {
+  /** Remote Session id of the child, which the local side mirrors before it answers. */
+  readonly childId: string
+  /** Model-facing name the host assigned, for display only. */
+  readonly name: string
+}
+
 /** Delivery mode for a remote prompt. */
 export type PromptDeliveryMode = 'queue' | 'steer'
 
@@ -653,6 +731,14 @@ export type RemoteSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-a
 /** Request to set the sandbox mode for one remote session. */
 export interface SetSandboxModeRequest {
   readonly mode: RemoteSandboxMode
+}
+
+/** DSH's approval policy for one Session. */
+export type RemoteApprovalPolicy = 'ask' | 'never'
+
+/** Request to change one Session's approval policy on the host that owns it. */
+export interface SetApprovalPolicyRequest {
+  readonly policy: RemoteApprovalPolicy
 }
 
 /** One image part forwarded with a remote prompt. */
@@ -689,7 +775,12 @@ export type PromptContentPart =
 
 /** Request to send a prompt to a remote session. */
 export interface PromptSessionRequest {
-  readonly text: string
+  /**
+   * Prompt text. Required unless {@link continuation} is set: a continuation
+   * carries no text at all, which is exactly what DSH's own empty-content prompt
+   * means.
+   */
+  readonly text?: string
   /** Ordered content; when omitted the agent uses `text` alone. */
   readonly content?: readonly PromptContentPart[]
   readonly mode?: PromptDeliveryMode
@@ -697,6 +788,17 @@ export interface PromptSessionRequest {
   readonly provider?: string
   readonly model?: string
   readonly reasoningEffort?: string
+  /**
+   * Continue the turn that ended without a usable answer, exactly as DSH's own
+   * empty-content prompt does.
+   *
+   * A continuation carries no text and no content: the host replays its own
+   * "generation continuation" path against the Session, which refuses when there
+   * is nothing to continue or the inbox already holds input. The mirror needs this
+   * as a distinct request because its normal path drops a message with no parts —
+   * a drop that reads to the user as a retry button doing nothing.
+   */
+  readonly continuation?: true
 }
 
 /** Accepted prompt/cancel receipt. */

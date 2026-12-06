@@ -9,6 +9,17 @@
  * way out to the Settings page that connects one — see `settings-link.ts` for
  * why that is a DOM bridge rather than a slot.
  *
+ * Two surfaces open this dialog. `workspace-flow.tsx` mounts it from DSH's
+ * directory-flow slot occupants, where the host owns the flow conversation
+ * (`open`/`busy`/`onPicked`/`onCancel`/`onError`); that is the primary route
+ * because it needs no DOM matching at all. The capture listener in
+ * `installWorkspaceAddMenu` is the fallback for the one case the slot cannot cover:
+ * a composition where another plugin already holds the rank, so the trigger on
+ * screen was drawn by something else. It looks for the sidebar "+" through
+ * language-independent signals first — see {@link classifyAddTrigger}. A build that
+ * declares no such hole is unsupported, and `workspace-flow.tsx` says so rather
+ * than guessing at the DOM.
+ *
  * @module dsh-waypoint/client/workspace-add
  */
 
@@ -20,7 +31,29 @@ import { localizedError } from './errors.ts'
 import { openSettingsSection, readSettingsJumpLabels } from './settings-link.ts'
 import { showToast } from './toast.ts'
 
+/**
+ * Translated labels of `workspace.add`, the LAST resort of the fallback matcher.
+ *
+ * DSH ships more languages than these two, and every new translation silently
+ * falls out of this set, so it is only consulted after the language-independent
+ * signals in {@link classifyAddTrigger} miss.
+ */
 const ADD_LABELS = new Set(['Add workspace', '添加工作区'])
+/**
+ * Prefix of the SVG symbol `IconProjectAddOutlineRegular` references.
+ *
+ * In the pinned DSH release the icon is `productIcon('project-add-outline',
+ * weight)`, which renders `<svg data-icon="dsw-icon-project-add-outline-<weight>">
+ * <use href="#…"/></svg>`; the artwork id is language- and size-independent.
+ */
+const ADD_ICON_SYMBOL_PREFIX = 'dsw-icon-project-add-outline'
+/**
+ * `aria-keyshortcuts` value of `workspace.add` is the chord with its final key
+ * letter (e.g. `Control+O`, `Meta+O`); modifiers follow the platform and the
+ * user's own binding, so only the trailing key is matched. `session.search`
+ * shares the attribute with `K`, which is why presence alone is not enough.
+ */
+const ADD_SHORTCUT_KEY = /(?:^|\+)O$/iu
 const NATIVE_CLICK_FLAG = 'dshrNativeClick'
 const DIALOG_CLASS = 'dshwp-workspace-add-dialog'
 let closeDialog: (() => void) | undefined
@@ -88,27 +121,127 @@ interface DirectoryListing {
   readonly truncated: boolean
 }
 
-/** Install the sidebar add-workspace dialog once per client mount. */
-export function installWorkspaceAddMenu(ctx: Context, api: HostsApi, t: Translate): void {
+/** Which signal identified the sidebar "+" button. */
+export type AddTriggerSignal = 'shortcut' | 'icon' | 'label' | 'none'
+
+/** The strings {@link classifyAddTrigger} compares against one button. */
+export interface AddTriggerSignals {
+  /** `aria-keyshortcuts`: generated from the shortcut catalog, never translated. */
+  readonly ariaShortcuts: string | null
+  /** `aria-label`: a translated string. */
+  readonly ariaLabel: string
+  /** `data-icon` attributes of the button's SVGs. */
+  readonly iconIds: readonly string[]
+  /** `href` targets of the button's SVG `<use>` references. */
+  readonly iconHrefs: readonly string[]
+}
+
+/**
+ * The slice of a DOM node the fallback matcher reads.
+ *
+ * Narrowed to what is actually touched so a test can supply a literal instead
+ * of standing up a whole DOM: this module's fallback is the only place the
+ * plugin guesses at DSH's markup, and it is the part most worth covering.
+ */
+export interface AddTriggerNode {
+  getAttribute(name: string): string | null
+}
+
+/** The slice of a DOM element the fallback matcher reads. */
+export interface AddTriggerElement extends AddTriggerNode {
+  querySelectorAll(selectors: string): ArrayLike<AddTriggerNode>
+}
+
+/** Read one attribute from every matching descendant, skipping absent ones. */
+function attributeValues(nodes: ArrayLike<AddTriggerNode>, name: string): string[] {
+  const values: string[] = []
+  for (let index = 0; index < nodes.length; index += 1) {
+    const value = nodes[index]?.getAttribute(name)
+    if (value !== undefined && value !== null) values.push(value)
+  }
+  return values
+}
+
+/** Collect the signals one candidate button offers, in no particular order. */
+export function readAddTriggerSignals(button: AddTriggerElement): AddTriggerSignals {
+  return {
+    ariaShortcuts: button.getAttribute('aria-keyshortcuts'),
+    ariaLabel: button.getAttribute('aria-label') ?? '',
+    iconIds: attributeValues(button.querySelectorAll('svg'), 'data-icon'),
+    iconHrefs: attributeValues(button.querySelectorAll('svg use'), 'href'),
+  }
+}
+
+/**
+ * Decide whether one button is the sidebar "add workspace" trigger.
+ *
+ * Order matters — most stable first:
+ * 1. `aria-keyshortcuts`: the shortcut catalog produces it, so it survives a
+ *    language or icon change;
+ * 2. the project-add icon: stable across every language, and the icon's class
+ *    name would be enough except that DSH builds it from a symbol id;
+ * 3. the translated `aria-label`: the last resort, covering only the languages
+ *    this plugin happens to list.
+ *
+ * @param signals - the strings read off one candidate button.
+ * @returns which layer matched, or `none`.
+ */
+export function classifyAddTrigger(signals: AddTriggerSignals): AddTriggerSignal {
+  const shortcut = signals.ariaShortcuts?.trim() ?? ''
+  if (shortcut !== '' && ADD_SHORTCUT_KEY.test(shortcut)) return 'shortcut'
+  if (signals.iconIds.some(id => id.startsWith(ADD_ICON_SYMBOL_PREFIX))) return 'icon'
+  if (signals.iconHrefs.some(href => href.includes(ADD_ICON_SYMBOL_PREFIX))) return 'icon'
+  if (ADD_LABELS.has(signals.ariaLabel)) return 'label'
+  return 'none'
+}
+
+/** Options of the capture-listener fallback. */
+export interface WorkspaceAddMenuOptions {
+  /**
+   * Whether a directory-flow slot occupant already serves the sidebar "+".
+   *
+   * When it does, DSH's flow owns that click and this listener must stay out of
+   * the way: intercepting it would open this dialog beside the slot-owned one.
+   */
+  readonly servesSidebarFlow?: () => boolean
+}
+
+/** Install the sidebar add-workspace fallback once per client mount. */
+export function installWorkspaceAddMenu(
+  ctx: Context,
+  api: HostsApi,
+  t: Translate,
+  options: WorkspaceAddMenuOptions = {},
+): void {
   if (typeof document === 'undefined') return
   ensureStyles()
 
   ctx.effect(() => {
     const onClick = (event: MouseEvent): void => {
+      // The slot occupant is the primary route and reports through the owner
+      // contract; a second dialog from here would sit on top of it.
+      if (options.servesSidebarFlow?.() === true) return
       const target = event.target
       if (!(target instanceof Element)) return
-      const button = target.closest<HTMLButtonElement>('button[aria-label]')
+      const button = target.closest<HTMLButtonElement>('button')
       if (button === null) return
-      const label = button.getAttribute('aria-label') ?? ''
-      if (!ADD_LABELS.has(label)) return
       if (button.closest('[class*="headerActions"]') === null) return
+      const signal = classifyAddTrigger(readAddTriggerSignals(button))
+      if (signal === 'none') return
       if (button.dataset[NATIVE_CLICK_FLAG] === '1') {
         delete button.dataset[NATIVE_CLICK_FLAG]
         return
       }
+      if (signal === 'label') {
+        // The remaining layer depends on DSH translations: say which one was
+        // used, because a language outside `ADD_LABELS` is why this fallback exists.
+        ctx.logger.warn('dsh-waypoint: add-workspace click matched only the translated label; the directory-flow slot is unavailable')
+      } else {
+        ctx.logger.debug('dsh-waypoint: add-workspace click matched the %s signal', signal)
+      }
       event.preventDefault()
       event.stopImmediatePropagation()
-      void openCreateDialog({ ctx, api, t })
+      openCreateDialog({ ctx, api, t })
     }
     document.addEventListener('click', onClick, true)
     return () => {
@@ -116,6 +249,118 @@ export function installWorkspaceAddMenu(ctx: Context, api: HostsApi, t: Translat
       closeTransient()
     }
   }, 'dsh-waypoint: workspace add dialog')
+}
+
+/** The API subset the confirmation step needs; a test supplies its own. */
+export type SubmissionApi = Pick<
+  HostsApi,
+  'createLocalWorkspace' | 'createWorkspace' | 'workspaces' | 'startBlankSession'
+>
+
+/** A confirmed destination, reduced to what the submission needs. */
+export type SubmissionDestination =
+  | { readonly kind: 'local' }
+  | { readonly kind: 'remote'; readonly hostId: string }
+
+/** What one confirmed dialog produced; the dialog layer decides how to report it. */
+export type SubmissionOutcome =
+  | { readonly kind: 'local-created'; readonly workspaceId: string }
+  | { readonly kind: 'local-picked' }
+  | { readonly kind: 'remote-created'; readonly localSessionId: string }
+  | { readonly kind: 'failed'; readonly message: string }
+
+/** How long to wait for a host workspace's local mirror row to appear. */
+const MIRROR_POLL = { attempts: 40, intervalMs: 500 } as const
+
+async function waitForLocalWorkspace(
+  api: Pick<HostsApi, 'workspaces'>,
+  hostId: string,
+  workspaceId: string,
+  poll: { readonly attempts: number; readonly intervalMs: number } = MIRROR_POLL,
+): Promise<string | undefined> {
+  for (let attempt = 0; attempt < poll.attempts; attempt += 1) {
+    const result = await api.workspaces(hostId)
+    const workspace = result.workspaces.find(item => item.workspaceId === workspaceId)
+    if (workspace?.localWorkspaceId !== undefined) return workspace.localWorkspaceId
+    if (attempt + 1 < poll.attempts) await new Promise(resolve => setTimeout(resolve, poll.intervalMs))
+  }
+  return undefined
+}
+
+/**
+ * Resolve one confirmed dialog into a single outcome, without touching the DOM.
+ *
+ * The dialog layer above only renders that outcome; keeping the host calls here
+ * is what lets a test drive the two branches a click cannot reach without a
+ * browser — a slot-owned local pick (`local-picked`, handed back to the flow
+ * owner) and a remote create that fails or never mirrors.
+ *
+ * A remote workspace that exists on the host but has not appeared in the local
+ * mirror yet answers `failed` with the sentence that says which of the two
+ * happened: the flow contract allows exactly one report per open, and "created
+ * but not visible yet" is a failure to adopt, not a success.
+ *
+ * @param options - the resolved fields, the API subset, and the mirror poll budget.
+ * @returns the outcome; never throws.
+ */
+export async function runWorkspaceSubmission(options: {
+  readonly api: SubmissionApi
+  readonly t: Translate
+  readonly destination: SubmissionDestination
+  readonly path: string
+  readonly title: string
+  /**
+   * True while a directory-flow slot owns the dialog: the owner creates the
+   * workspace from a local path, so this layer must not create a second one.
+   */
+  readonly slotOwned: boolean
+  /** Mirror poll budget override; production waits up to 20s for the row. */
+  readonly mirrorPoll?: { readonly attempts: number; readonly intervalMs: number }
+}): Promise<SubmissionOutcome> {
+  const { api, t, destination, path, title } = options
+  try {
+    if (destination.kind === 'local') {
+      if (options.slotOwned) return { kind: 'local-picked' }
+      const local = await api.createLocalWorkspace({ path, title })
+      return { kind: 'local-created', workspaceId: local.workspaceId }
+    }
+    const hostId = destination.hostId
+    const workspace = await api.createWorkspace(hostId, { path, title })
+    const localId = await waitForLocalWorkspace(api, hostId, workspace.workspaceId, options.mirrorPoll)
+    if (localId === undefined) return { kind: 'failed', message: t('dialog.selectedFallback') }
+    const session = await api.startBlankSession(hostId, { localWorkspaceId: localId })
+    return { kind: 'remote-created', localSessionId: session.localSessionId }
+  } catch (failure) {
+    return { kind: 'failed', message: localizedError(t, failure, t('dialog.createFailed')) }
+  }
+}
+
+/** The flow-owner conversation a slot-owned dialog reports into. */
+export interface CreateDialogFlow {
+  /** A local folder was confirmed: the slot owner creates the workspace. */
+  readonly onLocalPick?: (path: string) => void
+  /** A remote workspace was created and its Session opened; the flow is over. */
+  readonly onRemoteSettled?: () => void
+  /** The interaction failed; the slot owner renders its own error surface. */
+  readonly onFailure?: (message: string) => void
+  /** The operator dismissed the dialog. */
+  readonly onDismiss?: () => void
+}
+
+/** Control surface for a dialog that is already on screen. */
+export interface CreateDialogHandle {
+  /** Detach the dialog without reporting an outcome. */
+  close(): void
+  /** Mirror the flow owner's busy flag onto the commit affordances. */
+  setBusy(busy: boolean): void
+}
+
+/** The dialog internals that make exactly one outcome reach the owner. */
+interface DialogReport {
+  /** Claims the one outcome this open is allowed; false when already claimed. */
+  readonly settle: () => boolean
+  /** Detaches the dialog without reporting. */
+  readonly close: () => void
 }
 
 /**
@@ -137,44 +382,79 @@ async function submitWorkspace(options: {
   readonly create: HTMLButtonElement
   readonly cancel: HTMLButtonElement
   readonly error: HTMLElement
-  readonly close: () => void
+  readonly report: DialogReport
+  readonly refresh: () => void
+  readonly owner: CreateDialogFlow | undefined
 }): Promise<void> {
-  const { flow, create, cancel, error } = options
+  const { flow, create, cancel, error, report, owner } = options
   const resume = (): void => {
-    create.disabled = false
     cancel.disabled = false
     create.textContent = flow.t('dialog.create')
+    options.refresh()
   }
   create.disabled = true
   cancel.disabled = true
   create.textContent = flow.t('dialog.creating')
-  try {
-    if (options.destination.kind === 'local') {
-      const local = await flow.api.createLocalWorkspace({ path: options.path, title: options.title })
-      options.close()
-      flow.ctx.uiWorkspace.startSession(local.workspaceId as never)
+  const outcome = await runWorkspaceSubmission({
+    api: flow.api,
+    t: flow.t,
+    destination: options.destination.kind === 'local'
+      ? { kind: 'local' }
+      : { kind: 'remote', hostId: options.destination.host.id },
+    path: options.path,
+    title: options.title,
+    slotOwned: owner !== undefined,
+  })
+  switch (outcome.kind) {
+    case 'local-created':
+      report.settle()
+      report.close()
+      flow.ctx.uiWorkspace.startSession(outcome.workspaceId as never)
       return
-    }
-    const host = options.destination.host
-    const workspace = await flow.api.createWorkspace(host.id, { path: options.path, title: options.title })
-    const localId = await waitForLocalWorkspace(flow.api, host.id, workspace.workspaceId)
-    if (localId === undefined) {
-      // The row exists on the host but the mirror has not appeared yet: keep the
-      // dialog open with the sentence that says which of the two happened.
-      error.textContent = flow.t('dialog.selectedFallback')
+    case 'local-picked':
+      if (!report.settle()) return
+      report.close()
+      owner?.onLocalPick?.(options.path)
+      return
+    case 'remote-created':
+      report.settle()
+      report.close()
+      // The flow contract ends the interaction here: the slot owner closes its
+      // surface, while the legacy path opens the fresh Session itself.
+      if (owner?.onRemoteSettled !== undefined) owner.onRemoteSettled()
+      else flow.api.openSession(outcome.localSessionId)
+      return
+    case 'failed':
+      if (owner?.onFailure !== undefined) {
+        // The owner's error surface is the native one (retry/reopen included).
+        if (report.settle()) {
+          report.close()
+          owner.onFailure(outcome.message)
+        }
+        return
+      }
+      error.textContent = outcome.message
       resume()
       return
-    }
-    const session = await flow.api.startBlankSession(host.id, { localWorkspaceId: localId })
-    options.close()
-    flow.api.openSession(session.localSessionId)
-  } catch (failure) {
-    error.textContent = localizedError(flow.t, failure, flow.t('dialog.createFailed'))
-    resume()
   }
 }
 
-async function openCreateDialog(flow: WorkspaceFlowContext): Promise<void> {
+/**
+ * Open the create-workspace dialog.
+ *
+ * Construction is synchronous so the caller can hold the returned handle from
+ * the first frame; the host's destination list arrives later and only updates
+ * the location menu.
+ *
+ * @param flow - context, API and translate function.
+ * @param owner - present when a directory-flow slot owns the interaction; it
+ *   then receives exactly one of the outcomes for this open.
+ * @returns the handle the slot wrapper uses to mirror `busy` and clean up.
+ */
+export function openCreateDialog(
+  flow: WorkspaceFlowContext,
+  owner?: CreateDialogFlow,
+): CreateDialogHandle {
   closeTransient()
   const overlay = document.createElement('div')
   overlay.className = `${DIALOG_CLASS}-overlay`
@@ -276,13 +556,22 @@ async function openCreateDialog(flow: WorkspaceFlowContext): Promise<void> {
 
   let hosts: HostView[] = []
   let destination: Destination = { kind: 'local' }
+  // Mirrored from the flow owner: while it adopts a pick, the commit control is
+  // parked. Cancel stays live so the operator can still leave the interaction.
+  let busy = false
+  // Exactly one outcome per open: the slot contract reports one of `onPicked`,
+  // `onCancel`, `onError`, and a second report would confuse the owner's state.
+  let settled = false
+  let closed = false
   const update = (): void => {
     const label = destination.kind === 'local' ? flow.t('dialog.local') : destination.host.label
     locationText.textContent = label
     // The path field is the single source of truth; browsing only fills it in.
-    create.disabled = pathInput.value.trim() === ''
+    create.disabled = busy || pathInput.value.trim() === ''
   }
   const close = (): void => {
+    if (closed) return
+    closed = true
     closeBrowser?.()
     closeMenu?.()
     overlay.remove()
@@ -290,17 +579,32 @@ async function openCreateDialog(flow: WorkspaceFlowContext): Promise<void> {
     overlay.removeEventListener('pointerdown', outside, true)
     if (closeDialog === close) closeDialog = undefined
   }
+  const settle = (): boolean => {
+    if (settled) return false
+    settled = true
+    return true
+  }
+  /** The operator dismissed the interaction: report it, then detach. */
+  const dismiss = (): void => {
+    if (!settle()) {
+      close()
+      return
+    }
+    close()
+    owner?.onDismiss?.()
+  }
+  const report: DialogReport = { settle, close }
   closeDialog = close
   const keyHandler = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape') close()
+    if (event.key === 'Escape') dismiss()
   }
   const outside = (event: Event): void => {
-    if (event.target === overlay) close()
+    if (event.target === overlay) dismiss()
   }
   window.addEventListener('keydown', keyHandler, true)
   overlay.addEventListener('pointerdown', outside, true)
-  cancel.addEventListener('click', close)
-  closeButton.addEventListener('click', close)
+  cancel.addEventListener('click', dismiss)
+  closeButton.addEventListener('click', dismiss)
 
   /**
    * Leave for DSH's Settings page, where a remote host is connected.
@@ -325,8 +629,9 @@ async function openCreateDialog(flow: WorkspaceFlowContext): Promise<void> {
       pathInput.value = ''
       update()
     }, () => {
-      // The panel opens behind this dialog, so the dialog closes first.
-      close()
+      // The panel opens behind this dialog, so the dialog closes first — and
+      // leaving the dialog is a dismissal, not an outcome to adopt.
+      dismiss()
       void jumpToSettings()
     })
   })
@@ -356,16 +661,9 @@ async function openCreateDialog(flow: WorkspaceFlowContext): Promise<void> {
     })
   })
 
-  try {
-    const state = await flow.api.state()
-    hosts = state.hosts.filter(host => host.phase === 'connected')
-  } catch {
-    hosts = []
-  }
-  update()
   create.addEventListener('click', () => {
     const selectedPath = pathInput.value.trim()
-    if (selectedPath === '') return
+    if (selectedPath === '' || create.disabled) return
     void submitWorkspace({
       flow,
       destination,
@@ -374,11 +672,33 @@ async function openCreateDialog(flow: WorkspaceFlowContext): Promise<void> {
       create,
       cancel,
       error,
-      close,
+      report,
+      refresh: update,
+      owner,
     })
   })
 
+  update()
   nameInput.focus()
+
+  // The destination list is a host read: the dialog does not wait for it, so a
+  // disconnected or slow host cannot keep the modal off screen.
+  void (async () => {
+    try {
+      const state = await flow.api.state()
+      hosts = state.hosts.filter(host => host.phase === 'connected')
+    } catch {
+      hosts = []
+    }
+  })()
+
+  return {
+    close,
+    setBusy: (value: boolean): void => {
+      busy = value
+      if (!closed) update()
+    },
+  }
 }
 
 function openDestinationMenu(
@@ -672,16 +992,6 @@ async function openDirectoryBrowser(
     if (value !== '') void applyInputFilter(value)
   })
   void load(initialPath)
-}
-
-async function waitForLocalWorkspace(api: HostsApi, hostId: string, workspaceId: string): Promise<string | undefined> {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    const result = await api.workspaces(hostId)
-    const workspace = result.workspaces.find(item => item.workspaceId === workspaceId)
-    if (workspace?.localWorkspaceId !== undefined) return workspace.localWorkspaceId
-    await new Promise(resolve => setTimeout(resolve, 500))
-  }
-  return undefined
 }
 
 function closeTransient(): void {

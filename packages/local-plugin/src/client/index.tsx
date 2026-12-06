@@ -24,6 +24,7 @@ import { NS, en, zh, type LocaleFace } from './locale.ts'
 import { formatUiText } from './errors.ts'
 import { showToast } from './toast.ts'
 import { installWorkspaceAddMenu } from './workspace-add.ts'
+import { installWorkspaceDirectoryFlow } from './workspace-flow.tsx'
 import { installWorkspaceDeleteCopy } from './workspace-delete-copy.ts'
 
 /** The Settings shell's slot registry and the authenticated connection. */
@@ -118,7 +119,16 @@ export function apply(ctx: Context): void {
     }
   }, 'dsh-waypoint: reveal promoted draft')
   installNativeWorkspaceRouting(ctx, api, t)
-  installWorkspaceAddMenu(ctx, api, t)
+  // The directory-flow slot occupants are the primary route into the create
+  // workspace dialog: DSH renders the "+" only while a hole is occupied, and the
+  // owner contract replaces label matching. The click listener below is the
+  // fallback for a surface whose occupant did not register (an older DSH, or a
+  // shadowing rank taken by another plugin); it defers to the occupant.
+  const workspaceFlow = installWorkspaceDirectoryFlow(ctx, api, t)
+  ctx.effect(() => workspaceFlow.dispose, 'dsh-waypoint: workspace directory flow')
+  installWorkspaceAddMenu(ctx, api, t, {
+    servesSidebarFlow: () => workspaceFlow.occupies('sidebar.workspaces.directoryFlow'),
+  })
   installLoopbackLinkRouting(ctx, api, t)
   installMirrorCommandRefusals(ctx, api, t)
   installSessionIdCopy(ctx, api, t)

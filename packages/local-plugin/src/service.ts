@@ -54,6 +54,9 @@ import {
   type RemoteJobListFrame,
   type SessionSnapshot,
   type SessionStreamFrame,
+  type StartSubagentRequest,
+  type StartSubagentResult,
+  type RemoteApprovalPolicy,
   type WebUrlResult,
 } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from './config.ts'
@@ -1167,6 +1170,40 @@ export class RemoteHostsService {
     })
   }
 
+  /**
+   * Ask the host to continue the turn that ended without a usable answer.
+   *
+   * A continuation carries no content: it is DSH's own "generation continuation",
+   * and the host decides whether anything is left to continue (answering
+   * `session/agent-busy` when a turn is running or input is already queued).
+   * @param id - host id.
+   * @param sessionId - remote Session to continue.
+   */
+  async promptContinuation(id: string, sessionId: string): Promise<AcceptedResult> {
+    return this.#withClient(id, async client => {
+      await client.promptSession(sessionId, { continuation: true })
+      return { accepted: true }
+    })
+  }
+
+  /**
+   * Record one approval policy on the Session that owns it.
+   *
+   * The policy is a Session-log fact the host's agent loop reads on its next step,
+   * and the notice that explains the change is injected into the remote
+   * conversation — where the mirror can replay it. A local record would instead
+   * show a policy that host never adopted.
+   * @param id - host id.
+   * @param sessionId - remote Session whose policy changes.
+   * @param policy - the policy to record.
+   */
+  async setApprovalPolicy(id: string, sessionId: string, policy: RemoteApprovalPolicy): Promise<AcceptedResult> {
+    return this.#withClient(id, async client => {
+      await client.setApprovalPolicy(sessionId, { policy })
+      return { accepted: true }
+    })
+  }
+
   /** Cancel a remote session's active turn. */
   async cancelSession(id: string, sessionId: string): Promise<AcceptedResult> {
     return this.#withClient(id, async client => {
@@ -1266,6 +1303,26 @@ export class RemoteHostsService {
     signal?: AbortSignal,
   ): Promise<import('@dsh-waypoint/protocol').RemoteWorkingDirectoryResult> {
     return this.#withClient(id, client => client.setWorkingDirectory(sessionId, path, signal))
+  }
+
+  /**
+   * Start one subagent under a remote Session on the host that owns it.
+   *
+   * The child has to be born on the host: DSH binds it to the live parent Agent
+   * and runs its tools in the remote execution world, so a child created here
+   * would carry this machine's anchor and none of the parent's tools. The host
+   * resolves the parent itself, which is also what lets it wake a cold Session.
+   * @param id - host id.
+   * @param sessionId - remote Session that becomes the child's parent.
+   * @param request - backend, first prompt and the optional task options.
+   * @returns the child's remote Session id and the name the host assigned.
+   */
+  async startRemoteSubagent(
+    id: string,
+    sessionId: string,
+    request: StartSubagentRequest,
+  ): Promise<StartSubagentResult> {
+    return this.#withClient(id, client => client.startSubagent(sessionId, request))
   }
 
   /**

@@ -27,9 +27,11 @@ import type {
   RemoteFileSearchRequest,
   RemoteGitRequest,
   RemoteGoalRequest,
+  RemoteApprovalPolicy,
   RemoteTeamModeRequest,
   RemoteTerminalCreateRequest,
   RemoteTerminalInput,
+  StartSubagentRequest,
 } from '@dsh-waypoint/protocol'
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import type { RemoteAgentService } from './service.ts'
@@ -153,6 +155,24 @@ export function asSandboxModeRequest(value: unknown): 'read-only' | 'workspace-w
   return mode
 }
 
+/**
+ * Read one approval-policy change.
+ *
+ * The two values are DSH's whole policy union; anything else is a malformed body
+ * rather than a policy the host would reject, because no future release can grow
+ * the union without the plugin learning about it.
+ */
+export function asApprovalPolicyRequest(value: unknown): RemoteApprovalPolicy {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const policy = (value as Record<string, unknown>).policy
+  if (policy !== 'ask' && policy !== 'never') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'policy must be ask or never' })
+  }
+  return policy
+}
+
 
 
 /**
@@ -211,6 +231,96 @@ export function asForkRequest(value: unknown): { atSeq?: number; allowMigration?
   return {
     ...atSeq === undefined ? {} : { atSeq },
     ...allowMigration === undefined ? {} : { allowMigration },
+  }
+}
+
+/** Model-facing child names DSH accepts: 1–32 lower-case words, never `lead`. */
+const SUBAGENT_NAME = /^[a-z][a-z0-9-]{0,31}$/u
+/** Registered backend names are lower-case ids such as `spawn`, `fork`, `dsh-sdk`. */
+const SUBAGENT_PROVIDER = /^[a-z][a-z0-9-]*$/u
+
+/**
+ * Read one subagent start request.
+ *
+ * The prompt is text only on purpose: an attachment reaches this host through
+ * the prompt route's upload admission, which stages the bytes under the
+ * receiving Agent. A start has no staging step of its own, so accepting bytes
+ * here would either drop them or open a second path into the attachment store.
+ *
+ * The provider name is not checked against this host's registry here — the
+ * service answers `subagent/unknown-provider` with the name it was given, which
+ * is the only place that knows what this profile composes.
+ */
+export function asSubagentStartRequest(value: unknown): StartSubagentRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const body = value as Record<string, unknown>
+  if (typeof body.provider !== 'string' || !SUBAGENT_PROVIDER.test(body.provider)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'provider must be a registered backend name' })
+  }
+  if (typeof body.label !== 'string' || body.label.trim() === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'label must be a non-empty string' })
+  }
+  if (body.label.length > 200) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'label must be at most 200 characters' })
+  }
+  if (body.delivery !== 'parent' && body.delivery !== 'caller') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'delivery must be parent or caller' })
+  }
+  if (!Array.isArray(body.prompt) || body.prompt.length === 0) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'prompt must be a non-empty array' })
+  }
+  const prompt: { type: 'text'; text: string }[] = []
+  for (const part of body.prompt) {
+    if (typeof part !== 'object' || part === null || Array.isArray(part)) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'prompt parts must be objects' })
+    }
+    const record = part as Record<string, unknown>
+    if (record.type !== 'text' || typeof record.text !== 'string') {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'subagent prompts carry text parts only',
+      })
+    }
+    prompt.push({ type: 'text', text: record.text })
+  }
+  if (prompt.every(part => part.text.trim() === '')) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'prompt must carry visible text' })
+  }
+  const name = body.name
+  if (name !== undefined && (typeof name !== 'string' || !SUBAGENT_NAME.test(name) || name === 'lead')) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'name must be 1-32 lower-case letters, digits or hyphens, starting with a letter, other than "lead"',
+    })
+  }
+  const cwd = body.cwd
+  if (cwd !== undefined && (typeof cwd !== 'string' || !isAbsolute(cwd))) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'cwd must be an absolute path' })
+  }
+  const agentPreset = body.agentPreset
+  if (agentPreset !== undefined && (typeof agentPreset !== 'string' || agentPreset === '')) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'agentPreset must be a non-empty string' })
+  }
+  const maxDepth = body.maxDepth
+  if (maxDepth !== undefined && (typeof maxDepth !== 'number' || !Number.isSafeInteger(maxDepth) || maxDepth < 0)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'maxDepth must be a non-negative safe integer' })
+  }
+  const outputSchema = body.outputSchema
+  if (outputSchema !== undefined && (typeof outputSchema !== 'object' || outputSchema === null || Array.isArray(outputSchema))) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'outputSchema must be a JSON object' })
+  }
+  return {
+    provider: body.provider,
+    label: body.label,
+    prompt,
+    delivery: body.delivery,
+    ...name === undefined ? {} : { name },
+    ...cwd === undefined ? {} : { cwd },
+    ...agentPreset === undefined ? {} : { agentPreset },
+    ...maxDepth === undefined ? {} : { maxDepth },
+    ...outputSchema === undefined ? {} : { outputSchema: outputSchema as Record<string, unknown> },
   }
 }
 
@@ -545,6 +655,28 @@ export function asPromptRequest(value: unknown): PromptSessionRequest {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
   }
   const body = value as Record<string, unknown>
+  if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'steer') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'mode must be queue or steer' })
+  }
+  if (body.continuation !== undefined && typeof body.continuation !== 'boolean') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'continuation must be a boolean' })
+  }
+  if (body.continuation === true) {
+    // A continuation is DSH's empty-content prompt: no text, no parts, nothing to
+    // admit. Carrying either would let a caller send an ordinary prompt and have
+    // it silently treated as "continue", which is the opposite of what it said.
+    const text = body.text
+    if (text !== undefined && (typeof text !== 'string' || text.trim() !== '')) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'a continuation carries no text' })
+    }
+    if (Array.isArray(body.content) && body.content.length > 0) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'a continuation carries no content' })
+    }
+    return {
+      continuation: true,
+      ...body.mode === undefined ? {} : { mode: body.mode },
+    }
+  }
   const content = Array.isArray(body.content) ? body.content : undefined
   // An attachment of any kind satisfies the non-empty requirement: a prompt may
   // carry an image or a file with no text at all.
@@ -552,9 +684,6 @@ export function asPromptRequest(value: unknown): PromptSessionRequest {
     && ((part as { type?: unknown }).type === 'image' || (part as { type?: unknown }).type === 'file')) === true
   if ((typeof body.text !== 'string' || body.text.trim() === '') && !hasAttachment) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'text must be a non-empty string or content must include an attachment' })
-  }
-  if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'steer') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'mode must be queue or steer' })
   }
   for (const key of ['text', 'provider', 'model', 'reasoningEffort'] as const) {
     if (body[key] !== undefined && typeof body[key] !== 'string') {
