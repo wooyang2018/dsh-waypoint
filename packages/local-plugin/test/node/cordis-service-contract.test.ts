@@ -79,20 +79,37 @@ describe('cordis service replacement contract', () => {
     }
     root.provide('workspaceChanges', original)
 
-    const mirrors = { changesEvent: () => undefined }
+    // One announcement the adapter answers from its cache. That is the value the
+    // patch is responsible for, and the one a restorer that never runs must take
+    // away again — a non-mirrored Session delegates either way, so asserting only
+    // that case made the restore assertion identical to the install assertion and
+    // a restorer stubbed to `() => {}` still passed.
+    const summary = { turn: 7, cwd: '/srv/project', files: [], total: 0, added: 2, deleted: 1 }
+    const cache = new RemoteChangesCache()
+    cache.set('mirrored', summary.turn, summary)
+    const mirrors = {
+      changesEvent: (sessionId: string, seq: number) => sessionId === 'mirrored' && seq === 2
+        ? { hostId: 'host-test', remoteSessionId: 'remote-1', turn: summary.turn }
+        : undefined,
+    }
     const hosts = { supportsAgent: () => false, agentFor: () => ({}) }
     let restore: (() => void) | undefined
     root.inject(['workspaceChanges'], (child) => {
-      restore = installRemoteWorkspaceChanges(child, mirrors as never, hosts as never, new RemoteChangesCache())
+      restore = installRemoteWorkspaceChanges(child, mirrors as never, hosts as never, cache)
     })
     await new Promise(resolve => setTimeout(resolve, 0))
 
     assert.ok(restore !== undefined, 'the installer must run')
-    // A NON-mirrored Session delegates, which is the observable proof that the
-    // patch is in the call path rather than shadowed.
-    assert.equal(root.get('workspaceChanges')!.summary('local' as SessionId, 1), 'original')
+    const installed = root.get('workspaceChanges')!
+    // The patched answer: the mirrored announcement comes from the cache while a
+    // non-mirrored Session still delegates, which proves the patch is in the call
+    // path rather than shadowed.
+    assert.deepEqual(installed.summary('mirrored' as SessionId, 2), summary, 'the cache answers a mirror')
+    assert.equal(installed.summary('local' as SessionId, 1), 'original', 'an ordinary Session delegates')
 
     restore?.()
-    assert.equal(root.get('workspaceChanges')!.summary('local' as SessionId, 1), 'original')
+    const restored = root.get('workspaceChanges')!
+    assert.equal(restored.summary('mirrored' as SessionId, 2), 'original', 'the restorer puts the stock method back')
+    assert.equal(restored.summary('local' as SessionId, 1), 'original', 'and delegation is unchanged')
   })
 })
