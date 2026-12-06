@@ -85,8 +85,17 @@ different half:
 
 The `host` driver still needs Chromium, which is easy to assume it does not: it issues each API call
 from a page on the host's own origin, because the `/api` route is cookie-authenticated. `findChromium()`
-therefore fails the run with an explicit message on a machine without Chrome or Edge
-(`DSH_WAYPOINT_E2E_CHROME` overrides the path).
+therefore fails the run with an explicit message on a machine without Chrome or Edge.
+
+Four environment variables override what the drivers discover. They exist so that a machine which does
+not match the defaults does not require editing a script:
+
+| Variable | What it overrides |
+|---|---|
+| `DSH_WAYPOINT_E2E_CHROME` | The browser `findChromium()` starts: Chrome or Edge at a path its candidate list does not contain |
+| `DSH_WAYPOINT_E2E_DSH_CLI` | The `dsh` launcher `findDshCli()` starts the throwaway host with, for an installation outside the list (a portable build, a second copy) |
+| `DSH_WAYPOINT_E2E_KEEP_HOME` | `1` keeps the throwaway `DSH_HOME` after the run instead of deleting it, so the host log, the installed plugin and the profile can be inspected afterwards. The directory is the `dsh-waypoint-acceptance-*` one under the system temp directory |
+| `DSH_WAYPOINT_DESKTOP_ENDPOINT` | The DevTools endpoint `connectDesktop()` attaches to, when the desktop carrier was started on a port other than `9222` ([the desktop carrier](#the-desktop-carrier)) |
 
 `scripts/acceptance/drivers/host.mjs` is the `host`/`ui` boot path: a throwaway
 `DSH_HOME`, the freshly packed plugin, one `Host` block in a temporary SSH config
