@@ -12,10 +12,13 @@
  * Two surfaces open this dialog. `workspace-flow.tsx` mounts it from DSH's
  * directory-flow slot occupants, where the host owns the flow conversation
  * (`open`/`busy`/`onPicked`/`onCancel`/`onError`); that is the primary route
- * because it needs no DOM matching at all. When the slots are unavailable the
- * capture listener in `installWorkspaceAddMenu` is the fallback, and it looks
- * for the sidebar "+" through language-independent signals first — see
- * {@link classifyAddTrigger}.
+ * because it needs no DOM matching at all. The capture listener in
+ * `installWorkspaceAddMenu` is the fallback for the one case the slot cannot cover:
+ * a composition where another plugin already holds the rank, so the trigger on
+ * screen was drawn by something else. It looks for the sidebar "+" through
+ * language-independent signals first — see {@link classifyAddTrigger}. A build that
+ * declares no such hole is unsupported, and `workspace-flow.tsx` says so rather
+ * than guessing at the DOM.
  *
  * @module dsh-waypoint/client/workspace-add
  */
@@ -42,8 +45,6 @@ const ADD_LABELS = new Set(['Add workspace', '添加工作区'])
  * In the pinned DSH release the icon is `productIcon('project-add-outline',
  * weight)`, which renders `<svg data-icon="dsw-icon-project-add-outline-<weight>">
  * <use href="#…"/></svg>`; the artwork id is language- and size-independent.
- * An older inline-path rendering is not matched: the plugin's peer floor starts
- * at the release that introduced the symbol form.
  */
 const ADD_ICON_SYMBOL_PREFIX = 'dsw-icon-project-add-outline'
 /**

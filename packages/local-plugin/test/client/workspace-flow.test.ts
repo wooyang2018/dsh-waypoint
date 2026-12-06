@@ -81,14 +81,15 @@ describe('directory-flow occupant registration', () => {
   ]
 
   /** A slot registry double: `inject` runs at once, as a declared slot would. */
-  function harness(fail: readonly string[] = []) {
+  function harness(fail: readonly string[] = [], occupied: readonly string[] = []) {
     const registrations: { name: string; priority: number | undefined }[] = []
     const warnings: string[] = []
     const ctx = {
       slots: {
         inject: (_name: string, callback: () => () => void) => callback(),
+        entries: (name: string) => occupied.includes(name) ? [{ name }] : [],
         register: (options: { name: string; priority?: number }, _component: unknown) => {
-          if (fail.includes(options.name)) throw new Error(`slot "${options.name}" is not declared`)
+          if (fail.includes(options.name)) throw new Error(`slot "${options.name}" registration failed`)
           const entry = { name: options.name, priority: options.priority }
           registrations.push(entry)
           return () => {
@@ -120,14 +121,22 @@ describe('directory-flow occupant registration', () => {
     for (const name of SLOTS) assert.equal(installation.occupies(name), false)
   })
 
-  it('keeps the other holes when one registration fails, and logs which one', () => {
-    const { installation, registrations, warnings } = harness(['sidebar.workspaces.directoryFlow'])
+  it('keeps the other holes when one registration fails, and names who holds it', () => {
+    const { installation, registrations, warnings } = harness(
+      ['sidebar.workspaces.directoryFlow'],
+      ['sidebar.workspaces.directoryFlow'],
+    )
     assert.deepEqual(registrations.map(entry => entry.name), SLOTS.slice(1))
     assert.equal(installation.occupies('sidebar.workspaces.directoryFlow'), false,
       'a failed hole must leave the click fallback in charge of that surface')
     assert.equal(warnings.length, 1)
     assert.match(warnings[0] ?? '', /sidebar\.workspaces\.directoryFlow/)
-    assert.match(warnings[0] ?? '', /not declared/)
+    assert.match(warnings[0] ?? '', /held by another plugin/)
+  })
+
+  it('says the trigger is unreachable when the failed hole is empty', () => {
+    const { warnings } = harness(['sidebar.workspaces.directoryFlow'])
+    assert.match(warnings[0] ?? '', /empty, so only the click fallback can serve it/)
   })
 })
 

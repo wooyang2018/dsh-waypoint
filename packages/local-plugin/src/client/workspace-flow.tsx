@@ -15,10 +15,11 @@
  * plugin's own flow: create on the host, wait for the local mirror row, open a
  * blank Session, then close through `onCancel`.
  *
- * Registration is best-effort. A DSH build that does not declare one of these
- * holes, or a composition that already registered at the same shadowing rank,
- * must not take the plugin down: the failure is logged and
- * `workspace-add.ts`'s click listener remains the fallback entry point.
+ * Registration is the supported path: the pinned DSH release declares all three
+ * holes, and an occupant is what makes the trigger render at all. The one failure
+ * with a fallback is a composition where another plugin already holds the rank —
+ * the trigger is on screen and was not drawn by us, so `workspace-add.ts`'s click
+ * listener takes that surface.
  *
  * @module dsh-waypoint/client/workspace-flow
  */
@@ -154,12 +155,21 @@ export function installWorkspaceDirectoryFlow(
           dispose()
         }
       } catch (failure) {
-        // Undeclared hole or a priority clash with another occupant: keep the
-        // rest of the plugin working and let the click fallback serve this one.
         occupied.delete(name)
+        // The slot path is the supported one — the pinned release declares all
+        // three holes — so a failure here is a composition finding, not a version to
+        // support. What still has a real fallback is a trigger drawn by *another*
+        // occupant: it is on screen, and the click listener in `workspace-add.ts`
+        // serves it. An empty hole means no trigger exists to serve.
+        const takenBy = ctx.slots.entries(name).length
         ctx.logger.warn(
-          'dsh-waypoint: directory-flow slot %s unavailable, falling back to the click listener: %s',
+          takenBy > 0
+            ? 'dsh-waypoint: directory-flow slot %s is held by another plugin at rank %d, so the click fallback '
+              + 'serves that surface: %s'
+            : 'dsh-waypoint: directory-flow slot %s could not be registered and is empty, so only the click '
+              + 'fallback can serve it: %s',
           name,
+          DIRECTORY_FLOW_PRIORITY,
           String(failure),
         )
         return () => {}
