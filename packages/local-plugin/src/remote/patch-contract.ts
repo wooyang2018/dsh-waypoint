@@ -311,3 +311,59 @@ export function describePatchContract(report: PatchContractReport): string {
   if (report.active) return 'active'
   return `bypassed (${report.missing.map(item => `${item.method}: ${item.reason}`).join(', ')})`
 }
+
+/** One replacement whose callable shape differs from the method it covers. */
+export interface ReplacementShapeMismatch {
+  /** The method name as the service exposes it. */
+  readonly method: string
+  /** What the stock method is: `sync` or `async`. */
+  readonly stock: 'sync' | 'async'
+  /** What the replacement is: `sync` or `async`. */
+  readonly replacement: 'sync' | 'async'
+}
+
+/** Whether one callable declares `async`, which is the only shape the keyword changes. */
+function asyncKeyword(fn: unknown): 'sync' | 'async' {
+  return typeof fn === 'function' && Object.getPrototypeOf(fn)?.constructor?.name === 'AsyncFunction'
+    ? 'async'
+    : 'sync'
+}
+
+/**
+ * Compare the callable shape of each replacement with the method it covers.
+ *
+ * A replacement may be a plain function that returns a promise; what it must not be
+ * is an `async` function over a synchronous stock method. The keyword is not
+ * cosmetic: an `async` body turns every synchronous `throw` into a rejected promise,
+ * so a caller that relied on `try { … } catch` (or that never awaits at all) is left
+ * holding a rejection nothing handles — and DSH's fail-loud bootstrap ends the
+ * process on an unhandled rejection. `installMirroredGoals` was exactly that, and
+ * both Host crashes of December 2026 came through it.
+ *
+ * This is a guard against the mistake being made again by hand, not a proof of the
+ * contract: a plain function returning a rejection is indistinguishable here, which
+ * is why the behaviour is also pinned by `test/node/remote-goals.test.ts`.
+ *
+ * @param service - the live service about to be patched.
+ * @param replacements - the methods this installer intends to assign.
+ * @returns every replacement whose async-ness differs from the stock method's.
+ */
+export function checkReplacementShape(
+  service: object,
+  replacements: Readonly<Record<string, unknown>>,
+): readonly ReplacementShapeMismatch[] {
+  const mismatches: ReplacementShapeMismatch[] = []
+  for (const [method, replacement] of Object.entries(replacements)) {
+    let stock: unknown
+    try {
+      stock = Reflect.get(service, method)
+    } catch {
+      continue
+    }
+    if (typeof stock !== 'function') continue
+    const stockShape = asyncKeyword(stock)
+    const replacementShape = asyncKeyword(replacement)
+    if (stockShape !== replacementShape) mismatches.push({ method, stock: stockShape, replacement: replacementShape })
+  }
+  return mismatches
+}

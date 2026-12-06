@@ -324,6 +324,27 @@
   was removed must not reach the remote and has no caller left to report a failure to.
   `test/node/remote-queue.test.ts` asserts the item is still queued after the refusal.
 
+- **A goal mutation no longer exits the Host.** The goal adapter replaced the stock methods
+  (`create`, `edit`, `pause`, `resume`, `complete`, `clear`, `block`, and the `remoteExportCreate`
+  wire twin) with `async` functions so a mirrored Session's write could travel to the host that owns
+  it. But `@deepseek-ai/dsh-goal` declares every one of them synchronous, and its callers depend on
+  that: `dsh-tool-goal` reads the returned `GoalView` out of the value and learns about
+  `GOAL_STALE_REVISION` by catching the throw. The wrapper moved that throw into a promise nobody
+  held, and DSH's fail-loud bootstrap answers an unhandled rejection with `process.exit(1)` — so an
+  Agent calling `update_goal` with a stale reference ended the whole Host instead of receiving a
+  tool error (2026-12-06 13:09:09, `GOAL_STALE_REVISION`), and a duplicate `create` did the same on
+  2026-11-29 (12:01:08, `GOAL_ALREADY_EXISTS`). The same wrapper broke every *successful* call as
+  well: the tool received a promise where the contract promised a view, which the output validator
+  reported as `value is not lossless JSON` and the round wrap-up rendered as `Objective: undefined`.
+  The adapter now decides synchronously whether the Session is mirrored — a Session this Host owns
+  runs the stock method and keeps the stock shape (view, or a synchronous `GoalError`), and only a
+  mirrored one gets the forwarded promise. That promise carries a handler from the moment it exists,
+  so a refusal is logged and still reaches the Gateway the client reads, without ever being
+  unhandled; this is deliberately not a fallback to "answer with the local view", which would report
+  a success the write never had. `checkReplacementShape` refuses to install the adapter at all when
+  a replacement is `async` over a synchronous method, so the mistake announces itself in the log
+  instead of at the next crash.
+
 - **A preflight that could not ask the registry no longer reports the version as free.** The check
   ran `npm view <spec> version` and read any non-zero exit as "not published" — but npm exits
   non-zero for E404 and, just as loudly, for a proxy that refused, an expired token, a DNS failure

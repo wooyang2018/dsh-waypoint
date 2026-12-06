@@ -3704,6 +3704,18 @@ export class RemoteMirrorService {
   }
 
   /**
+   * Whether this Host mirrors a Session, answered synchronously.
+   *
+   * The goal adapter decides *per call* between the stock synchronous method (a
+   * Session that lives here) and a forwarded promise (one that does not), and it
+   * has to answer before it produces a value: an `await` here would already have
+   * turned the call asynchronous, which is the shape that crashed the Host.
+   */
+  isMirrored(localSessionId: string): boolean {
+    return this.mirrorFor(localSessionId) !== undefined
+  }
+
+  /**
    * Resolve the remote composition a mirrored Session's catalogs answer from.
    *
    * A materialized mirror names its remote Session, and the remote derives the
