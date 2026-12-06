@@ -34,7 +34,7 @@ import type {} from '@deepseek-ai/dsh-user-questions/types'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-session-controller/types'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import type { Workspace, WorkspaceId, WorkspaceDomainState } from '@deepseek-ai/dsh-workspace'
 import type {
   RemoteAssistantFrame,
@@ -71,6 +71,7 @@ import { WorkspaceAttribution } from './attribution.ts'
 import { singleFlight } from './inflight.ts'
 import { QuestionBridge } from './question-bridge.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
+import { localSeq } from './util.ts'
 import { abandonedTurnEnd } from './recovery.ts'
 import {
   agentPresetState,
@@ -2970,12 +2971,18 @@ export class RemoteMirrorService {
       if (pending.cancelled === true || !runtime.pendingUsers.includes(pending)) {
         throw new Error('prompt was cancelled')
       }
-      const before = (runtime.session as unknown as { seq: number }).seq
+      const before = localSeq(runtime.session)
       try {
-        runtime.session.append('user/message', messageData(message) as never, { surfaceOp: 'append' } as never)
-        pending.localSeq = (runtime.session as unknown as { seq: number }).seq > before
-          ? (runtime.session as unknown as { seq: number }).seq - 1
-          : -1
+        // `messageData` returns `unknown` because it accepts an untrusted remote
+        // message; this call site is the one that knows which event the result
+        // becomes, so it names the payload type the overload expects.
+        runtime.session.append(
+          'user/message',
+          messageData(message) as UserMessage,
+          { surfaceOp: 'append' },
+        )
+        const after = localSeq(runtime.session)
+        pending.localSeq = after > before ? after - 1 : -1
       } catch (error) {
         this.#ctx.logger.warn('dsh-waypoint: could not append accepted user message: %s', String(error))
       }
@@ -6512,7 +6519,7 @@ export class RemoteMirrorService {
     // Recorded before the projection below: the pair describes the remote, not this
     // log, so it stays correct even if the append is rejected.
     this.#attribution.noteReplayedDirectory(runtime.record.hostId, event)
-    const before = (runtime.session as unknown as { seq: number }).seq
+    const before = localSeq(runtime.session)
     runtime.applyingRemote = true
     let mappedSeq: number | undefined
     try {
@@ -6527,7 +6534,7 @@ export class RemoteMirrorService {
     } finally {
       runtime.applyingRemote = false
     }
-    const after = (runtime.session as unknown as { seq: number }).seq
+    const after = localSeq(runtime.session)
     if (event.type === 'workspace/changes') {
       const turn = (event.data as { turn?: unknown } | undefined)?.turn
       const local = mappedSeq ?? (after > before ? after - 1 : undefined)
