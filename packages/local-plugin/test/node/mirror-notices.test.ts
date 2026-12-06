@@ -17,6 +17,7 @@ import { describe, it } from 'node:test'
 
 import { SYSTEM_CLOCK, type MirrorClock } from '../../src/mirror/service.ts'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
+import { removalFixture } from '../support/workspace-removal-fixture.ts'
 
 /** The system clock with `now` replaced by a value a test can move. */
 function clockAt(time: { value: number }): MirrorClock {
@@ -63,5 +64,75 @@ describe('injected clock', () => {
       await test.service.dispose()
       await test.ctx.fiber.dispose()
     }
+  })
+})
+
+/**
+ * The two windows the notice path runs on.
+ *
+ * Both are longer than a test can wait — five minutes of archived-notice
+ * cooldown and one minute of notice lifetime — so they are only assertable
+ * through the injected clock. Without these cases a deleted cooldown check or
+ * an expiry filter that always kept the entry stayed green.
+ */
+describe('clock-driven notice windows', () => {
+  it('repeats the archived notice only after the cooldown has passed', async () => {
+    const time = { value: 1_000_000 }
+    const f = await removalFixture(undefined, { clock: clockAt(time) })
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      f.setRemoteArchivedSessionIds(['remote-session'])
+      await f.service.syncHostNow(f.host.id)
+
+      f.service.reportVisibleSession(localId)
+      assert.deepEqual(f.service.takeNotices().map(notice => notice.kind), ['remoteArchived'])
+
+      // Four minutes in, the heartbeat keeps repeating and the user hears nothing.
+      time.value += 4 * 60_000
+      f.service.reportVisibleSession(localId)
+      assert.deepEqual(f.service.takeNotices(), [], 'an open heartbeat must not repeat the notice')
+
+      // Past the window it is shown again: a user who returns later still needs to
+      // learn why a prompt is refused.
+      time.value += 60_001
+      f.service.reportVisibleSession(localId)
+      assert.deepEqual(
+        f.service.takeNotices().map(notice => notice.kind),
+        ['remoteArchived'],
+        'the cooldown must not silence the notice forever',
+      )
+    } finally { await f.close() }
+  })
+
+  it('delivers a notice that is still inside its TTL', async () => {
+    const time = { value: 1_000_000 }
+    const f = await removalFixture(undefined, { clock: clockAt(time) })
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      f.setFailArchive(new Error('remote unreachable'))
+      await f.registry.archiveSession(localId as never, { stopActivity: true })
+
+      time.value += 59_999
+      assert.equal(f.service.takeNotices().length, 1, 'a poll just inside the TTL still collects it')
+    } finally { await f.close() }
+  })
+
+  it('drops a notice nobody collected before its TTL', async () => {
+    const time = { value: 1_000_000 }
+    const f = await removalFixture(undefined, { clock: clockAt(time) })
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      f.setFailArchive(new Error('remote unreachable'))
+      await f.registry.archiveSession(localId as never, { stopActivity: true })
+
+      time.value += 60_000
+      assert.deepEqual(f.service.takeNotices(), [], 'an uncollected notice must not outlive its TTL')
+    } finally { await f.close() }
   })
 })

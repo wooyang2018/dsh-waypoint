@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { RemoteApprovalRequest, RemoteQuestionOutcome, RemoteQuestionRequest, RemoteSessionEvent, RemoteSessionSummary, RemoteWorkspace, SessionSnapshot } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
-import { RemoteMirrorService } from '../../src/mirror/service.ts'
+import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
 import { installRemoteSessionArchive } from '../../src/remote/archive.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
 import { recordArchived, recordUnarchived } from './archive-bookkeeping.ts'
@@ -31,7 +31,7 @@ export interface MutableSnapshot extends Omit<SessionSnapshot, 'events' | 'curso
 
 export async function removalFixture(
   nativeRegistry?: (ctx: Context) => Promise<void>,
-  options: { readonly mirrorSessions?: boolean } = {},
+  options: { readonly mirrorSessions?: boolean; readonly clock?: MirrorClock } = {},
 ) {
   const stateDir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-removal-'))
   const ctx = new Context()
@@ -269,7 +269,7 @@ export async function removalFixture(
     mirrorPollMs: 500,
     mirrorSessions: options.mirrorSessions ?? true,
   } as ResolvedConfig
-  let service = new RemoteMirrorService(ctx, hosts, config)
+  let service = new RemoteMirrorService(ctx, hosts, config, options.clock)
   /**
    * Install the real archive interposer over the fake registry.
    *
@@ -352,7 +352,7 @@ export async function removalFixture(
     async restart(beforeStart?: () => Promise<void>) {
       await service.dispose()
       await beforeStart?.()
-      service = new RemoteMirrorService(ctx, hosts, config)
+      service = new RemoteMirrorService(ctx, hosts, config, options.clock)
       uninstallArchive()
       uninstallArchive = installRemoteSessionArchive(ctx, service)
       await service.start()
