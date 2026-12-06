@@ -17,10 +17,10 @@ import { findPersistedEnv } from './env-store.mjs'
 function emptyStore() {
   /** @type {string[]} */
   const asked = []
-  /** @type {(scope: 'Machine' | 'User', name: string) => string | undefined} */
+  /** @type {(scope: 'Machine' | 'User', name: string) => { value?: string, error?: string }} */
   const readStore = (scope) => {
     asked.push(scope)
-    return undefined
+    return {}
   }
   return { readStore, asked }
 }
@@ -30,9 +30,21 @@ function emptyStore() {
  * @param {Partial<Record<'Machine' | 'User', string>>} values
  */
 function storeOf(values) {
-  /** @type {(scope: 'Machine' | 'User', name: string) => string | undefined} */
-  const readStore = scope => values[scope]
+  /** @type {(scope: 'Machine' | 'User', name: string) => { value?: string, error?: string }} */
+  const readStore = scope => {
+    const value = values[scope]
+    return value === undefined ? {} : { value }
+  }
   return readStore
+}
+
+/**
+ * A store that cannot be read, as a locked-down or missing PowerShell would be.
+ * @param {string} detail
+ */
+function brokenStore(detail) {
+  /** @type {(scope: 'Machine' | 'User', name: string) => { value?: string, error?: string }} */
+  return () => ({ error: detail })
 }
 
 const NAME = 'NPM_TOKEN'
@@ -55,10 +67,10 @@ describe('findPersistedEnv', () => {
 
   it('falls back to the user scope, and asks machine first', () => {
     const { readStore, asked } = emptyStore()
-    /** @type {(scope: 'Machine' | 'User', name: string) => string | undefined} */
+    /** @type {(scope: 'Machine' | 'User', name: string) => { value?: string, error?: string }} */
     const read = (scope, name) => {
       readStore(scope, name)
-      return scope === 'User' ? TOKEN : undefined
+      return scope === 'User' ? { value: TOKEN } : {}
     }
     const found = findPersistedEnv(NAME, { platform: 'win32', env: {}, readStore: read })
     assert.deepEqual(found, { value: TOKEN, source: 'the Windows user-scope environment' })
@@ -93,5 +105,29 @@ describe('findPersistedEnv', () => {
       readStore: storeOf({ Machine: TOKEN }),
     })
     assert.deepEqual(found, { value: 'other', source: 'the process environment' })
+  })
+
+  it('reports a store it could not read instead of claiming the variable is unset', () => {
+    // The failure this exists for: PowerShell cannot run, so the lookup learns
+    // nothing - and answering `undefined` told the operator their variable was
+    // missing when it was sitting in System Properties.
+    const found = findPersistedEnv(NAME, {
+      platform: 'win32',
+      env: {},
+      readStore: brokenStore('spawn powershell.exe ENOENT'),
+    })
+    assert.deepEqual(found, {
+      error: 'the Windows machine-scope environment: spawn powershell.exe ENOENT; '
+        + 'the Windows user-scope environment: spawn powershell.exe ENOENT',
+    })
+  })
+
+  it('still finds the value when one scope answers and the other does not', () => {
+    const found = findPersistedEnv(NAME, {
+      platform: 'win32',
+      env: {},
+      readStore: (scope) => scope === 'Machine' ? { error: 'Access is denied' } : { value: TOKEN },
+    })
+    assert.deepEqual(found, { value: TOKEN, source: 'the Windows user-scope environment' })
   })
 })

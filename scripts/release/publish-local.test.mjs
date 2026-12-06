@@ -18,6 +18,7 @@ import {
   envWithOtp,
   oneTimePassword,
   publishArgs,
+  publishToken,
   readFlags,
   releasePlan,
   runPublish,
@@ -105,6 +106,35 @@ describe('the one-time password', () => {
   it('leaves the environment alone when the run has no code', () => {
     const base = { NPM_CONFIG_AUTH_TYPE: 'legacy' }
     assert.equal(envWithOtp(base, undefined), base)
+  })
+})
+
+describe('publishToken', () => {
+  const TOKEN = 'npm_abcdefghijklmnopqrstuvwxyz0123456789'
+
+  it('returns the value it found', () => {
+    const token = publishToken(() => ({ value: TOKEN, source: 'the process environment' }))
+    assert.equal(token, TOKEN)
+  })
+
+  it('says the lookup failed instead of telling the operator to set the variable', () => {
+    // A store nobody could read may hold the token. Reporting "was not found" sent
+    // the operator to `setx` on a machine where System Properties already listed it
+    // — the false report that made the Windows lookup necessary in the first place.
+    assert.throws(
+      () => publishToken(() => ({ error: 'the Windows machine-scope environment: Access is denied' })),
+      error => {
+        assert.ok(error instanceof Error)
+        assert.match(error.message, /could not be read/u)
+        assert.match(error.message, /Access is denied/u)
+        assert.equal(/was not found/u.test(error.message), false)
+        return true
+      },
+    )
+  })
+
+  it('reports a variable nothing holds as missing', () => {
+    assert.throws(() => publishToken(() => undefined), /NPM_TOKEN was not found/u)
   })
 })
 

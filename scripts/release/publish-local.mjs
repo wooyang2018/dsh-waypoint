@@ -102,13 +102,28 @@ export function readFlags(argv) {
  * false report about the operator's setup, and it happened on every release run
  * until the lookup moved to {@link findPersistedEnv}.
  *
+ * @param {(name: string) => { value?: string, source?: string, error?: string } | undefined} [lookup]
+ *   The variable lookup; the real one reads this process's environment and the
+ *   Windows stores. Injected so both failure shapes can be tested.
  * @returns {string} The token, never logged.
  */
-function publishToken() {
-  const found = findPersistedEnv('NPM_TOKEN')
-  if (found !== undefined) {
+export function publishToken(lookup = name => findPersistedEnv(name)) {
+  const found = lookup('NPM_TOKEN')
+  // Three answers, not two. A store that could not be read may hold the token, so
+  // reporting it as missing would send the operator to `setx` on a machine where
+  // the variable is already set — the exact false report this lookup exists to end.
+  if (found !== undefined && found.value !== undefined) {
     process.stdout.write(`   using the token from ${found.source}\n`)
     return found.value
+  }
+  if (found !== undefined) {
+    throw new Error(
+      `NPM_TOKEN could not be read: ${found.error ?? 'the lookup failed'}.\n`
+      + 'The variable may be set — the lookup itself failed. Check that PowerShell can run\n'
+      + 'in this session, then either fix that or export the token for this command:\n'
+      + '  PowerShell:  $env:NPM_TOKEN = "<token>"\n'
+      + '  bash/zsh:    export NPM_TOKEN="<token>"',
+    )
   }
   throw new Error(
     'NPM_TOKEN was not found: this process has no such variable, and neither the\n'
