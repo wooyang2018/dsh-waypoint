@@ -14,6 +14,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   AGENT_API_PREFIX,
+  AGENT_PROMPT_BODY_BYTES,
   HEADER_AGENT_VERSION,
   HEADER_HOST_ID,
   HEADER_PROTOCOL_VERSION,
@@ -78,11 +79,14 @@ const CLIENT_PROTOCOL_HEADER = HEADER_PROTOCOL_VERSION
  * Only routes that can carry attachment bytes need more than the default.
  * A command submission is one of them: its attachments cross the tunnel inline
  * for the same reason a prompt's do, so it shares the prompt's ceiling rather
- * than silently refusing a file the prompt route accepts.
+ * than silently refusing a file the prompt route accepts. That ceiling is
+ * `AGENT_PROMPT_BODY_BYTES` rather than a number of its own: the local plugin
+ * derives the largest file it forwards from the same constant, so a local
+ * literal here would let the two paths disagree about the same body.
  */
 const POST_BODY_LIMITS: Partial<Record<AgentRoute['kind'], number>> = {
-  'session-prompt': 12 * 1024 * 1024,
-  'command-execute': 12 * 1024 * 1024,
+  'session-prompt': AGENT_PROMPT_BODY_BYTES,
+  'command-execute': AGENT_PROMPT_BODY_BYTES,
 }
 
 /**

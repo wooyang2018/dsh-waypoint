@@ -19,6 +19,34 @@
 export const AGENT_PAGE_BYTES = 5_000_000
 
 /**
+ * Largest JSON body a `session/prompt` or `command/execute` POST may carry.
+ *
+ * Both routes can carry base64 attachment bytes inline, so both read this one
+ * number: the agent refuses a larger body with `request/too-large`, and the local
+ * plugin derives the largest file it will forward — `MAX_FORWARDED_FILE_BYTES` in
+ * `packages/local-plugin/src/limits.ts` — from it through the 4/3 base64
+ * expansion. The derivation is the point. A second literal for the same cap is a
+ * second thing to raise, and a local copy reading as "9 MB" (a limit on the
+ * payload) against the agent's "12 MiB" (a limit on the encoded body) gave a
+ * reader no way to notice the two had been raised out of step; the symptom was a
+ * file one path accepted and the other refused, reported as a wire size the user
+ * could not connect to their own file.
+ */
+export const AGENT_PROMPT_BODY_BYTES = 12 * 1024 * 1024
+
+/**
+ * Largest terminal attach buffer, in bytes of buffered output.
+ *
+ * The agent trims one terminal's retained history to this size, and the local
+ * adapter asks the host's terminal controller for the same `maxBufferedBytes`, so
+ * the cap only holds if both ends mean the same number. Two literals here fail
+ * quietly in both directions: a smaller local value drops screen output the agent
+ * still holds, a larger one lets the local buffer grow past the ceiling the agent
+ * enforces.
+ */
+export const AGENT_TERMINAL_BUFFER_BYTES = 512 * 1024
+
+/**
  * What one path is, on the wire.
  *
  * Not exported: it names one union three exported shapes already spell out, and

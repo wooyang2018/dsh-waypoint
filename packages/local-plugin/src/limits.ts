@@ -8,21 +8,30 @@
  * @module dsh-waypoint/limits
  */
 
+import { AGENT_PROMPT_BODY_BYTES } from '@dsh-waypoint/protocol'
+
 /**
- * Largest file forwarded inline to a remote host, in whole megabytes.
+ * Largest file forwarded inline to a remote host, in bytes.
  *
- * The remote agent caps a forwarded body at 12 MiB and base64 costs 4/3 of the
- * payload, so 9 MiB is the largest whole megabyte that still fits. Expressing the
- * limit in payload bytes rather than encoded bytes is what lets the failure name
- * the user's file size instead of the wire size. A larger file needs a streaming
- * upload route, which this protocol does not have: a prompt carries content, not
- * a transfer.
+ * Derived from the agent's body cap rather than written down, because both
+ * numbers move together: a forwarded `file` part crosses as base64, which costs
+ * 4/3 of the payload, so the largest payload the cap admits is
+ * `AGENT_PROMPT_BODY_BYTES * 3 / 4` — 9 MiB today. Two independent literals had
+ * to be reasoned about against each other (one in payload bytes, one in encoded
+ * bytes), and nothing forced the pair to stay consistent; raising the agent cap
+ * alone left this refusal behind, so a file the prompt path still sent was
+ * refused here for no visible reason.
+ *
+ * Expressing the limit in payload bytes rather than encoded bytes is what lets
+ * the failure name the user's file size instead of the wire size. A larger file
+ * needs a streaming upload route, which this protocol does not have: a prompt
+ * carries content, not a transfer.
  *
  * Both callers — the prompt path (`mirror/service.ts`) and the command path
  * (`remote/catalog.ts`) — forward to the same agent body cap, which is why they
- * must not diverge. Raising this means raising that cap first.
+ * must not diverge. Raising this means raising the agent's cap first.
  */
-export const MAX_FORWARDED_FILE_MB = 9
+export const MAX_FORWARDED_FILE_BYTES = Math.floor(AGENT_PROMPT_BODY_BYTES * 3 / 4)
 
-/** {@link MAX_FORWARDED_FILE_MB} in bytes. */
-export const MAX_FORWARDED_FILE_BYTES = MAX_FORWARDED_FILE_MB * 1024 * 1024
+/** {@link MAX_FORWARDED_FILE_BYTES} in whole megabytes. */
+export const MAX_FORWARDED_FILE_MB = MAX_FORWARDED_FILE_BYTES / (1024 * 1024)

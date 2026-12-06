@@ -107,7 +107,7 @@ Failure:
 | `auth/invalid` | 401 | Wrong bearer token |
 | `auth/forbidden` | 403 | Peer is not loopback while `loopbackOnly` is true |
 | `request/invalid` | 400 / 405 | 400: bad body, `limit`, cursor, or host-id header. 405: wrong method for a known path, including GET on a POST-only route |
-| `request/too-large` | 413 | Request body over the per-route cap (256 KiB, and 12 MiB for `session.prompt` and `command.execute`), or the cold-session scan ceiling was exceeded |
+| `request/too-large` | 413 | Request body over the per-route cap (256 KiB, and 12 MiB — `AGENT_PROMPT_BODY_BYTES` — for `session.prompt` and `command.execute`), or the cold-session scan ceiling was exceeded |
 | `route/not-found` | 404 | Unknown path |
 | `workspace/not-found` | 404 | Workspace id is not registered on the host |
 | `session/not-found` | 404 | Session is neither live nor resolvable through persistence |
@@ -210,9 +210,9 @@ Read routes use `GET`. Write routes use `POST` with a JSON body:
 `workspaceId` and `cwd` are mutually exclusive. A prompt carries either a non-empty `text` or at least
 one `content` part that is not text — an `image` or a `file` both qualify, and `text` may be empty when
 one is present. An optional provider/model selection is installed on the remote Session before the
-prompt is submitted. Request bodies are capped at 256 KiB, and at 12 MiB for `session.prompt` and
-`command.execute` (base64 attachments); an oversized body fails with `request/too-large`. Unknown paths
-return a JSON `route/not-found` envelope.
+prompt is submitted. Request bodies are capped at 256 KiB, and at 12 MiB (`AGENT_PROMPT_BODY_BYTES`)
+for `session.prompt` and `command.execute` (base64 attachments); an oversized body fails with
+`request/too-large`. Unknown paths return a JSON `route/not-found` envelope.
 
 A wrong method on a known path returns `405` with code `request/invalid`. That covers `GET` on a
 POST-only route, `POST` on a read route, and any method other than `GET` or `POST` anywhere. A client
@@ -753,10 +753,13 @@ to the remote one: `sessionController.prompt` resolves receipts through its own 
 answers `FILE_NOT_STAGED`. The `file` prompt part therefore carries **bytes**, and the remote mints a
 receipt of its own before the prompt enters its Agent.
 
-**Sizes.** A prompt body is capped at 12 MiB and base64 costs 4/3 of the payload, so the local plugin
-forwards a file only up to 9 MB of payload. It checks that bound itself so the failure names the user's
-file, not the wire size. A larger file needs a streaming upload route, which this protocol does not
-have — a prompt carries content, not a transfer.
+**Sizes.** A prompt body is capped at 12 MiB (`AGENT_PROMPT_BODY_BYTES`) and base64 costs 4/3 of the
+payload, so the local plugin forwards a file only up to 9 MiB — its own limit is derived from that
+constant (`MAX_FORWARDED_FILE_BYTES * 4 / 3 <= AGENT_PROMPT_BODY_BYTES` in
+`packages/local-plugin/src/limits.ts`) rather than restated, so raising the agent's cap moves both ends
+together. The local check is what makes the failure name the user's file, not the wire size. A larger
+file needs a streaming upload route, which this protocol does not have — a prompt carries content, not
+a transfer.
 
 `POST /attachments/read` takes `{ "kind": "image" | "file", "ref": { … } }` and returns
 `{ "data": "<base64>", "bytes", "mediaType"?, "name"? }`. The `kind` decides which store answers,
@@ -881,8 +884,8 @@ defaults are what a host provisioned by this plugin runs with.
 | Bound | Value | Enforced by |
 |---|---|---|
 | Request body, any route | 256 KiB | agent → `request/too-large` |
-| Request body, `session.prompt` / `command.execute` | 12 MiB | agent → `request/too-large` |
-| Inline `file` part forwarded by the local plugin | 9 MB of payload (base64 fits in 12 MiB) | local plugin, so the error names the file |
+| Request body, `session.prompt` / `command.execute` | 12 MiB (`AGENT_PROMPT_BODY_BYTES`) | agent → `request/too-large` |
+| Inline `file` part forwarded by the local plugin | 9 MiB of payload — `AGENT_PROMPT_BODY_BYTES * 3 / 4`, the exact bound of that cap under base64's 4/3 | local plugin, so the error names the file |
 | `SessionSnapshot.events` | `defaultSnapshotEvents` 500, never above `maxSnapshotEvents` 2 000 (both configurable, ≤ 10 000) | agent |
 | Cold-log scan without `eventCount` metadata | 100 000 events, read in 500-event pages | agent → `request/too-large` |
 | `files/read` | `offset` ≥ 1, `limit` 1–2 000 lines, page ≤ 1 MiB, one line ≤ 32 KiB (truncated with a marker) | agent |
@@ -891,7 +894,7 @@ defaults are what a host provisioned by this plugin runs with.
 | `directories` | 500 entries | agent |
 | `files/search` | 50 000 entries examined, 300 matches, depth 32, 30 s deadline; `.git` and `node_modules` always skipped | agent → `truncated` / `incomplete` |
 | `/git` | `timeoutMs` default 10 000, clamped to ≤ 30 000; 8 MiB of collected output | agent → `truncated` |
-| Terminal history / attach buffer | 512 KiB of frames, 512 buffered frames | agent |
+| Terminal history / attach buffer | 512 KiB of frames (`AGENT_TERMINAL_BUFFER_BYTES`), 512 buffered frames | agent |
 | Terminal geometry | `cols` 1–240, `rows` 1–80 (clamped, never refused) | agent |
 | Terminal idle close | `terminalIdleTimeoutMs` 1 800 000 ms; `0` disables; the sweep runs at `idle/4`, clamped to 10 ms–60 s | agent config |
 | Approval / question wait | `approvalTimeoutMs` and `questionTimeoutMs` 0 — wait indefinitely; each ≤ 86 400 000 ms | agent config |
@@ -904,13 +907,13 @@ only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
 bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
 therefore carries two different kinds of export, and they should be read differently.
 
-`index.ts` exports 231 symbols in total. They split into 113 contract symbols and 118 symbols that no
+`index.ts` exports 233 symbols in total. They split into 115 contract symbols and 118 symbols that no
 other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
 explicitly and in exactly one group, and `scripts/check/protocol-surface.mjs` recomputes these numbers
 from the source tree; run it whenever you add or remove an export, and a test fails if the two
 disagree.
 
-**Import contract (113 symbols).** Consumed by another package's production code through a named
+**Import contract (115 symbols).** Consumed by another package's production code through a named
 import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
 cross-package change. A type-only import counts exactly like a value import — `import type { Foo}`
 and `import { type Foo }` name the same dependency, and which spelling a consumer chose never decides
@@ -926,12 +929,13 @@ builder to build a URL does not make it part of the contract.
 - Envelopes and errors (3): `ApiSuccess`, `ApiFailure`, `RemoteProtocolError`
 - Host and workspace (8): `AgentCapability`, `HostInfo`, `RemoteWorkspace`, `CreateWorkspaceRequest`,
   `ListWorkspacesResult`, `RenameWorkspaceResult`, `RenameWorkspaceRequest`, `DeleteWorkspaceResult`
-- Sessions and prompts (22): `RemoteSessionSummary`, `RemoteSessionEvent`, `SessionSnapshot`,
+- Sessions and prompts (23): `RemoteSessionSummary`, `RemoteSessionEvent`, `SessionSnapshot`,
   `SessionStreamFrame`, `ListSessionsResult`, `RemoteAssistantFrame`, `AcceptedResult`,
   `CreateSessionRequest`, `CreateSessionResult`, `PromptSessionRequest`, `PromptContentPart`,
   `PromptFilePart`, `PromptDeliveryMode`, `SelectModelRequest`, `AttachmentReadRequest`,
   `AttachmentReadResult`, `RenameSessionResult`, `ForkSessionRequest`, `ForkSessionResult`,
-  `StartSubagentRequest`, `StartSubagentResult`, `RemoteWorkingDirectoryResult`
+  `StartSubagentRequest`, `StartSubagentResult`, `RemoteWorkingDirectoryResult`,
+  `AGENT_PROMPT_BODY_BYTES`
 - Remote catalogs (7): `RemoteCommandCatalogResult`,
   `RemoteSkillCatalogResult`, `RemoteSkillEntry`, `RemoteCatalogRequest`, `RemoteCommandDescriptor`,
   `RemoteCommandExecuteRequest`, `isRemoteCommandAttachmentList`
@@ -944,8 +948,8 @@ builder to build a URL does not make it part of the contract.
 - Git (3): `AGENT_STREAM_BYTES`, `RemoteGitRequest`, `RemoteGitResult`
 - Review data (4): `RemoteWorkspaceChangesSummary`, `RemoteWorkspaceFileDiff`,
   `RemoteChangesSummaryRequest`, `RemoteChangesDiffRequest`
-- Terminals (4): `RemoteTerminalCreateRequest`, `RemoteTerminalFrame`, `RemoteTerminalInfo`,
-  `RemoteTerminalInput`
+- Terminals (5): `RemoteTerminalCreateRequest`, `RemoteTerminalFrame`, `RemoteTerminalInfo`,
+  `RemoteTerminalInput`, `AGENT_TERMINAL_BUFFER_BYTES`
 - Models (5): `ModelCatalogResult`, `RemoteModel`, `RemoteModelFailure`, `RemoteModelGroup`,
   `RemoteModelReasoning`
 - Approvals, JSON, and Web UI (6): `ApprovalOutcome`, `RemoteApprovalPolicy`, `RemoteApprovalFrame`,
