@@ -60,6 +60,14 @@ describe('readFlags', () => {
   it('refuses an unknown argument with the usage line', () => {
     assert.throws(() => readFlags(['--publsh-only']), /unknown argument --publsh-only; usage:/u)
   })
+
+  it('refuses a --otp with no code instead of dropping the flag', () => {
+    // `--otp` as the last argument used to leave `otp: undefined` and publish
+    // without a second factor, after the operator had explicitly asked for one.
+    for (const argv of [['--publish-only', '--otp'], ['--otp', '--dry-run'], ['--otp', '  ']]) {
+      assert.throws(() => readFlags(argv), /--otp needs a code/u, argv.join(' '))
+    }
+  })
 })
 
 describe('the one-time password', () => {

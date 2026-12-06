@@ -65,7 +65,18 @@ export function readFlags(argv) {
     if (argument === '--dry-run') flags.dryRun = true
     else if (argument === '--publish-only') flags.publishOnly = true
     else if (argument === '--otp') {
-      flags.otp = argv[index + 1]
+      // `--otp` as the last argument used to set `otp: undefined` and carry on,
+      // which is the worst of both: the operator asked for a second factor, and the
+      // run proceeded as if they had not. A code is 6-8 digits, so a following flag
+      // is a missing value too.
+      const value = argv[index + 1]
+      if (value === undefined || value.startsWith('--') || value.trim() === '') {
+        throw new Error(
+          '--otp needs a code: --otp <code>. usage: node scripts/release/publish-local.mjs '
+          + '[--dry-run] [--publish-only] [--otp <code>]',
+        )
+      }
+      flags.otp = value
       index += 1
     } else {
       throw new Error(
