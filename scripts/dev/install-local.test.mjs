@@ -172,7 +172,7 @@ describe('install-local.mjs', () => {
   it('installs the desktop profile instead of printing instructions', () => {
     const main = mainBody()
     const guard = main.slice(main.indexOf('if (profile === DESKTOP_PROFILE)'))
-    const branch = guard.slice(0, guard.indexOf('const cli = resolveDshCli()'))
+    const branch = guard.slice(0, guard.indexOf('const launch = dshInvocation()'))
     assert.match(branch, /await installDesktop\(/u, 'the desktop branch must perform the install')
     // The two-step guidance is gone: a script that packs and stops is the flow
     // this change replaced.
@@ -257,19 +257,23 @@ describe('install-local.mjs', () => {
   })
 
   it('installs through the CLI for every other profile', () => {
-    assert.match(mainBody(), /\['plugin', '--profile', profile, 'add', tarball\]/u)
+    assert.match(mainBody(), /'plugin', '--profile', profile, 'add', tarball\]/u)
   })
 
-  it('finds the CLI the application ships, not only one on PATH', () => {
+  it('starts the CLI the application ships without a shell', () => {
     // A machine that installed the application but never put `dsh` on `PATH`
-    // still has the CLI inside the installation; on Windows it is the `.cmd`
-    // shim the caller's shell already runs.
-    // The launcher search moved to `scripts/lib/dsh-runtime.mjs`, so this pins the
-    // call and the runtime's own path pieces rather than the body that used to hold
-    // them: a regression that drops either still fails here.
-    const body = functionBody('resolveDshCli')
-    assert.match(body, /launcherCli\(/u)
-    assert.match(body, /process\.env\.DSH_BIN/u)
+    // still has the CLI inside the installation. On Windows that is a `.cmd`
+    // shim, and `child_process` cannot start one — so the install asks
+    // `dshInvocation()` for the application binary, its prefix arguments and its
+    // environment, and spawns that directly.
+    const main = mainBody()
+    assert.match(main, /const launch = dshInvocation\(\)/u)
+    assert.match(main, /\[\.\.\.launch\.prefixArgs, 'plugin', '--profile', profile, 'add', tarball\]/u)
+    assert.match(main, /\.\.\.launch\.env/u, 'the resolved environment must be passed to the child')
+    // A shell re-splits the argv: a tarball path containing a space arrived as
+    // two arguments, and `&`/`%` in it were interpreted rather than installed.
+    assert.equal(/shell:\s*(true|process\.platform)/u.test(SOURCE), false)
+    assert.equal(/resolveDshCli/u.test(SOURCE), false, 'one resolution, not a second one')
     const runtime = readFileSync(join(repoRoot, 'scripts', 'lib', 'dsh-runtime.mjs'), 'utf8')
     assert.match(runtime, /'resources',\s*'runtime',\s*'cli',\s*'bin'/u)
     assert.match(runtime, /'dsh\.cmd'/u)
