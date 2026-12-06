@@ -669,7 +669,7 @@ export function installMirroredModelSelection(ctx: Context, mirrors: RemoteMirro
   const original = controller.selectModel.bind(controller)
   return replaceMethods(controller as unknown as object, {
     selectModel: async (request: SessionSelectModelLike) => {
-      const forwarded = await mirrors.forwardModelSelection(String(request.sessionId), {
+      const forwarded = await mirrors.installSelection(String(request.sessionId), {
         provider: String(request.provider),
         model: String(request.model),
         ...typeof request.reasoningEffort === 'string' ? { reasoningEffort: request.reasoningEffort } : {},

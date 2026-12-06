@@ -357,11 +357,15 @@ async function dispatch(
       const model = requireStringField(body, 'model')
       const reasoningEffort = optionalStringField(body, 'reasoningEffort')
       if (mirrors === undefined) throw new LocalError('internal', 'remote mirror service is unavailable')
-      mirrors.setSelection(localSessionId, {
+      // The same operation the Host's `sessionController.selectModel` reaches: one
+      // method decides whether the choice is recorded for a draft or forwarded to a
+      // materialized Session, so the two entry points cannot drift.
+      const installed = await mirrors.installSelection(localSessionId, {
         provider,
         model,
         ...reasoningEffort === undefined ? {} : { reasoningEffort },
       })
+      if (!installed) throw new LocalError('request/invalid', `${localSessionId} is not a mirrored Session`)
       return { accepted: true as const }
     }
     case 'host/files/search': {

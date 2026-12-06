@@ -15,9 +15,18 @@
  * the directory instead reaches both renderers, and is the only seam that does.
  *
  * Two things have to move together: the offered `groups`, and the commit path.
- * The directory commits a pick through the Host's own `session.selectModel`,
- * which cannot resolve a remote-only provider, so a remote row must be routed to
- * the mirror bridge that installs the selection on the remote Session.
+ * The directory commits a pick by naming a row's `provider` — which is the
+ * `remote:` alias this module minted, not an id the host could resolve — so a
+ * remote row is decoded here and committed through `host/session/model`. That route
+ * and the Host's own `sessionController.selectModel` converge on one operation
+ * (`RemoteMirrorService.installSelection`), which decides whether the pick is only
+ * recorded (a draft) or also forwarded (a materialized Session); this module's
+ * remaining job is the alias and the label.
+ *
+ * Why the label needs care: the selector derives its trigger label by matching
+ * `current` against the offered rows, so forwarding a pick without recording it in
+ * the directory's `current` leaves the trigger reading "select a model" after the
+ * remote accepted the choice.
  *
  * @module dsh-waypoint/model-catalog-merge
  */
@@ -482,8 +491,9 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi): void {
         merge(sessionId, cached)
         return cached
       }
-      // Commit path: a remote row is installed through the mirror bridge instead
-      // of the Host's own selectModel, which cannot resolve a remote provider.
+      // Commit path: a remote row names the `remote:` alias this module minted, so
+      // it is decoded and sent through `host/session/model` — the same operation the
+      // Host's own `selectModel` reaches, which decides record-versus-forward.
       const select = directory.select.bind(directory)
       const proxy: Directory = {
         store: directory.store,

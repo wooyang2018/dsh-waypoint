@@ -35,7 +35,7 @@ function fakeMirrors(options: { readonly mirror?: boolean } = {}) {
         ? undefined
         : { hostId: 'host-1', remoteSessionId: 'remote-1' }
     },
-    forwardModelSelection(sessionId: string, selection: Record<string, unknown>) {
+    installSelection(sessionId: string, selection: Record<string, unknown>) {
       if (this.mirrorFor(sessionId) === undefined) return Promise.resolve(false)
       modelForwards.push({ sessionId, selection })
       return Promise.resolve(true)

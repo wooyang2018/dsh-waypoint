@@ -513,6 +513,15 @@ export interface MirrorRuntime {
    */
   rejectedSelections: Set<string>
   /**
+   * True while this mirror is installing a selection it will forward itself.
+   *
+   * A selection is recorded locally first — the log entry is what a prompt sent a
+   * moment later reads — and `#onLocalSessionEvent` forwards every such append.
+   * When the installer is about to forward the same selection itself, that flag
+   * keeps the listener from sending it twice.
+   */
+  handlingSelection: boolean
+  /**
    * Remote seqs this mirror deliberately did not project.
    *
    * Two things land here: an event whose local append threw (a poison event
@@ -4409,12 +4418,13 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Install a model selection chosen from the remote catalog.
+   * Record a model selection on the mirror's own log.
    *
-   * Writes the mirror's own `model/selection` event so the existing bridge
-   * forwards it to the remote host, exactly as a pick in the native selector
-   * would. The recorded rejection is cleared first: an explicit choice asserts
-   * the model should work, so it must not be silently skipped.
+   * The record-only half of {@link installSelection}: it writes the mirror's
+   * `model/selection` event, which the existing bridge forwards when nobody else
+   * already has, and which a prompt sent in the same tick reads. A user pick
+   * belongs in `installSelection` instead — this method does not decide whether
+   * the remote needs to be told.
    */
   setSelection(localSessionId: string, selection: MirrorModelSelection): void {
     const runtime = this.#runtimes.get(localSessionId)
@@ -5079,30 +5089,52 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Record one model selection on the host that runs a mirrored Session.
+   * Install one model selection on the Session that owns it.
    *
-   * The stock method checks the selection against *this* Host's model registry and
-   * then writes this Host's default model. Neither is the remote's answer: a model
-   * the host serves and this machine does not would be refused before it left, and
-   * a mirrored Session's pick would silently become the default for local
-   * Sessions. Forwarding instead lets the owning host validate and commit, and the
-   * replayed `model/selection` updates this side.
+   * The one operation behind both entry points — the Host's own
+   * `sessionController.selectModel` (interposed by `remote/namespaces.ts`) and the
+   * plugin's `host/session/model` route the model directory commits through. Its
+   * state split is the part that cannot be shared with either caller:
    *
-   * @param localSessionId - Session whose model changes.
+   * - a **draft** has no remote Session yet, so the choice is recorded on the blank
+   *   Session the first prompt materializes (the remote then runs that model);
+   * - a **materialized** mirror records the selection locally *and* forwards it, so a
+   *   prompt sent in the same tick already carries it while the remote's own log
+   *   gains the choice — the local append is what keeps those two from disagreeing
+   *   during the round trip, and `handlingSelection` keeps the local-event listener
+   *   from forwarding the same choice a second time.
+   *
+   * @param localSessionId - the mirrored Session whose model changes.
    * @param selection - exact provider, model and optional reasoning effort.
    * @returns false when this Session is not a mirror (the caller then delegates).
    */
-  async forwardModelSelection(
-    localSessionId: string,
-    selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string },
-  ): Promise<boolean> {
+  async installSelection(localSessionId: string, selection: MirrorModelSelection): Promise<boolean> {
     const target = this.mirrorFor(localSessionId)
-    if (target === undefined || target.remoteSessionId === '') return false
+    if (target === undefined) return false
+    if (target.remoteSessionId === '') {
+      this.setSelection(localSessionId, selection)
+      return true
+    }
     const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
-    // No capability gate: `POST /sessions/:id/model` predates this plugin's
-    // capabilities, and the existing façade path already forwards through it. An
-    // agent too old to serve it answers its own 404, which the caller sees.
-    await this.#hosts.selectModel(hostId, target.remoteSessionId, selection)
+    const runtime = this.#runtimes.get(localSessionId)
+    if (runtime === undefined) {
+      // A materialized mirror with no mounted runtime cannot update a live façade;
+      // the fresh record is what the next prompt reads, and the remote receives it
+      // with that prompt.
+      this.setSelection(localSessionId, selection)
+      return true
+    }
+    runtime.handlingSelection = true
+    try {
+      this.setSelection(localSessionId, selection)
+    } finally {
+      runtime.handlingSelection = false
+    }
+    await this.#hosts.selectModel(hostId, target.remoteSessionId, {
+      provider: selection.provider,
+      model: selection.model,
+      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+    })
     return true
   }
 
@@ -6771,6 +6803,7 @@ export class RemoteMirrorService {
       pendingUsers: [],
       waiters: [],
       rejectedSelections: new Set(),
+      handlingSelection: false,
       skippedRemoteSeqs: new Set(),
       changesTurns: new Map(seededChanges),
       closedTurns: new Set(),
@@ -7494,6 +7527,9 @@ export class RemoteMirrorService {
     }
     delete runtime.agent.options.reasoningEffort
     Object.assign(runtime.agent.options, selection)
+    // The installer already forwarded this exact choice (it records locally first);
+    // forwarding again would send the same selection twice for one pick.
+    if (runtime.handlingSelection) return
     void this.#hosts.selectModel(runtime.record.hostId, runtime.record.remoteSessionId, selection).catch(error => {
       runtime.lastError = error instanceof Error ? error.message : String(error)
       this.#ctx.logger.warn('dsh-waypoint: remote model selection failed: %s', runtime.lastError)
