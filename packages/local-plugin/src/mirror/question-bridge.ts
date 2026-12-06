@@ -104,7 +104,18 @@ export class QuestionBridge {
           // Any frame proves the stream opened, so a failure that was being reported
           // is over and a later one of the same shape is news again.
           this.#questionStreamWarnings.delete(host.id)
-          if (frame.type === 'request') void this.handle(host.id, frame.request)
+          // Fire-and-forget, so the rejection has to be caught here: nothing else
+          // awaits this call, and an unhandled one is a process exit for Node.
+          if (frame.type === 'request') {
+            void this.handle(host.id, frame.request).catch(error => {
+              this.#ctx.logger.warn(
+                'dsh-waypoint: question dispatch failed for %s/%s: %s',
+                host.id,
+                frame.request.id,
+                String(error),
+              )
+            })
+          }
           // A closed window arrives while the local card is still showing. Abort
           // that card's wait so it disappears with its own explanation instead of
           // accepting an answer the remote can no longer receive.
@@ -392,7 +403,18 @@ export class QuestionBridge {
     const queued = this.#pendingQuestions.get(pendingKey)
     if (queued === undefined) return
     this.#pendingQuestions.delete(pendingKey)
-    for (const request of queued) void this.handle(record.hostId, request)
+    for (const request of queued) {
+      // Same reason as the stream's dispatch: a flush is fire-and-forget too, and
+      // a rejection nobody awaits would reach the process rather than this log.
+      void this.handle(record.hostId, request).catch(error => {
+        this.#ctx.logger.warn(
+          'dsh-waypoint: question dispatch failed for %s/%s: %s',
+          record.hostId,
+          request.id,
+          String(error),
+        )
+      })
+    }
   }
 
   /** Report one question outcome, logging rather than throwing on failure. */

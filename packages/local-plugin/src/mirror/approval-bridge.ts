@@ -65,7 +65,18 @@ export class ApprovalBridge {
     void (async () => {
       try {
         for await (const frame of this.#hosts.followApprovals(host.id, controller.signal)) {
-          if (frame.type === 'request') void this.handle(host.id, frame.request)
+          // Fire-and-forget, so the rejection has to be caught here: nothing else
+          // awaits this call, and an unhandled one is a process exit for Node.
+          if (frame.type === 'request') {
+            void this.handle(host.id, frame.request).catch(error => {
+              this.#ctx.logger.warn(
+                'dsh-waypoint: approval dispatch failed for %s/%s: %s',
+                host.id,
+                frame.request.id,
+                String(error),
+              )
+            })
+          }
         }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -162,6 +173,17 @@ export class ApprovalBridge {
     const queued = this.#pendingApprovals.get(pendingKey)
     if (queued === undefined) return
     this.#pendingApprovals.delete(pendingKey)
-    for (const request of queued) void this.handle(record.hostId, request)
+    for (const request of queued) {
+      // Same reason as the stream's dispatch: a flush is fire-and-forget too, and
+      // a rejection nobody awaits would reach the process rather than this log.
+      void this.handle(record.hostId, request).catch(error => {
+        this.#ctx.logger.warn(
+          'dsh-waypoint: approval dispatch failed for %s/%s: %s',
+          record.hostId,
+          request.id,
+          String(error),
+        )
+      })
+    }
   }
 }
