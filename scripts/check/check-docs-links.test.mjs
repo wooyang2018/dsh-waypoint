@@ -155,6 +155,53 @@ describe('the check itself', () => {
       cleanup()
     }
   })
+
+  it('reads markdown under .github, and checks the anchors a link makes into it', () => {
+    // A pull-request template is a document with headings; a link to one of them
+    // rots the same way any other anchor does. Both directions have to hold: the
+    // template is scanned for anchors, and its own links are checked.
+    const { root, cleanup } = fixture({
+      'README.md': '- [Guide](docs/guide.md)\n',
+      'README.zh.md': '- [指南](docs/guide.md)\n',
+      'docs/guide.md': [
+        '# Guide',
+        '',
+        'See [the checklist](../.github/pull_request_template.md#checklist)',
+        'and [the missing one](../.github/pull_request_template.md#renamed).',
+        '',
+      ].join('\n'),
+      '.github/pull_request_template.md': '# Template\n\n## Checklist\n',
+    })
+    try {
+      const messages = checkDocumentation({ root }).problems.map(describeProblem)
+      assert.deepEqual(messages, [
+        'docs/guide.md:4 → ../.github/pull_request_template.md#renamed (no heading in that file has this anchor)',
+      ])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('reports an anchor on a markdown file no scan reads', () => {
+    // `examples/` is not part of the documentation set, so nothing indexes its
+    // headings. That used to be silent: the anchor was skipped, and a renamed
+    // heading in a page readers are pointed at could not break the gate.
+    const { root, cleanup } = fixture({
+      'README.md': '- [Guide](docs/guide.md)\n',
+      'README.zh.md': '- [指南](docs/guide.md)\n',
+      'docs/guide.md': '# Guide\n\nSee [the example](../examples/notes.md#the-rule).\n',
+      'examples/notes.md': '# Notes\n\n## Something else\n',
+    })
+    try {
+      const messages = checkDocumentation({ root }).problems.map(describeProblem)
+      assert.deepEqual(messages, [
+        'docs/guide.md:3 → ../examples/notes.md#the-rule '
+          + '(that document is not scanned, so its anchors cannot be checked)',
+      ])
+    } finally {
+      cleanup()
+    }
+  })
 })
 
 describe('this repository', () => {
