@@ -11,9 +11,10 @@
  * It also asserts each project still names the directory it reads: an `include` edited down to
  * one side would leave the other side unchecked, silently.
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { existsSync, readdirSync } from 'node:fs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import ts from 'typescript'
 import { repoRoot } from '../lib/paths.mjs'
 
 /** Directories under `test/` that hold test cases. Everything else is support data. */
@@ -67,6 +68,35 @@ export function coversWorld(entry, world) {
 }
 
 /**
+ * A path in the form `parseJsonConfigFileContent` answers with.
+ *
+ * Its `fileNames` are absolute and use `/` on every platform, and Windows paths
+ * are case-insensitive; a membership test that skipped either fold would report a
+ * covered file as missing, or a missing one as covered.
+ *
+ * @param {string} path Absolute path.
+ * @returns {string} Comparable form.
+ */
+function comparable(path) {
+  const normalized = resolve(path).split('\\').join('/')
+  return ts.sys.useCaseSensitiveFileNames ? normalized : normalized.toLowerCase()
+}
+
+/**
+ * A path as a message spells it: relative to the root, forward slashes.
+ *
+ * The rest of the checkers report in that form, and a Windows run otherwise
+ * prints `packages\local-plugin\...` where every other line uses `/`.
+ *
+ * @param {string} root Repository root.
+ * @param {string} path Absolute path.
+ * @returns {string} The path a reader can copy into a link or a shell.
+ */
+function show(root, path) {
+  return relative(root, path).split(sep).join('/')
+}
+
+/**
  * Every reason the test projects do not cover the test suite.
  *
  * @param {{ root?: string }} [options] Repository root; defaults to this checkout.
@@ -80,13 +110,13 @@ export function testProjectProblems(options = {}) {
   const problems = []
 
   const files = existsSync(testRoot) ? testFiles(testRoot) : []
-  if (files.length === 0) problems.push(`no *.test.ts under ${relative(root, testRoot)}`)
+  if (files.length === 0) problems.push(`no *.test.ts under ${show(root, testRoot)}`)
 
   for (const file of files) {
     const parts = relative(testRoot, file).split(sep)
     if (parts.length < 2 || !WORLDS.includes(parts[0] ?? '')) {
       problems.push(
-        `${relative(root, file)} is outside ${WORLDS.map(world => `test/${world}/`).join(' and ')}`,
+        `${show(root, file)} is outside ${WORLDS.map(world => `test/${world}/`).join(' and ')}`,
       )
     }
   }
@@ -94,19 +124,37 @@ export function testProjectProblems(options = {}) {
   for (const [world, name] of Object.entries(PROJECTS)) {
     const project = join(packageDir, name)
     if (!existsSync(project)) {
-      problems.push(`${relative(root, project)} is missing`)
+      problems.push(`${show(root, project)} is missing`)
       continue
     }
-    /** @type {{ include?: unknown }} */
-    let config
-    try {
-      config = JSON.parse(readFileSync(project, 'utf8'))
-    } catch (error) {
-      problems.push(`${relative(root, project)} is not readable JSON: ${String(error)}`)
+    const read = ts.readConfigFile(project, ts.sys.readFile)
+    if (read.error !== undefined) {
+      problems.push(
+        `${show(root, project)} is not a readable config: `
+          + ts.flattenDiagnosticMessageText(read.error.messageText, ' '),
+      )
       continue
     }
-    const include = Array.isArray(config.include) ? config.include : []
-    const names = include.filter(entry => typeof entry === 'string')
+    // Read through TypeScript rather than `JSON.parse`, because the fields this
+    // check asks about are not the ones written on the line: `extends` supplies or
+    // overrides `include`, `exclude` takes files back out of it, `files` replaces
+    // it entirely, and a JSONC comment makes `JSON.parse` throw on a config tsc
+    // reads happily. Parsing the text hid all four — a test file named in
+    // `exclude` still counted as covered because its directory was still
+    // mentioned in `include`.
+    const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, dirname(project), undefined, project)
+    const fatal = parsed.errors.filter(error => error.category === ts.DiagnosticCategory.Error)
+    if (fatal.length > 0) {
+      problems.push(
+        `${show(root, project)} does not resolve: `
+          + fatal.map(error => ts.flattenDiagnosticMessageText(error.messageText, ' ')).join('; '),
+      )
+      continue
+    }
+    /** @type {unknown[]} */
+    const include = Array.isArray(parsed.raw?.include) ? parsed.raw.include : []
+    // `raw` is typed as `any`; the filtered list is what the caller can trust as text.
+    const names = /** @type {string[]} */ (include.filter(entry => typeof entry === 'string'))
     // A directory include is recursive by definition; a glob has to say so. A
     // single-level glob (`test/client/*.ts`) covers the files directly inside the
     // directory and nothing below them, which is the blind spot this check exists
@@ -114,8 +162,22 @@ export function testProjectProblems(options = {}) {
     // whole gate still exited 0.
     if (!names.some(entry => coversWorld(entry, world))) {
       problems.push(
-        `${relative(root, project)} must include "test/${world}", "test/${world}/**" `
+        `${show(root, project)} must include "test/${world}", "test/${world}/**" `
           + `or "test/${world}/**/*.ts" (nothing narrower reads the whole directory)`,
+      )
+    }
+    // And the config has to actually answer for every file the directory holds:
+    // an `exclude`, a `files` list, or a nested config can leave the include
+    // pattern intact while a file falls out of the program, which is the state
+    // this check exists to make impossible.
+    const covered = new Set(parsed.fileNames.map(comparable))
+    for (const file of files) {
+      const parts = relative(testRoot, file).split(sep)
+      if (parts[0] !== world) continue
+      if (covered.has(comparable(file))) continue
+      problems.push(
+        `${show(root, file)} is in test/${world}/ but not in ${show(root, project)}`
+          + ' (a `files` list, an `exclude`, or a glob that does not match it)',
       )
     }
   }
