@@ -262,6 +262,12 @@ export function applyExpect(checks, stepId, observations, expect, markers) {
  *   `inconclusive`, because an uncited claim is exactly the shape of a
  *   plausible-looking hallucination.
  *
+ * A judgement file is written by hand or by a model, so `evidence` is read as
+ * "absent or an array" rather than assumed: an answer of `not met` with no
+ * `evidence` key at all is a legitimate thing to write, and it used to throw a
+ * `TypeError` out of the fold — which loses the whole verdict instead of the one
+ * answer (`--resume` then reports a crashed run and no checks).
+ *
  * @param {Check[]} checks List to update in place.
  * @param {Record<string, Judgement>} judgements Answers by check id.
  * @returns {string[]} Ids that were answered but rejected, for the report.
@@ -273,24 +279,25 @@ export function applyJudgement(checks, judgements) {
     if (check.kind !== 'judged') continue
     const judgement = judgements[check.id]
     if (judgement === undefined) continue
+    const evidence = Array.isArray(judgement.evidence) ? judgement.evidence : []
 
     if (judgement.answer === 'not met') {
       check.status = 'fail'
       check.detail = 'judged not met'
-      if (judgement.evidence.length > 0) check.evidence = judgement.evidence
+      if (evidence.length > 0) check.evidence = evidence
       continue
     }
     if (judgement.answer === 'cannot tell') {
       check.status = 'inconclusive'
       check.detail = 'judged cannot tell'
-      if (judgement.evidence.length > 0) check.evidence = judgement.evidence
+      if (evidence.length > 0) check.evidence = evidence
       continue
     }
     if (judgement.answer !== 'met') {
       rejected.push(check.id)
       continue
     }
-    if (judgement.evidence.length === 0) {
+    if (evidence.length === 0) {
       check.status = 'inconclusive'
       check.detail = 'answered "met" with no evidence — not accepted'
       rejected.push(check.id)
@@ -298,7 +305,7 @@ export function applyJudgement(checks, judgements) {
     }
     check.status = 'pass'
     check.detail = 'judged met'
-    check.evidence = judgement.evidence
+    check.evidence = evidence
   }
   return rejected
 }
