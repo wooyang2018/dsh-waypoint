@@ -25,7 +25,6 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import type { Stats } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -1100,6 +1099,50 @@ export const SYSTEM_CLOCK: MirrorClock = {
 }
 
 /**
+ * What a {@link MirrorLocalFiles.stat} answer must carry.
+ *
+ * The three members the mirror reads, and nothing else: a real `Stats` has far
+ * more, which is why the view can be a structural object.
+ */
+export interface MirrorLocalFileInfo {
+  /** Whether the path names a regular file. */
+  isFile(): boolean
+  /** Whether the path names a directory. */
+  isDirectory(): boolean
+  /** Size in bytes, for the forward limit. */
+  size: number
+}
+
+/**
+ * Where one `@` reference's local bytes come from.
+ *
+ * A reference this side treats as local is an absolute path on *this* machine,
+ * so resolving it means this machine's filesystem: `stat` decides whether the
+ * path names a readable file at all — a miss, a directory and an oversized file
+ * each answer differently — and `readFile` runs only once it does. Both are a
+ * seam for the same reason the clock is: a POSIX client cannot hold the
+ * drive-letter spelling a Windows client produces, so without one the only way
+ * to assert that such a spelling's bytes cross is to run on Windows.
+ *
+ * Structural rather than `typeof fs.promises`: only these members are read, and
+ * a real `Stats` satisfies them, so an injected object can be three closures.
+ */
+export interface MirrorLocalFiles {
+  /** `stat` for one absolute path; rejects when the path cannot be reached. */
+  readonly stat: (path: string) => Promise<MirrorLocalFileInfo>
+  /** Read one file's bytes. */
+  readonly readFile: (path: string) => Promise<Buffer>
+}
+
+/**
+ * The local file view a running mirror uses unless one is injected.
+ *
+ * `node:fs/promises` itself, unmodified: every production call site takes this
+ * default, so reading an `@` reference behaves exactly as it always did.
+ */
+export const SYSTEM_LOCAL_FILES: MirrorLocalFiles = { stat, readFile }
+
+/**
  * The part of DSH's activation spec a forwarded start carries.
  *
  * Structural, because this package carries no dependency on `dsh-subagent`: the
@@ -1224,6 +1267,8 @@ export class RemoteMirrorService {
   #config: ResolvedConfig
   /** Wall clock; injectable so cooldowns and TTLs are testable without waiting. */
   readonly #clock: MirrorClock
+  /** This machine's filesystem, for the `@` references that mean a local file. */
+  readonly #localFiles: MirrorLocalFiles
   #state: MirrorState = { version: MIRROR_VERSION, sessions: {}, workspaces: {}, testHidden: [] }
   #testVisibility: TestVisibility = { hiddenPaths: [], hiddenWorkspaceIds: [] }
   #runtimes = new Map<string, MirrorRuntime>()
@@ -1320,15 +1365,23 @@ export class RemoteMirrorService {
   #disposed = false
 
 
-  constructor(ctx: Context, hosts: RemoteHostsService, config: ResolvedConfig, clock: MirrorClock = SYSTEM_CLOCK) {
+  constructor(
+    ctx: Context,
+    hosts: RemoteHostsService,
+    config: ResolvedConfig,
+    clock: MirrorClock = SYSTEM_CLOCK,
+    localFiles: MirrorLocalFiles = SYSTEM_LOCAL_FILES,
+  ) {
     this.#ctx = ctx
     this.#hosts = hosts
     this.#config = config
     this.#clock = clock
+    this.#localFiles = localFiles
     // Every collaborator is built here, from closures over this instance: the
-    // constructor stays `(ctx, hosts, config)` for the fixtures that call it, and
-    // none of them holds the state file. The queries they share are written once,
-    // so two bridges cannot read the same state two slightly different ways.
+    // constructor stays `(ctx, hosts, config)` plus the two seams that default,
+    // so every fixture that calls it keeps working without naming a clock or a
+    // filesystem. The queries they share are written once, so two bridges cannot
+    // read the same state two slightly different ways.
     const queries = {
       runtimeFor: (hostId: string, remoteSessionId: string) => [...this.#runtimes.values()].find(
         item => item.record.hostId === hostId && item.record.remoteSessionId === remoteSessionId,
@@ -3193,7 +3246,8 @@ export class RemoteMirrorService {
    * `stat` decides, not the text: an `@`-prefixed absolute path is a *candidate*
    * and only the filesystem can say whether it names a readable file. A miss, a
    * directory, or an oversized file each answer distinctly so the caller can
-   * report the right cause.
+   * report the right cause. Both reads go through {@link MirrorLocalFiles}, which
+   * is this machine's filesystem unless a test injected another view.
    *
    * @param path - absolute path as written in the prompt.
    * @returns the bytes plus a display name, a directory marker, or undefined.
@@ -3201,9 +3255,9 @@ export class RemoteMirrorService {
   async #readLocalFile(
     path: string,
   ): Promise<{ kind: 'file'; data: Buffer; name: string } | { kind: 'directory' } | undefined> {
-    let info: Stats
+    let info: MirrorLocalFileInfo
     try {
-      info = await stat(path)
+      info = await this.#localFiles.stat(path)
     } catch {
       return undefined
     }
@@ -3218,7 +3272,7 @@ export class RemoteMirrorService {
         },
       )
     }
-    const data = await readFile(path)
+    const data = await this.#localFiles.readFile(path)
     return { kind: 'file', data, name: basename(path) }
   }
 

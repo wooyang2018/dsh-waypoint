@@ -14,11 +14,12 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, basename } from 'node:path'
 import { after, describe, it } from 'node:test'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 import { isLocalAbsolutePath, localPathReferences } from '../../src/mirror/events.ts'
+import type { MirrorLocalFiles } from '../../src/mirror/service.ts'
 
 /** Temporary roots each case writes into; removed once the file finishes. */
 const roots: string[] = []
@@ -38,8 +39,8 @@ function userMessage(text: string) {
   return { role: 'user', content: [{ type: 'text', text }] }
 }
 
-async function mounted() {
-  const test = harness()
+async function mounted(localFiles?: MirrorLocalFiles) {
+  const test = harness(undefined, localFiles)
   test.setRemote([parent])
   test.setSnapshot(parent.sessionId, parentSnapshot([]))
   await test.service.start()
@@ -747,6 +748,46 @@ describe('a local absolute reference is still rewritten', () => {
         test.prompts[0]?.text,
         `[notes.md] and ${WORKSPACE_REFERENCE} compare`,
         'the local path is replaced, the workspace reference is not',
+      )
+    } finally {
+      await test.service.dispose(); await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('sends the bytes a drive letter names, with no drive to read them from', async () => {
+    // The one `@` spelling a POSIX host can never `stat`. The rule reads it as a
+    // local path on every platform (`isLocalAbsolutePath` below says so), so its
+    // bytes have to cross — and until the file view was injectable, the only way
+    // to observe that was to run on Windows with that drive present, which in CI
+    // meant never.
+    const drive = String.raw`C:\Users\alice\notes.md`
+    const asked: string[] = []
+    const test = await mounted({
+      stat: async path => {
+        asked.push(path)
+        return { isFile: () => true, isDirectory: () => false, size: 7 }
+      },
+      readFile: async () => Buffer.from('# hello\n'),
+    })
+    try {
+      test.agent.send(userMessage(`@${drive} summarise`))
+      await settle()
+      assert.deepEqual(asked, [drive], 'the reference is resolved against the local file view')
+      const content = test.prompts[0]?.content ?? []
+      assert.deepEqual(kinds(content), ['text', 'file'], 'the bytes cross as their own part')
+      assert.equal(
+        content.find(part => part.type === 'file')?.data,
+        Buffer.from('# hello\n').toString('base64'),
+        'the file part carries the bytes the view answered with',
+      )
+      // The display name is this client's own `basename`, and a drive-letter
+      // path has no `/` in the POSIX namespace — so the whole spelling is the
+      // name there. Asserted that way rather than as `notes.md`, which is what
+      // only a Windows client would print.
+      assert.equal(
+        test.prompts[0]?.text,
+        `[${basename(drive)}] summarise`,
+        'the path the remote cannot open is replaced by its display name',
       )
     } finally {
       await test.service.dispose(); await test.ctx.fiber.dispose()

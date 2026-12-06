@@ -339,8 +339,14 @@ function workspaceRecord(choice: WorkspaceChoice): RemoteWorkspace {
  *
  * @param clock - time source for cooldowns and TTLs; defaults to the system
  *   clock. Persisted record stamps keep the real clock either way.
+ * @param localFiles - where an `@` reference's local bytes come from; defaults
+ *   to this machine's filesystem. A case passes one to name a path this machine
+ *   cannot hold — the drive letter of a Windows client, on a POSIX host.
  */
-export function harness(clock?: MirrorClock) {
+export function harness(
+  clock?: MirrorClock,
+  localFiles?: import('../../src/mirror/service.ts').MirrorLocalFiles,
+) {
   const stateDir = mkdtempSync(join(tmpdir(), 'dsh-waypoint-mirror-subagents-'))
   tempDirs.push(stateDir)
 
@@ -981,8 +987,8 @@ export function harness(clock?: MirrorClock) {
     mirrorSessions: true,
   } as unknown as ResolvedConfig
 
-  const service = new RemoteMirrorService(ctx, hostsService, config, clock)
-  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock)
+  const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles)
+  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles)
 
   return {
     service,
