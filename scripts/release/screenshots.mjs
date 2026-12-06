@@ -45,7 +45,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { assertDiscoveryConfig, hostApi, sshFacts, startHost } from '../acceptance/drivers/host.mjs'
-import { readAgentState, sshRun } from '../acceptance/env.mjs'
+import { readAgentState, remoteHomeExpression, sshRun } from '../acceptance/env.mjs'
 import { redact } from '../acceptance/redact.mjs'
 import { repoRoot } from '../lib/paths.mjs'
 import { parseTarballPath } from '../lib/tarball-path.mjs'
@@ -60,6 +60,19 @@ const CONNECTED_DOT = '.dshwp-dot-connected'
 
 /** The demo workspace behind the mirrored-Session capture. */
 const DEMO_PATH = '/tmp/waypoint-demo'
+
+/**
+ * The remote DSH home this run installs into.
+ *
+ * Empty means the plugin's own default (`~/.dsh`), which is what the
+ * `pluginConfig` below leaves it at. `remoteHomeExpression` is the harness's
+ * single place that turns a declared home into a shell word on a host, and the
+ * connect log lives under the home the run *used*: spelling `$HOME/.dsh` here
+ * read the operator's own agent whenever a run installed somewhere else. A run
+ * that ever passes `remoteDshHome` in that config sets this to the same value,
+ * and the log path follows.
+ */
+const REMOTE_DSH_HOME = ''
 
 /**
  * The one prompt the capture sends; it is visible in the published image.
@@ -425,7 +438,10 @@ try {
   await page.locator(CONNECTED_DOT).first().waitFor({ state: 'visible', timeout: 90_000 }).catch(async (error) => {
     throw new Error(
       `screenshots: ${target} never reported a connected dot: ${error.message}\n`
-      + `--- connect log ---\n${redact(await sshRun(target, 'tail -20 "$HOME/.dsh/waypoint-agent/web.log" 2>/dev/null'))}`,
+      + `--- connect log ---\n${redact(await sshRun(
+        target,
+        `tail -20 "${remoteHomeExpression(REMOTE_DSH_HOME)}/waypoint-agent/web.log" 2>/dev/null`,
+      ))}`,
     )
   })
   // After the phase settles, so a re-render cannot put the unmasked endpoint
