@@ -22,7 +22,72 @@
   one premise they cannot reach unproven: that an external client plugin registers into DSH's real
   Session menu at all.
 
+- **The two byte ceilings both sides of the wire share are part of the protocol package.**
+  `AGENT_PAGE_BYTES` (5 MB, the largest page one `/files/bytes` request returns) and
+  `AGENT_STREAM_BYTES` (8 MiB, the largest Git stream the agent collects) were each written more
+  than once — in the local adapter, in the agent, and the file window again as `readBytes`'s
+  default length — with nothing tying the copies together. Raising the client's page would have
+  been answered by a shorter page from the agent, which reads as a truncated file; raising the
+  agent's cap alone would have asked for more than the client's handle keeps. Both ends already
+  agree on everything in `@dsh-waypoint/protocol`, so each constant now sits beside the wire type
+  that depends on it and both sides import it. The documented export inventory was recounted with
+  them — 218 symbols, 92 of them contract — and `scripts/check/protocol-surface.mjs` recomputes the
+  same numbers.
+
+- **A remote Git timeout and a terminal this plugin closed now say so in the result.** Both used the
+  only shape their contract had: a Git command killed at the agent's own deadline came back as
+  `exitCode: null` with empty stderr, byte-for-byte what a caller's abort produces, and closing a
+  running terminal published `state: 'exited'` with `exitCode: null`, byte-for-byte what a shell
+  that ended by itself looks like. Neither reader could tell a timeout from a cancellation, or a
+  user's close from a crash. `RemoteGitResult` gains an optional `timedOut: true`, set by the
+  agent's deadline and never by an abort, and named in the collected stderr on the local side
+  because `SubprocessOutcome` has no field for a cause. `RemoteTerminalInfo` gains an optional
+  `reason: 'closed' | 'idle'`; a fourth `state` value was the alternative and is the wrong one,
+  since the frame structurally mirrors DSH's own `TerminalFrame` and a value its union does not know
+  would be invented inside a foreign type. Both fields are additive and optional in both directions:
+  an older agent omits them, an older client ignores them, and each side reads the result exactly as
+  it did before.
+
 ### Fixed
+
+- **A Host that renamed a method this plugin replaces is named in the log instead of going quiet.**
+  Five of the lists that record what the plugin substitutes were read only by the code doing the
+  patching, and four of those installed their replacement without reporting anything, so a DSH
+  release that renamed `spawn`, `confine`, one of the `fs` reads, `workspaceChanges.summary` or a
+  terminal-controller method left the adapter inert: the Forge panel read this machine's checkout,
+  the changed-files card stayed empty, and the only symptom was a wrong answer nobody could
+  attribute. Every list now runs through `checkPatchContract()` at startup — the terminal
+  controller's included, which a test knew about but startup never checked — and a missing method
+  logs `dsh-waypoint: … is bypassed (spawn: absent)`, worded from the same report the Settings card
+  renders, and says whether the name was absent or present but not callable. Nothing throws: a Host
+  missing one method still serves the rest.
+
+- **An attachment that cannot be forwarded says why, under its own error code.** A prompt carrying a
+  file on an installation that composes no attachment store failed as a bare error with Chinese
+  prose: `asLocalError` filed it as `internal`, the notice could only render "the message was not
+  forwarded", and the reason sat in a log line in the language the panel is not supposed to show.
+  The raw string also escaped through `runtime.lastError` and the `agent/error` event. It is now
+  `mirror/attachments-unavailable`, not retryable and paired with
+  `error.mirrorAttachmentServiceUnavailable`, registered everywhere a code lives — `LocalErrorCode`,
+  `ERROR_CODE_KEYS`, `UI_TEXT_KEYS` and both dictionaries — so the notice names a local cause and
+  the fix it implies: drop the attachment and send again. It is deliberately not
+  `mirror/unsupported`: the mirror supports attachments, this installation has nothing to read them
+  from, and the request itself is well formed. The two malformed-prompt refusals beside it moved to
+  `request/invalid` with their own keys, in line with the neighbouring
+  `error.mirrorAttachmentTooLarge`; `test/node/mirror-attachments.test.ts` covers the new code.
+
+- **A remote read larger than one agent page is paged, and one over the adapter's limit is refused
+  instead of cut at 5 MB.** `ctx.fs` answered a file bigger than the agent's page ceiling with the
+  first 5 MB of it, and no error, truncation flag or other way for the caller to notice: `readBytes`
+  clamped the requested length to one page before the paging loop, so the loop ran once, and
+  `readByteRange` did not even stat first — a 40 MB range came back as 5 MB. The ceiling belongs to
+  `readWindow`, which pages under `AGENT_PAGE_BYTES`; both callers now pass the length actually
+  requested. Above 32 MiB they refuse with `FS_TOO_LARGE`, because a byte array has nowhere to say
+  "this is truncated" and silently short output is the defect being removed. `readText` had the same
+  shape in the other direction — it followed `eof` with no budget at all, assembling a large file
+  into one string until the process ran out of memory — and now counts UTF-8 bytes as the pages
+  arrive and refuses past the same limit. `test/node/remote-fs.test.ts` pins both the 6 MB page
+  boundary and the refusal.
 
 - **A mirrored workspace's git panel no longer dies on an untracked file.** The remote agent refused
   `--no-index` anywhere in a Git argv, on the reasoning that it compares paths outside a repository and
@@ -80,6 +145,44 @@
   is dropped first), while the checks themselves stay strict and a new case proves they still refuse
   the committed file — the mis-renamed 1.3.0 shape included. Tag time is unchanged: preflight sees
   the real heading.
+
+- **A mirrored Session whose host is gone backs off instead of polling and warning forever.** Every
+  poll failure — a host that went away, a revoked token, a Session deleted on the host — logged one
+  warning and re-armed the timer at the configured interval, 1.5 seconds by default. Twenty mirrors
+  on a dead host were therefore 800 requests a minute and a log nobody could read, for as long as
+  the plugin ran, and a Session that no longer existed was followed indefinitely. The failure is
+  now classified and counted: two consecutive `session/not-found` answers end the follow, one not
+  enough because a host that has just restarted answers it once and catches up on the next read,
+  and the warning names the Session it stopped for. Authentication and protocol failures keep
+  polling on a doubling delay, since the repair — a reinstall, a new token — happens on the host;
+  everything else doubles too and stops at 30 seconds, the configured maximum interval, so a host
+  that comes back is followed again within half a minute. A repeated failure is logged once at warn
+  and then at debug, and any poll the remote answers resets the count.
+
+- **Publishing the same port twice no longer leaves a forward nothing tracks.** `publishPort` let
+  two clicks on the same loopback link run at once: each stopped the previous child and started its
+  own, and the second registration overwrote the first, so the orphan kept the local port bound
+  with nothing referencing it and was never stopped. When it did exit, the exit callback deleted
+  whatever the port published by then and rewrote the row as failed, while the child that was
+  actually listening stayed up — the panel showed a dead port for a page that worked. Publication
+  now runs through the same single-flight table the mirror uses, so two clicks share one child and
+  one result; the exit callback is tagged with the child it belongs to and ignores an exit that no
+  longer owns the port, which leaves the live row alone. A child that exits before `start` returns
+  has no entry to delete yet, so its exit is recorded and the registration writes the error row
+  instead. `test/node/publish-port-concurrency.test.ts` covers the interleaved cases.
+
+### Changed
+
+- **A long Session's change card reads the log once instead of once per listed file.** The change
+  recorder's `seqOfTurn` walked the whole Session log backwards from the newest event on every
+  request, and `snapshotEvents(0, end)` handed back an O(N) array each time; the recorder memoizes
+  that array for the whole-log case, so the cost was the walk, and the card asks for one diff per
+  file — a twenty-file turn read the log twenty times. Memory and latency therefore grew with the
+  log and with the file count at once. Each Session's log is now scanned once for what was appended
+  since the last scan, with the newest announcement per turn kept in a per-Session index; the first
+  lookup is the same whole-log read as before, so a fresh Session behaves exactly as it did, a log
+  that moves backwards starts a new index rather than answering from a history that no longer
+  exists, and the index is process memory keyed by the Session, so it dies with it.
 
 ## 1.3.0
 
