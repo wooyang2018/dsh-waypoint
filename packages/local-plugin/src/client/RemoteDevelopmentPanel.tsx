@@ -15,6 +15,7 @@ import type { RemoteHostsState } from '../host-api/contract.ts'
 import type { HostsApi } from './api.ts'
 import { localizedError } from './errors.ts'
 import type { Translate } from './locale.ts'
+import { claimForwardWindow, discardClaimedWindow, steerClaimedWindow } from './open-browser.ts'
 import type { MenuAction } from './HostActionMenu.tsx'
 import { HostCard, isNodeRunning } from './panel-host-card.tsx'
 import { AgentToolsCard } from './panel-agent-tools.tsx'
@@ -147,17 +148,30 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    * The URL points at the SSH tunnel's local port and already carries the
    * browser token, so the tab lands signed in on the remote host.
    *
-   * `window.open` returns null when the `noopener` feature is requested (the
-   * handle is intentionally severed), so a null return says nothing about
-   * whether the tab opened. Only a thrown error means opening failed.
+   * That URL is a Host call, and `window.open` is allowed only while the
+   * click's transient activation survives. Opening it once the lookup answers
+   * is refused without an error — the tab never appears and the button reads as
+   * broken — so the tab is claimed while the click is being dispatched and
+   * steered to the URL afterwards. `location.replace` needs no activation, and
+   * the claim is the same one the transcript's link path uses.
+   *
+   * `noreferrer` is not reproduced, and nothing is lost by that: the first
+   * navigation sends this page's loopback origin as `Referer`, and the token
+   * travels in the target URL, never in a header the remote can read off it.
+   * The other half of `noopener,noreferrer` survives — the claim severs
+   * `opener` before the address is even known, so the new page cannot script
+   * back into this one.
    */
   async function openWebUi(host: HostView): Promise<void> {
     const key = `web:${host.id}`
+    // Nothing below this line may call `window.open`: the first `await` follows.
+    const held = typeof window === 'undefined' ? undefined : claimForwardWindow()
     setBusy(key)
     try {
       const { url } = await api.webUrl(host.id)
-      window.open(url, '_blank', 'noopener,noreferrer')
+      if (!steerClaimedWindow(held, url)) discardClaimedWindow(held)
     } catch {
+      discardClaimedWindow(held)
       // Nothing to show: the page has no banner area by design, and a failure
       // here means the host is not reachable, which its row already states.
     } finally {

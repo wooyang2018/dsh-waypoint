@@ -66,8 +66,15 @@ const host = {
   hostInfo: null,
 }
 
+/** One tab the panel claims: the handle, where it was steered, and its close. */
+interface FakeTab {
+  opener: unknown
+  readonly location: { replace(url: string): void }
+  close(): void
+}
+
 /** The tab-opening behavior the component sees from a real browser. */
-function browserWindow(open: (url: string) => unknown) {
+function browserWindow(open: (url: string) => FakeTab | null) {
   return {
     setInterval: () => 1, clearInterval() {}, addEventListener() {}, removeEventListener() {},
     setTimeout: () => 1,
@@ -87,41 +94,82 @@ async function clickWebUi(component: React.ComponentType<{ api: object; t(key: s
   return renderer
 }
 
+const state = async () => ({ hosts: [host], mirroredWorkspaceIds: [], mirroredWorkspaces: [] })
+
 describe('open remote Web UI', () => {
-  it('opens the tunnel URL the host API returns', async () => {
+  it('claims the tab before it asks the host for the URL', async () => {
+    // `window.open` is legal only while the click is being dispatched, so the
+    // tab has to exist before the first `await`; the URL steers it afterwards.
+    const log: string[] = []
+    const tabs: FakeTab[] = []
+    const component = await panel({
+      window: browserWindow(url => {
+        log.push(`open:${url}`)
+        const tab: FakeTab = {
+          opener: {},
+          location: { replace: target => { log.push(`replace:${target}`) } },
+          close: () => { log.push('close') },
+        }
+        tabs.push(tab)
+        return tab
+      }),
+    })
+    let answer!: (value: { url: string }) => void
+    const api = {
+      state,
+      webUrl: () => {
+        log.push('webUrl')
+        return new Promise<{ url: string }>(resolve => { answer = resolve })
+      },
+    }
+
+    await clickWebUi(component, api)
+    assert.deepEqual(log, ['open:', 'webUrl'],
+      'the claim must happen synchronously, before the URL lookup is awaited')
+    assert.equal(tabs.length, 1)
+    assert.equal(tabs[0]!.opener, null, 'the opener is severed before the address is known')
+
+    await act(async () => {
+      answer({ url: 'http://127.0.0.1:9999/?token=abc' })
+      for (let index = 0; index < 5; index += 1) await Promise.resolve()
+    })
+    assert.deepEqual(log, ['open:', 'webUrl', 'replace:http://127.0.0.1:9999/?token=abc'],
+      'the claimed tab is steered to the tunnel URL')
+  })
+
+  it('opens nothing when the browser refuses the claimed tab, and says nothing', async () => {
+    // A blocked popup leaves no handle to steer, and `window.open` after the
+    // await would be refused as well. The panel has no banner area, so the
+    // click stays silent rather than inventing a warning.
     const opened: string[] = []
     const component = await panel({ window: browserWindow(url => { opened.push(url); return null }) })
     const api = {
-      state: async () => ({ hosts: [host], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
-      webUrl: async () => ({ url: 'http://127.0.0.1:9999/?token=abc' }),
-    }
-    await clickWebUi(component, api)
-    assert.deepEqual(opened, ['http://127.0.0.1:9999/?token=abc'])
-  })
-
-  it('reports nothing when the browser returns the severed noopener handle', async () => {
-    // `window.open(url, '_blank', 'noopener')` always returns null by spec, even
-    // on success. Treating that as "blocked" showed a false warning every time.
-    const component = await panel({ window: browserWindow(() => null) })
-    const api = {
-      state: async () => ({ hosts: [host], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
+      state,
       webUrl: async () => ({ url: 'http://127.0.0.1:9999/?token=abc' }),
     }
     const renderer = await clickWebUi(component, api)
+    assert.deepEqual(opened, [''], 'the claim was refused, so the address was never handed over')
     const text = JSON.stringify(renderer.toJSON())
     assert.equal(text.includes('settings.openWebUiBlocked'), false,
-      'a null handle is the documented successful open, not a blocked popup')
+      'a refused claim is not reported as an error')
   })
 
-  it('opens nothing when the URL lookup fails, and says nothing', async () => {
+  it('closes the claimed tab when the URL lookup fails, and says nothing', async () => {
     const opened: string[] = []
-    const component = await panel({ window: browserWindow(url => { opened.push(url); return null }) })
+    const closed: string[] = []
+    const component = await panel({
+      window: browserWindow(url => {
+        opened.push(url)
+        return { opener: {}, location: { replace() {} }, close: () => { closed.push('close') } }
+      }),
+    })
     const api = {
-      state: async () => ({ hosts: [host], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
+      state,
       webUrl: async () => { throw new Error('host host-1 is not connected') },
     }
     const renderer = await clickWebUi(component, api)
-    assert.deepEqual(opened, [], 'nothing may be opened when the URL lookup fails')
+    assert.deepEqual(opened, [''], 'nothing may be opened with a URL the host never gave')
+    assert.deepEqual(closed, ['close'], 'the claimed tab is closed, not left blank')
     // The panel has no banner area: a host that cannot serve the URL is already
     // visible in its own row, so the click stays silent instead of duplicating
     // that state above the list.

@@ -100,8 +100,22 @@ The click path lives in `src/client/link-forwarding.ts`:
    natively and only the second one forward — the manual retry this feature exists to remove. The cache
    is also **not** one-shot: a Session can start local and be promoted to a mirror, so a stale `null` is
    overwritten on the next poll rather than pinned for the life of the page.
-3. It calls `publishPort` and then `openForwardedPort` (`src/client/open-browser.ts`), which is the same
-   sidebar-then-`window.open` carrier the **Open remote Web UI** action uses.
+3. Everything that can end in a window is decided **before the port publish**, while the click is
+   still being dispatched. The handler reads the carrier synchronously — `ctx.sidebarRight` plus
+   `ctx.sidebarRightTabs.get('browser')`, the registry lookup `openTab` consults — and asks
+   `forwardNeedsWindow` (`src/client/open-browser.ts`) whether this click must claim a blank window.
+   It must for a modifier asking for a tab of its own, and for any profile whose sidebar cannot prove
+   it will take the URL: no column at all, a Web profile (where `ui-sidebar-browser` is disabled, so
+   the column exists with no `browser` tab type), or a registry that cannot be read before one open
+   has landed. It must not once the registry reports the kind — that is what keeps the steady state
+   free of a placeholder tab which is closed a moment later.
+4. `publishPort` is then the only `await`. Delivery after it is limited to the three actions that
+   ignore transient activation: `openTab`, `location.replace` on the claimed window, and `close` when
+   the port never came up. No path calls `window.open` there — a window opened after the await is
+   refused by the browser without an error the page can observe, which is exactly the "clicked and
+   nothing happened" report this design removes — and a throw from `openTab` falls back to the claimed
+   window instead of escaping the handler. The **Open remote Web UI** action in Settings uses the same
+   claim-then-steer shape around its own `host/web-url` round trip.
 
 `rewriteToLocal` preserves the scheme, path, query and fragment, and always spells the host
 `127.0.0.1`. The scheme is preserved because a forward carries raw TCP: an `https:` dev server keeps its
