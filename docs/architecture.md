@@ -71,12 +71,16 @@ silently routing nothing. They fall into four groups:
 
 A replacement may leave the original method in place and delegate to it: the file adapter forwards
 `read`/`stat` for a local path, and the terminal controller forwards to the stock implementation for a
-local Session. `remote/patch-contract.ts` names every method each group requires, `src/index.ts` reports
-`fileRouting` / `workingDirectoryRouting` in the Settings page when one is missing, and the other
-adapters report `bypassed (<method>: absent)` into the state that page reads. Four runtime adapters —
-`subprocess`, `sandbox`, `fs`, `workspaceChanges` — carry a list but never check it, so a rename there
-fails silently; [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md) §3 is the checklist that
-names them.
+local Session. `remote/patch-contract.ts` names every method each group requires, and each adapter
+checks its own list against the live service with `checkPatchContract()` before it replaces anything —
+the runtime and file adapters through one shared gate, `installChecked` in `src/index.ts`, which
+reports a missing method as a `dsh-waypoint: … is bypassed (…)` startup warning rather than a silent
+no-op. Where that result is recorded is what differs: `workspaceFiles` and `workingDirectory` pass
+it to a `routing` sink, which is what puts `fileRouting` / `workingDirectoryRouting` on the Settings
+page, while `subprocess`, `sandbox`, `fs` and `workspaceChanges` have no such field: a rename there
+reaches the startup log and nothing else; no Settings card shows it.
+[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md) §3 is the migration checklist that names
+every list.
 
 ## 3. Costs and known limits
 
