@@ -19,7 +19,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
-import { anchorContains, isRemoteAbsolute } from './anchor-path.ts'
+import { anchorContains, isRemoteAbsolute, remoteRootContains } from './anchor-path.ts'
 import { canonicalPath, isSessionLike } from './events.ts'
 import type { RemoteFileContext, RoutingMiss } from './contracts.ts'
 import type { MirrorRecord, MirrorRuntime, WorkspaceRecord } from './types.ts'
@@ -202,8 +202,7 @@ export class WorkspaceAttribution {
       if (!includeUngrouped && !this.#isRealWorkspace(record)) continue
       if (record.remoteRoot === undefined) continue
       const remoteRoot = record.remoteRoot
-      const root = remoteRoot.endsWith('/') ? remoteRoot : `${remoteRoot}/`
-      if (path !== remoteRoot && !path.startsWith(root)) continue
+      if (!remoteRootContains(remoteRoot, path)) continue
       if (best !== undefined && remoteRoot.length <= best.remoteRoot.length) continue
       best = { hostId: record.hostId, remoteRoot, anchor: canonicalPath(record.anchor) }
     }
@@ -245,7 +244,7 @@ export class WorkspaceAttribution {
   /** The records sharing the longest root that encloses a path. */
   #longestEnclosing(records: readonly WorkspaceRecord[], path: string): WorkspaceRecord[] {
     const enclosing = records.filter(record => {
-      const root = (record.remoteRoot as string).endsWith('/') ? record.remoteRoot as string : `${record.remoteRoot}/`
+      const root = record.remoteRoot as string
       return path.startsWith(root)
     })
     if (enclosing.length === 0) return []

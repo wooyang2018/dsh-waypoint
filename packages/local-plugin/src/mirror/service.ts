@@ -58,7 +58,7 @@ import { LocalError, asLocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
-import { classifyDirectory } from './anchor-path.ts'
+import { classifyDirectory, remoteRootContains } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import { ClientClaimState } from './client-claim.ts'
 import {
@@ -1881,8 +1881,7 @@ export class RemoteMirrorService {
     if (cwd === undefined || cwd === null) return false
     return Object.values(this.#state.workspaces).some(record => {
       if (record.hostId !== hostId || record.remoteRoot === undefined || !this.#workspaceRemoved(record)) return false
-      const root = record.remoteRoot.endsWith('/') ? record.remoteRoot : `${record.remoteRoot}/`
-      return cwd === record.remoteRoot || cwd.startsWith(root)
+      return remoteRootContains(record.remoteRoot, cwd)
     })
   }
 

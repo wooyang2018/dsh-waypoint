@@ -47,7 +47,7 @@ import { AGENT_PAGE_BYTES, type AgentCapability, type RemoteAgentClient, type Re
 import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort } from '../mirror/contracts.ts'
 import { LocalError } from '../errors.ts'
-import { classifyDirectory, isAnyAbsolute, isRemoteAbsolute } from '../mirror/anchor-path.ts'
+import { classifyDirectory, isAnyAbsolute, isRemoteAbsolute, remoteRootContains } from '../mirror/anchor-path.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { replaceMethods } from './install.ts'
 
@@ -77,8 +77,7 @@ type MirrorWorkspace = { readonly hostId: string; readonly remoteRoot: string; r
  * @returns whether the path names a directory at or below the root.
  */
 function wrapsRemoteRoot(root: string, path: string): boolean {
-  if (path === root) return true
-  return path.startsWith(root.endsWith('/') ? root : `${root}/`)
+  return remoteRootContains(root, path)
 }
 
 /** Encode a target key the other methods can recognize. */
