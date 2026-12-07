@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { runGit } from '../src/git.ts'
+import { childEnv, runGit } from '../src/git.ts'
 
 /** The repository root, so `git` has a real checkout to inspect. */
 const CWD = process.cwd()
@@ -275,5 +275,59 @@ describe('remote git bridge', () => {
       () => runGit({ gitCommand: 'git' }, { cwd: CWD, args: ['status'] }, controller.signal),
       (error: any) => error.code === 'request/invalid',
     )
+  })
+})
+
+describe('the environment a git child inherits', () => {
+  // Git finds `~/.gitconfig` through `HOME` and its own helpers through `PATH`. The
+  // child used to be built from a four-entry constant, so a remote `commit` or
+  // `merge` that needed an identity failed with "Author identity unknown" on a host
+  // where the same command works from a shell — the bridge was not talking to the
+  // operator's Git.
+  //
+  // The ambient environment is injected rather than read from `process.env`, because
+  // a test that depended on the running machine's own `HOME`/`PATH` would pass here
+  // and prove nothing about a host without them.
+  const ambient = { HOME: '/home/operator', PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' }
+
+  it('starts from this process\'s environment', () => {
+    const env = childEnv(undefined, ambient)
+    assert.equal(env['HOME'], '/home/operator', 'Git needs HOME to read ~/.gitconfig')
+    assert.equal(env['PATH'], '/usr/bin:/bin', 'and PATH to find its own helpers')
+    assert.equal(env['LANG'], 'en_US.UTF-8')
+  })
+
+  it('keeps the non-interactive settings over anything inherited', () => {
+    // A host whose operator exports these must still not block on a prompt the
+    // bridge cannot answer, and must not take an optional lock on a query.
+    const env = childEnv(undefined, { ...ambient, GIT_TERMINAL_PROMPT: '1', GIT_OPTIONAL_LOCKS: '1' })
+    assert.equal(env['GIT_TERMINAL_PROMPT'], '0')
+    assert.equal(env['GIT_OPTIONAL_LOCKS'], '0')
+    assert.equal(env['GIT_NO_LAZY_FETCH'], '1')
+    assert.equal(env['LC_ALL'], 'C')
+  })
+
+  it('drops the client\'s machine-specific entries but keeps the rest', () => {
+    // The forwarded overlay describes the *client*: a Windows `HOME` or `PATH` is
+    // meaningless to a Linux shell, while `GIT_CONFIG_*` is how the Forge panel
+    // disables a repository's diff filters.
+    const env = childEnv({
+      HOME: 'C:\\Users\\someone',
+      PATH: 'C:\\Windows\\System32',
+      TMPDIR: 'C:\\Temp',
+      GIT_CONFIG_KEY_0: 'diff.external',
+      GIT_CONFIG_VALUE_0: '',
+    }, ambient)
+    assert.equal(env['HOME'], '/home/operator', 'the client\'s HOME does not travel')
+    assert.equal(env['PATH'], '/usr/bin:/bin', 'nor its PATH')
+    assert.equal(env['TMPDIR'], undefined, 'nor its temp directory')
+    assert.equal(env['GIT_CONFIG_KEY_0'], 'diff.external', 'but Git config does')
+    assert.equal(env['GIT_CONFIG_VALUE_0'], '')
+  })
+
+  it('lets the caller override an ordinary variable', () => {
+    const env = childEnv({ GIT_AUTHOR_NAME: 'maintainer' }, ambient)
+    assert.equal(env['GIT_AUTHOR_NAME'], 'maintainer')
+    assert.equal(env['HOME'], '/home/operator')
   })
 })

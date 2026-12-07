@@ -251,6 +251,18 @@ export class RemoteAgentService {
   readonly #approvalEvents = new EventEmitter()
   readonly #pendingApprovals = new Map<string, PendingApproval>()
   /**
+   * Approval streams a local bridge has attached.
+   *
+   * A token per stream rather than a count, so a socket that closes twice cannot
+   * double-decrement. This is the whole reason `#askApproval` may claim a request:
+   * with nobody attached, claiming it parks the remote turn behind a question the
+   * remote browser is no longer allowed to see (the waterfall is prepended, so its
+   * own answerer never runs). `QuestionBridge` learned this first; the approval
+   * side did not, and a remote tool call with the local plugin disconnected hung
+   * until someone cancelled it.
+   */
+  readonly #approvalStreams = new Set<object>()
+  /**
    * Questions waiting for the local bridge, replayed on reconnect.
    *
    * Keyed by the wire id, exactly like `#pendingApprovals`: the local side
@@ -1082,14 +1094,35 @@ export class RemoteAgentService {
     this.ctx.effect(
       () => this.ctx.on(
         'approval/request',
-        async (request: ApprovalRequestEvent) => this.#askApproval(request),
+        async (request: ApprovalRequestEvent, next: () => Promise<ApprovalOutcome>) =>
+          this.#askApproval(request, next),
         { prepend: true },
       ),
       'dsh-waypoint-agent: approval bridge',
     )
   }
 
-  #askApproval(request: ApprovalRequestEvent): Promise<ApprovalOutcome> {
+  /**
+   * Bridge one approval to the local mirror, or hand it back to the remote UI.
+   *
+   * The first decision is the one that matters: **no attached stream means
+   * `next()`**. Claiming a request with nobody listening parks the remote turn
+   * behind a question that no human can be shown — this listener is prepended, so
+   * the chain's own answerer (the remote browser carrier) never runs — and the
+   * default `approvalTimeoutMs` is 0, so nothing ever releases it. That was the
+   * failure: with the local plugin disconnected, a remote tool call hung until it
+   * was cancelled by hand, and `docs/protocol.md` already recorded the lesson for
+   * the question bridge without the approval side following it.
+   *
+   * Everything after the gate is unchanged, including the deliberate absence of a
+   * default clock: `unavailable` is the honest answer for "no answerer was
+   * reachable", and it is what the chain produces once this bridge steps aside.
+   * @param request - the pending approval.
+   * @param next - the waterfall's continuation; the chain answers when this bridge declines.
+   * @returns the outcome that claims or delegates the request.
+   */
+  #askApproval(request: ApprovalRequestEvent, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome> {
+    if (!this.hasApprovalSubscriber()) return next()
     const id = randomUUID()
     const projected: RemoteApprovalRequest = {
       id,
@@ -1162,6 +1195,25 @@ export class RemoteAgentService {
    */
   attachQuestionStream(): () => void {
     return this.#questions.attachStream()
+  }
+
+  /**
+   * Register one attached approval stream.
+   *
+   * Registering is what makes {@link hasApprovalSubscriber} true, which is what
+   * lets this bridge claim an `approval/request` at all. The disposer is
+   * idempotent so a stream whose socket closed twice cannot double-decrement.
+   * @returns a disposer that removes this stream from the count.
+   */
+  attachApprovalStream(): () => void {
+    const token: object = {}
+    this.#approvalStreams.add(token)
+    return () => { this.#approvalStreams.delete(token) }
+  }
+
+  /** Whether any local bridge is attached and able to answer an approval. */
+  hasApprovalSubscriber(): boolean {
+    return this.#approvalStreams.size > 0
   }
 
   /** Whether any local bridge is attached and able to answer a question. */

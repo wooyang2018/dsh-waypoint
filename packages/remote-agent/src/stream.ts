@@ -47,9 +47,16 @@ export async function* followLiveSession(
   const onEvent = (owner: Session, event: SessionEvent): void => {
     if (owner.id !== session.id) return
     if (event.seq < cursor.next) return
+    // The frame's cursor is the position *after* the event it carries, which is
+    // `seq + 1` — not `cursor.next`, which at enqueue time still points at this
+    // event. The replay path below gets this right by calling `accept()` first;
+    // this path did not, so a live frame advertised one position too few and a
+    // client that trusted it would re-request the event it had just received.
+    // Read from the event rather than mutating the cursor here: the consumer
+    // advances it when the frame is yielded, and doing it twice would skip.
     queue.push({
       type: 'event',
-      cursor: cursor.next,
+      cursor: event.seq + 1,
       event: toWireEvent(event),
     })
   }

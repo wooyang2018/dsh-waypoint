@@ -709,6 +709,12 @@ function replayQuestions(
 }
 
 function streamApprovals(service: RemoteAgentService, req: IncomingMessage, res: ServerResponse): void {
+  // Attach before the replay, for the same reason `streamQuestions` does: an
+  // attached stream is what lets this agent claim an `approval/request` at all,
+  // and a request minted during the replay must find a listener. Without this the
+  // bridge declined every request and the remote browser's own answerer took
+  // them, so a mirrored Session showed no approval cards.
+  const detach = service.attachApprovalStream()
   const sse = openSseStream(res, { keepalive: 'event' })
   const write = sse.write
   write('ready', { type: 'ready' })
@@ -718,6 +724,7 @@ function streamApprovals(service: RemoteAgentService, req: IncomingMessage, res:
   })
   const close = (): void => {
     off()
+    detach()
     sse.close()
   }
   req.on('close', close)

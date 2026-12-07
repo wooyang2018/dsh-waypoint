@@ -283,11 +283,36 @@ function assertAllowed(args: readonly string[]): {
 /**
  * Build the child's environment.
  *
- * @param input - the caller's overlay.
+ * The base is **this process's** environment, not an empty one. Starting from
+ * `GIT_ENV` alone dropped `HOME`, so Git could not read `~/.gitconfig` and every
+ * `commit`/`merge` that needed an identity failed with `Author identity unknown`
+ * — on a host where the same command works from a shell. `PATH` mattered for the
+ * same reason in a different way: without it Git cannot find its own helpers
+ * (`git-remote-*`, `git-upload-pack`).
+ *
+ * What must not travel is the *client's* copy of those entries, which is what
+ * {@link CLIENT_LOCAL_ENV} filters from `input`: a Windows `HOME` or `PATH` is
+ * meaningless to a Linux shell. So the two rules are about different sources —
+ * the ambient environment here, the forwarded overlay there — and conflating them
+ * is what produced an empty base.
+ *
+ * @param input - the caller's overlay, filtered for entries that describe its machine.
+ * @param ambient - this process's environment; injectable so a test can prove both
+ *   halves without depending on the running machine's own configuration.
  * @returns a complete environment for the child.
  */
-function childEnv(input: Readonly<Record<string, string>> | undefined): Record<string, string> {
-  const env: Record<string, string> = { ...GIT_ENV }
+export function childEnv(
+  input: Readonly<Record<string, string>> | undefined,
+  ambient: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(ambient)) {
+    if (value !== undefined) env[key] = value
+  }
+  // Applied after the ambient copy so these cannot be inherited from the shell:
+  // a host whose operator exports `GIT_TERMINAL_PROMPT=1` must still not block on
+  // a prompt the bridge cannot answer.
+  Object.assign(env, GIT_ENV)
   if (input === undefined) return env
   for (const [key, value] of Object.entries(input)) {
     if (CLIENT_LOCAL_ENV.has(key)) continue
