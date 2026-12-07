@@ -80,6 +80,11 @@ describe('agent HTTP file and terminal surface', () => {
     admitsPeer: () => true,
     token,
     terminals: manager,
+    // The route layer reads this for every stream's keepalive, so a double without
+    // it arms a timer with `undefined`. Naming a value here rather than relying on a
+    // production default is the point: this fake is what proves the route uses the
+    // configured number.
+    config: { heartbeatMs: 15_000 },
     async archiveSession(sessionId: string, stopActivity: boolean) {
       archiveCalls.push({ sessionId, stopActivity })
       return { accepted: true }

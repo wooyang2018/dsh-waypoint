@@ -362,7 +362,7 @@ export async function handleAgentRequest(
       return
     }
     if (route.kind === 'file-watch') {
-      await streamFileWatch(req, res, url.searchParams.get('path') ?? '')
+      await streamFileWatch(req, res, url.searchParams.get('path') ?? '', service.config.heartbeatMs)
       return
     }
     if (route.kind === 'terminal-attach') {
@@ -576,15 +576,30 @@ function writeStreamEnd(res: ServerResponse, reason: 'error' | 'server-shutdown'
  * replayed by any proxy, and `keepalive: 'event'` for the two streams where a
  * waiting client treats a silent socket as dead.
  *
+ * `intervalMs` is **required**, and that is the point of the signature. It used to
+ * default to 15 000 here, so five of the seven streams silently ignored
+ * `config.heartbeatMs`: an operator lowering it to cross a proxy that reaps idle
+ * connections saw the Session log stream follow the setting while the other five
+ * kept pinging on the hardcoded value, which reads as "it half works". The union
+ * below turns the omission into a type error — a stream either says how often to
+ * ping, or declares `keepalive: 'none'` because it is itself the heartbeat.
+ *
  * @param res - response, not yet written.
  * @returns a frame writer and an idempotent close.
  */
-function openSseStream(res: ServerResponse, options: {
+function openSseStream(res: ServerResponse, options: ({
   readonly cache?: 'no-store' | 'no-cache'
   readonly retry?: boolean
-  readonly keepalive?: 'comment' | 'event' | 'none'
-  readonly intervalMs?: number
-} = {}): { write(event: string, data: unknown): void, close(): void } {
+  readonly keepalive?: 'comment' | 'event'
+  /** How often to ping, from `config.heartbeatMs`. Required for a pinging stream. */
+  readonly intervalMs: number
+} | {
+  readonly cache?: 'no-store' | 'no-cache'
+  readonly retry?: boolean
+  /** The stream carries its own liveness; no timer is installed. */
+  readonly keepalive: 'none'
+  readonly intervalMs?: never
+})): { write(event: string, data: unknown): void, close(): void } {
   const cache = options.cache ?? 'no-cache'
   const keepalive = options.keepalive ?? 'comment'
   res.writeHead(200, {
@@ -601,7 +616,7 @@ function openSseStream(res: ServerResponse, options: {
         if (res.writableEnded) return
         if (keepalive === 'comment') res.write(': heartbeat\n\n')
         else res.write('event: heartbeat\ndata: {}\n\n')
-      }, options.intervalMs ?? 15_000)
+      }, options.intervalMs)
   heartbeat?.unref?.()
   let closed = false
   return {
@@ -655,7 +670,7 @@ function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res:
   // Attach before the replay: `hasQuestionSubscriber` is what makes this agent claim
   // a question at all, and a question minted during the replay must find a listener.
   const detach = service.attachQuestionStream()
-  const sse = openSseStream(res, { keepalive: 'event' })
+  const sse = openSseStream(res, { keepalive: 'event', intervalMs: service.config.heartbeatMs })
   const subscriptions = replayQuestions(service, sse.write)
   const close = (): void => {
     subscriptions.off()
@@ -715,7 +730,7 @@ function streamApprovals(service: RemoteAgentService, req: IncomingMessage, res:
   // bridge declined every request and the remote browser's own answerer took
   // them, so a mirrored Session showed no approval cards.
   const detach = service.attachApprovalStream()
-  const sse = openSseStream(res, { keepalive: 'event' })
+  const sse = openSseStream(res, { keepalive: 'event', intervalMs: service.config.heartbeatMs })
   const write = sse.write
   write('ready', { type: 'ready' })
   for (const request of service.approvalRequests()) write('request', { type: 'request', request })
@@ -750,7 +765,7 @@ async function streamJobs(
   sessionId: string,
 ): Promise<void> {
   await streamFrames(ctx, req, res, `job roster of ${sessionId}`, 'rows', signal =>
-    service.followJobs(sessionId, signal))
+    service.followJobs(sessionId, signal), service.config.heartbeatMs)
 }
 
 /**
@@ -776,7 +791,7 @@ async function streamJobOutput(
   from: number | undefined,
 ): Promise<void> {
   await streamFrames(ctx, req, res, `output of job ${jobId}`, 'frame', signal =>
-    service.followJobOutput(sessionId, jobId, from, signal))
+    service.followJobOutput(sessionId, jobId, from, signal), service.config.heartbeatMs)
 }
 
 /**
@@ -794,6 +809,7 @@ async function streamJobOutput(
  * @param subject - what the stream carries, for the failure message.
  * @param firstEvent - SSE event name used when the frame does not name its own.
  * @param open - builds the frame source for one cancellation signal.
+ * @param intervalMs - how often to ping, from `config.heartbeatMs`.
  */
 async function streamFrames<T extends { readonly type?: string }>(
   ctx: Context,
@@ -802,6 +818,7 @@ async function streamFrames<T extends { readonly type?: string }>(
   subject: string,
   firstEvent: string,
   open: (signal: AbortSignal) => AsyncIterable<T>,
+  intervalMs: number,
 ): Promise<void> {
   const controller = new AbortController()
   const onClose = (): void => { controller.abort() }
@@ -814,7 +831,7 @@ async function streamFrames<T extends { readonly type?: string }>(
     throw error
   }
   req.on('close', onClose)
-  const sse = openSseStream(res, { cache: 'no-store' })
+  const sse = openSseStream(res, { cache: 'no-store', intervalMs })
   const write = (frame: T): void => {
     sse.write(frame.type ?? firstEvent, frame)
   }
@@ -853,12 +870,17 @@ function watchCancellation(req: IncomingMessage, res: ServerResponse): AbortSign
   return controller.signal
 }
 
-async function streamFileWatch(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+async function streamFileWatch(
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+  intervalMs: number,
+): Promise<void> {
   if (path === '') throw new RemoteProtocolError({ code: 'request/invalid', message: 'path query is required' })
   const controller = new AbortController()
   const onClose = (): void => controller.abort()
   req.on('close', onClose)
-  const sse = openSseStream(res, { cache: 'no-store' })
+  const sse = openSseStream(res, { cache: 'no-store', intervalMs })
   try {
     for await (const frame of watchFile(path, controller.signal)) {
       if (res.writableEnded) break
@@ -910,7 +932,7 @@ async function streamTerminal(
     throw error
   }
   req.on('close', onClose)
-  const sse = openSseStream(res, { cache: 'no-store' })
+  const sse = openSseStream(res, { cache: 'no-store', intervalMs: service.config.heartbeatMs })
   try {
     if (!first.done) sse.write('frame', first.value)
     for (;;) {
