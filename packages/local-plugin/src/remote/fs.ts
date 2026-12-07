@@ -47,6 +47,7 @@ import { AGENT_PAGE_BYTES, type AgentCapability, type RemoteAgentClient, type Re
 import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort } from '../mirror/contracts.ts'
 import { LocalError } from '../errors.ts'
+import { classifyDirectory, isAnyAbsolute, isRemoteAbsolute } from '../mirror/anchor-path.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import { replaceMethods } from './install.ts'
 
@@ -102,7 +103,7 @@ function decodeTarget(target: FsTarget): DecodedTarget | undefined {
   if (separator <= 0) return undefined
   const hostId = decodeURIComponent(rest.slice(0, separator))
   const path = rest.slice(separator + 1)
-  return path.startsWith('/') ? { hostId, remotePath: path } : undefined
+  return isRemoteAbsolute(path) ? { hostId, remotePath: path } : undefined
 }
 
 /** The slice of `ctx.fs` this installer replaces. */
@@ -275,10 +276,10 @@ export function installRemoteFileSystem(
     const base = baseCwd === '' ? undefined : mirrors.remoteFileContext(baseCwd)
     // A relative path is only meaningful against a base, so the base decides
     // the namespace and the path is joined onto its remote spelling.
-    if (!isAbsolutePath(path)) {
+    if (!isAnyAbsolute(path)) {
       if (base !== undefined) {
-        const relative = relativeToAnchor(base.anchor, baseCwd)
-        const at = relative === undefined ? base.remoteRoot : remotePath.join(base.remoteRoot, relative)
+        const classified = classifyDirectory(baseCwd, process.platform, mirrors)
+        const at = classified.kind === 'anchor' ? classified.remotePath : base.remoteRoot
         return target(base.hostId, remotePath.resolve(at, path))
       }
       if (baseCwd === '') return undefined
@@ -286,14 +287,11 @@ export function installRemoteFileSystem(
       if (remote !== undefined) return target(remote.hostId, remotePath.resolve(baseCwd, path))
       return undefined
     }
-    const local = mirrors.remoteFileContext(path)
-    if (local !== undefined) {
-      const relative = relativeToAnchor(local.anchor, path)
-      return target(
-        local.hostId,
-        relative === undefined ? path : remotePath.join(local.remoteRoot, relative),
-      )
-    }
+    // One classification (`mirror/anchor-path.ts`): the anchor is matched before
+    // the POSIX read, so a local anchor on a POSIX client translates instead of
+    // being forwarded as if it were the host's own spelling.
+    const classified = classifyDirectory(path, process.platform, mirrors)
+    if (classified.kind === 'anchor') return target(classified.workspace.hostId, classified.remotePath)
     const remote = remoteOwnerOf(path, 'resolve', base)
     if (remote !== undefined) return target(remote.hostId, remotePath.resolve(path))
     return undefined
@@ -505,32 +503,6 @@ async function readWindow(
     if (page.eof || bytes.length === 0) break
   }
   return Buffer.concat(chunks)
-}
-
-/**
- * Whether a caller path is absolute in either namespace.
- *
- * A POSIX path names the remote world; a drive-letter or UNC path names the
- * local one. Anything else is relative and needs `opts.cwd`.
- * @param path - the caller's path.
- * @returns whether it can be mapped without a base.
- */
-function isAbsolutePath(path: string): boolean {
-  return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
-}
-
-/**
- * Compute a path's spelling below one anchor, when it is inside it.
- * @param anchor - the local workspace anchor.
- * @param path - the caller's path.
- * @returns a slash-separated relative path, or undefined when outside.
- */
-function relativeToAnchor(anchor: string, path: string): string | undefined {
-  const normalizedAnchor = anchor.split('\\').join('/').replace(/\/+$/, '')
-  const normalized = path.split('\\').join('/')
-  if (normalized === normalizedAnchor) return ''
-  if (!normalized.startsWith(`${normalizedAnchor}/`)) return undefined
-  return normalized.slice(normalizedAnchor.length + 1)
 }
 
 /**

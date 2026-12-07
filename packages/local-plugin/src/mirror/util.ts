@@ -10,13 +10,54 @@
 
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { Session } from '@deepseek-ai/dsh-session'
 
+/**
+ * Resolve a local path, including one whose last components do not exist yet.
+ *
+ * `realpathSync` resolves the whole string or nothing, and "nothing" is the
+ * common case here: a file about to be created, or a directory a tool is asking
+ * about. Returning the unresolved spelling then made every consumer compare it
+ * against a *resolved* anchor, which breaks as soon as the two differ — macOS
+ * (`/var/…` is a symlink to `/private/var/…`) and any Windows junction are the
+ * two shapes that were seen. Resolving the longest existing prefix and appending
+ * the rest keeps the two sides comparable without inventing a location.
+ *
+ * A non-absolute spelling is returned unchanged: this function resolves paths,
+ * it does not invent a base.
+ *
+ * @param path - a local path, which may not exist.
+ * @returns the resolved form of the path, or the input when nothing resolves.
+ */
 export function canonicalPath(path: string): string {
+  if (!isAbsolute(path)) return path
   try {
     return realpathSync(path)
   } catch {
-    return path
+    return resolveExistingPrefix(path)
+  }
+}
+
+/**
+ * The real path of the longest existing prefix, plus the unresolved tail.
+ * @param path - an absolute local path.
+ * @returns the resolved prefix with the missing components appended.
+ */
+function resolveExistingPrefix(path: string): string {
+  /** Missing components, deepest last. */
+  const missing: string[] = []
+  let current = path
+  for (;;) {
+    const parent = dirname(current)
+    if (parent === current) return path
+    missing.unshift(basename(current))
+    current = parent
+    try {
+      return join(realpathSync(current), ...missing)
+    } catch {
+      // This prefix does not exist either; walk up one more level.
+    }
   }
 }
 

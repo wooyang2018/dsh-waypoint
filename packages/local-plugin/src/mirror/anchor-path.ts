@@ -1,5 +1,6 @@
 /**
- * Path translation between a mirrored workspace's local anchor and its remote root.
+ * Path translation and classification between a mirrored workspace's local anchor
+ * and its remote root.
  *
  * The anchor is an empty local directory that stands in for a directory on the
  * host, so everything below it is the same relative path in both namespaces and
@@ -8,10 +9,22 @@
  * the directory a child will inherit. One copy keeps them from disagreeing about a
  * path whose two spellings are later compared by DSH itself.
  *
+ * THE DECISION IS ONE FUNCTION. {@link classifyDirectory} answers "which namespace
+ * does this directory name", and every adapter that moves a `cwd` across the
+ * boundary asks it instead of testing the string itself. The ordering inside that
+ * function is the whole rule: a local anchor is matched **before** the
+ * leading-slash test, because on POSIX an anchor is itself absolute
+ * (`/tmp/…/anchors/…`). A copy that tested the slash first reached a release and
+ * made every forwarded subagent start in a directory that exists only on the
+ * client; `scripts/check/check-path-decisions.mjs` now fails the build when a raw
+ * `/`-prefix test reappears outside this module.
+ *
  * @module dsh-waypoint/mirror/anchor-path
  */
 
 import { posix as remotePath } from 'node:path'
+
+import { canonicalPath } from './util.ts'
 
 /**
  * Rewrite Windows separators so a local spelling can be compared with an anchor.
@@ -27,20 +40,200 @@ export function toPosix(path: string): string {
 }
 
 /**
+ * Whether a path is absolute in the remote (POSIX) namespace.
+ *
+ * This is a *spelling* test, not a namespace verdict: on POSIX a local anchor
+ * satisfies it too, which is why {@link classifyDirectory} never asks it before
+ * the anchor lookup.
+ * @param path - the path to inspect.
+ * @returns whether the path begins with a POSIX root.
+ */
+export function isRemoteAbsolute(path: string): boolean {
+  return path.startsWith('/')
+}
+
+/**
+ * Whether a path is a drive-letter or UNC absolute path.
+ *
+ * These are Windows spellings whatever platform reads them, which is what lets a
+ * Windows client be simulated from a POSIX one in the tests.
+ * @param path - the path to inspect.
+ * @returns whether the path is absolute in the Windows syntax.
+ */
+export function isWindowsAbsolute(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith('\\\\')
+}
+
+/**
+ * Whether a path is absolute in either namespace, so it can be mapped without a base.
+ * @param path - the caller's path.
+ * @returns whether the path is POSIX-absolute, drive-letter or UNC.
+ */
+export function isAnyAbsolute(path: string): boolean {
+  return isRemoteAbsolute(path) || isWindowsAbsolute(path)
+}
+
+/**
+ * Whether this machine could hold the path in that spelling.
+ *
+ * This is the *fallback* test, applied only to a candidate the mirror does not
+ * own (see `RemoteMirrorService#isRemoteMenuPath`). A path inside the Session's
+ * own remote workspace is decided there; this one answers for everything else,
+ * and it answers about the machine rather than the text: a drive-letter or UNC
+ * path is a Windows path whatever platform reads it, while `/…` is absolute only
+ * where the local filesystem is POSIX. A Windows client therefore never rewrites
+ * a `/…` reference, which keeps a remote path outside its workspace intact for
+ * the remote to resolve.
+ *
+ * @param path - the candidate path, with quotes already removed.
+ * @param platform - the machine whose spellings count; defaults to the one this
+ *   process runs on. Only the POSIX arm reads it: a drive letter or a UNC share
+ *   is a Windows path whatever platform reads it, which is precisely why a
+ *   Windows client can be simulated from a POSIX one.
+ * @returns whether that machine could hold that path.
+ */
+export function isLocalAbsolutePath(path: string, platform: string = process.platform): boolean {
+  if (isWindowsAbsolute(path)) return true
+  return platform !== 'win32' && isRemoteAbsolute(path)
+}
+
+/**
+ * The anchor's spelling without a trailing separator.
+ * @param path - an already-POSIX path.
+ * @returns the same path, unless it is the root itself.
+ */
+function withoutTrailingSeparator(path: string): string {
+  const stripped = path.replace(/\/+$/u, '')
+  return stripped === '' ? '/' : stripped
+}
+
+/**
  * Map a directory named below a local anchor to the same place in the remote world.
  *
  * Everything below the anchor is the same relative path in both namespaces, so only
  * the prefix is replaced. A `cwd` the anchor does not contain is handed over
  * unchanged rather than joined onto the root, which would invent a location.
+ *
+ * Callers that have a {@link DirectoryWorld} should ask {@link classifyDirectory}
+ * instead: it canonicalizes first, so a path that reaches the anchor through a
+ * symlink still translates.
+ *
  * @param anchor - the workspace's local anchor.
  * @param remoteRoot - the directory the anchor stands in for.
  * @param cwd - the caller's directory, in the anchor's namespace.
  * @returns an absolute POSIX path in the remote execution world.
  */
 export function belowAnchor(anchor: string, remoteRoot: string, cwd: string): string {
+  const base = withoutTrailingSeparator(toPosix(anchor))
   const normalized = toPosix(cwd)
-  const base = toPosix(anchor)
   if (normalized === base) return remoteRoot
   if (!normalized.startsWith(`${base}/`)) return normalized
   return remotePath.join(remoteRoot, normalized.slice(base.length + 1))
+}
+
+/**
+ * Whether a path is the anchor itself or lies below it.
+ *
+ * The one prefix comparison for a local anchor: `remoteFileContext` uses it to
+ * decide which workspace owns a path, and {@link belowAnchor} uses it to translate
+ * one. The backslash arm is why a Windows spelling is normalized first instead of
+ * compared twice.
+ *
+ * @param anchor - the workspace's local anchor.
+ * @param path - the candidate, in the anchor's namespace.
+ * @returns whether the anchor contains the path.
+ */
+export function anchorContains(anchor: string, path: string): boolean {
+  const base = withoutTrailingSeparator(toPosix(anchor))
+  const normalized = toPosix(path)
+  return normalized === base || normalized.startsWith(`${base}/`)
+}
+
+/**
+ * The mirrored workspace that owns a local directory.
+ *
+ * Structurally identical to `RemoteFileContext`, declared here so the decision
+ * function does not depend on the mirror's contract module (and so a test can
+ * answer from a map).
+ */
+export interface DirectoryContext {
+  readonly hostId: string
+  readonly remoteRoot: string
+  readonly anchor: string
+}
+
+/** What {@link classifyDirectory} reads about the mirrored workspaces. */
+export interface DirectoryWorld {
+  /**
+   * The workspace whose local anchor owns this path, or undefined.
+   * @param path - a path in either namespace.
+   * @returns the owning workspace, with `anchor` already canonicalized.
+   */
+  remoteFileContext(path: string): DirectoryContext | undefined
+}
+
+/**
+ * Which namespace one directory name belongs to.
+ *
+ * - `anchor`: a local anchor owns it; {@link ClassifiedDirectory.remotePath} is the
+ *   same place in the host's world. The path is canonicalized first, so a spelling
+ *   that reaches the anchor through a symlink still translates, and a suffix that
+ *   does not exist locally is kept verbatim.
+ * - `remote`: no anchor owns it and it is POSIX-absolute, so only the host can
+ *   resolve it. `localPossible` says whether *this* machine could also hold that
+ *   spelling — true on POSIX, false on Windows — which is the fact the `@`
+ *   reference rule and the local fallback in `remote/fs.ts` need. It is not a
+ *   verdict: a POSIX client's `/data/…` may be either, and the caller's own
+ *   evidence decides.
+ * - `unknown`: neither (a relative name, the empty string, a drive letter or a
+ *   UNC share). Such a path cannot name the remote world, and the caller either
+ *   resolves it against a base or refuses.
+ *
+ * @param cwd - the directory name to classify.
+ * @param platform - the machine asking; only the POSIX arm of `localPossible` reads it.
+ * @param world - the mirrored workspaces to ask about anchors.
+ * @returns the classification described above.
+ */
+export type ClassifiedDirectory =
+  | { readonly kind: 'anchor'; readonly workspace: DirectoryContext; readonly remotePath: string }
+  | { readonly kind: 'remote'; readonly path: string; readonly localPossible: boolean }
+  | { readonly kind: 'unknown'; readonly path: string }
+
+/**
+ * Classify one directory name against the mirrored workspaces.
+ *
+ * The anchor lookup runs first on purpose; see the module comment for the release
+ * that got this order wrong.
+ *
+ * @param cwd - the directory name to classify.
+ * @param platform - the machine asking; only the POSIX arm of `localPossible` reads it.
+ * @param world - the mirrored workspaces to ask about anchors.
+ * @returns the classification described in {@link ClassifiedDirectory}.
+ */
+export function classifyDirectory(
+  cwd: string,
+  platform: NodeJS.Platform,
+  world: DirectoryWorld,
+): ClassifiedDirectory {
+  const workspace = world.remoteFileContext(cwd)
+  if (workspace !== undefined) {
+    // Resolve only a spelling this machine can actually hold. Two traps otherwise:
+    // `realpathSync('/tmp/…')` on a Windows client answers `C:\tmp\…`, so a POSIX
+    // anchor would be translated through the local disk; and a caller asking about
+    // another platform's world (a test proving the POSIX shape from Windows) would
+    // have its synthetic anchor resolved by this machine instead. Production
+    // always passes its own platform, so the resolution it relies on is unchanged.
+    const canonical = platform === process.platform && isLocalAbsolutePath(cwd, platform)
+      ? canonicalPath(cwd)
+      : cwd
+    return {
+      kind: 'anchor',
+      workspace,
+      remotePath: belowAnchor(workspace.anchor, workspace.remoteRoot, canonical),
+    }
+  }
+  if (isRemoteAbsolute(cwd)) {
+    return { kind: 'remote', path: cwd, localPossible: isLocalAbsolutePath(cwd, platform) }
+  }
+  return { kind: 'unknown', path: cwd }
 }

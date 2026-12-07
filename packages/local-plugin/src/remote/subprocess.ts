@@ -45,7 +45,7 @@ import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort } from '../mirror/contracts.ts'
 import { LocalError } from '../errors.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
-import { belowAnchor, toPosix } from '../mirror/anchor-path.ts'
+import { classifyDirectory, toPosix } from '../mirror/anchor-path.ts'
 import { replaceMethods } from './install.ts'
 
 /** Environment entries forwarded to the remote Git process. */
@@ -127,11 +127,15 @@ function contextOf(
    */
   onUnattributed?: (cwd: string) => void,
 ): RoutedSpec | undefined {
-  const local = mirrors.remoteFileContext(cwd)
-  if (local !== undefined) {
-    return { hostId: local.hostId, directory: belowAnchor(local.anchor, local.remoteRoot, cwd) }
+  // One classification (`mirror/anchor-path.ts`): a local anchor is matched before
+  // the POSIX read, so a `cwd` this machine names still runs in the host's world.
+  const classified = classifyDirectory(cwd, process.platform, mirrors)
+  if (classified.kind === 'anchor') {
+    return { hostId: classified.workspace.hostId, directory: classified.remotePath }
   }
-  const outcome = attributeRemotePath(cwd, mirroredPathWorld(mirrors), {
+  // A relative or local-only spelling cannot name a directory on a host.
+  if (classified.kind === 'unknown') return undefined
+  const outcome = attributeRemotePath(classified.path, mirroredPathWorld(mirrors), {
     order: ['claims', 'session', 'provenance'],
     sessionId: mirrors.lastResolvedSession(),
   })

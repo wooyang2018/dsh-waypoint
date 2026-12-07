@@ -36,6 +36,8 @@
  * @module dsh-waypoint/mirror/path-owner
  */
 
+import { isRemoteAbsolute } from './anchor-path.ts'
+
 /** One mirrored workspace, in the shape every adapter passes around. */
 export type RemoteWorkspace = {
   readonly hostId: string
@@ -128,7 +130,7 @@ export function attributeRemotePath(
     readonly base?: RemoteWorkspace
   },
 ): RemotePathOutcome {
-  if (!path.startsWith('/')) return { kind: 'unattributed', enclosed: false }
+  if (!isRemoteAbsolute(path)) return { kind: 'unattributed', enclosed: false }
   const claimants = world.claimants(path)
   for (const evidence of options.order) {
     if (evidence === 'claims') {
