@@ -3,6 +3,27 @@
 ## Unreleased
 
 ### Added
+- **The three checks `docs/contributing/dead-code.md` promised now exist.** The page's whole
+  value is that it licenses deleting something a reference search cannot see — "find its entry
+  and name the check that still covers it" — and three of those checks were not there. Its
+  dot-class entry credited `discovery-panel.test.ts` with asserting every `dshwp-dot-*` class
+  when that file asserts two of the six, so deleting `.dshwp-dot-connected` left the suite
+  green. Its patch-contract entry claimed a method quietly dropped from an installer "must
+  still fail", which `checkPatchContract` cannot do: it reads the *live service*, so a dropped
+  assignment leaves the Host method untouched, the contract reports `active`, and that one
+  method serves the local implementation with no log line. Its peer table stated a count in
+  prose, and had already been wrong once. `panel-class-coverage.test.ts` compares the stylesheet
+  against `HOST_PHASES` and `MirrorWorkspaceState` in both directions — a phase without a rule
+  fails, and a renamed phase's leftover rule fails too, with `disconnected` recorded as a
+  deliberate fall-through rather than an accident. `patch-contract-coverage.test.ts` installs
+  every adapter against a double and requires `replaced ∪ kept ∪ added === REQUIRED_*`, so the
+  dropped-assignment case is now a failing test naming the method; it also pins the three
+  distinct behaviours a missing method produces (refuse, decline, throw), which a single
+  assumption would have frozen wrong. `peer-partition.test.ts` declares the eight peer-only
+  entries and the two non-optional peers as sets. The page was corrected rather than trusted:
+  the client-proxy entry now says plainly that "there is no proxy" is a **review judgement**
+  with no test behind it — no test can prove an absence — while keeping the two tests that do
+  prove the host-side adapter hands back bytes, and dropping the two that only stub `readBytes`.
 - **A protocol response shape is declared once, and its guard is generated from that
   declaration.** Each composite type was written twice — an `interface` in `types.ts` and a
   field-by-field guard in `validation.ts` — with nothing connecting them. Adding a field to the
