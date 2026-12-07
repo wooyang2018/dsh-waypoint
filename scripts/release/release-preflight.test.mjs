@@ -18,6 +18,7 @@ import { repoRoot } from '../lib/paths.mjs'
 import {
   changelogNewestProblem,
   classifyViewFailure,
+  readmeVersionProblem,
   registryProblem,
   unreleasedAbove,
 } from './release-preflight.mjs'
@@ -315,5 +316,69 @@ describe('the release section has to be the newest one', () => {
     }
     assert.match(newest ?? '', /must be the newest one/u)
     assert.match(unreleased ?? '', /rename that heading/u)
+  })
+})
+
+describe('what a README must name to count as bumped', () => {
+  // The check used to be `text.includes(version)`, a substring test dressed as a
+  // version test. `1.4.1` is a prefix of `1.4.10`, so a README left a patch release
+  // behind passed — and it failed silently, after npm had already accepted a
+  // publish that cannot be taken back.
+  const readme = (version = '1.4.1') => [
+    '| Plugin | [**' + version + '**](https://www.npmjs.com/package/dsh-waypoint) |',
+    '',
+    '```sh',
+    'dsh-waypoint@' + version,
+    '```',
+  ].join('\n')
+
+  it('accepts a README carrying both anchors at this version', () => {
+    assert.equal(readmeVersionProblem('1.4.1', readme('1.4.1')), null)
+  })
+
+  it('rejects a README that only names a longer version with the same prefix', () => {
+    // The exact case `includes` got wrong: every anchor is spelled `1.4.10`.
+    const problem = readmeVersionProblem('1.4.1', readme('1.4.10')) ?? ''
+    assert.notEqual(problem, '')
+    assert.match(problem, /does not name 1\.4\.1/u)
+  })
+
+  it('rejects a README whose badge moved but whose install command did not', () => {
+    // A half-applied bump. Both spellings contain the version `includes` looked
+    // for, so only a check that reads the two anchors apart can see it.
+    const text = readme('1.4.1').replace('dsh-waypoint@1.4.1', 'dsh-waypoint@1.4.0')
+    const problem = readmeVersionProblem('1.4.1', text) ?? ''
+    assert.notEqual(problem, '')
+    assert.match(problem, /install command/u)
+    assert.doesNotMatch(problem, /version badge/u)
+  })
+
+  it('rejects a README whose install command moved but whose badge did not', () => {
+    const text = readme('1.4.1').replace('**1.4.1**', '**1.4.0**')
+    const problem = readmeVersionProblem('1.4.1', text) ?? ''
+    assert.notEqual(problem, '')
+    assert.match(problem, /version badge/u)
+    assert.doesNotMatch(problem, /install command/u)
+  })
+
+  it('accepts the backtick badge the package README uses', () => {
+    // The three READMEs do not spell the badge the same way: the root pair uses
+    // bold, the package one uses a code span. A check that knew only one spelling
+    // would fail a correctly bumped release.
+    const text = [
+      '- Plugin [`1.4.1`](https://www.npmjs.com/package/dsh-waypoint)',
+      '',
+      'dsh-waypoint@1.4.1',
+    ].join('\n')
+    assert.equal(readmeVersionProblem('1.4.1', text), null)
+  })
+
+  it('does not let a bare prose mention stand in for an anchor', () => {
+    // Documents discuss versions in prose. Without the emphasis wrappers, that
+    // sentence would satisfy the check on its own.
+    const text = 'Version 1.4.1 was a good release.\n\n```sh\ndsh-waypoint@1.4.0\n```\n'
+    const problem = readmeVersionProblem('1.4.1', text) ?? ''
+    assert.notEqual(problem, '')
+    assert.match(problem, /version badge/u)
   })
 })

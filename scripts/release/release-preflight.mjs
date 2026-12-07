@@ -171,15 +171,55 @@ check('the release notes render', () => {
   }
 })
 
+/**
+ * Why a README does not name this version, or null when it does.
+ *
+ * This check used to be `text.includes(version)`, which is a substring test
+ * dressed as a version test. `1.4.1` is a prefix of `1.4.10`, so a README left on
+ * the previous patch release passes while the install command it tells readers to
+ * run installs the wrong version — and the failure is silent, at the one moment
+ * npm has already accepted the publish and cannot take it back.
+ *
+ * Two anchors are required instead, because the READMEs carry a version in two
+ * places with two different jobs: the badge that says what is current, and the
+ * command that says what to install. A release that updated one and forgot the
+ * other is exactly the half-applied bump this is for, and `includes` cannot see
+ * it: both spellings contain the same substring.
+ *
+ * The match is bounded on the right so a longer version cannot satisfy it, and
+ * the badge is matched inside its own link so that a prose mention of the version
+ * in the same file does not stand in for the badge.
+ *
+ * @param {string} version - exact version being released.
+ * @param {string} text - README contents.
+ * @returns {string | null} the problem, or null when both anchors name it.
+ */
+export function readmeVersionProblem(version, text) {
+  const escaped = version.replaceAll('.', '\\.')
+  // `dsh-waypoint@1.4.1` — the install command. The lookahead is what rejects
+  // `1.4.10`: a version character after the one we want makes this a different
+  // version, not a match.
+  const install = new RegExp(`dsh-waypoint@${escaped}(?![\\w.+-])`, 'u')
+  // The badge: `**1.4.1**` in the two root READMEs, `` `1.4.1` `` in the package
+  // one. Both are emphasis wrappers around the bare version, so both are accepted
+  // while a bare mention elsewhere in the file is not.
+  const badge = new RegExp('(?:\\*\\*|`)' + escaped + '(?:\\*\\*|`)(?![\\w.+-])', 'u')
+  const missing = []
+  if (!install.test(text)) missing.push('the install command')
+  if (!badge.test(text)) missing.push('the version badge')
+  if (missing.length === 0) return null
+  return `${missing.join(' and ')} does not name ${version}`
+}
+
 check('the READMEs quote this version', () => {
   const files = ['README.md', 'README.zh.md', join('packages', 'local-plugin', 'README.md')]
   const missing = []
   for (const file of files) {
-    const text = read(join(repoRoot, file))
-    if (!text.includes(version)) missing.push(file)
+    const problem = readmeVersionProblem(version, read(join(repoRoot, file)))
+    if (problem !== null) missing.push(`${file}: ${problem}`)
   }
   if (missing.length === 0) return null
-  return `these do not mention ${version}: ${missing.join(', ')}`
+  return `these do not name ${version}: ${missing.join('; ')}`
 })
 
 check('the build output exists', () => {

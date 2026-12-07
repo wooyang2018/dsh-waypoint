@@ -386,7 +386,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 | `/approvals/events`、`/questions/events` | 无 | 每 `heartbeatMs` 一帧 `event: heartbeat`，`data: {}` | `no-cache` |
 | `/files/watch`、`/sessions/:id/jobs`、`/sessions/:id/jobs/:jobId`、`/terminals/:id/attach` | 无 | 每 `heartbeatMs` 一条 `: heartbeat` 注释 | `no-store` |
 
-`heartbeatMs` 默认 15 000，可配（1 000–300 000）。`retry:` 只在"客户端拥有重连、并且自己就会重连"的地方发送；审批流与提问流不发，因为重连上来的桥必须重放并核对，而不是接着一个游标往下读。**每条路由**的每个响应——不只是流——都带 `cache-control: no-store` 与 `x-content-type-options: nosniff`。
+`heartbeatMs` 默认 15 000，可配（1 000–300 000）。**这张表里的每一个间隔都来自它**：上表中间一行与最后一行的五个流共用同一个配置值，`openSseStream` 的 `intervalMs` 是必填参数（那条流若自带心跳，必须显式声明 `keepalive: 'none'`），所以新增一条流不可能默默沿用某个硬编码值。`retry:` 只在"客户端拥有重连、并且自己就会重连"的地方发送；审批流与提问流不发，因为重连上来的桥必须重放并核对，而不是接着一个游标往下读。**每条路由**的每个响应——不只是流——都带 `cache-control: no-store` 与 `x-content-type-options: nosniff`。
 
 ### Cursor rules
 

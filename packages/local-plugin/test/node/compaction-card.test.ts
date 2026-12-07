@@ -16,14 +16,16 @@
  *    log's numbering,
  * 3. a replacement checkpoint correlates to that command and its span is local.
  *
- * Usage:
- *   node --import tsx --test packages/local-plugin/test-e2e/compaction-card.e2e.ts
+ * It lives in `test/node/` because it needs no host: the fixture answers every
+ * remote call, so `pnpm test` runs it on any machine and CI runs it in all three
+ * jobs. It began life in `test-e2e/`, whose glob `pnpm test` does not match — so
+ * for its whole first life the one case that caught the original defect never ran.
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
-import { harness, parent } from '../test/support/mirror-fixture.ts'
+import { harness, parent } from '../support/mirror-fixture.ts'
 
 /** A remote event before the fake host stamps it: everything but its time. */
 type RawEvent = Omit<RemoteSessionEvent, 'time'>

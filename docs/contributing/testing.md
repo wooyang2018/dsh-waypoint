@@ -263,14 +263,14 @@ dsh plugin --profile web add "$TARBALL"
 
 1. **`packages/local-plugin/test/node/loopback-url.test.ts`** —— 哪些地址算。每一个接受/拒绝的行都被钉住,包括两个看起来像 bug 的：不带 scheme 的 `localhost:5173`（WHATWG 把它解析成 scheme `localhost:` 加空 host，所以模式匹配跑在解析器之前），以及非 loopback 主机（转发它等于承诺一次 ssh 做不到的跳）。
 2. **`packages/local-plugin/test/client/link-forwarding.test.ts`** —— 那个点击。有缓存的镜像目标会劫持点击、发布、打开改写后的地址。**冷**缓存不是「点击被丢弃」：handler 扣住事件、问 Host，然后要么转发，要么把它压掉的那次导航原样重放。本地会话、非 loopback 链接、指回 DSH 页面本身的链接，以及镜像查询失败，全都落到原生导航；被拒的 bind 压下导航但什么也不打开。一个从本地提拔成镜像的会话，在轮询刷新它的目标之后开始转发。
-3. **`packages/local-plugin/test-e2e/session-routing.e2e.ts`** —— 哪些会话被允许转发。答案来自 `host/session/mirror`，所以三条分支（本地、镜像、待定空白）都对着真实镜像服务钉住。
+3. **`packages/local-plugin/test/node/session-routing.test.ts`** —— 哪些会话被允许转发。答案来自 `host/session/mirror`，所以三条分支（本地、镜像、待定空白）都对着真实镜像服务钉住。它不需要任何主机，所以住在 `test/node/` 里、由 `pnpm test` 跑：写成 `test-e2e/` 的 e2e 时，`pnpm test` 的 glob 匹配不到它，于是它只在有人手工跑的时候才通过。
 4. **`packages/local-plugin/test/node/forward-args.test.ts`** 与 **`forward-transport.test.ts`** —— `ssh -L` 的 argv（两端都是 `127.0.0.1`，调用方注入不了远端主机）与真实字节（经一个替身转发走 HTTP 加一次 WebSocket upgrade，停止时本地端口被释放）。
 5. **`packages/local-plugin/test-e2e/remote-forward.e2e.ts`** —— 唯一对着真实主机跑 `ssh -L` 的层，也是唯一能证明多端口性质的层。
 
 ### 哪些会话会转发（第 3 层）
 
 ```sh
-node --import tsx --test packages/local-plugin/test-e2e/session-routing.e2e.ts
+pnpm -F dsh-waypoint test        # 它就在 pnpm test 里
 ```
 
 它在一个真实 Cordis `Context` 上跑**真实**的 `RemoteMirrorService`——只有本地会话与工作区存储是替身——并去问那个**真实**的 `host/session/mirror` 端点，也就是点击 handler 调的那个。五项检查：
@@ -401,10 +401,10 @@ node --experimental-strip-types ~/harness/run.mjs
 
 它钉住检查点与摘要落地、远端锁不落地、范围是本地编号、注入的上下文仍被丢弃，以及 `rawOutput` 被收敛到它的 `reasoning` 块。最后一条是配对规则而不是单个字段：`compaction/summary` 在 DSH 里是一个可区分联合，所以丢掉 output 而留下 `llmStreamCall: true` 会描述一次没有输出的流调用——正是格式校验器拒绝的形状。套件在双向都断言两半（有 reasoning ⇒ 两者都留；什么都不剩 ⇒ 两者都去）。
 
-`packages/local-plugin/test-e2e/compaction-card.e2e.ts` 检查客户端真正做的那次 join——`command/run` 节点、它通过 `sourceEventSeq` 引用的摘要、以及与之相关的检查点——走的是真实投影顺序，而不是直接调 helper：
+`packages/local-plugin/test/node/compaction-card.test.ts` 检查客户端真正做的那次 join——`command/run` 节点、它通过 `sourceEventSeq` 引用的摘要、以及与之相关的检查点——走的是真实投影顺序，而不是直接调 helper：
 
 ```sh
-node --import tsx --test packages/local-plugin/test-e2e/compaction-card.e2e.ts
+pnpm -F dsh-waypoint test        # 它就在 pnpm test 里
 ```
 
 `test/support/mirror-fixture.ts` 为此得学会 surface 放置：它的 `append` 只转发 `(type, data)`，而它的 seed 映射丢掉 `surfaceOp`，于是每一条关于替换范围的断言都会读到一个追加事件而空过。两者现在都带上 `surfaceOp` 与 `sourceEventSeqs`，也就是真实 `Session.append` 接受的那个形状。

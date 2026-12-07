@@ -313,21 +313,21 @@ node scripts/acceptance/desktop-check.mjs --verify --target <alias> \
 
 ## 端到端脚本
 
-`packages/local-plugin/test-e2e/` 装那些比 fixture 要求更多东西的运行。每一个都是独立脚本，不属于 `pnpm test`，而每一个都经 `tsconfig.test-e2e.json` 被 `pnpm typecheck` 覆盖：
+`packages/local-plugin/test-e2e/` 装那些比 fixture 要求更多东西的运行——具体要求是一台可达的主机或一套真实的 profile。每一个都是独立脚本，不属于 `pnpm test`，而每一个都经 `tsconfig.test-e2e.json` 被 `pnpm typecheck` 覆盖：
 
 | 脚本 | 只有它能证明的东西 |
 |---|---|
-| `session-routing.e2e.ts` | 哪些会话可以转发端口，对着真实镜像服务 |
 | `remote-forward.e2e.ts` | 每个已发布端口一个 `ssh -L`，对着真实主机 |
 | `working-directory.e2e.ts` | 一个远端 `/cd` 到达拥有它的主机与投影，且不产生本地提交 |
-| `compaction-card.e2e.ts` | 客户端自己对命令行、摘要与检查点的 join |
 | `command-attachments.e2e.ts` | 字节经真实 loopback 跳、走已发布的命令运行时 |
 | `session-fork.e2e.ts` | 由主机自己的 DSH 在要求的边界切出的 fork，以及 DSH 的拒绝码活着过线 |
 | `subagent-start.e2e.ts` | 一个会话转发的子 agent 在主机上真的存在、落在正确的目录，且 `dispose()` 关掉一个**已完成**的子 agent 是合法的释放 |
 | `cold-command.e2e.ts` | 一个写操作到达「agent 被重启卸载」的会话：在一个真正冷的会话上 `POST /commands/execute` 与 `POST /sessions/:id/sandbox` |
 | `local-terminal-invocation.e2e.mjs` | 本地会话拿到的那个终端，也就是镜像从不碰的那条分支 |
 
-`testing.md` 里的第 3 与第 5 层就是前两行，其余几层（`loopback-url`、`link-forwarding`、`forward-args`、`forward-transport`）留在那里，因为它们是单元层的检查。
+`session-routing` 与 `compaction-card` 曾经也在这张表里，但两者都不需要主机：fixture 已经回答了每一次远端调用。它们现在住在 `test/node/`，由 `pnpm test` 在三个 CI job 里跑。这个目录只留给**真的**需要一台机器的东西——`pnpm test` 的 glob 不匹配 `*.e2e.ts`，所以留在这里就是永不在 CI 里跑。
+
+`testing.md` 里的第 5 层就是上表第一行，其余几层（`loopback-url`、`link-forwarding`、`forward-args`、`forward-transport`）留在那里，因为它们是单元层的检查。
 
 ### 冷会话，以及为什么一个写必须能到达它
 

@@ -13,11 +13,11 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import { listenReachable } from '../../../scripts/test/listen.ts'
 
 import {
   PROTOCOL_VERSION,
@@ -119,8 +119,7 @@ async function serve(service: RemoteAgentService, ctx: unknown): Promise<{ stop:
       res.end(String(error))
     })
   })
-  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
-  const port = (server.address() as AddressInfo).port
+  const port = await listenReachable(server)
   return {
     base: `http://127.0.0.1:${String(port)}`,
     stop: async () => { await new Promise<void>((resolve, reject) => {

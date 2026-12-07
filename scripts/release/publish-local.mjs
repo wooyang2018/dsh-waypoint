@@ -29,6 +29,7 @@
  * its `publish`/`verify` calls as arguments.
  *
  * Usage: node scripts/release/publish-local.mjs [--dry-run] [--publish-only] [--otp <code>]
+ *        `--otp=<code>` is accepted too, since it is what an npm user types.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, rmSync } from 'node:fs'
@@ -39,6 +40,26 @@ import { findPersistedEnv } from '../lib/env-store.mjs'
 import { npmInvocation, pnpmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
 import { tarballName } from '../lib/tarball-path.mjs'
+
+/**
+ * An argument with any one-time password it carries replaced by a placeholder.
+ *
+ * `--otp=<code>` is a legal spelling this script used to reject as unknown, and the
+ * rejection echoed the argument — so the code landed in a terminal scrollback, a CI
+ * log or a pasted bug report. A live 6-8 digit code is not a durable secret, but it
+ * is a secret for the thirty seconds it exists, and an error message is the one
+ * place a value gets copied out of a run.
+ *
+ * Every `--otp` spelling is redacted rather than only the attached one, because the
+ * separator is what changed, not the risk: a future `--otp:` or a mistyped
+ * `--otpp=<code>` deserves the same treatment.
+ *
+ * @param {string} argument - one raw argument from argv.
+ * @returns {string} the argument, safe to print.
+ */
+export function redactArgument(argument) {
+  return argument.replace(/^(--otp\w*[=:]?).*$/u, '$1<redacted>')
+}
 
 /**
  * The three flags this script takes, read once.
@@ -62,14 +83,20 @@ export function readFlags(argv) {
   const flags = { dryRun: false, publishOnly: false, otp: undefined }
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
+    // Unreachable given the loop bound, but `checkJs` reads an indexed access as
+    // possibly absent and every branch below dereferences it.
+    if (argument === undefined) continue
     if (argument === '--dry-run') flags.dryRun = true
     else if (argument === '--publish-only') flags.publishOnly = true
-    else if (argument === '--otp') {
+    else if (argument === '--otp' || argument.startsWith('--otp=')) {
       // `--otp` as the last argument used to set `otp: undefined` and carry on,
       // which is the worst of both: the operator asked for a second factor, and the
       // run proceeded as if they had not. A code is 6-8 digits, so a following flag
       // is a missing value too.
-      const value = argv[index + 1]
+      const attached = argument.startsWith('--otp=')
+        ? argument.slice('--otp='.length)
+        : undefined
+      const value = attached ?? argv[index + 1]
       if (value === undefined || value.startsWith('--') || value.trim() === '') {
         throw new Error(
           '--otp needs a code: --otp <code>. usage: node scripts/release/publish-local.mjs '
@@ -77,10 +104,10 @@ export function readFlags(argv) {
         )
       }
       flags.otp = value
-      index += 1
+      if (attached === undefined) index += 1
     } else {
       throw new Error(
-        `unknown argument ${String(argument)}; usage: node scripts/release/publish-local.mjs `
+        `unknown argument ${redactArgument(String(argument))}; usage: node scripts/release/publish-local.mjs `
         + '[--dry-run] [--publish-only] [--otp <code>]',
       )
     }
