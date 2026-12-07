@@ -21,6 +21,10 @@
  * only the local session/workspace stores stubbed. The endpoint wrapper is
  * checked separately, because what the click consumes is the value that
  * function returns.
+ *
+ * They need no host, so they live in `test/node/` and run under `pnpm test`. They
+ * were written in `test-e2e/`, whose glob `pnpm test` does not match: they passed
+ * whenever someone ran them by hand and never ran otherwise.
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
@@ -30,10 +34,10 @@ import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 
-import { HOST_API_PATH } from '../src/host-api/contract.ts'
-import { registerHostApi } from '../src/host-api/handler.ts'
-import { RemoteMirrorService } from '../src/mirror/service.ts'
-import type { RemoteHostsService } from '../src/service.ts'
+import { HOST_API_PATH } from '../../src/host-api/contract.ts'
+import { registerHostApi } from '../../src/host-api/handler.ts'
+import { RemoteMirrorService } from '../../src/mirror/service.ts'
+import type { RemoteHostsService } from '../../src/service.ts'
 
 const temporary: string[] = []
 const disposers: Array<() => Promise<void> | void> = []
