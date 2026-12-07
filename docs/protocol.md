@@ -582,6 +582,14 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 只收进了守卫是逐字段直判的类型。带跨字段规则的（以 `kind` 判别的联合、必须等于数组长度的计数）仍手写，并在 `validation.ts` 里说明为什么——把规则写成表会让它看起来像数据。
 
+#### 为什么请求侧不这么改
+
+`http-bodies.ts` 里 19 个 `as*` 解析器，只有 2 个是纯字段检查，而那 2 个仍然是**转换**（`objectBody` 之后逐字段构造一个新对象），不是校验。另外 17 个带接口表达不了的规则：`isAbsolute(path)`、不能为空的字符串、只能取三个值之一的模式。
+
+更关键的是**漂移风险在请求侧本来就不存在**：每个解析器的返回类型**就是** protocol 里的 interface（`asPromptRequest(value): PromptSessionRequest`），所以往接口加一个必填字段，解析器的 `return` 立刻编译不过。响应侧之所以需要字段表，正是因为那边没有这条类型连接——守卫的返回值是 `value is X`，一个布尔，编译器不会去核对它到底检查了哪些字段。
+
+一句话：**同一个问题在请求侧已被类型系统兜住，再加一层表只会多一处要同步的地方。**
+
 `index.ts` exports 234 symbols in total. They split into 116 contract symbols and 118 symbols that no other package consumes, of which 2 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
 
 > **名单的口径，先读这一段。** 18 个分组里逐条列出的名字加起来是 **117** 个，而契约符号只有 **116** 个：`StartSubagentResult` 同时出现在"Sessions and prompts"（23 组里）与"Forwarded subagents"（4 组里），因为它是那两处语义都要用到的那一个名字。每组的小计各自等于它下面列出的名字数——`protocol-surface.test.mjs` 断言的正是这一条——但"18 组之和等于 116"这条更强的断言**没有任何检查在管**，这正是这个重复能长期活下去的原因。下面把重复项显式标出，不再声称每个名字只出现一次。
