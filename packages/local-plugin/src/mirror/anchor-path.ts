@@ -217,19 +217,30 @@ export function classifyDirectory(
 ): ClassifiedDirectory {
   const workspace = world.remoteFileContext(cwd)
   if (workspace !== undefined) {
-    // Resolve only a spelling this machine can actually hold. Two traps otherwise:
-    // `realpathSync('/tmp/…')` on a Windows client answers `C:\tmp\…`, so a POSIX
-    // anchor would be translated through the local disk; and a caller asking about
-    // another platform's world (a test proving the POSIX shape from Windows) would
-    // have its synthetic anchor resolved by this machine instead. Production
-    // always passes its own platform, so the resolution it relies on is unchanged.
-    const canonical = platform === process.platform && isLocalAbsolutePath(cwd, platform)
+    // Translate the spelling the world matched whenever it is already the anchor's.
+    // That is the common case, and resolving first would be wrong for it: a path
+    // spelled through a link (macOS maps `/home` onto `/System/Volumes/Data/home`)
+    // differs from the rejected spelling the callers compare, and a fixture's
+    // synthetic anchor is not on this disk at all.
+    if (anchorContains(workspace.anchor, cwd)) {
+      return {
+        kind: 'anchor',
+        workspace,
+        remotePath: belowAnchor(workspace.anchor, workspace.remoteRoot, cwd),
+      }
+    }
+    // The world matched a path this spelling does not sit under, which only happens
+    // for a suffix that does not exist yet below a symlinked anchor — the anchor
+    // lookup resolves that, so the suffix has to be resolved too before it can be
+    // sliced off. Only a spelling this machine can hold is resolved here:
+    // `realpathSync('/tmp/…')` on a Windows client answers `C:\tmp\…`.
+    const resolved = platform === process.platform && isLocalAbsolutePath(cwd, platform)
       ? canonicalPath(cwd)
       : cwd
     return {
       kind: 'anchor',
       workspace,
-      remotePath: belowAnchor(workspace.anchor, workspace.remoteRoot, canonical),
+      remotePath: belowAnchor(workspace.anchor, workspace.remoteRoot, resolved),
     }
   }
   if (isRemoteAbsolute(cwd)) {

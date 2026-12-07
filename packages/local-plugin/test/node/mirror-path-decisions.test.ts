@@ -16,10 +16,14 @@
  * @module test/mirror-path-decisions
  */
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { classifyDirectory } from '../../src/mirror/anchor-path.ts'
+import { anchorContains, classifyDirectory } from '../../src/mirror/anchor-path.ts'
 import type { DirectoryWorld } from '../../src/mirror/anchor-path.ts'
+import { canonicalPath } from '../../src/mirror/util.ts'
 
 /** The remote root every fixture workspace stands in for. */
 const REMOTE_ROOT = '/srv/project'
@@ -115,5 +119,39 @@ describe('the namespace of a directory name', () => {
     assert.equal(classified.kind, 'anchor')
     if (classified.kind !== 'anchor') return
     assert.equal(classified.workspace.hostId, 'host-2')
+  })
+
+  it('translates a missing suffix that reaches the anchor through a link', t => {
+    // The shape macOS produces for `/var` (and Windows for a junction): the world
+    // matches the *resolved* anchor, while the caller holds a spelling that reaches
+    // it through the link and names a file that does not exist yet.
+    const root = mkdtempSync(join(tmpdir(), 'dsh-waypoint-decisions-'))
+    try {
+      mkdirSync(join(root, 'target'), { recursive: true })
+      const link = join(root, 'link')
+      try {
+        symlinkSync(join(root, 'target'), link, process.platform === 'win32' ? 'junction' : 'dir')
+      } catch {
+        t.skip('this host cannot create a directory link without elevation')
+        return
+      }
+      const anchor = canonicalPath(join(root, 'target'))
+      // A world that only knows the resolved spelling, which is what attribution
+      // produces (it canonicalizes the record's anchor *and* the path it is asked
+      // about), so this double has to resolve the query the same way.
+      const throughLink: DirectoryWorld = {
+        remoteFileContext(path) {
+          return anchorContains(anchor, canonicalPath(path))
+            ? { hostId: 'host-1', remoteRoot: REMOTE_ROOT, anchor }
+            : undefined
+        },
+      }
+      const classified = classifyDirectory(join(link, 'missing', 'file.ts'), process.platform, throughLink)
+      assert.equal(classified.kind, 'anchor')
+      if (classified.kind !== 'anchor') return
+      assert.equal(classified.remotePath, `${REMOTE_ROOT}/missing/file.ts`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
