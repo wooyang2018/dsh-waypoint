@@ -4170,19 +4170,33 @@ export class RemoteMirrorService {
    * (a caller that read the Session's header) or one already in the remote world
    * (a child of a `/cd`ed parent); only the first has to be rewritten, and a path
    * outside this host's mirrored workspaces cannot name a directory there.
+   *
+   * The anchor is matched **before** the "already remote" test, because on POSIX
+   * the anchor is itself an absolute path: `/tmp/…/anchors/…` starts with a slash
+   * exactly like a remote directory does, and a leading-slash check ahead of this
+   * one handed the local spelling to the host unchanged — the child then started
+   * in a directory that exists only on this machine. The ordering is also why the
+   * test for it runs the anchor case first: it is the shape Windows cannot show.
    */
   #remoteSubagentDirectory(localSessionId: string, hostId: string, cwd: string): string {
-    // A remote absolute path is already in the namespace the host resolves in.
-    if (cwd.startsWith('/')) return cwd
     const workspace = this.remoteFileContext(cwd)
-    if (workspace === undefined || workspace.hostId !== hostId) {
-      throw new LocalError(
-        'mirror/unsupported',
-        `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,
-        { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId } },
-      )
+    if (workspace !== undefined) {
+      if (workspace.hostId !== hostId) {
+        throw new LocalError(
+          'mirror/unsupported',
+          `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,
+          { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId } },
+        )
+      }
+      return belowAnchor(workspace.anchor, workspace.remoteRoot, cwd)
     }
-    return belowAnchor(workspace.anchor, workspace.remoteRoot, cwd)
+    // No anchor holds it, so a POSIX-absolute path is already in the host's world.
+    if (cwd.startsWith('/')) return cwd
+    throw new LocalError(
+      'mirror/unsupported',
+      `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,
+      { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId } },
+    )
   }
 
   /**

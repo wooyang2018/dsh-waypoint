@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A mirrored Session's subagent started nowhere on POSIX hosts.** The directory a forwarded start
+  hands the host went through a "starts with `/`" test before the workspaces were asked which local
+  anchor owns it, and on POSIX an anchor is itself an absolute path — `/tmp/…/anchors/<host>/<workspace>`
+  — so the `cwd` a caller had taken from the Session's own header reached the host unchanged. The host
+  then tried to start the child in a directory that exists only on this machine, and the child's
+  directory setup failed with nothing in the error naming the translation that never happened. On
+  Windows the same spelling begins with a drive letter, which is why the suite covering this stayed
+  green there while CI, on Ubuntu, has been red since the route landed: the failing shape exists only
+  on POSIX, and the local run that declared the round green could not produce it. The anchor match now
+  runs first, so the "already remote" fallback only answers a path no anchor claims — the case it was
+  written for. A second case pins that pass-through, so neither half can be reordered back into the bug
+  without the other failing.
+
 ## 1.4.0
 
 ### Added

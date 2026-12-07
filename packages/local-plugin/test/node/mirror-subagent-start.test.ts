@@ -303,4 +303,19 @@ describe('a mirrored Session starting a subagent', () => {
       assert.equal(test.subagentStarts[0]?.request.cwd, '/srv/project/packages/app')
     })
   })
+
+  it('leaves a directory already in the remote world alone', async () => {
+    await withMounted(async test => {
+      // A child of a `/cd`ed parent is named in the host's namespace already, so
+      // nothing translates it. This case also pins the fallback's position: on
+      // POSIX the anchor is absolute too, and a leading-slash test ahead of the
+      // anchor match claimed this path for the machine instead of the host.
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, {
+        ...SPEC,
+        cwd: '/srv/project/packages/app',
+      })
+      assert.ok(started !== undefined)
+      assert.equal(test.subagentStarts[0]?.request.cwd, '/srv/project/packages/app')
+    })
+  })
 })
