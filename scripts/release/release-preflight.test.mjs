@@ -338,8 +338,8 @@ describe('what a README must name to count as bumped', () => {
 
   it('rejects a README that only names a longer version with the same prefix', () => {
     // The exact case `includes` got wrong: every anchor is spelled `1.4.10`.
-    const problem = readmeVersionProblem('1.4.1', readme('1.4.10'))
-    assert.notEqual(problem, null)
+    const problem = readmeVersionProblem('1.4.1', readme('1.4.10')) ?? ''
+    assert.notEqual(problem, '')
     assert.match(problem, /does not name 1\.4\.1/u)
   })
 
@@ -347,16 +347,16 @@ describe('what a README must name to count as bumped', () => {
     // A half-applied bump. Both spellings contain the version `includes` looked
     // for, so only a check that reads the two anchors apart can see it.
     const text = readme('1.4.1').replace('dsh-waypoint@1.4.1', 'dsh-waypoint@1.4.0')
-    const problem = readmeVersionProblem('1.4.1', text)
-    assert.notEqual(problem, null)
+    const problem = readmeVersionProblem('1.4.1', text) ?? ''
+    assert.notEqual(problem, '')
     assert.match(problem, /install command/u)
     assert.doesNotMatch(problem, /version badge/u)
   })
 
   it('rejects a README whose install command moved but whose badge did not', () => {
     const text = readme('1.4.1').replace('**1.4.1**', '**1.4.0**')
-    const problem = readmeVersionProblem('1.4.1', text)
-    assert.notEqual(problem, null)
+    const problem = readmeVersionProblem('1.4.1', text) ?? ''
+    assert.notEqual(problem, '')
     assert.match(problem, /version badge/u)
     assert.doesNotMatch(problem, /install command/u)
   })
@@ -377,8 +377,8 @@ describe('what a README must name to count as bumped', () => {
     // Documents discuss versions in prose. Without the emphasis wrappers, that
     // sentence would satisfy the check on its own.
     const text = 'Version 1.4.1 was a good release.\n\n```sh\ndsh-waypoint@1.4.0\n```\n'
-    const problem = readmeVersionProblem('1.4.1', text)
-    assert.notEqual(problem, null)
+    const problem = readmeVersionProblem('1.4.1', text) ?? ''
+    assert.notEqual(problem, '')
     assert.match(problem, /version badge/u)
   })
 })

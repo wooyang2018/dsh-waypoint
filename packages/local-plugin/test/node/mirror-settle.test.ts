@@ -13,13 +13,6 @@ import { describe, it } from 'node:test'
 
 import { settleAll, TEARDOWN_STEP_MS } from '../../src/mirror/settle.ts'
 
-/** A step that resolves when told to, so the test controls the timing. */
-function gated(): { promise: Promise<void>, release: () => void } {
-  let release: () => void = () => {}
-  const promise = new Promise<void>(resolve => { release = resolve })
-  return { promise, release }
-}
-
 describe('settling teardown work', () => {
   it('runs every step even when the first one finishes immediately', async () => {
     // A cheap guard on the loop itself: an implementation that stopped at the

@@ -83,6 +83,9 @@ export function readFlags(argv) {
   const flags = { dryRun: false, publishOnly: false, otp: undefined }
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
+    // Unreachable given the loop bound, but `checkJs` reads an indexed access as
+    // possibly absent and every branch below dereferences it.
+    if (argument === undefined) continue
     if (argument === '--dry-run') flags.dryRun = true
     else if (argument === '--publish-only') flags.publishOnly = true
     else if (argument === '--otp' || argument.startsWith('--otp=')) {
