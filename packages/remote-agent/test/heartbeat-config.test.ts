@@ -8,8 +8,14 @@
  * value. That reads as "it half works", which is the worst shape a keepalive bug
  * can take — the connection dies only sometimes, and only on some streams.
  *
- * These cases drive a real HTTP server and a real configured agent, because the
- * failure was never in the timer: it was in the value reaching the timer.
+ * These cases read the heartbeat off the wire rather than spying on the timer.
+ * The first version of this file replaced `globalThis.setInterval` for the
+ * duration of a request, which is wrong in a way that only shows up under load:
+ * two cases running concurrently in one process each swap the global, and the
+ * second one's restore removes the first one's spy, so the first records nothing
+ * and fails with `armed []`. Observing an SSE response cannot interfere with
+ * anything else, and it asserts the thing that actually matters — that a client
+ * receives a ping at the configured interval.
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -17,19 +23,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
-import { listenReachable } from '../../../scripts/test/listen.ts'
 
 import { PROTOCOL_VERSION } from '@dsh-waypoint/protocol'
 import { handleAgentRequest } from '../src/http.ts'
 import { RemoteAgentService } from '../src/service.ts'
-
-/**
- * Headers every request needs: the token, and the negotiated protocol revision.
- *
- * The agent validates the revision before dispatch, so a request without the
- * second header is answered 409 and never reaches a route at all.
- */
-const headers = { authorization: 'Bearer heartbeat-test-token', 'x-dsh-waypoint-protocol': String(PROTOCOL_VERSION) }
 
 const tempDirectories: string[] = []
 after(async () => {
@@ -37,11 +34,24 @@ after(async () => {
 })
 
 /**
- * The interval this test configures, chosen large enough that the real timer
- * cannot fire during the case and small enough to stay well inside the config
- * schema's 1 000–300 000 range.
+ * The interval these cases configure.
+ *
+ * Small enough that a heartbeat arrives inside a test's patience, and inside the
+ * config schema's 1 000–300 000 range. It is deliberately not 15 000: a test that
+ * waited for the default would pass against the bug and take 15 seconds to do it.
  */
-const CONFIGURED_MS = 1_500
+const CONFIGURED_MS = 1_000
+
+/**
+ * Headers every request needs: the token, and the negotiated protocol revision.
+ *
+ * The agent validates the revision before dispatch, so a request without the
+ * second header is answered 409 and never reaches a route at all.
+ */
+const headers = {
+  authorization: 'Bearer heartbeat-test-token',
+  'x-dsh-waypoint-protocol': String(PROTOCOL_VERSION),
+}
 
 async function agent(): Promise<{ service: RemoteAgentService, ctx: unknown }> {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-waypoint-heartbeat-'))
@@ -76,7 +86,8 @@ async function serve(service: RemoteAgentService, ctx: unknown): Promise<{ base:
       res.end(String(error))
     })
   })
-  const port = await listenReachable(server)
+  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+  const port = (server.address() as { port: number }).port
   return {
     base: `http://127.0.0.1:${String(port)}`,
     stop: async () => {
@@ -88,123 +99,121 @@ async function serve(service: RemoteAgentService, ctx: unknown): Promise<{ base:
 }
 
 /**
- * Capture the delay each `setInterval` is armed with while `work` runs.
+ * Read an SSE response until `label` appears, and report what arrived.
  *
- * Spying on the timer is what makes this a test of the *value* rather than of the
- * timer: asserting that "a heartbeat eventually arrives" would pass on the old
- * hardcoded 15 000 just as well, and would take 15 seconds to find out.
+ * Bounded by `waitMs` rather than by the stream ending, because none of these
+ * streams ends on its own — the point of them is that they stay open.
+ *
+ * @param url - absolute address of the stream.
+ * @param label - the frame or comment marker to wait for.
+ * @param waitMs - how long to wait before giving up.
+ * @returns the raw text received, whether or not the label was found.
  */
-async function recordedIntervals(work: () => Promise<void>): Promise<number[]> {
-  const delays: number[] = []
-  const original = globalThis.setInterval
-  globalThis.setInterval = ((handler: () => void, delay?: number, ...rest: unknown[]) => {
-    if (typeof delay === 'number') delays.push(delay)
-    return original(handler as never, delay as never, ...rest as never[])
-  }) as never
+async function readUntil(url: string, label: string, waitMs: number): Promise<string> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => { controller.abort() }, waitMs)
+  let text = ''
   try {
-    await work()
+    const response = await fetch(url, { headers, signal: controller.signal })
+    const reader = response.body?.getReader()
+    if (reader === undefined) return text
+    const decoder = new TextDecoder()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      text += decoder.decode(value, { stream: true })
+      if (text.includes(label)) break
+    }
+  } catch {
+    // An abort is how this loop ends when the label never arrives; the caller
+    // asserts on the text, which is more useful than the exception.
   } finally {
-    globalThis.setInterval = original
+    clearTimeout(timer)
+    controller.abort()
   }
-  return delays
+  return text
 }
 
 describe('the configured heartbeat reaches the streams that ping', () => {
-  it('arms the approval stream with config.heartbeatMs', async () => {
+  it('sends an approval-stream heartbeat at config.heartbeatMs', async () => {
+    // The approval stream pings with `event: heartbeat`, so the frame itself is the
+    // evidence. Waiting a little over one interval is enough: a hardcoded 15 000
+    // produces nothing in that window.
     const { service, ctx } = await agent()
     const { base, stop } = await serve(service, ctx)
     try {
-      const delays = await recordedIntervals(async () => {
-        const controller = new AbortController()
-        const pending = fetch(`${base}/dsh-waypoint-agent/api/v1/approvals/events`, {
-          headers,
-          signal: controller.signal,
-        }).catch(() => undefined)
-        await new Promise(resolve => setTimeout(resolve, 150))
-        controller.abort()
-        await pending
-      })
-      assert.ok(
-        delays.includes(CONFIGURED_MS),
-        `the approval stream must ping every ${String(CONFIGURED_MS)}ms; armed ${JSON.stringify(delays)}`,
+      const text = await readUntil(
+        `${base}/dsh-waypoint-agent/api/v1/approvals/events`,
+        'event: heartbeat',
+        CONFIGURED_MS * 2.5,
+      )
+      assert.match(
+        text,
+        /event: heartbeat/u,
+        `the approval stream must ping every ${String(CONFIGURED_MS)}ms; received ${JSON.stringify(text.slice(0, 200))}`,
       )
     } finally {
       await stop()
     }
   })
 
-  it('arms the question stream with config.heartbeatMs', async () => {
+  it('sends a question-stream heartbeat at config.heartbeatMs', async () => {
     const { service, ctx } = await agent()
     const { base, stop } = await serve(service, ctx)
     try {
-      const delays = await recordedIntervals(async () => {
-        const controller = new AbortController()
-        const pending = fetch(`${base}/dsh-waypoint-agent/api/v1/questions/events`, {
-          headers,
-          signal: controller.signal,
-        }).catch(() => undefined)
-        await new Promise(resolve => setTimeout(resolve, 150))
-        controller.abort()
-        await pending
-      })
-      assert.ok(
-        delays.includes(CONFIGURED_MS),
-        `the question stream must ping every ${String(CONFIGURED_MS)}ms; armed ${JSON.stringify(delays)}`,
+      const text = await readUntil(
+        `${base}/dsh-waypoint-agent/api/v1/questions/events`,
+        'event: heartbeat',
+        CONFIGURED_MS * 2.5,
+      )
+      assert.match(
+        text,
+        /event: heartbeat/u,
+        `the question stream must ping every ${String(CONFIGURED_MS)}ms; received ${JSON.stringify(text.slice(0, 200))}`,
       )
     } finally {
       await stop()
     }
   })
 
-  it('arms the file watch stream with config.heartbeatMs', async () => {
+  it('sends a file-watch heartbeat at config.heartbeatMs', async () => {
+    // This stream pings with a comment rather than a frame, so the marker is the
+    // comment text. It is the shape five of the seven streams share.
     const { service, ctx } = await agent()
     const { base, stop } = await serve(service, ctx)
     const directory = await mkdtemp(join(tmpdir(), 'dsh-waypoint-watch-'))
     tempDirectories.push(directory)
     try {
-      const delays = await recordedIntervals(async () => {
-        const controller = new AbortController()
-        const pending = fetch(
-          `${base}/dsh-waypoint-agent/api/v1/files/watch?path=${encodeURIComponent(directory)}`,
-          { headers, signal: controller.signal },
-        ).catch(() => undefined)
-        await new Promise(resolve => setTimeout(resolve, 150))
-        controller.abort()
-        await pending
-      })
-      assert.ok(
-        delays.includes(CONFIGURED_MS),
-        `the file watch must ping every ${String(CONFIGURED_MS)}ms; armed ${JSON.stringify(delays)}`,
+      const text = await readUntil(
+        `${base}/dsh-waypoint-agent/api/v1/files/watch?path=${encodeURIComponent(directory)}`,
+        ': heartbeat',
+        CONFIGURED_MS * 2.5,
+      )
+      assert.match(
+        text,
+        /: heartbeat/u,
+        `the file watch must ping every ${String(CONFIGURED_MS)}ms; received ${JSON.stringify(text.slice(0, 200))}`,
       )
     } finally {
       await stop()
     }
   })
 
-  it('leaves the session log stream without a timer of its own', async () => {
+  it('leaves the Session log stream without a ping of its own', async () => {
     // The other half of the contract, and the reason the option is a union: this
-    // stream replays a commit with a sequence number several times a second while
-    // a turn runs, so it is its own heartbeat and a second timer would be noise.
-    // A change that "fixed" the five by giving all seven a ping would be caught
-    // here rather than in production.
+    // stream replays a commit several times a second while a turn runs, so it is
+    // its own heartbeat and a second timer would be noise. A change that "fixed"
+    // the other five by giving all seven a ping would be caught here rather than
+    // in production.
     const { service, ctx } = await agent()
     const { base, stop } = await serve(service, ctx)
     try {
-      const delays = await recordedIntervals(async () => {
-        const controller = new AbortController()
-        const pending = fetch(`${base}/dsh-waypoint-agent/api/v1/sessions/absent/stream`, {
-          headers,
-          signal: controller.signal,
-        }).catch(() => undefined)
-        await new Promise(resolve => setTimeout(resolve, 150))
-        controller.abort()
-        await pending
-      })
-      assert.deepEqual(
-        delays.filter(delay => delay === CONFIGURED_MS),
-        [],
-        'the session log stream declares keepalive none; it must install no ping timer',
+      const text = await readUntil(
+        `${base}/dsh-waypoint-agent/api/v1/sessions/absent/stream`,
+        ': heartbeat',
+        CONFIGURED_MS * 2.5,
       )
+      assert.doesNotMatch(text, /: heartbeat|event: heartbeat/u, 'a log stream must carry no ping of its own')
     } finally {
       await stop()
     }
