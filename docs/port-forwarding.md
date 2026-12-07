@@ -1,148 +1,70 @@
-# Remote dev servers in the sidebar browser
+# 侧栏浏览器里的远端 dev server
 
-A dev server on a remote workspace is the one thing this plugin cannot route the way it routes files,
-terminals and Git, so it is worth stating why — and what it does instead.
+这页写给要改端口转发、或者要解释「为什么侧栏里的 5173 打不开远端那个 dev server」的开发者：这是本插件唯一没法像文件、终端、Git 那样路由的东西，所以值得说清它为什么不行、以及它改用了什么办法。
 
-## 1. The sidebar browser is a client renderer with no Host counterpart
+## 1. 一个只有客户端、没有 Host 对端的侧栏浏览器
 
-`@deepseek-ai/dsh-client-ui-sidebar-browser` is the right-Sidebar `browser` tab type. Its **Host half is
-empty** (`apply` in `packages/client/ui-sidebar-browser/src/index.ts`) and its manifest declares
-`dsh.client.platform: "web"`. The client half picks a carrier from `globalThis.dshDesktop?.browser`:
-Web uses `createIframePage` → `IframeImpl` + `IframePresentation` (an `<iframe src>` in the DSH document),
-Desktop uses `createElectronPage` → `ElectronWebViewImpl` (a native `<webview>` under a main-process lease).
-Both navigate with `element.src` / `element.loadURL(url)` **in the client**.
+`@deepseek-ai/dsh-client-ui-sidebar-browser` 是右栏的 `browser` 页签类型。它的 **Host 半边是空的**（那个包里的 `apply` 什么都不做），清单里声明 `dsh.client.platform: "web"`。客户端半边从 `globalThis.dshDesktop?.browser` 挑一个载体：Web 用 `createIframePage` → `IframeImpl` + `IframePresentation`（DSH 文档里的一个 `<iframe src>`），Desktop 用 `createElectronPage` → `ElectronWebViewImpl`（主进程租约下的原生 `<webview>`）。两者都在**客户端**用 `element.src` / `element.loadURL(url)` 导航。
 
-That matters because the file and terminal seams ([files-and-terminals.md](files-and-terminals.md)) are
-unavailable here. Those work by
-replacing a **Host service** that both the Host and the client reach through the Gateway
-(`installRemoteWorkspaceFiles` shadows `workspaceFiles`; `installRemoteTerminalController` shadows
-`terminalController`). The browser has no such service: a page's bytes arrive over HTTP from wherever its
-URL points, and the URL is resolved by the machine that draws the frame. There is nothing to shadow;
-`sidebarRightTabs.register` is a registry with one slot per kind, and the body is dispatched under the
-definition's own id, so "replacing" the browser would mean reimplementing its whole UI as a build-time
-fork — the approach this repository tried for terminals and then removed, for no benefit.
+这一点要紧，因为文件与终端那两个缝（[files-and-terminals.md](files-and-terminals.md)）在这里不可用。它们是靠替换一个**Host 服务**工作的——Host 和客户端都通过 Gateway 到达那个服务（`installRemoteWorkspaceFiles` 遮蔽 `workspaceFiles`；`installRemoteTerminalController` 遮蔽 `terminalController`）。浏览器没有这样的服务：一个页面的字节是通过 HTTP 从它 URL 指的地方来的，而那个 URL 由画这个框的机器解析。没有东西可以遮蔽；`sidebarRightTabs.register` 是一个每种类型一个槽的注册表，body 按定义自己的 id 派发，所以「替换」浏览器意味着把它的整个 UI 在构建期 fork 一遍重写——这条路由本仓库为终端试过、后来又删掉了，没有任何收益。
 
-So a remote dev server fails for a simpler reason than "the renderer is local": `http://localhost:5173`
-typed into that browser resolves on the **user's** machine. The fix is the same one the **Open remote Web
-UI** action already uses — publish the remote loopback port on local loopback, and let the unmodified
-browser load it. What changed is who asks for it: not a Settings card, but a click on the address in the
-transcript.
+所以远端 dev server 失败的理由比「渲染器是本地的」更简单：敲进那个浏览器的 `http://localhost:5173`，在**用户**的机器上解析。修法与 **Open remote Web UI**（打开远端 Web UI）这个动作已经用的是同一个——把远端 loopback 端口发布到本地 loopback 上，让没改过的浏览器去加载它。变的是谁来要：不是设置页的一张卡片，而是转写里对那个地址的一次点击。
 
-## 2. The forward
+## 2. 转发本身
 
-`PortForwardTunnel` (`src/ssh/forward.ts`) carries a **set** of `ForwardSpec`s in one `ssh -N` child and
-emits one `-L` per entry:
+`PortForwardTunnel`（`packages/local-plugin/src/ssh/forward.ts:173`）在一个 `ssh -N` 子进程里带一**组** `ForwardSpec`，每一项产出一条 `-L`：
 
 ```text
 -L 127.0.0.1:<local>:127.0.0.1:<remote>
 ```
 
-The set is capped at `MAX_FORWARDS = 32` and the local side never binds below `MIN_LOCAL_PORT = 1024`.
-`publishPort` always passes a one-element set, so in practice one child carries one port — and that is
-the shape this feature needed. A running `ssh` cannot gain a `-L`, so carrying a whole set on one shared
-child meant publishing a second port restarted the first and dropped any page already reading through
-it. That was tolerable when publishing was a deliberate visit to a Settings card; it is not tolerable
-when it is a click during ordinary use.
+这组的上限是 `MAX_FORWARDS = 32`（`packages/local-plugin/src/ssh/forward.ts:37`），本地一侧永不绑定低于 `MIN_LOCAL_PORT = 1024` 的端口（`:40`）。`publishPort` 总是传一个单元素组，所以实践上一个子进程只带一个端口——而这正是这个功能需要的形状。运行中的 `ssh` 加不进一条 `-L`，所以在一共用的子进程上带一整组，意味着发布第二个端口会重启第一个、并让已经读过它的页面掉线。当发布还是「特意去一趟设置页」时这可以接受；当它是日常使用中的一次点击时就不行了。
 
-Two properties are load-bearing and neither is configurable:
+两个性质是承重的，而且都不可配置：
 
-- **The remote end is the literal `127.0.0.1`.** A user-supplied host would turn this into a proxy into
-  the remote LAN, so no request field, tool argument or config value ever reaches that position.
-- **The local end is `127.0.0.1` and the URL says so.** `-L` binds one address, and `localhost` resolves
-  to `::1` first on Windows, where the forward would refuse. `forwardUrl` in `src/hosts/types.ts` therefore
-  composes `http://127.0.0.1:<port>/`, and the client never builds this string itself.
+- **远端那一头是字面量 `127.0.0.1`。** 一个用户可给的主机名会把这里变成通往远端内网的代理，所以没有任何请求字段、工具参数或配置值能到达那个位置。
+- **本地那端是 `127.0.0.1`，而且 URL 也这么写。** `-L` 只绑一个地址，而 Windows 上 `localhost` 先解析到 `::1`，转发会被拒。`forwardUrl` in `packages/local-plugin/src/hosts/types.ts:325` 因此拼出 `http://127.0.0.1:<port>/`，客户端从不自己组这个字符串。
 
-It is a **separate child from the agent tunnel** (`Tunnel`, [§4](connection.md#4-the-tunnel-two--l-r-forwards-decide-the-traffic-direction)) on purpose: the agent tunnel carries the
-event streams the mirror follows, so restarting it to add a `-L` would blip every mirrored session.
+它是**与 agent 隧道分开的另一个子进程**（`Tunnel`，见 [connection.md §4](connection.md#4-隧道两个--l-与--r-转发决定流量方向)），这是刻意的：agent 隧道承载镜像跟随的事件流，为了加一条 `-L` 去重启它，会让每一个镜像会话都闪一下。
 
-## 3. Memory-only, one row per port
+## 3. 只在内存里，一个端口一行
 
-`HostRuntime.forwards`/`HostView.forwards` is the only state, one row per published port with
-`listening` or `error`. There is no durable counterpart: `HostRecord` carries no `forwards` field, and a
-registry written by an older build keeps loading because the field is now ignored rather than validated
-(`HOST_STORE_VERSION` stays `1`). The reasoning is that a click is the only way a port gets published, so
-a restart cannot know which of them the user still wants — persisting the set would produce rows nobody
-asked for and no UI left to remove.
+`HostRuntime.forwards`/`HostView.forwards` 是唯一的状态，每个已发布端口一行，带 `listening` 或 `error`。没有持久化的对应物：`HostRecord` 里没有 `forwards` 字段，而一个更老版本写下的注册表照样能加载，因为这个字段现在被忽略而不是被校验（`HOST_STORE_VERSION` 仍是 `1`，`packages/local-plugin/src/hosts/store.ts:17`）。理由是：点击是端口被发布的唯一途径，所以一次重启没法知道用户还想要其中哪几个——持久化这一组会产出没人要、也没有 UI 能删掉的行。
 
-`publishPort` (`src/service.ts`) is the whole surface. Four refusals happen before anything is planned and
-are errors rather than rows, because none of them describes a port: `portForwarding: false`, a remote
-number outside 1–65535, a host that is not `connected`, and a host already carrying `MAX_FORWARDS`
-children. Everything after that decision — a busy or privileged local port, or ssh refusing the `-L` —
-lands in that port's row.
+`publishPort`（`packages/local-plugin/src/service.ts:1556`）就是全部接口。四条拒绝发生在任何计划之前，而且是错误而不是行，因为它们没有一条在描述一个端口：`portForwarding: false`、远端端口号超出 1–65535、主机不是 `connected`、主机已经带着 `MAX_FORWARDS` 个子进程。那个决定之后的一切——本地端口被占或被特权保护、`ssh` 拒绝那条 `-L`——都落进那个端口自己的行里。
 
-It is **idempotent**: a port whose child is alive
-returns its existing row untouched, which is what keeps a second click on the same link from restarting
-the child the open page is reading. A row in `error` is replaced rather than kept, so the next click can
-clear it. The local port comes from `planLocalPort`, which prefers the remote number and falls back to an
-ephemeral one; there is no explicit-local-port path any more, because the only caller has no way to name
-one.
+它是**幂等**的：一个子进程还活着的端口原样返回它已有的行，这正是让同一个链接的第二次点击不会重启已经打开的页面正在读的那个子进程的原因。`error` 状态的行被替换而不是保留，好让下一次点击能清掉它。本地端口来自 `planLocalPort`（`packages/local-plugin/src/ssh/forward.ts:153`），它偏好用远端号、不行再退到临时端口；已经不存在「显式指定本地端口」的路径了，因为唯一的调用方没有办法指定。
 
-A forward failure is deliberately not
-a host failure — the host stays `connected` and `PortForwardTunnel`'s exit handler records the reason for
-that port alone. The agent tunnel is a sibling, not a dependency.
+一次转发失败刻意**不是**一次主机失败——主机保持 `connected`，`PortForwardTunnel` 的退出处理只记录那一个端口的原因。agent 隧道是兄弟，不是依赖。
 
-## 4. What reaches the browser
+## 4. 什么东西到达浏览器
 
-`host/ports/publish` (`src/host-api/handler.ts`) answers with one `forward` row, so a click learns the
-bound port without asking a second question. There is no list or remove verb: the published set is
-memory-only and is rebuilt by the click that needs it.
+`host/ports/publish`（`packages/local-plugin/src/host-api/handler.ts:357`）回一行 `forward`，所以一次点击不用再问第二个问题就知道绑定的端口。没有 list 或 remove 这样的动词：已发布的那一组只在内存里，由需要它的那次点击重建。
 
-The click path lives in `src/client/link-forwarding.ts`:
+点击路径住在 `packages/local-plugin/src/client/link-forwarding.ts`：
 
-1. A capture-phase `document` click listener finds `a[href]` and asks `parseLoopbackUrl`
-   (`src/client/loopback-url.ts`) whether the address is a loopback dev server.
-2. It reads the current Session's mirror target from a **cache**, and the cache is refreshed every
-   second from `host/session/mirror` (which answers `null` for an ordinary local Session). The cache
-   exists because `preventDefault()` only counts while the event is dispatching, while the Host lookup is
-   a network round trip. A **cold** cache is not a reason to drop the click: the handler calls
-   `preventDefault()` first, asks the Host, and then either forwards or replays the navigation it
-   suppressed (`nativeNavigation`). Deferring the decision instead would make the first click navigate
-   natively and only the second one forward — the manual retry this feature exists to remove. The cache
-   is also **not** one-shot: a Session can start local and be promoted to a mirror, so a stale `null` is
-   overwritten on the next poll rather than pinned for the life of the page.
-3. Everything that can end in a window is decided **before the port publish**, while the click is
-   still being dispatched. The handler reads the carrier synchronously — `ctx.sidebarRight` plus
-   `ctx.sidebarRightTabs.get('browser')`, the registry lookup `openTab` consults — and asks
-   `forwardNeedsWindow` (`src/client/open-browser.ts`) whether this click must claim a blank window.
-   It must for a modifier asking for a tab of its own, and for any profile whose sidebar cannot prove
-   it will take the URL: no column at all, a Web profile (where `ui-sidebar-browser` is disabled, so
-   the column exists with no `browser` tab type), or a registry that cannot be read before one open
-   has landed. It must not once the registry reports the kind — that is what keeps the steady state
-   free of a placeholder tab which is closed a moment later.
-4. `publishPort` is then the only `await`. Delivery after it is limited to the three actions that
-   ignore transient activation: `openTab`, `location.replace` on the claimed window, and `close` when
-   the port never came up. No path calls `window.open` there — a window opened after the await is
-   refused by the browser without an error the page can observe, which is exactly the "clicked and
-   nothing happened" report this design removes — and a throw from `openTab` falls back to the claimed
-   window instead of escaping the handler. The **Open remote Web UI** action in Settings uses the same
-   claim-then-steer shape around its own `host/web-url` round trip.
+1. 一个捕获阶段的 `document` 点击监听器找 `a[href]`，问 `parseLoopbackUrl`（`packages/local-plugin/src/client/loopback-url.ts:98`）这个地址是不是一个 loopback dev server。
+2. 它从一份**缓存**里读当前会话的镜像目标，而这份缓存每秒刷新一次（`REFRESH_MS = 1_000`，`packages/local-plugin/src/client/link-forwarding.ts:67`），来源是 `host/session/mirror`（对一个普通本地会话答 `null`）。缓存存在是因为 `preventDefault()` 只在事件派发期间有效，而 Host 查找是一次网络往返。缓存**冷**不是丢掉这次点击的理由：处理函数先调 `preventDefault()`、问 Host、然后要么转发、要么把被它压掉的导航重放一遍（`nativeNavigation`）。改成延后决定，会让第一次点击原生导航、只有第二次才转发——正是这个功能要消灭的那种手工重试。缓存也**不是**一次性的：一个会话可以先在本地、再被提升成镜像，所以过期的 `null` 会在下一次轮询被覆写，而不是钉死在页面整个生命期里。
+3. 所有可能以「一个窗口」收场的东西都在**发布端口之前**决定，此时点击还在派发中。处理函数同步读载体——`ctx.sidebarRight` 加 `ctx.sidebarRightTabs.get('browser')`，也就是 `openTab` 会查的那次注册表查找——并问 `forwardNeedsWindow`（`packages/local-plugin/src/client/open-browser.ts:122`）这次点击是否必须占住一个空白窗口。要求自己一个页签的修饰键必须；任何侧栏不能证明自己会接受这个 URL 的 profile 也必须：完全没有那一栏、Web profile（那里 `ui-sidebar-browser` 是禁用的，所以那一栏存在但没有 `browser` 页签类型），或者一个在有一次打开落地之前读不到的注册表。一旦注册表报出了那种类型，它就**不**必须——这正是稳态里没有「刚建就被关掉的占位页签」的原因。
+4. `publishPort` 于是成了唯一一个 `await`。它之后的交付被限制在三个忽略瞬时激活的动作：`openTab`、在被占窗口上 `location.replace`、以及端口最终没起来时的 `close`。那段代码里没有任何路径调 `window.open`——在 await 之后打开的窗口会被浏览器拒绝，而且不给出页面能观察到的错误，那正是这个设计要消灭的「点了没反应」——而 `openTab` 抛异常时会退回被占的窗口，而不是逃出处理函数。设置里的 **Open remote Web UI** 动作用的是同一个「先占后导」的形状，绕着它自己的 `host/web-url` 往返。
 
-`rewriteToLocal` preserves the scheme, path, query and fragment, and always spells the host
-`127.0.0.1`. The scheme is preserved because a forward carries raw TCP: an `https:` dev server keeps its
-TLS. The host spelling is fixed because `localhost` resolves to `::1` first on Windows, where the IPv4-only
-bind would refuse it.
+`rewriteToLocal`（`packages/local-plugin/src/client/loopback-url.ts:129`）保留 scheme、路径、查询与片段，并且总是把主机写成 `127.0.0.1`。保留 scheme 是因为转发承载的是原始 TCP：一个 `https:` 的 dev server 保有自己的 TLS。主机写法固定是因为 Windows 上 `localhost` 先解析到 `::1`，而只绑 IPv4 的那次绑定会拒绝它。
 
-One parsing detail is worth stating because it looks like a bug and is not: `new URL('localhost:5173')`
-**succeeds** and yields scheme `localhost:` with an empty host, and a base argument does not change that.
-Dev servers print scheme-less addresses constantly, so `src/client/loopback-url.ts` runs a `host:port` pattern
-first and prefixes `http://` before parsing. The `\d{1,5}` port tail is what keeps `mailto:` and
-`javascript:` out.
+有一个解析细节值得说，因为它看起来像 bug 而不是：`new URL('localhost:5173')` **会成功**，并给出 scheme `localhost:` 和一个空主机，传一个 base 参数也改不了。dev server 天天打印带不上 scheme 的地址，所以 `packages/local-plugin/src/client/loopback-url.ts` 先跑一个 `host:port` 模式、补上 `http://` 再解析。那个 `\d{1,5}` 的端口尾巴是把 `mailto:` 和 `javascript:` 挡在外面的东西。
 
-Three agent tools used to share the same service: `remote_port_forward`, `remote_ports_list` and
-`remote_port_forward_remove`. They were removed. A forward only makes sense on the machine holding the
-SSH connection — the same machine that draws the browser — so a tool registered by the *local* plugin can
-never be called by the Session that needs the port, and the remote agent has no route to create one
-either. Clicking is the only caller that is on the right side of that boundary.
+三个 Agent 工具曾经共用同一个服务：`remote_port_forward`、`remote_ports_list`、`remote_port_forward_remove`。它们被移除了。转发只在持有 SSH 连接的那台机器上有意义——也就是画浏览器的同一台机器——所以由**本地**插件注册的工具永远不可能被需要那个端口的会话调用，而远端 agent 也没有创建一条的路由。点击是唯一站在那条边界正确一侧的调用方。
 
-## 5. Bounds worth knowing
+## 5. 值得知道的边界
 
-| Bound | Cause |
+| 边界 | 原因 |
 |---|---|
-| A local port that cannot be reused breaks the dev server's absolute URLs | The page names its own origin; the row warns with `ports.mismatch` and the fix is a relative/base URL |
-| Iframe refusal and mixed content still apply on Web | The stock browser's own policy; a forward changes reachability, not embedding rules |
-| A LAN address is never forwarded | The remote end of every forward is the literal `127.0.0.1`. `0.0.0.0` and `[::1]` are accepted as *names for the remote's own loopback*, not as hosts |
-| At most 32 ports per host | `MAX_FORWARDS`; the refusal names the cap instead of silently dropping the 33rd click |
-| A local port below 1024 is refused | `MIN_LOCAL_PORT`; a click never names a local port at all, so this only bounds the planner |
-| A scheme-less address is only forwarded if it renders as a link | The interceptor reads `a[href]`; plain text in a transcript is not clickable, and rewriting transcript DOM was rejected |
-| No automatic port discovery | Enumerating listeners portably needs a new agent capability and a reinstall; a click names the port |
-| TCP only, remote loopback only | That is what `-L` does; UDP and remote-LAN proxying are out of scope |
+| 一个没法复用的本地端口会打断 dev server 的绝对 URL | 页面会写出自己的 origin；对应的行用 `ports.mismatch` 告警，修法是相对路径或 `base` URL |
+| Web 上 iframe 拒绝与混合内容依然生效 | 那是原生浏览器自己的策略；一次转发改变的是可达性，不是嵌入规则 |
+| 内网地址永不被转发 | 每条转发的远端都是字面量 `127.0.0.1`。`0.0.0.0` 与 `[::1]` 被当作**远端自己 loopback 的别名**接受，不是当作主机 |
+| 每主机最多 32 个端口 | `MAX_FORWARDS`；拒绝会点名这个上限，而不是悄悄丢掉第 33 次点击 |
+| 低于 1024 的本地端口被拒绝 | `MIN_LOCAL_PORT`；一次点击根本不指定本地端口，所以这只约束规划器 |
+| 无 scheme 的地址只有渲染成链接才会被转发 | 拦截器只读 `a[href]`；转写里的纯文本点不动，而改写转写 DOM 的方案被否掉了 |
+| 没有自动端口发现 | 可移植地枚举监听端口需要一个新 agent 能力和一次重装；一次点击会点名端口 |
+| 只有 TCP，只有远端 loopback | 那是 `-L` 能做的事；UDP 与远端内网代理不在范围内 |
+
+相关页：[files-and-terminals.md](files-and-terminals.md)（为什么文件与终端能靠替换服务做到、这里不能）、[connection.md §4](connection.md#4-隧道两个--l-与--r-转发决定流量方向)（agent 隧道与这条转发的关系）、[operations.md](operations.md)（运维侧怎么用这个功能）。

@@ -1,79 +1,65 @@
-# Remote development wire protocol
+# 远端开发线协议
 
-- **Status**: v1, implemented by `dsh-waypoint-agent` and `@dsh-waypoint/protocol`
-- **Transport**: HTTP/1.1 over an SSH local forward; Server-Sent Events for streamed frames
-- **Encoding**: JSON envelopes; UTF-8
-- **Scope**: host/workspace/session projections, a small session/workspace write surface, a read-only
-  remote filesystem (text line windows and base64 byte windows), and PTY terminals. The filesystem
-  surface returns file content by design, and the terminal surface types arbitrary commands into a
-  remote login shell. Both are reachable by any holder of the bearer token, so the token is equivalent
-  to shell access on the remote host: the trust boundary is the token plus the loopback bind, not a
-  command allowlist.
+这页写给要改协议、写新路由或审计信任边界的人，回答三个问题：线上到底传什么、每个错误码意味着调用方下一步该做什么、以及 `@dsh-waypoint/protocol` 的哪些导出是跨包契约。要动手操作请读 [operations.md](operations.md)；要知道哪个包负责什么请读 [architecture.md](architecture.md)。
 
-## Why this protocol exists
+- **状态**：v1，由 `dsh-waypoint-agent` 与 `@dsh-waypoint/protocol` 实现
+- **传输**：HTTP/1.1 走一条 SSH 本地转发；流式帧用 Server-Sent Events
+- **编码**：JSON 信封；UTF-8
+- **范围**：主机、工作区、会话的投影，一小块会话与工作区的写面，一个只读的远端文件系统（文本按行窗口、二进制按 base64 字节窗口），以及 PTY 终端。文件系统面**按设计**返回文件内容，终端面会把任意命令敲进远端的登录 shell。两者对任何持有 bearer token 的人都可达，所以这个 token 等价于远端主机上的 shell 访问：信任边界是 token 加 loopback 绑定，**不是**命令白名单。
 
-The alternative was reusing DSH's `/api/remote.mux` instead of adding a small envelope of our own. The
-implementation chose a dedicated agent-owned JSON/SSE protocol because its hosts are independent
-processes that may run different DSH versions, and Typert descriptors are generated from a Host
-TypeScript program at build time, so shipping that generator for a third-party package is more complex
-than a versioned JSON contract. The local browser↔Host link still uses DSH Connection's authenticated
-`/api` transport.
+## 1. 为什么要有这个协议
 
-Revisit `/api/remote.mux` if the remote agent ever needs Host business methods, uplink streams, or
-cross-host multiplexing.
+另一个选项是复用 DSH 的 `/api/remote.mux`，而不是自己造一层小信封。实现选了 agent 自有的 JSON/SSE 协议，因为它的对端是可能跑着不同 DSH 版本的独立进程，而 Typert 描述符是构建期从 Host 的 TypeScript 程序生成的，把那个生成器随第三方包发布比自己维护一份版本化 JSON 契约复杂得多。本地浏览器与 Host 之间的链路仍然走 DSH Connection 的带认证 `/api` 通道。
 
-## Endpoint base
+如果哪天远端 agent 需要 Host 的业务方法、上行流或跨主机多路复用，就该重新考虑 `/api/remote.mux`。
+
+## 2. 端点基址
 
 ```text
-http://127.0.0.1:<remote-port>/dsh-waypoint-agent/api/v1
+http://127.0.0.1:<远端端口>/dsh-waypoint-agent/api/v1
 ```
 
-The remote agent is served by the remote DSH web host. It is reached through a local SSH forward:
+远端 agent 由远端 DSH 的 web host 提供服务，经本地 SSH 转发到达：
 
 ```text
-127.0.0.1:<local-port>  ──ssh -L──▶  127.0.0.1:<remote-port>
+127.0.0.1:<本地端口>  ──ssh -L──▶  127.0.0.1:<远端端口>
 ```
 
-The agent binds no TCP listener of its own. It registers a route on the remote DSH web server, which
-must stay on loopback.
+agent 自己不监听任何 TCP 端口。它在远端 DSH web 服务器上注册一条路由，而那个服务器必须待在 loopback 上。
 
-## Authentication and negotiation
+## 3. 认证与协商
 
-Every request requires:
+每个请求都必须带：
 
 ```http
 Authorization: Bearer <agent-token>
 x-dsh-waypoint-protocol: 1
-x-dsh-waypoint-host-id: <logical-host-id>   # optional, defaults to "local"
-x-dsh-waypoint-request-id: <uuid>           # optional, echoed for tracing
+x-dsh-waypoint-host-id: <逻辑主机 id>        # 可选，缺省为 "local"
+x-dsh-waypoint-request-id: <uuid>           # 可选，回显用于追踪
 ```
 
-The agent requires a loopback peer when `loopbackOnly` is true. A missing or wrong token yields
-`401`; a non-loopback peer yields `403`; an unsupported revision yields `409` with
-`protocol/version-mismatch`.
+`loopbackOnly` 为 true 时，agent 要求对端是 loopback。token 缺失或错误返回 `401`；对端不是 loopback 返回 `403`；协议修订版不受支持返回 `409` 与 `protocol/version-mismatch`。
 
-The agent advertises its revision on every response:
+agent 在**每个**响应上都声明自己的修订版：
 
 ```http
 x-dsh-waypoint-server-protocol: 1
-x-dsh-waypoint-agent-version: <AGENT_VERSION>   # the dsh-waypoint-agent package version
-x-dsh-waypoint-request-id: <echoed or generated>
+x-dsh-waypoint-agent-version: <AGENT_VERSION>   # dsh-waypoint-agent 包的版本
+x-dsh-waypoint-request-id: <回显或生成>
 ```
 
-`hostId` is not echoed as a response header. It is returned inside the JSON body (`HostInfo`,
-`SessionSnapshot`), and a client keeps its per-host caches apart by the host it dialed.
+`hostId` **不**作为响应头回显。它出现在 JSON 体里（`HostInfo`、`SessionSnapshot`），客户端按"自己拨的是哪台主机"把每台主机的缓存分开。
 
-### Version rules
+### 版本规则
 
-- `PROTOCOL_VERSION = 1` is the only supported revision.
-- A mismatch is a hard failure. There is no silent downgrade.
-- The client must call `health` and validate the revision before displaying remote state.
-- The agent version and DSH version are informational; the protocol revision is the compatibility
-  gate.
+- `PROTOCOL_VERSION = 1` 是唯一受支持的修订版。
+- 不匹配是硬失败。没有静默降级。
+- 客户端必须先调 `health` 并校验修订版，才能展示远端状态。
+- agent 版本与 DSH 版本只是信息性的；兼容性闸门是协议修订版。
 
-## Envelopes
+## 4. 信封
 
-Success:
+成功：
 
 ```json
 {
@@ -84,7 +70,7 @@ Success:
 }
 ```
 
-Failure:
+失败：
 
 ```json
 {
@@ -100,299 +86,204 @@ Failure:
 }
 ```
 
-| Code | HTTP | Meaning |
+## 5. 错误表
+
+| 错误码 | HTTP | 含义 |
 |---|---|---|
-| `protocol/version-mismatch` | 409 | Peer revision is missing, malformed, or unsupported. `details: { clientVersion, serverVersion, supported }` |
-| `auth/missing` | 401 | No bearer token |
-| `auth/invalid` | 401 | Wrong bearer token |
-| `auth/forbidden` | 403 | Peer is not loopback while `loopbackOnly` is true |
-| `request/invalid` | 400 / 405 | 400: bad body, `limit`, cursor, or host-id header. 405: wrong method for a known path, including GET on a POST-only route |
-| `request/too-large` | 413 | Request body over the per-route cap (256 KiB, and 12 MiB — `AGENT_PROMPT_BODY_BYTES` — for `session.prompt` and `command.execute`), or the cold-session scan ceiling was exceeded |
-| `route/not-found` | 404 | Unknown path |
-| `workspace/not-found` | 404 | Workspace id is not registered on the host |
-| `session/not-found` | 404 | Session is neither live nor resolvable through persistence |
-| `session/not-live` | 409 | A live-only route was used on a cold session: `/sessions/:id/events` and `/sessions/:id/assistant-events` (following needs the in-memory log). The write routes that append to a Session's own log — `/commands/execute`, `/sessions/:id/sandbox`, `/sessions/:id/approval`, `/sessions/:id/goals`, `/sessions/:id/team`, `/sessions/:id/rename`, `/sessions/:id/working-directory` — resolve the Session first and resume it when it is cold, so they answer this only when the Session cannot be owned here at all. `POST /catalog/commands` and `POST /catalog/skills` deliberately answer cold from the preset and directory the log recorded, which is why a menu can be composed before a Session is resumed |
-| `session/agent-busy` | 409 | A generation continuation was refused: no failed turn to continue, or the inbox already holds input the continuation would skip past. `retryable: true` — the same call succeeds once that turn ends. `details: { sessionId }`, and the message is the host's own sentence |
-| `session/model-unavailable` | 400 | The selected provider/model is absent from this host's catalog. `retryable: false`, `details: { provider, model }`; resending the same selection cannot succeed |
-| `session/title-invalid` | 400 | The host's title service refused the text (it normalizes to nothing visible). `details: { sessionId }`. A malformed body is `request/invalid` instead: this code means the *title* was unacceptable, not the request |
-| `session/fork-unavailable` | 409 | The host would not cut the requested fork: no completed turn to fork from, an `atSeq` naming no event, or a composition without the controller method. `details: { sessionId }`, and the message is the host's own sentence ("no completed turn to fork from"). A malformed body — a non-integer `atSeq` — is `request/invalid` instead |
-| `session/migration-required` | 409 | The source log is from an older format and the caller withheld permission to migrate it (`allowMigration: false`). `details: { sessionId }`. Its own code, not another `fork-unavailable`: the browser offers "open the source Session to finish migrating, then fork" only for this one, so folding them into one would turn an actionable refusal into a dead end |
-| `subagent/unknown-provider` | 404 | This host composes no subagent backend under the requested name (`spawn`, `fork`, …). `details: { sessionId, provider }`. Which backends exist is a property of that profile's composition, so the name can be valid and still absent; no retry fixes it |
-| `subagent/unsupported` | 501 | This host cannot start a subagent at all: no `subagents` service, or a release whose runtime has no start method. Re-provisioning the agent fixes it. Advertised as absent from `agent.info` too, so a caller that checks the capability never sends the request |
-| `subagent/refused` | 409 | The host's own subagent runtime refused (a depth or concurrency limit, a duplicate child, a replaced provider, a parent that stopped being live), or a teardown the close route could not perform. `details: { sessionId, provider?, childId?, reason? }`, and the message is the host's sentence, because only it can say which limit was hit |
-| `subagent/unknown-child` | 404 | The host holds no activation for that child: it was never started by this process, or the process restarted and the handle died with it. `details: { sessionId, childId }`. Its own code because the caller's move differs from every other refusal — the result is unobtainable, so it is not retried |
-| `working-directory/invalid` | 400 | The owning service classified the path as invalid (empty or otherwise malformed). The body guard answers `request/invalid` for an empty string first; this code exists so the service's own vocabulary travels intact. `details: { sessionId, path }` |
-| `working-directory/not-found` | 404 | The path the host resolved does not exist, or is not a directory. `details: { sessionId, path }` |
-| `agent/not-ready` | 503 | The agent has no bound web listener. Raised while mounting, so a client normally never observes it as a response |
-| `workspace-file/not-found` | 404 | A `files/*` target does not exist, or could not be stat-ed |
-| `workspace-file/not-regular-file` | 404 | Target exists but is a directory or another non-regular file. `details.kind` is `directory` or `other` |
-| `workspace-file/not-text` | 404 | `files/read` decoded a page containing a NUL byte, so it is not text |
-| `attachment/not-found` | 404 | `attachment.read` named an object the store no longer holds. An incomplete `ref` is `request/invalid` instead — that is this plugin's bug, not a pruned object |
-| `directory/unreadable` | 404 | A directory could not be listed: `directories?path=`, or the root of `files/search`. An unreadable *subtree* of a search is different — that walk still answers, with `incomplete: true` |
-| `git/unavailable` | 503 | The Git executable could not be started on the host |
-| `git/rejected` | 400 | The argv named a refused option, no subcommand, or a subcommand outside the allowlist — before anything is spawned |
-| `changes/unavailable` | 409 | The changed-files summary or comparison for that Session and turn is not (or no longer) available |
-| `terminal/unavailable` | 409 | PTY allocation or input addressed a PTY that is unknown, closed, or no longer running. `POST /terminals/:id/close` is the exception on purpose: it answers `{ "accepted": true }` for an id this host does not hold, so a caller may close twice |
-| `terminal/error` | 500 | PTY allocation or control-channel failure |
-| `internal` | 500 | Unexpected agent failure |
+| `protocol/version-mismatch` | 409 | 对端的修订版缺失、格式错误或不受支持。`details: { clientVersion, serverVersion, supported }` |
+| `auth/missing` | 401 | 没有 bearer token |
+| `auth/invalid` | 401 | bearer token 错误 |
+| `auth/forbidden` | 403 | `loopbackOnly` 为 true 而对端不是 loopback |
+| `request/invalid` | 400 / 405 | 400：请求体、`limit`、游标或 host-id 头不合法。405：已知路径上用了错误方法，包括对只接受 POST 的路由发 GET |
+| `request/too-large` | 413 | 请求体超过该路由上限（256 KiB；`session.prompt` 与 `command.execute` 是 12 MiB —— `AGENT_PROMPT_BODY_BYTES`），或冷会话扫描触及了上限 |
+| `route/not-found` | 404 | 未知路径 |
+| `workspace/not-found` | 404 | 该工作区 id 未在主机上注册 |
+| `session/not-found` | 404 | 会话既不在内存里也无法通过持久化解析出来 |
+| `session/not-live` | 409 | 对一个冷会话用了只适用于活会话的路由：`/sessions/:id/events` 与 `/sessions/:id/assistant-events`（跟随需要内存里的日志）。那些会向会话自己的日志追加的写路由——`/commands/execute`、`/sessions/:id/sandbox`、`/sessions/:id/approval`、`/sessions/:id/goals`、`/sessions/:id/team`、`/sessions/:id/rename`、`/sessions/:id/working-directory`——会先解析会话并在它冷的时候 resume 它，所以它们只有在会话根本无法在这台主机上被拥有时才答这个码。`POST /catalog/commands` 与 `POST /catalog/skills` 则刻意从日志记录下来的 preset 与目录冷答，这正是"会话被 resume 之前菜单就能组合出来"的原因 |
+| `session/agent-busy` | 409 | 一次生成续跑被拒绝：没有失败的轮可续，或收件箱里已有输入、续跑会跳过它。`retryable: true` —— 那一轮结束后同一个调用就会成功。`details: { sessionId }`，消息是主机自己的句子 |
+| `session/model-unavailable` | 400 | 选中的 provider/model 不在这台主机的目录里。`retryable: false`，`details: { provider, model }`；重发同一个选择不可能成功 |
+| `session/title-invalid` | 400 | 主机的标题服务拒绝了这段文本（归一化后什么都不剩）。`details: { sessionId }`。请求体格式错误是 `request/invalid`：这个码说的是**标题**不可接受，不是请求 |
+| `session/fork-unavailable` | 409 | 主机不肯切出请求的 fork：没有已完成的轮可切、`atSeq` 指向不存在的事件、或该组合没有 controller 方法。`details: { sessionId }`，消息是主机自己的句子（"no completed turn to fork from"）。请求体格式错误——`atSeq` 不是整数——是 `request/invalid` |
+| `session/migration-required` | 409 | 源日志是更老的格式，而调用方未授权迁移它（`allowMigration: false`）。`details: { sessionId }`。它是自己的码而不是另一个 `fork-unavailable`：浏览器只对这一个给出"打开源会话完成迁移，然后 fork"，合并两者会把一个可操作的拒绝变成死胡同 |
+| `subagent/unknown-provider` | 404 | 这台主机的组合里没有名为（`spawn`、`fork` 等）的 backend。`details: { sessionId, provider }`。有哪些 backend 是那个 profile 组合的属性，所以这个名字可以合法却仍然缺席；重试修不好 |
+| `subagent/unsupported` | 501 | 这台主机完全起不了子 agent：没有 `subagents` 服务，或其运行时没有 start 方法。重新 provision agent 可修。`agent.info` 里也把它报成缺席，所以检查过能力的调用方根本不会发这个请求 |
+| `subagent/refused` | 409 | 主机自己的子 agent 运行时拒绝了（深度或并发上限、重复的子会话、被替换的 provider、父会话不再活跃），或撤销（teardown）无法完成。`details: { sessionId, provider?, childId?, reason? }`，消息是主机的句子，因为只有它能说清撞的是哪个限制 |
+| `subagent/unknown-child` | 404 | 主机不持有那个子会话的激活：它不是被这个进程启动的，或者进程重启后句柄随之消失。`details: { sessionId, childId }`。单独一个码，因为调用方的下一步与所有其他拒绝都不同——结果不可获得，所以不重试 |
+| `working-directory/invalid` | 400 | 拥有该会话的服务把路径判为不合法（空或格式错误）。请求体守卫对空字符串先答 `request/invalid`；这个码的存在是为了让服务自己的词汇原样传出去。`details: { sessionId, path }` |
+| `working-directory/not-found` | 404 | 主机解析出的路径不存在，或不是目录。`details: { sessionId, path }` |
+| `agent/not-ready` | 503 | agent 还没有绑定的 web 监听器。它在挂载期间抛出，所以客户端通常观察不到它作为响应出现 |
+| `workspace-file/not-found` | 404 | `files/*` 的目标不存在，或 stat 不到 |
+| `workspace-file/not-regular-file` | 404 | 目标存在但是目录或其他非普通文件。`details.kind` 是 `directory` 或 `other` |
+| `workspace-file/not-text` | 404 | `files/read` 解出的某一页里有 NUL 字节，所以它不是文本 |
+| `attachment/not-found` | 404 | `attachment.read` 指名的对象存储已经不持有。`ref` 不完整是 `request/invalid` —— 那是本插件的 bug，不是被裁掉的对象 |
+| `directory/unreadable` | 404 | 一个目录列不出来：`directories?path=`，或 `files/search` 的根。搜索中某个**子树**不可读是另一回事——那次遍历仍会作答，带 `incomplete: true` |
+| `git/unavailable` | 503 | 主机上启动不起 Git 可执行文件 |
+| `git/rejected` | 400 | argv 里指名了被拒的选项、没有子命令，或子命令不在白名单里——这一切都发生在 spawn 之前 |
+| `changes/unavailable` | 409 | 那个会话那一轮的变更摘要或比较不再（或尚不）可用 |
+| `terminal/unavailable` | 409 | PTY 分配或输入指向了一个未知、已关闭或已不再运行的 PTY。`POST /terminals/:id/close` 是刻意的例外：对这台主机不持有的 id 也答 `{ "accepted": true }`，所以调用方可以关两次 |
+| `terminal/error` | 500 | PTY 分配或控制通道失败 |
+| `internal` | 500 | agent 内部意外失败 |
 
-The table above is the complete `PROTOCOL_ERROR_CODES` list; a code the client does not recognize is
-reported as `internal`, so adding one is a client-visible change.
+上表就是完整的 `PROTOCOL_ERROR_CODES` 列表；客户端不认识的错误码按 `internal` 报告，所以新增一个是客户端可见的变更。
 
-`retryable` is advisory. `isRetryableCode` marks only `agent/not-ready` and `internal`, and the flag is
-carried through to the local plugin for display. The local plugin does not branch on it: its health
-check and tunnel watcher schedule a bounded reconnect on any transport failure.
+`retryable` 是提示性的。`isRetryableCode` 标记**三个**码：`agent/not-ready`、`internal`，以及 `session/agent-busy`（`packages/protocol/src/errors.ts:195-202`）。第三个是有意加进来的：远端未广告的模型一直不可用，换一个选择才可能恢复，所以 `session/model-unavailable` **不**可重试；而一次因收件箱忙被拒的续跑，在那一轮结束后就会变得可用，这正是"重试"对它的含义。该标志会一路带到本地插件供展示；本地插件并不据此分支——它的健康检查与隧道监视器在任何传输失败上安排有界重连。
 
-## Routes
+## 6. 路由
 
-| Method | Path | Result |
+读路由用 `GET`：
+
+| 方法 | 路径 | 结果 |
 |---|---|---|
 | `GET` | `/health` | `HostInfo` |
-| `GET` | `/host` | `HostInfo` (alias) |
+| `GET` | `/host` | `HostInfo`（别名） |
 | `GET` | `/workspaces` | `{ workspaces: RemoteWorkspace[] }` |
 | `GET` | `/sessions` | `{ sessions: RemoteSessionSummary[] }` |
-| `GET` | `/workspaces/:workspaceId/sessions` | `{ sessions }` filtered to the workspace |
+| `GET` | `/workspaces/:workspaceId/sessions` | `{ sessions }`，已按该工作区过滤 |
 | `GET` | `/sessions/:sessionId?limit=N` | `SessionSnapshot` |
-| `GET` | `/sessions/:sessionId/events?cursor=N` | SSE; `event:` is the frame type (`ready`/`event`/`heartbeat`/`end`) |
-| `GET` | `/sessions/:sessionId/assistant-events` | SSE `event: assistant` frames; live sessions only (`session/not-live` otherwise) |
-| `GET` | `/sessions/:sessionId/jobs` | SSE `event: rows` frames carrying the complete roster (`{ "type": "rows", "jobs": [...] }`); the stream has no natural end |
-| `GET` | `/sessions/:sessionId/jobs/:jobId?from=N` | SSE `event: opened`/`output`/`status` frames for one job; ends after `status` |
+| `GET` | `/sessions/:sessionId/events?cursor=N` | SSE；`event:` 是帧类型（`ready` / `event` / `heartbeat` / `end`） |
+| `GET` | `/sessions/:sessionId/assistant-events` | SSE 的 `event: assistant` 帧；只对活会话（否则 `session/not-live`） |
+| `GET` | `/sessions/:sessionId/jobs` | SSE 的 `event: rows` 帧，携带完整名单（`{ "type": "rows", "jobs": [...] }`）；这条流没有自然结束 |
+| `GET` | `/sessions/:sessionId/jobs/:jobId?from=N` | 单个 job 的 `event: opened` / `output` / `status` 帧；`status` 之后结束 |
 | `GET` | `/web-url` | `{ path: "/?token=..." }` |
-| `GET` | `/llm/catalog` | `ModelCatalogResult` — the providers/models this host can actually route to |
-| `GET` | `/approvals/events` | SSE `event: ready`, then one `event: request` per pending approval, with `event: heartbeat` keepalives |
-| `GET` | `/questions/events` | SSE `event: ready`, then one `event: request` per pending `ask_user_question`, an `event: expired` when a timed question's window closes, and one `event: snapshot` that closes the replay, with `event: heartbeat` keepalives |
-| `GET` | `/files/watch?path=...` | SSE `event: file` with `{ kind: "ready" \| "change" }` |
+| `GET` | `/llm/catalog` | `ModelCatalogResult` —— 这台主机真正能路由到的 provider/model |
+| `GET` | `/approvals/events` | SSE 先 `event: ready`，然后每个待决审批一帧 `event: request`，另有 `event: heartbeat` 保活 |
+| `GET` | `/questions/events` | SSE 先 `event: ready`，然后每个待决 `ask_user_question` 一帧 `event: request`，定时提问窗口关闭时一帧 `event: expired`，最后一帧 `event: snapshot` 收束重放，另有 `event: heartbeat` 保活 |
+| `GET` | `/files/watch?path=...` | SSE 的 `event: file`，带 `{ kind: "ready" \| "change" }` |
 | `GET` | `/directories?path=...` | `RemoteDirectoryListing` |
 | `GET` | `/terminals` | `{ terminals: RemoteTerminalInfo[] }` |
-| `GET` | `/terminals/:id/attach` | SSE `event: frame` with terminal frames; an attach the host refuses (unknown, closed, or not running) answers the JSON error envelope with `terminal/unavailable` before the stream opens |
+| `GET` | `/terminals/:id/attach` | SSE 的 `event: frame` 终端帧；主机拒绝的 attach（未知、已关闭、未运行）在流打开之前用 JSON 错误信封答 `terminal/unavailable` |
 
-Read routes use `GET`. Write routes use `POST` with a JSON body:
+写路由用 `POST` 加 JSON 体：
 
-| Method | Path | Body | Result |
+| 方法 | 路径 | 请求体 | 结果 |
 |---|---|---|---|
 | `POST` | `/workspaces` | `{ "path": "/abs/dir", "title"?: "…" }` | `RemoteWorkspace` |
-| `POST` | `/workspaces/:workspaceId/rename` | `{ "title": "…" }` | `RenameWorkspaceResult`: `{ "workspaceId": "…", "title": "…" }` — the title the registry accepted |
-| `POST` | `/workspaces/:workspaceId/delete` | `{}` | `DeleteWorkspaceResult`: `{ "deleted": true \| false }`; `false` means the id was already unknown, which is the idempotent answer rather than a miss |
+| `POST` | `/workspaces/:workspaceId/rename` | `{ "title": "…" }` | `RenameWorkspaceResult`：`{ "workspaceId": "…", "title": "…" }` —— registry 接受的那个标题 |
+| `POST` | `/workspaces/:workspaceId/delete` | `{}` | `DeleteWorkspaceResult`：`{ "deleted": true \| false }`；`false` 表示这个 id 早已未知，那是幂等答案而不是未命中 |
 | `POST` | `/sessions` | `{ "workspaceId"?: "…", "cwd"?: "/abs/dir", "agentPreset"?: "…" }` | `CreateSessionResult` |
-| `POST` | `/sessions/:id/model` | `{ "provider": "…", "model": "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }`; `session/model-unavailable` when the host cannot route it |
-| `POST` | `/sessions/:id/sandbox` | `{ "mode": "read-only" \| "workspace-write" \| "danger-full-access" }` | `{ "accepted": true }`; a cold Session is resumed, because the mode is a Session-log event |
-| `POST` | `/sessions/:id/approval` | `{ "policy": "ask" \| "never" }` | `{ "accepted": true }`; a cold Session is resumed, because the policy is a Session-log event that the agent loop reads on its next step |
-| `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: […], "mode"?… }` **or** `{ "continuation": true }` | `{ "accepted": true }`. A continuation carries no text and no content: it is DSH's own "continue the turn that ended without an answer", and the host answers `session/agent-busy` when there is nothing to continue or input is already queued |
-| `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: [{ "type": "text", "text": "…" } \| { "type": "image", "data": "<base64>", "mediaType": "image/png", "name"?: "…" } \| { "type": "file", "data": "<base64>", "name"?: "…" }], "mode"?: "queue" \| "steer", "provider"?: "…", "model"?: "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }` |
+| `POST` | `/sessions/:id/model` | `{ "provider": "…", "model": "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }`；主机路由不到时 `session/model-unavailable` |
+| `POST` | `/sessions/:id/sandbox` | `{ "mode": "read-only" \| "workspace-write" \| "danger-full-access" }` | `{ "accepted": true }`；冷会话会被 resume，因为模式是一条会话日志事件 |
+| `POST` | `/sessions/:id/approval` | `{ "policy": "ask" \| "never" }` | `{ "accepted": true }`；冷会话会被 resume，因为策略是一条会话日志事件，agent loop 在下一步读它 |
+| `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: […], "mode"?: "queue" \| "steer", "provider"?: "…", "model"?: "…", "reasoningEffort"?: "…" }` **或** `{ "continuation": true }` | `{ "accepted": true }`。续跑不携带文本也不携带内容：它是 DSH 自己的"继续那个没有给出答案就结束了的轮"，没有可续的东西或已有输入排队时主机答 `session/agent-busy` |
+| `POST` | `/sessions/:id/prompt` | `content` 部件形如 `[{ "type": "text", "text": "…" } \| { "type": "image", "data": "<base64>", "mediaType": "image/png", "name"?: "…" } \| { "type": "file", "data": "<base64>", "name"?: "…" }]` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/cancel` | `{}` | `{ "accepted": true }` |
-| `POST` | `/sessions/:id/fork` | `{ "atSeq"?: 42, "allowMigration"?: false }` | `ForkSessionResult`: `{ "sessionId": "…" }` — the **remote** child, which the caller mirrors before it answers a local fork; `session/fork-unavailable` when the host will not cut there |
-| `POST` | `/sessions/:id/subagents` | `{ "provider": "fork", "label": "…", "prompt": [{ "type": "text", "text": "…" }], "delivery": "parent" \| "caller", "name"?: "agent-1", "cwd"?: "/abs/dir", "agentPreset"?: "…", "maxDepth"?: 2, "outputSchema"?: { … } }` | `StartSubagentResult`: `{ "childId": "…", "name": "…", "messageId"?: "…" }` — the **remote** child, which the caller mirrors before it answers; `subagent/unknown-provider` when this host composes no such backend. The prompt is text-only: an attachment reaches a host through the prompt route's upload admission, and this route has no staging step |
-| `GET` | `/sessions/:id/subagents/:childId` | — | `SubagentObservation`: `{ "state": "running" }`, `{ "state": "settled", "result": { "output": [ … ], "stopReason": "completed" \| "aborted" \| "error" \| "max-tokens" \| "refusal", "structured"?: … } }`, or `{ "state": "failed", "message": "…" }` when DSH lost the capture. `subagent/unknown-child` when this process holds no receipt |
-| `POST` | `/sessions/:id/subagents/:childId/dispose` | `{}` | `{ "accepted": true }` — `activation.dispose()` on the host that owns it, not a Session cancel. Idempotent; `subagent/refused` when the teardown itself failed, `subagent/unknown-child` when there is no receipt to close |
-| `POST` | `/sessions/:id/archive` | `{ "stopActivity"?: true }` (default `true`) | `{ "accepted": true }` |
+| `POST` | `/sessions/:id/fork` | `{ "atSeq"?: 42, "allowMigration"?: false }` | `ForkSessionResult`：`{ "sessionId": "…" }` —— **远端**子会话，调用方在回答本地 fork 之前先镜像它；主机不肯在那里切时 `session/fork-unavailable` |
+| `POST` | `/sessions/:id/subagents` | `{ "provider": "fork", "label": "…", "prompt": [{ "type": "text", "text": "…" }], "delivery": "parent" \| "caller", "name"?: "agent-1", "cwd"?: "/abs/dir", "agentPreset"?: "…", "maxDepth"?: 2, "outputSchema"?: { … } }` | `StartSubagentResult`：`{ "childId": "…", "name": "…", "messageId"?: "…" }` —— **远端**子会话，调用方在作答之前先镜像它；这台主机没组合该 backend 时 `subagent/unknown-provider`。提示只带文本：附件经 prompt 路由的上传准入到达主机，而这条路由没有暂存步骤 |
+| `GET` | `/sessions/:id/subagents/:childId` | — | `SubagentObservation`：`{ "state": "running" }`、`{ "state": "settled", "result": { "output": [ … ], "stopReason": "completed" \| "aborted" \| "error" \| "max-tokens" \| "refusal", "structured"?: … } }`，或 DSH 丢掉捕获后的 `{ "state": "failed", "message": "…" }`。这个进程不持有 receipt 时 `subagent/unknown-child` |
+| `POST` | `/sessions/:id/subagents/:childId/dispose` | `{}` | `{ "accepted": true }` —— 是拥有它的主机上的 `activation.dispose()`，不是会话取消。幂等；撤销本身失败时 `subagent/refused`，没有 receipt 可关时 `subagent/unknown-child` |
+| `POST` | `/sessions/:id/archive` | `{ "stopActivity"?: true }`（默认 `true`） | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/unarchive` | `{}` | `{ "accepted": true }` |
-| `POST` | `/sessions/:id/rename` | `{ "title": "…" }` | `RenameSessionResult`: `{ "title": "…" }` — the title the host accepted, after its own normalization |
-| `POST` | `/sessions/:id/working-directory` | `{ "path": "/abs/dir" }` | `RemoteWorkingDirectoryResult`: `{ "cwd": "…" }` — the canonical directory the host resolved, validated, and committed |
-| `POST` | `/sessions/:id/goals` | `{ "op": "create" \| "edit" \| "pause" \| "resume" \| "complete" \| "clear" \| "block", "objective"?, "maxGoalRounds"?, "ref"? : { "id", "revision" }, "reason"? : { "code", "message" } }` | `{ "op", "view"? : RemoteGoalView, "cleared"? : RemoteGoalRef }`; the goal service's own rejection (`GOAL_*`) surfaces as `internal` with its message |
+| `POST` | `/sessions/:id/rename` | `{ "title": "…" }` | `RenameSessionResult`：`{ "title": "…" }` —— 主机按自己的归一化之后接受的标题 |
+| `POST` | `/sessions/:id/working-directory` | `{ "path": "/abs/dir" }` | `RemoteWorkingDirectoryResult`：`{ "cwd": "…" }` —— 主机解析、校验并提交的标准目录 |
+| `POST` | `/sessions/:id/goals` | `{ "op": "create" \| "edit" \| "pause" \| "resume" \| "complete" \| "clear" \| "block", "objective"?, "maxGoalRounds"?, "ref"?: { "id", "revision" }, "reason"?: { "code", "message" } }` | `{ "op", "view"?: RemoteGoalView, "cleared"?: RemoteGoalRef }`；goal 服务自己的拒绝（`GOAL_*`）以 `internal` 加它的消息出现 |
 | `POST` | `/sessions/:id/team` | `{ "enabled": true \| false }` | `{ "enabled": … }` |
-| `POST` | `/attachments/read` | `{ "kind": "image", "ref": { "mediaType": "image/png", "bytes": 143563, "width": 870, "height": 627 } }` or `{ "kind": "file", "ref": { "name": "report.txt" } }` | `AttachmentReadResult`; a missing field is `request/invalid`, a pruned object `attachment/not-found` |
-| `POST` | `/catalog/commands` | `{ "sessionId": "…" }` or `{ "agentPreset": "…", "cwd": "/abs/dir" }` | `{ commands: RemoteCommandDescriptor[] }` |
-| `POST` | `/catalog/skills` | the same two addressing shapes | `{ skills: RemoteSkillEntry[] }` |
-| `POST` | `/commands/execute` | `{ "sessionId": "…", "line": "/goal do X", "attachments"?: [{ "type": "image", … } \| { "type": "file", "data": "<base64>", "name"?: "…" }] }` | `{ "kind": "settled", commandId, result }` or `{ "kind": "unknown" }` |
+| `POST` | `/attachments/read` | `{ "kind": "image", "ref": { "mediaType": "image/png", "bytes": 143563, "width": 870, "height": 627 } }` 或 `{ "kind": "file", "ref": { "name": "report.txt" } }` | `AttachmentReadResult`；缺字段是 `request/invalid`，对象被裁掉是 `attachment/not-found` |
+| `POST` | `/catalog/commands` | `{ "sessionId": "…" }` 或 `{ "agentPreset": "…", "cwd": "/abs/dir" }` | `{ commands: RemoteCommandDescriptor[] }` |
+| `POST` | `/catalog/skills` | 同样两种寻址形状 | `{ skills: RemoteSkillEntry[] }` |
+| `POST` | `/commands/execute` | `{ "sessionId": "…", "line": "/goal do X", "attachments"?: [{ "type": "image", … } \| { "type": "file", "data": "<base64>", "name"?: "…" }] }` | `{ "kind": "settled", commandId, result }` 或 `{ "kind": "unknown" }` |
 | `POST` | `/approvals/answer` | `{ "id": "…", "outcome": "allowed-once" \| "rejected" \| "cancelled" \| "unavailable" }` | `{ "accepted": true }` |
 | `POST` | `/questions/answer` | `{ "id": "…", "outcome": { "kind": "answer", "answers": [{ "id": "…", "selected": ["…"], "custom"?: "…" }] } \| { "kind": "delegated" } \| { "kind": "cancelled" } }` | `{ "accepted": true }` |
-| `POST` | `/files/stat`, `/files/list`, `/files/read`, `/files/bytes` | `{ "path": "/abs/path", "offset"?, "limit"?, "length"? }` | file/list result |
+| `POST` | `/files/stat`、`/files/list`、`/files/read`、`/files/bytes` | `{ "path": "/abs/path", "offset"?, "limit"?, "length"? }` | 文件或列表结果 |
 | `POST` | `/files/search` | `{ "path": "/abs/root", "query": "…", "excludedPaths"?, "includeHidden"?, "respectGitignore"? }` | `RemoteFileSearchResult` |
 | `POST` | `/file-references` | `{ "sessionId": "…", "query": "…" }` | `{ candidates: [{ "path": "…", "kind": "file" \| "directory" }] }` |
 | `POST` | `/git` | `{ "cwd": "/abs/dir", "args": ["status", "--porcelain=v2"], "env"?, "timeoutMs"? }` | `RemoteGitResult` |
 | `POST` | `/workspace-changes/summary` | `{ "sessionId": "…", "turn": 3 }` | `RemoteWorkspaceChangesSummary` |
 | `POST` | `/workspace-changes/diff` | `{ "sessionId": "…", "turn": 3, "index": 0 }` | `RemoteWorkspaceFileDiff` |
 | `POST` | `/terminals` | `{ "cwd": "/abs/dir", "id"?, "title"?, "cols"?, "rows"?, "shellPath"? }` | `RemoteTerminalInfo` |
-| `POST` | `/terminals/:id/input` | `{ "type": "write", "data": "…" }` or `{ "type": "resize", "cols": 100, "rows": 30 }` | `{ "accepted": true }` |
+| `POST` | `/terminals/:id/input` | `{ "type": "write", "data": "…" }` 或 `{ "type": "resize", "cols": 100, "rows": 30 }` | `{ "accepted": true }` |
 | `POST` | `/terminals/:id/rename` | `{ "title": "…" }` | `{ "accepted": true }` |
 | `POST` | `/terminals/:id/close` | `{}` | `{ "accepted": true }` |
 
-`workspaceId` and `cwd` are mutually exclusive. A prompt carries either a non-empty `text` or at least
-one `content` part that is not text — an `image` or a `file` both qualify, and `text` may be empty when
-one is present. An optional provider/model selection is installed on the remote Session before the
-prompt is submitted. Request bodies are capped at 256 KiB, and at 12 MiB (`AGENT_PROMPT_BODY_BYTES`)
-for `session.prompt` and `command.execute` (base64 attachments); an oversized body fails with
-`request/too-large`. Unknown paths return a JSON `route/not-found` envelope.
+`workspaceId` 与 `cwd` 互斥。一次提示要么带非空 `text`，要么带至少一个非文本的 `content` 部件——`image` 与 `file` 都算，且在有它们时 `text` 可以为空。可选的 provider/model 选择会在提示提交之前装到远端会话上。请求体上限 256 KiB，`session.prompt` 与 `command.execute` 是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，含 base64 附件）；超限返回 `request/too-large`。未知路径返回 JSON 的 `route/not-found` 信封。
 
-A wrong method on a known path returns `405` with code `request/invalid`. That covers `GET` on a
-POST-only route, `POST` on a read route, and any method other than `GET` or `POST` anywhere. A client
-can therefore rely on the method check rather than treating a timeout as a possible answer.
+已知路径上用错方法返回 `405` 加错误码 `request/invalid`。这覆盖"对只接受 POST 的路由发 GET"、"对读路由发 POST"，以及任何不是 `GET` 或 `POST` 的方法。于是客户端可以依赖方法检查，而不必把超时当成一种可能的答案。
 
-The HTTP write surface creates workspaces and sessions, submits prompts, cancels a turn, renames a
-Session, reads files
-for the native file tree/preview, stages a forwarded attachment, and owns PTY terminals. File reads are
-read-only; the terminal
-surface — both `POST /terminals` (which allocates the PTY and starts the login shell) and
-`POST /terminals/:id/input` — reaches a shell, and both are gated by the same bearer token. File and
-terminal traffic from the local UI travels over the existing SSH tunnel; no per-operation SSH
-connection is opened by the local plugin.
+HTTP 写面能创建会话与工作区、提交提示、取消一轮、重命名会话与工作区注册、为原生文件树与预览读文件、为转发的附件做上传准入，以及拥有 PTY 终端。文件读是只读的；终端面——`POST /terminals`（分配 PTY 并启动登录 shell）与 `POST /terminals/:id/input` 都算——能到达 shell，且两者都由同一个 bearer token 把关。本地界面的文件与终端流量走既有的 SSH 隧道，本地插件不为单次操作新开 SSH 连接。
 
-`POST /terminals` admits only what the host already knows. `cwd` must be an absolute path inside a
-registered workspace or a Session's working directory, and `shellPath` — when sent — must name the
-login shell or one of `/bin/{bash,sh,zsh,fish}`, `/usr/bin/{bash,sh,zsh,fish}`; either refusal is
-`400 request/invalid` and starts no process. `cols` and `rows` are clamped rather than refused (1–240
-and 1–80). A terminal that receives no client input for `terminalIdleTimeoutMs` milliseconds (30
-minutes by default; `0` disables) is closed by the agent, and an attached stream receives the same
-final `state` frame a `POST /terminals/:id/close` produces. That frame cannot say *who* closed it with
-its state alone — `exited` with `exitCode: null` is also what a process that ended without a code looks
-like — so `info.reason` names the close (`closed` or `idle`) when this plugin closed the terminal. The
-field is optional in both directions: an agent that predates it omits it, and a client that does not
-know it ignores it, which is why the state union keeps its three Host-mirrored values. Every creation,
-exit, and close is written to the agent log with the pid, cwd, and shell; a refusal logs the directory
-or the shell it refused, and no pid because no process was started.
+`POST /terminals` 只接受主机已经知道的东西。`cwd` 必须是绝对路径，且落在某个已注册工作区或某个会话的工作目录内；带上 `shellPath` 时，它必须指名登录 shell 或 `/bin/{bash,sh,zsh,fish}`、`/usr/bin/{bash,sh,zsh,fish}` 之一；任一拒绝都是 `400 request/invalid`，且不启动任何进程。`cols` 与 `rows` 是被钳制而不是被拒绝（1–240 与 1–80）。一个终端若连续 `terminalIdleTimeoutMs` 毫秒没有客户端输入（默认 30 分钟；`0` 关闭），agent 会关掉它，已附着的流会收到与 `POST /terminals/:id/close` 相同的末帧 `state`。仅凭那个帧的 state 说不出**是谁**关的——`exited` 加 `exitCode: null` 也可能是没给出退出码就结束的进程——所以本插件关闭时会由 `info.reason` 点名（`closed` 或 `idle`）。该字段双向可选：更老的 agent 省略它，不认识它的客户端忽略它，这也是 state 联合保留三个 Host 镜像值的原因。每次创建、退出与关闭都会连同 pid、cwd 与 shell 写进 agent 日志；一次拒绝记录它拒绝的目录或 shell，且不带 pid，因为没有启动进程。
 
-`/files/stat` answers what a path **is**: `type` is `file`, `directory` or `other`, `version` is a
-freshness token for every kind, and `bytes` is present for a regular file only — no size is defined
-for a directory here, and reporting `st_size` for one would invite a caller to page it. `type` is
-optional on the wire, and an absent value means *not reported* rather than `file`: an agent that
-predates the field omits it, and a client that read silence as `file` would misclassify a directory
-on an older host. `read` and `bytes` still refuse a non-regular file with
-`workspace-file/not-regular-file`, because a reader genuinely cannot read a directory.
+`/files/stat` 回答一个路径**是**什么：`type` 是 `file`、`directory` 或 `other`，`version` 是每种类型的鲜度令牌，`bytes` 只在普通文件上出现——这里不为目录定义大小，为目录报 `st_size` 会诱使调用方去分页读它。`type` 在线上是可选的，缺失表示**未报告**而不是 `file`：更老的 agent 省略该字段，而把沉默读成 `file` 的客户端会在老主机上把目录判错。`read` 与 `bytes` 仍以 `workspace-file/not-regular-file` 拒绝非普通文件，因为读器确实读不了目录。
 
-`/files/search` answers the file panel's search box. Its result carries two independent flags rather
-than one: `truncated` means the match list hit its cap, `incomplete` means the walk stopped early — at
-its entry budget, its depth limit, its deadline, or an unreadable subdirectory. A client must not render
-a stopped walk as "no results": absence of a match after an incomplete walk is not evidence that the
-file does not exist. A root that cannot be listed is not a stopped walk — nothing was covered — and the
-route answers `directory/unreadable` instead of an empty result. The walk never follows a symbolic link
-and never leaves the root it was given, so a link inside a workspace cannot widen a search to the host.
+`/files/search` 回答文件面板的搜索框。它的结果带**两个独立**标志而不是一个：`truncated` 表示匹配列表撞上了上限，`incomplete` 表示遍历提前停下——撞到条目预算、深度上限、死线，或某个子目录不可读。客户端**不得**把停下的遍历渲染成"没有结果"：一次不完整遍历之后的"无匹配"不能作为文件不存在的证据。根目录列不出来不是一次停下的遍历——什么都没覆盖到——此时路由答 `directory/unreadable` 而不是空结果。遍历从不跟随符号链接、也从不越出给定的根，所以工作区里的一个链接无法把搜索扩到整台主机。
 
-`/file-references` answers the `@` completion menu from the remote's own `fileReferences` provider, and
-it is a separate route rather than a form of `/files/search` on purpose: search is a bounded walk of a
-root with the caller's `includeHidden`/`respectGitignore` switches, while a reference query is a prefix
-with its own candidate cap and per-row `file`/`directory` classification. Translating one into the
-other would move the provider's rules into the client. `query` is carried **verbatim** — a query may be
-empty (that is the menu's opening state), and any normalisation here would decide on the caller's
-machine what a remote prefix means. A cold remote Session — one whose log is on the host but whose Agent
-is not bound, the ordinary state after a restart — answers `candidates: []`, which is what the remote Web
-UI shows; a host that composes no provider answers `request/invalid` instead, because an empty list there
-would be a claim about a workspace nothing looked at.
+`/file-references` 用远端自己的 `fileReferences` provider 回答 `@` 补全菜单，而它是**独立路由**而不是 `/files/search` 的一种形态，这是刻意的：搜索是一次带调用方 `includeHidden`/`respectGitignore` 开关的有界遍历，而引用查询是一个前缀查询，有自己的候选上限和逐行 `file`/`directory` 分类。把一端翻译成另一端会把 provider 的规则搬进客户端。`query` **原样**携带——查询可以为空（那是菜单的初始态），任何在此处的归一化都是在调用方的机器上决定一个远端前缀是什么意思。冷的远端会话——日志在主机上但 Agent 未绑定的那种，重启之后的常态——答 `candidates: []`，与远端 Web UI 显示的一致；没组合 provider 的主机答 `request/invalid`，因为在那里给空列表等于对一棵没人看过的树做断言。
 
-## Approvals
+## 7. 审批
 
-`GET /approvals/events` sends `ready`, then one `request` frame per pending approval, which are replayed
-when a follower connects. Each request carries the remote Session id, tool name, optional call
-id/reason, and localized display text. The local plugin forwards it through the local
-`approval/request` waterfall and posts the decision to `/approvals/answer`.
+`GET /approvals/events` 先发 `ready`，然后每个待决审批一帧 `request`，这些帧在有跟随者连上时重放。每帧携带远端会话 id、工具名、可选的调用 id/原因，以及本地化的展示文本。本地插件把它转发进本地 `approval/request` 瀑布，再把决定 POST 到 `/approvals/answer`。
 
 ## Questions
 
-`GET /questions/events` is the approval stream's counterpart for `ask_user_question`: `ready`, then
-one `request` frame per pending question, which are replayed when a follower connects. Each request
-carries the remote Session id, the tool call id, and the questions themselves (id, text, optional
-detail/header/options/multi-select, and the asking host's presentation `intent`).
+`GET /questions/events` 是 `ask_user_question` 的对应流：`ready`，然后每个待决提问一帧 `request`，在有跟随者连上时重放。每帧携带远端会话 id、工具调用 id，以及问题本身（id、文本、可选的 detail/header/options/multi-select，以及提问主机的展示 `intent`）。
 
-Three differences from an approval are load-bearing.
+与审批相比有三处差异是承重的。
 
-**The stream's existence is the capability.** The agent only claims a question while at least one
-stream is attached. With no follower it calls `next()` and lets the remote Web UI keep the question,
-because a claimed question with nobody listening would park the turn until the timeout for no gain.
-The same rule answers version skew: an old plugin never opens the stream, so an upgraded agent
-behaves exactly as before.
+**流的存在本身就是能力。** 只有当至少一条流附着时 agent 才认领一个问题。没有跟随者时它调 `next()` 并把问题留给远端 Web UI，因为一个被认领却没人听的提问会把那一轮白白停到超时。同一条规则也解释了版本错配：老插件从不打开这条流，所以升级后的 agent 行为与之前完全一样。
 
-**A closed window is announced, not left open.** A timed question that reaches its deadline produces
-an `expired` frame carrying that question's id and a reason, and the agent drops its record. The
-question is not answerable through this bridge afterwards: DSH's late-reply path needs the exact live
-`Agent` that asked, which is unregistered once the turn continues. Reporting the closure lets the
-local card close with an explanation instead of accepting a submission that would be rejected.
+**关闭的窗口是被宣告的，不是留着的。** 一个定时提问到达死线时会产生一帧 `expired`，携带该问题的 id 与原因，agent 随即丢掉它的记录。此后该问题无法再经这个桥回答：DSH 的迟到回复路径需要精确的那个活的 `Agent`，而那一轮继续之后它就被注销了。报告关闭让本地卡片能带着解释收起，而不是接受一次会被拒绝的提交。
 
-**The replay ends with a `snapshot`.** `{ "type": "snapshot", "pending": ["…"] }` is written once per
-stream, after every replayed `request` **and** every replayed `expired`, and names the questions this
-host still holds — empty when it holds none. It exists for the one state neither frame above can
-express: a question whose window closed while no bridge was attached is replayed as a tombstone, but
-the tombstone map is bounded and lives in memory, so an agent restart clears it and a disconnect
-longer than its TTL outlives it. A bridge that reconnects after either sees no `request` and no
-`expired` for that question, leaving a card from its previous stream waiting for an answer nobody
-will read. An open card whose id is absent from `pending`, and that was not expired by the replay
-that just ended, is exactly that case.
+**重放以 `snapshot` 结束。** `{ "type": "snapshot", "pending": ["…"] }` 每条流写一次，写在那之后所有重放的 `request` **和**所有重放的 `expired` 之后，并列出这台主机仍持有的问题——没有就是空数组。它存在是为了上面两种帧都表达不了的那一种状态：一个在没有任何桥附着时关掉窗口的提问，会以墓碑的形式重放，但墓碑表有界且只在内存里，所以 agent 重启就清掉它，而一次比它 TTL 更久的断连也会熬过它。此后重连的桥对该问题既看不到 `request` 也看不到 `expired`，于是它上一条流留下的卡片还在等一个没人会读的答案。一张卡片的 id 不在 `pending` 里、且没有被刚结束的重放标为 expired，恰好就是这种情况。
 
-This stream is **not negotiated**. The agent is provisioned by the plugin and reinstalled whenever
-`health.agentVersion` differs, so a client older than the agent is an unsupported pairing rather than
-a degraded one: a reader that predates the frame throws `request/invalid` on it and ends its stream
-(`RemoteAgentClient.followQuestions`), which is the fail-loud behaviour this protocol wants, and the
-reinstall on the next connect is the repair. Because there is no negotiation to update,
-`PROTOCOL_VERSION` does not move for an added frame whose request shapes are unchanged.
+这条流**不协商**。agent 由插件 provision，且每当 `health.agentVersion` 不同就重装，所以比 agent 老的客户端是不受支持的配对，而不是降级配对：读不懂该帧的读者会在它上面抛 `request/invalid` 并结束自己的流（`RemoteAgentClient.followQuestions`），这正是本协议要的"大声失败"，下一次连接时的重装就是修复。因为没有什么协商要更新，一个请求形状未变的**新增帧**不会让 `PROTOCOL_VERSION` 移动。
 
-**A question `id` is unique within one agent process.** The bridge names a question by id alone —
-neither `expired` nor `snapshot` carries a Session — because the expiry source on the remote is keyed
-that way (`#expiredQuestions`, `onQuestionExpired(id, reason)`) and cannot name a Session it does not
-know. Every receiver therefore scopes by host **and** id, never by id alone: a Session log copied
-between machines, or two SSH aliases naming one, gives two hosts the same id without either side being
-wrong. Producers must not reuse an id while the first question is still pending. Widening that scope
-is a frame change, not a client fix: the tombstone would carry the Session, both frames would name it,
-and the mirror's wait table would key on `(host, session, id)`.
+**一个问题 `id` 在单个 agent 进程内唯一。** 桥只用 id 指名一个问题——`expired` 与 `snapshot` 都不携带会话——因为远端的到期来源就是这样键控的：`QuestionBridge` 的私有 `#expired` 是一个以 id 为键的 `Map`，经 `expiries()` 暴露，并以 `RemoteAgentService.onQuestionExpired(id, reason)` 通知订阅者，它无法指名一个它不知道的会话。因此每个接收方都按主机**和** id 双重作用域，绝不只看 id：一个在机器之间被复制的会话日志，或两个 SSH 别名指向同一台机器，都会给两台主机同一个 id 而双方都没错。生产者不得在第一个提问仍待决时复用 id。扩大这个作用域是一次帧变更而不是客户端修复：墓碑要携带会话、两种帧都要指名它，镜像的等待表也要按 `(host, session, id)` 键控。
 
-**A refusal has three forms.** `POST /questions/answer` takes
-`{ "id": "…", "outcome": … }` where the outcome is one of:
+**一次拒绝有三种形态。** `POST /questions/answer` 接受 `{ "id": "…", "outcome": … }`，其中 outcome 是：
 
-| `outcome.kind` | Meaning |
+| `outcome.kind` | 含义 |
 |---|---|
-| `answer` | `answers` names every question exactly once; the remote resolves the tool call with it |
-| `delegated` | no mirror can show this question, so the remote should fall through to its own UI |
-| `cancelled` | the card was closed or the wait aborted; the tool call fails as cancelled |
+| `answer` | `answers` 恰好给每个问题各一个答案；远端用它解析工具调用 |
+| `delegated` | 没有任何镜像能展示这个问题，所以远端应回落到它自己的界面 |
+| `cancelled` | 卡片被关闭或等待被中止；工具调用以取消失败 |
 
-`delegated` exists because "no local mirror" and "the user declined" are different facts. Reporting
-the first as the second would tell the model a human refused a question nobody ever saw.
+`delegated` 存在是因为"本地没有镜像"与"用户拒绝了"是两件不同的事。把前者报成后者等于告诉模型一个人拒绝了一个没人见过的问题。
 
-There is deliberately no `wait` field on the wire. A `timed: true` wait would have the local client
-attach to a foreground wait stream owned by *that* Host's `userQuestions` service, which has never
-heard of a remote call; the countdown therefore stays on the remote and the card renders as
-blocking.
+线上**刻意没有** `wait` 字段。一个 `timed: true` 的等待会让本地客户端去附着**那台** Host 的 `userQuestions` 服务所拥有的前台等待流，而它从没听说过远端调用；因此倒计时留在远端，卡片按阻塞式渲染。
 
-## Host identity
+## 8. 主机身份
 
 ```ts
 interface HostInfo {
-  hostId: string          // logical id supplied by the client (optional header) or "local"
+  hostId: string          // 客户端给的逻辑 id（可选头）或 "local"
   hostname: string
   platform: string
   arch: string
   dshVersion: string
   agentVersion: string
-  home: string            // remote DSH home
-  loginShell?: string     // POSIX login shell; absent on older agents
+  home: string            // 远端 DSH home
+  loginShell?: string     // POSIX 登录 shell；老 agent 上缺席
   startedAt: string       // ISO-8601
   protocolVersion: number
   capabilities: AgentCapability[]
   workspaceCount: number
-  modelBaseUrl?: string | null          // provider base URL, never the key
-  modelKeyConfigured?: boolean          // whether a model API key is present remotely
-  modelKeyFingerprint?: string | null   // SHA-256 of that key, for drift detection only
-  modelRouteIds?: string[]              // provider ids the live registry actually publishes
+  modelBaseUrl?: string | null          // provider 基址，绝不是 key
+  modelKeyConfigured?: boolean          // 远端是否已存在模型 API key
+  modelKeyFingerprint?: string | null   // 那个 key 的 SHA-256，仅用于漂移检测
+  modelRouteIds?: string[]              // 活 registry 实际发布的 provider id
 }
 ```
 
-`hostId` is a client-side identity. The agent uses it for diagnostics and cache isolation inside the
-JSON body, and never echoes it as a response header. `modelRouteIds` is the read-back of what took
-effect: the agent lists the provider ids its live model registry publishes, so a client can compare
-that with the overlay it asked for instead of discovering a refused `--patch` when a prompt fails
-later. An agent that predates the field omits it, and an absent value means "not reported" rather than
-"none".
+`hostId` 是客户端侧的身份。agent 把它用在诊断与 JSON 体内的缓存隔离上，从不作为响应头回显。`modelRouteIds` 是"实际生效了什么"的读回：agent 列出它活的模型 registry 所发布的 provider id，于是客户端可以拿它和自己要求的 overlay 对比，而不必等到一次提示失败才发现 `--patch` 被拒。早于该字段的 agent 省略它，缺席表示"未报告"而不是"没有"。
 
-## Workspaces
+## 9. 工作区
 
 ```ts
 interface RemoteWorkspace {
   workspaceId: string
   path: string
   title: string
-  sessionIds: string[]              // accounted Sessions minus the archived ones
-  archivedSessionCount?: number     // how many of the account the host archived
+  sessionIds: string[]              // 计入的会话减去已归档的
+  archivedSessionCount?: number     // 主机归档了多少个
   createdAt: string
   updatedAt: string
 }
 ```
 
-This is the remote registry projection. Session membership is whatever the remote
-`ctx.workspaceRegistry` reports; the local client never synthesizes membership from cwd — not by
-comparing a Session's `cwd` against a workspace root, and not by inventing a bucket for a Session the
-host leaves outside every workspace.
+这是远端 registry 的投影。会话成员资格就是远端 `ctx.workspaceRegistry` 报出来的东西；本地客户端从不按 cwd 合成成员资格——既不拿会话的 `cwd` 与工作区根比较，也不为"主机留在所有工作区之外的会话"编一个桶。
 
-Archiving never touches the durable account, so `sessionIds` keeps its slot: the projection reports
-the unarchived account and `archivedSessionCount` the difference. The field is optional because an
-agent that predates it cannot report it, and the client renders "not reported" rather than zero.
+归档从不碰持久化账目，所以 `sessionIds` 保留它的位置：投影报未归档的账目，`archivedSessionCount` 报差额。该字段可选，因为早于它的 agent 报不出来，而客户端渲染"未报告"而不是零。
 
-## Sessions
+## 10. 会话
 
 ```ts
 interface RemoteSessionSummary {
@@ -402,38 +293,31 @@ interface RemoteSessionSummary {
   createdAt: string
   live: boolean
   eventCount: number | null
-  origin?: 'subagent'      // present only for subagent sessions
-  parentSession?: string   // parent session id for a subagent session
+  origin?: 'subagent'      // 仅 subagent 会话出现
+  parentSession?: string   // subagent 会话的父会话 id
 }
 ```
 
-The agent lists sessions from the workspace registry plus persisted sessions that are not in a
-workspace (reported with `workspaceId: null`). `live` means the session is in the remote process
-store. `eventCount` comes from the live store or the persistence snapshot's cheap metadata. Subagent
-sessions are reported with `origin: "subagent"` and their `parentSession`, so a client can keep them
-out of the ordinary workspace list.
+agent 从工作区 registry 加上不在任何工作区里的持久化会话（以 `workspaceId: null` 报告）列出会话。`live` 表示该会话在远端进程内存储里。`eventCount` 来自活的存储，或持久化快照的廉价元数据。subagent 会话以 `origin: "subagent"` 与它们的 `parentSession` 报告，这样客户端能把它们挡在普通工作区列表之外。
 
-A list also carries the host's archive set beside it, as `archivedSessionIds`:
+一次列表还在旁边携带主机的归档集合，即 `archivedSessionIds`：
 
 ```ts
 interface ListSessionsResult {
-  sessions: RemoteSessionSummary[]          // archived Sessions are not in here
-  archivedSessionIds?: string[]             // capability: session.archive-list
+  sessions: RemoteSessionSummary[]          // 已归档的会话不在这里
+  archivedSessionIds?: string[]             // 能力：session.archive-list
 }
 ```
 
-The ids travel because a client that already holds a mirror needs to tell "the host archived this"
-from "it is gone". The list itself still leaves them out — that is what keeps an archived Session off
-every grouping surface — and an agent that predates `session.archive-list` sends no set at all, which
-a client must read as "not reported" rather than "nothing is archived".
+这些 id 之所以要传，是因为一个已经持有镜像的客户端需要区分"主机归档了它"和"它不见了"。列表本身仍把它们排除在外——那正是让已归档会话不出现在任何分组面上的东西——而早于 `session.archive-list` 的 agent 完全不发这个集合，客户端必须读成"未报告"而不是"什么都没归档"。
 
-### Snapshot
+### 快照
 
 ```ts
 interface SessionSnapshot {
   hostId: string
   sessionId: string
-  cursor: number          // next expected sequence number
+  cursor: number          // 下一个期望的序号
   live: boolean
   workspaceId: string | null
   cwd: string | null
@@ -442,37 +326,32 @@ interface SessionSnapshot {
 }
 ```
 
-- `limit` defaults to the agent's `defaultSnapshotEvents` (500) and is never above its
-  `maxSnapshotEvents` (2 000). Both are configuration keys, each bounded at 10 000, so the numbers here
-  are defaults rather than protocol constants.
-- The snapshot contains the **newest** page; older events are omitted and `truncated` is true.
-- Message events retain `surfaceOp` and `sourceEventSeqs` when the Host event carries them. A native
-  mirror uses this metadata to replay the remote log into a local `Session` without losing surface
-  placement.
-- A cold session is read through `sessionPersistence`; a live session through its in-memory
-  snapshot.
-- `cursor` is the next sequence number, not the last event's sequence.
+- `limit` 默认为 agent 的 `defaultSnapshotEvents`（500），且永不超过它的 `maxSnapshotEvents`（2 000）。两者都是配置键，各自以 10 000 为界，所以这里的数字是默认值而不是协议常量。
+- 快照装的是**最新**一页；更早的事件被省略且 `truncated` 为 true。
+- 消息事件在 Host 事件携带时保留 `surfaceOp` 与 `sourceEventSeqs`。原生镜像用这份元数据把远端日志重放进本地 `Session` 而不丢失界面位置。
+- 冷会话经 `sessionPersistence` 读；活会话经它的内存快照读。
+- `cursor` 是下一个序号，不是最后一个事件的序号。
 
-Every event in a snapshot or a stream has this shape:
+快照或流里的每个事件都是这个形状：
 
 ```ts
 interface RemoteSessionEvent {
   seq: number
   type: string
-  time: number            // epoch milliseconds
+  time: number            // epoch 毫秒
   data: JsonValue
-  // Optional surface placement, copied from the Host event for native transcript replay.
+  // 可选的界面位置，从 Host 事件复制而来，用于原转写重放。
   surfaceOp?: 'append' | { op: 'replace'; startSeq: number; endSeq: number }
-  // Earlier surface events cited by this message.
+  // 这条消息引用的更早的界面事件。
   sourceEventSeqs?: number[]
 }
 ```
 
-`surfaceOp` and `sourceEventSeqs` are omitted when the Host event does not carry them.
+Host 事件不携带 `surfaceOp` 与 `sourceEventSeqs` 时它们被省略。
 
-### Event stream
+### 事件流
 
-`GET /sessions/:id/events?cursor=N` returns SSE. Frames are JSON payloads with an `event:` name:
+`GET /sessions/:id/events?cursor=N` 返回 SSE。帧是带 `event:` 名的 JSON 负载：
 
 ```text
 event: ready
@@ -488,527 +367,242 @@ event: end
 data: {"type":"end","cursor":4,"reason":"session-closed"}
 ```
 
-Rules:
+规则：
 
-- The first frame is always `ready`.
-- The agent replays the missing suffix from `cursor`, then streams live events.
-- Duplicate events are filtered; a forward gap ends the stream with `reason: "error"` and the client
-  must request a new snapshot.
-- Heartbeats keep intermediaries from idling out.
-- The stream is a projection; attaching or replaying it never executes a tool call. Writes only happen through the explicit POST routes above.
-- `cursor > session.seq` is rejected with `request/invalid`; a stale but valid cursor replays.
+- 第一帧永远是 `ready`。
+- agent 从 `cursor` 起重放缺失的后缀，然后流转实时事件。
+- 重复事件被过滤；一个向前的空洞以 `reason: "error"` 结束流，客户端必须重新取快照。
+- 心跳让中间层不会因空闲而超时断开。
+- 流是投影；附着或重放它从不执行工具调用。写只经上面那些显式 POST 路由发生。
+- `cursor > session.seq` 以 `request/invalid` 拒绝；一个陈旧但合法的游标会重放。
 
-#### Keepalives and caching, per stream
+#### 每条流的保活与缓存策略
 
-Three policies exist, and which one a stream gets is a property of who owns its reconnection:
+存在三种策略，一条流拿到哪一种取决于谁拥有它的重连：
 
-| Streams | `retry:` | Keepalive | Cache |
+| 流 | `retry:` | 保活 | 缓存 |
 |---|---|---|---|
-| `/sessions/:id/events`, `/sessions/:id/assistant-events` | `retry: 5000` | none — the log itself is the heartbeat | `no-store` |
-| `/approvals/events`, `/questions/events` | no | `event: heartbeat` with `data: {}` every `heartbeatMs` | `no-cache` |
-| `/files/watch`, `/sessions/:id/jobs`, `/sessions/:id/jobs/:jobId`, `/terminals/:id/attach` | no | `: heartbeat` comment every `heartbeatMs` | `no-store` |
+| `/sessions/:id/events`、`/sessions/:id/assistant-events` | `retry: 5000` | 无——日志本身就是心跳 | `no-store` |
+| `/approvals/events`、`/questions/events` | 无 | 每 `heartbeatMs` 一帧 `event: heartbeat`，`data: {}` | `no-cache` |
+| `/files/watch`、`/sessions/:id/jobs`、`/sessions/:id/jobs/:jobId`、`/terminals/:id/attach` | 无 | 每 `heartbeatMs` 一条 `: heartbeat` 注释 | `no-store` |
 
-`heartbeatMs` defaults to 15 000 and is configurable (1 000–300 000). A `retry:` hint is only sent where
-the client owns reconnection and reconnects on its own; the approval and question streams do not, because
-a reconnecting bridge has to replay and reconcile, not just resume a cursor. Every response on every
-route — not only the streams — carries `cache-control: no-store` and `x-content-type-options: nosniff`.
+`heartbeatMs` 默认 15 000，可配（1 000–300 000）。`retry:` 只在"客户端拥有重连、并且自己就会重连"的地方发送；审批流与提问流不发，因为重连上来的桥必须重放并核对，而不是接着一个游标往下读。**每条路由**的每个响应——不只是流——都带 `cache-control: no-store` 与 `x-content-type-options: nosniff`。
 
 ### Cursor rules
 
-A cursor is the next expected `seq`. `EventCursor` (in `@dsh-waypoint/protocol`) provides:
+游标是下一个期望的 `seq`。`EventCursor`（在 `@dsh-waypoint/protocol` 里）给出：
 
-- `applied` when `seq === cursor`;
-- `duplicate` when `seq < cursor` (ignore);
-- `gap` when `seq > cursor` (snapshot repair required).
+- `applied`：`seq === cursor`；
+- `duplicate`：`seq < cursor`（忽略）；
+- `gap`：`seq > cursor`（需要快照修复）。
 
-The local mirror applies the same cursor rules when it replays remote events.
+本地镜像重放远端事件时用同一套游标规则。
 
-## Git bridge
+## 11. Git 桥
 
-`/git` runs one Git invocation in the remote host's execution world, so the local Host's Forge panel
-can describe a mirrored workspace's checkout instead of the empty local anchor. Its response shape
-mirrors the Host's own subprocess result closely enough to be a drop-in replacement: collected
-stdout/stderr, an exit code, and a `truncated` flag the caller maps onto its `lossy` read.
+`/git` 在远端主机的执行世界里跑一次 Git，好让本地 Host 的 Forge 面板能描述镜像工作区的检出，而不是描述那个空的本地锚点。它的响应形状贴近 Host 自己的 subprocess 结果，足以做一个直接替换：收集到的 stdout/stderr、退出码，以及一个由调用方映射到它自己的 `lossy` 读的 `truncated` 标志。
 
-**It is not a general remote exec, and it is not a privilege boundary.** The agent already exposes a
-full PTY on this host, so a caller that wanted to run arbitrary commands does not need this route.
-What the allowlist buys is protection against *misuse* — not containment. It covers the read-only
-plumbing the Forge panel needs plus the writes the worktree service and change recorder need, so a
-mistake fails before spawn instead of having a surprising side effect. See the bullets below for why
-it cannot be a privilege boundary.
+**它不是通用远端执行，也不是权限边界。** agent 在这台主机上已经暴露了完整 PTY，所以想跑任意命令的调用方根本不需要这条路由。白名单买到的是对**误用**的保护——不是容器化。它覆盖 Forge 面板需要的只读 plumbing，加上 worktree 服务与变更记录器需要的写操作，于是一个失误会在 spawn 之前失败，而不是产生一个令人意外的副作用。为什么它不能当权限边界，见下面各条。
 
-- The argv is parsed as Git parses it: leading global options, then a subcommand. `-c`,
-  `--config-env`, `--work-tree`, `--git-dir` and `--no-optional-locks` may precede it and are
-  then forwarded, because they carry real semantics — `core.quotePath=false` keeps a diff's paths
-  as UTF-8 instead of C-quoted escapes, and `--work-tree` names the checkout a worktree `reset`
-  applies to. `args[0]` must be in the subcommand allowlist, which covers the read-only plumbing
-  (`status`, `diff`, `log`, `show`, `rev-parse`, `show-ref`, `for-each-ref`, `ls-files`,
-  `merge-base`, `cat-file`, `config`, `hash-object`, `check-ref-format`, …) plus the writes a panel
-  offers: the worktree service's and change recorder's (`worktree`, `reset`, `add`) and a status
-  panel's commit/merge/branch controls (`commit`, `merge`, `checkout`, `restore`, `clean`, `init`).
-  `status` and `diff` can refresh the index, so the agent pins `GIT_OPTIONAL_LOCKS=0` to keep that
-  refresh non-persistent. The write half is not "safe", and saying otherwise would be dishonest:
-  `reset --hard` and `clean -fdx` reach the real checkout through this route, exactly as they would
-  from the terminal beside it. What stays out is a class no panel offers — publishing or rewriting
-  shared history (`push`, `rebase`, `filter-branch`) and anything that fetches.
-- The allowlist is **not a security control** and is documented as such. The agent already offers a
-  full PTY on the same host, and a repository's own `.git/config` can run a program through an
-  ordinary `git diff` (a `.gitattributes` rule plus `filter.<name>.clean`), so narrowing argv buys no
-  containment. It exists to turn a mistake into a clear error instead of a surprising side effect,
-  which is why everything the Host's services actually send is accepted.
-- `-c` and `GIT_*` are therefore forwarded rather than narrowed. `--ext-diff`, `--textconv` and
-  `--output` are refused anywhere in the argv: the first two hand the comparison to a program the
-  repository configures and the third writes the result to a file. `--no-index` is accepted — the
-  Awesome HUD panel counts an untracked file's lines with
-  `git diff --no-index --numstat /dev/null <path>` and adds it to its `check-ignore` self-check, and
-  refusing it rejected that panel's whole snapshot ("git status could not be read") for any mirrored
-  workspace holding one untracked file. A refusal is not graceful: the call rejects instead of
-  answering an exit code, so an argument nobody accepted costs the calling panel its entire refresh.
-  Treat this paragraph as a claim to re-check whenever a panel reports a git failure on a mirrored
-  workspace — the error names the argument, and the caller is whichever panel is installed.
-- One invocation is bounded twice: `timeoutMs` is clamped to 30 000 ms (default 10 000), and collected
-  output to 8 MiB with the result's `truncated` flag set. A timeout kills the child and sets the
-  result's optional `timedOut: true`, which is the only way a caller can tell a deadline kill from a
-  cancelled request — both arrive as `exitCode: null`. The field is additive: an agent that predates
-  it omits it, and the local adapter then adds nothing to stderr and settles the handle exactly as
-  before.
-- `env` drops only entries that describe the *client's* machine (`PATH`, `HOME`, `TMPDIR`,
-  `USERPROFILE`, …), for a functional reason: a Windows path is meaningless to a Linux shell and
-  would stop Git finding its own helpers. Everything else survives, including the `GIT_CONFIG_KEY_n`
-  overlay the Forge panel uses to disable a repository's diff filters.
+- argv 按 Git 自己的方式解析：先是全局选项，然后是子命令。`-c`、`--config-env`、`--work-tree`、`--git-dir` 与 `--no-optional-locks` 可以出现在子命令之前并被转发，因为它们承载真实语义——`core.quotePath=false` 让 diff 里的路径保持 UTF-8 而不是 C 引号转义，`--work-tree` 指名 worktree `reset` 作用的那份检出。`args[0]` 必须在子命令白名单里，覆盖只读 plumbing（`status`、`diff`、`log`、`show`、`rev-parse`、`show-ref`、`for-each-ref`、`ls-files`、`merge-base`、`cat-file`、`config`、`hash-object`、`check-ref-format`，……）加上面板提供的写操作：worktree 服务与变更记录器的（`worktree`、`reset`、`add`），以及状态面板的提交/合并/分支按钮（`commit`、`merge`、`checkout`、`restore`、`clean`、`init`）。`status` 与 `diff` 会刷新 index，所以 agent 钉住 `GIT_OPTIONAL_LOCKS=0` 让那次刷新不落盘。写的那一半**不**"安全"，说它安全就是不诚实：`reset --hard` 与 `clean -fdx` 经这条路由能到真实检出，和在旁边的终端里敲一模一样。被挡在外的是一类没有面板提供的操作——发布或改写共享历史（`push`、`rebase`、`filter-branch`）以及任何 fetch。
+- 这个白名单**不是安全控制**，文档里也这么写。agent 在同一台主机上已经提供完整 PTY，而一个仓库自己的 `.git/config` 就能通过一次普通 `git diff` 运行程序（`.gitattributes` 规则加 `filter.<name>.clean`），所以收窄 argv 买不到任何容器化。它存在是为了把失误变成清晰的错误而不是意外的副作用，这也正是 Host 各服务实际发送的一切都被接受的原因。
+- 因此 `-c` 与 `GIT_*` 是被转发而不是被收窄。`--ext-diff`、`--textconv` 与 `--output` 在 argv 里任何位置都被拒：前两个把比较交给仓库配置的程序，第三个把结果写进文件。`--no-index` 被接受——Awesome HUD 面板用 `git diff --no-index --numstat /dev/null <path>` 数一个未跟踪文件的行数，并把它加进自己的 `check-ignore` 自检；拒绝它会让那个面板对任何含一个未跟踪文件的镜像工作区整份快照报"git status could not be read"。拒绝不是优雅的：调用是 reject 而不是回答一个退出码，所以一个没人接受的参数代价是调用面板的整个刷新。这段请当成一条"面板在镜像工作区上报 git 失败时就去复核"的断言——错误会点名那个参数，而调用方就是装着的那个面板。
+- 一次调用被限两次：`timeoutMs` 钳到 30 000 ms（默认 10 000），收集输出钳到 8 MiB 并把结果的 `truncated` 标志置位。超时会杀掉子进程并置上结果的可选 `timedOut: true`，那是调用方区分"死线 Kill"与"请求被取消"的唯一办法——两者都以 `exitCode: null` 到达。该字段是增量的：早于它的 agent 省略它，本地适配器于是什么都不往 stderr 加，并照旧结算句柄。
+- `env` 只丢描述**客户端**那台机器的条目（`PATH`、`HOME`、`TMPDIR`、`USERPROFILE`，……），理由是功能性的：Windows 路径对 Linux shell 没有意义，留着会让 Git 找不到自己的 helper。其余全部保留，包括 Forge 面板用来关掉仓库 diff 过滤器的 `GIT_CONFIG_KEY_n` overlay。
 
-`/workspace-changes/summary` and `/workspace-changes/diff` serve the native **changed-files** card.
-They are addressed by the **remote Session id and turn number**, not by a path: the summary lives in
-the remote process, and the local mirror fetches it just before it appends the announcing event so the
-card has data on first render. The summary is not persisted; `diff` round-trips on demand by file
-index within that summary.
+`/workspace-changes/summary` 与 `/workspace-changes/diff` 服务原生**变更文件**卡片。它们按**远端会话 id 加轮次**寻址，而不是按路径：摘要活在远端进程里，本地镜像在追加那个宣告事件之前先把它取回来，好让卡片首帧就有数据。摘要不持久化；`diff` 按该摘要里的文件序号按需往返。
 
-Both routes require the `git.exec` / `workspace.changes` capabilities. An agent that predates them
-reports `error.agentOutdated`, and Settings offers **Reinstall** rather than silently degrading.
+两条路由都需要 `git.exec` / `workspace.changes` 能力。早于它们的 agent 报 `error.agentOutdated`，设置页给出**重新安装**而不是静默降级。
 
-## Web URL
+## 12. Web URL
 
-`/web-url` returns a browser-authenticated path on the remote DSH origin. The local plugin rewrites
-the origin to its tunnel and opens the result. The path contains a short-lived launch token; it is
-never logged or stored by the local plugin.
+`/web-url` 返回远端 DSH origin 上的一个浏览器已认证路径。本地插件把 origin 改写成自己的隧道再打开结果。该路径含一个短时效启动令牌；本地插件从不记录也不存储它。
 
-## Write-surface guarantees
+## 13. 写面的保证
 
-- Every write route is authenticated by the same bearer token and loopback check as the reads.
-- `session.create` joins an existing workspace or an explicit remote directory; it never creates an
-  arbitrary local path outside the remote DSH workspace registry.
-- `session.prompt` submits text and an optional model selection. File reads and terminal input are
-  separate authenticated endpoints; the file surface is read-only, while the terminal surface reaches
-  a host shell. Approval questions travel on the dedicated approval stream; the local UI's decision is
-  posted back to this agent. A prompt can still cause the remote DSH agent to use its own tools under
-  the remote sandbox and approval policy.
-- The bearer token grants session-writing capability, read access to any file the remote account can
-  read, and a login shell on the remote host. Treat it as a secret and keep the agent on loopback.
-- `session.cancel` only cancels the active turn of an existing live session.
-- `session.archive` and `session.unarchive` are a pair, and the local plugin only forwards
-  `session.archive` to a host advertising both. An archived Session runs no model step until it is
-  restored, so archiving remotely without a way back would leave a mirror that looks usable and
-  rejects every prompt. `session.unarchive` only removes an id from the archive set — it grants no
-  new write surface, and it is idempotent for a Session that is not archived.
-- `session.rename` is advertised alone rather than paired, because the fallback for an agent without
-  it is the pre-fix behaviour: the local plugin keeps renaming the local projection only. That is not
-  the archive trap — a title that stays local strands nothing, it is merely forgotten when the mirror
-  is rebuilt — so the action is degraded rather than refused. The local plugin therefore checks this
-  one capability by itself before forwarding.
-- `session.working-directory` is advertised alone, and its fallback is a refusal rather than a local
-  write: the owning host resolves the path, validates it, and appends `working-directory/change`, and
-  a client that cannot forward must fail the change instead of committing one locally. The committed
-  change also injects a `working-directory` user notice into the remote conversation; the mirror drops
-  it as model context (the `source.kind !== 'user'` rule), so neither side shows a duplicate bubble.
-- `session.approval` is advertised only when this host composes an approval service with `setPolicy`.
-  The policy is a Session-log fact the agent loop reads on its next step, and the notice explaining the
-  change is injected into the remote conversation — where the mirror replays it. A mirror that recorded
-  the policy locally instead would show one this host never adopted, and the façade swallows the notice.
-- `session.fork` is advertised only when this host's own controller has a `fork` method, and the
-  route's `atSeq` is in **this host's** event numbering. The child is created here — cut from this
-  log, composed from the source Session's preset, attached to the source Session's workspace — and
-  the reply is its remote id. A caller holding a mirrored projection must translate its own boundary
-  before sending; a caller that forked its replay instead would produce a child nothing on this
-  machine can run. The two refusals are **not** interchangeable, because the browser branches on
-  `SessionForkError.rpcError.code`: `session/migration-required` raises the "open the source Session,
-  then fork" notice with that Session as an action, while `session/fork-unavailable` only reports the
-  missing completed turn. A mirror re-raises both with the structural `isDSHRemoteError` marker,
-  since the Host Gateway keeps a code only for that shape.
-- `subagent.start` is advertised only when this host's `subagents` service exists *and* exposes
-  `startActivation`. A subagent belongs to the process that owns its parent conversation — DSH binds it
-  to the live parent Agent, seeds a `fork` child from that log, and runs the child's tools in that
-  execution world — so the child is created here and this side mirrors it under the mirrored parent.
-  The live parent Agent and the caller's signal stay local: the parent travels as a Session id, and
-  this host resolves it through the same `resolveLiveAgent` every session-scoped write uses, which is
-  also what wakes a cold parent. The prompt is text-only, because attachments are admitted through
-  the prompt route's upload staging and this route has none. A backend this profile never composed is
-  `subagent/unknown-provider` rather than a generic failure: no retry can fix it, and the useful answer
-  is "that host mounts a different set".
-- `subagent.control` is advertised with `subagent.start`, and it says this host **keeps the activation
-  a start created**. That handle is the only place two verbs exist: `result` is DSH's computed contract
-  value (last non-empty assistant content, a staged `structured` payload, a stop reason decided at
-  teardown) and `dispose` closes *that activation*. Neither is recoverable from a Session id, and a
-  Session cancel is not a substitute — DSH refuses one for a child that already finished. So the
-  result is observed (`running` / `settled` / `failed`) rather than re-derived from the mirrored log,
-  and a host that no longer holds the receipt answers `subagent/unknown-child`: the result is
-  unobtainable, which the caller must see as a failure rather than as an invented value. The receipts
-  are in-process and bounded (256, oldest dropped), so a host restart loses them — documented, not
-  papered over.
+- 每个写路由都由与读相同的 bearer token 加 loopback 检查认证。
+- `session.create` 加入一个既有工作区或一个显式的远端目录；它绝不创建远端 DSH 工作区 registry 之外的任意本地路径。
+- `session.prompt` 提交文本与可选的模型选择。文件读与终端输入是独立认证的端点；文件面是只读的，而终端面能到达主机 shell。审批走专用的审批流，本地界面的决定被 POST 回这个 agent。一次提示仍可能让远端 DSH agent 在远端 sandbox 与审批策略下用它自己的工具。
+- bearer token 授予会话写能力、对远端账户能读的任意文件的读访问，以及在远端主机上的一个登录 shell。把它当秘密对待，把 agent 留在 loopback 上。
+- `session.cancel` 只取消一个既存活会话的当前轮。
+- `session.archive` 与 `session.unarchive` 是一对，本地插件只向同时广告两者的主机转发 `session.archive`。已归档会话在恢复之前不跑任何模型步骤，所以没有回头路的远端归档会留下一个看起来可用、却拒绝每次提示的镜像。`session.unarchive` 只把 id 从归档集合里移除——它不授予任何新写面，且对未归档的会话是幂等的。
+- `session.rename` 单独广告而不是成对，因为缺它的 agent 的回退正是修复前的行为：本地插件只重命名本地投影。那不是归档陷阱——一个只留在本地的标题不搁浅任何东西，只是在镜像被重建时被忘掉——所以这个动作是降级而不是拒绝。本地插件因此自己单独检查这一项能力再转发。
+- `session.working-directory` 单独广告，它的回退是拒绝而不是本地写：拥有该会话的主机解析路径、校验它、再追加 `working-directory/change`，而一个无法转发它的客户端必须让这次变更失败，而不是在本地提交一次。被提交的变更还会往远端对话里注入一条 `working-directory` 用户提示；镜像按模型上下文把它丢掉（`source.kind !== 'user'` 规则），于是两侧都不显示重复气泡。
+- `session.approval` 只在主机组合出一个带 `setPolicy` 的审批服务时才广告。策略是 agent loop 在下一步读的一条会话日志事实，解释这次变更的提示被注入远端对话——镜像会把它重放出来。一个把策略记在本地镜像里的做法会显示一个这台主机从未采纳的策略，而门面又会吞掉那条提示。
+- `session.fork` 只在主机自己的 controller 有 `fork` 方法时广告，而路由的 `atSeq` 用的是**这台主机**的事件编号。子会话在这里创建——从这份日志切出、用源会话的 preset 组合、挂到源会话的工作区——回复是它的远端 id。持有一份镜像投影的调用方必须先翻译自己的边界再发送；一个对重放做 fork 的调用方会造出一个本机没人能跑的子会话。两种拒绝**不可**互换，因为浏览器按 `SessionForkError.rpcError.code` 分支：`session/migration-required` 会带着把该会话作为动作的"打开源会话，然后 fork"提示，而 `session/fork-unavailable` 只报告缺失的已完成轮。镜像把两者都用结构性的 `isDSHRemoteError` 标记重新抛出，因为 Host Gateway 只为那种形状保留 code。
+- `subagent.start` 只在主机有 `subagents` 服务 **且** 暴露 `startActivation` 时广告。子 agent 属于拥有其父对话的进程——DSH 把它绑到活的父 Agent，用那份日志 seed 一个 `fork` 子会话，并在那个执行世界里跑子会话的工具——所以子会话在这里创建，这一侧在镜像的父会话之下镜像它。活的父 Agent 与调用方的 signal 留在本地：父会话以会话 id 旅行，这台主机通过每个会话作用域写都用的同一个 `resolveLiveAgent` 解析它，那也是唤醒冷父会话的东西。提示只带文本，因为附件经 prompt 路由的上传暂存准入，而这条路由没有。一个这个 profile 从未组合的 backend 是 `subagent/unknown-provider` 而不是笼统失败：没有重试能修它，有用的答案是"那台主机装的是另一套"。
+- `subagent.control` 与 `subagent.start` 一起广告，它说的是这台主机**保留 start 创建的那个激活**。那个句柄是两个动词唯一存在的地方：`result` 是 DSH 计算出的契约值（最后一段非空 assistant 内容、一个暂存的 `structured` 负载、一个在 teardown 时决定的停止原因），`dispose` 关闭**那个激活**。两者都无法从 Session id 恢复，而会话取消不是替代品——DSH 拒绝为已经结束的子会话取消。所以结果是**被观察**的（`running` / `settled` / `failed`）而不是从镜像日志重新推导，而一个不再持有 receipt 的主机答 `subagent/unknown-child`：结果不可获得，调用方必须把它看作失败而不是一个编出来的值。receipt 在进程内且有界（256 个，最旧先丢），所以主机重启会丢失它们——这是写进文档的事实，不是糊过去的地方。
 
-## Mirrored Session state: goals, Team mode, jobs, and the working directory
+## 14. 镜像会话状态：goal、Team 模式、job 与工作目录
 
-Four session-scoped facts belong to the process that runs the conversation, and a mirrored Session
-holds only a replay of them: the current goal, the Team-mode selection, the background-job roster,
-and the effective working directory. Each already exists on this host as a Remote namespace or
-service addressed by a Session (`goals`, `agentTeams`, `job`, `workingDirectory`), and a mirrored
-Session's Agent is the local façade — so without these routes the local service answers, writes into
-the local projection, and the machine doing the work never hears about it.
+四项会话作用域的事实属于跑那段对话的进程，而镜像会话只持有一份重放：当前 goal、Team 模式选择、后台 job 名单，以及生效的工作目录。每一项在这台主机上都已作为按会话寻址的 Remote 命名空间或服务存在（`goals`、`agentTeams`、`job`、`workingDirectory`），而镜像会话的 Agent 是本地门面——所以没有这些路由，本地服务就会作答、写进本地投影，而真正在干活的那台机器什么都不知道。
 
-| Route | Capability | Writer on the remote |
+| 路由 | 能力 | 远端写者 |
 |---|---|---|
-| `POST /sessions/:id/goals` | `session.goals` | `ctx.goals.<op>`, which appends `goal/change` |
-| `POST /sessions/:id/team` | `session.team` | `ctx.agentTeams.setEnabled`, which appends `team/mode` |
-| `GET /sessions/:id/jobs`, `GET /sessions/:id/jobs/:jobId` | `session.jobs` | `ctx.jobController.list`/`follow`, streamed from the remote registry |
-| `POST /sessions/:id/working-directory` | `session.working-directory` | `ctx.workingDirectory.set`, which appends `working-directory/change` |
+| `POST /sessions/:id/goals` | `session.goals` | `ctx.goals.<op>`，它会追加 `goal/change` |
+| `POST /sessions/:id/team` | `session.team` | `ctx.agentTeams.setEnabled`，它会追加 `team/mode` |
+| `GET /sessions/:id/jobs`、`GET /sessions/:id/jobs/:jobId` | `session.jobs` | `ctx.jobController.list`/`follow`，从远端 registry 流出 |
+| `POST /sessions/:id/working-directory` | `session.working-directory` | `ctx.workingDirectory.set`，它会追加 `working-directory/change` |
 
-- **The point is the writer, not the value.** Every one of these routes ends in an append into the
-  remote Session log; the mirror replays that append like any other event, so the local projection,
-  the goal banner, and the job panel stay correct with no second writer to reconcile.
-- **A directory change is decided by its owner.** The host resolves the requested path against the
-  Session's own directory (a relative path is resolved there, not here), validates that it names an
-  existing directory, and only then commits. A path the host does not have answers
-  `working-directory/not-found`; nothing is written on either side.
-- **The Agent is resolved, not received.** Each handler takes a Session id and resolves the live Agent
-  through `sessionController.resolveAgent` (falling back to `ctx.agents.get` on a release without it),
-  because the goal and Team services check *instance identity*, which a value rebuilt from the wire
-  could never satisfy.
-- **A job stream that cannot open fails loudly.** The first frame is pulled before the SSE headers are
-  written, so "no job controller on this host" or "no such job" is a JSON failure; an SSE response that
-  opened and closed without a frame would read as "the job finished".
-- **A job id is foreign.** `jobId` names a job in the remote registry and is carried by the forwarded
-  roster itself. Killing one is *not* forwarded: task control needs a route that owns the id mapping,
-  and a wrong id can stop an unrelated process.
-- **An unclassified namespace is announced.** The local plugin reads its own `typert` registry and logs
-  the namespaces its classification table does not cover, so a DSH release that grows the Remote
-  surface is visible at startup instead of silently defaulting to local. The classification itself
-  lives in `packages/local-plugin/src/remote/namespace-policy.ts`.
+- **重点在写者，不在值。** 这些路由每一条都终结于一次向远端会话日志的追加；镜像像重放任何其他事件一样重放那次追加，于是本地投影、goal 横幅与 job 面板保持正确，且没有第二个写者要对账。
+- **目录变更由它的拥有者决定。** 主机把请求的路径相对会话自己的目录解析（相对路径在那里解析，不在这里），校验它指名一个已存在的目录，然后才提交。主机没有的路径答 `working-directory/not-found`；两侧都不写。
+- **Agent 是被解析的，不是被接收的。** 每个 handler 拿一个会话 id，并通过 `sessionController.resolveAgent`（在没有它的版本上回退到 `ctx.agents.get`）解析活的 Agent，因为 goal 与 Team 服务检查的是**实例身份**，一个从线上重建的值永远满足不了。
+- **打不开的 job 流要大声失败。** 第一帧在 SSE 头写出之前就被拉取，所以"这台主机没有 job controller"或"没有这个 job"是 JSON 失败；一条打开了又没发帧就关掉的 SSE 会读成"job 已结束"。
+- **job id 是外来的。** `jobId` 指名远端 registry 里的一个 job，由被转发的名单本身携带。kill 一个**不**转发：任务控制需要一条拥有 id 映射的路由，而一个错的 id 可能停掉无关的进程。
+- **未分类的命名空间会被宣告。** 本地插件读自己的 `typert` registry，把自己分类表没覆盖的命名空间记进日志，于是一次长出新的 Remote 表面的 DSH 升级在启动时可见，而不是静默默认成本地。分类本身在 `packages/local-plugin/src/remote/namespace-policy.ts`。
 
-## Workspace registrations are written by their owner
+## 15. 工作区注册由拥有者写
 
-A workspace registration is the host registry's own record: its `title` and its membership are what
-that host's sidebar lists. Two mutations therefore travel instead of being written locally, each
-gated by its own capability so a client can see the limitation before offering the action:
+一个工作区注册是主机 registry 自己的记录：它的 `title` 与成员资格就是那台主机侧栏列出的东西。因此两种变更走线而不是本地写，各自由自己的能力把关，好让客户端在提供该动作之前就看见限制：
 
-| Route | Capability | Writer on the remote |
+| 路由 | 能力 | 远端写者 |
 |---|---|---|
-| `POST /workspaces/:id/rename` | `workspace.rename` | `Workspace.setTitle`, the registry's durable title field |
-| `POST /workspaces/:id/delete` | `workspace.delete` | `workspaceRegistry.delete`, which removes the registration only |
+| `POST /workspaces/:id/rename` | `workspace.rename` | `Workspace.setTitle`，registry 的持久化标题字段 |
+| `POST /workspaces/:id/delete` | `workspace.delete` | `workspaceRegistry.delete`，只移除注册 |
 
-- **A local-only write would be reverted.** The local mirror row is named `<host label> · <remote
-  title>`, so a title written only here disagrees with the host until the next catalog read — and if
-  the client tracks the remote title, that read rewrites the row back. Both answers are worse than
-  refusing.
-- **Delete means unregister, not erase.** The registry keeps the directory and every session log; the
-  host's own sessions reappear under Ungrouped. A client that mirrors only attributed Sessions must
-  therefore retire its mirror rather than expect those Sessions to reappear in a bucket.
-- **An unknown id is not a failure.** `{ "deleted": false }` answers "the registry no longer holds this
-  id", which is the state the caller asked for — another client may have removed it first.
+- **只在本地的写会被回滚。** 本地镜像行命名成 `<主机标签> · <远端标题>`，所以只写在这里的标题在下次读目录之前都与主机不一致——而如果客户端跟踪远端标题，那次读会把这一行改回去。两个答案都比拒绝更糟。
+- **删除意味着注销，不是抹除。** registry 保留目录与每一份会话日志；主机自己的那些会话会在 Ungrouped 下重新出现。所以一个只镜像被归属会话的客户端必须退掉它的镜像，而不是指望那些会话出现在某个桶里。
+- **未知 id 不是失败。** `{ "deleted": false }` 回答"registry 不再持有这个 id"，那正是调用方要的状态——另一个客户端可能先删了它。
 
-## Security notes
+## 16. 安全说明
 
-- The route is not protected by DSH's `/api` browser fence; it has its own bearer token.
-- `loopbackOnly` should remain true. A reverse proxy that terminates authentication can justify
-  disabling it; a direct public port cannot.
-- State files are written atomically with `0600`.
-- The protocol never carries model credentials.
-- The agent's write surface is session/workspace creation, workspace registration rename and removal,
-  prompts, cancel, archive, unarchive, rename,
-  goal and Team-mode mutations, model and sandbox selection, approval answers, attachment admission for
-  a forwarded prompt, and terminal
-  input/rename/close. The native UI's file tree, previews,
-  file watching, workspace search, and terminals are served by this same HTTP protocol over the
-  existing SSH tunnel (`/files/*`, `/files/watch`, `/files/search`, `/terminals/*`); the local plugin
-  never opens a per-operation SSH connection. `file.search` joins the capability set for the same
-  reason as the others: an agent that predates it must be reinstalled rather than silently answering
-  the panel's search from the wrong axis.
-- Adding another mutation verb requires a declaration in the capability set and a re-review of this
-  boundary. `session.unarchive` was added that way: it is advertised as its own capability rather than
-  folded into `session.archive`, so a client can require the pair before archiving remotely at all,
-  and `PROTOCOL_VERSION` stays at `1` — a capability a client checks is what protects an older agent,
-  while a version bump would instead refuse every call to an agent one release behind.
+- 这条路由不受 DSH 的 `/api` 浏览器围栏保护；它有自己的 bearer token。
+- `loopbackOnly` 应保持 true。一个终止认证的反向代理可以成为关掉它的理由；一个直接暴露的公网端口不行。
+- 状态文件以 `0600` 原子写入。
+- 协议从不携带模型凭据。
+- agent 的写面是会话/工作区创建、工作区注册的重命名与移除、提示、取消、归档、取消归档、重命名、goal 与 Team 模式变更、模型与 sandbox 选择、审批答复、转发提示的附件准入，以及终端输入/重命名/关闭。原生界面的文件树、预览、文件监视、工作区搜索与终端由同一套 HTTP 协议经既有 SSH 隧道服务（`/files/*`、`/files/watch`、`/files/search`、`/terminals/*`）；本地插件从不新开单次操作的 SSH 连接。`file.search` 加入能力集也是同理：早于它的 agent 必须被重装，而不是悄悄从错的轴回答面板的搜索。
+- 增加一个变更动词需要在能力集里声明，并重新审视这条边界。`session.unarchive` 就是这么加的：它作为自己的能力广告，而不是折进 `session.archive`，这样客户端可以在远端归档之前先要求这一对，而 `PROTOCOL_VERSION` 停在 `1`——客户端检查的一项能力才是保护老 agent 的东西，而版本号上升反而会拒绝发往落后一个版本的 agent 的每一次调用。
 
-### Attachment transfer: two capabilities, one reason each
+### 附件传输：两项能力，各有各的理由
 
-Attachments cross this protocol in both directions, and each direction is gated by its own
-capability rather than being folded into `session.prompt` or `session.snapshot`:
+附件在两个方向上穿过这个协议，每个方向由自己的能力把关，而不是折进 `session.prompt` 或 `session.snapshot`：
 
-| Capability | Direction | Why it is separate |
+| 能力 | 方向 | 为什么单独 |
 |---|---|---|
-| `session.file-attachment` | local → remote | A `file` prompt part carries base64 bytes, which the remote must admit into its own store. An agent that predates this silently drops the part, so a client must be able to see the capability *before* sending and refuse loudly instead. |
-| `attachment.read` | remote → local | Serves `POST /attachments/read` so a mirrored Session can materialize the bytes its replayed references name. |
+| `session.file-attachment` | 本地 → 远端 | `file` 提示部件携带 base64 字节，远端必须把它准入进自己的存储。早于这一项的 agent 会静默丢掉该部件，所以客户端必须能在发送**之前**看到能力并大声拒绝 |
+| `attachment.read` | 远端 → 本地 | 服务 `POST /attachments/read`，好让镜像会话把它重放的引用所指的字节物化出来 |
 
-**A staged-upload receipt cannot cross this protocol.** `fileUploads` stages a receipt against the
-exact `Session` object that received the upload, so a receipt minted by the local Host is meaningless
-to the remote one: `sessionController.prompt` resolves receipts through its own staging table and
-answers `FILE_NOT_STAGED`. The `file` prompt part therefore carries **bytes**, and the remote mints a
-receipt of its own before the prompt enters its Agent.
+**一次暂存上传的 receipt 无法穿过这个协议。** `fileUploads` 把 receipt 暂存在收到那次上传的那个精确 `Session` 对象上，所以本地 Host 铸造的 receipt 对远端那个毫无意义：`sessionController.prompt` 经由它自己的暂存表解析 receipt，并答 `FILE_NOT_STAGED`。因此 `file` 提示部件携带的是**字节**，远端在提示进入它的 Agent 之前铸造一个自己的 receipt。
 
-**Sizes.** A prompt body is capped at 12 MiB (`AGENT_PROMPT_BODY_BYTES`) and base64 costs 4/3 of the
-payload, so the local plugin forwards a file only up to 9 MiB — its own limit is derived from that
-constant (`MAX_FORWARDED_FILE_BYTES * 4 / 3 <= AGENT_PROMPT_BODY_BYTES` in
-`packages/local-plugin/src/limits.ts`) rather than restated, so raising the agent's cap moves both ends
-together. The local check is what makes the failure name the user's file, not the wire size. A larger
-file needs a streaming upload route, which this protocol does not have — a prompt carries content, not
-a transfer.
+**大小。** 提示体上限 12 MiB（`AGENT_PROMPT_BODY_BYTES`），base64 占负载的 4/3，所以本地插件只转发到 9 MiB 的文件——它自己的上限是从那个常量推导出来的（`packages/local-plugin/src/limits.ts` 里的 `MAX_FORWARDED_FILE_BYTES * 4 / 3 <= AGENT_PROMPT_BODY_BYTES`），而不是重写一遍，于是抬高 agent 的上限会让两端一起动。本地那道检查才是让失败点名用户文件而不是线上大小的东西。更大的文件需要一条流式上传路由，而本协议没有——提示携带的是内容，不是一次传输。
 
-`POST /attachments/read` takes `{ "kind": "image" | "file", "ref": { … } }` and returns
-`{ "data": "<base64>", "bytes", "mediaType"?, "name"? }`. The `kind` decides which store answers,
-because the two differ in a way the caller must respect:
+`POST /attachments/read` 接受 `{ "kind": "image" | "file", "ref": { … } }` 并返回 `{ "data": "<base64>", "bytes", "mediaType"?, "name"? }`。`kind` 决定哪个存储作答，因为两者以调用方必须尊重的方式不同：
 
-- A **file** is stored verbatim, and its `attachmentId` is the sha256 of exactly those bytes, so
-  re-publishing them locally reproduces the same id.
-- An **image**'s `attachmentId` is the sha256 of its *normalized* object. These are the bytes that
-  must be published verbatim locally; routing them through a save path that re-encodes would change
-  the digest and the replayed reference would stop resolving.
+- **file** 逐字节存储，它的 `attachmentId` 正是那些字节的 sha256，所以在本地重新发布它们会得到同一个 id。
+- **image** 的 `attachmentId` 是它**归一化**之后对象的 sha256。必须在本地逐字节发布的就是这些字节；让它们走一条会重新编码的保存路径会改变摘要，重放的引用便不再解析。
 
-A reference whose object is gone answers `attachment/not-found` (HTTP 404) rather than `internal`:
-the store is content-addressed and may legitimately be pruned, so that is an ordinary outcome the
-client degrades from.
+引用所指的对象已不在时答 `attachment/not-found`（HTTP 404）而不是 `internal`：存储是内容寻址的，被裁掉是合法的，所以那是一个客户端可以降级的普通结果。
 
-### Session catalogs: why a menu needs the remote
+### 会话目录：为什么一个菜单需要远端
 
-A mirrored Session's `/` menu is answered by the *local* Host: the browser calls
-`ctx.remote.commands.list` and `ctx.remote.skills.list`, which resolve to Host services backed by
-scoped registry layers. A mirror façade Agent deliberately carries no preset binding, and the Web
-surface keeps the preset-owned rows (`command-goal`, `command-compact`, `plan-mode`,
-`skill-filesystem`) off the host plane, so those layers hold nothing to show. The registrations exist
-only inside the remote Agent's composition, which the local side cannot reproduce.
+镜像会话的 `/` 菜单由**本地** Host 回答：浏览器调 `ctx.remote.commands.list` 与 `ctx.remote.skills.list`，它们解析到由作用域 registry 层支撑的 Host 服务。镜像门面 Agent 刻意不带 preset 绑定，而 Web 表面把 preset 拥有的行（`command-goal`、`command-compact`、`plan-mode`、`skill-filesystem`）留在 host 平面之外，所以那些层里没有可显示的东西。注册只存在于远端 Agent 的组合里，本地这一侧无法复现。
 
-Two capabilities gate the answer, and they are separate because they fail differently:
+两项能力把关这个答案，它们分开是因为失败方式不同：
 
-| Capability | Routes | Why it is separate |
+| 能力 | 路由 | 为什么单独 |
 |---|---|---|
-| `session.catalog` | `POST /catalog/commands`, `POST /catalog/skills` | A menu that lists commands it cannot run is still readable, and an agent without this route must leave the local answer in place rather than show an empty menu. |
-| `session.command` | `POST /commands/execute` | A forwarded line the agent cannot run is a dead end after the user has committed to it, so execution is negotiated on its own. |
+| `session.catalog` | `POST /catalog/commands`、`POST /catalog/skills` | 列出一堆跑不了的命令的菜单仍然可读，而没有这条路由的 agent 必须保留本地答案，而不是给一个空菜单 |
+| `session.command` | `POST /commands/execute` | 一条 agent 跑不了的转发命令是用户已经承诺之后才发现的死胡同，所以执行单独协商 |
 
-**Addressing.** Both catalog routes accept exactly one shape:
+**寻址。** 两条目录路由都只接受一种形状：
 
-- `{ "sessionId": "…" }` — an existing remote Session; the remote reads its own working directory and
-  preset, so the command and skill catalogs cannot disagree about which project roots are in play.
-- `{ "agentPreset": "…", "cwd": "/abs/dir" }` — a draft, whose remote Session does not exist yet. The
-  remote resolves that preset's standing composition for the given directory **without creating
-  anything**, which is what lets a mirrored conversation show a populated menu before its first
-  message. `cwd` is required: a directory does not name a composition, and guessing the default one
-  would answer with a menu the eventual Session may not use.
+- `{ "sessionId": "…" }` —— 一个既有的远端会话；远端读它自己的工作目录与 preset，于是命令目录与技能目录不可能对"哪些项目根在起作用"给出不同答案。
+- `{ "agentPreset": "…", "cwd": "/abs/dir" }` —— 一份草稿，它的远端会话还不存在。远端为给定目录解析那个 preset 的既有组合，**不创建任何东西**，这正是让镜像对话在第一条消息之前就能显示一个填充好的菜单的原因。`cwd` 是必需的：一个目录不指名一种组合，而猜默认的那个会用一个最终会话可能并不使用的菜单作答。
 
-Naming both shapes, or a draft without `cwd`, is `request/invalid`.
+两种形状同时给、或草稿缺 `cwd`，都是 `request/invalid`。
 
-`POST /commands/execute` requires a real remote Session because the registry appends the
-`command/run`/`command/done` lifecycle to it. A draft therefore materializes its remote Session first —
-the same act as sending its first message, which is what invoking a command means. A Session that went
-**cold** — the ordinary state after a remote restart, or one nobody has prompted since — is resumed
-before the handler runs, exactly as a prompt would resume it. Refusing it used to be the difference
-between a mirrored `/permission <preset>` that worked and one that silently did nothing: the local
-composer submits that line, the chip reverts on any failure, and the remote Session kept its old preset
-while nothing anywhere said why. Catalog *reads* deliberately keep the old behaviour (they answer a cold
-Session from what its log recorded, above), because opening a menu must not wake anything; a write the
-user asked for must reach the machine that owns it.
+`POST /commands/execute` 需要真实的远端会话，因为 registry 会把 `command/run`/`command/done` 生命周期追加到它上面。所以草稿先物化它的远端会话——与发出第一条消息同一个动作，而调用一条命令正是这个意思。一个已经变**冷**的会话——远端重启后的常态，或一个自那以后没人提示过的会话——会在 handler 跑之前被 resume，与一次提示会 resume 它完全一样。拒绝它曾经是"镜像的 `/permission <preset>` 能用"与"它静默什么都不做"之间的差别：本地输入框提交那一行，chip 在任何失败上回滚，而远端会话保留旧 preset，且任何地方都没说为什么。目录的**读**刻意保留旧行为（它们从日志记录下来的东西冷答会话，见上），因为打开一个菜单不该唤醒任何东西；而用户要求的写必须到达拥有它的那台机器。
 
-**Results.** Execution answers either `{ "kind": "settled", commandId, result }` or
-`{ "kind": "unknown" }`. `unknown` is not an error: the line did not parse or named no registered
-command, which a client reports as an admission failure rather than as a command that ran.
+**结果。** 执行回答 `{ "kind": "settled", commandId, result }` 或 `{ "kind": "unknown" }`。`unknown` 不是错误：那一行没解析出来或没指名已注册命令，客户端把它报成准入失败，而不是一次跑过的命令。
 
-`settled.result.sourceEventSeq` is the remote seq of the authoritative domain event the command points
-at, and it stays **unmapped** on the return value. That is deliberate: no local reader consumes the
-return value's seq — the browser's command node reads the *replayed* `command/done`, whose payload a
-mirror rewrites into its own numbering (`commandDoneData` in
-`packages/local-plugin/src/mirror/events.ts`). Remapping the return value would have to guess, because
-at the moment of the answer the local mapping usually does not exist yet; dropping it would erase which
-remote event the command cited. An unmappable value in the replayed event is dropped instead of guessed,
-because the node's own `seq`/`time` still place it correctly.
+`settled.result.sourceEventSeq` 是命令指向的那个权威域事件的远端 seq，它在返回值上**保持未映射**。这是刻意的：没有任何本地读者消费返回值的 seq——浏览器的命令节点读的是**被重放**的 `command/done`，而镜像会把它的负载改写成自己的编号（`packages/local-plugin/src/mirror/events.ts` 里的 `commandDoneData`）。重映射返回值只能靠猜，因为在作答的那一刻本地映射通常还不存在；丢掉它则会抹去命令引用的是哪个远端事件。被重放事件里一个无法映射的值是被丢掉而不是被猜，因为节点自己的 `seq`/`time` 仍能把它放对位置。
 
-**Attachments.** `command.execute` takes the same attachment parts a prompt does, for the same reason:
-an image already arrives as base64, while a file crosses as bytes and is re-staged on the remote with
-a receipt that host minted. Command attachment traffic needs `session.file-attachment` in addition to
-`session.command`.
+**附件。** `command.execute` 接受与提示相同的附件部件，理由也相同：图片已经是 base64 到达，而文件以字节穿过，并在远端用那台主机铸造的 receipt 重新暂存。命令的附件流量在 `session.command` 之外还需要 `session.file-attachment`。
 
-### File references: why a menu needs the remote, and one rule for `@`
+### 文件引用：为什么一个菜单需要远端，以及 `@` 的一条规则
 
-The `@` source calls `ctx.remote.fileReferences.list`, which resolves to the Host's
-`sessionFileReferences` service and from there to the composed `fileReferences` provider —
-`dsh-file-reference-local` on the Web surface, which walks the **local** directory tree with `node:fs`.
-A mirrored Session's committed directory is the remote absolute path, so that walk answers about the
-wrong machine. `POST /file-references` asks the host that owns the Session instead; the remote runs the
-provider its own Web UI runs, so ordering, ignore rules, the entry budget and the result cap all stay
-the remote's.
+`@` 源调 `ctx.remote.fileReferences.list`，它解析到 Host 的 `sessionFileReferences` 服务，再从那里到被组合的 `fileReferences` provider——Web 表面上是 `dsh-file-reference-local`，它用 `node:fs` 遍历**本地**目录树。镜像会话已提交的目录是远端绝对路径，所以那次遍历回答的是错的那台机器。`POST /file-references` 改为询问拥有该会话的主机；远端跑它自己 Web UI 跑的那个 provider，于是排序、忽略规则、条目预算与结果上限全部保持远端的。
 
-| Capability | Route | Why it is separate |
+| 能力 | 路由 | 为什么单独 |
 |---|---|---|
-| `file.references` | `POST /file-references` | The answer is one provider's prefix query, not the file panel's bounded search. An agent that predates the route keeps the local menu, which a client reaches only by delegating. |
+| `file.references` | `POST /file-references` | 答案是一个 provider 的前缀查询，不是文件面板的有界搜索。早于该路由的 agent 保留本地菜单，客户端只能通过委派到达它 |
 
-**Failure delegates; it does not answer empty.** A menu is an assertion about what exists. An empty
-list means "this project has no files", which is a false statement about the remote workspace and one a
-user will act on, so a failed remote read leaves the local answer in place and logs the host. The local
-list is wrong too, but visibly: those paths do not appear in the remote Session's log afterwards. This
-is also why a host that composes no provider answers `request/invalid` rather than an empty menu.
+**失败时委派，而不是空答。** 一个菜单是对"存在什么"的断言。空列表意味着"这个项目没有文件"，那是对远端工作区的一个假陈述，而且是用户会据以行动的那种，所以一次失败的远端读保留本地答案并记下主机。本地列表也是错的，但错得可见：那些路径之后不会出现在远端会话的日志里。这也是没组合 provider 的主机答 `request/invalid` 而不是空菜单的原因。
 
-**Ownership decides, not spelling.** A path chosen from the remote menu and a path picked on this
-machine can be the same string — `/srv/proj/README.md` is the remote's own path and also one
-this machine could spell — so the local side (`RemoteMirrorService.#resolveTextReferences`) asks which
-machine owns the path instead of parsing it:
+**归属决定，而不是拼写。** 从远端菜单选的路径与本机选的路径可以是同一个字符串——`/srv/proj/README.md` 既是远端自己的路径，也是这台机器能拼出来的一个——所以本地这一侧（`RemoteMirrorService.#resolveTextReferences`）问的是哪台机器拥有这个路径，而不是解析它：
 
-- A reference that resolves to a mirrored workspace on that host, or that lies inside the Session's own
-  anchor root (`#isRemoteMenuPath`), came from the remote menu: it travels **as text**, never stat-ed
-  and never refused, because only the remote can open it.
-- Everything else is this machine's file: read locally and sent as a `file` part. A reference the local
-  filesystem cannot read fails the prompt with `request/invalid` instead of handing the remote a path
-  from another machine.
-- Without `session.file-attachment` the bytes cannot cross, so a reference that is *not* remote-menu
-  owned is refused up front rather than sent as text the remote cannot open.
+- 一个解析到该主机上某个镜像工作区、或落进会话自己锚点根的引用（`#isRemoteMenuPath`），来自远端菜单：它**作为文本**旅行，从不 stat 也从不拒绝，因为只有远端能打开它。
+- 其余都是这台机器的文件：本地读出来，作为 `file` 部件发送。本地文件系统读不到的引用让提示以 `request/invalid` 失败，而不是把另一台机器的路径递给远端。
+- 没有 `session.file-attachment` 时字节过不去，所以一个**不**归远端菜单所有的引用会在发送前被拒绝，而不是作为远端打不开的文本发出去。
 
-The fallback test for "this machine could hold it" is a shape test (`isLocalAbsolutePath`): `C:\…` and
-`\\…` anywhere, and `/…` only where the local platform is POSIX. A Windows client therefore never
-rewrites a `/…` reference — the cost is that `@` cannot forward a local POSIX path from Windows, which
-a staged attachment covers.
+"这台机器能否持有它"的回退测试是一个形状测试（`isLocalAbsolutePath`）：`C:\…` 与 `\\…` 在任何平台上，`/…` 只在本地平台是 POSIX 时。于是 Windows 客户端永不改写 `/…` 引用——代价是 `@` 无法从 Windows 转发一个本地 POSIX 路径，这由暂存附件覆盖。
 
-**The capability is compile-time, not a probe.** Whether a profile mounts `dsh-file-reference` is a
-property of that profile, and asking per query would cost a round trip on every keystroke. A host
-without a provider therefore looks like a host whose project is empty; the delegated fallback and its
-warning are what keep that visible.
+**这个能力是编译期的，不是探测。** 一个 profile 是否挂载 `dsh-file-reference` 是那个 profile 的属性，而每次查询都问一次会让每一次击键付一个往返。所以没有 provider 的主机看起来就像一个项目为空的主机；委派式回退与它的告警才是让这一点保持可见的东西。
 
-## Numeric bounds
+## 17. 数值边界
 
-Every number a client has to plan around, in one place. "Configurable" means an agent config key; the
-defaults are what a host provisioned by this plugin runs with.
+每个客户端必须据以规划的数字，集中在一处。"可配"意味着是一个 agent 配置键；默认值是本插件 provision 出来的主机跑的值。
 
-| Bound | Value | Enforced by |
+| 边界 | 值 | 由谁强制 |
 |---|---|---|
-| Request body, any route | 256 KiB | agent → `request/too-large` |
-| Request body, `session.prompt` / `command.execute` | 12 MiB (`AGENT_PROMPT_BODY_BYTES`) | agent → `request/too-large` |
-| Inline `file` part forwarded by the local plugin | 9 MiB of payload — `AGENT_PROMPT_BODY_BYTES * 3 / 4`, the exact bound of that cap under base64's 4/3 | local plugin, so the error names the file |
-| `SessionSnapshot.events` | `defaultSnapshotEvents` 500, never above `maxSnapshotEvents` 2 000 (both configurable, ≤ 10 000) | agent |
-| Cold-log scan without `eventCount` metadata | 100 000 events, read in 500-event pages | agent → `request/too-large` |
-| `files/read` | `offset` ≥ 1, `limit` 1–2 000 lines, page ≤ 1 MiB, one line ≤ 32 KiB (truncated with a marker) | agent |
-| `files/bytes` | 5 000 000 bytes per request | agent |
-| `files/list` | 2 000 entries | agent |
-| `directories` | 500 entries | agent |
-| `files/search` | 50 000 entries examined, 300 matches, depth 32, 30 s deadline; `.git` and `node_modules` always skipped | agent → `truncated` / `incomplete` |
-| `/git` | `timeoutMs` default 10 000, clamped to ≤ 30 000; 8 MiB of collected output | agent → `truncated` |
-| Terminal history / attach buffer | 512 KiB of frames (`AGENT_TERMINAL_BUFFER_BYTES`), 512 buffered frames | agent |
-| Terminal geometry | `cols` 1–240, `rows` 1–80 (clamped, never refused) | agent |
-| Terminal idle close | `terminalIdleTimeoutMs` 1 800 000 ms; `0` disables; the sweep runs at `idle/4`, clamped to 10 ms–60 s | agent config |
-| Approval / question wait | `approvalTimeoutMs` and `questionTimeoutMs` 0 — wait indefinitely; each ≤ 86 400 000 ms | agent config |
-| Stream keepalive | `heartbeatMs` 15 000 (1 000–300 000) | agent config |
+| 请求体，任何路由 | 256 KiB | agent → `request/too-large` |
+| 请求体，`session.prompt` / `command.execute` | 12 MiB（`AGENT_PROMPT_BODY_BYTES`） | agent → `request/too-large` |
+| 本地插件转发的内联 `file` 部件 | 9 MiB 负载——`AGENT_PROMPT_BODY_BYTES * 3 / 4`，即该上限在 base64 的 4/3 之下的精确界 | 本地插件，让错误点名文件 |
+| `SessionSnapshot.events` | `defaultSnapshotEvents` 500，永不超过 `maxSnapshotEvents` 2 000（两者可配，≤ 10 000） | agent |
+| 无 `eventCount` 元数据时的冷日志扫描 | 100 000 个事件，按 500 事件一页读 | agent → `request/too-large` |
+| `files/read` | `offset` ≥ 1，`limit` 1–2 000 行，单页 ≤ 1 MiB，单行 ≤ 32 KiB（用标记截断） | agent |
+| `files/bytes` | 每请求 5 000 000 字节 | agent |
+| `files/list` | 2 000 条 | agent |
+| `directories` | 500 条 | agent |
+| `files/search` | 检查 50 000 条、300 个匹配、深度 32、30 s 死线；`.git` 与 `node_modules` 永远跳过 | agent → `truncated` / `incomplete` |
+| `/git` | `timeoutMs` 默认 10 000，钳到 ≤ 30 000；8 MiB 收集输出 | agent → `truncated` |
+| 终端历史 / attach 缓冲 | 512 KiB 帧（`AGENT_TERMINAL_BUFFER_BYTES`），512 帧缓存 | agent |
+| 终端几何 | `cols` 1–240，`rows` 1–80（被钳制，从不拒绝） | agent |
+| 终端空闲关闭 | `terminalIdleTimeoutMs` 1 800 000 ms；`0` 关闭；清扫间隔是 `idle/4`，钳到 10 ms–60 s | agent 配置 |
+| 审批 / 提问等待 | `approvalTimeoutMs` 与 `questionTimeoutMs` 为 0 —— 无限等待；各自 ≤ 86 400 000 ms | agent 配置 |
+| 流保活 | `heartbeatMs` 15 000（1 000–300 000） | agent 配置 |
 
-## Package surface: contract versus internals
+## 18. 包表面：契约与内部
 
-`@dsh-waypoint/protocol` is a workspace package, not a published one — the release workflow publishes
-only `dsh-waypoint` and `dsh-waypoint-agent`, and `scripts/build/build-host.mjs`
-bundles this package into the host entry so a packed tarball installs without it. Its `index.ts`
-therefore carries two different kinds of export, and they should be read differently.
+`@dsh-waypoint/protocol` 是工作区包，不是发布包——发布流程只发 `dsh-waypoint` 与 `dsh-waypoint-agent`，而 `scripts/build/build-host.mjs` 把这个包打进 host 入口，所以打好的 tarball 安装时不依赖它。因此它的 `index.ts` 携带两类不同的导出，读法应当不同。
 
-`index.ts` exports 233 symbols in total. They split into 115 contract symbols and 118 symbols that no
-other package consumes, of which 2 are referenced nowhere at all. Every name below is listed
-explicitly and in exactly one group, and `scripts/check/protocol-surface.mjs` recomputes these numbers
-from the source tree; run it whenever you add or remove an export, and a test fails if the two
-disagree.
+`index.ts` exports 233 symbols in total. They split into 115 contract symbols and 118 symbols that no other package consumes, of which 2 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
 
-**Import contract (115 symbols).** Consumed by another package's production code through a named
-import, or reached through `RemoteAgentClient`'s signatures. Changing or removing one of these is a
-cross-package change. A type-only import counts exactly like a value import — `import type { Foo}`
-and `import { type Foo }` name the same dependency, and which spelling a consumer chose never decides
-which group a name falls into. Test files are not counted as consumers: a test that imports a path
-builder to build a URL does not make it part of the contract.
+> **名单的口径，先读这一段。** 18 个分组里逐条列出的名字加起来是 **116** 个，而契约符号只有 **115** 个：`StartSubagentResult` 同时出现在"Sessions and prompts"（23 组里）与"Forwarded subagents"（4 组里），因为它是那两处语义都要用到的那一个名字。每组的小计各自等于它下面列出的名字数——`protocol-surface.test.mjs` 断言的正是这一条——但"18 组之和等于 115"这条更强的断言**没有任何检查在管**，这正是这个重复能长期活下去的原因。下面把重复项显式标出，不再声称每个名字只出现一次。
 
-- Version and headers (9): `PROTOCOL_VERSION`, `AGENT_API_PREFIX`, `HEADER_PROTOCOL_VERSION`,
-  `HEADER_SERVER_PROTOCOL_VERSION`, `HEADER_HOST_ID`, `HEADER_AGENT_VERSION`, `HEADER_REQUEST_ID`,
-  `negotiateProtocol`, `parseProtocolHeader`
-- Client, routing, and cursors (5): `RemoteAgentClient`, `matchAgentRoute`, `AgentRoute`,
-  `EventCursor`, `parseCursorQuery`
-- Discovery (3): `AgentDiscoveryState`, `isAgentDiscoveryState`, `isAgentLive`
-- Envelopes and errors (3): `ApiSuccess`, `ApiFailure`, `RemoteProtocolError`
-- Host and workspace (8): `AgentCapability`, `HostInfo`, `RemoteWorkspace`, `CreateWorkspaceRequest`,
-  `ListWorkspacesResult`, `RenameWorkspaceResult`, `RenameWorkspaceRequest`, `DeleteWorkspaceResult`
-- Sessions and prompts (23): `RemoteSessionSummary`, `RemoteSessionEvent`, `SessionSnapshot`,
-  `SessionStreamFrame`, `ListSessionsResult`, `RemoteAssistantFrame`, `AcceptedResult`,
-  `CreateSessionRequest`, `CreateSessionResult`, `PromptSessionRequest`, `PromptContentPart`,
-  `PromptFilePart`, `PromptDeliveryMode`, `SelectModelRequest`, `AttachmentReadRequest`,
-  `AttachmentReadResult`, `RenameSessionResult`, `ForkSessionRequest`, `ForkSessionResult`,
-  `StartSubagentRequest`, `StartSubagentResult`, `RemoteWorkingDirectoryResult`,
-  `AGENT_PROMPT_BODY_BYTES`
-- Remote catalogs (7): `RemoteCommandCatalogResult`,
-  `RemoteSkillCatalogResult`, `RemoteSkillEntry`, `RemoteCatalogRequest`, `RemoteCommandDescriptor`,
-  `RemoteCommandExecuteRequest`, `isRemoteCommandAttachmentList`
-- Remote command execution (2): `RemoteCommandExecuteResult`, `RemoteCommandOutcome`
-- Remote command parts (1): `RemoteCommandAttachment`
-- Files (14): `AGENT_PAGE_BYTES`, `RemoteFileReferenceRequest`, `RemoteFileReferenceResult`,
-  `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`,
-  `RemoteFileListing`, `RemoteFileReferenceCandidate`, `RemoteFileWatchFrame`, `RemoteDirectoryListing`,
-  `RemoteFileSearchRequest`, `RemoteFileSearchResult`, `RemoteFileSearchMatch`
+**Import contract (115 symbols).** 由另一个包的**生产**代码通过具名导入消费，或通过 `RemoteAgentClient` 的签名到达。改动或移除其中任何一个都是跨包变更。纯类型导入与值导入计数完全相同——`import type { Foo }` 与 `import { type Foo }` 指名同一个依赖，消费者选了哪种拼写从不决定一个名字落到哪一组。测试文件不算消费者：一个只为拼 URL 而导入路径构造器的测试并不能让它成为契约的一部分。
+
+- 版本与头 (9): `PROTOCOL_VERSION`, `AGENT_API_PREFIX`, `HEADER_PROTOCOL_VERSION`, `HEADER_SERVER_PROTOCOL_VERSION`, `HEADER_HOST_ID`, `HEADER_AGENT_VERSION`, `HEADER_REQUEST_ID`, `negotiateProtocol`, `parseProtocolHeader`
+- 客户端、路由与游标 (5): `RemoteAgentClient`, `matchAgentRoute`, `AgentRoute`, `EventCursor`, `parseCursorQuery`
+- 发现 (3): `AgentDiscoveryState`, `isAgentDiscoveryState`, `isAgentLive`
+- 信封与错误 (3): `ApiSuccess`, `ApiFailure`, `RemoteProtocolError`
+- 主机与工作区 (8): `AgentCapability`, `HostInfo`, `RemoteWorkspace`, `CreateWorkspaceRequest`, `ListWorkspacesResult`, `RenameWorkspaceResult`, `RenameWorkspaceRequest`, `DeleteWorkspaceResult`
+- 会话与提示 (23): `RemoteSessionSummary`, `RemoteSessionEvent`, `SessionSnapshot`, `SessionStreamFrame`, `ListSessionsResult`, `RemoteAssistantFrame`, `AcceptedResult`, `CreateSessionRequest`, `CreateSessionResult`, `PromptSessionRequest`, `PromptContentPart`, `PromptFilePart`, `PromptDeliveryMode`, `SelectModelRequest`, `AttachmentReadRequest`, `AttachmentReadResult`, `RenameSessionResult`, `ForkSessionRequest`, `ForkSessionResult`, `StartSubagentRequest`, `StartSubagentResult`（与"转发的子 agent"组重复）, `RemoteWorkingDirectoryResult`, `AGENT_PROMPT_BODY_BYTES`
+- 远端目录 (7): `RemoteCommandCatalogResult`, `RemoteSkillCatalogResult`, `RemoteSkillEntry`, `RemoteCatalogRequest`, `RemoteCommandDescriptor`, `RemoteCommandExecuteRequest`, `isRemoteCommandAttachmentList`
+- 远端命令执行 (2): `RemoteCommandExecuteResult`, `RemoteCommandOutcome`
+- 远端命令部件 (1): `RemoteCommandAttachment`
+- 文件 (14): `AGENT_PAGE_BYTES`, `RemoteFileReferenceRequest`, `RemoteFileReferenceResult`, `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`, `RemoteFileListing`, `RemoteFileReferenceCandidate`, `RemoteFileWatchFrame`, `RemoteDirectoryListing`, `RemoteFileSearchRequest`, `RemoteFileSearchResult`, `RemoteFileSearchMatch`
 - Git (3): `AGENT_STREAM_BYTES`, `RemoteGitRequest`, `RemoteGitResult`
-- Review data (4): `RemoteWorkspaceChangesSummary`, `RemoteWorkspaceFileDiff`,
-  `RemoteChangesSummaryRequest`, `RemoteChangesDiffRequest`
-- Terminals (5): `RemoteTerminalCreateRequest`, `RemoteTerminalFrame`, `RemoteTerminalInfo`,
-  `RemoteTerminalInput`, `AGENT_TERMINAL_BUFFER_BYTES`
-- Models (5): `ModelCatalogResult`, `RemoteModel`, `RemoteModelFailure`, `RemoteModelGroup`,
-  `RemoteModelReasoning`
-- Approvals, JSON, and Web UI (6): `ApprovalOutcome`, `RemoteApprovalPolicy`, `RemoteApprovalFrame`,
-  `RemoteApprovalRequest`, `JsonValue`, `WebUrlResult`
-- Questions (5): `RemoteQuestionAnswerItem`, `RemoteQuestionFrame`, `RemoteQuestionItem`,
-  `RemoteQuestionOutcome`, `RemoteQuestionRequest`
-- Forwarded Session state and job streams (9): `RemoteGoalRequest`, `RemoteGoalResult`,
-  `RemoteGoalView`, `RemoteGoalRef`, `RemoteGoalBlockReason`, `RemoteTeamModeRequest`,
-  `RemoteTeamModeResult`,
-  `RemoteJobListFrame`, `RemoteJobFollowFrame`
-- Forwarded subagents (4): `StartSubagentResult`, `SubagentObservation`, `SubagentResultValue`,
-  `SubagentStopReason`
+- 审查数据 (4): `RemoteWorkspaceChangesSummary`, `RemoteWorkspaceFileDiff`, `RemoteChangesSummaryRequest`, `RemoteChangesDiffRequest`
+- 终端 (5): `RemoteTerminalCreateRequest`, `RemoteTerminalFrame`, `RemoteTerminalInfo`, `RemoteTerminalInput`, `AGENT_TERMINAL_BUFFER_BYTES`
+- 模型 (5): `ModelCatalogResult`, `RemoteModel`, `RemoteModelFailure`, `RemoteModelGroup`, `RemoteModelReasoning`
+- 审批、JSON 与 Web UI (6): `ApprovalOutcome`, `RemoteApprovalPolicy`, `RemoteApprovalFrame`, `RemoteApprovalRequest`, `JsonValue`, `WebUrlResult`
+- 提问 (5): `RemoteQuestionAnswerItem`, `RemoteQuestionFrame`, `RemoteQuestionItem`, `RemoteQuestionOutcome`, `RemoteQuestionRequest`
+- 转发的会话状态与 job 流 (9): `RemoteGoalRequest`, `RemoteGoalResult`, `RemoteGoalView`, `RemoteGoalRef`, `RemoteGoalBlockReason`, `RemoteTeamModeRequest`, `RemoteTeamModeResult`, `RemoteJobListFrame`, `RemoteJobFollowFrame`
+- 转发的子 agent (4): `StartSubagentResult`（与"会话与提示"组重复，同一名字）, `SubagentObservation`, `SubagentResultValue`, `SubagentStopReason`
 
-
-**Internal (118 symbols).** Exported from `index.ts` but consumed by no other package. Treat them as
-private: they carry no cross-package guarantee, and nothing outside `packages/protocol/src` should
-start importing them without promoting them to the contract above.
+**Internal (118 symbols).** 从 `index.ts` 导出但没有任何其他包消费。把它们当私有的：它们不携带跨包保证，`packages/protocol/src` 之外的任何地方都不该开始导入它们，除非先提升到上面的契约里。
 
 *Used inside `packages/protocol/src` (116).*
 
-- Guards (47): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`,
-  `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isForkSessionResult`,
-  `isHostInfoValue`, `isListSessionsResult`,
-  `isListWorkspacesResult`, `isModelCatalogResult`, `isProtocolSupported`, `isRecord`,
-  `isRemoteApprovalFrame`, `isRemoteAssistantFrame`, `isRemoteChangesDiff`,
-  `isRemoteChangesSummary`, `isRemoteCommandCatalogResult`, `isRemoteCommandExecuteResult`,
-  `isRemoteDirectoryListing`, `isRemoteFileBytes`, `isRemoteFileListing`,
-  `isRemoteFileReferenceResult`, `isRemoteFileSearchResult`, `isRemoteFileStat`, `isRemoteFileText`,
-  `isRemoteFileWatchFrame`, `isRemoteGitResult`, `isRemoteGoalResult`, `isRemoteJobFollowFrame`,
-  `isRemoteJobListFrame`, `isRemoteQuestionFrame`, `isRemoteSkillCatalogResult`,
-  `isRemoteTeamModeResult`, `isRemoteTerminalFrame`, `isRemoteTerminalInfo`,
-  `isRemoteTerminalListResult`, `isRemoteWorkingDirectoryResult`, `isRemoteWorkspace`,
-  `isRenameSessionResult`, `isRenameWorkspaceResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`,
-  `isStartSubagentResult`, `isSubagentObservation`, `isWebUrlResult`
-- Path builders (28): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`,
-  `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionForkPath`,
-  `sessionGoalsPath`,
-  `sessionJobFollowPath`, `sessionJobsPath`, `sessionModelPath`, `sessionPath`, `sessionPromptPath`,
-  `sessionRenamePath`, `sessionSubagentStartPath`, `sessionSubagentPath`, `sessionSubagentDisposePath`, `sessionTeamPath`, `sessionUnarchivePath`,
-  `sessionWorkingDirectoryPath`,
-  `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`,
-  `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
-- Types, constants, and functions used inside the package (41): `CursorAcceptance`,
-  `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `httpStatusForCode`,
-  `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`,
-  `PROTOCOL_ERROR_CODES`, `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`,
-  `RemoteAgentClientOptions`, `RemoteCommandInput`, `RemoteDirectoryEntry`, `RemoteFailure`,
-  `RemoteFileSearchEntryType`, `RemoteGoalActivation`, `RemoteGoalOperation`, `RemoteGoalPhase`,
-  `RemoteJobChannel`, `RemoteJobChunk`, `RemoteJobOutput`, `RemoteJobStatus`, `RemoteJobView`,
-  `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionOption`,
-  `RemoteReasoningEffort`, `RemoteSandboxMode`, `RemoteTerminalListResult`, `RemoteTerminalShell`,
-  `RemoteWorkingDirectoryRequest`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`,
-  `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetSandboxModeRequest`,
-  `SetApprovalPolicyRequest`, `SseMessage`, `SubagentPromptPart`, `parseSseStream`
+- 守卫 (47): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`, `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isForkSessionResult`, `isHostInfoValue`, `isListSessionsResult`, `isListWorkspacesResult`, `isModelCatalogResult`, `isProtocolSupported`, `isRecord`, `isRemoteApprovalFrame`, `isRemoteAssistantFrame`, `isRemoteChangesDiff`, `isRemoteChangesSummary`, `isRemoteCommandCatalogResult`, `isRemoteCommandExecuteResult`, `isRemoteDirectoryListing`, `isRemoteFileBytes`, `isRemoteFileListing`, `isRemoteFileReferenceResult`, `isRemoteFileSearchResult`, `isRemoteFileStat`, `isRemoteFileText`, `isRemoteFileWatchFrame`, `isRemoteGitResult`, `isRemoteGoalResult`, `isRemoteJobFollowFrame`, `isRemoteJobListFrame`, `isRemoteQuestionFrame`, `isRemoteSkillCatalogResult`, `isRemoteTeamModeResult`, `isRemoteTerminalFrame`, `isRemoteTerminalInfo`, `isRemoteTerminalListResult`, `isRemoteWorkingDirectoryResult`, `isRemoteWorkspace`, `isRenameSessionResult`, `isRenameWorkspaceResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`, `isStartSubagentResult`, `isSubagentObservation`, `isWebUrlResult`
+- 路径构造器 (28): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`, `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionForkPath`, `sessionGoalsPath`, `sessionJobFollowPath`, `sessionJobsPath`, `sessionModelPath`, `sessionPath`, `sessionPromptPath`, `sessionRenamePath`, `sessionSubagentStartPath`, `sessionSubagentPath`, `sessionSubagentDisposePath`, `sessionTeamPath`, `sessionUnarchivePath`, `sessionWorkingDirectoryPath`, `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`, `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
+- 包内使用的类型、常量与函数 (41): `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `httpStatusForCode`, `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`, `PROTOCOL_ERROR_CODES`, `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`, `RemoteAgentClientOptions`, `RemoteCommandInput`, `RemoteDirectoryEntry`, `RemoteFailure`, `RemoteFileSearchEntryType`, `RemoteGoalActivation`, `RemoteGoalOperation`, `RemoteGoalPhase`, `RemoteJobChannel`, `RemoteJobChunk`, `RemoteJobOutput`, `RemoteJobStatus`, `RemoteJobView`, `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionOption`, `RemoteReasoningEffort`, `RemoteSandboxMode`, `RemoteTerminalListResult`, `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`, `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetSandboxModeRequest`, `SetApprovalPolicyRequest`, `SseMessage`, `SubagentPromptPart`, `parseSseStream`
 
 *Referenced nowhere (2).*
 
 - `ApiEnvelope`, `isApiSuccess`
 
-`ApiEnvelope` is the only export nothing names at all; `isApiSuccess` is called by no module but is
-exported as the positive half of the `isApiFailure` guard pair the client uses on every request.
-Splitting a guard pair reads worse than one unused guard, so both stay.
+`ApiEnvelope` is 这两个里唯一一个连本包内都无人指名的：它是 `ApiSuccess<T> | ApiFailure` 的联合别名，`isApiSuccess` 则没有任何模块调用，但它作为 `isApiFailure` 守卫对的正面一半被导出，而客户端对每个请求都用后者。拆开一对守卫比留一个没人用的守卫读起来更糟，所以两个都留着。
+
+相关页：[architecture.md](architecture.md)、[configuration.md](configuration.md)、[operations.md](operations.md)、[development.md](development.md)、[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)

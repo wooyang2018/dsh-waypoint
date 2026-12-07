@@ -1,473 +1,236 @@
-# Operations guide
+# 运维指南
 
-The normal path is: install the local plugin once, add an SSH host, and use the resulting remote
-workspace and Session in the ordinary DSH sidebar and Conversation UI. The plugin provisions the remote
-side itself.
+这页写给要把本插件跑起来、日常操作和排障的人，回答"点哪里、它对一台机器做了什么、失败时看哪一页"。机制在 [architecture.md](architecture.md) 与它映射到的各页里，线协议在 [protocol.md](protocol.md)，每个配置键在 [configuration.md](configuration.md)，安全取舍在 [security.md](security.md)。
 
-This page is the operator's view — what to click, what it does to a machine, and how to read a failure.
-The mechanisms behind it live in [architecture.md](architecture.md) and the pages it maps to; the wire
-contract is [protocol.md](protocol.md).
+正常路径是：装一次本地插件，加一台 SSH 主机，然后在普通的 DSH 侧栏与对话界面里使用由此产生的远端工作区与会话。远端那一侧由插件自己 provision。
 
-## 1. Install the local plugin
+## 1. 安装本地插件
 
-Quit DSH Desktop first: a running Host holds plugin files open, and pnpm replaces packages by renaming
-directories. Then run the installer:
+先退出 DSH Desktop：运行中的 Host 会持有插件文件，而 pnpm 是靠重命名目录来替换包的。然后跑安装脚本：
 
 ```sh
 cd /path/to/dsh-waypoint
 node scripts/dev/install-local.mjs
 ```
 
-That installs into the `desktop` profile by default. The CLI refuses that profile at argument parse
-time, so the script calls the CLI's own exported `runCli` with the in-process permission that check
-looks for — the same code path the running Host uses, including bundle registration and the profile
-file lock. Reopen DSH afterwards.
+它默认装进 `desktop` profile。CLI 在参数解析阶段就会拒掉那个 profile，所以脚本调的是 CLI 自己导出的 `runCli`，并传入那个检查要找的进程内许可——与运行中的 Host 走同一条代码路径，包括 bundle 注册与 profile 文件锁。之后重新打开 DSH。
 
-For a DSH Web profile:
+DSH Web profile：
 
 ```sh
 node scripts/dev/install-local.mjs --profile web
-# restart the DSH Web process after the script finishes
+# 脚本结束后重启 DSH Web 进程
 ```
 
-The script installs dependencies, builds all packages, packs the remote agent into the local plugin, and
-adds the result to the chosen profile.
+脚本会装依赖、构建所有包、把远端 agent 打进本地插件，并把结果加进选定的 profile。
 
-It does not install the tarball where it packed it. The profile records the path it installs from in
-`package.json` and `pnpm-lock.yaml`, and pnpm reads that record whenever it has to materialise the
-package again — a different or pruned store, a profile copied or reset — so the build is staged at
-`$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz` and the profile installs that copy. Replacing the
-checkout (or deleting a worktree) therefore cannot break the plugin market later on. If an install
-reports that the profile points at a missing tarball, re-run it with `--repair`.
+它**不**把 tarball 装在打包的位置。profile 在 `package.json` 与 `pnpm-lock.yaml` 里记下它安装的来源路径，而 pnpm 只要需要重新物化这个包就会读那条记录——换了一个或清过的 store、复制或重置过的 profile 都算——所以构建产物被暂存到 `$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz`，profile 装的是那份副本。因此替换检出（或删掉一个 worktree）不会在以后弄坏插件市场。若一次安装报告 profile 指向缺失的 tarball，用 `--repair` 重跑。
 
-## 2. Add a host
+## 2. 加一台主机
 
-Open **Settings → Remote development** (`设置 → 远程开发`): the panel lists the hosts it found in
-`~/.ssh/config`, each with a **Connect** button. An alias that is already registered reads **Added**
-instead. Clicking **Connect** registers the host and connects it.
+打开 **设置 → 远程开发**（**Settings → Remote development**）：面板列出它在 `~/.ssh/config` 里找到的主机，每台一个 **Connect** 按钮。已注册的别名显示 **Added**。点 **Connect** 即注册并连接该主机。
 
-The plugin:
+插件随后：
 
-1. reads `<remoteDshHome>/waypoint-agent/agent.json` over SSH;
-2. if no agent is present and `autoProvision` is true, uploads its bundled agent, installs `pnpm` and
-   `@deepseek-ai/dsh` **globally** into the npm prefix (`remoteGlobalPrefix`, else `npm prefix -g`),
-   adds the agent to the remote `web` profile, and starts that same `dsh` for `dsh web` on `127.0.0.1`;
-3. waits for the state file and opens the loopback tunnel;
-4. starts the local credential proxy and adds the reverse SSH forward when the host's model source is
-   **Local proxy**.
+1. 经 SSH 读 `<remoteDshHome>/waypoint-agent/agent.json`；
+2. 若没有 agent 且 `autoProvision` 为 true，上传它自带的 agent，把 `pnpm` 与 `@deepseek-ai/dsh` **全局**装进 npm 前缀（`remoteGlobalPrefix`，否则 `npm prefix -g`），把 agent 加进远端的 `web` profile，并在 `127.0.0.1` 上启动同一个 `dsh` 来跑 `dsh web`；
+3. 等状态文件出现，然后打开 loopback 隧道；
+4. 当该主机的模型来源是 **Local proxy** 时，启动本地凭据代理并加上反向 SSH 转发。
 
-The `@deepseek-ai/dsh` install runs on every provisioning, so the remote `dsh` is always the version this
-run asked for. The prefix is never relocated: if npm cannot write it, the install fails with npm's own
-error. The sequence and its failure boundaries are in [connection.md](connection.md).
+`@deepseek-ai/dsh` 的安装每次 provision 都会跑，所以远端 `dsh` 永远是本次运行要求的那个版本。前缀从不被搬走：npm 写不进去就用 npm 自己的错误失败。时序与它的失败边界见 [connection.md](connection.md)。
 
-`pnpm` is the exception, because a Node.js distribution often owns that name already. `corepack` ships
-with Node.js and installs `bin/pnpm` as a **symlink** into its own dispatcher; `npm install --global`
-then refuses to replace the link (`EEXIST`). Two things are unacceptable here — deleting the link, which
-silently takes corepack away from every other project in the account, and reporting
-`install/pnpm-missing` with only "run `rm -f`" as the fix. Provisioning therefore resolves pnpm in three
-steps and only falls back to the failing install when nothing else answers:
+`pnpm` 是例外，因为一个 Node.js 发行版往往已经占着这个名字。`corepack` 随 Node.js 发行，把 `bin/pnpm` 装成指向它自己 dispatcher 的**符号链接**；`npm install --global` 于是拒绝替换那个链接（`EEXIST`）。这里有两件不可接受的事——删掉那个链接（会悄悄从该账户的每个其他项目手里拿走 corepack），以及报 `install/pnpm-missing` 却只把"跑 `rm -f`"当修法。所以 provision 分三步解析 pnpm，只有在别的都不答时才落到那个会失败的安装：
 
-1. `<prefix>/bin/pnpm` resolves inside the prefix — either a real file an earlier install put there, or
-   npm's own symlink into `<prefix>/lib/node_modules`. Use it.
-2. It is a symlink that does **not** resolve inside the prefix, and `corepack` is on `PATH` — run
-   `corepack prepare pnpm@<remotePnpmVersion> --activate`, which fills corepack's own cache, and use
-   `corepack pnpm`. The link stays exactly as it was.
-3. Neither — install pnpm into the prefix as before. This is the only case that can fail with `EEXIST`,
-   and its message names both recoveries.
+1. `<prefix>/bin/pnpm` 解析到前缀**内部**——要么是更早的安装放在那儿的真实文件，要么是 npm 自己指进 `<prefix>/lib/node_modules` 的符号链接。就用它。
+2. 它是个符号链接但**不**解析到前缀内部，且 `PATH` 上有 `corepack`——跑 `corepack prepare pnpm@<remotePnpmVersion> --activate`，这填的是 corepack 自己的缓存，然后用 `corepack pnpm`。链接原样不动。
+3. 两者都不是——照旧把 pnpm 装进前缀。这是唯一可能以 `EEXIST` 失败的情形，它的消息点名两条补救路径。
 
-`corepack prepare` needs to reach a registry. On a host without one the step fails and provisioning
-continues to step 3, so an air-gapped install still has a path — it just has to supply pnpm itself, via
-the prefix or `remoteGlobalPrefix`.
+`corepack prepare` 需要能到 registry。在没有 registry 的主机上这一步失败、provision 继续走到第 3 步，所以离网安装仍有路——只是得自己经前缀或 `remoteGlobalPrefix` 供货 pnpm。
 
-Node.js is resolved through the account's own shell, not the bare SSH command. Version managers
-(nvm, fnm, Volta) prepend their bin directory from a startup file that only logged-in/interactive shells
-read, so a host with both a system Node.js and a version-managed one would otherwise have the installer
-adopt the system Node — and compute a system-wide npm prefix alongside it. `doctor` shows the resulting
-`node` and `global_prefix` so this is visible before an install.
+Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本管理器（nvm、fnm、Volta）从只有登录/交互 shell 才读的启动文件里把 bin 目录加到前面，所以一台同时有系统 Node.js 与版本管理 Node.js 的主机会被安装器采纳成系统那个 Node——并随之算出一个系统级 npm 前缀。`doctor` 会显示解析出来的 `node` 与 `global_prefix`，于是这能在安装之前就被看见。
 
-### The host row
+### 主机行
 
-A connected host's summary row carries four controls, and the split matters: the three that act on the
-connection are on the row, and everything rarer is behind its `⋯` menu.
+一台已连接主机的摘要行带四个控件，这个分配很要紧：三个作用于连接的控件在行上，更罕用的全在它的 `⋯` 菜单里。
 
-| Control | What it does |
+| 控件 | 做什么 |
 |---|---|
-| **Connect** / **Disconnect** | Opens or closes the tunnel. Disconnecting is a decision, so no automatic reconnect follows it — and every published port is released with the transport |
-| **Open remote Web UI** | Opens the remote DSH's own browser UI through the tunnel, with its launch token. For installing remote plugins or seeing what a merged surface looks like |
-| **Restart remote DSH** | Restarts the installer-owned systemd user unit and reconnects. No install, no profile rewrite ([connection.md](connection.md) §7) |
-| `⋯` → **Update remote DSH** | Offered only when the host reports an older runtime than this build ships |
-| `⋯` → **Install remote Node.js** | The opt-in runtime install described below |
-| `⋯` → **Reinstall remote agent** | Replaces the agent (and the runtime, if the target version differs) and restarts |
-| `⋯` → **Remove host** | Two clicks — **Confirm removal?** — then the registry record, the mirrors and their bindings are gone |
+| **Connect** / **Disconnect** | 开或关隧道。断开是一个决定，所以后面不跟自动重连——每个已发布端口也随传输一起释放 |
+| **Open remote Web UI** | 经隧道用它自己的启动令牌打开远端 DSH 自己的浏览器界面。用于装远端插件，或看看一个合并表面长什么样 |
+| **Restart remote DSH** | 重启安装器拥有的 systemd 用户单元并重连。不安装、不改写 profile（[connection.md](connection.md) §7） |
+| `⋯` → **Update remote DSH** | 只在主机报告的运行时比这份构建更老时出现 |
+| `⋯` → **Install remote Node.js** | 下面讲的可选运行时安装 |
+| `⋯` → **Reinstall remote agent** | 替换 agent（目标版本不同时连运行时一起），并重启 |
+| `⋯` → **Remove host** | 两次点击——**Confirm removal?**——之后 registry 记录、镜像及其绑定都没了 |
 
-The expanded card below the row holds the **Model source** switch with its confirmation, the
-**Auto-deploy** switch, the DSH-update line, the tunnel row, the diagnostics bands and the published-port
-rows. While a connection is retrying, the row reads **Connection problem; retrying automatically…** with
-`Auto-retry #N in Ns`.
+行下面展开的卡片装着带确认的 **Model source** 开关、**Auto-deploy** 开关、DSH 更新行、隧道行、诊断带，以及已发布端口的行。连接正在重试时，行上写 **Connection problem; retrying automatically…** 与 `Auto-retry #N in Ns`。
 
-**Auto-deploy** decides whether this plugin may install or update that host at all. Turning it off is the
-supported way to hand-maintain a remote: it stops the automatic reinstall-on-version-difference, the
-model-environment reconcile, and any provisioning on reconnect. A blocked or hand-maintained host then
-keeps its own agent build and its own providers.
+**Auto-deploy** 决定这个插件可不可以安装或更新那台主机。关掉它就是把一台远端交给人工维护的受支持做法：它停掉"版本不同就自动重装"、"模型环境对账"，以及重连时的任何 provision。一台被阻断或人工维护的主机于是保留它自己的 agent 构建与自己的 provider。
 
-### Remote Node.js
+### 远端 Node.js
 
-Provisioning requires Node.js 22.19+ and **never installs one**. Downloading and unpacking a runtime is
-the kind of change an operator should make deliberately, and a silently chosen version is exactly what
-leaves two runtimes fighting over one command. A missing or too-old runtime ends provisioning with
-`exit 21`/`exit 22` and a message naming the shell it asked and the version it found.
+Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包一个运行时是那种应该由操作者刻意做出的变更，而一个被悄悄选定的版本正好是让两个运行时抢同一个命令的原因。缺失或过老的运行时会以 `exit 21`/`exit 22` 结束 provision，并给出一条点名它问过的 shell 与它找到的版本的消息。
 
-That failure leads somewhere instead of dead-ending: `⋯` → **Install remote Node.js** is the action the
-failure message names. It is one click with no panel — the outcome is a status line on the expanded card:
+这个失败通向某处而不是死路：`⋯` → **Install remote Node.js** 就是失败消息点名的动作。一次点击、没有面板——结果是展开卡片上的一行状态：
 
-1. it **probes first** and reports what the host actually has — a host that already satisfies the
-   minimum gets "already meets the requirement …, nothing was changed" and nothing is downloaded;
-2. otherwise it runs the install: nvm is installed under this account, then `nvm install --lts` installs
-   the current LTS. The line on the card says which version went in;
-3. `PROFILE=/dev/null` is passed to nvm's installer, so **no shell startup file is modified**; making
-   `nvm` available in your own interactive shell stays your choice, with the snippet the install log
-   prints;
-4. applying it needs **Reinstall remote agent**, because the running DSH still uses the previous runtime
-   — the success sentence says so instead of offering a second button.
+1. 它**先探测**并报告主机实际有什么——已经满足最低要求的主机得到"already meets the requirement …, nothing was changed"，什么都不下载；
+2. 否则跑安装：在该账户下装 nvm，然后 `nvm install --lts` 装当前 LTS。卡片上的那行说明装进去的是哪个版本；
+3. 给 nvm 的安装器传 `PROFILE=/dev/null`，所以**不改任何 shell 启动文件**；让 `nvm` 在你自己的交互 shell 里可用仍是你自己的选择，安装日志会打印那段片段；
+4. 让它生效需要 **Reinstall remote agent**，因为正在跑的 DSH 仍在用上一个运行时——成功那句话会说明这点，而不是再给一个按钮。
 
-The label is deliberately "install", not "reinstall" or "manage": the installer adds a version-managed
-runtime and never replaces the one the account already has, and the entry names the result of clicking.
+标签刻意是"install"而不是"reinstall"或"manage"：安装器加一个版本管理的运行时，从不替换该账户已有的那个，而这个条目点名点击的结果。
 
-Details worth knowing:
+值得知道的细节：
 
-- nvm is pinned to `v0.40.1`, installed with `git clone --depth 1 --branch` when `git` exists and via
-  the official `install.sh` otherwise. Neither needs root and neither runs `curl | sh` as root.
-- The install never rewrites your `nvm alias default`, so the Node.js your own shells use is unchanged.
-  DSH resolves `lts/*` directly instead. Two caveats are nvm's own behaviour, not the plugin's:
-  `nvm install --lts` switches the *current* version of that one non-interactive shell, and on a host
-  with no nvm at all nvm itself creates a `default` alias for the first version it installs.
-- The probe refuses before downloading anything on a platform or CPU architecture with no official
-  Node.js build (only Linux and macOS, x64 and arm64). A host that lacks `git`, `curl` and `wget` fails
-  the install itself with the same "unsupported" sentence, because nothing could be downloaded.
-- The install is idempotent: on a host that already has a working `nvm` and a current LTS, the probe
-  answers `node.satisfied` and the nvm command never runs.
-- After nvm has a newer Node.js, the bootstrap prefers it over an older system one, so **Reinstall
-  remote agent** actually switches the runtime instead of silently reusing the old `node`.
-- Installing through nvm does not by itself change `remoteGlobalPrefix`: `npm prefix -g` resolves
-  inside the nvm version directory, so a reinstall puts `dsh` next to the new Node.js. An explicitly
-  configured `remoteGlobalPrefix` still wins.
+- nvm 钉在 `v0.40.1`，有 `git` 时用 `git clone --depth 1 --branch` 安装，否则走官方 `install.sh`。两者都不需要 root，也都不以 root 跑 `curl | sh`。
+- 安装从不改写你的 `nvm alias default`，所以你自己 shell 用的 Node.js 不变。DSH 直接解析 `lts/*`。两个坑是 nvm 自己的行为而不是插件的：`nvm install --lts` 会切那个非交互 shell 的**当前**版本，而在完全没有 nvm 的主机上 nvm 自己会为它安装的第一个版本创建 `default` 别名。
+- 探测在没有官方 Node.js 构建的平台或 CPU 架构上拒绝下载任何东西（只有 Linux 与 macOS，x64 与 arm64）。一台缺 `git`、`curl` 与 `wget` 的主机会让安装本身以同一句"unsupported"失败，因为什么都下载不了。
+- 安装是幂等的：在已有可用 `nvm` 与当前 LTS 的主机上，探测答 `node.satisfied`，nvm 命令一次都不跑。
+- nvm 有了更新的 Node.js 之后，bootstrap 会优先用它而不是更老的系统那个，所以 **Reinstall remote agent** 真的会切运行时，而不是悄悄复用旧 `node`。
+- 走 nvm 安装本身不改变 `remoteGlobalPrefix`：`npm prefix -g` 解析到 nvm 版本目录内部，所以重装会把 `dsh` 放到新 Node.js 旁边。显式配置的 `remoteGlobalPrefix` 仍然优先。
 
-### When provisioning stops
+### Provision 停下来的时候
 
-Permanent causes stop automatic retries. A host with no Node.js, an outdated one, no npm, a profile that
-refuses migration, or a systemd unit that would not stop is recorded as blocked: reconnecting does not
-re-upload the agent or rerun the bootstrap, the card stays in the error state, and the retry line
-disappears. Transient failures keep retrying, bounded by `provisionRetryLimit` (default 3, backoff
-1 s / 2 s / 4 s). Either way, **Reinstall remote agent** clears the block and runs a full attempt.
+永久性原因会停掉自动重试。没有 Node.js、版本过老、没有 npm、拒绝迁移的 profile，或一个停不下来的 systemd 单元，都会被记成 blocked：重连不会重新上传 agent、也不会重跑 bootstrap，卡片停在错误态，重试行消失。瞬时失败继续重试，受 `provisionRetryLimit`（默认 3，退避 1 s / 2 s / 4 s）约束。两种情况下，**Reinstall remote agent** 都清掉阻断并跑一次完整尝试。
 
-The host card shows **Installing → Connecting → Connected**. If it fails, fix SSH and click
-**Reinstall remote agent**.
+卡片显示 **Installing → Connecting → Connected**。失败就修 SSH，然后点 **Reinstall remote agent**。
 
-## 3. Add a workspace (local or remote)
+## 3. 加一个工作区（本地或远端）
 
-Click **+** in the sidebar's **Workspaces** header. There is one dialog, not a chooser: it takes a name,
-a destination, and a source folder — an existing absolute path on that destination, typed or picked with
-**Browse…** — then **Create workspace**.
+点侧栏 **Workspaces** 头部的 **+**。只有一个对话框，不是选择器：它要一个名字、一个目的地、一个源目录——该目的地上的一个既有绝对路径，手打或用 **Browse…** 选——然后 **Create workspace**。
 
-The destination list offers **This computer** and, under **Remote devices**, the hosts you connected.
-**Browse…** uses the native system picker for this computer and a read-only SSH folder browser for a
-remote directory; that browser never writes to the remote host. With no connected host the list instead
-ends with **Connect a remote host…**, which closes the dialog and opens **Settings → Remote
-development** — that page is where a host is added or connected by hand.
+目的地列表给出 **This computer** 与 **Remote devices** 下你连接过的主机。**Browse…** 对这台电脑用原生系统选择器，对远端目录用一个只读的 SSH 文件夹浏览器；那个浏览器从不写远端主机。没有已连接主机时，列表改以一个 **Connect a remote host…** 结尾，它关掉对话框并打开 **设置 → 远程开发**——加主机或手动连接就在那一页。
 
-The plugin creates a local anchor and a mirror workspace. The remote workspace then appears in the
-normal left sidebar, titled `<host label> · <remote title>`, and its Sessions are mirrored
-automatically. Why the anchor exists, and what it costs, is
-[workspaces.md](workspaces.md).
+插件创建一个本地锚点和一个镜像工作区。远端工作区随即出现在普通左侧栏，标题是 `<主机标签> · <远端标题>`，它的会话自动镜像。锚点为什么存在、代价是什么，见 [workspaces.md](workspaces.md)。
 
-### What gets mirrored, and when
+### 什么会被镜像，以及什么时候
 
-A connected host is reconciled every `max(5s, mirrorPollMs × 4)`, so the sidebar fills in on its own.
-Three rules decide what is copied:
+已连接主机按 `max(5s, mirrorPollMs × 4)` 对账一次，所以侧栏会自己填上。三条规则决定复制什么：
 
-- **Only Sessions the host attributes to a registered workspace.** `workspaceId` is the host's own
-  attribution; the plugin does not infer it from a Session's `cwd`, and a Session the host keeps
-  outside every workspace is not mirrored at all. There is deliberately no exception: the model-facing
-  `remote_session_create` tool with a bare `cwd` creates on the host without mirroring. Mirrors an
-  earlier release created for such a Session are left as they are, but nothing re-mounts them.
-- **A Session archived here stays archived.** Local archival is the user's decision, so a later pass
-  neither remounts the mirror nor reopens its row.
-- **A workspace row removed here stays removed.** Deleting the mirrored row records a removal that is
-  matched by workspace id *and* by directory, so even a registration re-created on the host at the same
-  path is not mirrored until the user adds it again.
+- **只有主机归属于某个已注册工作区的会话。** `workspaceId` 是主机自己的归属判断；插件不从会话的 `cwd` 推断，主机留在所有工作区之外的会话完全不被镜像。这里刻意没有例外：面向模型的 `remote_session_create` 工具带裸 `cwd` 时在主机上创建而不镜像。更早版本为此类会话建过的镜像原样留着，但没有任何东西重新挂载它们。
+- **在这里归档的会话保持归档。** 本地归档是用户的决定，所以之后的一趟既不会重新挂载镜像，也不会重开它的行。
+- **在这里移除的工作区行保持移除。** 删掉镜像行会记录一次移除，按工作区 id **和**目录双重匹配，所以即使在主机上同一路径重建了注册，也不会被镜像，直到用户重新添加。
 
-### The host card's Workspaces list
+### 主机卡片的 Workspaces 列表
 
-Each row lists the remote directory and two Session counts, and carries a state dot.
+每行列出远端目录与两个会话计数，并带一个状态点。
 
-The counts are icons — `🗨 N` for the Sessions mirrored here and `🗄 M` for the ones the host archived —
-because a single number reading "N sessions, M archived" read as a total and a part of it. Hover either
-icon, or read the row with a screen reader, for the full sentence. `N` counts the Sessions the host
-leaves *unarchived*; an agent too old to report the archive count shows no second icon at all rather
-than claiming zero.
+计数是图标——`🗨 N` 是镜像在这里的会话，`🗄 M` 是主机归档的——因为"N sessions, M archived"这一个数字会被读成总数而它其实是其中一部分。悬停任一图标，或用屏幕阅读器读该行，可得到完整句子。`N` 只算主机留在**未归档**状态的会话；老到报不出归档数的 agent 干脆不显示第二个图标，而不是声称为零。
 
-The dot is the row's mirror state, and its `title`/`aria-label` names it:
+点就是该行的镜像状态，它的 `title`/`aria-label` 说出名字：
 
-| State (dot label) | Meaning | What the `⋯` menu offers |
+| 状态（点的标签） | 含义 | `⋯` 菜单给什么 |
 |---|---|---|
-| **Synced** | The row is in the sidebar | **New session**, **Rename**, **Copy path**, **Delete** |
-| **Pending** | Registered on the host, not mirrored yet | **New session** (runs a sync first), **Copy path**, **Delete** |
-| **Removed here** | The user deleted this mirror earlier; no pass will bring it back | **Restore mirror**, **Copy path** |
+| **Synced** | 该行在侧栏里 | **New session**、**Rename**、**Copy path**、**Delete** |
+| **Pending** | 在主机上已注册，尚未镜像 | **New session**（先跑一次同步）、**Copy path**、**Delete** |
+| **Removed here** | 用户早先删了这个镜像；任何一趟都不会把它带回来 | **Restore mirror**、**Copy path** |
 
-Rename and delete are disabled when the connected agent does not advertise `workspace.rename` /
-`workspace.delete`; reinstall the remote agent to enable them. **Restore mirror** is the removed row's
-first menu entry rather than a button on the row: it is the one thing that row exists for.
+已连接的 agent 不广告 `workspace.rename` / `workspace.delete` 时，重命名与删除被禁用；重装远端 agent 即可启用。**Restore mirror** 是被移除行的第一条菜单项而不是行上的按钮：它是那一行存在的唯一理由。
 
-**Sync to this machine** is one button for the whole host, in the group header. It runs one pass
-immediately and reports what it did — new workspaces and Sessions, plus what it skipped (removed
-workspaces, locally archived Sessions, hidden workspaces) — and leaves the last result under itself
-(`Last sync 12:03`, then the counts). The skipped counts are the point: a pass that adds nothing looks
-exactly like a pass that never ran.
+**Sync to this machine** 是整台主机一个按钮，在分组头部。它立刻跑一趟并报告做了什么——新工作区与会话，加上跳过了什么（被移除的工作区、本地已归档的会话、被隐藏的工作区）——并把最后一次结果留在自己下面（`Last sync 12:03`，然后是计数）。被跳过的计数才是重点：一趟什么都没加的同步看起来与一趟从没跑过的同步一模一样。
 
-### Removing a registration, on either side
+### 在任一侧移除一个注册
 
-**Delete** in that menu asks the host to drop the registration, then retires the local mirror. DSH's
-semantics for removing a workspace apply on the host side: **the directory and every session log are
-kept**, and those Sessions show under Ungrouped in the remote DSH. Because this plugin mirrors only
-attributed Sessions, the local side does not recreate them under a new bucket: the row is removed, its
-mirror bindings are dropped, and the local rows those bindings named are archived out of the sidebar.
-**Restore mirror** (or adding the directory again) re-seeds fresh projections from the remote logs — the
-remote is the source of truth, so nothing of the mirror's local state is needed to bring it back.
+那个菜单里的 **Delete** 先请求主机丢掉注册，然后退役本地镜像。DSH 对移除工作区的语义在主机侧生效：**目录与每一份会话日志都留着**，那些会话在远端 DSH 的 Ungrouped 下显示。因为本插件只镜像被归属的会话，本地这一侧不会在一个新桶里重建它们：行被移除，它的镜像绑定被丢掉，那些绑定指名的本地行被归档出侧栏。**Restore mirror**（或再次添加那个目录）从远端日志重新 seed 全新的投影——远端是事实来源，所以恢复它不需要镜像的任何本地状态。
 
-Deleting the mirror row from the sidebar (the native workspace delete) is a different decision: that is
-"hide this locally", and it archives the mirrored Sessions while keeping their bindings, so re-adding
-reuses the existing local history — the delete dialog's description says so.
+从侧栏删除镜像行（原生工作区删除）是另一个决定：那是"在本地隐藏"，它归档被镜像的会话但保留绑定，所以重新添加会复用既有的本地历史——删除对话框的描述就是这么说的。
 
-## 4. Use the ordinary Conversation UI
+## 4. 使用普通的对话界面
 
-The create flow opens the remote Session for you; later, use the workspace row's **New session** action
-in the Settings list, or the sidebar's own new-session control on that workspace. Both use this remote
-path. The plugin:
+创建流程会替你打开远端会话；之后用设置列表里工作区行的 **New session**，或侧栏在该工作区上自己的新建会话控件。两者都走这条远端路径。插件：
 
-1. creates the remote Session;
-2. creates a local mirror Session and registers the custom Agent façade;
-3. opens that local Session through `uiWorkspace.openSession`.
+1. 创建远端会话；
+2. 创建一个本地镜像会话并注册自定义 Agent 门面；
+3. 经 `uiWorkspace.openSession` 打开那个本地会话。
 
-From there, the normal composer and transcript are used. The remote DSH executes the turn and the local
-mirror appends its committed events, so tool cards, usage, follow-ups, and stop behave like a local
-session. A prompt arriving for a mirror that is not mounted in this process mounts it first.
+从那以后就是普通的输入框与转写。远端 DSH 执行那一轮，本地镜像追加它已提交的事件，于是工具卡片、用量、追问与停止都像本地会话一样工作。发给一个未在本进程挂载的镜像的提示会先把它挂上。
 
-A mirrored Session has **two ids**, and its sidebar row menu can copy either. **Copy Session ID** is
-DSH's own action and copies the local mirror's id — the value local session search answers to —
-while **Copy remote Session ID** sits beside it and copies the id the Session on the host answers to,
-which is what `remote_session_snapshot`, `remote_session_prompt` and `remote_session_cancel` expect.
-The second item exists only on a row already backed by a remote Session (a draft still has only the
-local id), and it names no host: the row's workspace group already reads
-`<host label> · <remote title>`.
+一个镜像会话有**两个 id**，它的侧栏行菜单可以复制任一个。**Copy Session ID** 是 DSH 自己的动作，复制本地镜像的 id——本地会话搜索认的值——而 **Copy remote Session ID** 就在它旁边，复制主机上那个会话认的 id，也就是 `remote_session_snapshot`、`remote_session_prompt` 与 `remote_session_cancel` 期望的值。第二项只出现在已由远端会话支撑的行上（草稿仍只有本地 id），而且它不点名主机：该行的工作区分组已经写着 `<主机标签> · <远端标题>`。
 
-The **Workspace files** and **New terminal** panels are Session-scoped:
+**Workspace files** 与 **New terminal** 面板是会话作用域的：
 
-- local Session: stock local workspace files and local PTY;
-- mirrored Session: the workspace's files, search, Git and a PTY are served by the remote agent over the
-  existing SSH tunnel. An older agent is refused with a reinstall instruction rather than opening extra
-  SSH connections.
+- 本地会话：原生的本地工作区文件与本地 PTY；
+- 镜像会话：工作区的文件、搜索、Git 与一个 PTY 都由远端 agent 经既有 SSH 隧道提供。更老的 agent 被拒绝并给出重装指引，而不是另开多余的 SSH 连接。
 
-The install script adds no extra profile row for the terminal: the stock `terminal-controller` row keeps
-providing the service, and the plugin patches that service per Session. This is profile-local; `app.asar`
-is untouched.
+安装脚本不为终端多加一行 profile：原生 `terminal-controller` 行继续提供该服务，插件按会话替换那个服务上的方法。这是 profile 本地的；`app.asar` 不被触碰。
 
-**Agent tools** are the model's side of the same plugin. **Settings → Remote development → Agent tools**
-lists the thirteen `remote_*` tools and offers one switch per group — hosts (6), workspaces (2) and
-sessions (5), all on by default. A group switched off is omitted from the next model request in this
-profile. Every host-write tool asks for approval before it runs. The switches persist to
-`$DSH_HOME/waypoint/preferences.json`; losing that file re-enables every group.
+**Agent tools** 是同一个插件在模型那一侧的形状。**设置 → 远程开发 → Agent tools** 列出 13 个 `remote_*` 工具，每个分组一个开关——hosts（6）、workspaces（2）、sessions（5），默认全开。关掉一个分组就是在该 profile 的下一次模型请求里整个省掉它。每个主机写工具在运行前都要一次审批。开关持久化到 `$DSH_HOME/waypoint/preferences.json`；丢掉那个文件会重新启用全部分组。
 
-## 5. Preview a remote dev server
+## 5. 预览远端 dev server
 
-The right-sidebar browser renders pages on this machine, so a remote dev server needs one loopback hop
-before it is reachable. There is no port card and no manual step: in a Session mirrored from a remote
-host, click a loopback address in the transcript.
+右侧栏浏览器渲染的是这台机器上的页面，所以远端 dev server 需要一跳 loopback 才能到达。没有端口卡片也没有手动步骤：在一个从远端主机镜像来的会话里，点转写中的一个 loopback 地址。
 
-1. On the remote host, start the server bound to its loopback — `npm run dev` with Vite's default is
-   already `localhost:5173`.
-2. Click the address the agent printed. The plugin publishes that port on local loopback and opens the
-   page in the Browser tab beside the conversation.
+1. 在远端主机上，把服务器绑到它的 loopback——Vite 默认的 `npm run dev` 已经是 `localhost:5173`。
+2. 点 agent 打印出的那个地址。插件在本地 loopback 上发布那个端口，并在对话旁的 Browser 标签里打开该页面。
 
-Recognized addresses carry an explicit port and a loopback host: `127.0.0.1`, `localhost`, `[::1]`, or
-`0.0.0.0`, as `http://…` or as a bare `localhost:5173`. A LAN address is left to the browser: every
-forward's remote end is the literal `127.0.0.1`. A link back into the DSH page itself is never forwarded.
-[port-forwarding.md](port-forwarding.md) has the mechanism and the client half.
+被识别的地址带显式端口和 loopback 主机：`127.0.0.1`、`localhost`、`[::1]` 或 `0.0.0.0`，形如 `http://…` 或裸的 `localhost:5173`。局域网地址留给浏览器：每次转发的远端端都是字面量 `127.0.0.1`。指回 DSH 页面自身的链接永不转发。[port-forwarding.md](port-forwarding.md) 有机制与客户端那一半。
 
-What the host's expanded row shows while ports are published:
+端口被发布时主机的展开行显示什么：
 
-| Row | Meaning |
+| 行 | 含义 |
 |---|---|
-| A dot and `remote → local` | The `ssh -L` child for that port is listening; the remote service may still be starting |
-| Red dot and a message | That port only. A busy local port, a privileged port, or ssh refusing the `-L`; the host itself stays connected. The stock browser's iframe policy (`X-Frame-Options`, mixed content) is unchanged by a forward, so a host that refuses to be embedded needs its own header change |
-| Nothing | No port is published. A host reconnect or a DSH restart clears the set |
+| 一个点与 `remote → local` | 那个端口的 `ssh -L` 子进程在监听；远端服务可能还在启动 |
+| 红点与一条消息 | 只影响那个端口。本地端口被占、特权端口，或 ssh 拒绝那次 `-L`；主机本身仍连着。原生浏览器的 iframe 策略（`X-Frame-Options`、混合内容）不因一次转发而改变，所以拒绝被嵌入的主机需要自己改响应头 |
+| 什么都没有 | 没有端口被发布。主机重连或 DSH 重启会清空这个集合 |
 
-Three limits are worth knowing before debugging:
+调试之前值得知道的三个限制：
 
-- When the two port numbers differ, the row warns with `ports.mismatch`: pages whose absolute URLs name
-  the remote port will not resolve. Fix the dev server's `base`/`origin`, or free the original number
-  locally and click again.
-- Published ports are memory-only, so a restart or reconnect loses them. Clicking the link again
-  republishes; there is no record to clean up.
-- At most 32 ports per host (`MAX_FORWARDS`), and no local port below 1024.
+- 两个端口号不同时，行会以 `ports.mismatch` 告警：绝对 URL 里写着远端端口的页面不会解析。修 dev server 的 `base`/`origin`，或者在本地腾出原端口再点一次。
+- 已发布端口只在内存里，所以重启或重连就丢。再点一次链接就重新发布；没有记录要清理。
+- 每台主机最多 32 个端口（`MAX_FORWARDS`），且不允许低于 1024 的本地端口。
 
-There is no agent tool for publishing a port. A forward only makes sense on the machine holding the SSH
-connection, which is the one drawing the browser, so the tool could never reach the Session that needs
-it. Set `portForwarding: false` in the plugin config to disable the feature entirely.
+发布端口没有对应的 agent 工具。一次转发只在持有 SSH 连接的那台机器上才有意义，而那也正是画浏览器的那台，所以这个工具永远到不了需要它的会话。把插件配置里的 `portForwarding` 设为 `false` 可整体关掉这个功能。
 
-## 6. Test/CI workspace visibility
+## 6. 测试与 CI 的工作区可见性
 
-Test workspaces use `$DSH_HOME/waypoint/test-visibility.json` (hidden paths/ids), never a Settings
-control or agent tool. The manifest is applied on every mirror pass. See [testing.md](testing.md) for the
-two supported flows: hidden-at-creation for backend tests and visible-then-hidden for UI tests.
+测试工作区用 `$DSH_HOME/waypoint/test-visibility.json`（隐藏的路径与 id），绝不通过设置控件或 agent 工具。这个清单在每趟镜像时应用。[testing.md](testing.md) 讲两种受支持的流程：后端测试用"创建时即隐藏"，UI 测试用"先可见后隐藏"。
 
-## 7. Model credentials
+## 7. 模型的凭据落点
 
-The source is chosen **per host**, on the host card under **Model source** (`模型来源`). The collapsed row
-states the live result as **Local proxy**, **Remote direct**, or **Remote default**. `credentialProxy` is
-only a profile-wide seed for hosts that have never chosen.
+来源是**按主机**选的，在主机卡片上的 **Model source**（**模型来源**）里。折叠的行把实时结果写成 **Local proxy**、**Remote direct** 或 **Remote default**。`credentialProxy` 只是对从未选过的主机生效的 profile 级种子。
 
-Direct mode (**Remote direct**):
+直连模式（**Remote direct**）：
 
-- the local plugin resolves `DEEPSEEK_API_KEY` from the local DSH credential store;
-- provisioning writes `DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic` and the real key into the
-  remote `dsh web` systemd/nohup environment;
-- the remote DSH calls DeepSeek directly; the key is present on the remote host.
+- 本地插件从本地 DSH 凭据存储解析 `DEEPSEEK_API_KEY`；
+- provision 把 `DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic` 与真 key 写进远端 `dsh web` 的 systemd/nohup 环境；
+- 远端 DSH 直接调 DeepSeek；key 存在于远端主机上。
 
-Use direct mode on a trusted remote account. A host with no explicit choice inherits
-`credentialProxy: false` / `copyModelKey: true`, which seeds direct.
+只在对端的远端账户可信时用直连。没有显式选择的主机继承 `credentialProxy: false` / `copyModelKey: true`，那会 seed 成直连。
 
-Proxy mode (**Local proxy**):
+代理模式（**Local proxy**）：
 
-- the remote DSH starts with `DEEPSEEK_BASE_URL=http://127.0.0.1:47821` and a per-host placeholder token;
-- the tunnel adds `-R 127.0.0.1:47821:127.0.0.1:<local-proxy-port>`;
-- the local proxy validates that token, injects the real key, and forwards to
-  `credentialProxyUpstream`.
+- 远端 DSH 以 `DEEPSEEK_BASE_URL=http://127.0.0.1:47821` 和一个按主机生成的占位令牌启动；
+- 隧道加上 `-R 127.0.0.1:47821:127.0.0.1:<本地代理端口>`；
+- 本地代理校验那个令牌、注入真 key、转发到 `credentialProxyUpstream`。
 
-Proxy mode also publishes this machine's provider list. Each local `llm-pi-ai` provider is projected
-with its own `api`, models and compatibility settings, reachable at `<proxy>/p/<provider-id>`; the
-bootstrap writes that projection to `$DSH_HOME/waypoint-agent/model-routes.json` and passes it to
-`dsh web` as `--patch`. The remote therefore offers the models that can actually answer, and each one
-reaches its own configured endpoint with its own key. Nothing is translated between protocols. A
-provider with no `apiKeyEnv` has no key to forward and is skipped with a warning rather than given an
-invented one. Because a patch layer replaces the row's whole `config`, a proxied host stops offering
-providers configured on the remote itself; set `mirrorLocalProviders: false` to keep them, or
-`mirrorProviderIds` to publish a subset. [model-credentials.md](model-credentials.md) has the detail.
+代理模式还会发布这台机器的 provider 列表。每个本地 `llm-pi-ai` provider 带着自己的 `api`、模型与兼容设置被投影，可在 `<proxy>/p/<provider-id>` 到达；bootstrap 把那份投影写到 `$DSH_HOME/waypoint-agent/model-routes.json` 并作为 `--patch` 传给 `dsh web`。于是远端提供的模型是真正能作答的那些，每一个都用自己的 key 到各自配置的端点。协议之间不做任何翻译。没有 `apiKeyEnv` 的 provider 没有 key 可转发，会被跳过并告警，而不是给它编一个。因为一层 patch 会替换该行的整个 `config`，被代理的主机就不再提供在远端本机配置的 provider；把 `mirrorLocalProviders` 设为 `false` 可保留它们，或用 `mirrorProviderIds` 发布一个子集。[model-credentials.md](model-credentials.md) 有细节。
 
-To confirm the overlay took effect, compare what the host reports in `modelRouteIds` against the ids in
-that file. A host that reports nothing predates the field and keeps working without it.
+要确认 overlay 生效了，把主机在 `modelRouteIds` 里报的和那个文件里的 id 对比。什么都没报的主机早于该字段，不用它也能继续工作。
 
-Switching a host's source restarts its remote DSH, so the card asks once before it applies. The proxy is
-one loopback server that validates a per-host token, so several hosts can share it while each keeps its
-own source; a direct host never receives the proxy token and a proxy host never receives the key. If no
-local key resolves, the plugin still connects and the row reads **Remote default**: configure remote
-credentials or copy a key into the remote environment manually.
+切换主机的来源会重启它的远端 DSH，所以卡片在应用前问一次。代理是一个校验按主机令牌的 loopback 服务器，所以几台主机可以共享它而各自保持自己的来源；直连主机从不收到代理令牌，代理主机从不收到 key。如果本地解析不到任何 key，插件仍会连接，行上写 **Remote default**：请配置远端凭据，或手动把一个 key 拷进远端环境。
 
-## 8. Native mirror rules
+键名、默认值与"什么时候该改"见 [configuration.md](configuration.md)；钥匙放在哪台机器上的取舍见 [security.md](security.md)。
 
-- The mirror is a local `Session` seeded from the remote committed event log. The remote Session
-  remains the execution owner.
-- Local prompts are delivered to the remote agent. The optimistic local submission is settled by
-  reusing its message identity when the remote `user/message` event arrives, so the transcript does
-  not show a duplicate pending message.
-- The local `model/selection` event is forwarded with the next prompt; the remote Session selects that
-  model before prompting.
-- The mirror polls the remote log at `mirrorPollMs`, appends only contiguous events, and stops when a
-  cold remote Session is fully caught up. A new prompt restarts it. A hole in that log is recorded in
-  the Session rather than skipped silently ([session-mirror.md](session-mirror.md) §5).
-- Remote Sessions longer than `mirrorMaxEvents` are mirrored from the first complete turn in the
-  available tail; older history stays in the remote Session. Increase the limit to mirror further
-  back, or work on the remote host directly.
-- Archiving a mirrored Session archives its remote Session too, and unarchiving restores it. Both
-  directions need the agent to advertise `session.archive` and `session.unarchive`; without the pair the
-  plugin archives locally only, because a remote archived without a way back cannot run a model step.
-- An archived mirror is never recreated. Reconciliation skips any Session whose mirror is archived, so a
-  restart leaves it archived and nothing is deleted — unarchiving still restores the conversation.
-- A mirrored Session's `/` menu and command execution are answered by its host when the agent advertises
-  `session.catalog` / `session.command`; `mirrorRemoteCatalog: false` leaves the menu to this machine.
+## 8. 镜像的原生规则
 
-## 9. Configuration
+- 镜像是从远端已提交事件日志 seed 出来的本地 `Session`。远端会话仍是执行的拥有者。
+- 本地提示被投递给远端 agent。乐观的本地提交会在远端 `user/message` 事件到达时复用它自己的消息身份被结算，所以转写里不会出现一条重复的待发消息。
+- 本地 `model/selection` 事件随下一条提示一起转发；远端会话在提示之前选中那个模型。
+- 镜像按 `mirrorPollMs` 轮询远端日志，只追加连续的事件，并在一个冷的远端会话被完全追上时停下。一条新提示会重启它。日志里的一个空洞会作为记录写进会话，而不是被悄悄跳过（[session-events.md](session-events.md)）。
+- 长于 `mirrorMaxEvents` 的远端会话从可用尾部里第一个完整轮开始镜像；更早的历史留在远端会话里。提高这个上限可以往更早镜像，或者直接在那台远端主机上工作。
+- 归档一个镜像会话也会归档它的远端会话，取消归档则恢复它。两个方向都需要 agent 广告 `session.archive` 与 `session.unarchive`；缺这对时插件只归档本地，因为一个被归档却没有回头路的远端会话跑不了任何模型步骤。
+- 已归档的镜像永不被重建。对账跳过任何镜像已归档的会话，所以一次重启会把它留在归档状态，什么也不删——取消归档仍能恢复对话。
+- 镜像会话的 `/` 菜单与命令执行由它的主机作答，前提是 agent 广告 `session.catalog` / `session.command`；`mirrorRemoteCatalog: false` 把菜单留给这台机器。
 
-Local plugin profile override:
+**「归档」写的是哪个服务，先说清。** 这条最容易搞混，因为沿途有三层名字：
 
-```yaml
-- id: dsh-waypoint
-  config:
-    stateDir: ''                    # $DSH_HOME/waypoint
-    sshBinary: ssh
-    scpBinary: ''                   # empty pairs scp with sshBinary
-    sshConfigPath: ''               # empty means ~/.ssh/config
-    remoteStateFile: ''             # <remoteDshHome>/waypoint-agent/agent.json
-    probeTimeoutMs: 10000
-    connectTimeoutMs: 15000
-    healthIntervalMs: 15000
-    reconnect: true
-    maxReconnectDelayMs: 30000
-    # Automatic reconnect attempts before the card stops and waits for a person.
-    provisionRetryLimit: 3
-    strictHostKeyChecking: accept-new
+- **用户点的按钮**在侧栏，解析到 `uiWorkspace.archiveSession`；
+- 它落到 Host 的 **`workspaceRegistry`** 上——`archiveSession` 与 `unarchiveSession` 是**这个**服务的方法，不是 `sessionController` 的。插件的拦截器（`packages/local-plugin/src/remote/archive.ts`）替换的正是这个活服务实例上的那两个方法，它的模块注释写作"the sidebar resolves `uiWorkspace.archiveSession` → the Host registry's own method"；
+- **远端能力名**是 `session.archive` 与 `session.unarchive`（协议层），由远端 agent 广告，本地镜像只在两者都在时才转发。重命名与 fork 才是 `sessionController` 上的方法（`rename`、`fork`），与归档不是同一个服务。
 
-    autoProvision: true
-    remoteDshHome: ~/.dsh
-    # npm global prefix owning pnpm and dsh; empty asks `npm prefix -g`.
-    remoteGlobalPrefix: ''
-    # remoteDshVersion: 0.2.2-rc.5  # pin a remote DSH version; omit to follow the local one
-    remotePnpmVersion: 11.21.0
-    # A proxy reachable *from the remote host* for npm and DSH downloads.
-    # Empty means read HTTPS_PROXY/HTTP_PROXY from the account's login shell.
-    remoteInstallProxy: ''
-    remoteInstallNoProxy: 127.0.0.1,localhost
-    remoteStart: systemd            # systemd | nohup | none
-    provisionTimeoutMs: 600000
+所以"归档由 `workspaceRegistry` 承载，能力名是 `session.archive`"是那句唯一正确的写法；任何把归档说成 `sessionController` 方法的地方都是错的。
 
-    # Profile-wide seed for hosts that never chose; a per-host choice wins.
-    credentialProxy: false
-    copyModelKey: true
-    remoteModelBaseUrl: https://api.deepseek.com/anthropic
-
-    # Proxy mode endpoint (seed via credentialProxy, or per host in Settings):
-    credentialProxyUpstream: https://api.deepseek.com/anthropic
-    credentialProxyRemotePort: 47821
-    modelCredentialRef: DEEPSEEK_API_KEY
-
-    # Proxy mode also publishes this machine's provider list on the remote, so a
-    # mirrored Session can pick any model this machine can run. Set false to
-    # leave the remote's own catalog alone; mirrorProviderIds narrows the set.
-    mirrorLocalProviders: true
-    mirrorProviderIds: []
-
-    mirrorSessions: true
-    mirrorPollMs: 1500
-    mirrorMaxEvents: 2000
-
-    # Answer a mirrored Session's `/` menu and command execution from its host.
-    # Set false to leave the menu to this machine's own composition; the
-    # timeout bounds one forwarded command, which may run for minutes.
-    mirrorRemoteCatalog: true
-    mirrorCommandTimeoutMs: 120000
-
-    # Master switch for click-to-forward of dev-server ports.
-    portForwarding: true
-```
-
-Remote agent override:
-
-```yaml
-- id: dsh-waypoint-agent
-  config:
-    stateFile: ''
-    token: ''
-    loopbackOnly: true
-    defaultSnapshotEvents: 500
-    maxSnapshotEvents: 2000
-    heartbeatMs: 15000
-    # 0 waits forever, which is what DSH itself does.
-    questionTimeoutMs: 0
-    approvalTimeoutMs: 0
-    terminalIdleTimeoutMs: 1800000
-    gitCommand: git
-```
-
-## 10. Manual installer (debugging only)
+## 9. 手动安装器（仅调试）
 
 ```sh
 node packages/installer/lib/cli.js plan --target user@host
@@ -477,153 +240,103 @@ node packages/installer/lib/cli.js install --target user@host --start nohup
 node packages/installer/lib/cli.js install --target user@host --global-prefix ~/npm-global
 ```
 
-`dsh-waypoint-install help` prints the full flag list. `doctor` reports the node and prefix it resolves
-(through the account's login shell, so nvm/fnm/Volta answer), whether npm can write the two paths it
-actually writes (`global_modules_writable` for `<prefix>/lib/node_modules`, `global_bin_writable` for
-`<prefix>/bin`), the installed `dsh` version read by running `dsh -V`, whether your login shell can find
-that command (`login_path_has_dsh`), and how many `dsh web` processes are running.
+`dsh-waypoint-install help` 打印完整参数表。`doctor` 报告它解析出的 node 与前缀（经账户的登录 shell，所以 nvm/fnm/Volta 的答案会生效）、npm 能否写它实际写的两条路径（`global_modules_writable` 对应 `<prefix>/lib/node_modules`，`global_bin_writable` 对应 `<prefix>/bin`）、跑 `dsh -V` 读到的已装 `dsh` 版本、你的登录 shell 能否找到那个命令（`login_path_has_dsh`），以及有几个 `dsh web` 进程在跑。
 
-`global_modules_writable=yes` with `global_bin_writable=no` is the awkward case: npm installs the
-package but cannot create `<prefix>/bin/dsh`, which is exactly the prefix to override with
-`remoteGlobalPrefix`.
+`global_modules_writable=yes` 配 `global_bin_writable=no` 是那个别扭情形：npm 装得进包但建不出 `<prefix>/bin/dsh`，而那正是该用 `remoteGlobalPrefix` 覆盖的前缀。
 
-The normal plugin flow calls the same provisioning library, so a manual run and a card click cannot
-diverge: both resolve the upload directory on the host and put the agent package at
-`<remoteDshHome>/waypoint-agent/agent-package.tgz`, the fixed path the remote profile's `pnpm-lock.yaml`
-records. `plan` previews that same path; it cannot print the absolute one because only the remote
-shell can expand `~`.
+正常的插件流程调的是同一个 provision 库，所以手动跑与点卡片不可能分叉：两者都在主机上解析上传目录，并把 agent 包放到 `<remoteDshHome>/waypoint-agent/agent-package.tgz`——远端 profile 的 `pnpm-lock.yaml` 记录的那个固定路径。`plan` 预览同一个路径；它打印不出绝对路径，因为只有远端 shell 能展开 `~`。
 
-## 11. Updating
+## 10. 更新
 
-- **Local plugin**: quit DSH, run `node scripts/dev/install-local.mjs`, reopen. The script installs into
-  the `desktop` profile itself.
-- **Remote agent**: `⋯` → **Reinstall remote agent**. It replaces the agent whenever its version differs
-  from the bundled one (not only when it is older) and restarts the remote DSH.
-- **Remote DSH**: when the card reports that the runtime is older than the local one, click **Update
-  remote DSH**. The host remains usable while the update is pending; the plugin replaces the runtime,
-  restarts the service, and reconnects.
-- **Restart without reinstalling**: **Restart remote DSH** (agent tool `remote_host_restart`) restarts
-  the installer-owned systemd user unit, waits for the state file, and reconnects. It preserves
-  installed remote plugins and does not overwrite the remote profile. Only a `systemd` deployment has
-  that unit; a `nohup` deployment uses **Reinstall remote agent** or a manual restart instead.
-- New hosts follow the local DSH version unless `remoteDshVersion` pins one. An existing host is never
-  upgraded automatically.
-- Because `dsh` lives in the npm global prefix, anything that replaces it takes effect on the next
-  restart: a manual `npm i -g @deepseek-ai/dsh@…` runs that version until the next provisioning pins the
-  target version again.
-- If a remote restart changes the port, the tunnel drops and the plugin reconnects, which re-runs
-  discovery by itself; **Restart remote DSH** or **Reinstall remote agent** does the same on demand.
+- **本地插件**：退出 DSH，跑 `node scripts/dev/install-local.mjs`，重新打开。脚本自己装进 `desktop` profile。
+- **远端 agent**：`⋯` → **Reinstall remote agent**。只要它的版本与打进包里的那个不同就替换（不只是更老时），并重启远端 DSH。
+- **远端 DSH**：卡片报告运行时比本地老时，点 **Update remote DSH**。更新待办期间主机仍然可用；插件替换运行时、重启服务、重连。
+- **只重启不重装**：**Restart remote DSH**（agent 工具 `remote_host_restart`）重启安装器拥有的 systemd 用户单元、等状态文件、重连。它保留已装的远端插件，也不覆盖远端 profile。只有 `systemd` 部署有这个单元；`nohup` 部署改用 **Reinstall remote agent** 或手动重启。
+- 新主机跟随本地 DSH 版本，除非 `remoteDshVersion` 钉住一个。既有主机永不被自动升级。
+- 因为 `dsh` 活在 npm 全局前缀里，任何替换它的动作都在下一次重启时生效：一次手动的 `npm i -g @deepseek-ai/dsh@…` 会让那个版本一直跑到下一次 provision 重新钉住目标版本。
+- 远端重启若改变了端口，隧道会断，插件会重连并自己重跑发现；**Restart remote DSH** 或 **Reinstall remote agent** 可随时做同样的事。
 
-## 12. Cleaning up leftover processes
+## 11. 清理残留进程
 
-A host can end up with more than one `dsh web` for one `DSH_HOME`: an older installer left a `nohup`
-child behind, a pre-rename `dsh-remote-agent.service` is still enabled beside the current unit, or a
-killed install never recorded its pid. Every one of those processes writes
-`$DSH_HOME/waypoint-agent/agent.json`, so the cleanup order matters more than the kill.
+一台主机可能为一个 `DSH_HOME` 留下不止一个 `dsh web`：更早的安装留下一个 `nohup` 子进程、一个改名前启用的 `dsh-remote-agent.service` 还挨着当前单元，或一次被杀掉的安装从没记下 pid。那些进程每一个都会写 `$DSH_HOME/waypoint-agent/agent.json`，所以清理顺序比 kill 本身更要紧。
 
-**Stop the owner, then clear the state. Never the other way round.**
+**先停拥有者，再清状态。绝不反过来。**
 
-1. Stop whatever supervises the process, not the process:
+1. 停监督那个进程的东西，而不是进程：
 
    ```sh
    systemctl --user disable --now dsh-waypoint-agent.service
-   systemctl --user disable --now dsh-remote-agent.service   # a unit an older release installed
+   systemctl --user disable --now dsh-remote-agent.service   # 更早版本装过的单元
    ```
 
-   `disable --now` is deliberate: `stop` alone leaves the unit in `default.target.wants`, so it comes
-   back at the next login. A unit with `Restart=always` respawns a killed process within seconds, with
-   the unit's own environment — so `kill` on a supervised process changes nothing and only adds a fresh
-   state write.
+   `disable --now` 是刻意的：单独的 `stop` 会把单元留在 `default.target.wants` 里，下次登录它又回来。带 `Restart=always` 的单元会在几秒内用单元自己的环境重启一个被 kill 的进程——所以 kill 一个被监督的进程什么都不改，只多一次状态写入。
 
-2. For a `nohup` deployment, stop the pid the current install recorded:
+2. `nohup` 部署，停当前安装记下的那个 pid：
 
    ```sh
    kill "$(cat "$DSH_HOME/waypoint-agent/web.pid")"
    ```
 
-   That file names the process this installation started. `pkill -f "dsh web"` instead matches every
-   DSH host on the machine — other accounts, other profiles, and the one you meant to keep.
+   那个文件指名这次安装启动的进程。用 `pkill -f "dsh web"` 则匹配机器上每一个 DSH host——其他账户、其他 profile，以及你本想留着的那个。
 
-3. Expect the stopped process to have written its own epitaph. Every `dsh web` writes
-   `{"port": null, "stoppedAt": …}` to the shared `agent.json` when it exits, so after a cleanup that
-   file can describe a still-running host as stopped, and the next discovery reports *"remote agent is
-   installed but its DSH web listener is not running"*. Delete the file and let the next connect
-   re-provision — the supported remedy — or, when the surviving process is healthy, rewrite `port`,
-   `pid` and `startedAt` from it and drop `stoppedAt`, which is what it would have written itself. The
-   record is metadata the plugin reads; a clobbered one turns a working agent into a host the plugin
-   believes is down.
+3. 要料到被停的进程写下了自己的墓志铭。每个 `dsh web` 退出时都会往共享的 `agent.json` 写 `{"port": null, "stoppedAt": …}`，所以一次清理之后那个文件可能把一个仍在跑的主机描述成已停，而下一次发现会报 *"remote agent is installed but its DSH web listener is not running"*。删掉该文件让下一次连接重新 provision——这是受支持的补救——或者在幸存进程健康时，用它自己会写的内容重写 `port`、`pid`、`startedAt` 并去掉 `stoppedAt`。那条记录是插件读的元数据；被写坏的记录会把一个能用的 agent 变成插件认为已宕机的主机。
 
-4. Verify one process per home before moving on:
+4. 继续之前核实一个 home 一个进程：
 
    ```sh
-   pgrep -af "dsh web"                              # one line per DSH_HOME
-   cat "$DSH_HOME/waypoint-agent/agent.json"        # pid alive, port listening, no stoppedAt
+   pgrep -af "dsh web"                              # 每个 DSH_HOME 一行
+   cat "$DSH_HOME/waypoint-agent/agent.json"        # pid 活着、端口在听、没有 stoppedAt
    curl -s -H "authorization: Bearer $TOKEN" \
      "http://127.0.0.1:$PORT/dsh-waypoint-agent/api/v1/health"
    ```
 
-   `doctor` counts the same processes as `dsh_web_processes`.
+   `doctor` 会把同样的进程数报成 `dsh_web_processes`。
+
+## 12. 故障排查
+
+| 症状 | 可能原因 | 动作 |
+|---|---|---|
+| **Installing** 一直不结束，或卡片显示 **Still waiting for remote DSH Web…** | 远端 DSH web host 没写出它的状态文件 | 查 `systemctl --user status dsh-waypoint-agent` 与 `~/.dsh/waypoint-agent/web.log`。Node.js 经账户的 shell 发现，provision 从不安装它；想要时用 `⋯` → **Install remote Node.js** 装 nvm 加最新 LTS。bootstrap 失败就重装 |
+| 安装停下来说找不到 Node.js，卡片也停止重试 | Provision 从不安装运行时，而永久性原因不再循环 | 用 `⋯` → **Install remote Node.js**（先探测，然后 nvm 加最新 LTS，不碰 shell 文件），再 **Reinstall remote agent**。或者自己在该账户里装 Node.js 22.19+ 再重装 |
+| Node.js 安装以 unsupported-platform 失败 | 远端是 Windows，或其 CPU 架构没有官方 Node.js 构建 | 在远端手动装 Node.js 22.19+；只有 Linux 与 macOS 能被自动 provision |
+| Node.js 安装失败，说需要 git、curl 或 wget | 远端三者都没有 | 装其中一个（curl 通常就够）再跑一次该动作 |
+| 装了之后远端仍报旧 Node.js | 正在跑的 DSH 是用上一个运行时启动的 | 点 **Reinstall remote agent**；bootstrap 会优先用 nvm 的 Node.js 而不是更老的系统那个 |
+| Provision 以 `profile-locked` 失败 | 另一个 `dsh plugin` 进程握着 `profiles/<profile>/package.json.lock`，安装会永远等下去 | 结束锁文件指名的 pid，或在那个进程已退出后删掉锁。bootstrap 为一个活的持有者等 60 s，然后以这个错误失败而不是挂住 |
+| 重启或切模型以 `runtime-missing` 失败 | 全局前缀里的 `dsh` 不见了，只有重装才能启动 host | 点 **Reinstall remote agent**。模型来源切换自己会回落到一次完整 provision |
+| 安装一直不结束，且没有安装器错误 | SSH 认证是交互式的，或远端缺 Node/npm | `ssh -o BatchMode=yes host true`；跑 `doctor`；看卡片 |
+| `remote agent state file was not found` | Auto-deploy 被关，或远端启动失败 | 点 **Reinstall remote agent**；查 `$DSH_HOME/waypoint-agent/web.log` |
+| `does not accept POST` | 远端 agent 比本地插件老 | 点 **Reinstall remote agent** |
+| 远端工作区不在侧栏 | 要么从没添加过，要么它的镜像行早先被删了（那次移除是粘性的） | 打开 **设置 → 远程开发** 看该行的点：**Removed here** 表示 `⋯` → **Restore mirror**；**Pending** 表示 **Sync to this machine**。主机留在所有工作区之外的会话完全不被镜像 |
+| 行上说 **Removed here** 但侧栏还显示它 | 主机或目录拼写不同 | 状态按主机、按工作区 id 与目录双重匹配；查该行所属的主机卡片 |
+| 在镜像会话里发消息被拒，因为远端会话已归档 | 主机归档了那个会话；这一侧保留着行与历史 | 在远端 DSH 里取消归档，然后重发——下一趟会清掉告警 |
+| 原生会话没有回复 | 没有本地 key 可拷，远端也没有凭据 | 看 **Model source**；要么把主机切到 **Local proxy**，要么在远端 DSH 上配置凭据 |
+| `DeepSeek Messages request failed (404)` | 代理上游指向了错的 provider 根或路径 | 设 `credentialProxyUpstream: https://api.deepseek.com/anthropic`；固定代理保留 `/anthropic` 前缀，也容忍它已经在请求路径上；重装本地插件 |
+| 审批出现在本地，但远端工具仍失败 | 决定已送达，工具在远端失败 | 查看远端工具结果 |
+| `dsh-waypoint: question stream <host> failed: …` | 那台主机的 agent 服务不了提问桥——通常是更老的 agent，或一条能到主机但到不了它 agent 的隧道 | 重连那台主机：连接流程会替换版本不同的 agent。这条日志每个不同的失败只记一次，并且只在流已送出过一帧之后才会再记，所以在 `warn` 级别上重复出现意味着失败本身变了 |
+| 重启后已归档的镜像又回来了 | 远端 agent 早于 `session.unarchive`，插件只归档了本地 | 重装远端 agent 让归档这一对被广告；镜像此后保持归档 |
+| 睡眠之后隧道断了 | SSH 重置 | 插件自己会重连；或者点 **Connect** |
+| 远端重启之后卡片停止重连 | 重连受 `provisionRetryLimit`（默认 3，1 s / 2 s / 4 s）约束，而一个远端 `dsh web` 写状态文件可能比这更久 | 点 **Connect**，或在一台你预期会重启的主机上提高 `provisionRetryLimit` |
+| 安装失败并点名 npm 全局前缀 | npm 为该账户写不了 `<prefix>/lib/node_modules` 或 `<prefix>/bin`，或 `npm prefix -g` 什么都没打印 | 把 `remoteGlobalPrefix` 设成你拥有的目录（例如 `~/npm-global`）再试。这里刻意没有回退的安装位置。`doctor` 区分那两个写入目标 |
+| 操作者自己的 shell 里找不到 `dsh` | 全局前缀不在那个 shell 的 `PATH` 上 | 自己把安装日志打印的 `export PATH=…` 那行加进该 shell 的启动文件；安装器从不编辑它们 |
+| 切 Node.js 版本后远端 DSH 停止启动 | nvm/Volta 挪了全局前缀，单元里烘死的 `dsh` 路径没了 | 点 **Reinstall remote agent**；`doctor` 显示 `global_dsh` 与 `login_path_has_dsh` |
+| agent 端口乱跳 / 主机反复重连 | 两个 `dsh web` 进程写同一个 `agent.json` | 每个 `DSH_HOME` 只留一个；`doctor` 报 `dsh_web_processes`。先停监督单元再 kill 任何东西，然后清状态——§11 有那个不会把主机卡住的顺序 |
+| 被代理的主机上模型菜单一个本地 provider 都不给 | 发布的 overlay 没有生效 | 把 `modelRouteIds` 与 `$DSH_HOME/waypoint-agent/model-routes.json` 对比；被拒的 `--patch` 会在那里露出。重装远端 agent |
+| 日志写着 `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | 一条 Git 命令被指向某条镜像记录覆盖的路径，但本进程里没有任何东西能说出它的主机 | 该命令于是跑在这台机器上，所以变更卡片可能是空的，或命令以 "cannot change to …" 失败。把那个目录作为工作区打开一次（表里随即点名它的主机）再试；告警按路径记录。见 [mirror-host-resolution.md](mirror-host-resolution.md) |
+
+### 日志位置
+
+- 本地插件：DSH 进程的 stderr / 桌面端日志。
+- 远端 systemd：`journalctl --user -u dsh-waypoint-agent -f`。
+- 远端 nohup：`$DSH_HOME/waypoint-agent/web.log`。
+- 本地主机注册表：`$DSH_HOME/waypoint/hosts.json`（含令牌；不要粘贴）。
+- 本地镜像映射：`$DSH_HOME/waypoint/mirrors.json`（含本地与远端会话 id）。
+- 本地重放表：`$DSH_HOME/waypoint/mirror-windows.json`（每个镜像会话一张 `[remoteSeq, localSeq]` 表；是提示性的，删掉安全——它只缩短一次 fork 或一次压缩在重启之后能证明的区间）。
+- 本地 agent 工具开关：`$DSH_HOME/waypoint/preferences.json`。
+- 远端状态：`$DSH_HOME/waypoint-agent/agent.json`（含令牌；不要粘贴）。
+
 
 ## 13. Switching over from the upstream `dsh-remote` bundle
 
-`dsh-waypoint` is a fork, and the rename changed every identity DSH persists, so the two are separate
-installs: remove the upstream bundle (`dsh plugin --profile <desktop|web> remove
-dsh-remote-local-plugin`) or both register a **Remote development** section, move the host registry
-(`mv "$DSH_HOME/remote" "$DSH_HOME/waypoint"`, DSH closed), and stop the old `dsh-remote-agent.service`
-on each remote host. [README.md](../README.md#relationship-to-upstream) lists the identities side by side
-and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) the attribution; remote cleanup follows §12's
-order.
+`dsh-waypoint` 是一个 fork，而改名改掉了 DSH 持久化的每一个身份，所以两者是两套独立安装：移除上游 bundle（`dsh plugin --profile <desktop|web> remove dsh-remote-local-plugin`，否则两边会各注册一个 **Remote development** 段）、搬走主机注册表（DSH 关闭时 `mv "$DSH_HOME/remote" "$DSH_HOME/waypoint"`），并在每台远端主机上停掉旧的 `dsh-remote-agent.service`。[README.md](../README.md#relationship-to-upstream) 并排列出这些身份，[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 给出署名；远端清理遵循 §11 的顺序。
 
-## 14. Troubleshooting
-
-| Symptom | Likely cause | Action |
-|---|---|---|
-| **Installing** never finishes, or the card shows **Still waiting for remote DSH Web…** | The remote DSH web host did not write its state file | Check `systemctl --user status dsh-waypoint-agent` and `~/.dsh/waypoint-agent/web.log`. Node.js is discovered through the account's shell and never installed by provisioning; `⋯` → **Install remote Node.js** installs nvm plus the latest LTS when you want it. Reinstall if the bootstrap failed |
-| Install stops saying Node.js was not found, and the card stops retrying | Provisioning never installs a runtime, and a permanent cause no longer loops | Use `⋯` → **Install remote Node.js** (probes first, then nvm + latest LTS, no shell files touched), then **Reinstall remote agent**. Or install Node.js 22.19+ yourself in that account and reinstall |
-| The Node.js install fails with an unsupported-platform message | The remote is Windows, or its CPU architecture has no official Node.js build | Install Node.js 22.19+ on the remote manually; only Linux and macOS can be provisioned automatically |
-| The Node.js install fails saying it needs git, curl, or wget | None of the three exists on the remote | Install one of them (curl is usually enough) and run the action again |
-| The remote still reports the old Node.js after installing | The running DSH was started with the previous runtime | Click **Reinstall remote agent**; the bootstrap prefers the nvm Node.js over an older system one |
-| Provisioning fails with `profile-locked` | Another `dsh plugin` process holds `profiles/<profile>/package.json.lock` and the install would wait on it forever | End the pid the lock names, or delete the lock if that process already exited. The bootstrap waits 60 s for a live holder and then fails with this rather than hanging |
-| A restart or model switch fails with `runtime-missing` | The `dsh` command is gone from the global prefix, so only a reinstall can start the host | Click **Reinstall remote agent**. A model-source switch falls back to a full provision on its own |
-| Install never finishes, with no installer error | SSH auth is interactive, or the remote lacks Node/npm | `ssh -o BatchMode=yes host true`; run `doctor`; inspect the card |
-| `remote agent state file was not found` | Auto-deploy disabled, or the remote start failed | Click **Reinstall remote agent**; inspect `$DSH_HOME/waypoint-agent/web.log` |
-| `does not accept POST` | Remote agent older than the local plugin | Click **Reinstall remote agent** |
-| Remote workspace not in sidebar | Either never added, or its mirror row was deleted earlier (that removal is sticky) | Open **Settings → Remote development** and look at the row's dot: **Removed here** means `⋯` → **Restore mirror**; **Pending** means **Sync to this machine**. A Session the host keeps outside every workspace is not mirrored at all |
-| The row says **Removed here** but the sidebar keeps showing it | Different host or directory spelling | State is matched per host by workspace id and by directory; check the host card the row belongs to |
-| Sending a message in a mirrored Session is refused because the remote session is archived | The host archived that Session; this side keeps the row and its history | Unarchive it in the remote DSH, then send again — the next pass clears the warning |
-| Native session has no reply | No local key copied and remote has no credentials | Check **Model source**; either switch the host to **Local proxy** or configure credentials on the remote DSH |
-| `DeepSeek Messages request failed (404)` | Proxy upstream points at the wrong provider root/path | Set `credentialProxyUpstream: https://api.deepseek.com/anthropic`; the fixed proxy preserves the `/anthropic` prefix and tolerates it already being on the request path; reinstall the local plugin |
-| Approval appears locally but remote tool still fails | The decision was delivered but the tool failed remotely | Inspect the remote tool result |
-| `dsh-waypoint: question stream <host> failed: …` | That host's agent cannot serve the question bridge — usually an agent older than it, or a tunnel that reaches the host but not its agent | Reconnect that host: the connect pass replaces an agent whose version differs. The line is logged once per distinct failure and again only after the stream has delivered a frame, so a repeat at the `warn` level means the failure changed |
-| Archived mirror comes back after a restart | The remote agent predates `session.unarchive`, so the plugin archived locally only | Reinstall the remote agent so the archive pair is advertised; the mirror then stays archived |
-| Tunnel drops after sleep | SSH reset | The plugin reconnects on its own; or click **Connect** |
-| The card stops reconnecting after a remote restart | Reconnects are bounded by `provisionRetryLimit` (default 3, 1 s / 2 s / 4 s), and a remote `dsh web` can take longer than that to write its state file | Click **Connect**, or raise `provisionRetryLimit` on a host you expect to restart |
-| Install fails while naming the npm global prefix | npm cannot write `<prefix>/lib/node_modules` or `<prefix>/bin` for this account, or `npm prefix -g` printed nothing | Set `remoteGlobalPrefix` to a directory you own (e.g. `~/npm-global`) and retry. There is deliberately no fallback install location. `doctor` distinguishes the two write targets |
-| `dsh` missing in the operator's own shell | The global prefix is not on that shell's `PATH` | Add the `export PATH=…` line the install log printed to that shell's startup file yourself; the installer never edits them |
-| Remote DSH stops starting after a Node.js version switch | nvm/Volta moved the global prefix, so the unit's baked-in `dsh` path is gone | Click **Reinstall remote agent**; `doctor` shows `global_dsh` and `login_path_has_dsh` |
-| Agent port jumps / host reconnects repeatedly | Two `dsh web` processes writing one `agent.json` | Keep one per `DSH_HOME`; `doctor` reports `dsh_web_processes`. Stop the supervising unit before killing anything, then clear the state — §12 has the order that does not wedge the host |
-| The model menu offers none of this machine's providers on a proxied host | The published overlay did not apply | Compare `modelRouteIds` with `$DSH_HOME/waypoint-agent/model-routes.json`; a refused `--patch` shows up there. Reinstall the remote agent |
-| Log says `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | A Git command was pointed at a path that some mirrored record covers, but nothing in this process can name its host | The command then ran against this machine, so a changed-files card may be empty or the command may fail with "cannot change to …". Open that directory as a workspace once (the table then names its host) and retry; the warning is per path. See [mirror-host-resolution.md](mirror-host-resolution.md#3-when-routing-is-still-ambiguous) |
-
-### Logs
-
-- Local plugin: DSH process stderr / desktop logs.
-- Remote systemd: `journalctl --user -u dsh-waypoint-agent -f`.
-- Remote nohup: `$DSH_HOME/waypoint-agent/web.log`.
-- Local host registry: `$DSH_HOME/waypoint/hosts.json` (contains tokens; do not paste).
-- Local mirror map: `$DSH_HOME/waypoint/mirrors.json` (contains local/remote session ids).
-- Local replay tables: `$DSH_HOME/waypoint/mirror-windows.json` (one `[remoteSeq, localSeq]` table
-  per mirrored Session; advisory, so deleting it is safe — it only shrinks the span a fork or a
-  compaction can prove after a restart).
-- Local agent-tool switches: `$DSH_HOME/waypoint/preferences.json`.
-- Remote state: `$DSH_HOME/waypoint-agent/agent.json` (contains a token; do not paste).
-
-## 15. Security checklist
-
-- [ ] Remote DSH listens on `127.0.0.1` only.
-- [ ] Tunnel binds `127.0.0.1` only.
-- [ ] Host keys are verified or intentionally TOFU.
-- [ ] Agent token and `hosts.json` are `0600`.
-- [ ] `loopbackOnly` remains true unless a trusted authenticating proxy fronts the agent.
-- [ ] The real model key is proxied, not copied to the remote host.
-- [ ] Only trusted remote accounts are used; the remote DSH has their privileges.
+相关页：[architecture.md](architecture.md)、[configuration.md](configuration.md)、[security.md](security.md)、[connection.md](connection.md)、[workspaces.md](workspaces.md)、[sessions.md](sessions.md)、[session-events.md](session-events.md)、[files-and-terminals.md](files-and-terminals.md)、[port-forwarding.md](port-forwarding.md)、[model-credentials.md](model-credentials.md)、[protocol.md](protocol.md)、[testing.md](testing.md)

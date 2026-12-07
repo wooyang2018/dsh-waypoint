@@ -1,157 +1,157 @@
-# How a remote workspace works
+# 远端工作区的整体架构
 
-This is the map. Four things live in the local DSH process at once: a **host registry**, an **SSH
-tunnel**, a **local session mirror**, and a **custom Agent façade** mounted on the mirrored session. The
-remote side runs a complete `dsh web` plus an HTTP/SSE interface provided by the `dsh-waypoint-agent`
-plugin. The sidebar shows a local session; execution happens remotely.
+这页写给刚接手本仓库的开发者，回答两个问题：一个远端目录怎么变成侧栏里的本地工作区，以及想改一处行为该从哪个包下手。连接的握手细节、镜像算法、文件与终端的拦截各有专页，这里只给地图。
+
+这个插件同时把四样东西放进**本地** DSH 进程：主机注册表、SSH 隧道、本地会话镜像、以及挂在镜像会话上的门面 Agent。远端跑一个完整的 `dsh web`，外加 `dsh-waypoint-agent` 插件注册的 HTTP/SSE 路由。侧栏看到的是本地会话，真正执行的是远端。
 
 ```text
-local DSH process                                     remote host
-┌────────────────────────────────────────┐          ┌───────────────────────────────┐
-│ workspaceRegistry.create(anchor)       │          │ dsh web (127.0.0.1:random)    │
-│ sessions.create(seed=remote event log) │  ssh -L  │  └ dsh-waypoint-agent routes  │
-│ agents.enter(RemoteMirrorAgent)        │◀────────▶│     /dsh-waypoint-agent/api/v1│
-│ HostsApi ── /api/dsh-waypoint ──┐      │          │                               │
-│                                 ▼      │  ssh -R  │ workspaces/sessions/PTY/files │
-│ RemoteHostsService ── RemoteAgentClient ─────────▶│ model calls (direct or proxy) │
-└────────────────────────────────────────┘          └───────────────────────────────┘
+本地 DSH 进程                                      远端主机
+┌──────────────────────────────────────┐        ┌────────────────────────────────┐
+│ workspaceRegistry.create(锚点)        │        │ dsh web (127.0.0.1:随机端口)    │
+│ sessions.create(seed=远端事件日志)     │ ssh -L │  └ dsh-waypoint-agent 路由      │
+│ agents.enter(RemoteMirrorAgent)       │◀──────▶│     /dsh-waypoint-agent/api/v1  │
+│ HostsApi ── /api/dsh-waypoint ──┐     │        │                                │
+│                                 ▼     │ ssh -R │ workspaces/sessions/PTY/files  │
+│ RemoteHostsService ── RemoteAgentClient ──────▶│ 模型调用（直连或经本机代理）     │
+└──────────────────────────────────────┘        └────────────────────────────────┘
 ```
 
-The point is that there is **no second UI and no second agent loop**. The remote DSH stays the owner of
-execution; the local session is only a durable projection of the remote's committed event log (the
-module comment in `packages/local-plugin/src/mirror/service.ts` states this as a design constraint).
-The direct payoff: the sidebar, session assembler, composer, tool cards, and stop button all reuse
-existing code paths.
+关键在于：**没有第二个界面，也没有第二个 agent loop**。远端 DSH 始终是执行的拥有者，本地会话只是远端已提交事件日志的一份持久化投影（`packages/local-plugin/src/mirror/service.ts` 的模块注释把它写成一条设计约束）。直接收益是侧栏、会话装配器、输入框、工具卡片、停止按钮全部复用既有代码路径。
 
-The cost sits in the same place: the mirror has to maintain its own "remote seq ↔ local seq" mapping, and
-any gap it cannot bridge stops the mirror from following.
+代价也落在同一处：镜像必须自己维护"远端 seq ↔ 本地 seq"的映射，任何一处它接不上的空洞都会让跟随停下。
 
-### Where to read next
+## 1. 四件事
 
-| If you want to know… | Read |
-|---|---|
-| how an SSH alias becomes a `connected` host, and what keeps it there | [connection.md](connection.md) |
-| how a remote directory becomes a sidebar workspace | [workspaces.md](workspaces.md) |
-| how a remote Session is projected into the local Conversation UI | [session-mirror.md](session-mirror.md) |
-| how file, search, Git and terminal actions reach the remote machine | [files-and-terminals.md](files-and-terminals.md) |
-| how clicking a loopback link opens a remote dev server here | [port-forwarding.md](port-forwarding.md) |
-| which machine holds the model key, and what the remote is told | [model-credentials.md](model-credentials.md) |
-| the wire contract itself — routes, envelopes, error codes, bounds | [protocol.md](protocol.md) |
-| how a remote path is attributed to a host, and why a guess is refused | [mirror-host-resolution.md](mirror-host-resolution.md) |
-| what to run to prove any of this | [testing.md](testing.md), [acceptance.md](acceptance.md) |
+| 那件事 | 是什么 | 代码入口 | 细节在哪 |
+|---|---|---|---|
+| 主机注册表 | 一份 `hosts.json`，记每个 SSH 目的地、连接阶段、远端事实与 bearer token | `RemoteHostsService`，`packages/local-plugin/src/service.ts` | [connection.md](connection.md) |
+| SSH 隧道 | 一条常驻 `ssh -L`（本地端口 → 远端 `dsh web`），代理模式下再加一条 `ssh -R` | `packages/local-plugin/src/ssh/` | [connection.md](connection.md) |
+| 镜像 | 用远端已提交事件 seed 一个本地 `Session`，再按 `mirrorPollMs` 轮询追加 | `RemoteMirrorService`，`packages/local-plugin/src/mirror/service.ts` | [sessions.md](sessions.md)、[session-events.md](session-events.md) |
+| 门面 Agent | 一个实现 `Agent` 接口的类，让 DSH 把镜像会话当成可寻址的 Agent | `RemoteMirrorAgent`，`packages/local-plugin/src/mirror/agents.ts` | [sessions.md](sessions.md#3-门面-agent-remotemirroragent) |
 
-## 1. What each package owns
+`apply` 按依赖顺序挂载这些：先构造 `RemoteHostsService` 与 `RemoteMirrorService`，再 `mirrors.start()` → `service.start()` → `mirrors.sync()`，最后才注册 `/api` 路由、Host 服务替换与模型工具（`packages/local-plugin/src/index.ts` 的 `apply`）。顺序是刻意的：镜像必须在第一次读主机库或第一次 `await` 连接之前就拥有自己的关系表，否则启动时的重放会把远端会话当成本地会话处理。
 
-| Package | Runtime role | Entry point |
+## 2. 每个包拥有什么
+
+| 包 | 运行时角色 | 入口 |
 |---|---|---|
-| `packages/local-plugin` | Host registry, tunnel, credential paths, mirror service, `/api` routes, Settings page, tools | `apply` in `src/index.ts` |
-| `packages/remote-agent` | DSH plugin installed into the remote `web` profile; registers loopback HTTP/SSE routes | `apply` in `packages/remote-agent/src/index.ts` |
-| `packages/protocol` | Route table, envelope validation, SSE parsing, typed client | `RemoteAgentClient` in `src/client.ts` |
-| `packages/installer` | Renders and runs the remote bootstrap and restart scripts (scp + `bash -s`) | `provisionRemoteAgent` in `src/provision.ts`, `restartRemoteAgent` in `src/restart.ts` |
+| `packages/local-plugin` | 主机注册表、隧道、凭据路径、镜像服务、`/api` 路由、设置页、模型工具 | `packages/local-plugin/src/index.ts` 的 `apply` |
+| `packages/remote-agent` | 装进远端 `web` profile 的 DSH 插件，注册 loopback HTTP/SSE 路由 | `packages/remote-agent/src/index.ts` 的 `apply` |
+| `packages/protocol` | 路由表、信封校验、SSE 解析、带类型客户端 | `packages/protocol/src/client.ts` 的 `RemoteAgentClient` |
+| `packages/installer` | 生成并执行远端 bootstrap 与重启脚本（scp + `bash -s`） | `packages/installer/src/provision.ts` 的 `provisionRemoteAgent`、`src/restart.ts` 的 `restartRemoteAgent` |
 
-The local plugin's `apply` mounts everything in dependency order: it builds `RemoteHostsService` (hosts)
-and `RemoteMirrorService` (mirror), then `mirrors.start()` → `service.start()` → `mirrors.sync()`, and
-only after that registers the `/api` routes, the Host-service replacements, and the tools (`apply` in
-`src/index.ts`). The order is deliberate: the mirror must own its relationships before the first
-host-store read or connection await, otherwise the replay at startup would treat remote sessions as
-ordinary sessions.
+`packages/protocol` 不是发布包：发布流程只发 `dsh-waypoint` 与 `dsh-waypoint-agent`，`scripts/build/build-host.mjs` 把它打进 host 入口，所以打好的 tarball 不依赖它。[protocol.md](protocol.md) 的导出清单是它的公开面的权威描述。
 
-## 2. The seams this plugin replaces
+## 3. 被替换的 Host 服务
 
-There is no single seam. `packages/local-plugin/src/index.ts` replaces methods on over a dozen Host
-services, each gated by a contract check so a DSH release that renames one is reported instead of
-silently routing nothing. They fall into four groups:
+边界不在一个点上。`packages/local-plugin/src/index.ts` 在 **22 个** Host 服务上替换方法，每个都过一道契约检查，这样一次重命名某个方法的 DSH 升级会被**报告**出来，而不是安静地什么都不路由。它们分四组。
 
-| Group | Host service | What the replacement decides |
+| 组 | Host 服务 | 替换决定了什么 |
 |---|---|---|
-| Runtime routing | `subprocess`, `fs`, `sandbox`, `sandboxPolicy`, `workspaceChanges`, `workingDirectory` | whether a call runs here or on the Session's host ([files-and-terminals.md](files-and-terminals.md)) |
-| File tree and terminal | `workspaceFiles`, `sessionFileReferences`, `terminalController` | the native files panel, search, `@` menu and PTY ([files-and-terminals.md](files-and-terminals.md)) |
-| Session-owned state | `sessionController` (queue, archive, rename, fork), `commands`, `sessionSkillCatalog` | forwarding a write to the Session's owner instead of answering locally ([session-mirror.md](session-mirror.md)) |
-| Mirrored-namespace policy | `goals`, `agentTeams`, `jobController`, `subagents`, `messageFeedback`, `sessionFeedback`, `sessionToolResults` | forward, refuse, or keep local, per namespace ([session-mirror.md](session-mirror.md#3-the-custom-agent-remotemirroragent)) |
+| 运行时路由 | `subprocess`、`fs`、`sandbox`、`sandboxPolicy`、`workspaceChanges`、`workingDirectory` | 一次调用在**本机**跑还是在**会话所属主机**跑（[files-and-terminals.md](files-and-terminals.md)） |
+| 文件树与终端 | `workspaceFiles`、`sessionFileReferences`、`terminalController` | 原生文件面板、搜索、`@` 菜单与 PTY 的答案来自哪台机器（[files-and-terminals.md](files-and-terminals.md)） |
+| 会话自有状态 | `sessionController`（队列、重命名、fork、模型选择、路径打开）、`workspaceRegistry`（归档与取消归档）、`commands`、`sessionSkillCatalog` | 把一次写转发给会话的拥有者，而不是本地作答（[session-adapters.md](session-adapters.md)） |
+| 镜像命名空间策略 | `goals`、`agentTeams`、`jobController`、`subagents`、`messageFeedback`、`sessionFeedback`、`sessionToolResults`、`userApproval`、`userQuestions` | 逐命名空间决定转发、拒绝还是留本地（[session-adapters.md](session-adapters.md)） |
 
-A replacement may leave the original method in place and delegate to it: the file adapter forwards
-`read`/`stat` for a local path, and the terminal controller forwards to the stock implementation for a
-local Session. `remote/patch-contract.ts` names every method each group requires, and each adapter
-checks its own list against the live service with `checkPatchContract()` before it replaces anything —
-the runtime and file adapters through one shared gate, `installChecked` in `src/index.ts`, which
-reports a missing method as a `dsh-waypoint: … is bypassed (…)` startup warning rather than a silent
-no-op. Where that result is recorded is what differs: `workspaceFiles` and `workingDirectory` pass
-it to a `routing` sink, which is what puts `fileRouting` / `workingDirectoryRouting` on the Settings
-page, while `subprocess`, `sandbox`, `fs` and `workspaceChanges` have no such field: a rename there
-reaches the startup log and nothing else; no Settings card shows it.
-[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md) §3 is the migration checklist that names
-every list.
+另有 `tools` 上的**注册**（不是替换）：13 个 `remote_*` 模型工具，外加一条 `tools/pre-execute` 守卫，让每个主机写操作先要一次审批（`packages/local-plugin/src/tools.ts`）。
 
-## 3. Costs and known limits
+替换可以保留原方法并委派：文件适配器对本地路径转发 `read`/`stat`，终端控制器对本地会话转给原实现。契约名单在 `packages/local-plugin/src/remote/patch-contract.ts`，20 个 `REQUIRED_*` 常量列出每组要求的每个方法，`checkPatchContract()` 拿它和活服务比对。
 
-| Limit | Direct cause |
+**谁真正调用了 `checkPatchContract`，和名单本身一样重要**：这个模块里只有 20 个常量声明，**文件名里有检查逻辑不等于文件里有调用**。逐个文件数一遍调用点：
+
+| 文件 | 文件内调用 `checkPatchContract` 的次数 |
 |---|---|
-| Remote sessions over `mirrorMaxEvents` mirror only the tail | The snapshot is "the newest page"; earlier history stays in the remote UI |
-| Cold sessions have no event stream, only polling | Following needs the in-memory log, so the remote answers `session/not-live`; writes are unaffected, because the routes that append to a Session resume it first ([session-mirror.md](session-mirror.md#5-upward-sse-following-seq-mapping-and-gaps)) |
-| The anchor is empty, so reading `fs` locally sees nothing | Remote content never lands on local disk |
-| A renamed `workspaceFiles` method would silently switch file routing off | The install step checks the live service and reports `fileRouting: 'bypassed'` ([files-and-terminals.md](files-and-terminals.md#2-the-native-file-panel-and-why-one-interception-layer-is-enough)) |
-| A renamed `workingDirectory` method would validate a remote cwd against local disk again | Checked against `REQUIRED_WORKING_DIRECTORY_METHODS` and reported as `workingDirectoryRouting: 'bypassed'` ([files-and-terminals.md](files-and-terminals.md#1-files)) |
-| A remote directory cannot be stat-ed through an agent older than the `type` field | The field is optional on the wire and read as `file`, which reproduces the previous behaviour ([files-and-terminals.md](files-and-terminals.md#1-files)) |
-| A remote cwd outside every mirrored workspace is not reachable from the local file menu | The `fs` adapter attributes a remote path to a host through its workspace roots, so it refuses to guess one; the agent's own tools still run in that directory ([mirror-host-resolution.md](mirror-host-resolution.md)) |
-| A mirrored Session's subagent starts on the host, so a backend that host's profile never composed is unavailable | The child belongs to the process that owns its parent — its directory, its seed and its tools are that world's — so the start is forwarded instead of emulated, and the refusal names the backend ([session-mirror.md](session-mirror.md#3-the-custom-agent-remotemirroragent)). It is deliberately **not** mapped onto another backend: `fork` reads the parent's completed turns and `spawn` does not, so substituting one would report a handoff that cannot see the conversation |
-| A forwarded child's activation is held in the host process, so a host restart loses it | `result` and `dispose` belong to the object the host's runtime returned; nothing rebuilds them from a Session id. The registry is bounded and in-memory, and a missing receipt answers `subagent/unknown-child` — which the mirror reports as `subagent/receipt-lost` rather than inventing a result ([session-mirror.md](session-mirror.md#3-the-custom-agent-remotemirroragent)) |
-| A forwarded subagent prompt carries text only | An attachment is admitted through the prompt route's upload staging; the start route has no staging step, so bytes are refused rather than silently dropped |
-| Remote diffs and some advanced file actions still use the native tool results | Only the services in §2 are intercepted; everything else answers from this machine |
-| SSH reachability required; no relay/NAT traversal | Only ssh `-L`/`-R` today |
-| Windows remotes unsupported | The bootstrap is POSIX bash, and Node.js is handled as Linux/macOS |
-| The remote terminal needs an OS with a `node-pty` prebuild | The PTY is forked in the agent process by `@lydell/node-pty`, whose platform packages carry the binaries; there is no interpreter or helper process |
-| A forwarded port on a different local number breaks the dev server's absolute URLs | The page names its own origin; the row warns and the fix is a relative or base URL ([port-forwarding.md](port-forwarding.md)) |
-| A remote dev server is reachable but still refuses to render in the sidebar | The stock browser's iframe policy (`X-Frame-Options`, mixed content) is unchanged by a forward ([port-forwarding.md](port-forwarding.md)) |
-| A published port disappears after a restart or reconnect | The set is memory-only; the next click republishes ([port-forwarding.md](port-forwarding.md)) |
-| A scheme-less address in plain text cannot be clicked | The interceptor reads `a[href]`; rewriting transcript text to add links was rejected ([port-forwarding.md](port-forwarding.md)) |
-| A mirror's `/` menu is empty when the remote agent predates `session.catalog` | The catalog is negotiated by capability, so an older agent keeps the local answer instead of an empty menu ([session-mirror.md](session-mirror.md#11-the--menu-commands-and-skills-come-from-the-remote-composition)) |
-| A forwarded command's result may arrive after its request reports a timeout | The handler may legitimately run for minutes; the settlement still arrives through the mirrored log ([session-mirror.md](session-mirror.md#11-the--menu-commands-and-skills-come-from-the-remote-composition)) |
-| A compacted mirror shows the command row but no compaction card | Only when the window lost the checkpoint's span, or the remote agent predates it: `isMirrorNoise` replays the checkpoint and the summary, and a card that cannot be placed degrades to the command row ([session-mirror.md](session-mirror.md#9-compaction-how-the-card-is-rebuilt)) |
-| A mirrored Session's `@` menu falls back to this machine's files when the remote read fails | An empty menu would assert the remote project has no files, so the failure is logged and the local answer kept ([session-mirror.md](session-mirror.md#4-downward-prompts-model-cancel)) |
-| A local path that happens to live inside the mirrored remote workspace is forwarded as a remote reference | Ownership decides before spelling: the remote menu searches that tree, so a path there is the remote's. A staged attachment still covers the local file ([session-mirror.md](session-mirror.md#4-downward-prompts-model-cancel)) |
-| A remote `/cd` outside every mirrored workspace is treated as a local path on a POSIX client | No workspace root claims it, so nothing distinguishes it from a local path; the same boundary the file menu has ([mirror-host-resolution.md](mirror-host-resolution.md)) |
-| A remote host with no `fileReferences` provider is indistinguishable from an empty project | The capability is a property of the agent build, not a runtime probe; the delegated fallback and its warning are what stay visible ([session-mirror.md](session-mirror.md#4-downward-prompts-model-cancel)) |
-| A mirrored Session's goal, Team-mode, and job-roster routing needs a current remote agent | Each route is negotiated by capability (`session.goals`, `session.team`, `session.jobs`); an older agent is refused like a disconnected host rather than falling back to a local write or an empty roster ([session-mirror.md](session-mirror.md#3-the-custom-agent-remotemirroragent)) |
-| A mirrored Session refuses `jobs.kill`, subagent prompt/interrupt, message feedback, session feedback, and live tool results | Each writes state the remote process owns: task control and child-Session control need routes this version does not have, feedback would land in a log nobody reconciles, and a live tool value exists only in the memory of the process that ran the tool ([session-mirror.md](session-mirror.md#3-the-custom-agent-remotemirroragent)) |
-| Forking a mirrored Session needs a current remote agent | `session/fork` is negotiated by capability; an older agent is refused like a disconnected host rather than cutting the replay into a child nothing can run ([session-mirror.md](session-mirror.md#12-fork-the-host-cuts-the-branch)) |
-| A refused fork shows the generic "could not fork" notice instead of "open the source Session" | The mirror re-raises DSH's `session/fork-unavailable` and `session/migration-required` as structural RemoteErrors, because the Gateway keeps a code only for that shape and the sidebar's migration action branches on it ([session-mirror.md](session-mirror.md#12-fork-the-host-cuts-the-branch)) |
-| `/export` is refused on a mirrored Session, and its header download shows the remote-UI hint | The ZIP route reads a *persisted* log, and a seeded mirror has none, so the download would answer `session not found`; exporting the remote's own log needs a download channel this version does not have ([session-mirror.md](session-mirror.md#11-the--menu-commands-and-skills-come-from-the-remote-composition)) |
-| `schedule` is not mirrored, and a mirror's job roster is read-only | `remote.schedule.*` is one host-global registry rather than Session state, and killing a job needs a route that owns the id mapping ([session-mirror.md](session-mirror.md#3-the-custom-agent-remotemirroragent)) |
-| A remote job's `spillPaths` name files on the remote host | The roster frame is the remote's own projection, forwarded unchanged; a local reader cannot open those paths ([session-mirror.md](session-mirror.md#3-the-custom-agent-remotemirroragent)) |
-| A preset selected on a materialized mirrored Session applies locally only | The remote's preset was fixed when its Session was created, and on a draft the local selection is what the remote is created with, so this one stays local by design ([session-mirror.md](session-mirror.md#3-the-custom-agent-remotemirroragent)) |
+| `remote/namespaces.ts` | 11 |
+| `remote/archive.ts` | 2 |
+| `remote/rename.ts` | 2 |
+| `remote/patch-contract.ts` | 1（函数定义本身） |
+| 其余 20 个 `remote/*.ts`，含 `files.ts`、`catalog.ts`、`file-references.ts`、`workspace-changes.ts`、`subprocess.ts`、`fs.ts`、`sandbox.ts`、`session-queue.ts`、`working-directory.ts`、`terminal-controller.ts` | **0** |
 
-## 4. Where to start when you want to change something
+没有调用的那些不是没人查，而是**查在了别处**：
 
-| Behaviour you want to change | Entry point |
+- `files.ts`、`catalog.ts`、`file-references.ts`、`workspace-changes.ts`、`subprocess.ts`、`fs.ts`、`sandbox.ts`、`session-queue.ts`、`working-directory.ts`、`terminal-controller.ts` 全部由 `index.ts` 的 `installChecked` 这一个共享门代劳：它先 `checkPatchContract`、再 `logger.warn`、再安装、并把结果写进 `routing` 汇（`index.ts` 的 `installChecked`）。
+- `catalog.ts` 还多一层显式检查，写在 `index.ts` 的 `ctx.inject(['commands' | 'sessionSkillCatalog'], …)` 块里（`index.ts` 内联的 `!checkPatchContract(target, methods).active`），因为它要在装配期就决定是否打日志。
+- `sandbox-policy.ts` 自己判 `typeof service.resolve !== 'function'`，不走名单。
+- `archive.ts` 与 `rename.ts` 各自导出一个 `checkArchiveContract` / `checkRenameContract` 薄包装，`index.ts` 在安装前调用它们再告警。
+
+比对结果落地的地方不一样：`workspaceFiles` 与 `workingDirectory` 把结果交给 `routing` 汇，于是设置页上有 `fileRouting` / `workingDirectoryRouting` 两行；`subprocess`、`sandbox`、`fs`、`workspaceChanges` 没有这样的字段，一次重命名只会进启动日志，没有任何设置卡片显示它。[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md) 的 §3 是逐条列出这些名单的迁移清单。
+
+## 4. 代价与已知限制
+
+| 限制 | 直接原因 |
 |---|---|
-| Connection phases, retry, credential path | `packages/local-plugin/src/service.ts` (`#doConnect`, `#modelPathFor`) |
-| Remote installation and restart | `packages/installer/src/bootstrap.ts`, `src/provision.ts`, `src/restart.ts` ([connection.md](connection.md)) |
-| Workspace/session mapping and sync | `packages/local-plugin/src/mirror/service.ts` (`sync`, `#syncHost`, `#ensureMirrorOnce`) |
-| Local prompt → remote | `#sendPrompt` in `packages/local-plugin/src/mirror/service.ts`, `RemoteMirrorAgent` in `packages/local-plugin/src/mirror/agents.ts` |
-| Remote events → local session | `#appendEvent`, `toSeedEvent`, `isMirrorNoise`, `seedWindow` |
-| Adding a remote capability | `packages/protocol/src/routes.ts` + `packages/remote-agent/src/http.ts` + `RemoteAgentClient` |
-| File/terminal routing | `src/remote/files.ts`, `src/remote/terminal-controller.ts` ([files-and-terminals.md](files-and-terminals.md)) |
-| A mirrored Session's working directory | `src/remote/working-directory.ts` ([files-and-terminals.md](files-and-terminals.md#1-files)) |
-| The `/` menu and command execution in a mirror | `src/remote/catalog.ts`, `packages/remote-agent/src/catalog.ts`, `catalogAddressFor` in `src/mirror/service.ts` ([session-mirror.md](session-mirror.md#11-the--menu-commands-and-skills-come-from-the-remote-composition)) |
-| The `@` menu in a mirror | `src/remote/file-references.ts`, `packages/remote-agent/src/file-references.ts`, and `localPathReferences` in `src/mirror/events.ts` ([session-mirror.md](session-mirror.md#4-downward-prompts-model-cancel)) |
-| Whether a goal, Team mode, job read, or feedback call is forwarded or refused in a mirror | `src/remote/namespace-policy.ts` (the classification) and `src/remote/namespaces.ts` (the adapters) ([session-mirror.md](session-mirror.md#3-the-custom-agent-remotemirroragent)) |
-| Whether a mirrored command row shows a compaction card | `isCompactionCheckpoint` / `localSpan` in `src/mirror/service.ts`; the order matters — the `surfaceOp` remap comes first ([session-mirror.md](session-mirror.md#9-compaction-how-the-card-is-rebuilt)) |
-| Remote dev-server ports | `src/client/link-forwarding.ts` (the click), `src/client/loopback-url.ts` (which addresses count), `publishPort` in `src/service.ts`, `host/ports/publish` in `src/host-api/` ([port-forwarding.md](port-forwarding.md)) |
-| Which machine holds the model key | `#modelPathFor` in `src/service.ts`, `src/model/providers.ts`, `src/credentials/proxy.ts` ([model-credentials.md](model-credentials.md)) |
-| Settings page behaviour | `src/client/RemoteDevelopmentPanel.tsx` + `src/host-api/handler.ts` |
+| 超过 `mirrorMaxEvents` 的远端会话只镜像尾部 | 快照的语义是"最新一页"，更早的历史留在远端界面（[sessions.md](sessions.md)） |
+| 冷会话没有事件流，只能轮询 | 跟随需要内存里的日志，所以远端答 `session/not-live`；写不受影响，因为追加进会话的路由会先 resume（[session-events.md](session-events.md#5-上行事件流与序号映射)） |
+| 锚点目录是空的，本地读 `fs` 看不到任何东西 | 远端内容从不落到本地磁盘 |
+| `workspaceFiles` 的方法被改名会安静地关掉文件路由 | 安装步骤检查活服务并报告 `fileRouting: 'bypassed'`（[files-and-terminals.md](files-and-terminals.md)） |
+| `workingDirectory` 的方法被改名会重新拿本地磁盘校验远端 cwd | 对着 `REQUIRED_WORKING_DIRECTORY_METHODS` 检查，报告 `workingDirectoryRouting: 'bypassed'`（[files-and-terminals.md](files-and-terminals.md)） |
+| 比 `type` 字段更老的 agent 无法 stat 远端目录 | 该字段在协议上可选，缺失按 `file` 读，复现旧行为（[files-and-terminals.md](files-and-terminals.md)） |
+| 落在所有镜像工作区之外的远端 cwd 无法从本地菜单到达 | `fs` 适配器只经由工作区根把远端路径归属到主机，拒绝猜一个；agent 自己的工具仍能在那个目录里跑（[mirror-host-resolution.md](mirror-host-resolution.md)） |
+| 镜像会话的子 agent 起在主机上，主机 profile 没组合过的 backend 不可用 | 子会话属于拥有其父会话的进程——目录、seed、工具都是那个世界的——所以 start 转发而不模拟，拒绝时点名 backend（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)）。它**刻意**不映射到另一个 backend：`fork` 读父会话已完成的轮，`spawn` 不读，换一个会报一次看不到对话的交接 |
+| 转发出去的子会话激活握在主机进程里，主机重启就丢 | `result` 与 `dispose` 属于主机运行时返回的对象，无法从 Session id 重建。登记表有界且在内存里，缺失的 receipt 答 `subagent/unknown-child`，镜像把它报成 `subagent/receipt-lost` 而不是编一个结果（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
+| 转发的子 agent 提示只带文本 | 附件走 prompt 路由的暂存步骤，start 路由没有这一步，所以字节被拒绝而不是被悄悄丢掉 |
+| 远端 diff 与部分高级文件操作仍走原生工具结果 | 只拦截 §3 列出的服务；其余仍由本机作答 |
+| 需要 SSH 可达；不做中继或 NAT 穿透 | 目前只有 `ssh -L` / `-R` |
+| 不支持 Windows 远端 | bootstrap 是 POSIX bash，Node.js 也按 Linux/macOS 处理 |
+| 远端终端需要一个有 `node-pty` 预编译的 OS | PTY 由 `@lydell/node-pty` 在 agent 进程里 fork，平台包里带二进制；没有解释器也没有 helper 进程 |
+| 转发到不同本地端口会打断 dev server 的绝对 URL | 页面会写出自己的 origin；对应的行会告警，修法是相对 URL 或 `base`（[port-forwarding.md](port-forwarding.md)） |
+| 端口转发可用，但页面仍拒绝在侧栏渲染 | 原生浏览器的 iframe 策略（`X-Frame-Options`、混合内容）不因一次转发而改变（[port-forwarding.md](port-forwarding.md)） |
+| 已发布的端口在重启或重连后消失 | 集合只在内存里；下一次点击会重新发布（[port-forwarding.md](port-forwarding.md)） |
+| 纯文本里的无 scheme 地址点不动 | 拦截器只读 `a[href]`，改写转写文本去补链接的方案被否掉（[port-forwarding.md](port-forwarding.md)） |
+| 远端 agent 早于 `session.catalog` 时镜像的 `/` 菜单为空 | 目录按 capability 协商，老 agent 保留本地答案而不是给一个空菜单（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
+| 转发命令的结果可能晚于它自己的请求超时 | handler 合法地可以跑几分钟；结算仍从镜像日志回来（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
+| 压缩过的镜像只剩命令行，没有压缩卡片 | 只在窗口丢掉 checkpoint 的 span 或 agent 更老时发生：`isMirrorNoise` 重放 checkpoint 与摘要，放不下的卡片退化成命令行（[session-events.md](session-events.md#9-压缩卡片的重建)） |
+| 远端读失败时镜像的 `@` 菜单退回本机文件 | 空菜单会断言远端项目没有文件，所以只记日志并保留本地答案（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
+| 恰好落在镜像远端工作区里的本地路径被当成远端引用转发 | 归属先于拼写：远端菜单搜的就是那棵树，所以那里的路径算远端的；暂存附件仍可覆盖本地文件（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
+| 落在所有镜像工作区之外的远端 `/cd` 在 POSIX 客户端被当成本地路径 | 没有工作区根认领它，就无法与本地路径区分；与文件菜单同一个边界（[mirror-host-resolution.md](mirror-host-resolution.md)） |
+| 没有 `fileReferences` provider 的远端主机与空项目无法区分 | 这个能力是 agent 构建期的属性，不是运行时探测；可见的是委派式回退与它的告警（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
+| 镜像会话的 goal、Team 模式与 job 名单路由需要较新的远端 agent | 每条路由按 capability 协商（`session.goals`、`session.team`、`session.jobs`）；老 agent 像断连主机一样被拒绝，而不是退回本地写或空名单（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
+| 镜像会话拒绝 `jobs.kill`、子 agent 的 prompt 与 interrupt、消息反馈、会话反馈、实时工具结果 | 每一项都写远端进程拥有的状态：任务控制与子会话控制需要本版本没有的路由，反馈会写进没人对账的日志，实时工具值只存在于跑过那个工具的进程内存里（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
+| 对镜像会话做 fork 需要较新的远端 agent | `session/fork` 按 capability 协商；老 agent 像断连主机一样被拒绝，而不是把重放切进一个没人能跑的子会话（[sessions.md](sessions.md#8-归档重命名与-fork)） |
+| 被拒绝的 fork 显示通用"could not fork"而不是"打开源会话" | 镜像把 DSH 的 `session/fork-unavailable` 与 `session/migration-required` 重新抛成结构性 RemoteError，因为 Gateway 只为那种形状保留 code，侧栏的迁移动作按它分支（[sessions.md](sessions.md#8-归档重命名与-fork)） |
+| 镜像会话上 `/export` 被拒绝，页头下载给出远端界面提示 | ZIP 路由读的是**持久化**日志，而 seed 出来的镜像没有，下载会答 `session not found`；导出远端自己的日志需要本版本没有的下载通道（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
+| `schedule` 不镜像，镜像的 job 名单只读 | `remote.schedule.*` 是主机全局登记表而不是会话状态，kill 一个 job 需要拥有 id 映射的路由（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
+| 远端 job 的 `spillPaths` 指的是远端主机上的文件 | 名单帧是远端自己的投影，原样转发；本地读不到那些路径（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
+| 在已物化的镜像会话上选 preset 只作用于本地 | 远端 preset 在它创建时就定下了；草稿上本地选择才是远端创建时用的值，所以这一项按设计留本地（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
 
-## 5. How any of this is checked
+## 5. 想改某处行为看哪里
 
-Two automated layers cover the remote faces, and neither is optional in the sense that matters — a claim
-here that no test or scenario exercises is a claim read from the code, not observed:
+| 想改的行为 | 入口 |
+|---|---|
+| 连接阶段、重试、凭据路径 | `packages/local-plugin/src/service.ts`（`#doConnect`、`#modelPathFor`）（[connection.md](connection.md)） |
+| 远端安装与重启 | `packages/installer/src/bootstrap.ts`、`src/provision.ts`、`src/restart.ts`（[connection.md](connection.md)） |
+| 工作区与会话的映射和同步 | `packages/local-plugin/src/mirror/service.ts`（`sync`、`#syncHost`、`#ensureMirrorOnce`） |
+| 本地提示 → 远端 | `#sendPrompt` in `packages/local-plugin/src/mirror/service.ts`、`RemoteMirrorAgent` in `packages/local-plugin/src/mirror/agents.ts` |
+| 远端事件 → 本地会话 | `#appendEvent`、`toSeedEvent`、`isMirrorNoise`、`seedWindow`（后两者在 `mirror/events.ts`） |
+| 新增一项远端能力 | `packages/protocol/src/routes.ts` + `packages/remote-agent/src/http.ts` + `RemoteAgentClient`（[protocol.md](protocol.md)） |
+| 文件与终端路由 | `src/remote/files.ts`、`src/remote/terminal-controller.ts`（[files-and-terminals.md](files-and-terminals.md)） |
+| 镜像会话的工作目录 | `src/remote/working-directory.ts`（[files-and-terminals.md](files-and-terminals.md)） |
+| 镜像里的 `/` 菜单与命令执行 | `src/remote/catalog.ts`、`packages/remote-agent/src/catalog.ts`、`catalogAddressFor` in `src/mirror/service.ts`（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
+| 镜像里的 `@` 菜单 | `src/remote/file-references.ts`、`packages/remote-agent/src/file-references.ts`、`localPathReferences` in `src/mirror/events.ts`（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
+| 镜像里 goal、Team 模式、job 读取或反馈该转发还是拒绝 | `src/remote/namespace-policy.ts`（分类）与 `src/remote/namespaces.ts`（适配器）（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
+| 镜像的命令行要不要显示压缩卡片 | `isCompactionCheckpoint` / `localSpan` in `src/mirror/service.ts`；顺序要紧——先做 `surfaceOp` 重映射（[session-events.md](session-events.md#9-压缩卡片的重建)） |
+| 远端 dev server 端口 | `src/client/link-forwarding.ts`（点击）、`src/client/loopback-url.ts`（哪些地址算）、`publishPort` in `src/service.ts`、`host/ports/publish` in `src/host-api/`（[port-forwarding.md](port-forwarding.md)） |
+| 哪台机器持有模型 key | `#modelPathFor` in `src/service.ts`、`src/model/providers.ts`、`src/credentials/proxy.ts`（[model-credentials.md](model-credentials.md)） |
+| 设置页行为 | `src/client/RemoteDevelopmentPanel.tsx` + `src/host-api/handler.ts` |
+| 启动时的默认值 | `packages/local-plugin/src/config.ts` 的 `CONFIG_DEFAULTS`（[configuration.md](configuration.md)） |
 
-- `packages/local-plugin/test-e2e/` holds the end-to-end runs, including `remote-forward.e2e.ts`, which
-  mounts the real `RemoteHostsService` against an isolated `stateDir` with `autoProvision: false` and
-  drives one published port over a real tunnel.
-- `scripts/acceptance/scenarios/` holds the real-host scenarios. `forward-publish`, `terminal-remote`,
-  `attachment-roundtrip`, `session-archive`, `settings-workspaces` and `host-restart-recovery` are the
-  ones that touch the mechanisms described here; [acceptance.md](acceptance.md) explains how a host is
-  certified before a scenario runs and why a judged check needs a citation to an artifact.
+## 6. 三条贯穿全局的取舍
 
-`node scripts/test/test-sandbox.mjs` is the smallest reproduction that builds and installs into an
-isolated environment; [testing.md](testing.md) covers the layers above it.
+上表逐条列了限制，但只有三条取舍真正决定了这套结构长什么样。读代码时如果某处看起来"绕"，八成是这三条之一在起作用。
+
+**一、为什么宁可做投影，也不做转发 UI。** 另一个显而易见的做法是把远端的 `/api` 整体代理过来，让浏览器直接对着远端 URL 跑。它被否掉的原因不在协议，在**身份**：DSH 的会话装配器、工具卡片、队列、审批桥都以本地 `Agent` 实例为键，远端会话在本地进程里根本没有这样的实例。于是所有"这个会话是什么状态"的问题都会得到一个本地答案，而那个答案是编的。镜像的解法是造一个真实的本地 `Session` 并把远端事件喂进去——代价是必须维护序号映射与空洞语义（[session-events.md](session-events.md)），收益是**下游一切都不必知道远端存在**。
+
+**二、为什么按能力协商，而不按协议版本号卡。** `PROTOCOL_VERSION` 停在 `1`，新能力靠 `AgentCapability` 逐个协商。理由是两条失败曲线的形状不同：版本号一升，落后一个版本的 agent 会拒绝**每一次**调用，连本来能用的健康检查、列会话一起失效；而能力协商让落后的 agent 只失去那一项，其余照旧，并且客户端可以在**发出请求之前**就把那个按钮禁掉。代价是客户端必须逐项判断，写错一处就是静默降级——所以每项能力在 [protocol.md](protocol.md) 里都单列一行说明它为什么单独存在。
+
+**三、为什么写操作能转发的转发、不能转发的明确拒绝，中间没有"先写本地"。** 归档、重命名、fork、goal、Team 模式、工作目录每一项都写远端进程拥有的状态，而远端会把这些追加进它自己的会话日志——镜像随后把那次追加当成普通事件重放回来。如果本地先写一遍，就会出现两个写者写同一个事实，且远端那一份迟一步到达并覆盖掉本地的，用户看到的是自己的操作被撤销。所以这些适配器的规则统一为：能转发就转发，不能转发就**让这次操作失败并说明原因**（例如归档这一对能力缺一个就整体留给本地），而不是写一个本地暂时正确的副本。
+
+## 7. 这些结论怎么被验证
+
+两层自动化覆盖远端面，哪一层都不是可省的：这里一条没有测试或场景覆盖的断言，是从代码读出来的，不是观察到的。
+
+- `packages/local-plugin/test-e2e/` 放端到端跑法，包括 `remote-forward.e2e.ts`：它拿真实 `RemoteHostsService` 对着隔离的 `stateDir`、`autoProvision: false` 跑，并通过真实隧道驱动一个已发布端口。
+- `scripts/acceptance/scenarios/` 放真机场景，当前共 **16 个**（`ls scripts/acceptance/scenarios/*.json | wc -l`）。碰到本文所述机制的是 `forward-publish`、`terminal-remote`、`attachment-roundtrip`、`session-archive`、`settings-workspaces` 与 `host-restart-recovery`；[acceptance.md](acceptance.md) 讲一台主机在被场景使用前如何先被认证，以及为何一次判定式检查必须引用一个真实存在的产物。
+
+`node scripts/test/test-sandbox.mjs` 是最小的可复现环境：它在一个隔离环境里构建并安装；[testing.md](testing.md) 覆盖它之上的各层。
+
+相关页：[connection.md](connection.md)、[workspaces.md](workspaces.md)、[sessions.md](sessions.md)、[session-events.md](session-events.md)、[session-adapters.md](session-adapters.md)、[files-and-terminals.md](files-and-terminals.md)、[port-forwarding.md](port-forwarding.md)、[model-credentials.md](model-credentials.md)、[protocol.md](protocol.md)、[configuration.md](configuration.md)、[operations.md](operations.md)

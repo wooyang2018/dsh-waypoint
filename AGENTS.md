@@ -85,7 +85,7 @@ node scripts/dev/install-local.mjs --profile web
 
 Hand-placing an agent package on a host is reverted by re-provisioning, so it measures a build that
 is not running. `desktop` is that profile; `web` and `headless` are not.
-See [docs/testing.md](docs/testing.md#running-against-a-real-host) before an end-to-end run.
+See [docs/testing.md](docs/testing.md#在真实主机上跑) before an end-to-end run.
 
 What the profile records is `$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz`, a copy under that DSH
 home — never the tarball the build produced inside a checkout. pnpm reads the recorded `file:` spec
@@ -93,7 +93,7 @@ whenever it has to materialise the package again (a different or pruned store, a
 reset), so an installed profile pointing into a worktree fails with
 `ERR_PNPM_TARBALL_READ_LOCAL_TARBALL` the moment that worktree is gone — which the user meets as a
 plugin market that installs nothing. `--repair` clears a record an earlier install already broke. See
-[docs/development.md](docs/development.md#the-installed-tarball-must-outlive-the-checkout).
+[docs/development.md](docs/development.md#装好的-tarball-必须活得比-checkout-久).
 
 **Do not install by editing `~/.dsh/profiles/<name>/package.json` and running `pnpm install`.** That
 is exactly what the script replaces. The reserved `desktop` profile is refused by
@@ -236,30 +236,48 @@ formality.
 
 ## Documentation map
 
-`README.md` lists every document. Only `README.md` has a Chinese pair; edit both in the same commit.
-The English page is canonical: when they disagree, English is right and the translation follows.
+`README.md` lists every document, and so does `README.zh.md`; edit both in the same commit. The pages
+under `docs/` are written in Chinese and `docs/README.md` is their index. The two READMEs are the
+bilingual shopfront: `README.md` is English and canonical for the front page, `README.zh.md` follows
+it, while the mechanism pages under `docs/` are Chinese-only — a change to one needs no translation,
+a change to a README needs both files. The code, comments, and every root-level document except the
+Chinese README stay English.
 `scripts/check/check-docs-links.mjs` runs from `pretypecheck` and fails when a relative link or an
 `#anchor` does not resolve, or when either README stops naming a page under `docs/` — so a new page is
 unfindable only until the next `pnpm typecheck`.
 
 The documents an agent reaches for while working in this repository:
 
-- `docs/adapting-to-dsh-releases.md` — moving to a new DSH release.
+- `docs/getting-started.md` — install the plugin, add a host, create a workspace, send the first
+  prompt. Read it to know what the operator sees before changing a user-facing path.
 - `docs/architecture.md` — the map of how a remote directory becomes a local
   workspace at runtime: what each package owns, which Host services this plugin
-  replaces, and which page to read next (connection, workspaces, the session
-  mirror, files and terminals, ports, model paths). Start here before changing
-  the mirror.
+  replaces, and which page to read next. Start here before changing the mirror.
+- `docs/connection.md` — discovery, the bootstrap boundary, the tunnel, keep-up, and restart versus
+  reinstall.
+- `docs/workspaces.md` — the anchor, the sync pass, the three workspace states, and removal.
+- `docs/sessions.md` — how a mirrored Session is born, the façade Agent, seeding, archive, rename and
+  fork.
+- `docs/session-events.md` — the upward streams, sequence mapping, gaps, and how a compaction card is
+  rebuilt. Read it with `session-mirror` code in hand.
+- `docs/session-adapters.md` — the remote namespace classification (what is forwarded, refused or kept
+  local), downward prompts, approvals, questions, and the host-answered `/` menu.
+- `docs/files-and-terminals.md` — how file listing, search, Git, the `@` menu and the PTY reach the
+  remote machine.
+- `docs/port-forwarding.md` — how a loopback link opens a remote dev server.
+- `docs/model-credentials.md` — which machine holds the model key, and what the remote is told.
 - `docs/protocol.md` — the wire contract: endpoints, envelopes, the error table, every
   route, the numeric bounds, and the machine-checked export inventory.
+- `docs/configuration.md` — the single authoritative table of plugin and agent keys, with defaults.
 - `docs/operations.md` — the operator's page: install, add a host, create a workspace,
-  read the host card, configure it, and the full troubleshooting table.
+  read the host card, and the full troubleshooting table.
+- `docs/security.md` — the threat model and the hardening checklist.
 - `docs/mirror-host-resolution.md` — how a remote absolute path is attributed to a
   host, and why it never is: read this before touching
   `remoteContextForRemotePath`, `remotePathClaimants`, or anything that turns
   a `cwd` into a host.
 - `docs/testing.md` — every verification layer, from the isolated sandbox to real-host runs. Read
-  [Running against a real host](docs/testing.md#running-against-a-real-host) before an end-to-end run:
+  [Running against a real host](docs/testing.md#在真实主机上跑) before an end-to-end run:
   the desktop's own provisioning and the tunnel-only credentials both fail in ways that look like bugs
   in this plugin.
 - `docs/acceptance.md` — the real-host acceptance harness: how a host is certified before a scenario
@@ -269,15 +287,15 @@ The documents an agent reaches for while working in this repository:
   `node scripts/acceptance/suite.mjs --target <ssh-alias>` (or `pnpm acceptance:suite`); it needs a
   reachable host, never runs in CI, and the scenario files are hash-locked so an expectation change
   shows up as a reviewable diff.
-- `docs/development.md` — workspace layout, build scripts, the Windows
+- `docs/development.md` — workspace layout, build scripts, the documentation gate, and the Windows
   package-manager shims this repository has to work around.
+- `docs/adapting-to-dsh-releases.md` — moving to a new DSH release.
 - `docs/specs/` — two Chinese design records kept because nothing else records their reasoning (the
-  command/catalog bridge and `@` file references). Read them for *why*; the English pages above are
-  what the code is checked against.
+  command/catalog bridge and `@` file references). Read them for *why*.
 
 ## Deleting what looks dead
 
-Before removing a symbol that no reference search finds, check [docs/quirks.md](docs/quirks.md)
+Before removing a symbol that no reference search finds, check [docs/dead-code.md](docs/dead-code.md)
 and name the check that still covers it; a deletion with no such check is not a cleanup.
 
 ## Scripts

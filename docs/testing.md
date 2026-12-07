@@ -1,26 +1,22 @@
-# Testing
+# 测试
 
-How to verify this repository's behaviour, cheapest layer first, and what each layer can and cannot
-prove. Read [Running against a real host](#running-against-a-real-host) before any end-to-end run —
-three failure modes there look exactly like bugs in this plugin but are not.
+这页写给在这个仓库里验证行为的人，回答一个问题：从最便宜的层到真实主机，每一层能证明什么、不能证明什么。开始任何端到端运行之前，先读[在真实主机上跑](#在真实主机上跑)——那里有三种失败，长得跟本插件的 bug 一模一样。
 
-## Contents
+## 目录
 
-- [Test workspace visibility](#test-workspace-visibility)
-- [Automated suites](#automated-suites)
-- [Running against a real host](#running-against-a-real-host)
-- [Port forwarding](#port-forwarding)
-- [Mirror regressions](#mirror-regressions)
-- [Review and changes surfaces](#review-and-changes-surfaces)
-- [The end-to-end scripts](#the-end-to-end-scripts)
-- [Compaction in a mirrored Session](#compaction-in-a-mirrored-session)
+- [测试工作区可见性](#测试工作区可见性)
+- [自动化套件](#自动化套件)
+- [在真实主机上跑](#在真实主机上跑)
+- [端口转发](#端口转发)
+- [镜像回归](#镜像回归)
+- [审查与变更面](#审查与变更面)
+- [镜像会话里的压缩](#镜像会话里的压缩)
 
-## Test workspace visibility
+## 测试工作区可见性
 
-This repository uses a **test-only manifest** to keep development workspaces out of the desktop
-sidebar. It is not a Settings option and not an agent tool.
+这个仓库用一个**只给测试用的清单**把开发工作区挡在桌面侧边栏之外。它不是设置项，也不是 agent 工具。
 
-The manifest lives only in the test DSH home:
+清单只存在于测试用的 DSH home 里：
 
 ```text
 $DSH_HOME/waypoint/test-visibility.json
@@ -33,89 +29,64 @@ $DSH_HOME/waypoint/test-visibility.json
 }
 ```
 
-The local plugin reads it during mirror reconciliation.
+本地插件在镜像对账时读它。
 
-### Which form to use
+### 用哪一种写法
 
-- **Backend/API/protocol tests that do not need the desktop UI** — write the path under `hiddenPaths`
-  before creating the remote workspace. The remote workspace and its sessions still exist; no local
-  workspace or mirror session is registered, so nothing appears in the sidebar.
+- **不需要桌面 UI 的后端/API/协议测试** —— 在创建远端工作区**之前**把路径写进 `hiddenPaths`。远端工作区与它的会话照旧存在，但本地不注册工作区、不注册镜像会话，于是侧边栏里什么都看不到。
 
-- **UI/end-to-end tests that must see the session** — create the workspace normally and run the test.
-  Afterward add its remote workspace id (or exact path) to the manifest. The plugin archives the local
-  mirror sessions and removes the local workspace row. Remote data and local session logs are retained
-  for later review.
+- **必须看见会话的 UI/端到端测试** —— 正常创建工作区并跑测试，跑完再把它的远端工作区 id（或精确路径）加进清单。插件会把本地镜像会话归档、把本地工作区那一行移除。远端数据与本地会话日志都留着，供事后复核。
 
-### Restore for review
+### 为了复核而恢复
 
-Remove the path/id from the manifest. On the next sync the plugin unarchives the local mirror sessions
-and recreates the local workspace from the remote log.
+把路径/id 从清单里删掉。下一轮同步时插件会取消归档本地镜像会话，并从远端日志重建本地工作区。
 
-No UI control and no agent tool is involved. The manifest is only present in test profiles; a normal
-profile has no manifest and mirrors remote workspaces normally.
+整个过程不涉及任何 UI 控件，也不涉及任何 agent 工具。清单只存在于测试 profile 里；正常 profile 没有这个文件，镜像远端工作区照常。
 
-## Automated suites
+## 自动化套件
 
-Never test against the primary DSH profile or a production remote `~/.dsh`. The isolated environment
-builds and installs into a fresh temporary `DSH_HOME` and prints its URL:
+永远不要拿主 DSH profile 或生产环境的远端 `~/.dsh` 做测试。隔离环境会在一个全新的临时 `DSH_HOME` 里构建并安装，然后打印它的 URL：
 
 ```sh
 node scripts/test/test-sandbox.mjs
 ```
 
-It stays in the foreground until `Ctrl-C`: it owns the `dsh web` child it started, so an abandoned run
-would keep the profile's ports and state files alive, which is the "two `dsh web` processes writing one
-`agent.json`" condition [operations.md](operations.md#12-cleaning-up-leftover-processes) warns about.
+它会一直占着前台直到 `Ctrl-C`：它拥有自己起的那个 `dsh web` 子进程，所以一次被丢下的运行会让该 profile 的端口与状态文件继续活着，也就是 [operations.md](operations.md) §12 警告过的「两个 `dsh web` 写同一个 `agent.json`」。
 
-Before it gets that far it does the work a run needs: `pnpm install` and `pnpm -r build`, pack the plugin
-through `release-plugin.mjs --out <scratch>`, stage the tarball under the temporary DSH home, install it
-into the profile, and pre-write the test-visibility manifest so the run's own workspaces never reach the
-sidebar. `TEST_DSH_HOME` picks the home, `PROFILE` the profile and `PORT` the host port.
+在走到那一步之前它会把一次运行该做的事做完：`pnpm install` 与 `pnpm -r build`，用 `release-plugin.mjs --out <临时目录>` 打包插件，把 tarball 暂存到临时 DSH home 下，装进 profile，并预写测试可见性清单，让这次运行自己的工作区永远到不了侧边栏。`TEST_DSH_HOME` 选 home，`PROFILE` 选 profile，`PORT` 选 host 端口。
 
-The fake-host Playwright suite that used to live in `test/playwright` is gone: it could only prove that
-the plugin was satisfied by a stand-in — the same blind spot `scripts/e2e-review/` was written to close,
-and that harness found two defects the fakes had passed. Its coverage moved to
-[acceptance.md](acceptance.md), whose `ui` driver boots the same isolated host against a **real** SSH
-destination and whose migrated table names, per behaviour, the scenario that now owns it. What is still
-uncovered is stated there rather than here, because the table is the thing that changes.
+曾经住在 `packages/local-plugin/test/playwright` 的那个假主机 Playwright 套件**已经删除（目录已不存在，不要照这个路径去找）**。它只能证明插件被一个替身满足了——正是 `scripts/e2e-review/` 写出来要补的同一个盲区，而那个 harness 当场找到两个假件全都放过的缺陷。它的覆盖去了 [acceptance.md](acceptance.md)：那边的 `ui` 驱动起的是同一个隔离 host，对着一台**真实**的 SSH 目标跑，其迁移表还逐条写明每个行为今天归哪个场景。仍未覆盖的部分写在那张表里，不写在这里，因为那张表才是会变的东西。
 
-### Test layout
+### 测试分层
 
-`packages/local-plugin/test/` is split by execution world, and the directory is what `pnpm typecheck`
-reads:
+`packages/local-plugin/test/` 按执行世界切分，而**目录本身**就是 `pnpm typecheck` 读的东西：
 
-| Directory | Project | What belongs there |
+| 目录 | 工程 | 什么该放这里 |
 |---|---|---|
-| `test/node/` | `tsconfig.test.json` (base libraries) | tests whose import closure stays on this machine's side |
-| `test/client/` | `tsconfig.test.dom.json` (the *client* config) | tests whose closure reaches `src/client`'s DOM layer |
-| `test/support/` | included by the Node project | fixtures and harnesses; never a test case |
-| `test/types/` | via `paths` | an ambient declaration a dependency's deep import needs |
+| `test/node/` | `tsconfig.test.json`（基础 Node 库） | import 闭包停在本机这一侧的测试 |
+| `test/client/` | `tsconfig.test.dom.json`（**client** 配置） | import 闭包伸到 `src/client` 那层 DOM 的测试 |
+| `test/support/` | 被 Node 工程 `include` | fixture 与 harness；**永远不放测试用例** |
+| `test/types/` | 通过 `paths` | 某个依赖的深层 import 需要的 ambient 声明 |
 
-A new test belongs where its imports put it. If the Node project reports a DOM name, the file is in
-the wrong directory; giving the Node project `lib: DOM` would silence that check for every host-side
-file. `test/client/` is a typecheck split, not a runtime one: those tests still execute under Node, so
-a test there must not touch `document` when it runs.
+新测试的归属由它的 import 决定：如果 Node 工程报了一个 DOM 名字，那就是文件放错了目录，而不是缺一个库。给 Node 工程开 `lib: DOM` 会把这唯一一道「host 代码里不许出现 `document`」的守卫变成绿灯。`test/client/` 只是类型检查上的切分，不是运行时切分：那些测试仍然在 Node 下执行，所以放在那里的测试运行时不能碰 `document`。
 
-`scripts/check/check-test-projects.mjs` fails `pnpm typecheck` when a `*.test.ts` lands outside
-`test/node/` and `test/client/`, when no `*.test.ts` exists at all, and when a project's `include` stops
-naming its world. That last one is the failure mode that let three files go untyped while both projects
-stayed green.
+`test/support/` 现在共 8 个文件，其中 6 个是 `*-fixture.ts`（`client-bundle-fixture`、`host-service-fixture`、`mirror-fixture`、`mirrored-namespace-fixture`、`session-queue-fixture`、`workspace-removal-fixture`），另外两个是 harness（`question-bridge-harness.ts`）与簿记（`archive-bookkeeping.ts`）。只有 Node 一侧 import 它们，所以它们由 `tsconfig.test.json` 按基础（Node）库检查——一个替身的形状与其服务漂移时，构建就红。
 
-The suite runs under `node --import tsx --test "test/**/*.test.ts"`. `tsx` is load-bearing:
-`test/node/mirror-question-anchor.test.ts` imports `@deepseek-ai/dsh-user-questions/src/projection.ts`,
-and Node's own type stripping refuses files under `node_modules`
-(`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). `test/types/dsh-user-questions-projection.d.ts` lets
-`tsc` read that import without pulling the dependency's source into the program; delete it, the `paths`
-entry and the `tsx` dependency together once DSH ships a built `./projection`.
+`scripts/check/check-test-projects.mjs` 在 `pnpm typecheck` 里失败的情形分两类。
 
-### What this machine cannot prove
+`local-plugin` 是**按世界切分**的：某个 `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外；一个测试文件都没有；某个工程的 `include` 不再命名它读的那个世界。最后一种是曾经让三个文件在两边都绿的情况下无人检查的那种失败模式。runner 的 glob 是 `test/**/*.test.ts`，与门禁同形。
 
-A Windows development machine runs the suite with fourteen cases skipped — six in `installer`, seven
-in `remote-agent` and one in `local-plugin`. That is a coverage gap of the host, not a failure: the
-`verify` job runs the same files on ubuntu ([What CI runs](#what-ci-runs)), so everything below is
-proven there and on any POSIX host, and a green local `pnpm test` says nothing about it.
+其余三个库包（`protocol`、`remote-agent`、`installer`）是**单 `test/` 目录**的形状：它们各须有一个 `tsconfig.test.json`，其 program 覆盖该目录下每一个 `*.test.ts`，且该工程必须真的被包自己的 `typecheck` 脚本执行——一个没人跑过的工程和没有工程是同一种绿灯。这条是补上的：此前这三个包都只 `include: ["src"]`，**36 个测试文件从未进过任何 `tsc` program**，靠 `tsx` 运行时剥类型；补上的当天就暴露出 6 处夹具漂移（漏传 `pnpmVersion`、给 `renderSystemdUnit` 传它不接受的字段、三处未使用的 import）。注意它们必须在 `include` 里同时带上 `src`：只写 `test` 会让 `src/index.ts` 的 `declare module` 增强不在程序内，于是 `ctx.webServer` 凭空不见了。
 
-| Group | Case | Skip reason |
+套件在 `node --import tsx --test "test/**/*.test.ts"` 下跑。`tsx` 是承重的：`test/node/mirror-question-anchor.test.ts` import 了 `@deepseek-ai/dsh-user-questions/src/projection.ts`，而 Node 自己的类型剥离拒绝 `node_modules` 下的文件（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`）。`test/types/dsh-user-questions-projection.d.ts` 让 `tsc` 读得到那个 import 而不把依赖源码拉进程序；等 DSH 出了构建过的 `./projection`，再把这份声明、`paths` 条目与 `tsx` 依赖一起删。
+
+### 这台机器证明不了的东西
+
+Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 14 条**（`installer` 6 条、`remote-agent` 7 条、`local-plugin` 1 条）。这是宿主的覆盖缺口，不是失败：`verify` 这个 job 在 ubuntu 上跑同一批文件（[CI 跑什么](#ci-跑什么)），所以下面这些在那边、在任何 POSIX 主机上都得到了证明，本地一次绿的 `pnpm test` 对此什么也说明不了。
+
+**这个计数随平台与容器权限变，不要当成固定事实。** 两个已知的变数：`remote-agent` 那 7 条里有 1 条的条件是「Windows **或** `process.getuid() === 0`」——root 容器里它同样跳过；`installer` 的 6 条用的是每个文件一个共享的 `const skip`，在 POSIX 上那 6 条全部照跑。改代码之后重算，别照抄这张表。
+
+| 组 | 用例 | 跳过原因 |
 |---|---|---|
 | `installer` | `continues past a missing nvm installation` | `requires a POSIX shell` |
 | `installer` | `asks npm for the prefix and derives the command path` | `requires a POSIX shell` |
@@ -123,7 +94,7 @@ proven there and on any POSIX host, and a green local `pnpm test` says nothing a
 | `installer` | `fails instead of installing into an empty prefix` | `requires a POSIX shell` |
 | `installer` | `honours an explicit prefix without asking npm` | `requires a POSIX shell` |
 | `installer` | `expands a tilde prefix against the remote HOME` | `requires a POSIX shell` |
-| `remote-agent` | `reports a denied directory as unreadable, not missing` | `needs POSIX mode bits` |
+| `remote-agent` | `reports a denied directory as unreadable, not missing` | `needs POSIX mode bits`（root 也跳过：`root ignores the mode bits`） |
 | `remote-agent` | `classifies a non-regular file as other` | `needs a POSIX socket path` |
 | `remote-agent` | `allocates a PTY, sends input, and streams output` | `requires a POSIX pty` |
 | `remote-agent` | `waits for the child when a terminal is closed` | `requires a POSIX pty` |
@@ -132,78 +103,60 @@ proven there and on any POSIX host, and a green local `pnpm test` says nothing a
 | `remote-agent` | `runs a login shell through the native binding` | `requires a POSIX pty` |
 | `local-plugin` | `writes the file owner-read-write only` | `POSIX mode bits are not modelled on Windows` |
 
-The installer rows run the bootstrap's shell text through a real `sh`; the remote-agent rows need a
-POSIX pty, the mode bits a Windows filesystem does not enforce, a unix socket path, or the right to
-create a symlink. The `local-plugin` row asserts the `0600` mode of the sidecar file the replay
-window keeps, which only a filesystem that records mode bits can answer.
+`installer` 那几行是在真的 `sh` 里跑 bootstrap 的 shell 文本；`remote-agent` 那几行需要 POSIX pty、Windows 文件系统不强制执行的 mode bits、一个 unix socket 路径，或者造符号链接的权限；`local-plugin` 那一行断言回放窗口那个 sidecar 文件的 `0600` 权限，这只有记录 mode bits 的文件系统答得上来。
 
-`pnpm test` prints each of these as a `﹣` line with the reason after a `#`, so fourteen such lines
-are the expected shape of a run here — the count is the check, not their absence.
+`pnpm test` 把每一条打印成一行 `﹣` 并在 `#` 之后带上原因，所以在这台机器上看到这十几行是**正常的**——行数本身是那个检查，不是它们的缺席。
 
-### Cases whose input is shaped by the host
+### 输入形状由宿主决定的用例
 
-The count above measures one gap: a case a platform cannot run at all. It says nothing about a case that
-runs on both platforms with an input the host supplies — and that is the gap the 1.4.0 release walked
-through. `mirror-subagent-start.test.ts` asserted the directory translation against `test.record.anchor`,
-which is `C:\…` on a Windows machine and `/tmp/…` on CI, so the local run proved the drive-letter shape
-and the ubuntu run proved the POSIX one. Both were green; the rule was broken for POSIX clients only,
-and only the CI host could see it.
+上面那个计数只衡量一种缺口：某个平台根本跑不了的用例。它对「两边都能跑，但输入由宿主提供」的用例一无所知——而那正是 1.4.0 那次发布走过的坑。`mirror-subagent-start.test.ts` 拿 `test.record.anchor` 断言目录翻译，而它在 Windows 机上形如 `C:\\…`、在 CI 上形如 `/tmp/…`，于是本地跑证明的是盘符那一种形状，ubuntu 跑证明的是 POSIX 那一种。两边都绿，而规则只对 POSIX 客户端是坏的，只有 CI 那台机器看得见。
 
-The rule that follows: a decision whose answer depends on the platform's spelling takes the platform as
-a **parameter** instead of reading `process.platform`. `mirror-path-decisions.test.ts` proves the POSIX
-anchor shape from Windows that way, and `remote-path.test.ts` / `remote-agent-adapters.test.ts` already
-did it for the two path modules.
+由此得到的规则：答案取决于平台拼写的决策，把平台当作**参数**传进来，而不是去读 `process.platform`。`mirror-path-decisions.test.ts` 就是这样从 Windows 上证明 POSIX 锚点形状的，`remote-path.test.ts` 与 `remote-agent-adapters.test.ts` 早就对两个路径模块这么做了。
 
-| Input source | Where | What a green run proves |
+| 输入来源 | 在哪 | 一次绿的运行证明了什么 |
 |---|---|---|
-| `mkdtemp(join(tmpdir(), …))` | `test/support/mirror-fixture.ts`, and the suites built on it | the host's spelling only |
-| `test.record.anchor` | `mirror-subagent-start.test.ts`, the routing cases | the host's spelling only |
-| a `process.platform` branch | `mirror-routing.test.ts` (`/data/home/u/…` references) | one arm per platform; the other arm never runs |
-| an injected `platform` argument | `mirror-path-decisions.test.ts`, `remote-path.test.ts` | every arm on every host |
+| `mkdtemp(join(tmpdir(), …))` | `test/support/mirror-fixture.ts` 以及基于它的套件 | 只有宿主的拼写 |
+| `test.record.anchor` | `mirror-subagent-start.test.ts`、路由相关用例 | 只有宿主的拼写 |
+| `process.platform` 分支 | `mirror-routing.test.ts`（`/data/home/u/…` 相关） | 每个平台只有一条分支被跑；另一条永远不跑 |
+| 注入的 `platform` 参数 | `mirror-path-decisions.test.ts`、`remote-path.test.ts` | 每台主机上每一条分支都跑 |
 
-A new case should take the last row for the decision it covers, and use a real directory for the
-integration around it.
+新用例应当为它覆盖的决策取最后一行的写法，而围绕它的集成用真实目录。
 
-### What CI runs
+### CI 跑什么
 
-Two jobs. `verify` runs on ubuntu against the current target in the workflow's `DSH_TARGET`:
+两个 job。`verify` 在 ubuntu 上对着 workflow 里 `DSH_TARGET` 指定的版本跑：
 
-1. `pnpm install --frozen-lockfile` — the committed lockfile must install cleanly. This is what a fresh
-   clone gets.
-2. `node scripts/dev/pin-dsh-overrides.mjs "$DSH_TARGET"` — re-pin every installed DSH package and
-   peer. The script discovers packages through `pnpm list`, so it needs step 1's tree first.
-3. `pnpm install --no-frozen-lockfile` — resolve the re-pinned tree; deliberately outside the lockfile.
-4. Assert the resolved `@deepseek-ai/dsh-session` version equals `DSH_TARGET`, so an override that
-   silently failed does not pass the job against the wrong tree.
-5. `pnpm -r build`, then the **root** `pnpm typecheck` and `pnpm test`. The root forms are not
-   `pnpm -r`: `-r` skips the root package, which is where `scripts/`'s `checkJs` pass and the
-   `scripts/**/*.test.mjs` live (`pretypecheck` also runs the workspace-lib, test-project, docs-link
-   and path-decision checks). Then the secret scan and the installable bundle.
-6. Upload both tarballs as the `dsh-waypoint-<DSH_TARGET>` artifact, kept for 30 days.
+1. `pnpm install --frozen-lockfile` —— 提交上去的 lockfile 必须能干净安装。新克隆拿到的就是它。
+2. `node scripts/dev/pin-dsh-overrides.mjs "$DSH_TARGET"` —— 把每个已安装的 DSH 包与 peer 重钉到目标版本。脚本通过 `pnpm list` 发现包，所以它需要第 1 步的树。
+3. `pnpm install --no-frozen-lockfile` —— 解析重钉后的树；刻意在 lockfile 之外。
+4. 断言解析出来的 `@deepseek-ai/dsh-session` 版本等于 `DSH_TARGET`，免得一个静默失败的 override 让整个 job 在错误的树上通过。
+5. `pnpm -r build`，然后跑**根**的 `pnpm typecheck` 与 `pnpm test`。根形式不是 `pnpm -r`：`-r` 跳过根包，而 `scripts/` 的 `checkJs` 与 `scripts/**/*.test.mjs` 就在根包里（`pretypecheck` 还会跑 workspace-lib、测试工程、文档链接、路径决策与渲染出的 shell 这五个检查）。然后是渲染脚本的 shellcheck 报告、密钥扫描与可安装 bundle。
+6. `node scripts/check/check-rendered-shell.mjs` 之前会先 `apt-get install shellcheck`：不依赖 runner 预装，因为一个在工具缺失时悄悄变空的报告，正是这个仓库反复被咬的那类绿灯。
 
-`verify-macos` covers the third platform, which neither the maintainer's Windows machine nor the ubuntu
-job can speak for: `pnpm install --frozen-lockfile`, `pnpm -r build`, then
-`pnpm -F dsh-waypoint test` and `pnpm -F dsh-waypoint-agent test`. It re-pins nothing, uploads nothing
-and runs no secret scan — it exists so a macOS-only break (a `/var` symlink, a pty prebuild) has a run
-that can see it.
+#### 渲染出来的 shell 怎么被校验
 
-The jobs install into no DSH profile and call no model provider. Bumping a DSH release means changing
-`DSH_TARGET` and moving the committed baseline (see
-[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)).
+`packages/installer` 是一个模板字符串生成器：约 500 行 bash 由 TypeScript 字面量拼出来。在 `script-syntax.test.ts` 与 `check-rendered-shell.mjs` 存在之前，**没有任何东西执行或甚至解析过这份产物**——六个测试文件用正则断言渲染出的*文本*，那证明某一行被写出来了，对「这份脚本是不是脚本」什么也没说。两道闸门，刻意分开：
 
-Every package's `test` script runs with `--import ../../scripts/test/keep-alive.mjs`, `--test-force-exit`
-and `--test-timeout=30000`, and the three exist together:
+- `bash -n` **阻断**，从 `pretypecheck` 与 `check-rendered-shell.mjs` 两处跑。它解析而不执行，所以能看见模板丢了转义——不配对的 `case`、没闭合的引号、被 TypeScript 插值掉的 `$(…)`。这类错误渲染出来像像样的散文，然后在操作人员等完 SSH 与上传之后在主机上失败。
+- `shellcheck` **只报告**（CI 的独立 step）。它看得见 `bash -n` 看不见的行为类问题，但它不是到处都有，规则也偏主观，所以暂不阻断。`SHELLCHECK_BLOCKING` 就是那个开关，翻它之前要先读过一次真实 runner 上的报告。
 
-- the preload holds the event loop open, so a timer the product deliberately `unref`s fires in a test
-  the way it does in the running agent. Without it such a test drains the loop and `node --test`
-  cancels its **whole file** with "Promise resolution is still pending but the event loop has already
-  resolved", which is what a red CI run against a green local one looked like;
-- `--test-force-exit` is what makes holding the loop safe: the child still exits when its tests finish;
-- `--test-timeout` keeps the opposite mistake honest — a promise that *never* settles fails by test
-  name instead of passing for the same reason a legitimate one now does.
+**`bash -n` 的边界必须记住：它抓不到未闭合的 heredoc，也抓不到任何"问题在行为而非语法"的错误。** 那个在 `set -e` 下因 `&&` 列表返回 1 而中止整个安装脚本的缺陷，语法完全合法。`scripts/check/check-rendered-shell.test.mjs` 里有一条用例专门断言这个边界，免得下一个人把绿灯读成「脚本是对的」。
 
-CI and the `Release` workflow pin Node 22.19.0, so reproducing a failure under that version takes the
-same flags the scripts carry, from the package directory:
+`renderSystemdUnit` 产出的是 unit 文件而不是 shell，所以它被排除在两道闸门之外：`Description=…（…）` 不是 bash 语句，喂给 `bash -n` 只会因为与安装器无关的理由失败。
+
+7. 把两个 tarball 作为 `dsh-waypoint-<DSH_TARGET>` 制品上传，保留 30 天。
+
+`verify-macos` 覆盖第三个平台，那是维护者的 Windows 机器与 ubuntu job 都没法代表的：`pnpm install --frozen-lockfile`、`pnpm -r build`，然后 `pnpm -F dsh-waypoint test` 与 `pnpm -F dsh-waypoint-agent test`。它不重钉、不上传、不跑密钥扫描——它存在的意义是让某个只在 macOS 上断的东西（一个 `/var` 符号链接、一个 pty 预编译）有一次运行能看见它。
+
+两个 job 都不往任何 DSH profile 里装东西，也不调用任何模型 provider。升一次 DSH 版本意味着改 `DSH_TARGET` 并搬动提交的基线（见 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)）。
+
+每个包的 `test` 脚本都带着 `--import ../../scripts/test/keep-alive.mjs`、`--test-force-exit` 与 `--test-timeout=30000`，三者共存是必要的：
+
+- 预载把事件循环撑住，于是产品故意 `unref` 的定时器在测试里像在运行中的 agent 里一样触发。没有它，这样的测试会把循环排空，而 `node --test` 会以「Promise resolution is still pending but the event loop has already resolved」取消它**整个文件**——这就是「CI 红、本地绿」当时的样子；
+- `--test-force-exit` 让「撑住循环」变得安全：测试跑完子进程照样退出；
+- `--test-timeout` 让相反的错也老实——一个**永远**不 settle 的 promise 会按用例名失败，而不是和一个合法的 promise 以同样的方式通过。
+
+CI 与 `Release` workflow 都钉 Node 22.19.0，所以要在那个版本下复现失败，从包目录带上脚本里同样的参数：
 
 ```sh
 cd packages/local-plugin
@@ -211,127 +164,81 @@ npx node@22.19.0 --import tsx --import ../../scripts/test/keep-alive.mjs \
   --test-force-exit --test-timeout=30000 --test test/node/<file>.test.ts
 ```
 
-## Running against a real host
+## 在真实主机上跑
 
-Three properties of this setup defeat a naive end-to-end attempt, and all three produce failures that
-look like defects in this plugin. Check them before reading any result as a code bug.
+这套设置有三个属性会让天真的端到端尝试失败，而三者产生的失败都看起来像本插件的缺陷。在把任何结果读成代码 bug 之前先核对它们。
 
-### A hand-installed remote profile breaks every resume
+### 手工装的远端 profile 会让每次 resume 都失败
 
-The agent must be installed by `provisionRemoteAgent`, which uses **pnpm**. Installing into
-`~/.dsh/profiles/web` with `npm install` is not equivalent: npm materialises each `peerDependencies`
-entry as a real package, and `dsh-system-prompt` then registers `deployment:persona-prefix` a second
-time alongside the copy DSH core loaded.
+agent 必须由 `provisionRemoteAgent` 安装，它用的是 **pnpm**。用 `npm install` 往 `~/.dsh/profiles/web` 里装并不等价：npm 会把每一条 `peerDependencies` 落成真正的包，于是 `dsh-system-prompt` 在 DSH 核心已加载的那份之外，第二次注册 `deployment:persona-prefix`。
 
-Nothing appears broken — the profile boots, the agent answers `health`, and text prompts behave. What
-fails is **every Session resume**:
+表面上什么都不像坏了——profile 起来了，agent 答得出 `health`，文本提示也正常。坏的是**每一次 Session resume**：
 
 ```
 resume failed: persona (@deepseek-ai/dsh-persona):
 prompt section "deployment:persona-prefix" is already registered
 ```
 
-A mirrored prompt begins on a cold Session, and a forwarded attachment is admitted only after that
-resume succeeds, so the symptom reads as "attachments to a mirrored Session are refused" — pointing
-at `#admitForwardedFile` rather than at the host. `POST /sessions` and any text prompt to a cold
-Session fail the same way, which is the clue that it is not attachment-specific.
+镜像提示是从一个冷会话开始的，而转发的附件要等那次 resume 成功才被接纳，所以症状读起来是「发给镜像会话的附件被拒」——指向 `#admitForwardedFile` 而不是主机。`POST /sessions` 与任何发往冷会话的文本提示都以同样方式失败，这是「不是附件专属问题」的线索。
 
-Confirm the profile is clean before an end-to-end run:
+端到端运行之前先确认 profile 是干净的：
 
 ```sh
-ls ~/.dsh/profiles/web/node_modules/@deepseek-ai/   # a pnpm profile has this absent or empty
-ls ~/.dsh/profiles/web/package-lock.json            # an npm profile leaves this behind
+ls ~/.dsh/profiles/web/node_modules/@deepseek-ai/   # pnpm profile 这里是空的或不存在
+ls ~/.dsh/profiles/web/package-lock.json            # npm profile 会留下这个
 ```
 
-If either exists, remove `node_modules` and `package-lock.json` and run `pnpm install`, or delete the
-agent state file and let the Host re-provision. The plugin's `ensureInstalled` probes for this on every
-connect and logs a warning naming the host, so a profile damaged this way announces itself on the next
-connection rather than during a later investigation.
+哪一个存在，就删掉 `node_modules` 与 `package-lock.json` 再 `pnpm install`，或者删掉 agent 状态文件让 Host 重新部署。插件的 `ensureInstalled` 每次连接都会探这件事并记一条点名该主机的警告，所以这样坏掉的 profile 会在下一次连接时自己叫出来，而不是留到之后的调查里。
 
-### The desktop app overwrites a remote agent you are testing
+### 桌面应用会覆盖你正在测的远端 agent
 
-The desktop's `dsh-waypoint` plugin pushes **its own** bundled agent to every host it connects to, on
-connection, unconditionally. The bundle it pushes is whatever tarball that profile has installed — not
-what you just put on the remote. The sequence
+桌面应用里的 `dsh-waypoint` 插件会把它**自己**打包的 agent 推给每一台它连上的主机，在连接时推，无条件。它推的 bundle 是那个 profile 装着的 tarball——不是刚被你放到远端的那份。于是这个序列
 
-1. build a new `dsh-waypoint-agent` tarball,
-2. install it on the remote profile,
-3. restart the remote DSH,
-4. call the new route — it works,
+1. 打一个新的 `dsh-waypoint-agent` tarball，
+2. 把它装到远端 profile 上，
+3. 重启远端 DSH，
+4. 调新路由——它工作，
 
-silently reverts between step 3 and step 4 as soon as the desktop connects: the agent `lib/index.js`
-grows back to the previously shipped size, and the new route answers `route/not-found` again.
+会在第 3 步与第 4 步之间，随着桌面端一连上而静默回滚：agent 的 `lib/index.js` 长回之前发布时的大小，新路由又答 `route/not-found`。
 
-Two fingerprints identify it:
+两个指纹能认出它：
 
-- **The tarball staged at `$DSH_HOME/waypoint-agent/agent-package.tgz` stops carrying your version.**
-  Both the CLI and the host card upload to that one fixed path — the remote profile's
-  `pnpm-lock.yaml` keeps a `file:` spec for it — so there is no growing pile of names to count. Its
-  mtime moves on every provision, and
-  `tar -xzOf "$DSH_HOME/waypoint-agent/agent-package.tgz" package/package.json` prints the version of
-  the build staged there: a version other than yours means the desktop has already overwritten it.
-- **`agent.json`'s `agentVersion` returns to the old value** while `dshVersion` stays correct, and the
-  file size of `node_modules/dsh-waypoint-agent/lib/index.js` is the old build's.
+- **暂存在 `$DSH_HOME/waypoint-agent/agent-package.tgz` 的 tarball 不再带你的版本。** CLI 与主机卡片都往那一个固定路径上传——远端 profile 的 `pnpm-lock.yaml` 为它留着一条 `file:` spec——所以没有一堆越来越多的名字可以数。它的 mtime 每次部署都会动，而 `tar -xzOf "$DSH_HOME/waypoint-agent/agent-package.tgz" package/package.json` 打印暂存在那里的那个构建的版本：不是你的版本，说明桌面端已经覆盖过它了。
+- **`agent.json` 的 `agentVersion` 回到旧值**，而 `dshVersion` 仍然正确；`node_modules/dsh-waypoint-agent/lib/index.js` 的大小是旧构建的。
 
-A connected host's profile depends on the packed asset at a fixed path
-(`$DSH_HOME/waypoint-agent/agent-package.tgz`), and the plugin re-provisions that file and reinstalls
-the profile whenever it reconnects. The push is a plain tarball install, so nothing on the remote
-records "this was a test build". The one place a `/tmp` upload path can still turn up is a profile
-provisioned by an older build, which recorded it in `pnpm-lock.yaml`; that is a stale record rather
-than a sign of this overwrite, and
-[development.md](development.md#installing-a-local-build-into-a-profile) has the one-time cleanup.
+一台已连接主机的 profile 依赖固定路径上的那个打包资产（`$DSH_HOME/waypoint-agent/agent-package.tgz`），插件每次重连都会重新部署这个文件并重装 profile。这个推送就是一次普通的 tarball 安装，所以远端没有任何地方记录「这是一个测试构建」。唯一还会冒出 `/tmp` 上传路径的地方，是更早的构建部署出来的 profile，它把它记进了 `pnpm-lock.yaml`；那是陈旧记录而不是这次覆盖的迹象，[development.md](development.md#装好的-tarball-必须活得比-checkout-久) 有一次性的清理办法。
 
-### The profile that matters is `desktop`
+### 真正要紧的那个 profile 是 `desktop`
 
-Install the **local** build into the profile the desktop app loads, so the desktop pushes the agent you
-meant to test. That is the only arrangement where the pushed and tested agents agree.
+把**本地**构建装进桌面应用加载的那个 profile，桌面端才会推你本来要测的 agent。这是推送的与测试的 agent 唯一会一致的那种安排。
 
 ```powershell
 node scripts/dev/install-local.mjs                 # desktop profile
-node scripts/dev/install-local.mjs --profile web   # any other profile
+node scripts/dev/install-local.mjs --profile web   # 任何其它 profile
 ```
 
-The script is the only supported way in, and the reason is narrow enough to be worth stating: `dsh
-plugin --profile desktop add` is refused at argument-parse time by `rejectElectronProfile` in the
-launcher, before any install begins. The flag that permits it, `manageDesktopProfile`, is an
-in-process parameter of the exported `runCli`, not a CLI option or an environment variable. The script
-imports that function and passes the flag, so the install runs the Host's own `runProfilePnpm` —
-including the `reconcile` pass that appends the package to `dsh.profile.bundles`.
+这个脚本是唯一被支持的入口，理由窄到值得写下来：`dsh plugin --profile desktop add` 会被启动器里的 `rejectElectronProfile` 在参数解析阶段拒绝，安装还没开始。放行它的开关 `manageDesktopProfile` 是导出函数 `runCli` 的进程内参数，不是 CLI 选项也不是环境变量。脚本 import 那个函数并传入开关，于是安装走的是 Host 自己的 `runProfilePnpm`——包括把包追加进 `dsh.profile.bundles` 的 `reconcile` 那一趟。
 
-**Do not reach the same result by editing `~/.dsh/profiles/desktop/package.json` and running `pnpm
-install`.** It appears equivalent and is not: a hand-edited manifest skips that `reconcile` pass, so
-the package is installed but never registered as a bundle. Close the app first either way — a running
-Host holds loaded plugin files open, and pnpm swaps packages by renaming directories, which surfaces
-as an `EPERM` (on Windows, `os error 145`) on some unrelated dependency.
+**不要靠改 `~/.dsh/profiles/desktop/package.json` 再 `pnpm install` 达到同样的结果。** 它看起来等价，实际不是：手工改的 manifest 跳过 `reconcile` 那一趟，于是包装上了但从未注册成 bundle。两种做法都要先关应用——运行中的 Host 占着已加载的插件文件，而 pnpm 靠重命名目录换包，会表现为某个不相干依赖上的 `EPERM`（Windows 上是 `os error 145`）。
 
-`desktop` is the profile the maintainer's app loads; the same home also holds `web` and `headless`, and
-a package installed into those is invisible to the running app. The symptom of getting this wrong is
-identical to the overwrite above — the plugin reports the new version while the remote keeps running an
-old one — because a different profile owns the provisioning. Comparing
-`~/.dsh/profiles/<name>/package.json` across them settles it in one step.
+`desktop` 是维护者的应用加载的那个 profile；同一个 home 里还住着 `web` 与 `headless`，装进那些的包对运行中的应用不可见。弄错时的症状与上面那次覆盖**一模一样**——插件报告新版本而远端还在跑旧的——因为部署归另一个 profile 管。把几个 `~/.dsh/profiles/<name>/package.json` 一比就定了。
 
-`dsh plugin add` refuses a plugin whose `engines.dsh` / `dsh.compatibility.dsh` range excludes the
-CLI's own version, and tells you the exact `allow-version … --accept-risk` command. **Read that range
-before granting it.** A development build against an out-of-range CLI is a real crash and data-loss
-risk, not a formality — the exemption is per plugin *and* per DSH version, so it does not carry over to
-the next build.
+`dsh plugin add` 会拒绝一个 `engines.dsh` / `dsh.compatibility.dsh` 范围不含 CLI 自身版本的插件，并告诉你确切的 `allow-version … --accept-risk` 命令。**先读那个范围再批准它。** 一个对越界 CLI 的开发构建是真的崩溃与数据丢失风险，不是形式问题——这项豁免是**按插件且按 DSH 版本**给的，不会顺延到下一个构建。
 
-### Verify the version before reading a result
+### 读结果之前先核对版本
 
-Read `agentVersion` and `pid` from `<remoteDshHome>/waypoint-agent/agent.json` and compare against what
-you installed. A changed pid means something restarted the agent, which is a finding rather than a
-detail. Any test result taken without this check risks describing a build that is not running.
+从 `<remoteDshHome>/waypoint-agent/agent.json` 读 `agentVersion` 与 `pid`，和你装的东西对一下。pid 变了意味着有东西重启了 agent，那是一个发现而不是一个细节。任何没有经过这一步核对的结果，都有描述「一个没在跑的构建」的风险。
 
-### Isolated variant
+### 隔离变体
 
-For a scripted run that must not touch a profile at all, build an isolated home instead:
+要一次完全不碰任何 profile 的脚本化运行，就建一个隔离的 home：
 
 ```sh
 export DSH_HOME="$(mktemp -d)"
 dsh plugin --profile web add "$TARBALL"
 ```
 
-and write the profile patch before connecting anything:
+并在连接任何东西之前写好 profile patch：
 
 ```yaml
 - id: ui-sidebar-browser
@@ -342,215 +249,138 @@ and write the profile patch before connecting anything:
     reconnect: false
 ```
 
-`autoProvision: false` is what keeps a scripted run from reinstalling the remote agent or rewriting the
-remote model environment.
+`autoProvision: false` 是那个让脚本化运行不重装远端 agent、不改写远端模型环境的东西。
 
-### Credentials come through the tunnel
+### 凭据走隧道
 
-A host in `proxy` mode resolves its model credentials from a proxy the *local* plugin exposes and
-forwards over SSH (`http://127.0.0.1:47821` on the remote side). Starting the remote `dsh web` by hand
-with `nohup` bypasses that forward, so the process gets no usable credential and every model call fails
-with `no credential for provider route … DEEPSEEK_API_KEY, which is not set`.
+`proxy` 模式的主机从**本地**插件暴露、经 SSH 转发过来的代理里取它的模型凭据（远端一侧是 `http://127.0.0.1:47821`）。手工用 `nohup` 起远端 `dsh web` 会绕过那个转发，于是进程拿不到可用的凭据，每次模型调用都失败于 `no credential for provider route … DEEPSEEK_API_KEY, which is not set`。
 
-Two checks separate this from a code bug: `curl -m 5 http://127.0.0.1:47821/` on the remote should
-answer `401` (a listener that challenges) rather than `000` (connection refused, meaning no tunnel), and
-the process environment should carry the host's `proxyToken`. The fix is to let the plugin connect the
-host, not to inject the key by hand — a hand-started process is a different topology from the one users
-run.
+两个检查能把这件事与代码 bug 分开：远端上 `curl -m 5 http://127.0.0.1:47821/` 应该答 `401`（一个会挑战的监听者）而不是 `000`（连接被拒，说明没有隧道），并且进程环境里应该带着主机的 `proxyToken`。修法是让插件去连主机，而不是手工注入 key——手工起的进程是另一种拓扑，不是用户跑的那个。
 
-## Port forwarding
+## 端口转发
 
-The forwarding path has five layers of coverage, cheapest first.
+转发路径有五个覆盖层，从便宜到贵。
 
-1. **`packages/local-plugin/test/node/loopback-url.test.ts`** — which addresses count. Every accept/refuse
-   row is pinned, including the two that look like bugs: a scheme-less `localhost:5173` (WHATWG parses
-   it as scheme `localhost:` with an empty host, so the pattern runs before the parser), and a
-   non-loopback host (forwarding it would promise a hop ssh cannot make).
-2. **`packages/local-plugin/test/client/link-forwarding.test.ts`** — the click. A cached mirror target hijacks
-   the click, publishes, and opens the rewritten address. A **cold** cache is not a dropped click: the
-   handler holds the event, asks the Host, and either forwards or replays the navigation it suppressed.
-   A local Session, a non-loopback link, a link back into the DSH page, and a failed mirror lookup all
-   end in the native navigation; a refused bind suppresses navigation but opens nothing. A Session
-   promoted from local to mirrored starts forwarding once the poll refreshes its target.
-3. **`packages/local-plugin/test-e2e/session-routing.e2e.ts`** — which Sessions are allowed to forward
-   at all. The answer comes from `host/session/mirror`, so the three branches (local, mirrored, pending
-   blank) are pinned against the real mirror service.
-4. **`packages/local-plugin/test/node/forward-args.test.ts`** and **`forward-transport.test.ts`** — the
-   `ssh -L` argv (both ends `127.0.0.1`, no caller can inject a remote host) and real bytes (HTTP plus
-   a WebSocket upgrade through a stand-in forward, and a released local port on stop).
-5. **`packages/local-plugin/test-e2e/remote-forward.e2e.ts`** — the only layer that exercises `ssh -L`
-   against a real host, and the only one that can prove the multi-port property.
+1. **`packages/local-plugin/test/node/loopback-url.test.ts`** —— 哪些地址算。每一个接受/拒绝的行都被钉住,包括两个看起来像 bug 的：不带 scheme 的 `localhost:5173`（WHATWG 把它解析成 scheme `localhost:` 加空 host，所以模式匹配跑在解析器之前），以及非 loopback 主机（转发它等于承诺一次 ssh 做不到的跳）。
+2. **`packages/local-plugin/test/client/link-forwarding.test.ts`** —— 那个点击。有缓存的镜像目标会劫持点击、发布、打开改写后的地址。**冷**缓存不是「点击被丢弃」：handler 扣住事件、问 Host，然后要么转发，要么把它压掉的那次导航原样重放。本地会话、非 loopback 链接、指回 DSH 页面本身的链接，以及镜像查询失败，全都落到原生导航；被拒的 bind 压下导航但什么也不打开。一个从本地提拔成镜像的会话，在轮询刷新它的目标之后开始转发。
+3. **`packages/local-plugin/test-e2e/session-routing.e2e.ts`** —— 哪些会话被允许转发。答案来自 `host/session/mirror`，所以三条分支（本地、镜像、待定空白）都对着真实镜像服务钉住。
+4. **`packages/local-plugin/test/node/forward-args.test.ts`** 与 **`forward-transport.test.ts`** —— `ssh -L` 的 argv（两端都是 `127.0.0.1`，调用方注入不了远端主机）与真实字节（经一个替身转发走 HTTP 加一次 WebSocket upgrade，停止时本地端口被释放）。
+5. **`packages/local-plugin/test-e2e/remote-forward.e2e.ts`** —— 唯一对着真实主机跑 `ssh -L` 的层，也是唯一能证明多端口性质的层。
 
-### Which Sessions forward (layer 3)
+### 哪些会话会转发（第 3 层）
 
 ```sh
 node --import tsx --test packages/local-plugin/test-e2e/session-routing.e2e.ts
 ```
 
-It runs the **real** `RemoteMirrorService` over a real Cordis `Context` — only the local session and
-workspace stores are stubbed — and asks the **real** `host/session/mirror` endpoint the click handler
-calls. Five checks:
+它在一个真实 Cordis `Context` 上跑**真实**的 `RemoteMirrorService`——只有本地会话与工作区存储是替身——并去问那个**真实**的 `host/session/mirror` 端点，也就是点击 handler 调的那个。五项检查：
 
-- a **local** Session answers `null`, so nothing is published: its `localhost:5173` is already this
-  machine;
-- a **mirrored** Session answers with the host id, so the caller never guesses which machine to reach;
-- a **pending blank** — created against a remote workspace, first prompt not yet sent — also answers
-  with its host. Its shell and files are already remote, so a dev server it starts is remote too, and
-  its links must forward before any prompt materializes the remote Session;
-- a real mirror record wins over a blank's empty placeholder, so the caller carries the real remote id;
-- the endpoint maps a local Session to `null` and a mirrored one to its host, which is the value the
-  click consumes.
+- 一个**本地**会话答 `null`，于是什么都不发布：它的 `localhost:5173` 就在这台机器上；
+- 一个**镜像**会话答出主机 id，于是调用方永远不用猜该去哪台机器；
+- 一个**待定空白**——对着远端工作区创建、第一条提示还没发——也带主机作答。它的 shell 与文件已经在远端了，所以它起的 dev server 也在远端，链接必须在任何提示把远端会话落实下来之前就能转发；
+- 真实镜像记录胜过空白的空占位，于是调用方拿到的是真正的远端 id；
+- 该端点把本地会话映射成 `null`、镜像会话映射成它的主机，而这正是点击消费的那个值。
 
-Two mechanical notes for anyone extending this file: the fixture must call `mirrors.sync()` before
-`startBlankSession`, because that call reads the workspace mapping `sync()` writes and otherwise
-reports "mirrored workspace is not available"; and every fixture must be disposed, because a mirrored
-Session owns a poll timer that keeps the runner alive.
+给要扩展这个文件的人两条机械提醒：fixture 必须在 `startBlankSession` 之前调 `mirrors.sync()`，因为那次调用读的是 `sync()` 写下的工作区映射，否则会报「mirrored workspace is not available」；每个 fixture 都必须 dispose，因为一个镜像会话拥有一个 poll 定时器，会把 runner 一直撑着。
 
-The one thing no layer covers is the browser-side click itself, because that needs a mirrored Session in
-a live GUI. `test/client/link-forwarding.test.ts` covers the handler; to confirm it end to end, click a
-`http://localhost:<port>/` link in a mirrored Session and check that the page loads in the Browser tab
-on that **first** click, and that the host's expanded row in Settings shows the mapping.
+没有任何一层覆盖的，是浏览器侧的那个点击本身，因为它需要一个活 GUI 里的镜像会话。`test/client/link-forwarding.test.ts` 覆盖 handler；要端到端确认，就在一个镜像会话里点一个 `http://localhost:<port>/` 链接，确认页面在**第一次**点击时就在浏览器标签里加载，并确认设置页里该主机的展开行显示出那条映射。
 
-### Real-host forward check (layer 5)
+### 真实主机的转发检查（第 5 层）
 
-Scripted, so it needs no profile:
+脚本化，所以不需要 profile：
 
 ```sh
 node --import tsx packages/local-plugin/test-e2e/remote-forward.e2e.ts <ssh-target>
 ```
 
-It builds its own isolated `stateDir` under the OS temp directory with `autoProvision: false`, so it
-cannot touch a production `waypoint` state or reinstall the remote agent, and it removes the host and
-the fixture when it finishes. It runs a single-socket Python dev server (HTTP plus a WebSocket handshake
-on the same port, because binding two servers to one port is impossible and the whole point is that a
-forward carries raw TCP) on two remote loopback ports, and asserts:
+它在操作系统临时目录下自建隔离的 `stateDir` 并带 `autoProvision: false`，所以碰不到生产的 `waypoint` 状态，也不会重装远端 agent；跑完它会把主机与 fixture 都移除。它起一个单 socket 的 Python dev server（同一端口上 HTTP 加 WebSocket 握手，因为两个服务器绑一个端口不可能，而转发的要义正是它承载原始 TCP）放在两个远端 loopback 端口上，并断言：
 
-- the page arrives from this machine, with a deep path intact;
-- the upgrade yields a `101` **and** its frame;
-- exactly one `ssh` child per port, counted from the local process table rather than from the service's
-  own map;
-- **publishing a second port leaves the first page serving** — the property that motivated one child per
-  port, and the one the old single-child design failed;
-- republishing is idempotent: same row, no second child, open page intact;
-- a busy preferred local port relocates and still serves;
-- `hosts.json` gains no `forwards` key;
-- `disconnect` releases every local port and clears the rows.
+- 页面从这台机器到达，深路径完整；
+- upgrade 得到 `101` **以及**它的帧；
+- 每个端口恰好一个 `ssh` 子进程，是从本地进程表数的，不是从服务自己的映射里数的；
+- **发布第二个端口之后第一个页面继续服务** —— 这正是「一个端口一个子进程」的动机，也是旧的单子进程设计失守的那条；
+- 重复发布是幂等的：同一行、没有第二个子进程、已打开的页面完好；
+- 首选本地端口被占时改址并且照旧服务；
+- `hosts.json` 不新增 `forwards` 键；
+- `disconnect` 释放每个本地端口并清空行。
 
-Passing on two real Linux x64 SSH hosts: 26 checks each.
+在两台真实 Linux x64 SSH 主机上通过：各 26 项检查。
 
-For a manual run of the same route through a profile, copy `hosts.json` into the profile under test,
-start a dev server on the remote loopback, then drive the route the click uses:
+要走一个 profile 手工跑同一条路由，把 `hosts.json` 拷进被测 profile，在远端 loopback 起一个 dev server，然后驱动点击所用的那条路由：
 
 ```sh
-# 1. publish it through the authenticated route the click uses
+# 1. 走点击所用的那条已认证路由把它发布出去
 curl -s "http://127.0.0.1:<port>/api/dsh-waypoint" -H 'content-type: application/json' \
   -b "$COOKIE" -d '{"endpoint":"host/ports/publish","payload":{"hostId":"<id>","remotePort":27123}}'
-# 2. the page arrives here
+# 2. 页面到达这里
 curl -s http://127.0.0.1:27123/
 ```
 
-The WebSocket half is not something `curl` can check: it needs a client that completes the upgrade and
-reads a frame. `remote-forward.e2e.ts` (above) and the acceptance scenario `forward-publish` both do it;
-scripting it by hand is not worth a third copy.
+WebSocket 那一半不是 `curl` 查得了的：它需要一个能完成 upgrade 并读到一帧的客户端。`remote-forward.e2e.ts`（上面那个）与验收场景 `forward-publish` 都做了；再手写第三份不值得。
 
-## Mirror regressions
+## 镜像回归
 
-After `pnpm -r build`, run the focused checks from the repository root:
+`pnpm -r build` 之后，从仓库根跑这些聚焦检查：
 
 ```sh
 pnpm --filter dsh-waypoint exec node --import tsx --test test/node/mirror-lifecycle.test.ts test/node/mirror-commands.test.ts test/node/mirror-seed-window.test.ts test/node/mirror-path-attribution.test.ts test/node/remote-catalog.test.ts test/node/client-workspace-loading.test.ts
 ```
 
-The mirror fixture uses real Cordis contexts and scope disposal with in-memory remote services. It
-covers model selection and forwarding, explicit choices matching deployment defaults, recorded-model
-precedence, asynchronous shutdown, subagent pruning (in `mirror-lifecycle.test.ts`), the seed window's
-three branches, and native resume attempted before persisted mirror mappings finish loading. Ordinary
-local Agents and the remote façade remain admissible.
+镜像 fixture 用真实 Cordis context 与 scope dispose，远端服务是内存版。它覆盖模型选择与转发、显式选择与部署默认值相符、已记录模型的优先级、异步关闭、子 agent 剪枝（在 `mirror-lifecycle.test.ts` 里）、seed 窗口的三条分支，以及持久化的镜像映射尚未加载完时先尝试的原生 resume。普通本地 Agent 与远端门面仍然可被接纳。
 
-The client tests render the built Settings component with React's test renderer. They keep a workspace
-request pending while host polling rerenders the component, then exercise completion, failure,
-reopening the host, and creating a workspace while an older listing is pending. A request limit makes a
-reintroduced render loop fail instead of hanging the suite.
+客户端测试用 React 的 test renderer 渲染构建出来的 Settings 组件。它们让一个工作区请求保持 pending 同时 host 轮询触发重渲染，然后走完完成、失败、重新打开主机，以及在一个更旧的列表请求还 pending 时创建工作区。一个请求数上限让重新引入的渲染循环以失败告终而不是把套件挂住。
 
-### Local workspace removal
+### 移除本地工作区
 
-`workspace-removal.test.ts` covers persistent removal, restart/reconnect discovery, explicit re-add,
-in-flight snapshots/polls/stream frames, unregistered session directories, subagent placement, host
-isolation, and rejection before remote session creation. It asserts that local removal never cancels
-remote work or deletes cached Sessions. It also covers approvals arriving during or after removal,
-legacy test-hidden mappings, and explicit re-add with a new remote id at the same path.
+`workspace-removal.test.ts` 覆盖持久移除、重启/重连时的发现、显式重新添加、进行中的快照/轮询/流帧、未注册的会话目录、子 agent 放置、主机隔离，以及远端会话创建之前的拒绝。它断言本地移除从不取消远端工作、从不删除已缓存的会话。它还覆盖移除过程中与移除之后到达的审批、遗留的测试隐藏映射，以及在同一路径上用新远端 id 显式重新添加。
 
-`workspace-removal-native.test.ts` runs the published DSH workspace registry and storage domain over an
-isolated in-memory backend. It exercises durable deletion, rollback of a failed delete, and a plugin
-starting during a pending delete. No primary local or remote profile is used.
+`workspace-removal-native.test.ts` 在一个隔离的内存后端上跑已发布的 DSH 工作区注册表与存储域。它走过持久删除、失败删除的回滚，以及一个插件在删除 pending 期间启动。不使用任何主本地或远端 profile。
 
-### The question bridge
+### 命令生命周期与目录检查
 
-Two seams answer a human — `approval/request` and `user-questions/request` — and both are bridged. Three
-facts are worth knowing before changing either.
+`mirror-commands.test.ts` 覆盖命令生命周期在回放之外唯一需要的东西：`command/done` 的 `sourceEventSeq` 以远端编号到达，聊天命令节点把它采纳为自己跟随的事件，于是镜像把它改写成自己的日志、目标未知时丢弃。它的第一个用例用一个镜像不复现的事件打开远端日志，这让两套编号真正不同——若映射是恒等的，那个没被重映射的 bug 会照样通过。
 
-**`mirror-question-anchor.test.ts` asserts against DSH's own `foldUserQuestions`**, not a copy of it. A
-mirrored Session seeds from a truncated tail, so the remote `request/header` that declares the timed
-`ask_user_question` schema is usually absent; without it the projection ignores every `tool/call` and no
-`continued` row can ever appear. The mirror therefore writes its own anchor, listing only
-`ask_user_question` — a local header normally describes the tools *this* Session's model can call, and
-no local model runs the remote's. The test feeds the seeded log to the real fold and expects
-`state: 'continued'`, because that fold is what the anchor exists to satisfy.
+`remote-catalog.test.ts` 在假件上驱动本地 adapter，因为被测决策是「哪个实现作答」：转发给拥有该会话的主机，还是委托。它覆盖活的镜像、草稿（不得实体化会话）、没有该能力的 agent、配置开关、`/export`/`/feedback` 的拒绝（含草稿例外，以及它先于能力门判定），还有附件那几条路径（图片原样、文件从本地存储读、收据解析不了、缺能力）。
 
-**A timed question cannot show a countdown locally.** The remaining time lives in `TimedQuestionWait`
-on the host that asked, reachable only through `attachWait`, which is bound to *that* process's
-`userQuestions` service. A bridge sending `wait.timed` would have the local card attach to a wait stream
-that has never heard of the remote call. Only the call id travels.
+命令侧唯一需要真实主机的那一半——字节过隧道、附件被远端当作自己的暂存件接纳——在 [acceptance.md](acceptance.md#跨边界的命令附件端到端) 的 `command-attachments.e2e.ts` 里。
 
-**An expired question stays answerable.** `askTimed` returns `{ pending: true }` and the turn moves on
-while the projection keeps the call as `continued`, so the agent parks the record and delivers a late
-answer through `userQuestions.answer()`, which steers a `user-question-reply` message into the
-conversation. `packages/remote-agent/test/user-questions.test.ts` pins the batch-completeness rule and
-the projection; the expired path itself is exercised through that same fold, since reproducing it live
-needs a remote configured with `mode: timed`.
+### 提问桥
 
-## Review and changes surfaces
+有两个接缝会向人提问——`approval/request` 与 `user-questions/request`——两个都桥接了。改动其中任何一个之前，有三件事实值得知道。
 
-`scripts/e2e-review/` answers a question the unit suite cannot: is the **real** consumer satisfied? The
-adapter tests drive the adapters with fakes, so they prove a shape, never that the Forge panel's own
-code is happy.
+**`mirror-question-anchor.test.ts` 是对着 DSH 自己的 `foldUserQuestions` 断言的**，不是对着它的一份拷贝。镜像会话从一段被截断的尾部 seed，所以通常缺了那条声明定时 `ask_user_question` schema 的远端 `request/header`；少了它，投影会忽略每一个 `tool/call`，于是永远不可能出现 `continued` 行。因此镜像写自己的 anchor，只列出 `ask_user_question`——本地 header 通常描述的是**这个**会话的模型能调的工具，而没有任何本地模型在跑远端的那个。测试把 seed 过的日志喂给真实的 fold 并期望 `state: 'continued'`，因为那个 fold 正是 anchor 存在的理由。
 
-The harness imports the Forge package's `inspectCheckout`, `listBranches`, `hasBranch`, `localDiff`,
-`localText`, `localChanges` and `baseBranches` from the sources shipped inside the DSH runtime on the
-test host, and drives them through this plugin's real adapters against a real checkout with real pending
-changes. Every service call the adapters do not claim throws, so an unrouted call fails loudly instead
-of quietly producing an empty panel.
+**定时提问在本地不可能显示倒计时。** 剩余时间活在提问那台主机上的 `TimedQuestionWait` 里，只能通过 `attachWait` 到达，而它绑在**那个**进程的 `userQuestions` 服务上。一个转发 `wait.timed` 的桥会让本地卡片挂到一条从未听说过这次远端调用的等待流上。只有调用 id 过桥。
 
-It exists because it found two defects the unit suite passed straight through:
+**过期的提问仍然可回答。** `askTimed` 返回 `{ pending: true }`，轮次继续，而投影把这次调用留作 `continued`，于是 agent 把记录搁着，稍后通过 `userQuestions.answer()` 送来一个迟到的答案——它把一条 `user-question-reply` 消息 steer 进对话。`packages/remote-agent/test/user-questions.test.ts` 钉住批量完整性规则与投影；过期那条路径本身是通过同一个 fold 走到的，因为真要活复现它，得有一台配了 `mode: timed` 的远端。
 
-- a repository **without** `.gitattributes` failed every diff. The panel reads that optional file
-  inside `try/catch` and tolerates only `FsError` + `FS_NOT_FOUND`, while the adapter rethrew the
-  protocol code `workspace-file/not-found`. Every existing test read files that exist, so the whole
-  class of "absent optional file" was untested.
-- `readBytes` stats the path before paging, and *that* stat was the call site which surfaced it — the
-  first fix wrapped the other one.
+## 审查与变更面
 
-Both are why a green unit suite is not evidence that the surface works.
+`scripts/e2e-review/` 回答一个单元套件答不出的问题：**真实**的消费方满意吗？adapter 测试用假件驱动 adapter，所以它们证明的是形状，从来不是「Forge 面板自己的代码是否满意」。
+
+这个 harness 从测试主机上 DSH 运行时里带的源码 import Forge 包的 `inspectCheckout`、`listBranches`、`hasBranch`、`localDiff`、`localText`、`localChanges` 与 `baseBranches`，并通过本插件真实的 adapter，对着一个有真实 pending 变更的真实 checkout 驱动它们。adapter 不认领的任何一次服务调用都会抛，于是没被路由的调用会大声失败，而不是安静地产出一个空面板。
+
+它存在的理由，是它抓到了单元套件直接放过的那两个缺陷：
+
+- 一个**没有** `.gitattributes` 的仓库，每一次 diff 都失败。面板在 `try/catch` 里读那个可选文件，且只容忍 `FsError` + `FS_NOT_FOUND`，而 adapter 重新抛的是协议码 `workspace-file/not-found`。既有的每个测试读的都是存在的文件，于是「可选文件缺失」这一整类从未被测过。
+- `readBytes` 在分页之前会 stat 路径，而触发它的调用点**正是**那次 stat——第一个修法包住的是另一处。
+
+两者都是「单元套件绿不等于该面能工作」的理由。
 
 ```sh
-node scripts/e2e-review/bundle-adapters.mjs          # writes adapters/ (git-ignored)
+node scripts/e2e-review/bundle-adapters.mjs          # 写出 adapters/（已 gitignore）
 ```
 
-Copy `scripts/e2e-review/run.mjs` and `adapters/` to the test host, together with a copy of the Forge
-sources taken **out** of `node_modules` (Node refuses to strip types for a file under it):
+把 `scripts/e2e-review/run.mjs` 与 `adapters/` 拷到测试主机，外加一份从 `node_modules` **里拿出来**的 Forge 源码（Node 拒绝为它下面的文件剥离类型）：
 
 ```sh
 FORGE=<dsh>/node_modules/@deepseek-ai/dsh-experimental-client-ui-forge/src
 cp "$FORGE"/*.ts ~/harness/forge-src/
 ```
 
-The checkout under test needs what a normal clone provides, so every assertion has something to see:
-`main` pushed to `origin` with `refs/remotes/origin/HEAD` set (`git remote set-head origin main` —
-without it there is no fork point and no local-changes card), a `feature` branch that changes a tracked
-file, one staged change, one unstaged change, one untracked file, and ideally a non-ASCII filename,
-which is what a dropped `core.quotePath` would mangle.
+被测的 checkout 需要一次正常克隆会提供的东西，好让每条断言都有东西可看：`main` 推到 `origin` 且 `refs/remotes/origin/HEAD` 设好（`git remote set-head origin main`——没有它就没有 fork 点、也就没有本地变更卡片）、一个改动了跟踪文件的 `feature` 分支、一个已暂存变更、一个未暂存变更、一个未跟踪文件，最好还有一个非 ASCII 文件名，那是一个被丢掉的 `core.quotePath` 会搞坏的东西。
 
-Then, on the host:
+然后在主机上：
 
 ```sh
 WP_FORGE_SRC=~/harness/forge-src WP_REMOTE_ROOT=~/checkout WP_ANCHOR=~/anchor \
@@ -558,146 +388,27 @@ WP_AGENT_PORT=<from agent.json> WP_AGENT_TOKEN=<from agent.json> \
 node --experimental-strip-types ~/harness/run.mjs
 ```
 
-It prints one `PASS`/`FAIL` line per surface and exits non-zero on any failure.
+它每个面打印一行 `PASS`/`FAIL`，任何失败都以非零退出。
 
-This is not part of `pnpm test`: it needs a reachable host and a DSH runtime. Run
-it after changing anything in `remote/fs.ts`, `remote/subprocess.ts`,
-`remote/sandbox.ts` or the agent's `/git` route.
+它不属于 `pnpm test`：它需要一台可达主机和一个 DSH 运行时。在动过 `remote/fs.ts`、`remote/subprocess.ts`、`remote/sandbox.ts` 或 agent 的 `/git` 路由中任何一处之后跑它。
 
-## The end-to-end scripts
+## 镜像会话里的压缩
 
-`packages/local-plugin/test-e2e/` holds the runs that need more than a fixture. Each is a standalone
-script, not part of `pnpm test`, and each is covered by `pnpm typecheck` through
-`tsconfig.test-e2e.json`:
+`compaction-replay.test.ts` 覆盖那两个让镜像 `/compact` 显示「有命令行、没卡片」的缺陷。对只断言「命令跑了」的测试来说两者都是隐形的，其中一个连「对着新快照挂一个镜像」的测试都看不见：seed 路径从一个新构建的映射出发去编号一个替换事件，所以那个翻译 bug 只在流式路径上出现。因此套件两条路都走：
 
-| Script | What only it can prove |
-|---|---|
-| `session-routing.e2e.ts` | which Sessions may forward a port, against the real mirror service |
-| `remote-forward.e2e.ts` | one `ssh -L` per published port against a real host |
-| `working-directory.e2e.ts` | a remote `/cd` reaching the owning host and the projection, with no local commit |
-| `compaction-card.e2e.ts` | the client's own join of command row, summary and checkpoint |
-| `command-attachments.e2e.ts` | bytes crossing a real loopback hop through the shipped command runtime |
-| `session-fork.e2e.ts` | a fork cut by the host's own DSH at the boundary that was asked for, and DSH's refusal code surviving the wire |
-| `cold-command.e2e.ts` | a write reaching a Session whose Agent a restart unloaded: `/commands/execute` and `/sessions/:id/sandbox` on a genuinely cold Session |
-| `local-terminal-invocation.e2e.mjs` | the terminal a local Session gets, which is the branch no mirror touches |
+- seed 路径（fixture 挂在一段已经含有该事务的日志上），以及
+- 流式路径（`mounted()` 然后 `poll()`），也就是一次活的 `/compact` 走的路。
 
-### A cold Session, and why a write has to reach it
+它钉住检查点与摘要落地、远端锁不落地、范围是本地编号、注入的上下文仍被丢弃，以及 `rawOutput` 被收敛到它的 `reasoning` 块。最后一条是配对规则而不是单个字段：`compaction/summary` 在 DSH 里是一个可区分联合，所以丢掉 output 而留下 `llmStreamCall: true` 会描述一次没有输出的流调用——正是格式校验器拒绝的形状。套件在双向都断言两半（有 reasoning ⇒ 两者都留；什么都不剩 ⇒ 两者都去）。
 
-`packages/local-plugin/test-e2e/cold-command.e2e.ts` covers the state no fixture can produce: a Session
-whose log is on the host while its Agent is not in memory. It provisions a throwaway `/tmp` DSH home,
-creates a Session, **restarts that instance** (never the installer-owned production unit — the script
-writes the bootstrap's own `nohup` start line instead of calling `RemoteHostsService.restart`), and then
-drives the two routes a mirror's permission chip uses: `POST /commands/execute` with
-`/permission workspace-write`, and `POST /sessions/:id/sandbox`. Both must answer success and leave the
-knob event in the remote log; both used to answer `session/not-live`, which the chip's client swallows —
-so the mirror looked like a switch that silently did nothing while the remote kept its old preset.
-Run it with `node --import tsx packages/local-plugin/test-e2e/cold-command.e2e.ts <ssh-target>`.
-
-### Session fork across the boundary, end to end
-
-`packages/local-plugin/test-e2e/session-fork.e2e.ts` is the plumbing half of the fork
-coverage; the `session-fork` [acceptance scenario](acceptance.md#scenarios-that-exist)
-is the UI half. It provisions this build's agent into a throwaway `/tmp` DSH home on a
-real host and then drives the exact call a mirror makes — `RemoteHostsService.forkSession`
-→ `RemoteAgentClient` → `POST /sessions/:id/fork` → the host's own
-`sessionController.fork` — asserting four things no fixture can:
-
-- the agent advertises `session.fork` (it is conditional on the host's controller having
-  the method),
-- the default boundary cuts a child whose log carries the inherited turn **and** DSH's
-  `session/end-seed` marker,
-- an explicit `atSeq` is honoured: `buildForkSeed` appends `session/end-seed` at
-  `boundary + 1`, which pins the cut to the requested seq rather than to "some fork",
-- a boundary that names no event is refused as `session/fork-unavailable`, both through
-  `RemoteHostsService` (where the wrapped `details.remoteCode` is what the mirror reads)
-  and on the raw wire.
-
-A fork needs a *completed turn*, and no fixture can produce one, so the run prompts the
-host once and is gated on that cost. It needs `DEEPSEEK_API_KEY` in the invoking process
-(the key is written into the throwaway remote home's environment, which the run deletes):
-
-```sh
-SESSION_FORK_E2E_MODEL=1 pnpm test:e2e:fork -- <ssh-target>
-```
-
-### Command lifecycle and catalog checks
-
-`mirror-commands.test.ts` covers the one thing a command lifecycle needs beyond replay: `command/done`'s `sourceEventSeq` arrives in the remote numbering, and the chat command node adopts it as the event it follows, so the mirror rewrites it into its own log and drops it when the target is unknown. Its first case opens the remote log with an event the mirror does not reproduce, which makes the two numberings genuinely differ — with an identity mapping the unremapped bug would pass.
-
-`remote-catalog.test.ts` drives the local adapter over fakes, because the decision under test is which implementation answers: forward to the host that owns the Session, or delegate. It covers a live mirror, a draft (which must not materialize a Session), an agent without the capability, the config toggle, the `/export`/`/feedback` refusal (including the draft exception and that it precedes the capability gate), and the attachment paths (image verbatim, file read from the local store, unresolvable receipt, missing capability).
-
-### Command attachments across the boundary, end to end
-
-`packages/local-plugin/test-e2e/command-attachments.e2e.ts` is the acceptance run for a command that
-carries attachments. Every unit test in this repository stubs one side of the boundary, which is
-exactly where the interesting failures hide, so this script composes the real thing on both sides and
-lets the bytes cross a real loopback HTTP hop: the shipped `CommandRuntime`, the shipped
-`FileUploads` staging table and `LocalAttachmentStore`, the real `installRemoteCatalog` adapter, the
-real `RemoteAgentClient` and the real `POST /commands/execute` handler.
-
-Those three packages are runtime peers rather than dev dependencies, so the suite cannot import them
-from this workspace. It takes the path of a materialised DSH `node_modules`:
-
-```sh
-pnpm test:e2e:attachments
-```
-
-That runs `scripts/test/extract-dsh-modules.mjs` first and then the acceptance script. The extractor
-exists because of two platform facts worth keeping in the script rather than in a habit:
-
-- On Windows the DSH packages live inside the desktop app's `app.asar`, which `existsSync` and Node's
-  own resolver treat as absent. The extractor re-executes itself under the app binary with
-  `ELECTRON_RUN_AS_NODE=1`, which reads asar transparently, and copies the closure out to
-  `test-results/e2e/node_modules` (git-ignored).
-- The closure must follow `dependencies`, `peerDependencies` **and** `optionalDependencies`.
-  `dsh-error` is a *peer* of `dsh-attachment`; following only `dependencies` produces a tree that
-  resolves until the first service constructs. Platform-only packages (`@img/sharp-*`,
-  `node-addon-require-builtin-*`) are legitimately absent off their platform and are skipped.
-
-`DSH_MODULES_ROOT` points the extractor at a plain `node_modules` when the release is not packed, and
-`DSH_APP_ROOT` relocates the desktop install. The file is covered by `pnpm typecheck` through
-`packages/local-plugin/tsconfig.test-e2e.json`.
-
-It proves ten properties, of which three cannot be reached any other way: a file staged on the local
-host arrives as an admitted `FileBlock` whose `attachment.name` and `bytes` are correct, an image
-arrives as a normalized remote image, and the receipt cited on the remote was minted by the remote
-(the sender's never crosses). It also pins the refusal paths — a command that declares no
-attachments, an unresolvable receipt, a body over the 12 MiB cap — and that a refused submission logs
-no lifecycle at all.
-
-The display name in that first property is the one defect this run found and the unit tests had
-missed: a browser's file part carries only a receipt, so the name has to be read off the reference the
-receipt names. `remote-catalog.test.ts` now submits the same shape the browser does, with no `name`.
-
-
-## Compaction in a mirrored Session
-
-`compaction-replay.test.ts` covers the two defects that made a mirrored `/compact` show a command row
-with no card. Both are invisible to a test that only asserts the command ran, and one of them was
-invisible even to a test that mounted a mirror against a fresh snapshot: the seed path numbers a
-replacement from a freshly built map, so the translation bug only appears on the streaming path. The
-suite therefore drives both:
-
-- the seed path (fixture mounted over a log that already contains the transaction), and
-- the streaming path (`mounted()` then `poll()`), which is what a live `/compact` takes.
-
-It pins that the checkpoint and the summary land, that the remote lock does not, that the range is in
-local numbering, that injected context is still dropped, and that `rawOutput` is reduced to its
-`reasoning` blocks. That last one is a pairing rule, not a single field: `compaction/summary` is a
-discriminated union in DSH, so dropping the output while leaving `llmStreamCall: true` behind would
-describe a stream call with no output — the shape the format validator rejects. The suite asserts both
-halves, in both directions (reasoning present ⇒ both stay; nothing left ⇒ both go).
-
-`packages/local-plugin/test-e2e/compaction-card.e2e.ts` checks the join the client actually performs —
-the `command/run` node, the summary its settlement cites through `sourceEventSeq`, and the checkpoint
-that correlates to it — over the real projection order rather than by calling the helpers directly:
+`packages/local-plugin/test-e2e/compaction-card.e2e.ts` 检查客户端真正做的那次 join——`command/run` 节点、它通过 `sourceEventSeq` 引用的摘要、以及与之相关的检查点——走的是真实投影顺序，而不是直接调 helper：
 
 ```sh
 node --import tsx --test packages/local-plugin/test-e2e/compaction-card.e2e.ts
 ```
 
-`test/support/mirror-fixture.ts` had to learn about surface placement for this: its `append` forwarded only
-`(type, data)` and its seed mapping dropped `surfaceOp`, so every assertion about a replacement range
-would have read an appended event and passed vacuously. Both now carry `surfaceOp` and
-`sourceEventSeqs`, which is the shape the real `Session.append` accepts.
+`test/support/mirror-fixture.ts` 为此得学会 surface 放置：它的 `append` 只转发 `(type, data)`，而它的 seed 映射丢掉 `surfaceOp`，于是每一条关于替换范围的断言都会读到一个追加事件而空过。两者现在都带上 `surfaceOp` 与 `sourceEventSeqs`，也就是真实 `Session.append` 接受的那个形状。
 
+端到端脚本清单现在在 [acceptance.md](acceptance.md#端到端脚本)，那里还写着每个脚本唯一能证明的东西。
+
+相关页：[acceptance.md](acceptance.md)、[development.md](development.md)、[dead-code.md](dead-code.md)

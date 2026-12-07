@@ -1,0 +1,201 @@
+# 配置参考
+
+这页写给要改默认值、为某台主机放宽某个超时、或排障时想知道"这个数字从哪来"的运维与排障者。它回答一个问题：**每个配置键的默认值是什么、它控制什么、什么时候才该改它**。键名与默认值都是从 `packages/local-plugin/src/config.ts` 与 `packages/remote-agent/src/config.ts` 的 schema 直接核对出来的；两个 schema 才是权威，这页是它的中文说明。
+
+操作步骤见 [operations.md](operations.md)，凭据落在哪台机器的取舍见 [security.md](security.md)。
+
+## 1. 配置为什么有两个层级
+
+一次远端开发涉及**两个** DSH 进程，各自读自己的配置，谁也不读对方的：
+
+```text
+本地 DSH 进程                             远端主机
+┌──────────────────────────┐            ┌───────────────────────────┐
+│ dsh-waypoint             │            │ dsh-waypoint-agent        │
+│ 35 个键                  │  隧道      │ 10 个键                   │
+│ · 怎么连、怎么装          │            │ · 绑定地址、令牌            │
+│ · 镜像哪些会话、多久轮询   │            │ · 快照多大、心跳多快        │
+│ · key 放哪              │            │ · 等人类回答多久            │
+└──────────────────────────┘            └───────────────────────────┘
+```
+
+这条分界不是整理癖，而是**所有权**：远端 agent 无法读本地 profile 的配置，本地插件也无法在远端进程启动的那一刻改它的 schema。所以每个键都必须落在**读它的那个进程**里，没有"统一配置中心"这个选项。
+
+由此产生三条实践规则：
+
+1. **一个键只在一个层级存在。** 想改"镜像多少事件"只能改本地；想改"心跳多久一次"只能改远端。两边都没有同名键，所以不存在"改错了地方"这种模糊失败——改错了就是没生效。
+2. **改本地配置要重启 DSH，改远端配置要重装 agent。** 本地 schema 由 profile 加载时校验；远端 schema 由远端进程启动时读，而远端进程由 provision 安装的 patch 层提供配置。**Reinstall remote agent** 是让远端配置变更生效的方式。
+3. **远端那 10 个键在多数部署里不该被改。** 默认值是本插件 provision 出来的主机所用的值；它们存在的理由是"某些部署需要不同的值"，不是"你应该自己调"。
+
+本地配置写在 profile 的插件条目里：
+
+```yaml
+- id: dsh-waypoint
+  config:
+    mirrorMaxEvents: 5000
+```
+
+远端配置写在远端 profile 的同一位置，键名是 `dsh-waypoint-agent`。可按原样抄的两份模板在 `examples/local-plugin.patch.yml` 与 `examples/remote-agent.patch.yml`——它们按 schema 顺序列出全部键，`remoteDshVersion` 是唯一注释掉的那个，因为空值本身就是"跟随本地 DSH 版本"的默认。
+
+一个 `~` 开头的路径在这里的展开规则值得注意：`stateDir` 这类本地路径按 **`DSH_HOME`** 展开，不是按操作系统 home。所以要指到真正的家目录要用绝对路径；`~/.dsh/remote` 会变成 `<DSH_HOME>/.dsh/remote`。远端路径（`remoteDshHome`）不做本地展开——它原样送到远端 shell，由那边展开。
+
+## 2. 本地插件（35 个键）
+
+### 2.1 路径与可执行文件
+
+| 键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `stateDir` | `''` → `$DSH_HOME/waypoint` | 本地状态目录：`hosts.json`、`mirrors.json`、`mirror-windows.json`、`preferences.json` 都在这儿 | 多个 DSH profile 共用一份主机记录时；或要把状态放到加密卷上 |
+| `sshBinary` | `ssh` | SSH 可执行文件 | PATH 上的 `ssh` 是包装脚本、或需要指定绝对路径时 |
+| `scpBinary` | `''` | 上传用的 scp；空表示与 `sshBinary` 配对（`/usr/bin/ssh` → `/usr/bin/scp`） | 同上，且 ssh 与 scp 不在同一目录时 |
+| `sshConfigPath` | `''` → `~/.ssh/config` | 发现流程扫描的 SSH 客户端配置 | 用 `Include` 拆分配置、或想只扫一份精简列表时 |
+| `remoteStateFile` | `''` → `<remoteDshHome>/waypoint-agent/agent.json` | 远端发现文档的路径 | 远端 `DSH_HOME` 与默认不同、却又不便改 `remoteDshHome` 时 |
+
+`stateDir` 值得一个警告：它同时是**凭据**位置。`hosts.json` 里有每台主机的 bearer token，默认 `0600`。把这个目录放进任何被同步或被版本控制的地方都等于泄露令牌。
+
+### 2.2 连接与时序
+
+| 键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `probeTimeoutMs` | `10000`（1 000–120 000） | 单次 SSH 探测（读 `agent.json`、`ssh -V` 之类）的超时 | 高延迟链路（跨洲、跳板机）上探测稳定超时时 |
+| `connectTimeoutMs` | `15000`（1 000–120 000） | 一次连接的总体超时 | 同上；比 `probeTimeoutMs` 更该调的那个 |
+| `healthIntervalMs` | `15000`（2 000–600 000） | 健康检查间隔 | 想更快发现断连；或反过来，减轻对主机的打扰 |
+| `reconnect` | `true` | 传输失败后是否自动重连 | 只在确实要手动掌控连接时关掉。关掉后隧道一断就停在断开态 |
+| `maxReconnectDelayMs` | `30000`（1 000–600 000） | 重连退避的上限 | 主机启动很慢时调大，减少无效尝试 |
+| `provisionRetryLimit` | `3`（1–50） | 自动重连/重装尝试次数上限，超过就停在错误态等人 | 一台你预期会频繁重启的主机（见下） |
+| `strictHostKeyChecking` | `accept-new` | `yes` / `no` / `ask` / `accept-new` | 见 [security.md](security.md) §4：严格校验用 `yes` 加准备好的 `known_hosts` |
+
+`provisionRetryLimit` 是最常被误解的一个。它限的是**自动**尝试，不是手动尝试：次数用尽后卡片停在错误态并**停止重试**，因为一个无上限的退避会让永久性失败永远看起来像瞬时失败。此时点 **Connect** 或 **Reinstall remote agent** 仍然立即尝试。默认值 3 配 1 s / 2 s / 4 s 退避对多数主机够用；一台远端 `dsh web` 冷启动需要 30 s 以上的主机则应上调。
+
+`strictHostKeyChecking: ask` 在这个插件里是**不推荐**的：连接在后台起，没有人会看到那个提示，于是它表现为挂住而不是询问。
+
+### 2.3 Provisioning
+
+| 键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `autoProvision` | `true` | 发现不到 agent 时，是否自己装 DSH 与 agent | 一台必须人工维护的主机：关掉它，插件就只连不管。这是"人工维护"的受支持做法，比反复重装靠谱 |
+| `remoteDshHome` | `~/.dsh` | 远端 DSH home | 远端用独立的 home（测试环境、多账户）时 |
+| `remoteGlobalPrefix` | `''` → `npm prefix -g` | 拥有 `dsh` 与 `pnpm` 的 npm 全局前缀 | npm 写不了默认前缀时，设为你拥有的目录（如 `~/npm-global`）。**没有回退位置** |
+| `remoteDshVersion` | `''` → 跟随本地运行时版本 | 钉住远端装的 DSH 版本 | 想固定版本、或远端需要比本地更新的版本时 |
+| `remotePnpmVersion` | `11.21.0` | 装到远端的 pnpm 版本 | pnpm 上游有影响你工作流的变更时；一般不必动 |
+| `remoteInstallProxy` | `''` → 读账户登录 shell 的 `HTTPS_PROXY`/`HTTP_PROXY` | 从远端可达的 npm/DSH 下载代理 | 远端只能经代理出网，且代理不在登录 shell 环境里时 |
+| `remoteInstallNoProxy` | `127.0.0.1,localhost` | 逗号分隔的代理 bypass 列表 | 远端还要经代理访问别的内网地址时（一般不会） |
+| `remoteStart` | `systemd` | `systemd` / `nohup` / `none` | 没有 systemd user session 的主机用 `nohup`；被别的机制监督时用 `none` |
+| `provisionTimeoutMs` | `600000`（60 000–1 800 000） | 一次完整 provision 的超时 | 极慢链路上首次装 DSH 时；调大它不如修网络 |
+
+`remoteStart` 的三个值差别很实际：
+
+- `systemd` 装一个 `dsh-waypoint-agent.service` 用户单元，于是 **Restart remote DSH** 可用、`journalctl --user -u dsh-waypoint-agent` 是日志来源、进程由系统监督（`Restart=always` 会在几秒内重启被 kill 的进程）。
+- `nohup` 写 `web.pid` 并靠它管理，日志进 `$DSH_HOME/waypoint-agent/web.log`。**没有** systemd 单元，所以 **Restart remote DSH** 不可用，只能用 **Reinstall remote agent** 或手动重启。
+- `none` 表示谁也不启动，插件只负责把 agent 装好。
+
+`autoProvision: false` 的语义常被读反：它不是"不装任何东西"，而是"发现不到就不管"。一次已经成功的安装仍然会被 **Reinstall remote agent** 替换——那个按钮是显式的。
+
+### 2.4 模型凭据
+
+| 键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `credentialProxy` | `false` | **profile 级种子**：从未选过来源的主机默认走代理 | 你的全部主机都该走代理时，省得逐台设 |
+| `copyModelKey` | `true` | 直连模式下把解析出的本地 key 拷进远端服务环境 | 与 `credentialProxy` 一起决定种子；一般成对改 |
+| `remoteModelBaseUrl` | `https://api.deepseek.com/anthropic` | 直连模式写给远端的 provider 基址 | 用自建网关或兼容端点时 |
+| `credentialProxyUpstream` | `https://api.deepseek.com/anthropic` | 代理模式下本地代理转发的上游 | 同上；`404` 时先查它 |
+| `credentialProxyRemotePort` | `47821`（1–65 535） | 远端接收反向转发的 loopback 端口 | 与远端已有服务撞端口时 |
+| `modelCredentialRef` | `DEEPSEEK_API_KEY` | 在本地 DSH 凭据存储里解析的引用名 | 用别的环境变量名存放 key 时 |
+| `mirrorLocalProviders` | `true` | 代理模式下把本机 provider 列表投影到远端 | 想让远端保留它自己配的 provider 时关掉 |
+| `mirrorProviderIds` | `[]` | 只发布这些 provider id；空表示全部可用的 | 本地 provider 很多、只想给远端几个时 |
+
+前四个键的关系值得一次说清。`credentialProxy` 与 `copyModelKey` 是**种子**，不是开关：它们只对**从未在设置里选过**的主机生效，一旦某台主机在卡片上选了来源，那个选择就盖过种子。所以"我改了 `credentialProxy` 但某台主机没变"是正确行为，不是 bug——那台主机早就选过了。
+
+`mirrorLocalProviders` 的副作用是真实的：因为一层 patch 会替换该行整个 `config`，被代理的主机会**不再**提供远端本机配置的 provider。要保留它们就把这个键设为 `false`；要只发布一个子集就用 `mirrorProviderIds`。详见 [model-credentials.md](model-credentials.md)。
+
+### 2.5 镜像
+
+| 键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `mirrorSessions` | `true` | 是否把远端会话镜像进本地对话界面 | 只想要工作区行、不要会话时关掉（少见） |
+| `mirrorPollMs` | `1500`（500–30 000） | 镜像事件日志的轮询间隔 | 想更实时（降低，代价是更多往返）或更省（提高）。对账频率是 `max(5s, mirrorPollMs × 4)` |
+| `mirrorMaxEvents` | `2000`（100–10 000） | 新建镜像时重放的远端事件上限 | 长会话的历史落在窗口外时上调。**上限是 10 000，不是无限** |
+| `mirrorRemoteCatalog` | `true` | 镜像会话的 `/` 菜单与命令执行由远端作答 | 想对比原生行为，或某台主机不该收到命令流量时关掉 |
+| `mirrorCommandTimeoutMs` | `120000`（1 000–1 800 000） | 单条转发命令的请求超时 | 有长跑命令（构建、测试套件）时上调 |
+
+`mirrorMaxEvents` 的语义要精确：它是**新建**镜像时的重放上限，不是截断值。超过它的远端会话从可用尾部里第一个完整轮开始镜像，更早的历史留在远端。所以一个"看得见可见的部分轮"比一个空镜像好，而提高这个键是往更早处镜像的唯一办法。上限 10 000 意味着极长的会话无论怎么调都只能看到一段尾巴。
+
+`mirrorCommandTimeoutMs` 超时**不**意味着命令没跑：handler 可能合法地跑几分钟，结算仍会从镜像日志回来。所以一次超时之后不要重发同一条命令——去看日志。
+
+### 2.6 端口转发
+
+| 键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `portForwarding` | `true` | 点击转发 dev server 端口的总开关 | 完全不想要这个功能时关掉；它同时是唯一能整体禁用的方式（没有对应的 agent 工具） |
+
+## 3. 远端 agent（10 个键）
+
+这十个键写在远端 profile 的 `dsh-waypoint-agent` 条目下。**改它们需要重装远端 agent**，因为远端进程启动时才读这份配置。
+
+### 3.1 状态与绑定
+
+| 键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `stateFile` | `''` → `$DSH_HOME/waypoint-agent/agent.json` | 发现文档（含令牌、端口、活跃性元数据） | 与本地 `remoteStateFile` 配对改 |
+| `token` | `''` → 复用或新铸 | 固定的 bearer 令牌 | 一般**不要**设。让插件铸一个，它自己会把令牌给本地 |
+| `loopbackOnly` | `true` | 拒绝非 loopback 的对端 | 只有在一个会认证的可信反向代理后面才可以关。**不要**在没有代理时关掉 |
+
+`token` 与 `loopbackOnly` 构成协议侧的全部认证。手动设一个固定令牌的诱惑在于"可预测"，但它会把一个高熵凭据变成一个可能被猜到或被写在别处的字符串，且插件本来就会在 `hosts.json` 里记它。
+
+### 3.2 快照与心跳
+
+| 键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `defaultSnapshotEvents` | `500`（1–10 000） | 调用方不指定大小时的快照事件数 | 想默认看得更远时上调，代价是每次快照更大 |
+| `maxSnapshotEvents` | `2000`（1–10 000） | 快照请求的硬上限 | 与上面一起上调；单次快照再大也不超过它 |
+| `heartbeatMs` | `15000`（1 000–300 000） | SSE 心跳间隔 | 中间有会掐空闲连接的代理时降低；想减少噪声时提高 |
+
+`defaultSnapshotEvents` 与 `maxSnapshotEvents` 的关系是"默认值"与"天花板"：调用方可以用 `limit` 要更多，但永远拿不到超过上限的量。而它们并不等于 `mirrorMaxEvents`——后者是**本地**新建镜像时请求多少，前者是**远端**在调用方没说要多少时给多少。
+
+### 3.3 人机交互的等待
+
+| 键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `questionTimeoutMs` | `0`（0–86 400 000） | 桥接的 `ask_user_question` 等本地界面多久；`0` 表示无限等 | 需要一个"没人回答就别等了"的护栏时。超时后工具以 `ASK_UNANSWERED` 失败，与"用户收回问题"是不同的码 |
+| `approvalTimeoutMs` | `0`（0–86 400 000） | 桥接的审批等多久才答 `unavailable`；`0` 表示无限等 | 同上的护栏 |
+
+两个默认值都是 0，也就是**无限等**，理由不是懒：DSH 自己就是这么做的。阻塞的 `ask_user_question` 是对 answerer 瀑布的一个 `await`，`dsh-user-questions` 里没有任何计时器，`dsh-user-approval` 里也没有。加一个时钟会让这个桥成为全系统唯一一个替人决定"你等太久了"的地方，而它此时给出的答案根本不是一个答案。
+
+要设就设，只是要知道后果：`approvalTimeoutMs` 超时会答 `unavailable`，而 `unavailable` 在 DSH 里的含义是"没有可达的回答者"——那是一个与"还没人回答"不同的事实。
+
+### 3.4 终端与 Git
+
+| 键 | 默认值 | 作用 | 何时改 |
+|---|---|---|---|
+| `terminalIdleTimeoutMs` | `1800000`（30 分钟；0–86 400 000；`0` 关闭） | 远端终端多久没有客户端输入就关闭 | 有长时间只输出不输入的任务时上调。**只有输入会重置时钟**——一个只输出的流（`tail -f`、啰嗦的构建）不该让一个闲置 shell 永远活着，而按回车是唯一能保住它的动作 |
+| `gitCommand` | `git` | 只读 Git 桥跑的可执行文件，在**主机的**执行世界里解析 | 远端 PATH 上的 `git` 是包装脚本、或要用某个特定构建时 |
+
+`terminalIdleTimeoutMs` 的清扫间隔是 `idle/4`（钳到 10 ms–60 s），所以它不是一个精确的截止时刻：一个终端可能在空闲时间之后再多活最多四分之一的时长才被扫到。被关闭的终端会收到与 `POST /terminals/:id/close` 相同的末帧，并由 `info.reason`（`closed` 或 `idle`）说明是谁关的。
+
+## 4. 常改与不该改
+
+按"实际会被改到的频率"排，而不是按键的顺序：
+
+| 场景 | 键 | 备注 |
+|---|---|---|
+| 一台主机反复断连 | `provisionRetryLimit`、`maxReconnectDelayMs` | 见 §2.2 |
+| 想在镜像里看得更远 | `mirrorMaxEvents` | 上限 10 000；更早的历史只能去远端看 |
+| 镜像更新太慢 | `mirrorPollMs` | 对账频率跟着变（`max(5s, ×4)`） |
+| 镜像更新太费 | `mirrorPollMs`（上调） | 一场很长的对话会让轮询次数线性增长 |
+| npm 前缀写不进去 | `remoteGlobalPrefix` | 没有回退位置 |
+| 远端没有 systemd | `remoteStart: nohup` | 代价是 **Restart remote DSH** 不可用 |
+| key 不想上远端 | `credentialProxy: true` | 只是种子；已选过来源的主机不受影响 |
+| 远端菜单是空的 | `mirrorRemoteCatalog` | 先确认 agent 广告 `session.catalog` |
+| 长跑命令总是超时 | `mirrorCommandTimeoutMs` | 超时不代表命令没跑 |
+
+**不该轻易改的**：`token`（让插件铸）、`loopbackOnly`（关掉就是把 shell 暴露在网络上）、`strictHostKeyChecking: no`（等于关掉中间人防护）、`stateFile` 与 `remoteStateFile` 的单边改动（两边必须配得上）。这几个键的共同点是：改错的代价不是"没生效"，而是"没发现自己在裸奔"。
+
+## 5. 默认值从哪来
+
+`packages/local-plugin/src/config.ts` 的 `CONFIG_DEFAULTS` 是本地默认值的**唯一**字面量来源：schema 的 `.default()` 与 `resolveConfig` 都读它，注释里写明了原因——同一个字面量写在两处是这两个入口漂移的方式，而漂移在一个测试对比它们之前是不可见的。
+
+远端那 10 个默认值直接写在 `packages/remote-agent/src/config.ts` 的 schema 里，没有等价的 `CONFIG_DEFAULTS`，因为那里没有第二个入口。
+
+两端都做范围校验：超出范围的数字会被拒绝，而不是被钳制。唯一被钳制而不被拒绝的是终端几何（`cols` 1–240、`rows` 1–80），因为一次 resize 失败不该杀掉一个终端。
+
+相关页：[operations.md](operations.md)、[security.md](security.md)、[architecture.md](architecture.md)、[model-credentials.md](model-credentials.md)、[connection.md](connection.md)、[sessions.md](sessions.md)、[session-events.md](session-events.md)、[port-forwarding.md](port-forwarding.md)、[protocol.md](protocol.md)

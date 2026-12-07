@@ -1,37 +1,36 @@
-# Connecting to a remote host
+# 连接远端主机
 
-## 1. Sequence
+这页写给要改连接链路、或者正在排查「连不上」的开发者：从一次 `host/add` 到侧栏出现一个 `connected` 主机，中间只有五件事——发现、bootstrap、隧道、健康检查、重连，而每一次失败都落在其中一件上。重启、重装、切换模型环境这三个看起来相似的动作，差别也全在这里。
+
+## 1. 连接序列
 
 ```mermaid
 sequenceDiagram
-    participant UI as Settings page
+    participant UI as 设置页
     participant S as RemoteHostsService
-    participant SSH as local ssh
+    participant SSH as 本机 ssh
     participant P as RemoteProvisioner
-    participant A as remote agent
+    participant A as 远端 agent
     UI->>S: host/add {sshTarget}
     S->>SSH: cat <remoteDshHome>/waypoint-agent/agent.json
-    alt state file missing and autoProvision
+    alt 状态文件缺失且 autoProvision
         S->>P: ensureInstalled()
         P->>SSH: scp agent tgz → <remoteDshHome>/waypoint-agent/agent-package.tgz
         P->>SSH: bash -s < bootstrap
-        SSH->>A: npm i -g dsh + dsh plugin add + start dsh web
-        P->>SSH: wait for agent.json naming a live pid (≤120s)
+        SSH->>A: 装 pnpm 与 @deepseek-ai/dsh + dsh plugin add + 启动 dsh web
+        P->>SSH: 等 agent.json 报出一个活着的 pid（≤120s）
     end
     S->>SSH: ssh -N -L 127.0.0.1:p:127.0.0.1:remotePort
-    S->>A: GET /health (Bearer token)
-    A-->>S: HostInfo (capabilities, agentVersion, model fingerprint, route ids)
+    S->>A: GET /health（Bearer token）
+    A-->>S: HostInfo（capabilities、agentVersion、模型指纹、route id）
     S-->>UI: phase=connected
 ```
 
-## 2. Discovery: read exactly one file
+`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts:313`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts:125`），重启脚本里另有一个 60 s 的等待。三个数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
 
-The first step of a connection is not the tunnel but endpoint discovery. `discoverAgent` runs one
-**fixed** `cat` command through `execFile` to read the remote private state file, then validates its
-shape with `isAgentDiscoveryState` / `isAgentLive` (`discoverAgent` in
-`packages/local-plugin/src/ssh/probe.ts`). The command itself is assembled by `discoveryCommand`, and
-the path comes only from plugin configuration and is quote-escaped (`discoveryCommand` in the same
-file) — neither SSH-config scanning nor the state-file read ever splices user input into shell syntax.
+## 2. 发现：只读一个文件
+
+连接的第一步不是拉隧道，而是取端点。`discoverAgent` 用 `execFile` 跑**一条固定形状**的 `cat`，读远端那个私有状态文件，再用 `isAgentDiscoveryState` / `isAgentLive` 校验它的形状（`discoverAgent` in `packages/local-plugin/src/ssh/probe.ts`）。命令本身由 `discoveryCommand` 拼出来，路径只来自插件配置并且做了引号转义（`discoveryCommand` in 同一文件）——SSH config 扫描和状态文件读取这两条路径，都不会把用户输入拼进 shell 语法。
 
 ```ts
 export async function discoverAgent(target, options): Promise<DiscoveryResult> {
@@ -42,72 +41,32 @@ export async function discoverAgent(target, options): Promise<DiscoveryResult> {
 }
 ```
 
-The remote agent writes the state file itself: `#bindListener` takes the real port from
-`ctx.webServer.port` and then writes a `0600` file atomically (`#bindListener` in
-`packages/remote-agent/src/service.ts`, `writeState` in `src/state.ts`). **The agent does not listen on
-a TCP port of its own**; it registers its routes on the remote DSH web server (`registerAgentRoutes` in
-`src/http.ts`), so the `port` in `agent.json` is the port of that `dsh web`. The plugin side's
-`remoteStart: systemd` unit passes `--port 0` and lets the OS choose (the default in
-`packages/installer/src/options.ts`), so the port can change on every restart — which is why the state
-file has to record it and why the plugin has to rediscover on every connection.
+状态文件由远端 agent 自己写：`#bindListener` 从 `ctx.webServer.port` 取真实端口，然后原子地写一个 `0600` 文件（`#bindListener` in `packages/remote-agent/src/service.ts:1714`，`writeState` in `packages/remote-agent/src/state.ts:122`）。**agent 自己不监听独立的 TCP 端口**；它把路由注册到远端那个 DSH web 服务器上（`registerAgentRoutes` in `packages/remote-agent/src/http.ts:151`），所以 `agent.json` 里的 `port` 是那个 `dsh web` 的端口。插件侧 `remoteStart: systemd` 的 unit 传 `--port 0`，让操作系统挑端口（`packages/installer/src/options.ts` 的默认值），于是端口每次重启都可能变——这就是状态文件必须记端口、而插件必须每次连接都重新发现的原因。
 
-## 3. When it cannot install, it says so: the bootstrap boundary
+## 3. 装不了就说装不了：bootstrap 边界
 
-`RemoteProvisioner.ensureInstalled` uploads the bundled `dsh-waypoint-agent-<version>.tgz` to
-`<remoteDshHome>/waypoint-agent/agent-package.tgz` — a fixed name inside the remote DSH home, never a
-`/tmp` path, because the remote profile records that file's path in its own lockfile and a temp name
-would be gone by the next `pnpm install` — and then runs the rendered bash script through stdin
-(`provisionRemoteAgent` in `packages/installer/src/provision.ts`). The script does four things: resolve
-the account's real shell to find Node.js, install `pnpm` and `@deepseek-ai/dsh` into the npm global
-prefix, `dsh plugin --profile web add` that tarball, and finally start `dsh web` (`renderBootstrapScript`
-in `packages/installer/src/bootstrap.ts`). `pnpm` is resolved in three steps (an existing real binary, an
-existing corepack symlink, then an install) so a Node.js distribution's own dispatcher is not deleted;
-[operations.md](operations.md) has the operator-facing detail.
+`RemoteProvisioner.ensureInstalled` 把打包好的 `dsh-waypoint-agent-<version>.tgz` 传到 `<remoteDshHome>/waypoint-agent/agent-package.tgz`——远端 DSH home 里的固定名字，绝不用 `/tmp` 路径，因为远端 profile 会把那个文件的路径写进它自己的 lockfile，一个临时名字到下一次 `pnpm install` 时早就不存在了——然后把渲染好的 bash 脚本从 stdin 喂进去（`provisionRemoteAgent` in `packages/installer/src/provision.ts`）。脚本做四件事：解析账号的真实 shell 以找到 Node.js、把 `pnpm` 与 `@deepseek-ai/dsh` 装进 npm 全局前缀、用 `dsh plugin --profile web add` 装那个 tarball、最后启动 `dsh web`（`renderBootstrapScript` in `packages/installer/src/bootstrap.ts`）。
 
-Two deliberate "we do not" decisions explain the design better than the "we do" list:
+`pnpm` 的解析分三步（已存在的真实二进制、已存在的 corepack 符号链接、最后才是安装），这样不会把一个 Node.js 发行版自带的 dispatcher 删掉；`pnpmResolutionPrelude` 里那句注释说清了为什么单看链接存在不算数：npm 把 pnpm 装成指进 `<prefix>/lib/node_modules/pnpm` 的符号链接，而 corepack 的 shim 解析到 Node.js 安装目录里去，两者必须靠 `readlink -f` 的结果区分。
 
-- **We do not install a runtime.** Version managers (nvm/fnm/Volta) only take effect in login or
-  interactive shells, so the `node` a non-interactive SSH command sees can be entirely different. So
-  `nodePathPrelude` asks the account's own shell first (`-lic`, falling back to `-lc`) and puts the
-  result at the front of `PATH` (`nodePathPrelude` in the same file); when nothing is found it fails
-  with `exit 21` / `exit 22` plus the evidence, and the **Install remote Node.js** entry in the host's
-  `⋯` menu owns that decision. That entry probes first and only installs what the probe says is
-  missing, then reports the outcome as a status line on the card — the same shape as **Reinstall remote
-  agent**.
-- **We do not relocate the install.** The global prefix is either the configured value or whatever
-  `npm prefix -g` answers; there is no third candidate (`globalPrefixPrelude` in the same file). If it
-  is not writable the install fails with npm's own error instead of quietly installing somewhere else.
+两条「我们不做」的决定，比「我们做」的清单更能解释这个设计：
 
-One write is refused before it starts rather than after it hangs. `dsh plugin add` waits on
-`<profile>/package.json.lock` with no bound of its own, so a previous run whose pnpm finished but whose
-process never exited would keep every later install in "installing" until the ten-minute bootstrap
-timeout, saying nothing. The script therefore reads that lock first: it waits up to 60 s for a live
-holder, then fails with `install/profile-locked` (`exit 29`) naming the pid, and removes a lock whose pid
-is already dead.
+- **我们不装运行时。** 版本管理器（nvm/fnm/Volta）只在登录或交互 shell 里生效，所以一条非交互 SSH 命令看到的 `node` 可能完全是另一个。于是 `nodePathPrelude` 先问账号自己的 shell（`-lic`，退到 `-lc`），把结果放到 `PATH` 最前面（`nodePathPrelude` in 同一文件）；一个都找不到时以 `exit 21` / `exit 22` 加证据失败，而**Install remote Node.js**（装远端 Node.js）这个决定归主机 `⋯` 菜单里的同名条目。那个条目也是先探测、只装探测说缺的东西，然后把结果作为卡片上的一行状态报出来——形状与 **Reinstall remote agent**（重装远端 Agent）一致。运行时的安装步骤本身在 [operations.md](operations.md) 的「Remote Node.js」一节，这里不重复。
+- **我们不搬安装位置。** 全局前缀要么是配置值，要么是 `npm prefix -g` 的答案，没有第三个候选（`globalPrefixPrelude` in 同一文件）。不可写就让 npm 用自己的错误失败，而不是悄悄装到别处。
 
-Failures split by recoverability: transient ones go to exponential-backoff reconnect, while reasons that
-would produce the same result on a retry — `install/node-missing`, `install/node-outdated`,
-`install/npm-missing`, `install/profile-migrate-failed`, `install/service-still-running` — are recorded
-as permanent (`PERMANENT_INSTALL_CODES` in `packages/local-plugin/src/remote/provisioner.ts`).
-`install/pnpm-missing` and `install/dsh-missing` are deliberately *not* on that list: the first is
-usually an existing corepack symlink and the second usually a network failure, and both clear on their
-own.
+有一处写入是在开始之前就被拒绝、而不是挂住之后才超时的。`dsh plugin add` 会等 `<profile>/package.json.lock`，自己没有任何上限，所以上一次运行只要 pnpm 完了而进程没退出，之后每一次安装都会卡在「安装中」直到十分钟的 bootstrap 超时，而且一句话都不说。脚本因此先读那把锁：为活着的持有者等最多 60 s，然后以 `install/profile-locked`（`exit 29`）失败并点名那个 pid，pid 已经死掉的锁则直接删掉。
 
-A permanent failure is remembered, not re-attempted: `#resolveAgentEndpoint` stores it in
-`#installBlocked`, every later connect fails fast with the original cause instead of replacing it with a
-timeout, and only a reinstall clears the record (`#installBlocked` in `src/service.ts`). The same
-function has one more fallback worth knowing: when discovery fails but the registry already holds a port
-and token, it logs a warning and connects through the cached port rather than treating a failed `cat` as
-a dead host.
+失败按可恢复性分流：暂时性的走指数退避重连，而「重试还会得到同样结果」的那些——`install/node-missing`、`install/node-outdated`、`install/npm-missing`、`install/profile-migrate-failed`、`install/service-still-running`——记为永久失败（`PERMANENT_INSTALL_CODES` in `packages/local-plugin/src/remote/provisioner.ts`）。`install/pnpm-missing` 与 `install/dsh-missing` 故意**不在**那张表上：前者通常只是一个已有的 corepack 符号链接，后者通常是网络问题，两者都会自己好转。
 
-## 4. The tunnel: two `-L`/`-R` forwards decide the traffic direction
+永久失败是被记住的，不是被重试的：`#resolveAgentEndpoint` 把它存进 `#installBlocked`，之后每次连接都以原始原因快速失败，而不是把它替换成一个超时，只有重装才清掉这条记录（`#installBlocked` in `packages/local-plugin/src/service.ts`）。同一个函数还有一个值得知道的兜底：发现失败但注册表里已经存着端口和 token 时，它记一条 warn 并走缓存端口去连接，而不是把一个失败的 `cat` 当成主机已死。
 
-The tunnel is just an `ssh -N` child process bound to an ephemeral port on `127.0.0.1`, forwarding to
-the remote agent port:
+## 4. 隧道：两个 -L 与 -R 转发决定流量方向
+
+隧道就是一个 `ssh -N` 子进程，绑定在 `127.0.0.1` 上一个临时端口，转发到远端 agent 端口：
 
 ```ts
 return [
-  ...baseSshArgs(...),                 // BatchMode, ConnectTimeout, StrictHostKeyChecking, keepalive
+  ...baseSshArgs(...),                 // BatchMode、ConnectTimeout、StrictHostKeyChecking、keepalive
   '-N',
   '-o', 'ExitOnForwardFailure=yes',
   '-L', `127.0.0.1:${localPort}:127.0.0.1:${options.remotePort}`,
@@ -118,93 +77,41 @@ return [
 ]
 ```
 
-(`tunnelArgs` in `packages/local-plugin/src/ssh/tunnel.ts`)
+（`tunnelArgs` in `packages/local-plugin/src/ssh/tunnel.ts`）
 
-`-L` is the read path: hitting `http://127.0.0.1:<localPort>` from the local `RemoteAgentClient` is
-hitting the remote agent. `-R` appears only in local-key-proxy mode ([model-credentials.md](model-credentials.md)). `Tunnel.start` first asks the
-system for a free loopback port, then waits until it can actually connect, and additionally checks once
-more that the child process is still alive — a port that accepts but whose `ssh` exited immediately is
-the most common shape of a false "ready" (`Tunnel.start` in `src/ssh/tunnel.ts`).
+`-L` 是读路径：从本地 `RemoteAgentClient` 打 `http://127.0.0.1:<localPort>`，打到的就是远端 agent。`-R` 只在本地 key 代理模式下出现（见 [model-credentials.md](model-credentials.md)）。`Tunnel.start` 先向系统要一个空闲 loopback 端口，再等到真的能连上，并且额外确认一次子进程还活着——一个「能接受连接但 `ssh` 立刻退出」的端口，正是假「就绪」最常见的形状（`Tunnel.start` in `packages/local-plugin/src/ssh/tunnel.ts`，默认重试 3 次）。
 
-Once the tunnel is up, `#doConnect` finishes with a health check and then does two things that only
-matter after connecting. Both are gated by the host's auto-provision setting: a host the operator
-maintains by hand must not be rewritten just because this profile changed, and the visible consequence
-is that such a host keeps its own agent build and its own providers.
+隧道起来之后，`#doConnect` 用一次健康检查收尾，然后做两件只在连接之后才有意义的事。两件都受主机的自动部署开关约束：运维手工维护的主机不该因为本 profile 变了就被改写，可见的后果是这类主机保留自己的 agent 构建和自己的 provider。
 
-- `#reconcileAgentVersion`: if the remote agent version is **not equal** to the version this build
-  bundles (not "older"), reinstall once. The comment explains why: a bundle can change behaviour
-  without changing its version, and the "a bit older is fine" assumption is exactly what keeps a stale
-  `cordis.patch.yml` in effect (`#reconcileAgentVersion` in `src/service.ts`).
-- `#reconcileModelEnvironment`: compares the remote-reported `modelBaseUrl`, the sha256 fingerprint of
-  `DEEPSEEK_API_KEY` **and** the provider ids the remote's live registry publishes
-  (`modelRouteIds`) against what this profile published, then **restarts** the remote agent — the
-  environment and the `--patch` overlay are read only at startup, so an install would be minutes of
-  work for a host whose runtime and package are already the right ones. `#compareModelRoutes` answers
-  `mismatch` only when the report disagrees with the overlay, so an older agent that reports no routes
-  keeps working (`#reconcileModelEnvironment`, `#compareModelRoutes` in `src/service.ts`). The remote
-  only returns the key's fingerprint, never the key itself (`hostInfo` in
-  `packages/remote-agent/src/service.ts`).
+- **`#reconcileAgentVersion`**：远端 agent 版本与本构建打包的版本**不相等**（不是「更旧」）时重装一次。注释写了理由：一个 bundle 可以改行为而不改版本，而「稍微旧一点没关系」这个假设正是让过期的 `cordis.patch.yml` 一直生效的原因（`#reconcileAgentVersion` in `packages/local-plugin/src/service.ts`）。
+- **`#reconcileModelEnvironment`**：把远端报告的 `modelBaseUrl`、`DEEPSEEK_API_KEY` 的 sha256 指纹，以及远端活注册表公布的 provider id（`modelRouteIds`）与本 profile 公布的做比较，不一致就**重启**远端 agent——环境变量和 `--patch` overlay 只在启动时读，所以对一个运行时和包都还对的主机做安装，是白花几分钟。`#compareModelRoutes` 只在报告与 overlay 不一致时回答 `mismatch`，所以一个不报 route 的老 agent 仍然能用（`#reconcileModelEnvironment`、`#compareModelRoutes` in `packages/local-plugin/src/service.ts`）。远端只回 key 的指纹，从不回 key 本身（`hostInfo` in `packages/remote-agent/src/service.ts`）。
 
-Both are limited to once per connection cycle by `#agentReconciled` / `#modelReconciled`, so a health
-check heartbeat cannot turn the reconciliation into a reinstall loop.
+两者都由 `#agentReconciled` / `#modelReconciled` 限制成每个连接周期各一次，所以健康检查的心跳不可能把对账变成重装循环。
 
-## 5. Versions, reconnects, and degradation boundaries
+## 5. 连接维持：健康检查、重连上限与降级边界
 
-- **The protocol version is a hard gate**: `PROTOCOL_VERSION = 1`, and a mismatch returns
-  `409 protocol/version-mismatch` with no silent downgrade (`PROTOCOL_VERSION` in
-  `packages/protocol/src/version.ts`, the negotiation block in `packages/remote-agent/src/http.ts`). This
-  matches "Version rules" in [protocol.md](protocol.md).
-- **The agent version is "different means replace"**, see §4. **The DSH runtime version only warns**:
-  when the remote is older the host card offers **update remote DSH** and the user decides
-  (`dshUpdateFor` in `src/version.ts`).
-- **Reconnects are bounded**: exponential backoff (from 1 s up to `maxReconnectDelayMs`), and after
-  `provisionRetryLimit` (default 3) attempts the host stops in an error state and waits for a person; a
-  permanent install failure does not even enter backoff (`#scheduleReconnect` in `src/service.ts`).
-- **Mirror records are collected**: mappings whose local session no longer exists are dropped during
-  sync, but a one-off all-miss pass is confirmed against the on-disk archive first, so a not-yet-hydrated
-  registry is not mistaken for "everything disappeared" (`#pruneDetachedSessions` in
-  `src/mirror/service.ts`).
+`connected` 不是终态；三样东西维持它，或者把它拉下来。
 
-## 6. Keeping it connected
+**健康检查定时器**每 `healthIntervalMs`（默认 15 s）问一次 `GET /health` 并把答案重新应用一遍，所以远端的能力或 provider 变化不用重连就能到卡片上（`#healthCheck`、`#startHealthTimer` in `packages/local-plugin/src/service.ts`）。一次失败会停掉隧道、丢掉 client、把主机标成 `agent/unavailable`；它**只**为传输层失败安排重连，因为同样的 token 和同样的构建对一次拒绝的回答每次都一样——重试 `auth/invalid`、`auth/forbidden`、`protocol/version-mismatch` 只会烧掉重试预算，再把真正的原因埋进后面的超时里（`isUnretryableAgentFailure` in `packages/local-plugin/src/service.ts`，那份名单里还有 `auth/missing`）。
 
-`connected` is not a terminal state; three things keep it true or take it down.
+**自己退出的隧道**是最常见的故障：SSH 子进程死了，或者远端 `dsh web` 没了。`#onTunnelExit` 清掉 client 和隧道、停掉每一个已发布的端口（给一个已经断开的主机留一条转发，会让本地端口一直被占、页面一直打不开）、把 `phase` 设成 `'error'` 并带上 `ssh/tunnel-failed`，然后安排重连。
 
-**The health timer** asks `GET /health` every `healthIntervalMs` (15 s) and re-applies the answer, so a
-capability or provider change on the remote reaches the card without a reconnect (`#healthCheck`,
-`#startHealthTimer` in `src/service.ts`). A failed check stops the tunnel, drops the client and marks the
-host `agent/unavailable`; it schedules a reconnect **only** for a transport-level failure, because the
-same token and the same build answer a rejection identically every time — retrying
-`auth/invalid`, `auth/forbidden` or `protocol/version-mismatch` just burned the retry budget and buried
-the real cause under later timeouts (`isUnretryableAgentFailure` in `src/service.ts`).
+**重连本身是有界的。** 延迟是 `min(1000 · 2^(n-1), maxReconnectDelayMs)`，指数部分封顶在 10 次以免溢出（默认上限 30 s），连接成功时计数清零，`provisionRetryLimit` 次（默认 3）之后循环停下、卡片等人介入，而不是永远在倒数（`#scheduleReconnect` in `packages/local-plugin/src/service.ts`）。`reconnect` 为 false、用户手工断开、主机被永久安装失败挡住，这三种情况直接跳过。卡片上那行「retrying, attempt N, in about M seconds」来自同一条记录。
 
-**A tunnel that exits on its own** is the common failure: the SSH child dies, or the remote `dsh web`
-goes away. `#onTunnelExit` clears the client and the tunnel, stops every published port (a forward for a
-host that is no longer connected would keep a local port bound and a page that cannot load), sets
-`phase: 'error'` with `ssh/tunnel-failed`, and schedules a reconnect.
+三条降级边界值得单独记住：
 
-**The reconnect itself is bounded.** The delay is `min(1000 · 2^(n-1), maxReconnectDelayMs)`, the counter
-resets on a successful connect, and after `provisionRetryLimit` attempts (default 3) the loop stops and
-the card waits for a person instead of counting down forever (`#scheduleReconnect` in `src/service.ts`).
-It is skipped entirely when `reconnect` is false, when the user disconnected by hand, and when the host
-is blocked by a permanent install failure. The retry line the card shows — "retrying, attempt N, in
-about M seconds" — comes from the same record.
+- **协议版本是硬门**：`PROTOCOL_VERSION = 1`，不匹配就返回 `409 protocol/version-mismatch`，没有静默降级（`PROTOCOL_VERSION` in `packages/protocol/src/version.ts`，协商块在 `packages/remote-agent/src/http.ts`）。这与 [protocol.md](protocol.md) 的「版本规则」一节一致。
+- **agent 版本是「不同就换」**，见 §4。**DSH 运行时版本只告警**：远端更旧时主机卡片提供 **update remote DSH**（更新远端 DSH），由用户决定（`dshUpdateFor` in `packages/local-plugin/src/version.ts`）。
+- **镜像记录会被清理**：本地会话已经不存在的映射在同步时丢掉，但一次「全部未命中」的 pass 会先对着磁盘上的归档确认一遍，免得一个还没 hydrate 的注册表被误读成「所有东西都消失了」（`#pruneDetachedSessions` in `packages/local-plugin/src/mirror/service.ts`）。
 
-## 7. Restarting, versus reinstalling
+## 6. 重启与重装的差别
 
-Two actions look interchangeable and are not.
+三个动作看起来可以互换，其实不行。
 
-- **Restart the remote DSH** (`remote_host_restart`, and the card's restart control) runs
-  `systemctl --user restart dsh-waypoint-agent.service` over SSH (`restartRemoteAgent` in
-  `src/remote/restart.ts`) and then waits up to 90 s for a state file naming a live pid before
-  reconnecting. It preserves the installed runtime and the agent package, and it refuses with a message
-  when the unit is not there — a `nohup` deployment has no service definition to restart.
-- **Applying a model environment** restarts through the installer instead, because there is no unit to
-  assume: `renderRestartScript` rewrites the provider overlay and the systemd unit or `nohup`
-  environment, deletes `agent.json` so the wait cannot read a stale one, starts the host in the
-  configured mode (`systemd`, `nohup`, or `none` — which starts nothing and therefore waits for
-  nothing), and exits `30` when `$DSH_BIN` is missing because only a reinstall can fix a removed
-  runtime (`restartRemoteAgent` in `packages/installer/src/restart.ts`, called by
-  `RemoteProvisioner.restartRemote`).
-- **Reinstall** (`remote_host_provision`) is the only path that runs `npm install` and `dsh plugin add`.
-  It is what a *version* difference needs, and what the host card offers when the restart path reports
-  `install/runtime-missing`.
+- **重启远端 DSH**（`remote_host_restart`，以及卡片上的重启控件）走 SSH 跑 `systemctl --user restart dsh-waypoint-agent.service`（`restartRemoteAgent` in `packages/local-plugin/src/remote/restart.ts`），然后等最多 90 s，等状态文件报出一个活着的 pid，再重连（`packages/local-plugin/src/service.ts:1009`）。它保留已装的运行时和 agent 包，unit 不存在时直接给一条消息拒绝——`nohup` 部署根本没有可重启的服务定义。
+- **应用模型环境**改走安装器重启，因为没有 unit 可以假设：`renderRestartScript` 重写 provider overlay 与 systemd unit 或 `nohup` 环境、删掉 `agent.json`（这样等待过程读不到过期的那个）、按配置的模式启动主机（`systemd`、`nohup`，或 `none`——它什么都不启动，因此也什么都不等），并在 `$DSH_BIN` 缺失时 `exit 30`，因为运行时被删掉了、只有重装能修（`restartRemoteAgent` in `packages/installer/src/restart.ts`，由 `RemoteProvisioner.restartRemote` 调用）。
+- **重装**（`remote_host_provision`）是唯一会跑 `npm install` 和 `dsh plugin add` 的路径。它是**版本**差异需要的动作，也是重启路径报 `install/runtime-missing` 时卡片提供的动作。
+
+三者共享一个顺序约束：都先让远端写出新的状态文件，再让本地重新发现端点。端点（端口 + token）不是本地能算出来的东西，见 §2。
+
+相关页：[model-credentials.md](model-credentials.md)（key 落在哪台机器）、[workspaces.md](workspaces.md)（连接成功后侧栏才有的那些行）、[operations.md](operations.md)（运维视角的步骤与故障表）、[protocol.md](protocol.md)（`/health` 与版本规则的权威）。

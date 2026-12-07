@@ -268,19 +268,37 @@ pnpm verify
 
 ## 文档
 
-- [远端工作区原理](docs/architecture.md)——机制地图，以及连接、工作区、会话镜像、文件与终端、端口、模型路径各页的入口
+`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明并给出三个入口（安装 / 改代码 / 排障）。下面这份列表逐一列出所有页面。
+
+**上手与运维**
+
+- [快速上手](docs/getting-started.md)——装插件、加主机、建工作区、发第一条提示
+- [运维指南](docs/operations.md)——加主机、加工作区、使用镜像会话、预览 dev server、更新、清理残留进程、从上游 bundle 迁移，以及故障排查表
+- [配置参考](docs/configuration.md)——本地插件与远端 agent 的每一个键，含默认值、作用与何时改
+- [安全](docs/security.md)——威胁模型、凭据落点、主机密钥与加固清单
+
+**工作原理**
+
+- [远端工作区原理](docs/architecture.md)——机制地图：各包职责、被替换的 Host 服务，以及改动时的入手点
 - [连接远端主机](docs/connection.md)——发现、bootstrap 边界、隧道、连接维护，以及重启与重装的区别
-- [镜像会话](docs/session-mirror.md)——seed、门面 Agent、提示、上行事件流、审批、提问、归档、压缩、重命名，以及由远端作答的 `/` 菜单
+- [远端工作区](docs/workspaces.md)——锚点是什么、同步 pass、三种状态，以及移除与恢复
+- [镜像会话](docs/sessions.md)——本地会话如何诞生、门面 Agent、seed，以及归档、重命名与 fork
+- [上行事件与压缩](docs/session-events.md)——两条流加一个 poll、序号映射、空洞，以及压缩卡片如何重建
+- [会话适配器](docs/session-adapters.md)——Remote 命名空间分类、下行提示、审批、提问，以及由远端作答的 `/` 菜单
 - [文件与终端](docs/files-and-terminals.md)——文件列表、搜索、Git、`@` 菜单与 PTY 如何到达远端主机
-- [Wire protocol](docs/protocol.md)
+- [端口转发](docs/port-forwarding.md)——点击一个 loopback 链接如何打开远端 dev server
+- [模型凭据](docs/model-credentials.md)——模型密钥放在哪台机器上，远端被告知了什么
+- [Wire protocol](docs/protocol.md)——路由、信封、错误表、数值边界，以及机器校验的导出清单
 - [镜像路径的主机归属](docs/mirror-host-resolution.md)——为什么远端路径不指向某台主机、为什么歧义被拒绝而不是猜测，以及 `spawn git ENOENT` 到底是什么
-- [设计记录](docs/specs)——只保留两篇「别处没有记录其取舍」的设计文档：[镜像会话的远端命令与技能目录](docs/specs/2026-11-26-remote-catalog-bridge.md)（1.1.4）与 [`@` 文件引用](docs/specs/2026-11-27-remote-file-references.md)（1.2.0）。这两页是中文；代码、注释与其余文档一律英文
-- [运维指南](docs/operations.md)
-- [开发](docs/development.md)
-- [测试](docs/testing.md)
+
+**贡献与发版**
+
+- [开发](docs/development.md)——工作区布局、构建脚本与文档门禁
+- [测试](docs/testing.md)——从隔离沙箱到真实主机运行的每一层验证
 - [验收运行](docs/acceptance.md)——运行前如何认证真实主机，以及为什么环境故障不能报成产品故障
-- [看似死代码的例外](docs/quirks.md)——看起来是死代码却不能删的条目，以及仍覆盖每一条的检查
 - [适配新的 DSH 版本](docs/adapting-to-dsh-releases.md)
+- [看似死代码但不能删](docs/dead-code.md)——看起来是死代码却不能删的条目，以及仍覆盖每一条的检查
+- [设计记录](docs/specs/2026-11-26-remote-catalog-bridge.md)——只保留两篇「别处没有记录其取舍」的设计文档：[镜像会话的远端命令与技能目录](docs/specs/2026-11-26-remote-catalog-bridge.md)（1.1.4）与 [`@` 文件引用](docs/specs/2026-11-27-remote-file-references.md)（1.2.0）
 - [发版](RELEASING.md)
 - [安全策略](SECURITY.md)
 - [参与贡献](CONTRIBUTING.md)

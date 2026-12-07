@@ -1,235 +1,142 @@
-# Acceptance runs against a real host
+# 真实主机上的验收运行
 
-Everything below the top of this page is already covered by cheaper layers: unit
-tests prove the contract and `test-e2e/` proves the in-process wiring. What none of
-them proves is the thing a release decision actually rests on: that a **real**
-remote machine, reached over the operator's own SSH configuration, with a **real**
-agent installed by this plugin, produces the behaviour a user sees.
-
-This page describes the layer that answers that, and — more importantly — how it
-keeps an answer from being wrong in the expensive direction.
+这页写给手上有台可达 SSH 主机的人，回答一个问题：怎么让「这个构建可不可以接受」这句话有一个能复现的答案，而不是一句自信的错觉。这页往下的一切，更便宜的层都已经覆盖过了：单元测试证明契约，`test-e2e/` 证明进程内接线。它们都没能证明的，正是发布决定真正依赖的那件事——一台**真实**远端机器，经操作者自己的 SSH 配置抵达，装着一个由本插件装上的**真实** agent，产生用户看到的行为。
 
 ```sh
-# every scenario, one table and one exit code — the command to reach for
+# 每个场景，一张表一个退出码——要用的时候拿这个
 node scripts/acceptance/suite.mjs --target <ssh-destination>
 
-# one scenario, with every artifact of that run
+# 单个场景，带走那次运行的全部产物
 node scripts/acceptance/run.mjs --target <ssh-destination> --scenario env-certify --json
 node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/acceptance/<run>/judgement.json
 ```
 
-## Why an environment has to be certified first
+## 为什么环境必须先被认证
 
-Three states make every result meaningless while looking like a plugin defect,
-and each is recorded in [testing.md](testing.md) as prose a person has to
-remember:
+有三种状态会让每一个结果失去意义，同时看起来像插件的缺陷，而每一种都只记在 [testing.md](testing.md#在真实主机上跑) 里当作一段要人自己记住的散文：
 
-| State | Symptom |
+| 状态 | 症状 |
 |---|---|
-| Profile installed with `npm install` | every Session **resume** fails: `prompt section "deployment:persona-prefix" is already registered` |
-| Two `dsh web` processes sharing one `DSH_HOME` | `agent.json` records a port whose owner has just exited; the host "keeps disconnecting" |
-| A `systemd --user` unit on disk but no user bus | **Restart remote DSH** has no path, and provisioning silently fell back to `nohup` |
+| profile 是用 `npm install` 装的 | 每次会话 **resume** 都失败：`prompt section "deployment:persona-prefix" is already registered` |
+| 两个 `dsh web` 共用一个 `DSH_HOME` | `agent.json` 记着一个主人刚退出的端口；主机「反复掉线」 |
+| 磁盘上有 `systemd --user` unit 但没有 user bus | **重启远端 DSH** 无路可走，而部署已经静默回落到了 `nohup` |
 
-The first host this layer was developed against was in two of the three states at
-once: three `dsh web` processes, and a `agent.json` that had just been overwritten
-by a dying process with `port: null`. So certification is not a nicety — it runs
-before every scenario, and its failure is reported as `environment-invalid`
-rather than as a failed check.
+这一层最早开发时对着的那台主机同时处在其中两种状态：三个 `dsh web` 进程，以及一份刚被将死进程覆盖成 `port: null` 的 `agent.json`。所以认证不是讲究——它在每个场景之前都跑，它的失败被报成 `environment-invalid` 而不是一个失败的检查。
 
-## Exit codes
+## 退出码
 
-An automated run has to distinguish "the product is broken" from "the machine
-cannot answer the question", because reporting the second as the first is how a
-suite loses its credibility.
+自动化运行必须能区分「产品坏了」与「这台机器答不了这个问题」，因为把后者报成前者正是套件失去可信度的方式。
 
-| code | verdict | meaning |
+| 码 | 判定 | 含义 |
 |---|---|---|
-| 0 | `pass` | every exact check held, and every judged check was answered with evidence |
-| 1 | `fail` | at least one check proved the product wrong |
-| 2 | `environment-invalid` | certification refused the host, SSH never answered, or the scenario's own preconditions are unmet (a `requires.model` scenario without `--allow-model`) |
-| 3 | `inconclusive` | a judged check is still open, or an answer was refused |
-| 4 | `awaiting-judgement` | a gated step stopped the run so a reader can look before the verdict is folded |
+| 0 | `pass` | 每个精确检查都成立，且每个判定检查都有证据作答 |
+| 1 | `fail` | 至少一个检查证明了产品是错的 |
+| 2 | `environment-invalid` | 认证拒绝了主机、SSH 从未应答，或场景自己的前提没满足（一个 `requires.model` 场景没有 `--allow-model`） |
+| 3 | `inconclusive` | 一个判定检查仍然悬着，或答案被拒 |
+| 4 | `awaiting-judgement` | 一个 gate 步停下运行，让读者在判定合并之前先看一眼 |
 
-`--force` continues past a failed certification, which is useful for diagnosing
-the certification itself and for nothing else.
+`--force` 越过失败的认证继续，这对自己诊断认证本身有用，别的用途没有。
 
-## What the certification checks
+## 认证检查什么
 
-The host facts come from one `bash -s` probe over the operator's SSH configuration; the agent's state
-comes from a second command, because `agent.json` is read through a whitelist that never looks at its
-token. Both are judged by `certify()` in [`scripts/acceptance/env.mjs`](../scripts/acceptance/env.mjs):
+主机事实来自一次 `bash -s` 探测，走操作者自己的 SSH 配置；agent 的状态来自第二条命令，因为 `agent.json` 是经一个从不看它 token 的白名单读的。两者都由 [`scripts/acceptance/env.mjs`](../scripts/acceptance/env.mjs) 里的 `certify()` 判定：
 
-| Fact | Why it blocks |
+| 事实 | 为什么它阻塞 |
 |---|---|
-| `node` on a **login-shell** PATH, major version 22 or newer | version managers only answer there, which is why the installer asks the same shell. The gate compares the **major** version, so a 22.0 host passes even though the installer wants 22.19 |
-| `dsh` on a login-shell PATH, at the target version | the run measures a build, so a different `dsh` measures a different product |
-| no `node_modules/@deepseek-ai` in the profile, no `package-lock.json` | the npm-install damage above |
-| at most one `dsh web` per `DSH_HOME` | two overwrite one `agent.json` |
-| at most one `dsh web` **on the host**, when a scenario declares `requires.singleProcess` | a second process in another `DSH_HOME` is usually the operator's own agent, so the per-home rule is the default; a scenario that restarts the remote, or reads one home while another client manages it, cannot tell which process answered |
-| `agent.json` present and its `pid` alive, when a scenario declares `requires.agent` | a stale state file is the residue of the row above. `port > 0` is checked by the `agent.state` verb, not by certification |
+| **登录 shell** PATH 上的 `node`，主版本 22 或更高 | 版本管理器只在那种 shell 里作答，安装器问的也是同一个 shell。这道门比的是**主**版本，所以一台 22.0 的主机通过，尽管安装器要 22.19 |
+| 登录 shell PATH 上的 `dsh`，且是目标版本 | 这次运行测量的是一个构建，换一个 `dsh` 就是测另一个产品 |
+| profile 里没有 `node_modules/@deepseek-ai`，没有 `package-lock.json` | 上面说的 npm 安装损伤 |
+| 每个 `DSH_HOME` 至多一个 `dsh web` | 两个会互相覆盖同一个 `agent.json` |
+| 当场景声明 `requires.singleProcess` 时，**整台主机**上至多一个 `dsh web` | 另一个 `DSH_HOME` 里的第二个进程通常就是操作者自己的 agent，所以按 home 判是默认；而一个会重启远端、或在一个客户端管着另一个 home 时读某个 home 的场景，分不清是谁答的 |
+| 当场景声明 `requires.agent` 时，`agent.json` 存在且它的 `pid` 活着 | 陈旧的状态文件是上一条的残渣。`port > 0` 由 `agent.state` verb 检查，不由认证检查 |
 
-Reported but not blocking: a missing `systemd --user` bus (the deployment is
-`nohup`), a missing `python3` unless the scenario declares it, low `/tmp` space,
-and — whenever the process list is empty — that no `dsh web` is running at all.
+报告但不阻塞的：缺 `systemd --user` bus（部署是 `nohup`）、缺 `python3`（除非场景声明需要）、`/tmp` 空间偏低，以及——只要进程列表是空的——压根没有 `dsh web` 在跑。
 
-## Drivers
+## 驱动
 
-A scenario says what to do; a driver says who is running. All three are implemented, and each proves a
-different half:
+场景说做什么，驱动说谁在做。三个都实现了，各证明不同的一半：
 
-| Driver | What it is | What it can prove |
+| 驱动 | 是什么 | 能证明什么 |
 |---|---|---|
-| `agent` | the remote agent's own routes, called on the host | installation, identity, capability negotiation |
-| `host` | an isolated `dsh web` with this plugin installed, driven through `/api/dsh-waypoint` from a headless Chromium page | the mirror, the workspace registry, the session controller — every call goes through `page.evaluate`, so no pixels are involved and the result is deterministic |
-| `ui` | the same host plus real clicks | only what pixels show: cards, toasts, dialogs, the dev-server click |
+| `agent` | 远端 agent 自己的路由，在主机上调用 | 安装、身份、能力协商 |
+| `host` | 装了本插件的一个隔离 `dsh web`，从一个无头 Chromium 页面经 `/api/dsh-waypoint` 驱动 | 镜像、工作区注册表、会话控制器——每一次调用都走 `page.evaluate`，所以不涉及像素，结果是确定性的 |
+| `ui` | 同一个 host 加真实点击 | 只有像素能显示的：卡片、toast、对话框、dev server 的点击 |
 
-The `host` driver still needs Chromium, which is easy to assume it does not: it issues each API call
-from a page on the host's own origin, because the `/api` route is cookie-authenticated. `findChromium()`
-therefore fails the run with an explicit message on a machine without Chrome or Edge.
+`host` 驱动仍然需要 Chromium，这一点很容易被假设成不需要：它从主机自己 origin 上的一个页面发出每次 API 调用，因为 `/api` 路由是 cookie 认证的。所以 `findChromium()` 在一台没有 Chrome 或 Edge 的机器上会带着明确信息让运行失败。
 
-Four environment variables override what the drivers discover. They exist so that a machine which does
-not match the defaults does not require editing a script:
+四个环境变量覆盖驱动自动发现的东西。它们存在，是为了让一台不匹配默认值的机器不必去改脚本：
 
-| Variable | What it overrides |
+| 变量 | 覆盖什么 |
 |---|---|
-| `DSH_WAYPOINT_E2E_CHROME` | The browser `findChromium()` starts: Chrome or Edge at a path its candidate list does not contain |
-| `DSH_WAYPOINT_E2E_DSH_CLI` | The `dsh` launcher `findDshCli()` starts the throwaway host with, for an installation outside the list (a portable build, a second copy) |
-| `DSH_WAYPOINT_E2E_KEEP_HOME` | `1` keeps the throwaway `DSH_HOME` after the run instead of deleting it, so the host log, the installed plugin and the profile can be inspected afterwards. The directory is the `dsh-waypoint-acceptance-*` one under the system temp directory |
-| `DSH_WAYPOINT_DESKTOP_ENDPOINT` | The DevTools endpoint `connectDesktop()` attaches to, when the desktop carrier was started on a port other than `9222` ([the desktop carrier](#the-desktop-carrier)) |
+| `DSH_WAYPOINT_E2E_CHROME` | `findChromium()` 启动的浏览器：Chrome 或 Edge 在一个不在候选列表里的路径上 |
+| `DSH_WAYPOINT_E2E_DSH_CLI` | `findDshCli()` 起一次性 host 用的 `dsh` 启动器，针对列表之外的安装（便携版、第二份拷贝） |
+| `DSH_WAYPOINT_E2E_KEEP_HOME` | `1` 让运行结束后保留一次性 `DSH_HOME` 而不是删掉，以便事后检查 host 日志、装好的插件与 profile。那个目录是系统临时目录下 `dsh-waypoint-acceptance-*` 那个 |
+| `DSH_WAYPOINT_DESKTOP_ENDPOINT` | `connectDesktop()` 连接的 DevTools 端点，当桌面载体起在 `9222` 之外的端口时用（[桌面载体](#桌面载体)） |
 
-`scripts/acceptance/drivers/host.mjs` is the `host`/`ui` boot path: a throwaway
-`DSH_HOME`, the freshly packed plugin, one `Host` block in a temporary SSH config
-(so a picture of one host does not carry the operator's whole alias list), and
-`autoProvision: false` / `copyModelKey: false` so the remote is never touched.
+`scripts/acceptance/drivers/host.mjs` 是 `host`/`ui` 的启动路径：一个一次性 `DSH_HOME`、刚打好的插件、临时 SSH 配置里的一个 `Host` 块（这样一张主机截图不会带上操作者全部别名），以及 `autoProvision: false` / `copyModelKey: false`，远端因此从不被碰。
 
-**The agent is not provisioned, so it has to be current.** A scenario that exercises a
-capability-gated control (`settings-workspaces` renames and removes a remote workspace) needs a remote
-agent built from the same checkout; with an older one those menu items are disabled by design and the
-scenario fails at the click. Rather than assume it, `settings-workspaces` asserts the capabilities it
-uses through `agent.info`, so an old agent fails with that check instead of a mysterious click timeout.
-It deliberately does **not** set `autoProvision: true`: when another DSH client manages the same host,
-that client reconciles the agent back to its own bundle on reconnect, restarting the remote `dsh web`
-and dropping the run mid-scenario. Provision the host beforehand (the supported way in is
-`node scripts/dev/install-local.mjs`, never a hand-placed package — see
-[testing.md](testing.md#running-against-a-real-host)), or keep the other client disconnected for the
-duration.
+**agent 不是被部署的，所以它必须是当前的。** 一个走能力门控控件的场景（`settings-workspaces` 重命名并移除远端工作区）需要一台用同一份 checkout 构建的远端 agent；换一个旧的，那些菜单项按设计是禁用的，场景会在点击处失败。与其假设，`settings-workspaces` 通过 `agent.info` 断言它用到的那几项能力，于是旧 agent 会以那条检查失败，而不是一个莫名其妙的点击超时。它刻意**不**设 `autoProvision: true`：当另一个 DSH 客户端管着同一台主机时，那个客户端重连会把 agent 对账回自己的 bundle，重启远端 `dsh web` 并在场景中途把这次运行的隧道丢掉。事先部署那台主机（被支持的入口是 `node scripts/dev/install-local.mjs`，绝不是手工放一个包——见 [testing.md](testing.md#在真实主机上跑)），或者在运行期间让另一个客户端保持断开。
 
-## Scenarios that exist
+## 已有的场景
 
-| Scenario | Driver | Proves |
+| 场景 | 驱动 | 证明什么 |
 |---|---|---|
-| `env-certify` | `agent` | the host is usable at all: SSH, toolchain, pnpm-managed profile, one `dsh web`, live agent state, capability list |
-| `session-create` | `host` | a remote workspace and session are created, the plugin projects the session locally, and the mirror lookup agrees with the id the remote returned |
-| `session-prompt` | `host` | an accepted prompt reaches the remote log. `requires.model`, so it spends one real model call on the host and is refused without `--allow-model` |
-| `workspace-remove` | `ui` | removing a mirrored workspace through the sidebar's own menu drops the local mirror while the remote workspace stays, which is the contract the README states |
-| `settings-page` | `ui` | the Remote development panel renders the connected host. A gated step captures the page, a reader answers the rubric, and the verdict stays `awaiting-judgement` until a citation-backed answer arrives |
-| `settings-workspaces` | `ui` | the workspace row is managed from Settings: a mirror removed in the sidebar shows the **Removed here** dot and offers **Restore mirror** as its first menu entry, **Sync to this machine** leaves its pass reported under the button, a rename typed inline reaches the host registry, and **Delete** (with its inline confirmation) removes the registration while the sidebar delete was a local decision. State is asserted through `host/workspaces`, clicks through the panel |
-| `model-catalog` | `host` | a mirrored Session's model menu is the **remote** host's catalog, and a selection is recorded without creating a remote Session |
-| `forward-publish` | `host` | a dev server on the remote loopback is published on this machine: the page arrives with its path intact, a WebSocket upgrade completes **and** its frame arrives, and republishing reuses the port instead of opening a second tunnel |
-| `host-restart-recovery` | `host` | the remote `dsh web` is killed and restarted underneath a connected host; the plugin rediscovers the new port and reaches `connected` again |
-| `session-lazy` | `host` | opening a blank Session against a mirrored workspace creates a local Session and nothing on the remote, while the mirror lookup already attributes it to its host — which is what lets a dev-server link forward before the first message exists |
-| `terminal-remote` | `ui` | a terminal opened in a mirrored Session is a shell on the **remote** host: the panel is titled `Remote ·`, and its prompt sits at the remote workspace path |
-| `session-archive` | `ui` | `Ctrl+Alt+A` on an open mirrored Session removes it from the **remote** list, which is the local→remote archive promise of [session-mirror.md](session-mirror.md) §8 |
-| `session-id-copy` | `ui` | a mirrored Session's row menu offers **Copy remote Session ID** beside DSH's own **Copy Session ID**, and the two are not the same id: the new item leaves the host's `session.create` id on the clipboard, the native one leaves the local mirror's. `mirrorSessions: false` keeps every other row out of the sidebar, and one prompt gives the Session a row at all — a Session with no turn in its log is not listed, which is why this declares `requires.model` |
-| `session-fork` | `ui` | `Ctrl+Shift+F` (the web binding; the desktop carrier uses `Ctrl+Alt+F`) forks the open mirrored Session from the sidebar, the **remote** catalog gains exactly one child seeded from the source prefix, and the sidebar shows its row. Runs against a throwaway `/tmp/waypoint-acceptance` home, because the fork route only exists in this build's agent; the local cut, the boundary translation and the two refusal codes are pinned by unit tests in `remote-refusals.test.ts` / `agent.test.ts` and, over a real host, by `test-e2e/session-fork.e2e.ts` |
-| `attachment-roundtrip` | `ui` | a file dropped on a mirrored Session's composer arrives in the remote log as file parts — the bytes crossed the tunnel, and the receipt the remote cites is its own |
-| `model-menu` | `ui` | the composer's model menu in a mirrored Session offers the **remote** host's models as selectable rows, and choosing one still creates no remote Session |
+| `env-certify` | `agent` | 这台主机到底能不能用：SSH、工具链、pnpm 管的 profile、一个 `dsh web`、活着的 agent 状态、能力清单 |
+| `session-create` | `host` | 远端工作区与会话被创建，插件把会话投影到本地，镜像查询与远端返回的 id 一致 |
+| `session-prompt` | `host` | 一次被接受的提示到达远端日志。`requires.model`，所以它在主机上花掉一次真实模型调用，没有 `--allow-model` 就被拒 |
+| `workspace-remove` | `ui` | 通过侧边栏自己的菜单移除一个镜像工作区，会丢掉本地镜像而远端工作区留着，也就是 README 说的那条契约 |
+| `settings-page` | `ui` | 远程开发面板渲染出已连接的主机。一个 gate 步截下页面，读者回答评分表，判定在带引用的答案到来之前保持 `awaiting-judgement` |
+| `settings-workspaces` | `ui` | 工作区行从设置页管理：在侧边栏移除过的镜像显示 **Removed here** 圆点，并以 **Restore mirror** 作为第一个菜单项；**Sync to this machine** 把它这一趟的报告留在按钮下方；就地输入的重命名到达 host 注册表；**Delete**（含就地确认）移除注册，而侧边栏那次删除是本地决定。状态经 `host/workspaces` 断言，点击经面板 |
+| `model-catalog` | `host` | 镜像会话的模型菜单是**远端**主机的目录，而一次选择被记下却不创建远端会话 |
+| `forward-publish` | `host` | 远端 loopback 上的 dev server 被发布到本机：页面带着完整路径到达、WebSocket upgrade 完成**并且**帧到达、重复发布复用端口而不是开第二条隧道 |
+| `host-restart-recovery` | `host` | 远端 `dsh web` 在一个已连接主机底下被杀掉并重启；插件重新发现新端口并回到 `connected` |
+| `session-lazy` | `host` | 对一个镜像工作区打开空白会话只在本地创建会话、远端什么都不建，而镜像查询已经把它归属到它的主机——这正是「第一条消息还不存在时 dev server 链接就能转发」的原因 |
+| `terminal-remote` | `ui` | 在镜像会话里打开的终端是**远端**主机上的 shell：面板标题是 `Remote ·`，提示符停在远端工作区路径上 |
+| `session-archive` | `ui` | 对一个打开着的镜像会话按 `Ctrl+Alt+A` 把它从**远端**列表里移除，也就是 [sessions.md](sessions.md#8-归档重命名与-fork) §8 那条「本地到远端」的归档承诺 |
+| `session-id-copy` | `ui` | 镜像会话的行菜单在 DSH 自己的 **Copy Session ID** 旁提供 **Copy remote Session ID**，两个不是同一个 id：新项把 host 的 `session.create` id 放进剪贴板，原生项放本地镜像的。`mirrorSessions: false` 让其它每一行都不进侧边栏，而一次提示才让这个会话有行——日志里没有轮的会话不列，所以这个场景声明 `requires.model` |
+| `session-fork` | `ui` | `Ctrl+Shift+F`（web 绑定；桌面载体是 `Ctrl+Alt+F`）从侧边栏 fork 打开着的镜像会话，**远端**目录恰好新增一个种子来自源前缀的子会话，侧边栏显示它那一行。跑在 `/tmp/waypoint-acceptance` 一次性 home 上，因为 fork 路由只存在于本构建的 agent 里；本地的切分、边界翻译与两个拒绝码由 `remote-refusals.test.ts` / `agent.test.ts` 的单元测试钉住，真实主机那一半由 `test-e2e/session-fork.e2e.ts` 钉住 |
+| `attachment-roundtrip` | `ui` | 拖到镜像会话输入框上的文件以文件分片出现在远端日志里——字节过了隧道，而远端引用的收据是它自己的 |
+| `model-menu` | `ui` | 镜像会话输入框里的模型菜单把**远端**主机的模型作为可选行提供，选一个仍然不创建远端会话 |
 
-## Faults
+## 故障
 
-`host-restart-recovery` is the first scenario that changes the host on purpose, and
-it is declared as such: `requires.fault` makes `run.identity-stable` report
-`skipped` instead of failing, because the agent pid is *supposed* to change.
+`host-restart-recovery` 是第一个故意改动主机的场景，并且它明说了这一点：`requires.fault` 让 `run.identity-stable` 报 `skipped` 而不是失败，因为 agent 的 pid **本来就该**变。
 
-The restart preserves the environment it inherited (`/proc/<pid>/environ`, model key
-included) and replays it into the new process. A restart that dropped it would leave
-the remote unable to answer a prompt, and every later scenario would fail for a
-reason the fault never caused.
+重启会保留它继承的环境（`/proc/<pid>/environ`，含模型 key）并把它重放进新进程。一次丢掉了它的重启会让远端答不出提示，之后每个场景都会因为一个那个故障从未造成的原因失败。
 
-Three things this scenario found, all recorded here because none is obvious from
-the code:
-- **Recovery is bounded, and the default bound is shorter than a restart.** The
-  reconnect budget is `provisionRetryLimit` attempts with 1 s / 2 s / 4 s backoff —
-  about seven seconds — while a remote `dsh web` takes roughly ten to write its state
-  file. So a restart that is slower than the budget ends in `error` with `retry: null`
-  and never recovers on its own. This is the documented behaviour ("after
-  `provisionRetryLimit` attempts the host stops and waits for a person"), not a logic
-  error, and it was reproduced deterministically: killing the agent and starting it
-  ten seconds later leaves the host in `error` for the whole 60 s observation window,
-  while the same restart with `provisionRetryLimit: 8` reconnects on attempt 4 at
-  ~20 s. The scenario therefore sets a restart-sized budget; a host you expect to
-  restart should do the same.
-- **A graceful stop can poison the next connection attempts.** `SIGTERM` lets the
-  dying process rewrite `agent.json` on its way out — with `port: null`, because it
-  no longer holds a listener. Discovery then reads a state file that describes
-  nothing. That is the path the scenario deliberately avoids by killing hard, so a
-  recovery test is not measuring a different bug.
-- **Another DSH client will fight the fault.** A desktop app with
-  `autoProvision: true` sees the host die and starts its **own** `dsh web`, which is
-  the two-processes-one-`agent.json` condition this harness exists to prevent. It
-  happened while this verb was being written. The verb therefore waits twelve
-  seconds after restarting and fails with that explanation if a second process
-  sharing the `DSH_HOME` appears. A fault scenario needs a host nothing else is
-  managing — close the other client, or set `autoConnect: false` for that host.
+这个场景找到的三件事都记在这里，因为没有一件从代码里看得出来：
 
-## Forwarding
+- **恢复是有界的，而默认边界比一次重启更短。** 重连预算是 `provisionRetryLimit` 次尝试加 1 s / 2 s / 4 s 退避——大约七秒——而一个远端 `dsh web` 要十秒左右才写出它的状态文件。所以一次比预算更慢的重启以 `error` 加 `retry: null` 收场，永远不自己恢复。这是被记录下来的行为（「`provisionRetryLimit` 次之后主机停下等人」），不是逻辑错误；而且它是确定性地复现的：杀掉 agent 十秒后再起，主机在整整 60 s 观察窗里都是 `error`，而同一次重启在 `provisionRetryLimit: 8` 下第 4 次尝试、约 20 s 时重连成功。所以这个场景设了一个重启尺寸的预算；一台你预期会重启的主机也该这么设。
+- **一次优雅停机会毒化接下来的连接尝试。** `SIGTERM` 让将死的进程在退出路上重写 `agent.json`——带 `port: null`，因为它已经不持有监听者了。发现过程随后读到一个什么都没描述的状态文件。这正是一条恢复测试不该走的路，所以这个场景刻意硬杀，好让恢复测试不去测量另一个 bug。
+- **另一个 DSH 客户端会跟这个故障打架。** 一个开着 `autoProvision: true` 的桌面应用会看到主机死了并起它**自己的** `dsh web`，也就是这个 harness 存在要防的「两个进程一个 `agent.json`」。写这个 verb 的时候它真发生了。所以这个 verb 重启之后等十二秒，如果出现共享那个 `DSH_HOME` 的第二个进程就带着那句解释失败。故障场景需要一台没有别的东西在管的主机——关掉另一个客户端，或给那台主机设 `autoConnect: false`。
 
-`forward-publish` is the one scenario whose payload cannot be faked, which is why
-it drives a real `ssh -L` end to end. Three properties are asserted separately
-because they fail separately:
+## 转发
 
-- **the page arrives here**, from `http://127.0.0.1:<localPort>` with a deep path
-  intact — nothing else on this machine answers that port;
-- **a WebSocket upgrade completes and its frame arrives** — a `101` alone proves the
-  handshake crossed, and the frame proves the socket was not terminated or rewritten
-  afterwards, which is what an HMR client experiences as "the page loads and never
-  updates";
-- **republishing is idempotent** — the same local port comes back, so a click that
-  lands twice cannot leak an `ssh` child.
+`forward-publish` 是唯一一个负载造不了假的场景，所以它端到端驱动真实的 `ssh -L`。三条性质分开断言，因为它们分开失败：
 
-The remote side is a single-socket Python fixture
-(`remote.serve-fixture`), because binding two servers to one port is impossible and
-the point of a forward is that it carries whatever protocol the dev server speaks.
-It needs `python3` — this scenario declares it, and the terminal does not — and it
-is stopped before the scenario ends so the next run does not inherit an occupied
-port.
+- **页面到达这里**，从 `http://127.0.0.1:<localPort>` 且深路径完整——这台机器上没别的东西应答那个端口；
+- **WebSocket upgrade 完成且帧到达**——单一个 `101` 只证明握手过了，帧才证明 socket 之后没被终止或改写，而那是 HMR 客户端体验到的「页面加载了但永远不更新」；
+- **重复发布是幂等的**——同一个本地端口回来，于是一次落了两次的点击不会漏掉一个 `ssh` 子进程。
 
-Three things the `ui` driver learned the hard way, recorded here because each one
-presented as a missing control rather than as a UI detail:
+远端一侧是一个单 socket 的 Python fixture（`remote.serve-fixture`），因为两个服务器绑一个端口不可能，而转发的要义正是它承载 dev server 所说的一切协议。它需要 `python3`——这个场景声明了，终端那个场景没有声明——并且场景结束前它被停掉，好让下一次运行不继承一个被占的端口。
 
-- **Sidebar controls are hover-revealed.** A row's action buttons exist only while
-  the row is hovered, so a click without a `ui.hover` finds nothing.
-- **Accessible names, not text.** These buttons carry an `aria-label` and almost no
-  text, so a `hasText` filter matches nothing; `getByRole(role, { name })` is what
-  works.
-- **Overlays stack.** A welcome card sits on a preview notice, and dismissing one
-  leaves the other covering the page. `ui.dismiss-overlays` therefore loops until a
-  pass dismisses nothing.
+三件是 `ui` 驱动吃了亏才学会的，记在这里，因为每一件当时都表现为「控件不存在」而不是一个 UI 细节：
 
-Every run ends with three checks the scenario does not write:
+- **侧边栏控件是悬停才出现的。** 一行的动作按钮只在悬停那一行时存在，所以一个不带 `ui.hover` 的点击什么也找不到。
+- **用无障碍名，不是文本。** 这些按钮带 `aria-label` 而几乎没有文本，所以 `hasText` 过滤器匹配不到任何东西；管用的是 `getByRole(role, { name })`。
+- **遮罩会叠。** 一张欢迎卡片压在一个预览提示上，关掉一个另一个还在盖着页面。所以 `ui.dismiss-overlays` 循环到某一趟什么都没关为止。
 
-- **`package.clean-archive`** — the packed plugin carries no nested `node_modules/`
-  and does not bundle a terminal-controller fork. This is the packaging property the
-  deleted `install.spec.ts` pinned, moved to the place every run already measures: the
-  artifact. It needs no host, so it runs even for the `agent` driver.
-- **`run.identity-stable`** — the remote agent is still the build this run measured.
-  A connection can reinstall an agent whose version differs, and the desktop app
-  pushes its own bundle on every connect, so a changed pid means the next run
-  would measure something else. A scenario that declares `requires.fault` reports it
-  `skipped`: the pid is supposed to change.
-- **`run.process-hygiene`** — the run left no extra `dsh web` on the host. Two
-  processes sharing one `DSH_HOME` overwrite each other's `agent.json`, which is
-  how the first host this harness touched ended up recording a dead pid.
+每次运行都以三个场景不写的检查收尾：
 
-Scenarios create their remote workspace under `/tmp` and reuse it when it already exists, so
-repeated runs do not accumulate registry entries: `/tmp/dsh-waypoint-acceptance` for most of them,
-`/tmp/dsh-waypoint-workspaces` for `settings-workspaces`. Sessions are not deleted: a run reports their
-ids rather than removing data it did not create.
+- **`package.clean-archive`** —— 打好的插件里没有嵌套的 `node_modules/`，也不夹带一个 terminal-controller fork。这是被删掉的 `install.spec.ts` 钉住的打包性质，搬到了每次运行本来就在测量的地方：制品。它不需要主机，所以连 `agent` 驱动的运行也会跑它。
+- **`run.identity-stable`** —— 远端 agent 还是这次运行测量的那个构建。一次连接可能重装一个版本不同的 agent，而桌面应用每次连接都推自己的 bundle，所以 pid 变了意味着下一次运行会测到别的东西。声明了 `requires.fault` 的场景把它报成 `skipped`：pid 本来就该变。
+- **`run.process-hygiene`** —— 这次运行没在主机上多留一个 `dsh web`。两个进程共用一个 `DSH_HOME` 会互相覆盖 `agent.json`，这个 harness 碰到的第一台主机就是这样记下了一个死 pid。
 
-## Writing a scenario
+场景在 `/tmp` 下创建它们的远端工作区，已存在时就复用，所以反复运行不会堆注册条目：多数是 `/tmp/dsh-waypoint-acceptance`，`settings-workspaces` 是 `/tmp/dsh-waypoint-workspaces`。会话不被删除：运行报告它们的 id，而不是删掉自己没创建的数据。
 
-A scenario is data, not a script, so the same file can be replayed against a different host without
-changing a line. `env-certify` is the whole idea in one file:
+## 写一个场景
+
+场景是数据，不是脚本，所以同一个文件可以换个主机重放而不改一行。`env-certify` 一个文件讲完整个想法：
 
 ```json
 {
@@ -253,170 +160,101 @@ changing a line. `env-certify` is the whole idea in one file:
 }
 ```
 
-- `requires` is certification input and is the whole vocabulary: `dshVersion`, `agent`, `python3`,
-  `singleProcess`, `driver`, `model`, `fault`, and `pluginConfig` (plugin settings the scenario needs,
-  which the driver applies to the throwaway profile). A requirement that is not declared is not
-  checked — that is why a scenario which spends a model call must say `model: true` to be refused
-  without `--allow-model`.
-- `requires.pluginConfig.remoteDshHome` changes *which* agent the run talks to: an absolute path under
-  `/tmp` makes the plugin provision and use a throwaway home there instead of the operator's `~/.dsh`,
-  and the certification and every `agent.state` step read that home. Use it when the scenario needs a
-  build the host does not already run — otherwise the operator's own agent is the subject, and a
-  scenario that installs into it cannot be run twice without noticing. That home must exist and be
-  current *before* the run (the certification happens before the driver starts); the scenario's
-  `autoProvision` only keeps a connect-time reconcile from being an install.
-- `steps` is the run: `verb`, optional `args`, optional `expect`, optional `gate`.
-- `expect` keys name an **observation** and compare it. Four comparison forms are supported: a literal
-  (or a marker) for equality, `{ min: n }` for a floor, `{ matches: "…" }` for a regular expression,
-  and `{ includes: [...] }` for containment. Five markers exist — `$manifest`, `$build`, `$buildBase`,
-  `$dshTarget`, `$target` — and they expand inside longer strings, which is what makes `^$buildBase` a
-  useful pattern. A richer DSL was rejected: a scenario format that can express arbitrary logic is one
-  nobody reads. The older form that put `includes` at the top of `expect` is retired and fails
-  explicitly.
-- `judged` (top level) declares the checks only a reader can decide. It stays
-  open until a judgement file answers it, which is why an unjudged run exits 3
-  rather than 0.
+- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`python3`、`singleProcess`、`driver`、`model`、`fault`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒。
+- `requires.pluginConfig.remoteDshHome` 换掉这次运行跟**哪个** agent 说话：`/tmp` 下的一个绝对路径会让插件在那边部署并使用一次性 home，而不是操作者的 `~/.dsh`，认证与每个 `agent.state` 步都读那个 home。当场景需要一个主机上并没有在跑的构建时用它——否则对象就是操作者自己的 agent，而一个往它里面装的场景没法跑两次而不被察觉。那个 home 必须在运行**之前**存在且是当前的（认证发生在驱动启动之前）；场景里的 `autoProvision` 只是不让连接时的对账变成一次安装。
+- `steps` 就是运行：`verb`、可选 `args`、可选 `expect`、可选 `gate`。
+- `expect` 的键命名一个**观测**并比较它。支持四种比较形式：字面量（或标记）表示相等，`{ min: n }` 表示下界，`{ matches: "…" }` 表示正则，`{ includes: [...] }` 表示包含。有五个标记——`$manifest`、`$build`、`$buildBase`、`$dshTarget`、`$target`——它们在更长的字符串里也会展开，这正是 `^$buildBase` 有用的原因。更丰富的 DSL 被否决了：一个能表达任意逻辑的场景格式是没人读的格式。把 `includes` 放在 `expect` 顶层的旧形式已退役，并会明确失败。
+- `judged`（顶层）声明只有读者能决定的检查。它一直开着，直到一份判定文件回答它，这就是未判定的运行以 3 而非 0 退出的原因。
 
-Verbs live in four registries merged into one table: [`verbs.mjs`](../scripts/acceptance/verbs.mjs)
-(environment, agent, workspace, session, prompt, attachment), `ui-verbs.mjs` (clicks, reads, drag and
-drop, screenshots), `forward-verbs.mjs` (the published-port checks) and `fault-verbs.mjs` (restarting or
-killing the remote host on purpose). `verbs.test.mjs` fails when two registries claim one verb name.
+verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../scripts/acceptance/verbs.mjs)（环境、agent、工作区、会话、提示、附件）、`ui-verbs.mjs`（点击、读取、拖放、截图）、`forward-verbs.mjs`（已发布端口的检查）与 `fault-verbs.mjs`（故意重启或杀掉远端）。两个注册表抢同一个 verb 名时 `verbs.test.mjs` 会失败。
 
-A run writes its artifacts into `test-results/acceptance/<run>/`: `env.json` (the certified facts),
-`agent-state.json`, one `stepN-<verb>.json` per step, `verdict.json` and `checks.json`, plus
-`resume.json` when a gate stopped it and `scratch.json` for whatever the driver staged. `--out` picks a
-different directory; `--json` prints the verdict document to stdout.
+一次运行把产物写进 `test-results/acceptance/<run>/`：`env.json`（认证过的事实）、`agent-state.json`、每一步一个 `stepN-<verb>.json`、`verdict.json` 与 `checks.json`，另外 gate 停下它时还有 `resume.json`，以及驱动暂存任何东西用的 `scratch.json`。`--out` 换目录；`--json` 把判定文档打到 stdout。
 
-## Judged checks, and why they are bounded
+## 判定检查，以及它们为什么有界
 
-A model may answer a judged check, and the answer set is closed: `met`,
-`not met`, or `cannot tell`. Three rules keep that from becoming a green suite on a
-broken product:
+模型可以回答一个判定检查，而答案集合是封闭的：`met`、`not met`、`cannot tell`。三条规则让它不至于变成一个坏产品上的绿套件：
 
-- **`met` without evidence is refused.** An answer that cites nothing is
-  downgraded to `inconclusive` and the check id is reported as rejected.
-- **The evidence has to exist.** A citation is a path inside the run directory,
-  optionally with an event pointer (`step7-session-await.json#seq=41`). A file the
-  run never produced, a sequence number the log never reached, an absolute path or
-  a URL is refused with the reason. The check is then `inconclusive`, never a pass
-  — an answer that sounds right and cites a screenshot that does not exist is the
-  exact shape of a confident invention.
-- **A failure outranks an open question.** A provable defect is not softened by the
-  existence of something nobody has judged yet.
+- **没有证据的 `met` 被拒。** 一个什么都不引用的答案被降级成 `inconclusive`，该检查 id 被报成已拒。
+- **引用的东西必须存在。** 一条引用是运行目录内的一条路径，可以带一个事件指针（`step7-session-await.json#seq=41`）。一次运行从未产出的文件、日志从未到达的序号、绝对路径或 URL，都会带着原因被拒。于是该检查是 `inconclusive`，永远不是通过——一个听起来对、引用的却是不存在的截图的答案，正是自信编造的形状。
+- **失败优先于悬而未决。** 一个可证明的缺陷不会因为还有东西没人判定就被软化。
 
-The first two are pinned by
-[`checks.test.mjs`](../scripts/acceptance/checks.test.mjs) and
-[`evidence.test.mjs`](../scripts/acceptance/evidence.test.mjs).
+前两条由 [`checks.test.mjs`](../scripts/acceptance/checks.test.mjs) 与 [`evidence.test.mjs`](../scripts/acceptance/evidence.test.mjs) 钉住。
 
-### Gates
+### Gate
 
-A step marked `"gate": true` stops the run after it with exit 4 and writes
-`resume.json` beside the other artifacts. That is what lets a reader look at a
-screenshot while it is still fresh instead of at the end of a long run.
+标了 `"gate": true` 的步在它之后以退出码 4 停下运行，并在其它产物旁边写下 `resume.json`。这让读者能在截图还新鲜的时候看它，而不是等到一长趟运行的末尾。
 
 ```sh
-node scripts/acceptance/run.mjs --target <host> --scenario settings-page   # exit 4
-# read settings-page.png, write judgement.json
+node scripts/acceptance/run.mjs --target <host> --scenario settings-page   # 退出 4
+# 读 settings-page.png，写 judgement.json
 node scripts/acceptance/run.mjs --resume test-results/acceptance/<run> --judge judgement.json
 ```
 
-`--resume` **re-folds; it never re-runs.** The browser and the throwaway
-`DSH_HOME` are gone by the time the file exists, and a run that reported a step it
-did not execute would be worse than one that refused. A resumed run reads the
-scenario the original run used, so its rubric cannot come from a different file.
+`--resume` **只重算，从不重跑。** 文件存在的时候，浏览器与一次性 `DSH_HOME` 都已经没了，而一次报告了自己没执行过的步的运行，比一次拒绝的运行更糟。恢复的运行读的是原运行用过的场景，所以它的评分表不可能来自另一个文件。
 
-A gate is not required to finish a verdict by hand. A run that reaches its end with
-an open judged check writes `checks.json` and exits 3; `--resume <run-dir>` with a
-judgement file folds it from there, using `resume.json` when a gate wrote one and
-`checks.json` when the run simply finished.
+要手工判完一个判定，不必用 gate。一次运行走到末尾仍有一个悬着的判定检查时写下 `checks.json` 并以 3 退出；带判定文件的 `--resume <run-dir>` 从那里重算，gate 写过就用 `resume.json`，运行只是结束过就用 `checks.json`。
 
-## The scenario lock
+## 场景锁
 
-Scenarios state what "pass" means, which makes them the cheapest thing to edit
-when a run goes red — and an agent asked to make a suite pass will find that
-edit. `scripts/acceptance/scenarios.lock.json` records a hash per scenario file:
+场景声明「通过」是什么意思，这使它成为一次运行变红时最便宜的可改对象——而一个被要求「让套件通过」的 agent 会找到那处改动。`scripts/acceptance/scenarios.lock.json` 为每个场景文件记一个哈希：
 
 ```sh
-node scripts/acceptance/scenarios.lock.mjs            # report drift, exit 1
-node scripts/acceptance/scenarios.lock.mjs --update    # rewrite after a review
+node scripts/acceptance/scenarios.lock.mjs            # 报告漂移，退出 1
+node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 ```
 
-`scenarios.test.mjs` fails when the lock and the files disagree, so an expectation
-change cannot land silently. It runs in `pnpm test`, which means CI checks it
-without a host.
+锁与文件不一致时 `scenarios.test.mjs` 失败，所以期望的改动不可能悄悄落地。它跑在 `pnpm test` 里，也就是说 CI 不接主机也检查它。
 
-A judgement file is a flat map of check id to answer. Citations are paths inside the run directory, and
-`ui.screenshot` writes those flat (`--name` decides the file), so a citation looks like this:
+一份判定文件是从 check id 到答案的扁平映射。引用是运行目录内的路径，而 `ui.screenshot` 是扁平写出的（`--name` 决定文件名），所以引用长这样：
 
 ```json
 { "settings.host-row": { "answer": "met", "evidence": ["settings-page.png"] } }
 ```
 
-## Secrets never reach an artifact
+## 密钥永远不进产物
 
-This rule was written after it was broken. While the harness was being
-commissioned, a `head` of the remote systemd unit printed
-`Environment="DEEPSEEK_API_KEY=sk-…"` and a `tail` of `web.log` printed the Web
-UI's `?token=…` startup URL — both ordinary ways to ask "is the agent running".
+这条规则是在它被违反之后写的。harness 试行期间，对远端 systemd unit 的一次 `head` 打印出了 `Environment="DEEPSEEK_API_KEY=sk-…"`，对 `web.log` 的一次 `tail` 打印出了 Web UI 的 `?token=…` 启动 URL——两者都是「agent 在跑吗」的常见问法。
 
-Two mechanisms answer it, in this order:
+两个机制按这个顺序回答它：
 
-1. **Whitelists.** Evidence is collected as named fields. `readAgentState` in
-   `env.mjs` names the fields it returns, so the bearer token in `agent.json` is
-   never read at all; the agent's own routes are called on the host, by a Python
-   process, so no token is needed on this machine.
-2. **Redaction** ([`redact.mjs`](../scripts/acceptance/redact.mjs)) on everything
-   printed or persisted, including by key name — `{ "token": "…" }` looks like an
-   ordinary word once destructured, so the key alone is the evidence.
+1. **白名单。** 证据按命名字段收集。`env.mjs` 里的 `readAgentState` 命名它返回的字段，所以 `agent.json` 里的 bearer token 压根不被读；agent 自己的路由由主机上的一个 Python 进程调用，所以这台机器上不需要 token。
+2. **脱敏**（[`redact.mjs`](../scripts/acceptance/redact.mjs)）作用于一切被打印或持久化的东西，包括按 key 名——`{ "token": "…" }` 一旦被解构看起来就是个普通词，所以 key 本身即是证据。
 
-## Migrated coverage
+## 迁移过来的覆盖
 
-The fake-host Playwright suite was deleted rather than kept: it could only prove
-that the plugin was satisfied by a stand-in, and `scripts/e2e-review/` had already
-found two defects that every fake had passed. This table tracks the behaviours it
-owned, with what covers each **today** — not what is planned to.
+那个假主机 Playwright 套件是被删掉的，不是留着的：它只能证明插件被一个替身满足了，而 `scripts/e2e-review/` 早就找到过两个所有假件都放过的缺陷。这张表追踪它拥有的行为，以及**今天**由谁覆盖——不是计划中的。
 
-| Behaviour the old suite owned | Today | Where |
+| 旧套件拥有的行为 | 今天 | 在哪 |
 |---|---|---|
-| a mirrored workspace row renders with the plugin's panel | covered | `settings-page` |
-| removing a mirrored workspace keeps the remote workspace | covered | `workspace-remove` |
-| the workspace row explains, syncs, restores, renames and removes a registration | covered | `settings-workspaces` |
-| a prompt accepted by the plugin reaches the remote log | covered | `session-prompt` |
-| the remote DSH can restart and the host recovers | covered | `host-restart-recovery` |
-| a blank Session is lazy: no remote Session before the first prompt | covered | `session-lazy` |
-| a mirrored Session's model menu is the remote host's catalog | covered | `model-catalog`, `model-menu` |
-| a remote terminal opens on the remote host | covered | `terminal-remote` |
-| archiving a mirrored Session archives the remote one | covered | `session-archive` |
-| a file attached in the composer reaches the remote Session | covered | `attachment-roundtrip` |
-| a published dev-server port serves here, WebSocket included | covered | `forward-publish` |
-| the tarball installs into a profile and registers as a bundle | covered | every `host`/`ui` run installs the packed plugin into a throwaway profile and fails if that install does; `package.clean-archive` checks the artifact for the nested-module and fork classes |
-| the global New Session action resolves the current remote workspace | **not covered** | no scenario drives that action; `session-lazy` covers the workspace-row path |
-| clicking a workspace's New Session twice keeps remote creation lazy | **not covered** | a `ui` scenario that clicks twice and counts remote Sessions |
-| a remote workspace is created through the real dialog | **not covered** | scenarios create through the `workspace.create` route; the dialog is exercised only by `screenshots.mjs` |
-| the chosen model is actually forwarded with the first prompt | **not covered** | needs a real turn (`requires.model`) |
-| an approval reaches the local UI and the decision returns | **not covered** | needs the `ui` driver plus a remote tool that asks |
-| two workspaces keep isolated unsent drafts | **not covered** | the `ui` driver exists; nobody has written it |
-| a disconnected host refuses `+` without creating a local blank | **not covered** | the `ui` driver plus a fault |
-| a native blank created after a restart is promoted on its first prompt | **not covered** | the `ui` driver plus `restart()` |
+| 镜像工作区行带着插件的面板渲染出来 | 已覆盖 | `settings-page` |
+| 移除镜像工作区保留远端工作区 | 已覆盖 | `workspace-remove` |
+| 工作区行能解释、同步、恢复、重命名并移除注册 | 已覆盖 | `settings-workspaces` |
+| 插件接受的提示到达远端日志 | 已覆盖 | `session-prompt` |
+| 远端 DSH 能重启且主机恢复 | 已覆盖 | `host-restart-recovery` |
+| 空白会话是惰性的：第一条提示之前没有远端会话 | 已覆盖 | `session-lazy` |
+| 镜像会话的模型菜单是远端主机的目录 | 已覆盖 | `model-catalog`、`model-menu` |
+| 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
+| 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
+| 输入框里附上的文件到达远端会话 | 已覆盖 | `attachment-roundtrip` |
+| 已发布的 dev server 端口在这里服务，含 WebSocket | 已覆盖 | `forward-publish` |
+| tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
+| 全局「新建会话」动作解析到当前远端工作区 | **未覆盖** | 没有场景驱动那个动作；`session-lazy` 覆盖的是工作区行那条路 |
+| 连点两次工作区的「新建会话」仍保持远端创建惰性 | **未覆盖** | 需要一个 `ui` 场景点两次并数远端会话 |
+| 通过真实对话框创建远端工作区 | **未覆盖** | 场景都走 `workspace.create` 路由；对话框只被 `screenshots.mjs` 走 |
+| 选中的模型确实随第一条提示被转发 | **未覆盖** | 需要一次真实的轮（`requires.model`） |
+| 审批到达本地 UI 且决定回到远端 | **未覆盖** | 需要 `ui` 驱动加一个会提问的远端工具 |
+| 两个工作区的未发送草稿互相隔离 | **未覆盖** | `ui` 驱动有了；没人写它 |
+| 断开的主机拒绝 `+` 且不创建本地空白 | **未覆盖** | 需要 `ui` 驱动加一个故障 |
+| 重启后创建的原生空白在第一次提示时被提拔 | **未覆盖** | 需要 `ui` 驱动加 `restart()` |
 
-Two of those rows are cheap to close and nobody has: the double-click laziness and the disconnected-host
-refusal. The rest need a model turn or a native dialog, which is why they are listed rather than
-attempted.
+其中两行便宜到该被补上却没人补：连点两次的惰性与断开主机的拒绝。其余需要一次模型轮或一个原生对话框，所以它们被列着而不是被尝试。
 
-Two assertions cost a commissioning round and are worth keeping:
+两条断言花了整整一轮试行、值得留着：
 
-- **Archive acts on the open Session.** `Ctrl+Alt+A` is the shortcut the Session's own menu advertises,
-  so `session-archive` opens the Session, sends the shortcut, and asks the **remote** whether it still
-  lists the id. An earlier probe clicked a row's action button and counted rows; the sidebar re-rendered
-  between the two reads, so it produced a confident wrong answer — the fix was the assertion, not the
-  product.
-- **An attachment arrives by drag-and-drop.** Neither the `input[type="file"]` in the DOM (another
-  surface) nor the `+` (the `/`-command menu) produces an attachment; `ui.drop` builds a real
-  `DataTransfer` and dispatches the events a mouse does. And the probe asserts about the Session *it*
-  caused, by diffing the session list around the send, because "the newest Session in the workspace" is
-  somebody else's on any host that has been used.
+- **归档作用于打开着的会话。** `Ctrl+Alt+A` 是会话自己的菜单宣传的快捷键，所以 `session-archive` 打开会话、发那个快捷键、然后问**远端**它是否还列着这个 id。更早的探针点了一行的动作按钮并数行数；侧边栏在两次读之间重渲染了，于是它产出了一个自信的错误答案——修的是断言，不是产品。
+- **附件是拖放进来的。** DOM 里的 `input[type="file"]`（另一个面）与 `+`（`/` 命令菜单）都不产生附件；`ui.drop` 造一个真的 `DataTransfer` 并派发鼠标会派发的那些事件。而这个探针断言的会话是**它自己**造成的，办法是在发送前后 diff 会话列表，因为「工作区里最新的会话」在任何被用过的宿主上都是别人的。
 
-## The whole suite
+## 整个套件
 
 ```sh
 node scripts/acceptance/suite.mjs --target <host>
@@ -425,105 +263,125 @@ node scripts/acceptance/suite.mjs --target <host> --only env-certify,session-laz
 node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out test-results/suite
 ```
 
-Running fourteen scenarios by hand is how this was built and the wrong shape for what it
-is for: an agent asked "is this build acceptable?" needs one command, one exit code
-and one table.
+**手工跑十六个场景**是这个套件当初被造出来的方式，也是它现在的形态所不合适的形状：一个被问「这个构建可不可接受？」的 agent，需要的是一条命令、一个退出码、一张表。十六是磁盘上的场景数（`ls scripts/acceptance/scenarios/*.json | wc -l`），`scenarios.lock.json` 也锁十六项——加了场景却只改一处，`scenarios.test.mjs` 或那张表会当场不一致。
 
-Each scenario still runs in **its own process with its own throwaway host home**, so
-no scenario can depend on another's order — which is how a suite starts passing for
-the wrong reason. The suite writes `suite.json` beside the per-scenario artifacts and
-prints a matrix; its exit code is the worst verdict in it (`fail` > `environment-invalid`
-> `inconclusive` > `pass`). `awaiting-judgement` (4) is folded into 3: the matrix already
-says which rows are open, so the suite process never returns 4. A suite whose every row
-was `skipped` — the whole list excluded, or nothing allowed to spend a model call —
-returns 3 as well: nothing was certified, so there is no verdict to report as a pass.
+每个场景仍然跑在**自己的进程、自己的一次性 host home** 里，所以没有场景能依赖另一个的顺序——那正是一个套件开始因为错误的原因通过的方式。套件把 `suite.json` 写在逐场景产物旁并打印一张矩阵；它的退出码是其中最差的判定（`fail` > `environment-invalid` > `inconclusive` > `pass`）。`awaiting-judgement`（4）被折进 3：矩阵已经写明哪些行是开着的，所以套件进程永远不返回 4。一个每一行都是 `skipped` 的套件——整个列表被排除，或不允许花任何一次模型调用——同样返回 3：什么都没被认证，就没有判定可以报成通过。
 
-Flags beyond `--target`:
+`--target` 之外的开关：
 
-- `--allow-model` lets a `requires.model` scenario run. Without it those are reported
-  `skipped (needs --allow-model)` rather than silently omitted, so a shrinking suite
-  is visible.
-- `--judge-dir <dir>` closes the loop for judged checks: a scenario that ends
-  `inconclusive` is folded with `<dir>/<scenario>.json` through the same `--resume`
-  path a person would use by hand. Without it a suite run can never be green, because
-  a judged check has no automated answer by design.
-- `--only a,b` / `--skip c` narrow or exclude by scenario id; `--out <dir>` moves the
-  artifacts, and `--json` prints the matrix as JSON. Each row's verdict is read back
-  from its `verdict.json`, not derived from the child's exit code, because a gate plus
-  a later `--resume` fold can change the verdict after the process has exited.
+- `--allow-model` 让 `requires.model` 场景跑。没有它那些被报成 `skipped (needs --allow-model)` 而不是静默省略，好让一个缩水的套件是可见的。
+- `--judge-dir <dir>` 给判定检查闭环：一个以 `inconclusive` 结束的场景，用 `<dir>/<scenario>.json` 经人手工也走同一条 `--resume` 路径重算。没有它，一次套件运行永远不可能绿，因为判定检查按设计没有自动答案。
+- `--only a,b` / `--skip c` 按场景 id 收窄或排除；`--out <dir>` 挪产物，`--json` 把矩阵打成 JSON。每一行的判定是从它自己的 `verdict.json` 读回来的，不是从子进程退出码推出来的，因为一个 gate 加上之后的 `--resume` 重算可以在进程退出之后改变判定。
 
-## The desktop carrier
+## 桌面载体
 
-One behaviour exists only in the Desktop application: a picked non-image file becomes
-an `@<path>` reference instead of an upload, because the preload exposes
-`__DSH_HOST_PATHS__.pathFor(file)` and the composer prefers a path whenever that bridge
-answers. `dsh web` has no such bridge, so every picked file uploads there — which is
-why this cannot be checked in a browser and why the web-side
-`attachment-roundtrip` does not cover it.
+有一个行为只存在于桌面应用里：被选中的非图片文件变成一个 `@<path>` 引用而不是一次上传，因为 preload 暴露了 `__DSH_HOST_PATHS__.pathFor(file)`，而输入框在那个桥答得出话时优先用路径。`dsh web` 没有这样的桥，所以那里每个被选中的文件都走上传——这就是它没法在浏览器里检查、也就是 web 侧的 `attachment-roundtrip` 不覆盖它的原因。
 
-Two consequences make it a two-command check rather than a scenario:
+两个后果使它成为一条两命令的检查而不是一个场景：
 
-- the bridge answers only for a file the **OS** handed to the app. A synthetic `File`
-  — what `setInputFiles` produces — has no path, so it takes the upload branch. The
-  pick has to go through the native dialog;
-- a native dialog cannot be driven from a Node script, and this harness has no
-  desktop-automation dependency. A person (or the agent's own desktop tools) performs
-  the pick; the harness asserts on either side of it.
+- 那个桥只对一个由**操作系统**交给应用的文件作答。一个合成的 `File`——`setInputFiles` 造出来的就是——没有路径，于是走上传分支。选择必须经原生对话框；
+- 原生对话框没法从 Node 脚本驱动，而这个 harness 没有桌面自动化依赖。由一个人（或 agent 自己的桌面工具）完成选择，harness 在它两侧断言。
 
 ```sh
 node scripts/acceptance/desktop-check.mjs --record --target <alias> --out <dir>
-# pick a fixture in the composer and send it
+# 在输入框里挑一个 fixture 并发送
 node scripts/acceptance/desktop-check.mjs --verify --target <alias> \
   --baseline <dir>/baseline.json --expect scripts/acceptance/fixtures/attachment.txt
 ```
 
-Both halves are asserted, because either alone is satisfiable for the wrong reason:
-the composer must hold an `@` reference **and** not a chip (the preload bridge
-answered), and the remote log must carry file parts for a session that did not exist
-at `--record` time (the plugin resolved the reference and forwarded the bytes).
+两半都要断言，因为单独任何一半都可以因为错误的原因而满足：输入框必须持有一个 `@` 引用**并且**没有 chip（preload 的桥答了话），而远端日志必须带着一个在 `--record` 时刻还不存在的会话的文件分片（插件解析了引用并转发了字节）。
 
-The reference is not a literal `@` in the editor's text — it renders as a decorator
-chip, so `innerText` never contains it. The composer marks its own chips
-(`data-composer-chip="reference"`), and that marker is what the check reads:
-guessing from text would have called a correct reference an upload.
+那条引用在编辑器文本里不是一个字面的 `@`——它渲染成一个装饰 chip，所以 `innerText` 里永远不含它。输入框给自己的 chip 打标记（`data-composer-chip="reference"`），而那个标记才是检查读的东西：从文本猜，会把一个正确的引用判成上传。
 
-### What that pair establishes
+### 这一对确立了什么
 
-A run against the operator's own app, with the fixture picked through the native dialog, produced the
-only combination that has one explanation: the composer held a **reference** (`data-composer-chip="reference"`,
-no upload chip), and the remote log of a Session that did not exist at `--record` time carried
-`name: attachment.txt` with three file parts. The desktop composer cited a path, the plugin resolved it
-against the local filesystem, and the remote admitted the file as its own staged attachment. `dsh web`
-cannot produce the first half at all, which is why this cannot be a scenario.
+对着操作者自己的应用、经原生对话框挑 fixture 的一次运行，产出了唯一只有一种解释的组合：输入框持有一个**引用**（`data-composer-chip="reference"`，没有上传 chip），而一个在 `--record` 时刻还不存在的会话的远端日志带着 `name: attachment.txt` 与三个文件分片。桌面输入框引用了一条路径，插件在本地文件系统上解析了它，远端把它作为自己暂存的附件接纳了。`dsh web` 根本产生不了前一半，这就是它不能做成场景的原因。
 
-The pick itself is the reason it is not automated: `webUtils.getPathForFile` answers only for a file the
-OS handed to the app, so a synthetic `File` takes the upload branch. Two further routes were tried and
-are closed — the agent's desktop-input tool refuses to target a DSH host window (`HOST_INPUT_DENIED`), and
-Windows refuses `SetForegroundWindow` on the dialog from a helper process.
+选择本身正是它没被自动化的理由：`webUtils.getPathForFile` 只对由操作系统交给应用的文件作答，所以一个合成的 `File` 走上传分支。另外两条路试过并且是封死的——agent 的桌面输入工具拒绝把 DSH host 窗口当目标（`HOST_INPUT_DENIED`），而 Windows 拒绝一个辅助进程对那个对话框调 `SetForegroundWindow`。
 
-Both commands attach over the DevTools protocol, so the app has to be started with
-`--remote-debugging-port=9222`; `connectDesktop` in [`desktop.mjs`](../scripts/acceptance/desktop.mjs)
-waits for that endpoint (`DEFAULT_ENDPOINT`) instead of failing at once, because "restart it with the flag
-and tell me" is a race otherwise. `desktop-check.mjs` exits 0/1/2 for pass/fail/cannot-tell, and
-`--composer` reads the composer alone when you do not want to run the whole pair.
+两条命令都通过 DevTools 协议连接，所以应用必须带 `--remote-debugging-port=9222` 启动；[`desktop.mjs`](../scripts/acceptance/desktop.mjs) 里的 `connectDesktop` 会等那个端点（`DEFAULT_ENDPOINT`）而不是立刻失败，因为「重启它并带上那个参数，然后告诉我」本身就是一场竞态。`desktop-check.mjs` 以 0/1/2 对应 通过/失败/无法判断，`--composer` 在你不跑整对的时候只读输入框。
 
-## What this layer does not do
+## 这一层不做什么
 
-- **It cannot run in CI.** It needs a reachable host, and a model key once a scenario declares
-  `requires.model`; both are local by design, like the suite it replaced.
-- **The desktop carrier is a two-command check, not a scenario.** A native file dialog cannot be driven
-  from this harness (see above), so a person performs the pick.
-- **Only one fault exists.** `host-restart-recovery` restarts the remote `dsh web`; a dropped tunnel and
-  an occupied port are not injected yet.
-- **Eight behaviours have no scenario**, listed in the migration table above. Two of them — the
-  double-click laziness and the disconnected-host refusal — need no model, only someone to write them.
-- **A control with no accessible name is unreachable.** Every `ui` verb resolves by role plus accessible
-  name (with a CSS selector as the escape hatch), so an unlabeled button fails as "not found" rather than
-  as a wrong click.
-- **`session-id-copy` proves the item, not its absence.** The half that says a row which is *not* a mirror
-  offers no such item stays at the seam: a blank row is given no context-menu target at all, and no verb
-  creates a local workspace whose `+` would produce an ordinary local Session to right-click. Its
-  `null` (local) and empty-id (draft) answers are `test/client/session-id-copy.test.ts`'s business.
-- **A Session with no turn has no row.** The sidebar lists a Session only once its log has something in
-  it, so any `ui` scenario that right-clicks a Session must first send a prompt and declare
-  `requires.model` — `session-id-copy` and `session-archive` both pay that call.
+- **它不能在 CI 里跑。** 它需要一台可达主机，而一旦场景声明 `requires.model` 还需要一个模型 key；两者本地托管是刻意的，和它替代掉的那个套件一样。
+- **桌面载体是两命令检查，不是场景。** 原生文件对话框没法从这个 harness 驱动（见上），所以选择由人完成。
+- **只有一种故障存在。** `host-restart-recovery` 重启远端 `dsh web`；隧道被丢与端口被占还没有被注入。
+- **八个行为没有场景**，列在上面那张迁移表里。其中两个——连点两次的惰性与断开主机的拒绝——不需要模型，只缺一个人去写。
+- **一个没有无障碍名的控件是不可达的。** 每个 `ui` verb 都按 role 加无障碍名解析（CSS 选择器是逃生口），所以一个没打标签的按钮会以「找不到」失败，而不是一次点错。
+- **`session-id-copy` 证明的是那个菜单项，不是它的缺席。** 「不是镜像的那一行不提供这个项」那一半停在接缝上：空白行压根没有右键目标，也没有任何 verb 能造出一个本地工作区、让它的 `+` 产出一个可供右键的普通本地会话。它的 `null`（本地）与空 id（草稿）两个答案归 `test/client/session-id-copy.test.ts` 管。
+- **没有轮次的会话没有行。** 侧边栏只在一个会话的日志里有内容之后才列它，所以任何要右键一个会话的 `ui` 场景都必须先发一条提示并声明 `requires.model`——`session-id-copy` 与 `session-archive` 都付了那次调用。
+
+## 端到端脚本
+
+`packages/local-plugin/test-e2e/` 装那些比 fixture 要求更多东西的运行。每一个都是独立脚本，不属于 `pnpm test`，而每一个都经 `tsconfig.test-e2e.json` 被 `pnpm typecheck` 覆盖：
+
+| 脚本 | 只有它能证明的东西 |
+|---|---|
+| `session-routing.e2e.ts` | 哪些会话可以转发端口，对着真实镜像服务 |
+| `remote-forward.e2e.ts` | 每个已发布端口一个 `ssh -L`，对着真实主机 |
+| `working-directory.e2e.ts` | 一个远端 `/cd` 到达拥有它的主机与投影，且不产生本地提交 |
+| `compaction-card.e2e.ts` | 客户端自己对命令行、摘要与检查点的 join |
+| `command-attachments.e2e.ts` | 字节经真实 loopback 跳、走已发布的命令运行时 |
+| `session-fork.e2e.ts` | 由主机自己的 DSH 在要求的边界切出的 fork，以及 DSH 的拒绝码活着过线 |
+| `subagent-start.e2e.ts` | 一个会话转发的子 agent 在主机上真的存在、落在正确的目录，且 `dispose()` 关掉一个**已完成**的子 agent 是合法的释放 |
+| `cold-command.e2e.ts` | 一个写操作到达「agent 被重启卸载」的会话：在一个真正冷的会话上 `POST /commands/execute` 与 `POST /sessions/:id/sandbox` |
+| `local-terminal-invocation.e2e.mjs` | 本地会话拿到的那个终端，也就是镜像从不碰的那条分支 |
+
+`testing.md` 里的第 3 与第 5 层就是前两行，其余几层（`loopback-url`、`link-forwarding`、`forward-args`、`forward-transport`）留在那里，因为它们是单元层的检查。
+
+### 冷会话，以及为什么一个写必须能到达它
+
+`packages/local-plugin/test-e2e/cold-command.e2e.ts` 覆盖 fixture 造不出的状态：会话日志在主机上，而它的 Agent 不在内存里。它部署一个一次性 `/tmp` DSH home，创建一个会话，**重启那个实例**（绝不是安装器拥有的生产 unit——脚本写的是 bootstrap 自己的 `nohup` 启动行，而不是调 `RemoteHostsService.restart`），然后驱动镜像权限芯片用的那两条路由：带 `/permission workspace-write` 的 `POST /commands/execute`，以及 `POST /sessions/:id/sandbox`。两条都必须答成功并在远端日志里留下那个开关事件；两条以前都答 `session/not-live`，而芯片的客户端把它吞掉——于是镜像看起来像一个静默什么都不做的开关，而远端保持旧预设。用 `node --import tsx packages/local-plugin/test-e2e/cold-command.e2e.ts <ssh-target>` 跑它。
+
+### 跨边界的会话 fork，端到端
+
+`packages/local-plugin/test-e2e/session-fork.e2e.ts` 是 fork 覆盖里管管道的那一半；`session-fork` [验收场景](#已有的场景) 是 UI 那一半。它把本构建的 agent 部署进主机上的一个一次性 `/tmp` DSH home，然后驱动镜像会做的那次确切调用——`RemoteHostsService.forkSession` → `RemoteAgentClient` → `POST /sessions/:id/fork` → 主机自己的 `sessionController.fork`——断言四件 fixture 做不到的事：
+
+- agent 宣传 `session.fork`（这是条件于主机的控制器有没有那个方法的），
+- 默认边界切出的子会话日志既带着继承来的轮 **也**带着 DSH 的 `session/end-seed` 标记，
+- 显式的 `atSeq` 被尊重：`buildForkSeed` 在 `boundary + 1` 追加 `session/end-seed`，把切点钉在要求的 seq 上而不是「某个 fork」上，
+- 一个不命名任何事件的边界被拒成 `session/fork-unavailable`，既经 `RemoteHostsService`（那里被包起来的 `details.remoteCode` 才是镜像读的）也经原始线路。
+
+一次 fork 需要一轮**已完成的**轮次，而没有任何 fixture 造得出它，所以这次运行会向主机发一次提示，并以那笔开销为门。它需要调用进程里有 `DEEPSEEK_API_KEY`（key 被写进一次性的远端 home 环境，那个 home 运行结束就删）：
+
+```sh
+SESSION_FORK_E2E_MODEL=1 pnpm test:e2e:fork -- <ssh-target>
+```
+
+### 子 agent 启动，端到端
+
+`packages/local-plugin/test-e2e/subagent-start.e2e.ts` 是「转发子 agent」这条路上唯一对着真实主机跑的一端。单元测试在每条边界的某一侧打桩，而这个特性的失败模式恰好住在那里：一个哪里都不存在的子 agent，或者一个在这里但目录错的子 agent。这次运行把真实零件装配起来——`RemoteHostsService.startRemoteSubagent` → `RemoteAgentClient.startSubagent` → `POST /sessions/:id/subagents` → `RemoteAgentService.startSubagent` → `ctx.subagents.startActivation` → 子 agent 被 `GET /sessions` 列出——然后再走一遍那次 start 创建的句柄：`observeSubagent` 与 `disposeSubagent`。
+
+只有真实主机答得出的三个问题都在下面问到：装上的 agent 是否宣传 `subagent.start` 与 `subagent.control`；那台主机的 profile 是否装配了调用方点名的后端（尤其是 `fork`）；以及关掉一个**已完成**的子 agent 是否就是 `dispose()` 承诺的那种合法释放——而一次会话取消恰恰不是。
+
+纯管道不需要模型调用：一个 `spawn` 子 agent 在它第一步跑之前就被创建了，而「没有已完成轮的 `fork`」能把「后端缺失」（`subagent/unknown-provider`）与「后端拒绝」（别的任何东西）分开。需要完成过父轮的用例——一个真的 `fork` 子 agent、关掉一个**正在跑**的——以 `SUBAGENT_START_E2E_MODEL=1` 加 `DEEPSEEK_API_KEY` 为条件，也就是「目标上花掉几次模型调用可以接受」的声明。
+
+它刻意是隔离的：主机在同一个进程内添加与移除，远端那一侧——一次性的全局 npm 前缀、一次性 DSH home、一个 `nohup` 起的 `dsh web`——住在 `/tmp/waypoint-e2e` 下并在结束时删除。
+
+```sh
+node --import tsx packages/local-plugin/test-e2e/subagent-start.e2e.ts <ssh-target>
+SUBAGENT_START_E2E_MODEL=1 DEEPSEEK_API_KEY=… node --import tsx packages/local-plugin/test-e2e/subagent-start.e2e.ts <ssh-target>
+```
+
+### 跨边界的命令附件，端到端
+
+`packages/local-plugin/test-e2e/command-attachments.e2e.ts` 是「带附件的命令」的验收运行。这个仓库里每个单元测试都在边界的某一侧打桩，而有趣的失败恰好藏在那里，所以这个脚本把两边都装配成真的，并让字节过一跳真实的 loopback HTTP：已发布的 `CommandRuntime`、已发布的 `FileUploads` 暂存表与 `LocalAttachmentStore`、真实的 `installRemoteCatalog` adapter、真实的 `RemoteAgentClient`，以及真实的 `POST /commands/execute` handler。
+
+那三个包是运行时 peer 而不是 dev 依赖，所以套件没法从这个 workspace import 它们。它取一份已落盘的 DSH `node_modules` 的路径：
+
+```sh
+pnpm test:e2e:attachments
+```
+
+这会先跑 `scripts/test/extract-dsh-modules.mjs`，再跑验收脚本。那个抽取器存在，是因为两条值得留在脚本里而不是留在习惯里的平台事实：
+
+- 在 Windows 上 DSH 包住在桌面应用的 `app.asar` 里，而 `existsSync` 与 Node 自己的解析器都把它当成不存在。抽取器带着 `ELECTRON_RUN_AS_NODE=1` 用应用二进制重跑自己（它透明地读 asar），并把闭包拷到 `test-results/e2e/node_modules`（已 gitignore）。
+- 闭包必须顺着 `dependencies`、`peerDependencies` **以及** `optionalDependencies` 走。`dsh-error` 是 `dsh-attachment` 的**peer**；只顺 `dependencies` 得到的树会解析到第一个服务构造时才断。仅限平台的包（`@img/sharp-*`、`node-addon-require-builtin-*`）在非其平台上合理地缺席，会被跳过。
+
+`DSH_MODULES_ROOT` 让抽取器指向一份普通 `node_modules`（当那个发布没有被打包时），`DSH_APP_ROOT` 重定位桌面安装。这个文件经 `packages/local-plugin/tsconfig.test-e2e.json` 被 `pnpm typecheck` 覆盖。
+
+它证明十条性质，其中三条没有别的办法到达：一个在本机暂存的文件以被接纳的 `FileBlock` 到达，其 `attachment.name` 与 `bytes` 都对；一张图片以规范化后的远端图片到达；远端引用的收据是远端铸的（发送方的从不跨过去）。它还钉住拒绝路径——一条声明不带附件的命令、一个解析不了的收据、一个超过 12 MiB 上限的 body——以及一次被拒的提交压根不记任何生命周期。
+
+那第一条里的显示名，正是这次运行找到、而单元测试漏掉的缺陷：浏览器的 file part 只带收据，所以名字必须从收据命名的那条引用上读。`remote-catalog.test.ts` 现在提交浏览器提交的同一形状，没有 `name`。
+
+相关页：[testing.md](testing.md)、[development.md](development.md)、[operations.md](operations.md)、[dead-code.md](dead-code.md)

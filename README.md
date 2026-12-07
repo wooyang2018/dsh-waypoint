@@ -428,30 +428,58 @@ for moving the host registry and cleaning up the old `dsh-remote-agent.service` 
 
 ## Documentation
 
-- [How a remote workspace works](docs/architecture.md) — the map of the mechanism, and the entry
-  point to the pages on connection, workspaces, the session mirror, files/terminals, ports and model
-  paths
+The pages under `docs/` are written in Chinese; [docs/README.md](docs/README.md) is their index, with a
+one-line summary per page and three entry points (install, change code, troubleshoot). This list names
+every page so the repository needs only one place to look.
+
+**Getting started and operating**
+
+- [Getting started](docs/getting-started.md) — install the plugin, add a host, create a workspace, send
+  the first prompt
+- [Operations guide](docs/operations.md) — the operator's steps: add a host, add a workspace, use a
+  mirrored Session, preview a dev server, update, clear a stale process, migrate from the upstream
+  bundle, and the troubleshooting table
+- [Configuration reference](docs/configuration.md) — every local plugin and remote agent key with its
+  default, what it does, and when to change it
+- [Security](docs/security.md) — the threat model, where credentials land, host keys, and the hardening
+  checklist
+
+**How it works**
+
+- [How a remote workspace works](docs/architecture.md) — the map of the mechanism: what each package
+  owns, which Host services this plugin replaces, and where to start when changing something
 - [Connecting to a remote host](docs/connection.md) — discovery, the bootstrap boundary, the tunnel,
   keep-up, and restart versus reinstall
-- [The mirrored Session](docs/session-mirror.md) — seeding, the façade Agent, prompts, the upward event
-  flow, approvals, questions, archive, compaction, rename, and the host-answered `/` menu
+- [Remote workspaces](docs/workspaces.md) — what an anchor is, the sync pass, the three states, and
+  removal versus restore
+- [The mirrored Session](docs/sessions.md) — how a local Session is born, the façade Agent, seeding,
+  archive, rename and fork
+- [Upward events and compaction](docs/session-events.md) — the two streams and one poll, sequence
+  mapping, gaps, and how a compaction card is rebuilt
+- [Session adapters](docs/session-adapters.md) — the remote namespace classification, downward
+  prompts, approvals, questions, and the host-answered `/` menu
 - [Files and terminals](docs/files-and-terminals.md) — how file listing, search, Git, the `@` menu and
   the PTY reach the remote machine
-- [Wire protocol](docs/protocol.md)
+- [Port forwarding](docs/port-forwarding.md) — how clicking a loopback link opens a remote dev server
+- [Model credentials](docs/model-credentials.md) — which machine holds the model key, and what the
+  remote is told
+- [Wire protocol](docs/protocol.md) — routes, envelopes, the error table, bounds, and the
+  machine-checked export inventory
 - [Host routing for mirrored paths](docs/mirror-host-resolution.md) — why a remote path does not name
   a host, how ambiguity is refused instead of guessed, and what `spawn git ENOENT` actually means
-- [Design records](docs/specs) — the two pages kept because nothing else records their reasoning: [the
-  remote catalogs for mirrored Sessions](docs/specs/2026-11-26-remote-catalog-bridge.md) (1.1.4) and
-  [`@` file references](docs/specs/2026-11-27-remote-file-references.md) (1.2.0). These pages are
-  written in Chinese; the code, comments and every other document stay English
-- [Operations guide](docs/operations.md)
-- [Development](docs/development.md)
-- [Testing](docs/testing.md)
+
+**Contributing and releasing**
+
+- [Development](docs/development.md) — workspace layout, build scripts, and the documentation gate
+- [Testing](docs/testing.md) — every verification layer, from the isolated sandbox to real-host runs
 - [Acceptance runs](docs/acceptance.md) — certifying a real host before a run, and why an
   environment failure must not be reported as a product failure
-- [Known quirks](docs/quirks.md) — the things that look like dead code but must not be deleted, and
-  the check that still covers each one
 - [Adapting to a new DSH release](docs/adapting-to-dsh-releases.md)
+- [Dead-looking code that must stay](docs/dead-code.md) — the things that look like dead code but must
+  not be deleted, and the check that still covers each one
+- [Design records](docs/specs/2026-11-26-remote-catalog-bridge.md) — the two pages kept because
+  nothing else records their reasoning: [the remote catalogs for mirrored Sessions](docs/specs/2026-11-26-remote-catalog-bridge.md)
+  (1.1.4) and [`@` file references](docs/specs/2026-11-27-remote-file-references.md) (1.2.0)
 - [Releasing](RELEASING.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
