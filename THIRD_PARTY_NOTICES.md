@@ -24,7 +24,7 @@ disabled the stock row the Host ended up with no terminal service at all. Termin
 patching the service the stock `@deepseek-ai/dsh-api-terminal-controller` provides, so nothing is
 redistributed and there is no third-party code to attribute here.
 
-Installing this fork does not migrate or read upstream state; `docs/operations.md` describes the
+Installing this fork does not migrate or read upstream state; `docs/usage/operations.md` describes the
 manual move for anyone switching over.
 
 ## DeepSeek Harness

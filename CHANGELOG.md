@@ -161,7 +161,7 @@
   previously differed by one character and never matched — replaces a whole sentence with
   a whole sentence (the old code left the subject in place and produced "Its sessions Its
   sessions will be archived…"), and documents the upgrade checklist in
-  `docs/adapting-to-dsh-releases.md`.
+  `docs/contributing/adapting-to-dsh-releases.md`.
 - **The Settings and delete-copy suites no longer build their input out of the
   implementation.** Both asserted on text assembled from the module's own exported
   constants, so changing one byte moved input, expectation and implementation together
@@ -186,6 +186,20 @@
   and was then compared against a *resolved* anchor. A child of an anchor therefore stopped matching the
   anchor itself as soon as the two spellings differed — macOS (`/var/…` is a symlink) and any Windows
   junction are the shapes that exist. The longest existing prefix is resolved now and the tail appended.
+
+### Changed
+
+- **The documentation is grouped by reader, and the pages describe only the current
+  implementation.** Twenty-one flat files under `docs/` became `docs/usage/`,
+  `docs/internals/`, `docs/contributing/` and `docs/design/`, because a reader who wants to
+  operate the plugin and a reader who wants to change the mirror were both scrolling the
+  same list. `docs/specs/` became `docs/design/`: the two records keep their reasoning —
+  the rejected alternatives and what each would have cost — and drop the version stamp,
+  the requirement numbering and the implementation slices, which described a plan that no
+  longer exists. Every page also drops its change history: a paragraph that explained what
+  the code used to do now explains why the current shape is the one to keep, since a reader
+  arriving today cannot act on the former and the CHANGELOG already records it.
+  `check-docs-links.mjs` follows the move, and the two READMEs name the new paths.
 
 ## 1.4.1
 
@@ -445,7 +459,7 @@
   uploads somewhere else entirely. Both flows now resolve the directory on the host through the same
   function, and `plan` — which named the scratch file it would never use — previews the durable
   location instead. Nothing in the repository accumulates temporary packages on a host any more, so
-  `docs/testing.md` no longer offers them as a way to spot an overwritten agent.
+  `docs/contributing/testing.md` no longer offers them as a way to spot an overwritten agent.
 
 - **A queued message the host does not accept stays queued.** The queue flush records the removal
   before it sends, deliberately: a removal the log cannot persist after a successful send is a row a
@@ -691,7 +705,7 @@
   the specifier's own `type` marker as part of the name, so the same dependency scored differently
   depending on how its consumer spelled the import: 16 names were published as consumed by no other
   package while `remote-agent` imports every one of them by name. The keyword is stripped before the
-  name is read, and `docs/protocol.md` is recounted from the source tree — 225 exports, 110 of them
+  name is read, and `docs/internals/protocol.md` is recounted from the source tree — 225 exports, 110 of them
   contract.
 
 - **The three checks that gate `pnpm typecheck` now see what they claimed to.** The workspace-lib
@@ -883,7 +897,7 @@
   restart paths each carried.
 
 - **The documentation set was rebuilt against the current code.** The 1700-line mechanism page became
-  a map (`docs/architecture.md`) plus one page per mechanism (`connection.md`, `workspaces.md`,
+  a map (`docs/internals/architecture.md`) plus one page per mechanism (`connection.md`, `workspaces.md`,
   `session-mirror.md`, `files-and-terminals.md`, `port-forwarding.md`, `model-credentials.md`); five
   `docs/specs` design records were retired after their unique reasoning moved into those pages, and the
   two that remain say so at the top. Every quoted UI label now matches the panel, the protocol page's
@@ -1140,7 +1154,7 @@
   card that list omits, marking it gone first so the abort does not report a `cancelled` nobody decided
   on. The frame is additive: an agent that predates it writes none and the mirror keeps its old
   behaviour. A *client* that predates it ends its stream on the unknown frame, which the agent reinstall
-  on connect bounds; [docs/protocol.md](docs/protocol.md#questions) says so plainly.
+  on connect bounds; [docs/internals/protocol.md](docs/internals/protocol.md#questions) says so plainly.
 
 - **A path only an `ungrouped` root encloses ran on this machine instead of on the host that owns it.**
   The layered rules named the Session's host for it, and the real-workspace lookup that ran next found
@@ -1358,7 +1372,7 @@
 
   The cost is real and is not hidden: until the `ui` scenarios land, the behaviours that suite covered —
   lazy session creation, draft isolation, disconnected-host refusal, restart promotion, approval
-  bridging, the remote terminal — have **no automated coverage**. `docs/acceptance.md` lists each one
+  bridging, the remote terminal — have **no automated coverage**. `docs/contributing/acceptance.md` lists each one
   against the scenario that will take it over.
 
 - `scripts/release/screenshots.mjs` now captures against a real host and needs `--target <ssh-alias>`:
@@ -1603,7 +1617,7 @@
 - **The READMEs carry the Awesome DSH Plugin badge.** The project has been listed in
   [awesome-dsh-plugin](https://awesome-dsh-plugin.com) under **Remote & Mobile** since 2026-11-19;
   the badge links back to the list.
-- **[Adapting to a new DSH release](docs/adapting-to-dsh-releases.md) is rewritten around the
+- **[Adapting to a new DSH release](docs/contributing/adapting-to-dsh-releases.md) is rewritten around the
   measurements that actually decide a migration.** It gains a step 0 that asks which npm channel the
   release is on, whether the plugin installs **into a real DSH runtime** (rather than into a bare
   directory, where npm invents an optional-peer resolution no profile would have), and which packages
@@ -1620,7 +1634,7 @@
   reverted in this release: npm resolves every optional DSH peer to the highest matching version, so
   admitting `0.2.3-alpha.*` pulled in `dsh-api-terminal-controller@0.2.3-alpha.2`, whose
   `@deepseek-ai/cordis@~4.2.0-alpha.1` conflicts with `cordis-plugin-include@1.2.0-alpha.1` — and the
-  install then failed on `0.2.2`, which installs cleanly today. `docs/adapting-to-dsh-releases.md`
+  install then failed on `0.2.2`, which installs cleanly today. `docs/contributing/adapting-to-dsh-releases.md`
   now records that measurement, and `packages/local-plugin/test/peer-range.test.ts` pins what each
   evaluator decides for every published DSH release so the range cannot drift silently.
 
@@ -1791,7 +1805,7 @@ below had to be fixed together for it to work at all.
   separate "does any mirror claim this" question confinement needs. A path that survives all three
   layers still raises with the directory named, rather than falling back to another host or to the
   local provider — the fallback that used to make "which host?" look like "not a mirrored workspace".
-  See [docs/mirror-host-resolution.md](docs/mirror-host-resolution.md).
+  See [docs/internals/mirror-host-resolution.md](docs/internals/mirror-host-resolution.md).
 
 ## 1.1.0
 
@@ -1919,7 +1933,7 @@ Renaming a DSH bundle renames the identity DSH persists, so **this is not an in-
   Workspace-only packages: `@dsh-remote/*` → `@dsh-waypoint/*`.
 - On-disk identity: `$DSH_HOME/remote` → `$DSH_HOME/waypoint`, `$DSH_HOME/remote-agent` →
   `$DSH_HOME/waypoint-agent`, and the systemd user unit `dsh-remote-agent.service` →
-  `dsh-waypoint-agent.service`. `docs/operations.md` describes the manual move for anyone switching
+  `dsh-waypoint-agent.service`. `docs/usage/operations.md` describes the manual move for anyone switching
   over; nothing is migrated automatically, because a half-migrated host registry is worse than an
   empty one.
 - Transport identity: `/api/dsh-remote` → `/api/dsh-waypoint`, the agent API prefix
@@ -1930,7 +1944,7 @@ Renaming a DSH bundle renames the identity DSH persists, so **this is not an in-
   `terminal-controller-waypoint`. On its next run the installer also removes a leftover upstream
   `dsh-remote-agent` dependency from the remote profile, so the profile holds one agent rather than
   two. It does **not** stop an upstream `dsh-remote-agent.service` that is still running: that unit
-  belongs to the old install, and `docs/operations.md` walks through disabling it — until you do, the
+  belongs to the old install, and `docs/usage/operations.md` walks through disabling it — until you do, the
   old agent keeps answering on the same remote host.
 
 Everyone else keeps their state: an install of this version starts from an empty host registry.
@@ -1940,7 +1954,7 @@ Previously, in the 0.8.x line:
 - One source of truth for the minimum Node.js version and the shell check that enforces it
   (`node-runtime.ts`), so the bootstrap, `doctor`, and the localized message cannot disagree.
 - Fix the documentation, which claimed in one place that the installer downloads a Node.js tarball
-  "when needed" and in another that it never installs one. `docs/operations.md` now describes the
+  "when needed" and in another that it never installs one. `docs/usage/operations.md` now describes the
   actual behaviour, including the new install action.
 - Report a failed `npm install pnpm` as its own cause (new bootstrap `exit 25`,
   `install/pnpm-missing`, localized as `error.agentInstallNoPnpm`) instead of the

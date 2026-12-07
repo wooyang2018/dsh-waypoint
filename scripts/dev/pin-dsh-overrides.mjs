@@ -3,7 +3,7 @@
  *
  * This rewrites `overrides` **only**, and it rebuilds that list from the installed
  * tree — so running it can add or drop entries compared to the committed baseline
- * (see `docs/adapting-to-dsh-releases.md`). The difference is reported *before* the
+ * (see `docs/contributing/adapting-to-dsh-releases.md`). The difference is reported *before* the
  * write: a silently enlarged or shrunk override list is the trap, and a summary
  * printed after `pnpm config set` reports a decision that is already on disk.
  *

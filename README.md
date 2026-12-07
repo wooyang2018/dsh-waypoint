@@ -158,7 +158,7 @@ so removing the checkout cannot break the installed plugin, and it runs the CLI'
 in-process permission the reserved `desktop` profile requires) so bundle registration and the profile
 lock behave exactly as in the running app. A running DSH holds plugin files open, so quit it before
 installing, then reopen it to load the new bundles. A broken record left by an earlier install is
-cleared with `--repair`. [docs/development.md](docs/development.md) has the detail.
+cleared with `--repair`. [docs/contributing/development.md](docs/contributing/development.md) has the detail.
 
 ## Use
 
@@ -204,8 +204,8 @@ choice.
 
 If no local key resolves, the plugin still provisions and connects; configure the remote DSH's own
 credentials. The row then reads **Remote default**, meaning the plugin supplied no key and the remote
-host uses its own. [docs/operations.md](docs/operations.md) has the operator steps and
-[docs/model-credentials.md](docs/model-credentials.md) the mechanism.
+host uses its own. [docs/usage/operations.md](docs/usage/operations.md) has the operator steps and
+[docs/internals/model-credentials.md](docs/internals/model-credentials.md) the mechanism.
 
 ## Agent tools
 
@@ -263,7 +263,7 @@ works because the forward carries raw TCP, WebSocket included.
 
 Published ports live in memory only. They survive neither a DSH restart nor a host reconnect, and they
 do not accumulate rows you have to clean up: the next click republishes. The host's expanded row in
-Settings lists what is currently published. [docs/port-forwarding.md](docs/port-forwarding.md) explains
+Settings lists what is currently published. [docs/internals/port-forwarding.md](docs/internals/port-forwarding.md) explains
 the mechanism and the bounds.
 
 ## Removing a local remote workspace
@@ -283,7 +283,7 @@ offering **New session**, **Rename**, **Copy path** and **Delete** (a removed ro
 mirror** and **Copy path** instead). A manual **Sync to this machine** reports what a pass added *and*
 what it skipped, and leaves that report under the button. The session counts are two icons beside the
 path — the ones mirrored here and the ones the host archived — never folded into one total.
-[docs/workspaces.md](docs/workspaces.md) has the mechanism.
+[docs/internals/workspaces.md](docs/internals/workspaces.md) has the mechanism.
 
 ## Security
 
@@ -337,7 +337,7 @@ The common settings, as a profile override:
     portForwarding: true
 ```
 
-`docs/operations.md` lists every key with its default — including the reconnect and timeout knobs, the
+`docs/usage/operations.md` lists every key with its default — including the reconnect and timeout knobs, the
 install proxy bypass list, `mirrorLocalProviders`/`mirrorProviderIds`, and the remote agent's own
 `questionTimeoutMs`, `approvalTimeoutMs` and `terminalIdleTimeoutMs`. The schema in
 `packages/local-plugin/src/config.ts` is the authority.
@@ -385,12 +385,12 @@ install proxy bypass list, `mirrorLocalProviders`/`mirrorProviderIds`, and the r
 | Remote terminal opens a local shell | Expected for local Sessions; remote Sessions use `Remote · <dir>` terminals. If a *mirrored* Session gets a local shell, an agent older than the terminal contract is connected — reinstall it |
 | The host stops reconnecting after a remote restart | Automatic reconnects are bounded by `provisionRetryLimit` (default 3). Click **Connect**, or raise the limit on a host you expect to restart |
 | Remote workspace not in the sidebar | **Settings → Remote development** shows the row's state: **Removed here** → `⋯` → **Restore mirror**; **Pending** → **Sync to this machine** |
-| Remote agent port jumps around or the host keeps disconnecting | Two `dsh web` processes are writing the same `agent.json`. Run one per `DSH_HOME`; `doctor` reports `dsh_web_processes`. [docs/operations.md](docs/operations.md) has the cleanup order that does not wedge the host |
+| Remote agent port jumps around or the host keeps disconnecting | Two `dsh web` processes are writing the same `agent.json`. Run one per `DSH_HOME`; `doctor` reports `dsh_web_processes`. [docs/usage/operations.md](docs/usage/operations.md) has the cleanup order that does not wedge the host |
 | `dsh` not found in your own shell after installing | The install log printed the `export PATH=…` line to add to your shell startup. The installer does not edit those files itself |
 
 Remote logs: `journalctl --user -u dsh-waypoint-agent -f` or `$DSH_HOME/waypoint-agent/web.log`. The full
 symptom table — npm prefix, profile lock, runtime missing, Node.js install, port forwarding, question
-bridge — is in [docs/operations.md](docs/operations.md).
+bridge — is in [docs/usage/operations.md](docs/usage/operations.md).
 
 ## Verify
 
@@ -400,8 +400,8 @@ pnpm verify
 
 The suite covers protocol/SSE/cursor/write contracts, installer rendering, proxy forwarding, the mirror
 state machine, and the client bundle. The real-host layers — the end-to-end runs and the acceptance
-harness — never run in CI: [docs/testing.md](docs/testing.md) describes what each one proves and
-[docs/acceptance.md](docs/acceptance.md) how a host is certified before a scenario may run.
+harness — never run in CI: [docs/contributing/testing.md](docs/contributing/testing.md) describes what each one proves and
+[docs/contributing/acceptance.md](docs/contributing/acceptance.md) how a host is certified before a scenario may run.
 
 ## Relationship to upstream
 
@@ -423,63 +423,64 @@ neither reads the other's state:
 
 Nothing is migrated automatically. If you are switching over, remove the old bundle
 (`dsh plugin --profile <p> remove dsh-remote-local-plugin`) so two Settings sections cannot appear,
-then follow [docs/operations.md](docs/operations.md#13-switching-over-from-the-upstream-dsh-remote-bundle)
+then follow [docs/usage/operations.md](docs/usage/operations.md#13-switching-over-from-the-upstream-dsh-remote-bundle)
 for moving the host registry and cleaning up the old `dsh-remote-agent.service` on the remote host.
 
 ## Documentation
 
 The pages under `docs/` are written in Chinese; [docs/README.md](docs/README.md) is their index, with a
-one-line summary per page and three entry points (install, change code, troubleshoot). This list names
-every page so the repository needs only one place to look.
+one-line summary per page, three entry points (install, change code, troubleshoot), and the same
+four-directory split used here. This list names every page so the repository needs only one place to
+look.
 
-**Getting started and operating**
+**`docs/usage/` — getting started and operating**
 
-- [Getting started](docs/getting-started.md) — install the plugin, add a host, create a workspace, send
+- [Getting started](docs/usage/getting-started.md) — install the plugin, add a host, create a workspace, send
   the first prompt
-- [Operations guide](docs/operations.md) — the operator's steps: add a host, add a workspace, use a
+- [Operations guide](docs/usage/operations.md) — the operator's steps: add a host, add a workspace, use a
   mirrored Session, preview a dev server, update, clear a stale process, migrate from the upstream
   bundle, and the troubleshooting table
-- [Configuration reference](docs/configuration.md) — every local plugin and remote agent key with its
+- [Configuration reference](docs/usage/configuration.md) — every local plugin and remote agent key with its
   default, what it does, and when to change it
-- [Security](docs/security.md) — the threat model, where credentials land, host keys, and the hardening
+- [Security](docs/usage/security.md) — the threat model, where credentials land, host keys, and the hardening
   checklist
 
-**How it works**
+**`docs/internals/` — how it works**
 
-- [How a remote workspace works](docs/architecture.md) — the map of the mechanism: what each package
+- [How a remote workspace works](docs/internals/architecture.md) — the map of the mechanism: what each package
   owns, which Host services this plugin replaces, and where to start when changing something
-- [Connecting to a remote host](docs/connection.md) — discovery, the bootstrap boundary, the tunnel,
+- [Connecting to a remote host](docs/internals/connection.md) — discovery, the bootstrap boundary, the tunnel,
   keep-up, and restart versus reinstall
-- [Remote workspaces](docs/workspaces.md) — what an anchor is, the sync pass, the three states, and
+- [Remote workspaces](docs/internals/workspaces.md) — what an anchor is, the sync pass, the three states, and
   removal versus restore
-- [The mirrored Session](docs/sessions.md) — how a local Session is born, the façade Agent, seeding,
+- [The mirrored Session](docs/internals/sessions.md) — how a local Session is born, the façade Agent, seeding,
   archive, rename and fork
-- [Upward events and compaction](docs/session-events.md) — the two streams and one poll, sequence
+- [Upward events and compaction](docs/internals/session-events.md) — the two streams and one poll, sequence
   mapping, gaps, and how a compaction card is rebuilt
-- [Session adapters](docs/session-adapters.md) — the remote namespace classification, downward
+- [Session adapters](docs/internals/session-adapters.md) — the remote namespace classification, downward
   prompts, approvals, questions, and the host-answered `/` menu
-- [Files and terminals](docs/files-and-terminals.md) — how file listing, search, Git, the `@` menu and
+- [Files and terminals](docs/internals/files-and-terminals.md) — how file listing, search, Git, the `@` menu and
   the PTY reach the remote machine
-- [Port forwarding](docs/port-forwarding.md) — how clicking a loopback link opens a remote dev server
-- [Model credentials](docs/model-credentials.md) — which machine holds the model key, and what the
+- [Port forwarding](docs/internals/port-forwarding.md) — how clicking a loopback link opens a remote dev server
+- [Model credentials](docs/internals/model-credentials.md) — which machine holds the model key, and what the
   remote is told
-- [Wire protocol](docs/protocol.md) — routes, envelopes, the error table, bounds, and the
+- [Wire protocol](docs/internals/protocol.md) — routes, envelopes, the error table, bounds, and the
   machine-checked export inventory
-- [Host routing for mirrored paths](docs/mirror-host-resolution.md) — why a remote path does not name
+- [Host routing for mirrored paths](docs/internals/mirror-host-resolution.md) — why a remote path does not name
   a host, how ambiguity is refused instead of guessed, and what `spawn git ENOENT` actually means
 
-**Contributing and releasing**
+**`docs/contributing/` — contributing and releasing**
 
-- [Development](docs/development.md) — workspace layout, build scripts, and the documentation gate
-- [Testing](docs/testing.md) — every verification layer, from the isolated sandbox to real-host runs
-- [Acceptance runs](docs/acceptance.md) — certifying a real host before a run, and why an
+- [Development](docs/contributing/development.md) — workspace layout, build scripts, and the documentation gate
+- [Testing](docs/contributing/testing.md) — every verification layer, from the isolated sandbox to real-host runs
+- [Acceptance runs](docs/contributing/acceptance.md) — certifying a real host before a run, and why an
   environment failure must not be reported as a product failure
-- [Adapting to a new DSH release](docs/adapting-to-dsh-releases.md)
-- [Dead-looking code that must stay](docs/dead-code.md) — the things that look like dead code but must
+- [Adapting to a new DSH release](docs/contributing/adapting-to-dsh-releases.md)
+- [Dead-looking code that must stay](docs/contributing/dead-code.md) — the things that look like dead code but must
   not be deleted, and the check that still covers each one
-- [Design records](docs/specs/2026-11-26-remote-catalog-bridge.md) — the two pages kept because
-  nothing else records their reasoning: [the remote catalogs for mirrored Sessions](docs/specs/2026-11-26-remote-catalog-bridge.md)
-  (1.1.4) and [`@` file references](docs/specs/2026-11-27-remote-file-references.md) (1.2.0)
+- [Design records](docs/design/remote-catalog-bridge.md) — **`docs/design/`**, the two pages kept
+  because nothing else records their reasoning: [the remote catalogs for mirrored
+  Sessions](docs/design/remote-catalog-bridge.md) and [`@` file references](docs/design/remote-file-references.md)
 - [Releasing](RELEASING.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)

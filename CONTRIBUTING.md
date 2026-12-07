@@ -43,7 +43,7 @@ node scripts/test/test-sandbox.mjs
 ```
 
 Never create test workspaces or sessions in the primary `~/.dsh` profile. See
-[docs/testing.md](docs/testing.md) for visibility controls.
+[docs/contributing/testing.md](docs/contributing/testing.md) for visibility controls.
 
 For a release bundle:
 

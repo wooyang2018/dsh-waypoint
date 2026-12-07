@@ -1,6 +1,6 @@
 # 安全模型与加固清单
 
-这页写给安全审计者与负责部署的运维，回答一个问题：这套插件的信任边界到底画在哪，以及为了守住它必须做到哪几条。操作步骤不在这页——加主机、重装 agent、清进程见 [operations.md](operations.md)；协议侧的攻击面清单见 [protocol.md](protocol.md) 的"安全说明"一节。
+这页写给安全审计者与负责部署的运维，回答一个问题：这套插件的信任边界到底画在哪，以及为了守住它必须做到哪几条。操作步骤不在这页——加主机、重装 agent、清进程见 [operations.md](operations.md)；协议侧的攻击面清单见 [protocol.md](../internals/protocol.md) 的"安全说明"一节。
 
 ## 1. 谁以什么权限运行
 
@@ -38,7 +38,7 @@
 
 代理模式下真 key 不离开本机，本地代理校验按主机令牌后才注入 key。**但这不是对"完全被攻陷的远端账户"的边界**：一个以同一远程 Unix 用户运行的进程仍能经隧道使用代理。它买到的是"key 不出本机"，不是"远端账户攻不进来"。
 
-一个次要但真实的效果：因为每个模型请求都回到本机，代理模式还会把本机的 provider 列表投影到远端（`mirrorLocalProviders`）。这不是安全问题，但它决定了一台被代理的主机会提供哪些模型——细节见 [model-credentials.md](model-credentials.md)。
+一个次要但真实的效果：因为每个模型请求都回到本机，代理模式还会把本机的 provider 列表投影到远端（`mirrorLocalProviders`）。这不是安全问题，但它决定了一台被代理的主机会提供哪些模型——细节见 [model-credentials.md](../internals/model-credentials.md)。
 
 ## 4. 主机密钥
 
@@ -72,4 +72,4 @@ https://github.com/wooyang2018/dsh-waypoint/security/advisories/new
 
 安全修复只应用到最新已发布的 major 版本。本插件跟随 DSH 的预发布 API 变化，更早的版本可能拿不到 backport。
 
-相关页：[operations.md](operations.md)、[protocol.md](protocol.md)、[model-credentials.md](model-credentials.md)、[configuration.md](configuration.md)
+相关页：[operations.md](operations.md)、[protocol.md](../internals/protocol.md)、[model-credentials.md](../internals/model-credentials.md)、[configuration.md](configuration.md)

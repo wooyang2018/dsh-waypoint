@@ -1437,7 +1437,7 @@ export class RemoteMirrorService {
   /**
    * Resolve a *remote* absolute path on one known host to the workspace that mirrors it.
    *
-   * `hostId` is required for the reason `docs/mirror-host-resolution.md` gives: a
+   * `hostId` is required for the reason `docs/internals/mirror-host-resolution.md` gives: a
    * remote path alone does not identify a host — two hosts can serve the same
    * directory name — so the caller supplies the host its Session is working for.
    *
@@ -1572,7 +1572,7 @@ export class RemoteMirrorService {
   /**
    * The host to attribute a remote path to, for work done on a Session's behalf.
    *
-   * Three layers, in the order `docs/mirror-host-resolution.md` fixes: one real
+   * Three layers, in the order `docs/internals/mirror-host-resolution.md` fixes: one real
    * workspace claims the path (exact root, then longest enclosing); two tie and
    * only the Session can settle it by naming one of the claimants; none claims it
    * and the Session's own host answers through any record, `ungrouped` included.

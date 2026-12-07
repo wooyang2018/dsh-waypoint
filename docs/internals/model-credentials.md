@@ -14,7 +14,7 @@
 
 ## 1. 代理模式公布本机的 provider 列表
 
-代理模式曾经只给远端留一个从 `DEEPSEEK_BASE_URL` 推出来的合成 provider，于是镜像会话唯一能选的模型就是 DeepSeek 那个——而请求其实早就到了本机。现在远端提供的是本机在跑的那些 provider。
+代理模式让远端的 provider 列表与本机一致。一个只从 `DEEPSEEK_BASE_URL` 推出来的合成 provider 会把镜像会话的模型选择限死在那一个上；现在远端提供的是本机在跑的那些 provider。
 
 三样东西让这件事成立，而它们没有一个在"翻译"请求：
 
@@ -28,4 +28,4 @@
 
 两条边界由这个形状直接推出。没有 `apiKeyEnv` 的 provider（OAuth 或云端元数据认证）没有本地 key 可转发，会被跳过并留一条诊断，而不是给它编一个。而因为 patch 层整行替换，一个被代理的主机不再提供在远端自己配置的 provider；`mirrorLocalProviders: false` 恢复旧行为，`mirrorProviderIds` 收窄集合。
 
-相关页：[connection.md](connection.md)（每次连接的对账与重启路径）、[configuration.md](configuration.md)（`credentialProxy`、`credentialProxyUpstream`、`mirrorLocalProviders` 等键的默认值）、[operations.md](operations.md)（运维侧在哪点这个开关）。
+相关页：[connection.md](connection.md)（每次连接的对账与重启路径）、[configuration.md](../usage/configuration.md)（`credentialProxy`、`credentialProxyUpstream`、`mirrorLocalProviders` 等键的默认值）、[operations.md](../usage/operations.md)（运维侧在哪点这个开关）。

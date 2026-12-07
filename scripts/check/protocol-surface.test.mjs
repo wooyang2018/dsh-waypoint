@@ -1,5 +1,5 @@
 /**
- * The export inventory in `docs/protocol.md` must match the source tree.
+ * The export inventory in `docs/internals/protocol.md` must match the source tree.
  *
  * The document publishes exact totals and lists every exported name, which made
  * the numbers checkable — and they had already drifted, from 127 to 143, with 16
@@ -17,7 +17,7 @@ import { describe, it } from 'node:test'
 
 import { documentedCounts, protocolSurface } from './protocol-surface.mjs'
 
-const DOC = String(readFileSync(new URL('../../docs/protocol.md', import.meta.url), 'utf8'))
+const DOC = String(readFileSync(new URL('../../docs/internals/protocol.md', import.meta.url), 'utf8'))
 const NAME = /`([A-Za-z_$][A-Za-z0-9_$]*)`/g
 
 /**

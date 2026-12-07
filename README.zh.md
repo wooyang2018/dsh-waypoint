@@ -109,7 +109,7 @@ node scripts/dev/install-local.mjs              # desktop profile
 node scripts/dev/install-local.mjs --profile web
 ```
 
-它做两件手工安装做不到的事：把 tarball 暂存到该 profile 自己的 DSH home 下，所以删掉 checkout 不会弄坏已安装的插件；并调用 CLI 自己的 `runCli`（带保留的 `desktop` profile 所需的那项进程内许可），使 bundle 注册与 profile 锁的行为和运行时完全一致。运行中的 DSH 会占着插件文件，所以安装前先退出、装完再打开。早期安装留下的坏记录可以用 `--repair` 清掉。细节见 [docs/development.md](docs/development.md)。
+它做两件手工安装做不到的事：把 tarball 暂存到该 profile 自己的 DSH home 下，所以删掉 checkout 不会弄坏已安装的插件；并调用 CLI 自己的 `runCli`（带保留的 `desktop` profile 所需的那项进程内许可），使 bundle 注册与 profile 锁的行为和运行时完全一致。运行中的 DSH 会占着插件文件，所以安装前先退出、装完再打开。早期安装留下的坏记录可以用 `--repair` 清掉。细节见 [docs/contributing/development.md](docs/contributing/development.md)。
 
 ## 使用
 
@@ -131,7 +131,7 @@ node scripts/dev/install-local.mjs --profile web
 
 切换某台主机的来源会重启它的远端 DSH，所以卡片上会先确认一次再应用。profile 级 `credentialProxy` 只是从未选择过的主机的种子：`false` 种子为「远端直连」，`true` 种子为「本地代理」；已经选过的主机保持自己的选择。
 
-本机解析不到 key 时，插件仍然部署并连接；请自行配置远端 DSH 的凭据。此时行上写**远端默认**，表示插件没有提供 key，远端用自己的。操作步骤见 [docs/operations.md](docs/operations.md)，机制见 [docs/model-credentials.md](docs/model-credentials.md)。
+本机解析不到 key 时，插件仍然部署并连接；请自行配置远端 DSH 的凭据。此时行上写**远端默认**，表示插件没有提供 key，远端用自己的。操作步骤见 [docs/usage/operations.md](docs/usage/operations.md)，机制见 [docs/internals/model-credentials.md](docs/internals/model-credentials.md)。
 
 ## Agent 工具
 
@@ -165,7 +165,7 @@ node scripts/dev/install-local.mjs --profile web
 
 优先用相同端口号，这样 dev server 自己的绝对链接仍然可用。该端口在本机被占用时改用临时端口，设置页中该主机的行会警告：写死原端口的绝对 URL 会失效——请改用相对路径，或设置 dev server 的 base/origin。HMR 可用，因为转发承载原始 TCP，包含 WebSocket。
 
-已发布端口只存在内存里。DSH 重启或主机重连都不会保留，也不会堆出要清理的行：下一次点击会重新发布。设置页里该主机的展开行列出当前发布的内容。机制与边界见 [docs/port-forwarding.md](docs/port-forwarding.md)。
+已发布端口只存在内存里。DSH 重启或主机重连都不会保留，也不会堆出要清理的行：下一次点击会重新发布。设置页里该主机的展开行列出当前发布的内容。机制与边界见 [docs/internals/port-forwarding.md](docs/internals/port-forwarding.md)。
 
 ## 移除本地镜像工作区
 
@@ -173,7 +173,7 @@ node scripts/dev/install-local.mjs --profile web
 
 要恢复，用**添加工作区**选择同一个远端设备与目录再加一次。插件恢复既有本地历史，并从远端日志追平（受配置的快照窗口限制）。从已移除的工作区创建会话必须先这样显式添加；仅在远端 catalog 里发现它不会恢复同步。
 
-设置页会说明某行处于什么状态：**设置 → 远程开发**为每个远端注册列一个状态点——**已同步**、**本地已移除**、**待同步**——以及一个 `⋯` 菜单，提供**新建会话**、**重命名**、**复制路径**、**删除**（已移除的行改为提供**恢复镜像**与**复制路径**）。手动**同步到本地**会报告这次 pass 新增了什么、*以及*跳过了什么，并把报告留在按钮下方。会话数是路径旁的两个图标——本地镜像的数量与远端已归档的数量——从不合并成一个总数。机制见 [docs/workspaces.md](docs/workspaces.md)。
+设置页会说明某行处于什么状态：**设置 → 远程开发**为每个远端注册列一个状态点——**已同步**、**本地已移除**、**待同步**——以及一个 `⋯` 菜单，提供**新建会话**、**重命名**、**复制路径**、**删除**（已移除的行改为提供**恢复镜像**与**复制路径**）。手动**同步到本地**会报告这次 pass 新增了什么、*以及*跳过了什么，并把报告留在按钮下方。会话数是路径旁的两个图标——本地镜像的数量与远端已归档的数量——从不合并成一个总数。机制见 [docs/internals/workspaces.md](docs/internals/workspaces.md)。
 
 ## 安全
 
@@ -214,7 +214,7 @@ node scripts/dev/install-local.mjs --profile web
     portForwarding: true
 ```
 
-[docs/operations.md](docs/operations.md) 列出每个键及其默认值——包括重连与超时、安装代理 bypass 列表、`mirrorLocalProviders`/`mirrorProviderIds`，以及远端 agent 自己的 `questionTimeoutMs`、`approvalTimeoutMs`、`terminalIdleTimeoutMs`。权威定义是 `packages/local-plugin/src/config.ts` 里的 schema。
+[docs/usage/operations.md](docs/usage/operations.md) 列出每个键及其默认值——包括重连与超时、安装代理 bypass 列表、`mirrorLocalProviders`/`mirrorProviderIds`，以及远端 agent 自己的 `questionTimeoutMs`、`approvalTimeoutMs`、`terminalIdleTimeoutMs`。权威定义是 `packages/local-plugin/src/config.ts` 里的 schema。
 
 ## 已知限制
 
@@ -237,10 +237,10 @@ node scripts/dev/install-local.mjs --profile web
 | 远端终端打开的是本地 shell | 本地会话本该如此；远端会话用 `Remote · <目录>` 终端。若**镜像**会话拿到本地 shell，说明连上的是不支持终端契约的旧 agent——重装它 |
 | 远端重启后主机不再重连 | 自动重连受 `provisionRetryLimit`（默认 3）限制。点**连接**，或对预期会重启的主机调高上限 |
 | 侧边栏里没有远端工作区 | **设置 → 远程开发**里看该行状态：**本地已移除** → `⋯` → **恢复镜像**；**待同步** → **同步到本地** |
-| 远端 agent 端口乱跳或主机反复断开 | 有两个 `dsh web` 在写同一个 `agent.json`。每个 `DSH_HOME` 只跑一个；`doctor` 报告 `dsh_web_processes`。清理顺序见 [docs/operations.md](docs/operations.md)，按它做不会把主机卡住 |
+| 远端 agent 端口乱跳或主机反复断开 | 有两个 `dsh web` 在写同一个 `agent.json`。每个 `DSH_HOME` 只跑一个；`doctor` 报告 `dsh_web_processes`。清理顺序见 [docs/usage/operations.md](docs/usage/operations.md)，按它做不会把主机卡住 |
 | 装完后自己的 shell 里找不到 `dsh` | 安装日志打印了要加进 shell 启动文件的 `export PATH=…`。安装器不会自己改那些文件 |
 
-远端日志：`journalctl --user -u dsh-waypoint-agent -f` 或 `$DSH_HOME/waypoint-agent/web.log`。完整症状表——npm 前缀、profile 锁、运行时缺失、Node.js 安装、端口转发、问题桥——见 [docs/operations.md](docs/operations.md)。
+远端日志：`journalctl --user -u dsh-waypoint-agent -f` 或 `$DSH_HOME/waypoint-agent/web.log`。完整症状表——npm 前缀、profile 锁、运行时缺失、Node.js 安装、端口转发、问题桥——见 [docs/usage/operations.md](docs/usage/operations.md)。
 
 ## 验证
 
@@ -248,7 +248,7 @@ node scripts/dev/install-local.mjs --profile web
 pnpm verify
 ```
 
-该套件覆盖协议/SSE/cursor/写入契约、安装器渲染、代理解析转发、镜像状态机与客户端 bundle。真实主机分层——端到端运行与验收 harness——从不在 CI 里跑：每一层证明了什么见 [docs/testing.md](docs/testing.md)，场景运行前如何认证主机见 [docs/acceptance.md](docs/acceptance.md)。
+该套件覆盖协议/SSE/cursor/写入契约、安装器渲染、代理解析转发、镜像状态机与客户端 bundle。真实主机分层——端到端运行与验收 harness——从不在 CI 里跑：每一层证明了什么见 [docs/contributing/testing.md](docs/contributing/testing.md)，场景运行前如何认证主机见 [docs/contributing/acceptance.md](docs/contributing/acceptance.md)。
 
 ## 与上游的关系
 
@@ -264,41 +264,41 @@ pnpm verify
 | Agent 状态（远端） | `$DSH_HOME/remote-agent` | `$DSH_HOME/waypoint-agent` |
 
 不会自动迁移任何东西。切换时先移除旧 bundle（`dsh plugin --profile <p> remove dsh-remote-local-plugin`），避免出现两个设置分区，然后按
-[docs/operations.md](docs/operations.md#13-switching-over-from-the-upstream-dsh-remote-bundle) 迁移主机注册表并清理远端旧的 `dsh-remote-agent.service`。
+[docs/usage/operations.md](docs/usage/operations.md#13-switching-over-from-the-upstream-dsh-remote-bundle) 迁移主机注册表并清理远端旧的 `dsh-remote-agent.service`。
 
 ## 文档
 
-`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明并给出三个入口（安装 / 改代码 / 排障）。下面这份列表逐一列出所有页面。
+`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明、给出三个入口（安装 / 改代码 / 排障），并按读者分成四个目录。下面这份列表逐一列出所有页面。
 
-**上手与运维**
+**`docs/usage/` 上手与运维**
 
-- [快速上手](docs/getting-started.md)——装插件、加主机、建工作区、发第一条提示
-- [运维指南](docs/operations.md)——加主机、加工作区、使用镜像会话、预览 dev server、更新、清理残留进程、从上游 bundle 迁移，以及故障排查表
-- [配置参考](docs/configuration.md)——本地插件与远端 agent 的每一个键，含默认值、作用与何时改
-- [安全](docs/security.md)——威胁模型、凭据落点、主机密钥与加固清单
+- [快速上手](docs/usage/getting-started.md)——装插件、加主机、建工作区、发第一条提示
+- [运维指南](docs/usage/operations.md)——加主机、加工作区、使用镜像会话、预览 dev server、更新、清理残留进程、从上游 bundle 迁移，以及故障排查表
+- [配置参考](docs/usage/configuration.md)——本地插件与远端 agent 的每一个键，含默认值、作用与何时改
+- [安全](docs/usage/security.md)——威胁模型、凭据落点、主机密钥与加固清单
 
-**工作原理**
+**`docs/internals/` 工作原理**
 
-- [远端工作区原理](docs/architecture.md)——机制地图：各包职责、被替换的 Host 服务，以及改动时的入手点
-- [连接远端主机](docs/connection.md)——发现、bootstrap 边界、隧道、连接维护，以及重启与重装的区别
-- [远端工作区](docs/workspaces.md)——锚点是什么、同步 pass、三种状态，以及移除与恢复
-- [镜像会话](docs/sessions.md)——本地会话如何诞生、门面 Agent、seed，以及归档、重命名与 fork
-- [上行事件与压缩](docs/session-events.md)——两条流加一个 poll、序号映射、空洞，以及压缩卡片如何重建
-- [会话适配器](docs/session-adapters.md)——Remote 命名空间分类、下行提示、审批、提问，以及由远端作答的 `/` 菜单
-- [文件与终端](docs/files-and-terminals.md)——文件列表、搜索、Git、`@` 菜单与 PTY 如何到达远端主机
-- [端口转发](docs/port-forwarding.md)——点击一个 loopback 链接如何打开远端 dev server
-- [模型凭据](docs/model-credentials.md)——模型密钥放在哪台机器上，远端被告知了什么
-- [Wire protocol](docs/protocol.md)——路由、信封、错误表、数值边界，以及机器校验的导出清单
-- [镜像路径的主机归属](docs/mirror-host-resolution.md)——为什么远端路径不指向某台主机、为什么歧义被拒绝而不是猜测，以及 `spawn git ENOENT` 到底是什么
+- [远端工作区原理](docs/internals/architecture.md)——机制地图：各包职责、被替换的 Host 服务，以及改动时的入手点
+- [连接远端主机](docs/internals/connection.md)——发现、bootstrap 边界、隧道、连接维护，以及重启与重装的区别
+- [远端工作区](docs/internals/workspaces.md)——锚点是什么、同步 pass、三种状态，以及移除与恢复
+- [镜像会话](docs/internals/sessions.md)——本地会话如何诞生、门面 Agent、seed，以及归档、重命名与 fork
+- [上行事件与压缩](docs/internals/session-events.md)——两条流加一个 poll、序号映射、空洞，以及压缩卡片如何重建
+- [会话适配器](docs/internals/session-adapters.md)——Remote 命名空间分类、下行提示、审批、提问，以及由远端作答的 `/` 菜单
+- [文件与终端](docs/internals/files-and-terminals.md)——文件列表、搜索、Git、`@` 菜单与 PTY 如何到达远端主机
+- [端口转发](docs/internals/port-forwarding.md)——点击一个 loopback 链接如何打开远端 dev server
+- [模型凭据](docs/internals/model-credentials.md)——模型密钥放在哪台机器上，远端被告知了什么
+- [Wire protocol](docs/internals/protocol.md)——路由、信封、错误表、数值边界，以及机器校验的导出清单
+- [镜像路径的主机归属](docs/internals/mirror-host-resolution.md)——为什么远端路径不指向某台主机、为什么歧义被拒绝而不是猜测，以及 `spawn git ENOENT` 到底是什么
 
-**贡献与发版**
+**`docs/contributing/` 贡献与发版**
 
-- [开发](docs/development.md)——工作区布局、构建脚本与文档门禁
-- [测试](docs/testing.md)——从隔离沙箱到真实主机运行的每一层验证
-- [验收运行](docs/acceptance.md)——运行前如何认证真实主机，以及为什么环境故障不能报成产品故障
-- [适配新的 DSH 版本](docs/adapting-to-dsh-releases.md)
-- [看似死代码但不能删](docs/dead-code.md)——看起来是死代码却不能删的条目，以及仍覆盖每一条的检查
-- [设计记录](docs/specs/2026-11-26-remote-catalog-bridge.md)——只保留两篇「别处没有记录其取舍」的设计文档：[镜像会话的远端命令与技能目录](docs/specs/2026-11-26-remote-catalog-bridge.md)（1.1.4）与 [`@` 文件引用](docs/specs/2026-11-27-remote-file-references.md)（1.2.0）
+- [开发](docs/contributing/development.md)——工作区布局、构建脚本与文档门禁
+- [测试](docs/contributing/testing.md)——从隔离沙箱到真实主机运行的每一层验证
+- [验收运行](docs/contributing/acceptance.md)——运行前如何认证真实主机，以及为什么环境故障不能报成产品故障
+- [适配新的 DSH 版本](docs/contributing/adapting-to-dsh-releases.md)
+- [看似死代码但不能删](docs/contributing/dead-code.md)——看起来是死代码却不能删的条目，以及仍覆盖每一条的检查
+- [设计记录](docs/design/remote-catalog-bridge.md)——**`docs/design/`** 只保留两篇「别处没有记录其取舍」的设计文档：[镜像会话的远端命令与技能目录](docs/design/remote-catalog-bridge.md)与 [`@` 文件引用](docs/design/remote-file-references.md)
 - [发版](RELEASING.md)
 - [安全策略](SECURITY.md)
 - [参与贡献](CONTRIBUTING.md)

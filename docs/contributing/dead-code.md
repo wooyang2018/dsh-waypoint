@@ -10,7 +10,7 @@
 
 - **`packages/local-plugin/src/remote/patch-contract.ts` 把每个被打补丁服务的方法名写成字符串字面量。** 所以没有任何引用搜索能把它们和 `remote/*.ts` 里的赋值、或和 Host 自己的声明连起来。这份重复就是重点：检查比对的是插件**打算**替换的东西与活服务**实际**暴露的东西，一个被悄悄从安装器里删掉的方法仍然必须让它失败。每个 adapter 在替换任何东西之前都检查自己的清单——运行时组与文件组共用 `installChecked`，命名空间、catalog、archive 与 rename 的安装器自己调 `checkPatchContract()`——于是一个发布改名了的方法，代价是一行 `dsh-waypoint: … is bypassed (…)` 日志，而不是静默的空操作。**仍覆盖它的检查**：`test/node/patch-contract-shape.test.ts`（`checkReplacementShape` 的同步/异步形状守卫）、`test/node/remote-terminal-controller.test.ts`（`PATCHED_TERMINAL_METHODS` 对 Host 生成的 typert 面）、`test/node/remote-agent-adapters.test.ts`。
 
-- **浏览器侧刻意没有 `workspaceFiles` 代理。** Host 的 Typert Gateway 每次调用都解析一个 Remote 方法（`prepareInvocation` 里那句 `Reflect.get(receiver, method)`），所以 `remote/files.ts` 里的宿主侧 adapter 已经够得到原生树、文档预览与搜索。客户端代理观察不到那次解析；这个仓库以前有一个的时候，它还会把 base64 字符串递给 `readBytes` 的调用方，而不是契约承诺的 `Uint8Array`。`remote/files.ts` 的头注释写明了这套机制。**仍覆盖它的检查**：`test/node/remote-fs.test.ts`、`test/node/remote-file-watch.test.ts`、`test/node/host-api-root-path.test.ts`、`test/node/remote-routing-integration.test.ts` 都断言 `readBytes` 的字节形状。
+- **浏览器侧刻意没有 `workspaceFiles` 代理。** Host 的 Typert Gateway 每次调用都解析一个 Remote 方法（`prepareInvocation` 里那句 `Reflect.get(receiver, method)`），所以 `remote/files.ts` 里的宿主侧 adapter 已经够得到原生树、文档预览与搜索。客户端代理观察不到那次解析，而且它只能把 base64 字符串递给 `readBytes` 的调用方，而不是契约承诺的 `Uint8Array`。`remote/files.ts` 的头注释写明了这套机制。**仍覆盖它的检查**：`test/node/remote-fs.test.ts`、`test/node/remote-file-watch.test.ts`、`test/node/host-api-root-path.test.ts`、`test/node/remote-routing-integration.test.ts` 都断言 `readBytes` 的字节形状。
 
 - **`panel.css` 里的 `.dshwp-dot-connected` / `-connecting` / `-installing` / `-discovering` / `-error` / `-idle` 规则是运行时拼出来的**：`` `dshwp-dot-${host.phase}` ``，所以没有任何样式表文本搜索找得到它们。`src/hosts/types.ts` 里那个 phase 联合就是要跟着走的清单：它还包含 `disconnected`，那个**没有**任何规则，因此回落到一个无样式的圆点。**仍覆盖它的检查**：`test/node/discovery-panel.test.ts` 从渲染出来的节点上收集 `dshwp-dot dshwp-dot-*` 的 className 并逐个断言，`test/client/i18n.test.ts` 遍历 `HOST_PHASES` 与 `HOST_DETAILS` 去对两张 key 表。
 
@@ -51,4 +51,4 @@
 
 三个问题里任何一个答「是」，就回上面找到它那一条，说出覆盖它的检查；说不出来，就不删。
 
-相关页：[development.md](development.md)、[testing.md](testing.md)、[architecture.md](architecture.md)
+相关页：[development.md](development.md)、[testing.md](testing.md)、[architecture.md](../internals/architecture.md)

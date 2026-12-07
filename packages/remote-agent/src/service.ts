@@ -1125,7 +1125,7 @@ export class RemoteAgentService {
    * the chain's own answerer (the remote browser carrier) never runs — and the
    * default `approvalTimeoutMs` is 0, so nothing ever releases it. That was the
    * failure: with the local plugin disconnected, a remote tool call hung until it
-   * was cancelled by hand, and `docs/protocol.md` already recorded the lesson for
+   * was cancelled by hand, and `docs/internals/protocol.md` already recorded the lesson for
    * the question bridge without the approval side following it.
    *
    * Everything after the gate is unchanged, including the deliberate absence of a

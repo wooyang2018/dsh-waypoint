@@ -34,7 +34,7 @@ node scripts/dev/install-local.mjs
 失败了看哪页：
 
 - 脚本报 profile 指向一个不存在的 tarball → 加 `--repair` 重跑（[operations.md](operations.md) §1）。
-- 想知道脚本为什么不让你手动改 `package.json` → [development.md](development.md#把本地构建装进-profile)。
+- 想知道脚本为什么不让你手动改 `package.json` → [development.md](../contributing/development.md#把本地构建装进-profile)。
 - 装完设置里没有这一项 → 确认插件确实装进了**桌面应用正在加载**的那个 profile。
 
 ## 2. 加一台主机
@@ -57,8 +57,8 @@ node scripts/dev/install-local.mjs
 
 - 一直在 **Installing**、或写 **Still waiting for remote DSH Web…** → 远端 `dsh web` 没写出状态文件，看 [operations.md](operations.md) §14 的头两行。
 - 报 `profile-locked`、`runtime-missing`、`does not accept POST` → 同一张故障表，各有对应的一键动作。
-- 想弄清连接到底做了什么、失败边界在哪 → [connection.md](connection.md)。
-- key 的来源选错了、或想知道 key 落在哪台机器上 → [model-credentials.md](model-credentials.md)。
+- 想弄清连接到底做了什么、失败边界在哪 → [connection.md](../internals/connection.md)。
+- key 的来源选错了、或想知道 key 落在哪台机器上 → [model-credentials.md](../internals/model-credentials.md)。
 
 ## 3. 建一个工作区
 
@@ -76,7 +76,7 @@ node scripts/dev/install-local.mjs
 失败了看哪页：
 
 - 行没出现。打开 **Settings → Remote development** 看那一行的状态点：**Pending**（待同步）点一下那个主机分组标题里的 **Sync to this machine**（同步到本地）；**Removed here**（本地已移除）走 `⋯` → **Restore mirror**（恢复镜像）。
-- 想搞清「同步 / 待同步 / 本地已移除」三态各是什么意思 → [workspaces.md](workspaces.md)。
+- 想搞清「同步 / 待同步 / 本地已移除」三态各是什么意思 → [workspaces.md](../internals/workspaces.md)。
 - 远端目录浏览器里看不到你想选的目录 → 那是权限问题，先在远端 shell 里 `ls` 一下同一路径。
 
 ## 4. 发第一条提示
@@ -93,7 +93,7 @@ node scripts/dev/install-local.mjs
 失败了看哪页：
 
 - 提示被拒绝、说远端会话已归档 → 那是远端把它归档了，本侧保留行与历史；在远端 DSH 里取消归档再发，下一轮同步会清掉提示（[operations.md](operations.md) §14）。
-- 回复报没有凭据、或 `DeepSeek Messages request failed (404)` → 卡片上的 **Model source** 与 `credentialProxyUpstream` 两个地方，[model-credentials.md](model-credentials.md) 有取值说明。
+- 回复报没有凭据、或 `DeepSeek Messages request failed (404)` → 卡片上的 **Model source** 与 `credentialProxyUpstream` 两个地方，[model-credentials.md](../internals/model-credentials.md) 有取值说明。
 - 附件发不出去 → 通常是远端 agent 太旧；故障表那行写着先点 **Reinstall remote agent**。
 
 ## 5. 看文件与终端
@@ -111,20 +111,20 @@ node scripts/dev/install-local.mjs
 
 - 文件树是空的、或某个操作静默没反应 → 多半是远端 agent 版本比本地旧，卡片会写 **Agent 较旧 · 重装后可启用文件/终端 API**；点 **Reinstall remote agent**。
 - 终端打不开、或很快自己关掉 → 远端 `terminalIdleTimeoutMs` 到期会关，另有故障表里的「终端」相关行。
-- 转发没生效、HMR 不动 → [port-forwarding.md](port-forwarding.md) 讲了它怎么判定可用地址。
+- 转发没生效、HMR 不动 → [port-forwarding.md](../internals/port-forwarding.md) 讲了它怎么判定可用地址。
 
 ## 6. 出错时先看哪页
 
 | 现象 | 先翻这页 |
 |---|---|
 | 装不上、连不上、卡片一直在转、报某个 `exit NN` | [operations.md](operations.md) §14 故障排查表 |
-| 连接中发生了什么、重启和重装差在哪 | [connection.md](connection.md) |
-| 工作区行不在侧边栏、状态点什么意思 | [workspaces.md](workspaces.md) |
-| 提示被拒、附件发不出、模型菜单不对 | [operations.md](operations.md) §7 与 [model-credentials.md](model-credentials.md) |
-| 文件与终端不是远端那份 | [files-and-terminals.md](files-and-terminals.md) |
-| 端口转发、右侧栏浏览器打不开远端页面 | [port-forwarding.md](port-forwarding.md) |
+| 连接中发生了什么、重启和重装差在哪 | [connection.md](../internals/connection.md) |
+| 工作区行不在侧边栏、状态点什么意思 | [workspaces.md](../internals/workspaces.md) |
+| 提示被拒、附件发不出、模型菜单不对 | [operations.md](operations.md) §7 与 [model-credentials.md](../internals/model-credentials.md) |
+| 文件与终端不是远端那份 | [files-and-terminals.md](../internals/files-and-terminals.md) |
+| 端口转发、右侧栏浏览器打不开远端页面 | [port-forwarding.md](../internals/port-forwarding.md) |
 | 想让对话里的模型自己去管主机和会话 | [operations.md](operations.md) §4 的 Agent 工具一段 |
 
-正常的日常使用到此为止；下面这些页面向的是要改代码或要排深一层故障的人：机制地图在 [architecture.md](architecture.md)，验证分层在 [testing.md](testing.md)，真实主机上的验收在 [acceptance.md](acceptance.md)。
+正常的日常使用到此为止；下面这些页面向的是要改代码或要排深一层故障的人：机制地图在 [architecture.md](../internals/architecture.md)，验证分层在 [testing.md](../contributing/testing.md)，真实主机上的验收在 [acceptance.md](../contributing/acceptance.md)。
 
-相关页：[operations.md](operations.md)、[connection.md](connection.md)、[workspaces.md](workspaces.md)、[model-credentials.md](model-credentials.md)
+相关页：[operations.md](operations.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)、[model-credentials.md](../internals/model-credentials.md)

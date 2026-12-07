@@ -99,7 +99,7 @@ export const MIRRORED_NAMESPACE_POLICY = {
    * On a *draft* mirror it is how the Session's preset is chosen, and the value is
    * consumed when the remote Session is created — so it must stay local. On a
    * materialized mirror the remote's preset was fixed at creation, so a local
-   * selection changes this side only; `docs/session-mirror.md` records
+   * selection changes this side only; `docs/internals/session-adapters.md` records
    * that rather than letting it read as forwarded state.
    */
   agentPresets: 'delegate',
@@ -456,7 +456,7 @@ export const REPLAYED_PROJECTIONS = [
  * checked against it without booting DSH, and a release that adds a namespace makes
  * {@link unclassifiedNamespaces} report a name instead of letting the new surface
  * default to "local". Re-derive it the same way when moving the pinned baseline
- * (`docs/adapting-to-dsh-releases.md`).
+ * (`docs/contributing/adapting-to-dsh-releases.md`).
  *
  * The namespaces a mirrored Session also reaches through a *Session id*
  * (`subagents`, `messageFeedback`, `toolResults`, `job`, `workspace`, `session`,

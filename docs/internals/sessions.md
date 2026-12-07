@@ -225,7 +225,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 归档一个镜像会话必须打到远端，恢复也必须原路回来。**只装一个方向就是 bug**：DSH 的 `ArchivedSessionGate`（`@deepseek-ai/dsh-api-session-controller` 的 `archived-session-gate.ts`）会拒绝已归档会话的每一个 `agent/pre-step`，直到它被取消归档。所以一个只能归档、不能恢复的插件会留下"能正常打开、能看历史、却静默不说话"的镜像——最糟的结果，因为没有任何东西告诉用户原因。
 
-因此插件只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`canArchiveRemote`，`packages/local-plugin/src/mirror/service.ts:3881`）。落后一个能力的 agent 保持修复前的行为：只归档本地。注意这里不是"两个能力各管一半"——能力检查是**与**关系，因为单向可达这件事本身就不构成可用状态。
+因此插件只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`canArchiveRemote`，`packages/local-plugin/src/mirror/service.ts:3881`）。落后一个能力的 agent 只归档本地：注意这里不是"两个能力各管一半"——能力检查是**与**关系，因为单向可达这件事本身就不构成可用状态。
 
 ### 拦截点在哪一层
 
@@ -287,13 +287,13 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 **草稿是例外，而且故意留在本地。** 空白镜像在第一次提示之前没有远端会话，那里没有东西可重命名，本地写入就是对的。`#materializeBlankOnce` 在会话存在之后、第一条提示转发之前把标题交出去一次，用户打的字因此活进对话里。这次交接是尽力而为：一个被拒的标题不该让用户失去那条创建了会话的消息。它也不是静默的——失败会排一条 `mirrorRenameFailed` 通知，因为被拒的重命名丢掉的是**置顶**，而远端自动起标题之后侧栏名字会漂回去。
 
-**没有 `session.rename` 的 agent 保持修复前行为**，并在 debug 级别记录。与归档不同，这个回退不是拒绝：无法恢复的已归档远端跑不了模型步骤，而留在本地的标题只损失名字的持久性——代价落在"标题会漂回去"，不落在"会话不能用"。
+**没有 `session.rename` 的 agent 只在本地重命名**，并在 debug 级别记录。与归档不同，这个回退不是拒绝：无法恢复的已归档远端跑不了模型步骤，而留在本地的标题只损失名字的持久性——代价落在"标题会漂回去"，不落在"会话不能用"。
 
 ### fork：宿主机切自己的分支
 
 fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-session-controller`）读源会话的前缀、用合成的 `forked` 轮次/步骤结尾封闭切口、在**拥有它的宿主机上**组合源会话的预设、在那个宿主机的 Agent 注册表里创建子会话、再把它挂到源会话的工作区上。它只返回子会话的 id。
 
-这就是原装实现服务不了镜像的原因：它从**本地重放**里切出 `buildForkSeed(source.events, boundary)`——子会话会带着这台机器的 seq 号、背后没有远端会话、没有远端预设组合、工作目录还是这台机器的锚点。它看起来像一次成功的 fork，却永远跑不了轮次。所以 `session/fork` 在路由存在之前是被拒绝的；现在它走通了（`installMirroredSessionFork`，`packages/local-plugin/src/remote/namespaces.ts:707` → `forwardFork`，`packages/local-plugin/src/mirror/service.ts:3923` → `POST /sessions/:id/fork`），分类表里 `session/fork` 是 `forward`。
+这就是原装实现服务不了镜像的原因：它从**本地重放**里切出 `buildForkSeed(source.events, boundary)`——子会话会带着这台机器的 seq 号、背后没有远端会话、没有远端预设组合、工作目录还是这台机器的锚点。它看起来像一次成功的 fork，却永远跑不了轮次。所以 fork 走 `installMirroredSessionFork`（`packages/local-plugin/src/remote/namespaces.ts:707`）→ `forwardFork`（`packages/local-plugin/src/mirror/service.ts:3923`）→ `POST /sessions/:id/fork`，分类表里 `session/fork` 是 `forward`。
 
 **回复的是本地 id。** 宿主机答回远端子会话；`forwardFork` 调 `ensureRemoteSession(hostId, childId)`（`packages/local-plugin/src/mirror/service.ts:2027`）并回答本地镜像的 id。客户端打开的是**那个** id，侧栏里出现的是源镜像工作区里的普通镜像行。如果直接回答远端 id，浏览器会拿到一个这台机器上无法解析的会话。万一子会话无法镜像——比如这边隐藏或已移除的工作区——fork 本身仍然发生了，所以失败会点名那个分支并说明它可以在远端 UI 里用（`error.mirrorForkFailed`）；它绝不编造一个本地 id。这里的原则是：**已经发生的事实不许被报告成没发生**，只能被报告成"在别处可用"。
 

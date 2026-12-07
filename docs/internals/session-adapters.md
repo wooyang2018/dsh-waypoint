@@ -74,11 +74,11 @@
 | `session`（除 `fork`） | delegate | 镜像自己的提示与取消传输。三个成员在这里**不**走转发，而是别处适配：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` **已转发**（`installMirroredModelSelection`，`packages/local-plugin/src/remote/namespaces.ts:748`，替换实现见 `:761`），本地侧只负责让客户端看到同一个答案；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管，因为那个队列在本插件自己的收件箱里 |
 | 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 因为草稿用本地选择决定远端会话创建时的预设，而一个已实体化的镜像不会悄悄发散——DSH 自己的注册表在会话开始过一轮之后以 `agent-preset/locked` 拒绝；`dynamicCordisRunner`、`sessionReferenceResolver`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态；`schedule` 因为 `remote.schedule.*` 是一个宿主全局注册表，而不是按会话寻址的状态 |
 
-### `selectModel` 这一行为什么改过
+### `selectModel` 为什么必须转发
 
-这一行曾经写 "stays local"，而这与同页别处"`selectModel` is forwarded"的说法直接冲突。代码里的事实是**已转发**，理由也值得记下来：原装方法拿**本机**的注册表校验这次选择，然后写本机的默认模型；客户端的目录合并（`packages/local-plugin/src/client/model-catalog-merge.ts:353`）只在模型选择器这一处掩盖了后果，所以任何非选择器的调用者都会把选择写进本地副本。镜像会话现在把选择发往 `POST /sessions/:id/model`，重放的 `model/selection` 更新这边。
+原装方法拿**本机**的注册表校验这次选择，然后写本机的默认模型；客户端的目录合并（`packages/local-plugin/src/client/model-catalog-merge.ts:353`）只在模型选择器这一处掩盖了后果，所以任何非选择器的调用者都会把选择写进本地副本。镜像会话因此把选择发往 `POST /sessions/:id/model`，重放的 `model/selection` 更新这边。
 
-这个历史仍然值得保留：一处只在一个入口被遮住的错误，看起来完全正常——那是"客户端补丁掩盖了服务层缺陷"的典型形状，也是为什么修在服务层而不是选择器里。`checkPatchContract(controller, ['selectModel'])` 在方法缺失时整组不安装并记一条 warn，因为一个静默失效的替换会让这个 bug 原样回来。
+遮住这个错误只需要一处客户端补丁，而它对每个非选择器调用者都失效——这正是"客户端补丁掩盖了服务层缺陷"的形状，也是为什么修在服务层而不是选择器里。`checkPatchContract(controller, ['selectModel'])` 在方法缺失时整组不安装并记一条 warn，因为一个静默失效的替换会让这个 bug 原样回来。
 
 ### 一条故意缺席的条目
 
@@ -106,7 +106,7 @@
 
 `attachmentSignature`（`packages/local-plugin/src/mirror/events.ts:795`）把每个非文本部分描述成 `type:mediaType:name`，按顺序，而**两侧用同一个函数**算：转发侧算 `#promptContent` 返回的内容，回声侧算重放的 `content`。只有 kind、media type 与显示名过桥；本地附件 id 与字节从不过桥。
 
-旧的 `text !== ''` 守卫不能简单删掉——一个空条目会去认领第一条空文本远端消息，不管它携带什么，那比它修掉的重复更糟。所以配对是分层的：
+一个只比较文本的守卫不能直接用——一个空条目会去认领第一条空文本远端消息，不管它携带什么，那比它要修的重复更糟。所以配对是分层的：
 
 1. 精确匹配（`text` 加签名）；
 2. 非空提示退回只比文本——远端可能在提示准入时重新编码图片（归一化会选择 media type）或清洗显示名，一处漂移不该把一条普通的 `text + image` 变成重复气泡；
@@ -178,7 +178,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 `ATTACHMENT_BEARING_EVENTS`（`packages/local-plugin/src/mirror/attachments.ts:43`）是 `user/message`、`assistant/message`、`tool/result` 三个，外加一张按类型取内容字段的访问表。为什么要表而不是直接读一个字段：`user/message` **本身就是**消息，`content` 在载荷上；而 `assistant/message` 与 `tool/result` 把内容放在 `message.content` 里。读错字段与"这个事件没有附件"是无法区分的。
 
-旧的单类型闸门正是每一个远端 `read_image` 卡片永久空白的原因——与这个模块最初为修那个空白而写的是同一个症状，只是从第二扇门进来的。而 `assistant/message` 现在虽然还没有任何东西产生助手图片引用，它仍然在表里：代价是每条事件一次 `Array.isArray` 检查，收益是下一次某个事件类型获得引用时不会成为第三次静默遗漏。
+闸门问的是"能不能携带"，不是"是不是那一种"：一个只按单类型判定的闸门会让每一个远端 `read_image` 卡片永久空白——同一个症状从第二扇门进来，而 `ATTACHMENT_BEARING_EVENTS` 那张表正是为它而设。而 `assistant/message` 现在虽然还没有任何东西产生助手图片引用，它仍然在表里：代价是每条事件一次 `Array.isArray` 检查，收益是下一次某个事件类型获得引用时不会成为第三次静默遗漏。
 
 ### 三种存储方式，三个理由
 
@@ -226,7 +226,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 远端 agent 用一个 `{ prepend: true }` 的监听器抓住 DSH 的 `approval/request` 瀑布（`#bindApprovals`，`packages/remote-agent/src/service.ts:1074`）——它**必须** prepend，因为 `dsh-api-remotes` 听同一个瀑布，否则会抢走这个决定，让本地 UI 永远看不到那次确认。
 
-请求以 SSE 重放到本地，走 `GET /approvals/events`（`streamApprovals`，`packages/remote-agent/src/http.ts:711`），在那里它再走一遍本地 `approval/request` 瀑布，最后 `POST /approvals/answer`。本地一侧的整个机制在 `packages/local-plugin/src/mirror/approval-bridge.ts:35` 的 `ApprovalBridge` 类里，由 `RemoteMirrorService` 在 `packages/local-plugin/src/mirror/service.ts:925` 构造——它曾经是镜像状态机内部的一部分，而它实际用到的只有三个派生问题：这个远端会话挂载了吗、它是镜像吗、它的工作区在本地被移除了吗。这三个以闭包形式传进来，于是这个模块拥有流、重放去重、以及那个等挂载的队列，别的一概不管。
+请求以 SSE 重放到本地，走 `GET /approvals/events`（`streamApprovals`，`packages/remote-agent/src/http.ts:711`），在那里它再走一遍本地 `approval/request` 瀑布，最后 `POST /approvals/answer`。本地一侧的整个机制在 `packages/local-plugin/src/mirror/approval-bridge.ts:35` 的 `ApprovalBridge` 类里，由 `RemoteMirrorService` 在 `packages/local-plugin/src/mirror/service.ts:925` 构造。它不持有镜像状态机：只需要三个派生问题——这个远端会话挂载了吗、它是镜像吗、它的工作区在本地被移除了吗——这三个以闭包形式传进来，于是这个模块拥有流、重放去重、以及那个等挂载的队列，别的一概不管。
 
 ### 流是在每个主机上一条
 
@@ -236,7 +236,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 远端的 `#askApproval`（`packages/remote-agent/src/service.ts`）在认领一个 `approval/request` 之前**必须先问有没有本地流连着**（`hasApprovalSubscriber()`，由 `attachApprovalStream()` 计数，`streamApprovals` 在打开流时登记、关闭时注销）。没有订阅者就 `return next()`，把请求交回瀑布链条。
 
-这条不是优化，是正确性：这个监听器是 `prepend` 的，所以它一认领，链条上原本的作答者（远端浏览器那条 carrier）就再也不会被调用，而 `approvalTimeoutMs` 默认是 0（DSH 本身没有定时器），于是远端的工具调用会**一直挂着**，直到有人手动取消。这个缺陷曾经真实存在：本地插件断开时，镜像会话里第一个需要审批的工具调用就挂死。提问桥从第一天就有这个门，审批桥没有——现在两边对称，`packages/remote-agent/test/bridge-subscribers.test.ts` 把两条门都钉住了，包括"最后一个流断开后回到让位"和"同一 socket 关闭两次不会重复减"这两个边界。
+这条不是优化，是正确性：这个监听器是 `prepend` 的，所以它一认领，链条上原本的作答者（远端浏览器那条 carrier）就再也不会被调用，而 `approvalTimeoutMs` 默认是 0（DSH 本身没有定时器），于是远端的工具调用会**一直挂着**，直到有人手动取消。没有这道门，症状就是本地插件断开时，镜像会话里第一个需要审批的工具调用挂死。提问桥一直有这道门，两条桥现在对称，`packages/remote-agent/test/bridge-subscribers.test.ts` 把两条门都钉住了，包括"最后一个流断开后回到让位"和"同一 socket 关闭两次不会重复减"这两个边界。
 
 重放去重是必需的：一条重连的审批流会重放待决请求，而同一个远端审批必须变成**一个**本地待决事件，不是一个重连一条。去重的键是 `hostId + sessionId + request.id`，而且在分发期间被占用（`#approvingApprovals`），所以并行重放也不会双开。
 
@@ -387,11 +387,11 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 ### 缺口三：`sessionController.selectModel` 已转发
 
-原装方法拿**本机**的注册表校验选择，然后写本机的默认模型；客户端的目录合并只在模型选择器这一处掩盖了它。一个镜像会话现在把选择发往 `POST /sessions/:id/model`，而重放的 `model/selection` 更新这边。这是 §3 分类表里被改正的那一行；它留在这份清单里，因为一个读者可能正是从"表没覆盖的东西"入手，而它曾经两次从两边消失。
+原装方法拿**本机**的注册表校验选择，然后写本机的默认模型；客户端的目录合并只在模型选择器这一处掩盖了它。镜像会话把选择发往 `POST /sessions/:id/model`，重放的 `model/selection` 更新这边。它列在这份清单里，因为一个读者可能正是从"表没覆盖的东西"入手。
 
 ### 缺口四：`userApproval.setPolicy` 已转发
 
-它过去在这里追加 `approval/policy`、并排队一条用 `agent.inject` 的通知，而门面把 `inject` 实现成空操作——一次成功的写入、一条永远不出现的通知、以及远端继续用它旧的策略。`POST /sessions/:id/approval` 把它记录在 agent loop 读它的地方，而重放的事件把策略与它的通知一起带回来（`installMirroredApprovalPolicy`，`packages/local-plugin/src/remote/namespaces.ts:788`）。
+它**不**在这里追加 `approval/policy`、也不排队一条用 `agent.inject` 的通知：门面把 `inject` 实现成空操作，那样写只会得到一次成功的写入、一条永远不出现的通知、以及远端继续用它旧的策略。`POST /sessions/:id/approval` 把它记录在 agent loop 读它的地方，而重放的事件把策略与它的通知一起带回来（`installMirroredApprovalPolicy`，`packages/local-plugin/src/remote/namespaces.ts:788`）。
 
 ### 缺口五：`userQuestions.answer` 对镜像被拒绝
 
@@ -399,14 +399,12 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 ### 缺口六：原生文件管理器家族对一个宿主路径被拒绝
 
-`openWorkspacePath` 曾用**这台** Host 的文件系统校验一条远端路径，然后把它交给这个桌面的打开器：要么是一个点名本机并不存在的文件的 `bad-request`，要么——当那个拼写恰好存在时——另一台机器的文件。现在它答一个点名宿主机的拒绝，而 `workspacePathApplications` 对这样的路径不提供任何应用（`installMirroredPathOpening`，`packages/local-plugin/src/remote/namespaces.ts:835`）。
+`openWorkspacePath` 不能用**这台** Host 的文件系统校验一条远端路径，再把远端路径交给这个桌面的打开器：那要么是一个点名本机并不存在的文件的 `bad-request`，要么——当那个拼写恰好存在时——另一台机器的文件。它答一个点名宿主机的拒绝，而 `workspacePathApplications` 对这样的路径不提供任何应用（`installMirroredPathOpening`，`packages/local-plugin/src/remote/namespaces.ts:835`）。
 
 ### 两处不算缺口的情况
 
 - **`workspaceChanges` 的轮次记录器仍在重放的轮次上运行。** 它自己订阅 `session/event` 且没有公开的接缝；它对远端 cwd 的 `realpath` 每轮失败一次并被记录。什么也没写错，所以这是被接受的噪声而不是缺陷——把它列在这里是因为"被接受的噪声"与"缺口"容易被读成同一件事，而它们需要不同的后续动作：前者不需要改，后者需要。
-- **客户端上，新建工作区入口现在走 DSH 的目录流插槽。** 侧栏标题、空状态选择器以及每一处 `workspace.picker` 都渲染占据 `sidebar.workspaces.directoryFlow`、`conversation.hero.workspace.directoryFlow` 与 `workspace.picker.directoryFlow` 的东西，所以占据它们就覆盖了每种语言里的每个入口点。先前的拦截匹配按钮的**翻译后标签**，而那只认识 DSH 八种 locale 里的两种。点击监听器为一个插槽覆盖不了的情况留着——一个别的插件已经占了那个 rank 的组合，于是屏幕上的触发器是别人画的——它先匹配 `aria-keyshortcuts`、再匹配 `project-add` 图标、最后才是翻译后的标签；标签层会记一条 warn，因为走到它意味着两个结构性信号里有一个动了。这一条不在 Gateway 上（它完全是浏览器侧），所以任何关于 Remote 命名空间的表都不该有它。
-
-> 原文说"前四个由适配器关闭，后两个是记录下来的决定"，而它下面列了**八**条。这个算术只覆盖了六条，第六条之后的两个（上面这两处）属于"不是缺口"的类别。本页按六条写缺口、另设一小节写那两处，正是为了消除这个歧义——一个读者照着"前四个/后两个"去找，会找不到中间那两个的归属。
+- **客户端上，新建工作区入口通过 DSH 的目录流插槽生效。** 侧栏标题、空状态选择器以及每一处 `workspace.picker` 都渲染占据 `sidebar.workspaces.directoryFlow`、`conversation.hero.workspace.directoryFlow` 与 `workspace.picker.directoryFlow` 的东西，所以占据它们就覆盖了每种语言里的每个入口点；匹配按钮的**翻译后标签**只认识 DSH 八种 locale 里的两种，所以它不是主路径。点击监听器为一个插槽覆盖不了的情况留着——一个别的插件已经占了那个 rank 的组合，于是屏幕上的触发器是别人画的——它先匹配 `aria-keyshortcuts`、再匹配 `project-add` 图标、最后才是翻译后的标签；标签层会记一条 warn，因为走到它意味着两个结构性信号里有一个动了。这一条不在 Gateway 上（它完全是浏览器侧），所以任何关于 Remote 命名空间的表都不该有它。
 
 ## 11. 相关页
 
@@ -416,4 +414,4 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 - 路径归属规则（`@` 与 `openWorkspacePath` 用的同一套判断）：[mirror-host-resolution.md](mirror-host-resolution.md)
 - 协议权威（catalog / file-references 路由、能力名）：[protocol.md](protocol.md)
 - 被替换的 Host 服务总表（本页每一条适配对应的那 23 个服务）：[architecture.md](architecture.md#3-被替换的-host-服务)
-- 安装与主机连不上时的排查：[operations.md](operations.md#12-故障排查)
+- 安装与主机连不上时的排查：[operations.md](../usage/operations.md#12-故障排查)

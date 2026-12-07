@@ -39,7 +39,7 @@ reports as `AGENT_VERSION` and in the `x-dsh-waypoint-agent-version` response he
 ## Endpoints
 
 Every route, its body, its capability and its error codes are in
-[`docs/protocol.md`](../../docs/protocol.md). The groups:
+[`docs/internals/protocol.md`](../../docs/internals/protocol.md). The groups:
 
 - host and catalog: `GET /health`, `/host`, `/web-url`, `/llm/catalog`
 - workspaces and sessions: `GET /workspaces`, `/sessions`, `/workspaces/:id/sessions`,

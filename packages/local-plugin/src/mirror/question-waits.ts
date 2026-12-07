@@ -42,7 +42,7 @@ export class QuestionWaits {
   /**
    * Record one question's local wait, so an expiry or a `snapshot` can reach it.
    *
-   * A question id is unique within one agent process (`docs/protocol.md`), which is
+   * A question id is unique within one agent process (`docs/internals/protocol.md`), which is
    * what makes one wait per id per host total. If that invariant is ever broken, a
    * second card silently takes the first one's place and neither frame can say
    * which Session an expiry meant — so the collision is named rather than left

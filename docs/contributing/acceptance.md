@@ -39,7 +39,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 ## 认证检查什么
 
-主机事实来自一次 `bash -s` 探测，走操作者自己的 SSH 配置；agent 的状态来自第二条命令，因为 `agent.json` 是经一个从不看它 token 的白名单读的。两者都由 [`scripts/acceptance/env.mjs`](../scripts/acceptance/env.mjs) 里的 `certify()` 判定：
+主机事实来自一次 `bash -s` 探测，走操作者自己的 SSH 配置；agent 的状态来自第二条命令，因为 `agent.json` 是经一个从不看它 token 的白名单读的。两者都由 [`scripts/acceptance/env.mjs`](../../scripts/acceptance/env.mjs) 里的 `certify()` 判定：
 
 | 事实 | 为什么它阻塞 |
 |---|---|
@@ -92,7 +92,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `host-restart-recovery` | `host` | 远端 `dsh web` 在一个已连接主机底下被杀掉并重启；插件重新发现新端口并回到 `connected` |
 | `session-lazy` | `host` | 对一个镜像工作区打开空白会话只在本地创建会话、远端什么都不建，而镜像查询已经把它归属到它的主机——这正是「第一条消息还不存在时 dev server 链接就能转发」的原因 |
 | `terminal-remote` | `ui` | 在镜像会话里打开的终端是**远端**主机上的 shell：面板标题是 `Remote ·`，提示符停在远端工作区路径上 |
-| `session-archive` | `ui` | 对一个打开着的镜像会话按 `Ctrl+Alt+A` 把它从**远端**列表里移除，也就是 [sessions.md](sessions.md#8-归档重命名与-fork) §8 那条「本地到远端」的归档承诺 |
+| `session-archive` | `ui` | 对一个打开着的镜像会话按 `Ctrl+Alt+A` 把它从**远端**列表里移除，也就是 [sessions.md](../internals/sessions.md#8-归档重命名与-fork) §8 那条「本地到远端」的归档承诺 |
 | `session-id-copy` | `ui` | 镜像会话的行菜单在 DSH 自己的 **Copy Session ID** 旁提供 **Copy remote Session ID**，两个不是同一个 id：新项把 host 的 `session.create` id 放进剪贴板，原生项放本地镜像的。`mirrorSessions: false` 让其它每一行都不进侧边栏，而一次提示才让这个会话有行——日志里没有轮的会话不列，所以这个场景声明 `requires.model` |
 | `session-fork` | `ui` | `Ctrl+Shift+F`（web 绑定；桌面载体是 `Ctrl+Alt+F`）从侧边栏 fork 打开着的镜像会话，**远端**目录恰好新增一个种子来自源前缀的子会话，侧边栏显示它那一行。跑在 `/tmp/waypoint-acceptance` 一次性 home 上，因为 fork 路由只存在于本构建的 agent 里；本地的切分、边界翻译与两个拒绝码由 `remote-refusals.test.ts` / `agent.test.ts` 的单元测试钉住，真实主机那一半由 `test-e2e/session-fork.e2e.ts` 钉住 |
 | `attachment-roundtrip` | `ui` | 拖到镜像会话输入框上的文件以文件分片出现在远端日志里——字节过了隧道，而远端引用的收据是它自己的 |
@@ -166,7 +166,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 - `expect` 的键命名一个**观测**并比较它。支持四种比较形式：字面量（或标记）表示相等，`{ min: n }` 表示下界，`{ matches: "…" }` 表示正则，`{ includes: [...] }` 表示包含。有五个标记——`$manifest`、`$build`、`$buildBase`、`$dshTarget`、`$target`——它们在更长的字符串里也会展开，这正是 `^$buildBase` 有用的原因。更丰富的 DSL 被否决了：一个能表达任意逻辑的场景格式是没人读的格式。把 `includes` 放在 `expect` 顶层的旧形式已退役，并会明确失败。
 - `judged`（顶层）声明只有读者能决定的检查。它一直开着，直到一份判定文件回答它，这就是未判定的运行以 3 而非 0 退出的原因。
 
-verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../scripts/acceptance/verbs.mjs)（环境、agent、工作区、会话、提示、附件）、`ui-verbs.mjs`（点击、读取、拖放、截图）、`forward-verbs.mjs`（已发布端口的检查）与 `fault-verbs.mjs`（故意重启或杀掉远端）。两个注册表抢同一个 verb 名时 `verbs.test.mjs` 会失败。
+verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts/acceptance/verbs.mjs)（环境、agent、工作区、会话、提示、附件）、`ui-verbs.mjs`（点击、读取、拖放、截图）、`forward-verbs.mjs`（已发布端口的检查）与 `fault-verbs.mjs`（故意重启或杀掉远端）。两个注册表抢同一个 verb 名时 `verbs.test.mjs` 会失败。
 
 一次运行把产物写进 `test-results/acceptance/<run>/`：`env.json`（认证过的事实）、`agent-state.json`、每一步一个 `stepN-<verb>.json`、`verdict.json` 与 `checks.json`，另外 gate 停下它时还有 `resume.json`，以及驱动暂存任何东西用的 `scratch.json`。`--out` 换目录；`--json` 把判定文档打到 stdout。
 
@@ -178,7 +178,7 @@ verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../scripts/ac
 - **引用的东西必须存在。** 一条引用是运行目录内的一条路径，可以带一个事件指针（`step7-session-await.json#seq=41`）。一次运行从未产出的文件、日志从未到达的序号、绝对路径或 URL，都会带着原因被拒。于是该检查是 `inconclusive`，永远不是通过——一个听起来对、引用的却是不存在的截图的答案，正是自信编造的形状。
 - **失败优先于悬而未决。** 一个可证明的缺陷不会因为还有东西没人判定就被软化。
 
-前两条由 [`checks.test.mjs`](../scripts/acceptance/checks.test.mjs) 与 [`evidence.test.mjs`](../scripts/acceptance/evidence.test.mjs) 钉住。
+前两条由 [`checks.test.mjs`](../../scripts/acceptance/checks.test.mjs) 与 [`evidence.test.mjs`](../../scripts/acceptance/evidence.test.mjs) 钉住。
 
 ### Gate
 
@@ -218,13 +218,13 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 两个机制按这个顺序回答它：
 
 1. **白名单。** 证据按命名字段收集。`env.mjs` 里的 `readAgentState` 命名它返回的字段，所以 `agent.json` 里的 bearer token 压根不被读；agent 自己的路由由主机上的一个 Python 进程调用，所以这台机器上不需要 token。
-2. **脱敏**（[`redact.mjs`](../scripts/acceptance/redact.mjs)）作用于一切被打印或持久化的东西，包括按 key 名——`{ "token": "…" }` 一旦被解构看起来就是个普通词，所以 key 本身即是证据。
+2. **脱敏**（[`redact.mjs`](../../scripts/acceptance/redact.mjs)）作用于一切被打印或持久化的东西，包括按 key 名——`{ "token": "…" }` 一旦被解构看起来就是个普通词，所以 key 本身即是证据。
 
-## 迁移过来的覆盖
+## 覆盖归属
 
-那个假主机 Playwright 套件是被删掉的，不是留着的：它只能证明插件被一个替身满足了，而 `scripts/e2e-review/` 早就找到过两个所有假件都放过的缺陷。这张表追踪它拥有的行为，以及**今天**由谁覆盖——不是计划中的。
+假主机的替身证明不了这个插件：它只能证明插件被一个替身满足了，而 `scripts/e2e-review/` 早就找到过两个所有假件都放过的缺陷。这张表列出这些行为，以及**今天**由谁覆盖——不是计划中的。
 
-| 旧套件拥有的行为 | 今天 | 在哪 |
+| 行为 | 覆盖率 | 在哪 |
 |---|---|---|
 | 镜像工作区行带着插件的面板渲染出来 | 已覆盖 | `settings-page` |
 | 移除镜像工作区保留远端工作区 | 已覆盖 | `workspace-remove` |
@@ -299,7 +299,7 @@ node scripts/acceptance/desktop-check.mjs --verify --target <alias> \
 
 选择本身正是它没被自动化的理由：`webUtils.getPathForFile` 只对由操作系统交给应用的文件作答，所以一个合成的 `File` 走上传分支。另外两条路试过并且是封死的——agent 的桌面输入工具拒绝把 DSH host 窗口当目标（`HOST_INPUT_DENIED`），而 Windows 拒绝一个辅助进程对那个对话框调 `SetForegroundWindow`。
 
-两条命令都通过 DevTools 协议连接，所以应用必须带 `--remote-debugging-port=9222` 启动；[`desktop.mjs`](../scripts/acceptance/desktop.mjs) 里的 `connectDesktop` 会等那个端点（`DEFAULT_ENDPOINT`）而不是立刻失败，因为「重启它并带上那个参数，然后告诉我」本身就是一场竞态。`desktop-check.mjs` 以 0/1/2 对应 通过/失败/无法判断，`--composer` 在你不跑整对的时候只读输入框。
+两条命令都通过 DevTools 协议连接，所以应用必须带 `--remote-debugging-port=9222` 启动；[`desktop.mjs`](../../scripts/acceptance/desktop.mjs) 里的 `connectDesktop` 会等那个端点（`DEFAULT_ENDPOINT`）而不是立刻失败，因为「重启它并带上那个参数，然后告诉我」本身就是一场竞态。`desktop-check.mjs` 以 0/1/2 对应 通过/失败/无法判断，`--composer` 在你不跑整对的时候只读输入框。
 
 ## 这一层不做什么
 
@@ -331,7 +331,7 @@ node scripts/acceptance/desktop-check.mjs --verify --target <alias> \
 
 ### 冷会话，以及为什么一个写必须能到达它
 
-`packages/local-plugin/test-e2e/cold-command.e2e.ts` 覆盖 fixture 造不出的状态：会话日志在主机上，而它的 Agent 不在内存里。它部署一个一次性 `/tmp` DSH home，创建一个会话，**重启那个实例**（绝不是安装器拥有的生产 unit——脚本写的是 bootstrap 自己的 `nohup` 启动行，而不是调 `RemoteHostsService.restart`），然后驱动镜像权限芯片用的那两条路由：带 `/permission workspace-write` 的 `POST /commands/execute`，以及 `POST /sessions/:id/sandbox`。两条都必须答成功并在远端日志里留下那个开关事件；两条以前都答 `session/not-live`，而芯片的客户端把它吞掉——于是镜像看起来像一个静默什么都不做的开关，而远端保持旧预设。用 `node --import tsx packages/local-plugin/test-e2e/cold-command.e2e.ts <ssh-target>` 跑它。
+`packages/local-plugin/test-e2e/cold-command.e2e.ts` 覆盖 fixture 造不出的状态：会话日志在主机上，而它的 Agent 不在内存里。它部署一个一次性 `/tmp` DSH home，创建一个会话，**重启那个实例**（绝不是安装器拥有的生产 unit——脚本写的是 bootstrap 自己的 `nohup` 启动行，而不是调 `RemoteHostsService.restart`），然后驱动镜像权限芯片用的那两条路由：带 `/permission workspace-write` 的 `POST /commands/execute`，以及 `POST /sessions/:id/sandbox`。两条都必须答成功并在远端日志里留下那个开关事件；答 `session/not-live` 会被芯片的客户端吞掉——于是镜像看起来像一个静默什么都不做的开关，而远端保持旧预设。用 `node --import tsx packages/local-plugin/test-e2e/cold-command.e2e.ts <ssh-target>` 跑它。
 
 ### 跨边界的会话 fork，端到端
 
@@ -382,6 +382,6 @@ pnpm test:e2e:attachments
 
 它证明十条性质，其中三条没有别的办法到达：一个在本机暂存的文件以被接纳的 `FileBlock` 到达，其 `attachment.name` 与 `bytes` 都对；一张图片以规范化后的远端图片到达；远端引用的收据是远端铸的（发送方的从不跨过去）。它还钉住拒绝路径——一条声明不带附件的命令、一个解析不了的收据、一个超过 12 MiB 上限的 body——以及一次被拒的提交压根不记任何生命周期。
 
-那第一条里的显示名，正是这次运行找到、而单元测试漏掉的缺陷：浏览器的 file part 只带收据，所以名字必须从收据命名的那条引用上读。`remote-catalog.test.ts` 现在提交浏览器提交的同一形状，没有 `name`。
+第一条里的显示名是这条路径最容易漏的一处：浏览器的 file part 只带收据，所以名字必须从收据命名的那条引用上读。`remote-catalog.test.ts` 提交浏览器提交的同一形状，没有 `name`。
 
-相关页：[testing.md](testing.md)、[development.md](development.md)、[operations.md](operations.md)、[dead-code.md](dead-code.md)
+相关页：[testing.md](testing.md)、[development.md](development.md)、[operations.md](../usage/operations.md)、[dead-code.md](dead-code.md)

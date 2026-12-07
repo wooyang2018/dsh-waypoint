@@ -74,7 +74,7 @@
 - `sandbox-policy.ts` 自己判 `typeof service.resolve !== 'function'`，不走名单。
 - `archive.ts` 与 `rename.ts` 各自导出一个 `checkArchiveContract` / `checkRenameContract` 薄包装，`index.ts` 在安装前调用它们再告警。
 
-比对结果落地的地方不一样：`workspaceFiles` 与 `workingDirectory` 把结果交给 `routing` 汇，于是设置页上有 `fileRouting` / `workingDirectoryRouting` 两行；`subprocess`、`sandbox`、`fs`、`workspaceChanges` 没有这样的字段，一次重命名只会进启动日志，没有任何设置卡片显示它。[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md) 的 §3 是逐条列出这些名单的迁移清单。
+比对结果落地的地方不一样：`workspaceFiles` 与 `workingDirectory` 把结果交给 `routing` 汇，于是设置页上有 `fileRouting` / `workingDirectoryRouting` 两行；`subprocess`、`sandbox`、`fs`、`workspaceChanges` 没有这样的字段，一次重命名只会进启动日志，没有任何设置卡片显示它。[adapting-to-dsh-releases.md](../contributing/adapting-to-dsh-releases.md) 的 §3 是逐条列出这些名单的迁移清单。
 
 ## 4. 代价与已知限制
 
@@ -133,7 +133,7 @@
 | 远端 dev server 端口 | `src/client/link-forwarding.ts`（点击）、`src/client/loopback-url.ts`（哪些地址算）、`publishPort` in `src/service.ts`、`host/ports/publish` in `src/host-api/`（[port-forwarding.md](port-forwarding.md)） |
 | 哪台机器持有模型 key | `#modelPathFor` in `src/service.ts`、`src/model/providers.ts`、`src/credentials/proxy.ts`（[model-credentials.md](model-credentials.md)） |
 | 设置页行为 | `src/client/RemoteDevelopmentPanel.tsx` + `src/host-api/handler.ts` |
-| 启动时的默认值 | `packages/local-plugin/src/config.ts` 的 `CONFIG_DEFAULTS`（[configuration.md](configuration.md)） |
+| 启动时的默认值 | `packages/local-plugin/src/config.ts` 的 `CONFIG_DEFAULTS`（[configuration.md](../usage/configuration.md)） |
 
 ## 6. 三条贯穿全局的取舍
 
@@ -150,8 +150,8 @@
 两层自动化覆盖远端面，哪一层都不是可省的：这里一条没有测试或场景覆盖的断言，是从代码读出来的，不是观察到的。
 
 - `packages/local-plugin/test-e2e/` 放端到端跑法，包括 `remote-forward.e2e.ts`：它拿真实 `RemoteHostsService` 对着隔离的 `stateDir`、`autoProvision: false` 跑，并通过真实隧道驱动一个已发布端口。
-- `scripts/acceptance/scenarios/` 放真机场景，当前共 **16 个**（`ls scripts/acceptance/scenarios/*.json | wc -l`）。碰到本文所述机制的是 `forward-publish`、`terminal-remote`、`attachment-roundtrip`、`session-archive`、`settings-workspaces` 与 `host-restart-recovery`；[acceptance.md](acceptance.md) 讲一台主机在被场景使用前如何先被认证，以及为何一次判定式检查必须引用一个真实存在的产物。
+- `scripts/acceptance/scenarios/` 放真机场景，当前共 **16 个**（`ls scripts/acceptance/scenarios/*.json | wc -l`）。碰到本文所述机制的是 `forward-publish`、`terminal-remote`、`attachment-roundtrip`、`session-archive`、`settings-workspaces` 与 `host-restart-recovery`；[acceptance.md](../contributing/acceptance.md) 讲一台主机在被场景使用前如何先被认证，以及为何一次判定式检查必须引用一个真实存在的产物。
 
-`node scripts/test/test-sandbox.mjs` 是最小的可复现环境：它在一个隔离环境里构建并安装；[testing.md](testing.md) 覆盖它之上的各层。
+`node scripts/test/test-sandbox.mjs` 是最小的可复现环境：它在一个隔离环境里构建并安装；[testing.md](../contributing/testing.md) 覆盖它之上的各层。
 
-相关页：[connection.md](connection.md)、[workspaces.md](workspaces.md)、[sessions.md](sessions.md)、[session-events.md](session-events.md)、[session-adapters.md](session-adapters.md)、[files-and-terminals.md](files-and-terminals.md)、[port-forwarding.md](port-forwarding.md)、[model-credentials.md](model-credentials.md)、[protocol.md](protocol.md)、[configuration.md](configuration.md)、[operations.md](operations.md)
+相关页：[connection.md](connection.md)、[workspaces.md](workspaces.md)、[sessions.md](sessions.md)、[session-events.md](session-events.md)、[session-adapters.md](session-adapters.md)、[files-and-terminals.md](files-and-terminals.md)、[port-forwarding.md](port-forwarding.md)、[model-credentials.md](model-credentials.md)、[protocol.md](protocol.md)、[configuration.md](../usage/configuration.md)、[operations.md](../usage/operations.md)

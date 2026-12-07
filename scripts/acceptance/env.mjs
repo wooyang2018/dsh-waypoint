@@ -6,7 +6,7 @@
  *
  * - a profile installed with `npm install` instead of pnpm makes **every**
  *   Session resume fail with a duplicate `deployment:persona-prefix`
- *   (docs/testing.md, "A hand-installed remote profile breaks every resume");
+ *   (docs/contributing/testing.md, "A hand-installed remote profile breaks every resume");
  * - two `dsh web` processes sharing one `DSH_HOME` overwrite each other's
  *   `agent.json`, so discovery reports a port whose owner has just exited —
  *   observed on the first real host this harness touched;

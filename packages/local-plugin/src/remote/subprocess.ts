@@ -99,7 +99,7 @@ interface RoutedSpec {
  * A remote path does not name a host on its own: two hosts can serve the same
  * directory, and an `ungrouped` workspace rooted at a home directory encloses every
  * project below it. `hostForRemotePathOnBehalfOf` applies the layered rule
- * (`docs/mirror-host-resolution.md`), and `mintedContextForPath` supplies the
+ * (`docs/internals/mirror-host-resolution.md`), and `mintedContextForPath` supplies the
  * evidence when the string cannot: the one host that produced this exact path in
  * this process. What remains, if anything, is a genuine tie — refused rather than
  * routed somewhere plausible, because guessing used to send Git to a host with no

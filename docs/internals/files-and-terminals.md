@@ -10,9 +10,9 @@
 
 `search` 是**额外**加的那个方法，不在必需清单里（`REQUIRED_WORKSPACE_FILE_METHODS` 只有五项，`packages/local-plugin/src/remote/patch-contract.ts:30`）。理由写在 `:26-29` 的注释里：一个没有 `search` 的 Host 仍然可用，所以适配器用自己那条受追踪的 restorer 把它加上，而不是把它列进"缺了就算坏"的清单。没有它，镜像工作区的搜索会一直答"没有结果"——而那正是本地锚点能给出的答案。
 
-**浏览器侧刻意没有代理。** 早先的版本从浏览器里替换 `ctx.remote.workspaceFiles`，用一个走 `host/files/*` 路由的代理，它错了两处。Host 的 Typert Gateway 是**每次调用**解析一次 Remote 方法（`prepareInvocation` 里的 `Reflect.get(receiver, method)`），所以上面那个 Host 侧适配器已经回答了每一次浏览器调用，客户端代理根本看不到这次解析。而且那个代理把 base64 字符串交给了 `readBytes` 的调用方，而契约承诺的是 `Uint8Array`。`host/files/*` 路由还在，但它们服务的是本插件自己的 `/api/dsh-waypoint` 表面（设置页的目录浏览器与预览，`packages/local-plugin/src/host-api/handler.ts`），不是一个 `workspaceFiles` shim。`packages/local-plugin/src/client/` 下没有 `remote-files.ts`，而且它也不该有。
+**浏览器侧刻意没有代理。** Host 的 Typert Gateway 是**每次调用**解析一次 Remote 方法（`prepareInvocation` 里的 `Reflect.get(receiver, method)`），所以上面那个 Host 侧适配器已经回答了每一次浏览器调用，客户端代理根本看不到这次解析；而且客户端代理只能把 base64 字符串交给 `readBytes` 的调用方，而契约承诺的是 `Uint8Array`。`host/files/*` 路由服务的是本插件自己的 `/api/dsh-waypoint` 表面（设置页的目录浏览器与预览，`packages/local-plugin/src/host-api/handler.ts`），不是一个 `workspaceFiles` shim。`packages/local-plugin/src/client/` 下没有 `remote-files.ts`，而且它也不该有。
 
-**路径翻译**由 `resolveRemoteFileTarget` 处理两个命名空间：远端绝对路径优先（这样转写里的链接和工具卡片继续能用），然后是锚点内的相对或绝对路径，最后锚点外的远端绝对路径也仍然放行给 agent（`resolveRemoteFileTarget` in `packages/local-plugin/src/remote/remote-path.ts`）。这条规则正是"Windows 客户端能浏览 Linux 工作区"的原因。只在**本地**语法里才绝对的路径——`C:\…`、`\\server\share\…`——则回答 `undefined`，由适配器已有的"未镜像"分支从原生服务里服务。任何 POSIX 远端根都不可能含有这种路径，转发出去只会指名一个远端没有的文件，所以从本机磁盘读它是唯一能成功的答案。真正剩下的拒绝比那句提示曾经暗示的要窄：它覆盖**相对**路径逃出锚点这一种，那是"请求形状"规则，不是关于镜像的断言。
+**路径翻译**由 `resolveRemoteFileTarget` 处理两个命名空间：远端绝对路径优先（这样转写里的链接和工具卡片继续能用），然后是锚点内的相对或绝对路径，最后锚点外的远端绝对路径也仍然放行给 agent（`resolveRemoteFileTarget` in `packages/local-plugin/src/remote/remote-path.ts`）。这条规则正是"Windows 客户端能浏览 Linux 工作区"的原因。只在**本地**语法里才绝对的路径——`C:\…`、`\\server\share\…`——则回答 `undefined`，由适配器已有的"未镜像"分支从原生服务里服务。任何 POSIX 远端根都不可能含有这种路径，转发出去只会指名一个远端没有的文件，所以从本机磁盘读它是唯一能成功的答案。真正剩下的拒绝比那句提示所暗示的要窄：它覆盖**相对**路径逃出锚点这一种，那是"请求形状"规则，不是关于镜像的断言。
 
 只在本机成立的那种情况不是假想，[session-adapters.md §5.1](session-adapters.md#为什么选中的文件不总是附件) 的"为什么选中的文件不总是附件"正是它的来源：桌面端输入框把一个选中的非图片文件变成一个 `@<path>` 引用，所以镜像会话的转写里按设计就带着本机的绝对路径。这些从本机磁盘读，因为任何 POSIX 远端根都装不下一个 `C:\…`。
 
@@ -20,7 +20,7 @@
 
 `set()` 转发给所属主机（`POST /sessions/:id/working-directory`）：那台主机用它自己的当前目录解析请求的路径、校验它、并自己追加 `working-directory/change`——于是这次变更仍然是执行世界的事实，本地一个字都不写。草稿态镜像（还没有远端会话）和太老、没有这条路由的 agent 会被 `WORKING_DIRECTORY_REMOTE` / `WORKING_DIRECTORY_UNAVAILABLE` 拒绝，而不是退回一次本地提交；两个主机都声称拥有的路径也拒绝，而不是猜——[mirror-host-resolution.md](mirror-host-resolution.md) 的规则对每一个适配器都成立。提交后的目录立刻返回，而本地投影跟着重放的事件走；每会话快照缓存成功后即丢弃，好让这段时间里的 `ensure` 不会答旧 cwd。重放的事件还会记下它的 `(cwd, host)` 对（`noteReplayedDirectory` in `packages/local-plugin/src/mirror/attribution.ts:404`）：那条路径是面板给 Git runner 重新绑定的依据，也是重启后种出的投影的答案，所以记住它的主机能让一次 `/cd` 落到会话自己主机上，而不是留给 Git 和 `fs` 从字符串里再推一遍。落在所有镜像工作区之外的远端 `/cd` 也会被如实回答，但本地文件菜单跟不过去：`fs` 适配器通过工作区根来命名主机，不会凭空造一个（见 [architecture.md](architecture.md#4-代价与已知限制)）。
 
-那次 `file.stat` 也是为什么类型必须上协议：stat 一个目录以前是错误，所以没有什么能问一个远端路径"它是不是目录"。`RemoteFileStat.type` 是可选的，好让更老的 agent 依然可读，而适配器把缺失的值读成 `file`——它一直给出的答案——而不是从沉默里编出一个目录来。
+那次 `file.stat` 也是为什么类型必须上协议：一次 stat 必须能回答"这个远端路径是不是目录"，否则适配器无从判断该走读取还是走列表。`RemoteFileStat.type` 是可选的，好让更老的 agent 依然可读，而适配器把缺失的值读成 `file`——它一直给出的答案——而不是从沉默里编出一个目录来。
 
 两个决定由此而来，第二个是重构最容易弄丢的那个。**读**欠下的那次拒绝住在 `statRegular`（`packages/remote-agent/src/files.ts:150`），不在 `fileStat` 里：`fileStat` 会回答"这是个目录"，而对着一个目录 `createReadStream` 在 Linux 上抛 EISDIR，行读取器把不可读的流当成空流处理——于是一个目录会被读成 **0 行**，与空文件无法区分。本地适配器则把那次拒绝映射成 `FS_NOT_REGULAR_FILE` 而不是 `FS_IO_ERROR`，因为分不清"这是个目录"和"这次失败了"的调用方会去重试、或者把面板藏起来，而不是说出它发现了什么。
 
@@ -34,7 +34,7 @@
 
 Host 自带右栏文件面板（`@deepseek-ai/dsh-client-ui-sidebar-files`，**Workspace files** 页面）。它通过 `remote.workspaceFiles.list(sessionId, path)` 读一个会话的树，通过 `read`/`stat`/`readBytes` 预览，通过 `search` 搜索，通过 `changes` 跟随外部变化——从不经过 `node:fs`。因为镜像会话的 cwd 是**空的本地锚点**，那个面板本来会显示一棵空树；§1 的适配器才是让它去浏览远端工作区的东西。没有任何第三方侧栏插件参与。
 
-这个机制值得说准确，因为一种看似合理的读法会得出相反的结论，而且曾经让本仓库多发了一个多余的浏览器侧代理：
+这个机制值得说准确，因为一种看似合理的读法会得出相反的结论，并多装一个多余的浏览器侧代理：
 
 **Host 的 Typert Gateway 是每次调用解析一次 Remote 方法，不是挂载时解析一次。**
 

@@ -1,6 +1,6 @@
 # 运维指南
 
-这页写给要把本插件跑起来、日常操作和排障的人，回答"点哪里、它对一台机器做了什么、失败时看哪一页"。机制在 [architecture.md](architecture.md) 与它映射到的各页里，线协议在 [protocol.md](protocol.md)，每个配置键在 [configuration.md](configuration.md)，安全取舍在 [security.md](security.md)。
+这页写给要把本插件跑起来、日常操作和排障的人，回答"点哪里、它对一台机器做了什么、失败时看哪一页"。机制在 [architecture.md](../internals/architecture.md) 与它映射到的各页里，线协议在 [protocol.md](../internals/protocol.md)，每个配置键在 [configuration.md](configuration.md)，安全取舍在 [security.md](security.md)。
 
 正常路径是：装一次本地插件，加一台 SSH 主机，然后在普通的 DSH 侧栏与对话界面里使用由此产生的远端工作区与会话。远端那一侧由插件自己 provision。
 
@@ -37,7 +37,7 @@ node scripts/dev/install-local.mjs --profile web
 3. 等状态文件出现，然后打开 loopback 隧道；
 4. 当该主机的模型来源是 **Local proxy** 时，启动本地凭据代理并加上反向 SSH 转发。
 
-`@deepseek-ai/dsh` 的安装每次 provision 都会跑，所以远端 `dsh` 永远是本次运行要求的那个版本。前缀从不被搬走：npm 写不进去就用 npm 自己的错误失败。时序与它的失败边界见 [connection.md](connection.md)。
+`@deepseek-ai/dsh` 的安装每次 provision 都会跑，所以远端 `dsh` 永远是本次运行要求的那个版本。前缀从不被搬走：npm 写不进去就用 npm 自己的错误失败。时序与它的失败边界见 [connection.md](../internals/connection.md)。
 
 `pnpm` 是例外，因为一个 Node.js 发行版往往已经占着这个名字。`corepack` 随 Node.js 发行，把 `bin/pnpm` 装成指向它自己 dispatcher 的**符号链接**；`npm install --global` 于是拒绝替换那个链接（`EEXIST`）。这里有两件不可接受的事——删掉那个链接（会悄悄从该账户的每个其他项目手里拿走 corepack），以及报 `install/pnpm-missing` 却只把"跑 `rm -f`"当修法。所以 provision 分三步解析 pnpm，只有在别的都不答时才落到那个会失败的安装：
 
@@ -57,7 +57,7 @@ Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本
 |---|---|
 | **Connect** / **Disconnect** | 开或关隧道。断开是一个决定，所以后面不跟自动重连——每个已发布端口也随传输一起释放 |
 | **Open remote Web UI** | 经隧道用它自己的启动令牌打开远端 DSH 自己的浏览器界面。用于装远端插件，或看看一个合并表面长什么样 |
-| **Restart remote DSH** | 重启安装器拥有的 systemd 用户单元并重连。不安装、不改写 profile（[connection.md](connection.md) §7） |
+| **Restart remote DSH** | 重启安装器拥有的 systemd 用户单元并重连。不安装、不改写 profile（[connection.md](../internals/connection.md) §7） |
 | `⋯` → **Update remote DSH** | 只在主机报告的运行时比这份构建更老时出现 |
 | `⋯` → **Install remote Node.js** | 下面讲的可选运行时安装 |
 | `⋯` → **Reinstall remote agent** | 替换 agent（目标版本不同时连运行时一起），并重启 |
@@ -101,7 +101,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 目的地列表给出 **This computer** 与 **Remote devices** 下你连接过的主机。**Browse…** 对这台电脑用原生系统选择器，对远端目录用一个只读的 SSH 文件夹浏览器；那个浏览器从不写远端主机。没有已连接主机时，列表改以一个 **Connect a remote host…** 结尾，它关掉对话框并打开 **设置 → 远程开发**——加主机或手动连接就在那一页。
 
-插件创建一个本地锚点和一个镜像工作区。远端工作区随即出现在普通左侧栏，标题是 `<主机标签> · <远端标题>`，它的会话自动镜像。锚点为什么存在、代价是什么，见 [workspaces.md](workspaces.md)。
+插件创建一个本地锚点和一个镜像工作区。远端工作区随即出现在普通左侧栏，标题是 `<主机标签> · <远端标题>`，它的会话自动镜像。锚点为什么存在、代价是什么，见 [workspaces.md](../internals/workspaces.md)。
 
 ### 什么会被镜像，以及什么时候
 
@@ -163,7 +163,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 1. 在远端主机上，把服务器绑到它的 loopback——Vite 默认的 `npm run dev` 已经是 `localhost:5173`。
 2. 点 agent 打印出的那个地址。插件在本地 loopback 上发布那个端口，并在对话旁的 Browser 标签里打开该页面。
 
-被识别的地址带显式端口和 loopback 主机：`127.0.0.1`、`localhost`、`[::1]` 或 `0.0.0.0`，形如 `http://…` 或裸的 `localhost:5173`。局域网地址留给浏览器：每次转发的远端端都是字面量 `127.0.0.1`。指回 DSH 页面自身的链接永不转发。[port-forwarding.md](port-forwarding.md) 有机制与客户端那一半。
+被识别的地址带显式端口和 loopback 主机：`127.0.0.1`、`localhost`、`[::1]` 或 `0.0.0.0`，形如 `http://…` 或裸的 `localhost:5173`。局域网地址留给浏览器：每次转发的远端端都是字面量 `127.0.0.1`。指回 DSH 页面自身的链接永不转发。[port-forwarding.md](../internals/port-forwarding.md) 有机制与客户端那一半。
 
 端口被发布时主机的展开行显示什么：
 
@@ -183,7 +183,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 ## 6. 测试与 CI 的工作区可见性
 
-测试工作区用 `$DSH_HOME/waypoint/test-visibility.json`（隐藏的路径与 id），绝不通过设置控件或 agent 工具。这个清单在每趟镜像时应用。[testing.md](testing.md) 讲两种受支持的流程：后端测试用"创建时即隐藏"，UI 测试用"先可见后隐藏"。
+测试工作区用 `$DSH_HOME/waypoint/test-visibility.json`（隐藏的路径与 id），绝不通过设置控件或 agent 工具。这个清单在每趟镜像时应用。[testing.md](../contributing/testing.md) 讲两种受支持的流程：后端测试用"创建时即隐藏"，UI 测试用"先可见后隐藏"。
 
 ## 7. 模型的凭据落点
 
@@ -203,7 +203,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 - 隧道加上 `-R 127.0.0.1:47821:127.0.0.1:<本地代理端口>`；
 - 本地代理校验那个令牌、注入真 key、转发到 `credentialProxyUpstream`。
 
-代理模式还会发布这台机器的 provider 列表。每个本地 `llm-pi-ai` provider 带着自己的 `api`、模型与兼容设置被投影，可在 `<proxy>/p/<provider-id>` 到达；bootstrap 把那份投影写到 `$DSH_HOME/waypoint-agent/model-routes.json` 并作为 `--patch` 传给 `dsh web`。于是远端提供的模型是真正能作答的那些，每一个都用自己的 key 到各自配置的端点。协议之间不做任何翻译。没有 `apiKeyEnv` 的 provider 没有 key 可转发，会被跳过并告警，而不是给它编一个。因为一层 patch 会替换该行的整个 `config`，被代理的主机就不再提供在远端本机配置的 provider；把 `mirrorLocalProviders` 设为 `false` 可保留它们，或用 `mirrorProviderIds` 发布一个子集。[model-credentials.md](model-credentials.md) 有细节。
+代理模式还会发布这台机器的 provider 列表。每个本地 `llm-pi-ai` provider 带着自己的 `api`、模型与兼容设置被投影，可在 `<proxy>/p/<provider-id>` 到达；bootstrap 把那份投影写到 `$DSH_HOME/waypoint-agent/model-routes.json` 并作为 `--patch` 传给 `dsh web`。于是远端提供的模型是真正能作答的那些，每一个都用自己的 key 到各自配置的端点。协议之间不做任何翻译。没有 `apiKeyEnv` 的 provider 没有 key 可转发，会被跳过并告警，而不是给它编一个。因为一层 patch 会替换该行的整个 `config`，被代理的主机就不再提供在远端本机配置的 provider；把 `mirrorLocalProviders` 设为 `false` 可保留它们，或用 `mirrorProviderIds` 发布一个子集。[model-credentials.md](../internals/model-credentials.md) 有细节。
 
 要确认 overlay 生效了，把主机在 `modelRouteIds` 里报的和那个文件里的 id 对比。什么都没报的主机早于该字段，不用它也能继续工作。
 
@@ -216,7 +216,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 - 镜像是从远端已提交事件日志 seed 出来的本地 `Session`。远端会话仍是执行的拥有者。
 - 本地提示被投递给远端 agent。乐观的本地提交会在远端 `user/message` 事件到达时复用它自己的消息身份被结算，所以转写里不会出现一条重复的待发消息。
 - 本地 `model/selection` 事件随下一条提示一起转发；远端会话在提示之前选中那个模型。
-- 镜像按 `mirrorPollMs` 轮询远端日志，只追加连续的事件，并在一个冷的远端会话被完全追上时停下。一条新提示会重启它。日志里的一个空洞会作为记录写进会话，而不是被悄悄跳过（[session-events.md](session-events.md)）。
+- 镜像按 `mirrorPollMs` 轮询远端日志，只追加连续的事件，并在一个冷的远端会话被完全追上时停下。一条新提示会重启它。日志里的一个空洞会作为记录写进会话，而不是被悄悄跳过（[session-events.md](../internals/session-events.md)）。
 - 长于 `mirrorMaxEvents` 的远端会话从可用尾部里第一个完整轮开始镜像；更早的历史留在远端会话里。提高这个上限可以往更早镜像，或者直接在那台远端主机上工作。
 - 归档一个镜像会话也会归档它的远端会话，取消归档则恢复它。两个方向都需要 agent 广告 `session.archive` 与 `session.unarchive`；缺这对时插件只归档本地，因为一个被归档却没有回头路的远端会话跑不了任何模型步骤。
 - 已归档的镜像永不被重建。对账跳过任何镜像已归档的会话，所以一次重启会把它留在归档状态，什么也不删——取消归档仍能恢复对话。
@@ -321,7 +321,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | 切 Node.js 版本后远端 DSH 停止启动 | nvm/Volta 挪了全局前缀，单元里烘死的 `dsh` 路径没了 | 点 **Reinstall remote agent**；`doctor` 显示 `global_dsh` 与 `login_path_has_dsh` |
 | agent 端口乱跳 / 主机反复重连 | 两个 `dsh web` 进程写同一个 `agent.json` | 每个 `DSH_HOME` 只留一个；`doctor` 报 `dsh_web_processes`。先停监督单元再 kill 任何东西，然后清状态——§11 有那个不会把主机卡住的顺序 |
 | 被代理的主机上模型菜单一个本地 provider 都不给 | 发布的 overlay 没有生效 | 把 `modelRouteIds` 与 `$DSH_HOME/waypoint-agent/model-routes.json` 对比；被拒的 `--patch` 会在那里露出。重装远端 agent |
-| 日志写着 `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | 一条 Git 命令被指向某条镜像记录覆盖的路径，但本进程里没有任何东西能说出它的主机 | 该命令于是跑在这台机器上，所以变更卡片可能是空的，或命令以 "cannot change to …" 失败。把那个目录作为工作区打开一次（表里随即点名它的主机）再试；告警按路径记录。见 [mirror-host-resolution.md](mirror-host-resolution.md) |
+| 日志写着 `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | 一条 Git 命令被指向某条镜像记录覆盖的路径，但本进程里没有任何东西能说出它的主机 | 该命令于是跑在这台机器上，所以变更卡片可能是空的，或命令以 "cannot change to …" 失败。把那个目录作为工作区打开一次（表里随即点名它的主机）再试；告警按路径记录。见 [mirror-host-resolution.md](../internals/mirror-host-resolution.md) |
 
 ### 日志位置
 
@@ -337,6 +337,6 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 
 ## 13. Switching over from the upstream `dsh-remote` bundle
 
-`dsh-waypoint` 是一个 fork，而改名改掉了 DSH 持久化的每一个身份，所以两者是两套独立安装：移除上游 bundle（`dsh plugin --profile <desktop|web> remove dsh-remote-local-plugin`，否则两边会各注册一个 **Remote development** 段）、搬走主机注册表（DSH 关闭时 `mv "$DSH_HOME/remote" "$DSH_HOME/waypoint"`），并在每台远端主机上停掉旧的 `dsh-remote-agent.service`。[README.md](../README.md#relationship-to-upstream) 并排列出这些身份，[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 给出署名；远端清理遵循 §11 的顺序。
+`dsh-waypoint` 是一个 fork，而改名改掉了 DSH 持久化的每一个身份，所以两者是两套独立安装：移除上游 bundle（`dsh plugin --profile <desktop|web> remove dsh-remote-local-plugin`，否则两边会各注册一个 **Remote development** 段）、搬走主机注册表（DSH 关闭时 `mv "$DSH_HOME/remote" "$DSH_HOME/waypoint"`），并在每台远端主机上停掉旧的 `dsh-remote-agent.service`。[README.md](../../README.md#relationship-to-upstream) 并排列出这些身份，[THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) 给出署名；远端清理遵循 §11 的顺序。
 
-相关页：[architecture.md](architecture.md)、[configuration.md](configuration.md)、[security.md](security.md)、[connection.md](connection.md)、[workspaces.md](workspaces.md)、[sessions.md](sessions.md)、[session-events.md](session-events.md)、[files-and-terminals.md](files-and-terminals.md)、[port-forwarding.md](port-forwarding.md)、[model-credentials.md](model-credentials.md)、[protocol.md](protocol.md)、[testing.md](testing.md)
+相关页：[architecture.md](../internals/architecture.md)、[configuration.md](configuration.md)、[security.md](security.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[files-and-terminals.md](../internals/files-and-terminals.md)、[port-forwarding.md](../internals/port-forwarding.md)、[model-credentials.md](../internals/model-credentials.md)、[protocol.md](../internals/protocol.md)、[testing.md](../contributing/testing.md)

@@ -13,7 +13,7 @@ It has no runtime dependencies and imports no DSH packages, so the same code is 
 plugin (bundled), the installer, and the contract tests.
 
 ```ts
-// The agent writes its bearer token into the state file; see docs/protocol.md.
+// The agent writes its bearer token into the state file; see docs/internals/protocol.md.
 const token = 'replace-with-the-agent-token'
 const client = new RemoteAgentClient({
   baseUrl: 'http://127.0.0.1:41234',
@@ -33,4 +33,4 @@ for await (const frame of client.followSession(session.sessionId, snapshot.curso
 }
 ```
 
-See [`docs/protocol.md`](../../docs/protocol.md) for the full wire reference.
+See [`docs/internals/protocol.md`](../../docs/internals/protocol.md) for the full wire reference.

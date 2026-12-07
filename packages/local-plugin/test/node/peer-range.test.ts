@@ -26,7 +26,7 @@
  * This test therefore pins the shape and both readings, so neither can drift
  * silently. If the `0.2.3` line ever becomes self-consistent and tested, widen
  * the range to enumerate the new tuple *and* update `VERSIONS` here in the same
- * commit — see docs/adapting-to-dsh-releases.md.
+ * commit — see docs/contributing/adapting-to-dsh-releases.md.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'

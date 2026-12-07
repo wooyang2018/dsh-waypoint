@@ -1,11 +1,11 @@
 /**
  * Fail when a relative link, an in-page anchor, or a README entry has rotted.
  *
- * The documentation is fourteen files plus two design records, and the split deliberately replaced
- * section numbers with cross-page links (`session-mirror.md#8-archive-one-decision-two-logs`).
+ * The documentation is four directories under `docs/`, and the split deliberately replaced
+ * section numbers with cross-page links (`internals/sessions.md#8-归档重命名与-fork`).
  * Nothing type-checks a heading, so renaming one broke every link that named it and the first
- * reader to find out was a person following it. `CHANGELOG` and the specs are history and are
- * scanned too — a link inside an old entry still has to land somewhere.
+ * reader to find out was a person following it. `CHANGELOG` and the design records are history and
+ * are scanned too — a link inside an old entry still has to land somewhere.
  *
  * Two invariants ride along, because both are stated as facts elsewhere:
  *

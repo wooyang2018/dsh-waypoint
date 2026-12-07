@@ -884,7 +884,7 @@ async function streamFileWatch(req: IncomingMessage, res: ServerResponse, path: 
  * is a drop, and the closed carrier is the honest report of it.
  *
  * The event name stays `frame` rather than the frame's own `type`, which is what
- * docs/protocol.md contracts.
+ * docs/internals/protocol.md contracts.
  *
  * @param ctx - Host context, for the diagnostic log.
  * @param service - agent service owning the terminals.

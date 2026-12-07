@@ -1,6 +1,6 @@
 # 开发
 
-这页写给在这个仓库里改代码的人，回答两件事：构建为什么必须排在类型检查前面，以及构建、检查、发布各脚本各自归在哪一格。机制本身在 [architecture.md](architecture.md)；验证分层在 [testing.md](testing.md)。
+这页写给在这个仓库里改代码的人，回答两件事：构建为什么必须排在类型检查前面，以及构建、检查、发布各脚本各自归在哪一格。机制本身在 [architecture.md](../internals/architecture.md)；验证分层在 [testing.md](testing.md)。
 
 ## 工作区布局
 
@@ -169,7 +169,7 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 三条实用推论：
 
 - **改标题就是改 API。** 重命名一个二级标题会让所有指向它的链接同时失效，而没有任何类型检查能提前告诉你。
-- **`CHANGELOG.md` 与 `docs/specs/` 里的链接同样要能落地**：历史条目里的一条坏链接仍然指向 404。
+- **`CHANGELOG.md` 与 `docs/design/` 里的链接同样要能落地**：历史条目里的一条坏链接仍然指向 404。
 - **中文页面之间互链时，锚点照抄目标页标题的 slug**，不要自己翻译。
 
 ## 把本地构建装进 profile
@@ -221,7 +221,7 @@ ERR_PNPM_TARBALL_READ_LOCAL_TARBALL
 
 按 profile 分，所以一个 profile 的记录永远不会被指到另一个 profile 的构建上；名字固定，所以记录在反复重建之间始终可解析——与上面远端 agent 的 `agent-package.tgz` 同一个理由。tarball 里 `-dev-<stamp>` 那个版本每次构建仍在变，而版本加完整性才是让 pnpm 替换已解开文件的东西。`scripts/test/test-sandbox.mjs` 出于同样的理由在自己的 `TEST_DSH_HOME` 下暂存。
 
-在这次改动之前装好的 profile 保留它记下的那个路径。如果那个文件已经没了，安装会在构建之前停下并让你用 `--repair`；`--repair` 把这条依赖从 manifest 里删掉，lockfile 其余部分不动——pnpm 会给一个 manifest 不再声明的依赖剪掉 importer 条目。在「DSH 的插件管理器拒绝 `add` 一个 profile 已经声明的包」的那个版本上（#896），`--repair` 也是唯一入口，因为它先删掉那条声明。每次安装之后脚本都把记录读回来，还指着 checkout 就失败。
+一个早先装好的 profile 保留它记下的那个路径。如果那个文件已经没了，安装会在构建之前停下并让你用 `--repair`；`--repair` 把这条依赖从 manifest 里删掉，lockfile 其余部分不动——pnpm 会给一个 manifest 不再声明的依赖剪掉 importer 条目。在「DSH 的插件管理器拒绝 `add` 一个 profile 已经声明的包」的那个版本上（#896），`--repair` 也是唯一入口，因为它先删掉那条声明。每次安装之后脚本都把记录读回来，还指着 checkout 就失败。
 
 tarball 路径只往 stdout 打，别的都不打，因为调用方是这么消费的：`TARBALL="$(node scripts/release/release-plugin.mjs)"`。进度全走 stderr。`scripts/dev/install-local.mjs` 与 `scripts/test/test-sandbox.mjs` 也各自把构建输出留在 stderr，同一个理由：让 pnpm 继承 stdout，会把 32 行构建日志塞到调用方正在捕获的那个路径前面。`install-local.mjs` 自己打印的是**暂存后**的路径，不是打包出来的那个，因为 profile 装的是暂存的那份。
 
@@ -248,4 +248,4 @@ tarball 路径只往 stdout 打，别的都不打，因为调用方是这么消�
 
 这套逻辑在构建脚本（纯 JavaScript）一侧是 `scripts/lib/package-manager.mjs`，在安装器一侧是 `packages/installer/src/npm.ts`。两边都找不到入口时回落到裸命令名，所以 POSIX 系统的行为一点没变。两半各有自己的测试：`packages/installer/test/npm.test.ts` 与 `scripts/lib/package-manager.test.mjs`。
 
-相关页：[architecture.md](architecture.md)、[testing.md](testing.md)、[acceptance.md](acceptance.md)、[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)
+相关页：[architecture.md](../internals/architecture.md)、[testing.md](testing.md)、[acceptance.md](acceptance.md)、[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)

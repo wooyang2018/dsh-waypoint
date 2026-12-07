@@ -60,4 +60,4 @@ forwards to `credentialProxyUpstream`.
 
 When running the CLI by hand, no model flags exist: the remote host keeps whatever credentials it
 already has, so configure them there first. See
-[`docs/operations.md`](../../docs/operations.md) for the full comparison and troubleshooting.
+[`docs/usage/operations.md`](../../docs/usage/operations.md) for the full comparison and troubleshooting.

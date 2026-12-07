@@ -59,7 +59,7 @@ pnpm test
 `scripts/check/check-workspace-libs.mjs`, which fails when a package's built `lib/` is missing or older
 than its `src`. The fix is `pnpm build`, not editing the check — packages reference each other through
 `main`/`types`, so a consumer's typecheck reads the stale bundle and reports a misleading "no exported
-member" error. [docs/development.md](docs/development.md) explains the mechanism.
+member" error. [docs/contributing/development.md](docs/contributing/development.md) explains the mechanism.
 
 ## Tests
 
@@ -85,7 +85,7 @@ node scripts/dev/install-local.mjs --profile web
 
 Hand-placing an agent package on a host is reverted by re-provisioning, so it measures a build that
 is not running. `desktop` is that profile; `web` and `headless` are not.
-See [docs/testing.md](docs/testing.md#在真实主机上跑) before an end-to-end run.
+See [docs/contributing/testing.md](docs/contributing/testing.md#在真实主机上跑) before an end-to-end run.
 
 What the profile records is `$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz`, a copy under that DSH
 home — never the tarball the build produced inside a checkout. pnpm reads the recorded `file:` spec
@@ -93,7 +93,7 @@ whenever it has to materialise the package again (a different or pruned store, a
 reset), so an installed profile pointing into a worktree fails with
 `ERR_PNPM_TARBALL_READ_LOCAL_TARBALL` the moment that worktree is gone — which the user meets as a
 plugin market that installs nothing. `--repair` clears a record an earlier install already broke. See
-[docs/development.md](docs/development.md#装好的-tarball-必须活得比-checkout-久).
+[docs/contributing/development.md](docs/contributing/development.md#装好的-tarball-必须活得比-checkout-久).
 
 **Do not install by editing `~/.dsh/profiles/<name>/package.json` and running `pnpm install`.** That
 is exactly what the script replaces. The reserved `desktop` profile is refused by
@@ -191,13 +191,13 @@ program; delete it and the `paths` entry together once DSH ships a built `./proj
 Keep test workspaces (and their sessions) out of the sidebar with the test-only manifest at
 `$DSH_HOME/waypoint/test-visibility.json`. Hide them rather than deleting them, so the data stays
 available for review. The manifest format, when to hide at creation versus after the run, and the
-focused mirror regression checks are in [docs/testing.md](docs/testing.md).
+focused mirror regression checks are in [docs/contributing/testing.md](docs/contributing/testing.md).
 
 CI runs a `verify` job against the DSH version in `.github/workflows/ci.yml` → `DSH_TARGET`, plus a
 `verify-macos` job that runs the local-plugin and remote-agent suites there against the committed
 lockfile. The acceptance harness (`scripts/acceptance/`) needs a reachable SSH host and never runs in
-either; both are described in [docs/testing.md](docs/testing.md) and
-[docs/acceptance.md](docs/acceptance.md).
+either; both are described in [docs/contributing/testing.md](docs/contributing/testing.md) and
+[docs/contributing/acceptance.md](docs/contributing/acceptance.md).
 
 ## Adapting to a new DSH release
 
@@ -205,7 +205,7 @@ The repository pins one tested DSH release; nothing upgrades automatically. The 
 verifying the npm release is complete, confirming the terminal Remote face still has the twelve methods
 this plugin patches, the five places an exact version is written, what each compatibility failure
 means, and the baseline-move traps — lives in
-[docs/adapting-to-dsh-releases.md](docs/adapting-to-dsh-releases.md).
+[docs/contributing/adapting-to-dsh-releases.md](docs/contributing/adapting-to-dsh-releases.md).
 
 Two things are easy to get wrong and worth stating here:
 
@@ -248,54 +248,54 @@ unfindable only until the next `pnpm typecheck`.
 
 The documents an agent reaches for while working in this repository:
 
-- `docs/getting-started.md` — install the plugin, add a host, create a workspace, send the first
+- `docs/usage/getting-started.md` — install the plugin, add a host, create a workspace, send the first
   prompt. Read it to know what the operator sees before changing a user-facing path.
-- `docs/architecture.md` — the map of how a remote directory becomes a local
+- `docs/internals/architecture.md` — the map of how a remote directory becomes a local
   workspace at runtime: what each package owns, which Host services this plugin
   replaces, and which page to read next. Start here before changing the mirror.
-- `docs/connection.md` — discovery, the bootstrap boundary, the tunnel, keep-up, and restart versus
+- `docs/internals/connection.md` — discovery, the bootstrap boundary, the tunnel, keep-up, and restart versus
   reinstall.
-- `docs/workspaces.md` — the anchor, the sync pass, the three workspace states, and removal.
-- `docs/sessions.md` — how a mirrored Session is born, the façade Agent, seeding, archive, rename and
+- `docs/internals/workspaces.md` — the anchor, the sync pass, the three workspace states, and removal.
+- `docs/internals/sessions.md` — how a mirrored Session is born, the façade Agent, seeding, archive, rename and
   fork.
-- `docs/session-events.md` — the upward streams, sequence mapping, gaps, and how a compaction card is
-  rebuilt. Read it with `session-mirror` code in hand.
-- `docs/session-adapters.md` — the remote namespace classification (what is forwarded, refused or kept
+- `docs/internals/session-events.md` — the upward streams, sequence mapping, gaps, and how a compaction card is
+  rebuilt. Read it with `packages/local-plugin/src/mirror/service.ts` in hand.
+- `docs/internals/session-adapters.md` — the remote namespace classification (what is forwarded, refused or kept
   local), downward prompts, approvals, questions, and the host-answered `/` menu.
-- `docs/files-and-terminals.md` — how file listing, search, Git, the `@` menu and the PTY reach the
+- `docs/internals/files-and-terminals.md` — how file listing, search, Git, the `@` menu and the PTY reach the
   remote machine.
-- `docs/port-forwarding.md` — how a loopback link opens a remote dev server.
-- `docs/model-credentials.md` — which machine holds the model key, and what the remote is told.
-- `docs/protocol.md` — the wire contract: endpoints, envelopes, the error table, every
+- `docs/internals/port-forwarding.md` — how a loopback link opens a remote dev server.
+- `docs/internals/model-credentials.md` — which machine holds the model key, and what the remote is told.
+- `docs/internals/protocol.md` — the wire contract: endpoints, envelopes, the error table, every
   route, the numeric bounds, and the machine-checked export inventory.
-- `docs/configuration.md` — the single authoritative table of plugin and agent keys, with defaults.
-- `docs/operations.md` — the operator's page: install, add a host, create a workspace,
+- `docs/usage/configuration.md` — the single authoritative table of plugin and agent keys, with defaults.
+- `docs/usage/operations.md` — the operator's page: install, add a host, create a workspace,
   read the host card, and the full troubleshooting table.
-- `docs/security.md` — the threat model and the hardening checklist.
-- `docs/mirror-host-resolution.md` — how a remote absolute path is attributed to a
+- `docs/usage/security.md` — the threat model and the hardening checklist.
+- `docs/internals/mirror-host-resolution.md` — how a remote absolute path is attributed to a
   host, and why it never is: read this before touching
   `remoteContextForRemotePath`, `remotePathClaimants`, or anything that turns
   a `cwd` into a host.
-- `docs/testing.md` — every verification layer, from the isolated sandbox to real-host runs. Read
-  [Running against a real host](docs/testing.md#在真实主机上跑) before an end-to-end run:
+- `docs/contributing/testing.md` — every verification layer, from the isolated sandbox to real-host runs. Read
+  [Running against a real host](docs/contributing/testing.md#在真实主机上跑) before an end-to-end run:
   the desktop's own provisioning and the tunnel-only credentials both fail in ways that look like bugs
   in this plugin.
-- `docs/acceptance.md` — the real-host acceptance harness: how a host is certified before a scenario
+- `docs/contributing/acceptance.md` — the real-host acceptance harness: how a host is certified before a scenario
   runs, what the `agent`/`host`/`ui` drivers can prove, why a judged check needs a citation to an
   artifact that exists, and which behaviours the deleted Playwright suite owned that still have **no**
   automated coverage. An acceptance run is
   `node scripts/acceptance/suite.mjs --target <ssh-alias>` (or `pnpm acceptance:suite`); it needs a
   reachable host, never runs in CI, and the scenario files are hash-locked so an expectation change
   shows up as a reviewable diff.
-- `docs/development.md` — workspace layout, build scripts, the documentation gate, and the Windows
+- `docs/contributing/development.md` — workspace layout, build scripts, the documentation gate, and the Windows
   package-manager shims this repository has to work around.
-- `docs/adapting-to-dsh-releases.md` — moving to a new DSH release.
-- `docs/specs/` — two Chinese design records kept because nothing else records their reasoning (the
+- `docs/contributing/adapting-to-dsh-releases.md` — moving to a new DSH release.
+- `docs/design/` — two Chinese design records kept because nothing else records their reasoning (the
   command/catalog bridge and `@` file references). Read them for *why*.
 
 ## Deleting what looks dead
 
-Before removing a symbol that no reference search finds, check [docs/dead-code.md](docs/dead-code.md)
+Before removing a symbol that no reference search finds, check [docs/contributing/dead-code.md](docs/contributing/dead-code.md)
 and name the check that still covers it; a deletion with no such check is not a cleanup.
 
 ## Scripts
@@ -319,7 +319,7 @@ In `scripts/` it is fine to delete `@deepseek-ai/*` or `react/*` entries from a 
 per module family instead of naming packages the bundle never requires.
 
 Three scripts change this machine or gate a release, so they are worth naming even though
-[docs/development.md](docs/development.md) already tabulates the whole directory:
+[docs/contributing/development.md](docs/contributing/development.md) already tabulates the whole directory:
 
 - `scripts/dev/install-local.mjs` — build, pack, and install into a profile, including the reserved
   `desktop` one. See [End-to-end runs](#end-to-end-runs-go-through-the-normal-path) for why this is the

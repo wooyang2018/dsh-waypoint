@@ -52,7 +52,7 @@
 
 有一个解析细节值得说，因为它看起来像 bug 而不是：`new URL('localhost:5173')` **会成功**，并给出 scheme `localhost:` 和一个空主机，传一个 base 参数也改不了。dev server 天天打印带不上 scheme 的地址，所以 `packages/local-plugin/src/client/loopback-url.ts` 先跑一个 `host:port` 模式、补上 `http://` 再解析。那个 `\d{1,5}` 的端口尾巴是把 `mailto:` 和 `javascript:` 挡在外面的东西。
 
-三个 Agent 工具曾经共用同一个服务：`remote_port_forward`、`remote_ports_list`、`remote_port_forward_remove`。它们被移除了。转发只在持有 SSH 连接的那台机器上有意义——也就是画浏览器的同一台机器——所以由**本地**插件注册的工具永远不可能被需要那个端口的会话调用，而远端 agent 也没有创建一条的路由。点击是唯一站在那条边界正确一侧的调用方。
+转发只在持有 SSH 连接的那台机器上有意义——也就是画浏览器的同一台机器——所以 `remote_port_forward`、`remote_ports_list`、`remote_port_forward_remove` 三个 Agent 工具不存在：由**本地**插件注册的工具永远不可能被需要那个端口的会话调用，而远端 agent 也没有创建一条的路由。点击是唯一站在那条边界正确一侧的调用方。
 
 ## 5. 值得知道的边界
 
@@ -67,4 +67,4 @@
 | 没有自动端口发现 | 可移植地枚举监听端口需要一个新 agent 能力和一次重装；一次点击会点名端口 |
 | 只有 TCP，只有远端 loopback | 那是 `-L` 能做的事；UDP 与远端内网代理不在范围内 |
 
-相关页：[files-and-terminals.md](files-and-terminals.md)（为什么文件与终端能靠替换服务做到、这里不能）、[connection.md §4](connection.md#4-隧道两个--l-与--r-转发决定流量方向)（agent 隧道与这条转发的关系）、[operations.md](operations.md)（运维侧怎么用这个功能）。
+相关页：[files-and-terminals.md](files-and-terminals.md)（为什么文件与终端能靠替换服务做到、这里不能）、[connection.md §4](connection.md#4-隧道两个--l-与--r-转发决定流量方向)（agent 隧道与这条转发的关系）、[operations.md](../usage/operations.md)（运维侧怎么用这个功能）。

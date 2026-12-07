@@ -110,7 +110,7 @@ describe('question frames are scoped to one host', () => {
 
   it('names the collision when one host holds the same id for two Sessions', async () => {
     // `expired` and `snapshot` name a question by id alone, so the bridge is only
-    // total because one agent process mints each id once (`docs/protocol.md`).
+    // total because one agent process mints each id once (`docs/internals/protocol.md`).
     // This manufactures the state that would break that: one host, two Sessions,
     // one id. The frames cannot say which Session an expiry meant, so the only
     // honest behaviour left is to say so and keep the newest wait.

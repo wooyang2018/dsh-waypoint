@@ -316,7 +316,7 @@ export interface RemoteQuestionItem {
  * it. There is deliberately no `wait` field: the `timed` variant would have the
  * local client attach to a foreground wait stream that belongs to *this* Host's
  * `userQuestions` service, which has never heard of a remote call. See
- * `docs/session-mirror.md` — the countdown stays on the remote.
+ * `docs/internals/session-adapters.md` — the countdown stays on the remote.
  */
 export interface RemoteQuestionRequest {
   readonly id: string
@@ -354,7 +354,7 @@ export interface RemoteQuestionRequest {
  *
  * A receiver that does not know the type must not treat it as an error: it is an
  * addition to a stream this protocol has already versioned, and the client that
- * predates it ends its stream instead (see `docs/protocol.md`).
+ * predates it ends its stream instead (see `docs/internals/protocol.md`).
  */
 export type RemoteQuestionFrame =
   | { readonly type: 'ready' }

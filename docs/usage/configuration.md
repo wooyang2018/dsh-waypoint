@@ -106,7 +106,7 @@
 
 前四个键的关系值得一次说清。`credentialProxy` 与 `copyModelKey` 是**种子**，不是开关：它们只对**从未在设置里选过**的主机生效，一旦某台主机在卡片上选了来源，那个选择就盖过种子。所以"我改了 `credentialProxy` 但某台主机没变"是正确行为，不是 bug——那台主机早就选过了。
 
-`mirrorLocalProviders` 的副作用是真实的：因为一层 patch 会替换该行整个 `config`，被代理的主机会**不再**提供远端本机配置的 provider。要保留它们就把这个键设为 `false`；要只发布一个子集就用 `mirrorProviderIds`。详见 [model-credentials.md](model-credentials.md)。
+`mirrorLocalProviders` 的副作用是真实的：因为一层 patch 会替换该行整个 `config`，被代理的主机会**不再**提供远端本机配置的 provider。要保留它们就把这个键设为 `false`；要只发布一个子集就用 `mirrorProviderIds`。详见 [model-credentials.md](../internals/model-credentials.md)。
 
 ### 2.5 镜像
 
@@ -198,4 +198,4 @@
 
 两端都做范围校验：超出范围的数字会被拒绝，而不是被钳制。唯一被钳制而不被拒绝的是终端几何（`cols` 1–240、`rows` 1–80），因为一次 resize 失败不该杀掉一个终端。
 
-相关页：[operations.md](operations.md)、[security.md](security.md)、[architecture.md](architecture.md)、[model-credentials.md](model-credentials.md)、[connection.md](connection.md)、[sessions.md](sessions.md)、[session-events.md](session-events.md)、[port-forwarding.md](port-forwarding.md)、[protocol.md](protocol.md)
+相关页：[operations.md](operations.md)、[security.md](security.md)、[architecture.md](../internals/architecture.md)、[model-credentials.md](../internals/model-credentials.md)、[connection.md](../internals/connection.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[port-forwarding.md](../internals/port-forwarding.md)、[protocol.md](../internals/protocol.md)

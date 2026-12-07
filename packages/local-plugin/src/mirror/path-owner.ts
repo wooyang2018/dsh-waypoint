@@ -5,7 +5,7 @@
  * `remote/subprocess.ts` (Git), and `remote/working-directory.ts` (the Session's
  * `cwd`). Each carried its own copy of the reasoning, so a change to the rule meant
  * three edits and three chances for the prose to drift. This module is
- * `docs/mirror-host-resolution.md` as one function; the adapters translate its
+ * `docs/internals/mirror-host-resolution.md` as one function; the adapters translate its
  * answer into their own exit (a workspace, an error, a callback).
  *
  * A remote path cannot name a host on its own: two hosts can serve the same

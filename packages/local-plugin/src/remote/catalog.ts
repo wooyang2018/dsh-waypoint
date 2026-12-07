@@ -182,7 +182,7 @@ export function installRemoteCatalog(
    * after the entry expires) would still spend one round trip per keystroke:
    * `ui-commands` re-reads on each input, and every read starts before the
    * previous one has landed. Coalescing them means a burst shares one answer,
-   * which is the point `docs/specs/2026-11-26-remote-catalog-bridge.md` §8 makes.
+   * which is the point `docs/design/remote-catalog-bridge.md` §8 makes.
    * The first caller's `signal` owns a shared skill read, so a cancellation
    * rejects every joiner; each then takes the local fallback a timeout takes.
    */

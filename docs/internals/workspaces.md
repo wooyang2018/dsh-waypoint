@@ -82,7 +82,7 @@ export interface SyncHostResult {
 
 ## 6. 远端重命名与本地重命名
 
-记录上的 `remoteTitle` 是漂移报警器：镜像创建时写一次，通过本插件做重命名之后写一次，而 `#ensureWorkspace` 只在**远端**标题变了时才调 `#retitleWorkspace`。所以用户手工改过的本地标题永远不会被一次目录读取覆盖。在这个字段存在之前写下的记录没有它，因此这类行的本地重命名会一直活到用户在本地再改一次——那一次会记下远端标题并把这项检查重新武装起来。
+记录上的 `remoteTitle` 是漂移报警器：镜像创建时写一次，通过本插件做重命名之后写一次，而 `#ensureWorkspace` 只在**远端**标题变了时才调 `#retitleWorkspace`。所以用户手工改过的本地标题永远不会被一次目录读取覆盖。缺少这个字段的记录（在它存在之前写下的那批）没有这个报警器，所以那一行的本地重命名会一直活到用户在本地再改一次——那一次会记下远端标题并把这项检查重新武装起来。
 
 ## 7. 测试可见性条目
 
@@ -92,4 +92,4 @@ export interface SyncHostResult {
 
 `#pruneDetachedSessions` 丢掉本地会话已经不存在的会话映射，但一次**全部**映射都未命中的 pass 会先对着磁盘上的归档确认一遍：一个还没 hydrate 的注册表与「用户把所有东西都删了」看起来完全一样，而按这个误读删掉绑定，会丢掉绑定所指向的历史。被剪掉的记录是这个服务唯一会忘掉的东西；工作区其余的一切——锚点、标题、远端路径——都在 `mirrors.json` 里长期保留。
 
-相关页：[files-and-terminals.md](files-and-terminals.md)（锚点为空带来的那层拦截）、[sessions.md](sessions.md)（镜像会话本身的生命周期）、[operations.md](operations.md)（运维侧的添加与移除步骤）、[testing.md](testing.md)（test-visibility 的完整规则）。
+相关页：[files-and-terminals.md](files-and-terminals.md)（锚点为空带来的那层拦截）、[sessions.md](sessions.md)（镜像会话本身的生命周期）、[operations.md](../usage/operations.md)（运维侧的添加与移除步骤）、[testing.md](../contributing/testing.md)（test-visibility 的完整规则）。

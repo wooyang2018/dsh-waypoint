@@ -151,8 +151,8 @@ pnpm build && pnpm typecheck && pnpm test && node scripts/release/release-plugin
 
 ## 7. 记下来
 
-把一个版本升级提交进 README 之前，先确认 `releases/tag/dsh-v<version>` 答 `200`——支持表里出现过的那个 404 正是这类查找替换带来的。不要为了适配本身去升插件版本（见 [AGENTS.md](../AGENTS.md)）。把这个搬迁记在发布说明写的地方：新条目写进 `## Unreleased`，发布时整节改名为 `## <version>`，因为 `release-notes.mjs` 精确匹配那个标题。
+把一个版本升级提交进 README 之前，先确认 `releases/tag/dsh-v<version>` 答 `200`——支持表里出现过的那个 404 正是这类查找替换带来的。不要为了适配本身去升插件版本（见 [AGENTS.md](../../AGENTS.md)）。把这个搬迁记在发布说明写的地方：新条目写进 `## Unreleased`，发布时整节改名为 `## <version>`，因为 `release-notes.mjs` 精确匹配那个标题。
 
-这页以前结尾那张历史对照表（`0.2.2-rc.3 → 0.2.2-rc.5`，及其包数量和 diff 尺寸）已经删掉：里面每个数字都描述一棵不再存在的树，而 CHANGELOG 留着那次发布的摘要。
+这一页只写可执行的动作，不记版本之间的对照数字：CHANGELOG 留着每次发布的摘要。
 
-相关页：[development.md](development.md)、[testing.md](testing.md)、[acceptance.md](acceptance.md)、[protocol.md](protocol.md)
+相关页：[development.md](development.md)、[testing.md](testing.md)、[acceptance.md](acceptance.md)、[protocol.md](../internals/protocol.md)

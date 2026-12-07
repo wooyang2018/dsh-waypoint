@@ -15,7 +15,7 @@
  * the same provider against its own tree. Nothing about the menu is
  * re-implemented here: ordering, ignore files, the entry budget and the result
  * cap stay the remote provider's, which is the point of forwarding rather than
- * translating (see `docs/protocol.md`).
+ * translating (see `docs/internals/protocol.md`).
  *
  * WHY AN INSTANCE PATCH IS ENOUGH (and a client-side proxy is not): the Gateway
  * resolves a Remote method per call — `Reflect.get(callReceiver, implementation)`

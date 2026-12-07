@@ -51,11 +51,11 @@ $DSH_HOME/waypoint/test-visibility.json
 node scripts/test/test-sandbox.mjs
 ```
 
-它会一直占着前台直到 `Ctrl-C`：它拥有自己起的那个 `dsh web` 子进程，所以一次被丢下的运行会让该 profile 的端口与状态文件继续活着，也就是 [operations.md](operations.md) §12 警告过的「两个 `dsh web` 写同一个 `agent.json`」。
+它会一直占着前台直到 `Ctrl-C`：它拥有自己起的那个 `dsh web` 子进程，所以一次被丢下的运行会让该 profile 的端口与状态文件继续活着，也就是 [operations.md](../usage/operations.md) §12 警告过的「两个 `dsh web` 写同一个 `agent.json`」。
 
 在走到那一步之前它会把一次运行该做的事做完：`pnpm install` 与 `pnpm -r build`，用 `release-plugin.mjs --out <临时目录>` 打包插件，把 tarball 暂存到临时 DSH home 下，装进 profile，并预写测试可见性清单，让这次运行自己的工作区永远到不了侧边栏。`TEST_DSH_HOME` 选 home，`PROFILE` 选 profile，`PORT` 选 host 端口。
 
-曾经住在 `packages/local-plugin/test/playwright` 的那个假主机 Playwright 套件**已经删除（目录已不存在，不要照这个路径去找）**。它只能证明插件被一个替身满足了——正是 `scripts/e2e-review/` 写出来要补的同一个盲区，而那个 harness 当场找到两个假件全都放过的缺陷。它的覆盖去了 [acceptance.md](acceptance.md)：那边的 `ui` 驱动起的是同一个隔离 host，对着一台**真实**的 SSH 目标跑，其迁移表还逐条写明每个行为今天归哪个场景。仍未覆盖的部分写在那张表里，不写在这里，因为那张表才是会变的东西。
+假主机替身证明不了这个插件：它只能证明插件被一个替身满足了，而 `scripts/e2e-review/` 的 harness 当场找到两个假件全都放过的缺陷。覆盖由 [acceptance.md](acceptance.md) 承接：那边的 `ui` 驱动起同一个隔离 host，对着一台**真实**的 SSH 目标跑，其迁移表还逐条写明每个行为今天归哪个场景。仍未覆盖的部分写在那张表里，不写在这里，因为那张表才是会变的东西。
 
 ### 测试分层
 
@@ -74,7 +74,7 @@ node scripts/test/test-sandbox.mjs
 
 `scripts/check/check-test-projects.mjs` 在 `pnpm typecheck` 里失败的情形分两类。
 
-`local-plugin` 是**按世界切分**的：某个 `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外；一个测试文件都没有；某个工程的 `include` 不再命名它读的那个世界。最后一种是曾经让三个文件在两边都绿的情况下无人检查的那种失败模式。runner 的 glob 是 `test/**/*.test.ts`，与门禁同形。
+`local-plugin` 是**按世界切分**的：某个 `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外；一个测试文件都没有；某个工程的 `include` 不再命名它读的那个世界。最后一种是**两边都绿、无人检查**的那种失败模式。runner 的 glob 是 `test/**/*.test.ts`，与门禁同形。
 
 其余三个库包（`protocol`、`remote-agent`、`installer`）是**单 `test/` 目录**的形状：它们各须有一个 `tsconfig.test.json`，其 program 覆盖该目录下每一个 `*.test.ts`，且该工程必须真的被包自己的 `typecheck` 脚本执行——一个没人跑过的工程和没有工程是同一种绿灯。这条是补上的：此前这三个包都只 `include: ["src"]`，**36 个测试文件从未进过任何 `tsc` program**，靠 `tsx` 运行时剥类型；补上的当天就暴露出 6 处夹具漂移（漏传 `pnpmVersion`、给 `renderSystemdUnit` 传它不接受的字段、三处未使用的 import）。注意它们必须在 `include` 里同时带上 `src`：只写 `test` 会让 `src/index.ts` 的 `declare module` 增强不在程序内，于是 `ctx.webServer` 凭空不见了。
 

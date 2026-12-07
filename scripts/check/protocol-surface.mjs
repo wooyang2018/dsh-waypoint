@@ -1,5 +1,5 @@
 /**
- * Recompute the `@dsh-waypoint/protocol` export inventory that `docs/protocol.md`
+ * Recompute the `@dsh-waypoint/protocol` export inventory that `docs/internals/protocol.md`
  * publishes.
  *
  * The document states exact totals and groups every exported name into
@@ -25,7 +25,7 @@ import { repoRoot } from '../lib/paths.mjs'
 
 const PROTOCOL_DIR = join(repoRoot, 'packages', 'protocol')
 const PROTOCOL_SRC = join(PROTOCOL_DIR, 'src')
-const DOCUMENT = join(repoRoot, 'docs', 'protocol.md')
+const DOCUMENT = join(repoRoot, 'docs', 'internals', 'protocol.md')
 
 /** Directories that never carry source we care about. */
 const SKIP = new Set(['node_modules', 'lib', 'dist', '.git', '.agents'])
@@ -224,7 +224,7 @@ export function protocolSurface() {
 }
 
 /**
- * The totals `docs/protocol.md` currently claims.
+ * The totals `docs/internals/protocol.md` currently claims.
  * @returns {{ total?: number, contract?: number, internal?: number, unused?: number }} parsed counts.
  */
 export function documentedCounts() {

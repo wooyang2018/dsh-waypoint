@@ -77,7 +77,7 @@ function restartRemoteScript(remoteHome) {
     // `agent.json` on its way out — with `port: null`, because it no longer
     // holds a listener — and the plugin then spends every reconnect attempt
     // discovering a state file that describes nothing. That race is real and is
-    // recorded in docs/acceptance.md, but baking it into this scenario would
+    // recorded in docs/contributing/acceptance.md, but baking it into this scenario would
     // make a recovery test that fails one run in three for an unrelated reason.
     'kill -9 "$OLDPID" 2>/dev/null',
     'sleep 2',

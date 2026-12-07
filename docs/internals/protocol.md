@@ -1,6 +1,6 @@
 # 远端开发线协议
 
-这页写给要改协议、写新路由或审计信任边界的人，回答三个问题：线上到底传什么、每个错误码意味着调用方下一步该做什么、以及 `@dsh-waypoint/protocol` 的哪些导出是跨包契约。要动手操作请读 [operations.md](operations.md)；要知道哪个包负责什么请读 [architecture.md](architecture.md)。
+这页写给要改协议、写新路由或审计信任边界的人，回答三个问题：线上到底传什么、每个错误码意味着调用方下一步该做什么、以及 `@dsh-waypoint/protocol` 的哪些导出是跨包契约。要动手操作请读 [operations.md](../usage/operations.md)；要知道哪个包负责什么请读 [architecture.md](architecture.md)。
 
 - **状态**：v1，由 `dsh-waypoint-agent` 与 `@dsh-waypoint/protocol` 实现
 - **传输**：HTTP/1.1 走一条 SSH 本地转发；流式帧用 Server-Sent Events
@@ -426,7 +426,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - bearer token 授予会话写能力、对远端账户能读的任意文件的读访问，以及在远端主机上的一个登录 shell。把它当秘密对待，把 agent 留在 loopback 上。
 - `session.cancel` 只取消一个既存活会话的当前轮。
 - `session.archive` 与 `session.unarchive` 是一对，本地插件只向同时广告两者的主机转发 `session.archive`。已归档会话在恢复之前不跑任何模型步骤，所以没有回头路的远端归档会留下一个看起来可用、却拒绝每次提示的镜像。`session.unarchive` 只把 id 从归档集合里移除——它不授予任何新写面，且对未归档的会话是幂等的。
-- `session.rename` 单独广告而不是成对，因为缺它的 agent 的回退正是修复前的行为：本地插件只重命名本地投影。那不是归档陷阱——一个只留在本地的标题不搁浅任何东西，只是在镜像被重建时被忘掉——所以这个动作是降级而不是拒绝。本地插件因此自己单独检查这一项能力再转发。
+- `session.rename` 单独广告而不是成对，因为缺它的 agent 的回退是降级而不是拒绝：本地插件只重命名本地投影。那不是归档陷阱——一个只留在本地的标题不搁浅任何东西，只是在镜像被重建时被忘掉——所以这个动作不需要成对广告。本地插件因此自己单独检查这一项能力再转发。
 - `session.working-directory` 单独广告，它的回退是拒绝而不是本地写：拥有该会话的主机解析路径、校验它、再追加 `working-directory/change`，而一个无法转发它的客户端必须让这次变更失败，而不是在本地提交一次。被提交的变更还会往远端对话里注入一条 `working-directory` 用户提示；镜像按模型上下文把它丢掉（`source.kind !== 'user'` 规则），于是两侧都不显示重复气泡。
 - `session.approval` 只在主机组合出一个带 `setPolicy` 的审批服务时才广告。策略是 agent loop 在下一步读的一条会话日志事实，解释这次变更的提示被注入远端对话——镜像会把它重放出来。一个把策略记在本地镜像里的做法会显示一个这台主机从未采纳的策略，而门面又会吞掉那条提示。
 - `session.fork` 只在主机自己的 controller 有 `fork` 方法时广告，而路由的 `atSeq` 用的是**这台主机**的事件编号。子会话在这里创建——从这份日志切出、用源会话的 preset 组合、挂到源会话的工作区——回复是它的远端 id。持有一份镜像投影的调用方必须先翻译自己的边界再发送；一个对重放做 fork 的调用方会造出一个本机没人能跑的子会话。两种拒绝**不可**互换，因为浏览器按 `SessionForkError.rpcError.code` 分支：`session/migration-required` 会带着把该会话作为动作的"打开源会话，然后 fork"提示，而 `session/fork-unavailable` 只报告缺失的已完成轮。镜像把两者都用结构性的 `isDSHRemoteError` 标记重新抛出，因为 Host Gateway 只为那种形状保留 code。
@@ -515,7 +515,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 两种形状同时给、或草稿缺 `cwd`，都是 `request/invalid`。
 
-`POST /commands/execute` 需要真实的远端会话，因为 registry 会把 `command/run`/`command/done` 生命周期追加到它上面。所以草稿先物化它的远端会话——与发出第一条消息同一个动作，而调用一条命令正是这个意思。一个已经变**冷**的会话——远端重启后的常态，或一个自那以后没人提示过的会话——会在 handler 跑之前被 resume，与一次提示会 resume 它完全一样。拒绝它曾经是"镜像的 `/permission <preset>` 能用"与"它静默什么都不做"之间的差别：本地输入框提交那一行，chip 在任何失败上回滚，而远端会话保留旧 preset，且任何地方都没说为什么。目录的**读**刻意保留旧行为（它们从日志记录下来的东西冷答会话，见上），因为打开一个菜单不该唤醒任何东西；而用户要求的写必须到达拥有它的那台机器。
+`POST /commands/execute` 需要真实的远端会话，因为 registry 会把 `command/run`/`command/done` 生命周期追加到它上面。所以草稿先物化它的远端会话——与发出第一条消息同一个动作，而调用一条命令正是这个意思。一个已经变**冷**的会话——远端重启后的常态，或一个自那以后没人提示过的会话——会在 handler 跑之前被 resume，与一次提示会 resume 它完全一样。拒绝它是"镜像的 `/permission <preset>` 能用"与"它静默什么都不做"之间的差别：本地输入框提交那一行，chip 在任何失败上回滚，而远端会话保留旧 preset，且任何地方都没说为什么。目录的**读**刻意不唤醒任何东西（它们从日志记录下来的东西冷答会话，见上），因为打开一个菜单不该唤醒任何东西；而用户要求的写必须到达拥有它的那台机器。
 
 **结果。** 执行回答 `{ "kind": "settled", commandId, result }` 或 `{ "kind": "unknown" }`。`unknown` 不是错误：那一行没解析出来或没指名已注册命令，客户端把它报成准入失败，而不是一次跑过的命令。
 
@@ -629,4 +629,4 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 `ApiEnvelope` is 这两个里唯一一个连本包内都无人指名的：它是 `ApiSuccess<T> | ApiFailure` 的联合别名，`isApiSuccess` 则没有任何模块调用，但它作为 `isApiFailure` 守卫对的正面一半被导出，而客户端对每个请求都用后者。拆开一对守卫比留一个没人用的守卫读起来更糟，所以两个都留着。
 
-相关页：[architecture.md](architecture.md)、[configuration.md](configuration.md)、[operations.md](operations.md)、[development.md](development.md)、[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)
+相关页：[architecture.md](architecture.md)、[configuration.md](../usage/configuration.md)、[operations.md](../usage/operations.md)、[development.md](../contributing/development.md)、[adapting-to-dsh-releases.md](../contributing/adapting-to-dsh-releases.md)
