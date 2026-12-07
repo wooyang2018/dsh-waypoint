@@ -18,7 +18,7 @@
   "license": "MIT",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
     "test": "node --import tsx --import ../../scripts/test/keep-alive.mjs --test-force-exit --test-timeout=30000 --test test/*.test.ts"
   }
 }

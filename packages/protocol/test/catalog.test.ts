@@ -206,7 +206,6 @@ describe('RemoteAgentClient catalog calls', () => {
   })
 
   it('surfaces an admission miss as a value, not a failure', async () => {
-    const client = new RemoteAgentClient({ baseUrl, token })
     const unknownServer = createServer((req, res) => {
       req.resume()
       req.on('end', () => {

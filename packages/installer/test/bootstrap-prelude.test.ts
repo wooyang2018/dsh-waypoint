@@ -23,6 +23,7 @@ describe('bootstrap node path prelude', () => {
       profile: 'web',
       port: 47_821,
       dshVersion: '1.0.0',
+      pnpmVersion: '11.21.0',
       agentTarball: '/tmp/agent.tgz',
       start: 'none',
     })

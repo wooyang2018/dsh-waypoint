@@ -189,15 +189,7 @@ describe('bootstrap rendering', () => {
   const options = parseArgs(['plan', '--target', 'example-host', '--port', '8080'])
 
   it('renders a systemd unit that runs the global dsh', () => {
-    const unit = renderSystemdUnit({
-      profile: 'web',
-      port: 8080,
-      dshHome: '$HOME/.dsh',
-      dshVersion: '0.2.1-rc.2',
-      pnpmVersion: '11.21.0',
-      start: 'systemd',
-      agentTarball: '/tmp/agent.tgz',
-    })
+    const unit = renderSystemdUnit({ start: 'systemd' })
     assert.match(unit, /Environment="DSH_HOME=\$DSH_HOME"/)
     // The global prefix comes first, and the node bin dir follows because dsh
     // runs under a `#!/usr/bin/env node` shebang.
@@ -211,16 +203,7 @@ describe('bootstrap rendering', () => {
 
   it('passes the provider overlay to the unit and the nohup launcher', () => {
     const overlay = '[{"id":"llm-pi-ai","config":{"providers":{}}}]\n'
-    const unit = renderSystemdUnit({
-      profile: 'web',
-      port: 8080,
-      dshHome: '$HOME/.dsh',
-      dshVersion: '0.2.1-rc.2',
-      pnpmVersion: '11.21.0',
-      start: 'systemd',
-      agentTarball: '/tmp/agent.tgz',
-      modelRoutes: overlay,
-    })
+    const unit = renderSystemdUnit({ start: 'systemd', modelRoutes: overlay })
     // `--patch` belongs to the `web` command and must follow it immediately.
     // After `--host`/`--port` the launch fails outright with
     // "error: unknown option '--patch'", which a real host showed; the app never
@@ -512,18 +495,33 @@ describe('bootstrap rendering', () => {
   })
 
   it('previews the durable upload path the card also resolves', async () => {
-    // `plan` is what an operator reads before running `install` by hand, so the
-    // path it previews has to be the one the run uploads to. pnpm records the
-    // upload path in the profile lockfile and keeps that record for the life of
-    // the profile: a scratch name under /tmp describes an install whose next run
-    // fails on a file the operating system reclaimed.
-    const { commandPlan } = await import('../src/commands.ts')
-    const script = commandPlan(parseArgs(baseArgs))
+    // `plan` is what an operator reads before running `install` by hand, so the path
+    // it previews has to be the one the run uploads to. pnpm records the upload path
+    // in the profile lockfile and keeps that record for the life of the profile: a
+    // scratch name under /tmp describes an install whose next run fails on a file the
+    // operating system reclaimed.
+    //
+    // The path now comes from the host rather than from string-building `dshHome`,
+    // because `install` names the location after the remote shell expanded `~`. A
+    // preview that assembled it here would disagree with the run whenever `dshHome`
+    // is not already absolute.
+    const { renderPlanScript } = await import('../src/commands.ts')
+    const script = renderPlanScript(parseArgs(baseArgs), '/home/operator/.dsh')
     assert.doesNotMatch(script, /\/tmp\//u, 'a temporary path is reclaimed and breaks the next install')
     assert.ok(
-      script.includes(`AGENT_TARBALL='$HOME/.dsh/waypoint-agent/agent-package.tgz'`),
+      script.includes(`AGENT_TARBALL='/home/operator/.dsh/waypoint-agent/agent-package.tgz'`),
       script.slice(0, 600),
     )
+  })
+
+  it('names the host-expanded directory, not the configured spelling', async () => {
+    // The defect this replaces: `plan` printed `$HOME/.dsh/...` because it assembled
+    // the path from the option, while `install` ran with the expanded absolute path.
+    // Two different strings, one of them called "preview".
+    const { renderPlanScript } = await import('../src/commands.ts')
+    const script = renderPlanScript(parseArgs(baseArgs), '/srv/dsh')
+    assert.match(script, /AGENT_TARBALL='\/srv\/dsh\/waypoint-agent\/agent-package\.tgz'/u)
+    assert.doesNotMatch(script, /\$HOME\/waypoint-agent/u, 'the unexpanded spelling must not survive')
   })
 
   it('passes a requested port through the programmatic provisioner', () => {
@@ -537,5 +535,24 @@ describe('bootstrap rendering', () => {
       start: 'nohup',
       agentTarball: '/tmp/a.tgz',
     }), /PORT='7731'/)
+  })
+})
+
+describe('plan resolves the path on the host', () => {
+  it('refuses to guess when the probe cannot answer', async () => {
+    // The preview is only worth anything if it is the script that would run. A silent
+    // fallback to the assembled spelling would restore exactly the discrepancy this
+    // change removes, and would do it invisibly — the failure mode is a printed path
+    // that looks plausible and is not the one `install` uses.
+    const { commandPlan } = await import('../src/commands.ts')
+    await assert.rejects(
+      // A destination that cannot answer: `ssh` is pointed at a binary that does not
+      // exist, so the probe fails before the host is ever contacted.
+      () => commandPlan({ ...parseArgs(baseArgs), sshBinary: 'dsh-waypoint-no-such-ssh' }),
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        return /could not resolve|no-such-ssh|ENOENT|spawn/iu.test(message)
+      },
+    )
   })
 })

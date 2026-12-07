@@ -1,5 +1,15 @@
 /**
- * Fail when a test file in `packages/local-plugin/test/` belongs to no typecheck project.
+ * Fail when a test file in any package's `test/` belongs to no typecheck project.
+ *
+ * Two arrangements are checked, because two exist. `packages/local-plugin` splits
+ * its suite by world (`test/node/` under the base libraries, `test/client/` under
+ * the client config); the three library packages have one `test/` each and a
+ * single `tsconfig.test.json` that reads `src` alongside it. The second shape was
+ * missing for a long time: `protocol`, `remote-agent` and `installer` each
+ * typechecked `"include": ["src"]` only, so 36 test files were compiled by nobody
+ * and a fixture could drift out of its service's shape without failing anything —
+ * the drift is invisible because `tsx` strips types at run time. Six such
+ * drifts were sitting in the tree when this branch was added.
  *
  * `pnpm typecheck` reads two projects over that directory, and the directory itself is the
  * declaration: `test/node/` under the base libraries, `test/client/` under the client config,
@@ -182,6 +192,77 @@ export function testProjectProblems(options = {}) {
     }
   }
 
+  problems.push(...simpleModeProblems(root))
+
+  return problems
+}
+
+/**
+ * Every reason a single-`test/` package does not typecheck its tests.
+ *
+ * The shape is deliberately narrow: a package qualifies when it has a `test/`
+ * directory, and must then own a `tsconfig.test.json` whose program covers every
+ * `*.test.ts` under it, and that project must be reachable from the package's
+ * `typecheck` script — a config nothing runs is the same green lie as no config.
+ *
+ * @param {string} root Repository root.
+ * @returns {string[]} One line per problem.
+ */
+export function simpleModeProblems(root) {
+  /** @type {string[]} */
+  const problems = []
+  const packages = join(root, 'packages')
+  if (!existsSync(packages)) return problems
+  for (const entry of readdirSync(packages, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const packageDir = join(packages, entry.name)
+    // `local-plugin` is the split case, already checked above.
+    if (entry.name === 'local-plugin') continue
+    const testRoot = join(packageDir, 'test')
+    if (!existsSync(testRoot)) continue
+    const files = testFiles(testRoot)
+    if (files.length === 0) continue
+    const project = join(packageDir, 'tsconfig.test.json')
+    if (!existsSync(project)) {
+      problems.push(`${show(root, project)} is missing, so ${String(files.length)} test file(s) are checked by no project`)
+      continue
+    }
+    const read = ts.readConfigFile(project, ts.sys.readFile)
+    if (read.error !== undefined) {
+      problems.push(
+        `${show(root, project)} is not a readable config: `
+          + ts.flattenDiagnosticMessageText(read.error.messageText, ' '),
+      )
+      continue
+    }
+    const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, dirname(project), undefined, project)
+    const fatal = parsed.errors.filter(error => error.category === ts.DiagnosticCategory.Error)
+    if (fatal.length > 0) {
+      problems.push(
+        `${show(root, project)} does not resolve: `
+          + fatal.map(error => ts.flattenDiagnosticMessageText(error.messageText, ' ')).join('; '),
+      )
+      continue
+    }
+    const covered = new Set(parsed.fileNames.map(comparable))
+    for (const file of files) {
+      if (covered.has(comparable(file))) continue
+      problems.push(`${show(root, file)} is in test/ but not in ${show(root, project)}`)
+    }
+    // The contract above is only worth anything if `pnpm typecheck` runs it.
+    const manifest = join(packageDir, 'package.json')
+    if (!existsSync(manifest)) continue
+    const scripts = /** @type {{ scripts?: Record<string, string> }} */ (
+      JSON.parse(ts.sys.readFile(manifest) ?? '{}')
+    )
+    const typecheck = scripts.scripts?.typecheck ?? ''
+    if (!typecheck.includes('tsconfig.test.json')) {
+      problems.push(
+        `${show(root, manifest)} typecheck must run \`tsc -p tsconfig.test.json\`, `
+          + `otherwise ${String(files.length)} test file(s) are checked by a project nothing executes`,
+      )
+    }
+  }
   return problems
 }
 

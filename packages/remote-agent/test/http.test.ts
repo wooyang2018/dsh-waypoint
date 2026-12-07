@@ -17,7 +17,6 @@ import {
   sessionPath,
   sessionRenamePath,
   sessionSubagentStartPath,
-  sessionSubagentPath,
   sessionSubagentDisposePath,
   sessionTeamPath,
   sessionUnarchivePath,

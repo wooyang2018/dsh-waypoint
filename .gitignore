@@ -30,3 +30,9 @@ test-results/
 
 # Generated adapter bundles for scripts/e2e-review (rebuild them locally)
 scripts/e2e-review/adapters/
+
+# Working notes from a review or audit pass. These quote local hostnames, absolute
+# paths and captured terminal output verbatim, so they are not publishable even when
+# they are useful: the findings they record belong in the documents and tests that
+# carry them, not in a second copy that ages badly.
+reports/
