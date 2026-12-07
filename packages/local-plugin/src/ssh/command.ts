@@ -53,6 +53,12 @@ export function needsNode(command: string): boolean {
   if (NODE_SCRIPT_EXTENSIONS.has(extname(command).toLowerCase())) return true
   // An extensionless script (`#!/usr/bin/env node`) only matters where the
   // kernel would have read the shebang; Windows never gets that far.
+  //
+  // Deliberately `process.platform` and not an injected platform: this asks what the
+  // *running kernel* will do with the file, not which namespace a path belongs to.
+  // A test that injected `'win32'` here would be asserting about a machine the process
+  // is not on, and the `existsSync`/`readFileSync` calls below would still run against
+  // this disk — the answer would be fiction either way.
   if (process.platform === 'win32') return false
   try {
     if (!existsSync(command)) return false

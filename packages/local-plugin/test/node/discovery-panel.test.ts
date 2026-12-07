@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import * as React from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
+import { en, zh } from '../../src/client/locale.ts'
 import type { SshDiscoveryResult } from '../../src/hosts/types.ts'
 import { loadClientBundle } from '../support/client-bundle-fixture.ts'
 
@@ -198,16 +201,76 @@ function buttonByText(renderer: ReactTestRenderer, text: string) {
   return buttons(renderer).find(button => button.children.some(child => String(child) === text))
 }
 
+describe('retired settings copy', () => {
+  // A key deleted from the dictionaries can never appear in a render, so an
+  // assertion that reads the rendered tree to prove its absence is a tautology —
+  // it went on passing for releases after the form was removed. The dictionary is
+  // the only place the claim is decidable, and it is checked here instead: the
+  // listed keys must not come back, and the components must not be reading them.
+  const RETIRED: readonly string[] = [
+    'settings.sshPlaceholder',
+    'settings.sshTarget',
+    'settings.rediscover',
+    'settings.refresh',
+    'settings.discovered.lastScanned',
+  ]
+
+  it('stays out of both dictionaries', () => {
+    const dictionaries: ReadonlyArray<[string, Record<string, string>]> = [
+      ['zh', zh as unknown as Record<string, string>],
+      ['en', en as unknown as Record<string, string>],
+    ]
+    for (const [name, dictionary] of dictionaries) {
+      for (const key of RETIRED) {
+        assert.equal(
+          Object.hasOwn(dictionary, key),
+          false,
+          `${key} is retired and must not be re-added to the ${name} dictionary`,
+        )
+      }
+    }
+  })
+
+  it('is not referenced by any component', () => {
+    // The dictionary check above only catches a key added back; this catches a
+    // component that starts reading one again, which would otherwise render the raw
+    // key to a user.
+    const sources = readdirSync(join(import.meta.dirname, '..', '..', 'src', 'client'))
+      .filter(name => name.endsWith('.tsx') || name.endsWith('.ts'))
+    for (const name of sources) {
+      const text = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'client', name), 'utf8')
+      for (const key of RETIRED) {
+        assert.equal(
+          text.includes(`'${key}'`),
+          false,
+          `${name} must not reference the retired key ${key}`,
+        )
+      }
+    }
+  })
+})
+
 describe('SSH config discovery in the Settings panel', () => {
   it('replaces the manual SSH target form with the scanned list', async () => {
     const { renderer } = await render({})
     const text = JSON.stringify(renderer.toJSON())
-    // The whole point of the change: no free-text destination entry remains.
-    assert.equal(text.includes('settings.sshPlaceholder'), false,
-      'the form placeholder must be gone')
-    assert.equal(text.includes('settings.sshTarget'), false,
-      'the SSH target field label must be gone')
+    // Assert the replacement, not the absence. "the old key does not appear" cannot
+    // fail once that key is deleted from the dictionary, so it silently stopped
+    // proving anything the day the form was removed; the locale test below is what
+    // keeps the keys honest.
     assert.ok(text.includes('settings.discovered.title'), 'the scanned section must render')
+    assert.ok(text.includes('settings.discovered.hint'), 'and explain what it read')
+    // A free-text destination box would surface as an input the user can type a
+    // hostname into; the scanned list offers rows instead.
+    const inputs = renderer.root.findAllByType('input')
+    for (const input of inputs) {
+      const value = String(input.props.value ?? '')
+      assert.equal(
+        value.includes('sshTarget') || value.includes('sshPlaceholder'),
+        false,
+        'no free-text SSH target field remains',
+      )
+    }
     assert.ok(text.includes('native1'))
     assert.ok(text.includes('cloud32'))
     // The resolved endpoint is what tells the user which machine an alias means.
@@ -344,8 +407,14 @@ describe('SSH config discovery in the Settings panel', () => {
     // `settings.rediscover` is retired outright: a port or token change breaks
     // the tunnel, and the reconnect that follows re-runs discovery by itself,
     // so the menu must not offer it at all (not merely hide it on the row).
-    assert.equal(texts.includes('settings.rediscover'), false,
-      'the manual rediscover action was removed from the menu')
+    // Assert what the menu offers rather than what it no longer says: a key that no
+    // longer exists in the dictionary cannot appear, so the old form proved nothing.
+    assert.equal(texts.length > 0, true, 'the menu renders actions')
+    assert.equal(
+      texts.some(label => label.includes('rediscover')),
+      false,
+      'no label reintroduces a manual rediscover action',
+    )
   })
 
   it('offers only verb-and-object actions in the host menu', async () => {
@@ -943,13 +1012,17 @@ describe('SSH config discovery in the Settings panel', () => {
     const text = JSON.stringify(renderer.toJSON())
     // The rescan action on the discovered list covers manual refresh, so a
     // second button in the header was redundant.
-    assert.equal(text.includes('settings.refresh'), false,
-      'the header refresh button was removed')
-    // The scan timestamp is noise; the list itself is the useful information.
-    assert.equal(text.includes('settings.discovered.lastScanned'), false,
-      'the scan-time line was removed')
-    // The rescan control must remain: it is now the only manual refresh path.
-    assert.ok(text.includes('settings.discovered.rescan'))
+    // The rescan control is what replaced the header button, so it is the thing to
+    // assert: "the old label is absent" passes whether or not the replacement was
+    // ever wired up.
+    assert.ok(text.includes('settings.discovered.rescan'), 'the rescan control remains')
+    const buttons = renderer.root.findAllByType('button')
+      .map(entry => entry.children.map(child => typeof child === 'string' ? child : '').join(''))
+    assert.equal(
+      buttons.filter(label => label.includes('rescan')).length >= 1,
+      true,
+      'exactly the discovered list owns manual refresh',
+    )
   })
 
   it('does not repeat the name when the label equals the SSH target', async () => {

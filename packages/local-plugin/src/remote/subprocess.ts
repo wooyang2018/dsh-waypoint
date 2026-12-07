@@ -110,6 +110,8 @@ interface RoutedSpec {
  *
  * @param mirrors - the mirror registry.
  * @param cwd - the spawn spec's working directory.
+ * @param platform - the client whose path spellings this decides between; injected so
+ *   the POSIX arm is provable from a Windows development machine.
  * @param onUnattributed - reports a mirrored path that no host could be attributed to.
  * @returns the host and its directory, or undefined for a local path.
  * @throws `LocalError` when a remote path is claimed by more than one real
@@ -118,6 +120,7 @@ interface RoutedSpec {
 function contextOf(
   mirrors: PathAttributionPort,
   cwd: string,
+  platform: NodeJS.Platform,
   /**
    * Called when a *mirrored* path cannot be attributed to a host.
    *
@@ -129,7 +132,7 @@ function contextOf(
 ): RoutedSpec | undefined {
   // One classification (`mirror/anchor-path.ts`): a local anchor is matched before
   // the POSIX read, so a `cwd` this machine names still runs in the host's world.
-  const classified = classifyDirectory(cwd, process.platform, mirrors)
+  const classified = classifyDirectory(cwd, platform, mirrors)
   if (classified.kind === 'anchor') {
     return { hostId: classified.workspace.hostId, directory: classified.remotePath }
   }
@@ -173,6 +176,7 @@ export function installRemoteSubprocess(
   ctx: Context,
   mirrors: PathAttributionPort,
   hosts: RemoteHostsService,
+  platform: NodeJS.Platform = process.platform,
 ): () => void {
   const service = ctx.get('subprocess') as unknown as SubprocessLike | undefined
   if (service === undefined) return () => {}
@@ -187,7 +191,7 @@ export function installRemoteSubprocess(
     // returning undefined: running the command locally would execute it against the
     // empty anchor and report "not a git repository", which reads as "this is not a
     // mirrored workspace" instead of "I could not tell which host".
-    const context = contextOf(mirrors, spec.cwd, cwd => {
+    const context = contextOf(mirrors, spec.cwd, platform, cwd => {
       if (reportedUnattributed.has(cwd)) return
       // Re-inserting moves the entry to the newest position, so the eviction below
       // keeps discarding the least recently reported path.

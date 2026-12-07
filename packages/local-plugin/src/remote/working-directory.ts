@@ -118,6 +118,7 @@ export function installRemoteWorkingDirectory(
   ctx: Context,
   mirrors: PathAttributionPort & SessionRoutingPort,
   hosts: RemoteHostsService,
+  platform: NodeJS.Platform = process.platform,
 ): () => void {
   const service = ctx.get('workingDirectory') as unknown as WorkingDirectoryLike | undefined
   if (service === undefined) return () => {}
@@ -150,7 +151,7 @@ export function installRemoteWorkingDirectory(
     // The namespace question is one function (`mirror/anchor-path.ts`): an anchor
     // is matched before the POSIX read, because on POSIX the anchor is itself
     // absolute. Only a path no anchor owns is treated as remote here.
-    const classified = classifyDirectory(anchor, process.platform, mirrors)
+    const classified = classifyDirectory(anchor, platform, mirrors)
     if (classified.kind === 'anchor') return classified.workspace
     if (classified.kind === 'unknown') return undefined
     // The same rule Git and the file adapter use (`mirror/path-owner.ts`): layers 1–2
@@ -191,7 +192,7 @@ export function installRemoteWorkingDirectory(
     workspace: MirrorWorkspace,
     projection: string,
   ): Promise<string> => {
-    const classified = classifyDirectory(projection, process.platform, mirrors)
+    const classified = classifyDirectory(projection, platform, mirrors)
     const claimed = classified.kind === 'remote'
       ? mirrors.remoteContextForRemotePath(classified.path, workspace.hostId)
       : undefined
@@ -324,7 +325,7 @@ export function installRemoteWorkingDirectory(
     // before it crosses; everything else travels verbatim — a remote path is
     // already the host's, and a relative or local-only spelling is the host's to
     // accept or refuse, which is what a `/cd sub` has always relied on.
-    const classified = classifyDirectory(path, process.platform, mirrors)
+    const classified = classifyDirectory(path, platform, mirrors)
     if (classified.kind === 'anchor' && classified.workspace.hostId !== mirror.hostId) {
       throw new RemoteWorkingDirectoryError(
         `working-directory: "${path}" is a directory on ${classified.workspace.hostId}, not on ${mirror.hostId}`,

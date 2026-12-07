@@ -61,3 +61,14 @@ describe('client bundle artifact', () => {
     assert.equal(typeof injected.api.state, 'function')
   })
 })
+
+describe('loading the built bundle', () => {
+  it('does not depend on the directory the runner was started in', async () => {
+    // The fixture used `process.cwd()`, so `node --test packages/local-plugin/test/…`
+    // from the repository root looked for `<root>/lib/client.js` and every suite that
+    // loads the bundle died on a bare ENOENT. Anchoring on the fixture's own location
+    // is what makes the run independent of the caller's directory.
+    const loaded = await loadClientBundle()
+    assert.ok(loaded.id.length > 0, 'the bundle registered itself')
+  })
+})

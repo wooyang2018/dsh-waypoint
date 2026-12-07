@@ -59,6 +59,15 @@ export { HOST_API_PATH } from './host-api/contract.ts'
 /** Mount the host registry and its extension points. */
 export async function apply(ctx: Context, config: LocalConfig = {}): Promise<void> {
   const resolved = resolveConfig(config)
+  /**
+   * The client platform every path decision is made for.
+   *
+   * One constant rather than a reading at each site, so the adapters cannot disagree
+   * and a test can inject another. It is a value here rather than a parameter of
+   * `apply` because DSH calls `apply` itself; the seam that matters for testing is the
+   * one on the installers below and on `RemoteMirrorService`.
+   */
+  const platform: NodeJS.Platform = process.platform
   const service = new RemoteHostsService(ctx, resolved, {
     resolveModelKey: async () => {
       try {
@@ -107,7 +116,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     label: 'gateway git routing',
     warning: 'dsh-waypoint: gateway git routing is %s; a mirrored Session would run git against this machine\'s checkout',
     methods: REQUIRED_SUBPROCESS_METHODS,
-  }, child => installRemoteSubprocess(child, mirrors, service))
+  }, child => installRemoteSubprocess(child, mirrors, service, platform))
   installChecked(ctx, {
     service: 'sandbox',
     label: 'remote process confinement bypass',
@@ -129,7 +138,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     label: 'remote filesystem reads',
     warning: 'dsh-waypoint: remote filesystem reads are %s; the Forge panel reads a mirrored checkout from this machine\'s disk',
     methods: REQUIRED_FS_METHODS,
-  }, child => installRemoteFileSystem(child, mirrors, service))
+  }, child => installRemoteFileSystem(child, mirrors, service, platform))
   // A mirrored Session's committed directory is the *remote* absolute path: the
   // mirror replays the remote's own `working-directory/change` events. The stock
   // `ensure` then validates that path with this machine's `ctx.fs`, and it is on
@@ -142,7 +151,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     warning: 'dsh-waypoint: remote working-directory routing is %s; a mirrored Session validates its remote cwd against this disk',
     methods: REQUIRED_WORKING_DIRECTORY_METHODS,
     routing: state => { service.setWorkingDirectoryRouting(state) },
-  }, child => installRemoteWorkingDirectory(child, mirrors, service))
+  }, child => installRemoteWorkingDirectory(child, mirrors, service, platform))
   installChecked(ctx, {
     service: 'workspaceChanges',
     label: 'remote workspace changes',

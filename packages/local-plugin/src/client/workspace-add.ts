@@ -373,7 +373,7 @@ export interface CreateDialogHandle {
 }
 
 /** The dialog internals that make exactly one outcome reach the owner. */
-interface DialogReport {
+export interface DialogReport {
   /** Claims the one outcome this open is allowed; false when already claimed. */
   readonly settle: () => boolean
   /** Detaches the dialog without reporting. */
@@ -381,17 +381,24 @@ interface DialogReport {
 }
 
 /**
- * Create the workspace the dialog's fields describe, then open what it made.
+ * Create the workspace a confirmed dialog describes, then report one outcome.
  *
  * The only step in the dialog that talks to the host, and it is outside the dialog's
  * construction on purpose: the create/cancel buttons have to be parked while it runs
  * — a second click would create a second workspace — and unparked on every failure
  * path, which is the same for a local folder and a remote directory.
  *
+ * Exported for the claim it enforces rather than for reuse: `report.settle()` decides
+ * whether this open may still report at all, and a dialog can be dismissed while the
+ * host is still answering. A caller that ignores the `false` return reports a second,
+ * terminal outcome for an interaction the user already left — which reached the flow
+ * owner as a duplicate terminal callback and, on the legacy path, opened a Session
+ * nobody asked for.
+ *
  * @param options - the resolved fields plus the controls whose state this owns.
  * @returns nothing; a failure leaves its message on screen and re-enables the button.
  */
-async function submitWorkspace(options: {
+export async function submitWorkspace(options: {
   readonly flow: WorkspaceFlowContext
   readonly destination: Destination
   readonly path: string
@@ -424,7 +431,12 @@ async function submitWorkspace(options: {
   })
   switch (outcome.kind) {
     case 'local-created':
-      report.settle()
+      // `settle()` claims the one outcome this open may report; false means the
+      // dialog was already settled — by a cancel, or by a second completion of a
+      // request that finished after the user gave up. Reporting anyway is how a
+      // cancelled flow received a second `onCancel` and, on the legacy path,
+      // opened a Session for a workspace the user had walked away from.
+      if (!report.settle()) return
       report.close()
       flow.ctx.uiWorkspace.startSession(outcome.workspaceId as never)
       return
@@ -434,7 +446,11 @@ async function submitWorkspace(options: {
       owner?.onLocalPick?.(options.path)
       return
     case 'remote-created':
-      report.settle()
+      // Same claim as `local-picked`: the host answers a create that may already
+      // have been abandoned (cancel stays available, and a poll can take longer
+      // than the user's patience), so the outcome is only reported if this open
+      // still owns it.
+      if (!report.settle()) return
       report.close()
       // The flow contract ends the interaction here: the slot owner closes its
       // surface, while the legacy path opens the fresh Session itself.

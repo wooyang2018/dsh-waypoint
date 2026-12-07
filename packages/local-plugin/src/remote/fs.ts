@@ -130,6 +130,7 @@ export function installRemoteFileSystem(
   ctx: Context,
   mirrors: PathAttributionPort,
   hosts: RemoteHostsService,
+  platform: NodeJS.Platform = process.platform,
 ): () => void {
   const service = ctx.get('fs') as unknown as FileSystemLike | undefined
   if (service === undefined) return () => {}
@@ -278,7 +279,7 @@ export function installRemoteFileSystem(
     // the namespace and the path is joined onto its remote spelling.
     if (!isAnyAbsolute(path)) {
       if (base !== undefined) {
-        const classified = classifyDirectory(baseCwd, process.platform, mirrors)
+        const classified = classifyDirectory(baseCwd, platform, mirrors)
         const at = classified.kind === 'anchor' ? classified.remotePath : base.remoteRoot
         return target(base.hostId, remotePath.resolve(at, path))
       }
@@ -290,7 +291,7 @@ export function installRemoteFileSystem(
     // One classification (`mirror/anchor-path.ts`): the anchor is matched before
     // the POSIX read, so a local anchor on a POSIX client translates instead of
     // being forwarded as if it were the host's own spelling.
-    const classified = classifyDirectory(path, process.platform, mirrors)
+    const classified = classifyDirectory(path, platform, mirrors)
     if (classified.kind === 'anchor') return target(classified.workspace.hostId, classified.remotePath)
     const remote = remoteOwnerOf(path, 'resolve', base)
     if (remote !== undefined) return target(remote.hostId, remotePath.resolve(path))
