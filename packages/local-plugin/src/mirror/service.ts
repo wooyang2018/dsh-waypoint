@@ -60,6 +60,15 @@ import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 import { classifyDirectory } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
+import { ClientClaimState } from './client-claim.ts'
+import {
+  adoptSnapshotSequence,
+  extendReplayWindow,
+  isClosedTurnEnd,
+  markPlaced,
+  spanInsideWindow,
+} from './event-projector.ts'
+import { ProjectionLock } from './projection-lock.ts'
 import {
   forwardFilePart,
   forwardImagePart,
@@ -146,12 +155,6 @@ export type { MirrorAgent, MirrorModelSelection, MirrorRuntime, PendingUser } fr
 
 
 const MIRROR_VERSION = 1
-/** How long a client's last visible-Session report keeps approvals eligible to dispatch. */
-const VISIBLE_SESSION_TTL_MS = 5_000
-/** How long a queued notice waits for a client to collect it. */
-const NOTICE_TTL_MS = 60_000
-/** Cap on queued notices, so a failing host cannot flood the next poll. */
-const MAX_PENDING_NOTICES = 5
 
 /**
  * Longest a mirror waits between polls after repeated failures.
@@ -271,9 +274,6 @@ interface SeedBuild {
  * that could drift.
  */
 export type MirrorNotice = HostNotice
-
-/** A queued notice plus the moment it stops being worth showing. */
-type QueuedNotice = MirrorNotice & { readonly expiresAt: number }
 
 /**
  * Where one remote change summary lives, as the mirror knows it.
@@ -775,6 +775,16 @@ export class RemoteMirrorService {
   #config: ResolvedConfig
   /** Wall clock; injectable so cooldowns and TTLs are testable without waiting. */
   readonly #clock: MirrorClock
+  /**
+   * The platform whose path spellings this mirror recognises.
+   *
+   * A parameter rather than `process.platform`, for the same reason `clock` is: the
+   * decision this repository has had the most defects in is "is this a local path or
+   * the host's", and on a Windows development machine the POSIX arm of that decision
+   * is unprovable unless it can be asked for. `classifyDirectory` already takes the
+   * platform; this is the seam that lets a test pass one.
+   */
+  readonly #platform: NodeJS.Platform
   /** This machine's filesystem, for the `@` references that mean a local file. */
   readonly #localFiles: MirrorLocalFiles
   #state: MirrorState = { version: MIRROR_VERSION, sessions: {}, workspaces: {}, testHidden: [] }
@@ -800,12 +810,32 @@ export class RemoteMirrorService {
    * is on screen (see `QuestionBridge`). It stays so the bridge can say which
    * Session a parked-looking request belonged to.
    */
-  #visibleSessions = new Map<string, number>()
+  /**
+   * The client-claim tables: visible Sessions, queued notices, open claims.
+   *
+   * These three tables answer one heartbeat and nothing else, so they live in
+   * their own class (see `client-claim.ts` for why that boundary and not another).
+   * What stays here is what happens *because* a Session is visible — the approval
+   * and question flush, the remount, the archived-notice warning — and the switch
+   * marker that gates them, because that is behaviour rather than state.
+   */
+  readonly #claims: ClientClaimState
   #registrations = new Map<string, () => Promise<void>>()
   /** Question streams, waits, replay dedup and the cards they open and close. */
   readonly #questions: QuestionBridge
   /** Which host and workspace a path belongs to: layers 1–3 of the routing rule. */
   readonly #attribution: WorkspaceAttribution
+  /**
+   * One projection lock per mirrored Session.
+   *
+   * The poll and the SSE stream are independent async loops that both project into
+   * the same local log, and both await fetches between deciding an event is
+   * unprojected and writing `lastSeq`. Without this they interleave there: the same
+   * event is projected twice and `lastSeq` is written back to a smaller value.
+   * Keyed by local Session id, and created on demand so the map only ever holds
+   * live mirrors.
+   */
+  readonly #projectionLocks = new Map<string, ProjectionLock>()
   #mirrorsInFlight = new Map<string, Promise<MirrorRecord | undefined>>()
   #pendingBlanks = new Map<string, PendingBlankSession>()
   /**
@@ -834,17 +864,7 @@ export class RemoteMirrorService {
    * and never remount. The restore awaits the matching entry instead.
    */
   #retirements = new Map<string, Promise<void>>()
-  #openSessions: Array<{ localSessionId: string; sourceSessionId?: string; expiresAt: number }> = []
   #promotions = new Map<string, PromotionState>()
-  /**
-   * Notices waiting for a client poll.
-   *
-   * The archive path is fail-open: a local archive stands even when the remote
-   * one fails, and nothing retries it. Without this the user would never learn
-   * that the remote Session is still live, so the failure is queued for the next
-   * `host/session/open/claim` heartbeat instead of only being logged.
-   */
-  #notices: QueuedNotice[] = []
   /**
    * When each mirrored Session last showed its "archived on the host" notice.
    *
@@ -901,12 +921,15 @@ export class RemoteMirrorService {
     config: ResolvedConfig,
     clock: MirrorClock = SYSTEM_CLOCK,
     localFiles: MirrorLocalFiles = SYSTEM_LOCAL_FILES,
+    platform: NodeJS.Platform = process.platform,
   ) {
     this.#ctx = ctx
     this.#hosts = hosts
+    this.#platform = platform
     this.#config = config
     this.#clock = clock
     this.#localFiles = localFiles
+    this.#claims = new ClientClaimState({ clock })
     // Every collaborator is built here, from closures over this instance: the
     // constructor stays `(ctx, hosts, config)` plus the two seams that default,
     // so every fixture that calls it keeps working without naming a clock or a
@@ -1059,7 +1082,7 @@ export class RemoteMirrorService {
     for (const off of this.#workspaceOff.splice(0)) off()
     this.#selectionOff?.()
     this.#selectionOff = undefined
-    this.#openSessions = []
+    this.#claims.dispose()
     this.#archivedNotices.clear()
     const unfinishedPromotions = [...this.#promotions.entries()]
     this.#promotions.clear()
@@ -1578,18 +1601,15 @@ export class RemoteMirrorService {
    * question or approval is published against its own Session.
    */
   reportVisibleSession(sessionId: string | undefined): void {
-    const now = this.#clock.now()
-    for (const [id, at] of this.#visibleSessions) {
-      if (now - at > VISIBLE_SESSION_TTL_MS) this.#visibleSessions.delete(id)
-    }
+    this.#claims.report(sessionId)
     if (sessionId === undefined) {
       // Closing a Session clears the switch marker, so reopening it counts as a
       // switch again: that is the retry path for a mirror whose mount failed
-      // while its host was unreachable.
+      // while its host was unreachable. The marker lives here rather than in the
+      // table class because it gates the effects below, not the report itself.
       this.#lastVisibleReported = undefined
       return
     }
-    this.#visibleSessions.set(sessionId, now)
     const runtime = [...this.#runtimes.values()].find(item => item.record.localSessionId === sessionId)
     if (runtime !== undefined) {
       this.#approvals.flush(runtime.record)
@@ -1674,18 +1694,12 @@ export class RemoteMirrorService {
 
   /** Whether a connected client reported this Session visible within the freshness window. */
   isSessionVisible(sessionId: string): boolean {
-    const at = this.#visibleSessions.get(sessionId)
-    return at !== undefined && this.#clock.now() - at <= VISIBLE_SESSION_TTL_MS
+    return this.#claims.isVisible(sessionId)
   }
 
   /** Consume one mirror Session that should be revealed after promotion. */
   takeOpenSession(): { localSessionId?: string; sourceSessionId?: string } {
-    const now = this.#clock.now()
-    while (this.#openSessions.length > 0 && (this.#openSessions[0]?.expiresAt ?? 0) <= now) this.#openSessions.shift()
-    const claim = this.#openSessions.shift()
-    return claim === undefined
-      ? {}
-      : { localSessionId: claim.localSessionId, ...claim.sourceSessionId === undefined ? {} : { sourceSessionId: claim.sourceSessionId } }
+    return this.#claims.takeOpen()
   }
 
   /** Consume only the mirror id, retained for small unit tests. */
@@ -1694,10 +1708,7 @@ export class RemoteMirrorService {
   }
 
   #queueOpenSession(localSessionId: string, sourceSessionId: string): void {
-    const now = this.#clock.now()
-    this.#openSessions = this.#openSessions.filter(claim => claim.expiresAt > now)
-    this.#openSessions.push({ localSessionId, sourceSessionId, expiresAt: now + 60_000 })
-    if (this.#openSessions.length > 8) this.#openSessions.splice(0, this.#openSessions.length - 8)
+    this.#claims.queueOpen(localSessionId, sourceSessionId)
   }
 
   /** Local workspace ids that represent remote workspaces. */
@@ -2696,8 +2707,11 @@ export class RemoteMirrorService {
       // sent as text the remote cannot read. Say so instead, naming the path.
       // A mention the remote menu produced is not this machine's file at all,
       // so it must not reach this refusal either.
-      const reference = localPathReferences(text)
-        .find(item => !this.#isRemoteReference(item.path, runtime))
+      const references = localPathReferences(text, this.#platform)
+      let reference: (typeof references)[number] | undefined
+      for (const item of references) {
+        if (!await this.#isRemoteReference(item.path, runtime)) { reference = item; break }
+      }
       if (reference === undefined) return { text, files }
       throw new LocalError('agent/unavailable', 'the remote agent cannot forward file attachments', {
         retryable: false,
@@ -2705,11 +2719,11 @@ export class RemoteMirrorService {
       })
     }
     let rewritten = text
-    for (const reference of localPathReferences(text)) {
+    for (const reference of localPathReferences(text, this.#platform)) {
       // A path the remote `@` menu offered is already spelled for the machine
       // that owns it. Forwarding it as text is the whole point: the remote
       // resolves it, and this side never has to be able to open it.
-      if (this.#isRemoteReference(reference.path, runtime)) continue
+      if (await this.#isRemoteReference(reference.path, runtime)) continue
       const resolved = await this.#readLocalFile(reference.path)
       if (resolved === undefined) {
         // The text mentioned an `@absolute-path` that is not a readable local
@@ -2800,10 +2814,24 @@ export class RemoteMirrorService {
    * @param runtime - mirror forwarding the prompt.
    * @returns whether the path belongs to the host and must not be read here.
    */
-  #isRemoteReference(path: string, runtime: MirrorRuntime): boolean {
+  async #isRemoteReference(path: string, runtime: MirrorRuntime): Promise<boolean> {
     if (this.#isRemoteMenuPath(path, runtime)) return true
-    const classified = classifyDirectory(path, process.platform, this)
-    return classified.kind === 'remote' && !classified.localPossible
+    const classified = classifyDirectory(path, this.#platform, this)
+    if (classified.kind !== 'remote') return false
+    // `localPossible` is a statement about *spelling*, not about this machine's
+    // contents: on POSIX every `/…` is a spelling the local filesystem could hold,
+    // so it is true for a remote directory that happens to start at `/`. That made
+    // this test useless exactly where the product runs — a path the remote `@` menu
+    // offered from outside the mirrored workspace was read as local, the read
+    // failed, and the whole prompt was refused with `mirrorLocalPathUnavailable`.
+    //
+    // The question the caller actually needs answered is whether this machine can
+    // *hold* that file, so ask the filesystem instead of the spelling. A local file
+    // the user really meant exists and is therefore still forwarded as bytes; a
+    // remote-only path does not exist here and travels as text for the host to
+    // resolve.
+    if (!classified.localPossible) return true
+    return (await this.#readLocalFile(path)) === undefined
   }
 
   /**
@@ -4193,7 +4221,7 @@ export class RemoteMirrorService {
    * forwarded start name a directory that exists only on this machine.
    */
   #remoteSubagentDirectory(localSessionId: string, hostId: string, cwd: string): string {
-    const classified = classifyDirectory(cwd, process.platform, this)
+    const classified = classifyDirectory(cwd, this.#platform, this)
     if (classified.kind === 'anchor') {
       if (classified.workspace.hostId !== hostId) {
         throw new LocalError(
@@ -4701,13 +4729,7 @@ export class RemoteMirrorService {
    * @param notice - what happened, for the client to localize.
    */
   #queueNotice(notice: MirrorNotice): void {
-    const now = this.#clock.now()
-    this.#notices = this.#notices.filter(entry => entry.expiresAt > now)
-    this.#notices.push({ ...notice, expiresAt: now + NOTICE_TTL_MS })
-    // A burst of failures must not become a wall of toasts.
-    if (this.#notices.length > MAX_PENDING_NOTICES) {
-      this.#notices.splice(0, this.#notices.length - MAX_PENDING_NOTICES)
-    }
+    this.#claims.queueNotice(notice)
   }
 
   /**
@@ -4718,10 +4740,7 @@ export class RemoteMirrorService {
    * @returns notices to show, oldest first.
    */
   takeNotices(): MirrorNotice[] {
-    const now = this.#clock.now()
-    const ready = this.#notices.filter(entry => entry.expiresAt > now)
-    this.#notices = []
-    return ready
+    return this.#claims.takeNotices()
   }
 
   /**
@@ -5346,7 +5365,7 @@ export class RemoteMirrorService {
    * mirrored content the record does not know about.
    */
   #markPlaced(record: MirrorRecord, session: Session): void {
-    record.localSeqAtLastSeq = session.seq
+    markPlaced(record, session)
   }
 
   /**
@@ -5369,9 +5388,7 @@ export class RemoteMirrorService {
    * @param remoteSeq - the event's remote seq.
    */
   #consumed(runtime: MirrorRuntime, remoteSeq: number): void {
-    const window = runtime.replayWindow
-    if (window === undefined || remoteSeq !== window.last + 1) return
-    runtime.replayWindow = { first: window.first, last: remoteSeq }
+    extendReplayWindow(runtime, remoteSeq)
   }
 
   /**
@@ -5434,11 +5451,7 @@ export class RemoteMirrorService {
    * @returns false when the event must be dropped instead of placed.
    */
   #spanInsideWindow(runtime: MirrorRuntime, event: RemoteSessionEvent): boolean {
-    const window = runtime.replayWindow
-    if (window === undefined) return true
-    const span = event.surfaceOp
-    if (typeof span !== 'object') return true
-    return span.startSeq >= window.first && span.endSeq <= window.last
+    return spanInsideWindow(runtime, event)
   }
 
   /**
@@ -5690,17 +5703,35 @@ export class RemoteMirrorService {
       runtime.notFoundStreak = 0
       runtime.lastError = null
       if (!snapshot.live && runtime.record.lastSeq >= snapshot.cursor) {
-        if (runtime.running) this.#closeAbandonedTurn(runtime)
-        // Backstop: a cold remote that is fully caught up cannot be running,
-        // whatever `turnBoundary` reports. Without this, a prompt accepted but
-        // never started by the remote left `running` true forever, so the mirror
-        // polled forever and queued every later prompt in its inbox.
-        if (runtime.running) this.#setRunning(runtime, false)
+        // `live` says the remote has no in-memory log for this Session, which
+        // after a remote restart is true even for a turn that is still running
+        // there. So it can justify a *local* end only when the log agrees the turn
+        // is over; otherwise the turn is "not observable from here", which is a
+        // different fact from "finished" and must not be written as one.
+        const boundary = turnBoundaryState(this.#ctx, runtime.session)
+        // `openTurnStartSeq` is `number | null`: set to the `turn/start` seq when a
+        // turn opens, and explicitly `null` once it ends. `!= null` therefore covers
+        // both "no projection" and "the projection says closed", which is what the
+        // question actually is.
+        const turnStillOpen = boundary?.openTurnStartSeq != null
+        if (runtime.running && !turnStillOpen) {
+          this.#closeAbandonedTurn(runtime)
+          // Backstop: a cold remote that is fully caught up and whose log shows no
+          // open turn cannot still be running. Without this, a prompt accepted but
+          // never started by the remote left `running` true forever, so the mirror
+          // polled forever and queued every later prompt in its inbox.
+          this.#setRunning(runtime, false)
+        } else if (turnStillOpen) {
+          // The Session went cold with a turn open, and this side cannot tell a
+          // restart from a remote still working. Say so once instead of inventing
+          // an end: the prompt this mirror is waiting for has not been abandoned.
+          runtime.lastError = 'remote has no live log for an open turn; waiting for it to come back'
+        }
         // A queue restored from the log, or one left behind by the turn just
         // closed, has no `turn/end` of its own to wait for. Handing it over here
         // is what keeps "restored" from meaning "stuck until someone else's
-        // next turn ends".
-        this.#drainInbox(runtime)
+        // next turn ends". Skipped while a turn is open: the queue belongs to it.
+        if (!turnStillOpen) this.#drainInbox(runtime)
         if (!runtime.running) {
           runtime.stopped = true
           runtime.stream?.abort()
@@ -5790,6 +5821,21 @@ export class RemoteMirrorService {
 
   async #replaySnapshot(runtime: MirrorRuntime, snapshot: SessionSnapshot): Promise<void> {
     if (runtime.diverged !== undefined) return
+    // The loop below awaits a summary and attachment fetches per event, which is
+    // the window in which the SSE stream used to project the same seq. The whole
+    // replay runs under the lock; the per-event position check inside is what makes
+    // it correct when the stream got there first.
+    await this.#projectionStep(runtime, () => this.#replaySnapshotLocked(runtime, snapshot))
+  }
+
+  /**
+   * The body of {@link #replaySnapshot}, run with this mirror's projection lock held.
+   *
+   * @param runtime - the mirror being advanced.
+   * @param snapshot - the remote page to project.
+   */
+  async #replaySnapshotLocked(runtime: MirrorRuntime, snapshot: SessionSnapshot): Promise<void> {
+    if (runtime.diverged !== undefined) return
     if (snapshot.truncated && (snapshot.events[0]?.seq ?? 0) > runtime.record.lastSeq) {
       const first = snapshot.events[0]?.seq
       this.#ctx.logger.warn(
@@ -5825,6 +5871,7 @@ export class RemoteMirrorService {
       // Where the local log stood before this event. `#appendEvent` appends
       // through the Session, so the delta is exactly "did a node get placed".
       const localBefore = runtime.session.seq
+      let skipped = false
       try {
         // Fetch first, then project: the card's `summary()` read is synchronous,
         // so the cache has to be warm before any client can see the event. This
@@ -5840,13 +5887,12 @@ export class RemoteMirrorService {
         // One event the local projection rejects must not freeze every event
         // after it. Skipping keeps the mirror live; the transcript records the
         // hole so the loss is visible rather than silent.
-        runtime.skippedRemoteSeqs.add(event.seq)
+        skipped = true
         this.#noteSkipped(runtime, event, error)
       }
       this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
-      runtime.record.lastSeq = event.seq + 1
-      this.#consumed(runtime, event.seq)
-      this.#markPlaced(runtime.record, runtime.session)
+      if (skipped) this.#skipEvent(runtime, event.seq)
+      else this.#advancePosition(runtime, event)
     }
   }
 
@@ -5859,26 +5905,13 @@ export class RemoteMirrorService {
    * oscillating between the same two positions.
    */
   #adoptSnapshotSequence(runtime: MirrorRuntime, nextSeq: number): void {
-    for (const seq of [...runtime.remoteToLocalSeq.keys()]) {
-      if (seq >= nextSeq) runtime.remoteToLocalSeq.delete(seq)
-    }
-    // `changesTurns` is deliberately left alone here. It is keyed by LOCAL seq
-    // while `nextSeq` is a REMOTE seq, so the two cannot be compared at all, and
-    // translating through `remoteToLocalSeq` cannot name an entry to drop either:
-    // the entries filtered above are remote events past the gap, and a remote
-    // event past the gap was never appended, so no announcement was ever keyed
-    // for it. An announcement that did land still has its node in the local log,
-    // and a local seq is never reused — so the changed-files card for a turn the
-    // transcript already shows survives a realignment.
-    for (const seq of [...runtime.skippedRemoteSeqs]) {
-      if (seq >= nextSeq) runtime.skippedRemoteSeqs.delete(seq)
-    }
     // Read the old position before overwriting it: the log line is the only
     // record of where the mirror used to be, and printing the new value twice
     // says nothing.
     const previous = runtime.record.lastSeq
-    runtime.record.lastSeq = nextSeq
+    adoptSnapshotSequence(runtime, nextSeq)
     this.#markPlaced(runtime.record, runtime.session)
+    runtime.record.lastSeq = nextSeq
     this.#ctx.logger.warn(
       'dsh-waypoint: remote log for %s jumped to seq %s (was %s); realigned from the snapshot',
       runtime.record.remoteSessionId,
@@ -5887,13 +5920,67 @@ export class RemoteMirrorService {
     )
   }
 
+  /**
+   * Run one projection step with exclusive access to this mirror's tables.
+   *
+   * Both arrival paths go through here. The section handed over covers the whole
+   * decide → fetch → append → record unit, not just the append: the awaits inside
+   * are exactly where the other loop used to slip in.
+   *
+   * @param runtime - the mirror whose tables the work moves.
+   * @param work - the step; it may await, and must not re-enter this method.
+   * @returns whatever the step returns.
+   */
+  async #projectionStep<T>(runtime: MirrorRuntime, work: () => Promise<T>): Promise<T> {
+    const key = runtime.record.localSessionId
+    let lock = this.#projectionLocks.get(key)
+    if (lock === undefined) {
+      lock = new ProjectionLock()
+      this.#projectionLocks.set(key, lock)
+    }
+    const entered = await lock.run(work)
+    // A `dispose` during a step must not leave the map holding a lock nothing
+    // will ever take again; the runtime is gone with it.
+    if (runtime.stopped && this.#projectionLocks.get(key) === lock) this.#projectionLocks.delete(key)
+    return entered
+  }
+
+  /**
+   * Record one successfully projected event.
+   *
+   * The single advance path for both arrival loops, so they cannot disagree about
+   * what "consumed" means: extend the proved range, remember where the local log
+   * stood, move the remote position past it.
+   *
+   * @param runtime - the mirror that projected it.
+   * @param event - the remote event.
+   */
+  #advancePosition(runtime: MirrorRuntime, event: RemoteSessionEvent): void {
+    this.#consumed(runtime, event.seq)
+    runtime.record.lastSeq = event.seq + 1
+    this.#markPlaced(runtime.record, runtime.session)
+  }
+
+  /**
+   * Record one event the local projection rejected, moving the position past it.
+   *
+   * A poison event must not freeze every later one, and it must not be retried
+   * forever either: the seq is remembered as skipped and the position advances, so
+   * the transcript records one hole instead of the mirror stalling.
+   *
+   * @param runtime - the mirror that rejected it.
+   * @param remoteSeq - the event's remote seq.
+   */
+  #skipEvent(runtime: MirrorRuntime, remoteSeq: number): void {
+    runtime.skippedRemoteSeqs.add(remoteSeq)
+    this.#consumed(runtime, remoteSeq)
+    runtime.record.lastSeq = remoteSeq + 1
+    this.#markPlaced(runtime.record, runtime.session)
+  }
+
   /** Whether this event is a remote `turn/end` for a turn already closed here. */
   #isClosedTurnEnd(runtime: MirrorRuntime, event: RemoteSessionEvent): boolean {
-    if (event.type !== 'turn/end' || runtime.closedTurns.size === 0) return false
-    const turn = typeof event.data === 'object' && event.data !== null
-      ? (event.data as { turn?: unknown }).turn
-      : undefined
-    return typeof turn === 'number' && runtime.closedTurns.has(turn)
+    return isClosedTurnEnd(runtime, event)
   }
 
   /**
@@ -6056,32 +6143,44 @@ export class RemoteMirrorService {
           runtime.lastError = `remote event gap at ${event.seq}, mirror ${runtime.record.lastSeq}`
           return
         }
-        // Same ordering as the replay path: a turn that arrives live must get
-        // its card too, and this path previously skipped the fetch entirely.
-        //
-        // One event the projection rejects must not end the whole stream: the
-        // replay path already survives that per event, and a live turn that dies
-        // here would leave every later event unread.
-        const localBefore = runtime.session.seq
-        try {
-          await this.#prefetchChanges(runtime, event)
-          // The replay path has always fetched bytes before projecting; this
-          // path did not, so an attachment that arrived live — a user typing
-          // into the remote Session, or a remote `read_image` result — had its
-          // reference projected against a store that would never be filled:
-          // the stream advances `lastSeq`, so the later snapshot replay skips
-          // the same seq and the image stays blank for good.
-          await prefetchAttachments(this.#ctx, this.#hosts, runtime, event)
-          this.#appendEvent(runtime, event)
-        } catch (error) {
-          runtime.skippedRemoteSeqs.add(event.seq)
-          this.#noteSkipped(runtime, event, error)
-        }
-        this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
-        runtime.record.lastSeq = event.seq + 1
-        this.#consumed(runtime, event.seq)
-        this.#markPlaced(runtime.record, runtime.session)
-        runtime.record.updatedAt = this.#clock.stamp()
+        // The whole decide → fetch → append → record unit runs under the
+        // projection lock, and the position is re-read *inside* it: the poll may
+        // have projected this seq (or a later one) while this loop was awaiting
+        // the fetches of an earlier event.
+        await this.#projectionStep(runtime, async () => {
+          if (runtime.stopped || this.#disposed || signal.aborted) return
+          if (event.seq < runtime.record.lastSeq) return
+          if (event.seq !== runtime.record.lastSeq) {
+            runtime.lastError = `remote event gap at ${event.seq}, mirror ${runtime.record.lastSeq}`
+            return
+          }
+          // Same ordering as the replay path: a turn that arrives live must get
+          // its card too, and this path previously skipped the fetch entirely.
+          //
+          // One event the projection rejects must not end the whole stream: the
+          // replay path already survives that per event, and a live turn that dies
+          // here would leave every later event unread.
+          const localBefore = runtime.session.seq
+          let skipped = false
+          try {
+            await this.#prefetchChanges(runtime, event)
+            // The replay path has always fetched bytes before projecting; this
+            // path did not, so an attachment that arrived live — a user typing
+            // into the remote Session, or a remote `read_image` result — had its
+            // reference projected against a store that would never be filled:
+            // the stream advances `lastSeq`, so the later snapshot replay skips
+            // the same seq and the image stays blank for good.
+            await prefetchAttachments(this.#ctx, this.#hosts, runtime, event)
+            this.#appendEvent(runtime, event)
+          } catch (error) {
+            skipped = true
+            this.#noteSkipped(runtime, event, error)
+          }
+          this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
+          if (skipped) this.#skipEvent(runtime, event.seq)
+          else this.#advancePosition(runtime, event)
+          runtime.record.updatedAt = this.#clock.stamp()
+        })
         await this.#save()
       }
     } catch (error) {

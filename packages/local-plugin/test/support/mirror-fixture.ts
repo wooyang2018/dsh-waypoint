@@ -987,8 +987,17 @@ export function harness(
     mirrorSessions: true,
   } as unknown as ResolvedConfig
 
-  const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles)
-  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles)
+  // The platform is a seam on the service, so a case can ask for the POSIX arm of
+  // every path decision from a Windows development machine — the platform this
+  // repository is developed on, and the one where a POSIX-only defect is otherwise
+  // unprovable. It defaults to this process's platform.
+  // Mutable and read at construction, so a case must call `setPlatform` before the
+  // service it exercises is built: `service` is built here, `newService()` at call
+  // time. A case that flips the platform afterwards keeps the platform it started
+  // with — the seam is a constructor argument, not a runtime switch.
+  let platform: NodeJS.Platform = process.platform
+  const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, platform)
+  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, platform)
 
   return {
     service,
@@ -1040,6 +1049,16 @@ export function harness(
     get catalogCalls() { return catalogCalls },
     /** Narrow what the fake host advertises, to exercise an older agent. */
     setCapabilities(next: string[]) { capabilities = next },
+    /**
+     * Pretend this process runs on `next` for every path decision.
+     *
+     * Distinct from `process.platform` on purpose: the paths a case feeds stay as
+     * written, so a POSIX spelling is classified by the POSIX rules regardless of
+     * where the test runs.
+     *
+     * @param next - platform whose spellings the mirror should recognise.
+     */
+    setPlatform(next: NodeJS.Platform) { platform = next },
     /** Publish bytes the fake remote will serve for one attachment id. */
     setRemoteAttachment(attachmentId: string, data: Buffer) { remoteAttachments.set(attachmentId, data) },
     /**
