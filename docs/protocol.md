@@ -570,6 +570,18 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 `@dsh-waypoint/protocol` 是工作区包，不是发布包——发布流程只发 `dsh-waypoint` 与 `dsh-waypoint-agent`，而 `scripts/build/build-host.mjs` 把这个包打进 host 入口，所以打好的 tarball 安装时不依赖它。因此它的 `index.ts` 携带两类不同的导出，读法应当不同。
 
+### 形状守卫由字段表生成
+
+每个复合响应类型原本写两遍：`types.ts` 里的 `interface`，和 `validation.ts` 里逐字段手写的守卫。两者之间没有任何东西连接。往 interface 加一个字段能编译通过，守卫继续接受没有该字段的载荷，而类型上写着它必然存在的调用方读到 `undefined`——症状是主机卡片少一列，由某个人对着两个文件用眼睛比对时才发现。
+
+现在 `schema-fields.ts` 里的字段表是唯一声明，守卫由它生成（`guardFromShape`）。`schema-fields.test.ts` 通过 TypeScript 编译器读出 interface 的成员，与表双向比对：表里多一个字段、少一个字段，都失败并指出方向。所以"加字段只改了 interface"是一个测试失败，不是一个季度后的 bug。
+
+**为什么不用 `@deepseek-ai/schemastery`。** 它已经是另外两个包的依赖，也能做这件事。但 `@dsh-waypoint/protocol` 的**运行时依赖为零**，而且被其余三个包全部引用——为了一件事把它拉进来，会进到每个消费者的 bundle 里。而这件事收缩到这些形状真正需要的，只有五种检查。词汇表因此刻意小且完备：新增一种字段种类而没有对应分支是编译错误，不是静默接受。
+
+**故意宽松的地方写在字段上，不是写在注释里。** `hostVocabArray` 与 `stringArray` 检查完全相同，分开是因为意图不同：能力名的主机可能广告一个这个客户端从没听过的名字，严格拒绝会连带隐藏它认得的那部分能力。这个理由跟着字段走，所以下一个读者不会把它"收紧"回缺陷。
+
+只收进了守卫是逐字段直判的类型。带跨字段规则的（以 `kind` 判别的联合、必须等于数组长度的计数）仍手写，并在 `validation.ts` 里说明为什么——把规则写成表会让它看起来像数据。
+
 `index.ts` exports 234 symbols in total. They split into 116 contract symbols and 118 symbols that no other package consumes, of which 2 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
 
 > **名单的口径，先读这一段。** 18 个分组里逐条列出的名字加起来是 **117** 个，而契约符号只有 **116** 个：`StartSubagentResult` 同时出现在"Sessions and prompts"（23 组里）与"Forwarded subagents"（4 组里），因为它是那两处语义都要用到的那一个名字。每组的小计各自等于它下面列出的名字数——`protocol-surface.test.mjs` 断言的正是这一条——但"18 组之和等于 116"这条更强的断言**没有任何检查在管**，这正是这个重复能长期活下去的原因。下面把重复项显式标出，不再声称每个名字只出现一次。

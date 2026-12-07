@@ -3,6 +3,19 @@
 ## Unreleased
 
 ### Added
+- **A protocol response shape is declared once, and its guard is generated from that
+  declaration.** Each composite type was written twice — an `interface` in `types.ts` and a
+  field-by-field guard in `validation.ts` — with nothing connecting them. Adding a field to the
+  interface compiled, the guard kept accepting payloads without it, and a call site that types the
+  field as present read `undefined`; the symptom is a host card missing a column, found by comparing
+  two files by eye. `schema-fields.ts` now holds one table per shape and `guardFromShape` builds the
+  guard, and `schema-fields.test.ts` reads the interface through the TypeScript compiler and compares
+  both directions, so "added it to the interface only" is a failing test rather than a bug found a
+  quarter later. Deliberately not `@deepseek-ai/schemastery`: it is already a dependency of two
+  packages and would do this, but `@dsh-waypoint/protocol` has no runtime dependencies and is imported
+  by all three others, so it would reach every consumer's bundle for four kinds of check.
+  `HostInfo` and `RemoteWorkspace` are converted; shapes whose guard carries a cross-field rule stay
+  hand-written and say why.
 
 - **The installer's generated shell is now parsed, and optionally linted, before it reaches a host.**
   `packages/installer` builds ~500 lines of bash out of TypeScript literals, and nothing had ever
