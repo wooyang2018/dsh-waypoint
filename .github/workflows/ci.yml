@@ -64,6 +64,22 @@ jobs:
         run: pnpm typecheck
       - name: Test
         run: pnpm test
+      # The installer renders ~500 lines of bash out of TypeScript literals, and
+      # `bash -n` on the result runs from `pretypecheck` (so the Typecheck step
+      # above already gates it). This step adds the half `bash -n` cannot do:
+      # shellcheck sees the behavioural class — an `&&` list that aborts a
+      # `set -e` script, an unquoted expansion — which is syntactically perfect.
+      # It reports rather than blocks until the findings on this tree have been
+      # reviewed; `SHELLCHECK_BLOCKING` in check-rendered-shell.mjs is the switch.
+      - name: Rendered shell (shellcheck)
+        run: |
+          # Installed rather than assumed: `ubuntu-latest` carries shellcheck today,
+          # but a report that silently empties itself when a tool goes missing is the
+          # green check this repository keeps being bitten by. The step fails if the
+          # install fails, so an empty report can only mean "no findings".
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          shellcheck --version | head -2
+          node scripts/check/check-rendered-shell.mjs
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v2
         env:
@@ -92,6 +108,32 @@ jobs:
   # `verify` is for), no artifacts, no secret scan.
   verify-macos:
     runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - name: Test the local plugin
+        run: pnpm -F dsh-waypoint test
+      - name: Test the remote agent
+        run: pnpm -F dsh-waypoint-agent test
+
+  # The fourth corner, and the one that costs the most to be without: Windows is where
+  # this repository is developed, and it had no run at all. The path defects in this
+  # project's history are Windows/POSIX disagreements, and their Windows arm executed
+  # only on the maintainer's machine. The POSIX arms are now provable from any platform
+  # (the adapters take the platform as a parameter), so this job is here for the
+  # remaining Windows-only behaviour — case-insensitive paths, junctions, a pty without
+  # `posix_spawn` — rather than to duplicate what the other three jobs prove.
+  verify-windows:
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
