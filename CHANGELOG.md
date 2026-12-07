@@ -4,6 +4,30 @@
 
 ### Added
 
+- **The installer's generated shell is now parsed, and optionally linted, before it reaches a host.**
+  `packages/installer` builds ~500 lines of bash out of TypeScript literals, and nothing had ever
+  executed or parsed the result: six test files asserted on the rendered *text*, which proves a line
+  was written and says nothing about whether the script is a script. `check-rendered-shell.mjs` runs
+  from `pretypecheck` and puts every produced script through `bash -n`; CI adds a `shellcheck` report
+  on the same artifacts. The two are deliberately different strengths — `bash -n` catches a template
+  that lost an escape, and the report catches the behavioural class it cannot see (the `&&` list that
+  aborted a `set -e` script was syntactically perfect). `renderSystemdUnit` is excluded because it
+  produces a unit file, not shell.
+- **`check-test-projects.mjs` covers every package, not just `local-plugin`.** The gate asserted the
+  world split for one package and left `protocol`, `remote-agent` and `installer` with
+  `"include": ["src"]` only, so **36 test files were compiled by nobody** and their fixtures could
+  drift from the services they double without failing anything — invisible because `tsx` strips types
+  at run time. Each of the three now owns a `tsconfig.test.json`, the gate requires its program to
+  cover every `*.test.ts`, and it requires the package's own `typecheck` to execute that project: a
+  config nothing runs is the same green lie as no config. Six real fixture drifts surfaced the day it
+  was added and are fixed here.
+- **`ClientClaimState` owns the three tables a client claim reads.** Visible Sessions, queued notices
+  and pending open-claims answer one heartbeat and nothing else, so they move out of
+  `RemoteMirrorService` into `mirror/client-claim.ts`. The boundary is the table, not the feature
+  name: `reportVisibleSession` keeps its approval flush, remount and archived-notice warning in the
+  service because those are behaviour, while this class only answers "is it visible". The public
+  surface is byte-for-byte unchanged (71 members).
+
 - **One function decides which namespace a directory name belongs to.** `classifyDirectory(cwd, platform,
   world)` in `mirror/anchor-path.ts` answers `anchor`, `remote` or `unknown`, and it matches the local anchor
   **first**: on POSIX an anchor is itself an absolute path, which is why the copy that tested a leading slash
@@ -21,6 +45,124 @@
 
 ### Fixed
 
+- **A remote tool call that needed approval hung forever when the local plugin was disconnected.** The
+  approval bridge registers a `prepend`ed `approval/request` listener, so returning without settling a
+  request is not a "no" — it claims the request and starves the chain's own answerer (the remote
+  browser carrier), and `approvalTimeoutMs` defaults to 0 because DSH itself has no timer. With no
+  local bridge attached, nothing could ever answer. `#askApproval` now checks `hasApprovalSubscriber()`
+  first and returns `next()` when nothing is listening, which is what `QuestionBridge` had done from
+  the start. `streamApprovals` registers the stream it opens and unregisters it on close, so
+  attaching is what makes the bridge claim again. `bridge-subscribers.test.ts` pins both bridges in
+  both directions — delegating with no subscriber, claiming with one, and returning to delegating
+  after the last stream detaches.
+- **A poll and an SSE stream could project the same remote event twice, and write `lastSeq` back to a
+  smaller value.** Both arrival paths decide "this seq is unprojected", `await` a change-summary fetch
+  and an attachment fetch, then record the position — and nothing serialized those three steps, so the
+  second loop could slip into the await, project the same event, and advance past it; the first loop
+  then resumed and wrote its stale value. Two symptoms, both silent: the transcript gains a duplicate
+  event, and the next pass re-reads a range it had already consumed. `#detectDivergence` cannot see it,
+  because its question is whether the *remote* log went backwards. The tables now have one owner
+  (`mirror/event-projector.ts`: the seq map, its proved range, the skipped set, the change-announcement
+  map) and one lock per mirror (`mirror/projection-lock.ts`) that covers the whole
+  decide → fetch → append → record unit rather than just the append, because the awaits are where the
+  interleaving happened. Both paths share `#advancePosition` and `#skipEvent`, so they cannot diverge on
+  what "consumed" means. `mirror-projection-lock.test.ts` fails without the lock — with three remote
+  messages in a two-message conversation — so the regression is pinned rather than described.
+- **A cold Session was read as "the turn finished" and had a `turn/end` written for it that the remote
+  never sent.** `snapshot.live` reports whether the *remote* keeps an in-memory log, which after a
+  restart is false for every Session — including one still running there. The poll treated that as
+  proof the turn was over, closed it locally and set `running` false. The write is irreversible, and
+  because it carries the same event type as a real one, `#restoredMapping`'s pairwise check accepts it,
+  so no consistency pass can find it afterwards; the user sees a finished transcript and no stop
+  button while the remote keeps working. The local end is now written only when the mirrored log's own
+  `turnBoundary` reports no open turn, and a cold Session with one open says so instead of ending it.
+  The backstop stays: a prompt the remote accepted but never started must not leave `running` true
+  forever, so a cold, fully-caught-up Session whose log shows no open turn is still closed. Note
+  `openTurnStartSeq` is `number | null`, not optional — a guard written against `undefined` passes
+  every test and decides nothing, which is what the first version of this change did.
+- **A remote `@` path outside the mirrored workspace was refused as an unreadable local file on POSIX.**
+  `#isRemoteReference` decided ownership from `localPossible`, but that is a statement about
+  *spelling* — on POSIX every `/…` could be a local name, so it was true for a remote directory too
+  and excluded nothing on the platforms this product targets. A path the remote `@` menu offered from
+  outside the workspace was then read here, the read failed, and the whole prompt died with
+  `mirrorLocalPathUnavailable`. The decision now asks whether this machine can actually hold the file:
+  a real local file is still read and forwarded as bytes, and a remote-only path travels as text for
+  the host to resolve. The platform is now a constructor seam (`RemoteMirrorService(ctx, hosts,
+  config, clock, localFiles, platform)`), for the same reason the clock is one — the POSIX arm of a
+  path decision is otherwise unprovable from the Windows machine this repository is developed on, and
+  the first version of this test passed against the bug for exactly that reason.
+- **A dismissed workspace dialog still reported its finished create.** The create and
+  cancel controls are parked while a submission runs, but cancel stays live on purpose — a
+  remote create can wait on a slow host — so the request can finish after the user left.
+  `report.settle()` is the claim that makes exactly one outcome reach the flow owner, and
+  `local-created` and `remote-created` called it and then reported anyway: a surface
+  already told "cancelled" heard a second terminal callback, and the legacy path opened a
+  Session in the sidebar for a workspace the user had abandoned. Both branches now honour
+  the refusal. `submitWorkspace` and `DialogReport` are exported so the claim is testable
+  without driving a fake modal; `workspace-add-cancel.test.ts` asserts both directions —
+  silence after a dismissal, and a single report while the open still owns it.
+- **The Settings panel's "this is gone" assertions could not fail.** Five `settings.*` keys
+  were deleted from both dictionaries when the manual SSH-target form, the header refresh and
+  the rediscover action were removed, so `assert.equal(rendered.includes(key), false)` was
+  true no matter what the component did — it had stopped proving anything in the release that
+  removed them. The render-based absence checks are replaced with the replacements they
+  should be asserting (the discovered section and its hint, the rescan control), and a
+  `retired settings copy` suite now checks the claim where it is decidable: the key stays out
+  of both dictionaries and out of every `src/client` file.
+- **A live stream frame advertised the wrong cursor.** The follower has two ways to
+  produce an `event` frame, and only one published the position *after* the event. The
+  replay path calls `cursor.accept(event)` and then reports `cursor.next`; the live path
+  reported `cursor.next` as it stood before accepting, so the frame named its own event
+  instead of the position following it. A client that resumes from the cursor — the mirror
+  does — re-requested the event it had just received. The duplicate is filtered locally, so
+  nothing broke loudly; the cost was a wasted round trip per live event and a resume point
+  that disagreed with the replay path for the same log.
+- **A git child lost `HOME`, so a remote `commit` could not find its identity.** `childEnv`
+  started from a four-entry constant instead of this process's environment, so Git could not
+  read `~/.gitconfig`: `commit` and `merge` — both on the allowlist — failed with
+  "Author identity unknown" on a host where the same command works from a shell. `PATH` was
+  missing for the same reason, which hides Git's own helpers. The base is now the ambient
+  environment with `GIT_ENV` applied over it; `CLIENT_LOCAL_ENV` still filters the *forwarded*
+  overlay, because those two rules are about different sources and conflating them is what
+  produced the empty base. `childEnv` takes the ambient environment as a parameter so both
+  halves are provable without depending on the running machine.
+- **`plan` now prints the script `install` would really run.** It assembled the tarball
+  path from the configured `dshHome` while `install` names the location after the remote
+  shell expanded `~`, so the two strings differed whenever `dshHome` was not already
+  absolute — the normal case. `plan` asks the host once (`printf` on the configured
+  directory) and renders from that answer; a failed probe **throws** rather than falling
+  back to the old guess, because a preview that silently approximates is the problem it
+  was meant to solve. `renderPlanScript` is split out so the rendering is testable
+  without a host. This changes `plan` from offline to requiring a reachable target.
+- **The client bundle test no longer depends on the directory the runner started in.**
+  `client-bundle-fixture.ts` resolved `lib/client.js` from `process.cwd()`, so running a
+  suite from the repository root looked for `<root>/lib/client.js` and died on a bare
+  `ENOENT` naming a path nobody recognised. It anchors on the fixture's own location now,
+  and a missing bundle says `Run pnpm -F dsh-waypoint build` instead of naming a file.
+- **`workspace-delete-copy.ts` was rewritten around what it actually assumes.** The
+  sentence it corrects is DSH's `delete.desc`, and there is no supported override: that
+  package's `locale/*.json` holds only `meta`, and `dsh-client-locale`'s `register()`
+  throws when a namespace already has the locale. Both facts were read out of the
+  installed application bundle rather than assumed. The rewrite records the assumptions
+  in one `DSH_COPY` table, matches the sentences DSH really ships — the Chinese claim
+  previously differed by one character and never matched — replaces a whole sentence with
+  a whole sentence (the old code left the subject in place and produced "Its sessions Its
+  sessions will be archived…"), and documents the upgrade checklist in
+  `docs/adapting-to-dsh-releases.md`.
+- **The Settings and delete-copy suites no longer build their input out of the
+  implementation.** Both asserted on text assembled from the module's own exported
+  constants, so changing one byte moved input, expectation and implementation together
+  and the suite stayed green while the real UI stopped matching. Inputs are now the
+  verbatim strings DSH ships, and the retired Settings keys are checked where the claim
+  is decidable — the dictionaries themselves.
+- **`process.platform` is a parameter of the path-decision adapters.** The POSIX arm of
+  every namespace decision is unprovable from the Windows machine this repository is
+  developed on, which is exactly where the historical defects live. `installRemoteFileSystem`,
+  `installRemoteSubprocess` and `installRemoteWorkingDirectory` now take the platform, and
+  `apply` passes one value to all three so they cannot disagree. Two reads are deliberately
+  left: `ssh/command.ts` asks what the running kernel does with a shebang, and
+  `anchor-path.ts` only resolves through a link when the injected platform is this
+  machine's.
 - **A directory named by its local anchor reaches the host translated.** `workingDirectory.set` forwarded the
   caller's spelling verbatim, so a `cwd` taken from the Session's own header — the anchor — asked the host to
   change into a directory that exists only on this machine. It is now classified first and translated; an
