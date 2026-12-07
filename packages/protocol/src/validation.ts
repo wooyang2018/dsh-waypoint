@@ -166,6 +166,8 @@ function fieldHolds(check: Field, value: unknown): boolean {
       return value === null || (typeof value === 'number' && Number.isFinite(value))
     case 'literal':
       return value === check.value
+    case 'literalTrue':
+      return value === true
     case 'objectArray': {
       if (!Array.isArray(value)) return false
       const element = guardFromShape(check.element)
@@ -307,9 +309,9 @@ export const isCreateSessionResult = guardFromShape(SHAPES.CreateSessionResult) 
 ) => value is CreateSessionResult
 
 /** Guard for `session.prompt` / `session.cancel`. */
-export function isAcceptedResult(value: unknown): value is AcceptedResult {
-  return isRecord(value) && value.accepted === true
-}
+export const isAcceptedResult = guardFromShape(SHAPES.AcceptedResult) as (
+  value: unknown,
+) => value is AcceptedResult
 
 /**
  * Guard for `session.rename`.

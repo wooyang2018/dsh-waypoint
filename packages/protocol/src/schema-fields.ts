@@ -75,6 +75,14 @@ export type Field =
    * other string would let a shape the client does not understand through.
    */
   | { readonly kind: 'literal', readonly value: string }
+  /**
+   * The boolean `true`, and nothing else.
+   *
+   * Distinct from `boolean()` because a guard that accepts `false` where the caller
+   * reads "accepted" turns a refusal into a success — the one looseness this
+   * vocabulary must not have.
+   */
+  | { readonly kind: 'literalTrue' }
   /** An array whose elements each satisfy `element`. */
   | { readonly kind: 'objectArray', readonly element: Shape }
 
@@ -110,6 +118,8 @@ export const nullableNumber = (): FieldSpec => ({ check: { kind: 'nullableNumber
  * @returns the spec.
  */
 export const literal = (value: string): FieldSpec => ({ check: { kind: 'literal', value } })
+/** The boolean `true`, and nothing else. */
+export const literalTrue = (): FieldSpec => ({ check: { kind: 'literalTrue' } })
 
 /**
  * Mark a spec optional.
@@ -211,7 +221,17 @@ export const SHAPES = {
     modelKeyFingerprint: optional(nullableString()),
     modelRouteIds: optional(stringArray()),
   },
-  /** `session.cancel` and the other bare acceptances. */
+  /**
+   * `session.prompt` / `session.cancel` and the other bare acceptances.
+   *
+   * `accepted` is checked as `=== true` by the guard this replaces, not as "a
+   * boolean": a host answering `false` did not accept, and admitting it here would
+   * turn a refusal into a success at the call site.
+   */
+  AcceptedResult: {
+    accepted: literalTrue(),
+  },
+  /** `workspace.delete`: whether the host removed the registration. */
   DeleteWorkspaceResult: {
     deleted: boolean(),
   },
