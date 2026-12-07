@@ -38,7 +38,6 @@ import type {
   RemoteQuestionFrame,
   RemoteQuestionRequest,
   RemoteSessionEvent,
-  RemoteSessionSummary,
   RemoteWorkspace,
   RenameSessionResult,
   RenameWorkspaceResult,
@@ -163,6 +162,10 @@ function fieldHolds(check: Field, value: unknown): boolean {
       return Array.isArray(value) && value.every(isString)
     case 'nullableString':
       return value === null || isString(value)
+    case 'nullableNumber':
+      return value === null || (typeof value === 'number' && Number.isFinite(value))
+    case 'literal':
+      return value === check.value
     case 'objectArray': {
       if (!Array.isArray(value)) return false
       const element = guardFromShape(check.element)
@@ -241,17 +244,6 @@ export const isRemoteWorkspace = guardFromShape(SHAPES.RemoteWorkspace) as (
   value: unknown,
 ) => value is RemoteWorkspace
 
-function isRemoteSession(value: unknown): value is RemoteSessionSummary {
-  if (!isRecord(value)) return false
-  return isString(value.sessionId)
-    && (value.workspaceId === null || isString(value.workspaceId))
-    && (value.cwd === null || isString(value.cwd))
-    && isIsoString(value.createdAt)
-    && typeof value.live === 'boolean'
-    && (value.eventCount === null || typeof value.eventCount === 'number')
-    && (value.origin === undefined || value.origin === 'subagent')
-    && (value.parentSession === undefined || isString(value.parentSession))
-}
 
 function isRemoteEvent(value: unknown): value is RemoteSessionEvent {
   return isRecord(value)
@@ -286,19 +278,14 @@ export function isHostInfoValue(value: unknown): value is HostInfo {
 }
 
 /** Guard for `workspace.list`. */
-export function isListWorkspacesResult(value: unknown): value is ListWorkspacesResult {
-  return isRecord(value) && Array.isArray(value.workspaces) && value.workspaces.every(isRemoteWorkspace)
-}
+export const isListWorkspacesResult = guardFromShape(SHAPES.ListWorkspacesResult) as (
+  value: unknown,
+) => value is ListWorkspacesResult
 
 /** Guard for `session.list`. */
-export function isListSessionsResult(value: unknown): value is ListSessionsResult {
-  return isRecord(value)
-    && Array.isArray(value.sessions)
-    && value.sessions.every(isRemoteSession)
-    // Same optionality rule as `archivedSessionCount`: an older agent sends no
-    // archive set, and that absence must not read as "nothing is archived".
-    && (value.archivedSessionIds === undefined || isStringArray(value.archivedSessionIds))
-}
+export const isListSessionsResult = guardFromShape(SHAPES.ListSessionsResult) as (
+  value: unknown,
+) => value is ListSessionsResult
 
 /** Guard for `session.snapshot`. */
 export function isSessionSnapshot(value: unknown): value is SessionSnapshot {
@@ -315,10 +302,9 @@ export function isSessionSnapshot(value: unknown): value is SessionSnapshot {
 }
 
 /** Guard for `session.create`. */
-export function isCreateSessionResult(value: unknown): value is CreateSessionResult {
-  return isRecord(value) && isString(value.sessionId)
-    && (value.agentPreset === undefined || isString(value.agentPreset))
-}
+export const isCreateSessionResult = guardFromShape(SHAPES.CreateSessionResult) as (
+  value: unknown,
+) => value is CreateSessionResult
 
 /** Guard for `session.prompt` / `session.cancel`. */
 export function isAcceptedResult(value: unknown): value is AcceptedResult {
@@ -403,9 +389,9 @@ export function isRenameWorkspaceResult(value: unknown): value is RenameWorkspac
 }
 
 /** Guard for `workspace.delete`. */
-export function isDeleteWorkspaceResult(value: unknown): value is DeleteWorkspaceResult {
-  return isRecord(value) && typeof value.deleted === 'boolean'
-}
+export const isDeleteWorkspaceResult = guardFromShape(SHAPES.DeleteWorkspaceResult) as (
+  value: unknown,
+) => value is DeleteWorkspaceResult
 
 /** Guard for `web.url`. */
 export function isWebUrlResult(value: unknown): value is WebUrlResult {

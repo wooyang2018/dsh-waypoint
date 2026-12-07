@@ -65,6 +65,16 @@ export type Field =
   | { readonly kind: 'hostVocabArray' }
   /** A string or `null` (a value the host clears by sending null). */
   | { readonly kind: 'nullableString' }
+  /** A number or `null`, for a count the host may not have. */
+  | { readonly kind: 'nullableNumber' }
+  /**
+   * Exactly one string value.
+   *
+   * A closed literal rather than an enum: the protocol has several such fields whose
+   * only permitted value is a discriminator (`origin: 'subagent'`), and accepting any
+   * other string would let a shape the client does not understand through.
+   */
+  | { readonly kind: 'literal', readonly value: string }
   /** An array whose elements each satisfy `element`. */
   | { readonly kind: 'objectArray', readonly element: Shape }
 
@@ -91,6 +101,15 @@ export const isoString = (): FieldSpec => ({ check: { kind: 'isoString' } })
 export const stringArray = (): FieldSpec => ({ check: { kind: 'stringArray' } })
 /** A string or `null`. */
 export const nullableString = (): FieldSpec => ({ check: { kind: 'nullableString' } })
+/** A number or `null`. */
+export const nullableNumber = (): FieldSpec => ({ check: { kind: 'nullableNumber' } })
+/**
+ * Exactly one string value.
+ *
+ * @param value - the only accepted value.
+ * @returns the spec.
+ */
+export const literal = (value: string): FieldSpec => ({ check: { kind: 'literal', value } })
 
 /**
  * Mark a spec optional.
@@ -114,7 +133,57 @@ export type Shape = Readonly<Record<string, FieldSpec>>
  * because expressing that rule as a table would hide the rule in code that looks
  * like data.
  */
+/**
+ * `session.list` entries.
+ *
+ * Declared once and used twice — as its own table entry and as the element shape of
+ * `ListSessionsResult` — because those two statements of the shape are exactly the
+ * pair that used to drift: the list guard validated each element with a separate
+ * hand-written function, so the entry shape could change in one place only.
+ *
+ * Three fields are nullable rather than optional, and the difference matters:
+ * `workspaceId: null` says the Session is ungrouped, while an absent one would say
+ * the host did not report it. `origin` is a closed literal for the same reason — a
+ * value this client has never seen must not pass as "some other origin".
+ */
+export const REMOTE_SESSION_SUMMARY = {
+  sessionId: string(),
+  workspaceId: nullableString(),
+  cwd: nullableString(),
+  createdAt: isoString(),
+  live: boolean(),
+  eventCount: nullableNumber(),
+  origin: optional(literal('subagent')),
+  parentSession: optional(string()),
+} as const satisfies Shape
+
+/**
+ * `workspace.list` entries.
+ *
+ * `archivedSessionCount` is optional on purpose: an agent that predates the field
+ * must stay readable, and "not reported" has to remain distinguishable from a
+ * reported zero — which is why it is `optional(natural())` and not `natural()`.
+ *
+ * A standalone constant because `ListWorkspacesResult` reuses it as its element
+ * shape, and a table cannot reference itself while being declared.
+ */
+export const REMOTE_WORKSPACE = {
+  workspaceId: string(),
+  path: string(),
+  title: string(),
+  sessionIds: stringArray(),
+  archivedSessionCount: optional(natural()),
+  createdAt: isoString(),
+  updatedAt: isoString(),
+} as const satisfies Shape
+
 export const SHAPES = {
+  RemoteSessionSummary: REMOTE_SESSION_SUMMARY,
+  /** `workspace.list`. */
+  RemoteWorkspace: REMOTE_WORKSPACE,
+  ListWorkspacesResult: {
+    workspaces: { check: { kind: 'objectArray', element: REMOTE_WORKSPACE } },
+  },
   /**
    * `session.host.info`.
    *
@@ -142,20 +211,24 @@ export const SHAPES = {
     modelKeyFingerprint: optional(nullableString()),
     modelRouteIds: optional(stringArray()),
   },
+  /** `session.cancel` and the other bare acceptances. */
+  DeleteWorkspaceResult: {
+    deleted: boolean(),
+  },
+  /** `session.create`. */
+  CreateSessionResult: {
+    sessionId: string(),
+    agentPreset: optional(string()),
+  },
   /**
-   * `workspace.list` entries.
+   * `session.list`.
    *
-   * `archivedSessionCount` is optional on purpose: an agent that predates the field
-   * must stay readable, and "not reported" has to remain distinguishable from a
-   * reported zero — which is why it is `optional(natural())` and not `natural()`.
+   * `archivedSessionIds` is absent from an agent that predates `session.archive-list`,
+   * and that absence must not read as "nothing is archived" — which is the copy
+   * decision the old hand-written guard recorded in a comment.
    */
-  RemoteWorkspace: {
-    workspaceId: string(),
-    path: string(),
-    title: string(),
-    sessionIds: stringArray(),
-    archivedSessionCount: optional(natural()),
-    createdAt: isoString(),
-    updatedAt: isoString(),
+  ListSessionsResult: {
+    sessions: { check: { kind: 'objectArray', element: REMOTE_SESSION_SUMMARY } },
+    archivedSessionIds: optional(stringArray()),
   },
 } as const satisfies Readonly<Record<string, Shape>>
