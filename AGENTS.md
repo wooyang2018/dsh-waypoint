@@ -193,9 +193,11 @@ Keep test workspaces (and their sessions) out of the sidebar with the test-only 
 available for review. The manifest format, when to hide at creation versus after the run, and the
 focused mirror regression checks are in [docs/testing.md](docs/testing.md).
 
-CI runs one `verify` job against the DSH version in `.github/workflows/ci.yml` → `DSH_TARGET`. The
-acceptance harness (`scripts/acceptance/`) needs a reachable SSH host and never runs there; both are
-described in [docs/testing.md](docs/testing.md) and [docs/acceptance.md](docs/acceptance.md).
+CI runs a `verify` job against the DSH version in `.github/workflows/ci.yml` → `DSH_TARGET`, plus a
+`verify-macos` job that runs the local-plugin and remote-agent suites there against the committed
+lockfile. The acceptance harness (`scripts/acceptance/`) needs a reachable SSH host and never runs in
+either; both are described in [docs/testing.md](docs/testing.md) and
+[docs/acceptance.md](docs/acceptance.md).
 
 ## Adapting to a new DSH release
 

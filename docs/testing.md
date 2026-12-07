@@ -140,9 +140,33 @@ window keeps, which only a filesystem that records mode bits can answer.
 `pnpm test` prints each of these as a `﹣` line with the reason after a `#`, so fourteen such lines
 are the expected shape of a run here — the count is the check, not their absence.
 
+### Cases whose input is shaped by the host
+
+The count above measures one gap: a case a platform cannot run at all. It says nothing about a case that
+runs on both platforms with an input the host supplies — and that is the gap the 1.4.0 release walked
+through. `mirror-subagent-start.test.ts` asserted the directory translation against `test.record.anchor`,
+which is `C:\…` on a Windows machine and `/tmp/…` on CI, so the local run proved the drive-letter shape
+and the ubuntu run proved the POSIX one. Both were green; the rule was broken for POSIX clients only,
+and only the CI host could see it.
+
+The rule that follows: a decision whose answer depends on the platform's spelling takes the platform as
+a **parameter** instead of reading `process.platform`. `mirror-path-decisions.test.ts` proves the POSIX
+anchor shape from Windows that way, and `remote-path.test.ts` / `remote-agent-adapters.test.ts` already
+did it for the two path modules.
+
+| Input source | Where | What a green run proves |
+|---|---|---|
+| `mkdtemp(join(tmpdir(), …))` | `test/support/mirror-fixture.ts`, and the suites built on it | the host's spelling only |
+| `test.record.anchor` | `mirror-subagent-start.test.ts`, the routing cases | the host's spelling only |
+| a `process.platform` branch | `mirror-routing.test.ts` (`/data/home/u/…` references) | one arm per platform; the other arm never runs |
+| an injected `platform` argument | `mirror-path-decisions.test.ts`, `remote-path.test.ts` | every arm on every host |
+
+A new case should take the last row for the decision it covers, and use a real directory for the
+integration around it.
+
 ### What CI runs
 
-One job, `verify`, against the current target in the workflow's `DSH_TARGET`:
+Two jobs. `verify` runs on ubuntu against the current target in the workflow's `DSH_TARGET`:
 
 1. `pnpm install --frozen-lockfile` — the committed lockfile must install cleanly. This is what a fresh
    clone gets.
@@ -153,11 +177,17 @@ One job, `verify`, against the current target in the workflow's `DSH_TARGET`:
    silently failed does not pass the job against the wrong tree.
 5. `pnpm -r build`, then the **root** `pnpm typecheck` and `pnpm test`. The root forms are not
    `pnpm -r`: `-r` skips the root package, which is where `scripts/`'s `checkJs` pass and the
-   `scripts/**/*.test.mjs` live (`pretypecheck` also runs `check-workspace-libs.mjs`). Then the secret
-   scan and the installable bundle.
+   `scripts/**/*.test.mjs` live (`pretypecheck` also runs the workspace-lib, test-project, docs-link
+   and path-decision checks). Then the secret scan and the installable bundle.
 6. Upload both tarballs as the `dsh-waypoint-<DSH_TARGET>` artifact, kept for 30 days.
 
-The job installs into no DSH profile and calls no model provider. Bumping a DSH release means changing
+`verify-macos` covers the third platform, which neither the maintainer's Windows machine nor the ubuntu
+job can speak for: `pnpm install --frozen-lockfile`, `pnpm -r build`, then
+`pnpm -F dsh-waypoint test` and `pnpm -F dsh-waypoint-agent test`. It re-pins nothing, uploads nothing
+and runs no secret scan — it exists so a macOS-only break (a `/var` symlink, a pty prebuild) has a run
+that can see it.
+
+The jobs install into no DSH profile and call no model provider. Bumping a DSH release means changing
 `DSH_TARGET` and moving the committed baseline (see
 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)).
 
