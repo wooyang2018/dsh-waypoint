@@ -34,7 +34,9 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
         process.stdout.write(HELP)
         return 0
       case 'plan':
-        process.stdout.write(commandPlan(options))
+        // Already newline-terminated by the renderer; the probe this now performs is
+        // what makes the printed script the one `install` would run.
+        process.stdout.write(await commandPlan(options))
         return 0
       case 'pack':
         process.stdout.write(`${await commandPack(options)}\n`)

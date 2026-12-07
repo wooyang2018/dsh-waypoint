@@ -36,18 +36,6 @@ function agentPackageDir(): string {
   return fileURLToPath(new URL('../../remote-agent', import.meta.url))
 }
 
-/**
- * Remote tarball name for `plan` output.
- *
- * The durable location `install` uploads to — the one the profile lockfile keeps
- * a `file:` spec for — spelled with the configured `dshHome`, because only the
- * remote shell can expand `~`. `install` resolves the absolute directory on the
- * host; this is the preview of that answer, not a second convention.
- */
-function plannedTarballName(dshHome: string): string {
-  return `${dshHome.trim().replace(/\/+$/u, '')}/waypoint-agent/${AGENT_PACKAGE_NAME}`
-}
-
 function sshOptions(options: InstallerOptions): SshOptions {
   return {
     binary: options.sshBinary,
@@ -78,12 +66,74 @@ export async function packAgent(): Promise<string> {
   return join(dir, filename)
 }
 
-/** Print the bootstrap script without touching the host. */
-export function commandPlan(options: InstallerOptions): string {
-  // Validate the target first: an unusable destination must fail here, not in
-  // the generated script the operator pastes into a remote shell.
-  requireTarget(options)
-  return fromOptions(options, plannedTarballName(options.dshHome))
+/**
+ * Print the bootstrap script, with the tarball path the host would really use.
+ *
+ * `plan` is the only way to see that script: `install` refuses to echo it because
+ * in direct-key mode it carries the model API key. So the script printed here has to
+ * be the one that would run, and the tarball path is where that claim used to break —
+ * it was assembled from the configured `dshHome`, while `install` names the location
+ * after the remote shell has expanded `~`. Those two strings differ whenever `dshHome`
+ * is not already absolute, which is the normal case (`$HOME/.dsh`).
+ *
+ * The fix is one probe, not a second convention: ask the host to expand it.
+ *
+ * @param options - parsed CLI options.
+ * @returns the rendered script, naming the host's own absolute path.
+ * @throws when the target is unusable or the probe fails; a preview that silently
+ *   falls back to the old guess would be the same lie in a new place.
+ */
+export async function commandPlan(options: InstallerOptions): Promise<string> {
+  // Validate the target first: an unusable destination must fail here, not in the
+  // generated script the operator pastes into a remote shell.
+  const target = requireTarget(options)
+  const resolved = await resolveRemoteDirectory(target, options)
+  return renderPlanScript(options, resolved)
+}
+
+/**
+ * Render the preview script for an already-resolved remote directory.
+ *
+ * Split from {@link commandPlan} so the rendering is testable without a host: the
+ * probe is the part that needs SSH, and the claim under test is what the printed
+ * script names.
+ *
+ * @param options - parsed CLI options.
+ * @param remoteDirectory - absolute directory as the host spells it.
+ * @returns the bootstrap script naming the durable upload path.
+ */
+export function renderPlanScript(options: InstallerOptions, remoteDirectory: string): string {
+  return fromOptions(options, `${remoteDirectory.replace(/\/+$/u, '')}/waypoint-agent/${AGENT_PACKAGE_NAME}`)
+}
+
+/**
+ * Ask the host, once, what one configured directory really is.
+ *
+ * `printf` rather than `echo` so a trailing newline handling difference cannot add a
+ * second line; the path is single-quoted by `shellLiteral` so a `$` in `dshHome`
+ * is expanded by the remote shell rather than by this process.
+ *
+ * @param target - parsed SSH destination.
+ * @param options - parsed CLI options, for the SSH seam and timeout.
+ * @returns the absolute directory as the host spells it.
+ * @throws when the probe fails or answers something that is not an absolute path.
+ */
+async function resolveRemoteDirectory(
+  target: ParsedTarget,
+  options: InstallerOptions,
+): Promise<string> {
+  const result = await runRemoteScript(target, `printf '%s\\n' ${shellPath(options.dshHome)}`, sshOptions(options))
+  if (result.code !== 0) {
+    const detail = (result.stderr.trim() || result.stdout.trim() || 'no output').split(/\r?\n/u).pop()
+    throw new Error(
+      `plan could not resolve ${options.dshHome} on the host (exit ${String(result.code)}): ${detail ?? ''}`,
+    )
+  }
+  const answered = result.stdout.trim()
+  if (!answered.startsWith('/')) {
+    throw new Error(`plan expected an absolute directory from the host, got ${JSON.stringify(answered)}`)
+  }
+  return answered.replace(/\/+$/u, '')
 }
 
 /** Pack and print the tarball path. */

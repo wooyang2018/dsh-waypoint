@@ -172,7 +172,11 @@ login_shell_node() {
     fi
   fi
   case "$LOGIN_NODE" in
-    /*/node) [ -x "$LOGIN_NODE" ] && PATH="$(dirname "$LOGIN_NODE"):$PATH" ;;
+    # An \`if\`, not a bare \`&&\` list: with errexit on, the failing test of a
+    # trailing \`&&\` list aborts the whole script with no output at all. A login
+    # shell answering a stale \`/…/node\` path is exactly that case, and it used to
+    # skip every diagnostic below — the operator saw only a bare non-zero status.
+    /*/node) if [ -x "$LOGIN_NODE" ]; then PATH="\$(dirname "$LOGIN_NODE"):$PATH"; fi ;;
   esac
 }
 
