@@ -38,6 +38,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { AgentCapability, RemoteAgentClient } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
+import { classifyDirectory, isRemoteAbsolute } from '../mirror/anchor-path.ts'
 import { attributeRemotePath, mirroredPathWorld } from '../mirror/path-owner.ts'
 import type { PathAttributionPort, SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
@@ -85,18 +86,6 @@ interface CachedRemoteCwd {
   /** The projection this answer was computed from; a different one invalidates it. */
   readonly projection: string
   readonly remotePath: string
-}
-
-/** Whether a path is absolute in the remote (POSIX) namespace. */
-function isRemoteAbsolute(path: string): boolean {
-  return path.startsWith('/')
-}
-
-/** Whether a path is inside an anchor, or is the anchor itself. */
-function underAnchor(anchor: string, path: string): boolean {
-  const normalizedAnchor = anchor.split('\\').join('/').replace(/\/+$/u, '')
-  const normalized = path.split('\\').join('/')
-  return normalized === normalizedAnchor || normalized.startsWith(`${normalizedAnchor}/`)
 }
 
 /**
@@ -158,14 +147,17 @@ export function installRemoteWorkingDirectory(
   const workspaceOf = (session: Session): MirrorWorkspace | undefined => {
     const anchor = session.header.cwd
     if (anchor === undefined || anchor === null || anchor === '') return undefined
-    const local = mirrors.remoteFileContext(anchor)
-    if (local !== undefined) return local
-    if (!isRemoteAbsolute(anchor)) return undefined
+    // The namespace question is one function (`mirror/anchor-path.ts`): an anchor
+    // is matched before the POSIX read, because on POSIX the anchor is itself
+    // absolute. Only a path no anchor owns is treated as remote here.
+    const classified = classifyDirectory(anchor, process.platform, mirrors)
+    if (classified.kind === 'anchor') return classified.workspace
+    if (classified.kind === 'unknown') return undefined
     // The same rule Git and the file adapter use (`mirror/path-owner.ts`): layers 1–2
     // decide, and the Session answers when only its own record covers the path.
     // Resolving the path first and then asking its host is what left an `ungrouped`
     // Session unable to name its own workspace.
-    const outcome = attributeRemotePath(anchor, mirroredPathWorld(mirrors), {
+    const outcome = attributeRemotePath(classified.path, mirroredPathWorld(mirrors), {
       order: ['claims', 'session'],
       sessionId: session.id,
     })
@@ -199,8 +191,9 @@ export function installRemoteWorkingDirectory(
     workspace: MirrorWorkspace,
     projection: string,
   ): Promise<string> => {
-    const claimed = isRemoteAbsolute(projection) && !underAnchor(workspace.anchor, projection)
-      ? mirrors.remoteContextForRemotePath(projection, workspace.hostId)
+    const classified = classifyDirectory(projection, process.platform, mirrors)
+    const claimed = classified.kind === 'remote'
+      ? mirrors.remoteContextForRemotePath(classified.path, workspace.hostId)
       : undefined
     if (claimed !== undefined) return projection
     const cached = remoteCwds.get(session.id)
@@ -294,6 +287,13 @@ export function installRemoteWorkingDirectory(
    * follows when the replayed event arrives. The per-Session snapshot cache is
    * dropped so a later `ensure` asks the owner again instead of answering the
    * old cwd.
+   *
+   * A path below a local anchor is translated to the host's spelling first. That
+   * shape is reachable — a caller that read `header.cwd` holds the anchor, and
+   * the same shape is what a forwarded subagent start passes — and forwarding it
+   * untranslated asked the host to change into a directory that exists only on
+   * this machine. A local-only spelling (a drive letter, a UNC share) and a
+   * relative one are not translated; the host validates what it is given.
    */
   const set = async (agent: Agent, path: string, signal?: AbortSignal): Promise<string> => {
     const workspace = workspaceOf(agent.session)
@@ -319,12 +319,25 @@ export function installRemoteWorkingDirectory(
     // Capability first: an agent that predates the route must fail the change
     // loudly rather than let a local commit stand in for it.
     agentFor(hosts, mirror.hostId, 'session.working-directory')
+    // The caller's spelling is classified once. A path below a local anchor is
+    // this machine's name for a place in the host's world, so it is translated
+    // before it crosses; everything else travels verbatim — a remote path is
+    // already the host's, and a relative or local-only spelling is the host's to
+    // accept or refuse, which is what a `/cd sub` has always relied on.
+    const classified = classifyDirectory(path, process.platform, mirrors)
+    if (classified.kind === 'anchor' && classified.workspace.hostId !== mirror.hostId) {
+      throw new RemoteWorkingDirectoryError(
+        `working-directory: "${path}" is a directory on ${classified.workspace.hostId}, not on ${mirror.hostId}`,
+        'WORKING_DIRECTORY_UNAVAILABLE',
+      )
+    }
+    const target = classified.kind === 'anchor' ? classified.remotePath : path
     try {
-      const committed = await hosts.setWorkingDirectory(mirror.hostId, mirror.remoteSessionId, path, signal)
+      const committed = await hosts.setWorkingDirectory(mirror.hostId, mirror.remoteSessionId, target, signal)
       remoteCwds.delete(agent.session.id)
       return committed.cwd
     } catch (error) {
-      throw translateSetFailure(error, path)
+      throw translateSetFailure(error, target)
     }
   }
 

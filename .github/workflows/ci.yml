@@ -84,3 +84,27 @@ jobs:
             packages/local-plugin/assets/dsh-waypoint-agent-*.tgz
           if-no-files-found: error
           retention-days: 30
+
+  # The third corner. `verify` proves every POSIX shape on ubuntu, the maintainer's
+  # machine is Windows, and macOS had no run at all — so a `/var` symlink or a pty
+  # difference could only surface in a bug report. This job runs the two suites whose
+  # code lives here, against the committed lockfile: no DSH re-pin (that is what
+  # `verify` is for), no artifacts, no secret scan.
+  verify-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - name: Test the local plugin
+        run: pnpm -F dsh-waypoint test
+      - name: Test the remote agent
+        run: pnpm -F dsh-waypoint-agent test

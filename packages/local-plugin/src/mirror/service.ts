@@ -58,7 +58,7 @@ import { LocalError, asLocalError } from '../errors.ts'
 import { MAX_FORWARDED_FILE_BYTES, MAX_FORWARDED_FILE_MB } from '../limits.ts'
 import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
-import { belowAnchor } from './anchor-path.ts'
+import { classifyDirectory } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
 import {
   forwardFilePart,
@@ -112,7 +112,6 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   deliveredQueuedInput,
   type QueuedInputEvent,
   isCompactionCheckpoint,
-  isLocalAbsolutePath,
   isMirrorNoise,
   isSelectionRejection,
   isSessionLike,
@@ -2677,8 +2676,8 @@ export class RemoteMirrorService {
    * The discriminator is therefore ownership, not spelling: a path inside the
    * Session's own mirrored workspace came from the remote menu and is left as
    * text ({@link #isRemoteMenuPath}). Everything outside it keeps the local
-   * treatment, still gated by {@link isLocalAbsolutePath} so a Windows client
-   * never mistakes a POSIX path for one of its own.
+   * treatment, with the namespace question itself answered by
+   * {@link classifyDirectory} ({@link #isRemoteReference}).
    *
    * @param text - one text content part.
    * @param runtime - mirror forwarding the prompt.
@@ -2698,7 +2697,7 @@ export class RemoteMirrorService {
       // A mention the remote menu produced is not this machine's file at all,
       // so it must not reach this refusal either.
       const reference = localPathReferences(text)
-        .find(item => !this.#isRemoteMenuPath(item.path, runtime))
+        .find(item => !this.#isRemoteReference(item.path, runtime))
       if (reference === undefined) return { text, files }
       throw new LocalError('agent/unavailable', 'the remote agent cannot forward file attachments', {
         retryable: false,
@@ -2710,7 +2709,7 @@ export class RemoteMirrorService {
       // A path the remote `@` menu offered is already spelled for the machine
       // that owns it. Forwarding it as text is the whole point: the remote
       // resolves it, and this side never has to be able to open it.
-      if (this.#isRemoteMenuPath(reference.path, runtime)) continue
+      if (this.#isRemoteReference(reference.path, runtime)) continue
       const resolved = await this.#readLocalFile(reference.path)
       if (resolved === undefined) {
         // The text mentioned an `@absolute-path` that is not a readable local
@@ -2783,6 +2782,28 @@ export class RemoteMirrorService {
     const root = own.remoteRoot.endsWith('/') ? own.remoteRoot.slice(0, -1) : own.remoteRoot
     if (root === '') return false
     return path === root || path.startsWith(`${root}/`)
+  }
+
+  /**
+   * Whether an `@` path travels as text because it names a file on the host.
+   *
+   * Ownership answers first: the remote `@` menu is the only producer of a path
+   * inside the Session's mirrored workspace, so such a path is the host's by
+   * construction. What ownership cannot settle is a POSIX-absolute path outside
+   * it — on a Windows client that spelling cannot be local, so it is the host's;
+   * on a POSIX client it could be either, and a file this machine can open is the
+   * one the user meant, which is why that case keeps the local reading. That is
+   * the same question {@link classifyDirectory} answers, asked once instead of
+   * re-derived here.
+   *
+   * @param path - the reference's absolute path, quotes already removed.
+   * @param runtime - mirror forwarding the prompt.
+   * @returns whether the path belongs to the host and must not be read here.
+   */
+  #isRemoteReference(path: string, runtime: MirrorRuntime): boolean {
+    if (this.#isRemoteMenuPath(path, runtime)) return true
+    const classified = classifyDirectory(path, process.platform, this)
+    return classified.kind === 'remote' && !classified.localPossible
   }
 
   /**
@@ -2968,22 +2989,17 @@ export class RemoteMirrorService {
   #mirroredWorkspaceFor(session: Session): WorkspaceRecord | undefined {
     const cwd = session.header.cwd
     if (typeof cwd !== 'string') return undefined
-    let root: string
-    try {
-      root = canonicalPath(cwd)
-    } catch {
-      return undefined
-    }
-    return Object.values(this.#state.workspaces).find(record => {
-      if (record.remoteWorkspaceId === null || record.localWorkspaceId === undefined || this.#workspaceRemoved(record)) return false
-      let anchor: string
-      try {
-        anchor = canonicalPath(record.anchor)
-      } catch {
-        return false
-      }
-      return root === anchor || root.startsWith(`${anchor}/`) || root.startsWith(`${anchor}\\`)
-    })
+    // The anchor lookup is the one classification (see `anchor-path.ts`); the
+    // record is then found by the canonical anchor it answered with, so this
+    // cannot drift from what the adapters match.
+    const owner = this.remoteFileContext(cwd)
+    if (owner === undefined) return undefined
+    return Object.values(this.#state.workspaces).find(record =>
+      record.hostId === owner.hostId
+      && record.remoteWorkspaceId !== null
+      && record.localWorkspaceId !== undefined
+      && !this.#workspaceRemoved(record)
+      && canonicalPath(record.anchor) === owner.anchor)
   }
 
   /** Promote the first prompt of a native local draft into a fresh remote mirror. */
@@ -4171,27 +4187,25 @@ export class RemoteMirrorService {
    * (a child of a `/cd`ed parent); only the first has to be rewritten, and a path
    * outside this host's mirrored workspaces cannot name a directory there.
    *
-   * The anchor is matched **before** the "already remote" test, because on POSIX
-   * the anchor is itself an absolute path: `/tmp/…/anchors/…` starts with a slash
-   * exactly like a remote directory does, and a leading-slash check ahead of this
-   * one handed the local spelling to the host unchanged — the child then started
-   * in a directory that exists only on this machine. The ordering is also why the
-   * test for it runs the anchor case first: it is the shape Windows cannot show.
+   * The order that matters lives in {@link classifyDirectory}: the anchor is
+   * matched **before** the "already remote" test, because on POSIX an anchor is
+   * itself absolute. A copy that tested for `/` first reached 1.4.0 and made every
+   * forwarded start name a directory that exists only on this machine.
    */
   #remoteSubagentDirectory(localSessionId: string, hostId: string, cwd: string): string {
-    const workspace = this.remoteFileContext(cwd)
-    if (workspace !== undefined) {
-      if (workspace.hostId !== hostId) {
+    const classified = classifyDirectory(cwd, process.platform, this)
+    if (classified.kind === 'anchor') {
+      if (classified.workspace.hostId !== hostId) {
         throw new LocalError(
           'mirror/unsupported',
           `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,
           { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId } },
         )
       }
-      return belowAnchor(workspace.anchor, workspace.remoteRoot, cwd)
+      return classified.remotePath
     }
-    // No anchor holds it, so a POSIX-absolute path is already in the host's world.
-    if (cwd.startsWith('/')) return cwd
+    // No anchor holds it, so a POSIX-absolute name is already the host's spelling.
+    if (classified.kind === 'remote') return classified.path
     throw new LocalError(
       'mirror/unsupported',
       `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,

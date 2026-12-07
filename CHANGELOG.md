@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **One function decides which namespace a directory name belongs to.** `classifyDirectory(cwd, platform,
+  world)` in `mirror/anchor-path.ts` answers `anchor`, `remote` or `unknown`, and it matches the local anchor
+  **first**: on POSIX an anchor is itself an absolute path, which is why the copy that tested a leading slash
+  first sent a client directory to the host in 1.4.0. `remote/fs.ts`, `remote/subprocess.ts`,
+  `remote/working-directory.ts`, the forwarded subagent start and the `@`-reference gate all call it now, the
+  four inline anchor comparisons are gone, and the platform is a parameter — so the POSIX shape is provable
+  from a Windows machine, which is the machine this repository is developed on.
+- **`pnpm typecheck` refuses a raw `/`-prefix path test outside that module.**
+  `scripts/check/check-path-decisions.mjs` scans the session mirror and the remote adapters, names the file
+  and line, and fails when its own allowlist entry stops being used, so the next copy of the defect is a
+  build error rather than a release note.
+- **CI runs the local-plugin and remote-agent suites on macOS.** Neither the maintainer's Windows machine nor
+  the ubuntu `verify` job can speak for the third platform, so a `/var` symlink or a pty prebuild difference
+  had no run that could see it.
+
+### Fixed
+
+- **A directory named by its local anchor reaches the host translated.** `workingDirectory.set` forwarded the
+  caller's spelling verbatim, so a `cwd` taken from the Session's own header — the anchor — asked the host to
+  change into a directory that exists only on this machine. It is now classified first and translated; an
+  anchor belonging to another host is refused instead of being sent to the wrong machine, and a relative or
+  local-only spelling still travels verbatim for the host to validate.
+- **`canonicalPath` resolves through a link even when the last components do not exist.** `realpathSync`
+  answers for a whole string or not at all, so a path that no longer exists returned its unresolved spelling
+  and was then compared against a *resolved* anchor. A child of an anchor therefore stopped matching the
+  anchor itself as soon as the two spellings differed — macOS (`/var/…` is a symlink) and any Windows
+  junction are the shapes that exist. The longest existing prefix is resolved now and the tail appended.
+
 ## 1.4.1
 
 ### Fixed

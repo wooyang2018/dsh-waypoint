@@ -336,6 +336,61 @@ describe('remote working directory routing', () => {
     restore()
   })
 
+  it('translates a directory named by its local anchor before forwarding', async () => {
+    // A caller that read the Session's own header holds the anchor, and on POSIX
+    // that spelling is absolute too. Forwarding it untranslated asked the host to
+    // change into a directory that exists only on this machine.
+    const service = fakeWorkingDirectory(REMOTE_CWD)
+    const hosts = fakeHosts()
+    const { restore } = install(service, fakeMirrors(), hosts)
+    assert.equal(
+      await service.set(agentOf(mirrorSession()), `${ANCHOR}/packages/app`),
+      `${REMOTE_ROOT}/packages/app`,
+    )
+    assert.deepEqual(hosts.setCalls, [{ hostId: 'host-1', sessionId: 'remote-1', path: `${REMOTE_ROOT}/packages/app` }])
+    restore()
+  })
+
+  it('refuses an anchor that belongs to another host', async () => {
+    const service = fakeWorkingDirectory(REMOTE_CWD)
+    const hosts = fakeHosts()
+    const mirrors = fakeMirrors()
+    // A second workspace, so the anchor classifies to a host that is not this
+    // Session's: the change would land on a machine the Session does not run on.
+    mirrors.remoteFileContext = (path: string) => {
+      if (path === '/other/anchor' || path.startsWith('/other/anchor/')) {
+        return { hostId: 'host-2', remoteRoot: '/srv/other', anchor: '/other/anchor' }
+      }
+      if (path === ANCHOR || path.startsWith(`${ANCHOR}/`)) {
+        return { hostId: 'host-1', remoteRoot: REMOTE_ROOT, anchor: ANCHOR }
+      }
+      return undefined
+    }
+    const { restore } = install(service, mirrors, hosts)
+    await assert.rejects(
+      () => service.set(agentOf(mirrorSession()), '/other/anchor/w'),
+      (error: any) => {
+        assert.equal(error.code, 'WORKING_DIRECTORY_UNAVAILABLE')
+        assert.match(error.message, /host-2/u)
+        return true
+      },
+    )
+    assert.deepEqual(hosts.setCalls, [])
+    restore()
+  })
+
+  it('forwards a relative or local-only spelling unchanged', async () => {
+    // `cd sub` resolves on the host against its own cwd, and a drive letter cannot
+    // name a remote directory at all: both travel verbatim and the host answers.
+    const service = fakeWorkingDirectory(REMOTE_CWD)
+    const hosts = fakeHosts()
+    const { restore } = install(service, fakeMirrors(), hosts)
+    await service.set(agentOf(mirrorSession()), 'sub')
+    await service.set(agentOf(mirrorSession()), 'C:\\project')
+    assert.deepEqual(hosts.setCalls.map(call => call.path), ['sub', 'C:\\project'])
+    restore()
+  })
+
   it('refuses set for a draft mirror, which has no remote Session to change', async () => {
     const service = fakeWorkingDirectory(REMOTE_CWD)
     const hosts = fakeHosts()

@@ -74,10 +74,12 @@ interface MirrorDegradedEvent {
 import { randomUUID } from 'node:crypto'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import { isLocalAbsolutePath } from './anchor-path.ts'
 import type { MirrorAgent, MirrorModelSelection, MirrorRuntime, PendingUser } from './types.ts'
 
 /** Re-exported so a caller that already imports this module keeps its import path. */
 export { canonicalPath, key, readAllBytes, safe } from './util.ts'
+export { isLocalAbsolutePath }
 
 /**
  * The `id` a queued message carries, whatever type it has.
@@ -977,31 +979,6 @@ interface LocalPathReference {
   readonly token: string
   /** Absolute path, with any surrounding quotes removed. */
   readonly path: string
-}
-
-/**
- * Whether a path is absolute in a spelling this machine's filesystem could hold.
- *
- * This is the *fallback* test, applied only to a candidate the mirror does not
- * own (see `RemoteMirrorService#isRemoteMenuPath`). A path inside the Session's
- * own remote workspace is decided there; this one answers for everything else,
- * and it answers about the machine rather than the text: a drive-letter or UNC
- * path is a Windows path whatever platform reads it, while `/…` is absolute only
- * where the local filesystem is POSIX. A Windows client therefore never rewrites
- * a `/…` reference, which keeps a remote path outside its workspace intact for
- * the remote to resolve.
- *
- * @param path - the candidate path, with quotes already removed.
- * @param platform - the machine whose spellings count; defaults to the one this
- *   process runs on. Only the POSIX arm reads it: a drive letter or a UNC share
- *   is a Windows path whatever platform reads it, which is precisely why a
- *   Windows client can be simulated from a POSIX one.
- * @returns whether that machine could hold that path.
- */
-export function isLocalAbsolutePath(path: string, platform: string = process.platform): boolean {
-  if (/^[A-Za-z]:[\\/]/u.test(path)) return true
-  if (path.startsWith('\\\\')) return true
-  return platform !== 'win32' && path.startsWith('/')
 }
 
 /**

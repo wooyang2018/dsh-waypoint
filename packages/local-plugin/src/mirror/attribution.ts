@@ -19,6 +19,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
+import { anchorContains, isRemoteAbsolute } from './anchor-path.ts'
 import { canonicalPath, isSessionLike } from './events.ts'
 import type { RemoteFileContext, RoutingMiss } from './contracts.ts'
 import type { MirrorRecord, MirrorRuntime, WorkspaceRecord } from './types.ts'
@@ -104,11 +105,12 @@ export class WorkspaceAttribution {
     for (const record of this.#records()) {
       if (record.remoteRoot === undefined || this.#isRemoved(record)) continue
       const anchor = canonicalPath(record.anchor)
-      // `canonicalPath` is `realpathSync`, which returns backslash paths on
-      // Windows. Without the second form a child of an anchor looks unrelated,
-      // and the adapters serve it from the empty local anchor instead of the
-      // remote checkout the Forge panel needs to read.
-      if (root === anchor || root.startsWith(`${anchor}/`) || root.startsWith(`${anchor}\\`)) {
+      // `anchorContains` normalizes both spellings, because `canonicalPath` is
+      // `realpathSync`: it returns backslash paths on Windows, and without that
+      // normalization a child of an anchor looks unrelated and the adapters serve
+      // it from the empty local anchor instead of the remote checkout the Forge
+      // panel needs to read.
+      if (anchorContains(anchor, root)) {
         return { hostId: record.hostId, remoteRoot: record.remoteRoot, anchor }
       }
     }
@@ -193,7 +195,7 @@ export class WorkspaceAttribution {
    * @returns the covering workspace, when one exists.
    */
   contextForPathOnHost(path: string, hostId: string, includeUngrouped: boolean): RemoteFileContext | undefined {
-    if (!path.startsWith('/')) return undefined
+    if (!isRemoteAbsolute(path)) return undefined
     let best: RemoteFileContext | undefined
     for (const record of this.#records()) {
       if (record.hostId !== hostId || this.#isRemoved(record)) continue
@@ -231,7 +233,7 @@ export class WorkspaceAttribution {
    * @returns the distinct claiming hosts, in no particular order.
    */
   realClaimants(path: string): string[] {
-    if (!path.startsWith('/')) return []
+    if (!isRemoteAbsolute(path)) return []
     const real = this.#records().filter(record => !this.#isRemoved(record) && this.#isRealWorkspace(record))
     // An exact root names one workspace outright; prefer it over any root that
     // merely encloses the path.
@@ -263,7 +265,7 @@ export class WorkspaceAttribution {
    * @returns whether at least one mirrored workspace encloses it.
    */
   ownsMirroredRemotePath(path: string): boolean {
-    if (!path.startsWith('/')) return false
+    if (!isRemoteAbsolute(path)) return false
     return this.#records().some(record => {
       if (record.remoteRoot === undefined || this.#isRemoved(record)) return false
       const root = record.remoteRoot.endsWith('/') ? record.remoteRoot : `${record.remoteRoot}/`
@@ -348,7 +350,7 @@ export class WorkspaceAttribution {
    * @param hostId - the host whose world it was produced in.
    */
   noteMintedRemotePath(path: string, hostId: string): void {
-    if (!path.startsWith('/')) return
+    if (!isRemoteAbsolute(path)) return
     // Re-inserting moves the entry to the newest position, so the eviction order
     // below stays "least recently produced".
     this.#mintedPaths.delete(path)
