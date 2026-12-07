@@ -88,6 +88,7 @@ import {
   selectionRejected,
 } from './queue-mutations.ts'
 import { QuestionBridge } from './question-bridge.ts'
+import { settleAll } from './settle.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { localSeq } from './util.ts'
 import { loadWindows, saveWindows, windowsFile } from './windows-store.ts'
@@ -1097,21 +1098,26 @@ export class RemoteMirrorService {
       runtime.stream?.abort()
       runtime.assistant?.abort()
     }
-    for (const dispose of this.#registrations.values()) await dispose()
+    // Concurrent and bounded: one mirror whose cleanup is stuck must not add its
+    // deadline to every other mirror's, because this runs on the unmount path the
+    // user is waiting on. See `settle.ts` for why they cannot all be sequential.
+    const registrations = [...this.#registrations.values()]
     this.#registrations.clear()
+    await settleAll(registrations)
     this.#approvals.dispose()
     this.#questions.dispose()
     this.#runtimes.clear()
     const pendingBlanks = [...this.#pendingBlanks.values()]
     this.#pendingBlanks.clear()
-    for (const pending of pendingBlanks) {
+    // Each draft archives itself; a draft that is both local and remote archives
+    // what it created on the host too. Run them together for the same reason as
+    // the registrations above — the remote half is an RPC per draft.
+    await settleAll(pendingBlanks.map(pending => async () => {
       await this.#archive(pending.localSessionId as SessionId)
-      if (pending.remoteSessionId !== undefined
-        && !this.#runtimes.has(pending.localSessionId)
-        && !this.#registrations.has(pending.localSessionId)) {
+      if (pending.remoteSessionId !== undefined) {
         await this.#archiveRemoteSession(pending.hostId, pending.remoteSessionId)
       }
-    }
+    }))
     await this.#save()
     // The record file is what recovery depends on; the tables are advisory and
     // written through a merged, fail-soft queue, so they are flushed after it
