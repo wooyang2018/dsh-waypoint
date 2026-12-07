@@ -15,11 +15,11 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import { listenReachable } from '../../../scripts/test/listen.ts'
 
 import { PROTOCOL_VERSION } from '@dsh-waypoint/protocol'
 import { listFileReferences } from '../src/file-references.ts'
@@ -90,32 +90,40 @@ async function agentFor(h: ReturnType<typeof host>): Promise<RemoteAgentService>
   return RemoteAgentService.create(h.ctx as never, { stateFile: join(dir, 'agent.json') })
 }
 
-async function serve(service: RemoteAgentService, ctx: unknown): Promise<() => Promise<void>> {
+interface Served {
+  readonly base: string
+  stop(): Promise<void>
+}
+
+async function serve(service: RemoteAgentService, ctx: unknown): Promise<Served> {
   const server = createServer((req, res) => {
     void handleAgentRequest(ctx as never, service, req, res).catch((error: unknown) => {
       res.statusCode = 500
       res.end(String(error))
     })
   })
-  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
-  const port = (server.address() as AddressInfo).port
-  ;(serve as unknown as { base?: string }).base = `http://127.0.0.1:${String(port)}`
-  return async () => {
-    await new Promise<void>((resolve, reject) => {
-      server.close(error => { error === undefined ? resolve() : reject(error) })
-    })
+  const port = await listenReachable(server)
+  // Returned rather than stashed on `serve`: the slot was shared by every test in
+  // this file, so a test that opened its server while a previous one was still
+  // closing overwrote the address the previous request was about to use.
+  const base = `http://127.0.0.1:${String(port)}`
+  return {
+    base,
+    stop: async () => {
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => { error === undefined ? resolve() : reject(error) })
+      })
+    },
   }
 }
-
-const base = (): string => (serve as unknown as { base?: string }).base ?? ''
 
 async function payload<T>(response: Response): Promise<{ status: number; data: T }> {
   const body = await response.json() as { data?: T; error?: unknown }
   return { status: response.status, data: body.data as T }
 }
 
-async function post(path: string, body: unknown, token: string): Promise<Response> {
-  return fetch(`${base()}${path}`, {
+async function post(base: string, path: string, body: unknown, token: string): Promise<Response> {
+  return fetch(`${base}${path}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -132,9 +140,9 @@ describe('remote file references', () => {
   it('asks the composed provider with the Session\'s own Agent and returns its candidates', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post(ROUTE, { sessionId: 'session-remote', query: 'src/' }, service.token)
+      const response = await post(base, ROUTE, { sessionId: 'session-remote', query: 'src/' }, service.token)
       assert.equal(response.status, 200, await response.clone().text())
       const { data } = await payload<{ candidates: Array<{ path: string; kind: string }> }>(response)
       assert.deepEqual(data.candidates, [
@@ -152,9 +160,9 @@ describe('remote file references', () => {
   it('keeps a directory candidate a directory, so the menu can descend', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post(ROUTE, { sessionId: 'session-remote', query: '' }, service.token)
+      const response = await post(base, ROUTE, { sessionId: 'session-remote', query: '' }, service.token)
       const { data } = await payload<{ candidates: Array<{ path: string; kind: string }> }>(response)
       const directory = data.candidates.find(candidate => candidate.path.endsWith('/src'))
       assert.equal(directory?.kind, 'directory')
@@ -167,10 +175,10 @@ describe('remote file references', () => {
   it('passes a query through unmodified', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
       for (const query of ['/data/', '../sibling/', 'C:\\work\\proj\\']) {
-        const response = await post(ROUTE, { sessionId: 'session-remote', query }, service.token)
+        const response = await post(base, ROUTE, { sessionId: 'session-remote', query }, service.token)
         assert.equal(response.status, 200)
         assert.equal(h.queries.at(-1)?.query, query, `query ${JSON.stringify(query)} reached the provider verbatim`)
       }
@@ -185,9 +193,9 @@ describe('remote file references', () => {
     // a warning for a state the remote itself treats as ordinary.
     const h = host({ cold: true })
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post(ROUTE, { sessionId: 'session-remote', query: 'src' }, service.token)
+      const response = await post(base, ROUTE, { sessionId: 'session-remote', query: 'src' }, service.token)
       assert.equal(response.status, 200, await response.clone().text())
       assert.deepEqual(await payload(response), { status: 200, data: { candidates: [] } })
       assert.deepEqual(h.queries, [], 'there is no Agent to ask')
@@ -201,9 +209,9 @@ describe('remote file references', () => {
     // never looked at. The local side turns the failure into a visible fallback.
     const h = host({ provider: false })
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post(ROUTE, { sessionId: 'session-remote', query: '' }, service.token)
+      const response = await post(base, ROUTE, { sessionId: 'session-remote', query: '' }, service.token)
       assert.equal(response.status, 400)
       const body = await response.json() as { error?: { code?: string; message?: string } }
       assert.equal(body.error?.code, 'request/invalid')
@@ -216,12 +224,12 @@ describe('remote file references', () => {
   it('rejects a malformed body and a GET', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      assert.equal((await post(ROUTE, { query: 'src' }, service.token)).status, 400, 'no Session named')
-      assert.equal((await post(ROUTE, { sessionId: 'session-remote' }, service.token)).status, 400, 'no query')
-      assert.equal((await post(ROUTE, { sessionId: '', query: 'src' }, service.token)).status, 400)
-      const get = await fetch(`${base()}${ROUTE}`, {
+      assert.equal((await post(base, ROUTE, { query: 'src' }, service.token)).status, 400, 'no Session named')
+      assert.equal((await post(base, ROUTE, { sessionId: 'session-remote' }, service.token)).status, 400, 'no query')
+      assert.equal((await post(base, ROUTE, { sessionId: '', query: 'src' }, service.token)).status, 400)
+      const get = await fetch(`${base}${ROUTE}`, {
         headers: {
           authorization: `Bearer ${service.token}`,
           'x-dsh-waypoint-protocol': String(PROTOCOL_VERSION),
@@ -245,9 +253,9 @@ describe('remote file references', () => {
       { kind: 'file' },
     ]
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post(ROUTE, { sessionId: 'session-remote', query: '' }, service.token)
+      const response = await post(base, ROUTE, { sessionId: 'session-remote', query: '' }, service.token)
       const { data } = await payload<{ candidates: unknown[] }>(response)
       assert.deepEqual(data.candidates, [{ path: '/data/home/u/proj/src', kind: 'directory' }])
     } finally {

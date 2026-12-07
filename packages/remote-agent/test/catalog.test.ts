@@ -16,11 +16,11 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import { listenReachable } from '../../../scripts/test/listen.ts'
 
 import { handleAgentRequest } from '../src/http.ts'
 import { RemoteAgentService } from '../src/service.ts'
@@ -210,22 +210,30 @@ async function agentFor(h: ReturnType<typeof host>): Promise<RemoteAgentService>
   return RemoteAgentService.create(h.ctx as never, { stateFile: join(dir, 'agent.json') })
 }
 
-async function serve(service: RemoteAgentService, ctx: unknown): Promise<() => Promise<void>> {
+interface Served {
+  readonly base: string
+  stop(): Promise<void>
+}
+
+async function serve(service: RemoteAgentService, ctx: unknown): Promise<Served> {
   const server = createServer((req, res) => {
     void handleAgentRequest(ctx as never, service, req, res).catch((error: unknown) => {
       res.statusCode = 500
       res.end(String(error))
     })
   })
-  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
-  const port = (server.address() as AddressInfo).port
-  ;(serve as unknown as { base?: string }).base = `http://127.0.0.1:${String(port)}`
-  return async () => { await new Promise<void>((resolve, reject) => {
-    server.close(error => { error === undefined ? resolve() : reject(error) })
-  }) }
+  const port = await listenReachable(server)
+  // Returned rather than stashed on `serve`: the slot was shared by every test in
+  // this file, so a test that opened its server while a previous one was still
+  // closing overwrote the address the previous `post()` was about to use.
+  const base = `http://127.0.0.1:${String(port)}`
+  return {
+    base,
+    stop: async () => { await new Promise<void>((resolve, reject) => {
+      server.close(error => { error === undefined ? resolve() : reject(error) })
+    }) },
+  }
 }
-
-const base = (): string => (serve as unknown as { base?: string }).base ?? ''
 
 async function payload<T>(response: Response): Promise<T> {
   const body = await response.json() as { data?: T; error?: unknown }
@@ -233,8 +241,8 @@ async function payload<T>(response: Response): Promise<T> {
   return body.data
 }
 
-async function post(path: string, body: unknown, token: string): Promise<Response> {
-  return fetch(`${base()}${path}`, {
+async function post(base: string, path: string, body: unknown, token: string): Promise<Response> {
+  return fetch(`${base}${path}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -249,9 +257,9 @@ describe('remote command catalog', () => {
   it('answers a live Session from that Session\'s own scope', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/catalog/commands', { sessionId: 'session-remote' }, service.token)
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/catalog/commands', { sessionId: 'session-remote' }, service.token)
       assert.equal(response.status, 200, await response.clone().text())
       const listed = await payload<{ commands: Array<{ name: string; input?: { hint: string } }> }>(response)
       // The global `export` and the Agent scope's `compact`/`goal`: a mirror that
@@ -266,9 +274,9 @@ describe('remote command catalog', () => {
   it('resolves a draft through the preset and releases the lease', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/catalog/commands', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/catalog/commands', {
         agentPreset: 'draft-preset',
         cwd: '/srv/project',
       }, service.token)
@@ -284,9 +292,9 @@ describe('remote command catalog', () => {
   it('refuses a draft without a directory instead of guessing the default', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/catalog/commands', { agentPreset: 'standard' }, service.token)
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/catalog/commands', { agentPreset: 'standard' }, service.token)
       assert.equal(response.status, 400)
       assert.deepEqual(h.disposedLeases, [])
     } finally {
@@ -297,9 +305,9 @@ describe('remote command catalog', () => {
   it('refuses a body naming both addressing modes', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/catalog/commands', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/catalog/commands', {
         sessionId: 'session-remote',
         agentPreset: 'standard',
         cwd: '/srv',
@@ -313,9 +321,9 @@ describe('remote command catalog', () => {
   it('answers 405 for a GET, so a wrong method is not a hang', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await fetch(`${base()}/dsh-waypoint-agent/api/v1/catalog/commands`, {
+      const response = await fetch(`${base}/dsh-waypoint-agent/api/v1/catalog/commands`, {
         headers: {
           authorization: `Bearer ${service.token}`,
           'x-dsh-waypoint-protocol': String(PROTOCOL_VERSION),
@@ -332,9 +340,9 @@ describe('remote skill catalog', () => {
   it('returns only user-invocable skills, at the Session\'s own cwd', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/catalog/skills', { sessionId: 'session-remote' }, service.token)
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/catalog/skills', { sessionId: 'session-remote' }, service.token)
       assert.equal(response.status, 200, await response.clone().text())
       const listed = await payload<{ skills: Array<{ name: string; modelInvocable: boolean; path?: string }> }>(response)
       assert.deepEqual(listed.skills.map(skill => skill.name), ['dsh-doc'], 'a model-only skill is not a menu entry')
@@ -354,9 +362,9 @@ describe('remote skill catalog', () => {
     // Detach the Agent only: the Session and its observation still exist.
     ;(h.ctx as unknown as { agents: unknown }).agents = { get: () => undefined }
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/catalog/skills', { sessionId: 'session-remote' }, service.token)
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/catalog/skills', { sessionId: 'session-remote' }, service.token)
       assert.equal(response.status, 200, await response.clone().text())
       const listed = await payload<{ skills: Array<{ name: string }> }>(response)
       // The observation reports agentPreset 'standard', so the preset branch
@@ -381,9 +389,9 @@ describe('remote skill catalog', () => {
     // Detach the Agent only: the Session and its observation still exist.
     ;(h.ctx as unknown as { agents: unknown }).agents = { get: () => undefined }
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/commands/execute', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/commands/execute', {
         sessionId: 'session-remote',
         line: '/goal do X',
       }, service.token)
@@ -399,9 +407,9 @@ describe('remote skill catalog', () => {
   it('reports a Session the host cannot resolve instead of running anything', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/commands/execute', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/commands/execute', {
         sessionId: 'session-gone',
         line: '/goal do X',
       }, service.token)
@@ -417,9 +425,9 @@ describe('remote command execution', () => {
   it('executes against the Session\'s Agent and returns the settled outcome', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/commands/execute', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/commands/execute', {
         sessionId: 'session-remote',
         line: '/goal do X',
       }, service.token)
@@ -440,9 +448,9 @@ describe('remote command execution', () => {
   it('reports an admission miss as a value rather than a failure', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/commands/execute', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/commands/execute', {
         sessionId: 'session-remote',
         line: '/nope',
       }, service.token)
@@ -456,10 +464,10 @@ describe('remote command execution', () => {
   it('re-stages a forwarded file and cites the receipt this host minted', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
       const bytes = Buffer.from('command payload')
-      const response = await post('/dsh-waypoint-agent/api/v1/commands/execute', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/commands/execute', {
         sessionId: 'session-remote',
         line: '/goal with a file',
         attachments: [{ type: 'file', data: bytes.toString('base64'), name: 'doc.txt' }],
@@ -478,9 +486,9 @@ describe('remote command execution', () => {
   it('passes an image through as bytes', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/commands/execute', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/commands/execute', {
         sessionId: 'session-remote',
         line: '/goal with a picture',
         attachments: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
@@ -496,9 +504,9 @@ describe('remote command execution', () => {
   it('rejects a malformed attachment part before the registry sees it', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/commands/execute', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/commands/execute', {
         sessionId: 'session-remote',
         line: '/goal bad',
         attachments: [{ type: 'file', name: 'no-bytes.txt' }],
@@ -518,9 +526,9 @@ describe('remote command execution', () => {
     ;(h.ctx as unknown as { sessionController: { resolveAgent: unknown } }).sessionController.resolveAgent =
       async () => ({ error: { code: 'session/not-live' } })
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/commands/execute', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/commands/execute', {
         sessionId: 'session-other',
         line: '/goal do X',
       }, service.token)

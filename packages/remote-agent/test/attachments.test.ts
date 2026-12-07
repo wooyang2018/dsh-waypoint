@@ -16,11 +16,11 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import { listenReachable } from '../../../scripts/test/listen.ts'
 
 import { handleAgentRequest } from '../src/http.ts'
 import { RemoteAgentService } from '../src/service.ts'
@@ -154,22 +154,31 @@ async function agentFor(h: ReturnType<typeof host>): Promise<RemoteAgentService>
  * Going through HTTP rather than calling methods directly keeps the request
  * parsing under test, which is where a `file` part is accepted or rejected.
  */
-async function serve(service: RemoteAgentService, ctx: unknown): Promise<() => Promise<void>> {
+interface Served {
+  readonly base: string
+  stop(): Promise<void>
+}
+
+async function serve(service: RemoteAgentService, ctx: unknown): Promise<Served> {
   const server = createServer((req, res) => {
     void handleAgentRequest(ctx as never, service, req, res).catch((error: unknown) => {
       res.statusCode = 500
       res.end(String(error))
     })
   })
-  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
-  const port = (server.address() as AddressInfo).port
-  ;(serve as unknown as { base?: string }).base = `http://127.0.0.1:${String(port)}`
-  return async () => { await new Promise<void>((resolve, reject) => {
-    server.close(error => { error === undefined ? resolve() : reject(error) })
-  }) }
+  const port = await listenReachable(server)
+  // Returned rather than stashed on `serve`: the slot was shared by every test in
+  // this file, so a test that opened its server while a previous one was still
+  // closing overwrote the address the previous `post()` was about to use. That is
+  // how a `fetch` reached a port nobody was listening on.
+  const base = `http://127.0.0.1:${String(port)}`
+  return {
+    base,
+    stop: async () => { await new Promise<void>((resolve, reject) => {
+      server.close(error => { error === undefined ? resolve() : reject(error) })
+    }) },
+  }
 }
-
-const base = (): string => (serve as unknown as { base?: string }).base ?? ''
 
 /**
  * Read one success payload out of the protocol envelope.
@@ -185,8 +194,8 @@ async function payload<T>(response: Response): Promise<T> {
   return body.data
 }
 
-async function post(path: string, body: unknown, token: string): Promise<Response> {
-  return fetch(`${base()}${path}`, {
+async function post(base: string, path: string, body: unknown, token: string): Promise<Response> {
+  return fetch(`${base}${path}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -203,10 +212,10 @@ describe('forwarding a file attachment into the remote Session', () => {
   it('mints a receipt from the forwarded bytes and cites that receipt', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
       const bytes = Buffer.from('forwarded payload')
-      const response = await post('/dsh-waypoint-agent/api/v1/sessions/session-remote/prompt', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/sessions/session-remote/prompt', {
         text: '',
         content: [
           { type: 'text', text: 'look at this' },
@@ -234,9 +243,9 @@ describe('forwarding a file attachment into the remote Session', () => {
     // unresolvable here. Reproduced by citing one directly.
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/sessions/session-remote/prompt', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/sessions/session-remote/prompt', {
         text: '',
         content: [{ type: 'file', receiptId: 'receipt-from-the-other-machine' }],
       }, service.token)
@@ -252,9 +261,9 @@ describe('forwarding a file attachment into the remote Session', () => {
   it('rejects a file part with no data', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/sessions/session-remote/prompt', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/sessions/session-remote/prompt', {
         text: '',
         content: [{ type: 'file', name: 'no-bytes.txt' }],
       }, service.token)
@@ -269,9 +278,9 @@ describe('reading a durable attachment back for reverse synchronization', () => 
   it('serves a file reference verbatim', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/attachments/read', {
         kind: 'file',
         ref: { attachmentId: `sha256:${'a'.repeat(64)}`, name: 'x.txt', bytes: 3 },
       }, service.token)
@@ -291,9 +300,9 @@ describe('reading a durable attachment back for reverse synchronization', () => 
     // a post-mortem: reading first would allocate the thing being refused.
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/attachments/read', {
         kind: 'file',
         ref: {
           attachmentId: `sha256:${'c'.repeat(64)}`,
@@ -317,9 +326,9 @@ describe('reading a durable attachment back for reverse synchronization', () => 
     ;(h.ctx as unknown as { attachments: { readFileStream: () => AsyncGenerator<Uint8Array> } })
       .attachments.readFileStream = async function* () { read += 1; yield new Uint8Array([1]) }
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+      await post(base, '/dsh-waypoint-agent/api/v1/attachments/read', {
         kind: 'file',
         ref: {
           attachmentId: `sha256:${'d'.repeat(64)}`,
@@ -336,9 +345,9 @@ describe('reading a durable attachment back for reverse synchronization', () => 
   it('serves an image reference and reports its media type', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/attachments/read', {
         kind: 'image',
         ref: {
           attachmentId: `sha256:${'b'.repeat(64)}`,
@@ -362,9 +371,9 @@ describe('reading a durable attachment back for reverse synchronization', () => 
     // images stayed blank with no usable trace.
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/attachments/read', {
         kind: 'image',
         ref: { attachmentId: `sha256:${'d'.repeat(64)}`, mediaType: 'image/png', bytes: 3, height: 1 },
       }, service.token)
@@ -380,9 +389,9 @@ describe('reading a durable attachment back for reverse synchronization', () => 
   it('refuses a file reference without its display name', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/attachments/read', {
         kind: 'file',
         ref: { attachmentId: `sha256:${'e'.repeat(64)}`, bytes: 3 },
       }, service.token)
@@ -402,9 +411,9 @@ describe('reading a durable attachment back for reverse synchronization', () => 
       async *readFileStream() { throw new Error('Attachment object is missing.') },
     }
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/attachments/read', {
         kind: 'image',
         ref: { attachmentId: `sha256:${'c'.repeat(64)}`, mediaType: 'image/png', bytes: 3, width: 1, height: 1 },
       }, service.token)
@@ -419,9 +428,9 @@ describe('reading a durable attachment back for reverse synchronization', () => 
   it('validates the requested kind', async () => {
     const h = host()
     const service = await agentFor(h)
-    const stop = await serve(service, h.ctx)
+    const { base, stop } = await serve(service, h.ctx)
     try {
-      const response = await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+      const response = await post(base, '/dsh-waypoint-agent/api/v1/attachments/read', {
         kind: 'video', ref: {},
       }, service.token)
       assert.equal(response.status, 400)
