@@ -20,6 +20,7 @@ import {
   publishArgs,
   publishToken,
   readFlags,
+  redactArgument,
   releasePlan,
   runPublish,
 } from './publish-local.mjs'
@@ -65,9 +66,48 @@ describe('readFlags', () => {
   it('refuses a --otp with no code instead of dropping the flag', () => {
     // `--otp` as the last argument used to leave `otp: undefined` and publish
     // without a second factor, after the operator had explicitly asked for one.
-    for (const argv of [['--publish-only', '--otp'], ['--otp', '--dry-run'], ['--otp', '  ']]) {
+    for (const argv of [
+      ['--publish-only', '--otp'],
+      ['--otp', '--dry-run'],
+      ['--otp', '  '],
+      ['--otp='],
+      ['--otp=   '],
+    ]) {
       assert.throws(() => readFlags(argv), /--otp needs a code/u, argv.join(' '))
     }
+  })
+
+  it('reads the attached --otp=<code> spelling npm users type', () => {
+    // `--otp=123456` is ordinary CLI punctuation and was answered with "unknown
+    // argument", which is both wrong and, as it happened, the one path that
+    // printed the code back.
+    assert.deepEqual(readFlags(['--publish-only', '--otp=123456']), {
+      dryRun: false,
+      publishOnly: true,
+      otp: '123456',
+    })
+    assert.deepEqual(readFlags(['--otp=123456', '--dry-run']), {
+      dryRun: true,
+      publishOnly: false,
+      otp: '123456',
+    })
+  })
+
+  it('never prints a code that reached the unknown-argument path', () => {
+    // The message an operator pastes into a bug report. Any spelling that carries
+    // a value is redacted; the tool name survives so the typo is still readable.
+    assert.equal(redactArgument('--otp=123456'), '--otp=<redacted>')
+    assert.equal(redactArgument('--otp:123456'), '--otp:<redacted>')
+    assert.equal(redactArgument('--otpp=123456'), '--otpp=<redacted>')
+    assert.equal(redactArgument('--publsh-only'), '--publsh-only')
+    assert.throws(
+      () => readFlags(['--otpp=123456']),
+      (error) => {
+        assert.doesNotMatch(String(error), /123456/u, 'the code must not appear in the message')
+        assert.match(String(error), /--otpp=<redacted>/u)
+        return true
+      },
+    )
   })
 })
 
