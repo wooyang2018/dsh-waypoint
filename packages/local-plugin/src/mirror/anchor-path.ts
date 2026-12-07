@@ -150,6 +150,32 @@ export function anchorContains(anchor: string, path: string): boolean {
 }
 
 /**
+ * Whether a remote root contains a remote absolute path.
+ *
+ * The counterpart of {@link anchorContains} for the other namespace, and the one
+ * place that answers it. The same three lines — compare, and compare against the
+ * root with exactly one trailing separator — were written out at six call sites
+ * across `remote/fs.ts`, `mirror/attribution.ts` and `mirror/service.ts`. Copies
+ * of a boundary test are copies that disagree after one is edited: a root spelled
+ * with a trailing slash and a root spelled without it take different branches of a
+ * hand-written `startsWith`, and the failure is a workspace that stops matching its
+ * own files — silent, and only for the spelling someone happened to normalise.
+ *
+ * `/` is handled by construction: its normalised form is the empty string, and an
+ * empty prefix would match everything, so the root itself is compared directly.
+ *
+ * @param root - a workspace's remote root, with or without a trailing separator.
+ * @param path - a remote absolute path.
+ * @returns whether the path is the root or sits below it.
+ */
+export function remoteRootContains(root: string, path: string): boolean {
+  const base = withoutTrailingSeparator(toPosix(root))
+  if (base === '') return false
+  const normalized = toPosix(path)
+  return normalized === base || normalized.startsWith(`${base}/`)
+}
+
+/**
  * The mirrored workspace that owns a local directory.
  *
  * Structurally identical to `RemoteFileContext`, declared here so the decision

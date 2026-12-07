@@ -18,6 +18,8 @@
  * @module @dsh-waypoint/protocol/validation
  */
 
+import { SHAPES } from './schema-fields.ts'
+import type { Field, Shape } from './schema-fields.ts'
 import type {
   AcceptedResult,
   ApiFailure,
@@ -36,7 +38,6 @@ import type {
   RemoteQuestionFrame,
   RemoteQuestionRequest,
   RemoteSessionEvent,
-  RemoteSessionSummary,
   RemoteWorkspace,
   RenameSessionResult,
   RenameWorkspaceResult,
@@ -99,30 +100,82 @@ function isIsoString(value: unknown): value is string {
   return isString(value) && !Number.isNaN(Date.parse(value))
 }
 
-function isHostInfo(value: unknown): value is HostInfo {
-  if (!isRecord(value)) return false
-  return isString(value.hostId)
-    && isString(value.hostname)
-    && isString(value.platform)
-    && isString(value.arch)
-    && isString(value.dshVersion)
-    && isString(value.agentVersion)
-    && isString(value.home)
-    && (value.loginShell === undefined || isString(value.loginShell))
-    && isIsoString(value.startedAt)
-    && typeof value.protocolVersion === 'number'
-    // Looser than `AgentCapability`: a newer host may advertise one this client
-    // has never heard of, and rejecting the whole answer would hide the
-    // capabilities it does understand.
-    && Array.isArray(value.capabilities)
-    && value.capabilities.every(isString)
-    && typeof value.workspaceCount === 'number'
-    && (value.modelBaseUrl === undefined || value.modelBaseUrl === null || isString(value.modelBaseUrl))
-    && (value.modelKeyConfigured === undefined || typeof value.modelKeyConfigured === 'boolean')
-    && (value.modelKeyFingerprint === undefined || value.modelKeyFingerprint === null || isString(value.modelKeyFingerprint))
-    && (value.modelRouteIds === undefined
-      || (Array.isArray(value.modelRouteIds) && value.modelRouteIds.every(isString)))
+/**
+ * Build a guard from a field table.
+ *
+ * The table is the only statement of the shape: adding a field there adds it here,
+ * and a field that exists on the interface but not in the table is what
+ * `schema-fields.test.ts` refuses. The looseness each table entry records — a
+ * capability name the host owns, a value the host clears with `null` — travels with
+ * the field instead of living in prose beside a hand-written chain.
+ *
+ * @param shape - field name to spec.
+ * @returns a predicate over `unknown`.
+ */
+export function guardFromShape(shape: Shape): (value: unknown) => boolean {
+  const entries = Object.entries(shape)
+  return (value: unknown): boolean => {
+    if (!isRecord(value)) return false
+    for (const [name, spec] of entries) {
+      const present = Object.hasOwn(value, name)
+      if (!present) {
+        if (spec.optional === true) continue
+        return false
+      }
+      if (!fieldHolds(spec.check, value[name])) return false
+    }
+    return true
+  }
 }
+
+/**
+ * Whether one value satisfies one field kind.
+ *
+ * Total over the {@link Field} union: a kind with no branch is a compile error, so a
+ * new kind cannot be added without deciding what it accepts.
+ *
+ * @param check - the kind to apply.
+ * @param value - the value found at that key.
+ * @returns whether it holds.
+ */
+function fieldHolds(check: Field, value: unknown): boolean {
+  switch (check.kind) {
+    case 'string':
+      return isString(value)
+    case 'anyString':
+      // Same check as `string`; the kind exists so a reader sees that the
+      // vocabulary is the host's and must not be narrowed here.
+      return isString(value)
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value)
+    case 'natural':
+      return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    case 'boolean':
+      return typeof value === 'boolean'
+    case 'isoString':
+      return isIsoString(value)
+    case 'stringArray':
+      return Array.isArray(value) && value.every(isString)
+    case 'optionalStringArray':
+      return Array.isArray(value) && value.every(isString)
+    case 'hostVocabArray':
+      return Array.isArray(value) && value.every(isString)
+    case 'nullableString':
+      return value === null || isString(value)
+    case 'nullableNumber':
+      return value === null || (typeof value === 'number' && Number.isFinite(value))
+    case 'literal':
+      return value === check.value
+    case 'objectArray': {
+      if (!Array.isArray(value)) return false
+      const element = guardFromShape(check.element)
+      return value.every(entry => element(entry))
+    }
+  }
+}
+
+/** Guard for `session.host.info`, generated from {@link SHAPES.HostInfo}. */
+const isHostInfo = guardFromShape(SHAPES.HostInfo) as (value: unknown) => value is HostInfo
 
 function isApprovalRequest(value: unknown): value is RemoteApprovalRequest {
   if (!isRecord(value)) return false
@@ -187,33 +240,10 @@ export function isRemoteQuestionFrame(value: unknown): value is RemoteQuestionFr
   return value.type === 'request' && isQuestionRequest(value.request)
 }
 
-export function isRemoteWorkspace(value: unknown): value is RemoteWorkspace {
-  if (!isRecord(value)) return false
-  return isString(value.workspaceId)
-    && isString(value.path)
-    && isString(value.title)
-    && isStringArray(value.sessionIds)
-    // Optional on purpose: an agent that predates the field must stay readable,
-    // and "not reported" has to remain distinguishable from a reported zero.
-    && (value.archivedSessionCount === undefined
-      || (typeof value.archivedSessionCount === 'number'
-        && Number.isInteger(value.archivedSessionCount)
-        && value.archivedSessionCount >= 0))
-    && isIsoString(value.createdAt)
-    && isIsoString(value.updatedAt)
-}
+export const isRemoteWorkspace = guardFromShape(SHAPES.RemoteWorkspace) as (
+  value: unknown,
+) => value is RemoteWorkspace
 
-function isRemoteSession(value: unknown): value is RemoteSessionSummary {
-  if (!isRecord(value)) return false
-  return isString(value.sessionId)
-    && (value.workspaceId === null || isString(value.workspaceId))
-    && (value.cwd === null || isString(value.cwd))
-    && isIsoString(value.createdAt)
-    && typeof value.live === 'boolean'
-    && (value.eventCount === null || typeof value.eventCount === 'number')
-    && (value.origin === undefined || value.origin === 'subagent')
-    && (value.parentSession === undefined || isString(value.parentSession))
-}
 
 function isRemoteEvent(value: unknown): value is RemoteSessionEvent {
   return isRecord(value)
@@ -248,19 +278,14 @@ export function isHostInfoValue(value: unknown): value is HostInfo {
 }
 
 /** Guard for `workspace.list`. */
-export function isListWorkspacesResult(value: unknown): value is ListWorkspacesResult {
-  return isRecord(value) && Array.isArray(value.workspaces) && value.workspaces.every(isRemoteWorkspace)
-}
+export const isListWorkspacesResult = guardFromShape(SHAPES.ListWorkspacesResult) as (
+  value: unknown,
+) => value is ListWorkspacesResult
 
 /** Guard for `session.list`. */
-export function isListSessionsResult(value: unknown): value is ListSessionsResult {
-  return isRecord(value)
-    && Array.isArray(value.sessions)
-    && value.sessions.every(isRemoteSession)
-    // Same optionality rule as `archivedSessionCount`: an older agent sends no
-    // archive set, and that absence must not read as "nothing is archived".
-    && (value.archivedSessionIds === undefined || isStringArray(value.archivedSessionIds))
-}
+export const isListSessionsResult = guardFromShape(SHAPES.ListSessionsResult) as (
+  value: unknown,
+) => value is ListSessionsResult
 
 /** Guard for `session.snapshot`. */
 export function isSessionSnapshot(value: unknown): value is SessionSnapshot {
@@ -277,10 +302,9 @@ export function isSessionSnapshot(value: unknown): value is SessionSnapshot {
 }
 
 /** Guard for `session.create`. */
-export function isCreateSessionResult(value: unknown): value is CreateSessionResult {
-  return isRecord(value) && isString(value.sessionId)
-    && (value.agentPreset === undefined || isString(value.agentPreset))
-}
+export const isCreateSessionResult = guardFromShape(SHAPES.CreateSessionResult) as (
+  value: unknown,
+) => value is CreateSessionResult
 
 /** Guard for `session.prompt` / `session.cancel`. */
 export function isAcceptedResult(value: unknown): value is AcceptedResult {
@@ -365,9 +389,9 @@ export function isRenameWorkspaceResult(value: unknown): value is RenameWorkspac
 }
 
 /** Guard for `workspace.delete`. */
-export function isDeleteWorkspaceResult(value: unknown): value is DeleteWorkspaceResult {
-  return isRecord(value) && typeof value.deleted === 'boolean'
-}
+export const isDeleteWorkspaceResult = guardFromShape(SHAPES.DeleteWorkspaceResult) as (
+  value: unknown,
+) => value is DeleteWorkspaceResult
 
 /** Guard for `web.url`. */
 export function isWebUrlResult(value: unknown): value is WebUrlResult {
