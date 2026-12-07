@@ -18,7 +18,7 @@ import { join, basename } from 'node:path'
 import { after, describe, it } from 'node:test'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
-import { isLocalAbsolutePath, localPathReferences } from '../../src/mirror/events.ts'
+import { canonicalPath, isLocalAbsolutePath, localPathReferences } from '../../src/mirror/events.ts'
 import type { MirrorLocalFiles } from '../../src/mirror/service.ts'
 
 /** Temporary roots each case writes into; removed once the file finishes. */
@@ -91,7 +91,11 @@ describe('remote path resolution', () => {
     }
     const record = Object.values(state.workspaces).find(workspace => workspace.hostId === hostId)
     assert.ok(record !== undefined, `no workspace record for ${hostId}`)
-    return record.anchor
+    // Attribution answers a *canonical* anchor, and the two spellings differ wherever
+    // this machine's temp directory is a link — macOS `/var` is `/private/var`, and
+    // `tmpdir()` sits under it. Comparing against the record's raw spelling tested the
+    // host rather than the rule.
+    return canonicalPath(record.anchor)
   }
 
   /** One remote event, as the fake host's log serves it. */
