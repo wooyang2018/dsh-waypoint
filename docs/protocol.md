@@ -493,6 +493,10 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 引用所指的对象已不在时答 `attachment/not-found`（HTTP 404）而不是 `internal`：存储是内容寻址的，被裁掉是合法的，所以那是一个客户端可以降级的普通结果。
 
+**读取有硬上限：`MAX_ATTACHMENT_READ_BYTES`（32 MiB）。** 这条响应在**两端**都是整块装配的——agent 把整个对象 base64 编码进一个 `data` 字段，本地侧解码成一个 `Buffer` 才能校验摘要——所以一次读取的峰值大约是对象的 4/3 再用两份，而那发生在**同时服务着每一个镜像会话的那个进程**里。超过上限的引用答 `request/too-large`（HTTP 413），并且是**在读取之前**用引用自带的 `bytes` 判定的：先读再抱怨等于已经付了这笔开销。引用没带 `bytes` 时，本地侧在解码前对编码长度再判一次，所以一个少报大小的主机也无法撑爆这一侧。
+
+这个上限**不从 `AGENT_PROMPT_BODY_BYTES` 推导**，这和上行相反。上行问的是"一个请求最多能带多少"，而响应没有这样的预算：远端贴了一个 200 MB 的视频，那个数一点也不说明本机能扛多少。
+
 ### 会话目录：为什么一个菜单需要远端
 
 镜像会话的 `/` 菜单由**本地** Host 回答：浏览器调 `ctx.remote.commands.list` 与 `ctx.remote.skills.list`，它们解析到由作用域 registry 层支撑的 Host 服务。镜像门面 Agent 刻意不带 preset 绑定，而 Web 表面把 preset 拥有的行（`command-goal`、`command-compact`、`plan-mode`、`skill-filesystem`）留在 host 平面之外，所以那些层里没有可显示的东西。注册只存在于远端 Agent 的组合里，本地这一侧无法复现。
@@ -566,11 +570,11 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 `@dsh-waypoint/protocol` 是工作区包，不是发布包——发布流程只发 `dsh-waypoint` 与 `dsh-waypoint-agent`，而 `scripts/build/build-host.mjs` 把这个包打进 host 入口，所以打好的 tarball 安装时不依赖它。因此它的 `index.ts` 携带两类不同的导出，读法应当不同。
 
-`index.ts` exports 233 symbols in total. They split into 115 contract symbols and 118 symbols that no other package consumes, of which 2 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
+`index.ts` exports 234 symbols in total. They split into 116 contract symbols and 118 symbols that no other package consumes, of which 2 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
 
-> **名单的口径，先读这一段。** 18 个分组里逐条列出的名字加起来是 **116** 个，而契约符号只有 **115** 个：`StartSubagentResult` 同时出现在"Sessions and prompts"（23 组里）与"Forwarded subagents"（4 组里），因为它是那两处语义都要用到的那一个名字。每组的小计各自等于它下面列出的名字数——`protocol-surface.test.mjs` 断言的正是这一条——但"18 组之和等于 115"这条更强的断言**没有任何检查在管**，这正是这个重复能长期活下去的原因。下面把重复项显式标出，不再声称每个名字只出现一次。
+> **名单的口径，先读这一段。** 18 个分组里逐条列出的名字加起来是 **117** 个，而契约符号只有 **116** 个：`StartSubagentResult` 同时出现在"Sessions and prompts"（23 组里）与"Forwarded subagents"（4 组里），因为它是那两处语义都要用到的那一个名字。每组的小计各自等于它下面列出的名字数——`protocol-surface.test.mjs` 断言的正是这一条——但"18 组之和等于 116"这条更强的断言**没有任何检查在管**，这正是这个重复能长期活下去的原因。下面把重复项显式标出，不再声称每个名字只出现一次。
 
-**Import contract (115 symbols).** 由另一个包的**生产**代码通过具名导入消费，或通过 `RemoteAgentClient` 的签名到达。改动或移除其中任何一个都是跨包变更。纯类型导入与值导入计数完全相同——`import type { Foo }` 与 `import { type Foo }` 指名同一个依赖，消费者选了哪种拼写从不决定一个名字落到哪一组。测试文件不算消费者：一个只为拼 URL 而导入路径构造器的测试并不能让它成为契约的一部分。
+**Import contract (116 symbols).** 由另一个包的**生产**代码通过具名导入消费，或通过 `RemoteAgentClient` 的签名到达。改动或移除其中任何一个都是跨包变更。纯类型导入与值导入计数完全相同——`import type { Foo }` 与 `import { type Foo }` 指名同一个依赖，消费者选了哪种拼写从不决定一个名字落到哪一组。测试文件不算消费者：一个只为拼 URL 而导入路径构造器的测试并不能让它成为契约的一部分。
 
 - 版本与头 (9): `PROTOCOL_VERSION`, `AGENT_API_PREFIX`, `HEADER_PROTOCOL_VERSION`, `HEADER_SERVER_PROTOCOL_VERSION`, `HEADER_HOST_ID`, `HEADER_AGENT_VERSION`, `HEADER_REQUEST_ID`, `negotiateProtocol`, `parseProtocolHeader`
 - 客户端、路由与游标 (5): `RemoteAgentClient`, `matchAgentRoute`, `AgentRoute`, `EventCursor`, `parseCursorQuery`
@@ -581,7 +585,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - 远端目录 (7): `RemoteCommandCatalogResult`, `RemoteSkillCatalogResult`, `RemoteSkillEntry`, `RemoteCatalogRequest`, `RemoteCommandDescriptor`, `RemoteCommandExecuteRequest`, `isRemoteCommandAttachmentList`
 - 远端命令执行 (2): `RemoteCommandExecuteResult`, `RemoteCommandOutcome`
 - 远端命令部件 (1): `RemoteCommandAttachment`
-- 文件 (14): `AGENT_PAGE_BYTES`, `RemoteFileReferenceRequest`, `RemoteFileReferenceResult`, `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`, `RemoteFileListing`, `RemoteFileReferenceCandidate`, `RemoteFileWatchFrame`, `RemoteDirectoryListing`, `RemoteFileSearchRequest`, `RemoteFileSearchResult`, `RemoteFileSearchMatch`
+- 文件 (15): `AGENT_PAGE_BYTES`, `MAX_ATTACHMENT_READ_BYTES`, `RemoteFileReferenceRequest`, `RemoteFileReferenceResult`, `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`, `RemoteFileListing`, `RemoteFileReferenceCandidate`, `RemoteFileWatchFrame`, `RemoteDirectoryListing`, `RemoteFileSearchRequest`, `RemoteFileSearchResult`, `RemoteFileSearchMatch`
 - Git (3): `AGENT_STREAM_BYTES`, `RemoteGitRequest`, `RemoteGitResult`
 - 审查数据 (4): `RemoteWorkspaceChangesSummary`, `RemoteWorkspaceFileDiff`, `RemoteChangesSummaryRequest`, `RemoteChangesDiffRequest`
 - 终端 (5): `RemoteTerminalCreateRequest`, `RemoteTerminalFrame`, `RemoteTerminalInfo`, `RemoteTerminalInput`, `AGENT_TERMINAL_BUFFER_BYTES`

@@ -24,7 +24,7 @@ import { after, describe, it } from 'node:test'
 
 import { handleAgentRequest } from '../src/http.ts'
 import { RemoteAgentService } from '../src/service.ts'
-import { PROTOCOL_VERSION } from '@dsh-waypoint/protocol'
+import { MAX_ATTACHMENT_READ_BYTES, PROTOCOL_VERSION } from '@dsh-waypoint/protocol'
 
 const tempDirs: string[] = []
 
@@ -279,6 +279,55 @@ describe('reading a durable attachment back for reverse synchronization', () => 
       const value = await payload<{ data: string; bytes: number }>(response)
       assert.deepEqual(Buffer.from(value.data, 'base64'), Buffer.from([1, 2, 3]))
       assert.equal(value.bytes, 3)
+    } finally {
+      await stop()
+    }
+  })
+
+  it('refuses a reference over the read limit before reading it', async () => {
+    // The cap exists because this response is assembled whole in memory on both
+    // sides, in the process that also serves every mirrored Session. Refusing from
+    // the size the reference already carries is what makes the cap a cap rather than
+    // a post-mortem: reading first would allocate the thing being refused.
+    const h = host()
+    const service = await agentFor(h)
+    const stop = await serve(service, h.ctx)
+    try {
+      const response = await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+        kind: 'file',
+        ref: {
+          attachmentId: `sha256:${'c'.repeat(64)}`,
+          name: 'huge.bin',
+          bytes: MAX_ATTACHMENT_READ_BYTES + 1,
+        },
+      }, service.token)
+      assert.equal(response.status, 413)
+      const body = await response.json() as { error?: { code?: string } }
+      assert.equal(body.error?.code, 'request/too-large')
+    } finally {
+      await stop()
+    }
+  })
+
+  it('does not touch the store for a refused reference', async () => {
+    // Stronger than the status: a cap that reads the object and then complains has
+    // already paid the cost it was meant to avoid.
+    const h = host()
+    let read = 0
+    ;(h.ctx as unknown as { attachments: { readFileStream: () => AsyncGenerator<Uint8Array> } })
+      .attachments.readFileStream = async function* () { read += 1; yield new Uint8Array([1]) }
+    const service = await agentFor(h)
+    const stop = await serve(service, h.ctx)
+    try {
+      await post('/dsh-waypoint-agent/api/v1/attachments/read', {
+        kind: 'file',
+        ref: {
+          attachmentId: `sha256:${'d'.repeat(64)}`,
+          name: 'huge.bin',
+          bytes: MAX_ATTACHMENT_READ_BYTES + 1,
+        },
+      }, service.token)
+      assert.equal(read, 0, 'the store was never asked')
     } finally {
       await stop()
     }

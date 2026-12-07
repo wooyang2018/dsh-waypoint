@@ -20,6 +20,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import { MAX_ATTACHMENT_READ_BYTES } from '@dsh-waypoint/protocol'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 import { publishVerbatim, readPublished, syncRemoteAttachment } from '../../src/remote/attachments.ts'
@@ -284,6 +285,57 @@ describe('synchronizing a remote attachment into the local store', () => {
         test.debugLines.some(line => line.includes('attachment.read')),
         'the missing route is logged at debug, which is what acceptance 5 pins',
       )
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('leaves an over-limit attachment to the transcript instead of fetching it', async () => {
+    // The mirror renders what it can and says nothing: a picture that does not load
+    // is a smaller problem than a process that dies while decoding it. The assertion
+    // that matters is the second one — this side never asks, so neither process pays
+    // for bytes it has already decided it cannot use.
+    const test = await mounted()
+    try {
+      const outcome = await syncRemoteAttachment(
+        test.ctx,
+        test.hosts,
+        'host-test',
+        'image',
+        { attachmentId: `sha256:${'e'.repeat(64)}`, bytes: MAX_ATTACHMENT_READ_BYTES + 1 },
+      )
+      assert.equal(outcome.kind, 'unsupported')
+      assert.equal(test.attachmentReads.length, 0, 'no request for a payload over the cap')
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('refuses a payload that decodes past the cap when the reference declares no size', async () => {
+    // `bytes` is the host's claim, and a reference may carry none. The limit is then
+    // applied to the encoded length before decoding, which is the only point where an
+    // unbounded payload can still be refused without allocating it. The fake host is
+    // replaced here because this is a response shape the fixture does not otherwise
+    // produce — an over-cap body for a reference that does not admit to its size.
+    const test = await mounted()
+    const oversized = 'A'.repeat(Math.ceil((MAX_ATTACHMENT_READ_BYTES + 3) / 3) * 4)
+    try {
+      const hosts = test.hosts as unknown as {
+        agentFor: (hostId: string) => { readAttachment: (r: unknown) => Promise<{ data: string, bytes: number }> }
+      }
+      const original = hosts.agentFor.bind(hosts)
+      hosts.agentFor = (hostId: string) => ({
+        ...original(hostId),
+        async readAttachment() { return { data: oversized, bytes: 1 } },
+      })
+      const outcome = await syncRemoteAttachment(
+        test.ctx,
+        test.hosts,
+        'host-test',
+        'file',
+        { attachmentId: `sha256:${'9'.repeat(64)}`, name: 'liar.bin' },
+      ).catch((error: Error) => error)
+      assert.ok(
+        outcome instanceof Error,
+        `an over-cap payload must be refused rather than published (got ${JSON.stringify(outcome)})`,
+      )
+      assert.match(String(outcome), /read limit/u)
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 

@@ -42,7 +42,7 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { RemoteProtocolError } from '@dsh-waypoint/protocol'
+import { MAX_ATTACHMENT_READ_BYTES, RemoteProtocolError } from '@dsh-waypoint/protocol'
 import { resolveDshHome } from '../config.ts'
 import { LocalError } from '../errors.ts'
 import type { RemoteHostsService } from '../service.ts'
@@ -228,6 +228,20 @@ export async function syncRemoteAttachment(
     )
     return { kind: 'unsupported' }
   }
+  // The host also refuses this, before it reads anything. Checking here as well is
+  // not redundant: this side decodes the whole payload into one `Buffer` before it
+  // can be published, so a host that answers anyway — an older agent, a proxy that
+  // re-frames the response — would still be an allocation this process cannot afford.
+  const declared = typeof ref.bytes === 'number' ? ref.bytes : undefined
+  if (declared !== undefined && declared > MAX_ATTACHMENT_READ_BYTES) {
+    ctx.logger.debug(
+      'dsh-waypoint: remote attachment %s is %s bytes, over the %s read limit; leaving it to the transcript',
+      ref.attachmentId,
+      String(declared),
+      String(MAX_ATTACHMENT_READ_BYTES),
+    )
+    return { kind: 'unsupported' }
+  }
   let result: { readonly data: string }
   try {
     // The reference goes out exactly as the log carries it. The host store
@@ -244,8 +258,18 @@ export async function syncRemoteAttachment(
     }
     throw error
   }
+  // A base64 string decodes to `ceil(len / 4) * 3` bytes at most; a response that
+  // would cross the cap once decoded is refused before it is decoded. This is the
+  // half that catches a host which under-reported `bytes` (or reported none).
+  const encoded = result.data.length
+  if (encoded > 0 && Math.ceil(encoded / 4) * 3 > MAX_ATTACHMENT_READ_BYTES) {
+    throw new LocalError(
+      'request/invalid',
+      `attachment ${ref.attachmentId} arrived with more than the ${String(MAX_ATTACHMENT_READ_BYTES)} byte read limit`,
+    )
+  }
   const data = Buffer.from(result.data, 'base64')
-  const expected = typeof ref.bytes === 'number' ? ref.bytes : undefined
+  const expected = declared
   if (expected !== undefined && expected !== data.byteLength) {
     throw new LocalError(
       'request/invalid',

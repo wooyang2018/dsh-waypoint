@@ -35,6 +35,26 @@ export const AGENT_PAGE_BYTES = 5_000_000
 export const AGENT_PROMPT_BODY_BYTES = 12 * 1024 * 1024
 
 /**
+ * Largest attachment object one `attachments/read` response may carry, in bytes.
+ *
+ * The counterpart of {@link AGENT_PROMPT_BODY_BYTES} for the *other* direction. A
+ * forwarded attachment is read back out of the host's content-addressed store so a
+ * mirrored Session can render it, and that response is assembled in memory on both
+ * sides: the agent base64-encodes the whole object into one `data` field, and the
+ * local side decodes it into one `Buffer` before it can be published. So the peak
+ * cost of one read is roughly 4/3 of the object twice over — in the agent process,
+ * which is the same process serving every mirrored Session.
+ *
+ * This is deliberately not derived from the prompt cap. That number answers "how
+ * much may a request carry", and a response has no such budget: a 200 MB video
+ * attached on the host would be admitted by it and change nothing about how much
+ * this side can survive. Written down instead of derived, because there is no
+ * second quantity it has to stay consistent with — and the failure it prevents is
+ * an out-of-memory kill of every Session, not a refusal of one file.
+ */
+export const MAX_ATTACHMENT_READ_BYTES = 32 * 1024 * 1024
+
+/**
  * Largest terminal attach buffer, in bytes of buffered output.
  *
  * The agent trims one terminal's retained history to this size, and the local

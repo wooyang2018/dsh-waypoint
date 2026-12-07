@@ -55,6 +55,7 @@ import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset 
 import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import type { Workspace, WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import {
+  MAX_ATTACHMENT_READ_BYTES,
   PROTOCOL_VERSION,
   RemoteProtocolError,
   type AcceptedResult,
@@ -1025,6 +1026,19 @@ export class RemoteAgentService {
       })
     }
     const name = typeof request.ref.name === 'string' ? request.ref.name : undefined
+    // Refused before a byte is read, using the size the reference already carries.
+    // The alternative — read it, then notice — allocates the very thing the cap
+    // exists to prevent, and this process also serves every mirrored Session.
+    const declared = typeof request.ref.bytes === 'number' ? request.ref.bytes : undefined
+    if (declared !== undefined && declared > MAX_ATTACHMENT_READ_BYTES) {
+      throw new RemoteProtocolError({
+        code: 'request/too-large',
+        message: `attachment is ${String(declared)} bytes; this host will not read back more than `
+          + `${String(MAX_ATTACHMENT_READ_BYTES)} in one response`,
+        details: { bytes: declared, limit: MAX_ATTACHMENT_READ_BYTES },
+        httpStatus: 413,
+      })
+    }
     try {
       if (request.kind === 'image') {
         const stored = await store.readImage(request.ref as never)

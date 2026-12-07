@@ -25,6 +25,7 @@ export {
   AGENT_PAGE_BYTES,
   AGENT_PROMPT_BODY_BYTES,
   AGENT_TERMINAL_BUFFER_BYTES,
+  MAX_ATTACHMENT_READ_BYTES,
 } from './files.ts'
 export type {
   RemoteFileBytes,
