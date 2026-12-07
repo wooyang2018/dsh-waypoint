@@ -21,7 +21,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import ts from 'typescript'
 
-import { SHAPES, optional, string } from '../src/schema-fields.ts'
+import { SHAPES, literal, literalTrue, nullableString, optional, string } from '../src/schema-fields.ts'
 import { guardFromShape } from '../src/validation.ts'
 
 /**
@@ -90,6 +90,36 @@ describe('every table-backed guard covers its interface', () => {
       assert.deepEqual(described, declared, `${name}: table and interface agree`)
     })
   }
+})
+
+describe('strict field kinds', () => {
+  it('does not accept false where the interface says true', () => {
+    // `AcceptedResult.accepted` is the interface's `true`, not "a boolean". A guard
+    // that admitted `false` would turn a host's refusal into a success at every call
+    // site that reads `accepted`, which is the one looseness this vocabulary must not
+    // have — so it is a distinct kind rather than `boolean()`.
+    const guard = guardFromShape({ accepted: literalTrue() })
+    assert.equal(guard({ accepted: true }), true)
+    assert.equal(guard({ accepted: false }), false)
+    assert.equal(guard({ accepted: 'true' }), false)
+    assert.equal(guard({}), false)
+  })
+
+  it('accepts exactly one literal value', () => {
+    const guard = guardFromShape({ origin: literal('subagent') })
+    assert.equal(guard({ origin: 'subagent' }), true)
+    assert.equal(guard({ origin: 'other' }), false)
+    assert.equal(guard({ origin: '' }), false)
+  })
+
+  it('keeps null distinguishable from a missing value', () => {
+    // `workspaceId: null` means ungrouped; an absent key means the host did not
+    // report it. Collapsing them is how a Session gets filed under the wrong heading.
+    const guard = guardFromShape({ workspaceId: nullableString() })
+    assert.equal(guard({ workspaceId: null }), true, 'null is a reported value')
+    assert.equal(guard({ workspaceId: '/x' }), true)
+    assert.equal(guard({}), false, 'absence is not a value')
+  })
 })
 
 describe('the generator', () => {
