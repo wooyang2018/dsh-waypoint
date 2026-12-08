@@ -25,6 +25,7 @@ import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
 import { PROTOCOL_VERSION } from '@dsh-waypoint/protocol'
+import { listenReachable } from '../../../scripts/test/listen.ts'
 import { handleAgentRequest } from '../src/http.ts'
 import { RemoteAgentService } from '../src/service.ts'
 
@@ -86,8 +87,7 @@ async function serve(service: RemoteAgentService, ctx: unknown): Promise<{ base:
       res.end(String(error))
     })
   })
-  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', () => { resolve() }) })
-  const port = (server.address() as { port: number }).port
+  const port = await listenReachable(server)
   return {
     base: `http://127.0.0.1:${String(port)}`,
     stop: async () => {
