@@ -68,9 +68,10 @@ jobs:
       # `bash -n` on the result runs from `pretypecheck` (so the Typecheck step
       # above already gates it). This step adds the half `bash -n` cannot do:
       # shellcheck sees the behavioural class — an `&&` list that aborts a
-      # `set -e` script, an unquoted expansion — which is syntactically perfect.
-      # It reports rather than blocks until the findings on this tree have been
-      # reviewed; `SHELLCHECK_BLOCKING` in check-rendered-shell.mjs is the switch.
+      # `set -e` script, an unquoted expansion, an assignment nothing reads —
+      # which is syntactically perfect. It blocks: the findings on this tree were
+      # driven to zero before `SHELLCHECK_BLOCKING` was flipped, and the older
+      # wiring only changed the wording of the report while the run still passed.
       - name: Rendered shell (shellcheck)
         run: |
           # Installed rather than assumed: `ubuntu-latest` carries shellcheck today,

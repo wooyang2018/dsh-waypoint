@@ -18,7 +18,7 @@
  */
 
 import { EXIT } from './errors.ts'
-import { base64FlagSnippet, realPathSnippet, versionSortSnippet } from './portable.ts'
+import { base64FlagSnippet, nvmBinsSnippet, realPathSnippet, versionSortSnippet } from './portable.ts'
 import { minimumNodeCheckScript, minimumNodeFloor, nvmDirSnippet } from './node-runtime.ts'
 import type { InstallerOptions, StartMode } from './options.ts'
 
@@ -196,12 +196,14 @@ ${versionSortSnippet('')}
 
 ${realPathSnippet('')}
 
+${nvmBinsSnippet('')}
+
 nvm_node_bin() {
   # nvm's own directory rule, not a guess: the prelude's fallback used to look only
   # in $HOME/.nvm, so a host whose nvm lives under XDG_CONFIG_HOME was found by the
   # installer and missed by this probe.
 ${nvmDirSnippet('  ')}
-  ls -d "$NVM_DIR"/versions/node/*/bin 2>/dev/null | dsh_version_sort | tail -1 || true
+  dsh_nvm_bins | dsh_version_sort | tail -1 || true
 }
 
 if ! command -v node >/dev/null 2>&1; then
@@ -493,6 +495,23 @@ export function renderBootstrapScript(options: BootstrapOptions): string {
   if (options.noProxy !== undefined) assertConfigSafe(options.noProxy, 'noProxy')
   const startBlock = renderStartBlock(options)
   const minimumNodeVersion = `${minimumNodeFloor().major}.${minimumNodeFloor().minor}.0`
+  // Emitted only where something reads them. shellcheck found all four of these
+  // assigned and unused in some configuration — `PROFILE` and `PORT` in
+  // `remoteStart: none`, the two model variables when the remote runs on its own
+  // credentials, `GLOBAL_PREFIX` always. An assignment left in place because
+  // "another mode reads it" is exactly the shape that hides a real orphan, so
+  // each one is conditional and `GLOBAL_PREFIX` is gone.
+  const profileLine = options.start === 'none'
+    ? ''
+    : `PROFILE=${shellLiteral(options.profile)}\n`
+  // `none` starts nothing, so no port is passed to anything. The state-file
+  // readout still prints a port, but it parses it out of `agent.json`.
+  const portLine = options.start === 'none' ? '' : `PORT=${shellLiteral(String(options.port))}\n`
+  const startReadsModel = options.start !== 'none'
+  const modelLines = [
+    options.modelBaseUrl === undefined || !startReadsModel ? '' : `MODEL_BASE_URL=${shellLiteral(options.modelBaseUrl)}\n`,
+    options.modelApiKey === undefined || !startReadsModel ? '' : `MODEL_API_KEY=${shellLiteral(options.modelApiKey)}\n`,
+  ].join('')
   return `#!/usr/bin/env bash
 # dsh-waypoint installer bootstrap — generated. It carries the model API key in
 # direct-key mode (MODEL_API_KEY below); it never carries the agent's bearer
@@ -500,15 +519,10 @@ export function renderBootstrapScript(options: BootstrapOptions): string {
 set -euo pipefail
 
 DSH_HOME=${shellPath(options.dshHome)}
-PROFILE=${shellLiteral(options.profile)}
-PORT=${shellLiteral(String(options.port))}
-DSH_VERSION=${shellLiteral(options.dshVersion)}
+${profileLine}${portLine}DSH_VERSION=${shellLiteral(options.dshVersion)}
 DSH_UPGRADE=${options.upgrade === true ? '1' : '0'}
 AGENT_TARBALL=${shellLiteral(options.agentTarball)}
-GLOBAL_PREFIX=${options.globalPrefix === undefined || options.globalPrefix.trim() === '' ? "''" : shellLiteral(options.globalPrefix.trim())}
-MODEL_BASE_URL=${options.modelBaseUrl === undefined ? "''" : shellLiteral(options.modelBaseUrl)}
-MODEL_API_KEY=${options.modelApiKey === undefined ? "''" : shellLiteral(options.modelApiKey)}
-MODEL_ROUTES_FILE="$DSH_HOME/waypoint-agent/model-routes.json"
+${modelLines}MODEL_ROUTES_FILE="$DSH_HOME/waypoint-agent/model-routes.json"
 STATE_FILE="$DSH_HOME/waypoint-agent/agent.json"
 WAIT_FOR_STATE=${options.start === 'none' ? 0 : 1}
 

@@ -118,3 +118,33 @@ export function base64FlagSnippet(indent: string): string {
     `${indent}fi`,
   ].join('\n')
 }
+
+/**
+ * The nvm Node.js bin directories, one per line, without `ls`.
+ *
+ * Every call site used `ls -d` over the `versions/node` glob, which is the nvm
+ * idiom and also the thing a path with a space breaks: `ls` separates names by
+ * whitespace, and the `sort`/`tail` that follows reads lines. A glob in a shell
+ * loop has neither problem — the shell expands it to the matching paths
+ * themselves, spaces included.
+ *
+ * `return 0` matters under `set -e`: a host with nvm installed but no Node.js
+ * under it leaves the glob unmatched, every `[ -d ]` test fails, and the
+ * function would otherwise return 1 and abort the script before its own
+ * diagnostics run.
+ *
+ * @param indent - leading whitespace for each emitted line.
+ * @returns the function definition, without a trailing newline.
+ */
+export function nvmBinsSnippet(indent: string): string {
+  return [
+    `${indent}# The nvm bin directories, one per line. Not \`ls -d\`: that splits on`,
+    `${indent}# whitespace in a path and cannot survive a name with a newline.`,
+    `${indent}dsh_nvm_bins() {`,
+    `${indent}  for dsh_candidate in "$NVM_DIR"/versions/node/*/bin; do`,
+    `${indent}    if [ -d "$dsh_candidate" ]; then printf '%s\\n' "$dsh_candidate"; fi`,
+    `${indent}  done`,
+    `${indent}  return 0`,
+    `${indent}}`,
+  ].join('\n')
+}
