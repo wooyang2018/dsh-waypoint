@@ -235,7 +235,20 @@ export async function readBytes(path: string, offsetInput?: number, lengthInput?
   }
 }
 
-/** List direct children of one directory. */
+/**
+ * List direct children of one directory.
+ *
+ * `readdir`'s own `Dirent` already answers "is this a file or a directory", so
+ * the type comes from there and only a file needs a `stat` — for its size, which
+ * is the one fact the dirent does not carry. The loop used to `stat` every child
+ * and then `slice` the result, so a directory with 100 000 entries cost 100 000
+ * syscalls to return 2 000 rows; `/files/watch` calls this every heartbeat, which
+ * turned one panel open into 100 000 syscalls every two seconds.
+ *
+ * The cap is applied to the entries that will be returned, so the work is bounded
+ * by `MAX_ENTRIES` rather than by the directory's size. `truncated` still reports
+ * the total, which is what the panel's "showing the first N" needs.
+ */
 export async function listFile(path: string): Promise<RemoteFileListing> {
   let entries
   try {
@@ -243,27 +256,40 @@ export async function listFile(path: string): Promise<RemoteFileListing> {
   } catch (error) {
     throw fileError(error, path)
   }
+  const sorted = entries.sort((left, right) => left.name.localeCompare(right.name))
+  const truncated = sorted.length > MAX_ENTRIES
   const listed: RemoteFileEntry[] = []
-  for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+  for (const entry of sorted.slice(0, MAX_ENTRIES)) {
+    // A symlink is `other` in DSH's own vocabulary, and following it here would
+    // report a target the caller cannot open by that path.
     let type: RemoteFileEntry['type'] = 'other'
     let size: number | undefined
-    try {
-      const info = await stat(join(path, entry.name), { bigint: true })
-      if (info.isDirectory()) type = 'directory'
-      else if (info.isFile()) {
-        type = 'file'
-        size = Number(info.size)
+    if (entry.isDirectory()) type = 'directory'
+    else if (entry.isFile()) {
+      type = 'file'
+      try {
+        // The one field a `Dirent` does not carry. A child that disappears
+        // between `readdir` and here stays listed without a size.
+        size = Number((await stat(join(path, entry.name), { bigint: true })).size)
+      } catch {
+        size = undefined
       }
-    } catch {
-      // A disappearing child remains listed as `other`.
     }
     listed.push({ name: entry.name, type, ...size === undefined ? {} : { size } })
   }
-  const truncated = listed.length > MAX_ENTRIES
-  return { path, entries: listed.slice(0, MAX_ENTRIES), truncated }
+  return { path, entries: listed, truncated }
 }
 
-/** List child directories for the workspace-creation picker. */
+/**
+ * List child directories for the workspace-creation picker.
+ *
+ * Same bound as {@link listFile}: the `Dirent` decides "directory" for the
+ * common case, and a `stat` is only needed for an entry a dirent cannot classify
+ * — which does not arise on a POSIX filesystem, where `dirent.isDirectory()` is
+ * a read of the mode already parsed from `readdir`. Kept because a filesystem
+ * answering `DT_UNKNOWN` reports `false` for both `isFile` and `isDirectory`, and
+ * silently dropping those entries would present a half-empty picker.
+ */
 export async function listDirectories(rawPath = '~'): Promise<RemoteDirectoryListing> {
   const path = expand(rawPath)
   let entries
@@ -272,20 +298,28 @@ export async function listDirectories(rawPath = '~'): Promise<RemoteDirectoryLis
   } catch (error) {
     throw new RemoteProtocolError({ code: 'directory/unreadable', message: `could not read remote directory ${path}`, details: { path }, cause: error })
   }
+  const sorted = entries.sort((left, right) => left.name.localeCompare(right.name))
+  const truncated = sorted.length > MAX_DIRECTORY_ENTRIES
   const dirs: Array<{ name: string; path: string }> = []
-  for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-    try {
-      if (!(await stat(join(path, entry.name))).isDirectory()) continue
-      dirs.push({ name: entry.name, path: join(path, entry.name) })
-    } catch {
-      // Skip children that disappear during listing.
+  for (const entry of sorted.slice(0, MAX_DIRECTORY_ENTRIES)) {
+    let isDirectory = entry.isDirectory()
+    if (!isDirectory && !entry.isFile()) {
+      // `DT_UNKNOWN`: the dirent could not say, so ask. This is the only stat
+      // left in the loop and it costs nothing on a filesystem that answers.
+      try {
+        isDirectory = (await stat(join(path, entry.name))).isDirectory()
+      } catch {
+        continue
+      }
     }
+    if (!isDirectory) continue
+    dirs.push({ name: entry.name, path: join(path, entry.name) })
   }
   return {
     path,
     parent: dirname(path) || path,
-    entries: dirs.slice(0, MAX_DIRECTORY_ENTRIES),
-    truncated: dirs.length > MAX_DIRECTORY_ENTRIES,
+    entries: dirs,
+    truncated,
   }
 }
 

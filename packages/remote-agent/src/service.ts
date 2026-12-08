@@ -59,7 +59,8 @@ import {
   PROTOCOL_VERSION,
   RemoteProtocolError,
   type AcceptedResult,
-  type RemoteApprovalRequest,  type RemoteAssistantFrame,
+  type RemoteApprovalRequest,
+  type RemoteAssistantFrame,
   type CreateSessionRequest,
   type CreateSessionResult,
   type CreateWorkspaceRequest,
@@ -725,7 +726,15 @@ export class RemoteAgentService {
     await disposeForwardedSubagent(this.#subagentReceipts, sessionId, childId)
   }
 
-  /** Archive one remote session and stop its activity when requested. */
+  /**
+   * Archive one remote session and stop its activity when requested.
+   *
+   * A registry rejection is one of two facts a caller can act on, so neither is
+   * flattened into `internal` — see {@link translateArchiveError}.
+   * @param sessionId - Session to archive on this host.
+   * @param stopActivity - Whether to stop running work instead of refusing.
+   * @returns the accepted receipt.
+   */
   async archiveSession(sessionId: string, stopActivity: boolean): Promise<AcceptedResult> {
     try {
       await this.ctx.workspaceRegistry.archiveSession(
@@ -733,12 +742,7 @@ export class RemoteAgentService {
         stopActivity ? { stopActivity: true } : {},
       )
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      throw new RemoteProtocolError({
-        code: 'internal',
-        message,
-        httpStatus: 409,
-      })
+      throw translateArchiveError(error, sessionId, 'archive')
     }
     return { accepted: true }
   }
@@ -756,12 +760,11 @@ export class RemoteAgentService {
     try {
       await this.ctx.workspaceRegistry.unarchiveSession(sessionId as never)
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      throw new RemoteProtocolError({
-        code: 'internal',
-        message,
-        httpStatus: 409,
-      })
+      // Unarchiving runs no session-existence check (dropping an id cannot
+      // introduce an unknown one), so an active-session refusal is not reachable
+      // here; the shared translator still classifies both, because which one a
+      // registry raises is DSH's decision and not this route's to assume.
+      throw translateArchiveError(error, sessionId, 'unarchive')
     }
     return { accepted: true }
   }
@@ -1979,6 +1982,61 @@ function translateRenameError(error: unknown, sessionId: string): unknown {
   }
   if (code === 'session/not-found') {
     return new RemoteProtocolError({ code: 'session/not-found', message, details: { sessionId } })
+  }
+  return error
+}
+
+/**
+ * Translate the workspace registry's archive rejections into protocol codes.
+ *
+ * `workspaceRegistry.archiveSession` refuses for two reasons a caller can act
+ * on, and both used to arrive as `internal` with HTTP 409:
+ *
+ * - `WorkspaceUnknownSessionError`: the id is in neither the live set nor
+ *   session persistence. That is a permanent miss, and `internal` advertises
+ *   `retryable: true` (`errors.ts`, `isRetryableCode`), so the mirror retried an
+ *   archive that could never succeed.
+ * - `WorkspaceActiveSessionError`: nothing was written because a
+ *   `workspace/session-activity` listener reports running work. Retrying is
+ *   pointless until that work stops, which is a fact about the Session rather
+ *   than a fault in this host.
+ *
+ * These are matched by `error.name`, not by `remoteErrorCode`: neither class
+ * carries a `code` property (see `@deepseek-ai/dsh-workspace`'s
+ * `lib/index.js`), so the code path every other translator uses returns
+ * `undefined` for both. Their `name` is the stable identifier — the classes are
+ * declared `class WorkspaceUnknownSessionError extends Error` and DSH sets
+ * `this.name` in the constructor.
+ *
+ * The unknown-session case maps to the existing `session/not-found` (404,
+ * `retryable: false`). The active case has no protocol code of its own:
+ * `session/agent-busy` means "a continuation was refused, retry after the turn
+ * ends", which would tell the client the opposite of what happened, and
+ * `session/not-live` is documented as the cold-Session answer to routes that
+ * need the live log. A new code would be a client-visible protocol change
+ * requiring `docs/internals/protocol.md` and the `protocol-surface.mjs`
+ * export-inventory gate, so this maps to `session/not-found` too and lets the
+ * sentence name the actual state.
+ *
+ * Everything else is returned untouched, so a genuine storage fault keeps its
+ * own reporting path instead of being mislabelled as a missing Session.
+ *
+ * @param error - whatever `workspaceRegistry` rejected with.
+ * @param sessionId - the Session the operation named.
+ * @param verb - the operation, for the fallback sentence.
+ * @returns the error to throw: a translated `RemoteProtocolError`, or the original.
+ */
+function translateArchiveError(error: unknown, sessionId: string, verb: 'archive' | 'unarchive'): unknown {
+  const name = error instanceof Error ? error.name : ''
+  const message = error instanceof Error && error.message !== ''
+    ? error.message
+    : `failed to ${verb} session "${sessionId}"`
+  if (name === 'WorkspaceUnknownSessionError' || name === 'WorkspaceActiveSessionError') {
+    return new RemoteProtocolError({
+      code: 'session/not-found',
+      message,
+      details: { sessionId },
+    })
   }
   return error
 }

@@ -8,7 +8,10 @@ import { after, before, describe, it } from 'node:test'
 import {
   AGENT_ROUTES,
   RemoteAgentClient,
+  matchAgentRoute,
+  isAttachmentReadResult,
   sessionArchivePath,
+  sessionEventsPath,
   sessionCancelPath,
   sessionForkPath,
   sessionGoalsPath,
@@ -22,12 +25,14 @@ import {
   sessionUnarchivePath,
   sessionWorkingDirectoryPath,
   RemoteProtocolError,
+  terminalAttachPath,
   terminalClosePath,
   terminalInputPath,
   terminalRenamePath,
   workspaceDeletePath,
   workspaceRenamePath,
 } from '@dsh-waypoint/protocol'
+import type { AgentRoute } from '@dsh-waypoint/protocol'
 import { asGoalRequest } from '../src/http-bodies.ts'
 import { handleAgentRequest } from '../src/http.ts'
 import type { RemoteAgentService } from '../src/service.ts'
@@ -688,6 +693,64 @@ describe('agent HTTP file and terminal surface', () => {
   // The terminal surface forks a POSIX login shell, so it cannot run on Windows.
   // Skip rather than weaken: the assertions only mean something on a host that
   // can actually allocate a pty.
+  it('rejects a POST body that is not announced as JSON', async () => {
+    // `text/plain`, `application/x-www-form-urlencoded` and `multipart/form-data`
+    // are the three a browser sends without a CORS preflight, so parsing them as
+    // JSON is what would turn every write route into a CSRF target the moment a
+    // cookie or ambient credential joined the bearer token. The check costs one
+    // header read and the client only ever sends `application/json`.
+    const before = archiveCalls.length
+    const response = await fetch(`${baseUrl}${sessionArchivePath('s1')}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+        'content-type': 'text/plain',
+      },
+      body: JSON.stringify({ stopActivity: true }),
+    })
+    assert.equal(response.status, 400)
+    const body = await response.json() as { error?: { code?: string; message?: string } }
+    assert.equal(body.error?.code, 'request/invalid')
+    assert.match(body.error?.message ?? '', /application\/json/u)
+    assert.equal(archiveCalls.length, before, 'nothing reached the service')
+  })
+
+  it('accepts a JSON content type with a charset parameter', async () => {
+    const response = await fetch(`${baseUrl}${sessionArchivePath('s1')}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+        'content-type': 'application/json; charset=utf-8',
+      },
+      body: JSON.stringify({ stopActivity: true }),
+    })
+    assert.equal(response.status, 200)
+  })
+
+  it('accepts a bodiless POST with no content type at all', async () => {
+    // `workspace-delete` and `session-unarchive` carry their whole request in the
+    // path. `fetch` sends neither a body nor a content type for them, so a check
+    // that required the header would break two routes that never needed it.
+    const response = await fetch(`${baseUrl}${sessionUnarchivePath('s1')}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'x-dsh-waypoint-protocol': '1' },
+    })
+    assert.equal(response.status, 200)
+  })
+
+  it('refuses an attachment read whose declared length is a truncation', async () => {
+    // The guard used to be one-sided (`encoded >= data.length`), so `bytes: 1000`
+    // with a 4-character payload passed — a truncation reported as consistent.
+    const guard = isAttachmentReadResult
+    assert.equal(guard({ data: 'AAAA', bytes: 1000 }), false, 'a short payload is a truncation')
+    assert.equal(guard({ data: 'AAAA', bytes: 3 }), true, 'the exact framing is accepted')
+    assert.equal(guard({ data: 'AAAAAA==', bytes: 4 }), true, 'padded base64 is accepted')
+    assert.equal(guard({ data: '', bytes: 0 }), true, 'an empty payload is its own framing')
+    assert.equal(guard({ data: 'AAAAAAAAAA', bytes: 3 }), false, 'a long payload is refused too')
+  })
+
   it('serves terminal create, attach, input, list, and close', { skip: process.platform === 'win32' && 'requires a POSIX pty' }, async () => {
     const client = new RemoteAgentClient({ baseUrl, token })
     const info = await client.createTerminal({ id: 'http-t1', cwd: dir, cols: 80, rows: 24 })
@@ -748,5 +811,261 @@ describe('forwarded goal request validation', () => {
     assert.deepEqual(resumed.ref, { id: 'goal-1', revision: 7 })
     // Omission stays legal: absent means "the service's own default".
     assert.equal(asGoalRequest({ op: 'create', objective: 'ship it' }).maxGoalRounds, undefined)
+  })
+
+  it('refuses create without an objective instead of failing at the goal service', () => {
+    // The symptom this prevents is a 500: the service used to substitute `''`,
+    // the remote goal service raised its own `GOAL_*` error, and the HTTP layer
+    // flattened that into `internal` with `retryable: true` — a client bug
+    // reported as a retryable server fault.
+    for (const body of [
+      { op: 'create' },
+      { op: 'create', objective: '' },
+      { op: 'create', objective: '   ' },
+      { op: 'create', objective: 42 },
+    ]) {
+      assert.throws(
+        () => asGoalRequest(body),
+        (error: any) => error.code === 'request/invalid' && /objective/u.test(error.message),
+        `create ${JSON.stringify(body)} must be refused as a malformed request`,
+      )
+    }
+  })
+
+  it('still allows edit without an objective, which may change only the budget', () => {
+    const edited = asGoalRequest({ op: 'edit', ref: { id: 'goal-1', revision: 2 }, maxGoalRounds: 5 })
+    assert.equal(edited.op, 'edit')
+    assert.equal(edited.maxGoalRounds, 5)
+    assert.equal(edited.objective, undefined)
+  })
+})
+
+/**
+ * Every route answers the method it advertises.
+ *
+ * This is the case the two `switch`es could not provide: a new `AgentRoute['kind']`
+ * fell through both `default:` branches and went live as
+ * "<kind> does not accept POST" — the same sentence a genuinely wrong method
+ * produces, so the log could not tell a missing handler from a client mistake.
+ *
+ * The probe below asks each kind for a path and the method its handler expects,
+ * sends exactly that, and asserts the answer is not 405. It accepts any other
+ * outcome — including a 500 from a double that does not implement the service
+ * method — because the property under test is "this route is dispatched", not
+ * "this route succeeds". A 405 is the one answer that proves the table lost the
+ * kind.
+ *
+ * The path and method come from `ROUTE_PROBES`, which is checked against
+ * `AgentRoute['kind']` with `satisfies`: renaming a kind in `routes.ts` makes
+ * this list a compile error rather than letting the probe quietly test a kind
+ * that no longer exists.
+ */
+describe('every agent route answers its own method', () => {
+  /**
+   * One request per kind, spelling the path the matcher expects.
+   *
+   * `matchAgentRoute` is asserted against the path, so a probe that drifted from
+   * the router fails loudly instead of testing a 404 and calling it a pass.
+   */
+  const ROUTE_PROBES = {
+    health: { path: AGENT_ROUTES.health, method: 'GET' },
+    host: { path: AGENT_ROUTES.host, method: 'GET' },
+    workspaces: { path: AGENT_ROUTES.workspaces, method: 'GET' },
+    sessions: { path: AGENT_ROUTES.sessions, method: 'GET' },
+    session: { path: sessionPath('s1'), method: 'GET' },
+    'session-events': { path: `${sessionPath('s1')}/events`, method: 'GET' },
+    'session-assistant-events': { path: `${sessionPath('s1')}/assistant-events`, method: 'GET' },
+    'session-model': { path: sessionModelPath('s1'), method: 'POST' },
+    'session-sandbox': { path: `${sessionPath('s1')}/sandbox`, method: 'POST' },
+    'session-approval': { path: `${sessionPath('s1')}/approval`, method: 'POST' },
+    'session-prompt': { path: sessionPromptPath('s1'), method: 'POST' },
+    'session-cancel': { path: sessionCancelPath('s1'), method: 'POST' },
+    'session-fork': { path: sessionForkPath('s1'), method: 'POST' },
+    'session-subagents': { path: sessionSubagentStartPath('s1'), method: 'POST' },
+    'session-subagent': { path: `${sessionPath('s1')}/subagents/s1-child`, method: 'GET' },
+    'session-subagent-dispose': { path: sessionSubagentDisposePath('s1', 's1-child'), method: 'POST' },
+    'session-archive': { path: sessionArchivePath('s1'), method: 'POST' },
+    'session-unarchive': { path: sessionUnarchivePath('s1'), method: 'POST' },
+    'session-rename': { path: sessionRenamePath('s1'), method: 'POST' },
+    'session-working-directory': { path: sessionWorkingDirectoryPath('s1'), method: 'POST' },
+    'session-goals': { path: sessionGoalsPath('s1'), method: 'POST' },
+    'session-team': { path: sessionTeamPath('s1'), method: 'POST' },
+    'session-jobs': { path: `${sessionPath('s1')}/jobs`, method: 'GET' },
+    'session-job-follow': { path: `${sessionPath('s1')}/jobs/job-1`, method: 'GET' },
+    'workspace-sessions': { path: `${AGENT_ROUTES.workspaces}/w1/sessions`, method: 'GET' },
+    'workspace-rename': { path: workspaceRenamePath('w1'), method: 'POST' },
+    'workspace-delete': { path: workspaceDeletePath('w1'), method: 'POST' },
+    'web-url': { path: AGENT_ROUTES.webUrl, method: 'GET' },
+    'approval-events': { path: AGENT_ROUTES.approvalEvents, method: 'GET' },
+    'approval-answer': { path: AGENT_ROUTES.approvalAnswer, method: 'POST' },
+    'question-events': { path: AGENT_ROUTES.questionEvents, method: 'GET' },
+    'question-answer': { path: AGENT_ROUTES.questionAnswer, method: 'POST' },
+    'file-stat': { path: AGENT_ROUTES.fileStat, method: 'POST' },
+    'file-list': { path: AGENT_ROUTES.fileList, method: 'POST' },
+    'file-read': { path: AGENT_ROUTES.fileRead, method: 'POST' },
+    'file-bytes': { path: AGENT_ROUTES.fileBytes, method: 'POST' },
+    'file-watch': { path: AGENT_ROUTES.fileWatch, method: 'GET' },
+    'file-search': { path: AGENT_ROUTES.fileSearch, method: 'POST' },
+    'file-references': { path: AGENT_ROUTES.fileReferences, method: 'POST' },
+    'directory-list': { path: AGENT_ROUTES.directories, method: 'GET' },
+    'git-exec': { path: AGENT_ROUTES.gitExec, method: 'POST' },
+    'changes-summary': { path: AGENT_ROUTES.changesSummary, method: 'POST' },
+    'changes-diff': { path: AGENT_ROUTES.changesDiff, method: 'POST' },
+    'model-catalog': { path: AGENT_ROUTES.modelCatalog, method: 'GET' },
+    'attachment-read': { path: AGENT_ROUTES.attachmentRead, method: 'POST' },
+    'catalog-commands': { path: AGENT_ROUTES.catalogCommands, method: 'POST' },
+    'catalog-skills': { path: AGENT_ROUTES.catalogSkills, method: 'POST' },
+    'command-execute': { path: AGENT_ROUTES.commandExecute, method: 'POST' },
+    terminals: { path: AGENT_ROUTES.terminals, method: 'GET' },
+    'terminal-attach': { path: terminalAttachPath('t1'), method: 'GET' },
+    'terminal-input': { path: terminalInputPath('t1'), method: 'POST' },
+    'terminal-rename': { path: terminalRenamePath('t1'), method: 'POST' },
+    'terminal-close': { path: terminalClosePath('t1'), method: 'POST' },
+  } satisfies Readonly<Record<AgentRoute['kind'], { path: string, method: 'GET' | 'POST' }>>
+
+  /** The narrowest host that survives every handler being dispatched. */
+  const probeToken = 'route-probe-token'
+  /**
+   * A host where every service call answers, so a probe cannot pass by failing.
+   *
+   * A double that threw would turn "was this route dispatched?" into "did this
+   * route not 405 before throwing?", which a handler that throws early could
+   * satisfy without being reachable at all.
+   */
+  function probeService(): RemoteAgentService {
+    const accepted = async () => ({ accepted: true as const })
+    const handler = {
+      admitsPeer: () => true,
+      token: probeToken,
+      config: { heartbeatMs: 60_000, maxSnapshotEvents: 10, gitCommand: 'git' },
+      terminals: {
+        list: () => [],
+        create: async () => { throw new RemoteProtocolError({ code: 'terminal/error', message: 'not this test' }) },
+        input: async () => {},
+        rename: async () => {},
+        close: async () => {},
+      },
+      catalog: { commands: accepted, skills: accepted, execute: accepted },
+      hostInfo: () => ({}),
+      listWorkspaces: () => ({ workspaces: [] }),
+      listSessions: async () => ({ sessions: [], archivedSessionIds: [] }),
+      snapshotSession: async () => ({ events: [], cursor: 0 }),
+      webUrl: () => 'http://127.0.0.1:0',
+      modelCatalog: async () => ({ models: [] }),
+      observeSubagent: () => ({ state: 'running' as const }),
+      createWorkspace: async () => ({}),
+      renameWorkspace: async () => ({ workspaceId: 'w1', title: 't' }),
+      deleteWorkspace: async () => ({ deleted: true }),
+      createSession: async () => ({ sessionId: 's1' }),
+      selectModel: accepted,
+      setSandboxMode: accepted,
+      setApprovalPolicy: accepted,
+      promptSession: accepted,
+      cancelSession: async () => {},
+      forkSession: async () => ({ sessionId: 's-fork' }),
+      startSubagent: async () => ({ childId: 'c1', name: 'agent-1' }),
+      disposeSubagent: async () => {},
+      goalOperation: async () => ({ kind: 'cleared' }),
+      setTeamMode: async () => ({ enabled: true }),
+      archiveSession: accepted,
+      unarchiveSession: accepted,
+      renameSession: async () => ({ title: 't' }),
+      setWorkingDirectory: accepted,
+      readAttachment: async () => ({}),
+      attachQuestionStream: () => () => {},
+      questionRequests: () => [],
+      onQuestionRequest: () => () => {},
+      questionExpiries: () => [],
+      onQuestionExpired: () => () => {},
+      answerQuestion: accepted,
+      attachApprovalStream: () => () => {},
+      approvalRequests: () => [],
+      onApprovalRequest: () => () => {},
+      answerApproval: accepted,
+      followLiveSession: () => ({ from: () => ({}), close() {} }),
+      assertCanFollow: () => {},
+      jobs: { list: () => [], follow: () => ({ from: () => ({}), close() {} }) },
+    }
+    return handler as unknown as RemoteAgentService
+  }
+
+  it('closes a failing session stream at the position it reached, not at 0', async () => {
+    // The end frame's `cursor` is "next sequence number the client should
+    // expect" — `docs/internals/protocol.md` says so, and the replay path already
+    // reports it that way. The failure path used to hardcode `0`, which on a
+    // Session at seq 900 tells a client implementing the documented contract to
+    // replay the entire log. The two consumers today return on `type === 'end'`
+    // without reading it, which is why the wrong value was invisible.
+    const frames = [
+      { type: 'ready' as const, cursor: 900, sessionId: 's1', hostId: 'local', live: true },
+      { type: 'event' as const, cursor: 901, event: { seq: 900, type: 'turn/start', time: 1, data: {} } },
+    ]
+    const failing = createServer((req, res) => {
+      void handleAgentRequest({ logger: { warn() {} } } as never, {
+        ...probeService(),
+        token: probeToken,
+        assertCanFollow: () => {},
+        async *followSession() {
+          for (const frame of frames) yield frame
+          throw new Error('the replay source died mid-stream')
+        },
+      } as unknown as RemoteAgentService, req, res)
+    })
+    await new Promise<void>(resolve => failing.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(failing.address() as AddressInfo).port}`
+    try {
+      const response = await fetch(`${base}${sessionEventsPath('s1')}`, {
+        headers: { authorization: `Bearer ${probeToken}`, 'x-dsh-waypoint-protocol': '1' },
+      })
+      const text = await response.text()
+      const endFrame = text.split('\n\n')
+        .map(block => block.split('\n').find(line => line.startsWith('data: ')))
+        .filter((line): line is string => line !== undefined)
+        .map(line => JSON.parse(line.slice('data: '.length)) as { type?: string; cursor?: number; reason?: string })
+        .find(frame => frame.type === 'end')
+      assert.equal(endFrame?.reason, 'error', 'the failure closes the stream with reason "error"')
+      assert.equal(endFrame?.cursor, 901, 'the end frame reports the last position the stream reached')
+    } finally {
+      await new Promise<void>(resolve => failing.close(() => resolve()))
+    }
+  })
+
+  it('probes one request per kind and never sees 405', async () => {
+    const server = createServer((req, res) => {
+      void handleAgentRequest({ logger: { warn() {} } } as never, probeService(), req, res)
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    try {
+      for (const [kind, probe] of Object.entries(ROUTE_PROBES)) {
+        // The probe must reach the kind it names, or the case below proves
+        // nothing about that kind.
+        assert.equal(matchAgentRoute(new URL(probe.path, 'http://127.0.0.1').pathname)?.kind, kind,
+          `${kind}: ${probe.path} is the path the matcher answers for it`)
+
+        const response = await fetch(`${base}${probe.path}`, {
+          method: probe.method,
+          headers: {
+            authorization: `Bearer ${probeToken}`,
+            'x-dsh-waypoint-protocol': '1',
+            'content-type': 'application/json',
+            // Attribution: an unknown workspace id is a 404 answer, not a route
+            // miss, which keeps a read probe from succeeding for the wrong reason.
+            'x-dsh-waypoint-host': 'host-a',
+          },
+          ...probe.method === 'POST' ? { body: '{}' } : {},
+          // A stream probe would otherwise hang on its own keepalive.
+          signal: AbortSignal.timeout(2_000),
+        })
+        // Aborting a stream is itself the expected outcome for the seven frame
+        // streams; only a 405 is a failure of the table under test.
+        assert.equal(response.status === 405, false,
+          `${kind} must be dispatched by its ${probe.method} handler, not refused as a wrong method `
+            + `(status ${String(response.status)})`)
+        await response.body?.cancel().catch(() => {})
+      }
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
   })
 })

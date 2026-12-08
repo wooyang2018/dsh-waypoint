@@ -21,6 +21,8 @@ import { listenReachable } from '../../../scripts/test/listen.ts'
 
 import {
   PROTOCOL_VERSION,
+  sessionArchivePath,
+  sessionUnarchivePath,
   workspaceDeletePath,
   workspaceRenamePath,
   workspaceSessionsPath,
@@ -45,6 +47,28 @@ interface FakeWorkspace {
 }
 
 /**
+ * The two registry refusals, in the shape DSH actually throws them.
+ *
+ * Neither carries a `code` property — `@deepseek-ai/dsh-workspace` sets only
+ * `name`, `sessionId` and (for the active case) `activity`. That is the whole
+ * reason the translator must match on `name`: a stub with a `code` would make
+ * the untranslated path look like it worked.
+ *
+ * @param name - the class name the registry reports.
+ * @param verb - the operation that named the Session.
+ */
+function namedRefusal(
+  name: 'WorkspaceUnknownSessionError' | 'WorkspaceActiveSessionError',
+  verb: 'archive' | 'unarchive',
+): Error {
+  const error = new Error(name === 'WorkspaceUnknownSessionError'
+    ? `cannot ${verb} session 's1': live sessions and session persistence hold no such session`
+    : 'cannot archive session \'s1\': the session is active (turn)')
+  Object.defineProperty(error, 'name', { value: name, configurable: true })
+  return error
+}
+
+/**
  * The minimum host these routes touch.
  *
  * `workspaceRegistry` is the real contract's shape rather than a mock of this
@@ -56,6 +80,14 @@ function host(options: {
   workspaces: ReadonlyArray<{ path: string; title: string; sessionIds: readonly string[] }>
   archived?: readonly string[]
   headers?: ReadonlyArray<{ id: string; cwd: string; createdAt: number }>
+  /**
+   * Makes `archiveSession`/`unarchiveSession` reject the way DSH's registry does.
+   *
+   * Both refusals are named errors with no `code` property, so a stub that
+   * rejected a bare `Error` would exercise a shape the real registry never
+   * produces and prove nothing about the translation under test.
+   */
+  refuseArchive?: 'WorkspaceUnknownSessionError' | 'WorkspaceActiveSessionError'
 }) {
   const rows = new Map<string, FakeWorkspace>()
   for (const [index, row] of options.workspaces.entries()) {
@@ -80,8 +112,12 @@ function host(options: {
       get: (id: string) => rows.get(id),
       delete: async (id: string) => rows.delete(id),
       archivedSessionIds,
-      async archiveSession() {},
-      async unarchiveSession() {},
+      async archiveSession() {
+        if (options.refuseArchive !== undefined) throw namedRefusal(options.refuseArchive, 'archive')
+      },
+      async unarchiveSession() {
+        if (options.refuseArchive !== undefined) throw namedRefusal(options.refuseArchive, 'unarchive')
+      },
     },
     sessions: { get: () => undefined, list: () => [] },
     sessionPersistence: {
@@ -260,8 +296,64 @@ describe('workspace delete', () => {
   })
 })
 
-describe('workspace capabilities', () => {
-  it('advertises both registration mutations and the archive list', async () => {
+describe('a registry refusal on the archive routes', () => {
+  // The defect these cases pin: both refusals used to arrive as `internal` at
+  // HTTP 409, and `isRetryableCode('internal')` is true, so the mirror retried
+  // an archive that could never succeed while the user was shown the registry's
+  // own sentence as if it were a fault in this plugin.
+  for (const name of ['WorkspaceUnknownSessionError', 'WorkspaceActiveSessionError'] as const) {
+    it(`reports ${name} as a 404 session/not-found that is not retryable`, async () => {
+      const h = host({ workspaces: [], refuseArchive: name })
+      const service = await agentFor(h)
+      const { base, stop } = await serve(service, h.ctx)
+      try {
+        const response = await post(base, sessionArchivePath('s1'), { stopActivity: true }, service.token)
+        assert.equal(response.status, 404, 'an undeterminable Session is a miss, not a 409 fault')
+        const body = await response.json() as {
+          error: { code: string; retryable: boolean; details?: { sessionId?: string } }
+        }
+        assert.equal(body.error.code, 'session/not-found')
+        // The half that cost real time: `internal` advertises `retryable: true`,
+        // so this assertion is the one that makes a retry loop impossible.
+        assert.equal(body.error.retryable, false)
+        assert.equal(body.error.details?.sessionId, 's1')
+      } finally { await stop() }
+    })
+  }
+
+  it('translates the same refusal on the unarchive route', async () => {
+    const h = host({ workspaces: [], refuseArchive: 'WorkspaceActiveSessionError' })
+    const service = await agentFor(h)
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      const response = await post(base, sessionUnarchivePath('s1'), {}, service.token)
+      assert.equal(response.status, 404)
+      const body = await response.json() as { error: { code: string; retryable: boolean } }
+      assert.equal(body.error.code, 'session/not-found')
+      assert.equal(body.error.retryable, false)
+    } finally { await stop() }
+  })
+
+  it('leaves a genuine registry fault as internal, marked retryable', async () => {
+    // The other direction: a storage fault is not a missing Session, so it must
+    // keep the code that says "this host broke" rather than being relabelled.
+    const h = host({ workspaces: [] })
+    h.ctx.workspaceRegistry.archiveSession = async () => {
+      throw new Error('disk on fire')
+    }
+    const service = await agentFor(h)
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      const response = await post(base, sessionArchivePath('s1'), {}, service.token)
+      assert.equal(response.status, 500)
+      const body = await response.json() as { error: { code: string; retryable: boolean } }
+      assert.equal(body.error.code, 'internal')
+      assert.equal(body.error.retryable, true)
+    } finally { await stop() }
+  })
+})
+
+describe('workspace capabilities', () => {  it('advertises both registration mutations and the archive list', async () => {
     const h = host({ workspaces: [] })
     const service = await agentFor(h)
     const capabilities = service.hostInfo('h').capabilities

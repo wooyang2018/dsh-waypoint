@@ -4,7 +4,14 @@
  * Security posture: the route is a plain named `ctx.webServer` route, so it
  * is not protected by the browser `/api` authentication fence. It therefore
  * enforces its own loopback peer check, bearer token, protocol negotiation,
- * method allowlist, and no-store headers. It never accepts a request body.
+ * method dispatch, content-type check, and no-store headers.
+ *
+ * Bodies: a GET route carries none. Every POST body is capped by
+ * `POST_BODY_LIMITS`, which is 256 KiB by default and `AGENT_PROMPT_BODY_BYTES`
+ * (12 MiB) for `session.prompt` and `command.execute` — the two routes that
+ * carry attachments inline, base64-encoded. Those two are why "the agent
+ * accepts no request body" was the wrong sentence to put here: it described a
+ * threat model whose body limit nobody then thought to check.
  *
  * @module dsh-waypoint-agent/http
  */
@@ -62,6 +69,7 @@ import {
   parseOffsetQuery,
 } from './http-bodies.ts'
 import { parseBearer, tokensEqual } from './auth.ts'
+import { entry, type RouteHandlers } from './handler-table.ts'
 import { listDirectories, listFile, readBytes, readText, statFile, watchFile } from './files.ts'
 import { searchFiles } from './search.ts'
 import { listFileReferences } from './file-references.ts'
@@ -88,55 +96,6 @@ const POST_BODY_LIMITS: Partial<Record<AgentRoute['kind'], number>> = {
   'session-prompt': AGENT_PROMPT_BODY_BYTES,
   'command-execute': AGENT_PROMPT_BODY_BYTES,
 }
-
-/**
- * Routes that only answer POST.
- *
- * Kept beside the POST switch it mirrors: the matcher used to carry a second
- * `case` list of the same kinds, and the two copies had already drifted — a route
- * missing from the GET list was answered by the GET switch's default with a
- * different sentence (`does not accept GET`) while the POST default said `does not
- * accept POST` for the same mistake.
- *
- * `workspaces`, `sessions` and `terminals` are deliberately absent: they answer
- * both methods, which is why they have a GET case below.
- */
-const POST_ONLY_KINDS: ReadonlySet<AgentRoute['kind']> = new Set([
-  'workspace-rename',
-  'workspace-delete',
-  'session-model',
-  'session-sandbox',
-  'session-approval',
-  'session-prompt',
-  'session-cancel',
-  'session-fork',
-  'session-subagents',
-  'session-subagent-dispose',
-  'session-goals',
-  'session-team',
-  'session-archive',
-  'session-unarchive',
-  'session-rename',
-  'session-working-directory',
-  'approval-answer',
-  'question-answer',
-  'file-stat',
-  'file-list',
-  'file-read',
-  'file-bytes',
-  'git-exec',
-  'changes-summary',
-  'changes-diff',
-  'file-search',
-  'file-references',
-  'attachment-read',
-  'catalog-commands',
-  'catalog-skills',
-  'command-execute',
-  'terminal-input',
-  'terminal-rename',
-  'terminal-close',
-])
 
 /** The one sentence every wrong-method request gets. */
 function methodNotAllowed(kind: AgentRoute['kind'], method: string): RemoteProtocolError {
@@ -215,238 +174,33 @@ export async function handleAgentRequest(
     }
     const method = req.method ?? 'GET'
 
-    // Write routes. Everything else is read-only GET.
+    const entry = AGENT_HANDLERS[route.kind]
     if (method === 'POST') {
+      const handle = entry.POST
+      if (handle === undefined) throw methodNotAllowed(route.kind, 'POST')
       const body = await readJsonBody(req, POST_BODY_LIMITS[route.kind] ?? 256 * 1024)
-      switch (route.kind) {
-        case 'workspaces':
-          sendJson(res, await service.createWorkspace(asWorkspaceRequest(body)))
-          return
-        case 'workspace-rename':
-          sendJson(res, await service.renameWorkspace(route.workspaceId, asRenameRequest(body)))
-          return
-        case 'workspace-delete':
-          // The body carries nothing: the id is the whole request, and an
-          // unknown one is answered idempotently rather than as a miss.
-          sendJson(res, await service.deleteWorkspace(route.workspaceId))
-          return
-        case 'sessions':
-          sendJson(res, await service.createSession(asCreateRequest(body)))
-          return
-        case 'session-model':
-          sendJson(res, await service.selectModel(route.sessionId, asSelectModelRequest(body)))
-          return
-        case 'session-sandbox':
-          sendJson(res, await service.setSandboxMode(route.sessionId, asSandboxModeRequest(body)))
-          return
-        case 'session-approval':
-          sendJson(res, await service.setApprovalPolicy(route.sessionId, asApprovalPolicyRequest(body)))
-          return
-        case 'session-prompt':
-          sendJson(res, await service.promptSession(route.sessionId, asPromptRequest(body)))
-          return
-        case 'session-cancel':
-          sendJson(res, service.cancelSession(route.sessionId))
-          return
-        case 'session-fork':
-          sendJson(res, await service.forkSession(route.sessionId, asForkRequest(body)))
-          return
-        case 'session-subagents':
-          sendJson(res, await service.startSubagent(route.sessionId, asSubagentStartRequest(body)))
-          return
-        case 'session-subagent-dispose':
-          await service.disposeSubagent(route.sessionId, route.childId)
-          sendJson(res, { accepted: true })
-          return
-        case 'session-goals':
-          sendJson(res, await service.goalOperation(route.sessionId, asGoalRequest(body)))
-          return
-        case 'session-team':
-          sendJson(res, await service.setTeamMode(route.sessionId, asTeamModeRequest(body)))
-          return
-        case 'session-archive':
-          sendJson(res, await service.archiveSession(
-            route.sessionId,
-            (body as { stopActivity?: unknown }).stopActivity !== false,
-          ))
-          return
-        case 'session-unarchive':
-          sendJson(res, await service.unarchiveSession(route.sessionId))
-          return
-        case 'session-rename':
-          sendJson(res, await service.renameSession(route.sessionId, asRenameRequest(body)))
-          return
-        case 'session-working-directory':
-          sendJson(res, await service.setWorkingDirectory(route.sessionId, asWorkingDirectoryRequest(body)))
-          return
-        case 'approval-answer':
-          sendJson(res, asApprovalAnswer(body, service))
-          return
-        case 'question-answer':
-          sendJson(res, asQuestionAnswer(body, service))
-          return
-        case 'file-stat':
-          sendJson(res, await statFile(asPath(body)))
-          return
-        case 'file-list':
-          sendJson(res, await listFile(asPath(body)))
-          return
-        case 'file-read':
-          sendJson(res, await readText(asPath(body), optionalInt(body, 'offset'), optionalInt(body, 'limit')))
-          return
-        case 'file-bytes':
-          sendJson(res, await readBytes(asPath(body), optionalInt(body, 'offset'), optionalInt(body, 'length')))
-          return
-        case 'git-exec':
-          sendJson(res, await runGit(
-            { gitCommand: service.config.gitCommand },
-            asGitRequest(body),
-            watchCancellation(req, res),
-          ))
-          return
-        case 'changes-summary':
-          sendJson(res, await summaryFor(ctx, asChangesSummaryRequest(body)))
-          return
-        case 'attachment-read':
-          sendJson(res, await service.readAttachment(asAttachmentReadRequest(body)))
-          return
-        case 'catalog-commands':
-          sendJson(res, await service.catalog.commands(asCatalogRequest(body), watchCancellation(req, res)))
-          return
-        case 'catalog-skills':
-          sendJson(res, await service.catalog.skills(asCatalogRequest(body), watchCancellation(req, res)))
-          return
-        case 'command-execute':
-          sendJson(res, await service.catalog.execute(asCommandExecuteRequest(body), watchCancellation(req, res)))
-          return
-        case 'changes-diff':
-          sendJson(res, await diffFor(ctx, asChangesDiffRequest(body), watchCancellation(req, res)))
-          return
-        case 'file-search': {
-          const search = asSearchRequest(body)
-          sendJson(res, await searchFiles(search.path, search, watchCancellation(req, res)))
-          return
-        }
-        case 'file-references':
-          sendJson(res, await listFileReferences(ctx, asFileReferenceRequest(body), watchCancellation(req, res)))
-          return
-        case 'terminals':
-          sendJson(res, await service.terminals.create(asTerminalCreate(body)))
-          return
-        case 'terminal-input':
-          service.terminals.input(route.terminalId, asTerminalInput(body))
-          sendJson(res, { accepted: true })
-          return
-        case 'terminal-rename':
-          service.terminals.rename(route.terminalId, asTerminalTitle(body))
-          sendJson(res, { accepted: true })
-          return
-        case 'terminal-close':
-          // Awaited so the reply means the helper is gone, not merely asked to
-          // go: the caller's next request may reopen the same id.
-          await service.terminals.close(route.terminalId)
-          sendJson(res, { accepted: true })
-          return
-        default:
-          throw methodNotAllowed(route.kind, 'POST')
-      }
+      await handle(route, body, { ctx, service, req, res, url, hostId: parseHostId(req) })
+      return
     }
     if (method !== 'GET') throw methodNotAllowed(route.kind, method)
-
-    if (route.kind === 'approval-events') {
-      streamApprovals(service, req, res)
-      return
+    const handle = entry.GET
+    if (handle === undefined) {
+      // A POST-only route reaching here is a wrong-method request, which is the
+      // same answer the old `default:` gave. It cannot mean "unhandled kind": the
+      // `satisfies` clause makes a missing entry a compile error, so a kind
+      // without a GET is one that deliberately answers only POST.
+      throw methodNotAllowed(route.kind, 'GET')
     }
-    if (route.kind === 'question-events') {
-      streamQuestions(service, req, res)
-      return
-    }
-    if (route.kind === 'file-watch') {
-      await streamFileWatch(req, res, url.searchParams.get('path') ?? '', service.config.heartbeatMs)
-      return
-    }
-    if (route.kind === 'terminal-attach') {
-      await streamTerminal(ctx, service, req, res, route.terminalId)
-      return
-    }
-    if (route.kind === 'session-assistant-events') {
-      await streamAssistant(ctx, service, req, res, route.sessionId)
-      return
-    }
-    if (route.kind === 'session-jobs') {
-      await streamJobs(ctx, service, req, res, route.sessionId)
-      return
-    }
-    if (route.kind === 'session-job-follow') {
-      await streamJobOutput(ctx, service, req, res, route.sessionId, route.jobId, parseOffsetQuery(url.searchParams.get('from')))
-      return
-    }
-    // One method policy for the read side: the POST switch above owns the list of
-    // routes it answers, and this refuses the same list here. The GET switch used
-    // to repeat eleven of those kinds, so a route added to one copy and not the
-    // other either answered a GET with a write route's body shape or fell into the
-    // default with a different sentence.
-    if (POST_ONLY_KINDS.has(route.kind)) throw methodNotAllowed(route.kind, 'GET')
-    const hostId = parseHostId(req)
-    switch (route.kind) {
-      case 'health':
-      case 'host':
-        sendJson(res, service.hostInfo(hostId))
-        return
-      case 'workspaces':
-        sendJson(res, service.listWorkspaces())
-        return
-      case 'sessions':
-        sendJson(res, await service.listSessions())
-        return
-      case 'workspace-sessions':
-        sendJson(res, await service.listSessions(route.workspaceId))
-        return
-      case 'session': {
-        const limit = parseLimit(url.searchParams.get('limit'), service.config.maxSnapshotEvents)
-        sendJson(res, await service.snapshotSession(hostId, route.sessionId, limit))
-        return
-      }
-      case 'session-subagent':
-        // An observation, not a stream: the host answers from the activation it
-        // holds, so there is nothing to follow and nothing to wait for.
-        sendJson(res, service.observeSubagent(route.sessionId, route.childId))
-        return
-      case 'session-events': {
-        let cursor: number
-        try {
-          cursor = parseCursorQuery(url.searchParams.get('cursor'), 0)
-        } catch (error) {
-          throw new RemoteProtocolError({
-            code: 'request/invalid',
-            message: error instanceof Error ? error.message : 'invalid cursor',
-          })
-        }
-        await streamSession(ctx, service, req, res, hostId, route.sessionId, cursor)
-        return
-      }
-      case 'web-url':
-        sendJson(res, service.webUrl())
-        return
-      case 'directory-list':
-        sendJson(res, await listDirectories(url.searchParams.get('path') ?? '~'))
-        return
-      case 'model-catalog':
-        sendJson(res, await service.modelCatalog())
-        return
-      case 'terminals':
-        sendJson(res, { terminals: service.terminals.list() })
-        return
-      default:
-        // A POST-only route is refused before this switch, so reaching here means
-        // the matcher knows a kind this function never learned to answer. Without
-        // it the request had no response at all and the client waited for its
-        // timeout, which reads as a hung agent rather than a wrong method.
-        throw methodNotAllowed(route.kind, 'GET')
-    }
+    await handle(route, { ctx, service, req, res, url, hostId: parseHostId(req) })
   } catch (error) {
     if (res.headersSent) {
-      writeStreamEnd(res, 'error')
+      // Reached when a stream handler let an error escape instead of closing its
+      // own response — every stream that tracks a position does, so the cursor
+      // this outer layer knows is the one the stream was opened at. Sending `0`
+      // here would be a fabricated position; `cursor` is required on this call
+      // for exactly that reason, so a stream that cannot say where it is has to
+      // close itself rather than arrive here.
+      writeStreamEnd(res, 'error', 0)
       ctx.logger.warn('dsh-waypoint-agent: request %s failed after headers: %s', requestId, String(error))
       return
     }
@@ -461,6 +215,328 @@ export async function handleAgentRequest(
     }))
   }
 }
+
+/**
+ * Every agent route, keyed by `AgentRoute['kind']`.
+ *
+ * The `satisfies` clause is the point of the table: it makes a kind with no
+ * entry a compile error that names the missing property, where the two
+ * `switch`es this replaced turned the same omission into a 405 at request time.
+ * The method lives in the entry rather than being implied by which switch a kind
+ * appeared in, so "which methods answer this route" is a fact beside the handler
+ * instead of something a reader reconstructs by scrolling.
+ *
+ * The stream kinds are entries too. They used to be a run of
+ * `if (route.kind === …)` guards before the read switch, which is a third place a
+ * kind could be named and a third place it could be forgotten.
+ */
+const AGENT_HANDLERS = {
+  // ── Reads that answer a JSON document ──────────────────────────────────
+  health: entry('health', {
+    GET: (_route, { hostId, service, res }) => {
+      sendJson(res, service.hostInfo(hostId))
+    },
+  }),
+  host: entry('host', {
+    GET: (_route, { hostId, service, res }) => {
+      sendJson(res, service.hostInfo(hostId))
+    },
+  }),
+  workspaces: entry('workspaces', {
+    GET: (_route, { service, res }) => {
+      sendJson(res, service.listWorkspaces())
+    },
+    POST: async (_route, body, { service, res }) => {
+      sendJson(res, await service.createWorkspace(asWorkspaceRequest(body)))
+    },
+  }),
+  sessions: entry('sessions', {
+    GET: async (_route, { service, res }) => {
+      sendJson(res, await service.listSessions())
+    },
+    POST: async (_route, body, { service, res }) => {
+      sendJson(res, await service.createSession(asCreateRequest(body)))
+    },
+  }),
+  'workspace-sessions': entry('workspace-sessions', {
+    GET: async (route, { service, res }) => {
+      sendJson(res, await service.listSessions(route.workspaceId))
+    },
+  }),
+  session: entry('session', {
+    GET: async (route, { hostId, service, res, url }) => {
+      const limit = parseLimit(url.searchParams.get('limit'), service.config.maxSnapshotEvents)
+      sendJson(res, await service.snapshotSession(hostId, route.sessionId, limit))
+    },
+  }),
+  'web-url': entry('web-url', {
+    GET: (_route, { service, res }) => {
+      sendJson(res, service.webUrl())
+    },
+  }),
+  'directory-list': entry('directory-list', {
+    GET: async (_route, { res, url }) => {
+      sendJson(res, await listDirectories(url.searchParams.get('path') ?? '~'))
+    },
+  }),
+  'model-catalog': entry('model-catalog', {
+    GET: async (_route, { service, res }) => {
+      sendJson(res, await service.modelCatalog())
+    },
+  }),
+  // An observation, not a stream: the host answers from the activation it holds,
+  // so there is nothing to follow and nothing to wait for.
+  'session-subagent': entry('session-subagent', {
+    GET: (route, { service, res }) => {
+      sendJson(res, service.observeSubagent(route.sessionId, route.childId))
+    },
+  }),
+  terminals: entry('terminals', {
+    GET: (_route, { service, res }) => {
+      sendJson(res, { terminals: service.terminals.list() })
+    },
+    POST: async (_route, body, { service, res }) => {
+      sendJson(res, await service.terminals.create(asTerminalCreate(body)))
+    },
+  }),
+  // ── Reads that answer a stream ─────────────────────────────────────────
+  'approval-events': entry('approval-events', {
+    GET: (_route, { service, req, res }) => {
+      streamApprovals(service, req, res)
+    },
+  }),
+  'question-events': entry('question-events', {
+    GET: (_route, { service, req, res }) => {
+      streamQuestions(service, req, res)
+    },
+  }),
+  'file-watch': entry('file-watch', {
+    GET: async (_route, { req, res, service, url }) => {
+      await streamFileWatch(req, res, url.searchParams.get('path') ?? '', service.config.heartbeatMs)
+    },
+  }),
+  'terminal-attach': entry('terminal-attach', {
+    GET: async (route, { ctx, req, res, service }) => {
+      await streamTerminal(ctx, service, req, res, route.terminalId)
+    },
+  }),
+  'session-assistant-events': entry('session-assistant-events', {
+    GET: async (route, { ctx, req, res, service }) => {
+      await streamAssistant(ctx, service, req, res, route.sessionId)
+    },
+  }),
+  'session-jobs': entry('session-jobs', {
+    GET: async (route, { ctx, req, res, service }) => {
+      await streamJobs(ctx, service, req, res, route.sessionId)
+    },
+  }),
+  'session-job-follow': entry('session-job-follow', {
+    GET: async (route, { ctx, req, res, service, url }) => {
+      await streamJobOutput(ctx, service, req, res, route.sessionId, route.jobId, parseOffsetQuery(url.searchParams.get('from')))
+    },
+  }),
+  'session-events': entry('session-events', {
+    GET: async (route, { ctx, hostId, req, res, service, url }) => {
+      let cursor: number
+      try {
+        cursor = parseCursorQuery(url.searchParams.get('cursor'), 0)
+      } catch (error) {
+        throw new RemoteProtocolError({
+          code: 'request/invalid',
+          message: error instanceof Error ? error.message : 'invalid cursor',
+        })
+      }
+      await streamSession(ctx, service, req, res, hostId, route.sessionId, cursor)
+    },
+  }),
+  // ── Writes ─────────────────────────────────────────────────────────────
+  'workspace-rename': entry('workspace-rename', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.renameWorkspace(route.workspaceId, asRenameRequest(body)))
+    },
+  }),
+  // The body carries nothing: the id is the whole request, and an unknown one is
+  // answered idempotently rather than as a miss.
+  'workspace-delete': entry('workspace-delete', {
+    POST: async (route, _body, { service, res }) => {
+      sendJson(res, await service.deleteWorkspace(route.workspaceId))
+    },
+  }),
+  'session-model': entry('session-model', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.selectModel(route.sessionId, asSelectModelRequest(body)))
+    },
+  }),
+  'session-sandbox': entry('session-sandbox', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.setSandboxMode(route.sessionId, asSandboxModeRequest(body)))
+    },
+  }),
+  'session-approval': entry('session-approval', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.setApprovalPolicy(route.sessionId, asApprovalPolicyRequest(body)))
+    },
+  }),
+  'session-prompt': entry('session-prompt', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.promptSession(route.sessionId, asPromptRequest(body)))
+    },
+  }),
+  'session-cancel': entry('session-cancel', {
+    POST: (route, _body, { service, res }) => {
+      sendJson(res, service.cancelSession(route.sessionId))
+    },
+  }),
+  'session-fork': entry('session-fork', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.forkSession(route.sessionId, asForkRequest(body)))
+    },
+  }),
+  'session-subagents': entry('session-subagents', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.startSubagent(route.sessionId, asSubagentStartRequest(body)))
+    },
+  }),
+  'session-subagent-dispose': entry('session-subagent-dispose', {
+    POST: async (route, _body, { service, res }) => {
+      await service.disposeSubagent(route.sessionId, route.childId)
+      sendJson(res, { accepted: true })
+    },
+  }),
+  'session-goals': entry('session-goals', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.goalOperation(route.sessionId, asGoalRequest(body)))
+    },
+  }),
+  'session-team': entry('session-team', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.setTeamMode(route.sessionId, asTeamModeRequest(body)))
+    },
+  }),
+  'session-archive': entry('session-archive', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.archiveSession(
+        route.sessionId,
+        (body as { stopActivity?: unknown }).stopActivity !== false,
+      ))
+    },
+  }),
+  'session-unarchive': entry('session-unarchive', {
+    POST: async (route, _body, { service, res }) => {
+      sendJson(res, await service.unarchiveSession(route.sessionId))
+    },
+  }),
+  'session-rename': entry('session-rename', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.renameSession(route.sessionId, asRenameRequest(body)))
+    },
+  }),
+  'session-working-directory': entry('session-working-directory', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.setWorkingDirectory(route.sessionId, asWorkingDirectoryRequest(body)))
+    },
+  }),
+  'approval-answer': entry('approval-answer', {
+    POST: (_route, body, { service, res }) => {
+      sendJson(res, asApprovalAnswer(body, service))
+    },
+  }),
+  'question-answer': entry('question-answer', {
+    POST: (_route, body, { service, res }) => {
+      sendJson(res, asQuestionAnswer(body, service))
+    },
+  }),
+  'file-stat': entry('file-stat', {
+    POST: async (_route, body, { res }) => {
+      sendJson(res, await statFile(asPath(body)))
+    },
+  }),
+  'file-list': entry('file-list', {
+    POST: async (_route, body, { res }) => {
+      sendJson(res, await listFile(asPath(body)))
+    },
+  }),
+  'file-read': entry('file-read', {
+    POST: async (_route, body, { res }) => {
+      sendJson(res, await readText(asPath(body), optionalInt(body, 'offset'), optionalInt(body, 'limit')))
+    },
+  }),
+  'file-bytes': entry('file-bytes', {
+    POST: async (_route, body, { res }) => {
+      sendJson(res, await readBytes(asPath(body), optionalInt(body, 'offset'), optionalInt(body, 'length')))
+    },
+  }),
+  'git-exec': entry('git-exec', {
+    POST: async (_route, body, { req, res, service }) => {
+      sendJson(res, await runGit(
+        { gitCommand: service.config.gitCommand },
+        asGitRequest(body),
+        watchCancellation(req, res),
+      ))
+    },
+  }),
+  'changes-summary': entry('changes-summary', {
+    POST: async (_route, body, { ctx, res }) => {
+      sendJson(res, await summaryFor(ctx, asChangesSummaryRequest(body)))
+    },
+  }),
+  'attachment-read': entry('attachment-read', {
+    POST: async (_route, body, { service, res }) => {
+      sendJson(res, await service.readAttachment(asAttachmentReadRequest(body)))
+    },
+  }),
+  'catalog-commands': entry('catalog-commands', {
+    POST: async (_route, body, { req, res, service }) => {
+      sendJson(res, await service.catalog.commands(asCatalogRequest(body), watchCancellation(req, res)))
+    },
+  }),
+  'catalog-skills': entry('catalog-skills', {
+    POST: async (_route, body, { req, res, service }) => {
+      sendJson(res, await service.catalog.skills(asCatalogRequest(body), watchCancellation(req, res)))
+    },
+  }),
+  'command-execute': entry('command-execute', {
+    POST: async (_route, body, { req, res, service }) => {
+      sendJson(res, await service.catalog.execute(asCommandExecuteRequest(body), watchCancellation(req, res)))
+    },
+  }),
+  'changes-diff': entry('changes-diff', {
+    POST: async (_route, body, { ctx, req, res }) => {
+      sendJson(res, await diffFor(ctx, asChangesDiffRequest(body), watchCancellation(req, res)))
+    },
+  }),
+  'file-search': entry('file-search', {
+    POST: async (_route, body, { req, res }) => {
+      const search = asSearchRequest(body)
+      sendJson(res, await searchFiles(search.path, search, watchCancellation(req, res)))
+    },
+  }),
+  'file-references': entry('file-references', {
+    POST: async (_route, body, { ctx, req, res }) => {
+      sendJson(res, await listFileReferences(ctx, asFileReferenceRequest(body), watchCancellation(req, res)))
+    },
+  }),
+  'terminal-input': entry('terminal-input', {
+    POST: (route, body, { service, res }) => {
+      service.terminals.input(route.terminalId, asTerminalInput(body))
+      sendJson(res, { accepted: true })
+    },
+  }),
+  'terminal-rename': entry('terminal-rename', {
+    POST: (route, body, { service, res }) => {
+      service.terminals.rename(route.terminalId, asTerminalTitle(body))
+      sendJson(res, { accepted: true })
+    },
+  }),
+  // Awaited so the reply means the helper is gone, not merely asked to go: the
+  // caller's next request may reopen the same id.
+  'terminal-close': entry('terminal-close', {
+    POST: async (route, _body, { service, res }) => {
+      await service.terminals.close(route.terminalId)
+      sendJson(res, { accepted: true })
+    },
+  }),
+} satisfies Readonly<Record<AgentRoute['kind'], RouteHandlers>>
 
 async function streamSession(
   ctx: Context,
@@ -484,16 +560,22 @@ async function streamSession(
   // heartbeat.
   const sse = openSseStream(res, { cache: 'no-store', retry: true, keepalive: 'none' })
 
+  // Held outside the loop so the failure path can report it. The stream owns the
+  // real position, but a throw from `followSession` never says where it got to,
+  // so what this file knows is the position the last frame carried — which is
+  // what "next expected sequence number" means to the client.
+  let position = cursor
   try {
     for await (const frame of service.followSession(hostId, sessionId, cursor, controller.signal)) {
       if (res.writableEnded) break
+      if (frame.type === 'event' || frame.type === 'heartbeat' || frame.type === 'end') position = frame.cursor
       sse.write(frame.type, frame)
       if (frame.type === 'end') break
     }
     sse.close()
   } catch (error) {
     ctx.logger.warn('dsh-waypoint-agent: session stream %s failed: %s', sessionId, String(error))
-    writeStreamEnd(res, 'error')
+    writeStreamEnd(res, 'error', position)
     sse.close()
   } finally {
     req.off('close', onClose)
@@ -521,7 +603,10 @@ async function streamAssistant(
     sse.close()
   } catch (error) {
     ctx.logger.warn('dsh-waypoint-agent: assistant stream %s failed: %s', sessionId, String(error))
-    writeStreamEnd(res, 'error')
+    // `0` here is not the old placeholder: `RemoteAssistantFrame` carries no
+    // sequence number at all (`attemptId`/`revision` identify a step, not a log
+    // position), so this stream genuinely starts at zero and never advances one.
+    writeStreamEnd(res, 'error', 0)
     sse.close()
   } finally {
     req.off('close', onClose)
@@ -553,10 +638,27 @@ function sendFailure(res: ServerResponse, error: RemoteProtocolError): void {
   res.end(JSON.stringify(body))
 }
 
-function writeStreamEnd(res: ServerResponse, reason: 'error' | 'server-shutdown'): void {
+/**
+ * Close a stream that already sent headers with a final `end` frame.
+ *
+ * `cursor` is required and has no default: it means "next sequence number the
+ * client should expect" (`docs/internals/protocol.md`), so a hardcoded `0` on a
+ * Session that has reached seq 900 tells a client implementing the documented
+ * contract to replay the whole log. The two consumers today return on
+ * `type === 'end'` without reading it, which is why the wrong value was
+ * invisible — the frame still has to be right for the third consumer.
+ *
+ * A stream whose frames carry no sequence of their own passes the position it
+ * was opened at, which is the honest answer: nothing has advanced.
+ *
+ * @param res - the response, headers already sent.
+ * @param reason - why the stream is ending.
+ * @param cursor - next sequence number the client should expect.
+ */
+function writeStreamEnd(res: ServerResponse, reason: 'error' | 'server-shutdown', cursor: number): void {
   if (res.writableEnded) return
   try {
-    res.write(`event: end\ndata: ${JSON.stringify({ type: 'end', cursor: 0, reason })}\n\n`)
+    res.write(`event: end\ndata: ${JSON.stringify({ type: 'end', cursor, reason })}\n\n`)
   } catch {
     // The peer is already gone; there is nobody to notify.
   }
@@ -633,7 +735,36 @@ function openSseStream(res: ServerResponse, options: ({
   }
 }
 
+/**
+ * Read and parse one POST body.
+ *
+ * The `content-type` check is not ceremony. Without it any content type is
+ * parsed as JSON, and `text/plain`, `application/x-www-form-urlencoded` and
+ * `multipart/form-data` are the three a browser sends *without* a CORS preflight
+ * — so a future cookie or ambient credential would make every write route a
+ * CSRF target reachable from a plain `<form>`. Today the bearer token is a
+ * non-simple header and a cross-origin caller is stopped a step earlier, which
+ * is why this was harmless; the check is what keeps it harmless when that
+ * assumption changes.
+ *
+ * A request with no body at all is still accepted: `workspace-delete` and
+ * `session-unarchive` carry their whole request in the path, and `fetch` sends
+ * neither a body nor a content type for them.
+ *
+ * @param req - the request, positioned before its body.
+ * @param maxBytes - ceiling for this route, from `POST_BODY_LIMITS`.
+ * @returns the parsed body, or `{}` when the request carried none.
+ */
 async function readJsonBody(req: IncomingMessage, maxBytes = 256 * 1024): Promise<unknown> {
+  const contentType = firstHeader(req.headers['content-type']) ?? ''
+  const mediaType = contentType.split(';')[0]?.trim().toLowerCase() ?? ''
+  const hasBody = mediaType !== ''
+  if (hasBody && mediaType !== 'application/json' && !mediaType.endsWith('+json')) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: `content-type must be application/json, not ${JSON.stringify(mediaType)}`,
+    })
+  }
   const chunks: Buffer[] = []
   let bytes = 0
   for await (const chunk of req) {
