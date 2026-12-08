@@ -17,9 +17,16 @@
  * and workspace retirement (`remoteWorkspaceGone`, `#retireWorkspace`).
  * `syncHostNow` is the one entry point a client calls to walk a host now.
  *
- * The functions after the class are projections and prompt-matching helpers.
- * The boundary is mechanical: they never read this instance's maps, which is
- * why they take their input as arguments.
+ * Everything above the class is a projection, a prompt-matching helper or a
+ * table accessor factory. The boundary is mechanical: none of them read this
+ * instance's maps, which is why they take their input as arguments. The class is
+ * the last thing in the file and nothing follows it.
+ *
+ * The longest methods (`#mountRuntime`, `#sendPrompt`, `#poll`, `#syncHost`) are
+ * long because they are decision sequences, not because they read a lot of state:
+ * each names at most three private fields but calls six to twelve named steps.
+ * When adding to one, add a step rather than an inline branch — that is what the
+ * per-method budget in `scripts/check/check-mirror-coupling.mjs` enforces.
  *
  * @module dsh-waypoint/mirror
  */
