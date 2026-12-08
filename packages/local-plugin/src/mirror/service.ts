@@ -6334,8 +6334,25 @@ export class RemoteMirrorService {
     try {
       await this.#sendPrompt(runtime, message, 'queue', () => { accepted = true })
     } catch (error) {
+      // The host has the prompt, so this failure is about this side's own
+      // bookkeeping — and the user must not be told otherwise. `#sendPrompt` can
+      // still throw after `onAccepted` for three local reasons (a detached
+      // mirror, a `prompt was cancelled` from the cancel that landed while the
+      // RPC was out, a refused append), and every one of them arrives here with
+      // `accepted` already true. Reporting first and returning second put a
+      // `mirrorPromptFailed` toast in front of a turn the remote was running,
+      // which reads as "my message never went out" — the one thing this method
+      // exists to be honest about. A debug line keeps the trace: nothing needs
+      // acting on, but a silent catch would hide a real bookkeeping fault.
+      if (accepted) {
+        this.#ctx.logger.debug(
+          'dsh-waypoint: queued prompt for %s was accepted before this side failed: %s',
+          runtime.record.remoteSessionId,
+          error instanceof Error ? error.message : String(error),
+        )
+        return
+      }
       this.#reportPromptError(runtime, error)
-      if (accepted) return
       // Back at the front: the queue is ordered to describe the turns the user
       // asked for, and this one was asked for first.
       let restored = false
