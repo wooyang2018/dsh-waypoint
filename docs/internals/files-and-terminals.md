@@ -4,7 +4,7 @@
 
 ## 1. 文件面板与单层拦截
 
-文件操作只在**一处**被拦：Host 侧的服务实例。这个选择要花几段说明为什么，因为一段似是而非的读法会把人带回一条本仓库已经走过、也删掉的路。
+文件操作只在**一处**被拦：Host 侧的服务实例。下面几段说明为什么只需要这一层，以及一条看着合理、实则会把拦截点搬到浏览器里的读法错在哪。
 
 `installRemoteWorkspaceFiles` 在 `workspaceFiles` 上包住 `read` / `readBytes` / `stat` / `list` / `changes` 五个方法，并用 `mirrors.remoteFileContext(workspaceRoot)` 判断那个 cwd 是否属于某个被镜像的工作区。属于就转给 `RemoteAgentClient` 的 `file.*` 方法，返回的 `absolutePath` 再映射回本地锚点（`installRemoteWorkspaceFiles` in `packages/local-plugin/src/remote/files.ts`）。
 
@@ -34,7 +34,7 @@
 
 Host 自带右栏文件面板（`@deepseek-ai/dsh-client-ui-sidebar-files`，**Workspace files** 页面）。它通过 `remote.workspaceFiles.list(sessionId, path)` 读一个会话的树，通过 `read`/`stat`/`readBytes` 预览，通过 `search` 搜索，通过 `changes` 跟随外部变化——从不经过 `node:fs`。因为镜像会话的 cwd 是**空的本地锚点**，那个面板本来会显示一棵空树；§1 的适配器才是让它去浏览远端工作区的东西。没有任何第三方侧栏插件参与。
 
-这个机制值得说准确，因为一种看似合理的读法会得出相反的结论，并多装一个多余的浏览器侧代理：
+这个机制值得说准确，因为一种看似合理的读法会得出相反的结论，并多装一个多余的浏览器侧代理（那条路已经走过并删掉了，见 [pitfalls.md](../contributing/pitfalls.md#浏览器侧再拦一层文件代理)）：
 
 **Host 的 Typert Gateway 是每次调用解析一次 Remote 方法，不是挂载时解析一次。**
 
@@ -126,7 +126,7 @@ if (this.store[key]) throw new Error(`service "${name}" has been registered at <
 
 ## 4. 终端
 
-终端与文件用同一套机制：原生的 `terminal-controller` 那一行提供 `terminalController` 服务，`installRemoteTerminalController`（`packages/local-plugin/src/remote/terminal-controller.ts`）逐方法往那个服务上赋值。Host 的 Typert Gateway 是每次调用解析一次 Remote 方法，所以这次赋值能到达浏览器、Agent 和工具，不需要任何客户端代理。原生那一行是被打补丁，从不被替换或禁用：早先的一个设计在构建期 fork 客户端产物并禁用那一行，于是一次加载失败会让 Host 完全没有终端服务。
+终端与文件用同一套机制：原生的 `terminal-controller` 那一行提供 `terminalController` 服务，`installRemoteTerminalController`（`packages/local-plugin/src/remote/terminal-controller.ts`）逐方法往那个服务上赋值。Host 的 Typert Gateway 是每次调用解析一次 Remote 方法，所以这次赋值能到达浏览器、Agent 和工具，不需要任何客户端代理。原生那一行是被打补丁，从不被替换或禁用：构建期 fork 客户端产物并禁用那一行的做法已经删掉，它让一次加载失败有机会让 Host 完全没有终端服务（[pitfalls.md](../contributing/pitfalls.md#构建期-fork-客户端产物)）。
 
 `installRemoteTerminalController` 每会话重定向网关的**全部十二个**终端方法（九个映射到 `RemoteTerminals`，三个见下），而 `RemoteTerminals`（`packages/local-plugin/src/remote/terminal.ts`）通过隧道的 `/terminals/*` 驱动远端 PTY。PTY 本身活在 agent 进程里：`packages/remote-agent/src/pty.ts` 加载 `@lydell/node-pty`（一个可选依赖，为 Linux x64/arm64 与 macOS 带预编译二进制），`RemoteTerminalManager.create` 直接 fork 登录 shell，所以没有 helper 程序、解释器或额外的控制描述符。这带来一个前提：主机平台需要有预编译二进制。没有的话，安装与会话照样工作，只有 **New terminal**（新建终端）失败，并给出一个点名平台的错误。
 
@@ -140,7 +140,7 @@ if (this.store[key]) throw new Error(`service "${name}" has been registered at <
 
 Gateway 不会在安装器握住的那个实例上调用被补丁的方法。`prepareInvocation` 造一个每次调用的视图——`receiverContext.extend({ invocation })`——并把方法应用到**那个**上面。原生 `attach` 是唯一读它的方法，因为终端输入是以 `this.ctx.invocation.uplink<TerminalInput>()` 到达的。
 
-所以一个捕获成 `controller.attach.bind(controller)` 的委托会把**安装时**的上下文冻住，那里 `invocation` 读出来是 `undefined`，而本地分支——那个委派给原生方法的分支——会抛 `Terminal attachment requires a Remote invocation`。这不是只在远端发生的失败：它打到每一个会话，因为镜像会话走的是另一个分支。安装器因此保持方法不绑定，并通过 `delegate(this, …)` 调用它们，转发 Gateway 给的任何 receiver（`delegate` in `packages/local-plugin/src/remote/terminal-controller.ts`）。服务状态（`config`、`owners`、`lifetime`）仍然通过那个可追踪代理解析到同一个实例。
+所以一个捕获成 `controller.attach.bind(controller)` 的委托会把**安装时**的上下文冻住，那里 `invocation` 读出来是 `undefined`，而本地分支——那个委派给原生方法的分支——会抛 `Terminal attachment requires a Remote invocation`。这不是只在远端发生的失败：它打到每一个会话，因为镜像会话走的是另一个分支。安装器因此保持方法不绑定，并通过 `delegate(this, …)` 调用它们，转发 Gateway 给的任何 receiver（`delegate` in `packages/local-plugin/src/remote/terminal-controller.ts`）。服务状态（`config`、`owners`、`lifetime`）仍然通过那个可追踪代理解析到同一个实例。同一个约束在收件箱替换那里另有一份，见 [sessions.md](sessions.md#队列上的两条陷阱)。
 
 ### 每会话映射答不了的三个方法
 

@@ -163,7 +163,7 @@ runtime.record.lastSeq = event.seq + 1
 ### 三个远端失败场景要分开记
 
 - **冷会话不能跟随。** 远端 `assertCanFollow` 只接受内存中活着的会话（`session/not-live`），所以镜像对已结束的会话只靠轮询追平，追平后就停（`#poll`）。追平后的停止还有一层保险：冷的、完全追平的远端不可能在运行，无论 `turnBoundary` 怎么说。没有这条，"提示被接受但远端从未开始"就会让 `running` 永远为真，镜像永远轮询、之后每条提示都排进收件箱。
-- **冷会话仍然可写。** 跟随需要内存里的日志；往它追加不需要，因为远端会先 resume。镜像转发的每一次写——提示、模型选择、沙箱模式、`/permission <preset>` 这样的命令——因此都能到达一个 Agent 已被卸载的会话，而那正是远端重启之后的常态。这个区分是踩出来的：`/commands/execute` 与 `/sessions/:id/sandbox` 若拒绝冷会话，而它们的兄弟写会 resume，切换镜像会话的权限预设就两边都不生效（本地输入框已经把那一行提交了，远端从没跑过它）。症状是"命令看起来执行了但没有效果"，而根源是两条本该一致的准入规则不一致。
+- **冷会话仍然可写。** 跟随需要内存里的日志；往它追加不需要，因为远端会先 resume。镜像转发的每一次写——提示、模型选择、沙箱模式、`/permission <preset>` 这样的命令——因此都能到达一个 Agent 已被卸载的会话，而那正是远端重启之后的常态。这条规则适用于每一条写路径，不只是提示：`/commands/execute` 与 `/sessions/:id/sandbox` 拒绝冷会话的代价是切换权限预设两边都不生效，而症状读作"命令看起来执行了但没有效果"（[pitfalls.md](../contributing/pitfalls.md#冷会话可写不可跟随)）。
 - **远端轮次中途重启会留下一个没有 `turn/end` 的轮次。** `#closeAbandonedTurn`（`packages/local-plugin/src/mirror/service.ts`）从本地 `turnBoundary` 投影合成一个 `aborted/disposed` 的 `turn/end`（`abandonedTurnEnd`，`packages/local-plugin/src/mirror/recovery.ts`）；没有它，镜像会一直以为自己正在运行，之后每条提示都排进收件箱而不再跟随。
 
 第三条里那个"只有被本地日志真正打开过的轮次才关闭"的判断值得说明，因为它是这段代码最容易放宽的地方。`abandonedTurnEnd` 只在 `boundary.openTurnStartSeq` 是一个数字时才返回结尾——一次提示可能在远端追加 `turn/start` 之前就被接受，那种轮次在本地日志里从未开始过，替它合成一个结尾会让对话显示一个空的、被中止的轮次。所以恢复的边界是"本地看得到的、缺结尾的轮次"，而不是"远端可能开着的一切"。
@@ -178,7 +178,7 @@ runtime.record.lastSeq = event.seq + 1
 
 ## 6. 序号映射表要留着，不要重建
 
-有两个决策需要那张"远端 seq → 本地节点"的表：一个 fork 边界（客户端给一个本地 `turn/end`，宿主机切它自己的日志），以及一个压缩检查点（它的 `surfaceOp` 命名一段远端区间，必须变成本地边界）。一次重新挂载没有运行时，所以它过去按位置重建这张表——`local[i] ↔ remote[i]`，套在同一份快照上——而那只有在两份日志长度与顺序都相同时才对。它们从来不相等，而失败是静默的：替换删掉了错误的历史，或者 fork 落在一个无关事件上。两者都不会报错，都只是"结果不对"。
+有两个决策需要那张"远端 seq → 本地节点"的表：一个 fork 边界（客户端给一个本地 `turn/end`，宿主机切它自己的日志），以及一个压缩检查点（它的 `surfaceOp` 命名一段远端区间，必须变成本地边界）。一次重新挂载没有运行时，所以这张表不能按位置重建——`local[i] ↔ remote[i]` 只有在两份日志长度与顺序都相同时才对，而镜像故意丢事件、故意注入事件，因此它们从不相同。
 
 所以记录携带它们建立的那段连续尾部（`replayWindow`，`MIRROR_REPLAY_WINDOW` 项）。"连续"是硬要求：表以远端 seq 为键，一个缺口意味着一条镜像**故意**跳过的事件，所以只有以最新条目结尾的那一段才足够可信；有洞的记录干脆不带窗口，而不是带一个会翻译出远端并不存在的间隔的窗口。
 
@@ -194,7 +194,7 @@ runtime.record.lastSeq = event.seq + 1
 
 一个明显的替代方案是：既然每次轮询都拿到一份快照，那就每次都用它重建映射，不必持久化。这个方案的失败点在于**两次轮询之间发生的事**：一次 `/compact` 或一次 fork 可能落在两次快照之间，而那时重建出来的表只覆盖刚刚那份快照，于是它证明不了那个区间——而拒绝一个区间的代价是一次丢失的压缩卡片或一次被拒的 fork，都是用户可见的失败。持久化的表覆盖的是"镜像真正见过的事件"，那比"最近一次快照"更接近这两类决策真正需要的范围。
 
-第二个替代方案是把表按位置重建（`local[i] ↔ remote[i]`）。它的错误更隐蔽：它只在两份日志长度与顺序都相同时才对，而镜像故意丢事件、故意注入事件，所以它们从不相同。它看起来工作正常，直到某一天一次压缩删掉了错误的历史。
+按位置重建（`local[i] ↔ remote[i]`）是同一族的另一个错法，两者为什么都不可行记在 [pitfalls.md](../contributing/pitfalls.md#按位置重建序号映射)。
 
 ### 为什么窗口是"连续尾部"而不是"最近 N 条"
 
@@ -247,7 +247,7 @@ runtime.record.lastSeq = event.seq + 1
 | 检查点的 `user/message` | 作为替换重放 | 它是真正的表面替换，不是注入。把它当注入丢掉，正是 `runtime-context.ts` 那条 `source.kind !== 'user'` 规则会做的事——而那个模块用**相同**的 `surfaceOp` 形状注入，于是同一条规则会把检查点一起抓走 |
 | 注入的上下文（指令、运行时上下文、技能目录） | 丢弃 | 不变。它们会污染本地提示的来源 |
 
-第三行是这个表格里唯一一处"规则抓错了对象"的例子，值得记住它的形状：`isMirrorNoise`（`packages/local-plugin/src/mirror/events.ts`）现在对 `user/message` 先判检查点再判来源，因为**共享形状不等于共享含义**。而某个具体检查点能不能**放置**是另一个问题，由持有序号映射的地方回答（`unplaceableCheckpoint`，`packages/local-plugin/src/mirror/events.ts`）。
+第三行是这个表格里唯一起草处要小心的形状：`isMirrorNoise`（`packages/local-plugin/src/mirror/events.ts`）对 `user/message` 先判检查点再判来源，因为**共享形状不等于共享含义**——`runtime-context.ts` 用相同的 `surfaceOp` 形状注入，只看来源会把检查点一起抓走。而某个具体检查点能不能**放置**是另一个问题，由持有序号映射的地方回答（`unplaceableCheckpoint`，`packages/local-plugin/src/mirror/events.ts`）。
 
 摘要的裁剪在 `trimmedCompactionSummary`（`packages/local-plugin/src/mirror/events.ts`）里，它只碰 `rawOutput`；`summary`、`shadowedSeqs`、`shadowedTokenCount`、`provider`、`model`、`usage` 全部原样通过。`text` 块被丢掉而不是留作 `summary` 的第二份副本——同一段文本存两份，读者无法判断哪一份是权威。
 

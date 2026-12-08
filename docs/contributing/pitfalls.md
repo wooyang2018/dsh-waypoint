@@ -1,0 +1,239 @@
+# 踩坑记录与历史决策
+
+这页收三类东西：**已经修掉的坑**、**量过又推翻的结论**、**被否掉的替代方案**。`internals/` 下的机制页只写当前实现——读一页就知道系统现在长什么样，不需要先读一遍它是怎么长成这样的。动某处之前先在这里查一眼：它可能已经被人试过，代价写在下面。
+
+每条尽量给四样：**当时看到什么**（症状）、**根因**、**现在守在哪**（代码位置或门禁）、**谁在守**（测试或检查）。缺最后一项的条目仍然成立，但它靠的是注释与下一个读它的人，改到相关代码时更要留意。
+
+## 测试与 CI
+
+### 宿主提供的输入形状让两边都绿
+
+1.4.0 那次发布是这么过去的：`mirror-subagent-start.test.ts` 拿 `test.record.anchor` 断言目录翻译，而它在 Windows 机上形如 `C:\…`、在 CI 上形如 `/tmp/…`，于是本地跑证明的是盘符那一种形状，ubuntu 跑证明的是 POSIX 那一种。两边都绿，而规则只对 POSIX 客户端是坏的，只有 CI 那台机器看得见。
+
+**根因**：答案取决于平台拼写，测试却从宿主读拼写。**现在的规则**：把平台当**参数**传进来，不读 `process.platform`。`mirror-path-decisions.test.ts` 就是这样从 Windows 上证明 POSIX 锚点形状的，`remote-path.test.ts` 与 `remote-agent-adapters.test.ts` 早就对两个路径模块这么做。
+
+### 36 个测试文件从未进过任何 `tsc` program
+
+`protocol`、`remote-agent`、`installer` 三个库包此前都只 `include: ["src"]`，测试靠 `tsx` 在运行时剥类型。补上各自 `tsconfig.test.json` 的当天就暴露出 6 处夹具漂移（漏传 `pnpmVersion`、给 `renderSystemdUnit` 传它不接受的字段、三处未使用的 import）。
+
+**现在的规则**：每个包一个覆盖该目录全部 `*.test.ts` 的测试工程，且必须真的被包自己的 `typecheck` 脚本执行——一个没人跑过的工程和没有工程是同一种绿灯。工程必须在 `include` 里同时带上 `src`，否则 `src/index.ts` 的 `declare module` 增强不在程序内，`ctx.webServer` 会凭空不见。`scripts/check/check-test-projects.mjs` 从 `pretypecheck` 守这条形状。
+
+### 故意 `unref` 的定时器把整个文件取消
+
+预载 `keep-alive.mjs` 之前，产品故意 `unref` 的定时器在测试里从不触发，事件循环被排空，`node --test` 以「Promise resolution is still pending but the event loop has already resolved」取消**整个文件**——那就是「CI 红、本地绿」当时的样子。
+
+**现在的规则**：每个包的 `test` 脚本同时带 `--import …/keep-alive.mjs`、`--test-force-exit` 与 `--test-timeout=30000`，三者共存才安全：撑住循环、跑完照样退出、永不 settle 的 promise 按用例名失败。
+
+### 手工装的远端 profile 让每次 resume 都失败
+
+用 `npm install` 往 `~/.dsh/profiles/web` 装 agent 并不等价于 `provisionRemoteAgent`：npm 把每一条 `peerDependencies` 落成真正的包，于是 `dsh-system-prompt` 在 DSH 核心已加载的那份之外，第二次注册 `deployment:persona-prefix`。
+
+它昂贵的地方是**什么都不像坏了**：profile 起来了，`health` 答得出，文本提示正常，坏的是每一次 Session resume（`resume failed: prompt section "deployment:persona-prefix" is already registered`）。镜像会话全走 resume，所以用户看到的是「转发给镜像会话的附件被拒绝」。
+
+**现在的规则**：agent 只经 pnpm 由 `provisionRemoteAgent` 安装；`ensureInstalled` 每次连接探测 `node_modules/@deepseek-ai/` 与 `package-lock.json` 这两个手装痕迹并告警点名主机。
+
+### 把 `lib: DOM` 开给 Node 工程
+
+`test/node/` 与 `test/client/` 是按世界切的类型工程。给 Node 那侧开 `lib: DOM` 能立刻让一个放错目录的文件变绿，同时把这唯一一道「host 代码里不许出现 `document`」的守卫关掉。
+
+**现在的规则**：目录就是归属——Node 工程报了一个 DOM 名字，说明文件放错了目录。`check-test-projects.mjs` 拒绝落在两个目录之外、以及不再命名它所读世界的工程。
+
+## 打包与发布
+
+### 装好的 tarball 必须活得比 checkout 久
+
+`dsh plugin add` 把它拿到的 spec 记进 profile 的 `package.json`，pnpm 在需要重新落盘这个包时会解析那条记录。一个指向 checkout 的路径恰好工作到 checkout 被删除为止，然后每一次重新取文件的安装都以 `ERR_PNPM_TARBALL_READ_LOCAL_TARBALL` 失败——用户看到的是**插件市场什么都装不上**，而原因是一个早就被删掉的目录。
+
+它特别难认，因为热的 pnpm store 不读 tarball 直接答「已经解开过」，于是 profile 继续工作，直到换 store、profile 被拷走或重置、或 store 被 prune。
+
+**现在的规则**：`scripts/dev/install-local.mjs` 把 tarball 暂存进 `$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz` 再装，`--repair` 清掉一条已经坏掉的记录。手改 `~/.dsh/profiles/<name>/package.json` 再 `pnpm install` 走不到 `reconcile` 那一趟，所以它不是替代做法。
+
+### `pnpm install --lockfile-only` 不重新解析
+
+它报 `Already up to date` 并把旧版本留在 lockfile 里，于是 `--frozen-lockfile` 对着一个陈旧的树通过。
+
+**现在的规则**：升基线时删掉 `pnpm-lock.yaml` 重新生成，然后确认新版本计数非零、旧版本为 `0`。`scripts/dev/pin-dsh-overrides.mjs` 只重写 `overrides` 且从已装树重建，所以移动基线时要就地改版本号，别靠跑它。
+
+### 三态查询：把「问不到」读成「没发布」
+
+`npm view` 对 `absent` 与 `unknown` 都非零退出。谁把 `catch` 一律读成「还没发布」，就会在一条晃了一下的网络上走上发布，而 npm 拒绝覆盖同名版本——报错出现在操作者已经做完那件危险事之后。`dist.tarball` 的查询犯过同一个错：一个连不上的 registry 被等满十分钟，最后被报成坏掉的发布。
+
+**现在的规则**：`scripts/lib/registry.mjs` 是这条判定的唯一一份，`release-preflight.mjs` 与 `publish-local.mjs` 都从它 import。`unknown` **立即中止**并原样打印 stderr，退出码 `UNVERIFIED_EXIT`（3）——与 1 分开，因为 1 意思是「重跑一次」，而 3 的意思是不许自动重跑。空 stderr 不算 absence：命令失败了却什么都没说，是「没问到」。
+
+### 放宽 peer 范围实测更糟
+
+把范围放宽到覆盖 `0.2.3-alpha.*` 实现过、测量过，结果让事情更糟：npm 把可选范围里的每条 DSH peer 解析成**最高**匹配，于是接受那些预发布会把 `dsh-api-terminal-controller@0.2.3-alpha.2` 拉进 `0.2.2-rc.5` 的安装里，一条本来装得干净的线开始装不上。它还同时需要 Cordis 与 schemastery 的 `-alpha` 版本——三个耦合的 peer 一起来。
+
+**现在的规则**：只在一线成为被测基线时才动这个范围，而且三个 peer 一起动；`peer-range.test.ts` 按已发布运行时逐个钉住每个求值器的判定。
+
+### 页面用行号指代码
+
+这条约束上线前实测过 `docs/internals/` 的 57 处引用：38 处已经不再指向旁边那个符号名，其中一处偏了 168 行、落在了一个 `}` 上。
+
+**现在的规则**：写符号名，不写行号，`check-docs-links.mjs` 从 `pretypecheck` 拒绝带数字的引用。`CHANGELOG.md` 豁免：历史条目描述的是那次发布时的树，改它的数字等于改历史。
+
+## 连接与安装
+
+### profile 锁没有上限
+
+`dsh plugin add` 会等 `<profile>/package.json.lock`，自己没有任何上限。于是上一次运行只要 pnpm 完了而进程没退出，之后每一次安装都会卡在「安装中」直到十分钟的 bootstrap 超时，而且一句话都不说。
+
+**现在的规则**：bootstrap 脚本先读那把锁，为活着的持有者等最多 60 s，然后以 `install/profile-locked`（`exit 29`）失败并点名那个 pid；pid 已经死掉的锁直接删掉。
+
+### 一次失败的 `cat` 不等于主机已死
+
+发现阶段失败时，注册表里可能已经存着端口和 token。把这个失败当成主机已经不可用，会让一台好的主机在一次瞬时 SSH 错误之后要求用户重装。
+
+**现在的规则**：`#resolveAgentEndpoint` 记一条 warn 并走缓存端口去连接；只有「重试还会得到同样结果」的安装失败才被记成永久失败（`PERMANENT_INSTALL_CODES`），之后每次连接都以原始原因快速失败。
+
+## 读取方向：远端事件到本地会话
+
+### 按位置重建序号映射
+
+有两个决策要那张「远端 seq → 本地节点」的表：一个 fork 边界，一个压缩检查点。一次重新挂载没有运行时，所以它过去按位置重建这张表——`local[i] ↔ remote[i]`，套在同一份快照上——而那只有在两份日志长度与顺序都相同时才对。它们从来不相等，而失败是静默的：替换删掉了错误的历史，或者 fork 落在一个无关事件上。两者都不报错，都只是「结果不对」。
+
+**现在的规则**：表随记录持久化（`mirror-windows.json` 边车），恢复时把每一对与**两份**日志核对——那个远端 seq 上的远端事件类型，以及它声称的本地 seq 上的本地事件类型——并缩到快照窗口仍能证明的部分。一处不匹配就丢弃整张表，因为一处错误意味着序列假设本身就错了。
+
+### 每次轮询都重建映射
+
+「既然每次轮询都拿到快照，那就每次重建」的失败点在**两次轮询之间**：一次 `/compact` 或一次 fork 可能落在两次快照之间，而那时重建出来的表只覆盖刚刚那份快照，证明不了那个区间——代价是一次丢失的压缩卡片或一次被拒的 fork。
+
+**现在的规则**：持久化的表覆盖「镜像真正见过的事件」，那比「最近一次快照」更接近这两类决策需要的范围；够不到的范围由既有的「打开会话再试一次」路径拒绝，绝不近似。
+
+### 共享形状不等于共享含义
+
+`runtime-context.ts` 用 `source.kind !== 'user'` 规则丢掉注入的上下文，而压缩检查点是一条 `source.kind === 'user'` 的 `user/message`，用的是**相同**的 `surfaceOp` 形状。那条规则抓错了对象，于是一次压缩之后压缩卡片消失。
+
+**现在的规则**：`isMirrorNoise` 对 `user/message` 先判是不是检查点、再判来源；某个具体检查点能不能**放置**由持有序号映射的地方回答（`unplaceableCheckpoint`）。
+
+### 冷会话可写不可跟随
+
+`/commands/execute` 与 `/sessions/:id/sandbox` 曾经拒绝冷会话，而它们的兄弟写会 resume。于是切换镜像会话的权限预设时两边都不生效：本地输入框已经把那一行提交了，远端从没跑过它——症状是「命令看起来执行了但没有效果」，而根源是两条本该一致的准入规则不一致。
+
+**现在的规则**：跟随需要内存里的日志（冷会话答 `session/not-live`），写入不需要，因为追加进会话的路由会先 resume。冷会话是远端重启之后的常态，所以每一条写路径都必须能到达它。
+
+### 续写请求被静默丢掉
+
+`sessionController.prompt` 把空的内容数组当成「继续当前轮次」，而门面曾经丢掉没有提示部件的消息。用户按下继续，输入框里什么都没发生，再点一次，还是什么都没发生。
+
+**现在的规则**：转发 `continuation: true`；宿主机在没有东西可续时答 `session/agent-busy`，拒绝旅行到通知表面，因为一次无法发生的重试必须说出原因。
+
+### 子会话曾在本地创建
+
+一次 2026-12 的审计由一个真实缺陷驱动：一个交接出来的子会话在本地创建、继承了空锚点、死在 `workingDirectory.set` 里。整张分类表漏掉它的原因是：那张表只覆盖**命名空间**，而门面 Agent 活在本进程里，任何接受 `Agent` 或 `Session` 并往里写东西的服务都能被**进程内**调用，根本不经过 Gateway。
+
+**现在的规则**：`subagents.start` 转发到拥有父会话的主机，注册表只保留一个句柄（`result` 观察、`dispose` 关闭）；`HOST_REMOTE_NAMESPACES` 由 `scope.context === 'agent'` 导出，名字出现却没有策略时测试失败。
+
+## 写入方向
+
+### 被替换的方法不能 `bind`
+
+Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.extend({ invocation })`），所以安装时 `controller.updateQueue.bind(controller)` 冻结下来的委托会丢掉那次调用的 invocation。
+
+在 `terminal-controller.ts` 里同一个坑让原装的 `attach` 对每个会话都抛错——`Terminal attachment requires a Remote invocation`——而它是一个「受影响的会话全都不能用」级别的故障，却只在你已经写了一条自认为无害的 `.bind()` 之后才会出现。
+
+**现在的规则**：调用时 `Reflect.apply(original, this, …)`，或用 `delegate(this, …)` 转发 Gateway 给的 receiver。两处代码都写着这条注释，`remote-terminal-controller.test.ts` 对着 Host 自己的 Remote 面核对方法清单。
+
+### 冲刷不能在入队时抓「下一条」
+
+在入队那一刻抓住「下一条待发消息」是显而易见的优化，而它会静默丢弃轮次运行期间到达的一次编辑、一次删除、或一次改 steer：用户改过的对象已经不是冲刷将要发送的那个对象了。
+
+**现在的规则**：冲刷在轮次结束的瞬间重读 `inbox.nextTurn[0]`；队列本身从会话的 `inbox` 投影折出，从不来自本进程持有的数组，所以改动必须落在**这个**收件箱里。
+
+### 附件准入发生在 resume 之前
+
+本地附件在用户选中那一刻就上传到本机的 `fileUploads`，提示引用的是那张收据——而收据过不了隧道。转发字节的那条路曾经先解析 Agent 再上传，于是在一个冷会话上 `ctx.agents.get()` 答 `undefined`，整条提示以 `session/not-live` 被拒绝；文本提示不受影响，因为它们在注入前不需要 Agent，于是「文字能过、文件不能过」读起来像一个附件 bug，实际是解析顺序。
+
+**现在的规则**：准入走 `fileUploads.uploadStream`，它接一个会话 id 并自己解析 Agent，未命中时经控制器注册的解析器 resume。同一个坑的另一个入口是「先解析 Agent 再上传」的实现——修法在**调用方**，因为只有调用方知道这个会话即将被 resume。
+
+### 客户端补丁掩盖服务层缺陷
+
+原装 `selectModel` 拿本机的注册表校验选择、然后写本机的默认模型。客户端的目录合并只在模型选择器这一处掩盖了后果，所以任何非选择器调用者都会把选择写进本地副本——而一个只修在选择器里的补丁对它们全部失效。
+
+**现在的规则**：镜像会话把选择发往 `POST /sessions/:id/model`，重放的 `model/selection` 更新这边；`checkPatchContract(controller, ['selectModel'])` 在方法缺失时整组不安装并记 warn，免得一个静默失效的替换让 bug 原样回来。
+
+### 旧 agent 回退到原装本地实现
+
+早期草稿在远端 agent 太旧时回退到原装本地实现。那是这套分类存在要消除的分歧：一个本地目标横幅与一份自信的空名册，恰恰是用户会据以行动的两个错误答案。
+
+**现在的规则**：旧 agent 与断连宿主机以同样的方式失败——写操作说它哪儿也没发生（`mirror/unsupported` 带「重装 agent」键），读操作报告失败而不是答一个空列表。
+
+## 结构与度量：`mirror/service.ts`
+
+### 七次「按名字拆分」
+
+`service.ts` 被按名字拆开过七次（`inbox`、`refusals`、`queue`、几个 Agent 门面），文件从 7430 行降到 6720 行，同期新增的功能（fork、问题可见性、附件、轮询退避）又把它推回 7071 行。于是流传过一个说法叫「拆了没用」——**那句话是错的**，「用文件行数衡量拆分」才是错的。
+
+真正的教训是：那些拆分动的是**方法的名字**，没动方法**够得着什么状态**。把一段代码搬到另一个文件，它仍然要 `#ctx`、`#hosts`、`#state` 才能工作，于是要么把三个依赖一路透传（等于没拆），要么回调 `service`（等于没动）。
+
+**现在的规则**：判断一次拆分是否值得，看**搬走的东西有没有自己的状态机和测试**——`approval-bridge.ts`、`question-bridge.ts`、`attribution.ts` 都能独立读懂、独立测试，那七次里成功的就是它们。
+
+### 耦合计数连续两次偏小
+
+2026-12 之前那四个数字由一个有缺陷的解析器产出，三个缺陷都让数字**偏小**：getter 与 setter 同名被合并成一个（`#sessionRows` 等三对各丢了一半字段）、单行成员（`get #x(): T { return this.#y }`）的结束位置扫不到、getter 的属性读取（`this.#sessionRows`，无括号）完全不算调用。而「没有 problem」永远被偏小满足，所以一路绿灯。
+
+修这三个缺陷时又引入了第四个：给单行成员加的花括号计数**从声明行开始数**，而多行签名里的参数类型含有花括号（`request: { atSeq?: number }`），于是 `forwardFork` 被量成 3 行（真实 78 行）、`#promoteNativeDraft` 2 行（真实 75）、`startBlankSession` 3 行（真实 27）。截断的成员不上报任何字段和调用，所以它上面的每个持有者计数都偏低——**`#hosts`/`#runtimes` 一度被「修正」成 32/26，那是第二次偏小，而不是修正**。
+
+同期还有一条方法论上的代价：有人拿 32/26 去论证「四个假 async 里有三个其实是真的」——结论恰好对，但依据是错的。
+
+**现在的规则**：正文从参数列表的 `)` 闭合处开始，`#hosts`/`#runtimes` 回到 34/27，也就是修复前的原始读数。改四个上界之前先读 `check-mirror-coupling.mjs` 里 `DIRECT_HOLDERS`、`ACCESSOR_MEMBERS`、`danglingCitations` 三处注释。
+
+### 行数类预算已经拆除
+
+曾经有三个预算（文件行数、单方法代码行、单方法字段可达）服务于「让文件变小」。这个目标不成立，而它产生过实际伤害：为了压行数删过两次注释，也让「抽一个具名步骤」和「保持方法不动」在成本上互相打架。
+
+**现在的规则**：只量不安判，数字照常打印给下一个决定做什么的人看。四个枢纽是固定的上界，下降时必须在 diff 里说明删掉了什么，上升就是红。
+
+### 风险与块的大小无关
+
+把四个具名步骤（`#settleColdRemote`、`#forwardWithSelectionFallback`、`#enterAgentScope`、`#mirrorSubagentDag`）搬出来时，被测试覆盖得最厚的那个（`#mirrorSubagentDag`，撤掉会让 48 个用例变红）最好搬；完全没有覆盖的那个（`#settleColdRemote`，整段删掉 2016 个测试全绿）反过来花的时间最久。原以为风险与「块的大小」相关，实际相关的是「有没有网」。
+
+**现在的规则**：动一个方法之前先问「撤掉它有没有用例会红」，而不是先看它多长。
+
+### 文件里没有任何分节标记
+
+这个类一度有 213 个成员、7300 余行，而分节标记是 **0 个**——模块注释列了一份「按文件顺序覆盖什么」的清单，文件里却没有任何东西与之对应，读者只能靠翻。
+
+**现在的规则**：七段横幅标出这个类，模块注释不再重复那份清单而是指向横幅，两者因此不会漂移。
+
+## 被否掉的替代方案
+
+这些不是待办，是想过、量过、决定不做的。写在这里是因为它们迟早会被重新发现。
+
+### 把远端 `/api` 整体代理过来
+
+让浏览器直接对着远端 URL 跑，看起来最省事。它被否掉的原因不在协议，在**身份**：DSH 的会话装配器、工具卡片、队列、审批桥都以本地 `Agent` 实例为键，远端会话在本地进程里根本没有这样的实例，于是所有「这个会话是什么状态」的问题都会得到一个本地答案，而那个答案是编的。现在的投影方案见 [architecture.md](../internals/architecture.md#6-三条贯穿全局的取舍)。
+
+### 浏览器侧再拦一层文件代理
+
+一个看似合理的读法会得出「还要在浏览器里代理一次」的结论，于是多装一个多余的代理。它看不到 Gateway 的解析，只能增加第二个**错的**拦截点：转发线上 JSON 会把 base64 **字符串**交给 `readBytes` 的调用方，而契约承诺的是 `Uint8Array`。Host 侧一层就够，理由在 [files-and-terminals.md](../internals/files-and-terminals.md#2-原生文件面板为什么一层拦截就够)。
+
+### 构建期 fork 客户端产物
+
+早先的一个设计在构建期 fork 客户端产物并禁用终端那一行，代价是一次加载失败就让 Host 完全没有终端服务。现在那一行只是被打补丁，从不被替换或禁用。
+
+### 改写转写 DOM
+
+把纯文本里没有 scheme 的地址变成可点链接，要改写转写 DOM。方案被否掉了：拦截器只读 `a[href]`，转写里的纯文本点不动，这是一条写进 [port-forwarding.md](../internals/port-forwarding.md#5-值得知道的边界) 的边界。
+
+### 在浏览器里「替换」sidebar-browser
+
+`sidebarRightTabs.register` 是一个每种类型一个槽的注册表，body 按定义自己的 id 派发，所以「替换」浏览器意味着把它的整个 UI 在构建期 fork 一遍重写。这条路由本仓库为终端试过、后来又删掉了，没有任何收益。端口转发才是绕开它的那个办法（[port-forwarding.md](../internals/port-forwarding.md)）。
+
+### 请求侧也生成字段表
+
+响应侧的守卫由 `schema-fields.ts` 的字段表生成，因为那边没有类型连接（守卫的返回值是一个布尔 `value is X`）。请求侧不这么做：`as*` 解析器的返回类型**就是** protocol 里的 interface，往接口加一个必填字段，解析器立刻编译不过。同一个问题在请求侧已被类型系统兜住，再加一层表只会多一处要同步的地方。
+
+## 明知的未做项
+
+这一节原本在 [architecture.md](../internals/architecture.md) 的 §4.1。它是「评估过、决定不做」的记录，与上面那些被否掉的方案同类，所以并到这里。**「没做」和「做不动」是两件事**，而两者在代码里长得一样——区分它们靠的是当时量过的数字，数字不写下来就会丢。
+
+| 未做项 | 实测规模 | 为什么不做 |
+|---|---|---|
+| `mirror/service.ts` 的读者/写入者端口化 | `service.ts` 与 `{agents, client-claim, attribution}` 之间还留着一圈 **type-only** 环 | 拆它需要给这个类一个结构化端口，那是对公开面的改动，而不只是搬类型。类的剩余边是 `agents.ts` 为构造参数引用它——那是真依赖，不是错放的声明 |
+| 三份 `agentFor` 复制（`remote/fs.ts`、`remote/files.ts`、`remote/working-directory.ts`） | 三处各一份同名 helper | 它们已经都走 `outdatedAgent` 报同一种拒绝，差异只在参数；合并需要先决定这三条路由该不该共用一个能力检查，那是行为问题不是整洁问题 |
+| `remote-agent/service.ts` 的单类拆分 | 该文件仍是一个大类 + HTTP 层 | HTTP 侧已经改成 `Record<kind, …>` + `satisfies`（53 个 kind 全量回归），剩下的类是状态机本身，与 `mirror/service.ts` 同性质——按 [architecture.md](../internals/architecture.md#73-这个文件值得哪种改动) 的标准，它没有可搬的独立状态 |
+| `workspace-add.ts` 的手写 DOM → React | **1195 行 / 55 处手写 DOM 调用**，且 **17 个用例断言的是 DOM 结构** | 这是一个独立项目，不是待办。改成 React 会换掉那 17 个用例，做之前要先回答「值不值得」，而不是顺手排进某个批次 |
+| `attachment.read` 的流式化 | 已有 **32 MiB 上限**止血 | 上限让最坏情况有界；流式化是一次协议改动，收益在极端场景 |
+
+相关页：[dead-code.md](dead-code.md)（看起来没人引用却必须留下的符号）、[testing.md](testing.md)（每一层验证怎么跑）、[development.md](development.md)（构建、打包与文档门禁）。

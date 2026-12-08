@@ -476,6 +476,9 @@ look.
 - [Acceptance runs](docs/contributing/acceptance.md) — certifying a real host before a run, and why an
   environment failure must not be reported as a product failure
 - [Adapting to a new DSH release](docs/contributing/adapting-to-dsh-releases.md)
+- [Pitfalls and historical decisions](docs/contributing/pitfalls.md) — the bugs that were fixed, the numbers that
+  were measured and overturned, the alternatives that were rejected, and what is knowingly not built. Read it
+  before changing a mechanism: the thing you are about to try may already have been tried
 - [Dead-looking code that must stay](docs/contributing/dead-code.md) — the things that look like dead code but must
   not be deleted, and the check that still covers each one
 - [Design records](docs/design/remote-catalog-bridge.md) — **`docs/design/`**, the two pages kept

@@ -290,6 +290,9 @@ The documents an agent reaches for while working in this repository:
 - `docs/contributing/development.md` — workspace layout, build scripts, the documentation gate, and the Windows
   package-manager shims this repository has to work around.
 - `docs/contributing/adapting-to-dsh-releases.md` — moving to a new DSH release.
+- `docs/contributing/pitfalls.md` — the fixed bugs, the measured-and-overturned conclusions, the rejected
+  alternatives, and the knowingly-not-built list. Read it before changing a mechanism: the internals pages
+  describe only the current implementation, so "we already tried that" lives here.
 - `docs/design/` — two Chinese design records kept because nothing else records their reasoning (the
   command/catalog bridge and `@` file references). Read them for *why*.
 

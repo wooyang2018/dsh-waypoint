@@ -102,7 +102,7 @@ zh: '其会话将显示在“未分组”下。'
 | `0.2.3-alpha.1`、`0.2.3-alpha.2` | ✅ | ❌ |
 | `0.3.0-rc.1`、`0.3.0` | ❌ | ❌ |
 
-把范围放宽到覆盖 `0.2.3-alpha.*` 实现过、测量过，而且让事情更糟：npm 把可选范围里的每条 DSH peer 解析成**最高**匹配，于是接受那些预发布会把 `dsh-api-terminal-controller@0.2.3-alpha.2` 拉进 `0.2.2-rc.5` 的安装里，一条本来装得干净的线开始装不上。它还同时需要 Cordis `~4.2.0-alpha.1` 与 schemastery `~3.20.0-alpha.1`——三个耦合的 peer 一起来。
+范围放宽到覆盖 `0.2.3-alpha.*` 会让事情更糟：npm 把可选范围里的每条 DSH peer 解析成**最高**匹配，于是接受那些预发布会把 `dsh-api-terminal-controller@0.2.3-alpha.2` 拉进 `0.2.2-rc.5` 的安装里，一条本来装得干净的线开始装不上。它还同时需要 Cordis `~4.2.0-alpha.1` 与 schemastery `~3.20.0-alpha.1`——三个耦合的 peer 一起来。
 
 这个窄口径的代价是诚实的：一个 `0.2.3-alpha.*` 用户没法 `npm install` 本插件，尽管 DSH 自己的门会接受它。DSH 用 pnpm 装插件（`execa(command ?? 'pnpm')`），pnpm 对 peer 冲突只警告，所以真实安装路径不受影响。只在这一线成为被测基线时才动这个范围，而且三个 peer 一起动；`packages/local-plugin/test/node/peer-range.test.ts` 按已发布运行时逐个钉住每个求值器的判定。
 

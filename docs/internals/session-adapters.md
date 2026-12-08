@@ -45,7 +45,7 @@
 ### 两条被测试钉住的性质
 
 - **拒绝是一个具名错误。** 每一次拒绝都是一个 `LocalError`，码为 `mirror/unsupported`、`retryable: false`、并带自己那个来自 `messages.ts` 的 `ui` 键，所以文案点名了操作、也说清了该去哪里做。用户无法据此行动的拒绝，并不比它替换掉的那次静默写入更好。DSH 的 gateway 只把一个错误的 `message` 带过 Remote 边界，所以今天可见的拒绝文字就是那条 message；`ui` 键是客户端格式化器用来本地化的东西。
-- **旧 agent 与断连宿主机以同样的方式失败。** 两者都意味着远端状态无法到达，所以两者都**拒绝**：写操作说它哪儿也没发生（`mirror/unsupported` 带既有的"重装 agent"键），读操作报告失败而不是答一个空列表。早期草稿让旧 agent 回退到原装本地实现，而那正是这套分类存在要消除的分歧——一个本地目标横幅与一份自信的空名册，恰恰是用户会据以行动的两个错误答案。
+- **旧 agent 与断连宿主机以同样的方式失败。** 两者都意味着远端状态无法到达，所以两者都**拒绝**：写操作说它哪儿也没发生（`mirror/unsupported` 带既有的"重装 agent"键），读操作报告失败而不是答一个空列表。回退到原装本地实现正是这套分类要消除的分歧——一个本地目标横幅与一份自信的空名册，恰恰是用户会据以行动的两个错误答案。
 
 ### 运行时的两行告警
 
@@ -126,9 +126,9 @@ kind 层要求 kind 序列完全相同，所以图片仍不能认领文件；而
 
 因此 `#promptContent` 从本地存储把字节读回来，作为 `file` 部件内联发出；远端 agent 把它们收进**它自己**的存储、在提示进入它的 Agent 之前铸一张自己的收据（`RemoteAgentService.promptSession`）。
 
-那次准入发生在 `sessionController.prompt` **之前**，而后者才是 resume 一个还没人打开的会话的那一步。所以在准入时刻，一个冷会话没有活的 Agent，而读 `ctx.agents.get()`——一次同步表查找——答回 `undefined`。agent 于是把整条提示以 `session/not-live` 拒绝，尽管下一步马上就要唤醒它。文本提示不受影响，因为它们在那同一步之前不需要 Agent，于是"文字能过、文件不能过"读起来像一个附件 bug，而它其实是一个解析顺序的问题。准入现在走 `fileUploads.uploadStream`，它接一个会话 id 并自己解析 Agent，未命中时经控制器注册的解析器 resume。一条路径同时服务冷会话与热会话。
+那次准入发生在 `sessionController.prompt` **之前**，而后者才是 resume 一个还没人打开的会话的那一步。所以在准入时刻，一个冷会话没有活的 Agent，而读 `ctx.agents.get()`——一次同步表查找——会答回 `undefined`，于是整条提示以 `session/not-live` 被拒绝，尽管下一步马上就要唤醒它。文本提示不受影响，因为它们在那同一步之前不需要 Agent，所以故障表现为"文字能过、文件不能过"。准入现在走 `fileUploads.uploadStream`，它接一个会话 id 并自己解析 Agent，未命中时经控制器注册的解析器 resume。一条路径同时服务冷会话与热会话。
 
-同一个坑在另一处还有一个入口：把附件上传交给一个先解析 Agent 再上传的实现，会让冷会话上的第一次提示永远失败。修法在**调用方**而不是被调方，因为只有调用方知道"这个会话即将被 resume"。
+同一个顺序约束对任何附件入口都成立：把附件上传交给一个先解析 Agent 再上传的实现，会让冷会话上的第一次提示永远失败。修法在**调用方**而不是被调方，因为只有调用方知道"这个会话即将被 resume"（[pitfalls.md](../contributing/pitfalls.md#附件准入发生在-resume-之前)）。
 
 两个边界随之而来。没有 `session.file-attachment` 的 agent 在发出任何东西之前就被拒绝——较旧的 agent 会丢掉那个部件，而本地对话已经显示消息被接受了。而提示体上限是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，`packages/protocol/src/files.ts`），所以应用 base64 之后，一个内联文件最多接近 9 MiB（`MAX_FORWARDED_FILE_BYTES`，`packages/local-plugin/src/limits.ts`，取 12 MiB 的四分之三）；插件自己检查这件事，所以失败点名的是那个文件，不是线上尺寸。
 
@@ -371,11 +371,11 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 这张表分类的是 **Remote 命名空间**：一个镜像会话经 Host 的 Typert Gateway 能到达什么。那不是一个镜像触碰的全部表面。门面 Agent 活在**这个**进程里，所以任何接受 `Agent` 或 `Session` 并往里写东西的服务都能被**进程内**调用，根本不经过 Gateway——而一张线上名字的表既不能路由那些调用、也不能证明它们被路由了。
 
-一次 2026-12 的审计（由 `subagents.startActivation` 那个缺陷驱动：一个交接出来的子会话在本地创建、继承了空锚点、死在 `workingDirectory.set` 里）找出了下面六个表面。前四个由 `packages/local-plugin/src/remote/namespaces.ts` 里的适配器与镜像关闭；后两个是被记录下来的决定。
+一次 2026-12 的审计（由 `subagents.startActivation` 那个缺陷驱动，见 [pitfalls.md](../contributing/pitfalls.md#子会话曾在本地创建)）找出了下面六个表面。前四个由 `packages/local-plugin/src/remote/namespaces.ts` 里的适配器与镜像关闭；后两个是被记录下来的决定。
 
-### 缺口一：生成续写现在能到达宿主机
+### 缺口一：生成续写能到达宿主机
 
-`sessionController.prompt` 把空的内容数组当成"继续当前轮次"（`dsh-api-session-controller/src/commands.ts`），而镜像门面过去会丢掉没有提示部件的消息。现在它转发 `continuation: true`（`#sendContinuation`，`packages/local-plugin/src/mirror/service.ts`），而宿主机在没有东西可续时答 `session/agent-busy`——这次拒绝旅行到通知表面，因为一次无法发生的重试必须说出原因。静默丢掉一条续写请求的代价是：输入框里什么都没发生，用户再点一次，还是什么都没发生。
+`sessionController.prompt` 把空的内容数组当成"继续当前轮次"（`dsh-api-session-controller/src/commands.ts`）。门面必须转发 `continuation: true`（`#sendContinuation`，`packages/local-plugin/src/mirror/service.ts`）：宿主机在没有东西可续时答 `session/agent-busy`，这次拒绝旅行到通知表面，因为一次无法发生的重试必须说出原因。丢掉一条续写请求的代价是输入框里什么都没发生，而用户只会再点一次。
 
 ### 缺口二：`sessionTitle` 不再为镜像会话写入
 

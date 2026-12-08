@@ -79,7 +79,7 @@
 
 两条都长得像"优化"，但都会静默吞掉用户的操作。
 
-**第一条：被替换的方法必须以未绑定形式捕获。** Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.extend({ invocation })`），因此在安装时 `controller.updateQueue.bind(controller)` 冻结下来的委托会丢掉那次调用的 invocation。正确写法是调用时 `Reflect.apply(originalUpdateQueue, this, [request])`，实现在 `packages/local-plugin/src/remote/session-queue.ts` 附近。`packages/local-plugin/src/remote/terminal-controller.ts` 记录过同一个坑——在那边它让原装的 `attach` 对每个会话都抛错，而那是一个"受影响的会话全都不能用"级别的故障，却只在你已经写了一条自认为无害的 `.bind()` 之后才会出现。
+**第一条：被替换的方法必须以未绑定形式捕获。** Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.extend({ invocation })`），因此在安装时 `controller.updateQueue.bind(controller)` 冻结下来的委托会丢掉那次调用的 invocation。正确写法是调用时 `Reflect.apply(originalUpdateQueue, this, [request])`，实现在 `packages/local-plugin/src/remote/session-queue.ts` 附近。`packages/local-plugin/src/remote/terminal-controller.ts` 用的是同一套写法，那边它守的是原装 `attach` 对每个会话都能拿到本次调用的 uplink。
 
 **第二条：`turn/end` 的冲刷必须重读收件箱。** 在入队那一刻抓住"下一条待发消息"是显而易见的优化，而它会静默丢弃轮次运行期间到达的一次编辑、一次删除、或一次改 steer：用户改过的对象已经不是冲刷将要发送的那个对象了。冲刷在轮次结束的瞬间读 `inbox.nextTurn[0]`——这也正是为什么改动必须落在**这个**收件箱里，而不是落进原装方法会解析到的某个队列。两条陷阱合起来说明同一件事：**这个队列的所有权在本插件，而它的可见性是 UI 的**，中间那层(每次调用的 Gateway 视图、轮次结束的重读)必须被显式尊重。
 

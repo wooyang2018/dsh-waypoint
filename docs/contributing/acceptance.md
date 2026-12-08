@@ -263,7 +263,7 @@ node scripts/acceptance/suite.mjs --target <host> --only env-certify,session-laz
 node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out test-results/suite
 ```
 
-**手工跑十六个场景**是这个套件当初被造出来的方式，也是它现在的形态所不合适的形状：一个被问「这个构建可不可接受？」的 agent，需要的是一条命令、一个退出码、一张表。十六是磁盘上的场景数（`ls scripts/acceptance/scenarios/*.json | wc -l`），`scenarios.lock.json` 也锁十六项——加了场景却只改一处，`scenarios.test.mjs` 或那张表会当场不一致。
+**手工跑十六个场景**是这个套件不再采用的形状：一个被问「这个构建可不可接受？」的 agent，需要的是一条命令、一个退出码、一张表。十六是磁盘上的场景数（`ls scripts/acceptance/scenarios/*.json | wc -l`），`scenarios.lock.json` 也锁十六项——加了场景却只改一处，`scenarios.test.mjs` 或那张表会当场不一致。
 
 每个场景仍然跑在**自己的进程、自己的一次性 host home** 里，所以没有场景能依赖另一个的顺序——那正是一个套件开始因为错误的原因通过的方式。套件把 `suite.json` 写在逐场景产物旁并打印一张矩阵；它的退出码是其中最差的判定（`fail` > `environment-invalid` > `inconclusive` > `pass`）。`awaiting-judgement`（4）被折进 3：矩阵已经写明哪些行是开着的，所以套件进程永远不返回 4。一个每一行都是 `skipped` 的套件——整个列表被排除，或不允许花任何一次模型调用——同样返回 3：什么都没被认证，就没有判定可以报成通过。
 
@@ -325,7 +325,7 @@ node scripts/acceptance/desktop-check.mjs --verify --target <alias> \
 | `cold-command.e2e.ts` | 一个写操作到达「agent 被重启卸载」的会话：在一个真正冷的会话上 `POST /commands/execute` 与 `POST /sessions/:id/sandbox` |
 | `local-terminal-invocation.e2e.mjs` | 本地会话拿到的那个终端，也就是镜像从不碰的那条分支 |
 
-`session-routing` 与 `compaction-card` 曾经也在这张表里，但两者都不需要主机：fixture 已经回答了每一次远端调用。它们现在住在 `test/node/`，由 `pnpm test` 在三个 CI job 里跑。这个目录只留给**真的**需要一台机器的东西——`pnpm test` 的 glob 不匹配 `*.e2e.ts`，所以留在这里就是永不在 CI 里跑。
+`session-routing` 与 `compaction-card` 不在这一层，因为两者都不需要主机：fixture 已经回答了每一次远端调用。它们住在 `test/node/`，由 `pnpm test` 在三个 CI job 里跑。这个目录只留给**真的**需要一台机器的东西——`pnpm test` 的 glob 不匹配 `*.e2e.ts`，所以留在这里就是永不在 CI 里跑。
 
 `testing.md` 里的第 5 层就是上表第一行，其余几层（`loopback-url`、`link-forwarding`、`forward-args`、`forward-transport`）留在那里，因为它们是单元层的检查。
 

@@ -6,7 +6,7 @@
 
 `@deepseek-ai/dsh-client-ui-sidebar-browser` 是右栏的 `browser` 页签类型。它的 **Host 半边是空的**（那个包里的 `apply` 什么都不做），清单里声明 `dsh.client.platform: "web"`。客户端半边从 `globalThis.dshDesktop?.browser` 挑一个载体：Web 用 `createIframePage` → `IframeImpl` + `IframePresentation`（DSH 文档里的一个 `<iframe src>`），Desktop 用 `createElectronPage` → `ElectronWebViewImpl`（主进程租约下的原生 `<webview>`）。两者都在**客户端**用 `element.src` / `element.loadURL(url)` 导航。
 
-这一点要紧，因为文件与终端那两个缝（[files-and-terminals.md](files-and-terminals.md)）在这里不可用。它们是靠替换一个**Host 服务**工作的——Host 和客户端都通过 Gateway 到达那个服务（`installRemoteWorkspaceFiles` 遮蔽 `workspaceFiles`；`installRemoteTerminalController` 遮蔽 `terminalController`）。浏览器没有这样的服务：一个页面的字节是通过 HTTP 从它 URL 指的地方来的，而那个 URL 由画这个框的机器解析。没有东西可以遮蔽；`sidebarRightTabs.register` 是一个每种类型一个槽的注册表，body 按定义自己的 id 派发，所以「替换」浏览器意味着把它的整个 UI 在构建期 fork 一遍重写——这条路由本仓库为终端试过、后来又删掉了，没有任何收益。
+这一点要紧，因为文件与终端那两个缝（[files-and-terminals.md](files-and-terminals.md)）在这里不可用。它们是靠替换一个**Host 服务**工作的——Host 和客户端都通过 Gateway 到达那个服务（`installRemoteWorkspaceFiles` 遮蔽 `workspaceFiles`；`installRemoteTerminalController` 遮蔽 `terminalController`）。浏览器没有这样的服务：一个页面的字节是通过 HTTP 从它 URL 指的地方来的，而那个 URL 由画这个框的机器解析。没有东西可以遮蔽；`sidebarRightTabs.register` 是一个每种类型一个槽的注册表，body 按定义自己的 id 派发，所以「替换」浏览器意味着把它的整个 UI 在构建期 fork 一遍重写——这条路由本仓库为终端试过、后来又删掉了，没有任何收益（[pitfalls.md](../contributing/pitfalls.md#在浏览器里替换sidebar-browser)）。
 
 所以远端 dev server 失败的理由比「渲染器是本地的」更简单：敲进那个浏览器的 `http://localhost:5173`，在**用户**的机器上解析。修法与 **Open remote Web UI**（打开远端 Web UI）这个动作已经用的是同一个——把远端 loopback 端口发布到本地 loopback 上，让没改过的浏览器去加载它。变的是谁来要：不是设置页的一张卡片，而是转写里对那个地址的一次点击。
 

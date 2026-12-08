@@ -297,6 +297,7 @@ pnpm verify
 - [测试](docs/contributing/testing.md)——从隔离沙箱到真实主机运行的每一层验证
 - [验收运行](docs/contributing/acceptance.md)——运行前如何认证真实主机，以及为什么环境故障不能报成产品故障
 - [适配新的 DSH 版本](docs/contributing/adapting-to-dsh-releases.md)
+- [踩坑记录与历史决策](docs/contributing/pitfalls.md)——已经修掉的坑、量过又推翻的结论、被否掉的替代方案，以及明知的未做项；动某处机制之前先查一眼
 - [看似死代码但不能删](docs/contributing/dead-code.md)——看起来是死代码却不能删的条目，以及仍覆盖每一条的检查
 - [设计记录](docs/design/remote-catalog-bridge.md)——**`docs/design/`** 只保留两篇「别处没有记录其取舍」的设计文档：[镜像会话的远端命令与技能目录](docs/design/remote-catalog-bridge.md)与 [`@` 文件引用](docs/design/remote-file-references.md)
 - [发版](RELEASING.md)

@@ -159,7 +159,7 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 
 「这个版本发了吗」有三个答案，不是两个：`published`、`absent`，以及 `unknown`——**没能问成**。`npm view` 对后两种都非零退出：`E404` 是版本真的不存在，而拒掉的代理、过期的 token、`EAI_AGAIN`、超时同样非零。谁把 `catch` 一律读成「没发布」，就会在一条晃了一下的网络上走上发布，而 npm 拒绝覆盖同名版本——报错出现在操作者已经做完那件危险事之后。空 stderr 不算 absence：命令失败了却什么都没说，是「没问到」，不是「没有」。
 
-所以 `scripts/lib/registry.mjs` 是这条判定的唯一一份，`release-preflight.mjs` 与 `publish-local.mjs` 都从它 import，两者不会对同一次失败给出不同读法。`publish-local.mjs` 消费三态：`published` 跳过（幂等重跑）、`absent` 继续发布、`unknown` **立即中止**并原样打印 stderr，退出码是 `UNVERIFIED_EXIT`（3）——与 1 分开，因为 1 意思是「重跑一次」，而这个意思是不许自动重跑。`dist.tarball` 的查询同理：那里过去把「问不到」当成「还没传播」，于是一个连不上的 registry 被等满十分钟，最后被报成坏掉的发布。
+所以 `scripts/lib/registry.mjs` 是这条判定的唯一一份，`release-preflight.mjs` 与 `publish-local.mjs` 都从它 import，两者不会对同一次失败给出不同读法。`publish-local.mjs` 消费三态：`published` 跳过（幂等重跑）、`absent` 继续发布、`unknown` **立即中止**并原样打印 stderr，退出码是 `UNVERIFIED_EXIT`（3）——与 1 分开，因为 1 意思是「重跑一次」，而这个意思是不许自动重跑。`dist.tarball` 的查询同理：问不到就是问不到，等它自行传播只会把一个连不上的 registry 报成坏掉的发布（[pitfalls.md](pitfalls.md#三态查询把问不到读成没发布)）。
 
 ## 文档门禁
 
@@ -177,7 +177,7 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
    `:123`                                             ← 同上，它指回上一个文件
    ```
 
-   理由是它会漂：页面写下的数字没人校验，一次重构就把代码挪走而数字留下。这条约束上线前实测过 `docs/internals/` 的 57 处引用，38 处已经不再指向旁边那个符号名，其中一处偏了 168 行、落在了一个 `}` 上。符号名才是重构后仍然成立的东西，所以**写名字，别写数字**。`CHANGELOG.md` 豁免：历史条目描述的是那次发布时的树，改它的数字等于改历史。
+   理由是它会漂：页面写下的数字没人校验，一次重构就把代码挪走而数字留下。这条约束上线前实测过 `docs/internals/` 的 57 处引用，38 处已经不再指向旁边那个符号名（[pitfalls.md](pitfalls.md#页面用行号指代码)）。符号名才是重构后仍然成立的东西，所以**写名字，别写数字**。`CHANGELOG.md` 豁免：历史条目描述的是那次发布时的树，改它的数字等于改历史。
 
 扫描范围是 `ROOT_DOCUMENTS` 里的根文件（两个 README、`AGENTS.md`、`CONTRIBUTING.md`、`SECURITY.md`、`RELEASING.md`、`THIRD_PARTY_NOTICES.md`、`CHANGELOG.md`）、`docs/` 与 `.github/` 的全部 markdown，加上每个包的 `README.md`。围栏代码块里的内容是示例，不算引用——而围栏是被替换成空格而不是删掉的，所以报出来的行号就是文件里的真实行号。
 
@@ -218,7 +218,7 @@ rm -f pnpm-lock.yaml
 
 ### 装好的 tarball 必须活得比 checkout 久
 
-`dsh plugin add` 把它拿到的 spec 记进 profile 的 `package.json` 与 `pnpm-lock.yaml`，而 pnpm 在需要重新落盘这个包时会解析那条记录——包括插件市场发起的安装。所以一个 checkout 内的路径，恰好工作到 checkout 被删除为止。下一次开发打包自己就够了：`release-plugin.mjs` 会删掉刚写的那个旁边的旧 `-dev-` tarball，而一个已装好的 profile 正指着那个。
+`dsh plugin add` 把它拿到的 spec 记进 profile 的 `package.json` 与 `pnpm-lock.yaml`，而 pnpm 在需要重新落盘这个包时会解析那条记录——包括插件市场发起的安装。所以一个 checkout 内的路径，恰好工作到 checkout 被删除为止。下一次开发打包自己就够了：`release-plugin.mjs` 会删掉刚写的那个旁边的旧 `-dev-` tarball，而一个已装好的 profile 正指着那个。这条约束为什么必须存在、以及它失效时的完整症状，见 [pitfalls.md](pitfalls.md#装好的-tarball-必须活得比-checkout-久)。
 
 让它特别难认的是它不立刻失败。热的 pnpm store 不读 tarball 直接答「已经解开过」，于是 profile 继续工作——已经加载的插件也继续工作。第一次必须重新取文件的安装——换 store、profile 被拷到别的机器或重置、store 被 prune——才失败：
 

@@ -76,7 +76,7 @@ node scripts/test/test-sandbox.mjs
 
 `local-plugin` 是**按世界切分**的：某个 `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外；一个测试文件都没有；某个工程的 `include` 不再命名它读的那个世界。最后一种是**两边都绿、无人检查**的那种失败模式。runner 的 glob 是 `test/**/*.test.ts`，与门禁同形。
 
-其余三个库包（`protocol`、`remote-agent`、`installer`）是**单 `test/` 目录**的形状：它们各须有一个 `tsconfig.test.json`，其 program 覆盖该目录下每一个 `*.test.ts`，且该工程必须真的被包自己的 `typecheck` 脚本执行——一个没人跑过的工程和没有工程是同一种绿灯。这条是补上的：此前这三个包都只 `include: ["src"]`，**36 个测试文件从未进过任何 `tsc` program**，靠 `tsx` 运行时剥类型；补上的当天就暴露出 6 处夹具漂移（漏传 `pnpmVersion`、给 `renderSystemdUnit` 传它不接受的字段、三处未使用的 import）。注意它们必须在 `include` 里同时带上 `src`：只写 `test` 会让 `src/index.ts` 的 `declare module` 增强不在程序内，于是 `ctx.webServer` 凭空不见了。
+其余三个库包（`protocol`、`remote-agent`、`installer`）是**单 `test/` 目录**的形状：它们各须有一个 `tsconfig.test.json`，其 program 覆盖该目录下每一个 `*.test.ts`，且该工程必须真的被包自己的 `typecheck` 脚本执行——一个没人跑过的工程和没有工程是同一种绿灯（这三包曾经只 `include: ["src"]`，代价见 [pitfalls.md](pitfalls.md#36-个测试文件从未进过任何-tsc-program)）。注意它们必须在 `include` 里同时带上 `src`：只写 `test` 会让 `src/index.ts` 的 `declare module` 增强不在程序内，于是 `ctx.webServer` 凭空不见了。
 
 套件在 `node --import tsx --test "test/**/*.test.ts"` 下跑。`tsx` 是承重的：`test/node/mirror-question-anchor.test.ts` import 了 `@deepseek-ai/dsh-user-questions/src/projection.ts`，而 Node 自己的类型剥离拒绝 `node_modules` 下的文件（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`）。`test/types/dsh-user-questions-projection.d.ts` 让 `tsc` 读得到那个 import 而不把依赖源码拉进程序；等 DSH 出了构建过的 `./projection`，再把这份声明、`paths` 条目与 `tsx` 依赖一起删。
 
@@ -109,7 +109,7 @@ Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 14 �
 
 ### 输入形状由宿主决定的用例
 
-上面那个计数只衡量一种缺口：某个平台根本跑不了的用例。它对「两边都能跑，但输入由宿主提供」的用例一无所知——而那正是 1.4.0 那次发布走过的坑。`mirror-subagent-start.test.ts` 拿 `test.record.anchor` 断言目录翻译，而它在 Windows 机上形如 `C:\\…`、在 CI 上形如 `/tmp/…`，于是本地跑证明的是盘符那一种形状，ubuntu 跑证明的是 POSIX 那一种。两边都绿，而规则只对 POSIX 客户端是坏的，只有 CI 那台机器看得见。
+上面那个计数只衡量一种缺口：某个平台根本跑不了的用例。它对「两边都能跑，但输入由宿主提供」的用例一无所知——`mirror-subagent-start.test.ts` 拿 `test.record.anchor` 断言目录翻译，而它在 Windows 机上形如 `C:\\…`、在 CI 上形如 `/tmp/…`，于是本地跑证明的是盘符那一种形状，ubuntu 跑证明的是 POSIX 那一种。两边都绿，而规则只对 POSIX 客户端是坏的，只有 CI 那台机器看得见（1.4.0 那次发布就是这么过去的，复盘见 [pitfalls.md](pitfalls.md#宿主提供的输入形状让两边都绿)）。
 
 由此得到的规则：答案取决于平台拼写的决策，把平台当作**参数**传进来，而不是去读 `process.platform`。`mirror-path-decisions.test.ts` 就是这样从 Windows 上证明 POSIX 锚点形状的，`remote-path.test.ts` 与 `remote-agent-adapters.test.ts` 早就对两个路径模块这么做了。
 
@@ -152,7 +152,7 @@ Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 14 �
 
 每个包的 `test` 脚本都带着 `--import ../../scripts/test/keep-alive.mjs`、`--test-force-exit` 与 `--test-timeout=30000`，三者共存是必要的：
 
-- 预载把事件循环撑住，于是产品故意 `unref` 的定时器在测试里像在运行中的 agent 里一样触发。没有它，这样的测试会把循环排空，而 `node --test` 会以「Promise resolution is still pending but the event loop has already resolved」取消它**整个文件**——这就是「CI 红、本地绿」当时的样子；
+- 预载把事件循环撑住，于是产品故意 `unref` 的定时器在测试里像在运行中的 agent 里一样触发。没有它，这样的测试会把循环排空，而 `node --test` 会以「Promise resolution is still pending but the event loop has already resolved」取消它**整个文件**（这就是「CI 红、本地绿」的形状，见 [pitfalls.md](pitfalls.md#故意-unref-的定时器把整个文件取消)）；
 - `--test-force-exit` 让「撑住循环」变得安全：测试跑完子进程照样退出；
 - `--test-timeout` 让相反的错也老实——一个**永远**不 settle 的 promise 会按用例名失败，而不是和一个合法的 promise 以同样的方式通过。
 

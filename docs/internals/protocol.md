@@ -572,7 +572,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 ### 形状守卫由字段表生成
 
-每个复合响应类型原本写两遍：`types.ts` 里的 `interface`，和 `validation.ts` 里逐字段手写的守卫。两者之间没有任何东西连接。往 interface 加一个字段能编译通过，守卫继续接受没有该字段的载荷，而类型上写着它必然存在的调用方读到 `undefined`——症状是主机卡片少一列，由某个人对着两个文件用眼睛比对时才发现。
+每个复合响应类型若分成两处手写——`types.ts` 里的 `interface`，和 `validation.ts` 里逐字段手写的守卫——两者之间没有任何东西连接：往 interface 加一个字段能编译通过，守卫继续接受没有该字段的载荷，而类型上写着它必然存在的调用方读到 `undefined`，症状是主机卡片少一列。
 
 现在 `schema-fields.ts` 里的字段表是唯一声明，守卫由它生成（`guardFromShape`）。`schema-fields.test.ts` 通过 TypeScript 编译器读出 interface 的成员，与表双向比对：表里多一个字段、少一个字段，都失败并指出方向。所以"加字段只改了 interface"是一个测试失败，不是一个季度后的 bug。
 
