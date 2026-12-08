@@ -250,6 +250,23 @@ export interface SkippedSshHost {
   readonly reason: 'wildcard' | 'unsupported'
 }
 
+/**
+ * A discovery step that failed, as a stable code plus its template values.
+ *
+ * Not a message. The scan runs in the host process, and prose written there is
+ * the host's development language: the panel rendered
+ * `cannot read C:\Users\…\.ssh\config: EACCES …` verbatim into a Chinese
+ * Settings page, which is the one place this plugin's contract — the host emits
+ * codes, the client owns every sentence — was broken. The code resolves through
+ * `ERROR_CODE_KEYS`, the same table `localizedError` uses for a rejected RPC.
+ */
+export interface DiscoveryFailure {
+  /** A key of `ERROR_CODE_KEYS`. */
+  readonly code: string
+  /** Values the localized template substitutes. */
+  readonly params?: Readonly<Record<string, string>>
+}
+
 /** Result of scanning the local SSH configuration. */
 export interface SshDiscoveryResult {
   readonly scannedAt: string
@@ -258,7 +275,7 @@ export interface SshDiscoveryResult {
   readonly hosts: readonly DiscoveredSshHost[]
   readonly skipped: readonly SkippedSshHost[]
   /** Root-config read failure; an absent config file is not an error. */
-  readonly error: string | null
+  readonly error: DiscoveryFailure | null
 }
 
 /** Create an idle runtime state. */

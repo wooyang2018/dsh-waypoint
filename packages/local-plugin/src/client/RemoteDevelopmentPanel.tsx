@@ -13,7 +13,8 @@ import type { ModelCatalogResult } from '@dsh-waypoint/protocol'
 import type { DiscoveredSshHost, HostView, SshDiscoveryResult } from '../hosts/types.ts'
 import type { RemoteHostsState } from '../host-api/contract.ts'
 import type { HostsApi } from './api.ts'
-import { localizedError } from './errors.ts'
+import { localizedCode, localizedError } from './errors.ts'
+import { fill } from './fill.ts'
 import type { Translate } from './locale.ts'
 import { claimForwardWindow, discardClaimedWindow, steerClaimedWindow } from './open-browser.ts'
 import type { MenuAction } from './HostActionMenu.tsx'
@@ -184,11 +185,19 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    *
    * `refresh` bypasses the host-side cache, which is what the rescan action
    * needs after the user edited `~/.ssh/config`.
+   *
+   * The busy key is set for **every** call, not only a refresh. The mount effect
+   * starts the first scan with `refresh === false`, and `scanning` used to be the
+   * only thing that call set. The Rescan button is disabled by `busy !== null`,
+   * so during that scan it stayed clickable while `scan(true)` returned on its
+   * first line — a click that changed nothing on screen, which reads as a broken
+   * button. Parking the page for the whole scan makes the two agree: the button
+   * is disabled while a scan is in flight, whenever it started.
    */
   async function scan(refresh: boolean): Promise<void> {
     if (scanning.current) return
     scanning.current = true
-    if (refresh) setBusy('discover')
+    setBusy('discover')
     setDiscoveryError(null)
     try {
       setDiscovery(await api.discover(refresh))
@@ -196,7 +205,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
       setDiscoveryError(localizedError(t, failure, t('settings.discovered.failed')))
     } finally {
       scanning.current = false
-      if (refresh) setBusy(null)
+      setBusy(null)
     }
   }
 
@@ -205,8 +214,10 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     await run(`discover:${entry.alias}`, async () => {
       const host = await api.addHost({ sshTarget: entry.alias, autoConnect: true })
       setExpandedHost(host.id)
-      await scan(true)
     })
+    // After `run` released the page: `scan` now parks it too, and nesting the two
+    // would let the inner `finally` unlock a page the outer action still holds.
+    await scan(true)
   }
 
   /**
@@ -362,7 +373,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
       <section className="dshwp-card">
         <div className="dshwp-section-title">
           <h3>{t('settings.hosts')}</h3>
-          <span className="dshwp-hint">{hosts.length} {t('settings.hostsUnit')}</span>
+          <span className="dshwp-hint">{fill(t, 'settings.hostsCount', { count: String(hosts.length) })}</span>
         </div>
         {hosts.length === 0 && <p className="dshwp-empty">{t('settings.noHosts')}</p>}
         <div className="dshwp-hosts">
@@ -406,7 +417,16 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
         </div>
         <p className="dshwp-hint">{t('settings.discovered.hint')}</p>
         {discoveryError !== null && <p className="dshwp-banner dshwp-banner-error" role="alert">{discoveryError}</p>}
-        {discovery?.error != null && <p className="dshwp-banner dshwp-banner-error" role="alert">{discovery.error}</p>}
+        {/* A scan that completed with a failure, as opposed to one that threw.
+            The host sends a code and its path, never a sentence: rendering the
+            struct directly put `cannot read C:\…\.ssh\config: EACCES …` into a
+            Chinese Settings page, which is the one place this plugin's
+            host-sends-codes contract was broken. */}
+        {discovery?.error != null && (
+          <p className="dshwp-banner dshwp-banner-error" role="alert">
+            {localizedCode(t, discovery.error.code, discovery.error.params, t('settings.discovered.failed'))}
+          </p>
+        )}
         {discovery === null
           ? <p className="dshwp-empty">{t('settings.discovered.scanning')}</p>
           : discovery.hosts.length === 0
