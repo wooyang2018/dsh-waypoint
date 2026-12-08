@@ -5651,15 +5651,24 @@ export class RemoteMirrorService {
   /**
    * Bring one mirrored Session up to date now, instead of on the next poll tick.
    *
-   * `#ensureMirrorOnce` returns early while a runtime is live, so the poll timer
-   * is the mirror's only incremental path. Waiting for it is wrong whenever a
-   * caller already knows there is something to collect: `sync()` uses this to
-   * settle a freshly mounted Session before returning, and tests use it to
-   * exercise gap, rejection, and divergence handling without waiting on real
-   * time (which would make those cases slow and flaky).
+   * **Only tests call this.** `#ensureMirrorOnce` returns early while a runtime is
+   * live, so on a mounted mirror the poll timer is the only incremental path the
+   * plugin itself takes; the fixture's `poll()` helper and the mirror suites are
+   * what drive a tick deterministically instead of waiting out `mirrorPollMs`.
+   * An earlier version of this comment claimed `sync()` settled a freshly mounted
+   * Session with it, which it never did — the wrong claim is what would have led
+   * someone to add a second caller next to the timer.
+   *
+   * It goes through the same {@link PollGate} as the timer, because the gate answers
+   * "how many `snapshot` reads may be in flight at once". A caller that skipped it
+   * would make that bound a lie precisely in the process that has both paths, and
+   * the review that added the gate to the timer found this second door open.
    *
    * @param remoteSessionId the remote Session to advance.
-   * @returns false when the Session is not mirrored or has no live runtime.
+   * @returns false when the Session is not mirrored, has no live runtime, or the
+   *   service is being torn down — the gate settles unrun work as `undefined` and
+   *   `#poll` answers `void`, so a disposal is read from the flag rather than from
+   *   the gate's own answer.
    */
   async advance(remoteSessionId: string): Promise<boolean> {
     const record = Object.values(this.#state.sessions)
@@ -5667,7 +5676,10 @@ export class RemoteMirrorService {
     if (record === undefined) return false
     const runtime = this.#runtimes.get(record.localSessionId)
     if (runtime === undefined) return false
-    await this.#poll(runtime)
+    if (this.#disposed) return false
+    // A rejecting `#poll` is already contained there, so nothing needs catching; the
+    // `await` is what makes "advance" mean "this tick finished".
+    await this.#polls.run(() => this.#poll(runtime))
     return true
   }
 

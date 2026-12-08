@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { LocalError } from '../../src/errors.ts'
+import { MAX_CONCURRENT_POLLS } from '../../src/mirror/poll-gate.ts'
 import { pollDelayMs } from '../../src/mirror/service.ts'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 
@@ -102,6 +103,52 @@ describe('mirror poll backoff', () => {
       assert.equal(runtime.pollFailures, 0)
       assert.equal(runtime.lastError, null)
     } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('takes a lane from the same gate the timer uses', async () => {
+    // `advance()` runs outside the poll timer, and it used to run outside the gate as
+    // well: the gate bounds how many `snapshot` reads one process has in flight, so a
+    // caller that skipped it made that bound a lie exactly where both paths coexist —
+    // a timer tick and an on-demand advance could add a fifth and sixth read to a
+    // tunnel the limit exists to protect. The fixture's `poll()` helper is that
+    // caller, which is why every mirror suite was exercising the unguarded path.
+    const test = await mounted()
+    const entered: string[] = []
+    const releases: Array<() => void> = []
+    try {
+      const original = test.hosts.snapshot.bind(test.hosts)
+      test.hosts.snapshot = async (...args: Parameters<typeof original>) => {
+        entered.push(String(args[1]))
+        await new Promise<void>(resolve => { releases.push(resolve) })
+        return original(...args)
+      }
+
+      const inFlight = Array.from(
+        { length: MAX_CONCURRENT_POLLS + 1 },
+        () => test.service.advance(parent.sessionId),
+      )
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(
+        entered.length,
+        MAX_CONCURRENT_POLLS,
+        `the gate holds the fifth read back, so at most ${String(MAX_CONCURRENT_POLLS)} are open`,
+      )
+
+      releases.shift()?.()
+      await new Promise(resolve => { setImmediate(resolve) })
+      assert.equal(
+        entered.length,
+        MAX_CONCURRENT_POLLS + 1,
+        'a freed lane admits the one that was waiting, so no advance was dropped',
+      )
+
+      for (const release of releases.splice(0)) release()
+      assert.deepEqual(await Promise.all(inFlight), inFlight.map(() => true))
+    } finally {
+      for (const release of releases.splice(0)) release()
       await test.service.dispose()
       await test.ctx.fiber.dispose()
     }
