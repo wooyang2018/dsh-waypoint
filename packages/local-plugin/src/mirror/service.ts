@@ -1427,6 +1427,22 @@ export class RemoteMirrorService {
   }
 
   /**
+   * The host that produced a remote absolute path, whether or not a workspace covers it.
+   *
+   * Separate from {@link mintedContextForPath} because they answer different
+   * questions: that one asks which workspace the path belongs to and therefore
+   * drops anything outside every root, which is right for routing a `cwd` and
+   * useless for deciding whether an `@` reference came from the host's menu. A
+   * menu offer outside every mirrored root is exactly the case the menu is for.
+   *
+   * @param path - a remote absolute path.
+   * @returns the producing host, or undefined when nothing here produced it.
+   */
+  mintedHostForPath(path: string): string | undefined {
+    return this.#attribution.mintedHostForPath(path)
+  }
+
+  /**
    * Record that a Session's sandbox policy was resolved, keyed by its anchor.
    *
    * A mirror Session's `header.cwd` is its local anchor, and an anchor maps to
@@ -2746,6 +2762,20 @@ export class RemoteMirrorService {
    */
   async #isRemoteReference(path: string, runtime: MirrorRuntime): Promise<boolean> {
     if (this.#isRemoteMenuPath(path, runtime)) return true
+    // A path the remote `@` menu handed out is the host's by construction, even
+    // when it falls outside the mirrored workspace — which is the case the menu
+    // exists for. Provenance, not this machine's disk, is what says so: asking
+    // "does it exist here" cannot tell a mistyped local path from a menu offer,
+    // because both are absent from this disk and spelled identically.
+    //
+    // Without this, two callers asking different questions got the same answer.
+    // `@/var/folders/…/absent.md` (mistyped, want a refusal) and
+    // `@/srv/remote-only/notes.md` (offered by the menu, want a forward) are the
+    // same shape and neither exists here, so the disk could only ever satisfy
+    // one of them. On Windows `classified.localPossible` was false for both, so
+    // the disagreement never surfaced — the suites that encode it passed against
+    // the wrong branch. It surfaced on POSIX CI, where both reach the read.
+    if (this.mintedHostForPath(path) !== undefined) return true
     const classified = classifyDirectory(path, this.#platform, this)
     if (classified.kind !== 'remote') return false
     // `localPossible` is a statement about *spelling*, not about this machine's

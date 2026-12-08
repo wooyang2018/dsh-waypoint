@@ -346,6 +346,7 @@ function workspaceRecord(choice: WorkspaceChoice): RemoteWorkspace {
 export function harness(
   clock?: MirrorClock,
   localFiles?: import('../../src/mirror/service.ts').MirrorLocalFiles,
+  initialPlatform?: NodeJS.Platform,
 ) {
   const stateDir = mkdtempSync(join(tmpdir(), 'dsh-waypoint-mirror-subagents-'))
   tempDirs.push(stateDir)
@@ -995,7 +996,7 @@ export function harness(
   // service it exercises is built: `service` is built here, `newService()` at call
   // time. A case that flips the platform afterwards keeps the platform it started
   // with — the seam is a constructor argument, not a runtime switch.
-  let platform: NodeJS.Platform = process.platform
+  let platform: NodeJS.Platform = initialPlatform ?? process.platform
   const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, platform)
   const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, platform)
 
