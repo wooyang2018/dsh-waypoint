@@ -44,8 +44,26 @@ const INDEX_DOCUMENTS = ['README.md', 'README.zh.md']
 /** A line that opens or closes a fenced block. */
 const FENCE = /^\s*(?:```|~~~)/u
 
-/** An inline markdown link or image, with an optional title. */
-const INLINE_LINK = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu
+/**
+ * An inline markdown link or image, with an optional title.
+ *
+ * The target may be wrapped in angle brackets (`[a](<b c.md>)`), which markdown
+ * uses for a destination containing spaces. That form did not match the older
+ * pattern at all, so such a link was not skipped-with-a-warning — it was never
+ * seen, and the gate reported the file clean.
+ */
+const INLINE_LINK = /!?\[[^\]]*\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/gu
+
+/**
+ * The outer target of an image wrapped in a link: `[![alt](img)](target)`.
+ *
+ * `INLINE_LINK` starts at the `[` of the inner image, so on that shape it reports
+ * `img` and stops; the outer `](target)` is consumed as part of the same match
+ * and never looked at. README.md is full of these (five badge rows at the top and
+ * the screenshots list), so a "thumbnail links to the larger image" entry would
+ * have had its target unchecked while the gate stayed green.
+ */
+const NESTED_LINK = /\[!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^)\s]+))[^)]*\)\s*\]\(\s*(?:<([^>]+)>|([^)\s]+))/gu
 
 /** A target that names no file in this repository, except an in-page anchor. */
 const EXTERNAL = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/iu
@@ -154,12 +172,21 @@ export function relativeLinksOf(markdown) {
   /** @type {{ target: string, line: number }[]} */
   const links = []
   const text = blankFences(markdown)
+  /** @param {number} index - where in `text` the match starts. */
+  const lineAt = index => text.slice(0, index).split('\n').length
   for (const match of text.matchAll(INLINE_LINK)) {
-    const target = match[1]
+    // A destination is either `<…>` or a bare run; exactly one of the two groups
+    // in each alternation is set.
+    const target = match[1] ?? match[2]
     if (target === undefined) continue
-    const before = text.slice(0, match.index ?? 0)
-    const line = before.split('\n').length
-    links.push({ target, line })
+    links.push({ target, line: lineAt(match.index ?? 0) })
+  }
+  // The outer half of `[![a](b)](c)`. `INLINE_LINK` reports `b` and swallows the
+  // rest of the match, so `c` is only visible to a second pass.
+  for (const match of text.matchAll(NESTED_LINK)) {
+    const target = match[3] ?? match[4]
+    if (target === undefined) continue
+    links.push({ target, line: lineAt(match.index ?? 0) })
   }
   return links
 }

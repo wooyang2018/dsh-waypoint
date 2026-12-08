@@ -26,6 +26,7 @@ import {
   shellLiteral,
   shellPath,
 } from './bootstrap.ts'
+import { EXIT } from './errors.ts'
 import type { StartMode } from './options.ts'
 import { createLineEmitter } from './progress.ts'
 import { parseTarget, runRemoteScript } from './ssh.ts'
@@ -97,6 +98,17 @@ if [ -s "$STATE_FILE" ]; then
 else
   echo "dsh-waypoint: warning: the agent state file is not ready; inspect $DSH_HOME/waypoint-agent/web.log" >&2
 fi`
+  // `PROFILE` was assigned and never read: this script deliberately never runs
+  // `dsh plugin --profile …`, so the name it rendered went nowhere. `PORT` and
+  // the two model variables are emitted only where the start block reads them —
+  // `remoteStart: none` starts nothing, so a port it never passes and a key it
+  // never injects were the same kind of orphan.
+  const portLine = options.start === 'none' ? '' : `PORT=${shellLiteral(String(options.port))}\n`
+  const startReadsModel = options.start !== 'none'
+  const modelLines = [
+    options.modelBaseUrl === undefined || !startReadsModel ? '' : `MODEL_BASE_URL=${shellLiteral(options.modelBaseUrl)}\n`,
+    options.modelApiKey === undefined || !startReadsModel ? '' : `MODEL_API_KEY=${shellLiteral(options.modelApiKey)}\n`,
+  ].join('')
   return `#!/usr/bin/env bash
 # dsh-waypoint restart — generated. Nothing here installs: the dsh runtime and
 # the agent package are the ones already on this host, and only the environment
@@ -104,12 +116,8 @@ fi`
 set -euo pipefail
 
 DSH_HOME=${shellPath(options.dshHome)}
-PROFILE=${shellLiteral(options.profile)}
-PORT=${shellLiteral(String(options.port))}
-DSH_VERSION=${shellLiteral(options.dshVersion)}
-MODEL_BASE_URL=${options.modelBaseUrl === undefined ? "''" : shellLiteral(options.modelBaseUrl)}
-MODEL_API_KEY=${options.modelApiKey === undefined ? "''" : shellLiteral(options.modelApiKey)}
-MODEL_ROUTES_FILE="$DSH_HOME/waypoint-agent/model-routes.json"
+${portLine}DSH_VERSION=${shellLiteral(options.dshVersion)}
+${modelLines}MODEL_ROUTES_FILE="$DSH_HOME/waypoint-agent/model-routes.json"
 STATE_FILE="$DSH_HOME/waypoint-agent/agent.json"
 
 export DSH_HOME
@@ -122,7 +130,7 @@ ${renderProxyEnvBlock(options, false)}
 # that.
 if [ ! -x "$DSH_BIN" ]; then
   echo "dsh-waypoint: $DSH_BIN is missing, so only a reinstall can start this host" >&2
-  exit 30
+  exit ${EXIT.runtimeMissing}
 fi
 
 mkdir -p "$DSH_HOME/waypoint-agent"

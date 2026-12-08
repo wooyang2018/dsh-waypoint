@@ -68,9 +68,10 @@ jobs:
       # `bash -n` on the result runs from `pretypecheck` (so the Typecheck step
       # above already gates it). This step adds the half `bash -n` cannot do:
       # shellcheck sees the behavioural class — an `&&` list that aborts a
-      # `set -e` script, an unquoted expansion — which is syntactically perfect.
-      # It reports rather than blocks until the findings on this tree have been
-      # reviewed; `SHELLCHECK_BLOCKING` in check-rendered-shell.mjs is the switch.
+      # `set -e` script, an unquoted expansion, an assignment nothing reads —
+      # which is syntactically perfect. It blocks: the findings on this tree were
+      # driven to zero before `SHELLCHECK_BLOCKING` was flipped, and the older
+      # wiring only changed the wording of the report while the run still passed.
       - name: Rendered shell (shellcheck)
         run: |
           # Installed rather than assumed: `ubuntu-latest` carries shellcheck today,
@@ -103,7 +104,7 @@ jobs:
 
   # The third corner. `verify` proves every POSIX shape on ubuntu, the maintainer's
   # machine is Windows, and macOS had no run at all — so a `/var` symlink or a pty
-  # difference could only surface in a bug report. This job runs the two suites whose
+  # difference could only surface in a bug report. This job runs every suite whose
   # code lives here, against the committed lockfile: no DSH re-pin (that is what
   # `verify` is for), no artifacts, no secret scan.
   verify-macos:
@@ -124,6 +125,15 @@ jobs:
         run: pnpm -F dsh-waypoint test
       - name: Test the remote agent
         run: pnpm -F dsh-waypoint-agent test
+      # The installer was the one package this job did not run, and it is the one
+      # whose generated shell *is* the product: `packages/installer` renders the
+      # bash that provisions a host, so a GNU-only flag in a template is invisible
+      # on ubuntu and fails only here. `sort -V`, `readlink -f` and `base64 -d`
+      # were all in that class, and README.md promises macOS as a remote OS.
+      # `portable-prelude.test.ts` fakes the BSD userland so those paths are also
+      # covered on the other runners; this step is what proves the rest.
+      - name: Test the installer
+        run: pnpm -F @dsh-waypoint/installer test
 
   # The fourth corner, and the one that costs the most to be without: Windows is where
   # this repository is developed, and it had no run at all. The path defects in this

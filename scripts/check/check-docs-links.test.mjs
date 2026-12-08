@@ -69,8 +69,10 @@ describe('links one file carries', () => {
     const links = relativeLinksOf([
       '- [a label that ends the',
       '  line](docs/target.md) — a description',
-      // A badge is an image inside a link; the parser reports the image's own target, which is
-      // the one that has to exist in this repository.
+      // A badge is an image inside a link; both halves have to exist in this
+      // repository, so both are reported. The outer target used to be invisible:
+      // `INLINE_LINK` started at the inner `[`, reported the image, and consumed
+      // the outer `](…)` as part of the same match.
       '- [![badge](x.svg)](https://example.com)',
       '- [titled](docs/other.md "Title")',
       '',
@@ -84,7 +86,46 @@ describe('links one file carries', () => {
       ['x.svg', 3],
       ['docs/other.md', 4],
       ['#a-heading', 9],
+      // Gathered by a second pass, so it lands after the first pass's matches.
+      ['https://example.com', 3],
     ])
+  })
+
+  it('reads an angle-bracketed destination, which markdown uses for spaces', () => {
+    // `[a](<b c.md>)` is the standard way to point at a path with a space, and
+    // the old pattern did not match it at all — not even to report it. A link
+    // that is never seen is worse than one that fails: the gate says the file is
+    // clean, and the dead target is found by a reader.
+    assert.deepEqual(
+      relativeLinksOf('[a](<docs/a page.md>)').map(link => link.target),
+      ['docs/a page.md'],
+    )
+    assert.deepEqual(
+      relativeLinksOf('![shot](<screenshots/one two.png>)').map(link => link.target),
+      ['screenshots/one two.png'],
+    )
+    // And the bracket form still has to parse the same file a bare target does.
+    assert.deepEqual(
+      relativeLinksOf('[bare](docs/a.md)\n[spaced](<docs/a page.md>)').map(link => link.target),
+      ['docs/a.md', 'docs/a page.md'],
+    )
+  })
+
+  it('reports the outer target of a thumbnail link', () => {
+    // The shape a maintainer reaches for when a small image should open the big
+    // one: both files have to exist, and before this only the thumbnail was
+    // checked.
+    assert.deepEqual(
+      relativeLinksOf('[![thumb](img/small.png)](img/large.png)').map(link => link.target),
+      ['img/small.png', 'img/large.png'],
+    )
+    // A badge row, which is what README.md actually has: the badge target is
+    // external and the wrapper is external, so neither fails — but neither is
+    // silently dropped either, which is what `EXTERNAL` filters on.
+    assert.deepEqual(
+      relativeLinksOf('[![build](https://ci.test/b.svg)](https://ci.test/run)').map(link => link.target),
+      ['https://ci.test/b.svg', 'https://ci.test/run'],
+    )
   })
 })
 

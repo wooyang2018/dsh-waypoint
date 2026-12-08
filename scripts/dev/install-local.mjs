@@ -366,12 +366,28 @@ function verifyInstall({ dshHome, profile, staged }) {
  * Node that started the process already built and staged the tarball, so the child
  * installs it rather than rebuilding it.
  *
+ * A handed-over path that no longer exists is an error, not a fallback. The old
+ * version returned `undefined`, so `main` quietly took `buildAndStage` — the one
+ * path this runtime cannot run, because `pnpm install` goes through the shim
+ * that resolves to nothing under `ELECTRON_RUN_AS_NODE`. The operator then saw
+ * pnpm's `ENOENT` pointing at a missing shell rather than at the tarball a
+ * concurrent run or a cleanup had removed. Nothing outside a handover sets this
+ * variable, so a missing file is never a normal-run condition.
+ *
  * @returns {string | undefined} The handed-over path, or `undefined` for a normal run.
+ * @throws when the handover names a file that is gone.
  */
 function handedOverTarball() {
   const handedOver = process.env.DSH_INSTALL_TARBALL?.trim()
   if (handedOver === undefined || handedOver === '') return undefined
-  return existsSync(handedOver) ? handedOver : undefined
+  if (!existsSync(handedOver)) {
+    throw new Error(
+      `the handed-over tarball is gone: ${handedOver}. A parent process built it and this `
+      + 're-exec inherits its path; rebuilding is not possible under this runtime (pnpm is '
+      + 'started through a Windows shim that does not exist here). Re-run without the handover.',
+    )
+  }
+  return handedOver
 }
 
 async function main() {
@@ -421,7 +437,13 @@ async function main() {
   // no shell to work.
   execFileSync(launch.command, [...launch.prefixArgs, 'plugin', '--profile', profile, 'add', tarball], {
     cwd: repoRoot,
-    stdio: 'inherit',
+    // stdout is inherited from *nothing*: this script's stdout carries the
+    // tarball path and nothing else, and `stdio: 'inherit'` here let `dsh plugin
+    // add`'s whole pnpm log land ahead of it. `TARBALL=$(node
+    // scripts/dev/install-local.mjs)` then captured that log. The parent's
+    // stdin still reaches the child (a prompt would otherwise hang with no
+    // input), and stderr is shared so progress is still visible.
+    stdio: ['inherit', process.stderr, process.stderr],
     env: { ...process.env, ...launch.env },
   })
   verifyInstall({ dshHome, profile, staged: tarball })

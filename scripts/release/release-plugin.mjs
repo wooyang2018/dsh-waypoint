@@ -57,7 +57,17 @@ function pruneDevelopmentBuilds(directory, keep) {
   if (release) return
   for (const name of readdirSync(directory)) {
     if (name === keep) continue
-    if (!/^dsh-waypoint-\d+\.\d+\.\d+-dev-[^.]+\.tgz$/u.test(name)) continue
+    // A prerelease base — `1.4.1-rc.1-dev-…` — has to match too. The pattern
+    // used to spell `\d+\.\d+\.\d+` and stop, so a dev build off an rc base was
+    // never pruned and accumulated at ~200 KB per build, which is the exact cost
+    // this function exists to avoid. `developmentVersion` passes the base
+    // through unchanged, so a prerelease base is a shape it really produces.
+    if (!/^dsh-waypoint-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-dev-[^.]+\.tgz$/u.test(name)) continue
+    // Never a release artifact: those are what a publish or a hand install may
+    // still reference. The pattern cannot match one — `-dev-` is required — but
+    // the looser prerelease branch above is the kind of edit that could change
+    // that, and the cost of being wrong here is deleting a published tarball.
+    if (!name.includes('-dev-')) continue
     try {
       unlinkSync(join(directory, name))
     } catch {

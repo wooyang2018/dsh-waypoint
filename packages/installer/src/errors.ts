@@ -7,9 +7,13 @@
  * one place that turns a code into a human-readable cause plus a stable
  * machine code the local plugin can map to localized UI text.
  *
- * `BOOTSTRAP_EXIT_CODES` is the specification: where the script reuses one code
- * at two different failures, the table has one entry and the script site says
- * which arm it is (24 is the only such case today).
+ * `EXIT` holds the numbers and `BOOTSTRAP_EXIT_CODES` says what each one means;
+ * the scripts interpolate the first and the UI reads the second, so a code
+ * cannot move in one place and stay put in the other. Two codes are deliberately
+ * reused at two different failures — 24 and 25, both naming an install that did
+ * not produce what it was asked to — and each site is asserted by
+ * `errors.test.ts`, because "this number appears somewhere legitimate" is not
+ * the same claim as "this number means this here".
  *
  * @module @dsh-waypoint/installer/errors
  */
@@ -70,19 +74,59 @@ export interface BootstrapExitCode {
 }
 
 /**
+ * The exit numbers, named once.
+ *
+ * The rendered scripts write `exit ${EXIT.pnpmMissing}` rather than `exit 25`,
+ * so the table below and the shell cannot disagree about what a number means.
+ * Moving a failure from one site to another now moves the constant with it, and
+ * a duplicated number has to be spelled as the second name deliberately.
+ */
+export const EXIT = {
+  /** `command -v node` found nothing through the account's own shell. */
+  nodeMissing: 21,
+  /** A Node.js answered but is older than the minimum `node-runtime.ts` sets. */
+  nodeOutdated: 22,
+  /** Node.js is there but its distribution ships no npm. */
+  npmMissing: 23,
+  /**
+   * `npm install @deepseek-ai/dsh` failed, or succeeded without producing a
+   * command that reports the requested version.
+   */
+  dshMissing: 24,
+  /**
+   * Two arms share this number on purpose: pnpm itself could not be installed,
+   * and the pnpm that resolved earlier no longer answers. Both mean "a package
+   * manager this install depends on is missing", and splitting them would need
+   * a message the UI does not currently render differently.
+   */
+  pnpmMissing: 25,
+  /** The legacy profile entry could not be migrated. */
+  profileMigrateFailed: 26,
+  /** `npm prefix -g` printed nothing. */
+  prefixUnreadable: 27,
+  /** The systemd unit could not be withdrawn before the nohup fallback. */
+  serviceStillRunning: 28,
+  /** Another `dsh plugin` run holds the remote profile lock. */
+  profileLocked: 29,
+  /** The restart path found no `dsh` at the prefix it was told about. */
+  runtimeMissing: 30,
+} as const
+
+/**
  * Exit codes the bootstrap script returns on purpose.
  *
- * Keep this in step with the `exit N` statements in `bootstrap.ts`; the
- * test suite asserts every intentional exit code is described here.
+ * Keep this in step with the `exit ${EXIT.…}` statements in `bootstrap.ts`, the
+ * restart renderer and `node.ts`; the test suite asserts every intentional exit
+ * code is described here and that each one appears only in its own block.
  */
 export const BOOTSTRAP_EXIT_CODES: readonly BootstrapExitCode[] = [
   {
-    code: 21,
+    code: EXIT.nodeMissing,
     installerCode: 'install/node-missing',
     message: 'Node.js is not on the remote PATH and automatic installation is disabled',
   },
   {
-    code: 22,
+    code: EXIT.nodeOutdated,
     installerCode: 'install/node-outdated',
     // Deliberately carries no version number: `MINIMUM_NODE_VERSION` is the one
     // source, and the operator-facing UI injects it through `installerUi`. The
@@ -90,42 +134,42 @@ export const BOOTSTRAP_EXIT_CODES: readonly BootstrapExitCode[] = [
     message: 'the remote Node.js is older than the minimum this installer supports',
   },
   {
-    code: 23,
+    code: EXIT.npmMissing,
     installerCode: 'install/npm-missing',
     message: 'the remote Node.js installation does not provide npm',
   },
   {
-    code: 24,
+    code: EXIT.dshMissing,
     installerCode: 'install/dsh-missing',
     message: 'installing @deepseek-ai/dsh into the npm global prefix did not produce a working `dsh` command',
   },
   {
-    code: 25,
+    code: EXIT.pnpmMissing,
     installerCode: 'install/pnpm-missing',
     message: 'installing pnpm into the npm global prefix failed, so dsh was never installed',
   },
   {
-    code: 26,
+    code: EXIT.profileMigrateFailed,
     installerCode: 'install/profile-migrate-failed',
     message: 'a legacy dsh-waypoint-agent profile entry could not be migrated',
   },
   {
-    code: 28,
-    installerCode: 'install/service-still-running',
-    message: 'the systemd user unit is still running, so the nohup fallback was refused',
-  },
-  {
-    code: 27,
+    code: EXIT.prefixUnreadable,
     installerCode: 'install/prefix-unreadable',
     message: '`npm prefix -g` printed nothing, so the global prefix is unknown',
   },
   {
-    code: 29,
+    code: EXIT.serviceStillRunning,
+    installerCode: 'install/service-still-running',
+    message: 'the systemd user unit is still running, so the nohup fallback was refused',
+  },
+  {
+    code: EXIT.profileLocked,
     installerCode: 'install/profile-locked',
     message: "another `dsh plugin` run holds the remote profile lock, so `dsh plugin add` would wait on it indefinitely",
   },
   {
-    code: 30,
+    code: EXIT.runtimeMissing,
     installerCode: 'install/runtime-missing',
     message: 'the remote `dsh` runtime is missing, so the agent has to be reinstalled rather than restarted',
   },

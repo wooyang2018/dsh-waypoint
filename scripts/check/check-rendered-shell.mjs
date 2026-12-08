@@ -13,10 +13,11 @@
  *   as plausible prose and then fail on the host after the operator has waited through SSH and an
  *   upload. It does *not* see an unterminated heredoc, and it does not see anything whose problem
  *   is behaviour: the `&&` list that aborted a `set -e` script was syntactically perfect.
- * - `shellcheck` reports. It finds the behavioural class `bash -n` cannot, but it is not installed
- *   everywhere and its rules are opinionated, so it does not block yet. The first runs are meant
- *   to measure how much it would say; `SHELLCHECK_BLOCKING` is flipped once that number is known
- *   and the output has been reviewed, not before.
+ * - `shellcheck` blocks too. It finds the behavioural class `bash -n` cannot: an `&&` list that
+ *   aborts a `set -e` script, an unquoted expansion, a variable assigned and never read. Both
+ *   halves feed the same `problems` array, so a finding fails the run exactly like a syntax error
+ *   does — a finding that is only *printed* is a finding nobody fixes, which is what the first
+ *   version of this file did while calling itself a gate.
  *
  * `systemd` units are excluded deliberately: `renderSystemdUnit` produces a unit file, not shell,
  * and `Description=… (…)` is not a bash statement. Feeding it to either tool would fail for a
@@ -33,10 +34,13 @@ import { repoRoot } from '../lib/paths.mjs'
 /**
  * Whether shellcheck findings block the build.
  *
- * Off until the report has been read on a real runner. Flipping it without that is how a gate
- * becomes something people learn to bypass.
+ * On, now that the report has been read on a real runner and driven to zero. The constant
+ * used to be the whole mechanism, which was the defect: it only changed the word printed in
+ * front of the findings, and the exit code came from the `problems` array that findings never
+ * entered. So "not blocking yet" and "blocking" were the same run, and a template that broke a
+ * `set -e` script reached a host while this gate printed a tidy list and exited 0.
  */
-export const SHELLCHECK_BLOCKING = false
+export const SHELLCHECK_BLOCKING = true
 
 /** Options every renderer accepts, spelled once. */
 const BOOTSTRAP_OPTIONS = {
@@ -123,11 +127,14 @@ function syntaxProblem(label, text, directory) {
 /**
  * Every reason a produced script would not survive the host.
  *
+ * @param {{ scripts?: Array<{ label: string, text: string }> }} [options] Injectable artifacts, so
+ *   the gate's own failure mode can be exercised: a test supplies a script with a deliberate
+ *   finding and asserts the run fails. Omitted, it renders what the installer produces.
  * @returns {Promise<{ problems: string[], shellcheck: string[], ranShellcheck: boolean }>} Blocking
- *   problems, the non-blocking shellcheck report, and whether that tool actually ran.
+ *   problems, the shellcheck findings, and whether that tool actually ran.
  */
-export async function renderedShellProblems() {
-  const scripts = await renderAll()
+export async function renderedShellProblems(options = {}) {
+  const scripts = options.scripts ?? await renderAll()
   const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-shell-'))
   /** @type {string[]} */
   const problems = []
@@ -159,29 +166,70 @@ export async function renderedShellProblems() {
   return { problems, shellcheck, ranShellcheck }
 }
 
+/**
+ * Decide what the run reports, and what fails it.
+ *
+ * Split out of the CLI branch so the decision can be asserted instead of only observed through a
+ * child process: the defect this replaced was entirely in the decision — findings were printed
+ * and never reached `problems` — and a test that watched stdout could not tell a blocking run
+ * from a reporting one.
+ *
+ * @param {{ problems: string[], shellcheck: string[], ranShellcheck: boolean }} outcome What the
+ *   tools reported.
+ * @param {{ onCi: boolean, blocking?: boolean }} context Whether this is CI and whether findings
+ *   block (defaults to {@link SHELLCHECK_BLOCKING}).
+ * @returns {{ problems: string[], stdout: string[], notes: string[] }} The blocking list, the lines
+ *   for stdout, and anything that belongs on stderr.
+ */
+export function renderedShellOutcome(outcome, context) {
+  const blocking = context.blocking ?? SHELLCHECK_BLOCKING
+  /** @type {string[]} */
+  const problems = [...outcome.problems]
+  /** @type {string[]} */
+  const stdout = []
+  /** @type {string[]} */
+  const notes = []
+  if (!outcome.ranShellcheck) {
+    const message = 'rendered shell: shellcheck is not installed; the semantic half did NOT run'
+    if (context.onCi) {
+      // CI installs the tool, so a missing one means that install broke — not that
+      // there was nothing to check.
+      problems.push(message)
+      notes.push(message)
+    } else {
+      stdout.push(`${message} (local run: only bash -n is checked here)`)
+    }
+    return { problems, stdout, notes }
+  }
+  if (outcome.shellcheck.length > 0) {
+    if (blocking) {
+      // The one line that makes this a gate rather than a report. Without it the
+      // constant changed nothing but the wording.
+      problems.push(`shellcheck reported ${String(outcome.shellcheck.length)} finding(s)`)
+      notes.push(...outcome.shellcheck)
+    } else {
+      stdout.push(`rendered shell: ${String(outcome.shellcheck.length)} shellcheck report (not blocking yet):`)
+      for (const line of outcome.shellcheck) stdout.push(`  ${line}`)
+    }
+    return { problems, stdout, notes }
+  }
+  stdout.push('rendered shell: shellcheck ran and reported nothing')
+  return { problems, stdout, notes }
+}
+
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const { problems, shellcheck, ranShellcheck } = await renderedShellProblems()
+  const outcome = await renderedShellProblems()
   // "reported nothing" and "never ran" are different facts, and saying the first
   // when the second is true is the green check this repository keeps being bitten
   // by. The tool is absent on the maintainer's Windows machine (no WSL), so on a
   // developer machine the semantic half simply does not happen — say so. On CI it
   // must not happen, because the workflow installs the tool and a missing one means
   // that install step broke.
-  const onCi = (process.env['CI'] ?? '') !== ''
-  if (!ranShellcheck) {
-    const message = 'rendered shell: shellcheck is not installed; the semantic half did NOT run'
-    if (onCi) {
-      problems.push(message)
-    } else {
-      process.stdout.write(`${message} (local run: only bash -n is checked here)\n`)
-    }
-  } else if (shellcheck.length > 0) {
-    const verb = SHELLCHECK_BLOCKING ? 'shellcheck findings' : 'shellcheck report (not blocking yet)'
-    process.stdout.write(`rendered shell: ${String(shellcheck.length)} ${verb}:\n`)
-    for (const line of shellcheck) process.stdout.write(`  ${line}\n`)
-  } else {
-    process.stdout.write('rendered shell: shellcheck ran and reported nothing\n')
-  }
+  const { problems, stdout, notes } = renderedShellOutcome(outcome, {
+    onCi: (process.env['CI'] ?? '') !== '',
+  })
+  for (const line of stdout) process.stdout.write(`${line}\n`)
+  for (const line of notes) process.stderr.write(`${line}\n`)
   if (problems.length > 0) {
     console.error(`Rendered shell has ${String(problems.length)} problem(s):`)
     for (const problem of problems) console.error(`  ${problem}`)

@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { spawnSync } from 'node:child_process'
 
-import { renderedShellProblems, SHELLCHECK_BLOCKING } from './check-rendered-shell.mjs'
+import { renderedShellOutcome, renderedShellProblems, SHELLCHECK_BLOCKING } from './check-rendered-shell.mjs'
 
 /**
  * Whether this host has a program.
@@ -43,11 +43,63 @@ describe('rendered shell gate', () => {
     assert.deepEqual(problems, [], 'the committed generators must produce parseable bash')
   })
 
-  it('reports shellcheck findings without blocking on them yet', () => {
-    // While the threshold is being measured, a finding must not fail the build: it
-    // is a report. The moment this is flipped, the assertion below is the reminder
-    // that the decision was made deliberately rather than by editing a constant.
-    assert.equal(SHELLCHECK_BLOCKING, false, 'flip this only after reviewing a real runner report')
+  it('blocks on shellcheck findings', () => {
+    // This constant used to be the entire mechanism: it changed a word in the
+    // output and nothing else, while the exit code came from `problems`, which
+    // findings never entered. So the assertion below — "not blocking yet" — was
+    // true of a run that could not fail on a finding at all. It is now the
+    // switch that decides whether the CLI pushes findings into `problems`, and
+    // the case that follows proves that path works.
+    assert.equal(SHELLCHECK_BLOCKING, true, 'a finding the tool reports must fail the run')
+  })
+
+  it('puts a finding into the blocking list, not just the transcript', () => {
+    // The real defect, asserted directly. The old CLI branch printed the findings
+    // and returned from the branch: `problems` stayed empty, so the run exited 0.
+    // "Reported" and "blocked" were the same code path, which is how the gate
+    // could describe itself as blocking and still pass.
+    const finding = "render.sh:7:5: warning: bar appears unused. [SC2034]"
+    const blocked = renderedShellOutcome(
+      { problems: [], shellcheck: [finding], ranShellcheck: true },
+      { onCi: false },
+    )
+    assert.equal(blocked.problems.length, 1, 'a finding must reach the blocking list')
+    assert.match(blocked.problems[0] ?? '', /shellcheck reported 1 finding/u)
+    // The details belong on stderr, where the operator reads a failure.
+    assert.ok(blocked.notes.includes(finding), 'the finding itself must be shown')
+    assert.equal(
+      blocked.stdout.some(line => line.includes('SC2034')),
+      false,
+      'a failing run must not present the finding as information',
+    )
+  })
+
+  it('still reports rather than blocks when the switch is off', () => {
+    // The other direction of the same branch, so the constant is proved to do
+    // something in both positions rather than being pinned to one value.
+    const finding = "render.sh:7:5: warning: bar appears unused. [SC2034]"
+    const reported = renderedShellOutcome(
+      { problems: [], shellcheck: [finding], ranShellcheck: true },
+      { onCi: false, blocking: false },
+    )
+    assert.deepEqual(reported.problems, [])
+    assert.ok(reported.stdout.some(line => line.includes(finding)), 'the finding is printed')
+    assert.deepEqual(reported.notes, [], 'nothing is on stderr')
+  })
+
+  it('catches a real finding in a script it is handed', async (context) => {
+    // End to end through the real tools: an unused variable is SC2034, the class
+    // that was hiding sixteen genuine orphans in the rendered scripts. Without
+    // the tool there is nothing to prove, so say so instead of passing.
+    if (!has('shellcheck', ['--version'])) {
+      context.skip('no shellcheck on this host')
+      return
+    }
+    const { shellcheck } = await renderedShellProblems({
+      scripts: [{ label: 'unused', text: '#!/usr/bin/env bash\nNEVER_READ=1\necho hello\n' }],
+    })
+    assert.equal(shellcheck.length > 0, true, 'shellcheck must report the unused assignment')
+    assert.match(shellcheck.join('\n'), /SC2034/u)
   })
 
   it('catches a template that lost an escape', (context) => {

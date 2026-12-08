@@ -16,6 +16,7 @@
  */
 
 import { nodePathPrelude } from './bootstrap.ts'
+import { nvmBinsSnippet, versionSortSnippet } from './portable.ts'
 import { minimumNodeCheckScript, minimumNodeFloor, nvmDirSnippet } from './node-runtime.ts'
 
 /** nvm release this installer pins. */
@@ -104,7 +105,7 @@ NVM_INSTALLED=no
 if [ -s "$NVM_DIR/nvm.sh" ]; then NVM_INSTALLED=yes; fi
 NVM_NODE_VERSION=""
 if [ "$NVM_INSTALLED" = yes ]; then
-  NVM_NODE_VERSION="$(ls -d "$NVM_DIR"/versions/node/*/bin 2>/dev/null | sort -V | tail -1 | sed 's|.*/versions/node/||; s|/bin$||' || true)"
+  NVM_NODE_VERSION="$(dsh_nvm_bins | dsh_version_sort | tail -1 | sed 's|.*/versions/node/||; s|/bin$||' || true)"
 fi
 
 DOWNLOADER=none
@@ -187,6 +188,15 @@ fi
 
 has_command() { command -v "$1" >/dev/null 2>&1; }
 
+# \`nvm which 'lts/*'\` is the preferred answer below and is portable; this is the
+# fallback for a host that cannot reach the LTS index but already has the
+# runtime on disk. \`sort -V\` used to sit here, so that fallback — and the probe's
+# nvm version readout — returned nothing on macOS, which README.md lists as a
+# supported remote.
+${versionSortSnippet('')}
+
+${nvmBinsSnippet('')}
+
 # An unusable PATH is reported before the platform check: \`uname\` lives on PATH
 # too, so a broken PATH makes the OS look empty and the generic "unsupported
 # platform" sentence would send the operator after the wrong problem.
@@ -259,7 +269,10 @@ install_nvm_script() {
       return 1
     fi
   fi
-  PROFILE=/dev/null NVM_DIR="$NVM_DIR" bash "$NVM_DIR/.install.sh" || {
+  # NVM_DIR is already exported above; passing it again as a prefix
+  # assignment only hides the path from nvm (shellcheck SC2097/SC2098), so it
+  # is spelled once, as an export, and read from there.
+  PROFILE=/dev/null bash "$NVM_DIR/.install.sh" || {
     echo "dsh-waypoint: nvm install.sh failed" >&2
     rm -f "$NVM_DIR/.install.sh"
     return 1
@@ -278,7 +291,12 @@ if [ ! -s "$NVM_DIR/nvm.sh" ]; then
   echo "dsh-waypoint: nvm is still missing after installation" >&2
   exit 5
 fi
-# shellcheck disable=SC1090
+# shellcheck disable=SC1090,SC1091
+# SC1091 is a false positive here and is named rather than silenced blindly:
+# this file did not exist when the script was rendered — it was downloaded, or
+# cloned, by the code above — so even \`shellcheck -x\` cannot follow it and
+# there is nothing to read. SC1090 is the variable-path half of the same fact:
+# nvm's own shell library is sourced from wherever nvm was installed.
 . "$NVM_DIR/nvm.sh" || {
   echo "dsh-waypoint: could not load $NVM_DIR/nvm.sh" >&2
   exit 5
@@ -300,7 +318,7 @@ case "$NODE_BIN_DIR" in
   /*/node) : ;;
   *)
     # A host offline from the LTS index can still have installed the runtime.
-    NODE_BIN_DIR="$(ls -d "$NVM_DIR"/versions/node/*/bin 2>/dev/null | sort -V | tail -1 || true)"
+    NODE_BIN_DIR="$(dsh_nvm_bins | dsh_version_sort | tail -1 || true)"
     NODE_BIN_DIR="\${NODE_BIN_DIR:+$NODE_BIN_DIR/node}"
     ;;
 esac
