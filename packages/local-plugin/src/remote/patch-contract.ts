@@ -36,6 +36,25 @@ export const REQUIRED_WORKSPACE_FILE_METHODS = [
 ] as const
 
 /**
+ * The shapes {@link REQUIRED_WORKSPACE_FILE_METHODS} had when this adapter was
+ * written, for the startup check that a DSH release has not moved them.
+ *
+ * Recorded from `WorkspaceFiles.prototype` in the pinned release. `changes` is
+ * deliberately `sync` where the others are `async`: it is an async *generator*, and
+ * `Function.length` plus the `async` keyword is what the check can see — a release
+ * that made it a plain async method returning an iterable would pass here, which is
+ * why the watch path also fails loudly at the point of use.
+ */
+export const WORKSPACE_FILE_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  read: { arity: 4, returnsPromise: true },
+  readBytes: { arity: 4, returnsPromise: true },
+  stat: { arity: 3, returnsPromise: true },
+  list: { arity: 3, returnsPromise: true },
+  // The one synchronous member: the panel consumes it as an iterable, not a promise.
+  changes: { arity: 3, returnsPromise: false },
+}
+
+/**
  * The `subprocess` methods the Forge panel's Git routing depends on.
  *
  * The panel resolves an executable and then spawns it, so both must exist for
@@ -310,6 +329,74 @@ export function checkPatchContract(
 export function describePatchContract(report: PatchContractReport): string {
   if (report.active) return 'active'
   return `bypassed (${report.missing.map(item => `${item.method}: ${item.reason}`).join(', ')})`
+}
+
+/**
+ * The callable shape a stock method must still have for a replacement to fit.
+ *
+ * The name-only check above answers "is the method there". It does not answer "does
+ * it still take the same arguments, and still return what the caller expects" — and
+ * a release that changes either leaves the replacement installed, running, and
+ * silently wrong: a shifted positional call reads the wrong argument, and a method
+ * that became async where the stock one was synchronous (or the reverse) turns a
+ * `try`/`catch` into an unhandled rejection.
+ *
+ * `arity` is compared against `Function.length`, which is exact for a signature
+ * written with named parameters — which every DSH service in the pinned release is.
+ * It is *not* meaningful for rest or defaulted parameters, so a method declared
+ * that way must omit the field rather than declare a number nobody can verify.
+ */
+export interface StockMethodSignature {
+  /** Parameters the stock method declares. */
+  readonly arity: number
+  /** Whether it returns a promise, when the callers depend on that. */
+  readonly returnsPromise?: boolean
+}
+
+/** One stock method whose shape no longer matches the declaration. */
+export interface StockShapeMismatch {
+  /** The method name. */
+  readonly method: string
+  /** What the declaration expects. */
+  readonly expected: StockMethodSignature
+  /** What the live method reports: declared parameters, and `sync` or `async`. */
+  readonly actual: { readonly arity: number; readonly shape: 'sync' | 'async' }
+}
+
+/**
+ * Check the *live* stock methods against declared shapes.
+ *
+ * This is deliberately about the service, not about the replacement: the
+ * replacement is ours and its shape is asserted by `checkReplacementShape` and by
+ * the suites. What can change underneath us is DSH's, and that is the thing a
+ * startup check has to notice.
+ *
+ * @param service - the live service about to be patched.
+ * @param signatures - method name to the shape the installer was written against.
+ * @returns every method whose live shape disagrees, in declaration order.
+ */
+export function checkStockShape(
+  service: object,
+  signatures: Readonly<Record<string, StockMethodSignature>>,
+): readonly StockShapeMismatch[] {
+  const mismatches: StockShapeMismatch[] = []
+  for (const [method, expected] of Object.entries(signatures)) {
+    let live: unknown
+    try {
+      live = Reflect.get(service, method)
+    } catch {
+      // A throwing getter is reported as absent by `checkPatchContract`; there is
+      // no shape to compare here.
+      continue
+    }
+    if (typeof live !== 'function') continue
+    const actual = { arity: live.length, shape: asyncKeyword(live) }
+    const arityDiffers = actual.arity !== expected.arity
+    const shapeDiffers = expected.returnsPromise !== undefined
+      && (actual.shape === 'async') !== expected.returnsPromise
+    if (arityDiffers || shapeDiffers) mismatches.push({ method, expected, actual })
+  }
+  return mismatches
 }
 
 /** One replacement whose callable shape differs from the method it covers. */
