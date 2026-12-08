@@ -149,7 +149,7 @@ describe('mirror coupling', () => {
     const { problems } = couplingProblems(source)
     const hub = problems.filter(problem => problem.includes('methods reach #ctx'))
     assert.equal(hub.length, 1, 'one problem per hub field, not one per method')
-    assert.match(/** @type {string} */ (hub[0]), /^80 methods reach #ctx; the budget is 72/u)
+    assert.match(/** @type {string} */ (hub[0]), /^80 methods reach #ctx; the budget is \d+/u)
   })
 
   it('passes on the real service, so a failure means the class changed', () => {
@@ -182,14 +182,20 @@ describe('mirror coupling', () => {
       widest.count > 25,
       `the widest method reaches ${String(widest.count)} fields; the measurement is not reading the source`,
     )
-    // And the three hubs the refactor is about must actually be held by many
-    // methods. If a parse regression returned only data fields and no calls, these
-    // three would collapse to single digits and every budget would pass.
-    for (const field of ['#ctx', '#hosts', '#state']) {
-      assert.ok(
-        (holders.get(field) ?? 0) > 30,
-        `${field} is named by ${String(holders.get(field) ?? 0)} methods; the measurement is not following calls`,
-      )
-    }
+    // And the measurement must actually find hubs. Which fields are hubs changes
+    // as the refactor narrows them, so the assertion is on the *shape* rather than
+    // on a particular name: if the parse regressed to reading only direct field
+    // names and no call graph, every count would collapse and every budget would
+    // pass. Some field being named by more than thirty methods is what a parse of
+    // this class looks like at any point in that refactor.
+    const widestHolder = Math.max(...holders.values())
+    assert.ok(
+      widestHolder > 30,
+      `the most-held field is named by ${String(widestHolder)} methods; the measurement is not following calls`,
+    )
+    assert.ok(
+      (holders.get('#hosts') ?? 0) > 20,
+      `#hosts is named by ${String(holders.get('#hosts') ?? 0)} methods; the class slice is wrong`,
+    )
   })
 })

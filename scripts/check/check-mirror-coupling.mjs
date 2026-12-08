@@ -69,7 +69,7 @@ const MAX_FIELD_REACH = 35
  * anything. It is pinned at its current value so that cannot happen quietly.
  */
 const DIRECT_HOLDERS = /** @type {const} */ ({
-  '#ctx': 72,
+  '#ctx': 28,
   '#hosts': 43,
   '#state': 38,
   '#runtimes': 27,
