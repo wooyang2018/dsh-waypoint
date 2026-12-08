@@ -156,17 +156,21 @@
 | 枢纽 | 现在 | 允许上限 | 剩下的是谁 |
 |---|---|---|---|
 | `#ctx` | 4 | 4 | `constructor`、`#createBlankSession`、`#mountRuntime`（`createScope(ctx, this)` 需要真实的 composition 对象）、`#forAttachments` |
-| `#hosts` | 32 | 32 | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法 |
+| `#hosts` | 34 | 34 | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法 |
 | `#state` | 2 | 2 | `#load`（整体赋值）与 `#writeRecords`（整体序列化）——它们拥有文件格式 |
-| `#runtimes` | 26 | 26 | 下一次要处理的枢纽；把它当出口就是把耦合换个地方 |
+| `#runtimes` | 27 | 27 | 下一次要处理的枢纽；把它当出口就是把耦合换个地方 |
 
 四个数字都不是"当前值 + 一点余量"，是固定的上界：`DIRECT_HOLDERS` 里每一行下降时必须在 diff 里说明删掉了什么，上升就是红。
 
-> 这四个数字在 2026-12 修正过一次。此前它们由一个有缺陷的解析器产出：**getter 与 setter 同名被合并成一个**（`#sessionRows` 等三对各丢了一半字段）、**单行成员**（`get #x(): T { return this.#y }`）的结束位置扫不到、**getter 的属性读取**（`this.#sessionRows`，无括号）完全不算调用。三个缺陷都让数字**偏小**，而"没有 problem"永远被偏小满足，所以一路绿灯。修正后 `#hosts` 34→32、`#runtimes` 27→26。
+> 这四个数字在 2026-12 修正过一次。此前它们由一个有缺陷的解析器产出：**getter 与 setter 同名被合并成一个**（`#sessionRows` 等三对各丢了一半字段）、**单行成员**（`get #x(): T { return this.#y }`）的结束位置扫不到、**getter 的属性读取**（`this.#sessionRows`，无括号）完全不算调用。三个缺陷都让数字**偏小**，而"没有 problem"永远被偏小满足，所以一路绿灯。
+>
+> 修这三个缺陷时又引入了第四个：给单行成员加的花括号计数**从声明行开始数**，而多行签名里的**参数类型**含有花括号（`request: { atSeq?: number }`），于是 `forwardFork` 被量成 3 行（真实 78 行）、`#promoteNativeDraft` 2 行（真实 75）、`startBlankSession` 3 行（真实 27）。截断的成员不上报任何字段和调用，所以它上面的每个持有者计数都偏低——**于是 `#hosts`/`#runtimes` 一度被"修正"成了 32/26，那是第二次偏小，而不是修正**。真正的值是 34/27，也正是修复前的原始读数。
+>
+> 这条线索值得记：我当时拿 32/26 去论证"四个假 async 里有三个其实是真的"——结论恰好对，但依据是错的。现在正文从参数列表的 `)` 闭合处开始，`#hosts`/`#runtimes` 回到 34/27。
 
 **为什么这些访问器不算进枢纽计数。** 一个方法写 `this.#ctx.get('attachments')` 是耦合：它为了拿一个服务而命名整个 composition，因此永远搬不走。而一个 body 就是这次查询的 getter 之所以存在，正是因为**别的方法不必再命名枢纽**。把两者算成一样，指标就对这次改动完全失明。
 
-**为什么 `#hosts` 只降到 32 就停了。** 够到 `#hosts` 的方法里，绝大多数需要至少一次真实远端调用（`promptSession`、`archiveSession`、`snapshot`……）。给这些套一层更宽的接口只是多一层转发，耦合一点没少——这正是前七次失败的形状。降下来的那部分是只需要 `list`/`supportsAgent` 的方法，这两个问题从本地记录就能答，不碰隧道。
+**为什么 `#hosts` 只降到 34 就停了。** 够到 `#hosts` 的方法里，绝大多数需要至少一次真实远端调用（`promptSession`、`archiveSession`、`snapshot`……）。给这些套一层更宽的接口只是多一层转发，耦合一点没少——这正是前七次失败的形状。降下来的那部分是只需要 `list`/`supportsAgent` 的方法，这两个问题从本地记录就能答，不碰隧道。
 
 改这三个字段之前先读这一节，再读 `check-mirror-coupling.mjs` 里 `DIRECT_HOLDERS`、`ACCESSOR_MEMBERS`、`danglingCitations` 三处的注释——它们分别解释枢纽上界、"访问器不算持有者"，以及为什么注释里引用的成员必须存在。
 
