@@ -19,8 +19,13 @@
  *
  * Order matters: the plugin manifest depends on the bundled agent package, so
  * that goes first. Each package is skipped when its exact version is already on
- * the registry, which makes a partially failed run re-runnable.
+ * the registry, which makes a partially failed run re-runnable — and, because
+ * "already on the registry" is harder to establish than a `try`/`catch` suggests,
+ * that question is answered in three states by `scripts/lib/registry.mjs`: a
+ * lookup that never reached the registry stops the run instead of being read as
+ * "this version does not exist".
  *
+
  * The flow itself lives in `main` at the bottom of this file. It used to be a
  * hundred top-level statements interleaved with helpers, which meant the release
  * gate could not be imported — and therefore had no tests at all. `releasePlan`
@@ -39,6 +44,7 @@ import { fileURLToPath } from 'node:url'
 import { findPersistedEnv } from '../lib/env-store.mjs'
 import { npmInvocation, pnpmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
+import { readRegistryTarball, readRegistryVersion } from '../lib/registry.mjs'
 import { tarballName } from '../lib/tarball-path.mjs'
 
 /**
@@ -256,7 +262,7 @@ function npmInteractive(npm, env, args, dryRun, sink) {
  *
  * @param {{ command: string, prefixArgs: string[] }} npm
  * @param {NodeJS.ProcessEnv} env
- * @param {string[]} args
+ * @param {readonly string[]} args
  * @returns {string}
  */
 function npmQuery(npm, env, args) {
@@ -293,19 +299,35 @@ export function oneTimePassword(flags, env) {
 }
 
 /**
- * Whether this exact version is already on the registry.
+ * The exit status for "the registry could not be read, so nothing was done".
  *
- * @param {(args: string[]) => string} query - captured npm.
- * @param {string} spec `name@version`
- * @returns {boolean}
+ * Distinct from 1, which is an ordinary failure an operator retries: this one
+ * means the state of the release is *unknown*, and the safe action is to look at
+ * the registry by hand rather than to re-run. A script, a CI wrapper or a shell
+ * `set -e` handler can tell the two apart and refuse to retry the second.
  */
-function isPublished(query, spec) {
-  try {
-    query(['view', spec, 'version'])
-    return true
-  } catch {
-    return false
-  }
+export const UNVERIFIED_EXIT = 3
+
+/**
+ * Stop the run because the registry could not answer.
+ *
+ * Reaching for `publish` here would be the dangerous reading: an unanswerable
+ * lookup is not "this version does not exist", and npm will refuse the duplicate
+ * publish only *after* the operator has committed to it — with the release notes,
+ * the tag and the second factor already spent on a version that may well exist.
+ * So the raw stderr is printed and the run stops before anything is published.
+ *
+ * @param {string} what The spec whose state is unknown.
+ * @param {string} failure The reason the lookup failed.
+ * @returns {Error} An error carrying {@link UNVERIFIED_EXIT}.
+ */
+function unverified(what, failure) {
+  const error = new Error(
+    `could not confirm whether ${what} is on the registry: ${failure}\n`
+    + 'This is not the same as "not published", so the release has stopped: publishing a version\n'
+    + 'that may already exist cannot be undone. Check the registry, then run this again.',
+  )
+  return Object.assign(error, { exitCode: UNVERIFIED_EXIT })
 }
 
 /**
@@ -322,7 +344,7 @@ function isPublished(query, spec) {
  * became downloadable a few minutes later: the 1.0.0 false alarm in reverse, and
  * it fired on the 1.1.0 release.
  *
- * @param {(args: string[]) => string} query - captured npm.
+ * @param {(args: readonly string[]) => string} query - captured npm.
  * @param {string} spec `name@version`
  * @param {number} [timeoutSeconds] total budget; defaults to ten minutes.
  * @param {(line: string) => void} [sink]
@@ -339,11 +361,15 @@ async function tarballIsDownloadable(query, spec, timeoutSeconds = 600, sink = l
   let urlSeen = false
   for (let attempt = 1; ; attempt += 1) {
     let url = ''
-    try {
-      url = query(['view', spec, 'dist.tarball']).trim()
-    } catch {
-      // Not propagated yet, or not published. Both are "keep waiting".
-      url = ''
+    const answer = readRegistryTarball(query, spec)
+    if (answer.state === 'published') {
+      url = answer.url
+    } else if (answer.state === 'unknown') {
+      // Waiting cannot fix a question that was never asked. Previously any
+      // failure here became "not propagated yet", so a refused connection was
+      // waited out for the whole ten minutes and then reported as a broken
+      // release — the one verdict this check must never invent.
+      throw unverified(`${spec} dist.tarball`, answer.failure)
     }
     if (url !== '') {
       if (!urlSeen) {
@@ -412,29 +438,64 @@ export function releasePlan(manifests, files) {
 }
 
 /**
+ * The exit status this run should leave behind.
+ *
+ * A failure that carries no `exitCode` is the ordinary kind — a bad argument, a
+ * failed check, a tarball that would not download — and it stays 1. Only the
+ * "the registry never answered" error is separable, and it must be: retrying that
+ * one is exactly the mistake the three-state lookup exists to prevent, so a
+ * wrapper needs a status it can refuse to retry.
+ *
+ * @param {unknown} error whatever `main` threw.
+ * @returns {number}
+ */
+export function exitCodeFor(error) {
+  if (typeof error === 'object' && error !== null && 'exitCode' in error) {
+    const code = /** @type {{ exitCode: unknown }} */ (error).exitCode
+    if (typeof code === 'number' && Number.isInteger(code) && code !== 0) return code
+  }
+  return 1
+}
+
+/**
  * Publish every planned package, then prove each one is downloadable.
  *
- * Takes its two side effects as arguments — `publish` and `verify` — so the
- * release gate can be exercised without a registry or a token. That is the whole
- * point of the split: the checks that once cost a tag round trip are the ones
- * worth running in a unit test.
+ * Takes its side effects as arguments — `publish`, `verify` and `registryLookup`
+ * — so the release gate can be exercised without a registry or a token. That is
+ * the whole point of the split: the checks that once cost a tag round trip are
+ * the ones worth running in a unit test.
  *
  * A dry run calls `publish` too (the real one prints what it would run), then
  * stops before verification: there is nothing new to download.
+ *
+ * The skip-when-already-published rule lives here rather than in the `publish`
+ * closure it used to sit in, because it is a decision about registry *state* and
+ * the state has three values. With the lookup out here, `unknown` can stop the
+ * loop before `publish` is called at all — which is the property the test pins.
  *
  * @param {object} options
  * @param {readonly { name: string, version: string, tarball: string, why: string }[]} options.plan
  * @param {boolean} options.dryRun
  * @param {(line: string) => void} [options.sink]
+ * @param {(spec: string) => import('../lib/registry.mjs').RegistryVersionAnswer} options.registryLookup
  * @param {(item: { spec: string, tarball: string }) => Promise<void> | void} options.publish
  * @param {(spec: string) => Promise<boolean>} options.verify
  * @returns {Promise<{ status: number, published: string[] }>}
  */
-export async function runPublish({ plan, dryRun, sink = line => process.stdout.write(line), publish, verify }) {
+export async function runPublish({ plan, dryRun, sink = line => process.stdout.write(line), registryLookup, publish, verify }) {
   const published = []
   step('publishing', sink)
   for (const item of plan) {
     const spec = `${item.name}@${item.version}`
+    const answer = registryLookup(spec)
+    // Checked before anything else: an unanswerable lookup is not permission to
+    // publish, and by the time npm refuses the duplicate the tag and the second
+    // factor have already been spent on a version that may well exist.
+    if (answer.state === 'unknown') throw unverified(spec, answer.failure)
+    if (answer.state === 'published') {
+      sink(`   ${spec} is already on npm, skipping\n`)
+      continue
+    }
     sink(`   publishing ${spec} (${item.why})\n`)
     await publish({ spec, tarball: item.tarball })
     published.push(spec)
@@ -447,6 +508,12 @@ export async function runPublish({ plan, dryRun, sink = line => process.stdout.w
   const failed = []
   for (const item of plan) {
     const spec = `${item.name}@${item.version}`
+    // A version that was already on the registry was not published by this run,
+    // so its tarball is not this run's to prove. It was also already verified by
+    // whichever run did publish it — and a version that is genuinely broken
+    // there cannot be fixed by bumping, which is what the failure message below
+    // asks for.
+    if (!published.includes(spec)) continue
     const ok = await verify(spec)
     sink(`   ${spec}: ${ok ? 'downloadable' : 'NOT DOWNLOADABLE'}\n`)
     if (!ok) failed.push(spec)
@@ -478,8 +545,8 @@ export async function main(argv) {
   const env = npmEnv(token)
   /** @type {(line: string) => void} */
   const sink = line => { process.stdout.write(line) }
-  /** @type {(args: string[]) => string} */
-  const query = args => npmQuery(npm, env, args)
+  /** @type {(args: readonly string[]) => string} */
+  const query = args => npmQuery(npm, env, [...args])
 
   step('checking the working tree can produce a release', sink)
   // Run the shared preflight rather than re-listing its checks here. It covers the
@@ -555,17 +622,18 @@ export async function main(argv) {
       + 'trying to answer the prompt, which cannot be completed non-interactively.\n')
   }
 
+  /** @type {(spec: string) => import('../lib/registry.mjs').RegistryVersionAnswer} */
+  const lookup = spec => readRegistryVersion(query, spec)
   const { status } = await runPublish({
     plan,
     dryRun: flags.dryRun,
     sink,
-    publish: async ({ spec, tarball }) => {
-      // Each package is skipped when its exact version is already on the registry,
-      // which makes a partially failed run re-runnable.
-      if (isPublished(query, spec)) {
-        sink(`   ${spec} is already on npm, skipping\n`)
-        return
-      }
+    // The three-state lookup, in one place: `published` skips an idempotent
+    // re-run, `absent` publishes, and `unknown` stops the release. The old
+    // boolean here answered "not published" for a network blip, which is how a
+    // run could reach `npm publish` for a version that already existed.
+    registryLookup: lookup,
+    publish: async ({ tarball }) => {
       npmInteractive(npm, envWithOtp(env, otp), publishArgs(tarball), flags.dryRun, sink)
     },
     verify: async spec => await tarballIsDownloadable(query, spec),
@@ -574,5 +642,14 @@ export async function main(argv) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  process.exitCode = await main(process.argv.slice(2))
+  try {
+    process.exitCode = await main(process.argv.slice(2))
+  } catch (error) {
+    // A thrown error used to reach the top level and leave Node's default
+    // status 1, which is indistinguishable from an ordinary failed check. The
+    // "the registry never answered" error carries its own status so a retry
+    // wrapper can tell "run this again" from "find out what actually happened".
+    process.stderr.write(`\n${error instanceof Error ? error.message : String(error)}\n`)
+    process.exitCode = exitCodeFor(error)
+  }
 }

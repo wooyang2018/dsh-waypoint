@@ -15,7 +15,9 @@ import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
 import {
+  UNVERIFIED_EXIT,
   envWithOtp,
+  exitCodeFor,
   oneTimePassword,
   publishArgs,
   publishToken,
@@ -207,6 +209,12 @@ describe('runPublish', () => {
     { name: 'dsh-waypoint', version: '1.2.3', tarball: '/tmp/plugin.tgz', why: 'the installable bundle' },
   ]
 
+  /**
+   * Nothing is on the registry yet — the ordinary first run.
+   * @returns {{ state: 'absent' }}
+   */
+  const allAbsent = () => ({ state: 'absent' })
+
   it('stops a dry run before verification', async () => {
     /** @type {string[]} */
     const published = []
@@ -218,6 +226,7 @@ describe('runPublish', () => {
       plan,
       dryRun: true,
       sink: line => lines.push(line),
+      registryLookup: allAbsent,
       publish: ({ spec }) => { published.push(spec) },
       verify: async spec => { verified.push(spec); return true },
     })
@@ -236,6 +245,7 @@ describe('runPublish', () => {
       plan,
       dryRun: false,
       sink: () => {},
+      registryLookup: allAbsent,
       publish: ({ spec }) => { events.push(`publish:${spec}`) },
       verify: async spec => { verified.push(spec); events.push(`verify:${spec}`); return true },
     })
@@ -254,10 +264,77 @@ describe('runPublish', () => {
         plan,
         dryRun: false,
         sink: () => {},
+        registryLookup: allAbsent,
         publish: () => {},
         verify: async spec => spec !== 'dsh-waypoint@1.2.3',
       }),
       /published but not downloadable: dsh-waypoint@1\.2\.3\. A version cannot be republished; bump the version/u,
     )
+  })
+
+  it('publishes nothing when the registry could not be read', async () => {
+    // The whole point of the three-state lookup. Before it, any failed `npm view`
+    // was read as "not published", so this run proceeded to `npm publish` for a
+    // version that might well exist — and npm refuses that *after* the tag and
+    // the second factor have been spent.
+    /** @type {string[]} */
+    const published = []
+    await assert.rejects(
+      runPublish({
+        plan,
+        dryRun: false,
+        sink: () => {},
+        registryLookup: () => ({ state: 'unknown', failure: 'EAI_AGAIN network request failed' }),
+        publish: ({ spec }) => { published.push(spec) },
+        verify: async () => true,
+      }),
+      (error) => {
+        assert.match(String(error), /could not confirm whether dsh-waypoint-agent@1\.2\.3/u)
+        assert.match(String(error), /EAI_AGAIN/u, 'the raw reason must be shown')
+        assert.match(String(error), /stopped/u)
+        assert.doesNotMatch(String(error), /already published/u, 'this is not the duplicate-version message')
+        return true
+      },
+    )
+    assert.deepEqual(published, [], 'nothing may be published on an unanswerable lookup')
+    assert.equal(exitCodeFor(new Error('an ordinary failure')), 1)
+  })
+
+  it('leaves an already-published version alone without re-verifying it', async () => {
+    // Re-runnable partially failed runs are the reason this skip exists. The
+    // tarball of a version this run did not publish is not this run's to prove —
+    // and a version that is genuinely broken there cannot be fixed by bumping,
+    // which is what the verification failure asks the operator to do.
+    /** @type {string[]} */
+    const events = []
+    const result = await runPublish({
+      plan,
+      dryRun: false,
+      sink: () => {},
+      registryLookup: spec => spec === 'dsh-waypoint-agent@1.2.3'
+        ? { state: 'published', version: '1.2.3' }
+        : { state: 'absent' },
+      publish: ({ spec }) => { events.push(`publish:${spec}`) },
+      verify: async spec => { events.push(`verify:${spec}`); return true },
+    })
+    assert.deepEqual(events, ['publish:dsh-waypoint@1.2.3', 'verify:dsh-waypoint@1.2.3'])
+    assert.deepEqual(result.published, ['dsh-waypoint@1.2.3'])
+  })
+})
+
+describe('the exit status of an unverified release', () => {
+  it('is its own status, so a wrapper can refuse to retry it', () => {
+    // 1 means "something went wrong, run it again". The registry failure means
+    // "nobody knows whether that version exists", and re-running is the one thing
+    // that must not happen automatically.
+    const unknown = Object.assign(new Error('could not confirm'), { exitCode: UNVERIFIED_EXIT })
+    assert.equal(exitCodeFor(unknown), UNVERIFIED_EXIT)
+    assert.notEqual(UNVERIFIED_EXIT, 1)
+    assert.notEqual(UNVERIFIED_EXIT, 0)
+    assert.equal(exitCodeFor(new Error('anything else')), 1)
+    assert.equal(exitCodeFor(undefined), 1)
+    // A bogus status from something else must not become a second exit code 0.
+    assert.equal(exitCodeFor(Object.assign(new Error('x'), { exitCode: 0 })), 1)
+    assert.equal(exitCodeFor(Object.assign(new Error('x'), { exitCode: 'nope' })), 1)
   })
 })
