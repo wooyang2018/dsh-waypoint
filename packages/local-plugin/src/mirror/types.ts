@@ -341,6 +341,39 @@ export interface QuestionWait {
 }
 
 /**
+ * Where the mirror reads time from.
+ *
+ * Two entries rather than one. `now` drives cooldowns, TTLs and how fresh a
+ * resolved Session is, all of which a test has to be able to move without
+ * waiting for real seconds. `stamp` is what a persisted record field is written
+ * from, and it keeps writing real wall-clock time: a test that moves the clock
+ * must not rewrite `mirrors.json` with dates from 1970 and break every ordering
+ * assertion that reads it.
+ *
+ * Declared here rather than in `service.ts` because two collaborators that read it
+ * (`attribution.ts`, `client-claim.ts`) imported the largest module in the package
+ * only for this shape, which made a type-only cycle. `service.ts` re-exports it, so
+ * callers that already import the class can keep reaching it in the same statement.
+ */
+export interface MirrorClock {
+  /** Epoch milliseconds, for cooldowns and TTLs. */
+  readonly now: () => number
+  /** ISO wall-clock stamp for a persisted record field. */
+  readonly stamp: () => string
+}
+
+/**
+ * The clock a running mirror uses unless one is injected.
+ *
+ * Exported so a test can replace one entry and keep the other, which is what
+ * "the fake clock must not touch what is persisted" means in practice.
+ */
+export const SYSTEM_CLOCK: MirrorClock = {
+  now: Date.now,
+  stamp: () => new Date().toISOString(),
+}
+
+/**
  * One locally mirrored remote workspace.
  *
  * Declared here rather than in the service because attribution reads it: a
@@ -378,6 +411,13 @@ export interface WorkspaceRecord {
  * way; it did not. Nothing here is executable and nothing is specific to the
  * state machine, so the leaf module — the one both halves already import — is
  * where they belong.
+ *
+ * `MirrorClock`, declared above, left the same way and for the same reason: both
+ * `attribution.ts` and `client-claim.ts` imported `service.ts` only for it, so that
+ * half of the cycle is now closed too. The one edge left — `agents.ts` importing
+ * the service class for a constructor parameter — is a real dependency rather than
+ * a misplaced declaration, and it is deliberately not chased (see
+ * `reports/00-任务板.md` §16.4 for the measurement behind that).
  */
 
 /** Where one remote change summary lives, as the mirror knows it. */

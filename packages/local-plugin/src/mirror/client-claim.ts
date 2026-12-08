@@ -26,7 +26,7 @@
  */
 
 import type { HostNotice } from '../host-api/contract.ts'
-import type { MirrorClock } from './service.ts'
+import type { MirrorClock } from './types.ts'
 
 /** How long a client's last visible-Session report keeps a Session dispatchable. */
 export const VISIBLE_SESSION_TTL_MS = 5_000

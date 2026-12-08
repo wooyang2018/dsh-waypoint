@@ -507,32 +507,16 @@ function isAbandonedPromotion(promotion: PromotionState): boolean {
 }
 
 /**
- * Where the mirror reads time from.
+ * `MirrorClock` and `SYSTEM_CLOCK` are declared in `types.ts` and re-exported here.
  *
- * Two entries rather than one. `now` drives cooldowns, TTLs and how fresh a
- * resolved Session is, all of which a test has to be able to move without
- * waiting for real seconds. `stamp` is what a persisted record field is written
- * from, and it keeps writing real wall-clock time: a test that moves the clock
- * must not rewrite `mirrors.json` with dates from 1970 and break every ordering
- * assertion that reads it.
+ * They are re-exported rather than only imported because three test files reach for
+ * them in the same statement as `RemoteMirrorService`, and a type only asks to be
+ * found where its users already look. What matters is the direction: `attribution.ts`
+ * and `client-claim.ts` import the clock from the leaf now, so the cycle those two
+ * formed with this file is gone. A re-export adds no edge back.
  */
-export interface MirrorClock {
-  /** Epoch milliseconds, for cooldowns and TTLs. */
-  readonly now: () => number
-  /** ISO wall-clock stamp for a persisted record field. */
-  readonly stamp: () => string
-}
-
-/**
- * The clock a running mirror uses unless one is injected.
- *
- * Exported so a test can replace one entry and keep the other, which is what
- * "the fake clock must not touch what is persisted" means in practice.
- */
-export const SYSTEM_CLOCK: MirrorClock = {
-  now: Date.now,
-  stamp: () => new Date().toISOString(),
-}
+export { SYSTEM_CLOCK, type MirrorClock } from './types.ts'
+import { SYSTEM_CLOCK, type MirrorClock } from './types.ts'
 
 /**
  * What a {@link MirrorLocalFiles.stat} answer must carry.

@@ -22,8 +22,7 @@ import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { anchorContains, isRemoteAbsolute, remoteRootContains } from './anchor-path.ts'
 import { canonicalPath, isSessionLike } from './events.ts'
 import type { RemoteFileContext, RoutingMiss } from './contracts.ts'
-import type { MirrorRecord, MirrorRuntime, WorkspaceRecord } from './types.ts'
-import type { MirrorClock } from './service.ts'
+import type { MirrorClock, MirrorRecord, MirrorRuntime, WorkspaceRecord } from './types.ts'
 
 /**
  * Cap on remote paths remembered as "observed on this host".
