@@ -5858,42 +5858,7 @@ export class RemoteMirrorService {
       runtime.pollFailures = 0
       runtime.notFoundStreak = 0
       runtime.lastError = null
-      if (!snapshot.live && runtime.record.lastSeq >= snapshot.cursor) {
-        // `live` says the remote has no in-memory log for this Session, which
-        // after a remote restart is true even for a turn that is still running
-        // there. So it can justify a *local* end only when the log agrees the turn
-        // is over; otherwise the turn is "not observable from here", which is a
-        // different fact from "finished" and must not be written as one.
-        const boundary = turnBoundaryState(this.#projections, runtime.session)
-        // `openTurnStartSeq` is `number | null`: set to the `turn/start` seq when a
-        // turn opens, and explicitly `null` once it ends. `!= null` therefore covers
-        // both "no projection" and "the projection says closed", which is what the
-        // question actually is.
-        const turnStillOpen = boundary?.openTurnStartSeq != null
-        if (runtime.running && !turnStillOpen) {
-          this.#closeAbandonedTurn(runtime)
-          // Backstop: a cold remote that is fully caught up and whose log shows no
-          // open turn cannot still be running. Without this, a prompt accepted but
-          // never started by the remote left `running` true forever, so the mirror
-          // polled forever and queued every later prompt in its inbox.
-          this.#setRunning(runtime, false)
-        } else if (turnStillOpen) {
-          // The Session went cold with a turn open, and this side cannot tell a
-          // restart from a remote still working. Say so once instead of inventing
-          // an end: the prompt this mirror is waiting for has not been abandoned.
-          runtime.lastError = 'remote has no live log for an open turn; waiting for it to come back'
-        }
-        // A queue restored from the log, or one left behind by the turn just
-        // closed, has no `turn/end` of its own to wait for. Handing it over here
-        // is what keeps "restored" from meaning "stuck until someone else's
-        // next turn ends". Skipped while a turn is open: the queue belongs to it.
-        if (!turnStillOpen) this.#drainInbox(runtime)
-        if (!runtime.running) {
-          runtime.stopped = true
-          runtime.stream?.abort()
-          runtime.assistant?.abort()
-        }
-      }
+      this.#settleColdRemote(runtime, snapshot)
       if (runtime.record.lastSeq !== lastSeqBefore
         || (runtime.record.remoteArchived === true) !== remoteArchivedBefore) {
         runtime.record.updatedAt = this.#clock.stamp()
@@ -5937,6 +5902,42 @@ export class RemoteMirrorService {
       return
     }
     this.#schedule(runtime)
+  }
+
+  /**
+   * Decide what a poll that found no live remote log means for this mirror.
+   *
+   * A remote with no in-memory log is what a restart leaves behind, and also what a
+   * turn still running there looks like from here — so it can justify a *local* end
+   * only when the local log agrees the turn is over. Otherwise the honest answer is
+   * "not observable from here", which is not "finished" and must not be written as
+   * one.
+   *
+   * Closed-but-running is the backstop for a prompt the remote accepted and never
+   * started: without it `running` stays true forever and every later prompt queues
+   * behind a turn nobody is running. Either way a closed turn releases the inbox,
+   * because a queue restored from the log has no `turn/end` of its own.
+   *
+   * @param runtime - the mirror this poll belongs to.
+   * @param snapshot - what the poll read; only `live` and `cursor` are consulted.
+   */
+  #settleColdRemote(runtime: MirrorRuntime, snapshot: SessionSnapshot): void {
+    if (snapshot.live || runtime.record.lastSeq < snapshot.cursor) return
+    const boundary = turnBoundaryState(this.#projections, runtime.session)
+    // `openTurnStartSeq` is `number | null`: set when a turn opens, `null` once it
+    // ends. `!= null` therefore covers both "no projection" and "says closed".
+    const turnStillOpen = boundary?.openTurnStartSeq != null
+    if (runtime.running && !turnStillOpen) {
+      this.#closeAbandonedTurn(runtime)
+      this.#setRunning(runtime, false)
+    } else if (turnStillOpen) {
+      runtime.lastError = 'remote has no live log for an open turn; waiting for it to come back'
+    }
+    if (!turnStillOpen) this.#drainInbox(runtime)
+    if (runtime.running) return
+    runtime.stopped = true
+    runtime.stream?.abort()
+    runtime.assistant?.abort()
   }
 
   /**
