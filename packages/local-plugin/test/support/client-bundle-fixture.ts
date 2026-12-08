@@ -19,45 +19,61 @@ export interface LoadedModule {
  *
  * The file is gitignored on purpose: 62 cases load the built artifact rather than the
  * source, which is the only way to prove the bundle really registers its slots. The
- * `pretest` check (`scripts/check/check-workspace-libs.mjs`) is what keeps it fresh;
- * this constant exists so the failure below can say "build it" instead of naming a
+ * `pretest` step of the package's own `pnpm test` rebuilds it; `bundleStaleReason`
+ * below exists so a run that skipped that step can say "build it" instead of naming a
  * path in a directory that is not in the repository.
  */
 const BUNDLE = join(import.meta.dirname, '..', '..', 'lib', 'client.js')
 
-export async function loadClientBundle(surfaces: Record<string, unknown> = {}): Promise<LoadedModule> {
-  const file = BUNDLE
-  let code: string
+/**
+ * Why this run cannot assert on the built bundle, or `undefined` when it can.
+ *
+ * Pure inspection: nothing here writes, builds, or loads. Two conditions make the
+ * artifact untrustworthy — it is absent, or it is older than a client source it was
+ * built from — and both are the same class of fact (the environment is not ready),
+ * which is why both come back as a message rather than as a distinct error type. The
+ * message names the exact file and the command that fixes it, because the reader is an
+ * agent that has no other way to tell a stale artifact from a broken case.
+ *
+ * Kept separate from `loadClientBundle` so a suite can ask the question once, at file
+ * scope, before any case runs: see `client-bundle-guard.ts`.
+ */
+export async function bundleStaleReason(): Promise<string | undefined> {
+  let builtAt: number
   try {
-    code = await readFile(file, 'utf8')
+    builtAt = (await stat(BUNDLE)).mtimeMs
   } catch (error) {
     // Name the fix rather than the path: a missing bundle means the build step did
     // not run, and `ENOENT` alone reads like a broken test.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new Error(
-        `the client bundle is missing at ${file}. Run \`pnpm -F dsh-waypoint build\` `
-          + '(or the package\'s own `pnpm test`, which builds it first). '
-          + 'The file is gitignored: this suite deliberately loads the built artifact, '
-          + 'not the source, so that "the bundle registers its slot" is a proven claim '
-          + 'rather than an assumption.',
-      )
+      return `the client bundle is missing at ${BUNDLE}. Run \`pnpm -F dsh-waypoint build\` `
+        + '(or the package\'s own `pnpm test`, which builds it first). '
+        + 'The file is gitignored: this suite deliberately loads the built artifact, '
+        + 'not the source, so that "the bundle registers its slot" is a proven claim '
+        + 'rather than an assumption.'
     }
     throw error
   }
   // The artifact has to be newer than every client source it was built from, or the
-  // 62 cases below are asserting on a build nobody is running. `pretest` does this
-  // comparison for the normal path; repeating it here is what makes an ad-hoc
-  // `node --test test/node/client-bundle.test.ts` fail with the same actionable
-  // message instead of passing against a stale bundle.
-  const builtAt = (await stat(file)).mtimeMs
+  // cases in the calling suite are asserting on a build nobody is running. `pretest`
+  // does this comparison for the normal path; repeating it here is what makes an
+  // ad-hoc `node --test test/node/client-bundle.test.ts` fail with the same
+  // actionable message instead of passing against a stale bundle.
   const stale = await newestSource(join(import.meta.dirname, '..', '..', 'src', 'client'))
   if (stale !== undefined && stale.mtimeMs > builtAt) {
-    throw new Error(
-      `the client bundle at ${file} is older than ${stale.file}. `
-        + 'Run `node ../../scripts/build/build-client.mjs` (or `pnpm -F dsh-waypoint build`) '
-        + 'before the suite; otherwise these cases assert on a build that predates the source.',
-    )
+    return `the client bundle at ${BUNDLE} is older than ${stale.file}. `
+      + 'Run `node ../../scripts/build/build-client.mjs` (or `pnpm -F dsh-waypoint build`) '
+      + 'before the suite; otherwise these cases assert on a build that predates the source.'
   }
+  return undefined
+}
+
+export async function loadClientBundle(surfaces: Record<string, unknown> = {}): Promise<LoadedModule> {
+  // Ask the same question the file-scope guard asks, so a direct caller gets the same
+  // diagnosis instead of a suite-wide green against an artifact nobody built.
+  const reason = await bundleStaleReason()
+  if (reason !== undefined) throw new Error(reason)
+  const code = await readFile(BUNDLE, 'utf8')
   let loaded: LoadedModule | undefined
   const sandbox = {
     ...surfaces,
@@ -69,7 +85,7 @@ export async function loadClientBundle(surfaces: Record<string, unknown> = {}): 
     },
     console,
   }
-  vm.runInNewContext(code, sandbox, { filename: file })
+  vm.runInNewContext(code, sandbox, { filename: BUNDLE })
   assert.ok(loaded, 'client bundle did not call window.__ModuleLoader__.load')
   return loaded
 }

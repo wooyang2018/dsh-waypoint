@@ -8,6 +8,11 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { en, zh } from '../../src/client/locale.ts'
 import type { SshDiscoveryResult } from '../../src/hosts/types.ts'
 import { loadClientBundle } from '../support/client-bundle-fixture.ts'
+import { requireClientBundle } from '../support/client-bundle-guard.ts'
+
+// Before any case runs: a stale bundle is an environment problem, and `fail N` made it
+// indistinguishable from N broken cases.
+await requireClientBundle()
 
 /** Minimal browser surface the panel touches while rendering. */
 function surfaces(): Record<string, unknown> {
