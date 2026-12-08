@@ -143,6 +143,21 @@ const DIRECT_HOLDERS = /** @type {const} */ ({
 const MAX_LINES = 7275
 
 /**
+ * The most code lines one method may have, comment lines excluded.
+ *
+ * 93 today, in `start`, which is the one method whose job really is "bring all of
+ * this up" and which reads as a list of steps already. The four methods this
+ * refactor broke up are now 90, 68, 63, 58; `#buildSeedWindow` is 40 code lines
+ * behind 50 of comment, and `#sendPrompt` is 58 behind 28.
+ *
+ * The point is not 95. It is that the next person who needs one more branch in
+ * `#poll` has to name what they are adding instead of nesting it — because a
+ * budget crossed by one branch is cheap to reset by extracting, and one crossed by
+ * fifty is what started this whole line of work.
+ */
+const MAX_METHOD_CODE_LINES = 95
+
+/**
  * The class body, split into lines.
  *
  * Everything here keys off the two-space indent that means "a member of the
@@ -219,7 +234,12 @@ function methods(body, fields) {
       const called = /** @type {string} */ (call[1])
       if (called !== name) calls.add(called)
     }
-    found.push({ name, line: index + 1, uses, calls })
+    // Code lines: neither a comment line nor a blank one. `declaredFields` above
+    // sees methods too, so a name can appear twice; the measurement keeps every one
+    // and the caller compares each against the budget.
+    const memberLines = body.slice(index, end + 1)
+    const code = memberLines.filter(line => line.trim() !== '' && !/^\s*(\/\/|\/\*|\*)/u.test(line)).length
+    found.push({ name, line: index + 1, uses, calls, code })
   }
   return found
 }
@@ -280,6 +300,10 @@ export function couplingProblems(source) {
   const fields = declaredFields(body)
   const found = methods(body, fields)
   const byName = new Map(found.map(method => [method.name, method]))
+  // Every method member's code size, for MAX_METHOD_CODE_LINES. Kept separate from
+  // `reach` because that one is sorted by field reach and a reader of a budget
+  // failure wants the offender by name.
+  const methodCodeLines = found.map(method => ({ name: method.name, code: method.code }))
   const reaches = found.map(method => ({ name: method.name, reached: fieldReach(method.name, byName) }))
   const reach = reaches
     .map(method => ({ name: method.name, count: method.reached.size }))
@@ -307,6 +331,18 @@ export function couplingProblems(source) {
       `${method.name} reaches ${String(method.count)} private fields; the budget is `
         + `${String(MAX_FIELD_REACH)}. A method that reaches this much state has become a hub, `
         + 'and the next split will cut around it rather than through it',
+    )
+  }
+  // Code lines per method. Comments are excluded on purpose: this file's are dense
+  // (up to 55% of a member) and they were written to be read, so counting them as
+  // size pushes an editor to delete the explanation rather than shrink the logic.
+  for (const entry of methodCodeLines) {
+    if (entry.code <= MAX_METHOD_CODE_LINES) continue
+    problems.push(
+      `${entry.name} is ${String(entry.code)} lines of code; the budget is `
+        + `${String(MAX_METHOD_CODE_LINES)}. A method this long is a decision sequence that has not `
+        + 'been named yet — add a step (see the four `#settleColdRemote`-style methods) rather than '
+        + 'another branch',
     )
   }
   for (const [field, budget] of Object.entries(DIRECT_HOLDERS)) {
