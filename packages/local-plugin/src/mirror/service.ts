@@ -5720,28 +5720,7 @@ export class RemoteMirrorService {
     // only when neither the remote log nor this deployment names one.
     const agent = new RemoteMirrorAgent(this, runtime, this.#ctx, options ?? FALLBACK_MODEL)
     runtime.agent = agent
-    let detach: () => void
-    try {
-      detach = this.#agents.enter(agent as never)
-    } catch (error) {
-      // A façade that never let go of this id would otherwise fail to mount on
-      // every pass — and, before `#mirrorOne` contained it, take the whole host's
-      // reconciliation with it. Only our own registration can be detached here;
-      // any other occupant stays loud.
-      const stale = this.#registrations.get(record.localSessionId)
-      if (!isAlreadyRegisteredError(error) || stale === undefined) {
-        await agent.scope.dispose()
-        throw error
-      }
-      await stale()
-      this.#registrations.delete(record.localSessionId)
-      try {
-        detach = this.#agents.enter(agent as never)
-      } catch (retryError) {
-        await agent.scope.dispose()
-        throw retryError
-      }
-    }
+    const detach = await this.#enterAgentScope(record.localSessionId, agent)
     // A draft's queue belongs to the Agent the Host has registered for it — the
     // lazy façade — while the `turn/end` flush reads the *runtime's* Agent. Move
     // the items before the runtime is discoverable: `runtimeForLocalSession` is
@@ -5775,6 +5754,42 @@ export class RemoteMirrorService {
     if (live) {
       this.#startStream(runtime)
       this.#startAssistantStream(runtime)
+    }
+  }
+
+  /**
+   * Enter one freshly built Agent with the Host, reclaiming a stale registration.
+   *
+   * An occupied id is reclaimed only when `#registrations` still holds *our*
+   * disposer for it: any other occupant is somebody else's Agent and stays loud.
+   * The scope is disposed on both failure paths, because it holds claims on the
+   * composition — leaking one leaks it for the life of the process, once per
+   * failed mount.
+   *
+   * @param localSessionId - the Session whose registration this is.
+   * @param agent - the façade to register.
+   * @returns the function that detaches it, for `#registrations`.
+   */
+  async #enterAgentScope(
+    localSessionId: string,
+    agent: RemoteMirrorAgent,
+  ): Promise<() => void> {
+    try {
+      return this.#agents.enter(agent as never)
+    } catch (error) {
+      const stale = this.#registrations.get(localSessionId)
+      if (!isAlreadyRegisteredError(error) || stale === undefined) {
+        await agent.scope.dispose()
+        throw error
+      }
+      await stale()
+      this.#registrations.delete(localSessionId)
+      try {
+        return this.#agents.enter(agent as never)
+      } catch (retryError) {
+        await agent.scope.dispose()
+        throw retryError
+      }
     }
   }
 
