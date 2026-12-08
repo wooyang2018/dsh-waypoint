@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
 
 ### Added
 - **The three checks `docs/contributing/dead-code.md` promised now exist.** The page's whole
@@ -76,9 +76,53 @@
 - **CI runs the local-plugin and remote-agent suites on macOS.** Neither the maintainer's Windows machine nor
   the ubuntu `verify` job can speak for the third platform, so a `/var` symlink or a pty prebuild difference
   had no run that could see it.
+- **The mirror's coupling gate now measures the class, and what it measured is a released fact.** The
+  check `scripts/check/check-mirror-coupling.mjs` was written to catch the defect that made seven
+  refactor attempts undo themselves — a body that moves to another file but still needs the same three
+  fields has not been split, and the size of the file says nothing about it. It is worse than useless
+  while it under-measures, and it under-measured four different ways, each of which made every count
+  **smaller**: a getter and its setter shared one `Map` key and lost half their fields; a member written
+  on one line was never swept; a getter read without parentheses was not counted as a call; and the
+  brace scan that fixed the second defect began on the declaration line, truncating every member whose
+  wrapped signature carries braces in its *parameter types*. "Measured no problem" is satisfied by
+  measuring nothing, so the suite stayed green through all four. The parser separates methods from
+  fields, counts `readonly #field`, normalises CRLF, starts a body at the parameter list's closing `)`,
+  and the real-file case asserts what was measured — more than a hundred methods, a widest reach past
+  thirty fields — so a measurement of nothing fails. The verdict is separated from the measurement,
+  and the four hubs are pinned as budgets rather than described, at `#ctx` 4 / `#hosts` 34 / `#state` 2 /
+  `#runtimes` 27: lowering one is a diff that has to name what it removed.
+- **The class holds named seams instead of the composition root.** 88 call sites read
+  `this.#ctx.logger.warn(…)`, four emitted through a `this.#ctx.emit as unknown as …` cast whose
+  receiver had to be the composition object, and fourteen passed the whole root into a helper that
+  needed one service — each is a reason a method can never be moved out, and each is the mechanism
+  seven earlier splits ran into. Logging is one captured field, the event bus is one seam answering
+  `on`/`rootOn`/`emit`, the host roster answers the two questions that need no tunnel, three getters
+  answer one table of the durable record each, and the projection and attachment readers declare the
+  narrow source they actually consume. `#ctx` holders went 72 → 25 → 4, where the four that remain are
+  the constructor and the two Agent constructions (`createScope(ctx, this)` needs a real composition
+  object) plus one method that has to ask for the attachment store.
+- **An accessor is not a holder, and counting it as one left the metric blind to the change it was
+  written for.** A method that names `#ctx` to reach one service is coupled to the composition root; a
+  getter whose body *is* that lookup exists so nobody else has to name it. Counting both read `#ctx` at
+  28 before and after a commit that removed six couplings. Accessors are excluded, and the exclusion is
+  itself covered — disabling it reds both the fixture case and the real-file case.
 
 ### Fixed
 
+- **A member's body starts after its parameter list, not at its name.** Counting braces from the
+  declaration line truncated every member whose wrapped signature carries braces in its *parameter
+  types*: `async forwardFork(request: { readonly atSeq?: number }, …)` closed the count before the body
+  opened, so `forwardFork` measured 3 lines of 78, `#promoteNativeDraft` 2 of 75 and `startBlankSession`
+  3 of 27 — and a truncated member reports no fields and no calls, so every holder count above it read
+  low. Rebaselining is the proof it was wrong: the hubs returned to 34/27, the values the check
+  reported *before* an earlier "correction" that had been published as a fix and then used to reason
+  about three methods' `async` keywords. That reasoning happened to be right; the evidence for it was
+  this bug. ([#5](https://github.com/wooyang2018/dsh-waypoint/pull/5))
+- **A published release's download check could not tell "not propagated yet" from "the registry never
+  answered".** `tarballIsDownloadable` is the other half of the three-state publish lookup, and it had
+  no test: the loop read a failed `npm view` as "not propagated yet", so a refused connection burned
+  the whole ten-minute wait and then reported a healthy release as broken. A failed lookup aborts with
+  the raw reason now, and a case drives it.
 - **An `@` path this machine cannot read was forwarded as text instead of being refused.** The rule
   ended with `(await readLocalFile(path)) === undefined` — "unreadable here, therefore the host's" —
   which turns every mistyped path into a silent forward, and derives a host from a path, the one
@@ -370,6 +414,50 @@
   the code used to do now explains why the current shape is the one to keep, since a reader
   arriving today cannot act on the former and the CHANGELOG already records it.
   `check-docs-links.mjs` follows the move, and the two READMEs name the new paths.
+
+- **`MirrorClock` moves to the leaf that already documented it.** `attribution.ts` and `client-claim.ts`
+  each imported `service.ts` — the largest module in the package — for a two-member interface, and
+  together with `agents.ts` that formed a type-only cycle of three files. The cycle cost nothing at run
+  time; the declaration was simply in the wrong place, and `types.ts` had already named this clock as
+  the reason the `contracts.ts` half could not close. `service.ts` re-exports it, because three test
+  files reach for it in the same statement as `RemoteMirrorService`.
+- **The four longest methods were long because they are decision sequences, not because they reach a
+  lot of state.** After the hubs came down they had not shortened by a line; measured, each names at
+  most three private fields but calls six to twelve named steps, so extracting a block into another
+  file would immediately need that sibling chain. `#poll`, `#sendPrompt`, `#mountRuntime` and `#syncHost`
+  each gave up one named step — `#settleColdRemote`, `#forwardWithSelectionFallback`,
+  `#enterAgentScope`, `#mirrorSubagentDag` — and the sequence they represent is now the thing a reader
+  reads. Two of the four had no coverage at all: deleting `#settleColdRemote` outright left the suite
+  green, which is what added the two cases that now assert `running` and `stopped` rather than the
+  absence of a write. Where a block had no test that would bite, the commit says so instead of implying
+  one.
+- **The line-count budgets are gone, because they served a goal the project no longer holds.** Three of
+  the five budgets existed to make `service.ts` smaller, and chasing the number produced concrete harm:
+  comments deleted to fit lines, twice, and "extract a named step" fighting "keep the method" on cost
+  rather than readability. What remains is measurement without a verdict — every method's reach and
+  every field's holder count are still printed — plus the four hub budgets, which are the one number a
+  reader cannot get by scrolling.
+- **`mirror/service.ts` now marks its seven sections.** The module header promised a list of what the
+  file covers "in file order" and the file had not one section marker in 7,300 lines, so a reader found
+  the attribution code by scrolling. Seven banners name why each section exists and which methods are
+  its entry points; the header points at them instead of repeating the list, so the two cannot drift.
+  This came with `danglingCitations`, which fails when a comment cites a `` `#member` `` the class does
+  not declare — three such citations had accumulated, and writing the gate immediately found a fourth.
+- **The documentation names symbols instead of line offsets.** 152 `file.ts:NNN` citations and the 37
+  bare `:NNN` offsets that referred back to them are gone, because nothing verified them: `check-docs-links`
+  reads headings and files, not numbers, so a refactor moved the code and left the citation pointing at
+  whatever took its place. Measured before the change, 38 of the 57 citations under `docs/internals/`
+  no longer named the symbol beside them and one was 168 lines off. The remap was the previous change
+  and it was the wrong repair — it buys one commit of accuracy and re-earns the debt on the next
+  refactor. The symbol name is the part that survives a move, and the path the reader needs is already
+  there. `check-docs-links.mjs` fails on either spelling now, `CHANGELOG.md` excepted, because an entry
+  saying where a bug lived describes the tree at that release.
+- **`architecture.md` records the work that was evaluated and deliberately not done.** A `reports/`
+  directory of working notes was deleted once its work landed, and two things in it could not simply go:
+  a code comment that pointed at a report section for its reasoning, and five "not done" items whose
+  measurements existed nowhere else. They become §4.1, next to the table of things that are like this
+  by design — `reports/` and "cannot be done" look identical in code, and the only thing separating them
+  is the number that was measured at the time.
 
 ## 1.4.1
 
