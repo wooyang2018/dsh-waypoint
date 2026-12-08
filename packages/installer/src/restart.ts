@@ -26,6 +26,7 @@ import {
   shellLiteral,
   shellPath,
 } from './bootstrap.ts'
+import { EXIT } from './errors.ts'
 import type { StartMode } from './options.ts'
 import { createLineEmitter } from './progress.ts'
 import { parseTarget, runRemoteScript } from './ssh.ts'
@@ -122,7 +123,7 @@ ${renderProxyEnvBlock(options, false)}
 # that.
 if [ ! -x "$DSH_BIN" ]; then
   echo "dsh-waypoint: $DSH_BIN is missing, so only a reinstall can start this host" >&2
-  exit 30
+  exit ${EXIT.runtimeMissing}
 fi
 
 mkdir -p "$DSH_HOME/waypoint-agent"

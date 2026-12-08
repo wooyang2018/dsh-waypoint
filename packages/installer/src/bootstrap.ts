@@ -17,6 +17,7 @@
  * @module @dsh-waypoint/installer/bootstrap
  */
 
+import { EXIT } from './errors.ts'
 import { minimumNodeCheckScript, minimumNodeFloor, nvmDirSnippet } from './node-runtime.ts'
 import type { InstallerOptions, StartMode } from './options.ts'
 
@@ -256,7 +257,7 @@ export function globalPrefixPrelude(configured?: string): string {
     ? `PREFIX_OUTPUT="$(npm prefix -g 2>/dev/null | tr -d '\\r' | tail -n 1 || true)"
 if [ -z "$PREFIX_OUTPUT" ]; then
   echo "dsh-waypoint: could not read the npm global prefix; 'npm prefix -g' returned nothing" >&2
-  exit 27
+  exit ${EXIT.prefixUnreadable}
 fi
 DSH_PREFIX="$PREFIX_OUTPUT"`
     : `DSH_PREFIX=${shellPath(trimmed)}`
@@ -328,7 +329,7 @@ if [ -z "$DSH_PNPM" ]; then
     echo "dsh-waypoint:   corepack prepare \\"pnpm@$DSH_PNPM_VERSION\\" --activate" >&2
     echo "dsh-waypoint: or remove them and retry:" >&2
     echo "dsh-waypoint:   rm -f \\"$DSH_PREFIX/bin/pnpm\\" \\"$DSH_PREFIX/bin/pnpx\\"" >&2
-    exit 25
+    exit ${EXIT.pnpmMissing}
   fi
   DSH_PNPM="$DSH_PREFIX/bin/pnpm"
 fi
@@ -525,16 +526,16 @@ ${renderModelRoutesBlock(options)}
 if ! command -v node >/dev/null 2>&1; then
   echo "dsh-waypoint: Node.js was not found through this account's shell (shell: \${LOGIN_SHELL:-unknown})." >&2
   echo "dsh-waypoint: an nvm Node.js would have been found; use the host's menu > install remote Node.js, or install Node.js ${minimumNodeVersion}+ yourself." >&2
-  exit 21
+  exit ${EXIT.nodeMissing}
 fi
 if ! ${minimumNodeCheckScript()}; then
   echo "dsh-waypoint: Node.js ${minimumNodeVersion}+ is required (found $(node --version) at $(command -v node))" >&2
   echo "dsh-waypoint: use the host's menu > install remote Node.js, or upgrade it yourself." >&2
-  exit 22
+  exit ${EXIT.nodeOutdated}
 fi
 if ! command -v npm >/dev/null 2>&1; then
   echo "dsh-waypoint: npm is required; install a Node.js distribution that includes npm" >&2
-  exit 23
+  exit ${EXIT.npmMissing}
 fi
 echo "dsh-waypoint: node ready ($(node --version))"
 
@@ -574,7 +575,7 @@ if ! npm install --global --prefix "$DSH_PREFIX" --no-audit --no-fund "@deepseek
   # Installer code install/dsh-missing, shared with the version check below:
   # both mean "the install did not produce a usable dsh", and the distinction
   # belongs in the operator-facing stderr rather than in a second code.
-  exit 24
+  exit ${EXIT.dshMissing}
 fi
 
 # The only sound proof of a usable install is the command answering with the
@@ -591,7 +592,7 @@ if [ "$DSH_ACTUAL" != "$DSH_VERSION" ]; then
   PATH="$DSH_NODE_BIN_DIR:$PATH" "$DSH_BIN" -V || true
   # The same install/dsh-missing code as the npm failure above: the install
   # step ran but did not yield a command that reports the requested version.
-  exit 24
+  exit ${EXIT.dshMissing}
 fi
 echo "dsh-waypoint: dsh command is $DSH_BIN"
 echo "dsh-waypoint: to run dsh in your own shell: export PATH=\\"$DSH_PREFIX/bin:\\$PATH\\""
@@ -644,7 +645,7 @@ DSH_WAYPOINT_MIGRATE
     MIGRATE_STATUS=$?
     if [ "$MIGRATE_STATUS" -ne 3 ]; then
       echo "dsh-waypoint: could not migrate the legacy remote-agent profile entry" >&2
-      exit 26
+      exit ${EXIT.profileMigrateFailed}
     fi
   fi
 fi
@@ -685,7 +686,7 @@ if [ -f "$PROFILE_LOCK" ]; then
   if [ -f "$PROFILE_LOCK" ]; then
     echo "dsh-waypoint: pid \${LOCK_PID:-unknown} has held $PROFILE_LOCK for 60s without progressing" >&2
     echo "dsh-waypoint: dsh plugin add waits on that file forever; end that process, or delete the file once it is gone, then retry" >&2
-    exit 29
+    exit ${EXIT.profileLocked}
   fi
 fi
 
@@ -696,7 +697,7 @@ echo "dsh-waypoint: adding plugin to profile $PROFILE"
 if ! $DSH_PNPM --version >/dev/null 2>&1; then
   echo "dsh-waypoint: pnpm ($DSH_PNPM) is not usable; refusing to run dsh plugin add" >&2
   echo "dsh-waypoint: install pnpm@$DSH_PNPM_VERSION into $DSH_PREFIX, or make $DSH_PNPM runnable (it resolved earlier in this run)" >&2
-  exit 25
+  exit ${EXIT.pnpmMissing}
 fi
 # The upload path carries this run's timestamp, so the dependency spec differs
 # on every provisioning and "dsh plugin add" cannot treat it as already met.
@@ -772,7 +773,7 @@ if command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/
     done
     if [ "$STOPPED" -ne 1 ]; then
       echo "dsh-waypoint: dsh-waypoint-agent.service is still running; refusing to start a second dsh web" >&2
-      exit 28
+      exit ${EXIT.serviceStillRunning}
     fi
     ${renderNohup(options)}
   fi

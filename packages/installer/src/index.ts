@@ -17,6 +17,7 @@ export {
 } from './commands.ts'
 export {
   BOOTSTRAP_EXIT_CODES,
+  EXIT,
   InstallerError,
   describeBootstrapExit,
   installerErrorForExit,

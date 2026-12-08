@@ -369,8 +369,11 @@ export function runRemoteScript(
         .slice(-2)
         .join(' | ')
         .slice(0, 500)
-      // A deliberate `exit 21`-`exit 26` carries a known cause; anything else
-      // keeps the raw code so an unexpected shell failure is still visible.
+      // A code `BOOTSTRAP_EXIT_CODES` describes carries a known cause; anything
+      // else keeps the raw code so an unexpected shell failure is still visible.
+      // The range is not written here on purpose: this comment said 21-26 long
+      // after the table had grown to 30, and a reader who trusted it would have
+      // looked for the cause of `exit 29` in the wrong place.
       const known = installerErrorForExit(result.code, tail === '' ? undefined : tail)
       if (known !== undefined) {
         reject(Object.assign(known, { result }))
