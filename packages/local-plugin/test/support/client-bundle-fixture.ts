@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import assert from 'node:assert/strict'
@@ -16,6 +16,12 @@ export interface LoadedModule {
  * exist, and every suite that loads the bundle fails with a bare `ENOENT` naming a
  * path nobody recognises. Anchoring on this file instead makes the lookup independent
  * of the caller's directory — the case that actually failed.
+ *
+ * The file is gitignored on purpose: 62 cases load the built artifact rather than the
+ * source, which is the only way to prove the bundle really registers its slots. The
+ * `pretest` check (`scripts/check/check-workspace-libs.mjs`) is what keeps it fresh;
+ * this constant exists so the failure below can say "build it" instead of naming a
+ * path in a directory that is not in the repository.
  */
 const BUNDLE = join(import.meta.dirname, '..', '..', 'lib', 'client.js')
 
@@ -30,10 +36,27 @@ export async function loadClientBundle(surfaces: Record<string, unknown> = {}): 
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       throw new Error(
         `the client bundle is missing at ${file}. Run \`pnpm -F dsh-waypoint build\` `
-          + '(or the package\'s own `pnpm test`, which builds it first).',
+          + '(or the package\'s own `pnpm test`, which builds it first). '
+          + 'The file is gitignored: this suite deliberately loads the built artifact, '
+          + 'not the source, so that "the bundle registers its slot" is a proven claim '
+          + 'rather than an assumption.',
       )
     }
     throw error
+  }
+  // The artifact has to be newer than every client source it was built from, or the
+  // 62 cases below are asserting on a build nobody is running. `pretest` does this
+  // comparison for the normal path; repeating it here is what makes an ad-hoc
+  // `node --test test/node/client-bundle.test.ts` fail with the same actionable
+  // message instead of passing against a stale bundle.
+  const builtAt = (await stat(file)).mtimeMs
+  const stale = await newestSource(join(import.meta.dirname, '..', '..', 'src', 'client'))
+  if (stale !== undefined && stale.mtimeMs > builtAt) {
+    throw new Error(
+      `the client bundle at ${file} is older than ${stale.file}. `
+        + 'Run `node ../../scripts/build/build-client.mjs` (or `pnpm -F dsh-waypoint build`) '
+        + 'before the suite; otherwise these cases assert on a build that predates the source.',
+    )
   }
   let loaded: LoadedModule | undefined
   const sandbox = {
@@ -49,4 +72,21 @@ export async function loadClientBundle(surfaces: Record<string, unknown> = {}): 
   vm.runInNewContext(code, sandbox, { filename: file })
   assert.ok(loaded, 'client bundle did not call window.__ModuleLoader__.load')
   return loaded
+}
+
+/** The most recently modified `*.ts`/`*.tsx` file under one directory. */
+async function newestSource(dir: string): Promise<{ readonly file: string; readonly mtimeMs: number } | undefined> {
+  let newest: { file: string; mtimeMs: number } | undefined
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      const nested = await newestSource(full)
+      if (nested !== undefined && (newest === undefined || nested.mtimeMs > newest.mtimeMs)) newest = nested
+      continue
+    }
+    if (!entry.name.endsWith('.ts') && !entry.name.endsWith('.tsx')) continue
+    const info = await stat(full)
+    if (newest === undefined || info.mtimeMs > newest.mtimeMs) newest = { file: full, mtimeMs: info.mtimeMs }
+  }
+  return newest
 }

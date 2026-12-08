@@ -16,9 +16,12 @@
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
 import { connect, createServer } from 'node:net'
 import type { AddressInfo, Socket } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
 import { PortForwardTunnel, portIsFree } from '../../src/ssh/forward.ts'
@@ -162,19 +165,79 @@ function upgradeOnce(port: number, expected: string): Promise<{ status: string; 
 
 describe('PortForwardTunnel readiness', () => {
   it('reports a failed start instead of a tunnel nobody can use', async () => {
-    // The spawn is real and ssh is asked to reach a closed port: an unusable
-    // target must reject rather than resolve into a dead forward. Absorbing a
-    // failure here would make the panel show "listening" for a port no page can
-    // load.
+    // The spawn must really fail here, and the point is that `start()` rejects
+    // rather than resolving into a dead forward — absorbing the failure would
+    // make the panel show "listening" for a port no page can load.
+    //
+    // The `ssh` binary is a stub, not the machine's. Asking a real `ssh` to reach
+    // a closed port is an assertion about this machine's SSH client: whether it
+    // exits before the connect timeout, what it writes to stderr, and whether it
+    // is installed at all (`ssh.exe` on Windows, `ssh` elsewhere) are environment
+    // facts, not product behaviour. `resolveCommand` already accepts a script
+    // here — `ssh/command.ts` runs one through Node — so the stub is a plain
+    // `.mjs` that exits non-zero with the stderr a refused connection produces.
+    const dir = await mkdtemp(join(tmpdir(), 'dshwp-forward-'))
+    const script = join(dir, 'refusing-ssh.mjs')
+    await writeFile(script, [
+      '#!/usr/bin/env node',
+      '// Stand-in for `ssh` refusing a closed port: exit before the forward binds.',
+      "process.stderr.write('ssh: connect to host 127.0.0.1 port 1: Connection refused\\n')",
+      'process.exit(255)',
+      '',
+    ].join('\n'))
+    try {
+      await assert.rejects(
+        PortForwardTunnel.start({
+          sshBinary: script,
+          target: parseSshTarget('127.0.0.1:1'),
+          forwards: [{ localPort: await allocateLocalPort(), remotePort: 5_173 }],
+          connectTimeoutMs: 5_000,
+          strictHostKeyChecking: 'no',
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof Error)
+          // The refusal has to arrive as the forward's own failure, carrying the
+          // code the panel localizes, not as a generic timeout that would read as
+          // "the host is slow".
+          assert.equal((error as { code?: string }).code, 'port/forward-failed')
+          assert.match((error as Error).message, /exited before it was ready/u)
+          return true
+        },
+      )
+      // Raced against the port wait, so the stderr is worth checking: it is the
+      // only part of the failure a user can act on.
+      await assert.rejects(
+        PortForwardTunnel.start({
+          sshBinary: script,
+          target: parseSshTarget('127.0.0.1:1'),
+          forwards: [{ localPort: await allocateLocalPort(), remotePort: 5_173 }],
+          connectTimeoutMs: 5_000,
+          strictHostKeyChecking: 'no',
+        }),
+        (error: unknown) => /Connection refused/u.test((error as Error).message),
+      )
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports a missing ssh binary as a spawn failure rather than a timeout', async () => {
+    // The other half: a configured binary that cannot be started at all. It is a
+    // different `failure` branch (`spawnFailed`) and it has to name itself, or a
+    // typo in `sshBinary` looks like an unreachable host.
     await assert.rejects(
       PortForwardTunnel.start({
-        sshBinary: process.platform === 'win32' ? 'ssh.exe' : 'ssh',
+        sshBinary: 'dshwp-no-such-ssh-binary',
         target: parseSshTarget('127.0.0.1:1'),
         forwards: [{ localPort: await allocateLocalPort(), remotePort: 5_173 }],
-        connectTimeoutMs: 5_000,
+        connectTimeoutMs: 2_000,
         strictHostKeyChecking: 'no',
       }),
-      (error: unknown) => error instanceof Error,
+      (error: unknown) => {
+        assert.equal((error as { code?: string }).code, 'port/forward-failed')
+        assert.match((error as Error).message, /failed to spawn/u)
+        return true
+      },
     )
   })
 })
