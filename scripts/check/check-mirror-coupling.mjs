@@ -98,7 +98,7 @@ const ACCESSOR_MEMBERS = new Set([
  * anything. It is pinned at its current value so that cannot happen quietly.
  */
 const DIRECT_HOLDERS = /** @type {const} */ ({
-  '#ctx': 14,
+  '#ctx': 4,
   '#hosts': 43,
   '#state': 38,
   '#runtimes': 27,

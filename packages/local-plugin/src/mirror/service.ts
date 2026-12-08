@@ -74,6 +74,7 @@ import {
   forwardImagePart,
   prefetchAttachments,
   seedAttachments,
+  type AttachmentContext,
   type AttachmentStore,
 } from './attachments.ts'
 import { WorkspaceAttribution } from './attribution.ts'
@@ -100,6 +101,7 @@ import {
   modelSelectionState,
   sandboxModeState,
   turnBoundaryState,
+  type ProjectionSource,
 } from './projections.ts'
 import type { HostView } from '../hosts/types.ts'
 import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
@@ -672,6 +674,26 @@ export class RemoteMirrorService {
     return this.#ctx.get('agentDefaultModel') as unknown as { currentSelection?: () => unknown }
   }
 
+  /**
+   * The five projection readers' view of this composition.
+   *
+   * `projections.ts` needs `get('sessionProjections')` and nothing else, so it
+   * takes this rather than a `Context` — which is what lets the five readers be
+   * called from a method that no longer holds the root. Built once; it delegates
+   * to `#ctx` at call time so a late-registered service is still seen.
+   */
+  readonly #projections: ProjectionSource = { get: name => this.#ctx.get(name) as never }
+
+  /**
+   * The attachment syncing helpers' view of this composition: a logger and the
+   * store by name, which is all they read. Built per call — it is reached three
+   * times, and a field would make `start` touch one more piece of state for a
+   * value nothing keeps.
+   */
+  #forAttachments(): AttachmentContext {
+    return { logger: this.#log, get: name => this.#ctx.get(name) }
+  }
+
   #ctx: Context
   #hosts: RemoteHostsService
   #config: ResolvedConfig
@@ -700,11 +722,11 @@ export class RemoteMirrorService {
    * `const emit = this.#ctx.emit as unknown as …; emit.call(this.#ctx, …)`. Naming
    * the bus is what lets those sites stop naming `#ctx`.
    *
-   * Built once, but resolving through `#ctx` at call time rather than capturing
-   * methods: a test that replaces `ctx.emit` after construction still takes effect,
-   * for the same reason {@link #log} does. The receiver is kept because it is not
-   * an implementation detail — the bus resolves listeners against the fiber it is
-   * called on — and the cast is the pinned release's, unchanged from each site.
+   * Resolving through `#ctx` at call time rather than capturing bound methods, so a
+   * test that replaces `ctx.emit` after construction still takes effect — the same
+   * reason {@link #log} does. The receiver is kept because it is not an
+   * implementation detail: the bus resolves listeners against the fiber it is
+   * called on.
    */
   readonly #events: {
     on: Context['on']
@@ -2200,7 +2222,7 @@ export class RemoteMirrorService {
    * @returns the two queues, or undefined when no projection answers for it.
    */
   queuedInput(session: Session): MirrorQueues | undefined {
-    return inboxState(this.#ctx, session)
+    return inboxState(this.#projections, session)
   }
 
   /**
@@ -2948,7 +2970,7 @@ export class RemoteMirrorService {
    * ordinary history (see `cancel`).
    */
   #closeTurnForCancel(runtime: MirrorRuntime): void {
-    const event = abandonedTurnEnd(turnBoundaryState(this.#ctx, runtime.session), runtime.latestTurn)
+    const event = abandonedTurnEnd(turnBoundaryState(this.#projections, runtime.session), runtime.latestTurn)
     if (event === undefined) return
     try {
       runtime.session.append('turn/end', event as never)
@@ -3314,7 +3336,7 @@ export class RemoteMirrorService {
 
   /** Read the blank Session's selected Agent preset, falling back to its header. */
   #agentPresetFor(session: Session): string | undefined {
-    const selected = agentPresetState(this.#ctx, session)
+    const selected = agentPresetState(this.#projections, session)
     if (selected !== undefined) return selected
     const header = session.header as { agentPreset?: unknown }
     return typeof header.agentPreset === 'string' && header.agentPreset !== '' ? header.agentPreset : undefined
@@ -3348,7 +3370,7 @@ export class RemoteMirrorService {
 
   /** Initial model selection used by a blank Agent before the mirror exists. */
   selectionForBlank(session: Session): MirrorModelSelection | undefined {
-    const state = modelSelectionState(this.#ctx, session)
+    const state = modelSelectionState(this.#projections, session)
     return toMirrorSelection(state?.pending)
       ?? toMirrorSelection(state?.lastUsed)
       ?? latestSelection(session)
@@ -3526,7 +3548,7 @@ export class RemoteMirrorService {
   }
 
   selectionFor(runtime: MirrorRuntime, fallbackToOptions = true): MirrorModelSelection | undefined {
-    const state = modelSelectionState(this.#ctx, runtime.session)
+    const state = modelSelectionState(this.#projections, runtime.session)
     const resolve = (): MirrorModelSelection | undefined =>
       toMirrorSelection(state?.pending)
       ?? toMirrorSelection(state?.lastUsed)
@@ -4970,7 +4992,7 @@ export class RemoteMirrorService {
     // Session opened after a restart showed blank images until now. There is no
     // runtime yet, so these are fetched by coordinates and the failures are
     // logged rather than thrown: one unreachable object must not stop the seed.
-    await seedAttachments(this.#ctx, this.#hosts, host.id, built.filtered)
+    await seedAttachments(this.#forAttachments(), this.#hosts, host.id, built.filtered)
 
     const context: SeedContext = { host, remote, target, anchor }
     if (reuse !== undefined) {
@@ -5787,7 +5809,7 @@ export class RemoteMirrorService {
         // there. So it can justify a *local* end only when the log agrees the turn
         // is over; otherwise the turn is "not observable from here", which is a
         // different fact from "finished" and must not be written as one.
-        const boundary = turnBoundaryState(this.#ctx, runtime.session)
+        const boundary = turnBoundaryState(this.#projections, runtime.session)
         // `openTurnStartSeq` is `number | null`: set to the `turn/start` seq when a
         // turn opens, and explicitly `null` once it ends. `!= null` therefore covers
         // both "no projection" and "the projection says closed", which is what the
@@ -5988,7 +6010,7 @@ export class RemoteMirrorService {
         // Same ordering requirement as the summary above, and stricter: the
         // image loader does not retry a miss, so these bytes have to be in the
         // local store before any client can observe the message.
-        await prefetchAttachments(this.#ctx, this.#hosts, runtime, event)
+        await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
         this.#appendEvent(runtime, event)
       } catch (error) {
         // One event the local projection rejects must not freeze every event
@@ -6204,7 +6226,7 @@ export class RemoteMirrorService {
    * every later prompt in its local inbox, and never follows the remote again.
    */
   #closeAbandonedTurn(runtime: MirrorRuntime): void {
-    const event = abandonedTurnEnd(turnBoundaryState(this.#ctx, runtime.session), runtime.latestTurn)
+    const event = abandonedTurnEnd(turnBoundaryState(this.#projections, runtime.session), runtime.latestTurn)
     if (event === undefined) return
     try {
       runtime.session.append('turn/end', event as never)
@@ -6288,7 +6310,7 @@ export class RemoteMirrorService {
             // reference projected against a store that would never be filled:
             // the stream advances `lastSeq`, so the later snapshot replay skips
             // the same seq and the image stays blank for good.
-            await prefetchAttachments(this.#ctx, this.#hosts, runtime, event)
+            await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
             this.#appendEvent(runtime, event)
           } catch (error) {
             skipped = true
@@ -6598,7 +6620,7 @@ export class RemoteMirrorService {
   }
 
   #localSandboxMode(session: Session): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
-    return sandboxModeState(this.#ctx, session)
+    return sandboxModeState(this.#projections, session)
   }
 
   #defaultSelection(): MirrorModelSelection | undefined {

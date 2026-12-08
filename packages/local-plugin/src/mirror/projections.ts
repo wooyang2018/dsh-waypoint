@@ -16,7 +16,6 @@
  * @module dsh-waypoint/mirror/projections
  */
 
-import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { AbandonedTurnBoundary } from './recovery.ts'
 import type { MirrorQueues } from './types.ts'
@@ -43,18 +42,31 @@ export interface ModelSelectionState {
 export type ProjectedSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
 
 /**
+ * What this module needs from a composition: one service, by name.
+ *
+ * Deliberately not `Context`. Every reader here wanted `sessionProjections` and
+ * nothing else, but taking the whole composition meant each caller had to hold a
+ * `Context` to ask — so a method that only reads a projection still could not
+ * leave `service.ts`. This is the smallest shape that answers the question, and
+ * both a real `Context` and a test double satisfy it.
+ */
+export interface ProjectionSource {
+  get(name: 'sessionProjections'): unknown
+}
+
+/**
  * What the projection service answers for one Session and one key.
  *
  * `unknown` on purpose: this is the only place the untyped lookup is declared,
  * and the answer is not usable until one of the guards below accepts it.
  *
- * @param ctx - composition holding the service, when it holds one.
+ * @param source - composition holding the service, when it holds one.
  * @param session - local Session the projection folds.
  * @param key - projection to read.
  * @returns the raw projection state, or undefined when nothing answers.
  */
-export function readProjection(ctx: Context, session: Session, key: ProjectionKey): unknown {
-  const projections = ctx.get('sessionProjections') as {
+export function readProjection(source: ProjectionSource, session: Session, key: ProjectionKey): unknown {
+  const projections = source.get('sessionProjections') as {
     stateOf?: (session: Session, key: string) => unknown
   } | undefined
   return projections?.stateOf?.(session, key)
@@ -75,12 +87,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * a queue the mirror can act on: the caller keeps its own arrays rather than
  * editing the wrong list.
  *
- * @param ctx - composition holding the projection service.
+ * @param source - composition holding the projection service.
  * @param session - local Session whose queue is wanted.
  * @returns the two queues, or undefined when no usable projection answers.
  */
-export function inboxState(ctx: Context, session: Session): MirrorQueues | undefined {
-  const state = readProjection(ctx, session, PROJECTION_KEYS.inbox)
+export function inboxState(source: ProjectionSource, session: Session): MirrorQueues | undefined {
+  const state = readProjection(source, session, PROJECTION_KEYS.inbox)
   if (!isRecord(state)) return undefined
   const nextTurn = state['next-turn']
   const nextStep = state['next-step']
@@ -91,24 +103,24 @@ export function inboxState(ctx: Context, session: Session): MirrorQueues | undef
 /**
  * Whether a turn is open locally, and where it started.
  *
- * @param ctx - composition holding the projection service.
+ * @param source - composition holding the projection service.
  * @param session - local Session to inspect.
  * @returns the boundary, or undefined when the projection does not describe one.
  */
-export function turnBoundaryState(ctx: Context, session: Session): AbandonedTurnBoundary | undefined {
-  const state = readProjection(ctx, session, PROJECTION_KEYS.turnBoundary)
+export function turnBoundaryState(source: ProjectionSource, session: Session): AbandonedTurnBoundary | undefined {
+  const state = readProjection(source, session, PROJECTION_KEYS.turnBoundary)
   return isRecord(state) ? state : undefined
 }
 
 /**
  * The Agent preset a draft is bound to.
  *
- * @param ctx - composition holding the projection service.
+ * @param source - composition holding the projection service.
  * @param session - local Session to inspect.
  * @returns the preset id, or undefined when the projection names none.
  */
-export function agentPresetState(ctx: Context, session: Session): string | undefined {
-  const state = readProjection(ctx, session, PROJECTION_KEYS.agentPreset)
+export function agentPresetState(source: ProjectionSource, session: Session): string | undefined {
+  const state = readProjection(source, session, PROJECTION_KEYS.agentPreset)
   return typeof state === 'string' && state !== '' ? state : undefined
 }
 
@@ -119,24 +131,24 @@ export function agentPresetState(ctx: Context, session: Session): string | undef
  * and the other the last one used, and this release carries no declaration for
  * either. The caller is what decides whether a candidate is a selection.
  *
- * @param ctx - composition holding the projection service.
+ * @param source - composition holding the projection service.
  * @param session - local Session to inspect.
  * @returns the two candidates, or undefined when the projection does not describe them.
  */
-export function modelSelectionState(ctx: Context, session: Session): ModelSelectionState | undefined {
-  const state = readProjection(ctx, session, PROJECTION_KEYS.modelSelection)
+export function modelSelectionState(source: ProjectionSource, session: Session): ModelSelectionState | undefined {
+  const state = readProjection(source, session, PROJECTION_KEYS.modelSelection)
   return isRecord(state) ? state : undefined
 }
 
 /**
  * The sandbox mode the Session runs under.
  *
- * @param ctx - composition holding the projection service.
+ * @param source - composition holding the projection service.
  * @param session - local Session to inspect.
  * @returns the mode, or undefined when the projection names another one.
  */
-export function sandboxModeState(ctx: Context, session: Session): ProjectedSandboxMode | undefined {
-  const state = readProjection(ctx, session, PROJECTION_KEYS.sandboxMode)
+export function sandboxModeState(source: ProjectionSource, session: Session): ProjectedSandboxMode | undefined {
+  const state = readProjection(source, session, PROJECTION_KEYS.sandboxMode)
   return state === 'read-only' || state === 'workspace-write' || state === 'danger-full-access'
     ? state
     : undefined
