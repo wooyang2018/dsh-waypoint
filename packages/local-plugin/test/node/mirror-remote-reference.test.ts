@@ -109,6 +109,11 @@ describe('an @ path that only exists on the host', () => {
     // spells one for a file it can see and this machine cannot.
     const remoteOnly = '/srv/remote-only/notes.md'
     try {
+      // The menu is what makes this path the host's. A prompt naming a path
+      // outside every mirrored root that no menu produced is indistinguishable
+      // from a typo — both are absent here — so the case has to model the
+      // producer, or it asserts a distinction the code has no way to make.
+      test.service.noteMintedRemotePath(remoteOnly, 'host-test')
       test.agent.send({ role: 'user', content: [{ type: 'text', text: `@${remoteOnly} summarize` }] })
       await settle()
 

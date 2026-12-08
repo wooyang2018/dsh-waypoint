@@ -2791,7 +2791,18 @@ export class RemoteMirrorService {
     // remote-only path does not exist here and travels as text for the host to
     // resolve.
     if (!classified.localPossible) return true
-    return (await this.#readLocalFile(path)) === undefined
+    // Everything this method can still decide is decided. What is left is a path
+    // this machine *could* spell, that no menu produced, and that nothing here
+    // records as the host's — so the honest answer is "local", and the caller
+    // turns an unreadable local path into a refusal naming it.
+    //
+    // The rule this replaces ended with `(await #readLocalFile(path)) === undefined`:
+    // "unreadable here, therefore the host's". That is the opposite inference, and
+    // it made a mistyped path silently forward as text on POSIX — the bug CI
+    // reported as `nothing may be delivered as a dead path`. It also inferred a
+    // host from a path, which `docs/internals/mirror-host-resolution.md` forbids;
+    // provenance is the only fact that can name one, and it was checked above.
+    return false
   }
 
   /**
