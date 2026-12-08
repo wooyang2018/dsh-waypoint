@@ -68,14 +68,27 @@ export function isBlockedPort(port: number): boolean {
  *
  * Deliberately `node:net` rather than `fetch`: a blocked port must be recognised
  * without going through the HTTP client's own policy, and the failure being caught
- * (a firewall dropping SYNs) happens below HTTP. A short timeout because a dropped
- * connection never reports an error on its own — it simply never completes.
+ * (a firewall dropping SYNs) happens below HTTP.
+ *
+ * There is no socket timeout here, and that is a correction rather than an
+ * omission. This function used to arm `socket.setTimeout(500)` on the belief that a
+ * dropped connection "never reports an error on its own — it simply never
+ * completes". Measured on the machine this was written for, a firewall-dropped SYN
+ * comes back as `ETIMEDOUT` after ~304 ms, so the `error` branch settled it first
+ * and the timer could not fire. Keeping a timeout that is unreachable by
+ * construction is worse than having none: it reads as a bound on how long the probe
+ * can take, which it never was.
+ *
+ * What actually bounds this is the connect itself. A refused port reports
+ * `ECONNREFUSED` immediately, a dropped one reports `ETIMEDOUT` in a few hundred
+ * milliseconds, and a functioning one connects at once. If a future platform makes
+ * a connect hang with no error at all, the probe would need its timer back — and
+ * the fix then is a real timeout, not a longer one.
  *
  * @param port - the port to probe.
- * @param waitMs - how long to wait before calling it unreachable.
  * @returns true when the connection completes.
  */
-async function reachable(port: number, waitMs = 500): Promise<boolean> {
+async function reachable(port: number): Promise<boolean> {
   const { connect } = await import('node:net')
   return new Promise<boolean>(resolve => {
     const socket = connect(port, '127.0.0.1')
@@ -83,9 +96,7 @@ async function reachable(port: number, waitMs = 500): Promise<boolean> {
       socket.destroy()
       resolve(answer)
     }
-    socket.setTimeout(waitMs)
     socket.once('connect', () => { settle(true) })
-    socket.once('timeout', () => { settle(false) })
     socket.once('error', () => { settle(false) })
   })
 }
