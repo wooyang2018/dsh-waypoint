@@ -353,3 +353,116 @@ export interface WorkspaceRecord {
   remoteTitle?: string
   readonly updatedAt: string
 }
+
+/**
+ * The request/answer shapes the mirror's adapters exchange with it.
+ *
+ * These five were declared in `service.ts`, which is why `contracts.ts` had to
+ * import from the largest module in the package and the pair formed a type-only
+ * cycle (`contracts.ts` → `service.ts` → `attribution.ts` → `service.ts` for
+ * `MirrorClock`). `contracts.ts`'s module comment claimed the dependency ran one
+ * way; it did not. Nothing here is executable and nothing is specific to the
+ * state machine, so the leaf module — the one both halves already import — is
+ * where they belong.
+ */
+
+/** Where one remote change summary lives, as the mirror knows it. */
+export interface RemoteChangeTarget {
+  /** Host owning the remote Session. */
+  readonly hostId: string
+  /** Remote Session the turn belongs to. */
+  readonly remoteSessionId: string
+  /** Summarized turn. */
+  readonly turn: number
+}
+
+/**
+ * One mutation of an item still waiting in a mirror's queue.
+ *
+ * The shape is the request `sessionController.updateQueue` already receives, and
+ * the browser's queue dock sends exactly this for every one of its three
+ * actions. Declared structurally — rather than imported from the Session
+ * controller package — for the same reason every adapter in `remote/` declares
+ * its target: this is an instance patch, so the plugin must compile without the
+ * owning package's nominal types, and `patch-contract.ts` is what keeps the
+ * method name honest.
+ */
+export interface MirrorQueueMutationRequest {
+  /** Local Session the item belongs to. */
+  readonly sessionId: string
+  /** Identity of the queued message, as the inbox and the projection both name it. */
+  readonly itemId: string
+  readonly action: MirrorQueueAction
+}
+
+/** One queue action, narrowed to the three variants the protocol defines. */
+export type MirrorQueueAction =
+  /** Replace the queued text; attachments are not editable (native rule). */
+  | { readonly kind: 'edit'; readonly content: readonly MirrorQueueTextBlock[] }
+  | { readonly kind: 'remove' }
+  /** Hand the item to the turn that is already running. */
+  | { readonly kind: 'steer' }
+
+/**
+ * One replacement content block of an edit.
+ *
+ * `type` stays a plain string instead of the literal `'text'`: the Gateway hands
+ * this bundle untyped JSON, and a caller that ignores the contract must reach
+ * the refusal in `RemoteMirrorService.applyMirrorQueueMutation` rather than be
+ * silently dropped by this type.
+ */
+export interface MirrorQueueTextBlock {
+  readonly type: string
+  readonly text?: string
+}
+
+/** Receipt one committed queue mutation returns. */
+export interface MirrorQueueMutationValue {
+  readonly accepted: true
+}
+
+/**
+ * The part of DSH's activation spec a forwarded start carries.
+ *
+ * Structural, because this package carries no dependency on `dsh-subagent`: the
+ * live parent Agent and the cancellation signal stay on the calling side, and
+ * everything here is what survives JSON.
+ */
+export interface ForwardedSubagentSpec {
+  readonly provider: string
+  readonly label: string
+  readonly prompt: readonly ForwardedSubagentPromptPart[]
+  readonly delivery: 'parent' | 'caller'
+  readonly name?: string
+  readonly cwd?: string
+  readonly agentPreset?: string
+  readonly maxDepth?: number
+  readonly outputSchema?: unknown
+}
+
+/** One block of a forwarded subagent prompt, as DSH hands it over. */
+export interface ForwardedSubagentPromptPart {
+  readonly type: string
+  readonly text?: string
+  /**
+   * Whatever else a content block carries (an attachment's bytes and media type,
+   * for instance). Only text is forwardable, so the rest is read but never sent.
+   */
+  readonly [key: string]: unknown
+}
+
+/** One child this side started on a host, as the interposer needs it. */
+export interface ForwardedSubagentStart {
+  /** Host that owns the child. */
+  readonly hostId: string
+  /** The Session on that host which owns the activation. */
+  readonly parentRemoteSessionId: string
+  /** The child's Session id on that host. */
+  readonly remoteSessionId: string
+  /** The child's mirrored Session id here, which the caller opens. */
+  readonly localSessionId: string
+  /** Model-facing name the host assigned. */
+  readonly name: string
+  /** Inbox message id of the child's first prompt, when the backend has one. */
+  readonly messageId?: string
+}

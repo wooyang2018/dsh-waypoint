@@ -105,13 +105,19 @@ import type { HostView } from '../hosts/types.ts'
 import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type {
+  ForwardedSubagentStart,
+  ForwardedSubagentSpec,
+  ForwardedSubagentPromptPart,
   MirrorInbox,
   MirrorModelSelection,
+  MirrorQueueMutationRequest,
+  MirrorQueueMutationValue,
   MirrorQueues,
   MirrorRecord,
   MirrorAgent,
   MirrorRuntime,
   PendingUser,
+  RemoteChangeTarget,
   WorkspaceRecord,
 } from './types.ts'
 import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
@@ -151,8 +157,23 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
  * These shapes are part of this module's public surface: `events.ts` and the
  * adapters in `remote/` name them, and they moved to `types.ts` only so the two
  * halves of the mirror do not have to reach through each other.
+ *
+ * The five after `PendingUser` are re-exported for the adapters that still name
+ * them here; a caller that wants them should import `types.ts` directly, and the
+ * re-export goes when `mirror-adapters` has redirected
+ * `contracts.ts`/`remote/session-queue.ts`/`remote/workspace-changes.ts`.
  */
-export type { MirrorAgent, MirrorModelSelection, MirrorRuntime, PendingUser } from './types.ts'
+export type {
+  ForwardedSubagentSpec,
+  ForwardedSubagentStart,
+  MirrorAgent,
+  MirrorModelSelection,
+  MirrorQueueMutationRequest,
+  MirrorQueueMutationValue,
+  MirrorRuntime,
+  PendingUser,
+  RemoteChangeTarget,
+} from './types.ts'
 
 
 const MIRROR_VERSION = 1
@@ -275,68 +296,6 @@ interface SeedBuild {
  * that could drift.
  */
 export type MirrorNotice = HostNotice
-
-/**
- * Where one remote change summary lives, as the mirror knows it.
- *
- * Resolved by the mirror and handed to the prefetch hook. Passing this rather
- * than a local sequence is deliberate: `changesTurns` is written by the very
- * event append that the prefetch has to precede, so a lookup there always
- * missed when the fetch ran first.
- */
-export interface RemoteChangeTarget {
-  /** Host owning the remote Session. */
-  readonly hostId: string
-  /** Remote Session the turn belongs to. */
-  readonly remoteSessionId: string
-  /** Summarized turn. */
-  readonly turn: number
-}
-
-/**
- * One mutation of an item still waiting in a mirror's queue.
- *
- * The shape is the request `sessionController.updateQueue` already receives, and
- * the browser's queue dock sends exactly this for every one of its three
- * actions. Declared here — structurally, rather than imported from the Session
- * controller package — for the same reason every adapter in `remote/` declares
- * its target: this is an instance patch, so the plugin must compile without the
- * owning package's nominal types, and `patch-contract.ts` is what keeps the
- * method name honest.
- */
-export interface MirrorQueueMutationRequest {
-  /** Local Session the item belongs to. */
-  readonly sessionId: string
-  /** Identity of the queued message, as the inbox and the projection both name it. */
-  readonly itemId: string
-  readonly action: MirrorQueueAction
-}
-
-/** One queue action, narrowed to the three variants the protocol defines. */
-export type MirrorQueueAction =
-  /** Replace the queued text; attachments are not editable (native rule). */
-  | { readonly kind: 'edit'; readonly content: readonly MirrorQueueTextBlock[] }
-  | { readonly kind: 'remove' }
-  /** Hand the item to the turn that is already running. */
-  | { readonly kind: 'steer' }
-
-/**
- * One replacement content block of an edit.
- *
- * `type` stays a plain string instead of the literal `'text'`: the Gateway hands
- * this bundle untyped JSON, and a caller that ignores the contract must reach the
- * refusal in {@link RemoteMirrorService.applyMirrorQueueMutation} rather than be
- * silently dropped by this type.
- */
-export interface MirrorQueueTextBlock {
-  readonly type: string
-  readonly text?: string
-}
-
-/** Receipt one committed queue mutation returns. */
-export interface MirrorQueueMutationValue {
-  readonly accepted: true
-}
 
 export type ReasoningEffort = NonNullable<ModelSelection['reasoningEffort']>
 
@@ -650,52 +609,6 @@ export interface MirrorLocalFiles {
  * default, so reading an `@` reference behaves exactly as it always did.
  */
 export const SYSTEM_LOCAL_FILES: MirrorLocalFiles = { stat, readFile }
-
-/**
- * The part of DSH's activation spec a forwarded start carries.
- *
- * Structural, because this package carries no dependency on `dsh-subagent`: the
- * live parent Agent and the cancellation signal stay on the calling side, and
- * everything here is what survives JSON.
- */
-export interface ForwardedSubagentSpec {
-  readonly provider: string
-  readonly label: string
-  readonly prompt: readonly ForwardedSubagentPromptPart[]
-  readonly delivery: 'parent' | 'caller'
-  readonly name?: string
-  readonly cwd?: string
-  readonly agentPreset?: string
-  readonly maxDepth?: number
-  readonly outputSchema?: unknown
-}
-
-/** One block of a forwarded subagent prompt, as DSH hands it over. */
-export interface ForwardedSubagentPromptPart {
-  readonly type: string
-  readonly text?: string
-  /**
-   * Whatever else a content block carries (an attachment's bytes and media type,
-   * for instance). Only text is forwardable, so the rest is read but never sent.
-   */
-  readonly [key: string]: unknown
-}
-
-/** One child this side started on a host, as the interposer needs it. */
-export interface ForwardedSubagentStart {
-  /** Host that owns the child. */
-  readonly hostId: string
-  /** The Session on that host which owns the activation. */
-  readonly parentRemoteSessionId: string
-  /** The child's Session id on that host. */
-  readonly remoteSessionId: string
-  /** The child's mirrored Session id here, which the caller opens. */
-  readonly localSessionId: string
-  /** Model-facing name the host assigned. */
-  readonly name: string
-  /** Inbox message id of the child's first prompt, when the backend has one. */
-  readonly messageId?: string
-}
 
 /**
  * The text half of one activation prompt, or a refusal.

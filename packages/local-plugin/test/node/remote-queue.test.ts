@@ -53,6 +53,8 @@ const OPEN = [start(2, 3), say(2, 'working', 4)]
 interface QueueAgent {
   readonly inbox: { readonly nextTurn: unknown[]; readonly nextStep: unknown[] }
   send(message: unknown): void
+  /** Stop the running turn, as the client's Stop button does. */
+  cancel(): void
 }
 
 /** One queued message, identified the way the queue dock identifies it. */
