@@ -691,6 +691,26 @@ export class RemoteMirrorService {
    * on exactly that, and they keep working unchanged.
    */
   readonly #log: Context['logger']
+  /**
+   * The composition's event bus, as the three things this class does with it.
+   *
+   * `on`, `root.on` and `emit` were called straight on `#ctx` at ten sites, and the
+   * `emit` ones could not simply be called: they needed the composition object as
+   * the receiver, which is why each read
+   * `const emit = this.#ctx.emit as unknown as …; emit.call(this.#ctx, …)`. Naming
+   * the bus is what lets those sites stop naming `#ctx`.
+   *
+   * Built once, but resolving through `#ctx` at call time rather than capturing
+   * methods: a test that replaces `ctx.emit` after construction still takes effect,
+   * for the same reason {@link #log} does. The receiver is kept because it is not
+   * an implementation detail — the bus resolves listeners against the fiber it is
+   * called on — and the cast is the pinned release's, unchanged from each site.
+   */
+  readonly #events: {
+    on: Context['on']
+    rootOn: Context['root']['on']
+    emit: (name: string, payload: unknown) => void
+  }
   /** Wall clock; injectable so cooldowns and TTLs are testable without waiting. */
   readonly #clock: MirrorClock
   /**
@@ -854,6 +874,14 @@ export class RemoteMirrorService {
   ) {
     this.#ctx = ctx
     this.#log = ctx.logger
+    this.#events = {
+      on: ((...args: Parameters<Context['on']>) => ctx.on(...args)) as Context['on'],
+      rootOn: ((...args: Parameters<Context['root']['on']>) => ctx.root.on(...args)) as Context['root']['on'],
+      emit: (name, payload) => {
+        const emit = ctx.emit as unknown as (this: Context, name: string, payload: unknown) => void
+        emit.call(ctx, name, payload)
+      },
+    }
     this.#hosts = hosts
     this.#platform = platform
     this.#config = config
@@ -898,7 +926,7 @@ export class RemoteMirrorService {
   /** Load mappings and begin periodic discovery. */
   async start(): Promise<void> {
     const loaded = this.#load()
-    this.#workspaceOff.push(this.#ctx.on('domain/changed', change => {
+    this.#workspaceOff.push(this.#events.on('domain/changed', change => {
       if (change.domain !== 'workspace') return
       if (change.table === '' && change.operation === 'put') {
         const pending = (change.value as { pendingMutation?: { operation?: string; workspaceId?: string } }).pendingMutation
@@ -920,9 +948,9 @@ export class RemoteMirrorService {
     const workspaceState = this.#storageDomain?.get('workspace')?.global.get() as WorkspaceDomainState | undefined
     const pending = workspaceState?.pendingMutation
     this.#pendingWorkspaceDeletion = pending?.operation === 'delete' ? pending.workspaceId : undefined
-    this.#workspaceOff.push(this.#ctx.on('dsh-waypoint/workspace-added', (hostId, workspace) =>
+    this.#workspaceOff.push(this.#events.on('dsh-waypoint/workspace-added', (hostId, workspace) =>
       this.#restoreWorkspace(hostId, workspace)))
-    const offCreated = this.#ctx.on('agent/created' as never, (async ({ agent }: {
+    const offCreated = this.#events.on('agent/created' as never, (async ({ agent }: {
       agent: { id: SessionId; session: Session; ctx: Context }
     }) => {
       // A resume must wait for persisted ownership before native queued work can be released.
@@ -933,7 +961,7 @@ export class RemoteMirrorService {
         throw new Error('Remote mirror is reconnecting; wait for the remote host before reopening this session.')
       }
     }) as never, { global: true, prepend: true } as never)
-    const offDisposed = this.#ctx.on('agent/disposed' as never, ((agent: { id: SessionId }) => {
+    const offDisposed = this.#events.on('agent/disposed' as never, ((agent: { id: SessionId }) => {
       const abandoned = this.#promotions.get(String(agent.id))
       this.#promotions.delete(String(agent.id))
       if (abandoned !== undefined) {
@@ -957,7 +985,7 @@ export class RemoteMirrorService {
         void this.#archiveRemoteSession(pending.hostId, pending.remoteSessionId)
       }
     }) as never, { global: true } as never)
-    const offPreStep = this.#ctx.root.on('agent/pre-step' as never, (async (payload: {
+    const offPreStep = this.#events.rootOn('agent/pre-step' as never, (async (payload: {
       agent: { id: SessionId; session: Session }
       messages: unknown[]
       turn: number
@@ -988,7 +1016,7 @@ export class RemoteMirrorService {
         throw error
       }
     }) as never)
-    const offSelection = this.#ctx.on('session/event' as never, ((session: Session, event: SessionEvent) => {
+    const offSelection = this.#events.on('session/event' as never, ((session: Session, event: SessionEvent) => {
       this.#onLocalSessionEvent(session, event)
     }) as never, { global: true } as never)
     this.#selectionOff = () => { offSelection(); offCreated(); offDisposed(); offPreStep() }
@@ -2561,8 +2589,7 @@ export class RemoteMirrorService {
         : { key: 'error.mirrorPromptFailed' },
     })
     try {
-      const emit = this.#ctx.emit as unknown as (name: string, payload: unknown) => void
-      emit.call(this.#ctx, 'agent/error', {
+      this.#events.emit('agent/error', {
         agent: runtime.agent,
         error: error instanceof Error ? error : new Error(String(error)),
       })
@@ -3310,8 +3337,7 @@ export class RemoteMirrorService {
         : { key: 'error.mirrorPromptFailed' },
     })
     try {
-      const emit = this.#ctx.emit as unknown as (name: string, payload: unknown) => void
-      emit.call(this.#ctx, 'agent/error', {
+      this.#events.emit('agent/error', {
         agent,
         error: error instanceof Error ? error : new Error(String(error)),
       })
@@ -6598,8 +6624,7 @@ export class RemoteMirrorService {
 
   #emitAssistant(runtime: MirrorRuntime, frame: RemoteAssistantFrame): void {
     try {
-      const emit = this.#ctx.emit as unknown as (name: string, payload: unknown) => void
-      emit.call(this.#ctx, 'agent/assistant-stream', { agent: runtime.agent, frame })
+      this.#events.emit('agent/assistant-stream', { agent: runtime.agent, frame })
     } catch (error) {
       this.#log.warn(
         'dsh-waypoint: local assistant frame %s failed: %s',
@@ -6710,8 +6735,7 @@ export class RemoteMirrorService {
       for (const waiter of runtime.waiters.splice(0)) waiter()
     }
     try {
-      const emit = this.#ctx.emit as unknown as (name: string, payload: unknown) => void
-      emit.call(this.#ctx, 'agent/status', {
+      this.#events.emit('agent/status', {
         agent: runtime.agent,
         status: running ? 'running' : 'idle',
       })
