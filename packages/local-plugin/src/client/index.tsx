@@ -21,8 +21,7 @@ import { installLoopbackLinkRouting } from './link-forwarding.ts'
 import { installMirrorCommandRefusals } from './mirror-command-refusals.ts'
 import { installSessionIdCopy } from './session-id-copy.ts'
 import { NS, en, zh, type LocaleFace } from './locale.ts'
-import { formatUiText } from './errors.ts'
-import { showToast } from './toast.ts'
+import { installPromotionPoll } from './promotion-poll.ts'
 import { installWorkspaceAddMenu } from './workspace-add.ts'
 import { installWorkspaceDirectoryFlow } from './workspace-flow.tsx'
 import { installWorkspaceDeleteCopy } from './workspace-delete-copy.ts'
@@ -39,84 +38,20 @@ export function apply(ctx: Context): void {
   ctx.effect(() => {
     const schedule = globalThis.setTimeout
     if (typeof schedule !== 'function') return () => {}
-    /** Steady-state interval: the host's visibility window is 5s, so this is 10x margin. */
-    const STEADY_MS = 500
-    /** Interval while the page is hidden; the window tolerates it. */
-    const HIDDEN_MS = 5_000
-    /** Ceiling for the failure backoff, so a long outage is not a request storm. */
-    const MAX_BACKOFF_MS = 8_000
-    let active = true
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let backoff = STEADY_MS
-    const currentSessionId = (): string | undefined => {
-      const key = ctx.uiSession.adapter.current.getSnapshot().key
-      return key === undefined ? undefined : String(key)
-    }
-    /** Whether this page is visible; a hidden tab must not poll at full rate. */
-    const visible = (): boolean => {
-      const state = globalThis.document?.visibilityState
-      return state === undefined || state === 'visible'
-    }
-    const delay = (): number => (visible() ? backoff : Math.max(backoff, HIDDEN_MS))
-    const poll = async (): Promise<void> => {
-      if (!active) return
-      try {
-        // The claim poll doubles as the visibility heartbeat: the host only
-        // dispatches approvals while a client shows the mirrored Session.
-        const claimed = await api.claimOpenSession(currentSessionId())
-        backoff = STEADY_MS
-        // A failed remote archive is reported here rather than on the action
-        // itself: the host writes the local archive first and the remote call
-        // can take up to the request timeout, so the toast must not block the
-        // click. The heartbeat collects whatever is waiting.
-        //
-        // A notice names the Session it belongs to and is shown only while that
-        // Session is still the one on screen. A prompt failure the user has
-        // already navigated away from is not worth interrupting them for, and
-        // reporting it against the transcript they are reading now would point
-        // at the wrong conversation.
-        const open = currentSessionId()
-        for (const notice of claimed.notices ?? []) {
-          if (open === undefined || notice.localSessionId !== open) continue
-          if (notice.kind === 'remoteArchiveFailed') {
-            showToast(t('toast.remoteArchiveFailed'))
-            continue
-          }
-          // The host sends a localizable reference, never prose, so the wording
-          // and its `{param}` placeholders are rendered here.
-          showToast(formatUiText(t, notice.ui))
-        }
-        if (active && claimed.localSessionId !== undefined) {
-          // Do not steal focus if the user moved on to another Session while
-          // the remote Session was being created. uiSession is the public
-          // binding; unlike uiWorkspace.mainReference it is not private UI state.
-          const current = currentSessionId()
-          if (claimed.sourceSessionId === undefined || current === undefined || current === claimed.sourceSessionId) {
-            api.openSession(claimed.localSessionId)
-          }
-        }
-      } catch {
-        // Back off instead of retrying at full rate: a disconnected host used
-        // to be polled twice a second forever, with the failure swallowed.
-        backoff = Math.min(backoff * 2, MAX_BACKOFF_MS)
-      }
-      if (active) timer = schedule(() => { void poll() }, delay())
-    }
-    // A page that becomes visible again should catch up at once rather than
-    // wait out the hidden interval.
-    const onVisibility = (): void => {
-      if (!active || !visible()) return
-      backoff = STEADY_MS
-      if (timer !== undefined) clearTimeout(timer)
-      timer = schedule(() => { void poll() }, 0)
-    }
-    globalThis.document?.addEventListener('visibilitychange', onVisibility)
-    void poll()
-    return () => {
-      active = false
-      if (timer !== undefined) clearTimeout(timer)
-      globalThis.document?.removeEventListener('visibilitychange', onVisibility)
-    }
+    // The poll itself lives in `promotion-poll.ts`: its backoff, its notice
+    // filter and its visibility handling are three separate behaviours with
+    // three separate histories, and an effect body that reads `globalThis` can
+    // be asserted by nothing. Everything it needs to be driven is a parameter.
+    return installPromotionPoll(api, t, {
+      schedule: (callback, ms) => schedule(callback, ms),
+      cancel: handle => { globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>) },
+      document: globalThis.document,
+      currentSessionId: () => {
+        const key = ctx.uiSession.adapter.current.getSnapshot().key
+        return key === undefined ? undefined : String(key)
+      },
+      openSession: sessionId => { api.openSession(sessionId) },
+    })
   }, 'dsh-waypoint: reveal promoted draft')
   installNativeWorkspaceRouting(ctx, api, t)
   // The directory-flow slot occupants are the primary route into the create
