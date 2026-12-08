@@ -290,40 +290,41 @@ export function HostCard({
   return (
 <article key={host.id} className={expanded ? 'dshwp-host dshwp-host-open' : 'dshwp-host'}>
   {/* One summary row per machine: status, name, endpoint, menu.
-      Details live behind the row so the list stays scannable. */}
-  <div
-    className="dshwp-host-row"
-    role="button"
-    tabIndex={0}
-    aria-expanded={expanded}
-    onClick={() => { void onToggle(host) }}
-    onKeyDown={event => {
-      // Only a key press aimed at the row itself expands it. Enter on one of the
-      // controls in the row belongs to that control: cancelling the default here
-      // swallowed the button's activation, so a keyboard user pressing Enter on the
-      // overflow trigger folded the card instead of opening its menu.
-      if (event.target !== event.currentTarget) return
-      if (event.key !== 'Enter' && event.key !== ' ') return
-      event.preventDefault()
-      void onToggle(host)
-    }}
-  >
-    <span className={`dshwp-dot dshwp-dot-${host.phase}`} aria-hidden="true" />
-    <div className="dshwp-host-main">
-      <div className="dshwp-host-title">
-        <strong>{host.label}</strong>
-        {/* The label often defaults to the SSH destination, so
-            repeating it right beside itself adds nothing. */}
-        {host.sshTarget !== host.label && (
-          <code className="dshwp-endpoint">{host.sshTarget}</code>
+      Details live behind the row so the list stays scannable.
+
+      The toggle is a real `<button>`, and the actions beside it are its
+      siblings. It used to be a `<div role="button" tabIndex={0}>` wrapping all
+      four controls, which is the WAI-ARIA anti-pattern this row kept: a
+      `button` role may not contain interactive content, so the nested Web UI,
+      restart and overflow buttons were flattened out of the accessibility tree
+      — a screen reader announced one expandable row and none of the actions.
+      The hand-written `onKeyDown` (Enter/Space, with an `event.target !==
+      event.currentTarget` guard so a key press on a child was not swallowed)
+      existed only to imitate what a `<button>` already does for free. */}
+  <div className="dshwp-host-row">
+    <button
+      type="button"
+      className="dshwp-host-toggle"
+      aria-expanded={expanded}
+      onClick={() => { void onToggle(host) }}
+    >
+      <span className={`dshwp-dot dshwp-dot-${host.phase}`} aria-hidden="true" />
+      <div className="dshwp-host-main">
+        <div className="dshwp-host-title">
+          <strong>{host.label}</strong>
+          {/* The label often defaults to the SSH destination, so
+              repeating it right beside itself adds nothing. */}
+          {host.sshTarget !== host.label && (
+            <code className="dshwp-endpoint">{host.sshTarget}</code>
+          )}
+        </div>
+        {facts.length > 0 && (
+          <div className="dshwp-host-sub">
+            {facts.map(fact => <span key={fact}>{fact}</span>)}
+          </div>
         )}
       </div>
-      {facts.length > 0 && (
-        <div className="dshwp-host-sub">
-          {facts.map(fact => <span key={fact}>{fact}</span>)}
-        </div>
-      )}
-    </div>
+    </button>
     <div className="dshwp-host-tail">
       {/* The two actions you reach for most sit on the row itself,
           so connecting or opening the Web UI never needs the row
@@ -334,8 +335,7 @@ export function HostCard({
         aria-label={connected ? t('settings.disconnect') : t('settings.connect')}
         title={connected ? t('settings.disconnect') : t('settings.connect')}
         disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering'}
-        onClick={event => {
-          event.stopPropagation()
+        onClick={() => {
           void run(
             `${connected ? 'disconnect' : 'connect'}:${host.id}`,
             async () => {
@@ -354,10 +354,7 @@ export function HostCard({
         aria-label={t('settings.openWebUi')}
         title={t('settings.openWebUi')}
         disabled={busy !== null || !connected}
-        onClick={event => {
-          event.stopPropagation()
-          void onOpenWebUi(host)
-        }}
+        onClick={() => { void onOpenWebUi(host) }}
       >
         {busy === `web:${host.id}` ? <span className="dshwp-icon-spin" aria-hidden="true">⋯</span> : <GlobeIcon />}
       </button>
@@ -372,8 +369,7 @@ export function HostCard({
         aria-label={t('settings.restart')}
         title={t('settings.restart')}
         disabled={busy !== null || host.phase === 'installing' || host.phase === 'discovering'}
-        onClick={event => {
-          event.stopPropagation()
+        onClick={() => {
           void run(`restart:${host.id}`, async () => { await api.restart(host.id) })
         }}
       >

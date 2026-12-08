@@ -166,6 +166,14 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   }
 
   async function add(): Promise<void> {
+    // The single busy slot is the page's one lock, and the button is only its
+    // visible half. The path field's Enter calls this directly and the field
+    // cannot be disabled — a disabled input loses the draft the user is typing —
+    // so the guard has to live here. Without it, Enter during any row action
+    // started a second create, overwrote the first action's busy key, and the
+    // first action's `finally` then unlocked the page while the create was
+    // still running.
+    if (busy !== null) return
     const path = draft.trim()
     if (path === '') return
     setActionError(undefined)

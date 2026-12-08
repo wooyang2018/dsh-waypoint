@@ -14,7 +14,7 @@
  * @module dsh-waypoint/client/errors
  */
 
-import { uiForErrorCode, type UiText } from '../messages.ts'
+import { uiForErrorCode, type UiText, type UiTextKey } from '../messages.ts'
 import type { CopyKey, Translate } from './locale.ts'
 import { RemoteUiError } from './api.ts'
 
@@ -27,15 +27,41 @@ export function formatUiText(t: Translate, text: UiText): string {
   return value
 }
 
+/**
+ * Render a stable code through the shared table, keeping its parameters.
+ *
+ * Two callers need this and neither holds an `Error`: `localizedError` reads the
+ * code off a rejected RPC, and `SshDiscoveryResult.error` carries a code from a
+ * scan that succeeded. Both must resolve through `ERROR_CODE_KEYS` — a second
+ * table is how the client once dropped `port/invalid` and rendered "operation
+ * failed" for a code the host could localize.
+ *
+ * `error.internal` is the table's answer for a code it does not know, and it is
+ * the one answer neither caller may render: a fallback that names the operation
+ * beats a sentence that names nothing.
+ *
+ * @param t - translator bound to this plugin's namespace.
+ * @param code - the stable code the host emitted.
+ * @param params - values its template substitutes.
+ * @param fallback - what to say when the code has no entry.
+ * @returns the sentence for this locale.
+ */
+export function localizedCode(
+  t: Translate,
+  code: string,
+  params: Readonly<Record<string, string | number>> = {},
+  fallback: string = '',
+): string {
+  const text = uiForErrorCode(code)
+  if (text.key === 'error.internal') return fallback
+  return formatUiText(t, { key: text.key as UiTextKey, params })
+}
+
 /** Render one failure without leaking host-side prose. */
 export function localizedError(t: Translate, failure: unknown, fallback: string): string {
   if (failure instanceof RemoteUiError) {
     if (failure.ui !== undefined) return formatUiText(t, failure.ui)
-    // `uiForErrorCode` answers `error.internal` for a code it does not know,
-    // which is the one answer this function must not render: the caller's
-    // fallback names the operation that failed, while "internal" does not.
-    const text = uiForErrorCode(failure.code)
-    if (text.key !== 'error.internal') return formatUiText(t, text)
+    return localizedCode(t, failure.code, {}, fallback)
   }
   return fallback
 }

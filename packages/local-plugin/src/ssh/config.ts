@@ -29,6 +29,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { resolveCommand } from './command.ts'
 import { parseSshTarget } from './target.ts'
+import type { DiscoveryFailure } from '../hosts/types.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -385,8 +386,15 @@ export interface SshScanResult {
   readonly configFiles: readonly string[]
   readonly hosts: readonly ScannedSshHost[]
   readonly skipped: readonly SkippedSshHost[]
-  /** Set when the root config could not be read at all. */
-  readonly error: string | null
+  /**
+   * Set when the root config could not be read at all.
+   *
+   * A code and its template values, never a sentence: this runs in the host
+   * process, and the Settings panel is the only place that knows the user's
+   * locale. The same struct crosses the RPC boundary as
+   * `SshDiscoveryResult.error`.
+   */
+  readonly error: DiscoveryFailure | null
 }
 
 /** Default `ssh` runner. */
@@ -436,7 +444,13 @@ export async function scanSshConfig(options: SshScanOptions): Promise<SshScanRes
       configFiles: [],
       hosts: [],
       skipped: [],
-      error: failure.code === 'ENOENT' ? null : `cannot read ${configPath}: ${failure.message}`,
+      error: failure.code === 'ENOENT'
+        ? null
+        // The code, not the sentence. `EACCES`, `EISDIR` and a malformed path
+        // all read the same to a user, and the host must not pick the wording:
+        // the panel localizes this through `ERROR_CODE_KEYS` in the browser's
+        // locale, which the host cannot see.
+        : { code: 'ssh/config-unreadable', params: { path: configPath } },
     }
     return empty
   }

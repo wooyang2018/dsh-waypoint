@@ -37,9 +37,19 @@ async function harness(options: {
   capabilities?: string[]
   modelSource?: 'proxy' | 'direct'
   catalog?: object
+  /**
+   * Hold `syncHost` open until the returned release is called.
+   *
+   * The busy slot only exists while a request is in flight, and every other
+   * action in this fixture answers on the next microtask — so a case about "what
+   * happens while the page is busy" needs one request it can keep open.
+   */
+  holdSync?: boolean
 } = {}) {
   const focus: Array<() => void> = []
   const intervals: Array<() => void> = []
+  let releaseSync: (() => void) | undefined
+  const syncGate = new Promise<void>(resolve => { releaseSync = resolve })
   const component = await panel({
     HTMLStyleElement: Object,
     window: {
@@ -87,6 +97,7 @@ async function harness(options: {
     },
     syncHost: async (hostId: string) => {
       actions.push(`sync:${hostId}`)
+      if (options.holdSync === true) await syncGate
       return {
         workspaces: 2, addedWorkspaces: 0, sessions: 3, addedSessions: 1,
         skipped: { removedWorkspaces: 1, archivedSessions: 0, hiddenWorkspaces: 0 },
@@ -123,7 +134,7 @@ async function harness(options: {
     // Re-query each time: the row's handler closes over the current expansion
     // state, so a stale node would keep toggling the same way.
     const row = renderer.root.findAll(node =>
-      node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+      node.props?.className === 'dshwp-host-toggle' && typeof node.props?.onClick === 'function')[0]
     await act(async () => { row?.props.onClick({ preventDefault() {} }) })
   }
   /** Open the workspace action menu of the last listed row. */
@@ -168,7 +179,20 @@ async function harness(options: {
       await act(async () => { renderer.root.findAllByType('input').find(input => input.props.placeholder === 'settings.workspacePathPlaceholder')!.props.onChange({ target: { value: '/srv/another-project' } }) })
       await click('settings.addWorkspace')
     },
+    /** Type a path and press Enter in the field, which is the keyboard route. */
+    async addWorkspaceByEnter(path = '/srv/another-project') {
+      const input = renderer.root.findAllByType('input')
+        .find(node => node.props.placeholder === 'settings.workspacePathPlaceholder')!
+      await act(async () => {
+        input.props.onChange({ target: { value: path } })
+      })
+      const field = renderer.root.findAllByType('input')
+        .find(node => node.props.placeholder === 'settings.workspacePathPlaceholder')!
+      await act(async () => { field.props.onKeyDown({ key: 'Enter', preventDefault() {} }) })
+    },
     async poll() { await act(async () => { intervals.forEach(callback => callback()); focus.forEach(callback => callback()) }) },
+    /** Let a held `syncHost` answer. */
+    async releaseSync() { await act(async () => { releaseSync?.() }) },
     async succeed(next?: object[]) { await act(async () => { resolve({ workspaces: next ?? options.workspaces ?? [] }) }) },
     async fail() { await act(async () => { reject(new Error('fixture request failed')) }) },
     async dispose() {
@@ -249,6 +273,37 @@ describe('workspace loading in the real React panel', () => {
         'nothing is in flight, so "reading…" would describe a request that does not exist')
       assert.equal(test.calls(), 0, 'and no request is attempted')
     } finally { await test.dispose() }
+  })
+
+  it('does not start a second create when Enter is pressed while the page is busy', async () => {
+    // The report put this defect in the dialog; it was here. The add button is
+    // `disabled={busy !== null}`, but the path field cannot be — a disabled input
+    // loses what the user is typing — and its Enter handler calls `add()`
+    // directly. `add()` only checked for an empty path, so Enter during any row
+    // action created a workspace concurrently, overwrote the first action's busy
+    // key, and the first action's `finally` then unlocked the page while the
+    // create was still running. The button's `disabled` was a visual convention
+    // the handler did not share.
+    const test = await harness({ workspaces: [row()], holdSync: true })
+    try {
+      await test.toggleRow()
+      await test.succeed()
+      // Park the page with a sync that is deliberately still open.
+      await test.click('settings.syncToLocal')
+      assert.deepEqual(test.actions, ['sync:fixture-host'], 'one action is in flight')
+
+      // Every field and button is still rendered; only the button is disabled.
+      assert.equal(test.buttonByLabel('settings.addWorkspace')?.props.disabled, true,
+        'the button is greyed while the page is busy')
+      await test.addWorkspaceByEnter()
+      assert.deepEqual(test.actions, ['sync:fixture-host'],
+        'the keyboard route must be gated by the same busy slot the button is, '
+          + 'otherwise a second create runs against a registration the first action is touching')
+    } finally {
+      await test.releaseSync()
+      await test.succeed()
+      await test.dispose()
+    }
   })
 })
 

@@ -37,6 +37,72 @@ describe('plugin localization', () => {
     assert.deepEqual(zhKeys, enKeys, 'zh and en must define the same keys')
   })
 
+  it('has no empty copy in either dictionary', () => {
+    // `en['settings.hostsUnit']` was `''` while `zh` had `台`, and the panel
+    // rendered `{count} {t('settings.hostsUnit')}` — so the English page showed
+    // "3 " with a trailing space and a visible element holding no text. Parity
+    // alone could not catch it: the key existed in both languages. Nothing else
+    // did either, because the handful of explicit non-empty assertions below
+    // named their keys one at a time and this one was never listed.
+    //
+    // A blank value is never right. Both a whitespace-only string and an empty
+    // one produce the same dangling gap, so both fail here; a template that is
+    // only a placeholder (`{count}`) is legitimate copy, which is why this is a
+    // trim test rather than a "must contain a letter" test.
+    for (const [key, value] of Object.entries(zh)) {
+      assert.ok(value.trim().length > 0, `zh ${key} is blank`)
+    }
+    for (const [key, value] of Object.entries(en)) {
+      assert.ok(value.trim().length > 0, `en ${key} is blank`)
+    }
+  })
+
+  it('keeps every {placeholder} named the same in both languages', () => {
+    // `fill()` substitutes whatever names a case passes; a template that spells
+    // one of them differently renders the raw `{count} sessions` instead of a
+    // number. Nothing checked this: `formatUiText` and `fill` both replace by
+    // name, so a rename applied to one language only is a silent, renderable
+    // defect — and the ordinary `t()` render path cannot see it either, because
+    // the placeholder is just text until something substitutes it.
+    //
+    // The assertion is set equality of the names, not string equality: word
+    // order belongs to the language, and `{a} of {b}` versus `{b} 的 {a}` is
+    // correct while a shared template is not required. Repeating a name within
+    // one sentence is legitimate copy — `ports.mismatch` names the remote port
+    // twice on purpose, once for the value and once for the links that break
+    // because of it — so the comparison is between deduplicated name sets, and
+    // the *count* of each name is compared across the two languages.
+    const names = (template: string): string[] =>
+      [...template.matchAll(/\{(\w+)\}/gu)].map(match => match[1] ?? '').sort()
+    // 24 keys carried placeholders when this was written; a key that gains one
+    // on one side only is exactly what this loop exists to catch.
+    let withPlaceholders = 0
+    for (const key of Object.keys(zh) as CopyKey[]) {
+      const zhNames = names(zh[key])
+      const enNames = names(en[key])
+      assert.deepEqual(zhNames, enNames,
+        `${key} must name the same placeholders, with the same multiplicity, in both languages: `
+          + `zh has ${JSON.stringify(zhNames)}, en has ${JSON.stringify(enNames)}`)
+      if (zhNames.length > 0) withPlaceholders += 1
+    }
+    assert.ok(withPlaceholders > 20,
+      `expected the templated keys to outnumber the hand-checked ones, counted ${String(withPlaceholders)}`)
+  })
+
+  it('spells a count as one templated sentence rather than a number and a unit', () => {
+    // The rendered form used to be `{count} {t('unit')}`, which forces a unit
+    // word into every language and cannot express a plural. One template per
+    // sentence is what lets `en` say "2 in total" and `zh` say "共 2 台".
+    for (const key of ['settings.hostsCount'] as const) {
+      assert.match(zh[key], /\{count\}/u, `zh ${key} must interpolate the count`)
+      assert.match(en[key], /\{count\}/u, `en ${key} must interpolate the count`)
+      // The retired unit key would still be here if the call site had been
+      // reverted, and its presence is what makes the dangling gap possible.
+      assert.equal('settings.hostsUnit' in zh, false, 'zh must not keep the retired unit key')
+      assert.equal('settings.hostsUnit' in en, false, 'en must not keep the retired unit key')
+    }
+  })
+
   it('points to the Agent tools card from the subtitle without a hard break', () => {
     assert.match(zh['settings.subtitle.body'], /Agent 工具/u)
     assert.match(en['settings.subtitle.body'], /Agent tools/u)

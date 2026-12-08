@@ -62,6 +62,7 @@ export const UI_TEXT_KEYS = [
   'error.workspaceDeleteUnsupported',
   'error.agentError',
   'error.directoryUnreadable',
+  'error.sshConfigUnreadable',
   'error.portInvalid',
   'error.portForwardFailed',
   'error.workspaceRemoved',
@@ -147,6 +148,11 @@ export const ERROR_CODE_KEYS = {
   // the attachment service rather than "unsupported operation".
   'mirror/attachments-unavailable': 'error.mirrorAttachmentServiceUnavailable',
   'directory/unreadable': 'error.directoryUnreadable',
+  // Discovery found no readable root config. A code rather than the host's own
+  // sentence: the scan runs in the host process and cannot know the user's
+  // locale, and the panel used to render `cannot read <path>: EACCES …` verbatim
+  // into a Chinese Settings page.
+  'ssh/config-unreadable': 'error.sshConfigUnreadable',
   'port/invalid': 'error.portInvalid',
   'port/forward-failed': 'error.portForwardFailed',
   'internal': 'error.internal',

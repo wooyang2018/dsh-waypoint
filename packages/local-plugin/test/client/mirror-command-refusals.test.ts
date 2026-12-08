@@ -26,7 +26,14 @@ beforeEach(() => {
   toasts.length = 0
   Object.defineProperty(globalThis, 'document', {
     value: {
-      createElement: () => ({ style: {} as Record<string, string>, textContent: '', remove() {} }),
+      // `showToast` marks its node as a live region, so the double must accept
+      // attributes; a toast nothing announces is not a report.
+      createElement: () => ({
+        style: {} as Record<string, string>,
+        textContent: '',
+        setAttribute() {},
+        remove() {},
+      }),
       body: { append: (node: { textContent: string }) => { toasts.push(node.textContent) } },
     },
     configurable: true,

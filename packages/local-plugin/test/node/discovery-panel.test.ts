@@ -104,7 +104,26 @@ function discovery(overrides: Partial<SshDiscoveryResult> = {}): SshDiscoveryRes
 }
 
 /** Render the Settings panel against a stubbed API and settle initial effects. */
-async function render(api: Record<string, unknown>) {
+async function render(api: Record<string, unknown>, options: {
+  /**
+   * Translator to render with.
+   *
+   * Echoing the key is right for almost every case here — an assertion then
+   * names the copy it is about. The one thing echoing cannot prove is that a
+   * sentence built by `localizedCode`/`fill` actually reaches the screen with
+   * its placeholders substituted, so those cases pass the real dictionary.
+   */
+  readonly translate?: (key: string) => string
+  /**
+   * What to wait for.
+   *
+   * The default is the scanned list, which is what most cases read. A case about
+   * an *empty* or *failed* scan renders no list at all, so it passes its own
+   * marker; waiting for a marker that never comes is how `settle` used to return
+   * silently and let the following assertions describe the wrong tree.
+   */
+  readonly until?: (text: string) => boolean
+} = {}) {
   const component = await panel()
   const full = {
     state: async () => ({ hosts: [], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
@@ -112,24 +131,38 @@ async function render(api: Record<string, unknown>) {
     workspaces: async () => ({ workspaces: [] }),
     ...api,
   }
+  const translate = options.translate ?? ((key: string) => key)
   let renderer!: ReactTestRenderer
-  await act(async () => { renderer = create(React.createElement(component, { api: full, t: (key: string) => key })) })
+  await act(async () => { renderer = create(React.createElement(component, { api: full, t: translate })) })
   // The mount effect fires `scan()` without awaiting it, so a single empty act
-  // returns before discovery lands. Drain microtasks until the list is painted.
-  await settle(renderer, text => text.includes('dshwp-discovered'))
+  // returns before discovery lands. Drain microtasks until what the case reads
+  // is painted.
+  await settle(renderer, options.until ?? (text => text.includes('dshwp-discovered')))
   return { renderer, api: full }
 }
 
-/** Pump the event loop until the rendered tree satisfies `done`. */
+/**
+ * Pump the event loop until the rendered tree satisfies `done`.
+ *
+ * Throws rather than returning quietly when the budget runs out: a silent
+ * return turns "the condition never held" into a pass for any assertion that
+ * follows it, and the failure then surfaces as a confusing assertion about
+ * whatever happened to render instead of about the wait that timed out.
+ */
 async function settle(
   renderer: ReactTestRenderer,
   done: (text: string) => boolean,
   attempts = 50,
 ): Promise<void> {
   for (let index = 0; index < attempts; index += 1) {
-    await act(async () => { await new Promise(resolve => setImmediate(resolve)) })
     if (done(JSON.stringify(renderer.toJSON() ?? ''))) return
+    await act(async () => { await new Promise(resolve => setImmediate(resolve)) })
   }
+  if (done(JSON.stringify(renderer.toJSON() ?? ''))) return
+  assert.fail(
+    `the rendered tree never satisfied the expected condition within ${String(attempts)} pumps; `
+      + `it last read: ${JSON.stringify(renderer.toJSON() ?? '').slice(0, 600)}`,
+  )
 }
 
 function buttons(renderer: ReactTestRenderer) {
@@ -139,7 +172,7 @@ function buttons(renderer: ReactTestRenderer) {
 /** Open one host's detail region, where the forwarded line lives. */
 async function expand(renderer: ReactTestRenderer): Promise<void> {
   const row = renderer.root.findAll(node =>
-    node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+    node.props?.className === 'dshwp-host-toggle' && typeof node.props?.onClick === 'function')[0]
   await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
 }
 
@@ -615,7 +648,7 @@ describe('SSH config discovery in the Settings panel', () => {
     // Opening the row of a host that is not connected must not trigger a
     // request that can only fail with "host is not connected".
     const row = renderer.root.findAll(node =>
-      node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+      node.props?.className === 'dshwp-host-toggle' && typeof node.props?.onClick === 'function')[0]
     await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
 
     assert.equal(workspaceCalls, 0, 'no workspace request for a disconnected host')
@@ -655,9 +688,16 @@ describe('SSH config discovery in the Settings panel', () => {
     await settle(renderer, text => text.includes('dshwp-host-row'))
 
     const row = renderer.root.findAll(node =>
-      node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+      node.props?.className === 'dshwp-host-toggle' && typeof node.props?.onClick === 'function')[0]
     await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
-    await settle(renderer, () => true, 10)
+    // Wait for the state this case is about, not a fixed number of ticks. The
+    // call used to be `settle(renderer, () => true, 10)`: `done` was constant, so
+    // the loop returned on its first iteration and `attempts` meant nothing. The
+    // assertions below then depended on the rejection landing inside that one
+    // `setImmediate`, which is a timing assumption written as a magic number —
+    // any extra `await` in `load()` would have made this case fail intermittently
+    // and look like a flake.
+    await settle(renderer, text => text.includes('settings.workspacesUnavailable'))
 
     // A background load the user did not request stays quiet; the row still
     // shows its own state.
@@ -694,7 +734,7 @@ describe('SSH config discovery in the Settings panel', () => {
     await settle(renderer, text => text.includes('dshwp-host-row'))
 
     const row = renderer.root.findAll(node =>
-      node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+      node.props?.className === 'dshwp-host-toggle' && typeof node.props?.onClick === 'function')[0]
     await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
     await settle(renderer, text => text.includes('dshwp-workspace-add'))
 
@@ -731,7 +771,7 @@ describe('SSH config discovery in the Settings panel', () => {
     await settle(renderer, text => text.includes('dshwp-host-row'))
 
     const row = renderer.root.findAll(node =>
-      node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+      node.props?.className === 'dshwp-host-toggle' && typeof node.props?.onClick === 'function')[0]
     await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
     await settle(renderer, text => text.includes('dshwp-workspace-add'))
 
@@ -789,7 +829,7 @@ describe('SSH config discovery in the Settings panel', () => {
     })
     await settle(working.renderer, text => text.includes('dshwp-host-row'))
     const row = working.renderer.root.findAll(node =>
-      node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+      node.props?.className === 'dshwp-host-toggle' && typeof node.props?.onClick === 'function')[0]
     await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
     await settle(working.renderer, text => text.includes('dshwp-host-detail'))
     assert.ok(JSON.stringify(working.renderer.toJSON()).includes('detail.installing'),
@@ -824,7 +864,7 @@ describe('SSH config discovery in the Settings panel', () => {
 
     // Expanding still works through the row.
     const row = renderer.root.findAll(node =>
-      node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+      node.props?.className === 'dshwp-host-toggle' && typeof node.props?.onClick === 'function')[0]
     assert.ok(row, 'the summary row must exist')
     await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
     assert.ok(JSON.stringify(renderer.toJSON()).includes('dshwp-host-detail'),
@@ -945,27 +985,50 @@ describe('SSH config discovery in the Settings panel', () => {
       'the entry must not expand the host it belongs to')
   })
 
-  it('leaves a key press aimed at the menu to the menu', async () => {
+  it('keeps the row actions out of the toggle, so each is its own control', async () => {
+    // The row used to be `<div role="button" tabIndex={0}>` wrapping the Web UI,
+    // restart and overflow buttons. `role="button"` may not contain interactive
+    // content: a screen reader announced one expandable row and none of the four
+    // actions, which is why every one of them had a hand-written
+    // `event.stopPropagation()` to keep the row's own click from firing.
+    //
+    // The fix is structural and this case asserts the structure rather than a
+    // handler: the toggle is a real `<button>` (the browser supplies Enter and
+    // Space), so it carries no key handler of its own, and the action buttons are
+    // its siblings instead of its descendants.
     const { renderer } = await render({
       state: async () => ({ hosts: [menuHost()], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
     })
-    await settle(renderer, text => text.includes('dshwp-host-row'))
-    const row = renderer.root.findAll(node =>
-      node.props?.className === 'dshwp-host-row' && typeof node.props?.onKeyDown === 'function')[0]
-    assert.ok(row, 'the summary row is keyboard operable itself')
+    await settle(renderer, text => text.includes('dshwp-host-toggle'))
 
-    // Enter on the overflow trigger opens the menu in a browser: the button's own
-    // activation runs unless the row cancels it, and the row is an ancestor of the
-    // trigger. Cancelling there also folded the card, which is how a keyboard user
-    // ended up with a collapsed host and no menu.
-    const trigger = renderer.root.findAllByType('button')
-      .find(entry => entry.props['aria-haspopup'] === 'menu')
-    const onTrigger = await bubble(trigger!, 'onKeyDown', { key: 'Enter' })
-    assert.equal(onTrigger.prevented, false, 'the row must leave the trigger its activation')
+    const toggle = renderer.root.findAll(node =>
+      node.props?.className === 'dshwp-host-toggle')[0]
+    assert.ok(toggle, 'the row is expanded through a real toggle control')
+    assert.equal(toggle.type, 'button', 'a real <button>, not a div with role="button"')
+    assert.equal(toggle.props.onKeyDown, undefined,
+      'the browser supplies Enter and Space; a hand-written handler is the imitation this replaced')
+    assert.equal(toggle.props['aria-expanded'], false)
 
-    // The row itself still toggles from the keyboard when it has focus.
-    const onRow = await bubble(row!, 'onKeyDown', { key: 'Enter' })
-    assert.equal(onRow.prevented, true, 'a key press on the row expands the card')
+    // Nothing interactive may sit inside the toggle. `findAll` includes the node
+    // itself, so the search runs over its descendants by hand.
+    const nested: string[] = []
+    for (const child of toggle.findAll(node => node.type === 'button' || typeof node.props?.onClick === 'function')) {
+      if (child === toggle) continue
+      nested.push(String(child.props.className))
+    }
+    assert.deepEqual(nested, [], 'the toggle contains no interactive content')
+
+    // The row's four controls are siblings: three icon buttons and the menu.
+    const row = renderer.root.findAll(node => node.props?.className === 'dshwp-host-row')[0]
+    assert.ok(row, 'the row itself still exists as the layout element')
+    const tail = row.findAll(node => node.props?.className === 'dshwp-host-tail')[0]
+    assert.ok(tail, 'the row actions live in their own container')
+    assert.equal(tail.parent, row, 'which is a sibling of the toggle, not inside it')
+    assert.equal(tail.findAllByType('button').length, 4,
+      'connect/open/restart plus the overflow trigger')
+
+    // Clicking the toggle still expands the card.
+    await act(async () => { await toggle.props.onClick({ preventDefault() {} }) })
     assert.ok(JSON.stringify(renderer.toJSON()).includes('dshwp-host-detail'))
   })
 
@@ -996,7 +1059,7 @@ describe('SSH config discovery in the Settings panel', () => {
 
     // Expand the host so the workspace summary renders.
     const row = renderer.root.findAll(node =>
-      node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+      node.props?.className === 'dshwp-host-toggle' && typeof node.props?.onClick === 'function')[0]
     await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
     await settle(renderer, text => text.includes('dshwp-workspace-list'))
 
@@ -1088,7 +1151,7 @@ describe('SSH config discovery in the Settings panel', () => {
   it('shows the empty state without inventing a host', async () => {
     const { renderer } = await render({
       discover: async () => discovery({ hosts: [], skipped: [] }),
-    })
+    }, { until: text => text.includes('settings.discovered.empty') })
     const text = JSON.stringify(renderer.toJSON())
     assert.ok(text.includes('settings.discovered.empty'))
     assert.equal(buttonByText(renderer, 'settings.discovered.connect'), undefined)
@@ -1097,7 +1160,7 @@ describe('SSH config discovery in the Settings panel', () => {
   it('surfaces a scan failure instead of an empty-looking success', async () => {
     const { renderer } = await render({
       discover: async () => { throw new Error('ssh config unreadable') },
-    })
+    }, { until: text => text.includes('settings.discovered.failed') })
     const text = JSON.stringify(renderer.toJSON())
     assert.ok(text.includes('settings.discovered.failed'), `failure must reach the UI: ${text.slice(0, 400)}`)
   })
@@ -1115,4 +1178,178 @@ describe('SSH config discovery in the Settings panel', () => {
     await act(async () => { await rescan!.props.onClick() })
     assert.deepEqual(scans, [false, true])
   })
+
+  it('localizes a discovery failure instead of printing the host\'s sentence', async () => {
+    // The scan runs in the host process, which cannot know the user's DSH locale.
+    // Its `error` used to be a prose string — `cannot read
+    // C:\Users\x\.ssh\config: EACCES permission denied` — and the panel rendered
+    // it verbatim, so a Chinese Settings page carried an English sentence naming
+    // a Windows path. That was the one place the host-sends-codes contract broke,
+    // and `discovery({ error })` had zero occurrences: no case rendered it at all,
+    // so deleting the whole banner left every suite green.
+    const { renderer } = await render({
+      discover: async () => discovery({
+        hosts: [],
+        skipped: [],
+        error: { code: 'ssh/config-unreadable', params: { path: '/home/u/.ssh/config' } },
+      }),
+    }, {
+      translate: key => (zh as Record<string, string>)[key] ?? key,
+      until: text => text.includes('无法读取 SSH 配置'),
+    })
+    const text = JSON.stringify(renderer.toJSON())
+    // The localized template, with its path substituted.
+    assert.ok(text.includes(zh['error.sshConfigUnreadable'].replace('{path}', '/home/u/.ssh/config')),
+      `the banner must render the localized sentence, got: ${text.slice(0, 400)}`)
+    // And never the host's prose, in any spelling of it.
+    assert.equal(text.includes('cannot read'), false,
+      'the host\'s own sentence must not reach the panel')
+    assert.equal(text.includes('EACCES'), false,
+      'nor the raw errno text the sentence was built from')
+    // The banner is announced, because it is the only report of the failure.
+    const alert = renderer.root.findAll(node =>
+      node.props?.role === 'alert' && node.props?.className === 'dshwp-banner dshwp-banner-error')
+    assert.ok(alert.length >= 1, 'the failure is an alert, not a quiet line')
+  })
+
+  it('falls back to the section\'s own sentence for a code it does not know', async () => {
+    // `uiForErrorCode` answers `error.internal` for an unknown code, which names
+    // nothing. A newer host that grows a discovery failure this build has never
+    // heard of must still say "could not read the SSH configuration" rather than
+    // render the raw code or an empty banner.
+    const { renderer } = await render({
+      discover: async () => discovery({
+        hosts: [],
+        skipped: [],
+        error: { code: 'ssh/something-this-build-does-not-know' },
+      }),
+    }, {
+      translate: key => (zh as Record<string, string>)[key] ?? key,
+      until: text => text.includes(zh['settings.discovered.failed']),
+    })
+    const text = JSON.stringify(renderer.toJSON())
+    assert.ok(text.includes(zh['settings.discovered.failed']),
+      `an unknown code falls back to the section sentence, got: ${text.slice(0, 400)}`)
+    assert.equal(text.includes('ssh/something-this-build-does-not-know'), false,
+      'a code is not user-facing copy')
+    assert.equal(text.includes(zh['error.internal']), false,
+      '"internal error" would be less specific than the section fallback')
+  })
+
+  it('offers the empty-config hint only when the scan really found nothing and failed at nothing', async () => {
+    // `discovery.error === null` is part of the condition: a scan that failed to
+    // read the config and a scan that read it and found no hosts ask the user for
+    // different things, and the hint ("add a Host entry, then Rescan") is
+    // actively wrong advice for a file that could not be opened.
+    const clean = await render({
+      discover: async () => discovery({ hosts: [], skipped: [], error: null }),
+    }, { until: text => text.includes('settings.discovered.emptyHint') })
+    assert.ok(JSON.stringify(clean.renderer.toJSON()).includes('settings.discovered.emptyHint'),
+      'a config that really has no hosts gets the hint')
+
+    const failed = await render({
+      discover: async () => discovery({
+        hosts: [],
+        skipped: [],
+        error: { code: 'ssh/config-unreadable', params: { path: '/home/u/.ssh/config' } },
+      }),
+    }, { until: text => text.includes('dshwp-banner-error') })
+    assert.equal(JSON.stringify(failed.renderer.toJSON()).includes('settings.discovered.emptyHint'), false,
+      'a config that could not be read must not be told to add an entry to it')
+  })
+
+  it('counts hosts with one templated sentence instead of a bare unit word', async () => {
+    // `settings.hostsUnit` was `''` in English and `台` in Chinese, and the panel
+    // rendered `{hosts.length} {t('settings.hostsUnit')}` — so English showed
+    // "3 " with a dangling space and an element with no text, and a plural count
+    // had no way to be phrased. `en['settings.hostsUnit']` was the only empty
+    // value in either dictionary, and no case asserted it: a full non-empty sweep
+    // (in `test/client/i18n.test.ts`) is what makes that class of defect fail.
+    const run = await render({
+      state: async () => ({
+        hosts: [menuHost(), { ...menuHost(), id: 'host-two', label: 'Second', sshTarget: 'second' }],
+        mirroredWorkspaceIds: [],
+        mirroredWorkspaces: [],
+      }),
+    }, { translate: key => (zh as Record<string, string>)[key] ?? key })
+    await settle(run.renderer, text => text.includes('dshwp-host-row'))
+    const hints = run.renderer.root.findAllByProps({ className: 'dshwp-hint' })
+      .map(node => node.children.map(child => typeof child === 'string' ? child : '').join(''))
+    assert.ok(hints.some(hint => hint.includes('2')), `the count must appear in the sentence, got: ${hints.join(' | ')}`)
+    assert.equal(hints.some(hint => hint.trim() === '2'), false,
+      'a bare number next to an empty unit is the defect, not the fix')
+  })
+
+  it('parks the page while the first scan runs, so Rescan is disabled rather than silently dropped', async () => {
+    // The mount effect starts the first scan with `refresh === false`, and only a
+    // refresh used to set the busy key. `scanning` was set either way, so a click
+    // on Rescan during that first scan returned on `scan`'s first line: the button
+    // was enabled, the click landed, and nothing at all happened — the worst
+    // shape of a broken control, because it is indistinguishable from a slow one.
+    //
+    // The promise is deferred so the in-flight window exists for the assertions.
+    const component = await panel()
+    let finish!: (value: SshDiscoveryResult) => void
+    let scans = 0
+    const api = {
+      state: async () => ({ hosts: [], mirroredWorkspaceIds: [], mirroredWorkspaces: [] }),
+      discover: async (_refresh?: boolean) => {
+        scans += 1
+        return new Promise<SshDiscoveryResult>(resolve => { finish = resolve })
+      },
+      workspaces: async () => ({ workspaces: [] }),
+    }
+    let renderer!: ReactTestRenderer
+    await act(async () => { renderer = create(React.createElement(component, { api, t: (key: string) => key })) })
+    await settle(renderer, text => text.includes('settings.discovered.'))
+
+    assert.equal(scans, 1, 'the mount effect asked once')
+    // The discovery section is the card whose header holds its own action. It is
+    // located by walking children, not by `node.toJSON()` — a test instance has no
+    // such method, and its absence is the kind of mistake a case that never ran
+    // would hide.
+    const collect = (node: unknown): string => {
+      if (node === null || node === undefined) return ''
+      if (typeof node === 'string' || typeof node === 'number') return String(node)
+      if (Array.isArray(node)) return node.map(collect).join(' ')
+      const candidate = node as { children?: unknown[] }
+      return Array.isArray(candidate.children) ? candidate.children.map(collect).join(' ') : ''
+    }
+    const section = renderer.root.findAllByType('section')
+      .find(node => collect(node.children).includes('settings.discovered.title'))
+    assert.ok(section, 'the discovery section is on screen')
+    const header = section.findAllByType('button')
+    assert.equal(header.length, 1, 'the section header holds exactly its own action')
+    const rescan = header[0]!
+    assert.equal(rescan.props.disabled, true,
+      'a scan is in flight, so the action must be disabled instead of swallowing the click')
+    assert.equal(rescan.props.children, 'settings.discovered.scanning',
+      'and it says what is happening, which is the second half of "not silently dropped"')
+
+    // A click while parked must not queue a second scan either.
+    await act(async () => { await rescan.props.onClick() })
+    assert.equal(scans, 1, 'the click did not reach the host')
+
+    // Once it answers, the control comes back enabled and the label reverts.
+    await act(async () => { finish(discovery()) })
+    await settle(renderer, text => text.includes('dshwp-discovered'))
+    const after = renderer.root.findAllByType('section')
+      .find(node => collect(node.children).includes('settings.discovered.title'))!
+    const restored = after.findAllByType('button')[0]!
+    assert.equal(restored.props.disabled, false, 'the page unlocks when the scan answers')
+    assert.equal(restored.props.children, 'settings.discovered.rescan')
+  })
+
+  it('reports a discovery failure through the busy slot rather than leaving it set', async () => {
+    // The mirror of the case above: the `finally` has to clear the key on the
+    // failure path too, or the first failed scan parks the page permanently.
+    const { renderer, api } = await render({
+      discover: async () => { throw new Error('scan blew up') },
+    }, { until: text => text.includes('settings.discovered.failed') })
+    const rescan = buttonByText(renderer, 'settings.discovered.rescan')
+    assert.equal(rescan?.props.disabled, false, 'a failed scan must not leave the page parked')
+    assert.equal(JSON.stringify(renderer.toJSON()).includes('settings.discovered.failed'), true)
+    assert.equal(api.discover instanceof Function, true)
+  })
 })
+
