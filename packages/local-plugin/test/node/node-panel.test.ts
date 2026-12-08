@@ -177,7 +177,7 @@ async function drain(ticks = 4): Promise<void> {
 /** Open the host card, which is where a run reports itself. */
 async function expand(renderer: ReactTestRenderer): Promise<void> {
   const row = renderer.root.findAll(node =>
-    node.props?.className === 'dshwp-host-row' && typeof node.props?.onClick === 'function')[0]
+    node.props?.className === 'dshwp-host-toggle' && typeof node.props?.onClick === 'function')[0]
   assert.ok(row, 'the host row must exist')
   await act(async () => { await row!.props.onClick({ preventDefault() {} }) })
   await settle(renderer, text => text.includes('dshwp-host-detail'))

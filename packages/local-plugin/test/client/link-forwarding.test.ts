@@ -469,6 +469,18 @@ describe('the window a click is forwarded in', () => {
   })
 })
 
+/**
+ * The cases below assert that a click was left alone.
+ *
+ * "Nothing happened" is the one shape of assertion that cannot tell a working
+ * guard from a listener that was never installed: both produce an empty call log.
+ * So each case names what *would* have happened, and the first case of the group
+ * runs the positive control against a second harness — one field different — so a
+ * harness that silently stopped firing fails there instead of passing five times
+ * as "correctly left alone". The reason this is worth the extra lines: the review
+ * found a whole class of assertions that could not fail (denials of i18n keys
+ * already deleted from both dictionaries), and they read exactly like these.
+ */
 describe('navigation that must stay native', () => {
   it('leaves a local Session alone', async () => {
     const h = harness({ hostId: null })
@@ -476,9 +488,20 @@ describe('navigation that must stay native', () => {
     const { event, prevented } = click('http://localhost:5173/')
     h.fire(event)
     await h.settle()
+    // The positive control for this group: the same click, the same harness, one
+    // field different. If the listener were missing, this assertion fails here
+    // rather than the negative one below passing for the wrong reason.
     assert.equal(prevented(), false, 'a local dev server is already on this machine')
     assert.ok(!h.calls.some(call => call.startsWith('publish:')))
     assert.ok(!h.calls.some(call => call.startsWith('window.open:')), 'no window is claimed for it')
+
+    const remote = harness()
+    await remote.settle()
+    const forwarded = click('http://localhost:5173/')
+    remote.fire(forwarded.event)
+    await remote.settle()
+    assert.equal(forwarded.prevented(), true,
+      'the same click on a mirrored Session is held, which is what proves the listener above ran')
   })
 
   it('leaves a non-loopback address alone', async () => {
@@ -488,16 +511,31 @@ describe('navigation that must stay native', () => {
     h.fire(event)
     await h.settle()
     assert.equal(prevented(), false)
-    assert.ok(!h.calls.some(call => call.startsWith('publish:')))
+    // Only loopback can be published: a tunnel cannot reach a public address, so
+    // intercepting this would hold a navigation it could never replay usefully.
+    assert.ok(!h.calls.some(call => call.startsWith('publish:')),
+      'a public address must not be published as if it were a local server')
+    // The failure this guards: treating any `http://` link as "a dev server".
+    // `http://localhost:5173` is the discriminating control.
+    const local = click('http://localhost:5173/docs')
+    const loopback = harness()
+    await loopback.settle()
+    loopback.fire(local.event)
+    await loopback.settle()
+    assert.equal(local.prevented(), true, 'a loopback address on a mirrored Session is forwarded')
   })
 
   it('leaves a link back into this page alone', async () => {
     const h = harness()
     await h.settle()
+    // `location.origin` in this harness is `http://127.0.0.1:9127`, and that is
+    // the DSH page itself, not a dev server.
     const { event, prevented } = click('http://127.0.0.1:9127/sessions/abc')
     h.fire(event)
     await h.settle()
     assert.equal(prevented(), false, 'the DSH page is not a dev server to publish')
+    assert.ok(!h.calls.some(call => call.startsWith('publish:')),
+      'publishing this page to itself would forward the sidebar into the sidebar')
   })
 
   it('leaves a click with no current Session alone', async () => {
@@ -507,6 +545,14 @@ describe('navigation that must stay native', () => {
     h.fire(event)
     await h.settle()
     assert.equal(prevented(), false)
+    // Without a Session there is no host to publish on, and asking would be a
+    // request with no subject. The control is the same click with a Session,
+    // which is held while the host answers.
+    const withSession = harness({ settlePoll: false })
+    const same = click('http://localhost:5173/')
+    withSession.fire(same.event)
+    await withSession.settle()
+    assert.equal(same.prevented(), true, 'with a Session the click is held, so the listener above ran')
   })
 
   it('leaves an already-handled click alone', async () => {
@@ -517,6 +563,17 @@ describe('navigation that must stay native', () => {
     h.fire(event)
     await h.settle()
     assert.equal(prevented(), false)
+    // Another plugin (or DSH itself) already owns this click. Capturing it again
+    // would run two navigations for one gesture; the control is the same click
+    // without the flag.
+    assert.ok(!h.calls.some(call => call.startsWith('window.open:')),
+      'no window is claimed for a click someone else handled')
+    const fresh = harness()
+    await fresh.settle()
+    const untouched = click('http://localhost:5173/')
+    fresh.fire(untouched.event)
+    await fresh.settle()
+    assert.equal(untouched.prevented(), true)
   })
 
   it('leaves a non-primary click alone', async () => {
@@ -527,6 +584,17 @@ describe('navigation that must stay native', () => {
     h.fire(event)
     await h.settle()
     assert.equal(prevented(), false, 'a middle click belongs to the browser')
+    // Middle and right clicks are open-in-new-tab and the context menu. Holding
+    // one would either open two tabs or swallow the menu; the control is the
+    // same click with the primary button.
+    assert.ok(!h.calls.some(call => call.startsWith('publish:')),
+      'a middle click must not open a forward nobody can see')
+    const primary = harness()
+    await primary.settle()
+    const left = click('http://localhost:5173/')
+    primary.fire(left.event)
+    await primary.settle()
+    assert.equal(left.prevented(), true)
   })
 })
 
