@@ -17,7 +17,7 @@ this.#state.workspaces[ref] = {
 }
 ```
 
-（`#ensureWorkspace` in `packages/local-plugin/src/mirror/service.ts:3973`）
+（`#ensureWorkspace` in `packages/local-plugin/src/mirror/service.ts:4020`）
 
 「一个远端工作区在侧栏里表现得像个本地工作区」这件事的全部魔法就在这里：`workspaceRegistry.create` 是原生调用，标题带 `<host> · <title>` 前缀好让行之间能分辨，`mirrors.json` 则把 `remoteRoot` 一并存下。锚点带来两个后果，两个都重要：
 
@@ -28,11 +28,11 @@ this.#state.workspaces[ref] = {
 
 ## 2. 一次同步 pass 做什么
 
-`sync()` 每 `max(5s, mirrorPollMs×4)` 跑一次——默认 `mirrorPollMs` 是 1.5 s，所以默认周期是 **6 s**，那个 5 s 下限只在有人把 `mirrorPollMs` 调到 1 250 ms 以下时才生效（`setInterval` in `packages/local-plugin/src/mirror/service.ts:1198`）。它对每个 `connected` 主机调用 `#syncHost`：先应用 test-visibility 条目，再列远端工作区并逐个 `#ensureWorkspace`、列远端会话并逐个 `#ensureMirror`，最后剪掉已经不存在的记录（`sync`、`#syncHost` in `packages/local-plugin/src/mirror/service.ts`）。
+`sync()` 每 `max(5s, mirrorPollMs×4)` 跑一次——默认 `mirrorPollMs` 是 1.5 s，所以默认周期是 **6 s**，那个 5 s 下限只在有人把 `mirrorPollMs` 调到 1 250 ms 以下时才生效（`setInterval` in `packages/local-plugin/src/mirror/service.ts:1236`）。它对每个 `connected` 主机调用 `#syncHost`：先应用 test-visibility 条目，再列远端工作区并逐个 `#ensureWorkspace`、列远端会话并逐个 `#ensureMirror`，最后剪掉已经不存在的记录（`sync`、`#syncHost` in `packages/local-plugin/src/mirror/service.ts`）。
 
 创建是跨好几个 `await` 的「先查后写」，所以按 `hostId:remoteSessionId` 用一张单飞表合并——否则周期同步和按需创建会各自建出自己的一份本地会话（`#ensureMirror`、`singleFlight` in `packages/local-plugin/src/mirror/inflight.ts`）。pass 本身串在一条 promise 链上，所以周期节拍与手动 **Sync to this machine**（同步到本机）永远不会交错。
 
-手动同步就是同一次 pass 加一份报告。`syncHostNow` 的返回类型是 `SyncHostResult`（`packages/local-plugin/src/host-api/contract.ts:236`，实现在 `packages/local-plugin/src/mirror/service.ts:1275`）：
+手动同步就是同一次 pass 加一份报告。`syncHostNow` 的返回类型是 `SyncHostResult`（`packages/local-plugin/src/host-api/contract.ts:236`，实现在 `packages/local-plugin/src/mirror/service.ts:1307`）：
 
 ```ts
 export interface SyncHostResult {
@@ -48,7 +48,7 @@ export interface SyncHostResult {
 }
 ```
 
-**`removedWorkspaces` / `archivedSessions` / `hiddenWorkspaces` 三个计数在 `skipped` 里面，不在顶层**；而且它们来自 `SyncPassStats` —— 那是 `packages/local-plugin/src/mirror/service.ts:231` 定义的一个**私有**接口，只是 pass 内部累加用的形状，不是公开返回值。设置页把这份报告留在按钮下面，因为这个问题通常在 toast 早就消失之后才被问起。周期 pass 是不出声的——一次什么都没加的 pass，和一次根本没跑过的 pass 长得一模一样，这就是那个按钮存在的理由。
+**`removedWorkspaces` / `archivedSessions` / `hiddenWorkspaces` 三个计数在 `skipped` 里面，不在顶层**；而且它们来自 `SyncPassStats` —— 那是 `packages/local-plugin/src/mirror/service.ts:230` 定义的一个**私有**接口，只是 pass 内部累加用的形状，不是公开返回值。设置页把这份报告留在按钮下面，因为这个问题通常在 toast 早就消失之后才被问起。周期 pass 是不出声的——一次什么都没加的 pass，和一次根本没跑过的 pass 长得一模一样，这就是那个按钮存在的理由。
 
 `skipped` 不是装饰：一次「加了 0 个」如果不说明为什么，用户就没法区分「健康的没有新东西」和「顽固的已移除」。
 
@@ -64,7 +64,7 @@ export interface SyncHostResult {
 
 **移除是有粘性的。** 删掉一条镜像行会在工作区记录上写 `removed`；`isWorkspaceRemoved` 同时按 workspace id **和** `remoteRoot` 匹配，所以在主机上同一个目录重新注册出来的工作区仍然是未镜像状态。唯一的回头路是一次显式添加，它会触发 `dsh-waypoint/workspace-added` 并跑 `#restoreWorkspace`（清标记、取消归档镜像、复用它们的锚点与历史）。
 
-`mirrorState()` 把三种结果投影成三个值（`mirrorState` in `packages/local-plugin/src/mirror/service.ts:1891`，类型 `MirrorWorkspaceState` in `packages/local-plugin/src/host-api/contract.ts:226`），好让设置页提供恢复动作，而不是让用户自己得出「同步坏了」的结论：
+`mirrorState()` 把三种结果投影成三个值（`mirrorState` in `packages/local-plugin/src/mirror/service.ts:1942`，类型 `MirrorWorkspaceState` in `packages/local-plugin/src/host-api/contract.ts:226`），好让设置页提供恢复动作，而不是让用户自己得出「同步坏了」的结论：
 
 | 状态 | 含义 | 是怎么来的 | 设置页该给什么动作 |
 |---|---|---|---|
@@ -86,7 +86,7 @@ export interface SyncHostResult {
 
 ## 7. 测试可见性条目
 
-`$DSH_HOME/waypoint/test-visibility.json` 是让一次测试把它的临时工作区挡在侧栏之外的唯一办法，而它在**每一个 pass** 都重新应用，不只在创建时：`#reconcileTestHidden`（`packages/local-plugin/src/mirror/service.ts:3927`）把每条记录的 `remoteRoot` 与工作区 id 对着清单匹配，归档命中工作区的本地会话行、退役本地工作区行本身、把记录记进 `state.testHidden`，并计入 `hiddenWorkspaces`。删掉条目会取消归档那些会话并让下一次 pass 重建那一行——数据只是被藏起来，从不被删掉，所以审查者仍然能打开它。
+`$DSH_HOME/waypoint/test-visibility.json` 是让一次测试把它的临时工作区挡在侧栏之外的唯一办法，而它在**每一个 pass** 都重新应用，不只在创建时：`#reconcileTestHidden`（`packages/local-plugin/src/mirror/service.ts:3974`）把每条记录的 `remoteRoot` 与工作区 id 对着清单匹配，归档命中工作区的本地会话行、退役本地工作区行本身、把记录记进 `state.testHidden`，并计入 `hiddenWorkspaces`。删掉条目会取消归档那些会话并让下一次 pass 重建那一行——数据只是被藏起来，从不被删掉，所以审查者仍然能打开它。
 
 ## 8. 不再指向任何东西的记录
 

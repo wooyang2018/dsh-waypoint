@@ -88,7 +88,7 @@
 
 ## 4. 下行提示、模型与取消
 
-`#sendPrompt`（`packages/local-plugin/src/mirror/service.ts:2549`）是把本地输入送到远端的唯一出口：
+`#sendPrompt`（`packages/local-plugin/src/mirror/service.ts:2599`）是把本地输入送到远端的唯一出口：
 
 1. 用 `promptParts` 拆出文本、图片与文件；两种附件都经本地附件服务读成 base64（`#promptContent`，`:2604`）。
 2. 拿当前 `provider/model` 对远端模型目录核对，不可路由就先把选择丢掉（`#selectionUnavailable`，`:2134`）。
@@ -98,7 +98,7 @@
 
 第 5 步正是防重复气泡的那一步：重放的远端 `user/message` 消费 `pendingUsers` 并复用那条本地消息的位置，而不是再追加一条（`appendRemoteEvent`）。
 
-图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts:6495`）。每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
+图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts:6586`）。每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
 
 ### 配对键是"文本加附件签名"
 
@@ -203,7 +203,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ## 6. `@` 的所有权规则
 
-`#resolveTextReferences`（`packages/local-plugin/src/mirror/service.ts:2865`）补上这个洞，而它按**所有权而不是拼写**判断：
+`#resolveTextReferences`（`packages/local-plugin/src/mirror/service.ts:2915`）补上这个洞，而它按**所有权而不是拼写**判断：
 
 - 一条解析到那台主机上某个镜像工作区的引用，或落在本会话自己锚点根之内的引用（`#isRemoteMenuPath`，`:2778`），来自远端菜单，被当作文本留下——**绝不** stat、绝不拒绝，因为只有远端能打开它。
 - 其它一切都是这台机器的文件：本地读出来，经与选中附件相同的通道作为 `file` 部件转发。
@@ -226,7 +226,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 远端 agent 用一个 `{ prepend: true }` 的监听器抓住 DSH 的 `approval/request` 瀑布（`#bindApprovals`，`packages/remote-agent/src/service.ts:1074`）——它**必须** prepend，因为 `dsh-api-remotes` 听同一个瀑布，否则会抢走这个决定，让本地 UI 永远看不到那次确认。
 
-请求以 SSE 重放到本地，走 `GET /approvals/events`（`streamApprovals`，`packages/remote-agent/src/http.ts:711`），在那里它再走一遍本地 `approval/request` 瀑布，最后 `POST /approvals/answer`。本地一侧的整个机制在 `packages/local-plugin/src/mirror/approval-bridge.ts:35` 的 `ApprovalBridge` 类里，由 `RemoteMirrorService` 在 `packages/local-plugin/src/mirror/service.ts:1076` 构造。它不持有镜像状态机：只需要三个派生问题——这个远端会话挂载了吗、它是镜像吗、它的工作区在本地被移除了吗——这三个以闭包形式传进来，于是这个模块拥有流、重放去重、以及那个等挂载的队列，别的一概不管。
+请求以 SSE 重放到本地，走 `GET /approvals/events`（`streamApprovals`，`packages/remote-agent/src/http.ts:711`），在那里它再走一遍本地 `approval/request` 瀑布，最后 `POST /approvals/answer`。本地一侧的整个机制在 `packages/local-plugin/src/mirror/approval-bridge.ts:35` 的 `ApprovalBridge` 类里，由 `RemoteMirrorService` 在 `packages/local-plugin/src/mirror/service.ts:1117` 构造。它不持有镜像状态机：只需要三个派生问题——这个远端会话挂载了吗、它是镜像吗、它的工作区在本地被移除了吗——这三个以闭包形式传进来，于是这个模块拥有流、重放去重、以及那个等挂载的队列，别的一概不管。
 
 ### 流是在每个主机上一条
 
@@ -261,7 +261,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ## 8. 提问桥：QuestionBridge
 
-`ask_user_question` 需要与审批同样的处理，也用同样的方式得到它：远端 agent 给 DSH 的 `user-questions/request` 瀑布 prepend 一个监听器（`#bindQuestions`，`packages/remote-agent/src/service.ts:1192`），经 `GET /questions/events` 重放待决集合（`streamQuestions`，`packages/remote-agent/src/http.ts:654`），本地侧在把结论发到 `POST /questions/answer` 之前先通过 `scopeTarget(runtime.agent, runtime.agent)` 重建瀑布。本地实现是 `packages/local-plugin/src/mirror/question-bridge.ts:40` 的 `QuestionBridge`，由 `packages/local-plugin/src/mirror/service.ts:1081` 构造——`#dispatch`（`:214`）、`#expire`（`:320`）、`#reconcile`（`:353`）都是它的私有方法，`service.ts` 里没有同名的东西。
+`ask_user_question` 需要与审批同样的处理，也用同样的方式得到它：远端 agent 给 DSH 的 `user-questions/request` 瀑布 prepend 一个监听器（`#bindQuestions`，`packages/remote-agent/src/service.ts:1192`），经 `GET /questions/events` 重放待决集合（`streamQuestions`，`packages/remote-agent/src/http.ts:654`），本地侧在把结论发到 `POST /questions/answer` 之前先通过 `scopeTarget(runtime.agent, runtime.agent)` 重建瀑布。本地实现是 `packages/local-plugin/src/mirror/question-bridge.ts:40` 的 `QuestionBridge`，由 `packages/local-plugin/src/mirror/service.ts:1122` 构造——`#dispatch`（`:214`）、`#expire`（`:320`）、`#reconcile`（`:353`）都是它的私有方法，`service.ts` 里没有同名的东西。
 
 为什么是重建而不是转发，是 §7 的理由再讲一遍：`dsh-api-remotes` 拥有向浏览器转发的逻辑，但只对携带其作用域 Agent 的请求生效，而那个 Agent 是本地的门面，只有这一侧能提供。换句话说，"转发"在 DSH 里是一条**走向某个浏览器**的路，而这里需要的是"走向这个进程里的一个 Agent"——两者共用同一个瀑布名字，但终点不同。
 
@@ -300,7 +300,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 而一个镜像会话几乎从不包含那个 header：seed 是一个被 `mirrorMaxEvents` 封顶的截断尾部，而 header 坐在对话的开头。逐字重放远端 header 也不是修法——一条本地 `request/header` 描述的是**这个**会话的模型能调用哪些工具，而没有任何本地模型在跑远端的工具。
 
-所以镜像写自己的锚点（`declaresTimedQuestions` / `localQuestionHeader`，`packages/local-plugin/src/mirror/events.ts:302`、`:332`，调用点 `packages/local-plugin/src/mirror/service.ts:5220`、`:5031`）：当快照窗口证明远端问过定时问题时，一条本地 `request/header` 被种在每一条重放事件之前，**只**列 `ask_user_question`。两种情况下远端 header 都从 seed 里剥掉，理由与 `toWireEvent` 丢弃 `developer/message` 的工具变更块相同。一个完全没有 header 的窗口不是"有定时工具"的证据，所以什么也不发明——镜像保持它原有的行为。
+所以镜像写自己的锚点（`declaresTimedQuestions` / `localQuestionHeader`，`packages/local-plugin/src/mirror/events.ts:302`、`:332`，调用点 `packages/local-plugin/src/mirror/service.ts:5311`、`:5031`）：当快照窗口证明远端问过定时问题时，一条本地 `request/header` 被种在每一条重放事件之前，**只**列 `ask_user_question`。两种情况下远端 header 都从 seed 里剥掉，理由与 `toWireEvent` 丢弃 `developer/message` 的工具变更块相同。一个完全没有 header 的窗口不是"有定时工具"的证据，所以什么也不发明——镜像保持它原有的行为。
 
 注意 `declaresTimedQuestions` 的实现选择：它镜像 `@deepseek-ai/dsh-user-questions` 里的 `isTimedAskUserQuestionSchema` 而不是 import 它，因为本包不能对宿主 profile 拥有的某个 peer 取运行时依赖，而那条规则只是三行属性检查。**重复三行规则而不是引入一个依赖，在这里是有意的**：一个 peer 依赖会把插件的安装与宿主机 profile 的版本绑在一起。
 
@@ -336,7 +336,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 一个**已实体化**的镜像命名它的远端会话，远端从自己的观察里导出 cwd 与预设——与 `SessionSkillCatalog` 为本地答案使用的同一个来源，所以两份目录不可能对项目根产生分歧。一个**草稿**镜像命名它的预设与远端根，远端通过 `agentPresets.acquireScope` 解析那个预设的常设组合**而不创建任何东西**：打开一个 `/` 菜单不该在另一台机器上创建会话。
 
-这种不对称只在一处不对等——**执行**。`commands.execute` 会把 `command/run`/`command/done` 生命周期追加到会话，所以 `remoteSessionForCommand`（`packages/local-plugin/src/mirror/service.ts:3572`）先实体化草稿，那与发送它的第一条消息是同一个动作。理由是纯结构性的：菜单是纯函数式的查询，而执行是一次日志写入，而这次日志写在会话存在的那个地方。
+这种不对称只在一处不对等——**执行**。`commands.execute` 会把 `command/run`/`command/done` 生命周期追加到会话，所以 `remoteSessionForCommand`（`packages/local-plugin/src/mirror/service.ts:3622`）先实体化草稿，那与发送它的第一条消息是同一个动作。理由是纯结构性的：菜单是纯函数式的查询，而执行是一次日志写入，而这次日志写在会话存在的那个地方。
 
 ### 执行真的发生在远端
 
@@ -375,13 +375,13 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 缺口一：生成续写现在能到达宿主机
 
-`sessionController.prompt` 把空的内容数组当成"继续当前轮次"（`dsh-api-session-controller/src/commands.ts`），而镜像门面过去会丢掉没有提示部件的消息。现在它转发 `continuation: true`（`#sendContinuation`，`packages/local-plugin/src/mirror/service.ts:2526`），而宿主机在没有东西可续时答 `session/agent-busy`——这次拒绝旅行到通知表面，因为一次无法发生的重试必须说出原因。静默丢掉一条续写请求的代价是：输入框里什么都没发生，用户再点一次，还是什么都没发生。
+`sessionController.prompt` 把空的内容数组当成"继续当前轮次"（`dsh-api-session-controller/src/commands.ts`），而镜像门面过去会丢掉没有提示部件的消息。现在它转发 `continuation: true`（`#sendContinuation`，`packages/local-plugin/src/mirror/service.ts:2576`），而宿主机在没有东西可续时答 `session/agent-busy`——这次拒绝旅行到通知表面，因为一次无法发生的重试必须说出原因。静默丢掉一条续写请求的代价是：输入框里什么都没发生，用户再点一次，还是什么都没发生。
 
 ### 缺口二：`sessionTitle` 不再为镜像会话写入
 
 它的 `session/event` 监听器在每一条重放的 `user/message` 上触发；在还没有记录标题时，它把 `session/title` 追加到**这台**机器的日志，而在注册了 provider 时（桌面会组合一个），它会经**重放的**远端路由启动一次生成——一次本地模型调用，产出的是一个描述远端对话的标题。
 
-镜像用 `sessionTitle.rename` 钉住它看到的每一个标题——重放的和服务自己写的兜底值——那是服务自己的"退下"手段：两条路径在用户来源的标题上都会短路（`#pinMirroredTitle`，`packages/local-plugin/src/mirror/service.ts:6544`；seed 一侧由 `#pinSeededTitle`，`:6361` 补）。代价是每次远端标题变化多一条本地 `session/title` 事件，在投影重建时被丢弃。
+镜像用 `sessionTitle.rename` 钉住它看到的每一个标题——重放的和服务自己写的兜底值——那是服务自己的"退下"手段：两条路径在用户来源的标题上都会短路（`#pinMirroredTitle`，`packages/local-plugin/src/mirror/service.ts:6635`；seed 一侧由 `#pinSeededTitle`，`:6361` 补）。代价是每次远端标题变化多一条本地 `session/title` 事件，在投影重建时被丢弃。
 
 seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题的那个监听器从不会为这次挂载所依据的那个窗口运行。没有它，用户读到的第一条消息仍然会驱动本地标题服务。
 
