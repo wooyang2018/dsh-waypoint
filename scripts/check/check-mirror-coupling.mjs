@@ -209,7 +209,7 @@ function declaredFields(body) {
  *
  * @param {readonly string[]} body The class body, split.
  * @param {ReadonlyArray<{ name: string, line: number }>} fields The declared fields.
- * @returns {Array<{ name: string, line: number, uses: Set<string>, calls: Set<string> }>} Methods.
+ * @returns {Array<{ name: string, line: number, uses: Set<string>, calls: Set<string>, code: number }>} Methods.
  */
 function methods(body, fields) {
   const found = []
