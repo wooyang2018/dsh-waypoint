@@ -18,6 +18,7 @@ import {
   UNVERIFIED_EXIT,
   envWithOtp,
   exitCodeFor,
+  npmQuery,
   oneTimePassword,
   publishArgs,
   publishToken,
@@ -27,6 +28,7 @@ import {
   runPublish,
   tarballIsDownloadable,
 } from './publish-local.mjs'
+import { classifyViewFailure, failureText } from '../lib/registry.mjs'
 
 /** @type {string[]} */
 const dirs = []
@@ -178,6 +180,66 @@ describe('publishToken', () => {
 
   it('reports a variable nothing holds as missing', () => {
     assert.throws(() => publishToken(() => undefined), /NPM_TOKEN was not found/u)
+  })
+})
+
+/**
+ * An npm stand-in whose behaviour lives in a file rather than in argv.
+ *
+ * `execFileSync` puts the arguments into its `Command failed: …` message, so a
+ * marker passed as `-e` text would reach the classifier through the error message
+ * even when stderr was discarded — and the case that pins stderr capture would
+ * pass against the bug. The body belongs in a file for that reason.
+ *
+ * @param {string} source - JavaScript to run.
+ * @returns {{ command: string, prefixArgs: string[] }}
+ */
+function fakeNpm(source) {
+  const dir = mkdtempSync(join(tmpdir(), 'fake-npm-'))
+  dirs.push(dir)
+  const script = join(dir, 'npm.mjs')
+  writeFileSync(script, source)
+  return { command: process.execPath, prefixArgs: [script] }
+}
+
+describe('npmQuery', () => {
+  it('keeps the stderr the three-state lookup reads', () => {
+    // The defect this pins is not in the classifier: `classifyViewFailure` reads
+    // E404 out of stderr and calls an empty stderr `unknown` on purpose. The query
+    // helper discarded stderr, so every ordinary "this version is absent" arrived
+    // with nothing to read and stopped the release — which is what the first real
+    // publish run after the three-state lookup landed did, on 1.5.0's E404 for an
+    // agent version that had never been uploaded.
+    //
+    // The failing command is a file, not a `-e` string: the marker must exist only
+    // on stderr, or the error's own `Command failed: …` message would carry it and
+    // this case would pass with stderr discarded.
+    const script = fakeNpm(`process.stderr.write('npm error code E404\\n'); process.exit(1)`)
+    assert.throws(
+      () => npmQuery(script, process.env, []),
+      error => {
+        // `execFileSync` carries the captured stderr, and the classifier has to be
+        // able to read a real 404 from it.
+        assert.match(failureText(error), /E404/u)
+        assert.deepEqual(classifyViewFailure(failureText(error)), { published: false })
+        return true
+      },
+    )
+  })
+
+  it('still reports a silent failure as an unanswered question', () => {
+    // The other direction: capturing stderr must not turn "the command failed and
+    // said nothing" into a 404. That is the state that has to stop a release.
+    const script = fakeNpm('process.exit(1)')
+    assert.throws(
+      () => npmQuery(script, process.env, []),
+      error => {
+        const reading = classifyViewFailure(failureText(error))
+        assert.equal(reading.published, false)
+        assert.notEqual(reading.failure, undefined)
+        return true
+      },
+    )
   })
 })
 

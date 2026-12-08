@@ -260,15 +260,24 @@ function npmInteractive(npm, env, args, dryRun, sink) {
 /**
  * Run npm and capture its stdout, for the read-only probes.
  *
+ * stderr is captured rather than discarded, and that is load-bearing: every
+ * query here goes through the three-state lookup in `scripts/lib/registry.mjs`,
+ * which tells "the registry answered that this version is absent" (E404) from
+ * "the question was never answered" by reading the failure text. Discarding
+ * stderr made every failed lookup arrive with nothing to read, which that module
+ * deliberately classifies as `unknown` — so the first real publish run after the
+ * three-state lookup landed stopped on an ordinary E404. The 60 s timeout still
+ * applies, and the failure text is the only thing this capture holds.
+ *
  * @param {{ command: string, prefixArgs: string[] }} npm
  * @param {NodeJS.ProcessEnv} env
  * @param {readonly string[]} args
  * @returns {string}
  */
-function npmQuery(npm, env, args) {
+export function npmQuery(npm, env, args) {
   return execFileSync(npm.command, [...npm.prefixArgs, ...args], {
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
+    stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 60_000,
     env,
   })
