@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import { describe, it } from 'node:test'
-import { installRemoteWorkspaceFiles } from '../../src/remote/files.ts'
+import { installRemoteWorkspaceFiles, type RemotePathNamespaces } from '../../src/remote/files.ts'
 import { checkPatchContract, describePatchContract } from '../../src/remote/patch-contract.ts'
 import { listRemoteDirectories } from '../../src/remote/directory.ts'
 
@@ -142,7 +142,7 @@ describe('remote workspace files over the agent', () => {
      * @returns what answered, and in which namespace the agent was addressed.
      */
     async function decide(
-      namespaces: Parameters<typeof installRemoteWorkspaceFiles>[3],
+      namespaces: RemotePathNamespaces,
       workspaceRoot: string,
       path: string,
     ): Promise<{ stockReads: number; calls: string[] }> {
@@ -210,7 +210,9 @@ describe('remote workspace files over the agent', () => {
     const calls: string[] = []
     const localPaths: string[] = []
     const service = {
-      async read(_scope: unknown, path: string) { return { absolutePath: path } },
+      async read(_scope: unknown, path: string, _range?: unknown, _signal?: AbortSignal) {
+        return { absolutePath: path }
+      },
       async readBytes() { throw new Error('unused') },
       async stat() { throw new Error('unused') },
       async list() { throw new Error('unused') },

@@ -13,6 +13,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { ApprovalOutcome, RemoteApprovalRequest } from '@dsh-waypoint/protocol'
+import { answeringClientAttached } from './answering-client.ts'
 import { key } from './events.ts'
 import type { MirrorRecord, MirrorRuntime } from './types.ts'
 import type { HostView } from '../hosts/types.ts'
@@ -111,6 +112,22 @@ export class ApprovalBridge {
       // The mirror Session may not be mounted yet (the approval stream starts
       // before the first session sync). Hold the request and dispatch it when
       // the local runtime exists instead of denying it here.
+      this.#enqueue(hostId, request)
+      return
+    }
+    // The same question the question bridge asks, for the same reason: a forwarded
+    // `approval/request` waterfall is delivered to owner Clients only, so with none
+    // attached it is never settled by either side. The local wait then parks the
+    // remote tool call for as long as it lives, and the user sees nothing anywhere.
+    // Holding it in the queue instead lets a Client that opens later still answer it
+    // — `#flush` re-dispatches on the next mount — which is the difference between
+    // "blocked until you open the app" and "blocked forever".
+    if (!answeringClientAttached(this.#ctx)) {
+      this.#ctx.logger.warn(
+        'dsh-waypoint: no Client is attached to answer approval %s from %s; holding it until one is',
+        request.id,
+        hostId,
+      )
       this.#enqueue(hostId, request)
       return
     }
