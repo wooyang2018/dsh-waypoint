@@ -138,7 +138,7 @@ describe('pnpm resolution', () => {
     // "is a symlink" cannot mean corepack. What separates the two is where the
     // link resolves: inside the prefix, or into the Node.js installation.
     const block = prelude()
-    assert.match(block, /DSH_PNPM_TARGET="\$\(readlink -f "\$DSH_PREFIX\/bin\/pnpm" 2>\/dev\/null/)
+    assert.match(block, /DSH_PNPM_TARGET="\$\(dsh_real_path "\$DSH_PREFIX\/bin\/pnpm"\)"/)
     assert.match(block, /case "\$DSH_PNPM_TARGET" in\n\s+"\$DSH_PREFIX"\/\*\) DSH_PNPM="\$DSH_PREFIX\/bin\/pnpm" ;;/)
   })
 
@@ -266,7 +266,7 @@ describe('bootstrap rendering', () => {
     assert.equal(script.includes('touch /tmp/pwned'), false)
     const encoded = Buffer.from(overlay, 'utf8').toString('base64')
     assert.ok(script.includes(encoded), 'it must travel as base64')
-    assert.match(script, /base64 -d > "\$MODEL_ROUTES_FILE"/)
+    assert.match(script, /base64 "\$DSH_BASE64_FLAG" > "\$MODEL_ROUTES_FILE"/)
   })
 
   it('removes a stale overlay when nothing is published', () => {

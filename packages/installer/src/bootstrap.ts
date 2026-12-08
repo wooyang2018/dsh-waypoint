@@ -18,6 +18,7 @@
  */
 
 import { EXIT } from './errors.ts'
+import { base64FlagSnippet, realPathSnippet, versionSortSnippet } from './portable.ts'
 import { minimumNodeCheckScript, minimumNodeFloor, nvmDirSnippet } from './node-runtime.ts'
 import type { InstallerOptions, StartMode } from './options.ts'
 
@@ -191,12 +192,16 @@ login_shell_node
 # Best-effort nvm probe, defined before the branch below so the version-aware
 # selection after it can reuse it. Without a match \`ls\` exits non-zero, and
 # pipefail would abort this script before the Node check runs.
+${versionSortSnippet('')}
+
+${realPathSnippet('')}
+
 nvm_node_bin() {
   # nvm's own directory rule, not a guess: the prelude's fallback used to look only
   # in $HOME/.nvm, so a host whose nvm lives under XDG_CONFIG_HOME was found by the
   # installer and missed by this probe.
 ${nvmDirSnippet('  ')}
-  ls -d "$NVM_DIR"/versions/node/*/bin 2>/dev/null | sort -V | tail -1 || true
+  ls -d "$NVM_DIR"/versions/node/*/bin 2>/dev/null | dsh_version_sort | tail -1 || true
 }
 
 if ! command -v node >/dev/null 2>&1; then
@@ -233,7 +238,7 @@ if [ -n "$NVM_NODE_BIN" ] && [ -x "$NVM_NODE_BIN/node" ]; then
   NVM_MAJOR_MINOR="$(PATH="$NVM_NODE_BIN:$PATH" node -p 'process.versions.node.split(".").slice(0,2).join(".")' 2>/dev/null || true)"
   if [ -n "$NVM_MAJOR_MINOR" ] && [ "$NVM_MAJOR_MINOR" != "$CURRENT_MAJOR_MINOR" ]; then
     # String comparison of "22.9" vs "22.19" is wrong, so compare numerically.
-    if [ -z "$CURRENT_MAJOR_MINOR" ] || [ "$(printf '%s\\n%s\\n' "$CURRENT_MAJOR_MINOR" "$NVM_MAJOR_MINOR" | sort -V | tail -1)" = "$NVM_MAJOR_MINOR" ]; then
+    if [ -z "$CURRENT_MAJOR_MINOR" ] || [ "$(printf '%s\\n%s\\n' "$CURRENT_MAJOR_MINOR" "$NVM_MAJOR_MINOR" | dsh_version_sort | tail -1)" = "$NVM_MAJOR_MINOR" ]; then
       PATH="$NVM_NODE_BIN:$PATH"
     fi
   fi
@@ -301,7 +306,7 @@ if [ -f "$DSH_PREFIX/bin/pnpm" ]; then
   # npm installs pnpm as a symlink into <prefix>/lib/node_modules/pnpm, so a
   # link alone proves nothing; what matters is whether it resolves inside the
   # prefix. A corepack shim resolves into the Node.js installation instead.
-  DSH_PNPM_TARGET="$(readlink -f "$DSH_PREFIX/bin/pnpm" 2>/dev/null || printf '%s' "$DSH_PREFIX/bin/pnpm")"
+  DSH_PNPM_TARGET="$(dsh_real_path "$DSH_PREFIX/bin/pnpm")"
   case "$DSH_PNPM_TARGET" in
     "$DSH_PREFIX"/*) DSH_PNPM="$DSH_PREFIX/bin/pnpm" ;;
   esac
@@ -437,7 +442,8 @@ export function renderModelRoutesBlock(options: { readonly modelRoutes?: string 
 # back to direct mode has to do.
 MODEL_ROUTES_B64=${options.modelRoutes === undefined ? "''" : shellLiteral(Buffer.from(options.modelRoutes, 'utf8').toString('base64'))}
 if [ -n "$MODEL_ROUTES_B64" ]; then
-  printf '%s' "$MODEL_ROUTES_B64" | base64 -d > "$MODEL_ROUTES_FILE"
+${base64FlagSnippet('  ')}
+  printf '%s' "$MODEL_ROUTES_B64" | base64 "$DSH_BASE64_FLAG" > "$MODEL_ROUTES_FILE"
   chmod 600 "$MODEL_ROUTES_FILE"
   echo "dsh-waypoint: wrote provider overlay"
 else

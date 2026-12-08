@@ -16,6 +16,7 @@
  */
 
 import { nodePathPrelude } from './bootstrap.ts'
+import { versionSortSnippet } from './portable.ts'
 import { minimumNodeCheckScript, minimumNodeFloor, nvmDirSnippet } from './node-runtime.ts'
 
 /** nvm release this installer pins. */
@@ -104,7 +105,7 @@ NVM_INSTALLED=no
 if [ -s "$NVM_DIR/nvm.sh" ]; then NVM_INSTALLED=yes; fi
 NVM_NODE_VERSION=""
 if [ "$NVM_INSTALLED" = yes ]; then
-  NVM_NODE_VERSION="$(ls -d "$NVM_DIR"/versions/node/*/bin 2>/dev/null | sort -V | tail -1 | sed 's|.*/versions/node/||; s|/bin$||' || true)"
+  NVM_NODE_VERSION="$(ls -d "$NVM_DIR"/versions/node/*/bin 2>/dev/null | dsh_version_sort | tail -1 | sed 's|.*/versions/node/||; s|/bin$||' || true)"
 fi
 
 DOWNLOADER=none
@@ -186,6 +187,13 @@ if [ "$NVM_DIR_OVERRIDE" = no ] && [ -s "$HOME/.nvm/nvm.sh" ] && [ ! -s "$NVM_DI
 fi
 
 has_command() { command -v "$1" >/dev/null 2>&1; }
+
+# \`nvm which 'lts/*'\` is the preferred answer below and is portable; this is the
+# fallback for a host that cannot reach the LTS index but already has the
+# runtime on disk. \`sort -V\` used to sit here, so that fallback — and the probe's
+# nvm version readout — returned nothing on macOS, which README.md lists as a
+# supported remote.
+${versionSortSnippet('')}
 
 # An unusable PATH is reported before the platform check: \`uname\` lives on PATH
 # too, so a broken PATH makes the OS look empty and the generic "unsupported
@@ -300,7 +308,7 @@ case "$NODE_BIN_DIR" in
   /*/node) : ;;
   *)
     # A host offline from the LTS index can still have installed the runtime.
-    NODE_BIN_DIR="$(ls -d "$NVM_DIR"/versions/node/*/bin 2>/dev/null | sort -V | tail -1 || true)"
+    NODE_BIN_DIR="$(ls -d "$NVM_DIR"/versions/node/*/bin 2>/dev/null | dsh_version_sort | tail -1 || true)"
     NODE_BIN_DIR="\${NODE_BIN_DIR:+$NODE_BIN_DIR/node}"
     ;;
 esac
