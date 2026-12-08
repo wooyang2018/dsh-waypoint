@@ -142,6 +142,25 @@ export interface SessionRoutingPort {
   catalogAddressFor(localSessionId: string): CatalogAddress | undefined
   /** Apply one queue mutation to a mirrored Session's inbox. */
   applyMirrorQueueMutation(runtime: MirrorRuntime, request: MirrorQueueMutationRequest): MirrorQueueMutationValue
+  /**
+   * Remember that a remote absolute path was produced by a host, not found here.
+   *
+   * The `@` menu is the one producer that hands out paths *outside* the mirrored
+   * workspace, and a prompt carrying one has to be forwarded as text rather than
+   * read from this disk. Recording the producer is what makes that decidable: the
+   * path is absent here either way, so the disk cannot tell a menu offer from a
+   * typo, and `MirrorService#isRemoteReference` asks this table instead.
+   */
+  noteMintedRemotePath(path: string, hostId: string): void
+  /**
+   * The host that produced a remote absolute path, whether or not a workspace covers it.
+   *
+   * The counterpart to {@link noteMintedRemotePath} as a question: a menu offer
+   * outside every mirrored workspace is still the host's, and only provenance can
+   * say so — containment answers "no workspace covers it" for that and for a typo
+   * alike.
+   */
+  mintedHostForPath(path: string): string | undefined
 }
 
 /**

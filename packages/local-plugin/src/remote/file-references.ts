@@ -68,7 +68,14 @@ interface FileReferencesLike {
  */
 export function installRemoteFileReferences(
   ctx: Context,
-  mirrors: SessionRoutingPort,
+  mirrors: SessionRoutingPort & {
+    /**
+     * Optional so a composition that mounts this adapter without the mirror
+     * registry still gets a working menu — merely without the provenance a later
+     * prompt needs to forward a path outside every mirrored root.
+     */
+    readonly noteMintedRemotePath?: (path: string, hostId: string) => void
+  },
   hosts: RemoteHostsService,
 ): () => void {
   const service = ctx.get('sessionFileReferences') as unknown as FileReferencesLike | undefined
@@ -111,6 +118,18 @@ export function installRemoteFileReferences(
         sessionId: mirror.remoteSessionId,
         query,
       }, signal)
+      // Record where each candidate came from. A menu offer may sit outside the
+      // mirrored workspace — that is the case the menu exists for — and a prompt
+      // that mentions it has to be forwarded as text. Nothing else can tell such
+      // a path from a mistyped local one: both are absent from this disk and spelled
+      // the same. `MirrorService#isRemoteReference` asks this record.
+      for (const candidate of answer.candidates) {
+        // Optional: `mirrors` is a structural port, and a composition that mounts
+        // this adapter without the mirror registry still gets a working menu —
+        // merely without the provenance a later prompt needs to forward a path
+        // outside every mirrored root.
+        mirrors.noteMintedRemotePath?.(candidate.path, mirror.hostId)
+      }
       return answer.candidates
     } catch (error) {
       // Reaching here means the host advertised the capability and the call still

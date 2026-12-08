@@ -431,6 +431,30 @@ export class WorkspaceAttribution {
   }
 
   /**
+   * The host that produced a remote absolute path, whether or not a workspace covers it.
+   *
+   * {@link mintedContextForPath} answers "which workspace", so it drops a path
+   * outside every one — correct for routing a `cwd`, wrong for the question the
+   * `@` menu asks. The menu exists partly to offer paths *outside* the mirrored
+   * workspace (a file the user can see on the host but not through any mounted
+   * root), and such a path must still be forwarded as text instead of read from
+   * this disk. Containment cannot answer that, because the answer is "no workspace
+   * covers it" for every menu offer outside one and for every mistyped local path
+   * alike; only provenance separates them.
+   *
+   * No workspace check on purpose, and no validation against the workspace table:
+   * this is a statement about who produced the string, not about what it resolves
+   * to today. A caller that needs routing still goes through
+   * {@link mintedContextForPath}.
+   *
+   * @param path - a remote absolute path a host produced.
+   * @returns the producing host, or undefined when nothing here produced it.
+   */
+  mintedHostForPath(path: string): string | undefined {
+    return this.#mintedPaths.get(path)
+  }
+
+  /**
    * Remember the directory a replayed `working-directory/change` commits to.
    *
    * The event is the remote's own commit, and the host is the record's, so both
