@@ -173,6 +173,36 @@ describe('mirror coupling', () => {
 
 
 
+  it('does not end a member at a brace inside its parameter list', () => {
+    // Counting braces from the declaration line closes them inside a wrapped
+    // signature whose parameter *types* contain braces. On the real class this
+    // reported `forwardFork` as 3 lines of 78, `#promoteNativeDraft` as 2 of 75 and
+    // `startBlankSession` as 3 of 27 — three members measured as almost nothing,
+    // which is the same silent under-report the other parser defects had.
+    const source = [
+      'export class RemoteMirrorService {',
+      '  #inner: number = 0',
+      '  #other: number = 0',
+      '  wide(',
+      '    request: { readonly atSeq?: number },',
+      '    flag?: boolean,',
+      '  ): number {',
+      '    void this.#other',
+      '    return this.#inner',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+    const { reach } = couplingProblems(source)
+    const wide = reach.find(entry => entry.name === 'wide')
+    assert.ok(wide !== undefined)
+    assert.equal(
+      wide.count,
+      2,
+      'both fields of a member whose signature contains a brace are reachable',
+    )
+  })
+
   it('merges a getter and its setter instead of dropping one of them', () => {
     // Both are one name, so a `Map` keyed by name kept whichever came last and
     // silently discarded the other's fields. Nothing caught it: the only assertion

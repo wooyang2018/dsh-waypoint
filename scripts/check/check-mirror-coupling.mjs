@@ -96,9 +96,9 @@ const ACCESSOR_MEMBERS = new Set([
  */
 const DIRECT_HOLDERS = /** @type {const} */ ({
   '#ctx': 4,
-  '#hosts': 32,
+  '#hosts': 34,
   '#state': 2,
-  '#runtimes': 26,
+  '#runtimes': 27,
 })
 
 
@@ -165,16 +165,31 @@ function methods(body, fields) {
     const name = /** @type {string} */ (match[1])
     // Statement keywords parse like a call and are not methods.
     if (['if', 'for', 'while', 'switch', 'catch', 'return'].includes(name)) continue
-    // A constructor parameter list wrapped across lines still opens with `(` on
-    // the declaration line, so the body starts on it. Where it ends needs brace
-    // counting rather than "the next two-space closing line", because a member
-    // written on one line — `get #x(): T { return this.#y }` — closes on its own
-    // line, and scanning from the line after it walked straight past the member and
-    // swallowed the next one.
+    // Where the body starts is not the declaration line. A signature may wrap
+    // across lines and its *parameter types* can contain braces —
+    // `request: { readonly atSeq?: number }` — so counting braces from the
+    // declaration closes them inside the signature and reports a 78-line member as
+    // 3. The body opens after the parameter list's `)` closes; everything before
+    // that is signature, however many braces it happens to contain.
+    let parens = 0
+    let sawParen = false
+    let bodyStart = index
+    for (let scan = index; scan < body.length; scan += 1) {
+      const scanned = body[scan]
+      if (scanned === undefined) break
+      for (const ch of scanned) {
+        if (ch === '(') { parens += 1; sawParen = true }
+        else if (ch === ')') parens -= 1
+      }
+      if (sawParen && parens <= 0) { bodyStart = scan; break }
+    }
+    // From there, the member ends where its braces balance. This still catches the
+    // one-line accessor (`get #x(): T { return this.#y }`) that the older "next
+    // two-space closing line" scan walked straight past.
     let depth = 0
     let sawBrace = false
-    let end = index
-    for (let scan = index; scan < body.length; scan += 1) {
+    let end = bodyStart
+    for (let scan = bodyStart; scan < body.length; scan += 1) {
       const scanned = body[scan]
       if (scanned === undefined) break
       for (const ch of scanned) {
