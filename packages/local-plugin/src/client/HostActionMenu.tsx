@@ -42,6 +42,57 @@ const OFFSET = 4
 /** Minimum distance kept from the viewport edge. */
 const MARGIN = 8
 
+/** Which way a key press moves the focus inside the popup. */
+export type MenuMove = 'next' | 'previous' | 'first' | 'last'
+
+/**
+ * The key that moves focus in the popup, if any.
+ *
+ * Exported and value-shaped because that is the whole ARIA menu keyboard
+ * contract, and it is the part a DOM-less test can decide: whether the handler
+ * then calls `focus()` on the right entry is one line, while which key means
+ * which move, and whether Escape or Tab is claimed at all, is the decision worth
+ * pinning. `role="menu"` without these keys describes an interface that does not
+ * exist — ArrowDown used to fall through `contain`, which stops propagation but
+ * not the default, so the page scrolled and focus stayed on the first entry.
+ *
+ * @param key - the `event.key` of the key press.
+ * @returns the move it requests, `'close'` for the keys that dismiss, or `null`.
+ */
+export function menuMoveForKey(key: string): MenuMove | 'close' | null {
+  switch (key) {
+    case 'ArrowDown': return 'next'
+    case 'ArrowUp': return 'previous'
+    case 'Home': return 'first'
+    case 'End': return 'last'
+    // The menu is a fixed layer over the page. Letting Tab continue inside it
+    // walks off the end of the entries into controls the user cannot see, and
+    // the entries are not in the document's reading order; closing hands focus
+    // back to the trigger, which keeps the tab order continuous.
+    case 'Tab': return 'close'
+    default: return null
+  }
+}
+
+/**
+ * The index a move lands on, given the enabled entries and where focus is.
+ *
+ * @param from - index of the entry holding focus, or -1 when focus is elsewhere
+ *   (the popup itself, which is a legitimate target for a click on its padding).
+ * @param direction - the move to apply.
+ * @param length - how many enabled entries there are.
+ * @returns the index to focus, or `null` when there is nowhere to go.
+ */
+export function menuMoveTarget(from: number, direction: MenuMove, length: number): number | null {
+  if (length === 0) return null
+  if (direction === 'first') return 0
+  if (direction === 'last') return length - 1
+  // -1 wraps to the far end rather than going nowhere: the first press after a
+  // click on the popup's padding should land on an entry, not be swallowed.
+  if (from === -1) return direction === 'next' ? 0 : length - 1
+  return (from + (direction === 'next' ? 1 : -1) + length) % length
+}
+
 /**
  * Keep an event inside the popup.
  *
@@ -110,11 +161,45 @@ export function HostActionMenu({ label, actions }: HostActionMenuProps) {
       if (triggerRef.current?.contains(target) === true) return
       setOpen(false)
     }
+    /**
+     * Move focus between enabled entries.
+     *
+     * The key mapping and the landing index come from {@link menuMoveForKey} and
+     * {@link menuMoveTarget}, which are exported because they are the part of the
+     * ARIA menu pattern this popup can be held to without a browser. What is left
+     * here is the DOM half: read the enabled entries, then focus the target.
+     */
+    const move = (from: HTMLElement | null, direction: MenuMove | 'close'): void => {
+      if (direction === 'close') {
+        // Tab: give focus back to the trigger so the tab order continues from the
+        // control the menu was opened from, instead of walking off the end of a
+        // fixed layer into entries the user cannot see.
+        setOpen(false)
+        triggerRef.current?.focus()
+        return
+      }
+      const entries = popupRef.current === null
+        ? []
+        : [...popupRef.current.querySelectorAll<HTMLButtonElement>('button')]
+          .filter(entry => !entry.disabled)
+      const index = from === null ? -1 : entries.findIndex(entry => entry === from)
+      const target = menuMoveTarget(index, direction, entries.length)
+      if (target !== null) entries[target]?.focus()
+    }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      event.stopPropagation()
-      setOpen(false)
-      triggerRef.current?.focus()
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setOpen(false)
+        triggerRef.current?.focus()
+        return
+      }
+      const action = menuMoveForKey(event.key)
+      if (action === null) return
+      // Claim the key: the page under this fixed layer would otherwise scroll on
+      // ArrowDown/ArrowUp/Home/End. That default is exactly what made the keys
+      // look dead — `contain` stops propagation, not the browser's own scroll.
+      event.preventDefault()
+      move(event.target as HTMLElement | null, action)
     }
     // Reposition rather than close: the anchor moves with the list.
     const onScroll = (): void => { place() }

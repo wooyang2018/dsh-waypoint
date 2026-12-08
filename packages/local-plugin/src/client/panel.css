@@ -518,18 +518,38 @@
 
 .dshwp-host-open { background: var(--dshwp-surface); }
 
+/* The summary row is a grid of two real controls: the toggle that expands the
+   card and the tail of row actions. Neither is nested in the other — a
+   `role="button"` around the icon buttons flattened them out of the
+   accessibility tree. The toggle carries the row's grid cell for the dot and
+   the title, and inherits the row's padding so the whole left side is click. */
 .dshwp-host-row {
   display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  padding: 12px 14px;
-  cursor: pointer;
+  padding: 0 14px;
   transition: background 100ms ease;
 }
 
+.dshwp-host-toggle {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  /* Reset the user-agent button box: this is a row, not a control. */
+  padding: 12px 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .dshwp-host-row:hover { background: var(--dshwp-soft); }
-.dshwp-host-row:focus-visible {
+.dshwp-host-toggle:focus-visible {
   outline: 2px solid var(--dshwp-accent);
   outline-offset: -2px;
 }

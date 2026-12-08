@@ -15,6 +15,15 @@ import { installSessionIdCopy } from '../../src/client/session-id-copy.ts'
 import { zh } from '../../src/client/locale.ts'
 
 const toasts: string[] = []
+/**
+ * The attributes of each toast, in the order they were shown.
+ *
+ * A toast is the only report several actions have (`session-id-copy`'s failure
+ * path is one), so whether assistive technology announces it is part of the
+ * behaviour rather than of the styling. This records what `showToast` set so the
+ * case can assert it.
+ */
+const toastAttributes: Array<Record<string, string>> = []
 const written: string[] = []
 let clipboardFails = false
 const original = {
@@ -25,11 +34,21 @@ const original = {
 
 beforeEach(() => {
   toasts.length = 0
+  toastAttributes.length = 0
   written.length = 0
   clipboardFails = false
   Object.defineProperty(globalThis, 'document', {
     value: {
-      createElement: () => ({ style: {} as Record<string, string>, textContent: '', remove() {} }),
+      createElement: () => {
+        const attributes: Record<string, string> = {}
+        toastAttributes.push(attributes)
+        return {
+          style: {} as Record<string, string>,
+          textContent: '',
+          setAttribute: (name: string, value: string) => { attributes[name] = value },
+          remove() {},
+        }
+      },
       body: { append: (node: { textContent: string }) => { toasts.push(node.textContent) } },
     },
     configurable: true,
@@ -188,6 +207,27 @@ describe('the remote-id copy action', () => {
     await settle()
     assert.deepEqual(written, ['remote-1'], 'the write must be attempted')
     assert.deepEqual(toasts, [zh['toast.sessionIdCopyFailed']])
+  })
+
+  it('announces its toast to assistive technology', async () => {
+    // The toast is the *only* report either path of this action has: a successful
+    // copy and a refused clipboard write both end in one line that disappears
+    // after six seconds. A bare `<div>` is invisible to a screen reader, so a
+    // blind user pressed the entry and got no confirmation at all — the action
+    // read as a no-op. `role="status"` + `aria-live="polite"` is what makes the
+    // line audible, and `aria-atomic` is what makes it read as one sentence
+    // rather than as a fragment when the text is set after insertion.
+    const h = harness('live')
+    onlyAction(await h.resolveRow('session-mirror')).run()
+    await settle()
+    assert.deepEqual(toasts, [zh['toast.remoteSessionIdCopied']])
+    assert.equal(toastAttributes.length, 1, 'one toast was built')
+    const attributes = toastAttributes[0]!
+    assert.equal(attributes.role, 'status', 'a status region is announced')
+    assert.equal(attributes['aria-live'], 'polite',
+      'polite, so a confirmation does not interrupt a sentence being read')
+    assert.equal(attributes['aria-atomic'], 'true',
+      'atomic, so the whole message is read once instead of as a changed fragment')
   })
 
   it('registers nothing when the composition has no context-menu service', () => {
