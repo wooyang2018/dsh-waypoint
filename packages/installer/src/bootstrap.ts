@@ -630,7 +630,11 @@ if (Array.isArray(bundles)) {
     changed = true
   }
 }
-if (!changed) process.exit(1)
+// A sentinel, not 1. Node exits 1 for every uncaught error as well — a malformed
+// manifest, an unreadable file, a failed write — so "nothing to migrate" and
+// "the migration crashed" used to be the same number, and the shell read a
+// corrupt profile as "no legacy entry" and installed beside it.
+if (!changed) process.exit(3)
 fs.writeFileSync(file + '.legacy-backup', raw)
 fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\\n')
 DSH_WAYPOINT_MIGRATE
@@ -638,7 +642,7 @@ DSH_WAYPOINT_MIGRATE
     LEGACY_CHANGED=1
   else
     MIGRATE_STATUS=$?
-    if [ "$MIGRATE_STATUS" -ne 1 ]; then
+    if [ "$MIGRATE_STATUS" -ne 3 ]; then
       echo "dsh-waypoint: could not migrate the legacy remote-agent profile entry" >&2
       exit 26
     fi

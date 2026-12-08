@@ -456,6 +456,21 @@ describe('bootstrap rendering', () => {
     assert.doesNotMatch(script, /LEGACY_AGENTS = \[[^\]]*'dsh-waypoint-agent'/)
   })
 
+  it('distinguishes "nothing to migrate" from a migration that crashed', () => {
+    // Node exits 1 for every uncaught error as well as for an explicit exit(1),
+    // so the old sentinel made a corrupt profile manifest — JSON.parse throwing,
+    // the file unreadable, the write failing — look exactly like "no legacy
+    // entry". The install then continued beside the stale entry it was meant to
+    // remove, and the later `dsh plugin add` failed in pnpm, pointing at the
+    // wrong thing. The sentinel is now a number Node never produces itself.
+    const script = fromOptions(parseArgs(baseArgs), '/tmp/agent.tgz')
+    assert.match(script, /if \(!changed\) process\.exit\(3\)/u)
+    assert.match(script, /MIGRATE_STATUS" -ne 3/u)
+    // The old pairing must not come back: exit(1) plus `-ne 1` is the defect.
+    assert.doesNotMatch(script, /if \(!changed\) process\.exit\(1\)/u)
+    assert.doesNotMatch(script, /MIGRATE_STATUS" -ne 1/u)
+  })
+
   it('supports nohup and none start modes', () => {
     const nohup = fromOptions(parseArgs(['plan', '--target', 'example-host', '--start', 'nohup']), '/tmp/agent.tgz')
     assert.match(nohup, /nohup "\$DSH_BIN" web/)
