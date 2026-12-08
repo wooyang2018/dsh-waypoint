@@ -643,6 +643,35 @@ export class RemoteMirrorService {
     return value
   }
 
+  /**
+   * The optional services, each behind one accessor.
+   *
+   * Each was a direct `ctx.get` at its call site, which is how a narrow read
+   * becomes a dependency on the whole composition root: the method names `#ctx` and
+   * can never be moved out. The three above are required and throw; these answer
+   * `undefined` so each caller keeps its own fallback. Deliberately uncached —
+   * `ctx.get` is a registry lookup, and caching would freeze the answer at first
+   * use, so a service that registers later would never be seen.
+   */
+  get #storageDomain(): ReturnType<Context['get']> { return this.#ctx.get('storageDomain') }
+  get #uploads(): { retirePrompt(agent: unknown, requestId: string): void } | undefined {
+    return this.#ctx.get('fileUploads') as unknown as
+      | { retirePrompt(agent: unknown, requestId: string): void }
+      | undefined
+  }
+  get #agentPresets(): { defaultId?: string } | undefined { return this.#ctx.get('agentPresets') }
+  get #attachmentStore(): AttachmentStore | undefined {
+    return this.#ctx.get('attachments') as unknown as AttachmentStore | undefined
+  }
+  /** The title service, both directions used: `rename` to pin, `get` to read. */
+  get #titleService(): {
+    rename?: (session: Session, title: string) => unknown
+    get?: (session: Session) => { title?: unknown; source?: { kind?: unknown } } | undefined
+  } | undefined { return this.#ctx.get('sessionTitle') }
+  get #defaultModelService(): { currentSelection?: () => unknown } | undefined {
+    return this.#ctx.get('agentDefaultModel') as unknown as { currentSelection?: () => unknown }
+  }
+
   #ctx: Context
   #hosts: RemoteHostsService
   #config: ResolvedConfig
@@ -888,7 +917,7 @@ export class RemoteMirrorService {
     // The registry can already be midway through a delete when this plugin
     // starts. Its durable pending marker distinguishes that transient cache
     // miss from a workspace removed while the plugin was stopped.
-    const workspaceState = this.#ctx.get('storageDomain')?.get('workspace')?.global.get() as WorkspaceDomainState | undefined
+    const workspaceState = this.#storageDomain?.get('workspace')?.global.get() as WorkspaceDomainState | undefined
     const pending = workspaceState?.pendingMutation
     this.#pendingWorkspaceDeletion = pending?.operation === 'delete' ? pending.workspaceId : undefined
     this.#workspaceOff.push(this.#ctx.on('dsh-waypoint/workspace-added', (hostId, workspace) =>
@@ -2294,7 +2323,7 @@ export class RemoteMirrorService {
     if (typeof source !== 'object' || source === null) return
     const { kind, rpcId } = source as { kind?: unknown; rpcId?: unknown }
     if (kind !== 'user' || typeof rpcId !== 'string' || rpcId === '') return
-    const uploads = this.#ctx.get('fileUploads') as
+    const uploads = this.#uploads as
       | { retirePrompt(agent: unknown, requestId: string): void }
       | undefined
     if (uploads === undefined) return
@@ -2579,7 +2608,7 @@ export class RemoteMirrorService {
     const content: PromptContentPart[] = []
     /** Object ids already forwarded, so one file is never carried twice. */
     const forwarded = new Set<string>()
-    const attachments = this.#ctx.get('attachments') as unknown as AttachmentStore | undefined
+    const attachments = this.#attachmentStore
     for (const part of promptParts(message)) {
       if (part.type === 'text') {
         const resolved = await this.#resolveTextReferences(part.text, runtime, forwarded)
@@ -3265,8 +3294,7 @@ export class RemoteMirrorService {
   }
 
   #defaultAgentPreset(): string | undefined {
-    const presets = this.#ctx.get('agentPresets') as { defaultId?: string } | undefined
-    return presets?.defaultId
+    return this.#agentPresets?.defaultId
   }
 
   /** Log a lazy materialization failure without turning the blank Session into a local run. */
@@ -6517,20 +6545,15 @@ export class RemoteMirrorService {
     const record = data as { title?: unknown; source?: { kind?: unknown } }
     if (record.source?.kind === 'user') return
     if (typeof record.title !== 'string' || record.title === '') return
-    const service = this.#ctx.get('sessionTitle') as
-      | { rename?: (session: Session, title: string) => unknown }
-      | undefined
-    if (service === undefined || typeof service.rename !== 'function') return
+    const service = this.#titleService
+    if (service?.rename === undefined) return
     try {
       service.rename(runtime.session, record.title)
     } catch (error) {
       // A rejected pin (a title that normalizes to empty, a disposed service) is a
       // missed optimisation, not a reason to fail the mount or the replay.
-      this.#log.debug(
-        'dsh-waypoint: could not pin the mirrored title of %s: %s',
-        runtime.record.remoteSessionId,
-        String(error),
-      )
+      this.#log.debug('dsh-waypoint: could not pin the mirrored title of %s: %s',
+        runtime.record.remoteSessionId, String(error))
     }
   }
 
@@ -6544,12 +6567,8 @@ export class RemoteMirrorService {
    * @param runtime - the mirror that was just mounted.
    */
   #pinSeededTitle(runtime: MirrorRuntime): void {
-    const service = this.#ctx.get('sessionTitle') as
-      | { get?: (session: Session) => { title?: unknown; source?: { kind?: unknown } } | undefined }
-      | undefined
-    const current = service?.get?.(runtime.session)
-    if (current === undefined) return
-    this.#pinMirroredTitle(runtime, { title: current.title, source: current.source })
+    const current = this.#titleService?.get?.(runtime.session)
+    if (current !== undefined) this.#pinMirroredTitle(runtime, { title: current.title, source: current.source })
   }
 
   #localSandboxMode(session: Session): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
@@ -6557,9 +6576,7 @@ export class RemoteMirrorService {
   }
 
   #defaultSelection(): MirrorModelSelection | undefined {
-    const defaults = this.#ctx.get('agentDefaultModel') as unknown as {
-      currentSelection?: () => unknown
-    } | undefined
+    const defaults = this.#defaultModelService
     return toMirrorSelection(defaults?.currentSelection?.())
   }
 

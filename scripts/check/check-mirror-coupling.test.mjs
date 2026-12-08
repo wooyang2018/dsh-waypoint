@@ -152,6 +152,31 @@ describe('mirror coupling', () => {
     assert.match(/** @type {string} */ (hub[0]), /^80 methods reach #ctx; the budget is \d+/u)
   })
 
+  it('does not count an accessor as a holder of the hub it wraps', () => {
+    // The distinction the refactor turns on. A method that names the composition
+    // root to reach one service is coupled to the root; a getter whose body is
+    // that lookup exists precisely so other methods stop naming it. Counting both
+    // makes the metric blind to the change — which it demonstrably was: it stayed
+    // flat at 28 through the commit that removed six couplings, because six
+    // accessors appeared as six callers left.
+    const source = [
+      'export class RemoteMirrorService {',
+      '  #ctx: object = {}',
+      '  get #attachmentStore(): object { return this.#ctx }',
+      '  usesIt(): void { this.#ctx }',
+      '}',
+      '',
+    ].join('\n')
+    // `#attachmentStore` is one of the accessor names the real class uses, so this
+    // stands in for the real exclusion rather than a synthetic one.
+    const { holders } = couplingProblems(source)
+    assert.equal(
+      holders.get('#ctx'),
+      1,
+      'the ordinary method counts; the accessor member does not',
+    )
+  })
+
   it('passes on the real service, so a failure means the class changed', () => {
     // The direction that matters: a hand-written fixture cannot notice drift in
     // the file this check exists for.
