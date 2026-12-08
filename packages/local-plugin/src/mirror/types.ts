@@ -416,8 +416,11 @@ export interface WorkspaceRecord {
  * `attribution.ts` and `client-claim.ts` imported `service.ts` only for it, so that
  * half of the cycle is now closed too. The one edge left — `agents.ts` importing
  * the service class for a constructor parameter — is a real dependency rather than
- * a misplaced declaration, and it is deliberately not chased (see
- * `reports/00-任务板.md` §16.4 for the measurement behind that).
+ * a misplaced declaration, and it is deliberately not chased: `RemoteMirrorAgent`
+ * is constructed by the mirror and calls back into it, so the class *is* its
+ * collaborator's type. Moving the class to break that edge would move the state
+ * machine, which is the thing every earlier attempt at splitting this module failed
+ * to do.
  */
 
 /** Where one remote change summary lives, as the mirror knows it. */

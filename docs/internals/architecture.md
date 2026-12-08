@@ -98,6 +98,20 @@
 | 端口转发可用，但页面仍拒绝在侧栏渲染 | 原生浏览器的 iframe 策略（`X-Frame-Options`、混合内容）不因一次转发而改变（[port-forwarding.md](port-forwarding.md)） |
 | 已发布的端口在重启或重连后消失 | 集合只在内存里；下一次点击会重新发布（[port-forwarding.md](port-forwarding.md)） |
 | 纯文本里的无 scheme 地址点不动 | 拦截器只读 `a[href]`，改写转写文本去补链接的方案被否掉（[port-forwarding.md](port-forwarding.md)） |
+
+### 4.1 明知的未做项
+
+上表是"设计如此"。下面这些是**评估过、决定不做**的，写在这里是因为它们迟早会被重新发现，而重新发现的人值得知道当初的结论和代价。
+
+| 未做项 | 实测规模 | 为什么不做 |
+|---|---|---|
+| `mirror/service.ts` 的读者/写入者端口化 | `service.ts` 与 `{agents, client-claim, attribution}` 之间还留着一圈 **type-only** 环 | 拆它需要给这个类一个结构化端口，那是对公开面的改动，而不只是搬类型。类的剩余边是 `agents.ts` 为构造参数引用它——那是真依赖，不是错放的声明 |
+| 三份 `agentFor` 复制（`remote/fs.ts`、`remote/files.ts`、`remote/working-directory.ts`） | 三处各一份同名 helper | 它们已经都走 `outdatedAgent` 报同一种拒绝，差异只在参数；合并需要先决定这三条路由该不该共用一个能力检查，那是行为问题不是整洁问题 |
+| `remote-agent/service.ts` 的单类拆分 | 该文件仍是一个大类 + HTTP 层 | HTTP 侧已经改成 `Record<kind, …>` + `satisfies`（53 个 kind 全量回归），剩下的类是状态机本身，与 `mirror/service.ts` 同性质——按 §7 的标准，它没有可搬的独立状态 |
+| `workspace-add.ts` 的手写 DOM → React | **1195 行 / 55 处手写 DOM 调用**，且 **17 个用例断言的是 DOM 结构** | 这是一个独立项目，不是待办。改成 React 会换掉那 17 个用例，做之前要先回答"值不值得"，而不是顺手排进某个批次 |
+| `attachment.read` 的流式化 | 已有 **32 MiB 上限**止血 | 上限让最坏情况有界；流式化是一次协议改动，收益在极端场景 |
+
+写这一节的理由与 §7.3 同源：**"没做"和"做不动"是两件事**，而两者在代码里长得一样。区分它们靠的是当初量过的数字，数字不写下来就会丢。
 | 远端 agent 早于 `session.catalog` 时镜像的 `/` 菜单为空 | 目录按 capability 协商，老 agent 保留本地答案而不是给一个空菜单（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
 | 转发命令的结果可能晚于它自己的请求超时 | handler 合法地可以跑几分钟；结算仍从镜像日志回来（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
 | 压缩过的镜像只剩命令行，没有压缩卡片 | 只在窗口丢掉 checkpoint 的 span 或 agent 更老时发生：`isMirrorNoise` 重放 checkpoint 与摘要，放不下的卡片退化成命令行（[session-events.md](session-events.md#9-压缩卡片的重建)） |
