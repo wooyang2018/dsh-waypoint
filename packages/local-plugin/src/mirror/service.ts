@@ -3737,27 +3737,7 @@ export class RemoteMirrorService {
       if (target === undefined) continue
       await this.#mirrorOne(host, summary, target, failed)
     }
-    // A mirrored parent transcript carries the remote `subagent/catalog` events,
-    // whose child ids name remote Sessions. Mirror each one as a local subagent
-    // Session under the mirrored parent that the catalog names, so the client
-    // can open that conversation here. Nested children resolve in later passes
-    // once their own parent mirror exists.
-    let pending = children
-    for (let pass = 0; pass < 8 && pending.length > 0; pass += 1) {
-      const deferred: RemoteSessionSummary[] = []
-      for (const summary of pending) {
-        const parent = summary.parentSession === undefined
-          ? undefined
-          : this.#sessionRows[key(host.id, summary.parentSession)]
-        if (parent === undefined) {
-          deferred.push(summary)
-          continue
-        }
-        await this.#mirrorOne(host, summary, { anchor: parent.anchor }, failed, parent.localSessionId)
-      }
-      if (deferred.length === pending.length) break
-      pending = deferred
-    }
+    await this.#mirrorSubagentDag(host, children, failed)
     await this.#pruneMirroredSubagents(host.id, subagents, archived)
     if (failed.length > 0) {
       // One line per pass rather than one per retry: the same Session fails again
@@ -3852,6 +3832,47 @@ export class RemoteMirrorService {
   }
 
   /** Remove local mirrors of remote subagent Sessions the remote no longer reports. */
+  /**
+   * Mirror remote subagent children under the local parents that named them.
+   *
+   * A mirrored parent transcript carries the remote `subagent/catalog` events,
+   * whose child ids name remote Sessions. Each becomes a local subagent Session
+   * under its parent so the client can open that conversation here.
+   *
+   * The nesting depth is not known in advance, so this is a fixed-point pass rather
+   * than one walk: anything whose parent is not mirrored yet is deferred and retried
+   * next pass. It stops when a pass defers everything it was given — the rest name
+   * parents that are not in this catalog at all, which is the honest answer for a
+   * child whose own parent failed to mirror. The pass bound guards a catalog that
+   * describes a cycle, which would otherwise spin here holding the sync pass.
+   *
+   * @param host - the host whose catalog these children came from.
+   * @param children - summaries the catalog marked `origin: 'subagent'`.
+   * @param failed - collected failures, appended to by `#mirrorOne`.
+   */
+  async #mirrorSubagentDag(
+    host: HostView,
+    children: readonly RemoteSessionSummary[],
+    failed: string[],
+  ): Promise<void> {
+    let pending = [...children]
+    for (let pass = 0; pass < 8 && pending.length > 0; pass += 1) {
+      const deferred: RemoteSessionSummary[] = []
+      for (const summary of pending) {
+        const parent = summary.parentSession === undefined
+          ? undefined
+          : this.#sessionRows[key(host.id, summary.parentSession)]
+        if (parent === undefined) {
+          deferred.push(summary)
+          continue
+        }
+        await this.#mirrorOne(host, summary, { anchor: parent.anchor }, failed, parent.localSessionId)
+      }
+      if (deferred.length === pending.length) break
+      pending = deferred
+    }
+  }
+
   async #pruneMirroredSubagents(
     hostId: string,
     subagents: ReadonlySet<string>,
