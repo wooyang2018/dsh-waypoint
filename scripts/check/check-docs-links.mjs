@@ -307,7 +307,10 @@ export function checkDocumentation(options = {}) {
   // whatever moved into the space.
   for (const file of files) {
     if (HISTORY_DOCUMENTS.has(posix(relative(root, file)))) continue
-    const lines = readFileSync(file, 'utf8').split(/\r?\n/u)
+    // Fenced blocks are examples — including the one in `development.md` that
+    // shows a reader the spelling this rule rejects. Blanking rather than
+    // deleting keeps the reported line equal to the file's own.
+    const lines = blankFences(readFileSync(file, 'utf8')).split(/\r?\n/u)
     for (const [index, text] of lines.entries()) {
       for (const match of text.matchAll(LINE_CITATION)) {
         report(file, index + 1, match[0], 'cites a line number; name the symbol instead')

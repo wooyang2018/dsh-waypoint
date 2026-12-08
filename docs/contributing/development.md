@@ -170,14 +170,23 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 1. **`docs/` 下每个 `.md` 都必须被 `README.md` 与 `README.zh.md` 同时链接。** 缺一页就是「新页面发出去却没人找得到」，而这正是 `AGENTS.md` 说「`README.md` 列出每一篇文档」的那句断言的机器版本。两个索引文件是 `INDEX_DOCUMENTS` 里的那两个，别只改一边。
 2. **相对链接与 `#anchor` 必须解析。** 目标文件必须存在；带锚点时，锚点按 GitHub 的 slug 规则去对目标文件自己的标题。规则是：小写 → 去掉反引号 → 丢掉所有不是「字母/数字/空格/`_`/`-`」的字符 → 每个空格变一个 `-`。用 `\p{L}` 而不是 ASCII 是刻意的：中文标题要保留。**一个空格变一个连字符，而不是把连续空格压成一个**——标点两边的空格去掉后会留下两个空格，GitHub 的 slugger 在那里就留 `--`。所以带标点的中文标题，别凭直觉拼锚点。
 3. **被链接的 markdown 必须落在扫描范围内**（`docs/` 或 `.github/`，或 `ROOT_DOCUMENTS` 白名单里的根文件）。一个没人扫的 markdown 文件没有锚点表，指向它的锚点无法验证；改写这句限制之前，那种「改了标题、链接静默通过」的漏洞就还在。
+4. **不许用行号指代码。** 完整路径带行号、或只写一个裸行号的两种拼法都算错误：
+
+   ```text
+   packages/local-plugin/src/mirror/service.ts:123    ← 会被门禁拒绝
+   `:123`                                             ← 同上，它指回上一个文件
+   ```
+
+   理由是它会漂：页面写下的数字没人校验，一次重构就把代码挪走而数字留下。这条约束上线前实测过 `docs/internals/` 的 57 处引用，38 处已经不再指向旁边那个符号名，其中一处偏了 168 行、落在了一个 `}` 上。符号名才是重构后仍然成立的东西，所以**写名字，别写数字**。`CHANGELOG.md` 豁免：历史条目描述的是那次发布时的树，改它的数字等于改历史。
 
 扫描范围是 `ROOT_DOCUMENTS` 里的根文件（两个 README、`AGENTS.md`、`CONTRIBUTING.md`、`SECURITY.md`、`RELEASING.md`、`THIRD_PARTY_NOTICES.md`、`CHANGELOG.md`）、`docs/` 与 `.github/` 的全部 markdown，加上每个包的 `README.md`。围栏代码块里的内容是示例，不算引用——而围栏是被替换成空格而不是删掉的，所以报出来的行号就是文件里的真实行号。
 
-三条实用推论：
+四条实用推论：
 
 - **改标题就是改 API。** 重命名一个二级标题会让所有指向它的链接同时失效，而没有任何类型检查能提前告诉你。
 - **`CHANGELOG.md` 与 `docs/design/` 里的链接同样要能落地**：历史条目里的一条坏链接仍然指向 404。
 - **中文页面之间互链时，锚点照抄目标页标题的 slug**，不要自己翻译。
+- **指代码写符号名，不写行号**（第 4 条）。`#poll`、`renderSystemdUnit`、`MIRROR_REPLAY_WINDOW` 这类名字在重构后仍然可搜到，行号不会。
 
 ## 把本地构建装进 profile
 

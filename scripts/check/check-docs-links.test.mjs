@@ -294,6 +294,19 @@ describe('line-number citations', () => {
     }
   })
 
+  it('ignores a fenced block, so the rule can show what it rejects', () => {
+    // `development.md` has to be able to print the spelling this rule forbids, and
+    // a fenced block is how the rest of the gate already marks an example.
+    const { root, cleanup } = fixture(withPage({
+      'docs/guide.md': '# Guide\n\n```text\nservice.ts:123\n```\n',
+    }))
+    try {
+      assert.deepEqual(checkDocumentation({ root }).problems.map(describeProblem), [])
+    } finally {
+      cleanup()
+    }
+  })
+
   it('leaves the changelog alone', () => {
     // An entry saying which line a bug lived on describes the tree at that
     // release. Rewriting it would be editing history to match a file that has
