@@ -245,6 +245,83 @@ describe('the check itself', () => {
   })
 })
 
+describe('line-number citations', () => {
+  /**
+   * A page set that satisfies the two index invariants.
+   *
+   * The citation cases are about one rule, so the fixture carries the minimum a
+   * document set needs to reach them: both READMEs naming the one page.
+   *
+   * @param {Record<string, string>} pages Extra files under `docs/`.
+   * @returns {Record<string, string>} The whole tree.
+   */
+  const withPage = pages => ({
+    'README.md': '- [Guide](docs/guide.md)\n',
+    'README.zh.md': '- [指南](docs/guide.md)\n',
+    'docs/guide.md': '# Guide\n\nProse.\n',
+    ...pages,
+  })
+
+  it('fails on a citation that names a line, in both spellings', () => {
+    // The number is what goes stale: every refactor moves the code and leaves the
+    // offset pointing at whatever took its place. 38 of 57 citations in
+    // `docs/internals/` had become wrong before this became a gate.
+    const { root, cleanup } = fixture(withPage({
+      'docs/guide.md': '# Guide\n\nSee `packages/local-plugin/src/mirror/service.ts:123`'
+        + ' and the range `service.ts:4-9`.\n',
+    }))
+    try {
+      const messages = checkDocumentation({ root }).problems.map(describeProblem)
+      assert.deepEqual(messages, [
+        'docs/guide.md:3 → packages/local-plugin/src/mirror/service.ts:123 '
+          + '(cites a line number; name the symbol instead)',
+        'docs/guide.md:3 → service.ts:4-9 (cites a line number; name the symbol instead)',
+      ])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('accepts a path with no line, and an anchor or port that is not a line', () => {
+    const { root, cleanup } = fixture(withPage({
+      'docs/guide.md': '# Guide\n\nSee `packages/local-plugin/src/mirror/service.ts`, '
+        + '`docs/guide.md#4-two-parts`, and `127.0.0.1:6948`.\n',
+    }))
+    try {
+      assert.deepEqual(checkDocumentation({ root }).problems.map(describeProblem), [])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('ignores a fenced block, so the rule can show what it rejects', () => {
+    // `development.md` has to be able to print the spelling this rule forbids, and
+    // a fenced block is how the rest of the gate already marks an example.
+    const { root, cleanup } = fixture(withPage({
+      'docs/guide.md': '# Guide\n\n```text\nservice.ts:123\n```\n',
+    }))
+    try {
+      assert.deepEqual(checkDocumentation({ root }).problems.map(describeProblem), [])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('leaves the changelog alone', () => {
+    // An entry saying which line a bug lived on describes the tree at that
+    // release. Rewriting it would be editing history to match a file that has
+    // since moved.
+    const { root, cleanup } = fixture(withPage({
+      'CHANGELOG.md': '## 1.0.0\n\n- Fixed `packages/local-plugin/src/mirror/service.ts:123`, which returned early.\n',
+    }))
+    try {
+      assert.deepEqual(checkDocumentation({ root }).problems.map(describeProblem), [])
+    } finally {
+      cleanup()
+    }
+  })
+})
+
 describe('this repository', () => {
   it('has no broken reference, and both READMEs name every page', () => {
     const { files, problems } = checkDocumentation()

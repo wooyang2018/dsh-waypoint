@@ -33,7 +33,7 @@
 
 `packages/local-plugin/src/remote/namespace-policy.ts` 把这套分类**写成数据**：每个 Remote 命名空间一条，外加每个与其命名空间默认策略不同的操作一条。`packages/local-plugin/src/remote/namespaces.ts` 是执行侧。**没有列出的东西保持原装行为**，这正是"新命名空间是一次遗漏而不是一次决定"的原因。
 
-策略词只有四个（`MirroredPolicy`，`packages/local-plugin/src/remote/namespace-policy.ts:47`）：
+策略词只有四个（`MirroredPolicy`，`packages/local-plugin/src/remote/namespace-policy.ts`）：
 
 | 策略 | 含义 |
 |---|---|
@@ -49,9 +49,9 @@
 
 ### 运行时的两行告警
 
-分类的运行期那一半是一条 warn：`reportUnclassifiedNamespaces`（`packages/local-plugin/src/remote/namespaces.ts:963`）读本机活着的 `typert` 注册表，保留接收者是 Agent 的描述符，并点名任何表里没见过的命名空间——于是一个后续版本里出现的、以 Agent 为接收者的表面会自己报名，而不是默认落到"本地"。第二行 `uncoveredEndpoints`（`packages/local-plugin/src/remote/namespace-policy.ts:266`）点名的是一**个操作**，它出现在表确实覆盖的命名空间里——同一层遗漏的下一层。
+分类的运行期那一半是一条 warn：`reportUnclassifiedNamespaces`（`packages/local-plugin/src/remote/namespaces.ts`）读本机活着的 `typert` 注册表，保留接收者是 Agent 的描述符，并点名任何表里没见过的命名空间——于是一个后续版本里出现的、以 Agent 为接收者的表面会自己报名，而不是默认落到"本地"。第二行 `uncoveredEndpoints`（`packages/local-plugin/src/remote/namespace-policy.ts`）点名的是一**个操作**，它出现在表确实覆盖的命名空间里——同一层遗漏的下一层。
 
-为什么操作级要有自己的表：`job: 'forward'` 这个命名空间级默认是一个长期邀请。`job` 转发名册、拒绝 `kill`，而一个新增 `job/restart` 的版本不该因为"它的命名空间是 forward"就继承转发。所以被适配的命名空间被**逐个操作**枚举，新出现的东西落到 `uncoveredEndpoints` 而不是落进一个默认值。一个整命名空间只有一种策略的才进 `MIRRORED_NAMESPACE_POLICY`（`:62`），被转发或被拒绝的命名空间**故意**不出现在那里。
+为什么操作级要有自己的表：`job: 'forward'` 这个命名空间级默认是一个长期邀请。`job` 转发名册、拒绝 `kill`，而一个新增 `job/restart` 的版本不该因为"它的命名空间是 forward"就继承转发。所以被适配的命名空间被**逐个操作**枚举，新出现的东西落到 `uncoveredEndpoints` 而不是落进一个默认值。一个整命名空间只有一种策略的才进 `MIRRORED_NAMESPACE_POLICY`，被转发或被拒绝的命名空间**故意**不出现在那里。
 
 测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前账目：`MIRRORED_NAMESPACE_POLICY` 16 条、`MIRRORED_METHOD_POLICY` 23 条，合并后声明 23 个命名空间，其中 9 个是被逐操作适配的（`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）。
 
@@ -71,40 +71,40 @@
 | `session/fork` | forward | `POST /sessions/:id/fork` 让宿主机从**它的**日志里切出子会话，带上源预设与工作区；返回的远端子会话在本地 fork 作答之前就被镜像，而本地 `atSeq` 先被翻译成远端编号（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `workspace/pinSession`、`workspace/unpinSession` | local-view | 置顶顺序是用户所坐那台机器的侧栏偏好；远端用户保留他们自己的集合 |
 | `workspace/archiveSession`、`workspace/unarchiveSession` | forward | 由 `packages/local-plugin/src/remote/archive.ts` 发往拥有该会话的宿主机，它替换注册表的方法，好让侧栏自己的按钮也走这条路；能归档的宿主机也必须能取消归档，否则镜像永远恢复不了（[sessions.md](sessions.md#8-归档重命名与-fork)） |
-| `session`（除 `fork`） | delegate | 镜像自己的提示与取消传输。三个成员在这里**不**走转发，而是别处适配：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` **已转发**（`installMirroredModelSelection`，`packages/local-plugin/src/remote/namespaces.ts:748`，替换实现见 `:761`），本地侧只负责让客户端看到同一个答案；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管，因为那个队列在本插件自己的收件箱里 |
+| `session`（除 `fork`） | delegate | 镜像自己的提示与取消传输。三个成员在这里**不**走转发，而是别处适配：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` **已转发**（`installMirroredModelSelection`，`packages/local-plugin/src/remote/namespaces.ts`，替换实现见 ），本地侧只负责让客户端看到同一个答案；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管，因为那个队列在本插件自己的收件箱里 |
 | 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 因为草稿用本地选择决定远端会话创建时的预设，而一个已实体化的镜像不会悄悄发散——DSH 自己的注册表在会话开始过一轮之后以 `agent-preset/locked` 拒绝；`dynamicCordisRunner`、`sessionReferenceResolver`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态；`schedule` 因为 `remote.schedule.*` 是一个宿主全局注册表，而不是按会话寻址的状态 |
 
 ### `selectModel` 为什么必须转发
 
-原装方法拿**本机**的注册表校验这次选择，然后写本机的默认模型；客户端的目录合并（`packages/local-plugin/src/client/model-catalog-merge.ts:353`）只在模型选择器这一处掩盖了后果，所以任何非选择器的调用者都会把选择写进本地副本。镜像会话因此把选择发往 `POST /sessions/:id/model`，重放的 `model/selection` 更新这边。
+原装方法拿**本机**的注册表校验这次选择，然后写本机的默认模型；客户端的目录合并（`packages/local-plugin/src/client/model-catalog-merge.ts`）只在模型选择器这一处掩盖了后果，所以任何非选择器的调用者都会把选择写进本地副本。镜像会话因此把选择发往 `POST /sessions/:id/model`，重放的 `model/selection` 更新这边。
 
 遮住这个错误只需要一处客户端补丁，而它对每个非选择器调用者都失效——这正是"客户端补丁掩盖了服务层缺陷"的形状，也是为什么修在服务层而不是选择器里。`checkPatchContract(controller, ['selectModel'])` 在方法缺失时整组不安装并记一条 warn，因为一个静默失效的替换会让这个 bug 原样回来。
 
 ### 一条故意缺席的条目
 
-`subagents.startActivation` **不是**线上端点（`subagents` 的 Remote 面是 `prompt` 与 `interruptByUser`），所以一次启动根本无法经 Gateway 到达——调用者在这个进程里持有活的父 Agent。它在服务实例上被拦截，`REQUIRED_SUBAGENT_METHODS`（`packages/local-plugin/src/remote/patch-contract.ts:218`）是那份意图的记录处；在这里放一条 `forward` 会声称一个宿主机并不暴露的表面。
+`subagents.startActivation` **不是**线上端点（`subagents` 的 Remote 面是 `prompt` 与 `interruptByUser`），所以一次启动根本无法经 Gateway 到达——调用者在这个进程里持有活的父 Agent。它在服务实例上被拦截，`REQUIRED_SUBAGENT_METHODS`（`packages/local-plugin/src/remote/patch-contract.ts`）是那份意图的记录处；在这里放一条 `forward` 会声称一个宿主机并不暴露的表面。
 
 **被转发的子会话是一个句柄，不是一个会话。** 一次启动在宿主机上创建一个 `SubagentActivation`，那个对象除身份外还有两个动词。`result` 是 DSH 的**计算出来的**契约值——最后一段非空助手内容、暂存的 `structured` 载荷、在拆卸时决定的停止原因——所以这一侧去**观察**它（`GET …/subagents/:childId`），而不是从镜像日志里折叠出来，因为镜像日志是一个滑动窗口，不是 DSH 计算的东西。`dispose` 关闭的是**那个激活**（`POST …/dispose`），不是一次会话取消，而这个区别是可见的：DSH 拒绝为已经结束的子会话取消，而关闭一个已结束的激活正是它承诺的合法释放。因为句柄活在宿主机进程里，一次重启就丢了它——此时答案是 `subagent/unknown-child`，本地侧把它转成 `subagent/receipt-lost`：DSH 对丢失捕获的契约是一个被拒绝的结果，绝不合成一个值。只有早于 `subagent.control` 的 agent 仍回退到会话取消，且仅因为那样的宿主机没有激活可关。
 
 ## 4. 下行提示、模型与取消
 
-`#sendPrompt`（`packages/local-plugin/src/mirror/service.ts:2599`）是把本地输入送到远端的唯一出口：
+`#sendPrompt`（`packages/local-plugin/src/mirror/service.ts`）是把本地输入送到远端的唯一出口：
 
-1. 用 `promptParts` 拆出文本、图片与文件；两种附件都经本地附件服务读成 base64（`#promptContent`，`:2604`）。
-2. 拿当前 `provider/model` 对远端模型目录核对，不可路由就先把选择丢掉（`#selectionUnavailable`，`:2134`）。
+1. 用 `promptParts` 拆出文本、图片与文件；两种附件都经本地附件服务读成 base64（`#promptContent`）。
+2. 拿当前 `provider/model` 对远端模型目录核对，不可路由就先把选择丢掉（`#selectionUnavailable`）。
 3. `POST /sessions/:id/prompt`，带 `mode`、`selection` 与 `content`。
 4. 远端答 `session/model-unavailable` 时，**不带选择重发一次**，并把那个选择记为不可用（`#sendPrompt` 的重试分支，`isSelectionRejection`）。
 5. 成功后把乐观的本地用户消息追加进会话，并记下它的 `localSeq`。
 
 第 5 步正是防重复气泡的那一步：重放的远端 `user/message` 消费 `pendingUsers` 并复用那条本地消息的位置，而不是再追加一条（`appendRemoteEvent`）。
 
-图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts:6586`）。每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
+图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts`）。每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
 
 ### 配对键是"文本加附件签名"
 
 只带图片或只带文件的提示会转发 `text: ''`，所以只比较文本会让它的条目永远匹配不上，重放的回应就被追加成第二条——一张图片，两个气泡。
 
-`attachmentSignature`（`packages/local-plugin/src/mirror/events.ts:795`）把每个非文本部分描述成 `type:mediaType:name`，按顺序，而**两侧用同一个函数**算：转发侧算 `#promptContent` 返回的内容，回声侧算重放的 `content`。只有 kind、media type 与显示名过桥；本地附件 id 与字节从不过桥。
+`attachmentSignature`（`packages/local-plugin/src/mirror/events.ts`）把每个非文本部分描述成 `type:mediaType:name`，按顺序，而**两侧用同一个函数**算：转发侧算 `#promptContent` 返回的内容，回声侧算重放的 `content`。只有 kind、media type 与显示名过桥；本地附件 id 与字节从不过桥。
 
 一个只比较文本的守卫不能直接用——一个空条目会去认领第一条空文本远端消息，不管它携带什么，那比它要修的重复更糟。所以配对是分层的：
 
@@ -130,7 +130,7 @@ kind 层要求 kind 序列完全相同，所以图片仍不能认领文件；而
 
 同一个坑在另一处还有一个入口：把附件上传交给一个先解析 Agent 再上传的实现，会让冷会话上的第一次提示永远失败。修法在**调用方**而不是被调方，因为只有调用方知道"这个会话即将被 resume"。
 
-两个边界随之而来。没有 `session.file-attachment` 的 agent 在发出任何东西之前就被拒绝——较旧的 agent 会丢掉那个部件，而本地对话已经显示消息被接受了。而提示体上限是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，`packages/protocol/src/files.ts:35`），所以应用 base64 之后，一个内联文件最多接近 9 MiB（`MAX_FORWARDED_FILE_BYTES`，`packages/local-plugin/src/limits.ts:34`，取 12 MiB 的四分之三）；插件自己检查这件事，所以失败点名的是那个文件，不是线上尺寸。
+两个边界随之而来。没有 `session.file-attachment` 的 agent 在发出任何东西之前就被拒绝——较旧的 agent 会丢掉那个部件，而本地对话已经显示消息被接受了。而提示体上限是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，`packages/protocol/src/files.ts`），所以应用 base64 之后，一个内联文件最多接近 9 MiB（`MAX_FORWARDED_FILE_BYTES`，`packages/local-plugin/src/limits.ts`，取 12 MiB 的四分之三）；插件自己检查这件事，所以失败点名的是那个文件，不是线上尺寸。
 
 两端必须用**同一个**上限：把它们分开写（一个按载荷字节、一个按编码字节）意味着只抬高一边会让一件提示路径仍能发送的文件在这里被无故拒绝，而那种拒绝的用户可见形式是"这个文件莫名其妙传不上去"。
 
@@ -176,7 +176,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 闸门问的是"能不能携带"，不是"是不是那一种"
 
-`ATTACHMENT_BEARING_EVENTS`（`packages/local-plugin/src/mirror/attachments.ts:43`）是 `user/message`、`assistant/message`、`tool/result` 三个，外加一张按类型取内容字段的访问表。为什么要表而不是直接读一个字段：`user/message` **本身就是**消息，`content` 在载荷上；而 `assistant/message` 与 `tool/result` 把内容放在 `message.content` 里。读错字段与"这个事件没有附件"是无法区分的。
+`ATTACHMENT_BEARING_EVENTS`（`packages/local-plugin/src/mirror/attachments.ts`）是 `user/message`、`assistant/message`、`tool/result` 三个，外加一张按类型取内容字段的访问表。为什么要表而不是直接读一个字段：`user/message` **本身就是**消息，`content` 在载荷上；而 `assistant/message` 与 `tool/result` 把内容放在 `message.content` 里。读错字段与"这个事件没有附件"是无法区分的。
 
 闸门问的是"能不能携带"，不是"是不是那一种"：一个只按单类型判定的闸门会让每一个远端 `read_image` 卡片永久空白——同一个症状从第二扇门进来，而 `ATTACHMENT_BEARING_EVENTS` 那张表正是为它而设。而 `assistant/message` 现在虽然还没有任何东西产生助手图片引用，它仍然在表里：代价是每条事件一次 `Array.isArray` 检查，收益是下一次某个事件类型获得引用时不会成为第三次静默遗漏。
 
@@ -203,9 +203,9 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ## 6. `@` 的所有权规则
 
-`#resolveTextReferences`（`packages/local-plugin/src/mirror/service.ts:2915`）补上这个洞，而它按**所有权而不是拼写**判断：
+`#resolveTextReferences`（`packages/local-plugin/src/mirror/service.ts`）补上这个洞，而它按**所有权而不是拼写**判断：
 
-- 一条解析到那台主机上某个镜像工作区的引用，或落在本会话自己锚点根之内的引用（`#isRemoteMenuPath`，`:2778`），来自远端菜单，被当作文本留下——**绝不** stat、绝不拒绝，因为只有远端能打开它。
+- 一条解析到那台主机上某个镜像工作区的引用，或落在本会话自己锚点根之内的引用（`#isRemoteMenuPath`），来自远端菜单，被当作文本留下——**绝不** stat、绝不拒绝，因为只有远端能打开它。
 - 其它一切都是这台机器的文件：本地读出来，经与选中附件相同的通道作为 `file` 部件转发。
 
 为什么所有权必须压过拼写：输入框对两台机器印**同一套** `@` 语法，而在 POSIX 客户端上两种拼写**完全相同**——`/data/home/u/proj/README.md` 既是一条像样的本地路径，也是一条真实的远端路径。形状本身因此分不出它们，这就是为什么更早的规则（"这条文件系统放得下的路径就改写"）让一条远端提及在 Linux 与 macOS 上无法转发——而 Linux 与 macOS 恰恰是这个功能存在的理由。`docs/mirror-host-resolution.md` 记录了同一套归属判断在文件面板一侧的完整规则。
@@ -224,13 +224,13 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ## 7. 审批桥：ApprovalBridge
 
-远端 agent 用一个 `{ prepend: true }` 的监听器抓住 DSH 的 `approval/request` 瀑布（`#bindApprovals`，`packages/remote-agent/src/service.ts:1074`）——它**必须** prepend，因为 `dsh-api-remotes` 听同一个瀑布，否则会抢走这个决定，让本地 UI 永远看不到那次确认。
+远端 agent 用一个 `{ prepend: true }` 的监听器抓住 DSH 的 `approval/request` 瀑布（`#bindApprovals`，`packages/remote-agent/src/service.ts`）——它**必须** prepend，因为 `dsh-api-remotes` 听同一个瀑布，否则会抢走这个决定，让本地 UI 永远看不到那次确认。
 
-请求以 SSE 重放到本地，走 `GET /approvals/events`（`streamApprovals`，`packages/remote-agent/src/http.ts:711`），在那里它再走一遍本地 `approval/request` 瀑布，最后 `POST /approvals/answer`。本地一侧的整个机制在 `packages/local-plugin/src/mirror/approval-bridge.ts:35` 的 `ApprovalBridge` 类里，由 `RemoteMirrorService` 在 `packages/local-plugin/src/mirror/service.ts:1117` 构造。它不持有镜像状态机：只需要三个派生问题——这个远端会话挂载了吗、它是镜像吗、它的工作区在本地被移除了吗——这三个以闭包形式传进来，于是这个模块拥有流、重放去重、以及那个等挂载的队列，别的一概不管。
+请求以 SSE 重放到本地，走 `GET /approvals/events`（`streamApprovals`，`packages/remote-agent/src/http.ts`），在那里它再走一遍本地 `approval/request` 瀑布，最后 `POST /approvals/answer`。本地一侧的整个机制在 `packages/local-plugin/src/mirror/approval-bridge.ts` 的 `ApprovalBridge` 类里，由 `RemoteMirrorService` 在 `packages/local-plugin/src/mirror/service.ts` 构造。它不持有镜像状态机：只需要三个派生问题——这个远端会话挂载了吗、它是镜像吗、它的工作区在本地被移除了吗——这三个以闭包形式传进来，于是这个模块拥有流、重放去重、以及那个等挂载的队列，别的一概不管。
 
 ### 流是在每个主机上一条
 
-`ensureStream(host)`（`packages/local-plugin/src/mirror/approval-bridge.ts:61`）每台主机一条流，用一个 `AbortController` 记在 map 里。分发是 fire-and-forget，所以 rejection **必须**在这里捕获：没有别的东西 await 这次调用，而一次未处理的 rejection 对 Node 来说是进程退出。失败只记一条 warn，流结束时就把它从 map 里摘掉——于是下一次 `ensureStream` 会重建它，这正是重连能自己恢复的原因。
+`ensureStream(host)`（`packages/local-plugin/src/mirror/approval-bridge.ts`）每台主机一条流，用一个 `AbortController` 记在 map 里。分发是 fire-and-forget，所以 rejection **必须**在这里捕获：没有别的东西 await 这次调用，而一次未处理的 rejection 对 Node 来说是进程退出。失败只记一条 warn，流结束时就把它从 map 里摘掉——于是下一次 `ensureStream` 会重建它，这正是重连能自己恢复的原因。
 
 ### 没有订阅者时必须让位给 `next()`
 
@@ -242,10 +242,10 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 挂载前排队，挂载后冲刷
 
-`#dispatch`（`packages/local-plugin/src/mirror/approval-bridge.ts:104`）先查运行时。没有运行时意味着两件事：
+`#dispatch`（`packages/local-plugin/src/mirror/approval-bridge.ts`）先查运行时。没有运行时意味着两件事：
 
 - 如果镜像记录存在、而它的工作区在本地被移除了，**直接返回**——拆掉本地镜像不该让之后的远端工具调用被拒。这个决定留给另一个客户端或远端的审批策略。
-- 否则**入队**（`#enqueue`，`:162`）等挂载，`flush(record)`（`:170`）在运行时出现时把队列交出去。"最早一次会话同步之前审批流就已经建立"是常态，所以这条队列不是兜底而是主路径。
+- 否则**入队**（`#enqueue`）等挂载，`flush(record)` 在运行时出现时把队列交出去。"最早一次会话同步之前审批流就已经建立"是常态，所以这条队列不是兜底而是主路径。
 
 ### 可见性不是门
 
@@ -261,7 +261,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ## 8. 提问桥：QuestionBridge
 
-`ask_user_question` 需要与审批同样的处理，也用同样的方式得到它：远端 agent 给 DSH 的 `user-questions/request` 瀑布 prepend 一个监听器（`#bindQuestions`，`packages/remote-agent/src/service.ts:1192`），经 `GET /questions/events` 重放待决集合（`streamQuestions`，`packages/remote-agent/src/http.ts:654`），本地侧在把结论发到 `POST /questions/answer` 之前先通过 `scopeTarget(runtime.agent, runtime.agent)` 重建瀑布。本地实现是 `packages/local-plugin/src/mirror/question-bridge.ts:40` 的 `QuestionBridge`，由 `packages/local-plugin/src/mirror/service.ts:1122` 构造——`#dispatch`（`:214`）、`#expire`（`:320`）、`#reconcile`（`:353`）都是它的私有方法，`service.ts` 里没有同名的东西。
+`ask_user_question` 需要与审批同样的处理，也用同样的方式得到它：远端 agent 给 DSH 的 `user-questions/request` 瀑布 prepend 一个监听器（`#bindQuestions`，`packages/remote-agent/src/service.ts`），经 `GET /questions/events` 重放待决集合（`streamQuestions`，`packages/remote-agent/src/http.ts`），本地侧在把结论发到 `POST /questions/answer` 之前先通过 `scopeTarget(runtime.agent, runtime.agent)` 重建瀑布。本地实现是 `packages/local-plugin/src/mirror/question-bridge.ts` 的 `QuestionBridge`，由 `packages/local-plugin/src/mirror/service.ts` 构造——`#dispatch`、`#expire`、`#reconcile` 都是它的私有方法，`service.ts` 里没有同名的东西。
 
 为什么是重建而不是转发，是 §7 的理由再讲一遍：`dsh-api-remotes` 拥有向浏览器转发的逻辑，但只对携带其作用域 Agent 的请求生效，而那个 Agent 是本地的门面，只有这一侧能提供。换句话说，"转发"在 DSH 里是一条**走向某个浏览器**的路，而这里需要的是"走向这个进程里的一个 Agent"——两者共用同一个瀑布名字，但终点不同。
 
@@ -269,11 +269,11 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 三条与审批不同的规则
 
-**第一条：流的存在本身就是主张。** 在被认领之前，agent 检查是否有任何提问流附着（`hasQuestionSubscriber`，`packages/remote-agent/src/service.ts:1168`）。没有的话它调 `next()`，远端 Web UI 像以前一样作答。审批可以承受"先认领、再解析成 `unavailable`"——那读作一次拒绝——但提问会解析成**模型要据以行动的工具结果**，所以"没人在听"绝不可以变成"用户拒绝了"。
+**第一条：流的存在本身就是主张。** 在被认领之前，agent 检查是否有任何提问流附着（`hasQuestionSubscriber`，`packages/remote-agent/src/service.ts`）。没有的话它调 `next()`，远端 Web UI 像以前一样作答。审批可以承受"先认领、再解析成 `unavailable`"——那读作一次拒绝——但提问会解析成**模型要据以行动的工具结果**，所以"没人在听"绝不可以变成"用户拒绝了"。
 
-**第二条：委托是第三种结局。** `delegated` 表示没有任何本地镜像能展示这个问题（工作区被移除了，或者没有挂载的会话），所以远端应当落回它自己的 UI。本地侧正是为这种情况发它而不是 `cancelled`，而远端把它直接映射到 `next()`。`QuestionBridge` 在两个地方发它：工作区已被移除（`#dispatch` 里直接 `delegated`），以及**没有任何客户端连着**回答（`#answeringClientAttached()`，`:448`）。第二种尤其重要：一条被转发的瀑布只由附着的所有者客户端作答，没有的话本地等待永不 settle——任何地方都不出现卡片，远端轮次被停住，那正是 `delegated` 存在要打破的状态。
+**第二条：委托是第三种结局。** `delegated` 表示没有任何本地镜像能展示这个问题（工作区被移除了，或者没有挂载的会话），所以远端应当落回它自己的 UI。本地侧正是为这种情况发它而不是 `cancelled`，而远端把它直接映射到 `next()`。`QuestionBridge` 在两个地方发它：工作区已被移除（`#dispatch` 里直接 `delegated`），以及**没有任何客户端连着**回答（`#answeringClientAttached()`）。第二种尤其重要：一条被转发的瀑布只由附着的所有者客户端作答，没有的话本地等待永不 settle——任何地方都不出现卡片，远端轮次被停住，那正是 `delegated` 存在要打破的状态。
 
-**第三条：批次必须完整。** `assertCompleteBatch`（`packages/remote-agent/src/questions.ts:371`）要求每个问题恰好出现一次，而这只有被问的那一方能检查；gateway 校验了形状，没校验与本调用的对应关系。
+**第三条：批次必须完整。** `assertCompleteBatch`（`packages/remote-agent/src/questions.ts`）要求每个问题恰好出现一次，而这只有被问的那一方能检查；gateway 校验了形状，没校验与本调用的对应关系。
 
 ### 三个更小的决定，同一个形状
 
@@ -283,13 +283,13 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 过期是被重放的，不是丢失的
 
-过期是一次性的，待决记录随之删除，所以一个在窗口关闭后才重连的桥本来什么也学不到：`questionRequests()` 不再重放那个问题，而那条实时事件当时没有监听者。所以 agent 保留一个有界的墓碑（`#expiredQuestions`，十五分钟与 64 条——`QUESTION_EXPIRY_TTL_MS` 与 `MAX_QUESTION_EXPIRIES`，`packages/remote-agent/src/questions.ts:68`、`:71`），而 `streamQuestions` 在订阅之后紧接着重放 `questionExpiries()`——**先订阅**，所以这中间落地的一次过期不会丢；**后重放**，所以一次重连仍能拿到它。
+过期是一次性的，待决记录随之删除，所以一个在窗口关闭后才重连的桥本来什么也学不到：`questionRequests()` 不再重放那个问题，而那条实时事件当时没有监听者。所以 agent 保留一个有界的墓碑（`#expiredQuestions`，十五分钟与 64 条——`QUESTION_EXPIRY_TTL_MS` 与 `MAX_QUESTION_EXPIRIES`，`packages/remote-agent/src/questions.ts`），而 `streamQuestions` 在订阅之后紧接着重放 `questionExpiries()`——**先订阅**，所以这中间落地的一次过期不会丢；**后重放**，所以一次重连仍能拿到它。
 
-镜像是 `#expire` 关闭卡片，或者在还没有客户端见过它时把它从队列里丢掉（`#dropQueued`，`packages/local-plugin/src/mirror/question-bridge.ts:174`）。重复是无害的：镜像忽略一个它没有卡片的 id。`#expire` 还在 abort 之前先把等待标为"已消失"（`#waits.gone`），因为 abort 路径否则会报 `cancelled`，那等于告诉模型有人拒绝了一个远端从没收到答案的问题。
+镜像是 `#expire` 关闭卡片，或者在还没有客户端见过它时把它从队列里丢掉（`#dropQueued`，`packages/local-plugin/src/mirror/question-bridge.ts`）。重复是无害的：镜像忽略一个它没有卡片的 id。`#expire` 还在 abort 之前先把等待标为"已消失"（`#waits.gone`），因为 abort 路径否则会报 `cancelled`，那等于告诉模型有人拒绝了一个远端从没收到答案的问题。
 
 **重启是墓碑覆盖不了的状态。** 墓碑表也在内存里，所以 agent 重启会把它连同待决表一起清空，而一次长于其 TTL 的断连也会把它甩在后面。在这两种状态下，下一条流既不重放 `request` 也不重放 `expired`，而上一轮流下来的卡片会等一个没人会读的答案。所以 `streamQuestions` 在重放末尾发一个 `snapshot` 帧，点名它仍然持有的 id——写在墓碑**之后**，这正是"桥离开期间关闭的窗口仍由它自己的帧关闭"的原因，带着远端那句话，而只有静默的损失才落到对账上。
 
-镜像的 `#reconcile`（`packages/local-plugin/src/mirror/question-bridge.ts:353`）在把这些卡片标为消失之后中止它们，理由与过期相同。那个主机上排队的提问也随它们一起丢掉，所以之后一次冲刷不会打开一张远端无法接收答案的卡片。早于这一帧的 agent 什么也不写，镜像于是保持它原有的仅凭墓碑的行为——这条降级路径是刻意保留的，因为一个有能力检测但沉默的版本比一个明确不检测的版本更危险。
+镜像的 `#reconcile`（`packages/local-plugin/src/mirror/question-bridge.ts`）在把这些卡片标为消失之后中止它们，理由与过期相同。那个主机上排队的提问也随它们一起丢掉，所以之后一次冲刷不会打开一张远端无法接收答案的卡片。早于这一帧的 agent 什么也不写，镜像于是保持它原有的仅凭墓碑的行为——这条降级路径是刻意保留的，因为一个有能力检测但沉默的版本比一个明确不检测的版本更危险。
 
 ### 锚点：为什么一个定时的镜像需要一个
 
@@ -300,7 +300,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 而一个镜像会话几乎从不包含那个 header：seed 是一个被 `mirrorMaxEvents` 封顶的截断尾部，而 header 坐在对话的开头。逐字重放远端 header 也不是修法——一条本地 `request/header` 描述的是**这个**会话的模型能调用哪些工具，而没有任何本地模型在跑远端的工具。
 
-所以镜像写自己的锚点（`declaresTimedQuestions` / `localQuestionHeader`，`packages/local-plugin/src/mirror/events.ts:302`、`:332`，调用点 `packages/local-plugin/src/mirror/service.ts:5311`、`:5031`）：当快照窗口证明远端问过定时问题时，一条本地 `request/header` 被种在每一条重放事件之前，**只**列 `ask_user_question`。两种情况下远端 header 都从 seed 里剥掉，理由与 `toWireEvent` 丢弃 `developer/message` 的工具变更块相同。一个完全没有 header 的窗口不是"有定时工具"的证据，所以什么也不发明——镜像保持它原有的行为。
+所以镜像写自己的锚点（`declaresTimedQuestions` / `localQuestionHeader`，`packages/local-plugin/src/mirror/events.ts`，调用点 `packages/local-plugin/src/mirror/service.ts`）：当快照窗口证明远端问过定时问题时，一条本地 `request/header` 被种在每一条重放事件之前，**只**列 `ask_user_question`。两种情况下远端 header 都从 seed 里剥掉，理由与 `toWireEvent` 丢弃 `developer/message` 的工具变更块相同。一个完全没有 header 的窗口不是"有定时工具"的证据，所以什么也不发明——镜像保持它原有的行为。
 
 注意 `declaresTimedQuestions` 的实现选择：它镜像 `@deepseek-ai/dsh-user-questions` 里的 `isTimedAskUserQuestionSchema` 而不是 import 它，因为本包不能对宿主 profile 拥有的某个 peer 取运行时依赖，而那条规则只是三行属性检查。**重复三行规则而不是引入一个依赖，在这里是有意的**：一个 peer 依赖会把插件的安装与宿主机 profile 的版本绑在一起。
 
@@ -322,7 +322,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 镜像会话的 `/` 菜单由**远端** Agent 组合，原因是结构性的。浏览器经 `ctx.remote.commands.list(sessionId)` 与 `ctx.remote.skills.list` 读目录，而两者都解析到**本地** Host 服务、由作用域注册表层支撑（`@deepseek-ai/dsh-scope` 的 `ScopedLayers.merge`）。镜像门面 Agent 不加入任何预设世代（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)），而 Web 表面把 `command-goal`、`command-compact`、`plan-mode` 与 `skill-filesystem` 挡在 host 平面之外，只有预设能挂载它们——所以那些层对一个镜像什么也没有。
 
-那些注册只存在于远端 Agent 的组合里，而那正是 `installRemoteCatalog`（`packages/local-plugin/src/remote/catalog.ts:162`）转发到的地方。适配器替换三个实例方法，而它能这样做是因为 [files-and-terminals.md](files-and-terminals.md#2-原生文件面板为什么一层拦截就够) 已经说明的理由：Typert Gateway 每次调用都解析一次 Remote 方法，所以服务实例上的一个自有属性会为每个调用者遮蔽原型实现。
+那些注册只存在于远端 Agent 的组合里，而那正是 `installRemoteCatalog`（`packages/local-plugin/src/remote/catalog.ts`）转发到的地方。适配器替换三个实例方法，而它能这样做是因为 [files-and-terminals.md](files-and-terminals.md#2-原生文件面板为什么一层拦截就够) 已经说明的理由：Typert Gateway 每次调用都解析一次 Remote 方法，所以服务实例上的一个自有属性会为每个调用者遮蔽原型实现。
 
 | 被替换的方法 | 镜像行为 |
 |---|---|
@@ -336,14 +336,14 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 一个**已实体化**的镜像命名它的远端会话，远端从自己的观察里导出 cwd 与预设——与 `SessionSkillCatalog` 为本地答案使用的同一个来源，所以两份目录不可能对项目根产生分歧。一个**草稿**镜像命名它的预设与远端根，远端通过 `agentPresets.acquireScope` 解析那个预设的常设组合**而不创建任何东西**：打开一个 `/` 菜单不该在另一台机器上创建会话。
 
-这种不对称只在一处不对等——**执行**。`commands.execute` 会把 `command/run`/`command/done` 生命周期追加到会话，所以 `remoteSessionForCommand`（`packages/local-plugin/src/mirror/service.ts:3622`）先实体化草稿，那与发送它的第一条消息是同一个动作。理由是纯结构性的：菜单是纯函数式的查询，而执行是一次日志写入，而这次日志写在会话存在的那个地方。
+这种不对称只在一处不对等——**执行**。`commands.execute` 会把 `command/run`/`command/done` 生命周期追加到会话，所以 `remoteSessionForCommand`（`packages/local-plugin/src/mirror/service.ts`）先实体化草稿，那与发送它的第一条消息是同一个动作。理由是纯结构性的：菜单是纯函数式的查询，而执行是一次日志写入，而这次日志写在会话存在的那个地方。
 
 ### 执行真的发生在远端
 
 远端跑它自己的定义并把生命周期写进它自己的日志；两个事件经 [session-events.md](session-events.md#2-前置两条流加一个-poll) 回来，由 `dsh-client-ui-chat` 的命令节点渲染，所以本地侧什么也不合成。两条本地规则随之适用：
 
-- **`export` 与 `feedback` 对已实体化的镜像被拒绝。** 两者都作用于会话日志，而这一侧的副本是一份没有持久化日志在背后的投影：`/export` 的浏览器那一半按**本地**会话 id 从一个读持久化的路由下载（对一个种出来的镜像答 `session not found`），而这里的 `feedback/record` 永远到不了远端、并会在下一次重建时消失。拒绝文案点名远端 DSH web UI；浏览器那一半还拦截标题菜单的 Download 与 Feedback 项以及裸的 `/feedback` 对话框（`packages/local-plugin/src/client/mirror-command-refusals.ts:68`）。草稿的日志仍然是这台机器的，所以两者在那里照常工作。
-- **`command/done` 的 `sourceEventSeq` 在远端编号里**，而命令节点把它采纳为它跟随的那条事件，所以 `remapRemoteEvent` 它改写进这份日志、并在目标未知时丢掉它（`commandDoneData`，`packages/local-plugin/src/mirror/events.ts:207`）。原样通过会让一条命令引用"本地恰好带那个 seq 的事件"——一个存在的、错误的、且不会被任何检查发现的答案。
+- **`export` 与 `feedback` 对已实体化的镜像被拒绝。** 两者都作用于会话日志，而这一侧的副本是一份没有持久化日志在背后的投影：`/export` 的浏览器那一半按**本地**会话 id 从一个读持久化的路由下载（对一个种出来的镜像答 `session not found`），而这里的 `feedback/record` 永远到不了远端、并会在下一次重建时消失。拒绝文案点名远端 DSH web UI；浏览器那一半还拦截标题菜单的 Download 与 Feedback 项以及裸的 `/feedback` 对话框（`packages/local-plugin/src/client/mirror-command-refusals.ts`）。草稿的日志仍然是这台机器的，所以两者在那里照常工作。
+- **`command/done` 的 `sourceEventSeq` 在远端编号里**，而命令节点把它采纳为它跟随的那条事件，所以 `remapRemoteEvent` 它改写进这份日志、并在目标未知时丢掉它（`commandDoneData`，`packages/local-plugin/src/mirror/events.ts`）。原样通过会让一条命令引用"本地恰好带那个 seq 的事件"——一个存在的、错误的、且不会被任何检查发现的答案。
 
 两条规则共享同一个判据：**凡是指向日志位置的值，都必须翻译；翻译不了就要丢，而不是猜。**
 
@@ -353,11 +353,11 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 降级怎么做
 
-一个没有 `session.catalog` 的远端 agent 让三个方法全部本地作答——那是旧行为，不是空菜单也不是错误。没有 `session.command` 时执行委托，所以除 `/export` 与 `/feedback` 之外的每条命令都退化成纯文本提示行为；那两个在整个能力门之前就被拒，因为"日志错了"是一条本地事实而不是一次协商。`mirrorRemoteCatalog: false`（`packages/local-plugin/src/config.ts:96`，默认 `true`）完全关闭转发，例外相同。一次失败的目录读也落回本地而不是把一个发现界面变成错误弹窗——这一点与 §3 里"读操作要拒绝"的规则看似矛盾，但不是：这里的失败是**能力**缺失（旧 agent 没有那条路由），而那里的失败是**状态**不可达。能力缺失有正确的本地答案，状态不可达没有。
+一个没有 `session.catalog` 的远端 agent 让三个方法全部本地作答——那是旧行为，不是空菜单也不是错误。没有 `session.command` 时执行委托，所以除 `/export` 与 `/feedback` 之外的每条命令都退化成纯文本提示行为；那两个在整个能力门之前就被拒，因为"日志错了"是一条本地事实而不是一次协商。`mirrorRemoteCatalog: false`（`packages/local-plugin/src/config.ts`，默认 `true`）完全关闭转发，例外相同。一次失败的目录读也落回本地而不是把一个发现界面变成错误弹窗——这一点与 §3 里"读操作要拒绝"的规则看似矛盾，但不是：这里的失败是**能力**缺失（旧 agent 没有那条路由），而那里的失败是**状态**不可达。能力缺失有正确的本地答案，状态不可达没有。
 
 ### 客户端那一半：为什么还要一层拒绝
 
-服务侧的拒绝覆盖"命令真的到达了服务"的情形，但 `/export` 与 `/feedback` 各有一个**纯浏览器**的半边，它们根本不经过服务方法：`/export` 的页面端按本地会话 id 起一次下载，而标题菜单的 Download 项与 Feedback 对话框走的是客户端自己的入口。所以客户端也装了一层（`installMirrorCommandRefusals`，`packages/local-plugin/src/client/mirror-command-refusals.ts:68`），拦三类触发点：
+服务侧的拒绝覆盖"命令真的到达了服务"的情形，但 `/export` 与 `/feedback` 各有一个**纯浏览器**的半边，它们根本不经过服务方法：`/export` 的页面端按本地会话 id 起一次下载，而标题菜单的 Download 项与 Feedback 对话框走的是客户端自己的入口。所以客户端也装了一层（`installMirrorCommandRefusals`，`packages/local-plugin/src/client/mirror-command-refusals.ts`），拦三类触发点：
 
 - 标题菜单的 **Feedback** 项，它调 `feedbackUi.openSession`；
 - 输入框里的裸 `/feedback`，它的客户端装饰会打开同一个对话框；
@@ -375,13 +375,13 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 缺口一：生成续写现在能到达宿主机
 
-`sessionController.prompt` 把空的内容数组当成"继续当前轮次"（`dsh-api-session-controller/src/commands.ts`），而镜像门面过去会丢掉没有提示部件的消息。现在它转发 `continuation: true`（`#sendContinuation`，`packages/local-plugin/src/mirror/service.ts:2576`），而宿主机在没有东西可续时答 `session/agent-busy`——这次拒绝旅行到通知表面，因为一次无法发生的重试必须说出原因。静默丢掉一条续写请求的代价是：输入框里什么都没发生，用户再点一次，还是什么都没发生。
+`sessionController.prompt` 把空的内容数组当成"继续当前轮次"（`dsh-api-session-controller/src/commands.ts`），而镜像门面过去会丢掉没有提示部件的消息。现在它转发 `continuation: true`（`#sendContinuation`，`packages/local-plugin/src/mirror/service.ts`），而宿主机在没有东西可续时答 `session/agent-busy`——这次拒绝旅行到通知表面，因为一次无法发生的重试必须说出原因。静默丢掉一条续写请求的代价是：输入框里什么都没发生，用户再点一次，还是什么都没发生。
 
 ### 缺口二：`sessionTitle` 不再为镜像会话写入
 
 它的 `session/event` 监听器在每一条重放的 `user/message` 上触发；在还没有记录标题时，它把 `session/title` 追加到**这台**机器的日志，而在注册了 provider 时（桌面会组合一个），它会经**重放的**远端路由启动一次生成——一次本地模型调用，产出的是一个描述远端对话的标题。
 
-镜像用 `sessionTitle.rename` 钉住它看到的每一个标题——重放的和服务自己写的兜底值——那是服务自己的"退下"手段：两条路径在用户来源的标题上都会短路（`#pinMirroredTitle`，`packages/local-plugin/src/mirror/service.ts:6635`；seed 一侧由 `#pinSeededTitle`，`:6361` 补）。代价是每次远端标题变化多一条本地 `session/title` 事件，在投影重建时被丢弃。
+镜像用 `sessionTitle.rename` 钉住它看到的每一个标题——重放的和服务自己写的兜底值——那是服务自己的"退下"手段：两条路径在用户来源的标题上都会短路（`#pinMirroredTitle`，`packages/local-plugin/src/mirror/service.ts`；seed 一侧由 `#pinSeededTitle` 补）。代价是每次远端标题变化多一条本地 `session/title` 事件，在投影重建时被丢弃。
 
 seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题的那个监听器从不会为这次挂载所依据的那个窗口运行。没有它，用户读到的第一条消息仍然会驱动本地标题服务。
 
@@ -391,7 +391,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 ### 缺口四：`userApproval.setPolicy` 已转发
 
-它**不**在这里追加 `approval/policy`、也不排队一条用 `agent.inject` 的通知：门面把 `inject` 实现成空操作，那样写只会得到一次成功的写入、一条永远不出现的通知、以及远端继续用它旧的策略。`POST /sessions/:id/approval` 把它记录在 agent loop 读它的地方，而重放的事件把策略与它的通知一起带回来（`installMirroredApprovalPolicy`，`packages/local-plugin/src/remote/namespaces.ts:788`）。
+它**不**在这里追加 `approval/policy`、也不排队一条用 `agent.inject` 的通知：门面把 `inject` 实现成空操作，那样写只会得到一次成功的写入、一条永远不出现的通知、以及远端继续用它旧的策略。`POST /sessions/:id/approval` 把它记录在 agent loop 读它的地方，而重放的事件把策略与它的通知一起带回来（`installMirroredApprovalPolicy`，`packages/local-plugin/src/remote/namespaces.ts`）。
 
 ### 缺口五：`userQuestions.answer` 对镜像被拒绝
 
@@ -399,7 +399,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 ### 缺口六：原生文件管理器家族对一个宿主路径被拒绝
 
-`openWorkspacePath` 不能用**这台** Host 的文件系统校验一条远端路径，再把远端路径交给这个桌面的打开器：那要么是一个点名本机并不存在的文件的 `bad-request`，要么——当那个拼写恰好存在时——另一台机器的文件。它答一个点名宿主机的拒绝，而 `workspacePathApplications` 对这样的路径不提供任何应用（`installMirroredPathOpening`，`packages/local-plugin/src/remote/namespaces.ts:835`）。
+`openWorkspacePath` 不能用**这台** Host 的文件系统校验一条远端路径，再把远端路径交给这个桌面的打开器：那要么是一个点名本机并不存在的文件的 `bad-request`，要么——当那个拼写恰好存在时——另一台机器的文件。它答一个点名宿主机的拒绝，而 `workspacePathApplications` 对这样的路径不提供任何应用（`installMirroredPathOpening`，`packages/local-plugin/src/remote/namespaces.ts`）。
 
 ### 两处不算缺口的情况
 

@@ -12,43 +12,43 @@
 
 ## 2. 转发本身
 
-`PortForwardTunnel`（`packages/local-plugin/src/ssh/forward.ts:173`）在一个 `ssh -N` 子进程里带一**组** `ForwardSpec`，每一项产出一条 `-L`：
+`PortForwardTunnel`（`packages/local-plugin/src/ssh/forward.ts`）在一个 `ssh -N` 子进程里带一**组** `ForwardSpec`，每一项产出一条 `-L`：
 
 ```text
 -L 127.0.0.1:<local>:127.0.0.1:<remote>
 ```
 
-这组的上限是 `MAX_FORWARDS = 32`（`packages/local-plugin/src/ssh/forward.ts:37`），本地一侧永不绑定低于 `MIN_LOCAL_PORT = 1024` 的端口（`:40`）。`publishPort` 总是传一个单元素组，所以实践上一个子进程只带一个端口——而这正是这个功能需要的形状。运行中的 `ssh` 加不进一条 `-L`，所以在一共用的子进程上带一整组，意味着发布第二个端口会重启第一个、并让已经读过它的页面掉线。当发布还是「特意去一趟设置页」时这可以接受；当它是日常使用中的一次点击时就不行了。
+这组的上限是 `MAX_FORWARDS = 32`（`packages/local-plugin/src/ssh/forward.ts`），本地一侧永不绑定低于 `MIN_LOCAL_PORT = 1024` 的端口。`publishPort` 总是传一个单元素组，所以实践上一个子进程只带一个端口——而这正是这个功能需要的形状。运行中的 `ssh` 加不进一条 `-L`，所以在一共用的子进程上带一整组，意味着发布第二个端口会重启第一个、并让已经读过它的页面掉线。当发布还是「特意去一趟设置页」时这可以接受；当它是日常使用中的一次点击时就不行了。
 
 两个性质是承重的，而且都不可配置：
 
 - **远端那一头是字面量 `127.0.0.1`。** 一个用户可给的主机名会把这里变成通往远端内网的代理，所以没有任何请求字段、工具参数或配置值能到达那个位置。
-- **本地那端是 `127.0.0.1`，而且 URL 也这么写。** `-L` 只绑一个地址，而 Windows 上 `localhost` 先解析到 `::1`，转发会被拒。`forwardUrl` in `packages/local-plugin/src/hosts/types.ts:325` 因此拼出 `http://127.0.0.1:<port>/`，客户端从不自己组这个字符串。
+- **本地那端是 `127.0.0.1`，而且 URL 也这么写。** `-L` 只绑一个地址，而 Windows 上 `localhost` 先解析到 `::1`，转发会被拒。`forwardUrl` in `packages/local-plugin/src/hosts/types.ts` 因此拼出 `http://127.0.0.1:<port>/`，客户端从不自己组这个字符串。
 
 它是**与 agent 隧道分开的另一个子进程**（`Tunnel`，见 [connection.md §4](connection.md#4-隧道两个--l-与--r-转发决定流量方向)），这是刻意的：agent 隧道承载镜像跟随的事件流，为了加一条 `-L` 去重启它，会让每一个镜像会话都闪一下。
 
 ## 3. 只在内存里，一个端口一行
 
-`HostRuntime.forwards`/`HostView.forwards` 是唯一的状态，每个已发布端口一行，带 `listening` 或 `error`。没有持久化的对应物：`HostRecord` 里没有 `forwards` 字段，而一个更老版本写下的注册表照样能加载，因为这个字段现在被忽略而不是被校验（`HOST_STORE_VERSION` 仍是 `1`，`packages/local-plugin/src/hosts/store.ts:17`）。理由是：点击是端口被发布的唯一途径，所以一次重启没法知道用户还想要其中哪几个——持久化这一组会产出没人要、也没有 UI 能删掉的行。
+`HostRuntime.forwards`/`HostView.forwards` 是唯一的状态，每个已发布端口一行，带 `listening` 或 `error`。没有持久化的对应物：`HostRecord` 里没有 `forwards` 字段，而一个更老版本写下的注册表照样能加载，因为这个字段现在被忽略而不是被校验（`HOST_STORE_VERSION` 仍是 `1`，`packages/local-plugin/src/hosts/store.ts`）。理由是：点击是端口被发布的唯一途径，所以一次重启没法知道用户还想要其中哪几个——持久化这一组会产出没人要、也没有 UI 能删掉的行。
 
-`publishPort`（`packages/local-plugin/src/service.ts:1556`）就是全部接口。四条拒绝发生在任何计划之前，而且是错误而不是行，因为它们没有一条在描述一个端口：`portForwarding: false`、远端端口号超出 1–65535、主机不是 `connected`、主机已经带着 `MAX_FORWARDS` 个子进程。那个决定之后的一切——本地端口被占或被特权保护、`ssh` 拒绝那条 `-L`——都落进那个端口自己的行里。
+`publishPort`（`packages/local-plugin/src/service.ts`）就是全部接口。四条拒绝发生在任何计划之前，而且是错误而不是行，因为它们没有一条在描述一个端口：`portForwarding: false`、远端端口号超出 1–65535、主机不是 `connected`、主机已经带着 `MAX_FORWARDS` 个子进程。那个决定之后的一切——本地端口被占或被特权保护、`ssh` 拒绝那条 `-L`——都落进那个端口自己的行里。
 
-它是**幂等**的：一个子进程还活着的端口原样返回它已有的行，这正是让同一个链接的第二次点击不会重启已经打开的页面正在读的那个子进程的原因。`error` 状态的行被替换而不是保留，好让下一次点击能清掉它。本地端口来自 `planLocalPort`（`packages/local-plugin/src/ssh/forward.ts:153`），它偏好用远端号、不行再退到临时端口；已经不存在「显式指定本地端口」的路径了，因为唯一的调用方没有办法指定。
+它是**幂等**的：一个子进程还活着的端口原样返回它已有的行，这正是让同一个链接的第二次点击不会重启已经打开的页面正在读的那个子进程的原因。`error` 状态的行被替换而不是保留，好让下一次点击能清掉它。本地端口来自 `planLocalPort`（`packages/local-plugin/src/ssh/forward.ts`），它偏好用远端号、不行再退到临时端口；已经不存在「显式指定本地端口」的路径了，因为唯一的调用方没有办法指定。
 
 一次转发失败刻意**不是**一次主机失败——主机保持 `connected`，`PortForwardTunnel` 的退出处理只记录那一个端口的原因。agent 隧道是兄弟，不是依赖。
 
 ## 4. 什么东西到达浏览器
 
-`host/ports/publish`（`packages/local-plugin/src/host-api/handler.ts:357`）回一行 `forward`，所以一次点击不用再问第二个问题就知道绑定的端口。没有 list 或 remove 这样的动词：已发布的那一组只在内存里，由需要它的那次点击重建。
+`host/ports/publish`（`packages/local-plugin/src/host-api/handler.ts`）回一行 `forward`，所以一次点击不用再问第二个问题就知道绑定的端口。没有 list 或 remove 这样的动词：已发布的那一组只在内存里，由需要它的那次点击重建。
 
 点击路径住在 `packages/local-plugin/src/client/link-forwarding.ts`：
 
-1. 一个捕获阶段的 `document` 点击监听器找 `a[href]`，问 `parseLoopbackUrl`（`packages/local-plugin/src/client/loopback-url.ts:98`）这个地址是不是一个 loopback dev server。
-2. 它从一份**缓存**里读当前会话的镜像目标，而这份缓存每秒刷新一次（`REFRESH_MS = 1_000`，`packages/local-plugin/src/client/link-forwarding.ts:67`），来源是 `host/session/mirror`（对一个普通本地会话答 `null`）。缓存存在是因为 `preventDefault()` 只在事件派发期间有效，而 Host 查找是一次网络往返。缓存**冷**不是丢掉这次点击的理由：处理函数先调 `preventDefault()`、问 Host、然后要么转发、要么把被它压掉的导航重放一遍（`nativeNavigation`）。改成延后决定，会让第一次点击原生导航、只有第二次才转发——正是这个功能要消灭的那种手工重试。缓存也**不是**一次性的：一个会话可以先在本地、再被提升成镜像，所以过期的 `null` 会在下一次轮询被覆写，而不是钉死在页面整个生命期里。
-3. 所有可能以「一个窗口」收场的东西都在**发布端口之前**决定，此时点击还在派发中。处理函数同步读载体——`ctx.sidebarRight` 加 `ctx.sidebarRightTabs.get('browser')`，也就是 `openTab` 会查的那次注册表查找——并问 `forwardNeedsWindow`（`packages/local-plugin/src/client/open-browser.ts:122`）这次点击是否必须占住一个空白窗口。要求自己一个页签的修饰键必须；任何侧栏不能证明自己会接受这个 URL 的 profile 也必须：完全没有那一栏、Web profile（那里 `ui-sidebar-browser` 是禁用的，所以那一栏存在但没有 `browser` 页签类型），或者一个在有一次打开落地之前读不到的注册表。一旦注册表报出了那种类型，它就**不**必须——这正是稳态里没有「刚建就被关掉的占位页签」的原因。
+1. 一个捕获阶段的 `document` 点击监听器找 `a[href]`，问 `parseLoopbackUrl`（`packages/local-plugin/src/client/loopback-url.ts`）这个地址是不是一个 loopback dev server。
+2. 它从一份**缓存**里读当前会话的镜像目标，而这份缓存每秒刷新一次（`REFRESH_MS = 1_000`，`packages/local-plugin/src/client/link-forwarding.ts`），来源是 `host/session/mirror`（对一个普通本地会话答 `null`）。缓存存在是因为 `preventDefault()` 只在事件派发期间有效，而 Host 查找是一次网络往返。缓存**冷**不是丢掉这次点击的理由：处理函数先调 `preventDefault()`、问 Host、然后要么转发、要么把被它压掉的导航重放一遍（`nativeNavigation`）。改成延后决定，会让第一次点击原生导航、只有第二次才转发——正是这个功能要消灭的那种手工重试。缓存也**不是**一次性的：一个会话可以先在本地、再被提升成镜像，所以过期的 `null` 会在下一次轮询被覆写，而不是钉死在页面整个生命期里。
+3. 所有可能以「一个窗口」收场的东西都在**发布端口之前**决定，此时点击还在派发中。处理函数同步读载体——`ctx.sidebarRight` 加 `ctx.sidebarRightTabs.get('browser')`，也就是 `openTab` 会查的那次注册表查找——并问 `forwardNeedsWindow`（`packages/local-plugin/src/client/open-browser.ts`）这次点击是否必须占住一个空白窗口。要求自己一个页签的修饰键必须；任何侧栏不能证明自己会接受这个 URL 的 profile 也必须：完全没有那一栏、Web profile（那里 `ui-sidebar-browser` 是禁用的，所以那一栏存在但没有 `browser` 页签类型），或者一个在有一次打开落地之前读不到的注册表。一旦注册表报出了那种类型，它就**不**必须——这正是稳态里没有「刚建就被关掉的占位页签」的原因。
 4. `publishPort` 于是成了唯一一个 `await`。它之后的交付被限制在三个忽略瞬时激活的动作：`openTab`、在被占窗口上 `location.replace`、以及端口最终没起来时的 `close`。那段代码里没有任何路径调 `window.open`——在 await 之后打开的窗口会被浏览器拒绝，而且不给出页面能观察到的错误，那正是这个设计要消灭的「点了没反应」——而 `openTab` 抛异常时会退回被占的窗口，而不是逃出处理函数。设置里的 **Open remote Web UI** 动作用的是同一个「先占后导」的形状，绕着它自己的 `host/web-url` 往返。
 
-`rewriteToLocal`（`packages/local-plugin/src/client/loopback-url.ts:129`）保留 scheme、路径、查询与片段，并且总是把主机写成 `127.0.0.1`。保留 scheme 是因为转发承载的是原始 TCP：一个 `https:` 的 dev server 保有自己的 TLS。主机写法固定是因为 Windows 上 `localhost` 先解析到 `::1`，而只绑 IPv4 的那次绑定会拒绝它。
+`rewriteToLocal`（`packages/local-plugin/src/client/loopback-url.ts`）保留 scheme、路径、查询与片段，并且总是把主机写成 `127.0.0.1`。保留 scheme 是因为转发承载的是原始 TCP：一个 `https:` 的 dev server 保有自己的 TLS。主机写法固定是因为 Windows 上 `localhost` 先解析到 `::1`，而只绑 IPv4 的那次绑定会拒绝它。
 
 有一个解析细节值得说，因为它看起来像 bug 而不是：`new URL('localhost:5173')` **会成功**，并给出 scheme `localhost:` 和一个空主机，传一个 base 参数也改不了。dev server 天天打印带不上 scheme 的地址，所以 `packages/local-plugin/src/client/loopback-url.ts` 先跑一个 `host:port` 模式、补上 `http://` 再解析。那个 `\d{1,5}` 的端口尾巴是把 `mailto:` 和 `javascript:` 挡在外面的东西。
 

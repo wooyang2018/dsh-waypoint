@@ -26,7 +26,7 @@ sequenceDiagram
     S-->>UI: phase=connected
 ```
 
-`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts:313`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts:125`），重启脚本里另有一个 60 s 的等待。三个数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
+`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待。三个数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
 
 ## 2. 发现：只读一个文件
 
@@ -41,7 +41,7 @@ export async function discoverAgent(target, options): Promise<DiscoveryResult> {
 }
 ```
 
-状态文件由远端 agent 自己写：`#bindListener` 从 `ctx.webServer.port` 取真实端口，然后原子地写一个 `0600` 文件（`#bindListener` in `packages/remote-agent/src/service.ts:1714`，`writeState` in `packages/remote-agent/src/state.ts:122`）。**agent 自己不监听独立的 TCP 端口**；它把路由注册到远端那个 DSH web 服务器上（`registerAgentRoutes` in `packages/remote-agent/src/http.ts:151`），所以 `agent.json` 里的 `port` 是那个 `dsh web` 的端口。插件侧 `remoteStart: systemd` 的 unit 传 `--port 0`，让操作系统挑端口（`packages/installer/src/options.ts` 的默认值），于是端口每次重启都可能变——这就是状态文件必须记端口、而插件必须每次连接都重新发现的原因。
+状态文件由远端 agent 自己写：`#bindListener` 从 `ctx.webServer.port` 取真实端口，然后原子地写一个 `0600` 文件（`#bindListener` in `packages/remote-agent/src/service.ts`，`writeState` in `packages/remote-agent/src/state.ts`）。**agent 自己不监听独立的 TCP 端口**；它把路由注册到远端那个 DSH web 服务器上（`registerAgentRoutes` in `packages/remote-agent/src/http.ts`），所以 `agent.json` 里的 `port` 是那个 `dsh web` 的端口。插件侧 `remoteStart: systemd` 的 unit 传 `--port 0`，让操作系统挑端口（`packages/installer/src/options.ts` 的默认值），于是端口每次重启都可能变——这就是状态文件必须记端口、而插件必须每次连接都重新发现的原因。
 
 ## 3. 装不了就说装不了：bootstrap 边界
 
@@ -108,7 +108,7 @@ return [
 
 三个动作看起来可以互换，其实不行。
 
-- **重启远端 DSH**（`remote_host_restart`，以及卡片上的重启控件）走 SSH 跑 `systemctl --user restart dsh-waypoint-agent.service`（`restartRemoteAgent` in `packages/local-plugin/src/remote/restart.ts`），然后等最多 90 s，等状态文件报出一个活着的 pid，再重连（`packages/local-plugin/src/service.ts:1009`）。它保留已装的运行时和 agent 包，unit 不存在时直接给一条消息拒绝——`nohup` 部署根本没有可重启的服务定义。
+- **重启远端 DSH**（`remote_host_restart`，以及卡片上的重启控件）走 SSH 跑 `systemctl --user restart dsh-waypoint-agent.service`（`restartRemoteAgent` in `packages/local-plugin/src/remote/restart.ts`），然后等最多 90 s，等状态文件报出一个活着的 pid，再重连（`packages/local-plugin/src/service.ts`）。它保留已装的运行时和 agent 包，unit 不存在时直接给一条消息拒绝——`nohup` 部署根本没有可重启的服务定义。
 - **应用模型环境**改走安装器重启，因为没有 unit 可以假设：`renderRestartScript` 重写 provider overlay 与 systemd unit 或 `nohup` 环境、删掉 `agent.json`（这样等待过程读不到过期的那个）、按配置的模式启动主机（`systemd`、`nohup`，或 `none`——它什么都不启动，因此也什么都不等），并在 `$DSH_BIN` 缺失时 `exit 30`，因为运行时被删掉了、只有重装能修（`restartRemoteAgent` in `packages/installer/src/restart.ts`，由 `RemoteProvisioner.restartRemote` 调用）。
 - **重装**（`remote_host_provision`）是唯一会跑 `npm install` 和 `dsh plugin add` 的路径。它是**版本**差异需要的动作，也是重启路径报 `install/runtime-missing` 时卡片提供的动作。
 
