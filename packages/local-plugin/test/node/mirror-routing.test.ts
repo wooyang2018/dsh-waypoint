@@ -359,6 +359,55 @@ describe('remote path resolution', () => {
     assert.deepEqual(fixture.service.remotePathClaimants('/data/home/user00X'), [])
   })
 
+  it('does not let a real root claim its sibling directory', async () => {
+    // The regression f4a1a7c introduced and this file missed: `contextForPathOnHost`
+    // was fixed to use `remoteRootContains`, while the longest-enclosing scan that
+    // `remotePathClaimants` actually calls kept a bare `startsWith`. A single record
+    // rooted at `/srv/project` then claimed `/srv/project-backup` — a sibling the
+    // host can reach but nobody mirrors — and every adapter that routes by claimant
+    // served, and wrote to, the backup directory as if it were the checkout.
+    //
+    // The bare-prefix test is only ever visible here, at the call site: the helper's
+    // own suite (`remote-root-contains.test.ts`) passed throughout, which is why the
+    // defect shipped. Assert both directions, so a guard that rejects everything
+    // fails this case too rather than passing it.
+    const fixture = harness()
+    fixture.setRemoteCatalog({
+      hosts: [{ id: 'host-a', label: 'a', phase: 'connected' as const }],
+      perHost: {
+        'host-a': [{ workspaceId: 'wa', path: '/srv/project', title: 'project' }],
+      },
+    })
+    await fixture.service.sync()
+
+    assert.deepEqual(fixture.service.remotePathClaimants('/srv/project'), ['host-a'])
+    assert.deepEqual(fixture.service.remotePathClaimants('/srv/project/src/x.ts'), ['host-a'])
+    assert.deepEqual(
+      fixture.service.remotePathClaimants('/srv/project-backup/x'),
+      [],
+      'a sibling shares a string prefix, not a directory',
+    )
+
+    // The same defect one layer down: a longer sibling must not win the "longest
+    // enclosing" comparison by being a longer string. With both records present, the
+    // backup is still nobody's and the checkout still answers for itself.
+    const overlapping = harness()
+    overlapping.setRemoteCatalog({
+      hosts: [
+        { id: 'host-a', label: 'a', phase: 'connected' as const },
+        { id: 'host-b', label: 'b', phase: 'connected' as const },
+      ],
+      perHost: {
+        'host-a': [{ workspaceId: 'wa', path: '/srv/project', title: 'project' }],
+        'host-b': [{ workspaceId: 'wb', path: '/srv/project-backup', title: 'backup' }],
+      },
+    })
+    await overlapping.service.sync()
+
+    assert.deepEqual(overlapping.service.remotePathClaimants('/srv/project/src/x.ts'), ['host-a'])
+    assert.deepEqual(overlapping.service.remotePathClaimants('/srv/project-backup/x'), ['host-b'])
+  })
+
   it('recalls the host that produced a path, catch-all records included', async () => {
     // The string alone cannot attribute this path: only an `ungrouped` root encloses
     // it. Provenance can, because the adapter that canonicalized it knew which

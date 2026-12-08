@@ -54,7 +54,7 @@ function fakeMirrors() {
   }
 }
 
-function fakeHosts(result: { stdout?: string; stderr?: string; exitCode?: number | null; truncated?: boolean; timedOut?: boolean } = {}) {
+function fakeHosts(result: { stdout?: string; stderr?: string; exitCode?: number | null; truncated?: boolean; timedOut?: boolean; failure?: Error } = {}) {
   const calls: Array<{ cwd: string; args: readonly string[]; env?: Record<string, string> }> = []
   const hosts = {
     calls,
@@ -63,6 +63,7 @@ function fakeHosts(result: { stdout?: string; stderr?: string; exitCode?: number
       return {
         gitExec(request: { cwd: string; args: readonly string[]; env?: Record<string, string> }) {
           calls.push(request)
+          if (result.failure !== undefined) return Promise.reject(result.failure)
           return Promise.resolve({
             stdout: result.stdout ?? 'top\n',
             stderr: result.stderr ?? '',
@@ -211,6 +212,56 @@ describe('remote subprocess routing', () => {
     assert.equal(hosts.calls.length, 0)
     assert.equal(warnings.length, 1)
     restore()
+  })
+
+  it('reports an unsettled read as lossy, so "no output yet" is not "no output"', async () => {
+    // The reader is synchronous by contract, so it has to answer before the payload
+    // lands. It used to answer `{ text: '', nextOffset: 0, lossy: false }` — byte for
+    // byte what a command that ran and produced nothing answers. A caller that read
+    // before awaiting `done` could not tell the two apart, and the contract saying
+    // "read after `done`" is not the same as the difference being visible. `lossy`
+    // already means "this value is not the whole stream", which is exactly what an
+    // unsettled read is.
+    const service = fakeSubprocess()
+    const hosts = fakeHosts({ stdout: 'abc\n' })
+    const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
+    const restore = installRemoteSubprocess(ctx, fakeMirrors() as any, hosts as any)
+    try {
+      const handle = service.spawn(spec(MIRROR_ANCHOR, ['git', 'status']))
+      const early = handle.collected.stdout!.readFrom(0)
+      assert.deepEqual(
+        { text: early.text, nextOffset: early.nextOffset, lossy: early.lossy },
+        { text: '', nextOffset: 0, lossy: true },
+        'an empty read before settlement is flagged, not presented as a complete empty stream',
+      )
+
+      // After settlement the same call answers the real thing, and stops claiming to
+      // be lossy — otherwise the flag would be permanently useless.
+      await handle.done
+      const settled = handle.collected.stdout!.readFrom(0)
+      assert.equal(settled.text, 'abc\n')
+      assert.equal(settled.lossy, false)
+    } finally { restore() }
+  })
+
+  it('flags an unsettled read even when the request later fails', async () => {
+    // A rejected request leaves both streams empty. Before settlement that is still
+    // "unknown"; after it, the emptiness is final and `done` carries the failure.
+    // Only the pre-settlement half is this flag's business.
+    const service = fakeSubprocess()
+    const hosts = fakeHosts({ failure: Object.assign(new Error('agent gone'), { code: 'internal' }) })
+    const ctx = { logger: { warn() {} }, get: (name: string) => name === 'subprocess' ? service : undefined } as any
+    const restore = installRemoteSubprocess(ctx, fakeMirrors() as any, hosts as any)
+    try {
+      const handle = service.spawn(spec(MIRROR_ANCHOR, ['git', 'status']))
+      assert.equal(handle.collected.stdout!.readFrom(0).lossy, true, 'unknown before the answer')
+      await assert.rejects(() => handle.done)
+      assert.equal(
+        handle.collected.stdout!.readFrom(0).lossy,
+        false,
+        'empty because the call failed is a complete answer, and `done` says which',
+      )
+    } finally { restore() }
   })
 
   it('serves collected output and reports truncation as lossy', async () => {

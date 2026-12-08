@@ -21,7 +21,7 @@ import { installRemoteSandboxPolicy } from './remote/sandbox-policy.ts'
 import { installRemoteFileSystem } from './remote/fs.ts'
 import { installRemoteSubprocess } from './remote/subprocess.ts'
 import { installRemoteWorkspaceChanges, prefetchChangesSummary, RemoteChangesCache } from './remote/workspace-changes.ts'
-import { checkPatchContract, describePatchContract, REQUIRED_COMMAND_METHODS, REQUIRED_FILE_REFERENCE_METHODS, REQUIRED_FS_METHODS, REQUIRED_SANDBOX_METHODS, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, REQUIRED_SKILL_CATALOG_METHODS, REQUIRED_SUBPROCESS_METHODS, REQUIRED_WORKING_DIRECTORY_METHODS, REQUIRED_WORKSPACE_CHANGES_METHODS } from './remote/patch-contract.ts'
+import { checkPatchContract, checkStockShape, describePatchContract, REQUIRED_COMMAND_METHODS, REQUIRED_FILE_REFERENCE_METHODS, REQUIRED_FS_METHODS, REQUIRED_SANDBOX_METHODS, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, REQUIRED_SKILL_CATALOG_METHODS, REQUIRED_SUBPROCESS_METHODS, REQUIRED_WORKING_DIRECTORY_METHODS, REQUIRED_WORKSPACE_CHANGES_METHODS, WORKSPACE_FILE_METHOD_SIGNATURES, type StockMethodSignature } from './remote/patch-contract.ts'
 import { installRemoteTerminalController, PATCHED_TERMINAL_METHODS } from './remote/terminal-controller.ts'
 import { installRemoteCatalog } from './remote/catalog.ts'
 import { installRemoteWorkingDirectory } from './remote/working-directory.ts'
@@ -106,7 +106,8 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     label: 'remote workspace files',
     warning: 'dsh-waypoint: remote file routing is %s; mirrored workspaces will show the empty local anchor',
     routing: state => { service.setFileRouting(state) },
-  }, child => installRemoteWorkspaceFiles(child, mirrors, service))
+    signatures: WORKSPACE_FILE_METHOD_SIGNATURES,
+  }, child => installRemoteWorkspaceFiles(child, mirrors, service, undefined, platform))
   // The Forge panel reads a mirrored checkout through `ctx.subprocess` (Git) and
   // `ctx.fs` (file contents), and the change card reads its summary through
   // `ctx.workspaceChanges`. Each adapter routes only mirrored workspaces and
@@ -310,6 +311,18 @@ interface CheckedInstall {
   readonly methods?: readonly string[]
   /** Records the outcome for the Settings card, when this adapter has a field. */
   readonly routing?: (next: AdapterRoutingState) => void
+  /**
+   * The stock shapes this installer was written against.
+   *
+   * A method that is present but no longer takes the same arguments — or no longer
+   * returns what its callers expect — is the failure a name-only check cannot see.
+   * The replacement then installs, runs, and is silently wrong: a shifted positional
+   * call reads the wrong parameter, and a sync method that became `async` turns a
+   * `try`/`catch` into an unhandled rejection, which DSH's fail-loud bootstrap ends
+   * the process for. Declaring the shapes turns that into one warning and no patch,
+   * which is the same degradation a missing method already produces.
+   */
+  readonly signatures?: Readonly<Record<string, StockMethodSignature>>
 }
 
 /**
@@ -337,10 +350,30 @@ function installChecked(
         ? { active: false, missing: [{ method: spec.service, reason: 'absent' as const }] }
         : checkPatchContract(target, spec.methods)
       if (!report.active) ctx.logger.warn(spec.warning, describePatchContract(report))
+      // A method that is present but no longer has the shape this installer was
+      // written against. Refusing here leaves the service untouched, which is the
+      // same outcome as a missing method — one documented degradation instead of two,
+      // one of which would be silent.
+      const shapeMismatches = target === undefined || spec.signatures === undefined
+        ? []
+        : checkStockShape(target, spec.signatures)
+      for (const mismatch of shapeMismatches) {
+        ctx.logger.warn(
+          'dsh-waypoint: %s shape changed for %s (expected %s parameters and %s, found %s and %s); leaving it unpatched',
+          spec.service,
+          mismatch.method,
+          String(mismatch.expected.arity),
+          mismatch.expected.returnsPromise === true ? 'a promise' : 'a direct value',
+          String(mismatch.actual.arity),
+          mismatch.actual.shape === 'async' ? 'a promise' : 'a direct value',
+        )
+      }
+      const active = report.active && shapeMismatches.length === 0
       spec.routing?.({
-        status: report.active ? 'active' : 'bypassed',
+        status: active ? 'active' : 'bypassed',
         ...report.missing.length === 0 ? {} : { missing: report.missing.map(item => item.method) },
       })
+      if (!active) return () => { spec.routing?.({ status: 'bypassed' }) }
       const restore = install(child)
       return () => {
         restore()

@@ -57,6 +57,16 @@ const REMOTE_TARGET_PREFIX = 'wp-remote:'
 /** Largest single file this adapter will assemble from paged reads. */
 const MAX_ASSEMBLED_BYTES = 32 * 1024 * 1024
 
+/**
+ * How many unmappable paths one install remembers having warned about.
+ *
+ * The set is for deduplication — a polling panel must not repeat the same line — not
+ * for storage, so it needs a bound the panel's lifetime cannot outgrow. A path that
+ * is permanently unmappable is one entry; a moving one is the runaway case this
+ * caps.
+ */
+const REPORTED_MISS_LIMIT = 512
+
 /** One decoded remote target. */
 interface DecodedTarget {
   readonly hostId: string
@@ -159,6 +169,13 @@ export function installRemoteFileSystem(
    * @param hostId - the host the caller had pinned down, when it had one.
    */
   const reportedMisses = new Set<string>()
+  /**
+   * Remote directories already reported as cut by the agent's entry cap.
+   *
+   * `FsDirEntry[]` cannot carry the flag, so the warning is the only channel. Once
+   * per path keeps a re-listing panel from repeating the line every refresh.
+   */
+  const reportedTruncations = new Set<string>()
   const noteUnmapped = (
     operation: string,
     path: string,
@@ -168,9 +185,20 @@ export function installRemoteFileSystem(
     const base = cwd === undefined || cwd === '' ? path : cwd
     const mirrored = mirrors.remoteFileContext(base) !== undefined || mirrors.ownsMirroredRemotePath(base)
     if (!mirrored) return
-    const key = `${operation}\u0000${path}\u0000${base}`
+    // Length-prefixed, not `\0`-joined: a path can contain any byte but `/`, so a
+    // separator-joined key lets `{ path: 'a\0b', base: 'c' }` and `{ path: 'a',
+    // base: 'b\0c' }` collide and the second miss is never reported.
+    const key = `${String(operation.length)}:${operation}`
+      + `${String(path.length)}:${path}`
+      + `${String(base.length)}:${base}`
     if (reportedMisses.has(key)) return
     reportedMisses.add(key)
+    // Bounded for the same reason the attribution's set is: a panel left open on a
+    // moving path would otherwise grow this for as long as it runs.
+    if (reportedMisses.size > REPORTED_MISS_LIMIT) {
+      const oldest = reportedMisses.values().next()
+      if (!oldest.done) reportedMisses.delete(oldest.value)
+    }
     ctx.logger?.warn(
       'dsh-waypoint: %s could not map "%s" (base "%s") in a mirrored workspace; served locally, which reads the empty anchor',
       operation,
@@ -458,6 +486,21 @@ export function installRemoteFileSystem(
     const decoded = decodeTarget(target)
     if (decoded === undefined) return await original.listDir(target, signal)
     const listing = await agentFor(hosts, decoded.hostId, 'file.list').fileList(decoded.remotePath, signal)
+    // `FsDirEntry[]` is DSH's type and has no field for the flag, so the one place a
+    // consumer could learn that a directory was cut is this log. Dropping it silently
+    // is what makes a >2,000-file checkout look like a complete checkout with fewer
+    // files: the Forge panel and the sidebar tree both read a listing that is short
+    // and neither says so. Once per path, like `noteUnmapped`, because the panel
+    // re-lists on every refresh.
+    if (listing.truncated && !reportedTruncations.has(decoded.remotePath)) {
+      reportedTruncations.add(decoded.remotePath)
+      ctx.logger?.warn(
+        'dsh-waypoint: listing %s on %s stopped at %s entries (the remote agent\'s cap); the callers of ctx.fs.listDir cannot tell a cut listing from a complete one',
+        decoded.remotePath,
+        decoded.hostId,
+        String(listing.entries.length),
+      )
+    }
     return listing.entries.map(entry => ({
       name: entry.name,
       type: entry.type,

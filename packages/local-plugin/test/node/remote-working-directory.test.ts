@@ -199,9 +199,37 @@ describe('remote working directory routing', () => {
     const agent = agentOf(mirrorSession())
     await service.ensure(agent)
     await service.ensure(agent)
-    // The warm path is one stat: the snapshot answer is kept for this projection.
-    assert.deepEqual(hosts.calls.map(call => call.op), ['snapshot', 'stat', 'stat'])
+    // The warm path is the snapshot answer, kept for this projection. The stat is
+    // also kept, but only for `WORKING_DIRECTORY_STAT_TTL_MS` — see the TTL case
+    // below, which is what pins that half.
+    assert.deepEqual(hosts.calls.map(call => call.op), ['snapshot', 'stat'])
     restore()
+  })
+
+  it('re-stats once the short confirmation window has passed', async (t) => {
+    // `ensure` runs before every tool execution, so a run of tools used to cost one
+    // `file.stat` per tool over the same tunnel — the saturation `poll-gate.ts`
+    // exists to prevent for polls, on a path with no gate. The TTL that fixes it
+    // must not become a permanent "this directory is fine": the point of `ensure`
+    // is to answer for *now*, so the answer goes stale on purpose.
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+    const service = fakeWorkingDirectory(ANCHOR)
+    const hosts = fakeHosts({ cwd: REMOTE_CWD })
+    const { restore } = install(service, fakeMirrors(), hosts)
+    try {
+      const agent = agentOf(mirrorSession())
+      await service.ensure(agent)
+      await service.ensure(agent)
+      assert.deepEqual(hosts.calls.map(call => call.op), ['snapshot', 'stat'], 'a burst of tools is one stat')
+
+      t.mock.timers.tick(1_001)
+      await service.ensure(agent)
+      assert.deepEqual(
+        hosts.calls.map(call => call.op),
+        ['snapshot', 'stat', 'stat'],
+        'and a second past the window asks the host again',
+      )
+    } finally { restore() }
   })
 
   it('delegates every method for a local Session', async () => {
@@ -488,6 +516,30 @@ describe('remote working directory routing', () => {
     await service.ensure(agent)
     assert.deepEqual(hosts.calls.map(call => call.op), ['snapshot', 'stat', 'snapshot', 'stat'])
     restore()
+  })
+
+  it('re-stats a directory the Session returns to, instead of trusting the first visit', async (t) => {
+    // The confirmation cache is keyed by Session *and* remote path, so coming back to
+    // a directory within the TTL would answer from the stat taken before the Session
+    // ever left it — a fact about a directory the Session has since changed away
+    // from and back to, and one a host can have made unusable in between. `set`
+    // therefore drops every confirmation for that Session, not just the current key.
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+    const service = fakeWorkingDirectory(ANCHOR)
+    const hosts = fakeHosts({ cwd: REMOTE_CWD })
+    const { restore } = install(service, fakeMirrors(), hosts)
+    try {
+      const agent = agentOf(mirrorSession())
+      await service.ensure(agent)
+      await service.set(agent, '/srv/project/other')
+      await service.set(agent, REMOTE_CWD)
+      await service.ensure(agent)
+      assert.deepEqual(
+        hosts.calls.map(call => call.op),
+        ['snapshot', 'stat', 'snapshot', 'stat'],
+        'the second visit to /srv/project/sub asked the host again',
+      )
+    } finally { restore() }
   })
 
   it('leaves the projection read untouched', () => {

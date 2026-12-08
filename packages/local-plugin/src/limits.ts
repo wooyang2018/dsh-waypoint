@@ -35,3 +35,20 @@ export const MAX_FORWARDED_FILE_BYTES = Math.floor(AGENT_PROMPT_BODY_BYTES * 3 /
 
 /** {@link MAX_FORWARDED_FILE_BYTES} in whole megabytes. */
 export const MAX_FORWARDED_FILE_MB = MAX_FORWARDED_FILE_BYTES / (1024 * 1024)
+
+/**
+ * Most direct children one directory listing reports.
+ *
+ * The remote agent caps its own listing at this number and says so with
+ * `RemoteFileListing.truncated`. The local adapters used to behave differently for
+ * each other: `remote/files.ts` sliced the result to a hard-coded 2,000 — silently,
+ * with no flag — while `remote/fs.ts`'s `listDir` passed the agent's already-capped
+ * entries through and dropped the flag entirely, because `FsDirEntry[]` has no
+ * field to carry it. A directory with 2,001 files therefore looked complete in one
+ * panel and short in the other, and neither told the user.
+ *
+ * Both read this value so the cap cannot drift, and {@link MAX_LISTED_ENTRIES} is
+ * also what the agent advertises: a client that lowers it would report
+ * `truncated: false` for a listing the agent had already cut.
+ */
+export const MAX_LISTED_ENTRIES = 2_000

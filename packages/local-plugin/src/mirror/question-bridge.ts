@@ -17,6 +17,7 @@ import type {
   RemoteQuestionOutcome,
   RemoteQuestionRequest,
 } from '@dsh-waypoint/protocol'
+import { answeringClientAttached } from './answering-client.ts'
 import { isNoLocalAnswerer, key, noLocalAnswerer } from './events.ts'
 import { QuestionWaits } from './question-waits.ts'
 import type { MirrorRecord, MirrorRuntime } from './types.ts'
@@ -233,7 +234,7 @@ export class QuestionBridge {
     // nothing else. With none attached, the local wait never settles — no card
     // appears anywhere and the remote turn is parked for as long as it lives,
     // which is exactly the state `delegated` exists to break.
-    if (!this.#answeringClientAttached()) {
+    if (!answeringClientAttached(this.#ctx)) {
       this.#ctx.logger.warn(
         'dsh-waypoint: no Client is attached to answer question %s from %s; handing it back to the remote UI',
         request.id,
@@ -428,33 +429,5 @@ export class QuestionBridge {
       // because a resent answer would land on whatever question now holds the id.
       this.#ctx.logger.warn('dsh-waypoint: question answer failed: %s', String(error))
     })
-  }
-
-  /**
-   * Whether any attached Client could answer a forwarded question.
-   *
-   * `user-questions/request` reaches a Client as a forwarded waterfall, and the
-   * Host delivers one to owner Clients only. With none attached the forward is
-   * never settled by either side: no card opens anywhere, and the local wait
-   * parks the remote turn for the rest of its life. That is not a rare state —
-   * it is every headless run and every closed window — so the bridge asks before
-   * claiming, and hands the question back when the answer is no.
-   *
-   * A Host without the probe (an older release, or a test double that provides
-   * only the seams the mirror patches) answers `undefined`, and the bridge keeps
-   * the behaviour it had before this check existed.
-   * @returns whether a Client that can answer a forwarded waterfall is attached.
-   */
-  #answeringClientAttached(): boolean {
-    const gateway = this.#ctx.get('typertGateway') as { hasLiveClient?: () => boolean } | undefined
-    if (gateway === undefined || typeof gateway.hasLiveClient !== 'function') return true
-    try {
-      return gateway.hasLiveClient()
-    } catch (error) {
-      // A probe that fails must not turn a question into a refusal: assume the
-      // Client is there and let the ordinary path decide.
-      this.#ctx.logger.debug('dsh-waypoint: Client probe failed: %s', String(error))
-      return true
-    }
   }
 }

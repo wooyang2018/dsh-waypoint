@@ -53,9 +53,16 @@ import {
   type RemoteFileSearchResult,
 } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
+import { MAX_LISTED_ENTRIES } from '../limits.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type { PathAttributionPort } from '../mirror/contracts.ts'
-import { resolveRemoteFileTarget, type PathApi, type RemoteFileTarget } from './remote-path.ts'
+import { classifyDirectory } from '../mirror/anchor-path.ts'
+import {
+  resolveClassifiedFileTarget,
+  type ClassifiedPathNamespace,
+  type PathApi,
+  type RemoteFileTarget,
+} from './remote-path.ts'
 import { addMethod, replaceMethods } from './install.ts'
 
 /** The two path namespaces one mirrored-workspace path is resolved in. */
@@ -82,6 +89,10 @@ const PLATFORM_PATH_NAMESPACES: RemotePathNamespaces = { localPath, remotePath }
  * @param mirrors - resolves a workspace root to the mirror that owns it.
  * @param hosts - remote agent clients.
  * @param paths - path namespaces to decide in; defaults to this machine's.
+ * @param platform - the machine whose spellings a path is classified against;
+ *   defaults to this one. Passed explicitly for the same reason every other
+ *   adapter takes it: "is this spelling absolute here" has two answers, and only
+ *   the caller knows which machine it is asking about.
  * @returns a restorer that puts each method back the way it was found. Calling
  * it twice is safe and idempotent: the second call is a no-op.
  */
@@ -90,6 +101,7 @@ export function installRemoteWorkspaceFiles(
   mirrors: PathAttributionPort,
   hosts: RemoteHostsService,
   paths: RemotePathNamespaces = PLATFORM_PATH_NAMESPACES,
+  platform: NodeJS.Platform = process.platform,
 ): () => void {
   const service = ctx.get('workspaceFiles') as unknown as WorkspaceFilesLike | undefined
   if (service === undefined) return () => {}
@@ -103,7 +115,7 @@ export function installRemoteWorkspaceFiles(
   // Each implementation is typed from the service contract, which is what keeps
   // the parameter shapes after the assignment is replaced by a local.
   const read: WorkspaceFilesLike['read'] = async (scope, path, range, signal) => {
-    const target = targetOf(mirrors, paths, scope.workspaceRoot, path)
+    const target = targetOf(mirrors, paths, platform, scope.workspaceRoot, path)
     if (target === undefined) return originalRead(scope, path, range, signal)
     const result = await agentFor(hosts, target.hostId, 'file.read').fileRead(
       target.remotePath,
@@ -115,7 +127,7 @@ export function installRemoteWorkspaceFiles(
   }
 
   const readBytes: WorkspaceFilesLike['readBytes'] = async (scope, path, options, signal) => {
-    const target = targetOf(mirrors, paths, scope.workspaceRoot, path)
+    const target = targetOf(mirrors, paths, platform, scope.workspaceRoot, path)
     if (target === undefined) return originalReadBytes(scope, path, options, signal)
     const result = await agentFor(hosts, target.hostId, 'file.bytes').fileBytes(
       target.remotePath,
@@ -127,21 +139,26 @@ export function installRemoteWorkspaceFiles(
   }
 
   const stat: WorkspaceFilesLike['stat'] = async (scope, path, signal) => {
-    const target = targetOf(mirrors, paths, scope.workspaceRoot, path)
+    const target = targetOf(mirrors, paths, platform, scope.workspaceRoot, path)
     if (target === undefined) return originalStat(scope, path, signal)
     const result = await agentFor(hosts, target.hostId, 'file.stat').fileStat(target.remotePath, signal)
     return { ...result, absolutePath: target.localPath }
   }
 
   const list: WorkspaceFilesLike['list'] = async (scope, path, signal) => {
-    const target = targetOf(mirrors, paths, scope.workspaceRoot, path)
+    const target = targetOf(mirrors, paths, platform, scope.workspaceRoot, path)
     if (target === undefined) return originalList(scope, path, signal)
     const result = await agentFor(hosts, target.hostId, 'file.list').fileList(target.remotePath, signal)
-    return { ...result, path: target.relativePath, entries: result.entries.slice(0, 2_000) }
+    // The agent already capped `entries` and told us so. Re-slicing here was both
+    // redundant and lossy: it re-applied a second, hard-coded cap of the same value,
+    // so the two could drift apart silently, and it kept the flag only because the
+    // spread happened to carry it. The cap lives in `limits.ts` now, and the flag is
+    // what the panel reads to say "there are more".
+    return { ...result, path: target.relativePath, entries: result.entries.slice(0, MAX_LISTED_ENTRIES) }
   }
 
   const changes: WorkspaceFilesLike['changes'] = (scope, path, signal) => {
-    const target = targetOf(mirrors, paths, scope.workspaceRoot, path)
+    const target = targetOf(mirrors, paths, platform, scope.workspaceRoot, path)
     if (target === undefined) return originalChanges(scope, path, signal)
     return watchAgent(agentFor(hosts, target.hostId, 'file.watch'), target, signal, ctx.logger)
   }
@@ -155,7 +172,7 @@ export function installRemoteWorkspaceFiles(
   // no mirror state, and a request carrying only a query would let it search
   // whatever directory it happened to default to.
   const search: NonNullable<WorkspaceFilesLike['search']> = async (scope, request, signal) => {
-    const target = targetOf(mirrors, paths, scope.workspaceRoot, '')
+    const target = targetOf(mirrors, paths, platform, scope.workspaceRoot, '')
     if (target === undefined) {
       // A local workspace keeps the stock behaviour when the service offers one;
       // on a build without `search` there is nothing to fall back to, and
@@ -236,12 +253,22 @@ function agentFor(hosts: RemoteHostsService, hostId: string, capability: AgentCa
  *   file the Desktop composer referenced by its own absolute path.
  * - a target — the call goes to the owning host's agent.
  *
+ * The namespace question is `classifyDirectory`'s, like every other adapter
+ * (`fs.ts`, `subprocess.ts`, `working-directory.ts`). It used to be decided here
+ * by asking `remotePath.isAbsolute(path)` first, which is right on a Windows
+ * client and *wrong* on a POSIX one: there the anchor is itself POSIX-absolute, so
+ * the first branch matched the mirror's own anchor and then failed the containment
+ * test against the remote root. It worked only because the anchor happened not to
+ * be inside the remote root — a layout, not a rule. Put an anchor under a remote
+ * root that is `/tmp` and the file tree would be read as a remote path.
+ *
  * A delegated call must reach the binding taken before installation, never the
  * replacement installed above it; calling back through the service would
  * recurse. Every caller holds that original for exactly this reason.
  *
  * @param mirrors - resolves the anchor to its mirror.
  * @param paths - the two namespaces the path is decided in.
+ * @param platform - the machine whose spellings the classifier should read.
  * @param workspaceRoot - the local anchor the caller addressed.
  * @param path - the path as the caller spelled it.
  * @returns the target, or `undefined` for the stock service.
@@ -249,18 +276,29 @@ function agentFor(hosts: RemoteHostsService, hostId: string, capability: AgentCa
 function targetOf(
   mirrors: PathAttributionPort,
   paths: RemotePathNamespaces,
+  platform: NodeJS.Platform,
   workspaceRoot: string,
   path: string,
 ): RemoteFileTarget | undefined {
   const context = mirrors.remoteFileContext(workspaceRoot)
   if (context === undefined) return undefined
-  return resolveRemoteFileTarget({
+  const classified = classifyDirectory(path, platform, mirrors)
+  const namespace: ClassifiedPathNamespace = classified.kind === 'anchor'
+    // The classification answers for the path as spelled; the remote root this
+    // call was addressed through is the one the caller's scope named, which is the
+    // same workspace or the caller asked the wrong root.
+    ? { kind: 'anchor', remotePath: classified.remotePath }
+    : classified.kind === 'remote'
+      ? { kind: 'remote', path: classified.path }
+      : { kind: 'local', path: classified.path }
+  return resolveClassifiedFileTarget({
     hostId: context.hostId,
     workspaceRoot,
     remoteRoot: context.remoteRoot,
     path,
     localPath: paths.localPath,
     remotePath: paths.remotePath,
+    namespace,
   })
 }
 
@@ -294,6 +332,41 @@ function watchFailureIsPermanent(error: unknown): boolean {
   if (typeof direct === 'string') return PERMANENT_WATCH_CODES.has(direct)
   const remote = (error as { details?: { remoteCode?: unknown } }).details?.remoteCode
   return typeof remote === 'string' && PERMANENT_WATCH_CODES.has(remote)
+}
+
+/**
+ * Wait one retry interval, giving up the moment the watch is aborted.
+ *
+ * The retry ladder ends at thirty seconds, and the sleep used to ignore the signal
+ * entirely: closing the file tree while a watch was backing off left a timer holding
+ * the generator — and the agent client with it — alive for up to half a minute after
+ * the consumer had gone. Nothing observed the result, so it was a resource leak
+ * rather than a visible bug, which is why it survived: the stream stops producing,
+ * the user sees a closed panel, and only the process knows otherwise.
+ *
+ * The timer is cleared on abort as well as on expiry, so a closed panel releases it
+ * immediately instead of letting it fire into a generator nobody reads.
+ *
+ * @param delay - milliseconds to wait.
+ * @param signal - aborts the wait.
+ * @returns whether the wait completed (false means it was cut short).
+ */
+function sleepAbortable(delay: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, delay)
+    // `unref` where the host allows it: a pending retry must never be the reason the
+    // process stays alive.
+    timer.unref?.()
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /**
@@ -360,8 +433,7 @@ async function* watchAgent(
       ready = true
       yield { kind: 'ready' }
     }
-    if (signal.aborted) return
-    await new Promise(resolvePromise => setTimeout(resolvePromise, delay))
+    if (!await sleepAbortable(delay, signal)) return
     delay = Math.min(delay * 2, WATCH_RETRY_MAX_MS)
   }
 }

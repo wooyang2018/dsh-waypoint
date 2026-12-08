@@ -31,7 +31,11 @@ function fixture(client: { followFileChanges(path: string, signal: AbortSignal):
     async *changes(_scope: unknown, _path: string, _signal: AbortSignal) { throw new Error('unused') },
   }
   const hosts = { supportsAgent: () => true, agentFor: () => client }
-  const mirrors = { remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote' }) }
+  const mirrors = {
+    remoteFileContext: (path: string) => path === anchor || path.startsWith(`${anchor}/`) || path.startsWith(`${anchor}\\`)
+      ? { hostId: 'h', remoteRoot: '/remote', anchor }
+      : undefined,
+  }
   const ctx = {
     get: () => service,
     logger: {
@@ -93,6 +97,43 @@ describe('remote file watch retries', () => {
       mock.timers.tick(60_000)
       await settle()
       assert.equal((await pending).done, true)
+    } finally {
+      controller.abort()
+      mock.timers.reset()
+    }
+  })
+
+  it('gives up the backoff sleep as soon as the watch is aborted', async () => {
+    // The retry ladder ends at thirty seconds and the sleep ignored the signal, so
+    // closing the file tree mid-backoff left a timer holding the generator — and the
+    // agent client with it — alive for up to half a minute after the consumer had
+    // gone. Nothing observed the result, which is why it survived: the panel simply
+    // stops updating, and a closed panel looks like the same thing.
+    //
+    // The assertion is that no timer tick is needed at all. The previous shape
+    // required one: `mock.timers.tick(60_000)` above is what the uninterruptible
+    // sleep forced every aborting case to do.
+    mock.timers.enable({ apis: ['setTimeout'], now: 0 })
+    let attempts = 0
+    const client = {
+      // eslint-disable-next-line require-yield
+      async *followFileChanges(): AsyncIterable<never> {
+        attempts += 1
+        throw new LocalError('agent/unavailable', 'remote agent request failed')
+      },
+    }
+    const { changes } = fixture(client)
+    const controller = new AbortController()
+    try {
+      const iterator = changes(controller.signal)[Symbol.asyncIterator]()
+      const pending = iterator.next()
+      await settle()
+      assert.equal(attempts, 1, 'the first attempt runs and fails')
+      // The generator is now inside the 2 s backoff wait.
+      controller.abort()
+      await settle()
+      assert.equal((await pending).done, true, 'the abort ended the stream without a timer tick')
+      assert.equal(attempts, 1, 'and no further attempt was made')
     } finally {
       controller.abort()
       mock.timers.reset()

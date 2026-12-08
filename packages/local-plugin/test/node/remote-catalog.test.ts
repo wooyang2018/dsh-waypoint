@@ -43,6 +43,15 @@ function harness(options: {
   readonly remoteSession?: string
   /** Make the remote catalog read throw, to exercise the delegation fallback. */
   readonly failCatalog?: boolean
+  /**
+   * Hold the remote catalog read open until this resolves.
+   *
+   * A coalescing case has to be able to observe two callers *waiting* on one flight,
+   * and a fixture that answers on the next microtask cannot: the first caller has
+   * already settled before the second arrives, so the case would prove nothing about
+   * sharing.
+   */
+  readonly gate?: Promise<void>
 } = {}) {
   const host: FakeHost = {
     capabilities: [],
@@ -76,7 +85,10 @@ function harness(options: {
   }
   const sessionSkillCatalog = {
     ctx: {},
-    list(request: { sessionId: string }) {
+    // The stock method takes the caller's cancellation as its second argument, which
+    // is the whole subject of the coalescing case: the adapter has to give each
+    // joiner its own and not the flight's.
+    list(request: { sessionId: string }, _signal?: AbortSignal) {
       localSkillCalls.push(request.sessionId)
       return Promise.resolve({ skills: [] })
     },
@@ -142,6 +154,7 @@ function harness(options: {
         },
         async skillCatalog(request: unknown) {
           host.skillRequests.push(request)
+          if (options.gate !== undefined) await options.gate
           if (options.failCatalog === true) throw new Error('host unreachable')
           return { skills: host.skills }
         },
@@ -559,6 +572,46 @@ describe('remote skill catalog', () => {
       ])
       assert.equal(h.host.skillRequests.length, 1, 'one read serves the burst')
       assert.deepEqual(first, second)
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('cancels one joiner without cancelling the shared fetch for the others', async () => {
+    // The first caller's `signal` used to own the shared read, so the menu closing
+    // rejected every joiner with it — and a joiner whose own signal was still live
+    // read that rejection as its own failure, took the local fallback, and showed a
+    // locally-derived menu for a mirror whose real answer was a moment away. The
+    // flight now runs to completion (its result is cached for the next keystroke) and
+    // each caller races its own signal against it.
+    let release: (() => void) | undefined
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const h = harness({ gate })
+    try {
+      const controller = new AbortController()
+      const first = h.sessionSkillCatalog.list({ sessionId: 'local-mirror' }, controller.signal)
+      const second = h.sessionSkillCatalog.list({ sessionId: 'local-mirror' }, new AbortController().signal)
+
+      // Let the single request be issued and both callers attach to it.
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(h.host.skillRequests.length, 1, 'both callers share one flight')
+
+      // Only the first caller is cancelled. The gate is released afterwards so the
+      // case can observe both outcomes without depending on which one settles first:
+      // a shared fetch owned by the first caller would hand *it* the remote answer,
+      // while the fix hands it the fallback and leaves the answer for the joiner.
+      controller.abort()
+      release?.()
+      const cancelled = await first as { skills: unknown[] }
+      const settled = await second as { skills: Array<{ name: string }> }
+      assert.deepEqual(cancelled.skills, [], 'the cancelled caller took the local fallback, not someone else\'s answer')
+      assert.deepEqual(h.localSkillCalls, ['local-mirror'], 'and that fallback is the stock method')
+      assert.deepEqual(
+        settled.skills.map(skill => skill.name),
+        ['dsh-doc'],
+        'the other joiner still gets the remote answer',
+      )
+      assert.equal(h.host.skillRequests.length, 1, 'and the shared flight was not restarted for it')
     } finally {
       h.restore()
     }

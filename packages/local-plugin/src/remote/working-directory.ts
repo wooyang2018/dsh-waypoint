@@ -89,6 +89,20 @@ interface CachedRemoteCwd {
 }
 
 /**
+ * How long a successful `file.stat` answers the next `ensure`.
+ *
+ * DSH calls `ensure` before every tool execution, so a run of ten tools used to
+ * cost ten round trips on the same tunnel for a fact that cannot change without the
+ * Session changing directory. The number is deliberately short: `ensure`'s job is to
+ * confirm the directory is usable *now*, and the cost of a stale `ok` is one tool
+ * failing with the host's own error, which is the same failure it would have got a
+ * second earlier. It matches the order of magnitude the client-visibility TTL uses
+ * (`VISIBLE_SESSION_TTL_MS`), for the same reason — both answer "recent enough to
+ * rely on" about a value that arrives on the tunnel.
+ */
+const WORKING_DIRECTORY_STAT_TTL_MS = 1_000
+
+/**
  * Resolve an agent client or fail with a visible "Reinstall" instruction.
  *
  * Throws `RemoteWorkingDirectoryError` with `WORKING_DIRECTORY_UNAVAILABLE`
@@ -130,7 +144,18 @@ export function installRemoteWorkingDirectory(
   }
 
   /** Remote cwd per Session, each entry valid only for the projection it was derived for. */
+  /**
+   * Remote working directories, and the stat that last confirmed one.
+   *
+   * Both keyed by Session id, so an entry outlives the Session it names unless the
+   * restorer clears it. `ensure` is called before every tool execution, and each
+   * call used to cost a `file.stat` on the tunnel — N concurrent tools meant N
+   * stats on one connection, the same saturation `poll-gate.ts` exists to prevent
+   * for polls, and this path is not gated. A short TTL answers the repeated asks
+   * without ever letting a moved directory be considered usable for long.
+   */
   const remoteCwds = new Map<string, CachedRemoteCwd>()
+  const confirmedStats = new Map<string, { readonly at: number }>()
 
   /**
    * The mirrored workspace a Session belongs to, or undefined for a local one.
@@ -252,6 +277,17 @@ export function installRemoteWorkingDirectory(
         { cause: error },
       )
     }
+    // A stat on this directory that is still fresh answers for this call. `ensure`
+    // runs before every tool execution, so a burst of tools asked the same question
+    // N times over one tunnel; the TTL is short enough (see
+    // `WORKING_DIRECTORY_STAT_TTL_MS`) that a directory moved on the host is noticed
+    // by the next turn rather than never. The cache is keyed by Session *and* the
+    // remote path, because a `/cd` changes the path without changing the Session.
+    const statKey = `${session.id}\u0000${remotePath}`
+    const confirmed = confirmedStats.get(statKey)
+    if (confirmed !== undefined && Date.now() - confirmed.at <= WORKING_DIRECTORY_STAT_TTL_MS) {
+      return remotePath
+    }
     let info
     try {
       info = await agentFor(hosts, workspace.hostId, 'file.stat').fileStat(remotePath, signal)
@@ -271,6 +307,7 @@ export function installRemoteWorkingDirectory(
         'WORKING_DIRECTORY_UNAVAILABLE',
       )
     }
+    confirmedStats.set(statKey, { at: Date.now() })
     return remotePath
   }
 
@@ -336,13 +373,19 @@ export function installRemoteWorkingDirectory(
     try {
       const committed = await hosts.setWorkingDirectory(mirror.hostId, mirror.remoteSessionId, target, signal)
       remoteCwds.delete(agent.session.id)
+      // Every fact this module held about the Session's directory is now suspect:
+      // the snapshot may name the old place until the replay arrives, and the stat
+      // confirmed a directory the Session has just left.
+      for (const key of confirmedStats.keys()) {
+        if (key.startsWith(`${agent.session.id}\u0000`)) confirmedStats.delete(key)
+      }
       return committed.cwd
     } catch (error) {
       throw translateSetFailure(error, target)
     }
   }
 
-  return replaceMethods(service as unknown as object, {
+  const restore = replaceMethods(service as unknown as object, {
     // `get` delegates: the projection is the mirror's record of the remote's own
     // commit, so rewriting it here would be the second writer §"WHY IT WRITES NO
     // PROJECTION" rules out. It is still replaced because this adapter owns the
@@ -352,6 +395,16 @@ export function installRemoteWorkingDirectory(
     ensure,
     set,
   })
+  // Both tables are keyed by Session id, and a Session id is never reused — but the
+  // entry outlives the Session anyway, because nothing removes it when a Session is
+  // deleted. Uninstalling the plugin is the only moment this module knows it will
+  // not be asked again, so it is where they are dropped. `remote/files.ts` wraps its
+  // restorer the same way for the same reason.
+  return () => {
+    restore()
+    remoteCwds.clear()
+    confirmedStats.clear()
+  }
 }
 
 /** One error's message, for a wrapper that must keep the original as its cause. */
