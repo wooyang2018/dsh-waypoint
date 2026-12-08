@@ -14,6 +14,31 @@ import { listRemoteDirectories } from '../../src/remote/directory.ts'
  */
 const anchor = join(tmpdir(), 'dsh-waypoint-anchor')
 
+/**
+ * A workspace table that answers the way the real one does.
+ *
+ * The real `remoteFileContext` answers for a path at or below a mirror's anchor and
+ * for nothing else. A double that answers for *every* path is not a smaller model
+ * of that contract but a different one: `classifyDirectory` asks it about each
+ * candidate before deciding the namespace, so a table that claims everything
+ * classified every path as anchor-owned and the "this path is not ours" branch
+ * could not be reached at all.
+ *
+ * @param workspaceAnchor - the local anchor this workspace owns.
+ * @param remoteRoot - the directory it stands in for.
+ * @returns the attribution port, with the one method this adapter reads.
+ */
+function mirrorsFor(workspaceAnchor: string, remoteRoot = '/remote') {
+  const base = workspaceAnchor.split('\\').join('/')
+  return {
+    remoteFileContext(path: string) {
+      const normalized = path.split('\\').join('/')
+      if (normalized !== base && !normalized.startsWith(`${base}/`)) return undefined
+      return { hostId: 'h', remoteRoot, anchor: workspaceAnchor }
+    },
+  }
+}
+
 describe('remote workspace files over the agent', () => {
   it('routes read/stat/list/bytes/watch through the agent when capabilities exist', async () => {
     const service = {
@@ -48,7 +73,7 @@ describe('remote workspace files over the agent', () => {
       supportsAgent: () => true,
       agentFor: () => client,
     }
-    const mirrors = { remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote' }) }
+    const mirrors = mirrorsFor(anchor)
     const ctx = { get: () => service }
     installRemoteWorkspaceFiles(ctx as never, mirrors as never, hosts as never)
     const scope = { workspaceRoot: anchor }
@@ -90,7 +115,7 @@ describe('remote workspace files over the agent', () => {
       async fileBytes(path: string) { return { absolutePath: path, version: 'v', bytes: 3, offset: 0, data: Buffer.from('abc').toString('base64'), eof: true } },
     }
     const hosts = { supportsAgent: () => true, agentFor: () => client }
-    const mirrors = { remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote' }) }
+    const mirrors = mirrorsFor(anchor)
     installRemoteWorkspaceFiles({ get: () => service } as never, mirrors as never, hosts as never)
     const result = await (service.readBytes as Function)({ workspaceRoot: anchor }, 'a.txt', {}, new AbortController().signal)
     assert.ok(result.data instanceof Uint8Array, 'data must be a Uint8Array, not the base64 wire string')
@@ -142,8 +167,8 @@ describe('remote workspace files over the agent', () => {
         },
       }
       const hosts = { supportsAgent: () => true, agentFor: () => client }
-      const mirrors = { remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote' }) }
-      installRemoteWorkspaceFiles({ get: () => service } as never, mirrors as never, hosts as never, namespaces)
+      const mirrors = mirrorsFor(workspaceRoot)
+      installRemoteWorkspaceFiles({ get: () => service } as never, mirrors as never, hosts as never, namespaces, namespaces.localPath === posix ? 'linux' : 'win32')
       await service.read(
         { workspaceRoot },
         path,
@@ -166,6 +191,57 @@ describe('remote workspace files over the agent', () => {
     const linux = await decide({ localPath: posix, remotePath: posix }, '/work/anchor', localOnly)
     assert.equal(linux.stockReads, 0, 'the stock service is not consulted')
     assert.deepEqual(linux.calls, [`read:/remote/${localOnly}`], 'the agent answers for the mirrored name')
+  })
+
+  it('decides the namespace through classifyDirectory, not a POSIX-absolute test', async () => {
+    // The defect: `targetOf` asked `remotePath.isAbsolute(path)` first and only
+    // then tested containment against the remote root. On a POSIX client the local
+    // anchor is *itself* POSIX-absolute, so that first branch always matched the
+    // mirror's own anchor — and when the anchor happens to sit under the remote root
+    // it also passed the containment test, so the anchor was read as a *remote*
+    // directory. The sidebar's tree passes absolute anchor paths, so this is the
+    // ordinary read path, not a corner: the file came back addressed as
+    // `/tmp/anchors/home-ubuntu/sub/a.txt` (the anchor, in the host's world) with a
+    // local path that had the anchor doubled onto itself.
+    //
+    // `classifyDirectory` matches the anchor first for exactly this reason, and every
+    // other adapter already went through it. This asserts this one agrees with them.
+    const posixAnchor = '/tmp/anchors/home-ubuntu'
+    const calls: string[] = []
+    const localPaths: string[] = []
+    const service = {
+      async read(_scope: unknown, path: string) { return { absolutePath: path } },
+      async readBytes() { throw new Error('unused') },
+      async stat() { throw new Error('unused') },
+      async list() { throw new Error('unused') },
+      async *changes() { throw new Error('unused') },
+    }
+    const client = {
+      async fileRead(remote: string) {
+        calls.push(remote)
+        return { absolutePath: remote, version: 'v', bytes: 1, offset: 1, lines: 1, text: 'x', eof: true }
+      },
+    }
+    const hosts = { supportsAgent: () => true, agentFor: () => client }
+    installRemoteWorkspaceFiles(
+      { get: () => service } as never,
+      mirrorsFor(posixAnchor, '/tmp') as never,
+      hosts as never,
+      { localPath: posix, remotePath: posix },
+      'linux',
+    )
+
+    // The tree addresses the file by its absolute local path. The host must be asked
+    // for the same place in *its* world — one translation, not the anchor verbatim.
+    const result = await service.read(
+      { workspaceRoot: posixAnchor },
+      `${posixAnchor}/sub/a.txt`,
+      { offset: 1, limit: 2 },
+      new AbortController().signal,
+    )
+    localPaths.push(result.absolutePath)
+    assert.deepEqual(calls, ['/tmp/sub/a.txt'], 'the anchor is translated, not forwarded')
+    assert.deepEqual(localPaths, [`${posixAnchor}/sub/a.txt`], 'and the local spelling stays the caller\'s')
   })
 
   it('restores prototype methods and leaves a foreign replacement alone', async () => {

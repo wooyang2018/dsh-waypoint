@@ -31,7 +31,11 @@ function fixture(client: { followFileChanges(path: string, signal: AbortSignal):
     async *changes(_scope: unknown, _path: string, _signal: AbortSignal) { throw new Error('unused') },
   }
   const hosts = { supportsAgent: () => true, agentFor: () => client }
-  const mirrors = { remoteFileContext: () => ({ hostId: 'h', remoteRoot: '/remote' }) }
+  const mirrors = {
+    remoteFileContext: (path: string) => path === anchor || path.startsWith(`${anchor}/`) || path.startsWith(`${anchor}\\`)
+      ? { hostId: 'h', remoteRoot: '/remote', anchor }
+      : undefined,
+  }
   const ctx = {
     get: () => service,
     logger: {

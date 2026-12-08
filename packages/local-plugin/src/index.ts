@@ -106,7 +106,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     label: 'remote workspace files',
     warning: 'dsh-waypoint: remote file routing is %s; mirrored workspaces will show the empty local anchor',
     routing: state => { service.setFileRouting(state) },
-  }, child => installRemoteWorkspaceFiles(child, mirrors, service))
+  }, child => installRemoteWorkspaceFiles(child, mirrors, service, undefined, platform))
   // The Forge panel reads a mirrored checkout through `ctx.subprocess` (Git) and
   // `ctx.fs` (file contents), and the change card reads its summary through
   // `ctx.workspaceChanges`. Each adapter routes only mirrored workspaces and

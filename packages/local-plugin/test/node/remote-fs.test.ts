@@ -530,4 +530,80 @@ it('reports an absent remote file as FS_NOT_FOUND', async () => {
     assert.equal(service.readText, before.readText)
     assert.equal(service.listDir, before.listDir)
   })
+
+  it('says so when a remote listing was cut, because FsDirEntry cannot', async () => {
+    // `FsDirEntry[]` is DSH's type and has no `truncated` field, so the flag the agent
+    // sends cannot reach a `ctx.fs.listDir` caller at all. Dropping it silently is
+    // what makes a 2,001-file checkout look like a complete checkout with fewer files
+    // — the Forge panel lists a directory it believes is whole. The warning is the
+    // only channel the contract leaves, so it has to be emitted, and only once per
+    // path because the panel re-lists on every refresh.
+    const service = fakeFs()
+    const lines: Array<{ message: string; args: string[] }> = []
+    const listing = {
+      path: REMOTE_ROOT,
+      entries: [{ name: 'a.txt', type: 'file' as const, size: 3 }],
+      truncated: true,
+    }
+    const hosts = {
+      supportsAgent: () => true,
+      agentFor: () => ({
+        fileList: () => Promise.resolve(listing),
+        fileStat: () => Promise.resolve({ absolutePath: REMOTE_ROOT, version: 'v1' }),
+      }),
+    }
+    const ctx = {
+      get: (name: string) => name === 'fs' ? service : undefined,
+      logger: {
+        warn: (message: unknown, ...args: unknown[]) => {
+          lines.push({ message: String(message), args: args.map(String) })
+        },
+      },
+    }
+    const restore = installRemoteFileSystem(ctx as never, fakeMirrors() as never, hosts as never)
+    try {
+      const target = await service.resolve(ANCHOR)
+      await service.listDir(target)
+      await service.listDir(target)
+      assert.equal(lines.length, 1, 'one line for a re-listed directory, not one per refresh')
+      const [line] = lines
+      assert.match(line?.message ?? '', /stopped at %s entries/u)
+      assert.match(line?.message ?? '', /cannot tell a cut listing from a complete one/u)
+      // The directory, the host and the entry count are the three things a reader
+      // needs, and `%s` substitution is the logger's job, not this module's.
+      assert.deepEqual(line?.args, [REMOTE_ROOT, 'host-1', '1'])
+    } finally { restore() }
+  })
+
+  it('does not collide two routing misses whose fields contain a NUL', async () => {
+    // The dedup key used to be `operation + '\0' + path + '\0' + base`. A remote
+    // filename may contain any byte but `/`, so `\u0000` is legal in one: then
+    // `{ path: 'a\0b', base: 'c' }` and `{ path: 'a', base: 'b\0c' }` produced the
+    // *same* key and the second miss was never reported. The failure is a missing
+    // diagnostic on exactly the paths that are already going wrong.
+    const service = fakeFs()
+    const warnings: string[] = []
+    // A workspace table that encloses nothing but claims everything for confinement,
+    // which is what makes `noteUnmapped` report the miss instead of returning early.
+    const mirrors = {
+      ...fakeMirrors(),
+      remoteFileContext() { return undefined },
+      ownsMirroredRemotePath() { return true },
+      remotePathClaimants() { return [] },
+      remoteContextForRemotePath() { return undefined },
+    }
+    const ctx = {
+      get: (name: string) => name === 'fs' ? service : undefined,
+      logger: { warn: (message: unknown, ...args: unknown[]) => { warnings.push([message, ...args].map(String).join(' ')) } },
+    }
+    const restore = installRemoteFileSystem(ctx as never, mirrors as never, fakeHosts() as never)
+    try {
+      // Same operation; the two calls' path/base fields span the same characters at
+      // different boundaries, so a separator-joined key cannot tell them apart.
+      await service.resolve('a\u0000b', { cwd: 'c' })
+      await service.resolve('a', { cwd: 'b\u0000c' })
+      const misses = warnings.filter(line => line.includes('could not map'))
+      assert.equal(misses.length, 2, 'two different misses are two different keys')
+    } finally { restore() }
+  })
 })

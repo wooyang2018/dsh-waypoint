@@ -44,6 +44,20 @@ const MINTED_PATH_LIMIT = 1024
 const LAST_RESOLVED_TTL_MS = 5_000
 
 /**
+ * How many routing misses may be remembered at once.
+ *
+ * The set exists so a polling panel cannot append the same record on every tick, so
+ * its real job is deduplication rather than storage. A session with a permanently
+ * unmappable directory and a moving path underneath it — a log tail, a build
+ * directory — would otherwise grow this set without limit for as long as the panel
+ * stays open.
+ */
+const ROUTING_MISS_LIMIT = 512
+
+/** A routing miss's identity, spelled with lengths so no field can absorb another. */
+type RoutingMissKey = string
+
+/**
  * A path that belonged to a mirrored workspace but was served by the local
  * service anyway.
  *
@@ -294,9 +308,7 @@ export class WorkspaceAttribution {
    *   the host the caller had already pinned down, when it had one.
    */
   noteRoutingMiss(miss: RoutingMiss): void {
-    const key = `${miss.operation}\u0000${miss.path}\u0000${miss.base}`
-    if (this.#routingMisses.has(key)) return
-    this.#routingMisses.add(key)
+    if (this.#rememberRoutingMiss(miss)) return
     const local = this.remoteFileContext(miss.base)
     const hostId = local?.hostId ?? miss.hostId
     if (hostId === undefined) return
@@ -327,6 +339,38 @@ export class WorkspaceAttribution {
         return
       }
     }
+  }
+
+  /**
+   * Note one routing miss as already reported, for its own fields.
+   *
+   * The key is structural, not a concatenation: `operation + "\0" + path + "\0" +
+   * base` lets a path containing `\u0000` shift the boundary, so
+   * `{ op: 'stat', path: 'a\0b', base: 'c' }` and `{ op: 'stat', path: 'a', base:
+   * 'b\0c' }` produced one key and the second miss was never recorded. A remote
+   * filename may contain any byte but `/`, so that is reachable rather than
+   * theoretical, and the failure is a *missing* diagnostic on exactly the paths that
+   * are already going wrong.
+   *
+   * The set is bounded: one panel refresh produces on the order of twenty misses and
+   * a poll repeats them, so this guards a runaway producer rather than a real bound.
+   * The oldest entry goes first, which is the least recent work — the same rule the
+   * minted-path map uses.
+   *
+   * @param miss - the miss to remember.
+   * @returns whether it was already remembered (so the caller must not re-record).
+   */
+  #rememberRoutingMiss(miss: RoutingMiss): boolean {
+    const key: RoutingMissKey = `${String(miss.operation.length)}:${miss.operation}`
+      + `${String(miss.path.length)}:${miss.path}`
+      + `${String(miss.base.length)}:${miss.base}`
+    if (this.#routingMisses.has(key)) return true
+    this.#routingMisses.add(key)
+    if (this.#routingMisses.size > ROUTING_MISS_LIMIT) {
+      const oldest = this.#routingMisses.values().next()
+      if (!oldest.done) this.#routingMisses.delete(oldest.value)
+    }
+    return false
   }
 
   /**
