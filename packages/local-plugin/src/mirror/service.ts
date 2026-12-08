@@ -128,6 +128,8 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   deliveredQueuedInput,
   type QueuedInputEvent,
   isCompactionCheckpoint,
+  eventRole,
+  isMirrorLocalAppend,
   isMirrorNoise,
   isSelectionRejection,
   isSessionLike,
@@ -340,33 +342,6 @@ export interface MirrorLogGap {
 
 /** The plugin-record name carrying {@link MirrorLogGap}. */
 const PLUGIN_RECORD = 'plugin:dsh-waypoint/log-gap' as const
-
-/** Every plugin record this mirror writes is local-only, by definition. */
-const PLUGIN_RECORD_PREFIX = 'plugin:dsh-waypoint/' as const
-
-/**
- * Event types a mirrored Session's log can hold that the mirror appended itself.
- *
- * Used to read the transcript backwards: everything in this set can appear in a
- * local log without the remote having sent it, so its presence says nothing
- * about whether the record's `lastSeq` is up to date. Everything *outside* it
- * (an assistant message, a tool call, a goal change, a turn start) can only have
- * arrived from the remote, so finding one above `localSeqAtLastSeq` proves the
- * record under-reports where the mirror had got to.
- *
- * `user/message` and `turn/end` belong here because the mirror writes both: an
- * optimistic prompt appended before the remote echoes it, and the closed turn an
- * interrupted one leaves behind. Membership is deliberately generous — a false
- * member costs a missed detection, while a false non-member would stop the
- * mirror from replaying a legitimate history.
- */
-const MIRROR_LOCAL_APPENDS: ReadonlySet<string> = new Set([
-  'agent/inbox/spliced',
-  'model/selection',
-  'request/header',
-  'turn/end',
-  'user/message',
-])
 
 /**
  * How many remote seqs of the replay table a record keeps.
@@ -4942,8 +4917,17 @@ export class RemoteMirrorService {
     // compaction lock) or as a remote header. Those then degraded to `append`,
     // which is not a replacement, so the summary rendered as an ordinary user
     // bubble instead of the command's card.
+    //
+    // The rule is "this event would be projected", which is the union of two
+    // facts the role table already states: noise is dropped, and a `local-only`
+    // type is rewritten here rather than replayed. It used to be spelled
+    // `!isMirrorNoise(event) && event.type !== 'request/header'` — a hand-written
+    // exception for the one `local-only` type anybody remembered, which is how
+    // this filter drifted from the table in the first place: a second local-only
+    // type would have been seeded and a second noise type would not have been
+    // dropped, both silently.
     const seedable = seedEvents.filter(event =>
-      !isMirrorNoise(event) && event.type !== 'request/header')
+      !isMirrorNoise(event) && eventRole(event.type) !== 'local-only')
     const seedMap = new Map(seedable.map((event, index) => [event.seq, index]))
     const filtered = seedable.filter(event =>
       !(isCompactionCheckpoint(event) && localSpan(event, seedMap) === undefined))
@@ -5268,8 +5252,10 @@ export class RemoteMirrorService {
     if (session.seq <= placed) return undefined
     for (const event of session.snapshotEvents()) {
       if (event.seq < placed) continue
-      if (MIRROR_LOCAL_APPENDS.has(event.type)) continue
-      if (event.type.startsWith(PLUGIN_RECORD_PREFIX)) continue
+      // One predicate, not a set plus a prefix test: `isMirrorLocalAppend` folds
+      // the `plugin:` class in, which is the second half of what this loop used
+      // to spell out by hand.
+      if (isMirrorLocalAppend(event.type)) continue
       return event.seq
     }
     return undefined

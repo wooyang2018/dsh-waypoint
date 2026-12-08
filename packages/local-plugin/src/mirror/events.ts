@@ -7,6 +7,214 @@ const SURFACE_TYPES = new Set([
 ])
 
 /**
+ * What one event type is *to the mirror*, as three answers at once.
+ *
+ * The mirror reads a remote log three ways, and each reading used to own its own
+ * list of type names: `isMirrorNoise` decided what replay drops, `SURFACE_TYPES`
+ * decided what is a transcript node, and `MIRROR_LOCAL_APPENDS` (in
+ * `mirror/service.ts`) decided what the mirror might itself have written. Three
+ * lists of the same vocabulary drift, and the drift is silent in the worst
+ * direction: a newly appended local type missing from `MIRROR_LOCAL_APPENDS` reads
+ * as remote content that the record does not account for, so
+ * `#transcriptBeyondRecord` concludes the replay floor is behind the log and
+ * raises `lastSeq` past events nobody has seen.
+ *
+ * - `remote-surface` — a surface-eligible message node, and exactly that set
+ *   (`isSurfaceEligibleType` in `@deepseek-ai/dsh-session`). It is appended with
+ *   its `surfaceOp`, and finding one in the local log is proof of remote content.
+ * - `noise` — the remote *context window* or remote transaction lock rather than
+ *   the conversation. Never appended.
+ * - `local-only` — a type whose local copy is the authority, so it is not seeded
+ *   from a remote snapshot: `request/header`, which the mirror rewrites as its own
+ *   anchor, and every `plugin:` record, which the mirror writes.
+ * - `bookkeeping` — remote transaction state. Appended, but not a transcript node,
+ *   so it is neither surface evidence nor a reason to warn.
+ *
+ * The role is a *type-level* answer. One case depends on content and stays in
+ * {@link isMirrorNoise}: a `user/message` carrying a remote-injected source
+ * (`developer` instructions, runtime context, the skill catalog) is noise even
+ * though the same type also carries real prompts.
+ */
+export type EventRole = 'remote-surface' | 'local-only' | 'noise' | 'bookkeeping'
+
+/** Types that are remote transaction bookkeeping rather than conversation. */
+const BOOKKEEPING_TYPES: readonly string[] = [
+  'agent-preset/selected',
+  'approval/asked',
+  'approval/decided',
+  'approval/policy',
+  'assistant/attempt',
+  'command/done',
+  'command/run',
+  'compaction/prune',
+  'compaction/summary',
+  'deliverables/presented',
+  'feedback/message-delete',
+  'feedback/message-put',
+  'feedback/record',
+  'goal/change',
+  'hook/invoked',
+  'hook/result',
+  'image/offload',
+  'job/registered',
+  'job/settled',
+  'llm/retry',
+  'llm/retry-started',
+  'model/selection',
+  'permission/preset',
+  'plan/mode',
+  'request/context',
+  'sandbox/mode',
+  'schedule/change',
+  'session-log-deepseek/delivery-accepted',
+  'session/end-seed',
+  'session/title',
+  'session/title-llm-request',
+  'step/end',
+  'step/start',
+  'subagent/catalog',
+  'subagent/descriptor',
+  'subagent/model-selection-policy',
+  'team/member',
+  'team/message/delivered',
+  'team/message/queued',
+  'team/mode',
+  'team/task',
+  'todo/write',
+  'tool-workflow/agent-end',
+  'tool-workflow/agent-start',
+  'tool-workflow/run-end',
+  'tool-workflow/run-start',
+  'tool/call',
+  'tool/ptc-dispatch',
+  'tool/ptc-dispatch-start',
+  'turn/end',
+  'turn/start',
+  'web/deepseek-search-llm-request',
+  'working-directory/change',
+  'workspace/changes',
+]
+
+/**
+ * Types the mirror drops, because replaying them would invent a transaction.
+ *
+ * `agent/inbox/spliced` is a projection of remote pending input, and the
+ * `compaction/start` / `compaction/end` pair is the *remote* compaction lock. A
+ * local copy of the lock would imply a transaction this log cannot run, so only
+ * the lock is dropped — its middle, `compaction/summary`, is conversation
+ * evidence and survives as bookkeeping.
+ */
+const NOISE_TYPES: readonly string[] = ['agent/inbox/spliced', 'compaction/start', 'compaction/end']
+
+/**
+ * Types whose local copy is authoritative, so a seed window does not replay them.
+ *
+ * `request/header` names the tool list the *remote* model sees. No local model
+ * runs those calls, so the mirror writes its own anchor instead
+ * (`localQuestionHeader`) and dropping the remote's is what stops a mirrored
+ * Session from claiming tools it cannot call.
+ */
+const LOCAL_ONLY_TYPES: readonly string[] = ['request/header']
+
+/** Plugin records the mirror writes; the prefix is the whole class. */
+const PLUGIN_RECORD_PREFIX = 'plugin:'
+
+/** Every type this table names, for the exhaustiveness test. */
+const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
+  ...SURFACE_TYPES,
+  ...NOISE_TYPES,
+  ...LOCAL_ONLY_TYPES,
+  ...BOOKKEEPING_TYPES,
+])
+
+/**
+ * Types the mirror also appends itself, so their presence proves nothing.
+ *
+ * An optimistic `user/message` is written before the remote echoes it, a
+ * `turn/end` is written to close a turn the mirror cancelled or abandoned, and
+ * `model/selection` records a local choice. Each is a real remote type as well —
+ * membership here says "the mirror may have written this", not "the remote did
+ * not".
+ */
+const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
+  'agent/inbox/spliced',
+  'model/selection',
+  'request/header',
+  'turn/end',
+  'user/message',
+])
+
+/**
+ * What one event type is to the mirror.
+ *
+ * Total by design: a remote newer than this build can send a type nobody here has
+ * classified, and refusing it would stop a mirrored Session on the event rather
+ * than replaying it. An unclassified type answers `bookkeeping` — replayed, not
+ * treated as a surface node, and never assumed to be the mirror's own work —
+ * which is exactly what the three separate lists did before they were one table.
+ * {@link isClassifiedEventType} is how the test tells "classified" from
+ * "defaulted", so drift is caught in CI rather than at a user's log.
+ *
+ * @param type - the event type to classify.
+ * @returns its role, and `bookkeeping` when this build does not know it.
+ */
+export function eventRole(type: string): EventRole {
+  if (SURFACE_TYPES.has(type)) return 'remote-surface'
+  if (NOISE_TYPES.includes(type)) return 'noise'
+  if (LOCAL_ONLY_TYPES.includes(type) || type.startsWith(PLUGIN_RECORD_PREFIX)) return 'local-only'
+  return 'bookkeeping'
+}
+
+/**
+ * Whether {@link eventRole} has an answer for a type that was written down.
+ *
+ * The difference between this and an unknown `bookkeeping` is the whole point of
+ * the exhaustiveness test: a DSH release that adds an event type must add it here
+ * too, or the fallback quietly hides the fact that nobody looked.
+ *
+ * @param type - the event type to test.
+ * @returns whether the type appears in the role table itself.
+ */
+export function isClassifiedEventType(type: string): boolean {
+  return CLASSIFIED_TYPES.has(type) || type.startsWith(PLUGIN_RECORD_PREFIX)
+}
+
+/**
+ * Types the mirror may have appended itself, as a set for the backward read.
+ *
+ * The drop-in replacement for the constant that used to live in
+ * `mirror/service.ts`: `#transcriptBeyondRecord` asks whether a local node above
+ * `localSeqAtLastSeq` could be the mirror's own bookkeeping. Derived rather than
+ * written out, so adding a type to the role table cannot leave this set behind.
+ *
+ * A node the mirror wrote is a *false* answer to "the transcript has remote
+ * content past the record", and getting it wrong raises `lastSeq` on the normal
+ * path — dropping events nobody has seen. Being generous here costs only a
+ * missed detection.
+ */
+export const MIRROR_LOCAL_APPENDS: ReadonlySet<string> = new Set([
+  ...MIRROR_WRITES_TOO,
+  ...[...CLASSIFIED_TYPES].filter(type => {
+    const role = eventRole(type)
+    return role === 'noise' || role === 'local-only'
+  }),
+])
+
+/**
+ * Whether the mirror can have appended this type, plugin records included.
+ *
+ * The predicate form of {@link MIRROR_LOCAL_APPENDS}: a `plugin:` record is
+ * written on this side by construction (the remote has no way to name one of
+ * ours), so it belongs to the same class without being enumerable.
+ *
+ * @param type - the local event type to test.
+ * @returns whether the mirror may have written the node itself.
+ */
+export function isMirrorLocalAppend(type: string): boolean {
+  return MIRROR_LOCAL_APPENDS.has(type) || eventRole(type) === 'local-only'
+}
+
+/**
  * The events to seed one local Session from, and the last remote seq they carry.
  *
  * A capped snapshot can begin mid-turn, and replaying a partial first turn gives a
@@ -458,8 +666,7 @@ export function isNoLocalAnswerer(error: unknown): boolean {
  * @returns whether to drop it.
  */
 export function isMirrorNoise(event: RemoteSessionEvent): boolean {
-  if (event.type === 'agent/inbox/spliced') return true
-  if (event.type === 'compaction/start' || event.type === 'compaction/end') return true
+  if (eventRole(event.type) === 'noise') return true
   if (event.type === 'user/message') {
     const source = (event.data as { source?: { kind?: unknown } }).source
     if (source?.kind === 'compact-checkpoint') return false
@@ -520,7 +727,7 @@ export function appendRemoteEvent(
     }
   }
   const append = session.append.bind(session) as (...args: unknown[]) => unknown
-  if (SURFACE_TYPES.has(event.type)) {
+  if (eventRole(event.type) === 'remote-surface') {
     const opts = {
       surfaceOp: event.surfaceOp ?? 'append',
       ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },

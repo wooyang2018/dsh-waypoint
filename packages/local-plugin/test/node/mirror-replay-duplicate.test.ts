@@ -507,6 +507,55 @@ describe('a truncated window that skips ahead of the record', () => {
   })
 })
 
+describe('a local node the mirror did not write', () => {
+  it('is not mistaken for remote content the record has missed', async () => {
+    // `#transcriptBeyondRecord` reads the transcript for evidence that the record
+    // under-reports. The old test was a hand-written pair — a membership set plus
+    // `startsWith('plugin:dsh-waypoint/')` — so a *different* plugin's record in the
+    // same log read as evidence of remote content, and the repair that follows raises
+    // `lastSeq` past events nobody has seen. That is the silent loss the whole check
+    // exists to avoid, caused by the check itself. The role table states the rule once
+    // (`isMirrorLocalAppend` covers the whole `plugin:` class), so this case pins the
+    // consequence rather than the spelling.
+    const { test, ref, localSessionId } = await mounted()
+    let second: ReturnType<Fixture['newService']> | undefined
+    try {
+      const local = test.sessions.get(localSessionId)
+      assert.ok(local !== undefined)
+      // A record another plugin committed, above the position the record accounts for.
+      // It is not this mirror's work, but it is not remote history either.
+      local.append('plugin:some-other-plugin/note', { note: 'written here, not by the host' })
+      await test.service.dispose()
+
+      const path = join(test.stateDir, 'mirrors.json')
+      const state = persistedState(test)
+      for (const entry of Object.values(state.sessions)) {
+        entry.lastSeq = 4
+        entry.localSeqAtLastSeq = 4
+      }
+      writeFileSync(path, JSON.stringify(state))
+
+      second = test.newService()
+      await second.start()
+      const after = typesOf(test, localSessionId)
+
+      assert.equal(
+        after.filter(type => type === 'plugin:dsh-waypoint/log-gap').length,
+        0,
+        'nothing in the transcript is remote content the record missed, so no floor repair is warranted',
+      )
+      assert.equal(
+        persistedState(test).sessions[ref]?.lastSeq,
+        4,
+        'the replay floor stays where the record says, instead of being raised over unread events',
+      )
+    } finally {
+      await second?.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
+
 describe('a record that lags its own transcript', () => {
   it('moves the replay floor past the content it already holds', async () => {
     // The record is written by `#save()`, which is fail-soft: a lost write leaves
