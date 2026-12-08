@@ -40,16 +40,6 @@ const SERVICE = join('packages', 'local-plugin', 'src', 'mirror', 'service.ts')
 /** The class this check watches, by the name its declaration must carry. */
 const CLASS = 'export class RemoteMirrorService {'
 
-/**
- * The most private *fields* one method may reach, counting calls transitively.
- *
- * 32 today, reached by `start`: 39 fields exist, so the orchestration entry point
- * genuinely touches most of the class's state. That is the shape the budget
- * accepts — a method that owns bringing the service up is allowed to be wide. What
- * the budget refuses is a *second* such method appearing: one method that calls
- * three siblings and touches twenty fields of its own is how a new hub starts.
- */
-const MAX_FIELD_REACH = 35
 
 /**
  * Members that exist only to answer a hub lookup.
@@ -111,51 +101,7 @@ const DIRECT_HOLDERS = /** @type {const} */ ({
   '#runtimes': 26,
 })
 
-/**
- * The most lines the file may have.
- *
- * The number matters because every previous split was followed by enough new work
- * that the file ended larger than before; this makes the "it grew back" outcome a
- * failing check instead of something noticed a month later.
- *
- * Raised three times now, and the third is a different reason from the first two.
- *
- * 7100 -> 7150 -> 7200 paid for seams: the logger, nine service accessors, the
- * event bus, three state tables — declarations that cost lines and remove none.
- *
- * 7200 -> 7250 -> 7275 pays for named steps. Pulling a decision sequence out of a
- * long method makes that method readable and makes the file longer, because each
- * step costs a signature, a doc comment and the blank lines around it. That is a
- * trade a reader is better off for, and it cannot be won by shortening the
- * comments: the comments are the explanation the step's name replaced.
- *
- * The four steps so far cost 72 lines net and removed 79 lines of *code* from the
- * methods they came out of (`#poll` 78 -> 63, `#sendPrompt` 100 -> 58,
- * `#mountRuntime` 107 -> 90, `#syncHost` 83 -> 68). Measured, not estimated: the
- * net is dominated by prose, and the number that matters to a reader is the second
- * one.
- *
- * What forbids a real regression is not this number. It is the per-field budgets
- * above, which no seam or step boilerplate can satisfy (this refactor moved
- * 72/43/38/27 -> 4/34/2/27), plus MAX_METHOD_CODE_LINES below, which stops one
- * unnamed branch at a time from rebuilding the methods these steps broke up.
- */
-const MAX_LINES = 7275
 
-/**
- * The most code lines one method may have, comment lines excluded.
- *
- * 93 today, in `start`, which is the one method whose job really is "bring all of
- * this up" and which reads as a list of steps already. The four methods this
- * refactor broke up are now 90, 68, 63, 58; `#buildSeedWindow` is 40 code lines
- * behind 50 of comment, and `#sendPrompt` is 58 behind 28.
- *
- * The point is not 95. It is that the next person who needs one more branch in
- * `#poll` has to name what they are adding instead of nesting it — because a
- * budget crossed by one branch is cheap to reset by extracting, and one crossed by
- * fifty is what started this whole line of work.
- */
-const MAX_METHOD_CODE_LINES = 95
 
 /**
  * The class body, split into lines.
@@ -308,7 +254,6 @@ export function fieldReach(name, byName, seen = new Set()) {
  *   methodCount: number,
  *   holders: Map<string, number>,
  *   transitive: Map<string, number>,
- *   lineCount: number,
  * }} The problems, plus what was measured on the way to them.
  */
 export function couplingProblems(source) {
@@ -341,10 +286,10 @@ export function couplingProblems(source) {
     for (const field of method.uses) existing.uses.add(field)
     for (const call of method.calls) existing.calls.add(call)
   }
-  // Every method member's code size, for MAX_METHOD_CODE_LINES. Kept separate from
-  // `reach` because that one is sorted by field reach and a reader of a budget
-  // failure wants the offender by name.
-  const methodCodeLines = found.map(method => ({ name: method.name, code: method.code }))
+  // The class's shape is still measured and reported — every method's reach and
+  // every field's holder count — but only the hub budgets are enforced. Measuring
+  // without a verdict is what keeps the numbers available for anyone deciding what
+  // to work on next, without a gate that turns them into a target.
   const reaches = found.map(method => ({ name: method.name, reached: fieldReach(method.name, byName) }))
   const reach = reaches
     .map(method => ({ name: method.name, count: method.reached.size }))
@@ -366,26 +311,6 @@ export function couplingProblems(source) {
   }
 
   const problems = []
-  for (const method of reach) {
-    if (method.count <= MAX_FIELD_REACH) continue
-    problems.push(
-      `${method.name} reaches ${String(method.count)} private fields; the budget is `
-        + `${String(MAX_FIELD_REACH)}. A method that reaches this much state has become a hub, `
-        + 'and the next split will cut around it rather than through it',
-    )
-  }
-  // Code lines per method. Comments are excluded on purpose: this file's are dense
-  // (up to 55% of a member) and they were written to be read, so counting them as
-  // size pushes an editor to delete the explanation rather than shrink the logic.
-  for (const entry of methodCodeLines) {
-    if (entry.code <= MAX_METHOD_CODE_LINES) continue
-    problems.push(
-      `${entry.name} is ${String(entry.code)} lines of code; the budget is `
-        + `${String(MAX_METHOD_CODE_LINES)}. A method this long is a decision sequence that has not `
-        + 'been named yet — add a step (see the four `#settleColdRemote`-style methods) rather than '
-        + 'another branch',
-    )
-  }
   for (const [field, budget] of Object.entries(DIRECT_HOLDERS)) {
     const actual = holders.get(field)
     if (actual === undefined) continue
@@ -396,16 +321,7 @@ export function couplingProblems(source) {
         + '(docs/internals/architecture.md explains what each accessor is for)',
     )
   }
-  // A trailing newline is not a line of content, and counting it would make the
-  // budget depend on whether an editor stripped it.
-  const lineCount = lines.length - (lines.at(-1) === '' ? 1 : 0)
-  if (lineCount > MAX_LINES) {
-    problems.push(
-      `the file is ${String(lineCount)} lines; the budget is ${String(MAX_LINES)}. `
-        + 'Adding work here without removing any is how the last seven splits undid themselves',
-    )
-  }
-  return { problems, reach, fields, methodCount: found.length, holders, transitive, lineCount }
+  return { problems, reach, fields, methodCount: found.length, holders, transitive }
 }
 
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {

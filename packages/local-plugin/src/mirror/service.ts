@@ -472,9 +472,42 @@ type ForkBoundary =
  *
  * Deliberately not a `LocalError`: nobody is waiting for that prompt any more,
  * and the lazy Agent suppresses the failure notice on this path, so the error is
- * only a control-flow signal for `#deliver`.
+ * only a control-flow signal for `#deliverQueued`.
  * @returns the marker error.
  */
+/**
+ * The refusal for an operation whose host is not connected.
+ *
+ * Written twice before — once before starting a sync pass and once inside the
+ * queued task that re-reads the host — because the host can drop between the two.
+ * The duplicate is only four lines, but it is the same refusal, and the second copy
+ * is exactly the one that would drift when the wording or the UI key changes.
+ *
+ * @returns the error to throw.
+ */
+function hostNotConnectedError(): LocalError {
+  return new LocalError('host/not-connected', 'the host is not connected', {
+    retryable: false,
+    ui: { key: 'error.hostNotConnected' },
+  })
+}
+
+/**
+ * The refusal for prompting a mirror whose remote Session is archived.
+ *
+ * Two call sites, both pre-flight guards: the Agent's own path and the queue's.
+ * The host rejects it as well, but only after this side has shown an optimistic
+ * bubble, which is the reason it is checked here at all.
+ *
+ * @returns the error to throw.
+ */
+function remoteArchivedError(): LocalError {
+  return new LocalError('mirror/unsupported', 'the remote Session is archived on its host', {
+    retryable: false,
+    ui: { key: 'error.remoteSessionArchived' },
+  })
+}
+
 function blankAbandonedError(): Error {
   return new Error('the draft was archived before its first prompt could be sent')
 }
@@ -1194,10 +1227,7 @@ export class RemoteMirrorService {
     const host = this.#hosts.list().find(item => item.id === hostId)
     if (host === undefined) throw new LocalError('host/not-found', 'unknown host', { details: { hostId } })
     if (host.phase !== 'connected') {
-      throw new LocalError('host/not-connected', 'the host is not connected', {
-        retryable: false,
-        ui: { key: 'error.hostNotConnected' },
-      })
+      throw hostNotConnectedError()
     }
     if (!this.#config.mirrorSessions) {
       throw new LocalError('request/invalid', 'mirroring is disabled in this profile', {
@@ -1211,10 +1241,7 @@ export class RemoteMirrorService {
       // Read again inside the chain: the host may have dropped since the click.
       const current = this.#hosts.list().find(item => item.id === hostId)
       if (current === undefined || current.phase !== 'connected') {
-        throw new LocalError('host/not-connected', 'the host is not connected', {
-          retryable: false,
-          ui: { key: 'error.hostNotConnected' },
-        })
+        throw hostNotConnectedError()
       }
       this.#testVisibility = await loadTestVisibility(this.#config.stateDir)
       await this.#syncHost(current, skipped)
@@ -2473,10 +2500,7 @@ export class RemoteMirrorService {
   async #sendContinuation(runtime: MirrorRuntime): Promise<void> {
     if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
     if (runtime.record.remoteArchived === true) {
-      throw new LocalError('mirror/unsupported', 'the remote Session is archived on its host', {
-        retryable: false,
-        ui: { key: 'error.remoteSessionArchived' },
-      })
+      throw remoteArchivedError()
     }
     await this.#hosts.promptContinuation(runtime.record.hostId, runtime.record.remoteSessionId)
   }
@@ -2506,10 +2530,7 @@ export class RemoteMirrorService {
     // of the prompt the user just wrote. The local record says why, so say it
     // before anything is committed to the transcript.
     if (runtime.record.remoteArchived === true) {
-      throw new LocalError('mirror/unsupported', 'the remote Session is archived on its host', {
-        retryable: false,
-        ui: { key: 'error.remoteSessionArchived' },
-      })
+      throw remoteArchivedError()
     }
     if (promptParts(message).length === 0) throw new Error('prompt has no content')
     const pending: PendingUser = { message, text: promptText(message), signature: '', shape: '', localSeq: -1 }
@@ -4384,18 +4405,30 @@ export class RemoteMirrorService {
   #remoteSubagentDirectory(localSessionId: string, hostId: string, cwd: string): string {
     const classified = classifyDirectory(cwd, this.#platform, this)
     if (classified.kind === 'anchor') {
-      if (classified.workspace.hostId !== hostId) {
-        throw new LocalError(
-          'mirror/unsupported',
-          `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,
-          { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId } },
-        )
-      }
+      if (classified.workspace.hostId !== hostId) throw this.#subagentCwdRefusal(cwd, hostId, localSessionId)
       return classified.remotePath
     }
     // No anchor holds it, so a POSIX-absolute name is already the host's spelling.
     if (classified.kind === 'remote') return classified.path
-    throw new LocalError(
+    throw this.#subagentCwdRefusal(cwd, hostId, localSessionId)
+  }
+
+  /**
+   * A subagent's `cwd` that cannot be resolved to a directory on its host.
+   *
+   * Reached from two places in one resolution: a workspace that belongs to a
+   * different host, and a name no anchor and no remote spelling claims. The answer
+   * is the same and the message names the directory either way, so it is written
+   * once — the two branches differ in why they got here, not in what the caller
+   * needs to be told.
+   *
+   * @param cwd - the directory as written.
+   * @param hostId - the host the child was meant to start on.
+   * @param localSessionId - the Session asking, for the error details.
+   * @returns the error to throw.
+   */
+  #subagentCwdRefusal(cwd: string, hostId: string, localSessionId: string): LocalError {
+    return new LocalError(
       'mirror/unsupported',
       `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,
       { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId } },
@@ -6323,7 +6356,7 @@ export class RemoteMirrorService {
       appendPluginRecord(runtime.session, PLUGIN_RECORD, detail)
       return
     } catch (error) {
-      // A real `Session` reaches its `#appendRecord` private and cannot fail
+      // A real `Session` reaches DSH's own `Session#appendRecord` and cannot fail
       // here for a reason this fallback could fix; a double implements only the
       // public surface, so this is the expected miss. The two are told apart by
       // whether the object answers the full `Session` surface.
@@ -7109,8 +7142,9 @@ export class RemoteMirrorService {
    * The one caller is the live stream, which writes once per remote event. That
    * write is an optimisation — the poll loop writes the same records and is what
    * makes them durable — but a failure there used to end the whole SSE loop,
-   * because `#save` propagated `ENOSPC` out of `#followStream`'s `try` and the
-   * `catch` only logs before returning. A full disk therefore stopped both
+   * because `#writeRecords` (then named `#save`) propagated `ENOSPC` out of
+   * `#followStream`'s `try` and the `catch` only logs before returning. A full disk
+   * therefore stopped both
    * arrival paths at once and the mirror sat silently on the last event it had,
    * with one warn line in the log and no recovery: the poll never resumed it
    * because nothing restarts a finished stream until a later mount.
@@ -7227,7 +7261,7 @@ export class RemoteMirrorService {
    * only marks the tables dirty, and the running loop writes again once it is
    * done — a trailing write that folds the whole burst into one file. The file
    * is advisory (`#restoredMapping` verifies every pair it reads), so a failure
-   * is a warning and nothing else; the next `#save` asks again.
+   * is a warning and nothing else; the next `#requestWindowsSave` asks again.
    */
   #requestWindowsSave(): void {
     this.#windowsDirty = true
