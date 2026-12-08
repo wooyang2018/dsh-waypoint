@@ -2548,57 +2548,7 @@ export class RemoteMirrorService {
       pending.text = text
       pending.signature = attachmentSignature(content)
       pending.shape = attachmentShape(content)
-      let candidate = selection
-      // Skip a selection the remote catalog does not offer, so the common case
-      // costs no failed round trip at all. The rejection fallback below stays as
-      // the backstop for a catalog that is stale or unavailable.
-      if (candidate !== undefined && await this.#selectionUnavailable(runtime, candidate)) {
-        rejectSelection(runtime, candidate)
-        this.#log.warn(
-          'dsh-waypoint: remote %s does not offer %s/%s; sending with the remote default model',
-          runtime.record.remoteSessionId,
-          candidate.provider,
-          candidate.model,
-        )
-        candidate = undefined
-      }
-      const forwarded = candidate
-      try {
-        await this.#hosts.promptSession(
-          runtime.record.hostId,
-          runtime.record.remoteSessionId,
-          text,
-          mode,
-          forwarded,
-          content,
-        )
-      } catch (error) {
-        if (forwarded === undefined || !isSelectionRejection(error)) throw error
-        // The remote cannot serve this selection, so remember it and resend the
-        // same prompt without one. The remote then keeps whatever model it was
-        // already using, which is the only model it can actually run.
-        rejectSelection(runtime, forwarded)
-        this.#log.warn(
-          'dsh-waypoint: remote %s does not offer %s/%s; resending without a model selection',
-          runtime.record.remoteSessionId,
-          forwarded.provider,
-          forwarded.model,
-        )
-        // Drop the unusable selection from the agent options too, so a later
-        // prompt cannot rediscover it through the options fallback.
-        const options = runtime.agent.options as { provider?: string; model?: string; reasoningEffort?: string }
-        delete options.provider
-        delete options.model
-        delete options.reasoningEffort
-        await this.#hosts.promptSession(
-          runtime.record.hostId,
-          runtime.record.remoteSessionId,
-          text,
-          mode,
-          undefined,
-          content,
-        )
-      }
+      await this.#forwardWithSelectionFallback(runtime, text, mode, content, selection)
       // The host has the prompt from here on. What this method can still throw
       // below is about this side's bookkeeping, so a caller must not read it as
       // "nothing was delivered".
@@ -2634,6 +2584,84 @@ export class RemoteMirrorService {
       if (index >= 0) runtime.pendingUsers.splice(index, 1)
       this.#setRunning(runtime, false)
       throw error
+    }
+  }
+
+  /**
+   * Forward one prompt, giving up a model selection the remote cannot serve.
+   *
+   * Two chances to get this right, and they are different cases rather than a
+   * retry. The first is cheap and covers the common one: if the remote catalog does
+   * not offer the selection, drop it before asking, so a prompt does not cost a
+   * round trip that is certain to fail. The second is the backstop for a catalog
+   * that is stale or was never readable — the remote refuses, and the same prompt
+   * is resent with no selection at all, which leaves the remote on whatever model
+   * it was already running.
+   *
+   * The second path also has to forget the selection in two places, or it comes
+   * back: `rejectSelection` records it so it is not advertised again, and the
+   * Agent's own options are cleared so a later prompt cannot rediscover it through
+   * the options fallback.
+   *
+   * A refusal that is not about the selection is rethrown untouched — a prompt the
+   * host rejected for any other reason must surface as itself, not as a silent
+   * downgrade.
+   *
+   * @param runtime - the mirror the prompt belongs to.
+   * @param text - what to send, after reference resolution.
+   * @param mode - delivery mode for the remote queue.
+   * @param content - forwarded parts, images and files included.
+   * @param selection - the selection to try first, if any.
+   */
+  async #forwardWithSelectionFallback(
+    runtime: MirrorRuntime,
+    text: string,
+    mode: PromptDeliveryMode,
+    content: readonly PromptContentPart[],
+    selection: MirrorModelSelection | undefined,
+  ): Promise<void> {
+    let candidate = selection
+    if (candidate !== undefined && await this.#selectionUnavailable(runtime, candidate)) {
+      rejectSelection(runtime, candidate)
+      this.#log.warn(
+        'dsh-waypoint: remote %s does not offer %s/%s; sending with the remote default model',
+        runtime.record.remoteSessionId,
+        candidate.provider,
+        candidate.model,
+      )
+      candidate = undefined
+    }
+    const forwarded = candidate
+    try {
+      await this.#hosts.promptSession(
+        runtime.record.hostId,
+        runtime.record.remoteSessionId,
+        text,
+        mode,
+        forwarded,
+        content,
+      )
+    } catch (error) {
+      if (forwarded === undefined || !isSelectionRejection(error)) throw error
+      rejectSelection(runtime, forwarded)
+      this.#log.warn(
+        'dsh-waypoint: remote %s does not offer %s/%s; resending without a model selection',
+        runtime.record.remoteSessionId,
+        forwarded.provider,
+        forwarded.model,
+      )
+      const options = runtime.agent.options as { provider?: string; model?: string; reasoningEffort?: string }
+      delete options.provider
+      delete options.model
+      delete options.reasoningEffort
+      await this.#hosts.promptSession(
+        runtime.record.hostId,
+        runtime.record.remoteSessionId,
+        text,
+        mode,
+        undefined,
+        content,
+      )
     }
   }
 
