@@ -1127,10 +1127,7 @@ export class RemoteMirrorService {
       await this.#archiveAbandonedPromotion(promotion)
     }
     for (const runtime of this.#runtimes.values()) {
-      runtime.stopped = true
-      if (runtime.timer !== undefined) clearTimeout(runtime.timer)
-      runtime.stream?.abort()
-      runtime.assistant?.abort()
+      this.#haltRuntime(runtime, false)
     }
     // Concurrent and bounded: one mirror whose cleanup is stuck must not add its
     // deadline to every other mirror's, because this runs on the unmount path the
@@ -2045,11 +2042,7 @@ export class RemoteMirrorService {
     const disposals: Array<Promise<unknown>> = []
     for (const [id, runtime] of this.#runtimes) {
       if (runtime.record.hostId !== record.hostId || runtime.record.anchor !== record.anchor) continue
-      runtime.stopped = true
-      if (runtime.timer !== undefined) clearTimeout(runtime.timer)
-      runtime.stream?.abort()
-      runtime.assistant?.abort()
-      this.#setRunning(runtime, false)
+      this.#haltRuntime(runtime, true)
       this.#runtimes.delete(id)
       const dispose = this.#registrations.get(id)
       this.#registrations.delete(id)
@@ -3889,10 +3882,7 @@ export class RemoteMirrorService {
       if (archived.has(record.localSessionId)) continue
       const runtime = this.#runtimes.get(record.localSessionId)
       if (runtime !== undefined) {
-        runtime.stopped = true
-        if (runtime.timer !== undefined) clearTimeout(runtime.timer)
-        runtime.stream?.abort()
-        runtime.assistant?.abort()
+        this.#haltRuntime(runtime, false)
         this.#runtimes.delete(record.localSessionId)
       }
       const registration = this.#registrations.get(record.localSessionId)
@@ -5007,14 +4997,37 @@ export class RemoteMirrorService {
   }
 
   /** Detach a mirror runtime without touching the native archive state. */
+  /**
+   * Stop following one mirror: no more polls, no more streams, not running.
+   *
+   * This is the *quiet* stop — a poll that found the Session gone, a remote that
+   * reported a lost log, a cold remote that settled. The runtime stays in
+   * `#runtimes` and its registration stays with the Host, because the Session is
+   * still there and a later `ensureRemoteSession` may pick it up again.
+   *
+   * The timer is cleared when it exists even though callers inside `#poll` have
+   * already had theirs fire: a fired handle is harmless to clear, and clearing
+   * unconditionally is what makes this the single definition of "stopped" rather
+   * than one of two slightly different ones.
+   *
+   * @param runtime - the mirror to stop.
+   * @param reportIdle - whether the local Agent should be told it went idle. A poll
+   *   that stops because the remote is gone does report it; one that stops because
+   *   the log diverged has already said something more specific.
+   */
+  #haltRuntime(runtime: MirrorRuntime, reportIdle: boolean): void {
+    runtime.stopped = true
+    if (runtime.timer !== undefined) clearTimeout(runtime.timer)
+    runtime.stream?.abort()
+    runtime.assistant?.abort()
+    if (reportIdle) this.#setRunning(runtime, false)
+  }
+
+
   #stopRuntime(localSessionId: string): void {
     const runtime = this.#runtimes.get(localSessionId)
     if (runtime !== undefined) {
-      runtime.stopped = true
-      if (runtime.timer !== undefined) clearTimeout(runtime.timer)
-      runtime.stream?.abort()
-      runtime.assistant?.abort()
-      this.#setRunning(runtime, false)
+      this.#haltRuntime(runtime, true)
       this.#runtimes.delete(localSessionId)
     }
     const registration = this.#registrations.get(localSessionId)
@@ -5891,9 +5904,7 @@ export class RemoteMirrorService {
     try {
       const local = this.#sessions.get(runtime.session.id)
       if (local === undefined) {
-        runtime.stopped = true
-        runtime.stream?.abort()
-        runtime.assistant?.abort()
+        this.#haltRuntime(runtime, false)
         return
       }
       const snapshot = await this.#hosts.snapshot(
@@ -5953,9 +5964,7 @@ export class RemoteMirrorService {
       const code = remoteFailureCode(error)
       runtime.notFoundStreak = code === 'session/not-found' ? runtime.notFoundStreak + 1 : 0
       if (runtime.notFoundStreak >= NOT_FOUND_STOP_STREAK) {
-        runtime.stopped = true
-        runtime.stream?.abort()
-        runtime.assistant?.abort()
+        this.#haltRuntime(runtime, false)
         this.#log.warn(
           'dsh-waypoint: remote Session %s is gone from its host; mirror stopped following it',
           runtime.record.remoteSessionId,
@@ -5999,9 +6008,7 @@ export class RemoteMirrorService {
     }
     if (!turnStillOpen) this.#drainInbox(runtime)
     if (runtime.running) return
-    runtime.stopped = true
-    runtime.stream?.abort()
-    runtime.assistant?.abort()
+    this.#haltRuntime(runtime, false)
   }
 
   /**
@@ -6039,10 +6046,7 @@ export class RemoteMirrorService {
         return false
       }
       runtime.diverged = { reason: `remote cursor ${String(snapshot.cursor)} is behind mirror ${String(last)}` }
-      runtime.stopped = true
-      runtime.stream?.abort()
-      runtime.assistant?.abort()
-      this.#setRunning(runtime, false)
+      this.#haltRuntime(runtime, true)
       this.#log.warn(
         'dsh-waypoint: remote log for %s moved backwards (%s); mirror stopped instead of overwriting history',
         runtime.record.remoteSessionId,
