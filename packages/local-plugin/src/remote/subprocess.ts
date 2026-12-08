@@ -311,9 +311,18 @@ function maxBytesOf(mode: unknown): number {
  * Build the collect-mode readers over one eventual result.
  *
  * The readers are synchronous by contract, so the text is served from a slot the
- * payload fills; a read before settlement sees whatever has arrived (nothing),
- * which is what an offset-based reader over an unfinished stream means. The
- * panel always awaits `done` first.
+ * payload fills; a read before settlement sees whatever has arrived (nothing), which
+ * is what an offset-based reader over an unfinished stream means. The panel always
+ * awaits `done` first — but *relying* on that is not the same as it being visible, and
+ * the difference is invisible to the caller: an unsettled read used to answer
+ * `{ text: '', nextOffset: 0, lossy: false }`, which is byte-for-byte what a command
+ * that ran and produced nothing answers. A caller that read too early had no way to
+ * tell "no output yet" from "no output".
+ *
+ * `lossy` is that channel, and it is the honest one: the contract already gives it the
+ * meaning "this value is not the whole stream", which is exactly what an unsettled
+ * read is. Reporting it costs a caller that reads early nothing — it falls back to the
+ * same path a truncated stream takes — and it turns a silent emptiness into a flag.
  *
  * Offsets are **bytes**, which is what the `SubprocessOutputReader` contract
  * says: `fromByte` is a whole-stream byte coordinate and `nextOffset` continues
@@ -329,7 +338,7 @@ function collectedOf(
   stdoutCap: number,
   stderrCap: number,
 ): SubprocessCollectedOutputs {
-  const state = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), truncated: false }
+  const state = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), truncated: false, settled: false }
   void payload.then(
     (result) => {
       state.stdout = Buffer.from(result.stdout, 'utf8')
@@ -344,16 +353,21 @@ function collectedOf(
         'utf8',
       )
       state.truncated = result.truncated
+      state.settled = true
     },
     () => {
       // A failed request leaves both streams empty; `done` reports the failure.
+      // The flag still flips: the emptiness is now final rather than pending.
+      state.settled = true
     },
   )
   const reader = (side: 'stdout' | 'stderr', cap: number) => ({
     readFrom(fromByte: number): SubprocessOutputRead {
       const whole = state[side]
       const tail = limitTail(whole, cap)
-      const lossy = state.truncated || tail.length < whole.length
+      // An unsettled read is reported lossy for the reason in the doc comment above:
+      // the emptiness is not yet a fact about the command.
+      const lossy = !state.settled || state.truncated || tail.length < whole.length
       if (fromByte >= tail.length) return { text: '', nextOffset: tail.length, lossy }
       return { text: tail.subarray(fromByte).toString('utf8'), nextOffset: tail.length, lossy }
     },

@@ -11,7 +11,7 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { InstallerError, NodeProvisionError, resolveScpBinary, runRemote, type InstallerErrorCode } from '@dsh-waypoint/installer'
+import { InstallerError, NodeProvisionError, resolveScpBinary, runRemote, shellLiteral, type InstallerErrorCode } from '@dsh-waypoint/installer'
 import { provisionRemoteAgent } from '@dsh-waypoint/installer'
 import { restartRemoteAgent } from '@dsh-waypoint/installer'
 import { MINIMUM_NODE_VERSION } from '@dsh-waypoint/installer'
@@ -625,25 +625,11 @@ export function handInstalledProfileProbe(profileDir: string): string {
   // from a shell that may be `sh` rather than bash. A missing directory exits 0
   // with no output, which the finding reads as "nothing to report".
   return [
-    `cd ${quoteShell(profileDir)} 2>/dev/null || exit 0`,
+    `cd ${shellLiteral(profileDir)} 2>/dev/null || exit 0`,
     `pkgs=$(ls node_modules/@deepseek-ai 2>/dev/null | wc -l | tr -d " ")`,
     `lock=$(test -f package-lock.json && echo 1 || echo 0)`,
     `echo "$pkgs $lock"`,
   ].join('; ')
-}
-
-/**
- * Quote one path for a POSIX shell command line.
- *
- * The probe embeds a `DSH_HOME`-derived path in a command string sent through
- * SSH, and that path comes from configuration. Single quotes keep a `$`, a
- * space, or a backtick from being interpreted; an embedded single quote is
- * closed, escaped, and reopened the standard way.
- * @param value - literal path.
- * @returns the path as a single-quoted shell word.
- */
-function quoteShell(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`
 }
 
 function progressForLine(line: string): HostDetail | undefined {

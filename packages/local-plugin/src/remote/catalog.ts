@@ -113,7 +113,18 @@ interface CacheEntry<T> {
  * `onFetched` runs after the store, because the command path announces a change from
  * it and a listener that reads the cache must not see the previous entry.
  *
- * @param options - the entry's cache and flights, its key, and how to fetch it.
+ * Cancellation is the *caller's*, never the flight's. The first caller's `signal` used
+ * to own the shared fetch, so the menu closing rejected every joiner with it — and a
+ * joiner whose own signal was still live would see the caller's cancellation as its
+ * own failure, take the local fallback, and show a locally-derived menu for a mirror
+ * whose answer was arriving a moment later. The flight therefore runs to completion
+ * (its result is cached for whoever asks next), and each caller races its own signal
+ * against that shared promise. That is also what makes the command path correct: it
+ * passes no signal at all, and a flight nothing can cancel has to be allowed to
+ * finish rather than be abandoned by an unrelated caller.
+ *
+ * @param options - the entry's cache and flights, its key, how to fetch it, and the
+ *   caller's own cancellation.
  * @returns the cached value, freshly fetched or shared with a joiner.
  */
 async function readThroughCatalogCache<T>(options: {
@@ -122,16 +133,52 @@ async function readThroughCatalogCache<T>(options: {
   readonly key: string
   readonly fetch: () => Promise<T>
   readonly onFetched?: (value: T) => void
+  /** Aborts this caller's wait only; the shared fetch keeps going. */
+  readonly signal?: AbortSignal
 }): Promise<T> {
   const cached = options.cache.get(options.key)
   if (cached !== undefined && cached.expires > Date.now()) return cached.value
-  return await singleFlight(options.flights, options.key, async () => {
+  const shared = singleFlight(options.flights, options.key, async () => {
     const fresh = options.cache.get(options.key)
     if (fresh !== undefined && fresh.expires > Date.now()) return fresh.value
     const fetched = await options.fetch()
     options.cache.set(options.key, { value: fetched, expires: Date.now() + CATALOG_TTL_MS })
     options.onFetched?.(fetched)
     return fetched
+  })
+  return options.signal === undefined ? await shared : await raceAbort(shared, options.signal)
+}
+
+/**
+ * Settle with `work`, or reject with the signal's reason as soon as it aborts.
+ *
+ * The loser keeps running — `work` has other joiners, and its result is cached — so
+ * this deliberately does not cancel it. What it must not do is leak the race's own
+ * rejection handler: `work` is already awaited by the caller that started it, and an
+ * unobserved rejection here would reach the process.
+ *
+ * @param work - the shared flight.
+ * @param signal - this caller's cancellation.
+ * @returns `work`'s value, or a rejection carrying the signal's reason.
+ */
+function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void work.catch(() => {})
+    return Promise.reject(signal.reason ?? new Error('aborted'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      signal.removeEventListener('abort', onAbort)
+      // The flight is somebody else's work now; observing its failure is not this
+      // caller's problem, and not observing it would be a process-level rejection.
+      void work.catch(() => {})
+      reject(signal.reason ?? new Error('aborted'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    void work.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      (error: unknown) => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
   })
 }
 
@@ -183,8 +230,9 @@ export function installRemoteCatalog(
    * `ui-commands` re-reads on each input, and every read starts before the
    * previous one has landed. Coalescing them means a burst shares one answer,
    * which is the point `docs/design/remote-catalog-bridge.md` §8 makes.
-   * The first caller's `signal` owns a shared skill read, so a cancellation
-   * rejects every joiner; each then takes the local fallback a timeout takes.
+   * A joiner's `signal` cancels only its own wait (`readThroughCatalogCache`), never
+   * the shared fetch: the answer is cached, so abandoning it on the first caller's
+   * cancellation would throw away a round trip the next keystroke needs.
    */
   const commandFlights = new Map<string, Promise<RemoteCommandCatalogResult>>()
   const skillFlights = new Map<string, Promise<RemoteSkillCatalogResult>>()
@@ -385,6 +433,7 @@ export function installRemoteCatalog(
             flights: skillFlights,
             key: cacheKey(address),
             fetch: () => agentFor(address.hostId, 'session.catalog').skillCatalog(requestFor(address), signal),
+            signal,
           })
         } catch (error) {
           // Same reasoning as the command catalog above: a host that lacks

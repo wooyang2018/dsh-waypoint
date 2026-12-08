@@ -335,6 +335,41 @@ function watchFailureIsPermanent(error: unknown): boolean {
 }
 
 /**
+ * Wait one retry interval, giving up the moment the watch is aborted.
+ *
+ * The retry ladder ends at thirty seconds, and the sleep used to ignore the signal
+ * entirely: closing the file tree while a watch was backing off left a timer holding
+ * the generator — and the agent client with it — alive for up to half a minute after
+ * the consumer had gone. Nothing observed the result, so it was a resource leak
+ * rather than a visible bug, which is why it survived: the stream stops producing,
+ * the user sees a closed panel, and only the process knows otherwise.
+ *
+ * The timer is cleared on abort as well as on expiry, so a closed panel releases it
+ * immediately instead of letting it fire into a generator nobody reads.
+ *
+ * @param delay - milliseconds to wait.
+ * @param signal - aborts the wait.
+ * @returns whether the wait completed (false means it was cut short).
+ */
+function sleepAbortable(delay: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, delay)
+    // `unref` where the host allows it: a pending retry must never be the reason the
+    // process stays alive.
+    timer.unref?.()
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
  * Follow one remote path, reconnecting while the consumer still wants it.
  *
  * A failure is reported once and then retried on a doubling delay; an answer a
@@ -398,8 +433,7 @@ async function* watchAgent(
       ready = true
       yield { kind: 'ready' }
     }
-    if (signal.aborted) return
-    await new Promise(resolvePromise => setTimeout(resolvePromise, delay))
+    if (!await sleepAbortable(delay, signal)) return
     delay = Math.min(delay * 2, WATCH_RETRY_MAX_MS)
   }
 }
