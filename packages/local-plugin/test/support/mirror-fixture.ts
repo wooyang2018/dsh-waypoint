@@ -536,7 +536,13 @@ export function harness(
   const agents = {
     enter(agent: FixtureAgent) {
       if (failEnter) throw new Error('agent registration failed')
-      if (liveAgents.has(agent.id)) throw new Error('agent already registered')
+      // The wording is DSH's own, and it is load-bearing: the mirror recognises a
+      // stale registration by matching `is already registered` on the message
+      // (`isAlreadyRegisteredError`). DSH throws
+      // `agent "${id}" is already registered`; this double used to say "agent
+      // already registered", which the predicate does not match, so the recovery
+      // branch in `#mountRuntime` was unreachable from every test.
+      if (liveAgents.has(agent.id)) throw new Error(`agent "${agent.id}" is already registered`)
       liveAgents.set(agent.id, agent)
       return () => { liveAgents.delete(agent.id) }
     },
