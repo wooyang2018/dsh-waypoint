@@ -155,28 +155,16 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   unplaceableCheckpoint,
 } from './events.ts'
 
-/**
- * These shapes are part of this module's public surface: `events.ts` and the
- * adapters in `remote/` name them, and they moved to `types.ts` only so the two
- * halves of the mirror do not have to reach through each other.
+/*
+ * Everything these declaration blocks used to hold now lives in `types.ts`, the
+ * documented leaf module: the five adapter request shapes (`RemoteChangeTarget`,
+ * `MirrorQueueMutationRequest`, `MirrorQueueMutationValue`, `ForwardedSubagentSpec`,
+ * `ForwardedSubagentStart`) and the runtime records. `contracts.ts`,
+ * `remote/session-queue.ts` and `remote/workspace-changes.ts` import them from
+ * there, so no module has to reach through a 6 800-line class to name a shape.
  *
- * The five after `PendingUser` are re-exported for the adapters that still name
- * them here; a caller that wants them should import `types.ts` directly, and the
- * re-export goes when `mirror-adapters` has redirected
- * `contracts.ts`/`remote/session-queue.ts`/`remote/workspace-changes.ts`.
+ * The re-exports this file carried while those three still pointed here are gone.
  */
-export type {
-  ForwardedSubagentSpec,
-  ForwardedSubagentStart,
-  MirrorAgent,
-  MirrorModelSelection,
-  MirrorQueueMutationRequest,
-  MirrorQueueMutationValue,
-  MirrorRuntime,
-  PendingUser,
-  RemoteChangeTarget,
-} from './types.ts'
-
 
 const MIRROR_VERSION = 1
 
