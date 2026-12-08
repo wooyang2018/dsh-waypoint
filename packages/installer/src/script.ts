@@ -49,6 +49,7 @@ export function assertConfigSafe(value: string, field: string): void {
   }
 }
 
+/** Render the complete bootstrap script. */
 export function renderBootstrapScript(options: BootstrapOptions): string {
   assertConfigSafe(options.dshHome, 'dshHome')
   assertConfigSafe(options.profile, 'profile')
