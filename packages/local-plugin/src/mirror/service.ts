@@ -5850,8 +5850,18 @@ export class RemoteMirrorService {
         this.#config.mirrorMaxEvents,
       )
       this.#noteGap(runtime, runtime.record.lastSeq, (first ?? snapshot.cursor) - 1)
-      runtime.record.lastSeq = first ?? snapshot.cursor
-      this.#markPlaced(runtime.record, runtime.session)
+      // `#adoptSnapshotSequence` rather than a bare assignment, for the reason the
+      // gap branch below gives: the verified replay window this mount restored
+      // describes a numbering the jump has just left behind, and a window that
+      // predates the hole keeps answering questions about it. `#remoteBoundaryFor`
+      // skips every table entry outside the window, so a fork asked for a message
+      // the transcript does show is answered with the newest event *inside* the
+      // stale range — a cut one turn earlier than the user pointed at, with no
+      // error — and `#spanInsideWindow` refuses a replacement whose span the log
+      // does hold. Neither is a safe failure the user can see. The entries below
+      // `first` are still valid and stay: adopting drops only those at or beyond
+      // the new position.
+      this.#adoptSnapshotSequence(runtime, first ?? snapshot.cursor)
     }
     for (const event of snapshot.events) {
       if (event.seq < runtime.record.lastSeq) continue
