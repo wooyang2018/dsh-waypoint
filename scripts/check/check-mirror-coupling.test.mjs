@@ -203,6 +203,28 @@ describe('mirror coupling', () => {
     )
   })
 
+  it('merges a getter and its setter instead of dropping one of them', () => {
+    // Both are one name, so a `Map` keyed by name kept whichever came last and
+    // silently discarded the other's fields. Nothing caught it: the only assertion
+    // about the real file is "no problems", and an undercount always satisfies that.
+    // On the real class this is `#sessionRows`/`#workspaceRows`/`#hiddenRows`, each
+    // a getter plus a setter, so three members' reach was being under-reported.
+    const source = [
+      'export class RemoteMirrorService {',
+      '  #one: number = 0',
+      '  #two: number = 0',
+      '  get #pair(): number { return this.#one }',
+      '  set #pair(value: number) { this.#two = value }',
+      '  wide(): number { return this.#pair }',
+      '}',
+      '',
+    ].join('\n')
+    const { reach } = couplingProblems(source)
+    const wide = reach.find(entry => entry.name === 'wide')
+    assert.ok(wide !== undefined)
+    assert.equal(wide.count, 2, 'both the getter\'s and the setter\'s fields are reachable through the name')
+  })
+
   it('passes on the real service, so a failure means the class changed', () => {
     // The direction that matters: a hand-written fixture cannot notice drift in
     // the file this check exists for.

@@ -106,9 +106,9 @@ const ACCESSOR_MEMBERS = new Set([
  */
 const DIRECT_HOLDERS = /** @type {const} */ ({
   '#ctx': 4,
-  '#hosts': 34,
+  '#hosts': 32,
   '#state': 2,
-  '#runtimes': 27,
+  '#runtimes': 26,
 })
 
 /**
@@ -220,12 +220,22 @@ function methods(body, fields) {
     // Statement keywords parse like a call and are not methods.
     if (['if', 'for', 'while', 'switch', 'catch', 'return'].includes(name)) continue
     // A constructor parameter list wrapped across lines still opens with `(` on
-    // the declaration line, so this scan is enough: the body ends at the first
-    // two-space closing brace, which is the member's own.
-    let end = index + 1
-    for (let scan = index + 1; scan < body.length; scan += 1) {
-      const candidate = body[scan]
-      if (candidate !== undefined && /^ {2}\}$/u.test(candidate)) { end = scan; break }
+    // the declaration line, so the body starts on it. Where it ends needs brace
+    // counting rather than "the next two-space closing line", because a member
+    // written on one line — `get #x(): T { return this.#y }` — closes on its own
+    // line, and scanning from the line after it walked straight past the member and
+    // swallowed the next one.
+    let depth = 0
+    let sawBrace = false
+    let end = index
+    for (let scan = index; scan < body.length; scan += 1) {
+      const scanned = body[scan]
+      if (scanned === undefined) break
+      for (const ch of scanned) {
+        if (ch === '{') { depth += 1; sawBrace = true }
+        else if (ch === '}') depth -= 1
+      }
+      if (sawBrace && depth <= 0) { end = scan; break }
     }
     const text = body.slice(index, end + 1).join('\n')
     const uses = new Set(fields.filter(field => text.includes(`this.${field.name}`)).map(field => field.name))
@@ -234,12 +244,25 @@ function methods(body, fields) {
       const called = /** @type {string} */ (call[1])
       if (called !== name) calls.add(called)
     }
+    // A getter is reached by *reading* it — `this.#sessionRows` with no parens — and
+    // that is a call in every way that matters here: the reader gets whatever that
+    // getter reaches. Only `this.#x(` was collected, so every getter looked like a
+    // leaf and the members above it under-reported what they depend on.
+    for (const read of text.matchAll(/this\.(#[A-Za-z][A-Za-z0-9]*)(?![\w(])/gu)) {
+      const called = /** @type {string} */ (read[1])
+      if (called !== name) calls.add(called)
+    }
     // Code lines: neither a comment line nor a blank one. `declaredFields` above
     // sees methods too, so a name can appear twice; the measurement keeps every one
     // and the caller compares each against the budget.
     const memberLines = body.slice(index, end + 1)
     const code = memberLines.filter(line => line.trim() !== '' && !/^\s*(\/\/|\/\*|\*)/u.test(line)).length
-    found.push({ name, line: index + 1, uses, calls, code })
+    // A getter and a setter share a name. They are separate members and must stay
+    // separate: keying them by name alone let one silently overwrite the other in
+    // the call graph, so half of `#sessionRows`'s fields vanished from the
+    // measurement. Nothing could catch it — an undercount satisfies "no problems".
+    const accessor = /^ {2}(?:get|set)\s+/u.test(line) ? (line.trim().startsWith('get ') ? 'get' : 'set') : 'method'
+    found.push({ name, line: index + 1, uses, calls, code, accessor })
   }
   return found
 }
@@ -299,7 +322,25 @@ export function couplingProblems(source) {
   const body = classBody(lines)
   const fields = declaredFields(body)
   const found = methods(body, fields)
-  const byName = new Map(found.map(method => [method.name, method]))
+  /**
+   * One node per *name*, with every overload merged into it.
+   *
+   * A getter and its setter are one name and one behaviour from a caller's point of
+   * view, so reach has to be their union — but they must be merged explicitly.
+   * Keying a plain `Map` by name kept whichever came last and dropped the other's
+   * fields, which went unnoticed because the only assertion on the real file is
+   * "no problems", and an undercount always satisfies it.
+   */
+  const byName = new Map()
+  for (const method of found) {
+    const existing = byName.get(method.name)
+    if (existing === undefined) {
+      byName.set(method.name, { uses: new Set(method.uses), calls: new Set(method.calls) })
+      continue
+    }
+    for (const field of method.uses) existing.uses.add(field)
+    for (const call of method.calls) existing.calls.add(call)
+  }
   // Every method member's code size, for MAX_METHOD_CODE_LINES. Kept separate from
   // `reach` because that one is sorted by field reach and a reader of a budget
   // failure wants the offender by name.
