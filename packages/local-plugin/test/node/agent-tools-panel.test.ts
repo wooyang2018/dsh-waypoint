@@ -13,6 +13,11 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 
 import { zh } from '../../src/client/locale.ts'
 import { loadClientBundle } from '../support/client-bundle-fixture.ts'
+import { requireClientBundle } from '../support/client-bundle-guard.ts'
+
+// Before any case runs: a stale bundle is an environment problem, and `fail 19` made it
+// indistinguishable from nineteen broken cases.
+await requireClientBundle()
 
 /** Minimal browser surface the panel touches while rendering. */
 function surfaces(): Record<string, unknown> {

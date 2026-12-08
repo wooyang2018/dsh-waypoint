@@ -3,6 +3,11 @@ import { describe, it } from 'node:test'
 import * as React from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { loadClientBundle } from '../support/client-bundle-fixture.ts'
+import { requireClientBundle } from '../support/client-bundle-guard.ts'
+
+// Before any case runs: a stale bundle is an environment problem, and `fail 2` for two
+// cases reading the same artifact made it read like two broken cases.
+await requireClientBundle()
 
 interface Registration {
   name: string

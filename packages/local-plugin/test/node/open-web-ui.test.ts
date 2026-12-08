@@ -4,6 +4,11 @@ import * as React from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { loadClientBundle } from '../support/client-bundle-fixture.ts'
+import { requireClientBundle } from '../support/client-bundle-guard.ts'
+
+// Before any case runs: a stale bundle is an environment problem, and `fail N` made it
+// indistinguishable from N broken cases.
+await requireClientBundle()
 
 async function panel(surfaces: Record<string, unknown>) {
   const loaded = await loadClientBundle({ ...baseSurfaces(), ...surfaces })
