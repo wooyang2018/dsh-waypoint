@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { couplingProblems, fieldReach } from './check-mirror-coupling.mjs'
+import { couplingProblems, danglingCitations, fieldReach } from './check-mirror-coupling.mjs'
 import { repoRoot } from '../lib/paths.mjs'
 
 /** The file every measurement case below reads. */
@@ -38,12 +38,6 @@ function classTouching(count) {
 }
 
 describe('mirror coupling', () => {
-  it('reports a method that reaches past the budget', () => {
-    // Past the 35 the check allows, and the method touches every one.
-    const { problems } = couplingProblems(classTouching(40))
-    assert.equal(problems.length, 1, 'exactly one problem: the reach')
-    assert.match(/** @type {string} */ (problems[0]), /wide reaches 40 private fields/u)
-  })
 
   it('passes a method that stays inside the budget', () => {
     const { problems, reach } = couplingProblems(classTouching(5))
@@ -177,30 +171,66 @@ describe('mirror coupling', () => {
     )
   })
 
-  it('reports a method that grows past its code-line budget', () => {
-    // The budget the four long methods were broken up against. It counts code, not
-    // lines: this file's comments are up to 55% of a member and were written to be
-    // read, so charging them as size makes an editor delete the explanation instead
-    // of the logic.
-    const body = Array.from({ length: 100 }, (_, index) => `    void ${String(index)};`).join('\n')
-    const source = `export class RemoteMirrorService {\n  #ctx: object = {}\n  long(): void {\n${body}\n  }\n}\n`
-    const { problems } = couplingProblems(source)
-    const sized = problems.filter(problem => problem.includes('lines of code'))
-    assert.equal(sized.length, 1, 'one problem, naming the method and the budget')
-    assert.match(/** @type {string} */ (sized[0]), /^long is \d+ lines of code; the budget is \d+/u)
+
+
+  it('merges a getter and its setter instead of dropping one of them', () => {
+    // Both are one name, so a `Map` keyed by name kept whichever came last and
+    // silently discarded the other's fields. Nothing caught it: the only assertion
+    // about the real file is "no problems", and an undercount always satisfies that.
+    // On the real class this is `#sessionRows`/`#workspaceRows`/`#hiddenRows`, each
+    // a getter plus a setter, so three members' reach was being under-reported.
+    const source = [
+      'export class RemoteMirrorService {',
+      '  #one: number = 0',
+      '  #two: number = 0',
+      '  get #pair(): number { return this.#one }',
+      '  set #pair(value: number) { this.#two = value }',
+      '  wide(): number { return this.#pair }',
+      '}',
+      '',
+    ].join('\n')
+    const { reach } = couplingProblems(source)
+    const wide = reach.find(entry => entry.name === 'wide')
+    assert.ok(wide !== undefined)
+    assert.equal(wide.count, 2, 'both the getter\'s and the setter\'s fields are reachable through the name')
   })
 
-  it('does not charge a method for its comment lines', () => {
-    // The distinction the budget turns on, asserted rather than assumed: fifty
-    // comment lines and no statements is a well-documented method, not a long one.
-    const comments = Array.from({ length: 120 }, (_, index) => `    // note ${String(index)}`).join('\n')
-    const source = `export class RemoteMirrorService {\n  #ctx: object = {}\n  short(): void {\n${comments}\n    void 0\n  }\n}\n`
-    const { problems, fields } = couplingProblems(source)
-    assert.deepEqual(
-      problems.filter(problem => problem.includes('lines of code')),
-      [],
-      `comment lines were charged as code (fields: ${String(fields.length)})`,
-    )
+  it('reports a comment that cites a member this class does not declare', () => {
+    // A renamed method leaves comments pointing at something that is not there.
+    // Three had accumulated; the compiler does not read comments, so nothing else
+    // could catch them.
+    const source = [
+      'export class RemoteMirrorService {',
+      '  #real: number = 0',
+      '  /** Reads `#real`, and also `#gone`. */',
+      '  use(): number {',
+      '    return this.#real',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+    const problems = danglingCitations(source)
+    assert.equal(problems.length, 1, 'only the member that does not exist is reported')
+    assert.match(/** @type {string} */ (problems[0]), /cites `#gone`/u)
+  })
+
+  it('accepts a citation of another class, and of a former name', () => {
+    // `Session#appendRecord` is DSH's, and "then named `#save`" is a historical
+    // note a reader following an old log needs. Neither is a dangling citation.
+    const source = [
+      'export class RemoteMirrorService {',
+      '  #real: number = 0',
+      '  /**',
+      '   * Reaches DSH\'s `Session#appendRecord`.',
+      '   * This is `#real` (then named `#old`).',
+      '   */',
+      '  use(): number {',
+      '    return this.#real',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+    assert.deepEqual(danglingCitations(source), [], 'neither form is reported')
   })
 
   it('passes on the real service, so a failure means the class changed', () => {

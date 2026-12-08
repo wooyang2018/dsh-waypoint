@@ -147,24 +147,30 @@
 
 ## 7. `mirror/service.ts` 的四个枢纽，和它们现在的入口
 
-七千行的 `service.ts` 被"按名字拆开"过七次（`inbox`、`refusals`、`queue`、几个 Agent 门面），每次搬走 70–222 行，然后文件长得比拆之前更大。原因是这些拆分动的是**方法的名字**，没动方法**够得着什么状态**：把一段代码搬到另一个文件，它仍然要 `#ctx`、`#hosts`、`#state` 才能工作，于是要么把三个依赖一路透传（等于没拆），要么回调 `service`（等于没动）。
+`service.ts` 被"按名字拆开"过七次（`inbox`、`refusals`、`queue`、几个 Agent 门面）。**更正一个流传过的说法**：那七次确实让文件从 7430 行降到 6720 行，是净减少的；让它回到 7071 行的是**同期新增的功能**（fork、问题可见性、附件、轮询退避）。所以"拆了没用"是错的，"用文件行数衡量拆分"才是错的。
 
-`scripts/check/check-mirror-coupling.mjs` 从 `pretypecheck` 开始量这件事，并且**钉死每个枢纽被多少方法直接命名**。当前是：
+真正的教训是：这些拆分动的是**方法的名字**，没动方法**够得着什么状态**。把一段代码搬到另一个文件，它仍然要 `#ctx`、`#hosts`、`#state` 才能工作，于是要么把三个依赖一路透传（等于没拆），要么回调 `service`（等于没动）。判断一次拆分是否值得，看的是**搬走的东西有没有自己的状态机和测试**——`approval-bridge.ts`、`question-bridge.ts`、`attribution.ts` 今天都能独立读懂、独立测试，那七次是成功的。
+
+`scripts/check/check-mirror-coupling.mjs` 仍从 `pretypecheck` 跑，但**只钉枢纽**。当前：
 
 | 枢纽 | 现在 | 允许上限 | 剩下的是谁 |
 |---|---|---|---|
 | `#ctx` | 4 | 4 | `constructor`、`#createBlankSession`、`#mountRuntime`（`createScope(ctx, this)` 需要真实的 composition 对象）、`#forAttachments` |
-| `#hosts` | 34 | 34 | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法 |
+| `#hosts` | 32 | 32 | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法 |
 | `#state` | 2 | 2 | `#load`（整体赋值）与 `#writeRecords`（整体序列化）——它们拥有文件格式 |
-| `#runtimes` | 27 | 27 | 下一次要处理的枢纽；把它当出口就是把耦合换个地方 |
+| `#runtimes` | 26 | 26 | 下一次要处理的枢纽；把它当出口就是把耦合换个地方 |
 
 四个数字都不是"当前值 + 一点余量"，是固定的上界：`DIRECT_HOLDERS` 里每一行下降时必须在 diff 里说明删掉了什么，上升就是红。
 
-**为什么这些访问器不算进枢纽计数。** 一个方法写 `this.#ctx.get('attachments')` 是耦合：它为了拿一个服务而命名整个 composition，因此永远搬不走。而一个 body 就是这次查询的 getter 之所以存在，正是因为**别的方法不必再命名枢纽**。把两者算成一样，指标就对这次改动完全失明——它在删掉六处耦合的那个提交上前后的读数都是 28。所以 `ACCESSOR_MEMBERS` 里的成员被排除出计数，它们自己的体积仍受行数与单方法字段数约束。
+> 这四个数字在 2026-12 修正过一次。此前它们由一个有缺陷的解析器产出：**getter 与 setter 同名被合并成一个**（`#sessionRows` 等三对各丢了一半字段）、**单行成员**（`get #x(): T { return this.#y }`）的结束位置扫不到、**getter 的属性读取**（`this.#sessionRows`，无括号）完全不算调用。三个缺陷都让数字**偏小**，而"没有 problem"永远被偏小满足，所以一路绿灯。修正后 `#hosts` 34→32、`#runtimes` 27→26。
 
-**为什么 `#hosts` 只降到 34 就停了。** 64 个方法传递地够到 `#hosts`，其中 53 个需要至少一次真实远端调用（`promptSession`、`archiveSession`、`snapshot`……）。给这些套一层更宽的接口只是多一层转发，耦合一点没少——这正是前七次失败的形状。降到 34 的部分是那 11 个只需要 `list`/`supportsAgent` 的方法，这两个问题从本地记录就能答，不碰隧道。
+**为什么这些访问器不算进枢纽计数。** 一个方法写 `this.#ctx.get('attachments')` 是耦合：它为了拿一个服务而命名整个 composition，因此永远搬不走。而一个 body 就是这次查询的 getter 之所以存在，正是因为**别的方法不必再命名枢纽**。把两者算成一样，指标就对这次改动完全失明。
 
-改这三个字段之前先读这一节，再读 `check-mirror-coupling.mjs` 里 `MAX_FIELD_REACH`、`DIRECT_HOLDERS`、`ACCESSOR_MEMBERS` 三处的注释——它们分别解释单方法宽度、枢纽上界和"访问器不算持有者"。
+**为什么 `#hosts` 只降到 32 就停了。** 够到 `#hosts` 的方法里，绝大多数需要至少一次真实远端调用（`promptSession`、`archiveSession`、`snapshot`……）。给这些套一层更宽的接口只是多一层转发，耦合一点没少——这正是前七次失败的形状。降下来的那部分是只需要 `list`/`supportsAgent` 的方法，这两个问题从本地记录就能答，不碰隧道。
+
+改这三个字段之前先读这一节，再读 `check-mirror-coupling.mjs` 里 `DIRECT_HOLDERS`、`ACCESSOR_MEMBERS`、`danglingCitations` 三处的注释——它们分别解释枢纽上界、"访问器不算持有者"，以及为什么注释里引用的成员必须存在。
+
+**行数类预算已经拆除。** 曾经有三个预算（文件行数、单方法代码行、单方法字段可达）服务于"让文件变小"。这个目标不再成立，而它产生过实际伤害：我为了压行数删过两次注释，也让"抽一个具名步骤"和"保持方法不动"在成本上互相打架。现在只量不安判，数字照常打印给下一个决定做什么的人看。
 
 ### 7.1 长方法：它们是决策序列，不是状态大户
 
@@ -181,11 +187,33 @@
 
 于是有了四个具名步骤：`#settleColdRemote`（一次冷远端轮询意味着什么）、`#forwardWithSelectionFallback`（远端不认某个选型时怎么办）、`#enterAgentScope`（注册 façade 与回收陈旧注册）、`#mirrorSubagentDag`（把子代理按父挂载到不动点）。
 
-**这条路的代价要说明白。** 四个步骤让文件净增 72 行、让四个方法的代码行减少 79 行。净增的部分全是散文——签名、文档注释、空行。读者付一次散文的钱，之后每次读到的是更短的方法。所以 `MAX_LINES` 涨了（7100 → 7275），而真正防止回退的是新加的 `MAX_METHOD_CODE_LINES = 95`：单方法**代码行**（注释不计）的上界。
-
-注释不计入是刻意的。`#buildSeedWindow` 有 40 行代码和 50 行注释；把注释算作体积，等于教下一个编辑去删解释而不是删逻辑。
+**这条路的代价要说明白。** 四个步骤让文件净增 72 行、让四个方法的代码行减少 79 行。净增的部分全是散文——签名、文档注释、空行。读者付一次散文的钱，之后每次读到的是更短的方法。
 
 > **一条教训值得单独记**：这四个块里，被测试覆盖得最厚的那个（`#mirrorSubagentDag`，撤掉会让 48 个用例变红）最好搬；完全没有覆盖的那个（`#settleColdRemote`，整段删掉 2016 个测试全绿）反过来花了我最久。我原以为风险与"块的大小"相关，实际相关的是"有没有网"。
+
+### 7.2 导航：七段横幅
+
+这个类现在有 213 个成员、7300 余行，而分节标记一度是 **0 个**——模块注释列了一份"按文件顺序覆盖什么"的清单，文件里却没有任何东西与之对应，读者只能靠翻。
+
+七段横幅现在标出这个类，每段说明它为什么存在、**入口方法**是哪些：
+
+1. **Lifecycle** —— `start`、`dispose`、`syncHostNow`
+2. **Path attribution** —— `remoteContextForRemotePath` 等；改动前先读 [mirror-host-resolution.md](mirror-host-resolution.md)
+3. **Workspace and Session retirement** —— `remoteWorkspaceGone`、`#retireWorkspace`
+4. **Prompts, questions and approvals** —— `#sendPrompt`、`prompt`、`cancel`
+5. **Mounting and reconciliation** —— `#ensureWorkspace`、`#ensureMirrorOnce`
+6. **Event replay and streaming** —— `#poll`、`#followStream`、`#appendEvent`
+7. **Durable record** —— `#load`、`#writeRecords`
+
+模块注释不再重复这份清单，而是指向横幅，两者因此不会漂移。这是纯加法：没有成员移动、没有行为改变、没有引入新抽象。
+
+### 7.3 这个文件值得哪种改动
+
+按历史证据（30 次重构的实际效果）排序：
+
+**值得**：① 把有独立状态机的东西整个搬走（`approval-bridge`、`question-bridge`、`attribution`）；② 把同一个决策的多份副本收成一处（选型收窄 4→1、事件分类 4 表→1 表、**镜像停止 8 处→1 处**）；③ 让被引用的成员名真的存在、给文件加导航。
+
+**不值得**：为了行数拆分；为了"更整齐"重构那些共享 24 个可变字段的核心方法。后者已经量过：`MirrorRuntime` 的字段做连通分量后是一个 24 字段的整体，删掉任意单个方法都切不开它——那是设计的结果，不是整理不够。
 
 ## 8. 这些结论怎么被验证
 

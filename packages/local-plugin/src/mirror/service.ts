@@ -10,12 +10,11 @@
  * projection of the remote log, and the remote DSH remains the execution owner.
  *
  * The class is long because these jobs share one state file and one view of the
- * host. In file order it covers: discovery and mounting (`#ensureWorkspace`,
- * `#ensureMirrorOnce`), attribution of a remote path to its host
- * (`hostForRemotePathOnBehalfOf`, `remoteContextForRemotePath`), the prompt /
- * question / approval bridge (`#sendPrompt`), event replay into the local log,
- * and workspace retirement (`remoteWorkspaceGone`, `#retireWorkspace`).
- * `syncHostNow` is the one entry point a client calls to walk a host now.
+ * host. It is divided into seven marked sections, in this order: lifecycle, path
+ * attribution, workspace and Session retirement, prompts/questions/approvals,
+ * mounting and reconciliation, event replay and streaming, and the durable record.
+ * Each banner names the methods that are its entry points, so this header does not
+ * repeat the list — the banners are the index and cannot drift from the code.
  *
  * Everything above the class is a projection, a prompt-matching helper or a
  * table accessor factory. The boundary is mechanical: none of them read this
@@ -472,9 +471,42 @@ type ForkBoundary =
  *
  * Deliberately not a `LocalError`: nobody is waiting for that prompt any more,
  * and the lazy Agent suppresses the failure notice on this path, so the error is
- * only a control-flow signal for `#deliver`.
+ * only a control-flow signal for `#deliverQueued`.
  * @returns the marker error.
  */
+/**
+ * The refusal for an operation whose host is not connected.
+ *
+ * Written twice before — once before starting a sync pass and once inside the
+ * queued task that re-reads the host — because the host can drop between the two.
+ * The duplicate is only four lines, but it is the same refusal, and the second copy
+ * is exactly the one that would drift when the wording or the UI key changes.
+ *
+ * @returns the error to throw.
+ */
+function hostNotConnectedError(): LocalError {
+  return new LocalError('host/not-connected', 'the host is not connected', {
+    retryable: false,
+    ui: { key: 'error.hostNotConnected' },
+  })
+}
+
+/**
+ * The refusal for prompting a mirror whose remote Session is archived.
+ *
+ * Two call sites, both pre-flight guards: the Agent's own path and the queue's.
+ * The host rejects it as well, but only after this side has shown an optimistic
+ * bubble, which is the reason it is checked here at all.
+ *
+ * @returns the error to throw.
+ */
+function remoteArchivedError(): LocalError {
+  return new LocalError('mirror/unsupported', 'the remote Session is archived on its host', {
+    retryable: false,
+    ui: { key: 'error.remoteSessionArchived' },
+  })
+}
+
 function blankAbandonedError(): Error {
   return new Error('the draft was archived before its first prompt could be sent')
 }
@@ -984,6 +1016,15 @@ export class RemoteMirrorService {
     })
   }
 
+  // ==========================================================================
+  // 1. Lifecycle
+  //
+  // Bringing the mirror up, taking it down, and the one entry point a client
+  // calls to walk a host now.
+  //
+  // Entry points: start, dispose, syncHostNow
+  // ==========================================================================
+
   /** Load mappings and begin periodic discovery. */
   async start(): Promise<void> {
     const loaded = this.#load()
@@ -1111,10 +1152,7 @@ export class RemoteMirrorService {
       await this.#archiveAbandonedPromotion(promotion)
     }
     for (const runtime of this.#runtimes.values()) {
-      runtime.stopped = true
-      if (runtime.timer !== undefined) clearTimeout(runtime.timer)
-      runtime.stream?.abort()
-      runtime.assistant?.abort()
+      this.#haltRuntime(runtime, false)
     }
     // Concurrent and bounded: one mirror whose cleanup is stuck must not add its
     // deadline to every other mirror's, because this runs on the unmount path the
@@ -1181,10 +1219,7 @@ export class RemoteMirrorService {
     const host = this.#hosts.list().find(item => item.id === hostId)
     if (host === undefined) throw new LocalError('host/not-found', 'unknown host', { details: { hostId } })
     if (host.phase !== 'connected') {
-      throw new LocalError('host/not-connected', 'the host is not connected', {
-        retryable: false,
-        ui: { key: 'error.hostNotConnected' },
-      })
+      throw hostNotConnectedError()
     }
     if (!this.#config.mirrorSessions) {
       throw new LocalError('request/invalid', 'mirroring is disabled in this profile', {
@@ -1198,10 +1233,7 @@ export class RemoteMirrorService {
       // Read again inside the chain: the host may have dropped since the click.
       const current = this.#hosts.list().find(item => item.id === hostId)
       if (current === undefined || current.phase !== 'connected') {
-        throw new LocalError('host/not-connected', 'the host is not connected', {
-          retryable: false,
-          ui: { key: 'error.hostNotConnected' },
-        })
+        throw hostNotConnectedError()
       }
       this.#testVisibility = await loadTestVisibility(this.#config.stateDir)
       await this.#syncHost(current, skipped)
@@ -1465,6 +1497,16 @@ export class RemoteMirrorService {
   remoteFileContext(workspaceRoot: string): { hostId: string; remoteRoot: string; anchor: string } | undefined {
     return this.#attribution.remoteFileContext(workspaceRoot)
   }
+
+  // ==========================================================================
+  // 2. Path attribution
+  //
+  // Which host and workspace a remote path belongs to, and what an `@`
+  // reference means. Read docs/internals/mirror-host-resolution.md before changing
+  // any of it: the rule is that a path is never resolved backwards into a host.
+  //
+  // Entry points: remoteContextForRemotePath, hostForRemotePathOnBehalfOf, #resolveTextReferences
+  // ==========================================================================
 
   /**
    * Resolve a *remote* absolute path on one known host to the workspace that mirrors it.
@@ -1805,6 +1847,15 @@ export class RemoteMirrorService {
     return record.localWorkspaceId === undefined ? 'unmirrored' : 'active'
   }
 
+  // ==========================================================================
+  // 3. Workspace and Session retirement
+  //
+  // A workspace that vanished, a Session nobody can reach, and the bookkeeping
+  // that lets a removal survive a restart.
+  //
+  // Entry points: remoteWorkspaceGone, #retireWorkspace
+  // ==========================================================================
+
   /**
    * Retire the local mirror of a workspace the host no longer registers.
    *
@@ -2029,11 +2080,7 @@ export class RemoteMirrorService {
     const disposals: Array<Promise<unknown>> = []
     for (const [id, runtime] of this.#runtimes) {
       if (runtime.record.hostId !== record.hostId || runtime.record.anchor !== record.anchor) continue
-      runtime.stopped = true
-      if (runtime.timer !== undefined) clearTimeout(runtime.timer)
-      runtime.stream?.abort()
-      runtime.assistant?.abort()
-      this.#setRunning(runtime, false)
+      this.#haltRuntime(runtime, true)
       this.#runtimes.delete(id)
       const dispose = this.#registrations.get(id)
       this.#registrations.delete(id)
@@ -2452,6 +2499,15 @@ export class RemoteMirrorService {
     })
   }
 
+  // ==========================================================================
+  // 4. Prompts, questions and approvals
+  //
+  // Everything the user says or is asked, and how it reaches the host.
+  // The Agent façades that call into this live in agents.ts.
+  //
+  // Entry points: #sendPrompt, prompt, cancel, applyMirrorQueueMutation
+  // ==========================================================================
+
   /**
    * Ask the host to continue the turn that ended without a usable answer.
    *
@@ -2464,10 +2520,7 @@ export class RemoteMirrorService {
   async #sendContinuation(runtime: MirrorRuntime): Promise<void> {
     if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
     if (runtime.record.remoteArchived === true) {
-      throw new LocalError('mirror/unsupported', 'the remote Session is archived on its host', {
-        retryable: false,
-        ui: { key: 'error.remoteSessionArchived' },
-      })
+      throw remoteArchivedError()
     }
     await this.#hosts.promptContinuation(runtime.record.hostId, runtime.record.remoteSessionId)
   }
@@ -2497,10 +2550,7 @@ export class RemoteMirrorService {
     // of the prompt the user just wrote. The local record says why, so say it
     // before anything is committed to the transcript.
     if (runtime.record.remoteArchived === true) {
-      throw new LocalError('mirror/unsupported', 'the remote Session is archived on its host', {
-        retryable: false,
-        ui: { key: 'error.remoteSessionArchived' },
-      })
+      throw remoteArchivedError()
     }
     if (promptParts(message).length === 0) throw new Error('prompt has no content')
     const pending: PendingUser = { message, text: promptText(message), signature: '', shape: '', localSeq: -1 }
@@ -3873,10 +3923,7 @@ export class RemoteMirrorService {
       if (archived.has(record.localSessionId)) continue
       const runtime = this.#runtimes.get(record.localSessionId)
       if (runtime !== undefined) {
-        runtime.stopped = true
-        if (runtime.timer !== undefined) clearTimeout(runtime.timer)
-        runtime.stream?.abort()
-        runtime.assistant?.abort()
+        this.#haltRuntime(runtime, false)
         this.#runtimes.delete(record.localSessionId)
       }
       const registration = this.#registrations.get(record.localSessionId)
@@ -3955,6 +4002,15 @@ export class RemoteMirrorService {
     }
     if (changed) await this.#saveCritical()
   }
+
+  // ==========================================================================
+  // 5. Mounting and reconciliation
+  //
+  // Turning a remote directory and its Sessions into local rows. This is the
+  // pass `syncHostNow` drives.
+  //
+  // Entry points: #ensureWorkspace, #ensureMirror, #ensureMirrorOnce, #mountRuntime
+  // ==========================================================================
 
   async #ensureWorkspace(host: HostView, remote: RemoteWorkspace): Promise<Workspace | undefined> {
     if (this.isWorkspaceRemoved(host.id, remote.workspaceId, remote.path)) return undefined
@@ -4378,18 +4434,30 @@ export class RemoteMirrorService {
   #remoteSubagentDirectory(localSessionId: string, hostId: string, cwd: string): string {
     const classified = classifyDirectory(cwd, this.#platform, this)
     if (classified.kind === 'anchor') {
-      if (classified.workspace.hostId !== hostId) {
-        throw new LocalError(
-          'mirror/unsupported',
-          `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,
-          { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId } },
-        )
-      }
+      if (classified.workspace.hostId !== hostId) throw this.#subagentCwdRefusal(cwd, hostId, localSessionId)
       return classified.remotePath
     }
     // No anchor holds it, so a POSIX-absolute name is already the host's spelling.
     if (classified.kind === 'remote') return classified.path
-    throw new LocalError(
+    throw this.#subagentCwdRefusal(cwd, hostId, localSessionId)
+  }
+
+  /**
+   * A subagent's `cwd` that cannot be resolved to a directory on its host.
+   *
+   * Reached from two places in one resolution: a workspace that belongs to a
+   * different host, and a name no anchor and no remote spelling claims. The answer
+   * is the same and the message names the directory either way, so it is written
+   * once — the two branches differ in why they got here, not in what the caller
+   * needs to be told.
+   *
+   * @param cwd - the directory as written.
+   * @param hostId - the host the child was meant to start on.
+   * @param localSessionId - the Session asking, for the error details.
+   * @returns the error to throw.
+   */
+  #subagentCwdRefusal(cwd: string, hostId: string, localSessionId: string): LocalError {
+    return new LocalError(
       'mirror/unsupported',
       `subagent start: "${cwd}" is not a directory on ${hostId}, so the child cannot start there`,
       { retryable: false, ui: { key: 'error.mirrorUnsupported' }, details: { localSessionId, hostId } },
@@ -4991,14 +5059,37 @@ export class RemoteMirrorService {
   }
 
   /** Detach a mirror runtime without touching the native archive state. */
+  /**
+   * Stop following one mirror: no more polls, no more streams, not running.
+   *
+   * This is the *quiet* stop — a poll that found the Session gone, a remote that
+   * reported a lost log, a cold remote that settled. The runtime stays in
+   * `#runtimes` and its registration stays with the Host, because the Session is
+   * still there and a later `ensureRemoteSession` may pick it up again.
+   *
+   * The timer is cleared when it exists even though callers inside `#poll` have
+   * already had theirs fire: a fired handle is harmless to clear, and clearing
+   * unconditionally is what makes this the single definition of "stopped" rather
+   * than one of two slightly different ones.
+   *
+   * @param runtime - the mirror to stop.
+   * @param reportIdle - whether the local Agent should be told it went idle. A poll
+   *   that stops because the remote is gone does report it; one that stops because
+   *   the log diverged has already said something more specific.
+   */
+  #haltRuntime(runtime: MirrorRuntime, reportIdle: boolean): void {
+    runtime.stopped = true
+    if (runtime.timer !== undefined) clearTimeout(runtime.timer)
+    runtime.stream?.abort()
+    runtime.assistant?.abort()
+    if (reportIdle) this.#setRunning(runtime, false)
+  }
+
+
   #stopRuntime(localSessionId: string): void {
     const runtime = this.#runtimes.get(localSessionId)
     if (runtime !== undefined) {
-      runtime.stopped = true
-      if (runtime.timer !== undefined) clearTimeout(runtime.timer)
-      runtime.stream?.abort()
-      runtime.assistant?.abort()
-      this.#setRunning(runtime, false)
+      this.#haltRuntime(runtime, true)
       this.#runtimes.delete(localSessionId)
     }
     const registration = this.#registrations.get(localSessionId)
@@ -5875,9 +5966,7 @@ export class RemoteMirrorService {
     try {
       const local = this.#sessions.get(runtime.session.id)
       if (local === undefined) {
-        runtime.stopped = true
-        runtime.stream?.abort()
-        runtime.assistant?.abort()
+        this.#haltRuntime(runtime, false)
         return
       }
       const snapshot = await this.#hosts.snapshot(
@@ -5937,9 +6026,7 @@ export class RemoteMirrorService {
       const code = remoteFailureCode(error)
       runtime.notFoundStreak = code === 'session/not-found' ? runtime.notFoundStreak + 1 : 0
       if (runtime.notFoundStreak >= NOT_FOUND_STOP_STREAK) {
-        runtime.stopped = true
-        runtime.stream?.abort()
-        runtime.assistant?.abort()
+        this.#haltRuntime(runtime, false)
         this.#log.warn(
           'dsh-waypoint: remote Session %s is gone from its host; mirror stopped following it',
           runtime.record.remoteSessionId,
@@ -5983,9 +6070,7 @@ export class RemoteMirrorService {
     }
     if (!turnStillOpen) this.#drainInbox(runtime)
     if (runtime.running) return
-    runtime.stopped = true
-    runtime.stream?.abort()
-    runtime.assistant?.abort()
+    this.#haltRuntime(runtime, false)
   }
 
   /**
@@ -6023,10 +6108,7 @@ export class RemoteMirrorService {
         return false
       }
       runtime.diverged = { reason: `remote cursor ${String(snapshot.cursor)} is behind mirror ${String(last)}` }
-      runtime.stopped = true
-      runtime.stream?.abort()
-      runtime.assistant?.abort()
-      this.#setRunning(runtime, false)
+      this.#haltRuntime(runtime, true)
       this.#log.warn(
         'dsh-waypoint: remote log for %s moved backwards (%s); mirror stopped instead of overwriting history',
         runtime.record.remoteSessionId,
@@ -6303,7 +6385,7 @@ export class RemoteMirrorService {
       appendPluginRecord(runtime.session, PLUGIN_RECORD, detail)
       return
     } catch (error) {
-      // A real `Session` reaches its `#appendRecord` private and cannot fail
+      // A real `Session` reaches DSH's own `Session#appendRecord` and cannot fail
       // here for a reason this fallback could fix; a double implements only the
       // public surface, so this is the expected miss. The two are told apart by
       // whether the object answers the full `Session` surface.
@@ -6355,6 +6437,15 @@ export class RemoteMirrorService {
       if (runtime.stream === controller) runtime.stream = undefined
     })
   }
+
+  // ==========================================================================
+  // 6. Event replay and streaming
+  //
+  // The remote log arriving here: the poll, the SSE stream, the assistant
+  // frames, and the sequence mapping that keeps all three in one history.
+  //
+  // Entry points: #poll, #followStream, #appendEvent
+  // ==========================================================================
 
   async #followStream(runtime: MirrorRuntime, signal: AbortSignal): Promise<void> {
     try {
@@ -6984,6 +7075,15 @@ export class RemoteMirrorService {
     return join(this.#config.stateDir, 'anchors', safe(String(workspace.id)))
   }
 
+  // ==========================================================================
+  // 7. Durable record
+  //
+  // Reading and writing `mirrors.json` and its replay-table sidecar. The two
+  // methods below are the only ones that own the file format.
+  //
+  // Entry points: #load, #writeRecords
+  // ==========================================================================
+
   /**
    * Load the record file, telling "there is none" apart from "there is a bad one".
    *
@@ -7089,8 +7189,9 @@ export class RemoteMirrorService {
    * The one caller is the live stream, which writes once per remote event. That
    * write is an optimisation — the poll loop writes the same records and is what
    * makes them durable — but a failure there used to end the whole SSE loop,
-   * because `#save` propagated `ENOSPC` out of `#followStream`'s `try` and the
-   * `catch` only logs before returning. A full disk therefore stopped both
+   * because `#writeRecords` (then named `#save`) propagated `ENOSPC` out of
+   * `#followStream`'s `try` and the `catch` only logs before returning. A full disk
+   * therefore stopped both
    * arrival paths at once and the mirror sat silently on the last event it had,
    * with one warn line in the log and no recovery: the poll never resumed it
    * because nothing restarts a finished stream until a later mount.
@@ -7207,7 +7308,7 @@ export class RemoteMirrorService {
    * only marks the tables dirty, and the running loop writes again once it is
    * done — a trailing write that folds the whole burst into one file. The file
    * is advisory (`#restoredMapping` verifies every pair it reads), so a failure
-   * is a warning and nothing else; the next `#save` asks again.
+   * is a warning and nothing else; the next `#requestWindowsSave` asks again.
    */
   #requestWindowsSave(): void {
     this.#windowsDirty = true

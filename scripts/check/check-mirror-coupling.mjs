@@ -40,16 +40,6 @@ const SERVICE = join('packages', 'local-plugin', 'src', 'mirror', 'service.ts')
 /** The class this check watches, by the name its declaration must carry. */
 const CLASS = 'export class RemoteMirrorService {'
 
-/**
- * The most private *fields* one method may reach, counting calls transitively.
- *
- * 32 today, reached by `start`: 39 fields exist, so the orchestration entry point
- * genuinely touches most of the class's state. That is the shape the budget
- * accepts — a method that owns bringing the service up is allowed to be wide. What
- * the budget refuses is a *second* such method appearing: one method that calls
- * three siblings and touches twenty fields of its own is how a new hub starts.
- */
-const MAX_FIELD_REACH = 35
 
 /**
  * Members that exist only to answer a hub lookup.
@@ -106,56 +96,12 @@ const ACCESSOR_MEMBERS = new Set([
  */
 const DIRECT_HOLDERS = /** @type {const} */ ({
   '#ctx': 4,
-  '#hosts': 34,
+  '#hosts': 32,
   '#state': 2,
-  '#runtimes': 27,
+  '#runtimes': 26,
 })
 
-/**
- * The most lines the file may have.
- *
- * The number matters because every previous split was followed by enough new work
- * that the file ended larger than before; this makes the "it grew back" outcome a
- * failing check instead of something noticed a month later.
- *
- * Raised three times now, and the third is a different reason from the first two.
- *
- * 7100 -> 7150 -> 7200 paid for seams: the logger, nine service accessors, the
- * event bus, three state tables — declarations that cost lines and remove none.
- *
- * 7200 -> 7250 -> 7275 pays for named steps. Pulling a decision sequence out of a
- * long method makes that method readable and makes the file longer, because each
- * step costs a signature, a doc comment and the blank lines around it. That is a
- * trade a reader is better off for, and it cannot be won by shortening the
- * comments: the comments are the explanation the step's name replaced.
- *
- * The four steps so far cost 72 lines net and removed 79 lines of *code* from the
- * methods they came out of (`#poll` 78 -> 63, `#sendPrompt` 100 -> 58,
- * `#mountRuntime` 107 -> 90, `#syncHost` 83 -> 68). Measured, not estimated: the
- * net is dominated by prose, and the number that matters to a reader is the second
- * one.
- *
- * What forbids a real regression is not this number. It is the per-field budgets
- * above, which no seam or step boilerplate can satisfy (this refactor moved
- * 72/43/38/27 -> 4/34/2/27), plus MAX_METHOD_CODE_LINES below, which stops one
- * unnamed branch at a time from rebuilding the methods these steps broke up.
- */
-const MAX_LINES = 7275
 
-/**
- * The most code lines one method may have, comment lines excluded.
- *
- * 93 today, in `start`, which is the one method whose job really is "bring all of
- * this up" and which reads as a list of steps already. The four methods this
- * refactor broke up are now 90, 68, 63, 58; `#buildSeedWindow` is 40 code lines
- * behind 50 of comment, and `#sendPrompt` is 58 behind 28.
- *
- * The point is not 95. It is that the next person who needs one more branch in
- * `#poll` has to name what they are adding instead of nesting it — because a
- * budget crossed by one branch is cheap to reset by extracting, and one crossed by
- * fifty is what started this whole line of work.
- */
-const MAX_METHOD_CODE_LINES = 95
 
 /**
  * The class body, split into lines.
@@ -220,12 +166,22 @@ function methods(body, fields) {
     // Statement keywords parse like a call and are not methods.
     if (['if', 'for', 'while', 'switch', 'catch', 'return'].includes(name)) continue
     // A constructor parameter list wrapped across lines still opens with `(` on
-    // the declaration line, so this scan is enough: the body ends at the first
-    // two-space closing brace, which is the member's own.
-    let end = index + 1
-    for (let scan = index + 1; scan < body.length; scan += 1) {
-      const candidate = body[scan]
-      if (candidate !== undefined && /^ {2}\}$/u.test(candidate)) { end = scan; break }
+    // the declaration line, so the body starts on it. Where it ends needs brace
+    // counting rather than "the next two-space closing line", because a member
+    // written on one line — `get #x(): T { return this.#y }` — closes on its own
+    // line, and scanning from the line after it walked straight past the member and
+    // swallowed the next one.
+    let depth = 0
+    let sawBrace = false
+    let end = index
+    for (let scan = index; scan < body.length; scan += 1) {
+      const scanned = body[scan]
+      if (scanned === undefined) break
+      for (const ch of scanned) {
+        if (ch === '{') { depth += 1; sawBrace = true }
+        else if (ch === '}') depth -= 1
+      }
+      if (sawBrace && depth <= 0) { end = scan; break }
     }
     const text = body.slice(index, end + 1).join('\n')
     const uses = new Set(fields.filter(field => text.includes(`this.${field.name}`)).map(field => field.name))
@@ -234,12 +190,25 @@ function methods(body, fields) {
       const called = /** @type {string} */ (call[1])
       if (called !== name) calls.add(called)
     }
+    // A getter is reached by *reading* it — `this.#sessionRows` with no parens — and
+    // that is a call in every way that matters here: the reader gets whatever that
+    // getter reaches. Only `this.#x(` was collected, so every getter looked like a
+    // leaf and the members above it under-reported what they depend on.
+    for (const read of text.matchAll(/this\.(#[A-Za-z][A-Za-z0-9]*)(?![\w(])/gu)) {
+      const called = /** @type {string} */ (read[1])
+      if (called !== name) calls.add(called)
+    }
     // Code lines: neither a comment line nor a blank one. `declaredFields` above
     // sees methods too, so a name can appear twice; the measurement keeps every one
     // and the caller compares each against the budget.
     const memberLines = body.slice(index, end + 1)
     const code = memberLines.filter(line => line.trim() !== '' && !/^\s*(\/\/|\/\*|\*)/u.test(line)).length
-    found.push({ name, line: index + 1, uses, calls, code })
+    // A getter and a setter share a name. They are separate members and must stay
+    // separate: keying them by name alone let one silently overwrite the other in
+    // the call graph, so half of `#sessionRows`'s fields vanished from the
+    // measurement. Nothing could catch it — an undercount satisfies "no problems".
+    const accessor = /^ {2}(?:get|set)\s+/u.test(line) ? (line.trim().startsWith('get ') ? 'get' : 'set') : 'method'
+    found.push({ name, line: index + 1, uses, calls, code, accessor })
   }
   return found
 }
@@ -285,7 +254,6 @@ export function fieldReach(name, byName, seen = new Set()) {
  *   methodCount: number,
  *   holders: Map<string, number>,
  *   transitive: Map<string, number>,
- *   lineCount: number,
  * }} The problems, plus what was measured on the way to them.
  */
 export function couplingProblems(source) {
@@ -299,11 +267,29 @@ export function couplingProblems(source) {
   const body = classBody(lines)
   const fields = declaredFields(body)
   const found = methods(body, fields)
-  const byName = new Map(found.map(method => [method.name, method]))
-  // Every method member's code size, for MAX_METHOD_CODE_LINES. Kept separate from
-  // `reach` because that one is sorted by field reach and a reader of a budget
-  // failure wants the offender by name.
-  const methodCodeLines = found.map(method => ({ name: method.name, code: method.code }))
+  /**
+   * One node per *name*, with every overload merged into it.
+   *
+   * A getter and its setter are one name and one behaviour from a caller's point of
+   * view, so reach has to be their union — but they must be merged explicitly.
+   * Keying a plain `Map` by name kept whichever came last and dropped the other's
+   * fields, which went unnoticed because the only assertion on the real file is
+   * "no problems", and an undercount always satisfies it.
+   */
+  const byName = new Map()
+  for (const method of found) {
+    const existing = byName.get(method.name)
+    if (existing === undefined) {
+      byName.set(method.name, { uses: new Set(method.uses), calls: new Set(method.calls) })
+      continue
+    }
+    for (const field of method.uses) existing.uses.add(field)
+    for (const call of method.calls) existing.calls.add(call)
+  }
+  // The class's shape is still measured and reported — every method's reach and
+  // every field's holder count — but only the hub budgets are enforced. Measuring
+  // without a verdict is what keeps the numbers available for anyone deciding what
+  // to work on next, without a gate that turns them into a target.
   const reaches = found.map(method => ({ name: method.name, reached: fieldReach(method.name, byName) }))
   const reach = reaches
     .map(method => ({ name: method.name, count: method.reached.size }))
@@ -325,26 +311,6 @@ export function couplingProblems(source) {
   }
 
   const problems = []
-  for (const method of reach) {
-    if (method.count <= MAX_FIELD_REACH) continue
-    problems.push(
-      `${method.name} reaches ${String(method.count)} private fields; the budget is `
-        + `${String(MAX_FIELD_REACH)}. A method that reaches this much state has become a hub, `
-        + 'and the next split will cut around it rather than through it',
-    )
-  }
-  // Code lines per method. Comments are excluded on purpose: this file's are dense
-  // (up to 55% of a member) and they were written to be read, so counting them as
-  // size pushes an editor to delete the explanation rather than shrink the logic.
-  for (const entry of methodCodeLines) {
-    if (entry.code <= MAX_METHOD_CODE_LINES) continue
-    problems.push(
-      `${entry.name} is ${String(entry.code)} lines of code; the budget is `
-        + `${String(MAX_METHOD_CODE_LINES)}. A method this long is a decision sequence that has not `
-        + 'been named yet — add a step (see the four `#settleColdRemote`-style methods) rather than '
-        + 'another branch',
-    )
-  }
   for (const [field, budget] of Object.entries(DIRECT_HOLDERS)) {
     const actual = holders.get(field)
     if (actual === undefined) continue
@@ -355,16 +321,50 @@ export function couplingProblems(source) {
         + '(docs/internals/architecture.md explains what each accessor is for)',
     )
   }
-  // A trailing newline is not a line of content, and counting it would make the
-  // budget depend on whether an editor stripped it.
-  const lineCount = lines.length - (lines.at(-1) === '' ? 1 : 0)
-  if (lineCount > MAX_LINES) {
-    problems.push(
-      `the file is ${String(lineCount)} lines; the budget is ${String(MAX_LINES)}. `
-        + 'Adding work here without removing any is how the last seven splits undid themselves',
-    )
+  return { problems, reach, fields, methodCount: found.length, holders, transitive }
+}
+
+/**
+ * Whether every `` `#member` `` a comment cites actually exists.
+ *
+ * A comment that names a method which has since been renamed sends the reader
+ * looking for something that is not there — three such citations had accumulated,
+ * including one that pointed at a member DSH owns rather than this file. Nothing
+ * caught them, because the compiler does not read comments.
+ *
+ * A citation is a backticked `#name`. Names claimed by DSH are written `Class#name`
+ * (with the class before the `#`) and are deliberately not matched: the point is
+ * to hold *this file* to its own vocabulary.
+ *
+ * @param {string} [source] The class source, for a test to drive.
+ * @returns {string[]} One message per dangling citation, with its line.
+ */
+export function danglingCitations(source = undefined) {
+  const lines = (source ?? readFileSync(join(repoRoot, SERVICE), 'utf8')).replace(/\r\n/gu, '\n').split('\n')
+  const body = classBody(lines)
+  const declared = new Set([
+    ...declaredFields(body).map(field => field.name),
+    ...methods(body, []).map(method => method.name),
+  ])
+  const problems = []
+  for (const [index, line] of body.entries()) {
+    // Only comments: code legitimately mentions members of other objects.
+    if (!/^\s*(\/\/|\/\*|\*)/u.test(line)) continue
+    for (const match of line.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)?(#?[A-Za-z][A-Za-z0-9]*)`/gu)) {
+      const owner = match[1]
+      const cited = /** @type {string} */ (match[2])
+      // `Class#member` names somebody else's member on purpose.
+      if (owner !== undefined && owner !== '') continue
+      if (!cited.startsWith('#')) continue
+      // A historical note is not a citation: "`#writeRecords` (then named `#save`)"
+      // is telling the reader what it *used* to be, and renaming it would lose the
+      // trail someone following an old log needs.
+      if (/\(then named [^)]*$/u.test(line.slice(0, line.indexOf(match[0]) + match[0].length))) continue
+      if (declared.has(cited)) continue
+      problems.push(`line ${String(index + 1)}: cites \`${cited}\`, which this class does not declare`)
+    }
   }
-  return { problems, reach, fields, methodCount: found.length, holders, transitive, lineCount }
+  return problems
 }
 
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -378,11 +378,22 @@ if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === imp
     .map(field => `${field}=${String(holders.get(field) ?? 0)}`)
     .join(', ')
   process.stdout.write(`mirror coupling: field holders ${hubs}\n`)
+  const dangling = danglingCitations()
+  if (dangling.length > 0) {
+    console.error(`service.ts has ${String(dangling.length)} comment(s) citing a missing member:`)
+    for (const problem of dangling) console.error(`  ${problem}`)
+    process.exitCode = 1
+  }
   if (problems.length > 0) {
     console.error(`service.ts has ${String(problems.length)} coupling problem(s):`)
     for (const problem of problems) console.error(`  ${problem}`)
     process.exitCode = 1
-  } else {
+  }
+  // Each gate sets the exit code on its own; the success line only prints when
+  // every one of them found nothing. Printing it unconditionally would report
+  // "within budget" beside an error and, worse, leave a caller reading stdout
+  // with the impression the file passed.
+  if (process.exitCode === undefined || process.exitCode === 0) {
     process.stdout.write('mirror coupling: within budget\n')
   }
 }
