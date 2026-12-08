@@ -25,6 +25,7 @@ import {
   redactArgument,
   releasePlan,
   runPublish,
+  tarballIsDownloadable,
 } from './publish-local.mjs'
 
 /** @type {string[]} */
@@ -298,6 +299,22 @@ describe('runPublish', () => {
     )
     assert.deepEqual(published, [], 'nothing may be published on an unanswerable lookup')
     assert.equal(exitCodeFor(new Error('an ordinary failure')), 1)
+  })
+
+  it('refuses to judge a tarball whose registry answer was unknown', async () => {
+    // The other half of the three-state lookup, and the one that used to invent a
+    // verdict: this loop waits up to ten minutes for a tarball to appear, and every
+    // failed lookup was read as "not propagated yet". A refused connection
+    // therefore burned the whole wait and then reported a healthy release as
+    // broken. Waiting cannot fix a question that was never asked.
+    await assert.rejects(
+      tarballIsDownloadable(() => { throw new Error('ECONNREFUSED 127.0.0.1:4873') }, 'pkg@1.0.0', 1, () => {}),
+      (error) => {
+        assert.match(String(error), /could not confirm/u)
+        assert.match(String(error), /ECONNREFUSED/u, 'the raw reason must be shown')
+        return true
+      },
+    )
   })
 
   it('leaves an already-published version alone without re-verifying it', async () => {

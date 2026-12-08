@@ -350,7 +350,7 @@ function unverified(what, failure) {
  * @param {(line: string) => void} [sink]
  * @returns {Promise<boolean>}
  */
-async function tarballIsDownloadable(query, spec, timeoutSeconds = 600, sink = line => process.stdout.write(line)) {
+export async function tarballIsDownloadable(query, spec, timeoutSeconds = 600, sink = line => process.stdout.write(line)) {
   // The registry says "your package is being processed and may take a few
   // minutes". Measured on the 1.0.1 publish, the tarball appeared about six
   // minutes after `npm publish` exited 0 — a two-minute window reported a

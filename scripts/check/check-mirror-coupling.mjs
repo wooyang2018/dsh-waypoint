@@ -135,7 +135,12 @@ export function fieldReach(name, byName, seen = new Set()) {
  *   worth failing on, and the measured reach per method regardless of verdict.
  */
 export function couplingProblems(source) {
-  const text = source ?? readFileSync(join(repoRoot, SERVICE), 'utf8')
+  const raw = source ?? readFileSync(join(repoRoot, SERVICE), 'utf8')
+  // Normalise first. A checkout on Windows can carry CRLF even though the
+  // repository stores LF, and every anchor here is a `^...$` regex: without this
+  // `^ {2}\}$` never matches, every method body measures zero fields, and the
+  // check reports a perfectly coupled class as perfectly decoupled.
+  const text = raw.replace(/\r\n/gu, '\n')
   const lines = text.split('\n')
   const fields = declaredFields(lines)
   const found = methods(lines, fields)

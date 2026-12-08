@@ -98,4 +98,23 @@ describe('mirror coupling', () => {
     const { problems } = couplingProblems(text)
     assert.deepEqual(problems, [], `service.ts drifted out of budget:\n${problems.join('\n')}`)
   })
+
+  it('measures the real service rather than measuring nothing', () => {
+    // The check's first version split the source on `\n` and anchored every
+    // pattern with `$`. A Windows checkout of this file carries CRLF even though
+    // the repository stores LF, so no method body ever terminated, every method
+    // measured zero fields, and this suite — including the case above — was green
+    // while the check could not have failed for any real input. A green check that
+    // cannot fail is the exact defect this repository keeps finding, so the
+    // measurement itself gets an assertion.
+    const text = readFileSync(join(repoRoot, 'packages', 'local-plugin', 'src', 'mirror', 'service.ts'), 'utf8')
+    const { reach } = couplingProblems(text)
+    assert.ok(reach.length > 100, `expected the whole class, measured ${String(reach.length)} methods`)
+    const widest = reach[0]
+    assert.ok(widest !== undefined)
+    assert.ok(
+      widest.count > 30,
+      `the widest method reaches ${String(widest.count)} fields; the measurement is not reading the source`,
+    )
+  })
 })
