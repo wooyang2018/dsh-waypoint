@@ -17,9 +17,16 @@
  * and workspace retirement (`remoteWorkspaceGone`, `#retireWorkspace`).
  * `syncHostNow` is the one entry point a client calls to walk a host now.
  *
- * The functions after the class are projections and prompt-matching helpers.
- * The boundary is mechanical: they never read this instance's maps, which is
- * why they take their input as arguments.
+ * Everything above the class is a projection, a prompt-matching helper or a
+ * table accessor factory. The boundary is mechanical: none of them read this
+ * instance's maps, which is why they take their input as arguments. The class is
+ * the last thing in the file and nothing follows it.
+ *
+ * The longest methods (`#mountRuntime`, `#sendPrompt`, `#poll`, `#syncHost`) are
+ * long because they are decision sequences, not because they read a lot of state:
+ * each names at most three private fields but calls six to twelve named steps.
+ * When adding to one, add a step rather than an inline branch — that is what the
+ * per-method budget in `scripts/check/check-mirror-coupling.mjs` enforces.
  *
  * @module dsh-waypoint/mirror
  */
@@ -2541,57 +2548,7 @@ export class RemoteMirrorService {
       pending.text = text
       pending.signature = attachmentSignature(content)
       pending.shape = attachmentShape(content)
-      let candidate = selection
-      // Skip a selection the remote catalog does not offer, so the common case
-      // costs no failed round trip at all. The rejection fallback below stays as
-      // the backstop for a catalog that is stale or unavailable.
-      if (candidate !== undefined && await this.#selectionUnavailable(runtime, candidate)) {
-        rejectSelection(runtime, candidate)
-        this.#log.warn(
-          'dsh-waypoint: remote %s does not offer %s/%s; sending with the remote default model',
-          runtime.record.remoteSessionId,
-          candidate.provider,
-          candidate.model,
-        )
-        candidate = undefined
-      }
-      const forwarded = candidate
-      try {
-        await this.#hosts.promptSession(
-          runtime.record.hostId,
-          runtime.record.remoteSessionId,
-          text,
-          mode,
-          forwarded,
-          content,
-        )
-      } catch (error) {
-        if (forwarded === undefined || !isSelectionRejection(error)) throw error
-        // The remote cannot serve this selection, so remember it and resend the
-        // same prompt without one. The remote then keeps whatever model it was
-        // already using, which is the only model it can actually run.
-        rejectSelection(runtime, forwarded)
-        this.#log.warn(
-          'dsh-waypoint: remote %s does not offer %s/%s; resending without a model selection',
-          runtime.record.remoteSessionId,
-          forwarded.provider,
-          forwarded.model,
-        )
-        // Drop the unusable selection from the agent options too, so a later
-        // prompt cannot rediscover it through the options fallback.
-        const options = runtime.agent.options as { provider?: string; model?: string; reasoningEffort?: string }
-        delete options.provider
-        delete options.model
-        delete options.reasoningEffort
-        await this.#hosts.promptSession(
-          runtime.record.hostId,
-          runtime.record.remoteSessionId,
-          text,
-          mode,
-          undefined,
-          content,
-        )
-      }
+      await this.#forwardWithSelectionFallback(runtime, text, mode, content, selection)
       // The host has the prompt from here on. What this method can still throw
       // below is about this side's bookkeeping, so a caller must not read it as
       // "nothing was delivered".
@@ -2627,6 +2584,84 @@ export class RemoteMirrorService {
       if (index >= 0) runtime.pendingUsers.splice(index, 1)
       this.#setRunning(runtime, false)
       throw error
+    }
+  }
+
+  /**
+   * Forward one prompt, giving up a model selection the remote cannot serve.
+   *
+   * Two chances to get this right, and they are different cases rather than a
+   * retry. The first is cheap and covers the common one: if the remote catalog does
+   * not offer the selection, drop it before asking, so a prompt does not cost a
+   * round trip that is certain to fail. The second is the backstop for a catalog
+   * that is stale or was never readable — the remote refuses, and the same prompt
+   * is resent with no selection at all, which leaves the remote on whatever model
+   * it was already running.
+   *
+   * The second path also has to forget the selection in two places, or it comes
+   * back: `rejectSelection` records it so it is not advertised again, and the
+   * Agent's own options are cleared so a later prompt cannot rediscover it through
+   * the options fallback.
+   *
+   * A refusal that is not about the selection is rethrown untouched — a prompt the
+   * host rejected for any other reason must surface as itself, not as a silent
+   * downgrade.
+   *
+   * @param runtime - the mirror the prompt belongs to.
+   * @param text - what to send, after reference resolution.
+   * @param mode - delivery mode for the remote queue.
+   * @param content - forwarded parts, images and files included.
+   * @param selection - the selection to try first, if any.
+   */
+  async #forwardWithSelectionFallback(
+    runtime: MirrorRuntime,
+    text: string,
+    mode: PromptDeliveryMode,
+    content: readonly PromptContentPart[],
+    selection: MirrorModelSelection | undefined,
+  ): Promise<void> {
+    let candidate = selection
+    if (candidate !== undefined && await this.#selectionUnavailable(runtime, candidate)) {
+      rejectSelection(runtime, candidate)
+      this.#log.warn(
+        'dsh-waypoint: remote %s does not offer %s/%s; sending with the remote default model',
+        runtime.record.remoteSessionId,
+        candidate.provider,
+        candidate.model,
+      )
+      candidate = undefined
+    }
+    const forwarded = candidate
+    try {
+      await this.#hosts.promptSession(
+        runtime.record.hostId,
+        runtime.record.remoteSessionId,
+        text,
+        mode,
+        forwarded,
+        content,
+      )
+    } catch (error) {
+      if (forwarded === undefined || !isSelectionRejection(error)) throw error
+      rejectSelection(runtime, forwarded)
+      this.#log.warn(
+        'dsh-waypoint: remote %s does not offer %s/%s; resending without a model selection',
+        runtime.record.remoteSessionId,
+        forwarded.provider,
+        forwarded.model,
+      )
+      const options = runtime.agent.options as { provider?: string; model?: string; reasoningEffort?: string }
+      delete options.provider
+      delete options.model
+      delete options.reasoningEffort
+      await this.#hosts.promptSession(
+        runtime.record.hostId,
+        runtime.record.remoteSessionId,
+        text,
+        mode,
+        undefined,
+        content,
+      )
     }
   }
 
@@ -3702,27 +3737,7 @@ export class RemoteMirrorService {
       if (target === undefined) continue
       await this.#mirrorOne(host, summary, target, failed)
     }
-    // A mirrored parent transcript carries the remote `subagent/catalog` events,
-    // whose child ids name remote Sessions. Mirror each one as a local subagent
-    // Session under the mirrored parent that the catalog names, so the client
-    // can open that conversation here. Nested children resolve in later passes
-    // once their own parent mirror exists.
-    let pending = children
-    for (let pass = 0; pass < 8 && pending.length > 0; pass += 1) {
-      const deferred: RemoteSessionSummary[] = []
-      for (const summary of pending) {
-        const parent = summary.parentSession === undefined
-          ? undefined
-          : this.#sessionRows[key(host.id, summary.parentSession)]
-        if (parent === undefined) {
-          deferred.push(summary)
-          continue
-        }
-        await this.#mirrorOne(host, summary, { anchor: parent.anchor }, failed, parent.localSessionId)
-      }
-      if (deferred.length === pending.length) break
-      pending = deferred
-    }
+    await this.#mirrorSubagentDag(host, children, failed)
     await this.#pruneMirroredSubagents(host.id, subagents, archived)
     if (failed.length > 0) {
       // One line per pass rather than one per retry: the same Session fails again
@@ -3817,6 +3832,47 @@ export class RemoteMirrorService {
   }
 
   /** Remove local mirrors of remote subagent Sessions the remote no longer reports. */
+  /**
+   * Mirror remote subagent children under the local parents that named them.
+   *
+   * A mirrored parent transcript carries the remote `subagent/catalog` events,
+   * whose child ids name remote Sessions. Each becomes a local subagent Session
+   * under its parent so the client can open that conversation here.
+   *
+   * The nesting depth is not known in advance, so this is a fixed-point pass rather
+   * than one walk: anything whose parent is not mirrored yet is deferred and retried
+   * next pass. It stops when a pass defers everything it was given — the rest name
+   * parents that are not in this catalog at all, which is the honest answer for a
+   * child whose own parent failed to mirror. The pass bound guards a catalog that
+   * describes a cycle, which would otherwise spin here holding the sync pass.
+   *
+   * @param host - the host whose catalog these children came from.
+   * @param children - summaries the catalog marked `origin: 'subagent'`.
+   * @param failed - collected failures, appended to by `#mirrorOne`.
+   */
+  async #mirrorSubagentDag(
+    host: HostView,
+    children: readonly RemoteSessionSummary[],
+    failed: string[],
+  ): Promise<void> {
+    let pending = [...children]
+    for (let pass = 0; pass < 8 && pending.length > 0; pass += 1) {
+      const deferred: RemoteSessionSummary[] = []
+      for (const summary of pending) {
+        const parent = summary.parentSession === undefined
+          ? undefined
+          : this.#sessionRows[key(host.id, summary.parentSession)]
+        if (parent === undefined) {
+          deferred.push(summary)
+          continue
+        }
+        await this.#mirrorOne(host, summary, { anchor: parent.anchor }, failed, parent.localSessionId)
+      }
+      if (deferred.length === pending.length) break
+      pending = deferred
+    }
+  }
+
   async #pruneMirroredSubagents(
     hostId: string,
     subagents: ReadonlySet<string>,
@@ -5685,28 +5741,7 @@ export class RemoteMirrorService {
     // only when neither the remote log nor this deployment names one.
     const agent = new RemoteMirrorAgent(this, runtime, this.#ctx, options ?? FALLBACK_MODEL)
     runtime.agent = agent
-    let detach: () => void
-    try {
-      detach = this.#agents.enter(agent as never)
-    } catch (error) {
-      // A façade that never let go of this id would otherwise fail to mount on
-      // every pass — and, before `#mirrorOne` contained it, take the whole host's
-      // reconciliation with it. Only our own registration can be detached here;
-      // any other occupant stays loud.
-      const stale = this.#registrations.get(record.localSessionId)
-      if (!isAlreadyRegisteredError(error) || stale === undefined) {
-        await agent.scope.dispose()
-        throw error
-      }
-      await stale()
-      this.#registrations.delete(record.localSessionId)
-      try {
-        detach = this.#agents.enter(agent as never)
-      } catch (retryError) {
-        await agent.scope.dispose()
-        throw retryError
-      }
-    }
+    const detach = await this.#enterAgentScope(record.localSessionId, agent)
     // A draft's queue belongs to the Agent the Host has registered for it — the
     // lazy façade — while the `turn/end` flush reads the *runtime's* Agent. Move
     // the items before the runtime is discoverable: `runtimeForLocalSession` is
@@ -5740,6 +5775,42 @@ export class RemoteMirrorService {
     if (live) {
       this.#startStream(runtime)
       this.#startAssistantStream(runtime)
+    }
+  }
+
+  /**
+   * Enter one freshly built Agent with the Host, reclaiming a stale registration.
+   *
+   * An occupied id is reclaimed only when `#registrations` still holds *our*
+   * disposer for it: any other occupant is somebody else's Agent and stays loud.
+   * The scope is disposed on both failure paths, because it holds claims on the
+   * composition — leaking one leaks it for the life of the process, once per
+   * failed mount.
+   *
+   * @param localSessionId - the Session whose registration this is.
+   * @param agent - the façade to register.
+   * @returns the function that detaches it, for `#registrations`.
+   */
+  async #enterAgentScope(
+    localSessionId: string,
+    agent: RemoteMirrorAgent,
+  ): Promise<() => void> {
+    try {
+      return this.#agents.enter(agent as never)
+    } catch (error) {
+      const stale = this.#registrations.get(localSessionId)
+      if (!isAlreadyRegisteredError(error) || stale === undefined) {
+        await agent.scope.dispose()
+        throw error
+      }
+      await stale()
+      this.#registrations.delete(localSessionId)
+      try {
+        return this.#agents.enter(agent as never)
+      } catch (retryError) {
+        await agent.scope.dispose()
+        throw retryError
+      }
     }
   }
 
@@ -5851,42 +5922,7 @@ export class RemoteMirrorService {
       runtime.pollFailures = 0
       runtime.notFoundStreak = 0
       runtime.lastError = null
-      if (!snapshot.live && runtime.record.lastSeq >= snapshot.cursor) {
-        // `live` says the remote has no in-memory log for this Session, which
-        // after a remote restart is true even for a turn that is still running
-        // there. So it can justify a *local* end only when the log agrees the turn
-        // is over; otherwise the turn is "not observable from here", which is a
-        // different fact from "finished" and must not be written as one.
-        const boundary = turnBoundaryState(this.#projections, runtime.session)
-        // `openTurnStartSeq` is `number | null`: set to the `turn/start` seq when a
-        // turn opens, and explicitly `null` once it ends. `!= null` therefore covers
-        // both "no projection" and "the projection says closed", which is what the
-        // question actually is.
-        const turnStillOpen = boundary?.openTurnStartSeq != null
-        if (runtime.running && !turnStillOpen) {
-          this.#closeAbandonedTurn(runtime)
-          // Backstop: a cold remote that is fully caught up and whose log shows no
-          // open turn cannot still be running. Without this, a prompt accepted but
-          // never started by the remote left `running` true forever, so the mirror
-          // polled forever and queued every later prompt in its inbox.
-          this.#setRunning(runtime, false)
-        } else if (turnStillOpen) {
-          // The Session went cold with a turn open, and this side cannot tell a
-          // restart from a remote still working. Say so once instead of inventing
-          // an end: the prompt this mirror is waiting for has not been abandoned.
-          runtime.lastError = 'remote has no live log for an open turn; waiting for it to come back'
-        }
-        // A queue restored from the log, or one left behind by the turn just
-        // closed, has no `turn/end` of its own to wait for. Handing it over here
-        // is what keeps "restored" from meaning "stuck until someone else's
-        // next turn ends". Skipped while a turn is open: the queue belongs to it.
-        if (!turnStillOpen) this.#drainInbox(runtime)
-        if (!runtime.running) {
-          runtime.stopped = true
-          runtime.stream?.abort()
-          runtime.assistant?.abort()
-        }
-      }
+      this.#settleColdRemote(runtime, snapshot)
       if (runtime.record.lastSeq !== lastSeqBefore
         || (runtime.record.remoteArchived === true) !== remoteArchivedBefore) {
         runtime.record.updatedAt = this.#clock.stamp()
@@ -5930,6 +5966,42 @@ export class RemoteMirrorService {
       return
     }
     this.#schedule(runtime)
+  }
+
+  /**
+   * Decide what a poll that found no live remote log means for this mirror.
+   *
+   * A remote with no in-memory log is what a restart leaves behind, and also what a
+   * turn still running there looks like from here — so it can justify a *local* end
+   * only when the local log agrees the turn is over. Otherwise the honest answer is
+   * "not observable from here", which is not "finished" and must not be written as
+   * one.
+   *
+   * Closed-but-running is the backstop for a prompt the remote accepted and never
+   * started: without it `running` stays true forever and every later prompt queues
+   * behind a turn nobody is running. Either way a closed turn releases the inbox,
+   * because a queue restored from the log has no `turn/end` of its own.
+   *
+   * @param runtime - the mirror this poll belongs to.
+   * @param snapshot - what the poll read; only `live` and `cursor` are consulted.
+   */
+  #settleColdRemote(runtime: MirrorRuntime, snapshot: SessionSnapshot): void {
+    if (snapshot.live || runtime.record.lastSeq < snapshot.cursor) return
+    const boundary = turnBoundaryState(this.#projections, runtime.session)
+    // `openTurnStartSeq` is `number | null`: set when a turn opens, `null` once it
+    // ends. `!= null` therefore covers both "no projection" and "says closed".
+    const turnStillOpen = boundary?.openTurnStartSeq != null
+    if (runtime.running && !turnStillOpen) {
+      this.#closeAbandonedTurn(runtime)
+      this.#setRunning(runtime, false)
+    } else if (turnStillOpen) {
+      runtime.lastError = 'remote has no live log for an open turn; waiting for it to come back'
+    }
+    if (!turnStillOpen) this.#drainInbox(runtime)
+    if (runtime.running) return
+    runtime.stopped = true
+    runtime.stream?.abort()
+    runtime.assistant?.abort()
   }
 
   /**

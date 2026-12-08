@@ -118,17 +118,44 @@ const DIRECT_HOLDERS = /** @type {const} */ ({
  * that the file ended larger than before; this makes the "it grew back" outcome a
  * failing check instead of something noticed a month later.
  *
- * Raised twice by the accessor refactor — 7100 to 7150 to 7200 — and the reason is
- * not "the file got bigger". Named seams are declarations that cost lines and
- * remove none: the logger, nine service accessors, the event bus and three state
- * tables. A refactor that reduces coupling pays that cost once. The headroom is
- * deliberately small and fixed: it pays for seams and for nothing else.
+ * Raised three times now, and the third is a different reason from the first two.
+ *
+ * 7100 -> 7150 -> 7200 paid for seams: the logger, nine service accessors, the
+ * event bus, three state tables — declarations that cost lines and remove none.
+ *
+ * 7200 -> 7250 -> 7275 pays for named steps. Pulling a decision sequence out of a
+ * long method makes that method readable and makes the file longer, because each
+ * step costs a signature, a doc comment and the blank lines around it. That is a
+ * trade a reader is better off for, and it cannot be won by shortening the
+ * comments: the comments are the explanation the step's name replaced.
+ *
+ * The four steps so far cost 72 lines net and removed 79 lines of *code* from the
+ * methods they came out of (`#poll` 78 -> 63, `#sendPrompt` 100 -> 58,
+ * `#mountRuntime` 107 -> 90, `#syncHost` 83 -> 68). Measured, not estimated: the
+ * net is dominated by prose, and the number that matters to a reader is the second
+ * one.
  *
  * What forbids a real regression is not this number. It is the per-field budgets
- * above, which no seam boilerplate can satisfy, and which this refactor moved
- * 72/43/38/27 -> 4/43/2/27.
+ * above, which no seam or step boilerplate can satisfy (this refactor moved
+ * 72/43/38/27 -> 4/34/2/27), plus MAX_METHOD_CODE_LINES below, which stops one
+ * unnamed branch at a time from rebuilding the methods these steps broke up.
  */
-const MAX_LINES = 7200
+const MAX_LINES = 7275
+
+/**
+ * The most code lines one method may have, comment lines excluded.
+ *
+ * 93 today, in `start`, which is the one method whose job really is "bring all of
+ * this up" and which reads as a list of steps already. The four methods this
+ * refactor broke up are now 90, 68, 63, 58; `#buildSeedWindow` is 40 code lines
+ * behind 50 of comment, and `#sendPrompt` is 58 behind 28.
+ *
+ * The point is not 95. It is that the next person who needs one more branch in
+ * `#poll` has to name what they are adding instead of nesting it — because a
+ * budget crossed by one branch is cheap to reset by extracting, and one crossed by
+ * fifty is what started this whole line of work.
+ */
+const MAX_METHOD_CODE_LINES = 95
 
 /**
  * The class body, split into lines.
@@ -182,7 +209,7 @@ function declaredFields(body) {
  *
  * @param {readonly string[]} body The class body, split.
  * @param {ReadonlyArray<{ name: string, line: number }>} fields The declared fields.
- * @returns {Array<{ name: string, line: number, uses: Set<string>, calls: Set<string> }>} Methods.
+ * @returns {Array<{ name: string, line: number, uses: Set<string>, calls: Set<string>, code: number }>} Methods.
  */
 function methods(body, fields) {
   const found = []
@@ -207,7 +234,12 @@ function methods(body, fields) {
       const called = /** @type {string} */ (call[1])
       if (called !== name) calls.add(called)
     }
-    found.push({ name, line: index + 1, uses, calls })
+    // Code lines: neither a comment line nor a blank one. `declaredFields` above
+    // sees methods too, so a name can appear twice; the measurement keeps every one
+    // and the caller compares each against the budget.
+    const memberLines = body.slice(index, end + 1)
+    const code = memberLines.filter(line => line.trim() !== '' && !/^\s*(\/\/|\/\*|\*)/u.test(line)).length
+    found.push({ name, line: index + 1, uses, calls, code })
   }
   return found
 }
@@ -268,6 +300,10 @@ export function couplingProblems(source) {
   const fields = declaredFields(body)
   const found = methods(body, fields)
   const byName = new Map(found.map(method => [method.name, method]))
+  // Every method member's code size, for MAX_METHOD_CODE_LINES. Kept separate from
+  // `reach` because that one is sorted by field reach and a reader of a budget
+  // failure wants the offender by name.
+  const methodCodeLines = found.map(method => ({ name: method.name, code: method.code }))
   const reaches = found.map(method => ({ name: method.name, reached: fieldReach(method.name, byName) }))
   const reach = reaches
     .map(method => ({ name: method.name, count: method.reached.size }))
@@ -295,6 +331,18 @@ export function couplingProblems(source) {
       `${method.name} reaches ${String(method.count)} private fields; the budget is `
         + `${String(MAX_FIELD_REACH)}. A method that reaches this much state has become a hub, `
         + 'and the next split will cut around it rather than through it',
+    )
+  }
+  // Code lines per method. Comments are excluded on purpose: this file's are dense
+  // (up to 55% of a member) and they were written to be read, so counting them as
+  // size pushes an editor to delete the explanation rather than shrink the logic.
+  for (const entry of methodCodeLines) {
+    if (entry.code <= MAX_METHOD_CODE_LINES) continue
+    problems.push(
+      `${entry.name} is ${String(entry.code)} lines of code; the budget is `
+        + `${String(MAX_METHOD_CODE_LINES)}. A method this long is a decision sequence that has not `
+        + 'been named yet — add a step (see the four `#settleColdRemote`-style methods) rather than '
+        + 'another branch',
     )
   }
   for (const [field, budget] of Object.entries(DIRECT_HOLDERS)) {

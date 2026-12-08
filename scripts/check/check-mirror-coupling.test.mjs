@@ -177,6 +177,32 @@ describe('mirror coupling', () => {
     )
   })
 
+  it('reports a method that grows past its code-line budget', () => {
+    // The budget the four long methods were broken up against. It counts code, not
+    // lines: this file's comments are up to 55% of a member and were written to be
+    // read, so charging them as size makes an editor delete the explanation instead
+    // of the logic.
+    const body = Array.from({ length: 100 }, (_, index) => `    void ${String(index)};`).join('\n')
+    const source = `export class RemoteMirrorService {\n  #ctx: object = {}\n  long(): void {\n${body}\n  }\n}\n`
+    const { problems } = couplingProblems(source)
+    const sized = problems.filter(problem => problem.includes('lines of code'))
+    assert.equal(sized.length, 1, 'one problem, naming the method and the budget')
+    assert.match(/** @type {string} */ (sized[0]), /^long is \d+ lines of code; the budget is \d+/u)
+  })
+
+  it('does not charge a method for its comment lines', () => {
+    // The distinction the budget turns on, asserted rather than assumed: fifty
+    // comment lines and no statements is a well-documented method, not a long one.
+    const comments = Array.from({ length: 120 }, (_, index) => `    // note ${String(index)}`).join('\n')
+    const source = `export class RemoteMirrorService {\n  #ctx: object = {}\n  short(): void {\n${comments}\n    void 0\n  }\n}\n`
+    const { problems, fields } = couplingProblems(source)
+    assert.deepEqual(
+      problems.filter(problem => problem.includes('lines of code')),
+      [],
+      `comment lines were charged as code (fields: ${String(fields.length)})`,
+    )
+  })
+
   it('passes on the real service, so a failure means the class changed', () => {
     // The direction that matters: a hand-written fixture cannot notice drift in
     // the file this check exists for.

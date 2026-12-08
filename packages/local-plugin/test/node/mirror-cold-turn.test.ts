@@ -148,3 +148,72 @@ describe('a cold Session with a turn still open', () => {
     }
   })
 })
+
+/**
+ * The two outcomes the decision *produces*, which the cases above cannot see.
+ *
+ * Both cases above assert on the local `turn/end` log, and that turns out not to
+ * be the decision's output: "does not write a turn/end" holds trivially when the
+ * whole block is deleted, and the `turn/end` in the second case is projected by the
+ * snapshot replay, not written by this code. Deleting the entire cold-remote
+ * decision left the suite green — measured, not suspected.
+ *
+ * What the decision actually does is change the runtime: stop reporting `running`
+ * when the log says the turn closed, and stop the mirror once nothing runs. Those
+ * are what these cases assert, so that the block cannot be removed again without a
+ * red test.
+ */
+describe('what a cold remote decides about the mirror itself', () => {
+  it('stops reporting running once the log shows the turn closed', async () => {
+    const test = harness()
+    provideTurnBoundary(test, false)
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, snapshotOf([], false, 0))
+    await test.service.start()
+    const record = Object.values((await test.state()).sessions)
+      .find(candidate => candidate.remoteSessionId === parent.sessionId)
+    assert.ok(record !== undefined)
+    try {
+      // Project an open turn so `running` becomes true.
+      test.setSnapshot(parent.sessionId, snapshotOf(OPEN_TURN, true))
+      await test.poll(parent.sessionId)
+      const runtime = test.service.runtimeForLocalSession(record.localSessionId)
+      assert.ok(runtime !== undefined)
+      assert.equal(runtime.running, true, 'a projected turn/start means the mirror is running')
+
+      // The remote goes cold with the log fully caught up, and the projection says
+      // the turn is over: the backstop must fire.
+      test.setSnapshot(parent.sessionId, snapshotOf(CLOSED_TURN, false))
+      await test.poll(parent.sessionId)
+      assert.equal(runtime.running, false, 'a cold remote with no open turn cannot still be running')
+      assert.equal(runtime.stopped, true, 'and with nothing running the mirror stops following')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps running when the log still shows the turn open', async () => {
+    // The other arm: a cold remote is not evidence, so the mirror must stay running
+    // and must not stop itself. Without this case the "does not close" arm is only
+    // covered by asserting nothing happened, which a missing call also satisfies.
+    const { test, localSessionId } = await mountedRunning()
+    try {
+      const runtime = test.service.runtimeForLocalSession(localSessionId)
+      assert.ok(runtime !== undefined)
+      assert.equal(runtime.running, true)
+      test.setSnapshot(parent.sessionId, snapshotOf(OPEN_TURN, false))
+      await test.poll(parent.sessionId)
+      assert.equal(runtime.running, true, 'the turn is still open, so the mirror is still running')
+      assert.equal(runtime.stopped, false, 'and it keeps following the remote')
+      assert.match(
+        String(runtime.lastError),
+        /no live log for an open turn/u,
+        'and says why rather than inventing an end',
+      )
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
