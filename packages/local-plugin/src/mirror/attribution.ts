@@ -241,12 +241,16 @@ export class WorkspaceAttribution {
     return [...new Set(candidates.map(record => record.hostId))]
   }
 
-  /** The records sharing the longest root that encloses a path. */
+  /**
+   * The records sharing the longest root that encloses a path.
+   *
+   * Enclosure is {@link remoteRootContains}, not `path.startsWith(root)`: a bare
+   * prefix test also accepts a sibling that merely shares the characters, so a
+   * record rooted at `/srv/project` claimed `/srv/project-backup` and a backup
+   * directory was served — and written to — as if it were the checkout.
+   */
   #longestEnclosing(records: readonly WorkspaceRecord[], path: string): WorkspaceRecord[] {
-    const enclosing = records.filter(record => {
-      const root = record.remoteRoot as string
-      return path.startsWith(root)
-    })
+    const enclosing = records.filter(record => remoteRootContains(record.remoteRoot as string, path))
     if (enclosing.length === 0) return []
     const longest = Math.max(...enclosing.map(record => (record.remoteRoot as string).length))
     return enclosing.filter(record => (record.remoteRoot as string).length === longest)
