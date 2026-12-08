@@ -79,6 +79,46 @@
 
 ### Fixed
 
+- **A mirrored workspace rooted at `/srv/project` claimed `/srv/project-backup`, and the test that
+  should have caught it only tested the helper.** `f4a1a7c` fixed this same confusion in
+  `contextForPathOnHost` by extracting `remoteRootContains` — and, in the same commit, dropped the
+  trailing-slash normalisation from `#longestEnclosing`, leaving a bare `path.startsWith(root)`.
+  `remotePathClaimants` is what every adapter asks before it touches a remote path, so a sibling
+  directory with a shared prefix was attributed to the wrong host, silently, and only for that one
+  spelling. `remote-root-contains.test.ts` tested the helper in isolation and passed: the helper was
+  never the broken part. The regression now asks the question at the call site, with two records whose
+  roots share a prefix, and the pre-fix answer is `['host-a']` where `[]` is correct.
+- **A full disk ended a mirror stream permanently, and nothing re-armed it.** `#followStream` awaits
+  `#save()` inside its try block, so a failed record write threw out of the loop and ended the SSE
+  subscription for good — the only symptom was messages that stopped arriving. `#save` is now split
+  into `#saveCritical` (the record is unusable) and `#saveAdvisory` (a sidecar window file could not be
+  written), `runtime.persistDegraded` records the second case, and `#detectDivergence` reads it so a
+  degraded persist is not later reported as a remote cursor that went backwards.
+- **A queued prompt the host had already accepted was reported to the user as failed.** In
+  `#deliverQueued`, `#reportPromptError` ran one line *before* `if (accepted) return`. `#sendPrompt`
+  can still throw after its `onAccepted` callback for three local reasons, so a prompt already running
+  remotely produced a "Cancelled" toast — the exact reading the method's own comment says it exists to
+  prevent. The guard moved above the report, and the accepted path leaves a debug line so the fault is
+  still traceable.
+- **`pnpmVersion` was the one configured value interpolated into shell without quoting.** It landed
+  inside six double-quoted strings in the bootstrap prelude; a value containing a quote rendered six
+  executable `curl` lines. It goes through `shellLiteral` like the other five values, and the five
+  later sites read the single quoted assignment.
+- **`migrate` used Node's exit code 1 for "nothing to do", which is also what Node returns for every
+  uncaught error.** A corrupt manifest therefore read as a clean tree and the install proceeded beside
+  the stale entry. The sentinel is 3, which no failure path shares.
+- **The Chinese panel rendered the SSH side's English sentence verbatim, one line below a banner that
+  was already localized.** `discovery.error` crossed the wire as a bare `string`; it is now
+  `{ code, params }` and goes through `ERROR_CODE_KEYS` via a `localizedCode` helper the panel and the
+  banner share.
+- **Enter in the workspace path field started a second create while the first was running.** The
+  button beside it was disabled on `busy`, but the field cannot be disabled without losing the draft
+  the user is typing, so the guard belonged in `add()` — the panel's single busy slot is its one lock
+  and the button was only its visible half.
+- **`settings.hostsUnit` was an empty string in English, leaving a dangling space, and no check could
+  see it.** The i18n test compared the two dictionaries by key set only. It now compares placeholders
+  in both directions and refuses an empty value; the key became a counted template,
+  `settings.hostsCount`.
 - **A remote tool call that needed approval hung forever when the local plugin was disconnected.** The
   approval bridge registers a `prepend`ed `approval/request` listener, so returning without settling a
   request is not a "no" — it claims the request and starves the chain's own answerer (the remote
@@ -210,6 +250,83 @@
 
 ### Changed
 
+- **`client.ts` sent only the fields it listed, and `body` was typed `unknown`, so a new request field
+  was dropped in silence.** The earlier schema work fixed the *response* side, where a guard returns
+  `value is X` and the compiler never learns which fields that boolean checked. The request side
+  looked covered because each parser's return type *is* the interface — true for a required field, but
+  `PromptSessionRequest`, `ForkSessionRequest` and `StartSubagentRequest` were also re-enumerated by
+  hand in `client.ts`, where nothing type-checks the object literal. Adding a field compiled, was
+  omitted on the wire, and no test could see it: an unsent field cannot fail a `deepEqual` on what was
+  sent. All three now spread the request and delete what must not cross, so a new field is sent by
+  default, and the regression iterates the interface through the TypeScript compiler rather than
+  restating it.
+- **The agent's HTTP layer dispatched 53 route kinds from two `switch` statements and a set, and a new
+  kind shipped as HTTP 405.** `AgentRoute` had grown past what three hand-kept structures could track
+  in step; a route added to the union but not to the switches fell to `default: methodNotAllowed`, so a
+  correct implementation answered "wrong method" — which reads as a client bug, and the log said the
+  same thing for a genuine 405. One `satisfies`-checked table replaces all three, making an unhandled
+  kind a compile error, and a test enumerates every kind and fails if any refuses its own method.
+- **The bootstrap generator was one 809-line module holding eight jobs.** Shell quoting, the systemd
+  unit, three shell preludes, the model-route and proxy-environment blocks, config validation, the
+  268-line bootstrap script, and the start blocks all lived in `bootstrap.ts`, so a change to the
+  prelude and a change to the unit diffed against each other. It is now `shell.ts`, `unit.ts`,
+  `prelude.ts` and `script.ts` behind an 84-line façade, verified as a pure move: every block is
+  byte-identical to its base line range, and every rendered artifact hashes the same from both trees.
+- **`replaceMethods` checked method names but not their shapes.** `patch-contract.ts` verified that a
+  service still exposed the methods being replaced, so a DSH release that changed a signature without
+  renaming anything would displace the adapter with one that takes different arguments — every patched
+  call silently misaligned, and the upgrade checklist the only defence. Adapters now declare arity and
+  whether a method returns a promise; `checkStockShape` compares that against the live service and
+  leaves a mismatch unpatched with a log line naming it, and a test asserts the declarations against
+  the installed prototypes so a `DSH_TARGET` bump that moves a shape fails the suite.
+- **Event classification lived in two tables and a third hand-written filter, and they had drifted.**
+  `MIRROR_LOCAL_APPENDS` and `isMirrorNoise` described overlapping sets, and the seed filter spelled
+  out `event.type !== 'request/header'` because neither table expressed it. `eventRole()` is one total
+  function returning `'remote-surface' | 'local-only' | 'noise' | 'bookkeeping'`, both predicates and
+  all four call sites read it, and the exhaustiveness test enumerates `SessionEventMap` so a new event
+  type cannot be silently defaulted.
+- **Widening casts had no backstop.** 41 `as never` / `as unknown as` in nine files, concentrated where
+  a fixture or a service double is forced into a shape it does not have — the failure mode the
+  repository's typed fixtures exist to prevent, reintroduced one cast at a time.
+  `check-type-assertions.mjs` runs from `pretypecheck` and grants permission **per file**: an unlisted
+  file with a new cast fails, and an allowlisted file that no longer contains one also fails, so a
+  permission cannot outlive its reason.
+- **The rendered-shell gate's `SHELLCHECK_BLOCKING` switch changed a word, never an exit code.**
+  Findings were collected into a separate array that only produced a message; the blocking list came
+  from `bash -n` alone, so setting the constant to `true` would have been a no-op.
+  `renderedShellOutcome()` now decides both, the 27 findings this tree produced were fixed to zero —
+  four genuine and one documented false positive on a file downloaded after render — and the switch is
+  on. The semantic half still only runs where shellcheck is installed, which CI guarantees and this
+  machine does not.
+- **Three GNU-only tools would have failed on macOS, and nothing had ever run the installer tests
+  there.** `sort -V`, `readlink -f` and `base64 -d` in the bootstrap and node scripts, with
+  `verify-macos` running only the two package suites. `portable.ts` provides `dsh_version_sort`
+  (awk-derived numeric keys plus plain `sort`), `dsh_real_path` (a bounded POSIX `readlink` walk) and a
+  probed base64 flag; the CI job runs the installer suite now, and the regression uses BSD shims so it
+  fails on Linux rather than only on the platform that lacks the tools.
+- **The client's largest file had no test on its dialog, and the promotion poll had none at all.**
+  `workspace-add.ts` (1195 lines) opens the create-workspace modal and the directory browser; both were
+  reachable only through `installWorkspaceAddMenu`, which nothing imported. The poll that promotes a
+  newly created workspace had the same shape of gap in `index.tsx`. Both are covered now, without a new
+  test harness: the dialog uses the mutable fake-DOM pattern `client-workspace-loading.test.ts` already
+  established, and the poll was extracted into `promotion-poll.ts` so its scheduler and document are
+  injectable.
+- **The i18n suite compared key sets and nothing else.** A key whose English value was empty passed, so
+  `settings.hostsUnit` shipped as `''` and rendered as a dangling space; a placeholder present in one
+  language and renamed in the other passed too. The check now compares placeholder names in both
+  directions and refuses an empty value.
+- **`settle(renderer, () => true, 10)` waited for nothing in particular.** The predicate was a constant,
+  so "wait until this holds" had degenerated into "spin ten ticks" — enough on a fast machine and a
+  coin flip under load. It polls the real condition now, and a timeout fails with the last rendered
+  tree instead of silently continuing.
+- **The client-bundle fixture now refuses to test a stale bundle.** 62 suites load the gitignored
+  `lib/client.js`; when it lagged `src/client`, the tests measured code that was not in the tree.
+  `loadClientBundle` compares the bundle's mtime against the newest client source and fails with the
+  build command, which caught a `HostActionMenu.tsx` change during the same session that made it.
+- **`forward-transport.test.ts` asked the machine's real `ssh` whether a closed port was closed.** The
+  assertion was `instanceof Error`, which cannot distinguish a refused connection from a missing
+  binary, a bad config, or a host that answered. It uses a stub now and asserts the `code`, the copy,
+  and the stderr, with a separate case for spawn failure.
 - **The documentation is grouped by reader, and the pages describe only the current
   implementation.** Twenty-one flat files under `docs/` became `docs/usage/`,
   `docs/internals/`, `docs/contributing/` and `docs/design/`, because a reader who wants to
