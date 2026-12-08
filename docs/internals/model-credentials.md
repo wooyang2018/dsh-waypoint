@@ -2,11 +2,11 @@
 
 这页写给要改模型凭据路径的开发者，以及要判断「key 到底落在哪台机器上」的运维：一句话回答——每个主机在**远端直连**与**本地代理**之间二选一，两条路在每次连接时都会被对账，而换一条路是一次**重启**，不是一次重装。
 
-默认是**远端直连**：本机解析出来的 key 被写进远端 `dsh web` 的启动环境——systemd unit 里一行 `Environment="DEEPSEEK_API_KEY=..."`（以 `chmod 600` 写入），或 nohup 下的一个内联环境变量（`renderSystemdUnit` in `packages/installer/src/bootstrap.ts:83`，`renderNohup` 在同一文件）。远端随后直接调 `https://api.deepseek.com/anthropic`。
+默认是**远端直连**：本机解析出来的 key 被写进远端 `dsh web` 的启动环境——systemd unit 里一行 `Environment="DEEPSEEK_API_KEY=..."`（以 `chmod 600` 写入），或 nohup 下的一个内联环境变量（`renderSystemdUnit` in `packages/installer/src/bootstrap.ts`，`renderNohup` 在同一文件）。远端随后直接调 `https://api.deepseek.com/anthropic`。
 
 可选的路径是**本地代理**：远端只收到一个按主机区分的占位 token 加一个内部地址，隧道加一条 `-R`，而本地的 `ModelCredentialProxy` 校验那个 token、注入真 key、转发上游（`ModelCredentialProxy` in `packages/local-plugin/src/credentials/proxy.ts`，`#modelPathFor` in `packages/local-plugin/src/service.ts`）。代理是一个 loopback 服务器，多个主机可以共用，靠按主机的 token 区分，所以直连的主机永远收不到代理 token，代理的主机永远收不到真 key。
 
-**per-host 的选择覆盖 profile 级的 seed。** `HostRecord.modelSource` 为 `null`（或缺失）时，有效来源落在 `credentialProxy` 这个 profile 级开关上：`#modelSourceFor` 就是 `record.modelSource ?? this.#defaultModelSource()`，而后者是 `this.config.credentialProxy ? 'proxy' : 'direct'`（`packages/local-plugin/src/service.ts:519`）。所以改 profile 的默认值只影响那些没自己选过的主机，一只主机点过 **Model source** 之后就再也不受 profile 变化影响——这也是为什么排障时先看主机记录上的 `modelSource`，而不是先看配置。
+**per-host 的选择覆盖 profile 级的 seed。** `HostRecord.modelSource` 为 `null`（或缺失）时，有效来源落在 `credentialProxy` 这个 profile 级开关上：`#modelSourceFor` 就是 `record.modelSource ?? this.#defaultModelSource()`，而后者是 `this.config.credentialProxy ? 'proxy' : 'direct'`（`packages/local-plugin/src/service.ts`）。所以改 profile 的默认值只影响那些没自己选过的主机，一只主机点过 **Model source** 之后就再也不受 profile 变化影响——这也是为什么排障时先看主机记录上的 `modelSource`，而不是先看配置。
 
 两条路在每次连接时都由 `#reconcileModelEnvironment` 保持一致（[connection.md §4](connection.md#4-隧道两个--l-与--r-转发决定流量方向)），而切换一次来源是**重启**，不是安装：`setModelSource` 存下选择并调 `#applyModelEnvironment`，后者停掉传输、把新环境与 overlay 交给 `RemoteProvisioner.restartRemote`——运行时和 agent 包都是主机已有的那些，所以 `npm install` 加 `dsh plugin add` 会是几分钟的工作，还多一次卡在远端 profile 锁上的机会。唯一的例外是一个从来没装过的主机：那里重启会报 `install/runtime-missing`，切换退回一次完整部署而不是走进死路（`setModelSource`、`#applyModelEnvironment` in `packages/local-plugin/src/service.ts`）。
 
@@ -19,8 +19,8 @@
 三样东西让这件事成立，而它们没有一个在"翻译"请求：
 
 1. **路由表。** `ModelCredentialProxy` 接收的是 `routes` 而不是单一上游。id 为空的那条是兜底路由，把 DeepSeek 的行为逐字节保住；有 id 的路由回答 `/p/<id>/…`，剥掉前缀，把剩下那截接到**那条路由自己的**上游 base path 上，用**那条路由自己的** key。一个不认识的 `/p/<id>` 是一个到不了任何上游的 `404`——把一个 provider 的流量发到另一个的端点上，会记到错的账号、返回另一家的答案。
-2. **投影。** `projectProviders`（`packages/local-plugin/src/model/providers.ts:103`）复制每个本地 `llm-pi-ai` profile，并且只重写两个字段：`baseURL` → `<proxy>/p/<id>`，`apiKeyEnv` → 远端已经持有的那个占位符。`api`、`models`、`compat`、`headers`、`reasoning`、`cacheRetention`、`modelOverrides` 一个都不动。因为方言和端点都是 provider 被配置时的那些，代理转发的是字节而不是解释它们。
-3. **overlay。** 投影被渲染成一份 `--patch` overlay（`renderModelOverlay`，`packages/local-plugin/src/model/providers.ts:183`），由 bootstrap 写到 `$DSH_HOME/waypoint-agent/model-routes.json`（`packages/installer/src/bootstrap.ts:497`）；systemd unit 与 nohup 启动器把它传给 `dsh web`。它**整块替换** `llm-pi-ai` 那一行的 `config`——patch 层是替换而不是合并——所以一个被代理的主机提供的正是本机的列表，而 `agent-default-model` 在同一份 overlay 里被重写，因为原来的默认模型可能已经不存在了。
+2. **投影。** `projectProviders`（`packages/local-plugin/src/model/providers.ts`）复制每个本地 `llm-pi-ai` profile，并且只重写两个字段：`baseURL` → `<proxy>/p/<id>`，`apiKeyEnv` → 远端已经持有的那个占位符。`api`、`models`、`compat`、`headers`、`reasoning`、`cacheRetention`、`modelOverrides` 一个都不动。因为方言和端点都是 provider 被配置时的那些，代理转发的是字节而不是解释它们。
+3. **overlay。** 投影被渲染成一份 `--patch` overlay（`renderModelOverlay`，`packages/local-plugin/src/model/providers.ts`），由 bootstrap 写到 `$DSH_HOME/waypoint-agent/model-routes.json`（`packages/installer/src/bootstrap.ts`）；systemd unit 与 nohup 启动器把它传给 `dsh web`。它**整块替换** `llm-pi-ai` 那一行的 `config`——patch 层是替换而不是合并——所以一个被代理的主机提供的正是本机的列表，而 `agent-default-model` 在同一份 overlay 里被重写，因为原来的默认模型可能已经不存在了。
 
 两个细节是刻意的。overlay 是 **JSON**，它是 YAML 1.2 的子集、因此是一份合法的 patch 列表：手拼 YAML 就得转义 provider 显示名（常常带空格、中文和 `·`）、模型描述和任意 `headers`，而第一个漏掉的 case 会悄悄弄坏一个 provider，而不是响亮地失败。它以 **base64** 传到主机，所以运维写的文本里没有一个字节会被读成 shell 语法。
 

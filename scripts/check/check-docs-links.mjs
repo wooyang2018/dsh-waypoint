@@ -45,6 +45,27 @@ const INDEX_DOCUMENTS = ['README.md', 'README.zh.md']
 const FENCE = /^\s*(?:```|~~~)/u
 
 /**
+ * A source citation that names a line: `path/to/file.ts:123`, or a range.
+ *
+ * The pages used to point at code by line number, and every refactor moved the code
+ * while leaving the number behind. By the time this became a gate, 38 of the 57
+ * citations under `docs/internals/` named a line that had become something else —
+ * one of them pointed at a bare `}`. A symbol name survives a move, so a page names
+ * the symbol and this pattern stops a number coming back.
+ */
+const LINE_CITATION = /[A-Za-z0-9_./-]+\.(?:ts|tsx|js|mjs|cjs|json):(\d+)(?:-\d+)?/gu
+
+/**
+ * Documents whose citations are a record rather than an instruction.
+ *
+ * `CHANGELOG.md` narrates released versions, and an entry saying which line a bug
+ * lived on describes the tree at that release. It is the one place a reader does
+ * not follow the pointer into today's checkout, so rewriting its numbers would be
+ * editing history instead of fixing a page.
+ */
+const HISTORY_DOCUMENTS = new Set(['CHANGELOG.md'])
+
+/**
  * An inline markdown link or image, with an optional title.
  *
  * The target may be wrapped in angle brackets (`[a](<b c.md>)`), which markdown
@@ -278,6 +299,20 @@ export function checkDocumentation(options = {}) {
    */
   const report = (file, line, target, reason) => {
     problems.push({ file: posix(relative(root, file)), line, target, reason })
+  }
+
+  // A page names a symbol, not an offset. The number goes stale on the next
+  // refactor and the gate that checks links cannot see it, so this is the only
+  // thing standing between the pages and a return of citations that point at
+  // whatever moved into the space.
+  for (const file of files) {
+    if (HISTORY_DOCUMENTS.has(posix(relative(root, file)))) continue
+    const lines = readFileSync(file, 'utf8').split(/\r?\n/u)
+    for (const [index, text] of lines.entries()) {
+      for (const match of text.matchAll(LINE_CITATION)) {
+        report(file, index + 1, match[0], 'cites a line number; name the symbol instead')
+      }
+    }
   }
 
   for (const file of files) {

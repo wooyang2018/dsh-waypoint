@@ -126,7 +126,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 
 上表就是完整的 `PROTOCOL_ERROR_CODES` 列表；客户端不认识的错误码按 `internal` 报告，所以新增一个是客户端可见的变更。
 
-`retryable` 是提示性的。`isRetryableCode` 标记**三个**码：`agent/not-ready`、`internal`，以及 `session/agent-busy`（`packages/protocol/src/errors.ts:195-202`）。第三个是有意加进来的：远端未广告的模型一直不可用，换一个选择才可能恢复，所以 `session/model-unavailable` **不**可重试；而一次因收件箱忙被拒的续跑，在那一轮结束后就会变得可用，这正是"重试"对它的含义。该标志会一路带到本地插件供展示；本地插件并不据此分支——它的健康检查与隧道监视器在任何传输失败上安排有界重连。
+`retryable` 是提示性的。`isRetryableCode` 标记**三个**码：`agent/not-ready`、`internal`，以及 `session/agent-busy`（`packages/protocol/src/errors.ts`）。第三个是有意加进来的：远端未广告的模型一直不可用，换一个选择才可能恢复，所以 `session/model-unavailable` **不**可重试；而一次因收件箱忙被拒的续跑，在那一轮结束后就会变得可用，这正是"重试"对它的含义。该标志会一路带到本地插件供展示；本地插件并不据此分支——它的健康检查与隧道监视器在任何传输失败上安排有界重连。
 
 ## 6. 路由
 
