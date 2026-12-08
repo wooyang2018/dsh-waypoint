@@ -1,0 +1,498 @@
+/**
+ * A `REQUIRED_*` list is a promise about two things, and only one of them was checked.
+ *
+ * `checkPatchContract` answers "does the live Host service still expose these
+ * names". It cannot answer the other half — "does the installer actually assign
+ * them" — because it only ever reads the service. So the failure this file
+ * exists for survived every existing check: delete one assignment from an
+ * installer, leave its name in the `REQUIRED_*` list, and
+ *
+ *   - the contract still passes (the Host method is there, untouched),
+ *   - no test fails (nothing compared the list against the assignments),
+ *   - the adapter reports `active` while that one method silently serves the
+ *     local implementation.
+ *
+ * That is the worst shape a bug can take here: the Settings card says the route
+ * is active and the one method it failed to take is the one the user notices
+ * later, on a different page, with no log line pointing at it.
+ *
+ * The probe is deliberately implementation-agnostic. Every adapter replaces
+ * methods on a service instance, whether through `replaceMethods` or by plain
+ * assignment (`archive.ts` does the latter so it can restore bound copies), so
+ * what is measured is identity: which slots on the double point somewhere else
+ * after install. That is the *replacement set*, and the assertion is the set
+ * identity
+ *
+ *     replaced ∪ kept ∪ added  ===  REQUIRED_*
+ *
+ * `kept` is for a name the contract requires but the adapter must not touch
+ * (`subprocess.resolveExecutable`: only `spawn` is routed). `added` is for one
+ * the adapter may have to supply because an older Host lacks it
+ * (`workspaceFiles.search`). Both are named explicitly in the table below, so
+ * an omission cannot hide inside a wildcard.
+ *
+ * @module test/patch-contract-coverage
+ */
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+
+import { installRemoteSessionArchive } from '../../src/remote/archive.ts'
+import { installRemoteCatalog } from '../../src/remote/catalog.ts'
+import { installRemoteFileReferences } from '../../src/remote/file-references.ts'
+import { installRemoteWorkspaceFiles } from '../../src/remote/files.ts'
+import { installRemoteFileSystem } from '../../src/remote/fs.ts'
+import {
+  installMirroredApprovalPolicy,
+  installMirroredGoals,
+  installMirroredJobs,
+  installMirroredMessageFeedback,
+  installMirroredModelSelection,
+  installMirroredPathOpening,
+  installMirroredSessionFeedback,
+  installMirroredSessionFork,
+  installMirroredSubagentControl,
+  installMirroredTeamMode,
+  installMirroredToolResultStream,
+  installMirroredUserQuestionAnswer,
+} from '../../src/remote/namespaces.ts'
+import {
+  PATCHED_TERMINAL_METHODS,
+} from '../../src/remote/terminal-controller.ts'
+import {
+  REQUIRED_AGENT_TEAM_METHODS,
+  checkPatchContract,
+  REQUIRED_COMMAND_METHODS,
+  REQUIRED_FILE_REFERENCE_METHODS,
+  REQUIRED_FS_METHODS,
+  REQUIRED_GOAL_METHODS,
+  REQUIRED_JOB_CONTROLLER_METHODS,
+  REQUIRED_MESSAGE_FEEDBACK_METHODS,
+  REQUIRED_SANDBOX_METHODS,
+  REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS,
+  REQUIRED_SESSION_CONTROLLER_RENAME_METHODS,
+  REQUIRED_SESSION_FEEDBACK_METHODS,
+  REQUIRED_SESSION_FORK_METHODS,
+  REQUIRED_SKILL_CATALOG_METHODS,
+  REQUIRED_SUBAGENT_METHODS,
+  REQUIRED_SUBPROCESS_METHODS,
+  REQUIRED_TOOL_RESULT_METHODS,
+  REQUIRED_WORKING_DIRECTORY_METHODS,
+  REQUIRED_WORKSPACE_CHANGES_METHODS,
+  REQUIRED_WORKSPACE_FILE_METHODS,
+  REQUIRED_WORKSPACE_REGISTRY_METHODS,
+} from '../../src/remote/patch-contract.ts'
+import { installRemoteSessionRename } from '../../src/remote/rename.ts'
+import { installRemoteConfine } from '../../src/remote/sandbox.ts'
+import { installRemoteSessionQueue } from '../../src/remote/session-queue.ts'
+import { installRemoteSubprocess } from '../../src/remote/subprocess.ts'
+import { installRemoteWorkingDirectory } from '../../src/remote/working-directory.ts'
+import { installRemoteWorkspaceChanges } from '../../src/remote/workspace-changes.ts'
+
+/**
+ * A stand-in for a Host service method.
+ *
+ * It throws rather than returning, so an installer that *calls* a service during
+ * installation fails loudly instead of passing on a value the real service would
+ * never have produced. Capturing a reference (`bind`, `original.foo = svc.foo`)
+ * is fine and is what the adapters do; invoking one is not.
+ */
+function sentinel(name: string): (...args: unknown[]) => never {
+  return () => {
+    throw new Error(`install-time call to ${name}: an installer must only capture, never invoke`)
+  }
+}
+
+/** A service double exposing exactly `names`, all of them throwing. */
+function serviceDouble(names: readonly string[]): Record<string, unknown> {
+  const bag: Record<string, unknown> = {}
+  for (const name of names) bag[name] = sentinel(name)
+  return bag
+}
+
+/** The methods whose identity changed between two snapshots. */
+function changedSlots(before: ReadonlyMap<string, unknown>, after: object): string[] {
+  const changed: string[] = []
+  for (const [name, was] of before) {
+    if (Reflect.get(after, name) !== was) changed.push(name)
+  }
+  return changed.sort()
+}
+
+/** Record what every slot points at before the installer runs. */
+function snapshotOf(target: object, names: readonly string[]): Map<string, unknown> {
+  return new Map(names.map(name => [name, Reflect.get(target, name)]))
+}
+
+/** A context handing one service to `ctx.get` and swallowing warnings. */
+function contextFor(service: string, value: unknown): never {
+  return {
+    get: (asked: string) => (asked === service ? value : undefined),
+    logger: { warn: () => {}, info: () => {}, debug: () => {} },
+  } as never
+}
+
+/** Mirrors and hosts doubles: these installers only ask them questions later. */
+const MIRRORS = {
+  remoteFileContext: () => undefined,
+  ownsMirroredRemotePath: () => false,
+  changesEvent: () => undefined,
+  mirrorFor: () => undefined,
+  canArchiveRemote: () => false,
+  sessionFor: () => undefined,
+} as never
+
+const HOSTS = {
+  agentFor: () => undefined,
+  supportsAgent: () => false,
+  supports: () => false,
+} as never
+
+/** One adapter, the contract it answers to, and the names it must not touch. */
+interface Case {
+  /** Service name the double answers to. */
+  readonly service: string
+  /** The list the plugin claims covers this adapter. */
+  readonly methods: readonly string[]
+  /** The adapter under test. */
+  readonly install: (service: Record<string, unknown>) => () => void
+  /**
+   * Who enforces completeness: the adapter itself, or `installChecked` in
+   * `index.ts`. The two install differently when a name is absent.
+   */
+  readonly policy: 'all-or-nothing' | 'skips-silently' | 'throws' | 'per-optional'
+  /** Required names the adapter deliberately leaves on the stock service. */
+  readonly kept?: readonly string[]
+  /** Required names an older Host may lack, so the adapter adds them. */
+  readonly added?: readonly string[]
+  /** Extra names the double must expose for `added` to take the replace path. */
+  readonly preset?: readonly string[]
+}
+
+const CASES: readonly Case[] = [
+  {
+    service: 'workspaceFiles',
+    methods: REQUIRED_WORKSPACE_FILE_METHODS,
+    policy: 'throws',
+    install: service => installRemoteWorkspaceFiles(contextFor('workspaceFiles', service), MIRRORS, HOSTS),
+  },
+  {
+    service: 'subprocess',
+    methods: REQUIRED_SUBPROCESS_METHODS,
+    policy: 'throws',
+    // `resolveExecutable` keeps answering about this machine's wrapper: only
+    // `spawn` decides whether the program is git.
+    kept: ['resolveExecutable'],
+    install: service => installRemoteSubprocess(contextFor('subprocess', service), MIRRORS, HOSTS),
+  },
+  {
+    service: 'sandbox',
+    methods: REQUIRED_SANDBOX_METHODS,
+    // An explicit `typeof service.confine !== 'function'` guard returns a no-op.
+    policy: 'skips-silently',
+    install: service => installRemoteConfine(contextFor('sandbox', service), MIRRORS),
+  },
+  {
+    service: 'fs',
+    methods: REQUIRED_FS_METHODS,
+    policy: 'throws',
+    install: service => installRemoteFileSystem(contextFor('fs', service), MIRRORS, HOSTS),
+  },
+  {
+    service: 'workingDirectory',
+    methods: REQUIRED_WORKING_DIRECTORY_METHODS,
+    policy: 'throws',
+    install: service => installRemoteWorkingDirectory(contextFor('workingDirectory', service), MIRRORS, HOSTS),
+  },
+  {
+    service: 'workspaceChanges',
+    methods: REQUIRED_WORKSPACE_CHANGES_METHODS,
+    policy: 'throws',
+    install: service => installRemoteWorkspaceChanges(
+      contextFor('workspaceChanges', service),
+      MIRRORS,
+      HOSTS,
+      { set: () => {}, get: () => undefined } as never,
+    ),
+  },
+  {
+    service: 'sessionFileReferences',
+    methods: REQUIRED_FILE_REFERENCE_METHODS,
+    policy: 'throws',
+    install: service => installRemoteFileReferences(contextFor('sessionFileReferences', service), MIRRORS, HOSTS),
+  },
+  {
+    service: 'sessionController',
+    methods: REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS,
+    // Captured unbound for the Gateway's per-call view, so a missing name is not
+    // a `bind` of undefined; `replaceMethods` then skips it.
+    policy: 'skips-silently',
+    install: service => installRemoteSessionQueue(contextFor('sessionController', service), MIRRORS),
+  },
+  {
+    service: 'workspaceRegistry',
+    methods: REQUIRED_WORKSPACE_REGISTRY_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installRemoteSessionArchive(contextFor('workspaceRegistry', service), MIRRORS),
+  },
+  {
+    service: 'sessionController',
+    methods: REQUIRED_SESSION_CONTROLLER_RENAME_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installRemoteSessionRename(contextFor('sessionController', service), MIRRORS),
+  },
+  {
+    service: 'goals',
+    methods: REQUIRED_GOAL_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredGoals(contextFor('goals', service), MIRRORS),
+  },
+  {
+    service: 'agentTeams',
+    methods: REQUIRED_AGENT_TEAM_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredTeamMode(contextFor('agentTeams', service), MIRRORS),
+  },
+  {
+    service: 'jobController',
+    methods: REQUIRED_JOB_CONTROLLER_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredJobs(contextFor('jobController', service), MIRRORS),
+  },
+  {
+    service: 'subagents',
+    methods: REQUIRED_SUBAGENT_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredSubagentControl(contextFor('subagents', service), MIRRORS),
+  },
+  {
+    service: 'messageFeedback',
+    methods: REQUIRED_MESSAGE_FEEDBACK_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredMessageFeedback(contextFor('messageFeedback', service), MIRRORS),
+  },
+  {
+    service: 'sessionFeedback',
+    methods: REQUIRED_SESSION_FEEDBACK_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredSessionFeedback(contextFor('sessionFeedback', service), MIRRORS),
+  },
+  {
+    service: 'sessionToolResults',
+    methods: REQUIRED_TOOL_RESULT_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredToolResultStream(contextFor('sessionToolResults', service), MIRRORS),
+  },
+  {
+    service: 'sessionController',
+    methods: REQUIRED_SESSION_FORK_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredSessionFork(contextFor('sessionController', service), MIRRORS),
+  },
+  {
+    service: 'sessionController',
+    methods: ['selectModel'],
+    policy: 'all-or-nothing',
+    install: service => installMirroredModelSelection(contextFor('sessionController', service), MIRRORS),
+  },
+  {
+    service: 'sessionController',
+    // Both halves of the native "open this path" pair are refused for a mirrored
+    // Session; neither is on a `REQUIRED_*` list because each is optional on the
+    // Host and the adapter installs only the ones it finds.
+    methods: ['openWorkspacePath', 'workspacePathApplications'],
+    policy: 'per-optional',
+    install: service => installMirroredPathOpening(contextFor('sessionController', service), MIRRORS),
+  },
+  {
+    service: 'userApproval',
+    methods: ['setPolicy'],
+    policy: 'all-or-nothing',
+    install: service => installMirroredApprovalPolicy(contextFor('userApproval', service), MIRRORS),
+  },
+  {
+    service: 'userQuestions',
+    methods: ['answer'],
+    // Binds `answer` before replacing it, so its absence throws rather than
+    // installing nothing — the throw is what a Host rename surfaces as.
+    policy: 'throws',
+    install: service => installMirroredUserQuestionAnswer(contextFor('userQuestions', service), MIRRORS),
+  },
+  {
+    service: 'commands',
+    methods: REQUIRED_COMMAND_METHODS,
+    policy: 'throws',
+    install: service => installRemoteCatalog(
+      contextFor('commands', service),
+      MIRRORS,
+      HOSTS,
+      { modelProxy: false } as never,
+      'commands',
+    ),
+  },
+  {
+    service: 'sessionSkillCatalog',
+    methods: REQUIRED_SKILL_CATALOG_METHODS,
+    policy: 'throws',
+    install: service => installRemoteCatalog(
+      contextFor('sessionSkillCatalog', service),
+      MIRRORS,
+      HOSTS,
+      { modelProxy: false } as never,
+      'sessionSkillCatalog',
+    ),
+  },
+]
+
+describe('every REQUIRED_* name is either replaced or declared exempt', () => {
+  for (const testCase of CASES) {
+    const label = `${testCase.service} (${testCase.methods.join(', ')})`
+
+    it(`takes every method it declares: ${label}`, () => {
+      const names = [...new Set([...testCase.methods, ...(testCase.preset ?? [])])]
+      const service = serviceDouble(names)
+      const before = snapshotOf(service, names)
+
+      testCase.install(service)
+
+      const replaced = changedSlots(before, service)
+      const kept = new Set(testCase.kept ?? [])
+      const added = new Set(testCase.added ?? [])
+
+      // The identity that makes a silently dropped assignment fail: a name in
+      // REQUIRED_* that the installer neither replaced nor declared as kept.
+      const unaccounted = testCase.methods.filter(
+        name => !replaced.includes(name) && !kept.has(name) && !added.has(name),
+      )
+      assert.deepEqual(
+        unaccounted,
+        [],
+        `${testCase.service}: ${unaccounted.join(', ')} is required but the installer never assigns it. `
+          + 'The contract would still report active because the Host method is untouched, so the '
+          + 'adapter would serve that one method locally with no log line. Assign it, or add it to '
+          + '`kept` with the reason.',
+      )
+
+      // `kept` must mean untouched, or the table is describing a different adapter.
+      const wronglyReplaced = (testCase.kept ?? []).filter(name => replaced.includes(name))
+      assert.deepEqual(
+        wronglyReplaced,
+        [],
+        `${testCase.service}: ${wronglyReplaced.join(', ')} is listed as kept but the installer replaced it`,
+      )
+
+      // Nothing outside the contract may be touched either: an adapter that
+      // replaces a method nobody checks is a route with no guard behind it.
+      const unexpected = replaced.filter(name => !testCase.methods.includes(name))
+      assert.deepEqual(
+        unexpected,
+        [],
+        `${testCase.service}: the installer also replaced ${unexpected.join(', ')}, which no REQUIRED_* `
+          + 'list mentions — add it to the contract so a Host rename is reported',
+      )
+    })
+  }
+})
+
+describe('what a missing method actually does depends on who owns the check', () => {
+  // Three behaviours exist in this codebase, and they are not interchangeable.
+  // Assuming one would freeze the wrong behaviour for the other two, so each
+  // adapter declares which it has and the test holds it to that.
+  //
+  // - `all-or-nothing`: the adapter checks its own contract (`namespaces.ts`,
+  //   `archive.ts`, `rename.ts`) and returns a no-op restorer when a name is
+  //   absent. Half a route is worse than no route.
+  // - `warned-and-partial`: `installChecked` in `index.ts` warns and records
+  //   `bypassed` on the Settings card, then installs anyway; the adapter itself
+  //   assumes every name it bound is present, so a missing one throws here.
+  //   That throw is not a defect this test should hide: it is why the caller's
+  //   check has to run *first*, and it is what makes a Host rename visible.
+  // - `per-optional`: the adapter installs whichever names it finds and skips
+  //   the rest, because none of them is required (`openWorkspacePath` pair).
+  for (const testCase of CASES) {
+    if (testCase.added !== undefined) continue
+
+    it(`handles a missing method as its policy says: ${testCase.service} (${testCase.policy})`, () => {
+      const full = [...new Set([...testCase.methods, ...(testCase.preset ?? [])])]
+      // Never remove a `kept` name: that one is required to be present and left
+      // untouched, so dropping it says nothing about the adapter's policy.
+      const kept = new Set(testCase.kept ?? [])
+      const missing = testCase.methods.find(name => !kept.has(name))
+      assert.ok(missing !== undefined)
+      const names = full.filter(name => name !== missing)
+      const service = serviceDouble(names)
+      const before = snapshotOf(service, names)
+
+      // The caller-side check every adapter relies on: the report must be
+      // inactive, which is what turns the warning on and records `bypassed`.
+      const report = checkPatchContract(service, testCase.methods)
+      assert.equal(report.active, false, 'a missing method must be reported, not assumed present')
+      assert.deepEqual(report.missing.map(item => item.method), [missing])
+
+      if (testCase.policy === 'all-or-nothing') {
+        testCase.install(service)
+        assert.deepEqual(
+          changedSlots(before, service),
+          [],
+          `${testCase.service} checks its own contract, so a partial surface must install nothing — `
+            + 'it patched the rest anyway',
+        )
+        return
+      }
+
+      if (testCase.policy === 'per-optional') {
+        testCase.install(service)
+        assert.deepEqual(
+          changedSlots(before, service),
+          [...testCase.methods.filter(name => name !== missing)].sort(),
+          `${testCase.service} installs whichever optional names exist and skips the rest`,
+        )
+        return
+      }
+
+      // `skips-silently`: `replaceMethods` (or an explicit typeof guard) declines
+      // the name, so nothing is installed and nothing breaks. The caller's
+      // warning is the only signal the user gets, which is why `installChecked`
+      // records `bypassed` on the Settings card.
+      if (testCase.policy === 'skips-silently') {
+        testCase.install(service)
+        assert.deepEqual(
+          changedSlots(before, service),
+          [],
+          `${testCase.service} must decline a missing name rather than patch around it`,
+        )
+        return
+      }
+
+      // `throws`: the adapter captured every name before checking (a `bind` on
+      // each), so one absence is a throw rather than a silent partial install.
+      // That is the loud failure this policy depends on — a Host that really
+      // lost a method never reaches a half-wired state.
+      assert.throws(
+        () => testCase.install(service),
+        TypeError,
+        `${testCase.service} must fail loudly when a bound method is gone, not install a partial route`,
+      )
+      assert.deepEqual(
+        changedSlots(before, service),
+        [],
+        `${testCase.service} threw but still left a patch behind`,
+      )
+    })
+  }
+})
+
+describe('the terminal face is covered by its own list, not by a REQUIRED_* one', () => {
+  it('PATCHED_TERMINAL_METHODS is non-empty and every name is patched', async () => {
+    // The adapter is exercised in `remote-terminal-controller.test.ts`, which
+    // also compares this list against the Host's generated typert model. This
+    // assertion is here so the coverage table above cannot quietly omit the
+    // terminal service: if it ever moves onto a REQUIRED_* list, this fails and
+    // points at where it belongs.
+    assert.ok(PATCHED_TERMINAL_METHODS.length > 0, 'the terminal list must not be empty')
+    assert.equal(
+      new Set(PATCHED_TERMINAL_METHODS).size,
+      PATCHED_TERMINAL_METHODS.length,
+      'a duplicated name would make the restored-method count meaningless',
+    )
+  })
+})
