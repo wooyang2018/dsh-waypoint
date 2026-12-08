@@ -685,6 +685,29 @@ export class RemoteMirrorService {
   readonly #projections: ProjectionSource = { get: name => this.#ctx.get(name) as never }
 
   /**
+   * The three tables of the durable record, one accessor each.
+   *
+   * Thirty-eight methods reached `#state` for exactly one of these tables, and
+   * naming the record to reach one table made each of them a reader of the whole
+   * file format. `#load` and `#writeRecords` keep `#state` itself because they own
+   * the wrapper; everyone else asks for the table it uses.
+   *
+   * Getters rather than fields, and reading through `#state` every time: `#load`
+   * assigns a whole new record, so a captured table would keep pointing at the
+   * pre-load object. That bug would be silent — writes would land in a document
+   * nothing saves.
+   */
+  get #sessionRows(): Record<string, MirrorRecord> { return this.#state.sessions }
+  /** Replace the session table wholesale; pruning drops many rows at once. */
+  set #sessionRows(rows: Record<string, MirrorRecord>) { this.#state.sessions = rows }
+  get #workspaceRows(): Record<string, WorkspaceRecord> { return this.#state.workspaces }
+  /** Replace the workspace table wholesale, for the same reason. */
+  set #workspaceRows(rows: Record<string, WorkspaceRecord>) { this.#state.workspaces = rows }
+  get #hiddenRows(): string[] { return this.#state.testHidden }
+  /** Replace the hidden list wholesale: hide and unhide are both list rewrites. */
+  set #hiddenRows(rows: string[]) { this.#state.testHidden = rows }
+
+  /**
    * The attachment syncing helpers' view of this composition: a logger and the
    * store by name, which is all they read. Built per call — it is reached three
    * times, and a field would make `start` touch one more piece of state for a
@@ -919,9 +942,9 @@ export class RemoteMirrorService {
       runtimeFor: (hostId: string, remoteSessionId: string) => [...this.#runtimes.values()].find(
         item => item.record.hostId === hostId && item.record.remoteSessionId === remoteSessionId,
       ),
-      recordFor: (hostId: string, remoteSessionId: string) => this.#state.sessions[key(hostId, remoteSessionId)],
+      recordFor: (hostId: string, remoteSessionId: string) => this.#sessionRows[key(hostId, remoteSessionId)],
       workspaceRemovedForAnchor: (hostId: string, anchor: string) =>
-        Object.values(this.#state.workspaces).some(workspace =>
+        Object.values(this.#workspaceRows).some(workspace =>
           workspace.hostId === hostId && workspace.anchor === anchor && workspace.removed),
       isSessionVisible: (localSessionId: string) => this.isSessionVisible(localSessionId),
     }
@@ -938,8 +961,8 @@ export class RemoteMirrorService {
     this.#attribution = new WorkspaceAttribution({
       ctx,
       clock,
-      records: () => Object.values(this.#state.workspaces),
-      sessionRecords: () => Object.values(this.#state.sessions),
+      records: () => Object.values(this.#workspaceRows),
+      sessionRecords: () => Object.values(this.#sessionRows),
       runtimes: () => this.#runtimes.values(),
       isRemoved: record => this.#workspaceRemoved(record),
     })
@@ -957,7 +980,7 @@ export class RemoteMirrorService {
       }
       if (change.table !== 'workspaces' || change.operation !== 'deleted') return
       if (this.#internalWorkspaceDeletes.has(change.key)) return
-      for (const record of Object.values(this.#state.workspaces)) {
+      for (const record of Object.values(this.#workspaceRows)) {
         if (record.localWorkspaceId !== change.key) continue
         void this.#retireWorkspace(record).catch(error => {
           this.#log.warn('dsh-waypoint: could not persist workspace removal: %s', String(error))
@@ -977,7 +1000,7 @@ export class RemoteMirrorService {
     }) => {
       // A resume must wait for persisted ownership before native queued work can be released.
       await loaded
-      const mirrored = Object.values(this.#state.sessions).some(record => record.localSessionId === agent.id)
+      const mirrored = Object.values(this.#sessionRows).some(record => record.localSessionId === agent.id)
       const pendingBlank = this.#pendingBlanks.has(agent.id)
       if ((mirrored || pendingBlank) && !(agent instanceof RemoteMirrorAgent) && !(agent instanceof LazyRemoteMirrorAgent)) {
         throw new Error('Remote mirror is reconnecting; wait for the remote host before reopening this session.')
@@ -1209,13 +1232,13 @@ export class RemoteMirrorService {
    */
   #mirrorCounts(hostId: string): { workspaces: number; sessions: number } {
     let workspaces = 0
-    for (const record of Object.values(this.#state.workspaces)) {
+    for (const record of Object.values(this.#workspaceRows)) {
       if (record.hostId !== hostId || record.removed === true || record.localWorkspaceId === undefined) continue
       if (this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId) === undefined) continue
       workspaces += 1
     }
     let sessions = 0
-    for (const record of Object.values(this.#state.sessions)) {
+    for (const record of Object.values(this.#sessionRows)) {
       if (record.hostId !== hostId || record.parentSessionId !== undefined) continue
       if (this.#sessions.get(record.localSessionId as SessionId) === undefined) continue
       sessions += 1
@@ -1237,7 +1260,7 @@ export class RemoteMirrorService {
    * Session, and the registry reports it.
    */
   async #pruneDetachedSessions(): Promise<void> {
-    const refs = Object.keys(this.#state.sessions)
+    const refs = Object.keys(this.#sessionRows)
     if (refs.length === 0) return
     // The registry answers for any Session it still holds, archived included. A
     // miss means the local Session is gone for good, so the mirror record can
@@ -1256,9 +1279,9 @@ export class RemoteMirrorService {
       this.#log.warn('dsh-waypoint: skipping mirror-record pruning: %s', String(error))
       return
     }
-    const survivors = Object.entries(this.#state.sessions)
+    const survivors = Object.entries(this.#sessionRows)
       .filter(([, record]) => sessions.get(record.localSessionId as SessionId) !== undefined)
-    const total = Object.keys(this.#state.sessions).length
+    const total = Object.keys(this.#sessionRows).length
     if (survivors.length === total) return
     if (survivors.length === 0) {
       // Everything missed at once. That is normal after the Sessions were deleted
@@ -1275,7 +1298,7 @@ export class RemoteMirrorService {
       }
     }
     const removed = total - survivors.length
-    this.#state.sessions = Object.fromEntries(survivors)
+    this.#sessionRows = Object.fromEntries(survivors)
     this.#log.warn(
       'dsh-waypoint: removed %d mirrored Session record(s) whose local Session is gone',
       removed,
@@ -1307,7 +1330,7 @@ export class RemoteMirrorService {
     if (found.length === 0) return false
     const present = new Set(found)
     return refs.every(ref => {
-      const record = this.#state.sessions[ref]
+      const record = this.#sessionRows[ref]
       return record === undefined || !present.has(record.localSessionId)
     })
   }
@@ -1665,7 +1688,7 @@ export class RemoteMirrorService {
    */
   async #applyRemoteArchiveSet(hostId: string, archived: ReadonlySet<string>): Promise<void> {
     let changed = false
-    for (const record of Object.values(this.#state.sessions)) {
+    for (const record of Object.values(this.#sessionRows)) {
       if (record.hostId !== hostId) continue
       const next = archived.has(record.remoteSessionId)
       if ((record.remoteArchived === true) === next) continue
@@ -1727,7 +1750,7 @@ export class RemoteMirrorService {
 
   /** Active mirrored workspaces with the titles shown in the local sidebar. */
   mirroredWorkspaces(): Array<{ id: string; hostId: string; title: string }> {
-    return Object.values(this.#state.workspaces)
+    return Object.values(this.#workspaceRows)
       .filter(workspace => workspace.localWorkspaceId !== undefined && !this.#workspaceRemoved(workspace))
       .map(workspace => ({ id: workspace.localWorkspaceId!, hostId: workspace.hostId, title: workspace.title }))
   }
@@ -1739,7 +1762,7 @@ export class RemoteMirrorService {
 
   /** Find the local mirror workspace for one remote workspace. */
   localWorkspaceId(hostId: string, remoteWorkspaceId: string): string | undefined {
-    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
     return record === undefined || this.#workspaceRemoved(record) ? undefined : record.localWorkspaceId
   }
 
@@ -1758,7 +1781,7 @@ export class RemoteMirrorService {
    * @returns the state the Settings page renders.
    */
   mirrorState(hostId: string, remoteWorkspaceId: string, remotePath: string): MirrorWorkspaceState {
-    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
     if (record === undefined) {
       return this.isWorkspaceRemoved(hostId, remoteWorkspaceId, remotePath) ? 'removed' : 'unmirrored'
     }
@@ -1785,7 +1808,7 @@ export class RemoteMirrorService {
    * @param remoteWorkspaceId - the workspace id that was just deleted.
    */
   async remoteWorkspaceGone(hostId: string, remoteWorkspaceId: string): Promise<void> {
-    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
     if (record === undefined) return
     record.removed = true
     try {
@@ -1793,7 +1816,7 @@ export class RemoteMirrorService {
     } catch (error) {
       this.#log.warn('dsh-waypoint: could not detach workspace %s: %s', remoteWorkspaceId, String(error))
     }
-    for (const [ref, session] of Object.entries(this.#state.sessions)) {
+    for (const [ref, session] of Object.entries(this.#sessionRows)) {
       if (session.hostId !== hostId || session.anchor !== record.anchor) continue
       // `#archive` rather than a literal delete: the local Session store has no
       // delete verb, and an archived row is what keeps it out of the sidebar until
@@ -1803,7 +1826,7 @@ export class RemoteMirrorService {
       } catch (error) {
         this.#log.warn('dsh-waypoint: could not archive mirror %s: %s', session.localSessionId, String(error))
       }
-      delete this.#state.sessions[ref]
+      delete this.#sessionRows[ref]
       this.#archivedNotices.delete(session.localSessionId)
     }
     try {
@@ -1830,7 +1853,7 @@ export class RemoteMirrorService {
    * @param remoteTitle - title the host accepted.
    */
   async applyRemoteTitle(hostId: string, remoteWorkspaceId: string, remoteTitle: string): Promise<void> {
-    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
     if (record === undefined) return
     await this.#retitleWorkspace(record, hostId, remoteTitle)
   }
@@ -1873,7 +1896,7 @@ export class RemoteMirrorService {
 
   /** A removed local workspace can only be resumed through an explicit add. */
   isWorkspaceRemoved(hostId: string, remoteWorkspaceId?: string, remoteRoot?: string): boolean {
-    return Object.values(this.#state.workspaces).some(record => record.hostId === hostId
+    return Object.values(this.#workspaceRows).some(record => record.hostId === hostId
       && (remoteWorkspaceId !== undefined && record.remoteWorkspaceId === remoteWorkspaceId
         || remoteRoot !== undefined && record.remoteRoot === remoteRoot)
       && this.#workspaceRemoved(record))
@@ -1888,14 +1911,14 @@ export class RemoteMirrorService {
     if (remoteWorkspaceId !== undefined && remoteWorkspaceId !== null
       && this.isWorkspaceRemoved(hostId, remoteWorkspaceId)) return true
     if (cwd === undefined || cwd === null) return false
-    return Object.values(this.#state.workspaces).some(record => {
+    return Object.values(this.#workspaceRows).some(record => {
       if (record.hostId !== hostId || record.remoteRoot === undefined || !this.#workspaceRemoved(record)) return false
       return remoteRootContains(record.remoteRoot, cwd)
     })
   }
 
   #anchorRemoved(hostId: string, anchor: string): boolean {
-    return Object.values(this.#state.workspaces).some(record =>
+    return Object.values(this.#workspaceRows).some(record =>
       record.hostId === hostId && record.anchor === anchor && this.#workspaceRemoved(record))
   }
 
@@ -1966,7 +1989,7 @@ export class RemoteMirrorService {
     // row is already gone, so leaving these sessions active makes the browser
     // group them under the synthetic "ungrouped" bucket. Archive only after
     // the mirror agents are detached: stopActivity must not reach the remote.
-    for (const session of Object.values(this.#state.sessions)) {
+    for (const session of Object.values(this.#sessionRows)) {
       if (session.hostId !== record.hostId || session.anchor !== record.anchor) continue
       await this.#archive(session.localSessionId as SessionId)
     }
@@ -2015,7 +2038,7 @@ export class RemoteMirrorService {
 
   async #restoreWorkspace(hostId: string, remote: RemoteWorkspace): Promise<void> {
     const ref = key(hostId, remote.workspaceId)
-    const match = this.#state.workspaces[ref] ?? Object.values(this.#state.workspaces).find(record =>
+    const match = this.#workspaceRows[ref] ?? Object.values(this.#workspaceRows).find(record =>
       record.hostId === hostId && record.remoteRoot === remote.path
       && (record.remoteWorkspaceId === null || this.#workspaceRemoved(record)))
     if (match === undefined || !this.#workspaceRemoved(match)) return
@@ -2024,19 +2047,19 @@ export class RemoteMirrorService {
     await this.#retirements.get(`${hostId}\u0000${match.anchor}`)
     // Explicit add may register a cwd or replace a remote workspace id. Keep its
     // anchor and local Session ids, rather than duplicating history.
-    const oldRef = Object.entries(this.#state.workspaces).find(([, record]) => record === match)?.[0]
-    if (oldRef !== undefined && oldRef !== ref) delete this.#state.workspaces[oldRef]
+    const oldRef = Object.entries(this.#workspaceRows).find(([, record]) => record === match)?.[0]
+    if (oldRef !== undefined && oldRef !== ref) delete this.#workspaceRows[oldRef]
     // A restore re-reads the remote title: the workspace may have been renamed
     // while its mirror was gone, and the row about to be created is named from it.
     const label = this.#hosts.list().find(item => item.id === hostId)?.label ?? match.hostId
-    this.#state.workspaces[ref] = {
+    this.#workspaceRows[ref] = {
       ...match, remoteWorkspaceId: remote.workspaceId, remoteRoot: remote.path,
       localWorkspaceId: undefined, removed: false,
       remoteTitle: remote.title, title: `${label} · ${remote.title}`,
     }
-    for (const [sessionRef, session] of Object.entries(this.#state.sessions)) {
+    for (const [sessionRef, session] of Object.entries(this.#sessionRows)) {
       if (session.hostId === hostId && session.anchor === match.anchor) {
-        this.#state.sessions[sessionRef] = { ...session, remoteWorkspaceId: remote.workspaceId }
+        this.#sessionRows[sessionRef] = { ...session, remoteWorkspaceId: remote.workspaceId }
         // Local-only, like the archive side: re-adding a workspace must not
         // reach into the remote host. A mirror archived by an earlier delete is
         // restored locally, and the sync below decides what to remount.
@@ -2070,14 +2093,14 @@ export class RemoteMirrorService {
 
   /** Find the local mirror for one remote session. */
   localSessionId(hostId: string, remoteSessionId: string): string | undefined {
-    return this.#state.sessions[key(hostId, remoteSessionId)]?.localSessionId
+    return this.#sessionRows[key(hostId, remoteSessionId)]?.localSessionId
   }
 
   /** Create a mirror on demand and return its local session id. */
   async ensureRemoteSession(hostId: string, remoteSessionId: string): Promise<string | undefined> {
     const host = this.#hosts.list().find(item => item.id === hostId)
     if (host === undefined || host.phase !== 'connected') return undefined
-    const mapped = this.#state.sessions[key(hostId, remoteSessionId)]
+    const mapped = this.#sessionRows[key(hostId, remoteSessionId)]
     if (mapped !== undefined && this.#anchorRemoved(hostId, mapped.anchor)) return undefined
     const existing = this.localSessionId(hostId, remoteSessionId)
     if (existing !== undefined && this.#sessions.get(existing as SessionId) !== undefined) return existing
@@ -2118,7 +2141,7 @@ export class RemoteMirrorService {
     if (summary.cwd !== null && isTestHidden(summary.cwd, '', this.#testVisibility)) return undefined
     if (summary.origin === 'subagent' && summary.parentSession !== undefined) {
       // Children are only reachable through their mirrored parent's catalog.
-      const parent = this.#state.sessions[key(hostId, summary.parentSession)]
+      const parent = this.#sessionRows[key(hostId, summary.parentSession)]
       if (parent === undefined) return undefined
       return (await this.#ensureMirror(host, summary, { anchor: parent.anchor }, parent.localSessionId))?.localSessionId
     }
@@ -2997,7 +3020,7 @@ export class RemoteMirrorService {
   ): Promise<{ localSessionId: string }> {
     const host = this.#hosts.list().find(item => item.id === hostId && item.phase === 'connected')
     if (host === undefined) throw new Error('remote host is not connected')
-    const record = Object.values(this.#state.workspaces).find(workspace => {
+    const record = Object.values(this.#workspaceRows).find(workspace => {
       if (workspace.hostId !== hostId || this.#workspaceRemoved(workspace)) return false
       if (request.localWorkspaceId !== undefined) return workspace.localWorkspaceId === request.localWorkspaceId
       return request.workspaceId !== undefined && workspace.remoteWorkspaceId === request.workspaceId
@@ -3088,7 +3111,7 @@ export class RemoteMirrorService {
     // cannot drift from what the adapters match.
     const owner = this.remoteFileContext(cwd)
     if (owner === undefined) return undefined
-    return Object.values(this.#state.workspaces).find(record =>
+    return Object.values(this.#workspaceRows).find(record =>
       record.hostId === owner.hostId
       && record.remoteWorkspaceId !== null
       && record.localWorkspaceId !== undefined
@@ -3224,8 +3247,8 @@ export class RemoteMirrorService {
     }
     const remoteSessionId = pending.remoteSessionId
     const ref = key(pending.hostId, remoteSessionId)
-    if (this.#state.sessions[ref] === undefined) {
-      this.#state.sessions[ref] = {
+    if (this.#sessionRows[ref] === undefined) {
+      this.#sessionRows[ref] = {
         hostId: pending.hostId,
         remoteSessionId,
         localSessionId: pending.localSessionId,
@@ -3396,7 +3419,7 @@ export class RemoteMirrorService {
    * host behind it) from an ordinary local one before offering remote models.
    */
   mirrorFor(localSessionId: string): { hostId: string; remoteSessionId: string } | undefined {
-    const record = Object.values(this.#state.sessions)
+    const record = Object.values(this.#sessionRows)
       .find(entry => entry.localSessionId === localSessionId)
     if (record !== undefined) {
       return { hostId: record.hostId, remoteSessionId: record.remoteSessionId }
@@ -3446,7 +3469,7 @@ export class RemoteMirrorService {
     readonly agentPreset?: string
     readonly cwd?: string
   } | undefined {
-    const record = Object.values(this.#state.sessions)
+    const record = Object.values(this.#sessionRows)
       .find(entry => entry.localSessionId === localSessionId)
     if (record !== undefined) {
       // `remoteSessionId` is assigned at creation and never cleared, so a live
@@ -3583,7 +3606,7 @@ export class RemoteMirrorService {
     // and is the place a removal should be persisted from. `#workspaceRemoved` is
     // read all over the read-only surface (Settings, the sidebar, routing), and a
     // side effect there put archive RPCs inside a Settings poll.
-    for (const record of Object.values(this.#state.workspaces)) {
+    for (const record of Object.values(this.#workspaceRows)) {
       if (record.hostId === host.id) this.#maybeRetire(record)
     }
     this.#approvals.ensureStream(host)
@@ -3665,7 +3688,7 @@ export class RemoteMirrorService {
       for (const summary of pending) {
         const parent = summary.parentSession === undefined
           ? undefined
-          : this.#state.sessions[key(host.id, summary.parentSession)]
+          : this.#sessionRows[key(host.id, summary.parentSession)]
         if (parent === undefined) {
           deferred.push(summary)
           continue
@@ -3746,7 +3769,7 @@ export class RemoteMirrorService {
    */
   #archivedMirror(hostId: string, remoteSessionId: string, archived: ReadonlySet<string>): boolean {
     if (archived.size === 0) return false
-    const record = this.#state.sessions[key(hostId, remoteSessionId)]
+    const record = this.#sessionRows[key(hostId, remoteSessionId)]
     return record !== undefined && archived.has(record.localSessionId)
   }
 
@@ -3775,7 +3798,7 @@ export class RemoteMirrorService {
     archived: ReadonlySet<string> = new Set(),
   ): Promise<void> {
     let changed = false
-    for (const [ref, record] of Object.entries(this.#state.sessions)) {
+    for (const [ref, record] of Object.entries(this.#sessionRows)) {
       if (record.hostId !== hostId) continue
       if (record.parentSessionId === undefined || this.#anchorRemoved(hostId, record.anchor)) continue
       if (subagents.has(record.remoteSessionId)) continue
@@ -3797,13 +3820,13 @@ export class RemoteMirrorService {
         this.#registrations.delete(record.localSessionId)
       }
       await this.#archive(record.localSessionId as SessionId)
-      delete this.#state.sessions[ref]
+      delete this.#sessionRows[ref]
       changed = true
     }
     if (!changed) return
-    for (const [ref, workspace] of Object.entries(this.#state.workspaces)) {
+    for (const [ref, workspace] of Object.entries(this.#workspaceRows)) {
       if (workspace.hostId !== hostId || workspace.remoteWorkspaceId !== null) continue
-      const used = Object.values(this.#state.sessions).some(
+      const used = Object.values(this.#sessionRows).some(
         session => session.hostId === hostId && session.anchor === workspace.anchor,
       )
       if (used || workspace.removed) continue
@@ -3812,7 +3835,7 @@ export class RemoteMirrorService {
       } catch {
         // The local row may already be gone; dropping the mirror record is enough.
       }
-      delete this.#state.workspaces[ref]
+      delete this.#workspaceRows[ref]
     }
     await this.#saveCritical()
   }
@@ -3824,15 +3847,15 @@ export class RemoteMirrorService {
    */
   async #reconcileTestHidden(host: HostView): Promise<void> {
     let changed = false
-    const entries = Object.entries(this.#state.workspaces)
+    const entries = Object.entries(this.#workspaceRows)
       .filter(([, record]) => record.hostId === host.id)
     for (const [ref, record] of entries) {
       const hidden = record.remoteRoot !== undefined
         && isTestHidden(record.remoteRoot, record.remoteWorkspaceId ?? '', this.#testVisibility)
-      const tracked = this.#state.testHidden.includes(ref)
+      const tracked = this.#hiddenRows.includes(ref)
       if (hidden) {
         if (record.remoteRoot === undefined || tracked) continue
-        for (const session of Object.values(this.#state.sessions)) {
+        for (const session of Object.values(this.#sessionRows)) {
           if (session.hostId !== host.id) continue
           if (session.anchor !== record.anchor) continue
           await this.#archive(session.localSessionId as SessionId)
@@ -3842,10 +3865,10 @@ export class RemoteMirrorService {
         } catch (error) {
           this.#log.warn('dsh-waypoint: could not hide test workspace %s: %s', ref, String(error))
         }
-        this.#state.testHidden.push(ref)
+        this.#hiddenRows.push(ref)
         changed = true
       } else if (tracked) {
-        for (const session of Object.values(this.#state.sessions)) {
+        for (const session of Object.values(this.#sessionRows)) {
           if (session.hostId !== host.id) continue
           if (session.anchor !== record.anchor) continue
           // Local-only, exactly like the archive half above and the workspace
@@ -3861,7 +3884,7 @@ export class RemoteMirrorService {
             this.#localOnlyUnarchives.delete(session.localSessionId)
           }
         }
-        this.#state.testHidden = this.#state.testHidden.filter(item => item !== ref)
+        this.#hiddenRows = this.#hiddenRows.filter(item => item !== ref)
         changed = true
       }
     }
@@ -3871,7 +3894,7 @@ export class RemoteMirrorService {
   async #ensureWorkspace(host: HostView, remote: RemoteWorkspace): Promise<Workspace | undefined> {
     if (this.isWorkspaceRemoved(host.id, remote.workspaceId, remote.path)) return undefined
     const ref = key(host.id, remote.workspaceId)
-    const existing = this.#state.workspaces[ref]
+    const existing = this.#workspaceRows[ref]
     if (existing !== undefined) {
       if (this.#workspaceRemoved(existing)) return undefined
       if (existing.remoteRoot === undefined) {
@@ -3900,7 +3923,7 @@ export class RemoteMirrorService {
     await mkdir(anchor, { recursive: true })
     const title = `${host.label} · ${remote.title}`
     const workspace = await this.#workspaceRegistry.create(anchor, title)
-    this.#state.workspaces[ref] = {
+    this.#workspaceRows[ref] = {
       hostId: host.id,
       remoteWorkspaceId: remote.workspaceId,
       localWorkspaceId: String(workspace.id),
@@ -3910,7 +3933,7 @@ export class RemoteMirrorService {
       remoteTitle: remote.title,
       updatedAt: this.#clock.stamp(),
     }
-    if (this.#workspaceRemoved(this.#state.workspaces[ref]!)) return undefined
+    if (this.#workspaceRemoved(this.#workspaceRows[ref]!)) return undefined
     await this.#saveCritical()
     return workspace
   }
@@ -4961,7 +4984,7 @@ export class RemoteMirrorService {
   ): Promise<MirrorRecord | undefined> {
     if (this.#anchorRemoved(host.id, target.anchor)) return undefined
     const ref = key(host.id, remote.sessionId)
-    const existing = this.#state.sessions[ref]
+    const existing = this.#sessionRows[ref]
     let reuse: Session | undefined
     if (existing !== undefined) {
       const live = this.#sessions.get(existing.localSessionId as SessionId)
@@ -5328,7 +5351,7 @@ export class RemoteMirrorService {
           localSeqAtLastSeq: session.seq,
           updatedAt: this.#clock.stamp(),
         }
-    this.#state.sessions[ref] = record
+    this.#sessionRows[ref] = record
     return record
   }
 
@@ -5755,7 +5778,7 @@ export class RemoteMirrorService {
    *   the gate's own answer.
    */
   async advance(remoteSessionId: string): Promise<boolean> {
-    const record = Object.values(this.#state.sessions)
+    const record = Object.values(this.#sessionRows)
       .find(candidate => candidate.remoteSessionId === remoteSessionId)
     if (record === undefined) return false
     const runtime = this.#runtimes.get(record.localSessionId)
@@ -6863,9 +6886,9 @@ export class RemoteMirrorService {
   /** Repair sessions left orphaned by removals persisted before archival existed. */
   async #archiveRemovedSessions(): Promise<void> {
     const archived = new Set(this.#workspaceRegistry.archivedSessionIds)
-    for (const record of Object.values(this.#state.workspaces)) {
+    for (const record of Object.values(this.#workspaceRows)) {
       if (!record.removed) continue
-      for (const session of Object.values(this.#state.sessions)) {
+      for (const session of Object.values(this.#sessionRows)) {
         if (session.hostId !== record.hostId || session.anchor !== record.anchor) continue
         const id = session.localSessionId as SessionId
         if (!archived.has(id)) await this.#archive(id)
@@ -6874,7 +6897,7 @@ export class RemoteMirrorService {
   }
 
   #anchorFor(workspace: Workspace): string {
-    for (const record of Object.values(this.#state.workspaces)) {
+    for (const record of Object.values(this.#workspaceRows)) {
       if (record.localWorkspaceId === String(workspace.id)) return record.anchor
     }
     return join(this.#config.stateDir, 'anchors', safe(String(workspace.id)))
@@ -6943,8 +6966,8 @@ export class RemoteMirrorService {
     }
     // Older test-hiding code removed native rows but retained their ids.
     // Normalize those plugin-owned deletions before checking for user removal.
-    for (const ref of this.#state.testHidden) {
-      const workspace = this.#state.workspaces[ref]
+    for (const ref of this.#hiddenRows) {
+      const workspace = this.#workspaceRows[ref]
       if (workspace !== undefined) workspace.localWorkspaceId = undefined
     }
     // The replay tables are no longer written into this file; they come
@@ -7069,7 +7092,7 @@ export class RemoteMirrorService {
    */
   #windowsSnapshot(): Record<string, ReadonlyArray<readonly [number, number]>> {
     const windows: Record<string, ReadonlyArray<readonly [number, number]>> = {}
-    for (const [ref, record] of Object.entries(this.#state.sessions)) {
+    for (const [ref, record] of Object.entries(this.#sessionRows)) {
       const pairs = record.replayWindow
       if (pairs !== undefined && pairs.length > 0) windows[ref] = pairs
     }
@@ -7087,7 +7110,7 @@ export class RemoteMirrorService {
   async #adoptWindows(): Promise<void> {
     const windows = await loadWindows(windowsFile(this.#config.stateDir))
     if (windows === undefined) return
-    for (const [ref, record] of Object.entries(this.#state.sessions)) {
+    for (const [ref, record] of Object.entries(this.#sessionRows)) {
       if (record.replayWindow !== undefined) continue
       const pairs = windows[ref]
       if (pairs !== undefined) record.replayWindow = pairs
