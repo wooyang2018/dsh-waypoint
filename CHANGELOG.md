@@ -79,6 +79,38 @@
 
 ### Fixed
 
+- **An `@` path this machine cannot read was forwarded as text instead of being refused.** The rule
+  ended with `(await readLocalFile(path)) === undefined` — "unreadable here, therefore the host's" —
+  which turns every mistyped path into a silent forward, and derives a host from a path, the one
+  inference `docs/internals/mirror-host-resolution.md` forbids. A path the remote `@` menu produced is
+  the host's, and `remote/file-references.ts` now records each candidate it hands out; everything else
+  keeps the local reading, so an unreadable local path is a refusal that names it. The contradiction
+  this resolved was only visible on POSIX: on Windows `isLocalAbsolutePath` filters a `/…` spelling out
+  of the candidate list before anything is decided, which is why two suites encoded opposite
+  expectations and both passed.
+- **The publisher treated "could not ask the registry" as "not published", and published again.** npm
+  refuses to overwrite a version, so an operator learned about a transient network failure after the
+  dangerous step. `classifyViewFailure` already told a 404 from a failure to ask; it lived in the
+  preflight and the publisher never used it. It moves to `scripts/lib/registry.mjs` and answers three
+  ways, and `unknown` aborts with the raw stderr and a distinct exit code — 1 means "run it again",
+  and this is the one state where running it again is exactly what must not happen.
+- **scp put the remote path into the spec unquoted, and whether that was safe depended on the local
+  client's version.** Legacy `scp -O` hands the path to the remote login shell as one string, so a
+  space splits it and an apostrophe fails outright; SFTP carries it in a length-prefixed field and
+  splits nothing, and quoting it would corrupt that. Measured on a real host: `-O` exits 0 on a host
+  with no sftp subsystem, which is exactly why a silent fallback is worse than a refusal. The upload
+  now probes the subsystem and refuses with the reason.
+- **A missing client bundle read as nineteen broken cases.** The guard was already right — it compares
+  mtimes, names the source file that is newer, and prints the build command — but a correct diagnostic
+  repeated nineteen times is, in a summary, indistinguishable from nineteen failures. `fail 19` was read
+  that way twice, by an agent and by its lead. The check now runs at file scope, so the suite reports
+  one setup error naming the stale bundle.
+- **The systemd case verified a template, not the unit a host receives.** `renderStartBlock` emits the
+  unit through an unquoted heredoc, so `$DSH_HOME` is expanded by the installing shell and
+  `renderSystemdUnit`'s return value legitimately does not verify — which is what CI printed
+  (`Missing '='`, `WorkingDirectory= path is not absolute: $DSH_HOME`) while the same case passed on a
+  developer machine. It expands the template the way the install shell does, and keeps a negative
+  control so it cannot pass by verifying nothing.
 - **A mirrored workspace rooted at `/srv/project` claimed `/srv/project-backup`, and the test that
   should have caught it only tested the helper.** `f4a1a7c` fixed this same confusion in
   `contextForPathOnHost` by extracting `remoteRootContains` — and, in the same commit, dropped the
