@@ -18,6 +18,7 @@
  */
 
 import { accessSync, constants, statSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { userInfo } from 'node:os'
 import { basename, isAbsolute, resolve, sep } from 'node:path'
@@ -221,10 +222,14 @@ export function resolveRequestedShell(
 }
 
 /**
- * Whether `path` is `root` itself or a descendant of it.
+ * Whether `path` is `root` itself or a descendant of it, by spelling alone.
  *
- * Comparison happens on resolved paths; symlinks are not canonicalised, so the
- * roots this host knows about must be the same spelling the caller sends.
+ * Comparison happens on resolved paths; symlinks are not canonicalised. That is
+ * the right answer for "is this string inside that string", and the wrong one for
+ * "will the shell I am about to start run in an allowed directory" — a symlink
+ * inside a workspace pointing at `/` passes this test. {@link isWithinReal} is
+ * the admission check; this one stays exported because it is the cheap answer a
+ * caller wants when both sides are already real.
  *
  * @param root - allowed directory.
  * @param path - requested directory.
@@ -235,6 +240,32 @@ export function isWithin(root: string, path: string): boolean {
   const child = resolve(path)
   if (child === parent) return true
   return child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`)
+}
+
+/**
+ * Whether `path` resolves to something inside `root` on the real filesystem.
+ *
+ * `isWithin` alone admits a symlink that lives inside a workspace and points
+ * outside it, which is exactly what `node_modules` is full of. The check the
+ * admission rules promise — "the directory must be one this host knows" — has to
+ * be about the directory the shell will actually start in, so both sides are
+ * canonicalised first.
+ *
+ * A path that cannot be resolved is refused rather than guessed at: `realpath`
+ * failing means the directory is gone or unreadable, and neither is a place to
+ * start a shell. The root is allowed to be unresolvable only by falling back to
+ * its spelled form, because a root that has just been deleted must not turn
+ * every request into a refusal for a reason the caller cannot see.
+ *
+ * @param root - allowed directory.
+ * @param path - requested directory.
+ * @returns true when the real paths nest.
+ */
+export async function isWithinReal(root: string, path: string): Promise<boolean> {
+  const realPath = await realpath(path).catch(() => undefined)
+  if (realPath === undefined) return false
+  const realRoot = await realpath(root).catch(() => resolve(root))
+  return isWithin(realRoot, realPath)
 }
 
 /** The local account, for audit lines. */
@@ -510,7 +541,13 @@ export class RemoteTerminalManager {
       this.#log(`terminal roots unavailable: ${String(error)}`)
       return []
     })
-    if (roots.some(root => isWithin(root, cwd))) return
+    for (const root of roots) {
+      // Resolved, not merely spelled: `isWithin` admits a symlink that sits
+      // inside a workspace and points at `/`, and the PTY would then start in
+      // the target — an admission rule the log would record as an allowed cwd
+      // while the shell ran somewhere the rule was written to prevent.
+      if (await isWithinReal(root, cwd)) return
+    }
     this.#log(`terminal refused cwd=${cwd} reason=outside-roots`)
     throw new RemoteProtocolError({
       code: 'request/invalid',

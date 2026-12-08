@@ -25,7 +25,6 @@ export interface RemoteTerminalInfo {
   readonly rows: number
   readonly state: 'running' | 'exited' | 'failed'
   readonly exitCode: number | null
-  readonly error?: string
   /**
    * Why this terminal was closed, when this plugin closed it.
    *

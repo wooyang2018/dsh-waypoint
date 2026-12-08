@@ -36,8 +36,6 @@ import type {
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import type { RemoteAgentService } from './service.ts'
 
-
-
 export function asApprovalAnswer(value: unknown, service: RemoteAgentService): { accepted: true } {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
@@ -52,8 +50,6 @@ export function asApprovalAnswer(value: unknown, service: RemoteAgentService): {
   }
   return service.answerApproval(body.id, body.outcome as ApprovalOutcome)
 }
-
-
 
 /**
  * Read one question outcome out of its request body.
@@ -108,9 +104,8 @@ export function asQuestionAnswer(value: unknown, service: RemoteAgentService): {
   return service.answerQuestion(body.id, { kind: 'answer', answers: parsed })
 }
 
-
-
-export function asWorkspaceRequest(value: unknown): { path: string; title?: string } {  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+export function asWorkspaceRequest(value: unknown): { path: string; title?: string } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
   }
   const body = value as Record<string, unknown>
@@ -122,8 +117,6 @@ export function asWorkspaceRequest(value: unknown): { path: string; title?: stri
   }
   return { path: body.path.trim(), ...body.title === undefined ? {} : { title: body.title } }
 }
-
-
 
 export function asCreateRequest(value: unknown): { workspaceId?: string; cwd?: string; agentPreset?: string } {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -141,8 +134,6 @@ export function asCreateRequest(value: unknown): { workspaceId?: string; cwd?: s
   }
   return result
 }
-
-
 
 export function asSandboxModeRequest(value: unknown): 'read-only' | 'workspace-write' | 'danger-full-access' {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -172,8 +163,6 @@ export function asApprovalPolicyRequest(value: unknown): RemoteApprovalPolicy {
   }
   return policy
 }
-
-
 
 /**
  * Validate one rename request.
@@ -324,8 +313,6 @@ export function asSubagentStartRequest(value: unknown): StartSubagentRequest {
   }
 }
 
-
-
 /**
  * Validate one forwarded working-directory change.
  *
@@ -349,8 +336,6 @@ export function asWorkingDirectoryRequest(value: unknown): string {
   return path
 }
 
-
-
 /**
  * Read one forwarded goal operation out of its request body.
  *
@@ -373,6 +358,15 @@ export function asGoalRequest(value: unknown): RemoteGoalRequest {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'op must name a goal operation' })
   }
   if (op === 'create' || op === 'edit') {
+    // `create` requires a non-empty objective; `edit` may omit it, because an
+    // edit can change only `maxGoalRounds`. The check used to be conditional on
+    // the field being present for both operations, so a `create` with no
+    // objective travelled to the host, the goal service raised its own
+    // `GOAL_*` error, and the HTTP layer flattened that into `internal` — a
+    // client bug reported as a retryable server fault.
+    if (op === 'create' && (typeof body.objective !== 'string' || body.objective.trim() === '')) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'create requires a non-empty objective' })
+    }
     if (body.objective !== undefined && (typeof body.objective !== 'string' || body.objective.trim() === '')) {
       throw new RemoteProtocolError({ code: 'request/invalid', message: 'objective must be a non-empty string' })
     }
@@ -417,8 +411,6 @@ export function asGoalRequest(value: unknown): RemoteGoalRequest {
   }
 }
 
-
-
 /**
  * Read one Team mode selection out of its request body.
  * @param value - parsed JSON body.
@@ -431,8 +423,6 @@ export function asTeamModeRequest(value: unknown): RemoteTeamModeRequest {
   }
   return { enabled: body.enabled }
 }
-
-
 
 export function asSelectModelRequest(value: unknown): { provider: string; model: string; reasoningEffort?: string } {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -454,8 +444,6 @@ export function asSelectModelRequest(value: unknown): { provider: string; model:
   }
 }
 
-
-
 export function inferImageMediaType(data: string): string | undefined {
   const head = Buffer.from(data.slice(0, 64), 'base64')
   if (head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png'
@@ -464,8 +452,6 @@ export function inferImageMediaType(data: string): string | undefined {
   if (head.length >= 12 && head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp'
   return undefined
 }
-
-
 
 /**
  * Validate one durable-attachment read request.
@@ -515,8 +501,6 @@ export function asAttachmentReadRequest(value: unknown): AttachmentReadRequest {
   return { kind: body.kind, ref }
 }
 
-
-
 /**
  * Validate one catalog request.
  *
@@ -557,8 +541,6 @@ export function asCatalogRequest(value: unknown): RemoteCatalogRequest {
   }
   return { agentPreset: body.agentPreset, cwd: body.cwd }
 }
-
-
 
 /**
  * Validate one command-execution request.
@@ -601,8 +583,6 @@ export function asCommandExecuteRequest(value: unknown): RemoteCommandExecuteReq
     ...attachments.length === 0 ? {} : { attachments },
   }
 }
-
-
 
 /**
  * Validate one image or file part and resolve an image's media type.
@@ -649,8 +629,6 @@ export function parseAttachmentPart(record: Record<string, unknown>):
   }
   throw new RemoteProtocolError({ code: 'request/invalid', message: 'unsupported part' })
 }
-
-
 
 /**
  * Validate one prompt body.
@@ -725,8 +703,6 @@ export function asPromptRequest(value: unknown): PromptSessionRequest {
   }
 }
 
-
-
 /**
  * Read the resume offset of one job output stream.
  * @param raw - the `from` query value.
@@ -747,8 +723,6 @@ export function parseOffsetQuery(raw: string | null): number | undefined {
   return value
 }
 
-
-
 export function asPath(value: unknown): string {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
@@ -759,8 +733,6 @@ export function asPath(value: unknown): string {
   }
   return path
 }
-
-
 
 /**
  * Read the search fields out of one request body.
@@ -803,8 +775,6 @@ export function asSearchRequest(value: unknown): RemoteFileSearchRequest {
   }
 }
 
-
-
 /**
  * Read the Session and query out of one file-reference request.
  *
@@ -830,8 +800,6 @@ export function asFileReferenceRequest(value: unknown): RemoteFileReferenceReque
   return { sessionId: body.sessionId, query: body.query }
 }
 
-
-
 /** Require a non-array object body, which every write route has. */
 export function objectBody(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -839,8 +807,6 @@ export function objectBody(value: unknown): Record<string, unknown> {
   }
   return value as Record<string, unknown>
 }
-
-
 
 /** Require a non-empty string field. */
 export function requiredString(body: Record<string, unknown>, key: string): string {
@@ -851,8 +817,6 @@ export function requiredString(body: Record<string, unknown>, key: string): stri
   return value
 }
 
-
-
 /** Require a non-negative integer field. */
 export function requiredIndex(body: Record<string, unknown>, key: string): number {
   const value = body[key]
@@ -861,8 +825,6 @@ export function requiredIndex(body: Record<string, unknown>, key: string): numbe
   }
   return value
 }
-
-
 
 /**
  * Read one Git bridge request.
@@ -892,23 +854,17 @@ export function asGitRequest(value: unknown): RemoteGitRequest {
   return { cwd, args: rawArgs as string[], ...env === undefined ? {} : { env }, ...timeoutMs === undefined ? {} : { timeoutMs } }
 }
 
-
-
 /** Read one change summary request. */
 export function asChangesSummaryRequest(value: unknown): RemoteChangesSummaryRequest {
   const body = objectBody(value)
   return { sessionId: requiredString(body, 'sessionId'), turn: requiredIndex(body, 'turn') }
 }
 
-
-
 /** Read one file comparison request. */
 export function asChangesDiffRequest(value: unknown): RemoteChangesDiffRequest {
   const body = objectBody(value)
   return { sessionId: requiredString(body, 'sessionId'), turn: requiredIndex(body, 'turn'), index: requiredIndex(body, 'index') }
 }
-
-
 
 export function optionalInt(value: unknown, key: string): number | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
@@ -919,8 +875,6 @@ export function optionalInt(value: unknown, key: string): number | undefined {
   }
   return Math.trunc(raw)
 }
-
-
 
 export function asTerminalCreate(value: unknown): RemoteTerminalCreateRequest {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -945,8 +899,6 @@ export function asTerminalCreate(value: unknown): RemoteTerminalCreateRequest {
   }
 }
 
-
-
 export function asTerminalInput(value: unknown): RemoteTerminalInput {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
@@ -964,8 +916,6 @@ export function asTerminalInput(value: unknown): RemoteTerminalInput {
   }
   throw new RemoteProtocolError({ code: 'request/invalid', message: 'input type must be write or resize' })
 }
-
-
 
 export function asTerminalTitle(value: unknown): string {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {

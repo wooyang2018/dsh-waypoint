@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, mock } from 'node:test'
@@ -10,6 +10,7 @@ import {
   RemoteTerminalManager,
   isShellAllowed,
   isWithin,
+  isWithinReal,
   resolveLoginShell,
   resolveRequestedShell,
   snapshotBaseline,
@@ -96,6 +97,45 @@ describe('terminal admission', () => {
     assert.equal(isWithin('/srv/app', '/srv/app/sub'), true)
     assert.equal(isWithin('/srv/app', '/srv/app-other'), false)
     assert.equal(isWithin('/srv/app', '/srv'), false)
+  })
+
+  it('refuses a link that points out of the root', async (context) => {
+    // `isWithin` answers about spelling, and a link inside a workspace has an
+    // inside-the-workspace spelling while resolving anywhere. `node_modules` is
+    // full of exactly that, so the admission check has to canonicalise.
+    const root = await mkdtemp(join(tmpdir(), 'dsh-waypoint-terminal-root-'))
+    const outside = await mkdtemp(join(tmpdir(), 'dsh-waypoint-terminal-outside-'))
+    try {
+      const link = join(root, 'escape')
+      // A junction is the same escape a symlink performs and Windows grants it
+      // without elevation, so the case runs on every platform that can make one
+      // of the two. Only a host that can make neither skips.
+      let made = false
+      try {
+        await symlink(outside, link)
+        made = true
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+        try {
+          await symlink(outside, link, 'junction')
+          made = true
+        } catch (junctionError) {
+          if ((junctionError as NodeJS.ErrnoException).code !== 'EPERM') throw junctionError
+        }
+      }
+      if (!made) {
+        context.skip('this host can create neither a symlink nor a junction')
+        return
+      }
+      // The spelling passes the old test — which is the defect.
+      assert.equal(isWithin(root, link), true, 'the string test cannot see the escape')
+      assert.equal(await isWithinReal(root, link), false, 'the resolved test must refuse it')
+      assert.equal(await isWithinReal(root, join(root, 'sub')), false, 'a missing child is not admissible')
+      assert.equal(await isWithinReal(root, root), true, 'the root itself is admissible')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(outside, { recursive: true, force: true })
+    }
   })
 })
 

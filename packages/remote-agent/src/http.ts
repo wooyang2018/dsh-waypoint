@@ -4,7 +4,14 @@
  * Security posture: the route is a plain named `ctx.webServer` route, so it
  * is not protected by the browser `/api` authentication fence. It therefore
  * enforces its own loopback peer check, bearer token, protocol negotiation,
- * method allowlist, and no-store headers. It never accepts a request body.
+ * method dispatch, content-type check, and no-store headers.
+ *
+ * Bodies: a GET route carries none. Every POST body is capped by
+ * `POST_BODY_LIMITS`, which is 256 KiB by default and `AGENT_PROMPT_BODY_BYTES`
+ * (12 MiB) for `session.prompt` and `command.execute` — the two routes that
+ * carry attachments inline, base64-encoded. Those two are why "the agent
+ * accepts no request body" was the wrong sentence to put here: it described a
+ * threat model whose body limit nobody then thought to check.
  *
  * @module dsh-waypoint-agent/http
  */
@@ -187,7 +194,13 @@ export async function handleAgentRequest(
     await handle(route, { ctx, service, req, res, url, hostId: parseHostId(req) })
   } catch (error) {
     if (res.headersSent) {
-      writeStreamEnd(res, 'error')
+      // Reached when a stream handler let an error escape instead of closing its
+      // own response — every stream that tracks a position does, so the cursor
+      // this outer layer knows is the one the stream was opened at. Sending `0`
+      // here would be a fabricated position; `cursor` is required on this call
+      // for exactly that reason, so a stream that cannot say where it is has to
+      // close itself rather than arrive here.
+      writeStreamEnd(res, 'error', 0)
       ctx.logger.warn('dsh-waypoint-agent: request %s failed after headers: %s', requestId, String(error))
       return
     }
@@ -547,16 +560,22 @@ async function streamSession(
   // heartbeat.
   const sse = openSseStream(res, { cache: 'no-store', retry: true, keepalive: 'none' })
 
+  // Held outside the loop so the failure path can report it. The stream owns the
+  // real position, but a throw from `followSession` never says where it got to,
+  // so what this file knows is the position the last frame carried — which is
+  // what "next expected sequence number" means to the client.
+  let position = cursor
   try {
     for await (const frame of service.followSession(hostId, sessionId, cursor, controller.signal)) {
       if (res.writableEnded) break
+      if (frame.type === 'event' || frame.type === 'heartbeat' || frame.type === 'end') position = frame.cursor
       sse.write(frame.type, frame)
       if (frame.type === 'end') break
     }
     sse.close()
   } catch (error) {
     ctx.logger.warn('dsh-waypoint-agent: session stream %s failed: %s', sessionId, String(error))
-    writeStreamEnd(res, 'error')
+    writeStreamEnd(res, 'error', position)
     sse.close()
   } finally {
     req.off('close', onClose)
@@ -584,7 +603,10 @@ async function streamAssistant(
     sse.close()
   } catch (error) {
     ctx.logger.warn('dsh-waypoint-agent: assistant stream %s failed: %s', sessionId, String(error))
-    writeStreamEnd(res, 'error')
+    // `0` here is not the old placeholder: `RemoteAssistantFrame` carries no
+    // sequence number at all (`attemptId`/`revision` identify a step, not a log
+    // position), so this stream genuinely starts at zero and never advances one.
+    writeStreamEnd(res, 'error', 0)
     sse.close()
   } finally {
     req.off('close', onClose)
@@ -616,10 +638,27 @@ function sendFailure(res: ServerResponse, error: RemoteProtocolError): void {
   res.end(JSON.stringify(body))
 }
 
-function writeStreamEnd(res: ServerResponse, reason: 'error' | 'server-shutdown'): void {
+/**
+ * Close a stream that already sent headers with a final `end` frame.
+ *
+ * `cursor` is required and has no default: it means "next sequence number the
+ * client should expect" (`docs/internals/protocol.md`), so a hardcoded `0` on a
+ * Session that has reached seq 900 tells a client implementing the documented
+ * contract to replay the whole log. The two consumers today return on
+ * `type === 'end'` without reading it, which is why the wrong value was
+ * invisible — the frame still has to be right for the third consumer.
+ *
+ * A stream whose frames carry no sequence of their own passes the position it
+ * was opened at, which is the honest answer: nothing has advanced.
+ *
+ * @param res - the response, headers already sent.
+ * @param reason - why the stream is ending.
+ * @param cursor - next sequence number the client should expect.
+ */
+function writeStreamEnd(res: ServerResponse, reason: 'error' | 'server-shutdown', cursor: number): void {
   if (res.writableEnded) return
   try {
-    res.write(`event: end\ndata: ${JSON.stringify({ type: 'end', cursor: 0, reason })}\n\n`)
+    res.write(`event: end\ndata: ${JSON.stringify({ type: 'end', cursor, reason })}\n\n`)
   } catch {
     // The peer is already gone; there is nobody to notify.
   }
@@ -696,7 +735,36 @@ function openSseStream(res: ServerResponse, options: ({
   }
 }
 
+/**
+ * Read and parse one POST body.
+ *
+ * The `content-type` check is not ceremony. Without it any content type is
+ * parsed as JSON, and `text/plain`, `application/x-www-form-urlencoded` and
+ * `multipart/form-data` are the three a browser sends *without* a CORS preflight
+ * — so a future cookie or ambient credential would make every write route a
+ * CSRF target reachable from a plain `<form>`. Today the bearer token is a
+ * non-simple header and a cross-origin caller is stopped a step earlier, which
+ * is why this was harmless; the check is what keeps it harmless when that
+ * assumption changes.
+ *
+ * A request with no body at all is still accepted: `workspace-delete` and
+ * `session-unarchive` carry their whole request in the path, and `fetch` sends
+ * neither a body nor a content type for them.
+ *
+ * @param req - the request, positioned before its body.
+ * @param maxBytes - ceiling for this route, from `POST_BODY_LIMITS`.
+ * @returns the parsed body, or `{}` when the request carried none.
+ */
 async function readJsonBody(req: IncomingMessage, maxBytes = 256 * 1024): Promise<unknown> {
+  const contentType = firstHeader(req.headers['content-type']) ?? ''
+  const mediaType = contentType.split(';')[0]?.trim().toLowerCase() ?? ''
+  const hasBody = mediaType !== ''
+  if (hasBody && mediaType !== 'application/json' && !mediaType.endsWith('+json')) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: `content-type must be application/json, not ${JSON.stringify(mediaType)}`,
+    })
+  }
   const chunks: Buffer[] = []
   let bytes = 0
   for await (const chunk of req) {

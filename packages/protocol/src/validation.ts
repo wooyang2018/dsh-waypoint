@@ -403,18 +403,28 @@ export function isWebUrlResult(value: unknown): value is WebUrlResult {
 /**
  * Guard for one durable attachment read.
  *
- * `bytes` is compared against the decoded payload rather than trusted on its
+ * `bytes` is compared against the encoded payload rather than trusted on its
  * own: the local side publishes these bytes under a digest taken from them, so a
  * truncated transfer that still parses would be published as a corrupt object.
  * Catching it here keeps the failure on the wire, where the cause is visible.
+ *
+ * The comparison is two-sided. It used to be `Math.ceil(bytes/3)*4 >=
+ * data.length`, which rejects an over-long payload and accepts *any* shorter
+ * one — `bytes: 1000` with a 4-character `data` passed — so the guard advertised
+ * a consistency check it did not perform. The true relation is a range, not a
+ * bound: base64 of `n` bytes is `4 * ceil(n/3)` characters, and padding makes
+ * the exact length `max(4, 4 * ceil(n/3))` minus one for each byte of padding.
+ * The interval below is that range, which rejects truncation without rejecting
+ * the padded spellings a host may legally send.
  */
 export function isAttachmentReadResult(value: unknown): value is AttachmentReadResult {
   if (!isRecord(value) || !isString(value.data) || typeof value.bytes !== 'number') return false
   if (value.mediaType !== undefined && !isString(value.mediaType)) return false
   if (value.name !== undefined && !isString(value.name)) return false
-  // base64 expands 3 bytes to 4 characters; the exact decoded length is checked
-  // by the caller that decodes. Here the framing itself must be consistent.
-  return value.bytes >= 0 && Math.ceil(value.bytes / 3) * 4 >= value.data.length
+  if (!Number.isSafeInteger(value.bytes) || value.bytes < 0) return false
+  const encoded = Math.ceil(value.bytes / 3) * 4
+  // Unpadded base64 drops the `=` characters: at most two for any input.
+  return value.data.length <= encoded && value.data.length >= encoded - 2
 }
 
 /**
@@ -598,7 +608,6 @@ export function isRemoteTerminalInfo(value: unknown): value is RemoteTerminalInf
     && typeof value.rows === 'number'
     && (value.state === 'running' || value.state === 'exited' || value.state === 'failed')
     && (value.exitCode === null || typeof value.exitCode === 'number')
-    && (value.error === undefined || isString(value.error))
     // Optional on the wire: absent is an agent that predates the field, and the
     // two values are the only ones this plugin ever sets.
     && (value.reason === undefined || value.reason === 'closed' || value.reason === 'idle')

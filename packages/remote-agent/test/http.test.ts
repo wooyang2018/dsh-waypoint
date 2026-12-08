@@ -9,7 +9,9 @@ import {
   AGENT_ROUTES,
   RemoteAgentClient,
   matchAgentRoute,
+  isAttachmentReadResult,
   sessionArchivePath,
+  sessionEventsPath,
   sessionCancelPath,
   sessionForkPath,
   sessionGoalsPath,
@@ -691,6 +693,64 @@ describe('agent HTTP file and terminal surface', () => {
   // The terminal surface forks a POSIX login shell, so it cannot run on Windows.
   // Skip rather than weaken: the assertions only mean something on a host that
   // can actually allocate a pty.
+  it('rejects a POST body that is not announced as JSON', async () => {
+    // `text/plain`, `application/x-www-form-urlencoded` and `multipart/form-data`
+    // are the three a browser sends without a CORS preflight, so parsing them as
+    // JSON is what would turn every write route into a CSRF target the moment a
+    // cookie or ambient credential joined the bearer token. The check costs one
+    // header read and the client only ever sends `application/json`.
+    const before = archiveCalls.length
+    const response = await fetch(`${baseUrl}${sessionArchivePath('s1')}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+        'content-type': 'text/plain',
+      },
+      body: JSON.stringify({ stopActivity: true }),
+    })
+    assert.equal(response.status, 400)
+    const body = await response.json() as { error?: { code?: string; message?: string } }
+    assert.equal(body.error?.code, 'request/invalid')
+    assert.match(body.error?.message ?? '', /application\/json/u)
+    assert.equal(archiveCalls.length, before, 'nothing reached the service')
+  })
+
+  it('accepts a JSON content type with a charset parameter', async () => {
+    const response = await fetch(`${baseUrl}${sessionArchivePath('s1')}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+        'content-type': 'application/json; charset=utf-8',
+      },
+      body: JSON.stringify({ stopActivity: true }),
+    })
+    assert.equal(response.status, 200)
+  })
+
+  it('accepts a bodiless POST with no content type at all', async () => {
+    // `workspace-delete` and `session-unarchive` carry their whole request in the
+    // path. `fetch` sends neither a body nor a content type for them, so a check
+    // that required the header would break two routes that never needed it.
+    const response = await fetch(`${baseUrl}${sessionUnarchivePath('s1')}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'x-dsh-waypoint-protocol': '1' },
+    })
+    assert.equal(response.status, 200)
+  })
+
+  it('refuses an attachment read whose declared length is a truncation', async () => {
+    // The guard used to be one-sided (`encoded >= data.length`), so `bytes: 1000`
+    // with a 4-character payload passed — a truncation reported as consistent.
+    const guard = isAttachmentReadResult
+    assert.equal(guard({ data: 'AAAA', bytes: 1000 }), false, 'a short payload is a truncation')
+    assert.equal(guard({ data: 'AAAA', bytes: 3 }), true, 'the exact framing is accepted')
+    assert.equal(guard({ data: 'AAAAAA==', bytes: 4 }), true, 'padded base64 is accepted')
+    assert.equal(guard({ data: '', bytes: 0 }), true, 'an empty payload is its own framing')
+    assert.equal(guard({ data: 'AAAAAAAAAA', bytes: 3 }), false, 'a long payload is refused too')
+  })
+
   it('serves terminal create, attach, input, list, and close', { skip: process.platform === 'win32' && 'requires a POSIX pty' }, async () => {
     const client = new RemoteAgentClient({ baseUrl, token })
     const info = await client.createTerminal({ id: 'http-t1', cwd: dir, cols: 80, rows: 24 })
@@ -751,6 +811,32 @@ describe('forwarded goal request validation', () => {
     assert.deepEqual(resumed.ref, { id: 'goal-1', revision: 7 })
     // Omission stays legal: absent means "the service's own default".
     assert.equal(asGoalRequest({ op: 'create', objective: 'ship it' }).maxGoalRounds, undefined)
+  })
+
+  it('refuses create without an objective instead of failing at the goal service', () => {
+    // The symptom this prevents is a 500: the service used to substitute `''`,
+    // the remote goal service raised its own `GOAL_*` error, and the HTTP layer
+    // flattened that into `internal` with `retryable: true` — a client bug
+    // reported as a retryable server fault.
+    for (const body of [
+      { op: 'create' },
+      { op: 'create', objective: '' },
+      { op: 'create', objective: '   ' },
+      { op: 'create', objective: 42 },
+    ]) {
+      assert.throws(
+        () => asGoalRequest(body),
+        (error: any) => error.code === 'request/invalid' && /objective/u.test(error.message),
+        `create ${JSON.stringify(body)} must be refused as a malformed request`,
+      )
+    }
+  })
+
+  it('still allows edit without an objective, which may change only the budget', () => {
+    const edited = asGoalRequest({ op: 'edit', ref: { id: 'goal-1', revision: 2 }, maxGoalRounds: 5 })
+    assert.equal(edited.op, 'edit')
+    assert.equal(edited.maxGoalRounds, 5)
+    assert.equal(edited.objective, undefined)
   })
 })
 
@@ -902,6 +988,47 @@ describe('every agent route answers its own method', () => {
     }
     return handler as unknown as RemoteAgentService
   }
+
+  it('closes a failing session stream at the position it reached, not at 0', async () => {
+    // The end frame's `cursor` is "next sequence number the client should
+    // expect" — `docs/internals/protocol.md` says so, and the replay path already
+    // reports it that way. The failure path used to hardcode `0`, which on a
+    // Session at seq 900 tells a client implementing the documented contract to
+    // replay the entire log. The two consumers today return on `type === 'end'`
+    // without reading it, which is why the wrong value was invisible.
+    const frames = [
+      { type: 'ready' as const, cursor: 900, sessionId: 's1', hostId: 'local', live: true },
+      { type: 'event' as const, cursor: 901, event: { seq: 900, type: 'turn/start', time: 1, data: {} } },
+    ]
+    const failing = createServer((req, res) => {
+      void handleAgentRequest({ logger: { warn() {} } } as never, {
+        ...probeService(),
+        token: probeToken,
+        assertCanFollow: () => {},
+        async *followSession() {
+          for (const frame of frames) yield frame
+          throw new Error('the replay source died mid-stream')
+        },
+      } as unknown as RemoteAgentService, req, res)
+    })
+    await new Promise<void>(resolve => failing.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(failing.address() as AddressInfo).port}`
+    try {
+      const response = await fetch(`${base}${sessionEventsPath('s1')}`, {
+        headers: { authorization: `Bearer ${probeToken}`, 'x-dsh-waypoint-protocol': '1' },
+      })
+      const text = await response.text()
+      const endFrame = text.split('\n\n')
+        .map(block => block.split('\n').find(line => line.startsWith('data: ')))
+        .filter((line): line is string => line !== undefined)
+        .map(line => JSON.parse(line.slice('data: '.length)) as { type?: string; cursor?: number; reason?: string })
+        .find(frame => frame.type === 'end')
+      assert.equal(endFrame?.reason, 'error', 'the failure closes the stream with reason "error"')
+      assert.equal(endFrame?.cursor, 901, 'the end frame reports the last position the stream reached')
+    } finally {
+      await new Promise<void>(resolve => failing.close(() => resolve()))
+    }
+  })
 
   it('probes one request per kind and never sees 405', async () => {
     const server = createServer((req, res) => {

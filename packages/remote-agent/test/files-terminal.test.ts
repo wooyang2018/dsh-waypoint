@@ -27,8 +27,34 @@ describe('remote files', () => {
     }
   })
 
-  it('reports what it stat-ed instead of refusing a directory', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-stat-'))
+  it('lists a directory larger than the cap without failing or over-reporting', async () => {
+    // 2 001 entries is one past `MAX_ENTRIES`. This case pins what the answer
+    // must be; the cost that made the fix worth writing — one `stat` per entry
+    // before the `slice` — is not observable from here, because the module reads
+    // `stat` through a named import this test cannot instrument. What is pinned
+    // is the boundary itself: exactly one entry over the cap still yields 2 000
+    // rows and `truncated: true`, and a directory with no entries yields an empty
+    // page rather than an error.
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-files-cap-'))
+    try {
+      for (let index = 0; index < 2_000; index += 1) {
+        await writeFile(join(dir, `a${String(index).padStart(4, '0')}.txt`), '')
+      }
+      assert.equal((await listFile(dir)).truncated, false, 'exactly at the cap is not truncated')
+      await writeFile(join(dir, 'zzz-dropped.txt'), 'x')
+      const listing = await listFile(dir)
+      assert.equal(listing.entries.length, 2_000)
+      assert.equal(listing.truncated, true)
+      assert.equal(listing.entries.some(entry => entry.name === 'zzz-dropped.txt'), false,
+        'the cap drops the last entry by name')
+      // The kept rows still carry the facts the panel renders.
+      assert.equal(listing.entries.every(entry => entry.type === 'file' && entry.size === 0), true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports what it stat-ed instead of refusing a directory', async () => {    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-stat-'))
     try {
       const file = join(dir, 'sample.txt')
       await writeFile(file, 'abc')
