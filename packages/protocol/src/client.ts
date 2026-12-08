@@ -332,24 +332,25 @@ export class RemoteAgentClient {
     })
   }
 
-  /** Send a text prompt to a remote session. */
+  /**
+   * Send a text prompt to a remote session.
+   *
+   * The body is the request, forwarded whole, so a field added to
+   * {@link PromptSessionRequest} reaches the host without an edit here. Before
+   * this forwarded the struct, it re-listed every field by hand, and the two
+   * copies happened to agree — which is exactly the state from which the next
+   * added field is silently dropped: the type checker sees a `body` of type
+   * `unknown`, the host's guard accepts the shorter object, and the feature
+   * degrades with nothing failing.
+   *
+   * The one transformation is the one the wire demands: a non-continuation
+   * prompt carries `text`, and `undefined` is not JSON, so an absent text
+   * becomes `''` — the value the host's own non-empty check then judges.
+   */
   async promptSession(sessionId: string, request: PromptSessionRequest): Promise<void> {
     await this.#request(sessionPromptPath(sessionId), isAcceptedResult, {
       method: 'POST',
-      body: {
-        // A continuation has no text and no content by definition; sending an
-        // empty `text` alongside it would read as an empty prompt.
-        ...request.continuation === true
-          ? { continuation: true as const }
-          : {
-            text: request.text ?? '',
-            ...request.content === undefined ? {} : { content: request.content },
-            ...request.provider === undefined ? {} : { provider: request.provider },
-            ...request.model === undefined ? {} : { model: request.model },
-            ...request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort },
-          },
-        ...request.mode === undefined ? {} : { mode: request.mode },
-      },
+      body: { ...request, text: request.text ?? '' },
     })
   }
 
@@ -374,12 +375,12 @@ export class RemoteAgentClient {
    * @returns the new remote Session's id.
    */
   forkSession(sessionId: string, request: ForkSessionRequest): Promise<ForkSessionResult> {
+    // Forwarded whole for the reason `promptSession` documents: a hand-copied
+    // body is a field whitelist that the type checker does not compare with the
+    // interface.
     return this.#request(sessionForkPath(sessionId), isForkSessionResult, {
       method: 'POST',
-      body: {
-        ...request.atSeq === undefined ? {} : { atSeq: request.atSeq },
-        ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
-      },
+      body: request,
     })
   }
 
@@ -397,19 +398,12 @@ export class RemoteAgentClient {
    * @returns the child's remote Session id and the name the host assigned.
    */
   startSubagent(sessionId: string, request: StartSubagentRequest): Promise<StartSubagentResult> {
+    // Forwarded whole — see `promptSession`. The optional fields are omitted by
+    // JSON.stringify when they are `undefined`, so a hand-built body only ever
+    // subtracted the ability to notice a field added to the interface.
     return this.#request(sessionSubagentStartPath(sessionId), isStartSubagentResult, {
       method: 'POST',
-      body: {
-        provider: request.provider,
-        label: request.label,
-        prompt: request.prompt,
-        delivery: request.delivery,
-        ...request.name === undefined ? {} : { name: request.name },
-        ...request.cwd === undefined ? {} : { cwd: request.cwd },
-        ...request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset },
-        ...request.maxDepth === undefined ? {} : { maxDepth: request.maxDepth },
-        ...request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema },
-      },
+      body: request,
     })
   }
 

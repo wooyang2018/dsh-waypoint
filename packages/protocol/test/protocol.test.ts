@@ -42,6 +42,7 @@ import {
   workspaceSessionsPath,
 } from '../src/routes.ts'
 import { httpStatusForCode, isRetryableCode } from '../src/errors.ts'
+import { interfaceFields } from './interface-fields.ts'
 
 function listen(server: Server): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -284,6 +285,9 @@ describe('RemoteAgentClient', () => {
   let answeredQuestion: unknown
   let startedSubagentPath: string | undefined
   let startedSubagentBody: unknown
+  /** Bodies captured from the three routes whose body is the request interface. */
+  let promptSessionBody: unknown
+  let forkSessionBody: unknown
   let observedSubagentPath: string | undefined
   let disposedSubagentPath: string | undefined
   /** What the fake observation route answers next; a case may make it settled. */
@@ -367,6 +371,30 @@ describe('RemoteAgentClient', () => {
           protocolVersion: PROTOCOL_VERSION,
           serverTime: new Date().toISOString(),
           data: { accepted: true },
+        })
+        return
+      }
+      if (url.pathname === sessionPromptPath('s1')) {
+        void readBody(req).then(body => {
+          promptSessionBody = body
+          json(res, 200, {
+            ok: true,
+            protocolVersion: PROTOCOL_VERSION,
+            serverTime: new Date().toISOString(),
+            data: { accepted: true },
+          })
+        })
+        return
+      }
+      if (url.pathname === sessionForkPath('s1')) {
+        void readBody(req).then(body => {
+          forkSessionBody = body
+          json(res, 200, {
+            ok: true,
+            protocolVersion: PROTOCOL_VERSION,
+            serverTime: new Date().toISOString(),
+            data: { sessionId: 'forked-1' },
+          })
         })
         return
       }
@@ -512,8 +540,90 @@ describe('RemoteAgentClient', () => {
     assert.deepEqual(started, { childId: 'child-remote-1', name: 'agent-1' })
   })
 
-  it('observes a forwarded child and closes its activation', async () => {
+  /**
+   * Send requests whose body IS the interface, and read back what crossed.
+   *
+   * The keys are compared against the interface as `tsc` reads it, not against
+   * a list written here: a list would be a third copy of the same fields and
+   * would agree with a hand-copied body while both disagreed with `types.ts`.
+   *
+   * Every call's body is merged into one key union, because some interfaces
+   * describe calls that cannot all set every field at once — a prompt's
+   * `continuation` and its `text` are opposite shapes. A field may be `undefined`
+   * (the caller did not set it) and is then absent from the wire, which is the
+   * value `JSON.stringify` gives it; what is checked is that each declared field
+   * reaches the host in *some* call.
+   *
+   * @param interfaceName - the interface in `types.ts` the body must carry.
+   * @param calls - one sender per body shape the interface allows.
+   * @param captured - what the fake host received for the most recent call.
+   */
+  const forwardsEveryField = async (
+    interfaceName: string,
+    calls: ReadonlyArray<(client: RemoteAgentClient) => Promise<unknown>>,
+    captured: () => unknown,
+  ): Promise<void> => {
     const client = new RemoteAgentClient({ baseUrl, token })
+    /** @type {Set<string>} */
+    const reached = new Set<string>()
+    for (const call of calls) {
+      await call(client)
+      const body = captured()
+      assert.ok(typeof body === 'object' && body !== null, `${interfaceName} reached the host as an object`)
+      for (const key of Object.keys(body as Record<string, unknown>)) reached.add(key)
+    }
+    assert.deepEqual(
+      [...reached].sort(),
+      interfaceFields(interfaceName).sort(),
+      `every field of ${interfaceName} must cross the wire`,
+    )
+  }
+
+  it('forwards every field of PromptSessionRequest', async () => {
+    // Two calls, because a continuation carries no text and a plain prompt
+    // carries no continuation — the interface describes both shapes, and a
+    // whitelist would lose one of them entirely.
+    await forwardsEveryField('PromptSessionRequest', [
+      client => client.promptSession('s1', {
+        text: 'hello',
+        mode: 'steer',
+        provider: 'deepseek',
+        model: 'reasoner',
+        reasoningEffort: 'high',
+        content: [{ type: 'text', text: 'hello' }],
+      }),
+      client => client.promptSession('s1', { continuation: true }),
+    ], () => promptSessionBody)
+    // The value the wire needs, and the reason the body is not a bare spread:
+    // `undefined` is not JSON, so an absent text becomes `''` for the host's own
+    // non-empty check to judge.
+    assert.deepEqual(promptSessionBody, { continuation: true, text: '' })
+  })
+
+  it('forwards every field of ForkSessionRequest', async () => {
+    await forwardsEveryField('ForkSessionRequest', [
+      client => client.forkSession('s1', { atSeq: 7, allowMigration: false }),
+    ], () => forkSessionBody)
+    assert.deepEqual(forkSessionBody, { atSeq: 7, allowMigration: false })
+  })
+
+  it('forwards every field of StartSubagentRequest', async () => {
+    await forwardsEveryField('StartSubagentRequest', [
+      client => client.startSubagent('s1', {
+        provider: 'fork',
+        label: 'Handoff document',
+        prompt: [{ type: 'text', text: 'write the handoff document' }],
+        delivery: 'caller',
+        name: 'handoff',
+        cwd: '/srv/project',
+        agentPreset: 'reviewer',
+        maxDepth: 2,
+        outputSchema: { type: 'object' },
+      }),
+    ], () => startedSubagentBody)
+  })
+
+  it('observes a forwarded child and closes its activation', async () => {    const client = new RemoteAgentClient({ baseUrl, token })
     observation = { state: 'running' }
     assert.deepEqual(await client.observeSubagent('s1', 'child-remote-1'), { state: 'running' })
     assert.equal(observedSubagentPath, sessionSubagentPath('s1', 'child-remote-1'))

@@ -17,45 +17,11 @@
  * for a field.
  */
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import ts from 'typescript'
 
 import { SHAPES, literal, literalTrue, nullableString, optional, string } from '../src/schema-fields.ts'
 import { guardFromShape } from '../src/validation.ts'
-
-/**
- * Member names of one interface, read through `tsc`.
- *
- * A real program rather than a regex: `HostInfo` has optional members, comments
- * between members, and a union-typed field, and a text scan gets the first two
- * wrong without failing.
- *
- * @param name - interface name in `types.ts`.
- * @returns its property names in declaration order.
- */
-function interfaceFields(name: string): string[] {
-  const entry = join(import.meta.dirname, '..', 'src', 'types.ts')
-  const program = ts.createProgram([entry], {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    skipLibCheck: true,
-  })
-  const checker = program.getTypeChecker()
-  const source = program.getSourceFile(entry)
-  assert.ok(source !== undefined, 'types.ts is part of the program')
-  let found: ts.InterfaceDeclaration | undefined
-  const visit = (node: ts.Node): void => {
-    if (ts.isInterfaceDeclaration(node) && node.name.text === name) found = node
-    ts.forEachChild(node, visit)
-  }
-  visit(source)
-  assert.ok(found !== undefined, `types.ts declares ${name}`)
-  const type = checker.getTypeAtLocation(found)
-  return checker.getPropertiesOfType(type).map(symbol => symbol.getName())
-}
+import { interfaceFields } from './interface-fields.ts'
 
 describe('a table-backed guard covers its interface', () => {
   it('describes every field HostInfo declares', () => {
