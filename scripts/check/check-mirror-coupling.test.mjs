@@ -9,6 +9,10 @@
  * The second direction is the one that matters. A check whose only test is a
  * hand-written fixture can stay green while the file it watches drifts, which is
  * the exact failure mode this repository keeps finding.
+ *
+ * Two of the cases here exist because the check shipped wrong twice over, and
+ * neither mistake was visible from a green run — see *measures fields rather than
+ * method names* and *counts readonly collaborators* below.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -17,6 +21,9 @@ import { describe, it } from 'node:test'
 
 import { couplingProblems, fieldReach } from './check-mirror-coupling.mjs'
 import { repoRoot } from '../lib/paths.mjs'
+
+/** The file every measurement case below reads. */
+const SERVICE = join(repoRoot, 'packages', 'local-plugin', 'src', 'mirror', 'service.ts')
 
 /**
  * A class body with `count` fields and a method that touches them all.
@@ -27,15 +34,15 @@ import { repoRoot } from '../lib/paths.mjs'
 function classTouching(count) {
   const fields = Array.from({ length: count }, (_, index) => `  #f${String(index)}: number = 0`).join('\n')
   const reads = Array.from({ length: count }, (_, index) => `    return this.#f${String(index)}`).join('\n')
-  return `export class Wide {\n${fields}\n  wide(): number {\n${reads}\n  }\n}\n`
+  return `export class RemoteMirrorService {\n${fields}\n  wide(): number {\n${reads}\n  }\n}\n`
 }
 
 describe('mirror coupling', () => {
   it('reports a method that reaches past the budget', () => {
-    // 80 fields is past the 72 the check allows, and the method touches every one.
-    const { problems } = couplingProblems(classTouching(80))
+    // Past the 35 the check allows, and the method touches every one.
+    const { problems } = couplingProblems(classTouching(40))
     assert.equal(problems.length, 1, 'exactly one problem: the reach')
-    assert.match(/** @type {string} */ (problems[0]), /wide reaches 80 private fields/u)
+    assert.match(/** @type {string} */ (problems[0]), /wide reaches 40 private fields/u)
   })
 
   it('passes a method that stays inside the budget', () => {
@@ -48,7 +55,7 @@ describe('mirror coupling', () => {
     // The point of the measurement: a split that moves the body but keeps calling
     // back has not reduced what the method depends on.
     const source = [
-      'export class Indirect {',
+      'export class RemoteMirrorService {',
       '  #a: number = 0',
       '  #b: number = 0',
       '  #c: number = 0',
@@ -91,10 +98,64 @@ describe('mirror coupling', () => {
     assert.deepEqual([...fieldReach('a', byName)].sort(), ['#one', '#two'])
   })
 
+  it('measures fields rather than counting method names among them', () => {
+    // The check's first version matched `#name[:=(]`, which also matches a private
+    // METHOD declaration. On the real file it counted 62 method names as fields, so
+    // `MAX_FIELD_REACH` compared against a quantity that was two-thirds noise —
+    // and, worse, one that no refactor of a field could move. This case is the
+    // alarm: a private method must not appear in the field list.
+    const source = [
+      'export class RemoteMirrorService {',
+      '  #real: number = 0',
+      '  #helper(): number {',
+      '    return this.#real',
+      '  }',
+      '  use(): number {',
+      '    return this.#helper()',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+    const { fields, methodCount } = couplingProblems(source)
+    assert.deepEqual(fields.map(field => field.name), ['#real'], 'only the field, not the method')
+    assert.equal(methodCount, 2, 'and both methods are methods')
+  })
+
+  it('counts readonly collaborators as fields', () => {
+    // Eight of this class's fields are `readonly #x: Type`. The first version's
+    // pattern required `#` at column two, so every one of them was invisible: the
+    // denominator was wrong in the other direction, and a hub held only in readonly
+    // state could never be reported.
+    const source = [
+      'export class RemoteMirrorService {',
+      '  readonly #collaborator: object',
+      '  #plain: object',
+      '  constructor() { this.#collaborator = {}; this.#plain = {} }',
+      '  use(): object { return this.#collaborator }',
+      '}',
+      '',
+    ].join('\n')
+    const { fields, holders } = couplingProblems(source)
+    assert.deepEqual(fields.map(field => field.name), ['#collaborator', '#plain'])
+    assert.equal(holders.get('#collaborator'), 2, 'named by the constructor and by `use`')
+  })
+
+  it('reports a field that too many methods name directly', () => {
+    // The hub table. A field held by every method is the shape seven topic-based
+    // splits left untouched, and this is the number that makes it fail.
+    const fields = Array.from({ length: 3 }, (_, index) => `  #f${String(index)}: number = 0`).join('\n')
+    const readers = Array.from({ length: 80 }, (_, index) => `  m${String(index)}(): number { return this.#ctx }`).join('\n')
+    const source = `export class RemoteMirrorService {\n  #ctx: object = {}\n${fields}\n${readers}\n}\n`
+    const { problems } = couplingProblems(source)
+    const hub = problems.filter(problem => problem.includes('methods reach #ctx'))
+    assert.equal(hub.length, 1, 'one problem per hub field, not one per method')
+    assert.match(/** @type {string} */ (hub[0]), /^80 methods reach #ctx; the budget is 72/u)
+  })
+
   it('passes on the real service, so a failure means the class changed', () => {
     // The direction that matters: a hand-written fixture cannot notice drift in
     // the file this check exists for.
-    const text = readFileSync(join(repoRoot, 'packages', 'local-plugin', 'src', 'mirror', 'service.ts'), 'utf8')
+    const text = readFileSync(SERVICE, 'utf8')
     const { problems } = couplingProblems(text)
     assert.deepEqual(problems, [], `service.ts drifted out of budget:\n${problems.join('\n')}`)
   })
@@ -107,14 +168,28 @@ describe('mirror coupling', () => {
     // while the check could not have failed for any real input. A green check that
     // cannot fail is the exact defect this repository keeps finding, so the
     // measurement itself gets an assertion.
-    const text = readFileSync(join(repoRoot, 'packages', 'local-plugin', 'src', 'mirror', 'service.ts'), 'utf8')
-    const { reach } = couplingProblems(text)
-    assert.ok(reach.length > 100, `expected the whole class, measured ${String(reach.length)} methods`)
+    //
+    // The bounds are wide on purpose: they say "this read the whole class", not
+    // "the class is exactly this size". What they must never become is a number a
+    // broken parse also satisfies.
+    const text = readFileSync(SERVICE, 'utf8')
+    const { reach, fields, methodCount, holders } = couplingProblems(text)
+    assert.ok(methodCount > 150, `expected the whole class, measured ${String(methodCount)} methods`)
+    assert.ok(fields.length > 30, `expected every declared field, measured ${String(fields.length)}`)
     const widest = reach[0]
     assert.ok(widest !== undefined)
     assert.ok(
-      widest.count > 30,
+      widest.count > 25,
       `the widest method reaches ${String(widest.count)} fields; the measurement is not reading the source`,
     )
+    // And the three hubs the refactor is about must actually be held by many
+    // methods. If a parse regression returned only data fields and no calls, these
+    // three would collapse to single digits and every budget would pass.
+    for (const field of ['#ctx', '#hosts', '#state']) {
+      assert.ok(
+        (holders.get(field) ?? 0) > 30,
+        `${field} is named by ${String(holders.get(field) ?? 0)} methods; the measurement is not following calls`,
+      )
+    }
   })
 })

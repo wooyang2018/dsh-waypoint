@@ -4,25 +4,27 @@
  * The file has been "split" seven times. Each split moved a few hundred lines out
  * by *name* — `inbox`, `refusals`, `queue`, the Agent façades — and the file grew
  * back every time, because what actually holds it together is not the topic of a
- * method but the state it reaches for: 72 of its methods read `#ctx`, 43 read
- * `#hosts`, 38 read `#state`. A method moved out by topic still needs that state,
- * so the choice was always between threading three dependencies through it (which
- * buys nothing) and letting it call back into the service (which changes nothing).
+ * method but the state it reaches for: most of its methods reach `#ctx`, `#hosts`
+ * or `#state`. A method moved out by topic still needs that state, so the choice
+ * was always between threading three dependencies through it (which buys nothing)
+ * and letting it call back into the service (which changes nothing).
  *
- * Measured rather than assumed: this check parses the class and reports, for every
- * method, which private fields it reaches — directly and through the methods it
- * calls. That number is the one the earlier splits could not see, and the reason
- * each of them looked finished and was not.
+ * Measured rather than assumed: this check parses the class and reports two
+ * different numbers, because they answer two different questions.
  *
- * Two assertions, both about drift rather than about a target:
+ * 1. **Per-method field reach.** Which private fields one method reaches,
+ *    directly and through the methods it calls. One method that touches thirty
+ *    fields is how a new hub starts.
+ * 2. **Per-field holder count.** How many methods reach one particular field.
+ *    This is the number the earlier splits could not see: a field held by 72
+ *    methods is a hub, and moving methods around it does not reduce that.
  *
- * 1. The set of fields any single method reaches must not exceed the budget. One
- *    new method that touches twenty fields is how a new hub starts.
- * 2. The file must not grow past its budget. A split that is followed by 600 new
- *    lines has not split anything.
+ * The second number is the one a refactor has to move. It is pinned per field, in
+ * {@link DIRECT_HOLDERS}, so lowering one is a visible diff with a reason
+ * attached rather than an accident.
  *
- * Both budgets are fixed numbers, deliberately not "the current value plus a bit":
- * a check that ratchets itself up checks nothing.
+ * Both kinds of budget are fixed numbers, deliberately not "the current value plus
+ * a bit": a check that ratchets itself up checks nothing.
  *
  * @module scripts/check/check-mirror-coupling
  */
@@ -35,37 +37,96 @@ import { repoRoot } from '../lib/paths.mjs'
 /** The file this check watches. */
 const SERVICE = join('packages', 'local-plugin', 'src', 'mirror', 'service.ts')
 
+/** The class this check watches, by the name its declaration must carry. */
+const CLASS = 'export class RemoteMirrorService {'
+
 /**
- * The most private fields one method may reach, counting calls transitively.
+ * The most private *fields* one method may reach, counting calls transitively.
  *
- * The largest legitimate factory method today (`start`, `sync`, `syncHostNow`)
- * reaches the high sixties because it is the orchestration entry point; anything
- * past that is a method that has become its own hub. Set one above the current
- * maximum so a new hub is caught, and so raising this number is a visible diff
- * with a reason attached rather than an accident.
+ * 32 today, reached by `start`: 39 fields exist, so the orchestration entry point
+ * genuinely touches most of the class's state. That is the shape the budget
+ * accepts — a method that owns bringing the service up is allowed to be wide. What
+ * the budget refuses is a *second* such method appearing: one method that calls
+ * three siblings and touches twenty fields of its own is how a new hub starts.
  */
-const MAX_FIELD_REACH = 72
+const MAX_FIELD_REACH = 35
+
+/**
+ * How many methods may name one private field **directly**.
+ *
+ * `#ctx`, `#hosts` and `#state` are the three the seven failed splits all ran
+ * into. Their budgets come down with the refactor that narrows them — each phase
+ * lowers its own number to the measured value, so the ratchet only ever turns one
+ * way and the diff that turns it says what was removed.
+ *
+ * Direct, not transitive, on purpose: a transitive count is dominated by the
+ * orchestration entry points that call everything, so it says less about a field
+ * than about the method graph. What a refactor changes is how many method bodies
+ * have to be edited to stop naming `this.#ctx`, and that is this number.
+ *
+ * `#runtimes` is listed because it is next in line: it is a real hub, and a
+ * refactor that narrows the first three by pushing work into it has not reduced
+ * anything. It is pinned at its current value so that cannot happen quietly.
+ */
+const DIRECT_HOLDERS = /** @type {const} */ ({
+  '#ctx': 72,
+  '#hosts': 43,
+  '#state': 38,
+  '#runtimes': 27,
+})
 
 /**
  * The most lines the file may have.
  *
- * 7029 today. The number matters because every previous split was followed by
- * enough new work that the file ended larger than before; this makes the "it grew
- * back" outcome a failing check instead of something noticed a month later.
+ * The number matters because every previous split was followed by enough new work
+ * that the file ended larger than before; this makes the "it grew back" outcome a
+ * failing check instead of something noticed a month later.
  */
 const MAX_LINES = 7100
 
 /**
- * Declared private fields, with the line they are declared on.
+ * The class body, split into lines.
  *
- * @param {readonly string[]} lines The class source, split.
- * @returns {Array<{ name: string, line: number }>} One entry per `#field`.
+ * Everything here keys off the two-space indent that means "a member of the
+ * class", so the slice has to be the class and not the file: a helper function at
+ * column zero whose body happens to start with a private name would otherwise be
+ * read as a member.
+ *
+ * @param {readonly string[]} lines The whole source, split.
+ * @returns {readonly string[]} The lines between the class declaration and its
+ *   closing brace, inclusive of the declaration.
  */
-function declaredFields(lines) {
+function classBody(lines) {
+  const start = lines.findIndex(line => line.startsWith(CLASS))
+  if (start === -1) return []
+  let end = lines.length - 1
+  for (let scan = start + 1; scan < lines.length; scan += 1) {
+    if (lines[scan] === '}') { end = scan; break }
+  }
+  return lines.slice(start, end + 1)
+}
+
+/**
+ * Declared private fields.
+ *
+ * A field is `#name: Type` or `#name = value`, optionally `readonly`, optionally
+ * with a definite-assignment `!`. It is **not** `#name(...)`, which is a method —
+ * the distinction this check got wrong first, and the reason it could not see the
+ * thing it was built to measure.
+ *
+ * `readonly` matters too: eight of this class's fields are readonly collaborators
+ * (`#approvals`, `#claims`, `#questions`, …) and an earlier version of this
+ * function skipped every one of them, so the denominator it compared against was
+ * wrong in both directions at once.
+ *
+ * @param {readonly string[]} body The class body, split.
+ * @returns {Array<{ name: string, line: number }>} One entry per private field.
+ */
+function declaredFields(body) {
   const found = []
-  for (const [index, line] of lines.entries()) {
-    const match = /^ {2}#([A-Za-z][A-Za-z0-9]*)\s*[:=(]/u.exec(line)
-    if (match) found.push({ name: `#${match[1]}`, line: index + 1 })
+  for (const [index, line] of body.entries()) {
+    const match = /^ {2}(?:readonly\s+)?(#[A-Za-z][A-Za-z0-9]*)[!?]?\s*[:=]/u.exec(line)
+    if (match) found.push({ name: /** @type {string} */ (match[1]), line: index + 1 })
   }
   return found
 }
@@ -73,27 +134,30 @@ function declaredFields(lines) {
 /**
  * Method bodies, with the fields and sibling methods each one uses.
  *
- * @param {readonly string[]} lines The class source, split.
+ * @param {readonly string[]} body The class body, split.
  * @param {ReadonlyArray<{ name: string, line: number }>} fields The declared fields.
  * @returns {Array<{ name: string, line: number, uses: Set<string>, calls: Set<string> }>} Methods.
  */
-function methods(lines, fields) {
+function methods(body, fields) {
   const found = []
-  for (const [index, line] of lines.entries()) {
+  for (const [index, line] of body.entries()) {
     const match = /^ {2}(?:async\s+)?(?:get\s+|set\s+)?(#?[A-Za-z][A-Za-z0-9]*)\s*\(/u.exec(line)
     if (match === null) continue
     const name = /** @type {string} */ (match[1])
     // Statement keywords parse like a call and are not methods.
     if (['if', 'for', 'while', 'switch', 'catch', 'return'].includes(name)) continue
+    // A constructor parameter list wrapped across lines still opens with `(` on
+    // the declaration line, so this scan is enough: the body ends at the first
+    // two-space closing brace, which is the member's own.
     let end = index + 1
-    for (let scan = index + 1; scan < lines.length; scan += 1) {
-      const candidate = lines[scan]
+    for (let scan = index + 1; scan < body.length; scan += 1) {
+      const candidate = body[scan]
       if (candidate !== undefined && /^ {2}\}$/u.test(candidate)) { end = scan; break }
     }
-    const body = lines.slice(index, end + 1).join('\n')
-    const uses = new Set(fields.filter(field => body.includes(`this.${field.name}`)).map(field => field.name))
+    const text = body.slice(index, end + 1).join('\n')
+    const uses = new Set(fields.filter(field => text.includes(`this.${field.name}`)).map(field => field.name))
     const calls = new Set()
-    for (const call of body.matchAll(/this\.(#[A-Za-z][A-Za-z0-9]*)\(/gu)) {
+    for (const call of text.matchAll(/this\.(#[A-Za-z][A-Za-z0-9]*)\(/gu)) {
       const called = /** @type {string} */ (call[1])
       if (called !== name) calls.add(called)
     }
@@ -128,11 +192,23 @@ export function fieldReach(name, byName, seen = new Set()) {
 }
 
 /**
- * Everything wrong with the file.
+ * Everything worth measuring about one source text.
+ *
+ * Split out from the verdict so a test can assert on the *measurement* — how many
+ * fields, how many methods, who holds what — and not only on whether the file
+ * passed. A check whose only test is "the real file is fine" is green while it
+ * measures nothing, which is exactly how this check's first version shipped.
  *
  * @param {string} [source] The file's text, for a test to drive.
- * @returns {{ problems: string[], reach: Array<{ name: string, count: number }> }} Problems
- *   worth failing on, and the measured reach per method regardless of verdict.
+ * @returns {{
+ *   problems: string[],
+ *   reach: Array<{ name: string, count: number }>,
+ *   fields: Array<{ name: string, line: number }>,
+ *   methodCount: number,
+ *   holders: Map<string, number>,
+ *   transitive: Map<string, number>,
+ *   lineCount: number,
+ * }} The problems, plus what was measured on the way to them.
  */
 export function couplingProblems(source) {
   const raw = source ?? readFileSync(join(repoRoot, SERVICE), 'utf8')
@@ -142,12 +218,24 @@ export function couplingProblems(source) {
   // check reports a perfectly coupled class as perfectly decoupled.
   const text = raw.replace(/\r\n/gu, '\n')
   const lines = text.split('\n')
-  const fields = declaredFields(lines)
-  const found = methods(lines, fields)
+  const body = classBody(lines)
+  const fields = declaredFields(body)
+  const found = methods(body, fields)
   const byName = new Map(found.map(method => [method.name, method]))
-  const reach = found
-    .map(method => ({ name: method.name, count: fieldReach(method.name, byName).size }))
+  const reaches = found.map(method => ({ name: method.name, reached: fieldReach(method.name, byName) }))
+  const reach = reaches
+    .map(method => ({ name: method.name, count: method.reached.size }))
     .sort((left, right) => right.count - left.count)
+
+  // How many methods name each field directly, and how many reach it at all.
+  // Both are reported: the direct count is what a refactor moves (see
+  // DIRECT_HOLDERS), and the transitive one is what it means.
+  const holders = new Map()
+  const transitive = new Map()
+  for (const field of fields) {
+    holders.set(field.name, found.filter(method => method.uses.has(field.name)).length)
+    transitive.set(field.name, reaches.filter(method => method.reached.has(field.name)).length)
+  }
 
   const problems = []
   for (const method of reach) {
@@ -156,6 +244,16 @@ export function couplingProblems(source) {
       `${method.name} reaches ${String(method.count)} private fields; the budget is `
         + `${String(MAX_FIELD_REACH)}. A method that reaches this much state has become a hub, `
         + 'and the next split will cut around it rather than through it',
+    )
+  }
+  for (const [field, budget] of Object.entries(DIRECT_HOLDERS)) {
+    const actual = holders.get(field)
+    if (actual === undefined) continue
+    if (actual <= budget) continue
+    problems.push(
+      `${String(actual)} methods reach ${field}; the budget is ${String(budget)}. Raising it instead of `
+        + 'narrowing the field is how the last seven splits undid themselves '
+        + '(docs/internals/architecture.md explains what each accessor is for)',
     )
   }
   // A trailing newline is not a line of content, and counting it would make the
@@ -167,16 +265,20 @@ export function couplingProblems(source) {
         + 'Adding work here without removing any is how the last seven splits undid themselves',
     )
   }
-  return { problems, reach }
+  return { problems, reach, fields, methodCount: found.length, holders, transitive, lineCount }
 }
 
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const { problems, reach } = couplingProblems()
-  const worst = reach.slice(0, 5)
+  const { problems, reach, fields, methodCount, holders } = couplingProblems()
+  const worst = reach.slice(0, 3)
   process.stdout.write(
-    `mirror coupling: ${String(reach.length)} methods, worst field reach `
+    `mirror coupling: ${String(methodCount)} methods over ${String(fields.length)} private fields; worst reach `
       + `${worst.map(entry => `${entry.name}=${String(entry.count)}`).join(', ')}\n`,
   )
+  const hubs = Object.keys(DIRECT_HOLDERS)
+    .map(field => `${field}=${String(holders.get(field) ?? 0)}`)
+    .join(', ')
+  process.stdout.write(`mirror coupling: field holders ${hubs}\n`)
   if (problems.length > 0) {
     console.error(`service.ts has ${String(problems.length)} coupling problem(s):`)
     for (const problem of problems) console.error(`  ${problem}`)
