@@ -437,6 +437,125 @@ describe('a replay range that keeps growing with the mount', () => {
   })
 })
 
+describe('a truncated window that skips ahead of the record', () => {
+  it('drops the replay range the jump left behind', async () => {
+    // A mount restores a verified range over the tail it was served, and that range
+    // describes the numbering *of that window*. When a later window starts past where
+    // the mirror had got to, the events it carries belong to another stretch of the
+    // remote log — and a range left in place keeps answering for the old one, because
+    // `#remoteBoundaryFor` skips every entry outside it and `#spanInsideWindow` refuses
+    // every span that is not wholly inside it. The visible cost is a `/compact`
+    // silently dropped (its summary never replaces what it summarised) and a fork cut
+    // at the end of the stale range while being answered as success. The gap branch
+    // has always realigned the table; the truncated branch only moved `lastSeq`, and
+    // these two are the same event in two shapes.
+    // Re-attach over a sliding window so the runtime holds a range it did *not* place
+    // itself: the same shape `reattached` builds in the case above, restated here
+    // because this one needs the service after the mount, not the fixture's helper.
+    const view = await mounted(TEN)
+    await view.test.service.dispose()
+    const second = view.test.newService()
+    view.test.setRemote([parent, {
+      sessionId: FORKED_SESSION_ID,
+      workspaceId: 'remote-workspace',
+      cwd: '/srv/project',
+      createdAt: '2026-11-19T00:00:00.000Z',
+      live: true,
+      eventCount: 1,
+    }])
+    view.test.setSnapshot(FORKED_SESSION_ID, snapshotOf(TEN.slice(0, 2)))
+    view.test.setSnapshot(parent.sessionId, snapshotOf(TEN.slice(5), false, 10, true))
+    await second.start()
+    const { test, localSessionId } = view
+    try {
+      const local = test.sessions.get(localSessionId)
+      assert.ok(local !== undefined)
+      const baseline = local.snapshotEvents().length
+
+      // The remote restarted and now serves only its tail: seqs 10–13 are never sent,
+      // and the window opens at 14. It stays live, so this is the jump alone rather
+      // than the jump plus the cold-remote teardown `#poll` would otherwise run.
+      test.setSnapshot(parent.sessionId, snapshotOf([
+        start(8, 14),
+        say(8, 'm8', 15),
+        checkpoint(16, 14, 15),
+      ], true, 17, true))
+      await second.advance(parent.sessionId)
+      assert.ok(
+        local.snapshotEvents().slice(baseline).some(event => event.type === 'plugin:dsh-waypoint/log-gap'),
+        'the window really was a jump, so the branch under test ran',
+      )
+      const placed = local.snapshotEvents().slice(baseline)
+        .find(event => (event.data as { source?: { kind?: string } }).source?.kind === 'compact-checkpoint')
+      assert.ok(
+        placed !== undefined,
+        'a replacement wholly inside the served window is placed, not dropped by a range the jump made stale',
+      )
+
+      // And the same range question on the fork path: the cut this node justifies is
+      // remote 16, not the 9 an abandoned range answers with.
+      await second.forwardFork(localSessionId, { atSeq: placed.seq })
+      assert.deepEqual(
+        test.forks,
+        [{ hostId: 'host-test', sessionId: parent.sessionId, atSeq: 16 }],
+        'the cut names the event the user pointed at, not the end of a range the jump invalidated',
+      )
+    } finally {
+      await second.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('a local node the mirror did not write', () => {
+  it('is not mistaken for remote content the record has missed', async () => {
+    // `#transcriptBeyondRecord` reads the transcript for evidence that the record
+    // under-reports. The old test was a hand-written pair — a membership set plus
+    // `startsWith('plugin:dsh-waypoint/')` — so a *different* plugin's record in the
+    // same log read as evidence of remote content, and the repair that follows raises
+    // `lastSeq` past events nobody has seen. That is the silent loss the whole check
+    // exists to avoid, caused by the check itself. The role table states the rule once
+    // (`isMirrorLocalAppend` covers the whole `plugin:` class), so this case pins the
+    // consequence rather than the spelling.
+    const { test, ref, localSessionId } = await mounted()
+    let second: ReturnType<Fixture['newService']> | undefined
+    try {
+      const local = test.sessions.get(localSessionId)
+      assert.ok(local !== undefined)
+      // A record another plugin committed, above the position the record accounts for.
+      // It is not this mirror's work, but it is not remote history either.
+      local.append('plugin:some-other-plugin/note', { note: 'written here, not by the host' })
+      await test.service.dispose()
+
+      const path = join(test.stateDir, 'mirrors.json')
+      const state = persistedState(test)
+      for (const entry of Object.values(state.sessions)) {
+        entry.lastSeq = 4
+        entry.localSeqAtLastSeq = 4
+      }
+      writeFileSync(path, JSON.stringify(state))
+
+      second = test.newService()
+      await second.start()
+      const after = typesOf(test, localSessionId)
+
+      assert.equal(
+        after.filter(type => type === 'plugin:dsh-waypoint/log-gap').length,
+        0,
+        'nothing in the transcript is remote content the record missed, so no floor repair is warranted',
+      )
+      assert.equal(
+        persistedState(test).sessions[ref]?.lastSeq,
+        4,
+        'the replay floor stays where the record says, instead of being raised over unread events',
+      )
+    } finally {
+      await second?.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
+
 describe('a record that lags its own transcript', () => {
   it('moves the replay floor past the content it already holds', async () => {
     // The record is written by `#save()`, which is fail-soft: a lost write leaves

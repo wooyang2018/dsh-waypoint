@@ -23,7 +23,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {
   MirrorQueueMutationRequest,
   MirrorQueueMutationValue,
-} from '../mirror/service.ts'
+} from '../mirror/types.ts'
 import type { SessionRoutingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
 

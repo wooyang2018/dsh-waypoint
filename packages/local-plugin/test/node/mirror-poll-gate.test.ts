@@ -13,12 +13,15 @@
  * Wiring: a service-level test of the timer is not reachable from here without
  * changing `test/support/mirror-fixture.ts` — its config is a fixed
  * `mirrorPollMs: 60_000`, so a real tick is a minute away, and the gate is a
- * `#`-private field that a test must not be handed. The wiring is instead covered
- * by there being exactly one caller: `RemoteMirrorService.#schedule`'s timer
- * callback is `void this.#polls.run(() => this.#poll(runtime))`, and `advance()`
- * — the other way a poll runs, used by `sync()` and by the fixture's `poll()`
- * helper — deliberately bypasses the queue so a caller can settle one Session on
- * demand. A queue of one is exactly what those callers ask for.
+ * `#`-private field that a test must not be handed. What is asserted here is the
+ * gate's own contract. Its two callers are covered elsewhere and both go through
+ * it: `RemoteMirrorService.#schedule`'s timer callback is
+ * `void this.#polls.run(() => this.#poll(runtime))`, and `advance()` — the
+ * on-demand path, used by the fixture's `poll()` helper and by the mirror suites —
+ * takes a lane the same way (`mirror-poll-backoff.test.ts` counts the concurrent
+ * `snapshot` reads it can start). It used to run outside the queue, on the theory
+ * that "a queue of one" was what an on-demand caller asks for; that held only while
+ * nothing else polled, which is exactly what a live timer does.
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'

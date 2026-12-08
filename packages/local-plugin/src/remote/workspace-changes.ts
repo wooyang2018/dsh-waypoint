@@ -37,7 +37,7 @@ import type {
 } from '@deepseek-ai/dsh-workspace-changes/types'
 import type { RemoteWorkspaceChangesSummary, RemoteWorkspaceFileDiff } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
-import type { RemoteChangeTarget } from '../mirror/service.ts'
+import type { RemoteChangeTarget } from '../mirror/types.ts'
 import type { ForwardingPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
 

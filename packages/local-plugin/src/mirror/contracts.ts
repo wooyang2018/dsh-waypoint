@@ -31,8 +31,11 @@
  * to avoid.
  *
  * These are type-level only: `index.ts` passes the real `RemoteMirrorService`,
- * and structure is what makes it fit. `service.ts` does not import this module,
- * so the dependency runs one way — callers → contracts → the shapes they name.
+ * and structure is what makes it fit. Every shape named here comes from
+ * `types.ts` or `host-api/contract.ts`, so the dependency runs one way —
+ * callers → contracts → the shapes they name. It did not, before: five of these
+ * shapes lived in `service.ts`, which made the pair a type-only cycle through
+ * `attribution.ts`'s `MirrorClock`.
  *
  * @module dsh-waypoint/mirror/contracts
  */
@@ -47,11 +50,12 @@ import type {
 import type {
   ForwardedSubagentSpec,
   ForwardedSubagentStart,
+  MirrorModelSelection,
   MirrorQueueMutationRequest,
   MirrorQueueMutationValue,
+  MirrorRuntime,
   RemoteChangeTarget,
-} from './service.ts'
-import type { MirrorModelSelection, MirrorRuntime } from './types.ts'
+} from './types.ts'
 import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
 
 /** One workspace's remote filesystem context, as attribution answers it. */

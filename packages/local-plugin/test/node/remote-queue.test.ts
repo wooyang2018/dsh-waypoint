@@ -53,6 +53,8 @@ const OPEN = [start(2, 3), say(2, 'working', 4)]
 interface QueueAgent {
   readonly inbox: { readonly nextTurn: unknown[]; readonly nextStep: unknown[] }
   send(message: unknown): void
+  /** Stop the running turn, as the client's Stop button does. */
+  cancel(): void
 }
 
 /** One queued message, identified the way the queue dock identifies it. */
@@ -384,6 +386,64 @@ describe('a queue mutation this build does not know', () => {
       )
       assert.equal(view.agent.inbox.nextTurn.length, 1, 'the item is still queued')
     } finally {
+      await view.dispose()
+    }
+  })
+})
+
+describe('a queued message the host accepted before this side failed', () => {
+  it('is not reported as a failed prompt, and is not queued a second time', async () => {
+    // The flush hands the row over, the host takes it, and *then* the local bookkeeping
+    // throws: pressing Stop while the RPC was out marks every pending entry cancelled,
+    // so `#sendPrompt` reaches its "prompt was cancelled" branch with the remote
+    // already running the turn. `#deliverQueued` used to report that as a failure and
+    // only afterwards notice `accepted` — the user got a "prompt failed" toast for a
+    // message that was being answered, and the contradiction ("Cancelled" plus a
+    // reply) is what makes it expensive to diagnose from the UI alone.
+    const view = await mountedRunning()
+    const relay = view.test.hosts.promptSession
+    try {
+      view.agent.send(queuedMessage('item-cancelled', 'still goes out'))
+      assert.equal(view.agent.inbox.nextTurn.length, 1, 'the follow-up is queued')
+
+      // Hold the RPC open so Stop lands inside it: that is the only window in which
+      // the remote has the prompt and this side has not yet recorded it.
+      const original = relay.bind(view.test.hosts)
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      let entered!: () => void
+      const inside = new Promise<void>(resolve => { entered = resolve })
+      view.test.hosts.promptSession = async (...args: Parameters<typeof original>) => {
+        entered()
+        await gate
+        return original(...args)
+      }
+
+      view.test.setSnapshot(parent.sessionId, snapshotOf([...HISTORY, ...OPEN, end(2, 5)], false, 6))
+      const polling = view.test.poll(parent.sessionId)
+      await inside
+      assert.equal(view.test.prompts.length, 0, 'the prompt is out, not answered yet')
+
+      view.agent.cancel()
+      await settle()
+      release()
+      await polling
+      await settle()
+
+      assert.equal(view.test.prompts.length, 1, 'the host did take the prompt')
+      assert.equal(view.test.prompts[0]?.text, 'still goes out')
+      assert.deepEqual(
+        view.test.service.takeNotices(),
+        [],
+        'an accepted prompt must not also be reported as a failure',
+      )
+      assert.equal(
+        view.agent.inbox.nextTurn.length,
+        0,
+        'and it must not be queued again, or the turn would run twice',
+      )
+    } finally {
+      view.test.hosts.promptSession = relay
       await view.dispose()
     }
   })
