@@ -132,9 +132,21 @@ export interface SshOptions {
 export interface ScpOptions {
   /** scp binary; defaults to the sibling of {@link SshOptions.binary}. */
   readonly binary: string
+  /**
+   * ssh binary used to ask the host whether it serves the `sftp` subsystem.
+   *
+   * Defaults to `ssh` on PATH, and callers should pass their configured binary so
+   * the probe reaches the host by the same route as the upload it guards.
+   */
+  readonly sshBinary?: string
   readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
   readonly verbose: boolean
   readonly timeoutMs?: number
+  /**
+   * How to prove the host can serve SFTP. Defaults to {@link assertSftpAvailable};
+   * injected so a test can drive both answers without a reachable host.
+   */
+  readonly probeSftp?: (target: ParsedTarget, options: ScpOptions) => Promise<void>
 }
 
 /** Result of a remote command. */
@@ -177,14 +189,158 @@ export function sshArgs(target: ParsedTarget, options: SshOptions): string[] {
   return sshBaseArgs(target, options)
 }
 
-/** Build the common scp argv. */
+/**
+ * The path field of an `scp` argument, and why nothing is quoted around it.
+ *
+ * Measured on this machine (`OpenSSH_for_Windows_9.5p2`, server `OpenSSH_9.3p2`)
+ * rather than assumed, because the answer decides whether the path is a shell
+ * word:
+ *
+ * - Without a protocol flag, `scp` uses the SFTP protocol (the default since
+ *   OpenSSH 9.0) and hands the path to the `sftp` subsystem in a length-prefixed
+ *   field of the binary protocol. `scp -v` prints
+ *   `Executing: program ssh host, command sftp` and `Sending subsystem: sftp`.
+ *   A spaced path arrived byte-for-byte: `ls -lb` showed
+ *   `/tmp/rsp probe/agent file.tgz` and both sides' md5 matched.
+ * - With `-O` (the legacy protocol), `scp` instead runs
+ *   `scp -v -t /tmp/rsp probe/legacy name.tgz` through the remote login shell,
+ *   which splits it. That transfer exited 1 with `scp: ambiguous target`: the
+ *   file never arrived and it landed nowhere in particular. The shell is
+ *   `scp.c`'s `toremote()`, which builds the same string for the remote.
+ *
+ * So quoting is not a universal fix — under SFTP the quotes become part of the
+ * filename — and unquoting is not safe under legacy. The only defensible shape is
+ * to pin the protocol and leave the path alone. {@link scpArgs} pins it by
+ * *omission* (the SFTP default) and {@link assertSftpAvailable} proves the host
+ * can serve it, so the pair is what makes the unquoted path correct rather than
+ * lucky.
+ *
+ * @param remote the remote path as the caller wants it to exist.
+ * @returns the same string; this function documents the decision, it does not
+ *   transform it.
+ */
+export function remoteTransferPath(remote: string): string {
+  return remote
+}
+
+/**
+ * Build the common scp argv.
+ *
+ * No `-O`: the flag would select the legacy protocol, which hands the path to the
+ * remote login shell (see {@link remoteTransferPath}). No `-s` either, even
+ * though the option list carries it: measured here, `-s` sets SFTP mode, but a
+ * pre-8.7 client does not parse it at all, and `-s` alone on a client that also
+ * received `-O` is order-dependent. Relying on the default asks for the same
+ * protocol as `-s` on every version that has SFTP, and asks for nothing on the
+ * versions that do not — where {@link assertSftpAvailable} has already refused.
+ *
+ * @param target - the validated destination whose port goes on the argv.
+ * @param options - host-key policy.
+ * @param local - the local file to send.
+ * @param remote - the remote path, passed verbatim.
+ */
 export function scpArgs(target: ParsedTarget, options: ScpOptions, local: string, remote: string): string[] {
   return [
     '-o', `StrictHostKeyChecking=${options.strictHostKeyChecking}`,
     ...target.port === null ? [] : ['-P', String(target.port)],
     local,
-    `${target.destination}:${remote}`,
+    `${target.destination}:${remoteTransferPath(remote)}`,
   ]
+}
+
+/**
+ * The failure when a host cannot serve the `sftp` subsystem.
+ *
+ * Named so a caller can recognise it, and so the message can be tested for the
+ * explanation rather than only for the refusal: an installer that silently fell
+ * back to the legacy protocol would upload a path with a space to the wrong
+ * filename, which is worse than stopping.
+ */
+export class SftpUnavailableError extends Error {
+  readonly target: string
+
+  constructor(target: string, detail?: string) {
+    super(
+      `the host ${target} has no sftp subsystem; this installer does not fall back to the legacy scp `
+      + 'protocol because it cannot carry a path with a space safely'
+      + (detail === undefined ? '' : ` (${detail})`),
+    )
+    this.name = 'SftpUnavailableError'
+    this.target = target
+  }
+}
+
+/**
+ * Prove that the host serves the `sftp` subsystem, before any file is sent.
+ *
+ * The check is the multi-state lifecycle, not a filesystem path: `ssh -s <host>
+ * sftp` is exactly what `scp` itself runs for an SFTP transfer, so anything it
+ * accepts is a transfer that will work. Probing a fixed path
+ * (`/usr/lib/openssh/sftp-server`) would be wrong on the host this was measured
+ * against, which has the binary at `/usr/libexec/openssh/sftp-server`, and a
+ * `command -v sftp` would only check that the *client* tool exists on the host —
+ * a different question from whether the server half is configured.
+ *
+ * Measured: a host serving SFTP answers this with exit 0 and no output; a sshd
+ * whose `Subsystem sftp` points at `/bin/false` leaves stdin unread, so the
+ * request fails and ssh exits 255 with `subsystem request failed on channel 0`.
+ * Closing stdin matters — with a pipe left open the probe hangs on a healthy
+ * host, which is why the stream is ended rather than ignored.
+ *
+ * @param target - the validated destination.
+ * @param options - which ssh binary, and its timeout.
+ * @throws {SftpUnavailableError} when the host cannot serve the subsystem, and a
+ *   plain `Error` when the check could not be made at all (a missing binary, a
+ *   timeout) — the two are different problems and read differently.
+ */
+export function assertSftpAvailable(target: ParsedTarget, options: ScpOptions): Promise<void> {
+  const binary = options.sshBinary ?? 'ssh'
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(binary, [
+      '-o', `StrictHostKeyChecking=${options.strictHostKeyChecking}`,
+      '-o', 'BatchMode=yes',
+      ...target.port === null ? [] : ['-p', String(target.port)],
+      '-s', target.destination, 'sftp',
+    ], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    const stderr: Buffer[] = []
+    let settled = false
+    const finish = (action: () => void): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      action()
+    }
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      finish(() => reject(new Error(
+        `could not check whether ${target.canonical} serves the sftp subsystem: `
+        + `ssh -s timed out after ${String(options.timeoutMs ?? 30_000)}ms`,
+      )))
+    }, options.timeoutMs ?? 30_000)
+    timer.unref?.()
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr.push(chunk)
+      if (options.verbose) process.stderr.write(chunk)
+    })
+    // The subsystem reads stdin; a pipe left open keeps the session alive.
+    child.stdin.on('error', () => {})
+    child.stdin.end()
+    child.once('error', error => {
+      finish(() => reject(new Error(
+        `could not check whether ${target.canonical} serves the sftp subsystem: ${error.message}`,
+      )))
+    })
+    child.once('exit', code => {
+      const detail = Buffer.concat(stderr).toString('utf8').trim().split(/\r?\n/u).pop() ?? ''
+      finish(() => {
+        // 0 means the subsystem was started. Any non-zero means it was not, and a
+        // host that will not start it is exactly the case this refuses rather
+        // than routes around: the fallback cannot carry a spaced path.
+        if (code === 0) resolve()
+        else reject(new SftpUnavailableError(target.canonical, detail === '' ? undefined : detail))
+      })
+    })
+  })
 }
 
 /** Upload one local file to a remote path. */
@@ -194,7 +350,11 @@ export function uploadFile(
   target: ParsedTarget,
   options: ScpOptions,
 ): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+  // Checked first, and always: `scp` without `-O` fails on a host with no sftp
+  // subsystem with `scp: Connection closed`, which says nothing about why. The
+  // probe turns that into a message naming the cause before bytes move.
+  const probe = options.probeSftp ?? assertSftpAvailable
+  return probe(target, options).then(() => new Promise<void>((resolve, reject) => {
     const child = spawn(options.binary, scpArgs(target, options, local, remote), {
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
@@ -222,7 +382,7 @@ export function uploadFile(
       const detail = Buffer.concat(stderr).toString('utf8').trim().split(/\r?\n/u).pop() ?? ''
       reject(new Error(`scp failed with ${String(code ?? 1)}${detail === '' ? '' : `: ${detail}`}`))
     })
-  })
+  }))
 }
 
 /** Run one command through the remote shell and collect bounded output. */

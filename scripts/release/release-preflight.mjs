@@ -25,6 +25,7 @@ import { join } from 'node:path'
 
 import { npmInvocation } from '../lib/package-manager.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
+import { classifyViewFailure } from '../lib/registry.mjs'
 import { changelogBounds, changelogHeadings } from './release-notes.mjs'
 
 /**
@@ -255,35 +256,6 @@ check('the tag is not already used', () => {
 })
 
 /**
- * What one failed `npm view <spec> version` means.
- *
- * Only "the registry answered that this version is absent" is a green light. `npm
- * view` exits non-zero for that (E404) and, just as loudly, for a proxy that
- * refused, an expired token, or a DNS failure — and the check used to treat every
- * non-zero exit as "not published", so a release could start on a machine that
- * never reached the registry at all. The E404 line is the one signal that
- * separates the two.
- *
- * @param {string} stderr What the failed command wrote to stderr.
- * @returns {{ published: boolean, failure?: string }} The reading, and the reason
- *   when the command did not answer.
- */
-export function classifyViewFailure(stderr) {
-  if (/(?:E404|404 Not Found)/iu.test(stderr)) return { published: false }
-  const lines = stderr
-    .split(/\r?\n/u)
-    .map(line => line.trim())
-    // npm closes every failure with where its log went, which says nothing about
-    // the cause; the interesting lines are the first ones (code, syscall, reason).
-    // Its own `warn`/`notice` lines are project configuration chatter that appears
-    // on every command, so they are skipped too.
-    .filter(line => line !== ''
-      && !/^npm (?:warn|notice)\b/iu.test(line)
-      && !/A complete log of this run/iu.test(line))
-  return { published: false, failure: lines.slice(0, 2).join(' / ') || 'no output from npm' }
-}
-
-/**
  * The registry half of the preflight, as a pure function of the lookups.
  *
  * Split out so a case can drive both answers without a registry: the value of the
@@ -349,3 +321,11 @@ if (process.argv[1]?.endsWith('release-preflight.mjs') === true) {
 }
 
 export { CHECKS }
+
+// Re-exported, not reimplemented: the classifier moved to `scripts/lib/registry.mjs`
+// so the preflight and the publish script cannot disagree about what a failed
+// lookup meant. This alias keeps the preflight's own suite pointed at the same
+// function it has always tested, so that suite stays a live check on the shared
+// implementation rather than being quietly retargeted.
+export { classifyViewFailure } from '../lib/registry.mjs'
+

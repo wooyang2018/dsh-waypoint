@@ -162,8 +162,12 @@ export async function commandInstall(options: InstallerOptions): Promise<string>
   if (options.verbose) process.stderr.write(`uploading ${tarball} -> ${target.canonical}:${remoteTarball}\n`)
   await uploadFile(tarball, remoteTarball, target, {
     binary: options.scpBinary,
+    // Same route as the upload: the sftp-subsystem probe is a second SSH
+    // connection and must not resolve the host through a different binary.
+    sshBinary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,
     verbose: options.verbose,
+    timeoutMs: 60_000,
   })
   const script = fromOptions(options, remoteTarball)
   // Never echo the rendered script: in direct-key mode it carries the model

@@ -92,6 +92,7 @@ pnpm verify     # build + test
 | `dev-install.mjs` | 开发安装交给 profile 的那条按 profile 固定的暂存路径 |
 | `tarball-path.mjs` | 「tarball 路径只走 stdout，别的都不走」这条契约与它的解析器 |
 | `npm-pack.mjs` | 两个打包器共用的 `npm pack` 调用与 `--out` 解析 |
+| `registry.mjs` | 「这个版本发了吗」的三态答案：`published` / `absent` / `unknown`（见[发布前的三态查询](#发布前的三态查询)） |
 
 `build/`——产物：
 
@@ -153,6 +154,12 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 ```
 
 这种写法在 Windows 上也成立，而 npm 用的那个 shell 并不认识 `VAR=1 command`。`scripts/build/build-host.mjs` 仍然认 `DSH_WAYPOINT_HOST_ENTRY`、`DSH_WAYPOINT_HOST_OUT` 与 `DSH_WAYPOINT_CLI`，给那些设置它们的调用方用；显式参数优先。
+
+## 发布前的三态查询
+
+「这个版本发了吗」有三个答案，不是两个：`published`、`absent`，以及 `unknown`——**没能问成**。`npm view` 对后两种都非零退出：`E404` 是版本真的不存在，而拒掉的代理、过期的 token、`EAI_AGAIN`、超时同样非零。谁把 `catch` 一律读成「没发布」，就会在一条晃了一下的网络上走上发布，而 npm 拒绝覆盖同名版本——报错出现在操作者已经做完那件危险事之后。空 stderr 不算 absence：命令失败了却什么都没说，是「没问到」，不是「没有」。
+
+所以 `scripts/lib/registry.mjs` 是这条判定的唯一一份，`release-preflight.mjs` 与 `publish-local.mjs` 都从它 import，两者不会对同一次失败给出不同读法。`publish-local.mjs` 消费三态：`published` 跳过（幂等重跑）、`absent` 继续发布、`unknown` **立即中止**并原样打印 stderr，退出码是 `UNVERIFIED_EXIT`（3）——与 1 分开，因为 1 意思是「重跑一次」，而这个意思是不许自动重跑。`dist.tarball` 的查询同理：那里过去把「问不到」当成「还没传播」，于是一个连不上的 registry 被等满十分钟，最后被报成坏掉的发布。
 
 ## 文档门禁
 

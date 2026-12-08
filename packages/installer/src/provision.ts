@@ -156,8 +156,12 @@ export async function provisionRemoteAgent(options: ProvisionRemoteOptions): Pro
   options.onProgress?.('dsh-waypoint: uploading agent package')
   await uploadFile(options.agentTarballPath, remoteTarball, target, {
     binary: options.scpBinary,
+    // The probe must reach the host by the same route as the upload, so it uses
+    // the configured ssh rather than whatever `ssh` happens to be on PATH.
+    sshBinary: options.sshBinary,
     strictHostKeyChecking: options.strictHostKeyChecking,
     verbose: options.verbose ?? false,
+    timeoutMs: 60_000,
   })
   options.onProgress?.('dsh-waypoint: agent package uploaded')
   const script = renderBootstrapScript({
