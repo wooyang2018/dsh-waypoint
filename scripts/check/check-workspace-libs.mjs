@@ -122,6 +122,16 @@ export function builtEntries(manifest) {
     else if (typeof value === 'object' && value !== null) for (const item of Object.values(value)) visit(item)
   }
   visit(manifest.exports)
+  // `bin` is a second manifest shape with the same promise: the file it names is
+  // run, so a stale one is a stale command. `@dsh-waypoint/installer`'s only
+  // artifact is `lib/cli.js`, named by nothing else in its manifest, so this
+  // field was the entire executable surface of that package and the only file in
+  // the repository the check could not see. It is `{ name: path }` (or a bare
+  // string for a package with one command).
+  if (typeof manifest.bin === 'string') add(manifest.bin, false)
+  else if (typeof manifest.bin === 'object' && manifest.bin !== null) {
+    for (const value of Object.values(manifest.bin)) add(value, false)
+  }
   return [...new Set(entries)]
 }
 

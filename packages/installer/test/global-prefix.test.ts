@@ -111,4 +111,41 @@ describe('global prefix prelude', () => {
     // shellPath renders `~/x` as "$HOME/"'x', so the shell expands it.
     assert.match(run.stdout, /^PREFIX=\/.*\/npm-global$/mu)
   })
+
+  it('refuses when node is not on PATH, instead of answering "."', { skip }, () => {
+    // `dirname "$(command -v node)"` with nothing found is `dirname ""`, which
+    // prints `.` and exits 0 — so the assignment succeeded and the prelude
+    // reported a node directory of `.`. Bootstrap never reached it (its own
+    // `command -v node` check exits 21 first), but the *restart* script has no
+    // such check before this prelude, so a host whose node had gone walkabout
+    // wrote `PATH=.:…` into the systemd unit. That is a wrong diagnosis and the
+    // current directory on a service's PATH.
+    const script = [
+      'set -euo pipefail',
+      globalPrefixPrelude('/opt/npm-global'),
+      'printf "NODE_DIR=%s\\n" "$DSH_NODE_BIN_DIR"',
+      '',
+    ].join('\n')
+    const run = (() => {
+      const root = mkdtempSync(join(tmpdir(), 'dsh-waypoint-nonode-'))
+      try {
+        const bin = join(root, 'bin')
+        mkdirSync(bin)
+        // `dirname` is the real one, so the empty-input behaviour is the real one.
+        symlinkSync(commandPath('dirname'), join(bin, 'dirname'))
+        // No `node` in this PATH at all.
+        return spawnSync(commandPath('bash'), ['-c', script], {
+          encoding: 'utf8',
+          env: { HOME: root, PATH: bin, SHELL: '' },
+        })
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })()
+    assert.notEqual(run.status, 0, 'a missing node must fail the prelude, not produce "."')
+    assert.equal(run.stdout.trim(), '', 'and must not print a node directory at all')
+    assert.match(run.stderr, /node is not on PATH/u)
+    // The specific wrong answer this replaces.
+    assert.doesNotMatch(run.stdout, /NODE_DIR=\.$/mu)
+  })
 })

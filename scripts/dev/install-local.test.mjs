@@ -130,6 +130,23 @@ describe('install-local.mjs', () => {
     assert.match(mainBody(), /const tarball = handedOverTarball\(\) \?\? buildAndStage\(\{ dshHome, profile \}\)/u)
   })
 
+  it('refuses a handed-over tarball that is gone rather than rebuilding', () => {
+    // The re-exec runs under `ELECTRON_RUN_AS_NODE`, where starting pnpm goes
+    // through a Windows shim that resolves to nothing. Returning `undefined` for
+    // a missing file sent `main` into `buildAndStage` — the one path that cannot
+    // work there — so the operator saw pnpm's `ENOENT` about a missing shell,
+    // which points nowhere near the tarball a cleanup or a concurrent run had
+    // removed. The handover variable is only ever set by the parent, so a missing
+    // file is never a normal-run condition.
+    const fn = SOURCE.slice(SOURCE.indexOf('function handedOverTarball()'), SOURCE.indexOf('async function main()'))
+    assert.match(fn, /if \(!existsSync\(handedOver\)\) \{/u, 'a missing handover must be an error')
+    assert.match(fn, /the handed-over tarball is gone/u, 'and must say which file')
+    assert.doesNotMatch(fn, /existsSync\(handedOver\) \? handedOver : undefined/u, 'the silent fallback is the defect')
+    // It is still allowed to answer `undefined` for a normal run, or every run
+    // without the variable would throw.
+    assert.match(fn, /if \(handedOver === undefined \|\| handedOver === ''\) return undefined/u)
+  })
+
   it('checks the profile before building, so a blocked profile fails fast', () => {
     const main = mainBody()
     const prepared = main.indexOf('prepareProfile({')
@@ -232,11 +249,45 @@ describe('install-local.mjs', () => {
 
   it('keeps the tarball path as the only thing on stdout', () => {
     // `TARBALL=$(node scripts/dev/install-local.mjs)` must get the path alone.
+    //
+    // Scanning `process.stdout.write` calls was not enough to show that: a child
+    // process with `stdio: 'inherit'` writes to this stdout without any call to
+    // scan, and `dsh plugin add` had exactly that. The contract is therefore
+    // asserted in two parts — every explicit write names the tarball, and no
+    // spawn in `main` lets a child inherit this stdout.
     const main = mainBody()
     const writes = [...main.matchAll(/process\.stdout\.write\(([^\n]*)/gu)].map(match => match[1] ?? '')
     assert.ok(writes.length > 0, 'the script must report its result')
     for (const write of writes) {
       assert.match(write, /\$\{tarball\}/u, `stdout must carry the tarball path alone, saw: ${write}`)
+    }
+    // Every `stdio` in `main` — the shape that decides where a child's output
+    // goes — must route the child's *stdout* somewhere other than this script's.
+    // `install-local.mjs:122` shows the intended form,
+    // `['inherit', process.stderr, process.stderr]`: stdin is shared so a prompt
+    // still works, stdout and stderr both go to stderr. The `dsh plugin add`
+    // call said `'inherit'`, which meant all three, and that is the contradiction
+    // this checks for.
+    //
+    // Comments are stripped first: the code explains the shape it avoids, and
+    // quoting it there is the point.
+    const code = main
+      .split('\n')
+      .filter(line => !line.trimStart().startsWith('//') && !line.trimStart().startsWith('*'))
+      .join('\n')
+    const stdios = [...code.matchAll(/stdio:\s*(\[[^\]]*\]|'[^']*')/gu)].map(match => match[1] ?? '')
+    assert.ok(stdios.length > 0, 'main must spawn something, so the check has a subject')
+    for (const stdio of stdios) {
+      // `'inherit'` alone means all three streams. An array names them in order,
+      // so the second slot is stdout.
+      const stdoutSlot = stdio.startsWith('[')
+        ? (stdio.slice(1, -1).split(',')[1] ?? '').trim()
+        : stdio
+      assert.equal(
+        /'inherit'/u.test(stdoutSlot),
+        false,
+        `a child must not inherit this script's stdout, saw stdio: ${stdio}`,
+      )
     }
   })
 

@@ -381,8 +381,36 @@ function renderNohup(options: StartBlockOptions): string {
   const patchArgs = options.modelRoutes === undefined
     ? ''
     : ' --patch "$DSH_HOME/waypoint-agent/model-routes.json"'
+  // The pid file survives a reboot, and pids are recycled: the number it holds
+  // may belong to something else entirely by the time the next install reads it.
+  // Killing that would take out an unrelated process on a shared host, which is
+  // why the command line is checked before the signal. `ps` is not guaranteed
+  // (minimal containers), so a host without it keeps the old behaviour rather
+  // than skipping the stop — a stale agent that keeps running is worse.
   return `if [ -f "$DSH_HOME/waypoint-agent/web.pid" ]; then
-  kill "$(cat "$DSH_HOME/waypoint-agent/web.pid")" 2>/dev/null || true
+  OLD_PID="$(cat "$DSH_HOME/waypoint-agent/web.pid" 2>/dev/null || true)"
+  if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+    if command -v ps >/dev/null 2>&1; then
+      OLD_CMD="$(ps -p "$OLD_PID" -o comm= 2>/dev/null || true)"
+      case "$OLD_CMD" in
+        *node*|*dsh*)
+          echo "dsh-waypoint: stopping the previous dsh web (pid $OLD_PID)"
+          kill "$OLD_PID" 2>/dev/null || true
+          ;;
+        '')
+          # \`ps\` answered nothing; the pid is alive but unnamed. Stop it: this is
+          # the shape a container without a readable /proc gives, and a running
+          # second agent is the failure this whole block exists to prevent.
+          kill "$OLD_PID" 2>/dev/null || true
+          ;;
+        *)
+          echo "dsh-waypoint: pid $OLD_PID in web.pid is now $OLD_CMD, not dsh; leaving it alone" >&2
+          ;;
+      esac
+    else
+      kill "$OLD_PID" 2>/dev/null || true
+    fi
+  fi
 fi
 echo "dsh-waypoint: starting dsh web under nohup"
 # $DSH_NODE_BIN_DIR is explicit because dsh runs under a "#!/usr/bin/env node"

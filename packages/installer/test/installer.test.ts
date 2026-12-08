@@ -484,6 +484,25 @@ describe('bootstrap rendering', () => {
     assert.match(systemd, /systemctl --user restart dsh-waypoint-agent\.service/)
   })
 
+  it('checks the pid in web.pid before killing it', () => {
+    // `web.pid` outlives a reboot, and pids are recycled, so the number in it may
+    // name something else by the next install. The old code sent SIGTERM to
+    // whatever held the number and hid the outcome behind `|| true` — on a shared
+    // host that is an unrelated process, silently killed.
+    const nohup = fromOptions(parseArgs(['plan', '--target', 'example-host', '--start', 'nohup']), '/tmp/agent.tgz')
+    assert.match(nohup, /kill -0 "\$OLD_PID"/u, 'the pid has to be alive before anything is signalled')
+    assert.match(nohup, /ps -p "\$OLD_PID" -o comm=/u, 'and its command line has to match')
+    // The two answers: a node/dsh process is stopped, anything else is named and
+    // left running.
+    assert.match(nohup, /stopping the previous dsh web/u)
+    assert.match(nohup, /is now .*, not dsh; leaving it alone/u)
+    // A host without `ps` keeps the old behaviour rather than skipping the stop:
+    // a stale agent still running is the worse failure.
+    assert.match(nohup, /if command -v ps >\/dev\/null 2>&1; then/u)
+    // The unguarded form must not come back.
+    assert.doesNotMatch(nohup, /^  kill "\$\(cat "\$DSH_HOME\/waypoint-agent\/web\.pid"\)"/mu)
+  })
+
   it('expands tilde paths only at remote runtime', () => {
     assert.equal(shellPath('$HOME/.dsh'), `"$HOME/"'.dsh'`)
     assert.equal(shellPath('/srv/dsh'), `'/srv/dsh'`)

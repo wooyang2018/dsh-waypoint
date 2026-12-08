@@ -11,17 +11,46 @@
  *   --dry-run       Print what would be removed, remove nothing.
  *   --keep-tracked  Delete only untracked files, leaving tracked ones in place.
  *
+ * Anything else is an error. This script's default action is an `rmSync` of
+ * `packages/<name>/lib`, and the flags exist to narrow it — so an unrecognised
+ * argument is not a harmless extra. `--keep-traked` (one letter) used to fall
+ * through to the default and delete exactly the tracked files the real flag was
+ * added to protect, with a stderr warning printed after the fact.
+ * `release/publish-local.mjs` already answered this question the same way for a
+ * cheaper consequence; the two scripts now agree.
+ *
  * `git` is optional: without it, or outside a work tree, the tracked-file check
  * degrades to "no warning" and the command behaves as it always has.
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
 import { repoRoot } from '../lib/paths.mjs'
 
-const args = new Set(process.argv.slice(2))
-const dryRun = args.has('--dry-run')
-const keepTracked = args.has('--keep-tracked')
+/** What this command accepts, spelled once for the messages below. */
+const USAGE = 'usage: node scripts/build/clean.mjs [--dry-run] [--keep-tracked]'
+
+/**
+ * Parse the flags.
+ *
+ * @param {readonly string[]} argv - arguments after the script path.
+ * @returns {{ dryRun: boolean, keepTracked: boolean }} the flags.
+ * @throws when an argument is not one of the two flags.
+ */
+export function readFlags(argv) {
+  /** @type {{ dryRun: boolean, keepTracked: boolean }} */
+  const flags = { dryRun: false, keepTracked: false }
+  for (const argument of argv) {
+    if (argument === '--dry-run') flags.dryRun = true
+    else if (argument === '--keep-tracked') flags.keepTracked = true
+    // `--help` is not a flag this script needs, but a typo'd `--dry-run` earning
+    // a full deletion is the accident this refuses.
+    else throw new Error(`unknown argument ${String(argument)}; ${USAGE}`)
+  }
+  return flags
+}
 
 /**
  * Repository-relative, forward-slash form, for comparison with `git ls-files`.
@@ -78,59 +107,76 @@ function filesBelow(dir) {
   return found
 }
 
-const packagesDir = join(repoRoot, 'packages')
-if (!existsSync(packagesDir)) throw new Error(`clean: no packages directory at ${packagesDir}`)
+/**
+ * Remove the package `lib/` outputs, per the parsed flags.
+ *
+ * A function rather than top-level code because this module is imported by its
+ * own test: a top-level `rmSync` ran on import, and `clean.test.mjs` deleted every
+ * package's build output the first time it was run. The cost was one `pnpm build`;
+ * the reason it matters is that the same shape turns any future importer — a
+ * combined maintenance script, an editor plugin — into an unexpected deletion.
+ *
+ * @param {{ dryRun: boolean, keepTracked: boolean }} flags - parsed arguments.
+ */
+export function clean({ dryRun, keepTracked }) {
+  const packagesDir = join(repoRoot, 'packages')
+  if (!existsSync(packagesDir)) throw new Error(`clean: no packages directory at ${packagesDir}`)
 
-const tracked = trackedLibFiles()
-/** @type {string[]} */
-const removed = []
-/** @type {string[]} */
-const kept = []
-/** @type {string[]} */
-const trackedInside = []
+  const tracked = trackedLibFiles()
+  /** @type {string[]} */
+  const removed = []
+  /** @type {string[]} */
+  const kept = []
+  /** @type {string[]} */
+  const trackedInside = []
 
-for (const name of readdirSync(packagesDir)) {
-  const libDir = join(packagesDir, name, 'lib')
-  if (!existsSync(libDir) || !statSync(libDir).isDirectory()) continue
-  const files = filesBelow(libDir)
-  const trackedHere = files.map(portable).filter(path => tracked.has(path))
+  for (const name of readdirSync(packagesDir)) {
+    const libDir = join(packagesDir, name, 'lib')
+    if (!existsSync(libDir) || !statSync(libDir).isDirectory()) continue
+    const files = filesBelow(libDir)
+    const trackedHere = files.map(portable).filter(path => tracked.has(path))
 
-  if (keepTracked) {
-    // Surgical mode: delete untracked files, leave tracked ones where they are.
-    for (const file of files) {
-      const path = portable(file)
-      if (tracked.has(path)) {
-        kept.push(path)
-        continue
+    if (keepTracked) {
+      // Surgical mode: delete untracked files, leave tracked ones where they are.
+      for (const file of files) {
+        const path = portable(file)
+        if (tracked.has(path)) {
+          kept.push(path)
+          continue
+        }
+        if (!dryRun) rmSync(file, { force: true })
+        removed.push(path)
       }
-      if (!dryRun) rmSync(file, { force: true })
-      removed.push(path)
+      continue
     }
-    continue
+
+    trackedInside.push(...trackedHere)
+    if (dryRun) removed.push(`${portable(libDir)}/ (${files.length} files)`)
+    else rmSync(libDir, { recursive: true, force: true })
+    if (!dryRun) removed.push(portable(libDir))
   }
 
-  trackedInside.push(...trackedHere)
-  if (dryRun) removed.push(`${portable(libDir)}/ (${files.length} files)`)
-  else rmSync(libDir, { recursive: true, force: true })
-  if (!dryRun) removed.push(portable(libDir))
+  if (trackedInside.length > 0 && !keepTracked) {
+    // A dry run does not touch the tree, so it must not claim it did. The list is
+    // still worth printing: knowing which tracked files a real run would destroy is
+    // the reason to run `--dry-run` first.
+    const fate = dryRun ? 'would be deleted from' : 'were just deleted from'
+    process.stderr.write(
+      `clean: these files are tracked by git and ${fate} the working tree:\n` +
+      trackedInside.map(path => `  ${path}\n`).join('') +
+      'Restore them with `git checkout -- <path>`, or run `node scripts/build/clean.mjs --keep-tracked`.\n',
+    )
+  }
+
+  const verb = dryRun ? 'would remove' : 'removed'
+  process.stdout.write(`${verb} ${removed.length} package lib/ output${removed.length === 1 ? '' : 's'}\n`)
+  for (const path of removed) process.stdout.write(`  ${path}\n`)
+  if (kept.length > 0) {
+    process.stdout.write(`kept ${kept.length} tracked file${kept.length === 1 ? '' : 's'}\n`)
+    for (const path of kept) process.stdout.write(`  ${path}\n`)
+  }
 }
 
-if (trackedInside.length > 0 && !keepTracked) {
-  // A dry run does not touch the tree, so it must not claim it did. The list is
-  // still worth printing: knowing which tracked files a real run would destroy is
-  // the reason to run `--dry-run` first.
-  const fate = dryRun ? 'would be deleted from' : 'were just deleted from'
-  process.stderr.write(
-    `clean: these files are tracked by git and ${fate} the working tree:\n` +
-    trackedInside.map(path => `  ${path}\n`).join('') +
-    'Restore them with `git checkout -- <path>`, or run `node scripts/build/clean.mjs --keep-tracked`.\n',
-  )
-}
-
-const verb = dryRun ? 'would remove' : 'removed'
-process.stdout.write(`${verb} ${removed.length} package lib/ output${removed.length === 1 ? '' : 's'}\n`)
-for (const path of removed) process.stdout.write(`  ${path}\n`)
-if (kept.length > 0) {
-  process.stdout.write(`kept ${kept.length} tracked file${kept.length === 1 ? '' : 's'}\n`)
-  for (const path of kept) process.stdout.write(`  ${path}\n`)
+if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  clean(readFlags(process.argv.slice(2)))
 }

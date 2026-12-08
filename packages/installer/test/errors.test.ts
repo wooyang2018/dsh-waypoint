@@ -129,14 +129,17 @@ describe('bootstrap exit codes', () => {
   })
 
   it('puts each code on the failure the table documents it for', () => {
-    // One marker per site, in render order. A code reused at two failures (24
-    // and 25) is pinned twice, once per arm, so moving one arm onto the
-    // other's code fails here even though both numbers stay in the table.
+    // One marker per site, in render order. A code reused at two failures is
+    // pinned twice, once per arm, so moving one arm onto the other's code fails
+    // here even though both numbers stay in the table. 21 is now such a code:
+    // "no node at all" and "node is not on PATH, so its directory is unknown"
+    // are the same operator problem with the same repair.
     assertExitSites(bootstrap, [
       [21, 'Node.js was not found through this account'],
       [22, 'is required (found'],
       [23, 'npm is required; install a Node.js distribution'],
       [27, 'could not read the npm global prefix'],
+      [21, 'node is not on PATH, so the directory that holds it is unknown'],
       [25, 'rm -f \\"$DSH_PREFIX/bin/pnpm\\"'],
       [24, 'could not be cleared'],
       [24, 'check that node is on PATH'],
@@ -148,11 +151,12 @@ describe('bootstrap exit codes', () => {
   })
 
   it('puts the restart script\'s codes on its own failures', () => {
-    // The prefix prelude is shared, so restart reuses 27; the rest are its own.
-    // Before `EXIT` existed, ssh.ts's comment said the deliberate range ended at
-    // 26 while this table already reached 30.
+    // The prefix prelude is shared, so restart reuses 27 and 21; the rest are its
+    // own. Before `EXIT` existed, ssh.ts's comment said the deliberate range ended
+    // at 26 while this table already reached 30.
     assertExitSites(restart, [
       [27, 'could not read the npm global prefix'],
+      [21, 'node is not on PATH, so the directory that holds it is unknown'],
       [30, 'is missing, so only a reinstall can start this host'],
       [28, 'is still running; refusing to start a second dsh web'],
     ])

@@ -172,7 +172,18 @@ DSH_PREFIX="$PREFIX_OUTPUT"`
     : `DSH_PREFIX=${shellPath(trimmed)}`
   return `${resolve}
 DSH_BIN="$DSH_PREFIX/bin/dsh"
-DSH_NODE_BIN_DIR="$(dirname "$(command -v node)")"
+# The directory, or a failure. \`dirname ""\` prints \`.\` and exits 0, so a host
+# where node is not on PATH used to leave \`DSH_NODE_BIN_DIR=.\` here. The
+# bootstrap's own \`command -v node\` check runs before this, so it never saw the
+# damage; the restart script has no such check before the prelude, so its unit
+# and its nohup environment could carry \`PATH=.:…\` — a wrong diagnosis, and the
+# current directory on a service's PATH.
+DSH_NODE_BIN="$(command -v node 2>/dev/null || true)"
+if [ -z "$DSH_NODE_BIN" ]; then
+  echo "dsh-waypoint: node is not on PATH, so the directory that holds it is unknown" >&2
+  exit ${EXIT.nodeMissing}
+fi
+DSH_NODE_BIN_DIR="$(dirname "$DSH_NODE_BIN")"
 export DSH_PREFIX DSH_BIN DSH_NODE_BIN_DIR`
 }
 

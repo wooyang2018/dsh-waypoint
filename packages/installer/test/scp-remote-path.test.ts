@@ -32,6 +32,9 @@ import { parseTarget, scpArgs } from '../src/ssh.ts'
 /** A path shaped like a macOS home directory, which is what makes this matter. */
 const SPACED = '/Users/John Smith/.dsh/waypoint-agent/agent.tgz'
 
+/** The options every case here uses; only the paths vary. */
+const SCP_OPTIONS = { binary: 'scp', strictHostKeyChecking: 'accept-new', verbose: false } as const
+
 describe('scp remote path', () => {
   it('splices the remote path into the spec verbatim', () => {
     // The spec is `${destination}:${remote}`. Asserting the exact argv here is
@@ -39,7 +42,7 @@ describe('scp remote path', () => {
     // diff in this test rather than as a failed upload on someone's Mac.
     assert.deepEqual(scpArgs(
       parseTarget('user@example.test'),
-      { binary: 'scp', strictHostKeyChecking: 'accept-new' },
+      SCP_OPTIONS,
       '/local/agent.tgz',
       SPACED,
     ), [
@@ -51,7 +54,7 @@ describe('scp remote path', () => {
     // safe on a current macOS and unsafe on one old enough for OpenSSH 8.x.
     const args = scpArgs(
       parseTarget('user@example.test'),
-      { binary: 'scp', strictHostKeyChecking: 'accept-new' },
+      SCP_OPTIONS,
       '/local/agent.tgz',
       SPACED,
     )

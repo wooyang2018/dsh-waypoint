@@ -94,6 +94,28 @@ describe('the entries a package publishes', () => {
       ['lib/index.js', 'lib/types/index.d.ts', 'lib/client.js'],
     )
   })
+
+  it('reads the executables named by bin', () => {
+    // `bin` carries the same promise as `main`: the file it names is run, so a
+    // stale one is a stale command. `@dsh-waypoint/installer` publishes exactly
+    // one artifact of its own — `lib/cli.js`, produced by `build-host.mjs --cli`
+    // with a version banner — and names it only here. It was the one built file
+    // in the repository this gate could not see, and the install CLI is what runs
+    // on a user's machine.
+    assert.deepEqual(
+      builtEntries({
+        main: 'lib/index.js',
+        types: 'lib/types/index.d.ts',
+        bin: { 'dsh-waypoint-install': 'lib/cli.js' },
+      }),
+      ['lib/index.js', 'lib/types/index.d.ts', 'lib/cli.js'],
+    )
+    // The single-command shape, and the `./` spelling that `main` also accepts.
+    assert.deepEqual(builtEntries({ bin: 'lib/cli.js' }), ['lib/cli.js'])
+    assert.deepEqual(builtEntries({ bin: { a: './lib/cli.js' } }), ['lib/cli.js'])
+    // A bin path that repeats `main` is one entry, not two.
+    assert.deepEqual(builtEntries({ main: 'lib/cli.js', bin: { a: 'lib/cli.js' } }), ['lib/cli.js'])
+  })
 })
 
 describe('workspaceLibProblems', () => {
