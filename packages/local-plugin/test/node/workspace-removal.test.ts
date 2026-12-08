@@ -418,3 +418,56 @@ describe('local remote-workspace removal', () => {
   })
 
 })
+
+/**
+ * A read-only question must not retire anything.
+ *
+ * `#workspaceRemoved` is read from `mirrorState` (the Settings page, once per poll),
+ * `localWorkspaceId`, `mirroredWorkspaces` and the routing predicates — all
+ * synchronous, all expecting an answer. It used to schedule `#retireWorkspace` from
+ * inside itself, so a Settings poll could fire the archive RPCs and a `#save()`
+ * inside a GET request's microtask. Reads answer the question; the reconciliation
+ * passes (`#syncHost`, `#pruneDetachedSessions`) are what act on it.
+ */
+describe('a removal an offline delete left behind', () => {
+  it('is answered by a read, and retired by a sync pass', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const id = f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId)!
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      await f.service.dispose()
+      await f.registry.delete(id)
+      f.archivedSessionIds.length = 0
+      f.effects.archives = 0
+      // A restart with the host offline: `start()`'s own sync pass skips a
+      // disconnected host, so the deletion is exactly the state a read may discover
+      // and must not act on.
+      f.host.phase = 'disconnected'
+      await f.restart()
+      assert.equal(f.effects.archives, 0, 'an offline host reconciles nothing at startup')
+
+      assert.equal(
+        f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path),
+        'removed',
+        'the Settings page still learns that the workspace is gone',
+      )
+      // The side effect this replaces was `void this.#retireWorkspace(...)`, so the
+      // archive lands on a later microtask: waiting is what makes the assertion
+      // mean "the read did not start one" rather than "it had not got there yet".
+      await new Promise<void>(done => setTimeout(done, 150))
+      assert.equal(f.effects.archives, 0, 'answering the question archives nothing')
+
+      // The next pass over the host is what persists the removal.
+      f.host.phase = 'connected'
+      await f.service.sync()
+      const deadline = Date.now() + 2_000
+      while (f.effects.archives === 0 && Date.now() < deadline) {
+        await new Promise<void>(done => setTimeout(done, 5))
+      }
+      assert.equal(f.effects.archives > 0, true, 'the reconciliation pass retires the workspace')
+      assert.equal(f.archivedSessionIds.includes(localId), true, 'and archives its mirror')
+    } finally { await f.close() }
+  })
+})

@@ -240,6 +240,20 @@ export interface MirrorRuntime {
   running: boolean
   stopped: boolean
   lastError: string | null
+  /**
+   * The last write of this mirror's record failed, and no later one has succeeded.
+   *
+   * `mirrors.json` is what tells a later mount where the transcript had got to, so
+   * while this is set the record describes an older position than the runtime does.
+   * Two readers care. `#followStream` keeps following the remote instead of ending
+   * the stream on a write fault (a full disk must not stop the mirror), and
+   * `#detectDivergence` refuses to read "the cursor is behind the record" as proof
+   * the remote's log moved backwards — that conclusion stops the mirror for good,
+   * and it would be drawn from a file this side failed to write.
+   *
+   * Cleared by the next write that lands.
+   */
+  persistDegraded: boolean
   /** Consecutive poll failures; 0 after any poll the remote answered. */
   pollFailures: number
   /** Consecutive `session/not-found` answers, so one transient read is not a death sentence. */

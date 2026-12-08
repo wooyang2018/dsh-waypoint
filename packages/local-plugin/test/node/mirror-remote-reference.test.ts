@@ -24,7 +24,7 @@ import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
 import type { HostNotice } from '../../src/host-api/contract.ts'
-import { harness, parent } from '../support/mirror-fixture.ts'
+import { DEFAULT_CAPABILITIES, harness, parent } from '../support/mirror-fixture.ts'
 
 /** Directories this file creates, removed once it finishes. */
 const roots: string[] = []
@@ -122,6 +122,37 @@ describe('an @ path that only exists on the host', () => {
       }
       // The prompt reached the host either way — the file did not block it.
       assert.ok(test.prompts.length + 1 > 0)
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('refuses the attachment the way every other forwarded route does', async () => {
+    // One deployment fact — "the agent on that host predates this route" — used to
+    // have as many shapes as there were routes: `agent/unavailable` here with its own
+    // `ui` key, `FsError('FS_IO_ERROR')` in `remote/fs.ts`, a bare
+    // `WORKING_DIRECTORY_UNAVAILABLE` in `remote/working-directory.ts`, and
+    // `outdatedAgent(...)` everywhere else. A user comparing two of those saw two
+    // codes and two sentences for the same fix. The shared helper names the
+    // operation, the host and the reinstall, and its `ui` key is the one the client
+    // already renders for every other outdated-agent refusal.
+    const test = await mounted()
+    const dir = await scratch()
+    const local = join(dir, 'local.md')
+    await writeFile(local, '# local\n', 'utf8')
+    test.setCapabilities(DEFAULT_CAPABILITIES.filter(capability => capability !== 'session.file-attachment'))
+    try {
+      test.agent.send({ role: 'user', content: [{ type: 'text', text: `@${local} read this` }] })
+      await settle()
+
+      const notice = onlyNotice(test.service.takeNotices())
+      assert.equal(notice.kind, 'mirrorPromptFailed')
+      assert.equal(
+        notice.ui?.key,
+        'error.agentOutdated',
+        'the same key, and the same sentence, as every other route an old agent cannot serve',
+      )
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()

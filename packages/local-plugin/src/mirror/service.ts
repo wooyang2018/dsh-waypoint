@@ -1006,7 +1006,7 @@ export class RemoteMirrorService {
         await this.#archiveRemoteSession(pending.hostId, pending.remoteSessionId)
       }
     }))
-    await this.#save()
+    await this.#saveCritical()
     // The record file is what recovery depends on; the tables are advisory and
     // written through a merged, fail-soft queue, so they are flushed after it
     // rather than with it.
@@ -1181,7 +1181,7 @@ export class RemoteMirrorService {
       'dsh-waypoint: removed %d mirrored Session record(s) whose local Session is gone',
       removed,
     )
-    await this.#save()
+    await this.#saveCritical()
   }
 
   /**
@@ -1558,7 +1558,7 @@ export class RemoteMirrorService {
       else delete record.remoteArchived
       changed = true
     }
-    if (changed) await this.#save()
+    if (changed) await this.#saveCritical()
   }
 
   /**
@@ -1697,7 +1697,7 @@ export class RemoteMirrorService {
       this.#ctx.logger.warn('dsh-waypoint: could not remove local workspace row %s: %s', remoteWorkspaceId, String(error))
     }
     try {
-      await this.#save()
+      await this.#saveCritical()
     } catch (error) {
       this.#ctx.logger.warn('dsh-waypoint: could not persist workspace removal %s: %s', remoteWorkspaceId, String(error))
     }
@@ -1750,7 +1750,7 @@ export class RemoteMirrorService {
       }
     }
     try {
-      await this.#save()
+      await this.#saveCritical()
     } catch (error) {
       this.#ctx.logger.warn('dsh-waypoint: could not persist workspace title: %s', String(error))
     }
@@ -1784,19 +1784,50 @@ export class RemoteMirrorService {
       record.hostId === hostId && record.anchor === anchor && this.#workspaceRemoved(record))
   }
 
+  /**
+   * Whether this workspace's local row is gone, as a pure question.
+   *
+   * A deletion can happen while the plugin is offline, so a record whose local
+   * workspace is no longer in the registry describes a workspace the user removed.
+   * That answer is read from the Settings page on every poll, from the sidebar, and
+   * from the routing predicates — all of them synchronous and all of them expecting
+   * an answer, not a side effect.
+   *
+   * It used to schedule the retirement itself (`void this.#retireWorkspace(...)`),
+   * which meant a Settings poll could trigger the archive RPCs and a `#save()`
+   * inside the request's microtask. {@link #maybeRetire} is the half that acts, and
+   * only the reconciliation passes call it.
+   *
+   * @param record - the workspace record to test.
+   * @returns true when the workspace counts as removed.
+   */
   #workspaceRemoved(record: WorkspaceRecord): boolean {
     if (record.removed) return true
-    // A deletion can happen while the plugin is offline. Never recreate that row
-    // merely because the next remote catalog still contains its workspace.
-    if (record.localWorkspaceId !== undefined
+    return record.localWorkspaceId !== undefined
       && record.localWorkspaceId !== this.#pendingWorkspaceDeletion
-      && this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId) === undefined) {
+      && this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId) === undefined
+  }
+
+  /**
+   * Persist the removal {@link #workspaceRemoved} just proved, if it proved one.
+   *
+   * Only the reconciliation entries call this — `#syncHost` and
+   * `#pruneDetachedSessions`, the two places already doing a walk of the catalog.
+   * A read-only caller gets the answer and no RPC; a pass that is already retiring
+   * workspaces gets the retirement it needs to finish the job.
+   *
+   * @param record - a workspace record.
+   * @returns true when the record counts as removed, whether or not this call
+   *   started the retirement.
+   */
+  #maybeRetire(record: WorkspaceRecord): boolean {
+    if (!this.#workspaceRemoved(record)) return false
+    if (!record.removed) {
       void this.#retireWorkspace(record).catch(error => {
         this.#ctx.logger.warn('dsh-waypoint: could not persist workspace removal: %s', String(error))
       })
-      return true
     }
-    return false
+    return true
   }
 
   async #retireWorkspace(record: WorkspaceRecord): Promise<void> {
@@ -1840,7 +1871,7 @@ export class RemoteMirrorService {
    * @param record - workspace record whose anchor is being retired.
    */
   async #detachAnchor(record: WorkspaceRecord): Promise<void> {
-    const persistence = this.#save()
+    const persistence = this.#saveCritical()
     const disposals: Array<Promise<unknown>> = []
     for (const [id, runtime] of this.#runtimes) {
       if (runtime.record.hostId !== record.hostId || runtime.record.anchor !== record.anchor) continue
@@ -1864,7 +1895,7 @@ export class RemoteMirrorService {
       if (dispose !== undefined) disposals.push(Promise.resolve().then(dispose))
     }
     await Promise.all([persistence, ...disposals])
-    if (pendingChanged) await this.#save()
+    if (pendingChanged) await this.#saveCritical()
   }
 
   async #restoreWorkspace(hostId: string, remote: RemoteWorkspace): Promise<void> {
@@ -1904,7 +1935,7 @@ export class RemoteMirrorService {
         }
       }
     }
-    await this.#save()
+    await this.#saveCritical()
     const host = this.#hosts.list().find(item => item.id === hostId && item.phase === 'connected')
     if (host !== undefined) await this.#ensureWorkspace(host, remote)
     await this.sync()
@@ -2606,10 +2637,13 @@ export class RemoteMirrorService {
         if (!await this.#isRemoteReference(item.path, runtime)) { reference = item; break }
       }
       if (reference === undefined) return { text, files }
-      throw new LocalError('agent/unavailable', 'the remote agent cannot forward file attachments', {
-        retryable: false,
-        ui: { key: 'error.mirrorAttachmentUnsupported' },
-      })
+      // The same refusal every other forwarded route gives an agent that predates
+      // it: `outdatedAgent` names the operation, the host, and the fix, and it is
+      // what the terminal, fork, goal, team, job and approval paths all raise. This
+      // one used to be a hand-built `agent/unavailable` with its own `ui` key, so a
+      // user comparing two "reinstall the agent" failures saw two different codes
+      // and two different sentences for one deployment fact.
+      throw outdatedAgent('file attachment', runtime.record.hostId, runtime.record.localSessionId)
     }
     let rewritten = text
     for (const reference of localPathReferences(text, this.#platform)) {
@@ -2888,7 +2922,7 @@ export class RemoteMirrorService {
       const detach = this.#agents.enter(agent as never)
       this.#registrations.set(localId, async () => { detach() })
       this.#pendingBlanks.set(localId, pending)
-      await this.#save()
+      await this.#saveCritical()
       return { localSessionId: localId }
     } catch (error) {
       const dispose = this.#registrations.get(localId)
@@ -3409,8 +3443,12 @@ export class RemoteMirrorService {
    * @param stats - optional collector for a manual pass's "what was skipped".
    */
   async #syncHost(host: HostView, stats?: SyncPassStats): Promise<void> {
+    // `#maybeRetire`, not the predicate: this pass is already walking the catalog
+    // and is the place a removal should be persisted from. `#workspaceRemoved` is
+    // read all over the read-only surface (Settings, the sidebar, routing), and a
+    // side effect there put archive RPCs inside a Settings poll.
     for (const record of Object.values(this.#state.workspaces)) {
-      if (record.hostId === host.id) this.#workspaceRemoved(record)
+      if (record.hostId === host.id) this.#maybeRetire(record)
     }
     this.#approvals.ensureStream(host)
     this.#questions.ensureStream(host)
@@ -3640,7 +3678,7 @@ export class RemoteMirrorService {
       }
       delete this.#state.workspaces[ref]
     }
-    await this.#save()
+    await this.#saveCritical()
   }
 
   /**
@@ -3691,7 +3729,7 @@ export class RemoteMirrorService {
         changed = true
       }
     }
-    if (changed) await this.#save()
+    if (changed) await this.#saveCritical()
   }
 
   async #ensureWorkspace(host: HostView, remote: RemoteWorkspace): Promise<Workspace | undefined> {
@@ -3702,7 +3740,7 @@ export class RemoteMirrorService {
       if (this.#workspaceRemoved(existing)) return undefined
       if (existing.remoteRoot === undefined) {
         existing.remoteRoot = remote.path
-        await this.#save()
+        await this.#saveCritical()
       }
       // Only a title that changed on the host rewrites the local row. Records
       // written before `remoteTitle` existed have none, so a user's local rename
@@ -3719,7 +3757,7 @@ export class RemoteMirrorService {
       if (existing.removed) return undefined
       existing.localWorkspaceId = String(workspace.id)
       if (this.#workspaceRemoved(existing)) return undefined
-      await this.#save()
+      await this.#saveCritical()
       return workspace
     }
     const anchor = join(this.#config.stateDir, 'anchors', safe(host.id), safe(remote.workspaceId))
@@ -3737,7 +3775,7 @@ export class RemoteMirrorService {
       updatedAt: this.#clock.stamp(),
     }
     if (this.#workspaceRemoved(this.#state.workspaces[ref]!)) return undefined
-    await this.#save()
+    await this.#saveCritical()
     return workspace
   }
 
@@ -4830,7 +4868,7 @@ export class RemoteMirrorService {
     if (session === undefined) return undefined
     const record = this.#persistRecord(context, ref, existing, session, localId, built, snapshot, parentLocalId)
     if (this.#anchorRemoved(host.id, anchor) || this.#disposed) {
-      await this.#save()
+      await this.#saveCritical()
       return undefined
     }
     await this.#mountRuntime(record, session, snapshot, built.seqMap, built.latestTurn, remote.live, built.seededChanges, migrateFrom)
@@ -5042,7 +5080,7 @@ export class RemoteMirrorService {
     // Re-add must replay the suffix produced while this workspace was removed,
     // including completed sessions which no longer have a live event stream.
     await this.#replaySnapshot(runtime, snapshot)
-    await this.#save()
+    await this.#saveCritical()
     if (remote.live) {
       this.#startStream(runtime)
       this.#startAssistantStream(runtime)
@@ -5425,6 +5463,7 @@ export class RemoteMirrorService {
       running: false,
       stopped: false,
       lastError: null,
+      persistDegraded: false,
       pollFailures: 0,
       notFoundStreak: 0,
       pendingUsers: [],
@@ -5511,7 +5550,7 @@ export class RemoteMirrorService {
         this.#ctx.logger.warn('dsh-waypoint: initial sandbox mode failed: %s', String(error))
       })
     }
-    await this.#save()
+    await this.#saveCritical()
     this.#schedule(runtime)
     if (live) {
       this.#startStream(runtime)
@@ -5602,7 +5641,7 @@ export class RemoteMirrorService {
       // That is a different history under the same id, so stop and say so
       // rather than silently overwriting what the user already read.
       if (this.#detectDivergence(runtime, snapshot)) {
-        await this.#save()
+        await this.#saveCritical()
         return
       }
       // What this pass can persist, read before the replay. An idle mirror polls
@@ -5657,7 +5696,9 @@ export class RemoteMirrorService {
       if (runtime.record.lastSeq !== lastSeqBefore
         || (runtime.record.remoteArchived === true) !== remoteArchivedBefore) {
         runtime.record.updatedAt = this.#clock.stamp()
-        await this.#save()
+        // With the runtime, so a refusal both lands in the failure ladder below and
+        // tells `#detectDivergence` that this position may not be on disk.
+        await this.#saveCritical(runtime)
       }
       if (snapshot.live && !runtime.stopped) {
         this.#startStream(runtime)
@@ -5715,6 +5756,22 @@ export class RemoteMirrorService {
     // window legitimately starts early but still ends past `lastSeq`.
     const tail = snapshot.events.at(-1)?.seq ?? snapshot.cursor - 1
     if (last > 0 && snapshot.cursor < last && tail < last - 1) {
+      // A record this side could not write is a record this side cannot trust as
+      // evidence about the remote. Declaring divergence is irreversible — it
+      // stops the stream, latches `diverged`, and writes a hole into the
+      // transcript — so it waits for one successful write. If the remote really
+      // did move backwards, the next pass that persists cleanly reaches this
+      // branch with the flag clear and declares it then; the cost of waiting is
+      // one more poll, and the cost of being wrong is a Session that has to be
+      // re-added by hand.
+      if (runtime.persistDegraded) {
+        this.#ctx.logger.debug(
+          'dsh-waypoint: %s looks diverged but the mirror record is not persisted; not stopping it on evidence '
+            + 'from a file this side could not write',
+          runtime.record.remoteSessionId,
+        )
+        return false
+      }
       runtime.diverged = { reason: `remote cursor ${String(snapshot.cursor)} is behind mirror ${String(last)}` }
       runtime.stopped = true
       runtime.stream?.abort()
@@ -6107,7 +6164,12 @@ export class RemoteMirrorService {
           else this.#advancePosition(runtime, event)
           runtime.record.updatedAt = this.#clock.stamp()
         })
-        await this.#save()
+        // Advisory, not critical: this write is an optimisation of what the poll
+        // loop makes durable anyway, and letting it throw ended the whole stream.
+        // A full disk used to stop both arrival paths at once — this `await` sat
+        // inside the `try` below, whose `catch` logs and returns — so the mirror
+        // froze on its last event with one warn line and nothing to resume it.
+        await this.#saveAdvisory(runtime)
       }
     } catch (error) {
       if (signal.aborted || runtime.stopped || this.#disposed) return
@@ -6674,7 +6736,88 @@ export class RemoteMirrorService {
     }
   }
 
-  async #save(): Promise<void> {
+  /**
+   * Persist the record file and let a failure reach the caller.
+   *
+   * `mirrors.json` is the only durable statement of where each mirror has got to,
+   * so a caller that is about to act on that answer — a mount, a workspace
+   * reconciliation, a retirement — has to know whether the write landed. A
+   * swallowed failure here is a record that says one position while the transcript
+   * shows another, which every later reader treats as authoritative.
+   *
+   * `#followStream` deliberately does **not** call this; see
+   * {@link #saveAdvisory} for why, and for what it does instead.
+   *
+   * @param runtime - the mirror this write is about, when the caller knows it. A
+   *   write that lands is what clears {@link MirrorRuntime.persistDegraded} and one
+   *   that fails is what sets it, and only a caller holding a runtime can say whose
+   *   fault it was. The failure is still rethrown: a critical caller asked to know.
+   */
+  async #saveCritical(runtime?: MirrorRuntime): Promise<void> {
+    try {
+      await this.#writeRecords()
+    } catch (error) {
+      if (runtime !== undefined) this.#notePersistenceFailure(runtime, error)
+      throw error
+    }
+    if (runtime !== undefined) runtime.persistDegraded = false
+  }
+
+  /**
+   * Persist the record file, treating a failure as a warning.
+   *
+   * The one caller is the live stream, which writes once per remote event. That
+   * write is an optimisation — the poll loop writes the same records and is what
+   * makes them durable — but a failure there used to end the whole SSE loop,
+   * because `#save` propagated `ENOSPC` out of `#followStream`'s `try` and the
+   * `catch` only logs before returning. A full disk therefore stopped both
+   * arrival paths at once and the mirror sat silently on the last event it had,
+   * with one warn line in the log and no recovery: the poll never resumed it
+   * because nothing restarts a finished stream until a later mount.
+   *
+   * So a failure here is recorded as {@link MirrorRuntime.persistDegraded} and the
+   * stream keeps following. `#poll` reads that flag and refuses to let a
+   * persistence fault read as the remote log moving backwards — a divergence it
+   * cannot distinguish otherwise, since a `mirrors.json` that stopped being
+   * written looks exactly like a record that is behind.
+   */
+  async #saveAdvisory(runtime: MirrorRuntime): Promise<void> {
+    try {
+      await this.#writeRecords()
+      runtime.persistDegraded = false
+    } catch (error) {
+      this.#notePersistenceFailure(runtime, error)
+    }
+  }
+
+  /**
+   * Remember that persistence is failing for one mirror, and say so once.
+   *
+   * Reported per runtime rather than per process because that is the granularity
+   * `#poll` needs: the flag is what tells it a write fault is its own problem and
+   * not the remote's, and a mirror that mounted after the disk was fixed should
+   * not inherit the previous one's warning.
+   */
+  #notePersistenceFailure(runtime: MirrorRuntime, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error)
+    if (runtime.persistDegraded) return
+    runtime.persistDegraded = true
+    this.#ctx.logger.warn(
+      'dsh-waypoint: could not write the mirror record (%s); following %s continues, and the next successful '
+        + 'write clears this',
+      message,
+      runtime.record.remoteSessionId,
+    )
+  }
+
+  /**
+   * Write `mirrors.json` through the serialising queue.
+   *
+   * The queue is a promise chain rather than a lock so a burst of saves collapses
+   * into one write per turn of it; each caller still observes its own write's
+   * outcome, which is what the critical/advisory split is for.
+   */
+  async #writeRecords(): Promise<void> {
     // Refresh the in-memory records first: `#restoredMapping` in THIS process
     // reads the table off the record, and `#requestWindowsSave` below snapshots
     // the records into the sidecar.
@@ -6693,9 +6836,11 @@ export class RemoteMirrorService {
       await writeFile(temp, snapshot, { mode: 0o600 })
       await rename(temp, path)
     })
+    // The chain has to survive a rejection so the next save still runs; the
+    // caller keeps `task` and sees the failure through it.
     this.#saveQueue = task.then(() => undefined, () => undefined)
     this.#requestWindowsSave()
-    return task
+    await task
   }
 
   /**

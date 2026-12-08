@@ -576,9 +576,12 @@ describe('a local @ reference that cannot be forwarded fails loudly', () => {
       test.agent.send(userMessage(`@${file} read`))
       await settle()
       assert.equal(test.prompts.length, 0)
+      // The same sentence every other route an old agent cannot serve produces: the
+      // operation, the host, and the reinstall. This used to be a one-off
+      // `agent/unavailable … cannot forward file attachments`, which named neither.
       assert.ok(
-        test.warnings.some(line => line.includes('cannot forward')),
-        'an older agent is refused rather than sent text',
+        test.warnings.some(line => /file attachment.*predates this route.*reinstall/iu.test(line)),
+        `an older agent is refused rather than sent text: ${test.warnings.join(' | ')}`,
       )
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
