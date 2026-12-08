@@ -27,7 +27,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -95,6 +95,74 @@ function parses(label: string, script: string): void {
   }
 }
 
+/**
+ * Expand a unit template the way the bootstrap's unquoted heredoc does.
+ *
+ * `renderSystemdUnit` returns placeholders, not values: `renderStartBlock` writes
+ * it with `cat > … <<DSH_WAYPOINT_UNIT`, unquoted, so the *installing shell*
+ * substitutes every `$NAME` before the file reaches `~/.config/systemd/user`. The
+ * template is therefore never a unit file any host sees, and judging it as one
+ * reports the placeholders as the defect — which is what this check did until it
+ * was rewritten.
+ *
+ * Every placeholder must be assigned by the rendered bootstrap. That is asserted
+ * rather than assumed: a `$NAME` nothing assigns would reach the host as a literal
+ * `$NAME`, and expanding it here would hide precisely that.
+ *
+ * The values are representative, not the bootstrap's own: what
+ * `systemd-analyze verify` checks is whether each directive has an absolute path,
+ * a known unit, and the right `Key=Value` shape. A substituted value only has to
+ * be absolute where the directive demands it, and an executable where `ExecStart`
+ * names one, which is why they are spelled from `/` rather than from an account.
+ *
+ * @param template - what `renderSystemdUnit` returned.
+ * @returns the text a host would end up with.
+ */
+function expandedUnit(template: string): string {
+  const values: Record<string, string> = {
+    // The bootstrap assigns this one a block of `Environment=` lines, which is
+    // empty when no proxy was discovered; empty means the line disappears.
+    PROXY_ENV_LINES: '',
+    DSH_HOME: '/home/tester/.dsh',
+    DSH_PREFIX: '/home/tester/.npm-global',
+    DSH_NODE_BIN_DIR: '/home/tester/.nvm/versions/node/v22.19.0/bin',
+    DSH_VERSION: '0.2.2-rc.5',
+    // Must be an existing executable: `verify` checks the `ExecStart` binary.
+    DSH_BIN: '/usr/bin/true',
+    PORT: '8787',
+    PATH: '/usr/local/bin:/usr/bin:/bin',
+  }
+  const declared = [...new Set(
+    [...template.matchAll(/\$\{?([A-Z][A-Z0-9_]*)\}?/gu)].map(match => match[1] as string),
+  )]
+  const unhandled = declared.filter(name => values[name] === undefined)
+  assert.deepEqual(
+    unhandled,
+    [],
+    'the unit gained a placeholder this check does not expand, so it would verify against `$NAME`',
+  )
+
+  // The bootstrap is what assigns them on a host; if it stops doing so, the unit
+  // really does arrive with `$NAME` in it and the expansion below would be a lie.
+  const bootstrap = renderBootstrapScript(BOOTSTRAP_OPTIONS)
+  const unassigned = declared.filter(
+    name => !new RegExp(`(^|[\\s;&|(])${name}=`, 'mu').test(bootstrap),
+  )
+  assert.deepEqual(
+    unassigned,
+    [],
+    'the bootstrap stopped assigning these, so a host would receive the literal `$NAME`',
+  )
+
+  let expanded = template
+  for (const name of declared) {
+    const value = values[name] as string
+    // `${NAME}` first: a bare `$NAME` pass would leave the braces behind.
+    expanded = expanded.split(`\${${name}}`).join(value).split(`$${name}`).join(value)
+  }
+  return expanded
+}
+
 describe('rendered scripts parse as bash', { skip: BASH ? false : 'no bash on this host' }, () => {
   it('the bootstrap script', () => {
     parses('renderBootstrapScript', renderBootstrapScript(BOOTSTRAP_OPTIONS))
@@ -149,25 +217,63 @@ describe('rendered scripts parse as bash', { skip: BASH ? false : 'no bash on th
     }
   })
 
-  it('keeps the systemd unit out of the bash check', () => {
+  it('keeps the systemd unit out of the bash check', (t) => {
     // `renderSystemdUnit` renders a unit file, not shell: `Description=DSH remote
     // agent (DeepSeek Harness Web)` is not a bash statement. Asserting the
     // distinction here is worth a test, because the opposite mistake — feeding a
     // unit to `bash -n` — would fail loudly and then tempt someone to loosen this
     // file until it proved nothing.
-    const unit = renderSystemdUnit({ start: 'systemd' })
-    assert.match(unit, /^\[Unit\]$/mu, 'a unit file starts with a section header')
-    assert.doesNotMatch(unit, /^#!\//u, 'a unit file has no shebang')
+    const template = renderSystemdUnit({ start: 'systemd' })
+    assert.match(template, /^\[Unit\]$/mu, 'a unit file starts with a section header')
+    assert.doesNotMatch(template, /^#!\//u, 'a unit file has no shebang')
+
+    // Everything below needs a real `systemd-analyze`, which ships only with
+    // Linux systemd. `return` used to stand in for that, and it made "this case
+    // never ran" indistinguishable from "this case passed" — the shape assertions
+    // above are the only part that ran on any other host, so a broken unit was
+    // green everywhere except the one runner that could see it.
+    if (process.platform !== 'linux') {
+      t.diagnostic(`no unit verification on ${process.platform}: this unit is only installed on Linux`)
+      t.skip('systemd-analyze ships only with Linux systemd; this unit is only installed on Linux')
+      return
+    }
+    const probe = spawnSync('systemd-analyze', ['--version'], { stdio: 'ignore' })
+    if (probe.error !== undefined || probe.status !== 0) {
+      // A `systemd-analyze` that exists but cannot answer is a different fact from
+      // a missing one, and both mean the same thing here: nothing verified this.
+      t.diagnostic(`systemd-analyze unavailable: ${probe.error?.message ?? `status ${probe.status}`}`)
+      t.skip('no usable systemd-analyze on this host')
+      return
+    }
+
+    // Verify what a host actually receives, not the template.
+    //
+    // `renderSystemdUnit` returns a *template*: the bootstrap writes it through an
+    // unquoted heredoc, so the installing shell expands every `$NAME` before the
+    // file exists on the host. Handing the template to `systemd-analyze` asks
+    // about a file no host ever has, and it answered exactly that on the ubuntu
+    // runner — `WorkingDirectory= path is not absolute: $DSH_HOME` and
+    // `Missing '=', ignoring line` for the bare `${PROXY_ENV_LINES}` line — both
+    // artefacts of not having been expanded. The unit that lands on the host
+    // verifies cleanly; the template that stands in for it cannot, so the check
+    // was measuring the placeholder syntax it was meant to protect.
+    const unit = expandedUnit(template)
     const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-unit-'))
     const file = join(directory, 'agent.service')
     try {
       writeFileSync(file, unit, 'utf8')
-      // `systemd-analyze` exists only on a Linux host with systemd; when it is
-      // absent this asserts the shape above and nothing more.
-      const probe = spawnSync('systemd-analyze', ['--version'], { stdio: 'ignore' })
-      if (probe.error !== undefined || probe.status !== 0) return
+      // The install path writes under `umask 077`; `systemd-analyze` warns about a
+      // world-executable unit and this check is not about file modes.
+      chmodSync(file, 0o600)
       const result = spawnSync('systemd-analyze', ['verify', file], { encoding: 'utf8' })
-      assert.equal(result.status, 0, `the unit does not verify:\n${result.stderr}`)
+      const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
+      // An ignored line is a directive the host silently does not apply, and
+      // `verify` still exits 0 for it — so the status alone would not see the
+      // whole class. The raw template this check used to feed produced exactly
+      // this: the bare `${PROXY_ENV_LINES}` line became `Missing '=', ignoring
+      // line`. A unit that is only partly applied is the defect worth failing on.
+      assert.doesNotMatch(output, /ignoring line/iu, `systemd ignored a line of the unit:\n${output}`)
+      assert.equal(result.status, 0, `the unit does not verify:\n${output}`)
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }
