@@ -299,12 +299,8 @@ interface SeedBuild {
  */
 export type MirrorNotice = HostNotice
 
+/** The reasoning-effort values this deployment can name on a selection. */
 export type ReasoningEffort = NonNullable<ModelSelection['reasoningEffort']>
-
-/**
- * Model selection used only when neither the remote log nor this deployment
- * names one — an empty remote tail on a session that never ran a request.
- */
 
 /**
  * Whether an Agent registration failed because that id is already taken.
@@ -692,14 +688,6 @@ export class RemoteMirrorService {
   /** Approval streams, replay dedup and the queue that waits for a mount. */
   readonly #approvals: ApprovalBridge
   /**
-   * The local Sessions a client reported showing, with the time of the report.
-   *
-   * Diagnostic only: it no longer decides whether a human-interaction request is
-   * dispatched, because a card belongs to its Session whether or not that Session
-   * is on screen (see `QuestionBridge`). It stays so the bridge can say which
-   * Session a parked-looking request belonged to.
-   */
-  /**
    * The client-claim tables: visible Sessions, queued notices, open claims.
    *
    * These three tables answer one heartbeat and nothing else, so they live in
@@ -763,6 +751,14 @@ export class RemoteMirrorService {
   #archivedNotices = new Map<string, number>()
   #blankInFlight = new Map<string, Promise<{ localSessionId: string }>>()
   /**
+   * Mirrors whose `attachSession` already failed once.
+   *
+   * Every sync pass and every re-attach retries the attach, so an unconditional
+   * warning would repeat once a pass and bury the cause under its own symptom. One
+   * line per Session is enough to find it; the entry goes when an attempt succeeds.
+   */
+  #attachWarned = new Set<string>()
+  /**
    * Tail of the reconciliation chain.
    *
    * Passes are serialized rather than refused. The periodic tick used to drop a
@@ -802,6 +798,17 @@ export class RemoteMirrorService {
   #pendingWorkspaceDeletion: string | undefined
   #selectionOff: (() => void) | undefined
   #disposed = false
+  /**
+   * `mirrors.json` exists and cannot be used, so this process must not map over it.
+   *
+   * Set by {@link #load} when the file is unreadable, unparseable, or of a version
+   * this build does not understand. The state stays empty, which is the same value a
+   * first run starts from — and that is exactly why the flag has to exist: an empty
+   * state makes the next sync create a fresh local Session for every remote one,
+   * leaving the previous logs on disk with nothing pointing at them. Instead the user
+   * is told and the file is left alone, so it can be inspected or repaired.
+   */
+  #refuseRebuild = false
 
 
   constructor(
@@ -1015,7 +1022,7 @@ export class RemoteMirrorService {
 
   /** Reconcile connected hosts with the local workspace/session catalog. */
   async sync(): Promise<void> {
-    if (this.#disposed) return
+    if (this.#disposed || this.#refuseRebuild) return
     // A pass that is queued but not started makes another tick redundant. A pass
     // that is already running is *not* a reason to drop this one: the caller
     // may be `start()` waiting for the first reconciliation.
@@ -1040,6 +1047,14 @@ export class RemoteMirrorService {
    */
   async syncHostNow(hostId: string): Promise<SyncHostResult> {
     if (this.#disposed) throw new LocalError('agent/unavailable', 'the mirror service is disposed')
+    if (this.#refuseRebuild) {
+      // Not "nothing to do": doing anything here means minting new local Sessions for
+      // remote ones whose mappings are sitting in a file this build could not read.
+      throw new LocalError('mirror/unsupported', 'the mirror record could not be read, so mirroring is paused', {
+        retryable: false,
+        ui: { key: 'error.mirrorUnsupported' },
+      })
+    }
     const host = this.#hosts.list().find(item => item.id === hostId)
     if (host === undefined) throw new LocalError('host/not-found', 'unknown host', { details: { hostId } })
     if (host.phase !== 'connected') {
@@ -3395,7 +3410,6 @@ export class RemoteMirrorService {
     })
   }
 
-  /** Read the recorded mirror choice, optionally falling back to its initial options. */
   /**
    * The selection this mirror would forward for one local Session.
    *
@@ -4788,7 +4802,8 @@ export class RemoteMirrorService {
   /**
    * Ensure exactly one local mirror per remote Session.
    *
-   * Creation is check-then-act across several awaits (workspace and session   * discovery, snapshot fetch), so a periodic sync and an on-demand
+   * Creation is check-then-act across several awaits (workspace and session
+   * discovery, snapshot fetch), so a periodic sync and an on-demand
    * `host/session/create` can both observe no mapping and each create a local
    * Session for the same remote Session. Coalesce every caller by remote
    * identity: the first one creates, the others await and share its result.
@@ -5597,11 +5612,20 @@ export class RemoteMirrorService {
    * Session with it, which it never did — the wrong claim is what would have led
    * someone to add a second caller next to the timer.
    *
+   * Kept rather than removed: it is not dead code, it is a test seam, and
+   * `docs/contributing/dead-code.md` asks for the check that still covers a symbol
+   * before it goes. That check is `test/support/mirror-fixture.ts`'s `poll()` —
+   * every mirror suite drives its polls through it — plus the direct callers in
+   * `mirror-poll-backoff`, `mirror-projection-lock`, `mirror-replay-duplicate` and
+   * `mirror-continuation`. Deleting it would mean deleting the way determinism is
+   * asserted in this package.
+   *
    * It goes through the same {@link PollGate} as the timer, because the gate answers
    * "how many `snapshot` reads may be in flight at once". A caller that skipped it
    * would make that bound a lie precisely in the process that has both paths, and
    * the review that added the gate to the timer found this second door open.
    *
+   * @internal
    * @param remoteSessionId the remote Session to advance.
    * @returns false when the Session is not mirrored, has no live runtime, or the
    *   service is being torn down — the gate settles unrun work as `undefined` and
@@ -6035,14 +6059,11 @@ export class RemoteMirrorService {
    * missing and why, instead of a silently discontinuous transcript. It goes
    * through DSH's plugin-record namespace (`plugin:` types), so it is a normal
    * part of the local Session log and is never sent to the remote.
-   */
-  /**
-   * Append a local-only marker describing a hole in the mirrored log.
    *
-   * `appendPluginRecord` is the correct API: it commits an `ignorable: true`
-   * record, which is exactly what a reader-side annotation is — the projection
-   * skips it, and it never reaches the remote. It is also the only path that
-   * satisfies the record contract, so it is tried first.
+   * `appendPluginRecord` is the correct API for that namespace: it commits an
+   * `ignorable: true` record, which is exactly what a reader-side annotation is —
+   * the projection skips it, and it never reaches the remote. It is also the only
+   * path that satisfies the record contract, so it is tried first.
    *
    * It reaches a `Session` private, so a Session that is not a real instance
    * (the mirror's own test doubles) cannot take it. Falling back to `append`
@@ -6123,7 +6144,19 @@ export class RemoteMirrorService {
         const event = frame.event
         if (event.seq < runtime.record.lastSeq) continue
         if (event.seq !== runtime.record.lastSeq) {
-          runtime.lastError = `remote event gap at ${event.seq}, mirror ${runtime.record.lastSeq}`
+          // A gap is not a failure, and `lastError` is the field that says "the
+          // mirror's last reported failure" — `#poll` clears it on every successful
+          // pass and uses it to suppress a repeating warning, so writing a gap there
+          // made a healthy mirror look like a failing one and left the string behind
+          // for good once the stream returned. The gap ends this stream and the
+          // snapshot replay repairs it; the log line is where it belongs.
+          this.#ctx.logger.warn(
+            'dsh-waypoint: live stream for %s is at seq %s while the mirror is at %s; handing the gap to the '
+              + 'snapshot replay',
+            runtime.record.remoteSessionId,
+            String(event.seq),
+            String(runtime.record.lastSeq),
+          )
           return
         }
         // The whole decide → fetch → append → record unit runs under the
@@ -6134,7 +6167,9 @@ export class RemoteMirrorService {
           if (runtime.stopped || this.#disposed || signal.aborted) return
           if (event.seq < runtime.record.lastSeq) return
           if (event.seq !== runtime.record.lastSeq) {
-            runtime.lastError = `remote event gap at ${event.seq}, mirror ${runtime.record.lastSeq}`
+            // Same reason as the check above the lock: a gap is not a failure, and
+            // `lastError` drives the poll's warning de-duplication and is cleared on
+            // every healthy pass. It is deliberately left alone here.
             return
           }
           // Same ordering as the replay path: a turn that arrives live must get
@@ -6626,12 +6661,38 @@ export class RemoteMirrorService {
     }
   }
 
+  /**
+   * Put one mirror's Session in its workspace's sidebar group.
+   *
+   * Everything after a mount assumes this happened: the changed-files card is
+   * rendered from the workspace's grouping, and an unattached Session lands in the
+   * synthetic "ungrouped" bucket — the user sees a mirrored conversation in the
+   * wrong place and the log said nothing, because this used to be `logger.debug`.
+   *
+   * It stays non-fatal: a workspace whose attach keeps failing still owns a
+   * Session worth reading, so throwing here would refuse a mirror the user can see.
+   * Warned once per Session rather than once per attempt, because `#reattachExisting`
+   * and every sync pass retry it — a repeating warning would bury the cause.
+   *
+   * @param workspace - the local workspace row, when this mirror has one.
+   * @param sessionId - the mirror Session to group there.
+   */
   async #attach(workspace: Workspace | undefined, sessionId: SessionId): Promise<void> {
     if (workspace === undefined) return
     try {
       await workspace.attachSession(sessionId)
+      this.#attachWarned.delete(String(sessionId))
     } catch (error) {
-      this.#ctx.logger.debug('dsh-waypoint: attach mirror %s failed: %s', sessionId, String(error))
+      const key = String(sessionId)
+      if (!this.#attachWarned.has(key)) {
+        this.#attachWarned.add(key)
+        this.#ctx.logger.warn(
+          'dsh-waypoint: could not attach mirror %s to its workspace; it will appear under ungrouped until a '
+            + 'later pass succeeds (%s)',
+          key,
+          String(error),
+        )
+      }
     }
   }
 
@@ -6710,30 +6771,76 @@ export class RemoteMirrorService {
     return join(this.#config.stateDir, 'anchors', safe(String(workspace.id)))
   }
 
+  /**
+   * Load the record file, telling "there is none" apart from "there is a bad one".
+   *
+   * Both used to be one empty `catch`, and the second is the expensive one: the
+   * state stays empty, so the next sync sees every remote Session as unknown and
+   * creates a *fresh* local Session for each. The old ones are still on disk and no
+   * longer mapped, which the user meets as history that vanished. A missing file
+   * really is a first run and rebuilding is right; a file this build cannot read is
+   * a file to say something about and to stop building mappings on top of.
+   *
+   * The three outcomes are distinguished by what `readFile` and the shape check can
+   * each report: `ENOENT` is the first run, a parse or shape failure is corruption,
+   * and anything else (a permission error, a directory where the file should be) is
+   * also something to name rather than to paper over.
+   */
   async #load(): Promise<void> {
+    const path = join(this.#config.stateDir, 'mirrors.json')
+    let raw: string
     try {
-      const raw = await readFile(join(this.#config.stateDir, 'mirrors.json'), 'utf8')
-      const parsed = JSON.parse(raw) as Partial<MirrorState>
-      if (parsed.version === MIRROR_VERSION && parsed.sessions !== undefined && parsed.workspaces !== undefined) {
-        this.#state = {
-          version: MIRROR_VERSION,
-          sessions: parsed.sessions,
-          workspaces: parsed.workspaces,
-          testHidden: Array.isArray(parsed.testHidden) ? parsed.testHidden : [],
-        }
-        // Older test-hiding code removed native rows but retained their ids.
-        // Normalize those plugin-owned deletions before checking for user removal.
-        for (const ref of this.#state.testHidden) {
-          const workspace = this.#state.workspaces[ref]
-          if (workspace !== undefined) workspace.localWorkspaceId = undefined
-        }
-        // The replay tables are no longer written into this file; they come
-        // from their own sidecar. A record that still carries one keeps it.
-        await this.#adoptWindows()
-      }
-    } catch {
-      // First run or a corrupt cache: rebuild from connected hosts.
+      raw = await readFile(path, 'utf8')
+    } catch (error) {
+      const code = (error as { code?: unknown }).code
+      if (code === 'ENOENT') return
+      this.#ctx.logger.warn(
+        'dsh-waypoint: could not read %s (%s); mirrored Sessions will be re-created rather than resumed, so '
+          + 'their previous local logs stay on disk unmapped',
+        path,
+        String(error),
+      )
+      this.#refuseRebuild = true
+      return
     }
+    let parsed: Partial<MirrorState>
+    try {
+      parsed = JSON.parse(raw) as Partial<MirrorState>
+    } catch (error) {
+      this.#ctx.logger.warn(
+        'dsh-waypoint: %s is not valid JSON (%s); refusing to re-map every mirrored Session over it',
+        path,
+        String(error),
+      )
+      this.#refuseRebuild = true
+      return
+    }
+    if (parsed.version !== MIRROR_VERSION || parsed.sessions === undefined || parsed.workspaces === undefined) {
+      // A version this build does not understand is not "an old cache". Rebuilding
+      // over it loses the mapping the file describes, so say so and stop: the next
+      // write would otherwise replace the file with the empty state.
+      this.#ctx.logger.warn(
+        `dsh-waypoint: ${path} was written by a build with record version ${String(parsed.version)} and no `
+          + 'sessions/workspaces this build can read; refusing to re-map every mirrored Session over it',
+      )
+      this.#refuseRebuild = true
+      return
+    }
+    this.#state = {
+      version: MIRROR_VERSION,
+      sessions: parsed.sessions,
+      workspaces: parsed.workspaces,
+      testHidden: Array.isArray(parsed.testHidden) ? parsed.testHidden : [],
+    }
+    // Older test-hiding code removed native rows but retained their ids.
+    // Normalize those plugin-owned deletions before checking for user removal.
+    for (const ref of this.#state.testHidden) {
+      const workspace = this.#state.workspaces[ref]
+      if (workspace !== undefined) workspace.localWorkspaceId = undefined
+    }
+    // The replay tables are no longer written into this file; they come
+    // from their own sidecar. A record that still carries one keeps it.
+    await this.#adoptWindows()
   }
 
   /**
