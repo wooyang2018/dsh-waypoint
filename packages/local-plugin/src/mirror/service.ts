@@ -625,6 +625,21 @@ function translatedSubagentStartFailure(
   return asLocalError(error)
 }
 
+/**
+ * The two roster questions, bound to one host service.
+ *
+ * A module function rather than a stored object, so narrowing a dependency does
+ * not cost the class a field. A method needing only a roster can be handed one:
+ * that is what makes the narrowing worth anything, and the reason this is not just
+ * another forwarding wrapper.
+ *
+ * @param hosts - the host service to read the roster from.
+ * @returns `list` and `supportsAgent`, bound to that service.
+ */
+function rosterOf(hosts: RemoteHostsService): Pick<RemoteHostsService, 'list' | 'supportsAgent'> {
+  return { list: () => hosts.list(), supportsAgent: (id, capability) => hosts.supportsAgent(id, capability) }
+}
+
 /** Mirror remote sessions into local Sessions and custom Agents. */
 export class RemoteMirrorService {
   get #sessions(): Context['sessions'] {
@@ -683,6 +698,16 @@ export class RemoteMirrorService {
    * to `#ctx` at call time so a late-registered service is still seen.
    */
   readonly #projections: ProjectionSource = { get: name => this.#ctx.get(name) as never }
+
+  /**
+   * The host roster: which hosts exist, and what each one can do.
+   *
+   * Eleven methods reach `#hosts` only for these two, which are answered from the
+   * local record with no remote call. Narrowing stops here: the rest want
+   * `promptSession`, `createSession`, `forkSession`, `snapshot` — real remote
+   * calls, where a wider interface is a forwarding layer that removes no coupling.
+   */
+  get #roster(): Pick<RemoteHostsService, 'list' | 'supportsAgent'> { return rosterOf(this.#hosts) }
 
   /**
    * The three tables of the durable record, one accessor each.
@@ -1869,7 +1894,7 @@ export class RemoteMirrorService {
    * @param remoteTitle - title the host now reports.
    */
   async #retitleWorkspace(record: WorkspaceRecord, hostId: string, remoteTitle: string): Promise<void> {
-    const host = this.#hosts.list().find(item => item.id === hostId)
+    const host = this.#roster.list().find(item => item.id === hostId)
     const title = `${host?.label ?? record.hostId} · ${remoteTitle}`
     if (record.remoteTitle === remoteTitle && record.title === title) return
     record.remoteTitle = remoteTitle
@@ -2051,7 +2076,7 @@ export class RemoteMirrorService {
     if (oldRef !== undefined && oldRef !== ref) delete this.#workspaceRows[oldRef]
     // A restore re-reads the remote title: the workspace may have been renamed
     // while its mirror was gone, and the row about to be created is named from it.
-    const label = this.#hosts.list().find(item => item.id === hostId)?.label ?? match.hostId
+    const label = this.#roster.list().find(item => item.id === hostId)?.label ?? match.hostId
     this.#workspaceRows[ref] = {
       ...match, remoteWorkspaceId: remote.workspaceId, remoteRoot: remote.path,
       localWorkspaceId: undefined, removed: false,
@@ -2074,7 +2099,7 @@ export class RemoteMirrorService {
       }
     }
     await this.#saveCritical()
-    const host = this.#hosts.list().find(item => item.id === hostId && item.phase === 'connected')
+    const host = this.#roster.list().find(item => item.id === hostId && item.phase === 'connected')
     if (host !== undefined) await this.#ensureWorkspace(host, remote)
     await this.sync()
   }
@@ -2763,7 +2788,7 @@ export class RemoteMirrorService {
   ): Promise<{ text: string; files: PromptFilePart[] }> {
     const files: PromptFilePart[] = []
     if (!text.includes('@')) return { text, files }
-    if (!this.#hosts.supportsAgent(runtime.record.hostId, 'session.file-attachment')) {
+    if (!this.#roster.supportsAgent(runtime.record.hostId, 'session.file-attachment')) {
       // Without the capability the bytes cannot cross, so a reference would be
       // sent as text the remote cannot read. Say so instead, naming the path.
       // A mention the remote menu produced is not this machine's file at all,
@@ -3018,7 +3043,7 @@ export class RemoteMirrorService {
     hostId: string,
     request: { localWorkspaceId?: string; workspaceId?: string; agentPreset?: string },
   ): Promise<{ localSessionId: string }> {
-    const host = this.#hosts.list().find(item => item.id === hostId && item.phase === 'connected')
+    const host = this.#roster.list().find(item => item.id === hostId && item.phase === 'connected')
     if (host === undefined) throw new Error('remote host is not connected')
     const record = Object.values(this.#workspaceRows).find(workspace => {
       if (workspace.hostId !== hostId || this.#workspaceRemoved(workspace)) return false
@@ -3997,8 +4022,8 @@ export class RemoteMirrorService {
    * @returns true when archive and unarchive can both be forwarded.
    */
   canArchiveRemote(hostId: string): boolean {
-    return this.#hosts.supportsAgent(hostId, 'session.archive')
-      && this.#hosts.supportsAgent(hostId, 'session.unarchive')
+    return this.#roster.supportsAgent(hostId, 'session.archive')
+      && this.#roster.supportsAgent(hostId, 'session.unarchive')
   }
 
   /**
@@ -4657,7 +4682,7 @@ export class RemoteMirrorService {
     // belong to it. Delegating is the honest answer, not a forwarded empty read.
     if (mirror === undefined || mirror.remoteSessionId === '') return undefined
     const hostId = this.#requireConnectedHost(localSessionId, mirror.hostId)
-    if (!this.#hosts.supportsAgent(hostId, 'session.jobs')) {
+    if (!this.#roster.supportsAgent(hostId, 'session.jobs')) {
       // A local roster would be empty, and an empty roster asserts "nothing is
       // running on this machine" — a false statement about the remote that the
       // person watching a long build is most likely to act on. The failure is
@@ -4689,7 +4714,7 @@ export class RemoteMirrorService {
     const mirror = this.mirrorFor(localSessionId)
     if (mirror === undefined || mirror.remoteSessionId === '') return undefined
     const hostId = this.#requireConnectedHost(localSessionId, mirror.hostId)
-    if (!this.#hosts.supportsAgent(hostId, 'session.jobs')) {
+    if (!this.#roster.supportsAgent(hostId, 'session.jobs')) {
       return this.#failingStream(outdatedAgent('job output', hostId, localSessionId))
     }
     const remoteSessionId = mirror.remoteSessionId
@@ -4741,7 +4766,7 @@ export class RemoteMirrorService {
    * @throws LocalError when that host is not connected.
    */
   #requireConnectedHost(localSessionId: string, hostId: string): string {
-    const phase = this.#hosts.list().find(host => host.id === hostId)?.phase
+    const phase = this.#roster.list().find(host => host.id === hostId)?.phase
     if (phase === 'connected') return hostId
     throw new LocalError(
       'host/not-connected',
@@ -4870,7 +4895,7 @@ export class RemoteMirrorService {
    * @returns true when the agent serves the rename route.
    */
   canRenameRemote(hostId: string): boolean {
-    return this.#hosts.supportsAgent(hostId, 'session.rename')
+    return this.#roster.supportsAgent(hostId, 'session.rename')
   }
 
   /**

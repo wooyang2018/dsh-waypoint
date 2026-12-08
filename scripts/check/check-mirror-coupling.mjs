@@ -82,6 +82,7 @@ const ACCESSOR_MEMBERS = new Set([
   '#sessionRows',
   '#workspaceRows',
   '#hiddenRows',
+  '#roster',
 ])
 
 /**
@@ -105,7 +106,7 @@ const ACCESSOR_MEMBERS = new Set([
  */
 const DIRECT_HOLDERS = /** @type {const} */ ({
   '#ctx': 4,
-  '#hosts': 43,
+  '#hosts': 34,
   '#state': 2,
   '#runtimes': 27,
 })
