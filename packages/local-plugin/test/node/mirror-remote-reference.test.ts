@@ -24,7 +24,11 @@ import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
 import type { HostNotice } from '../../src/host-api/contract.ts'
+import type { MirrorLocalFiles } from '../../src/mirror/service.ts'
 import { harness, parent } from '../support/mirror-fixture.ts'
+
+/** A catch-all record's root: the Session's own directory, which no workspace names. */
+const UNGROUPED_HOME = '/data/home/user00'
 
 /** Directories this file creates, removed once it finishes. */
 const roots: string[] = []
@@ -39,9 +43,23 @@ async function scratch(): Promise<string> {
   return dir
 }
 
-/** Mount one mirror over an empty remote history. */
-async function mounted(platform: NodeJS.Platform = 'linux') {
-  const test = harness()
+/**
+ * Mount one mirror over an empty remote history.
+ *
+ * @param platform - the client platform whose spelling rules apply; POSIX by
+ *   default, because that arm is the one that has to be proved and this file may
+ *   run on a Windows machine.
+ * @param options.ungrouped - mount the Session's own workspace as a catch-all
+ *   record, whose root no real workspace names. That is the shape in which
+ *   `remoteContextForRemotePath` declines by design, so the *only* thing that can
+ *   attribute the path is the Session's own anchor.
+ * @param options.localFiles - where an `@` reference's local bytes come from.
+ */
+async function mounted(
+  platform: NodeJS.Platform = 'linux',
+  options: { ungrouped?: boolean; localFiles?: MirrorLocalFiles } = {},
+) {
+  const test = harness(undefined, options.localFiles)
   // The POSIX arm is the one that has to be proved, and this file may run on a
   // Windows machine; the seam makes the spelling rules explicit.
   //
@@ -50,7 +68,14 @@ async function mounted(platform: NodeJS.Platform = 'linux') {
   // platform the process had. `newService()` is what picks the new value up, which
   // is why this helper mounts through it.
   test.setPlatform(platform)
-  test.setRemote([parent])
+  if (options.ungrouped === true) {
+    test.setRemoteCatalog({
+      perHost: { 'host-test': [{ workspaceId: 'ungrouped:home', path: UNGROUPED_HOME, title: 'home' }] },
+    })
+    test.setRemote([{ ...parent, workspaceId: 'ungrouped:home' }])
+  } else {
+    test.setRemote([parent])
+  }
   test.setSnapshot(parent.sessionId, { cursor: 0, live: false, truncated: false, events: [] })
   const service = test.newService()
   await service.start()
@@ -141,6 +166,86 @@ describe('an @ path that only exists on the host', () => {
       const notice = onlyNotice(test.service.takeNotices())
       assert.equal(notice.kind, 'mirrorPromptFailed')
       assert.equal(notice.ui?.key, 'error.mirrorLocalPathUnavailable')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('an @ path inside an ungrouped Session\'s own root', () => {
+  // The second arm of `#isRemoteMenuPath`, and the one no case covered. The first arm
+  // asks `remoteContextForRemotePath`, which declines for a catch-all record by
+  // design — such a record names no checkout, so it must never answer "whose is this
+  // path". But the `@` menu in an ungrouped Session still searched *that Session's*
+  // directory, so on a POSIX client the menu's own output had nothing to vouch for it:
+  // ownership said nothing, the spelling said local, the read failed, and the whole
+  // prompt was refused with `mirrorLocalPathUnavailable` — the same defect the cases
+  // above close, one arm further in.
+  //
+  // The arm reads the Session's own anchor directly, and these cases pin both its
+  // accept and its boundary.
+  it('is forwarded as text rather than read from this disk', async () => {
+    const asked: string[] = []
+    const test = await mounted('linux', {
+      ungrouped: true,
+      localFiles: {
+        stat: async path => {
+          asked.push(path)
+          throw Object.assign(new Error(`no such file: ${path}`), { code: 'ENOENT' })
+        },
+        readFile: async () => { throw new Error('unreachable: the ownership arm answers first') },
+      },
+    })
+    try {
+      const mention = `@${UNGROUPED_HOME}/proj/README.md`
+      test.agent.send({ role: 'user', content: [{ type: 'text', text: `${mention} summarise` }] })
+      await settle()
+
+      const notices = test.service.takeNotices()
+      assert.notEqual(
+        notices.length > 0 ? (notices[0] as { ui?: { key?: string } }).ui?.key : undefined,
+        'error.mirrorLocalPathUnavailable',
+        `the menu's own path is not an unreadable local path (notices: ${JSON.stringify(notices)})`,
+      )
+      assert.deepEqual(asked, [], 'ownership answered, so this disk was never consulted')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('does not accept a sibling that only shares the root as a string prefix', async () => {
+    // One character past the boundary. A bare `startsWith(root)` would put
+    // `/data/home/user00-backup` "inside" `/data/home/user00` and forward it as
+    // though the menu had offered it — the review's MIR-1 defect, in this function.
+    // The observable difference is that the disk *is* consulted here.
+    const asked: string[] = []
+    const test = await mounted('linux', {
+      ungrouped: true,
+      localFiles: {
+        stat: async path => {
+          asked.push(path)
+          return { isFile: () => true, isDirectory: () => false, size: 6 }
+        },
+        readFile: async () => Buffer.from('# sib\n'),
+      },
+    })
+    try {
+      test.agent.send({
+        role: 'user',
+        content: [{ type: 'text', text: `@${UNGROUPED_HOME}-backup/notes.md summarise` }],
+      })
+      await settle()
+      // This disk decided it. The count is deliberately not pinned: `#isRemoteReference`
+      // reads once to decide the namespace and `#resolveTextReferences` reads again to
+      // build the part, which is the pre-existing double read this case is not about.
+      assert.ok(asked.length > 0, 'the sibling was asked about, so the anchor did not claim it')
+      assert.deepEqual(
+        [...new Set(asked)],
+        [`${UNGROUPED_HOME}-backup/notes.md`],
+        'and it is the sibling path, not a path under the root',
+      )
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()
