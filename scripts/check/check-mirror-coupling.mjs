@@ -324,6 +324,49 @@ export function couplingProblems(source) {
   return { problems, reach, fields, methodCount: found.length, holders, transitive }
 }
 
+/**
+ * Whether every `` `#member` `` a comment cites actually exists.
+ *
+ * A comment that names a method which has since been renamed sends the reader
+ * looking for something that is not there — three such citations had accumulated,
+ * including one that pointed at a member DSH owns rather than this file. Nothing
+ * caught them, because the compiler does not read comments.
+ *
+ * A citation is a backticked `#name`. Names claimed by DSH are written `Class#name`
+ * (with the class before the `#`) and are deliberately not matched: the point is
+ * to hold *this file* to its own vocabulary.
+ *
+ * @param {string} [source] The class source, for a test to drive.
+ * @returns {string[]} One message per dangling citation, with its line.
+ */
+export function danglingCitations(source = undefined) {
+  const lines = (source ?? readFileSync(join(repoRoot, SERVICE), 'utf8')).replace(/\r\n/gu, '\n').split('\n')
+  const body = classBody(lines)
+  const declared = new Set([
+    ...declaredFields(body).map(field => field.name),
+    ...methods(body, []).map(method => method.name),
+  ])
+  const problems = []
+  for (const [index, line] of body.entries()) {
+    // Only comments: code legitimately mentions members of other objects.
+    if (!/^\s*(\/\/|\/\*|\*)/u.test(line)) continue
+    for (const match of line.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)?(#?[A-Za-z][A-Za-z0-9]*)`/gu)) {
+      const owner = match[1]
+      const cited = /** @type {string} */ (match[2])
+      // `Class#member` names somebody else's member on purpose.
+      if (owner !== undefined && owner !== '') continue
+      if (!cited.startsWith('#')) continue
+      // A historical note is not a citation: "`#writeRecords` (then named `#save`)"
+      // is telling the reader what it *used* to be, and renaming it would lose the
+      // trail someone following an old log needs.
+      if (/\(then named [^)]*$/u.test(line.slice(0, line.indexOf(match[0]) + match[0].length))) continue
+      if (declared.has(cited)) continue
+      problems.push(`line ${String(index + 1)}: cites \`${cited}\`, which this class does not declare`)
+    }
+  }
+  return problems
+}
+
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const { problems, reach, fields, methodCount, holders } = couplingProblems()
   const worst = reach.slice(0, 3)
@@ -335,11 +378,22 @@ if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === imp
     .map(field => `${field}=${String(holders.get(field) ?? 0)}`)
     .join(', ')
   process.stdout.write(`mirror coupling: field holders ${hubs}\n`)
+  const dangling = danglingCitations()
+  if (dangling.length > 0) {
+    console.error(`service.ts has ${String(dangling.length)} comment(s) citing a missing member:`)
+    for (const problem of dangling) console.error(`  ${problem}`)
+    process.exitCode = 1
+  }
   if (problems.length > 0) {
     console.error(`service.ts has ${String(problems.length)} coupling problem(s):`)
     for (const problem of problems) console.error(`  ${problem}`)
     process.exitCode = 1
-  } else {
+  }
+  // Each gate sets the exit code on its own; the success line only prints when
+  // every one of them found nothing. Printing it unconditionally would report
+  // "within budget" beside an error and, worse, leave a caller reading stdout
+  // with the impression the file passed.
+  if (process.exitCode === undefined || process.exitCode === 0) {
     process.stdout.write('mirror coupling: within budget\n')
   }
 }

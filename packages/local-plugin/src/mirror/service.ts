@@ -10,12 +10,11 @@
  * projection of the remote log, and the remote DSH remains the execution owner.
  *
  * The class is long because these jobs share one state file and one view of the
- * host. In file order it covers: discovery and mounting (`#ensureWorkspace`,
- * `#ensureMirrorOnce`), attribution of a remote path to its host
- * (`hostForRemotePathOnBehalfOf`, `remoteContextForRemotePath`), the prompt /
- * question / approval bridge (`#sendPrompt`), event replay into the local log,
- * and workspace retirement (`remoteWorkspaceGone`, `#retireWorkspace`).
- * `syncHostNow` is the one entry point a client calls to walk a host now.
+ * host. It is divided into seven marked sections, in this order: lifecycle, path
+ * attribution, workspace and Session retirement, prompts/questions/approvals,
+ * mounting and reconciliation, event replay and streaming, and the durable record.
+ * Each banner names the methods that are its entry points, so this header does not
+ * repeat the list — the banners are the index and cannot drift from the code.
  *
  * Everything above the class is a projection, a prompt-matching helper or a
  * table accessor factory. The boundary is mechanical: none of them read this
@@ -1033,6 +1032,15 @@ export class RemoteMirrorService {
     })
   }
 
+  // ==========================================================================
+  // 1. Lifecycle
+  //
+  // Bringing the mirror up, taking it down, and the one entry point a client
+  // calls to walk a host now.
+  //
+  // Entry points: start, dispose, syncHostNow
+  // ==========================================================================
+
   /** Load mappings and begin periodic discovery. */
   async start(): Promise<void> {
     const loaded = this.#load()
@@ -1506,6 +1514,16 @@ export class RemoteMirrorService {
     return this.#attribution.remoteFileContext(workspaceRoot)
   }
 
+  // ==========================================================================
+  // 2. Path attribution
+  //
+  // Which host and workspace a remote path belongs to, and what an `@`
+  // reference means. Read docs/internals/mirror-host-resolution.md before changing
+  // any of it: the rule is that a path is never resolved backwards into a host.
+  //
+  // Entry points: remoteContextForRemotePath, hostForRemotePathOnBehalfOf, #resolveTextReferences
+  // ==========================================================================
+
   /**
    * Resolve a *remote* absolute path on one known host to the workspace that mirrors it.
    *
@@ -1844,6 +1862,15 @@ export class RemoteMirrorService {
     if (this.#workspaceRemoved(record)) return 'removed'
     return record.localWorkspaceId === undefined ? 'unmirrored' : 'active'
   }
+
+  // ==========================================================================
+  // 3. Workspace and Session retirement
+  //
+  // A workspace that vanished, a Session nobody can reach, and the bookkeeping
+  // that lets a removal survive a restart.
+  //
+  // Entry points: remoteWorkspaceGone, #retireWorkspace
+  // ==========================================================================
 
   /**
    * Retire the local mirror of a workspace the host no longer registers.
@@ -2487,6 +2514,15 @@ export class RemoteMirrorService {
       this.#reportPromptError(runtime, error)
     })
   }
+
+  // ==========================================================================
+  // 4. Prompts, questions and approvals
+  //
+  // Everything the user says or is asked, and how it reaches the host.
+  // The Agent façades that call into this live in agents.ts.
+  //
+  // Entry points: #sendPrompt, prompt, cancel, applyMirrorQueueMutation
+  // ==========================================================================
 
   /**
    * Ask the host to continue the turn that ended without a usable answer.
@@ -3982,6 +4018,15 @@ export class RemoteMirrorService {
     }
     if (changed) await this.#saveCritical()
   }
+
+  // ==========================================================================
+  // 5. Mounting and reconciliation
+  //
+  // Turning a remote directory and its Sessions into local rows. This is the
+  // pass `syncHostNow` drives.
+  //
+  // Entry points: #ensureWorkspace, #ensureMirror, #ensureMirrorOnce, #mountRuntime
+  // ==========================================================================
 
   async #ensureWorkspace(host: HostView, remote: RemoteWorkspace): Promise<Workspace | undefined> {
     if (this.isWorkspaceRemoved(host.id, remote.workspaceId, remote.path)) return undefined
@@ -6409,6 +6454,15 @@ export class RemoteMirrorService {
     })
   }
 
+  // ==========================================================================
+  // 6. Event replay and streaming
+  //
+  // The remote log arriving here: the poll, the SSE stream, the assistant
+  // frames, and the sequence mapping that keeps all three in one history.
+  //
+  // Entry points: #poll, #followStream, #appendEvent
+  // ==========================================================================
+
   async #followStream(runtime: MirrorRuntime, signal: AbortSignal): Promise<void> {
     try {
       for await (const frame of this.#hosts.followSessionEvents(
@@ -7036,6 +7090,15 @@ export class RemoteMirrorService {
     }
     return join(this.#config.stateDir, 'anchors', safe(String(workspace.id)))
   }
+
+  // ==========================================================================
+  // 7. Durable record
+  //
+  // Reading and writing `mirrors.json` and its replay-table sidecar. The two
+  // methods below are the only ones that own the file format.
+  //
+  // Entry points: #load, #writeRecords
+  // ==========================================================================
 
   /**
    * Load the record file, telling "there is none" apart from "there is a bad one".

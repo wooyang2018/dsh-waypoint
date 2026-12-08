@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { couplingProblems, fieldReach } from './check-mirror-coupling.mjs'
+import { couplingProblems, danglingCitations, fieldReach } from './check-mirror-coupling.mjs'
 import { repoRoot } from '../lib/paths.mjs'
 
 /** The file every measurement case below reads. */
@@ -193,6 +193,44 @@ describe('mirror coupling', () => {
     const wide = reach.find(entry => entry.name === 'wide')
     assert.ok(wide !== undefined)
     assert.equal(wide.count, 2, 'both the getter\'s and the setter\'s fields are reachable through the name')
+  })
+
+  it('reports a comment that cites a member this class does not declare', () => {
+    // A renamed method leaves comments pointing at something that is not there.
+    // Three had accumulated; the compiler does not read comments, so nothing else
+    // could catch them.
+    const source = [
+      'export class RemoteMirrorService {',
+      '  #real: number = 0',
+      '  /** Reads `#real`, and also `#gone`. */',
+      '  use(): number {',
+      '    return this.#real',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+    const problems = danglingCitations(source)
+    assert.equal(problems.length, 1, 'only the member that does not exist is reported')
+    assert.match(/** @type {string} */ (problems[0]), /cites `#gone`/u)
+  })
+
+  it('accepts a citation of another class, and of a former name', () => {
+    // `Session#appendRecord` is DSH's, and "then named `#save`" is a historical
+    // note a reader following an old log needs. Neither is a dangling citation.
+    const source = [
+      'export class RemoteMirrorService {',
+      '  #real: number = 0',
+      '  /**',
+      '   * Reaches DSH\'s `Session#appendRecord`.',
+      '   * This is `#real` (then named `#old`).',
+      '   */',
+      '  use(): number {',
+      '    return this.#real',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+    assert.deepEqual(danglingCitations(source), [], 'neither form is reported')
   })
 
   it('passes on the real service, so a failure means the class changed', () => {
