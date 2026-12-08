@@ -31,7 +31,7 @@
 
 token 流看着像"把帧转给 UI"，实际有三条规则，每一条都对应一种可见的错。
 
-**不能转发工具调用的增量。** `tool-call-delta` 块被明确跳过（`#followAssistant`，`packages/local-plugin/src/mirror/service.ts:6419`），因为一次真正的工具调用由"持久的助手消息 + `tool/result`"这一对来完成；转发增量片段会让第二张卡片卡在"准备中"，而持久的结算只替换第一张。
+**不能转发工具调用的增量。** `tool-call-delta` 块被明确跳过（`#followAssistant`，`packages/local-plugin/src/mirror/service.ts:6560`），因为一次真正的工具调用由"持久的助手消息 + `tool/result`"这一对来完成；转发增量片段会让第二张卡片卡在"准备中"，而持久的结算只替换第一张。
 
 **同一轮同一不能发两遍。** 每条 `start` 帧带 `turn` 与 `step`，而这个键被记在 `durableAssistantSteps` 里。如果一个步骤已经从日志重放出来了（一次重连就会这样），`start` 只把尝试标为 `settled` 然后跳过——否则用户会看到同一段输出出现两次，一次来自流、一次来自日志。
 
@@ -39,7 +39,7 @@ token 流看着像"把帧转给 UI"，实际有三条规则，每一条都对应
 
 这三条规则的共同形状是：**流是增量的、日志是权威的，所以流必须能"等一等"权威**。一条流自己不能决定"这一步已经结束了"，它只能声明一个意图，然后由日志确认。
 
-跟随本身是教科书式的游标推进（`#followStream`，`packages/local-plugin/src/mirror/service.ts:6042`）：
+跟随本身是教科书式的游标推进（`#followStream`，`packages/local-plugin/src/mirror/service.ts:6183`）：
 
 ```ts
 if (event.seq < runtime.record.lastSeq) continue
@@ -51,7 +51,7 @@ this.#appendEvent(runtime, event)
 runtime.record.lastSeq = event.seq + 1
 ```
 
-三点值得注意。第一，`seq < lastSeq` 是**忽略而不是错误**：重连会重放后缀，重放是常态，把常态当异常会让日志充满噪声、并训练读者忽略真正的告警。第二，`#appendEvent` 在**推进 `lastSeq` 之前**调用，所以一次失败的追加不会让游标越过没落地的事件——这个顺序是崩溃安全的最小要求。第三，空洞不靠重试修复，流直接**结束**，修复交给下一次 `#poll` 的快照重放（`#replaySnapshot`，`packages/local-plugin/src/mirror/service.ts:5791`）。
+三点值得注意。第一，`seq < lastSeq` 是**忽略而不是错误**：重连会重放后缀，重放是常态，把常态当异常会让日志充满噪声、并训练读者忽略真正的告警。第二，`#appendEvent` 在**推进 `lastSeq` 之前**调用，所以一次失败的追加不会让游标越过没落地的事件——这个顺序是崩溃安全的最小要求。第三，空洞不靠重试修复，流直接**结束**，修复交给下一次 `#poll` 的快照重放（`#replaySnapshot`，`packages/local-plugin/src/mirror/service.ts:5932`）。
 
 同一条规则在远端侧也实现过一次（`followLiveSession`，`packages/remote-agent/src/stream.ts:34`），那里它先订阅、再读长度，于是"快照与订阅之间被追加的那条事件"不会丢。两边实现同一条规则不是重复，而是两侧各自持有半个状态：远端持有内存里的日志，本地持有投影的游标。任何一侧单独修都不能自洽。
 
@@ -63,13 +63,13 @@ runtime.record.lastSeq = event.seq + 1
 
 心跳帧也带 `cursor`（`:68`），所以一个长时间没有事件的流仍然能让客户端确认游标没动——这与"首帧 `ready`"是同一个目的的两半：让沉默与断开可区分。
 
-`#appendEvent`（`packages/local-plugin/src/mirror/service.ts:6098`）维护三件事：本地序号映射表、由 `turn/start`/`turn/end` 驱动的 running 标志、以及收件箱里下一条排队提示何时释放。以 `aborted` 结束的远端轮次会清空收件箱；否则 `#drainInbox`（`:6188`）发下一条排队的输入。
+`#appendEvent`（`packages/local-plugin/src/mirror/service.ts:6239`）维护三件事：本地序号映射表、由 `turn/start`/`turn/end` 驱动的 running 标志、以及收件箱里下一条排队提示何时释放。以 `aborted` 结束的远端轮次会清空收件箱；否则 `#drainInbox`（`:6188`）发下一条排队的输入。
 
 ## 4. 一次跟随的成本
 
 一个挂载的会话便宜但不是免费，三项成本落在三个不同的地方。
 
-**时间**：每个挂载会话一个 `setTimeout`，每次轮询结束时按 `mirrorPollMs`（默认 1.5 s）重新装填；`pollDelayMs`（`packages/local-plugin/src/mirror/service.ts:176`）在宿主机持续失败时把它加倍，上限 `POLL_BACKOFF_MAX_MS`（30 s，`:164`）。它会自己停——一个完全追平的冷会话把 `runtime.stopped` 置位，从此不再被调度——所以侧栏里已经结束的会话在进程运行期间不产生成本。`#schedule`（`:5605`）是唯一装填定时器的地方，而且它复用同一个句柄：每个运行时一个定时器，而不是每个等待理由一个。否则更早的句柄会被遗弃——进程运行时看不见，但 `dispose` 只清最后一个，于是一个遗弃的定时器活得比镜像还久，在工作做完后又把进程撑住一整个轮询间隔。
+**时间**：每个挂载会话一个 `setTimeout`，每次轮询结束时按 `mirrorPollMs`（默认 1.5 s）重新装填；`pollDelayMs`（`packages/local-plugin/src/mirror/service.ts:178`）在宿主机持续失败时把它加倍，上限 `POLL_BACKOFF_MAX_MS`（30 s，`:164`）。它会自己停——一个完全追平的冷会话把 `runtime.stopped` 置位，从此不再被调度——所以侧栏里已经结束的会话在进程运行期间不产生成本。`#schedule`（`:5605`）是唯一装填定时器的地方，而且它复用同一个句柄：每个运行时一个定时器，而不是每个等待理由一个。否则更早的句柄会被遗弃——进程运行时看不见，但 `dispose` 只清最后一个，于是一个遗弃的定时器活得比镜像还久，在工作做完后又把进程撑住一整个轮询间隔。
 
 **并发**：每个定时器回调若各自开一个 `snapshot` 请求，一台主机上的 N 个会话在同一瞬间就是隧道上的 N 次读；这种拥塞随后表现为超时、退避、以及一个"看起来卡住"的镜像——它其实是忙，不是坏。`PollGate`（`packages/local-plugin/src/mirror/poll-gate.ts:50`）把它们按 FIFO 排在一个进程级上限 `MAX_CONCURRENT_POLLS`（`:41`，值为 4）之后。这个上限是**每进程**而不是每主机：隧道是按主机的，但事件循环与远端自己的日志读是共享的，而四条车道在一个间隔内就能把几十个的队列排干。`#schedule` 是唯一调用者，所以 `advance()`（`:5652`，`sync()` 与测试用的按需路径）故意跑在队列之外——它已经在等结果了，再排一次队只会把一个已知的等待变成两个。
 
@@ -105,7 +105,7 @@ runtime.record.lastSeq = event.seq + 1
 
 `skipped event` 与 `record behind` 是这张表里最容易被误判的两个：前者看起来像"暂时失败、稍后重试"，但它不会被重试；后者看起来像"数据损坏"，但它其实是一次 fail-soft 写的正常后果。两者都靠记录而不是靠重试处置，这正是它们被写进日志而不是被写进一个重试队列的原因。
 
-一个洞结束的是**流**（`#followStream`），修复是下一次快照：`#replaySnapshot` 采纳快照的序号（`#adoptSnapshotSequence`，`packages/local-plugin/src/mirror/service.ts:5861`）并从它重建映射（`#reconcileMapping`，`:5265`），而不是抛出。在这里抛会让 `#poll` 永远重放同一份快照，每个 tick 报同一个空洞——一个"看起来一直在修、其实一步没走"的状态。
+一个洞结束的是**流**（`#followStream`），修复是下一次快照：`#replaySnapshot` 采纳快照的序号（`#adoptSnapshotSequence`，`packages/local-plugin/src/mirror/service.ts:6002`）并从它重建映射（`#reconcileMapping`，`:5265`），而不是抛出。在这里抛会让 `#poll` 永远重放同一份快照，每个 tick 报同一个空洞——一个"看起来一直在修、其实一步没走"的状态。
 
 `#adoptSnapshotSequence` 的动作是**删掉**所有落在洞之后的映射条目：那些条目描述的节点，镜像无法证明仍在本地表面上，而洞之上的快照会重建它们。删而不是留，是让这个过程收敛而不是在两个位置之间来回振荡的原因。
 
@@ -138,17 +138,17 @@ runtime.record.lastSeq = event.seq + 1
 
 ### `localSeqAtLastSeq` 与"记录落后"
 
-`localSeqAtLastSeq` 是这件事的另一半：记录同时存下 `lastSeq` 上一次推进时本地日志有多长，这才让一次挂载能看出对话已经长过了记录。`#save()` 是 fail-soft 的，所以一次丢失的写会让两者落后于一条继续增长的日志；当 `#transcriptBeyondRecord`（`packages/local-plugin/src/mirror/service.ts:5328`）发现超过那条水位线的远端内容时，地板移过它，那段区间被记为洞而不是被重放。
+`localSeqAtLastSeq` 是这件事的另一半：记录同时存下 `lastSeq` 上一次推进时本地日志有多长，这才让一次挂载能看出对话已经长过了记录。`#save()` 是 fail-soft 的，所以一次丢失的写会让两者落后于一条继续增长的日志；当 `#transcriptBeyondRecord`（`packages/local-plugin/src/mirror/service.ts:5469`）发现超过那条水位线的远端内容时，地板移过它，那段区间被记为洞而不是被重放。
 
 这一态的判据值得一提：它比较的是"本地对话里出现了远端内容"与"记录说已经在那个位置"，而不是序号——序号仍然完全一致，落后的只是记录本身。所以它不能靠比较游标发现，必须靠一条水位线。
 
 ### 每个洞都落成一条记录
 
-每个洞都被记下来而不是丢掉：本地会话日志里一条 `plugin:dsh-waypoint/log-gap` 记录，携带 `{ reason: 'gap' | 'event-skipped' | 'diverged' | 'record-behind', fromSeq, toSeq }`，由 `#noteGap`（`packages/local-plugin/src/mirror/service.ts:5935`）、`#noteSkipped`（`:5945`）与 `#appendPlaceholder`（`:5984`）写入，后者在测试替身无法接受插件记录时退化成一条警告。一次在一个事件上抛出的投影被记为 `event-skipped` 并带上它的类型，因为"一条静默消失的消息"与"模型从没发过那条消息"是无法区分的。
+每个洞都被记下来而不是丢掉：本地会话日志里一条 `plugin:dsh-waypoint/log-gap` 记录，携带 `{ reason: 'gap' | 'event-skipped' | 'diverged' | 'record-behind', fromSeq, toSeq }`，由 `#noteGap`（`packages/local-plugin/src/mirror/service.ts:6076`）、`#noteSkipped`（`:5945`）与 `#appendPlaceholder`（`:5984`）写入，后者在测试替身无法接受插件记录时退化成一条警告。一次在一个事件上抛出的投影被记为 `event-skipped` 并带上它的类型，因为"一条静默消失的消息"与"模型从没发过那条消息"是无法区分的。
 
 注意 `event-skipped` 的作用域是**一个事件**：本地投影拒绝一条事件不该冻结它之后的每一条。所以重放循环在每条事件上单独 try，跳过的同时把 seq 记进 `runtime.skippedRemoteSeqs`，继续走——代价是这条日志里少一条消息，收益是镜像仍然活着，而洞里写着原因。
 
-`#noteProjection`（`packages/local-plugin/src/mirror/service.ts:5912`）覆盖相反的失败：一条推进了 `lastSeq` 却什么也没在本地追加的事件。流水线里没有别的东西能看见它，而一个悄悄落后的镜像看起来正好与一个安静的远端一模一样——所以它是一条带事件类型与本地 seq 的警告。这两条记录合起来的意义是：**这条路径上不存在"什么都没发生"**，要么有事件，要么有一条解释。
+`#noteProjection`（`packages/local-plugin/src/mirror/service.ts:6053`）覆盖相反的失败：一条推进了 `lastSeq` 却什么也没在本地追加的事件。流水线里没有别的东西能看见它，而一个悄悄落后的镜像看起来正好与一个安静的远端一模一样——所以它是一条带事件类型与本地 seq 的警告。这两条记录合起来的意义是：**这条路径上不存在"什么都没发生"**，要么有事件，要么有一条解释。
 
 它有两类正当的沉默，都写在它的前置检查里：被跳过的事件（`skippedRemoteSeqs` 里有它）已经由 `#noteSkipped` 报过，不重复；而被噪声过滤器或 `unplaceableCheckpoint` 丢掉的是一条**设计上**不追加的事件，所以它记 debug 而不是警告。区分"按设计被过滤"与"意外没有落地"是这条检查存在的全部价值——没有它，一个正常工作的镜像会在每次压缩后警告一次，那条警告就再也没人看了。
 
@@ -156,7 +156,7 @@ runtime.record.lastSeq = event.seq + 1
 
 ### 发散是唯一会让镜像停下的情况
 
-如果远端的游标移到了已经镜像的位置**之后**（即更靠前的位置之后回退），**并且**快照自己的尾部也在它后面，那么同一个 id 下面的就是另一段历史；`#detectDivergence`（`packages/local-plugin/src/mirror/service.ts:5763`）置位 `runtime.diverged`、中止两条流、把运行时标为停止并追加一条 `diverged` 记录。覆盖本地历史去对齐是它唯一**不能**做的事。
+如果远端的游标移到了已经镜像的位置**之后**（即更靠前的位置之后回退），**并且**快照自己的尾部也在它后面，那么同一个 id 下面的就是另一段历史；`#detectDivergence`（`packages/local-plugin/src/mirror/service.ts:5904`）置位 `runtime.diverged`、中止两条流、把运行时标为停止并追加一条 `diverged` 记录。覆盖本地历史去对齐是它唯一**不能**做的事。
 
 两个条件必须同时成立，这一点是刻意的：一个被截断的窗口合法地从很早的位置开始，但它的**尾部**仍然越过 `lastSeq`。只要求"游标在 lastSeq 之后"就会把每一次正常截断都误判成发散——那会让镜像在每次冷启动后都拒绝工作。远端重启后真的从头重放序号时，两个条件同时成立：一个诚实的中断与一次静默的历史替换之间的区别，全部落在这一条检查上。
 
@@ -164,7 +164,7 @@ runtime.record.lastSeq = event.seq + 1
 
 - **冷会话不能跟随。** 远端 `assertCanFollow` 只接受内存中活着的会话（`session/not-live`），所以镜像对已结束的会话只靠轮询追平，追平后就停（`#poll`）。追平后的停止还有一层保险：冷的、完全追平的远端不可能在运行，无论 `turnBoundary` 怎么说。没有这条，"提示被接受但远端从未开始"就会让 `running` 永远为真，镜像永远轮询、之后每条提示都排进收件箱。
 - **冷会话仍然可写。** 跟随需要内存里的日志；往它追加不需要，因为远端会先 resume。镜像转发的每一次写——提示、模型选择、沙箱模式、`/permission <preset>` 这样的命令——因此都能到达一个 Agent 已被卸载的会话，而那正是远端重启之后的常态。这个区分是踩出来的：`/commands/execute` 与 `/sessions/:id/sandbox` 若拒绝冷会话，而它们的兄弟写会 resume，切换镜像会话的权限预设就两边都不生效（本地输入框已经把那一行提交了，远端从没跑过它）。症状是"命令看起来执行了但没有效果"，而根源是两条本该一致的准入规则不一致。
-- **远端轮次中途重启会留下一个没有 `turn/end` 的轮次。** `#closeAbandonedTurn`（`packages/local-plugin/src/mirror/service.ts:6015`）从本地 `turnBoundary` 投影合成一个 `aborted/disposed` 的 `turn/end`（`abandonedTurnEnd`，`packages/local-plugin/src/mirror/recovery.ts:13`）；没有它，镜像会一直以为自己正在运行，之后每条提示都排进收件箱而不再跟随。
+- **远端轮次中途重启会留下一个没有 `turn/end` 的轮次。** `#closeAbandonedTurn`（`packages/local-plugin/src/mirror/service.ts:6156`）从本地 `turnBoundary` 投影合成一个 `aborted/disposed` 的 `turn/end`（`abandonedTurnEnd`，`packages/local-plugin/src/mirror/recovery.ts:13`）；没有它，镜像会一直以为自己正在运行，之后每条提示都排进收件箱而不再跟随。
 
 第三条里那个"只有被本地日志真正打开过的轮次才关闭"的判断值得说明，因为它是这段代码最容易放宽的地方。`abandonedTurnEnd` 只在 `boundary.openTurnStartSeq` 是一个数字时才返回结尾——一次提示可能在远端追加 `turn/start` 之前就被接受，那种轮次在本地日志里从未开始过，替它合成一个结尾会让对话显示一个空的、被中止的轮次。所以恢复的边界是"本地看得到的、缺结尾的轮次"，而不是"远端可能开着的一切"。
 
@@ -182,13 +182,13 @@ runtime.record.lastSeq = event.seq + 1
 
 所以记录携带它们建立的那段连续尾部（`replayWindow`，`MIRROR_REPLAY_WINDOW` 项）。"连续"是硬要求：表以远端 seq 为键，一个缺口意味着一条镜像**故意**跳过的事件，所以只有以最新条目结尾的那一段才足够可信；有洞的记录干脆不带窗口，而不是带一个会翻译出远端并不存在的间隔的窗口。
 
-它的持久位置是 `mirror-windows.json` 边车（`packages/local-plugin/src/mirror/windows-store.ts`），由 `#requestWindowsSave`（`packages/local-plugin/src/mirror/service.ts:6705`）写入，一次在途写加一次尾随写把一阵突发折起来——所以与 `lastSeq`（留在 `mirrors.json`，与推进它的那条事件一起写）不同，这张表可能落后于日志。那种滞后是安全的，理由与本节其余部分相同：**这张表是一份要在使用前核对的主张，不是可以信任的事实**。
+它的持久位置是 `mirror-windows.json` 边车（`packages/local-plugin/src/mirror/windows-store.ts`），由 `#requestWindowsSave`（`packages/local-plugin/src/mirror/service.ts:6833`）写入，一次在途写加一次尾随写把一阵突发折起来——所以与 `lastSeq`（留在 `mirrors.json`，与推进它的那条事件一起写）不同，这张表可能落后于日志。那种滞后是安全的，理由与本节其余部分相同：**这张表是一份要在使用前核对的主张，不是可以信任的事实**。
 
 为什么是 512 而不是更多：表只服务两个决策问题（fork 边界、压缩区间），而它们命名的都是用户正在看的事件，实践上远在最后几百条之内。512 覆盖这些还有富余，同时把表保持在每会话几 KB 而不是几十 KB。它**不是**正确性边界：表够不到的范围由既有的"打开会话再试一次"路径拒绝（`#restoredMapping`、`forwardFork`），绝不猜，所以更小的窗口只换来更短的可证明区间，别的什么也不变。
 
-`#restoredMapping`（`packages/local-plugin/src/mirror/service.ts:5394`）只在把每一对都与**两份**日志核对之后才接受它——那个远端 seq 上的远端事件类型、以及它声称的本地 seq 上的本地事件类型——并把它缩到快照窗口仍能证明的部分。一处不匹配就丢弃整张表。整张丢而不是丢那一对，是因为一处错误意味着序列假设本身错了，而不是某一行脏了；留一张部分可信的表，等于把"猜测"包装成"证据"。
+`#restoredMapping`（`packages/local-plugin/src/mirror/service.ts:5535`）只在把每一对都与**两份**日志核对之后才接受它——那个远端 seq 上的远端事件类型、以及它声称的本地 seq 上的本地事件类型——并把它缩到快照窗口仍能证明的部分。一处不匹配就丢弃整张表。整张丢而不是丢那一对，是因为一处错误意味着序列假设本身错了，而不是某一行脏了；留一张部分可信的表，等于把"猜测"包装成"证据"。
 
-一张恢复出来的表覆盖一段区间，而不是整份日志，每个消费方都尊重这一点：`runtime.replayWindow` 让 `#spanInsideWindow`（`packages/local-plugin/src/mirror/service.ts:5436`）丢掉替换区间伸到窗口之外的替换（否则交集规则只会替换一段压缩区间的一部分，把消息留在它的摘要旁边），而 `#remoteBoundaryFor`（`:4400`）拒绝在窗口之下切一刀而不是近似一个。丢掉一个检查点与拒绝一次 fork 都比工作更差，而两者都远好于静默改写错误的消息。
+一张恢复出来的表覆盖一段区间，而不是整份日志，每个消费方都尊重这一点：`runtime.replayWindow` 让 `#spanInsideWindow`（`packages/local-plugin/src/mirror/service.ts:5577`）丢掉替换区间伸到窗口之外的替换（否则交集规则只会替换一段压缩区间的一部分，把消息留在它的摘要旁边），而 `#remoteBoundaryFor`（`:4400`）拒绝在窗口之下切一刀而不是近似一个。丢掉一个检查点与拒绝一次 fork 都比工作更差，而两者都远好于静默改写错误的消息。
 
 ### 为什么不在每次轮询时重建
 
@@ -207,16 +207,16 @@ runtime.record.lastSeq = event.seq + 1
 | 常量 | 值 | 位置 | 调的代价 |
 |---|---|---|---|
 | `mirrorPollMs` | 1 500 ms（可配 500–30 000） | `packages/local-plugin/src/config.ts:135` | 调小更快但每个挂载会话多一次快照；`#schedule` 复用同一句柄，所以不会被遗弃的定时器累积 |
-| `POLL_BACKOFF_MAX_MS` | 30 000 ms | `packages/local-plugin/src/mirror/service.ts:164` | 与 `mirrorPollMs` 的上限相等，所以退避后的镜像永远不比"最慢的可配轮询"更慢 |
+| `POLL_BACKOFF_MAX_MS` | 30 000 ms | `packages/local-plugin/src/mirror/service.ts:166` | 与 `mirrorPollMs` 的上限相等，所以退避后的镜像永远不比"最慢的可配轮询"更慢 |
 | `MAX_CONCURRENT_POLLS` | 4 | `packages/local-plugin/src/mirror/poll-gate.ts:41` | 调大能更快排干队列，但会把隧道推向并发上限；调小则一次间隔排不完 |
-| `MIRROR_REPLAY_WINDOW` | 512 | `packages/local-plugin/src/mirror/service.ts:423` | 只影响"可证明的区间长度"，不影响正确性——够不到的范围被拒绝而不是近似 |
+| `MIRROR_REPLAY_WINDOW` | 512 | `packages/local-plugin/src/mirror/service.ts:425` | 只影响"可证明的区间长度"，不影响正确性——够不到的范围被拒绝而不是近似 |
 | `mirrorMaxEvents` | 2 000（可配 100–10 000） | `packages/local-plugin/src/config.ts:136` | 决定一次快照与一次 seed 的窗口；调大换更长历史，代价是每次轮询的载荷与内存 |
 
 注意 `MAX_CONCURRENT_POLLS` 是**每进程**而不是每主机，这在一台主机挂多个会话时是最容易算错的一项：上限不会随主机数增加，而隧道是每主机一条。
 
 ## 8. 一次轮询的完整分支
 
-`#poll`（`packages/local-plugin/src/mirror/service.ts:5656`）读起来像一段线性代码，但它对每一个可能的状态都有一条不同的出口，而这些出口正是"镜像什么时候停"的全部定义：
+`#poll`（`packages/local-plugin/src/mirror/service.ts:5797`）读起来像一段线性代码，但它对每一个可能的状态都有一条不同的出口，而这些出口正是"镜像什么时候停"的全部定义：
 
 1. **本地会话不见了**（`#sessions.get` 返回 `undefined`）：把运行时标停、中止两条流、返回——这是"这边把它删了"，远端无需知道。
 2. **快照显示发散**：记一条 `diverged` 记录、标停、中止流、`#save()` 之后返回。不重试。
@@ -267,7 +267,7 @@ runtime.record.lastSeq = event.seq + 1
 
 ### seed 与流式的差别
 
-一份快照窗口可能从一条替换链的中间开始，所以 `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts:546`）把每条替换都改成追加——但检查点例外，那样它就不再是替换了。区间仍被窗口持有的检查点会被放置；区间已丢的会被丢弃，所以一次压缩很久之后才打开的镜像只显示命令行。流式路径（`#appendEvent`，`packages/local-plugin/src/mirror/service.ts:6098`）是活的 `/compact` 走的那条，它从运行时的映射里放置检查点。
+一份快照窗口可能从一条替换链的中间开始，所以 `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts:546`）把每条替换都改成追加——但检查点例外，那样它就不再是替换了。区间仍被窗口持有的检查点会被放置；区间已丢的会被丢弃，所以一次压缩很久之后才打开的镜像只显示命令行。流式路径（`#appendEvent`，`packages/local-plugin/src/mirror/service.ts:6239`）是活的 `/compact` 走的那条，它从运行时的映射里放置检查点。
 
 两条路径的差别不是实现选择而是可达信息不同：seed 时没有运行时映射，只有快照窗口；流式时映射就是刚被这次事件推进的那张表。所以 `unplaceableCheckpoint` 只在 seed 一侧被当作"丢弃"的信号使用，流式一侧用的是 `#spanInsideWindow`——前者问"这份窗口能不能证明区间"，后者问"这张表能不能证明区间在窗口内"。
 

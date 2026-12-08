@@ -74,6 +74,7 @@ import {
   forwardImagePart,
   prefetchAttachments,
   seedAttachments,
+  type AttachmentContext,
   type AttachmentStore,
 } from './attachments.ts'
 import { WorkspaceAttribution } from './attribution.ts'
@@ -100,6 +101,7 @@ import {
   modelSelectionState,
   sandboxModeState,
   turnBoundaryState,
+  type ProjectionSource,
 } from './projections.ts'
 import type { HostView } from '../hosts/types.ts'
 import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
@@ -623,6 +625,21 @@ function translatedSubagentStartFailure(
   return asLocalError(error)
 }
 
+/**
+ * The two roster questions, bound to one host service.
+ *
+ * A module function rather than a stored object, so narrowing a dependency does
+ * not cost the class a field. A method needing only a roster can be handed one:
+ * that is what makes the narrowing worth anything, and the reason this is not just
+ * another forwarding wrapper.
+ *
+ * @param hosts - the host service to read the roster from.
+ * @returns `list` and `supportsAgent`, bound to that service.
+ */
+function rosterOf(hosts: RemoteHostsService): Pick<RemoteHostsService, 'list' | 'supportsAgent'> {
+  return { list: () => hosts.list(), supportsAgent: (id, capability) => hosts.supportsAgent(id, capability) }
+}
+
 /** Mirror remote sessions into local Sessions and custom Agents. */
 export class RemoteMirrorService {
   get #sessions(): Context['sessions'] {
@@ -643,9 +660,127 @@ export class RemoteMirrorService {
     return value
   }
 
+  /**
+   * The optional services, each behind one accessor.
+   *
+   * Each was a direct `ctx.get` at its call site, which is how a narrow read
+   * becomes a dependency on the whole composition root: the method names `#ctx` and
+   * can never be moved out. The three above are required and throw; these answer
+   * `undefined` so each caller keeps its own fallback. Deliberately uncached —
+   * `ctx.get` is a registry lookup, and caching would freeze the answer at first
+   * use, so a service that registers later would never be seen.
+   */
+  get #storageDomain(): ReturnType<Context['get']> { return this.#ctx.get('storageDomain') }
+  get #uploads(): { retirePrompt(agent: unknown, requestId: string): void } | undefined {
+    return this.#ctx.get('fileUploads') as unknown as
+      | { retirePrompt(agent: unknown, requestId: string): void }
+      | undefined
+  }
+  get #agentPresets(): { defaultId?: string } | undefined { return this.#ctx.get('agentPresets') }
+  get #attachmentStore(): AttachmentStore | undefined {
+    return this.#ctx.get('attachments') as unknown as AttachmentStore | undefined
+  }
+  /** The title service, both directions used: `rename` to pin, `get` to read. */
+  get #titleService(): {
+    rename?: (session: Session, title: string) => unknown
+    get?: (session: Session) => { title?: unknown; source?: { kind?: unknown } } | undefined
+  } | undefined { return this.#ctx.get('sessionTitle') }
+  get #defaultModelService(): { currentSelection?: () => unknown } | undefined {
+    return this.#ctx.get('agentDefaultModel') as unknown as { currentSelection?: () => unknown }
+  }
+
+  /**
+   * The five projection readers' view of this composition.
+   *
+   * `projections.ts` needs `get('sessionProjections')` and nothing else, so it
+   * takes this rather than a `Context` — which is what lets the five readers be
+   * called from a method that no longer holds the root. Built once; it delegates
+   * to `#ctx` at call time so a late-registered service is still seen.
+   */
+  readonly #projections: ProjectionSource = { get: name => this.#ctx.get(name) as never }
+
+  /**
+   * The host roster: which hosts exist, and what each one can do.
+   *
+   * Eleven methods reach `#hosts` only for these two, which are answered from the
+   * local record with no remote call. Narrowing stops here: the rest want
+   * `promptSession`, `createSession`, `forkSession`, `snapshot` — real remote
+   * calls, where a wider interface is a forwarding layer that removes no coupling.
+   */
+  get #roster(): Pick<RemoteHostsService, 'list' | 'supportsAgent'> { return rosterOf(this.#hosts) }
+
+  /**
+   * The three tables of the durable record, one accessor each.
+   *
+   * Thirty-eight methods reached `#state` for exactly one of these tables, and
+   * naming the record to reach one table made each of them a reader of the whole
+   * file format. `#load` and `#writeRecords` keep `#state` itself because they own
+   * the wrapper; everyone else asks for the table it uses.
+   *
+   * Getters rather than fields, and reading through `#state` every time: `#load`
+   * assigns a whole new record, so a captured table would keep pointing at the
+   * pre-load object. That bug would be silent — writes would land in a document
+   * nothing saves.
+   */
+  get #sessionRows(): Record<string, MirrorRecord> { return this.#state.sessions }
+  /** Replace the session table wholesale; pruning drops many rows at once. */
+  set #sessionRows(rows: Record<string, MirrorRecord>) { this.#state.sessions = rows }
+  get #workspaceRows(): Record<string, WorkspaceRecord> { return this.#state.workspaces }
+  /** Replace the workspace table wholesale, for the same reason. */
+  set #workspaceRows(rows: Record<string, WorkspaceRecord>) { this.#state.workspaces = rows }
+  get #hiddenRows(): string[] { return this.#state.testHidden }
+  /** Replace the hidden list wholesale: hide and unhide are both list rewrites. */
+  set #hiddenRows(rows: string[]) { this.#state.testHidden = rows }
+
+  /**
+   * The attachment syncing helpers' view of this composition: a logger and the
+   * store by name, which is all they read. Built per call — it is reached three
+   * times, and a field would make `start` touch one more piece of state for a
+   * value nothing keeps.
+   */
+  #forAttachments(): AttachmentContext {
+    return { logger: this.#log, get: name => this.#ctx.get(name) }
+  }
+
   #ctx: Context
   #hosts: RemoteHostsService
   #config: ResolvedConfig
+  /**
+   * The composition's logger, captured once.
+   *
+   * `ctx.logger` is a getter that answers a **different object on every access**,
+   * so `this.#ctx.logger.warn(...)` rebuilt a delegating proxy 88 times and made
+   * every one of those call sites depend on `#ctx` for nothing but logging.
+   * Holding the object here is what lets those methods be reading a dependency
+   * rather than the composition root.
+   *
+   * It is safe against a test that patches logging after construction: the getter
+   * returns a fresh wrapper each time, but the wrapper delegates to the same
+   * underlying record, so `ctx.logger.warn = spy` is still seen through a
+   * reference captured earlier. `mirror-fixture.ts` and four Node-side cases rely
+   * on exactly that, and they keep working unchanged.
+   */
+  readonly #log: Context['logger']
+  /**
+   * The composition's event bus, as the three things this class does with it.
+   *
+   * `on`, `root.on` and `emit` were called straight on `#ctx` at ten sites, and the
+   * `emit` ones could not simply be called: they needed the composition object as
+   * the receiver, which is why each read
+   * `const emit = this.#ctx.emit as unknown as …; emit.call(this.#ctx, …)`. Naming
+   * the bus is what lets those sites stop naming `#ctx`.
+   *
+   * Resolving through `#ctx` at call time rather than capturing bound methods, so a
+   * test that replaces `ctx.emit` after construction still takes effect — the same
+   * reason {@link #log} does. The receiver is kept because it is not an
+   * implementation detail: the bus resolves listeners against the fiber it is
+   * called on.
+   */
+  readonly #events: {
+    on: Context['on']
+    rootOn: Context['root']['on']
+    emit: (name: string, payload: unknown) => void
+  }
   /** Wall clock; injectable so cooldowns and TTLs are testable without waiting. */
   readonly #clock: MirrorClock
   /**
@@ -808,6 +943,15 @@ export class RemoteMirrorService {
     platform: NodeJS.Platform = process.platform,
   ) {
     this.#ctx = ctx
+    this.#log = ctx.logger
+    this.#events = {
+      on: ((...args: Parameters<Context['on']>) => ctx.on(...args)) as Context['on'],
+      rootOn: ((...args: Parameters<Context['root']['on']>) => ctx.root.on(...args)) as Context['root']['on'],
+      emit: (name, payload) => {
+        const emit = ctx.emit as unknown as (this: Context, name: string, payload: unknown) => void
+        emit.call(ctx, name, payload)
+      },
+    }
     this.#hosts = hosts
     this.#platform = platform
     this.#config = config
@@ -823,9 +967,9 @@ export class RemoteMirrorService {
       runtimeFor: (hostId: string, remoteSessionId: string) => [...this.#runtimes.values()].find(
         item => item.record.hostId === hostId && item.record.remoteSessionId === remoteSessionId,
       ),
-      recordFor: (hostId: string, remoteSessionId: string) => this.#state.sessions[key(hostId, remoteSessionId)],
+      recordFor: (hostId: string, remoteSessionId: string) => this.#sessionRows[key(hostId, remoteSessionId)],
       workspaceRemovedForAnchor: (hostId: string, anchor: string) =>
-        Object.values(this.#state.workspaces).some(workspace =>
+        Object.values(this.#workspaceRows).some(workspace =>
           workspace.hostId === hostId && workspace.anchor === anchor && workspace.removed),
       isSessionVisible: (localSessionId: string) => this.isSessionVisible(localSessionId),
     }
@@ -842,8 +986,8 @@ export class RemoteMirrorService {
     this.#attribution = new WorkspaceAttribution({
       ctx,
       clock,
-      records: () => Object.values(this.#state.workspaces),
-      sessionRecords: () => Object.values(this.#state.sessions),
+      records: () => Object.values(this.#workspaceRows),
+      sessionRecords: () => Object.values(this.#sessionRows),
       runtimes: () => this.#runtimes.values(),
       isRemoved: record => this.#workspaceRemoved(record),
     })
@@ -852,7 +996,7 @@ export class RemoteMirrorService {
   /** Load mappings and begin periodic discovery. */
   async start(): Promise<void> {
     const loaded = this.#load()
-    this.#workspaceOff.push(this.#ctx.on('domain/changed', change => {
+    this.#workspaceOff.push(this.#events.on('domain/changed', change => {
       if (change.domain !== 'workspace') return
       if (change.table === '' && change.operation === 'put') {
         const pending = (change.value as { pendingMutation?: { operation?: string; workspaceId?: string } }).pendingMutation
@@ -861,33 +1005,33 @@ export class RemoteMirrorService {
       }
       if (change.table !== 'workspaces' || change.operation !== 'deleted') return
       if (this.#internalWorkspaceDeletes.has(change.key)) return
-      for (const record of Object.values(this.#state.workspaces)) {
+      for (const record of Object.values(this.#workspaceRows)) {
         if (record.localWorkspaceId !== change.key) continue
         void this.#retireWorkspace(record).catch(error => {
-          this.#ctx.logger.warn('dsh-waypoint: could not persist workspace removal: %s', String(error))
+          this.#log.warn('dsh-waypoint: could not persist workspace removal: %s', String(error))
         })
       }
     }))
     // The registry can already be midway through a delete when this plugin
     // starts. Its durable pending marker distinguishes that transient cache
     // miss from a workspace removed while the plugin was stopped.
-    const workspaceState = this.#ctx.get('storageDomain')?.get('workspace')?.global.get() as WorkspaceDomainState | undefined
+    const workspaceState = this.#storageDomain?.get('workspace')?.global.get() as WorkspaceDomainState | undefined
     const pending = workspaceState?.pendingMutation
     this.#pendingWorkspaceDeletion = pending?.operation === 'delete' ? pending.workspaceId : undefined
-    this.#workspaceOff.push(this.#ctx.on('dsh-waypoint/workspace-added', (hostId, workspace) =>
+    this.#workspaceOff.push(this.#events.on('dsh-waypoint/workspace-added', (hostId, workspace) =>
       this.#restoreWorkspace(hostId, workspace)))
-    const offCreated = this.#ctx.on('agent/created' as never, (async ({ agent }: {
+    const offCreated = this.#events.on('agent/created' as never, (async ({ agent }: {
       agent: { id: SessionId; session: Session; ctx: Context }
     }) => {
       // A resume must wait for persisted ownership before native queued work can be released.
       await loaded
-      const mirrored = Object.values(this.#state.sessions).some(record => record.localSessionId === agent.id)
+      const mirrored = Object.values(this.#sessionRows).some(record => record.localSessionId === agent.id)
       const pendingBlank = this.#pendingBlanks.has(agent.id)
       if ((mirrored || pendingBlank) && !(agent instanceof RemoteMirrorAgent) && !(agent instanceof LazyRemoteMirrorAgent)) {
         throw new Error('Remote mirror is reconnecting; wait for the remote host before reopening this session.')
       }
     }) as never, { global: true, prepend: true } as never)
-    const offDisposed = this.#ctx.on('agent/disposed' as never, ((agent: { id: SessionId }) => {
+    const offDisposed = this.#events.on('agent/disposed' as never, ((agent: { id: SessionId }) => {
       const abandoned = this.#promotions.get(String(agent.id))
       this.#promotions.delete(String(agent.id))
       if (abandoned !== undefined) {
@@ -911,7 +1055,7 @@ export class RemoteMirrorService {
         void this.#archiveRemoteSession(pending.hostId, pending.remoteSessionId)
       }
     }) as never, { global: true } as never)
-    const offPreStep = this.#ctx.root.on('agent/pre-step' as never, (async (payload: {
+    const offPreStep = this.#events.rootOn('agent/pre-step' as never, (async (payload: {
       agent: { id: SessionId; session: Session }
       messages: unknown[]
       turn: number
@@ -938,11 +1082,11 @@ export class RemoteMirrorService {
         await this.#promoteNativeDraft(agent, userMessages, target)
         return { kind: 'reject' }
       } catch (error) {
-        this.#ctx.logger.warn('dsh-waypoint: could not promote native draft %s: %s', agent.id, String(error))
+        this.#log.warn('dsh-waypoint: could not promote native draft %s: %s', agent.id, String(error))
         throw error
       }
     }) as never)
-    const offSelection = this.#ctx.on('session/event' as never, ((session: Session, event: SessionEvent) => {
+    const offSelection = this.#events.on('session/event' as never, ((session: Session, event: SessionEvent) => {
       this.#onLocalSessionEvent(session, event)
     }) as never, { global: true } as never)
     this.#selectionOff = () => { offSelection(); offCreated(); offDisposed(); offPreStep() }
@@ -1097,7 +1241,7 @@ export class RemoteMirrorService {
       try {
         await this.#syncHost(host)
       } catch (error) {
-        this.#ctx.logger.warn('dsh-waypoint: mirror sync for %s failed: %s', host.id, String(error))
+        this.#log.warn('dsh-waypoint: mirror sync for %s failed: %s', host.id, String(error))
       }
     }
     await this.#pruneDetachedSessions()
@@ -1113,13 +1257,13 @@ export class RemoteMirrorService {
    */
   #mirrorCounts(hostId: string): { workspaces: number; sessions: number } {
     let workspaces = 0
-    for (const record of Object.values(this.#state.workspaces)) {
+    for (const record of Object.values(this.#workspaceRows)) {
       if (record.hostId !== hostId || record.removed === true || record.localWorkspaceId === undefined) continue
       if (this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId) === undefined) continue
       workspaces += 1
     }
     let sessions = 0
-    for (const record of Object.values(this.#state.sessions)) {
+    for (const record of Object.values(this.#sessionRows)) {
       if (record.hostId !== hostId || record.parentSessionId !== undefined) continue
       if (this.#sessions.get(record.localSessionId as SessionId) === undefined) continue
       sessions += 1
@@ -1141,7 +1285,7 @@ export class RemoteMirrorService {
    * Session, and the registry reports it.
    */
   async #pruneDetachedSessions(): Promise<void> {
-    const refs = Object.keys(this.#state.sessions)
+    const refs = Object.keys(this.#sessionRows)
     if (refs.length === 0) return
     // The registry answers for any Session it still holds, archived included. A
     // miss means the local Session is gone for good, so the mirror record can
@@ -1157,12 +1301,12 @@ export class RemoteMirrorService {
     try {
       sessions = this.#sessions
     } catch (error) {
-      this.#ctx.logger.warn('dsh-waypoint: skipping mirror-record pruning: %s', String(error))
+      this.#log.warn('dsh-waypoint: skipping mirror-record pruning: %s', String(error))
       return
     }
-    const survivors = Object.entries(this.#state.sessions)
+    const survivors = Object.entries(this.#sessionRows)
       .filter(([, record]) => sessions.get(record.localSessionId as SessionId) !== undefined)
-    const total = Object.keys(this.#state.sessions).length
+    const total = Object.keys(this.#sessionRows).length
     if (survivors.length === total) return
     if (survivors.length === 0) {
       // Everything missed at once. That is normal after the Sessions were deleted
@@ -1171,7 +1315,7 @@ export class RemoteMirrorService {
       // gone rather than merely absent from memory.
       const gone = await this.#allSessionsDeletedOnDisk(refs)
       if (!gone) {
-        this.#ctx.logger.warn(
+        this.#log.warn(
           'dsh-waypoint: no mirrored Session resolved in memory; keeping %d record(s) because the archive still has them',
           total,
         )
@@ -1179,8 +1323,8 @@ export class RemoteMirrorService {
       }
     }
     const removed = total - survivors.length
-    this.#state.sessions = Object.fromEntries(survivors)
-    this.#ctx.logger.warn(
+    this.#sessionRows = Object.fromEntries(survivors)
+    this.#log.warn(
       'dsh-waypoint: removed %d mirrored Session record(s) whose local Session is gone',
       removed,
     )
@@ -1211,7 +1355,7 @@ export class RemoteMirrorService {
     if (found.length === 0) return false
     const present = new Set(found)
     return refs.every(ref => {
-      const record = this.#state.sessions[ref]
+      const record = this.#sessionRows[ref]
       return record === undefined || !present.has(record.localSessionId)
     })
   }
@@ -1569,7 +1713,7 @@ export class RemoteMirrorService {
    */
   async #applyRemoteArchiveSet(hostId: string, archived: ReadonlySet<string>): Promise<void> {
     let changed = false
-    for (const record of Object.values(this.#state.sessions)) {
+    for (const record of Object.values(this.#sessionRows)) {
       if (record.hostId !== hostId) continue
       const next = archived.has(record.remoteSessionId)
       if ((record.remoteArchived === true) === next) continue
@@ -1631,7 +1775,7 @@ export class RemoteMirrorService {
 
   /** Active mirrored workspaces with the titles shown in the local sidebar. */
   mirroredWorkspaces(): Array<{ id: string; hostId: string; title: string }> {
-    return Object.values(this.#state.workspaces)
+    return Object.values(this.#workspaceRows)
       .filter(workspace => workspace.localWorkspaceId !== undefined && !this.#workspaceRemoved(workspace))
       .map(workspace => ({ id: workspace.localWorkspaceId!, hostId: workspace.hostId, title: workspace.title }))
   }
@@ -1643,7 +1787,7 @@ export class RemoteMirrorService {
 
   /** Find the local mirror workspace for one remote workspace. */
   localWorkspaceId(hostId: string, remoteWorkspaceId: string): string | undefined {
-    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
     return record === undefined || this.#workspaceRemoved(record) ? undefined : record.localWorkspaceId
   }
 
@@ -1662,7 +1806,7 @@ export class RemoteMirrorService {
    * @returns the state the Settings page renders.
    */
   mirrorState(hostId: string, remoteWorkspaceId: string, remotePath: string): MirrorWorkspaceState {
-    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
     if (record === undefined) {
       return this.isWorkspaceRemoved(hostId, remoteWorkspaceId, remotePath) ? 'removed' : 'unmirrored'
     }
@@ -1689,15 +1833,15 @@ export class RemoteMirrorService {
    * @param remoteWorkspaceId - the workspace id that was just deleted.
    */
   async remoteWorkspaceGone(hostId: string, remoteWorkspaceId: string): Promise<void> {
-    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
     if (record === undefined) return
     record.removed = true
     try {
       await this.#detachAnchor(record)
     } catch (error) {
-      this.#ctx.logger.warn('dsh-waypoint: could not detach workspace %s: %s', remoteWorkspaceId, String(error))
+      this.#log.warn('dsh-waypoint: could not detach workspace %s: %s', remoteWorkspaceId, String(error))
     }
-    for (const [ref, session] of Object.entries(this.#state.sessions)) {
+    for (const [ref, session] of Object.entries(this.#sessionRows)) {
       if (session.hostId !== hostId || session.anchor !== record.anchor) continue
       // `#archive` rather than a literal delete: the local Session store has no
       // delete verb, and an archived row is what keeps it out of the sidebar until
@@ -1705,20 +1849,20 @@ export class RemoteMirrorService {
       try {
         await this.#archive(session.localSessionId as SessionId)
       } catch (error) {
-        this.#ctx.logger.warn('dsh-waypoint: could not archive mirror %s: %s', session.localSessionId, String(error))
+        this.#log.warn('dsh-waypoint: could not archive mirror %s: %s', session.localSessionId, String(error))
       }
-      delete this.#state.sessions[ref]
+      delete this.#sessionRows[ref]
       this.#archivedNotices.delete(session.localSessionId)
     }
     try {
       await this.#deleteLocalWorkspace(record)
     } catch (error) {
-      this.#ctx.logger.warn('dsh-waypoint: could not remove local workspace row %s: %s', remoteWorkspaceId, String(error))
+      this.#log.warn('dsh-waypoint: could not remove local workspace row %s: %s', remoteWorkspaceId, String(error))
     }
     try {
       await this.#saveCritical()
     } catch (error) {
-      this.#ctx.logger.warn('dsh-waypoint: could not persist workspace removal %s: %s', remoteWorkspaceId, String(error))
+      this.#log.warn('dsh-waypoint: could not persist workspace removal %s: %s', remoteWorkspaceId, String(error))
     }
   }
 
@@ -1734,7 +1878,7 @@ export class RemoteMirrorService {
    * @param remoteTitle - title the host accepted.
    */
   async applyRemoteTitle(hostId: string, remoteWorkspaceId: string, remoteTitle: string): Promise<void> {
-    const record = this.#state.workspaces[key(hostId, remoteWorkspaceId)]
+    const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
     if (record === undefined) return
     await this.#retitleWorkspace(record, hostId, remoteTitle)
   }
@@ -1750,7 +1894,7 @@ export class RemoteMirrorService {
    * @param remoteTitle - title the host now reports.
    */
   async #retitleWorkspace(record: WorkspaceRecord, hostId: string, remoteTitle: string): Promise<void> {
-    const host = this.#hosts.list().find(item => item.id === hostId)
+    const host = this.#roster.list().find(item => item.id === hostId)
     const title = `${host?.label ?? record.hostId} · ${remoteTitle}`
     if (record.remoteTitle === remoteTitle && record.title === title) return
     record.remoteTitle = remoteTitle
@@ -1764,20 +1908,20 @@ export class RemoteMirrorService {
           // The registry may be writing concurrently; the record is rewritten on
           // the next pass, and a stale sidebar label is not worth failing a rename
           // the host already accepted.
-          this.#ctx.logger.warn('dsh-waypoint: could not retitle local workspace %s: %s', record.localWorkspaceId, String(error))
+          this.#log.warn('dsh-waypoint: could not retitle local workspace %s: %s', record.localWorkspaceId, String(error))
         }
       }
     }
     try {
       await this.#saveCritical()
     } catch (error) {
-      this.#ctx.logger.warn('dsh-waypoint: could not persist workspace title: %s', String(error))
+      this.#log.warn('dsh-waypoint: could not persist workspace title: %s', String(error))
     }
   }
 
   /** A removed local workspace can only be resumed through an explicit add. */
   isWorkspaceRemoved(hostId: string, remoteWorkspaceId?: string, remoteRoot?: string): boolean {
-    return Object.values(this.#state.workspaces).some(record => record.hostId === hostId
+    return Object.values(this.#workspaceRows).some(record => record.hostId === hostId
       && (remoteWorkspaceId !== undefined && record.remoteWorkspaceId === remoteWorkspaceId
         || remoteRoot !== undefined && record.remoteRoot === remoteRoot)
       && this.#workspaceRemoved(record))
@@ -1792,14 +1936,14 @@ export class RemoteMirrorService {
     if (remoteWorkspaceId !== undefined && remoteWorkspaceId !== null
       && this.isWorkspaceRemoved(hostId, remoteWorkspaceId)) return true
     if (cwd === undefined || cwd === null) return false
-    return Object.values(this.#state.workspaces).some(record => {
+    return Object.values(this.#workspaceRows).some(record => {
       if (record.hostId !== hostId || record.remoteRoot === undefined || !this.#workspaceRemoved(record)) return false
       return remoteRootContains(record.remoteRoot, cwd)
     })
   }
 
   #anchorRemoved(hostId: string, anchor: string): boolean {
-    return Object.values(this.#state.workspaces).some(record =>
+    return Object.values(this.#workspaceRows).some(record =>
       record.hostId === hostId && record.anchor === anchor && this.#workspaceRemoved(record))
   }
 
@@ -1843,7 +1987,7 @@ export class RemoteMirrorService {
     if (!this.#workspaceRemoved(record)) return false
     if (!record.removed) {
       void this.#retireWorkspace(record).catch(error => {
-        this.#ctx.logger.warn('dsh-waypoint: could not persist workspace removal: %s', String(error))
+        this.#log.warn('dsh-waypoint: could not persist workspace removal: %s', String(error))
       })
     }
     return true
@@ -1870,7 +2014,7 @@ export class RemoteMirrorService {
     // row is already gone, so leaving these sessions active makes the browser
     // group them under the synthetic "ungrouped" bucket. Archive only after
     // the mirror agents are detached: stopActivity must not reach the remote.
-    for (const session of Object.values(this.#state.sessions)) {
+    for (const session of Object.values(this.#sessionRows)) {
       if (session.hostId !== record.hostId || session.anchor !== record.anchor) continue
       await this.#archive(session.localSessionId as SessionId)
     }
@@ -1919,7 +2063,7 @@ export class RemoteMirrorService {
 
   async #restoreWorkspace(hostId: string, remote: RemoteWorkspace): Promise<void> {
     const ref = key(hostId, remote.workspaceId)
-    const match = this.#state.workspaces[ref] ?? Object.values(this.#state.workspaces).find(record =>
+    const match = this.#workspaceRows[ref] ?? Object.values(this.#workspaceRows).find(record =>
       record.hostId === hostId && record.remoteRoot === remote.path
       && (record.remoteWorkspaceId === null || this.#workspaceRemoved(record)))
     if (match === undefined || !this.#workspaceRemoved(match)) return
@@ -1928,19 +2072,19 @@ export class RemoteMirrorService {
     await this.#retirements.get(`${hostId}\u0000${match.anchor}`)
     // Explicit add may register a cwd or replace a remote workspace id. Keep its
     // anchor and local Session ids, rather than duplicating history.
-    const oldRef = Object.entries(this.#state.workspaces).find(([, record]) => record === match)?.[0]
-    if (oldRef !== undefined && oldRef !== ref) delete this.#state.workspaces[oldRef]
+    const oldRef = Object.entries(this.#workspaceRows).find(([, record]) => record === match)?.[0]
+    if (oldRef !== undefined && oldRef !== ref) delete this.#workspaceRows[oldRef]
     // A restore re-reads the remote title: the workspace may have been renamed
     // while its mirror was gone, and the row about to be created is named from it.
-    const label = this.#hosts.list().find(item => item.id === hostId)?.label ?? match.hostId
-    this.#state.workspaces[ref] = {
+    const label = this.#roster.list().find(item => item.id === hostId)?.label ?? match.hostId
+    this.#workspaceRows[ref] = {
       ...match, remoteWorkspaceId: remote.workspaceId, remoteRoot: remote.path,
       localWorkspaceId: undefined, removed: false,
       remoteTitle: remote.title, title: `${label} · ${remote.title}`,
     }
-    for (const [sessionRef, session] of Object.entries(this.#state.sessions)) {
+    for (const [sessionRef, session] of Object.entries(this.#sessionRows)) {
       if (session.hostId === hostId && session.anchor === match.anchor) {
-        this.#state.sessions[sessionRef] = { ...session, remoteWorkspaceId: remote.workspaceId }
+        this.#sessionRows[sessionRef] = { ...session, remoteWorkspaceId: remote.workspaceId }
         // Local-only, like the archive side: re-adding a workspace must not
         // reach into the remote host. A mirror archived by an earlier delete is
         // restored locally, and the sync below decides what to remount.
@@ -1955,7 +2099,7 @@ export class RemoteMirrorService {
       }
     }
     await this.#saveCritical()
-    const host = this.#hosts.list().find(item => item.id === hostId && item.phase === 'connected')
+    const host = this.#roster.list().find(item => item.id === hostId && item.phase === 'connected')
     if (host !== undefined) await this.#ensureWorkspace(host, remote)
     await this.sync()
   }
@@ -1974,14 +2118,14 @@ export class RemoteMirrorService {
 
   /** Find the local mirror for one remote session. */
   localSessionId(hostId: string, remoteSessionId: string): string | undefined {
-    return this.#state.sessions[key(hostId, remoteSessionId)]?.localSessionId
+    return this.#sessionRows[key(hostId, remoteSessionId)]?.localSessionId
   }
 
   /** Create a mirror on demand and return its local session id. */
   async ensureRemoteSession(hostId: string, remoteSessionId: string): Promise<string | undefined> {
     const host = this.#hosts.list().find(item => item.id === hostId)
     if (host === undefined || host.phase !== 'connected') return undefined
-    const mapped = this.#state.sessions[key(hostId, remoteSessionId)]
+    const mapped = this.#sessionRows[key(hostId, remoteSessionId)]
     if (mapped !== undefined && this.#anchorRemoved(hostId, mapped.anchor)) return undefined
     const existing = this.localSessionId(hostId, remoteSessionId)
     if (existing !== undefined && this.#sessions.get(existing as SessionId) !== undefined) return existing
@@ -2022,7 +2166,7 @@ export class RemoteMirrorService {
     if (summary.cwd !== null && isTestHidden(summary.cwd, '', this.#testVisibility)) return undefined
     if (summary.origin === 'subagent' && summary.parentSession !== undefined) {
       // Children are only reachable through their mirrored parent's catalog.
-      const parent = this.#state.sessions[key(hostId, summary.parentSession)]
+      const parent = this.#sessionRows[key(hostId, summary.parentSession)]
       if (parent === undefined) return undefined
       return (await this.#ensureMirror(host, summary, { anchor: parent.anchor }, parent.localSessionId))?.localSessionId
     }
@@ -2067,7 +2211,7 @@ export class RemoteMirrorService {
     try {
       await this.#ensureMirrorFor(host, record.remoteSessionId)
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not remount mirrored Session %s for local %s: %s',
         record.remoteSessionId,
         localSessionId,
@@ -2126,7 +2270,7 @@ export class RemoteMirrorService {
    * @returns the two queues, or undefined when no projection answers for it.
    */
   queuedInput(session: Session): MirrorQueues | undefined {
-    return inboxState(this.#ctx, session)
+    return inboxState(this.#projections, session)
   }
 
   /**
@@ -2277,14 +2421,14 @@ export class RemoteMirrorService {
     if (typeof source !== 'object' || source === null) return
     const { kind, rpcId } = source as { kind?: unknown; rpcId?: unknown }
     if (kind !== 'user' || typeof rpcId !== 'string' || rpcId === '') return
-    const uploads = this.#ctx.get('fileUploads') as
+    const uploads = this.#uploads as
       | { retirePrompt(agent: unknown, requestId: string): void }
       | undefined
     if (uploads === undefined) return
     try {
       uploads.retirePrompt(runtime.agent, rpcId)
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not retire the staged uploads of a removed queue item (%s): %s',
         rpcId,
         String(error),
@@ -2403,7 +2547,7 @@ export class RemoteMirrorService {
       // the backstop for a catalog that is stale or unavailable.
       if (candidate !== undefined && await this.#selectionUnavailable(runtime, candidate)) {
         rejectSelection(runtime, candidate)
-        this.#ctx.logger.warn(
+        this.#log.warn(
           'dsh-waypoint: remote %s does not offer %s/%s; sending with the remote default model',
           runtime.record.remoteSessionId,
           candidate.provider,
@@ -2427,7 +2571,7 @@ export class RemoteMirrorService {
         // same prompt without one. The remote then keeps whatever model it was
         // already using, which is the only model it can actually run.
         rejectSelection(runtime, forwarded)
-        this.#ctx.logger.warn(
+        this.#log.warn(
           'dsh-waypoint: remote %s does not offer %s/%s; resending without a model selection',
           runtime.record.remoteSessionId,
           forwarded.provider,
@@ -2475,7 +2619,7 @@ export class RemoteMirrorService {
         const after = localSeq(runtime.session)
         pending.localSeq = after > before ? after - 1 : -1
       } catch (error) {
-        this.#ctx.logger.warn('dsh-waypoint: could not append accepted user message: %s', String(error))
+        this.#log.warn('dsh-waypoint: could not append accepted user message: %s', String(error))
       }
     } catch (error) {
       runtime.lastError = error instanceof Error ? error.message : String(error)
@@ -2506,7 +2650,7 @@ export class RemoteMirrorService {
    */
   #reportPromptError(runtime: MirrorRuntime, error: unknown): void {
     runtime.lastError = error instanceof Error ? error.message : String(error)
-    this.#ctx.logger.warn('dsh-waypoint: remote prompt failed: %s', runtime.lastError)
+    this.#log.warn('dsh-waypoint: remote prompt failed: %s', runtime.lastError)
     this.#queueNotice({
       kind: 'mirrorPromptFailed',
       localSessionId: runtime.record.localSessionId,
@@ -2515,13 +2659,12 @@ export class RemoteMirrorService {
         : { key: 'error.mirrorPromptFailed' },
     })
     try {
-      const emit = this.#ctx.emit as unknown as (name: string, payload: unknown) => void
-      emit.call(this.#ctx, 'agent/error', {
+      this.#events.emit('agent/error', {
         agent: runtime.agent,
         error: error instanceof Error ? error : new Error(String(error)),
       })
     } catch (emitError) {
-      this.#ctx.logger.warn('dsh-waypoint: prompt error notification failed: %s', String(emitError))
+      this.#log.warn('dsh-waypoint: prompt error notification failed: %s', String(emitError))
     }
   }
 
@@ -2562,7 +2705,7 @@ export class RemoteMirrorService {
     const content: PromptContentPart[] = []
     /** Object ids already forwarded, so one file is never carried twice. */
     const forwarded = new Set<string>()
-    const attachments = this.#ctx.get('attachments') as unknown as AttachmentStore | undefined
+    const attachments = this.#attachmentStore
     for (const part of promptParts(message)) {
       if (part.type === 'text') {
         const resolved = await this.#resolveTextReferences(part.text, runtime, forwarded)
@@ -2645,7 +2788,7 @@ export class RemoteMirrorService {
   ): Promise<{ text: string; files: PromptFilePart[] }> {
     const files: PromptFilePart[] = []
     if (!text.includes('@')) return { text, files }
-    if (!this.#hosts.supportsAgent(runtime.record.hostId, 'session.file-attachment')) {
+    if (!this.#roster.supportsAgent(runtime.record.hostId, 'session.file-attachment')) {
       // Without the capability the bytes cannot cross, so a reference would be
       // sent as text the remote cannot read. Say so instead, naming the path.
       // A mention the remote menu produced is not this machine's file at all,
@@ -2861,7 +3004,7 @@ export class RemoteMirrorService {
       this.#setRunning(runtime, false)
     }).catch(error => {
       runtime.lastError = error instanceof Error ? error.message : String(error)
-      this.#ctx.logger.warn('dsh-waypoint: remote cancel failed: %s', runtime.lastError)
+      this.#log.warn('dsh-waypoint: remote cancel failed: %s', runtime.lastError)
       // Keep the local Agent running so the UI can offer Stop again.
       this.#setRunning(runtime, true)
     })
@@ -2875,7 +3018,7 @@ export class RemoteMirrorService {
    * ordinary history (see `cancel`).
    */
   #closeTurnForCancel(runtime: MirrorRuntime): void {
-    const event = abandonedTurnEnd(turnBoundaryState(this.#ctx, runtime.session), runtime.latestTurn)
+    const event = abandonedTurnEnd(turnBoundaryState(this.#projections, runtime.session), runtime.latestTurn)
     if (event === undefined) return
     try {
       runtime.session.append('turn/end', event as never)
@@ -2883,7 +3026,7 @@ export class RemoteMirrorService {
       // replayed on top of the one just written.
       runtime.closedTurns.add(event.turn)
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not close the cancelled turn of %s: %s',
         runtime.record.remoteSessionId,
         String(error),
@@ -2900,9 +3043,9 @@ export class RemoteMirrorService {
     hostId: string,
     request: { localWorkspaceId?: string; workspaceId?: string; agentPreset?: string },
   ): Promise<{ localSessionId: string }> {
-    const host = this.#hosts.list().find(item => item.id === hostId && item.phase === 'connected')
+    const host = this.#roster.list().find(item => item.id === hostId && item.phase === 'connected')
     if (host === undefined) throw new Error('remote host is not connected')
-    const record = Object.values(this.#state.workspaces).find(workspace => {
+    const record = Object.values(this.#workspaceRows).find(workspace => {
       if (workspace.hostId !== hostId || this.#workspaceRemoved(workspace)) return false
       if (request.localWorkspaceId !== undefined) return workspace.localWorkspaceId === request.localWorkspaceId
       return request.workspaceId !== undefined && workspace.remoteWorkspaceId === request.workspaceId
@@ -2947,7 +3090,7 @@ export class RemoteMirrorService {
     try {
       await this.#sessions.flush(session)
     } catch (error) {
-      this.#ctx.logger.debug('dsh-waypoint: blank session flush failed: %s', String(error))
+      this.#log.debug('dsh-waypoint: blank session flush failed: %s', String(error))
     }
     const options = this.#defaultSelection() ?? { provider: 'deepseek-official', model: 'deepseek-flash' }
     const pending = {
@@ -2976,7 +3119,7 @@ export class RemoteMirrorService {
         try {
           await dispose()
         } catch (disposeError) {
-          this.#ctx.logger.debug('dsh-waypoint: blank rollback detach failed: %s', String(disposeError))
+          this.#log.debug('dsh-waypoint: blank rollback detach failed: %s', String(disposeError))
         }
       }
       await this.#archive(session.id)
@@ -2993,7 +3136,7 @@ export class RemoteMirrorService {
     // cannot drift from what the adapters match.
     const owner = this.remoteFileContext(cwd)
     if (owner === undefined) return undefined
-    return Object.values(this.#state.workspaces).find(record =>
+    return Object.values(this.#workspaceRows).find(record =>
       record.hostId === owner.hostId
       && record.remoteWorkspaceId !== null
       && record.localWorkspaceId !== undefined
@@ -3129,8 +3272,8 @@ export class RemoteMirrorService {
     }
     const remoteSessionId = pending.remoteSessionId
     const ref = key(pending.hostId, remoteSessionId)
-    if (this.#state.sessions[ref] === undefined) {
-      this.#state.sessions[ref] = {
+    if (this.#sessionRows[ref] === undefined) {
+      this.#sessionRows[ref] = {
         hostId: pending.hostId,
         remoteSessionId,
         localSessionId: pending.localSessionId,
@@ -3162,7 +3305,7 @@ export class RemoteMirrorService {
           const detach = this.#agents.enter(pending.agent as never)
           this.#registrations.set(pending.localSessionId, async () => { detach() })
         } catch (restoreError) {
-          this.#ctx.logger.warn('dsh-waypoint: could not restore lazy Agent %s: %s', pending.localSessionId, String(restoreError))
+          this.#log.warn('dsh-waypoint: could not restore lazy Agent %s: %s', pending.localSessionId, String(restoreError))
         }
       }
       throw error
@@ -3208,7 +3351,7 @@ export class RemoteMirrorService {
     const title = latestTitle(session)
     if (title === undefined) return
     if (!this.canRenameRemote(hostId)) {
-      this.#ctx.logger.debug(
+      this.#log.debug(
         'dsh-waypoint: host %s cannot rename a remote Session; the draft title %j stays local',
         hostId,
         title,
@@ -3224,7 +3367,7 @@ export class RemoteMirrorService {
       // cosmetic — the sidebar title the user typed will be replaced by the
       // remote's own, on the remote's schedule — and the failure used to exist
       // only in a log nobody reads.
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not apply the draft title to remote Session %s: %s',
         remoteSessionId,
         String(error),
@@ -3241,20 +3384,19 @@ export class RemoteMirrorService {
 
   /** Read the blank Session's selected Agent preset, falling back to its header. */
   #agentPresetFor(session: Session): string | undefined {
-    const selected = agentPresetState(this.#ctx, session)
+    const selected = agentPresetState(this.#projections, session)
     if (selected !== undefined) return selected
     const header = session.header as { agentPreset?: unknown }
     return typeof header.agentPreset === 'string' && header.agentPreset !== '' ? header.agentPreset : undefined
   }
 
   #defaultAgentPreset(): string | undefined {
-    const presets = this.#ctx.get('agentPresets') as { defaultId?: string } | undefined
-    return presets?.defaultId
+    return this.#agentPresets?.defaultId
   }
 
   /** Log a lazy materialization failure without turning the blank Session into a local run. */
   reportBlankFailure(agent: LazyRemoteMirrorAgent, error: unknown): void {
-    this.#ctx.logger.warn('dsh-waypoint: could not start remote Session for %s: %s', agent.id, String(error))
+    this.#log.warn('dsh-waypoint: could not start remote Session for %s: %s', agent.id, String(error))
     // Same two channels as `#reportPromptError`: the notice is the one the page
     // can render, and a failure to start the Session must not be silent either.
     this.#queueNotice({
@@ -3265,19 +3407,18 @@ export class RemoteMirrorService {
         : { key: 'error.mirrorPromptFailed' },
     })
     try {
-      const emit = this.#ctx.emit as unknown as (name: string, payload: unknown) => void
-      emit.call(this.#ctx, 'agent/error', {
+      this.#events.emit('agent/error', {
         agent,
         error: error instanceof Error ? error : new Error(String(error)),
       })
     } catch (emitError) {
-      this.#ctx.logger.warn('dsh-waypoint: blank Session error notification failed: %s', String(emitError))
+      this.#log.warn('dsh-waypoint: blank Session error notification failed: %s', String(emitError))
     }
   }
 
   /** Initial model selection used by a blank Agent before the mirror exists. */
   selectionForBlank(session: Session): MirrorModelSelection | undefined {
-    const state = modelSelectionState(this.#ctx, session)
+    const state = modelSelectionState(this.#projections, session)
     return toMirrorSelection(state?.pending)
       ?? toMirrorSelection(state?.lastUsed)
       ?? latestSelection(session)
@@ -3303,7 +3444,7 @@ export class RemoteMirrorService {
    * host behind it) from an ordinary local one before offering remote models.
    */
   mirrorFor(localSessionId: string): { hostId: string; remoteSessionId: string } | undefined {
-    const record = Object.values(this.#state.sessions)
+    const record = Object.values(this.#sessionRows)
       .find(entry => entry.localSessionId === localSessionId)
     if (record !== undefined) {
       return { hostId: record.hostId, remoteSessionId: record.remoteSessionId }
@@ -3353,7 +3494,7 @@ export class RemoteMirrorService {
     readonly agentPreset?: string
     readonly cwd?: string
   } | undefined {
-    const record = Object.values(this.#state.sessions)
+    const record = Object.values(this.#sessionRows)
       .find(entry => entry.localSessionId === localSessionId)
     if (record !== undefined) {
       // `remoteSessionId` is assigned at creation and never cleared, so a live
@@ -3455,7 +3596,7 @@ export class RemoteMirrorService {
   }
 
   selectionFor(runtime: MirrorRuntime, fallbackToOptions = true): MirrorModelSelection | undefined {
-    const state = modelSelectionState(this.#ctx, runtime.session)
+    const state = modelSelectionState(this.#projections, runtime.session)
     const resolve = (): MirrorModelSelection | undefined =>
       toMirrorSelection(state?.pending)
       ?? toMirrorSelection(state?.lastUsed)
@@ -3490,7 +3631,7 @@ export class RemoteMirrorService {
     // and is the place a removal should be persisted from. `#workspaceRemoved` is
     // read all over the read-only surface (Settings, the sidebar, routing), and a
     // side effect there put archive RPCs inside a Settings poll.
-    for (const record of Object.values(this.#state.workspaces)) {
+    for (const record of Object.values(this.#workspaceRows)) {
       if (record.hostId === host.id) this.#maybeRetire(record)
     }
     this.#approvals.ensureStream(host)
@@ -3515,7 +3656,7 @@ export class RemoteMirrorService {
         // a registry write that raced a delete), and letting it escape used to
         // stop every later workspace *and* every Session of this host from
         // reconciling — the same trap `#mirrorOne` already guards for Sessions.
-        this.#ctx.logger.warn(
+        this.#log.warn(
           'dsh-waypoint: could not mirror workspace %s on %s: %s',
           workspace.workspaceId,
           host.id,
@@ -3572,7 +3713,7 @@ export class RemoteMirrorService {
       for (const summary of pending) {
         const parent = summary.parentSession === undefined
           ? undefined
-          : this.#state.sessions[key(host.id, summary.parentSession)]
+          : this.#sessionRows[key(host.id, summary.parentSession)]
         if (parent === undefined) {
           deferred.push(summary)
           continue
@@ -3587,7 +3728,7 @@ export class RemoteMirrorService {
       // One line per pass rather than one per retry: the same Session fails again
       // every pass until its remote is fixed, and the first few ids are enough to
       // find it.
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: %d remote Session(s) could not be mirrored on %s: %s',
         failed.length,
         host.id,
@@ -3623,7 +3764,7 @@ export class RemoteMirrorService {
       await this.#ensureMirror(host, summary, target, parentLocalId)
     } catch (error) {
       failed.push(summary.sessionId)
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not mirror %s on %s: %s',
         summary.sessionId,
         host.id,
@@ -3653,7 +3794,7 @@ export class RemoteMirrorService {
    */
   #archivedMirror(hostId: string, remoteSessionId: string, archived: ReadonlySet<string>): boolean {
     if (archived.size === 0) return false
-    const record = this.#state.sessions[key(hostId, remoteSessionId)]
+    const record = this.#sessionRows[key(hostId, remoteSessionId)]
     return record !== undefined && archived.has(record.localSessionId)
   }
 
@@ -3670,7 +3811,7 @@ export class RemoteMirrorService {
     try {
       ids = this.#workspaceRegistry.archivedSessionIds ?? []
     } catch (error) {
-      this.#ctx.logger.debug('dsh-waypoint: archive set unavailable: %s', String(error))
+      this.#log.debug('dsh-waypoint: archive set unavailable: %s', String(error))
     }
     return new Set(ids.map(String))
   }
@@ -3682,7 +3823,7 @@ export class RemoteMirrorService {
     archived: ReadonlySet<string> = new Set(),
   ): Promise<void> {
     let changed = false
-    for (const [ref, record] of Object.entries(this.#state.sessions)) {
+    for (const [ref, record] of Object.entries(this.#sessionRows)) {
       if (record.hostId !== hostId) continue
       if (record.parentSessionId === undefined || this.#anchorRemoved(hostId, record.anchor)) continue
       if (subagents.has(record.remoteSessionId)) continue
@@ -3704,13 +3845,13 @@ export class RemoteMirrorService {
         this.#registrations.delete(record.localSessionId)
       }
       await this.#archive(record.localSessionId as SessionId)
-      delete this.#state.sessions[ref]
+      delete this.#sessionRows[ref]
       changed = true
     }
     if (!changed) return
-    for (const [ref, workspace] of Object.entries(this.#state.workspaces)) {
+    for (const [ref, workspace] of Object.entries(this.#workspaceRows)) {
       if (workspace.hostId !== hostId || workspace.remoteWorkspaceId !== null) continue
-      const used = Object.values(this.#state.sessions).some(
+      const used = Object.values(this.#sessionRows).some(
         session => session.hostId === hostId && session.anchor === workspace.anchor,
       )
       if (used || workspace.removed) continue
@@ -3719,7 +3860,7 @@ export class RemoteMirrorService {
       } catch {
         // The local row may already be gone; dropping the mirror record is enough.
       }
-      delete this.#state.workspaces[ref]
+      delete this.#workspaceRows[ref]
     }
     await this.#saveCritical()
   }
@@ -3731,15 +3872,15 @@ export class RemoteMirrorService {
    */
   async #reconcileTestHidden(host: HostView): Promise<void> {
     let changed = false
-    const entries = Object.entries(this.#state.workspaces)
+    const entries = Object.entries(this.#workspaceRows)
       .filter(([, record]) => record.hostId === host.id)
     for (const [ref, record] of entries) {
       const hidden = record.remoteRoot !== undefined
         && isTestHidden(record.remoteRoot, record.remoteWorkspaceId ?? '', this.#testVisibility)
-      const tracked = this.#state.testHidden.includes(ref)
+      const tracked = this.#hiddenRows.includes(ref)
       if (hidden) {
         if (record.remoteRoot === undefined || tracked) continue
-        for (const session of Object.values(this.#state.sessions)) {
+        for (const session of Object.values(this.#sessionRows)) {
           if (session.hostId !== host.id) continue
           if (session.anchor !== record.anchor) continue
           await this.#archive(session.localSessionId as SessionId)
@@ -3747,12 +3888,12 @@ export class RemoteMirrorService {
         try {
           await this.#deleteLocalWorkspace(record)
         } catch (error) {
-          this.#ctx.logger.warn('dsh-waypoint: could not hide test workspace %s: %s', ref, String(error))
+          this.#log.warn('dsh-waypoint: could not hide test workspace %s: %s', ref, String(error))
         }
-        this.#state.testHidden.push(ref)
+        this.#hiddenRows.push(ref)
         changed = true
       } else if (tracked) {
-        for (const session of Object.values(this.#state.sessions)) {
+        for (const session of Object.values(this.#sessionRows)) {
           if (session.hostId !== host.id) continue
           if (session.anchor !== record.anchor) continue
           // Local-only, exactly like the archive half above and the workspace
@@ -3768,7 +3909,7 @@ export class RemoteMirrorService {
             this.#localOnlyUnarchives.delete(session.localSessionId)
           }
         }
-        this.#state.testHidden = this.#state.testHidden.filter(item => item !== ref)
+        this.#hiddenRows = this.#hiddenRows.filter(item => item !== ref)
         changed = true
       }
     }
@@ -3778,7 +3919,7 @@ export class RemoteMirrorService {
   async #ensureWorkspace(host: HostView, remote: RemoteWorkspace): Promise<Workspace | undefined> {
     if (this.isWorkspaceRemoved(host.id, remote.workspaceId, remote.path)) return undefined
     const ref = key(host.id, remote.workspaceId)
-    const existing = this.#state.workspaces[ref]
+    const existing = this.#workspaceRows[ref]
     if (existing !== undefined) {
       if (this.#workspaceRemoved(existing)) return undefined
       if (existing.remoteRoot === undefined) {
@@ -3807,7 +3948,7 @@ export class RemoteMirrorService {
     await mkdir(anchor, { recursive: true })
     const title = `${host.label} · ${remote.title}`
     const workspace = await this.#workspaceRegistry.create(anchor, title)
-    this.#state.workspaces[ref] = {
+    this.#workspaceRows[ref] = {
       hostId: host.id,
       remoteWorkspaceId: remote.workspaceId,
       localWorkspaceId: String(workspace.id),
@@ -3817,7 +3958,7 @@ export class RemoteMirrorService {
       remoteTitle: remote.title,
       updatedAt: this.#clock.stamp(),
     }
-    if (this.#workspaceRemoved(this.#state.workspaces[ref]!)) return undefined
+    if (this.#workspaceRemoved(this.#workspaceRows[ref]!)) return undefined
     await this.#saveCritical()
     return workspace
   }
@@ -3860,7 +4001,7 @@ export class RemoteMirrorService {
     try {
       await this.#hosts.archiveSession(hostId, remoteSessionId)
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not archive abandoned remote Session %s: %s',
         remoteSessionId,
         String(error),
@@ -3881,8 +4022,8 @@ export class RemoteMirrorService {
    * @returns true when archive and unarchive can both be forwarded.
    */
   canArchiveRemote(hostId: string): boolean {
-    return this.#hosts.supportsAgent(hostId, 'session.archive')
-      && this.#hosts.supportsAgent(hostId, 'session.unarchive')
+    return this.#roster.supportsAgent(hostId, 'session.archive')
+      && this.#roster.supportsAgent(hostId, 'session.unarchive')
   }
 
   /**
@@ -3960,7 +4101,7 @@ export class RemoteMirrorService {
         ...request.allowMigration === undefined ? {} : { allowMigration: request.allowMigration },
       })
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: fork of remote session %s failed on %s: %s',
         target.remoteSessionId,
         hostId,
@@ -3992,7 +4133,7 @@ export class RemoteMirrorService {
         },
       )
     }
-    this.#ctx.logger.info(
+    this.#log.info(
       'dsh-waypoint: forked remote session %s as %s, mirrored locally as %s',
       target.remoteSessionId,
       child.sessionId,
@@ -4069,7 +4210,7 @@ export class RemoteMirrorService {
       // missing. The caller is told its start failed, so nothing will ever read
       // that child — stop it rather than leaving an invisible one behind.
       void this.#hosts.cancelSession(hostId, child.childId).catch((error: unknown) => {
-        this.#ctx.logger.warn(
+        this.#log.warn(
           'dsh-waypoint: could not cancel the orphaned remote subagent %s on %s: %s',
           child.childId,
           hostId,
@@ -4087,7 +4228,7 @@ export class RemoteMirrorService {
         },
       )
     }
-    this.#ctx.logger.info(
+    this.#log.info(
       'dsh-waypoint: started remote subagent %s for %s, mirrored locally as %s',
       child.childId,
       target.remoteSessionId,
@@ -4326,7 +4467,7 @@ export class RemoteMirrorService {
         await this.#hosts.disposeRemoteSubagent(start.hostId, start.parentRemoteSessionId, start.remoteSessionId)
       } catch (error) {
         if ((error as { details?: { remoteCode?: unknown } }).details?.remoteCode !== 'subagent/unknown-child') throw error
-        this.#ctx.logger.debug(
+        this.#log.debug(
           'dsh-waypoint: %s holds no activation for subagent %s; nothing to release',
           start.hostId,
           start.remoteSessionId,
@@ -4337,7 +4478,7 @@ export class RemoteMirrorService {
     try {
       await this.#hosts.cancelSession(start.hostId, start.remoteSessionId)
     } catch (error) {
-      this.#ctx.logger.debug(
+      this.#log.debug(
         'dsh-waypoint: could not cancel the remote subagent %s on %s: %s',
         start.remoteSessionId,
         start.hostId,
@@ -4425,7 +4566,7 @@ export class RemoteMirrorService {
     }
     if (exact !== undefined) return { kind: 'seq', seq: exact }
     if (below !== undefined) {
-      this.#ctx.logger.debug(
+      this.#log.debug(
         'dsh-waypoint: fork boundary local %d is local-only; cutting at remote %d (local %d)',
         localSeq,
         below.remoteSeq,
@@ -4488,7 +4629,7 @@ export class RemoteMirrorService {
     try {
       return await this.#hosts.goalOperation(hostId, remoteSessionId, request)
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: goal operation %s failed on %s for %s: %s',
         request.op,
         hostId,
@@ -4541,7 +4682,7 @@ export class RemoteMirrorService {
     // belong to it. Delegating is the honest answer, not a forwarded empty read.
     if (mirror === undefined || mirror.remoteSessionId === '') return undefined
     const hostId = this.#requireConnectedHost(localSessionId, mirror.hostId)
-    if (!this.#hosts.supportsAgent(hostId, 'session.jobs')) {
+    if (!this.#roster.supportsAgent(hostId, 'session.jobs')) {
       // A local roster would be empty, and an empty roster asserts "nothing is
       // running on this machine" — a false statement about the remote that the
       // person watching a long build is most likely to act on. The failure is
@@ -4573,7 +4714,7 @@ export class RemoteMirrorService {
     const mirror = this.mirrorFor(localSessionId)
     if (mirror === undefined || mirror.remoteSessionId === '') return undefined
     const hostId = this.#requireConnectedHost(localSessionId, mirror.hostId)
-    if (!this.#hosts.supportsAgent(hostId, 'session.jobs')) {
+    if (!this.#roster.supportsAgent(hostId, 'session.jobs')) {
       return this.#failingStream(outdatedAgent('job output', hostId, localSessionId))
     }
     const remoteSessionId = mirror.remoteSessionId
@@ -4625,7 +4766,7 @@ export class RemoteMirrorService {
    * @throws LocalError when that host is not connected.
    */
   #requireConnectedHost(localSessionId: string, hostId: string): string {
-    const phase = this.#hosts.list().find(host => host.id === hostId)?.phase
+    const phase = this.#roster.list().find(host => host.id === hostId)?.phase
     if (phase === 'connected') return hostId
     throw new LocalError(
       'host/not-connected',
@@ -4672,7 +4813,7 @@ export class RemoteMirrorService {
       await this.#hosts.archiveSession(target.hostId, target.remoteSessionId)
       return target.remoteSessionId
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not archive remote Session %s for local %s: %s',
         target.remoteSessionId,
         localSessionId,
@@ -4734,7 +4875,7 @@ export class RemoteMirrorService {
       await this.#hosts.unarchiveSession(target.hostId, target.remoteSessionId)
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not unarchive remote Session %s for local %s: %s',
         target.remoteSessionId,
         localSessionId,
@@ -4754,7 +4895,7 @@ export class RemoteMirrorService {
    * @returns true when the agent serves the rename route.
    */
   canRenameRemote(hostId: string): boolean {
-    return this.#hosts.supportsAgent(hostId, 'session.rename')
+    return this.#roster.supportsAgent(hostId, 'session.rename')
   }
 
   /**
@@ -4804,7 +4945,7 @@ export class RemoteMirrorService {
     this.#registrations.delete(localSessionId)
     if (registration !== undefined) {
       void registration().catch(error => {
-        this.#ctx.logger.debug('dsh-waypoint: blank detach failed: %s', String(error))
+        this.#log.debug('dsh-waypoint: blank detach failed: %s', String(error))
       })
     }
   }
@@ -4824,7 +4965,7 @@ export class RemoteMirrorService {
     if (registration === undefined) return
     this.#registrations.delete(localSessionId)
     void registration().catch(error => {
-      this.#ctx.logger.debug('dsh-waypoint: mirror detach failed: %s', String(error))
+      this.#log.debug('dsh-waypoint: mirror detach failed: %s', String(error))
     })
   }
 
@@ -4868,7 +5009,7 @@ export class RemoteMirrorService {
   ): Promise<MirrorRecord | undefined> {
     if (this.#anchorRemoved(host.id, target.anchor)) return undefined
     const ref = key(host.id, remote.sessionId)
-    const existing = this.#state.sessions[ref]
+    const existing = this.#sessionRows[ref]
     let reuse: Session | undefined
     if (existing !== undefined) {
       const live = this.#sessions.get(existing.localSessionId as SessionId)
@@ -4899,7 +5040,7 @@ export class RemoteMirrorService {
     // Session opened after a restart showed blank images until now. There is no
     // runtime yet, so these are fetched by coordinates and the failures are
     // logged rather than thrown: one unreachable object must not stop the seed.
-    await seedAttachments(this.#ctx, this.#hosts, host.id, built.filtered)
+    await seedAttachments(this.#forAttachments(), this.#hosts, host.id, built.filtered)
 
     const context: SeedContext = { host, remote, target, anchor }
     if (reuse !== undefined) {
@@ -4927,7 +5068,7 @@ export class RemoteMirrorService {
         turn,
       })
     }
-    this.#ctx.logger.info(
+    this.#log.info(
       'dsh-waypoint: mirrored remote session %s as local %s',
       remote.sessionId,
       localId,
@@ -5037,7 +5178,7 @@ export class RemoteMirrorService {
     // cannot answer a subagent history read, so leave that child unmirrored
     // instead of publishing a Session the client would reject.
     if (parentLocalId !== undefined && !withoutRemoteHeaders.some(event => event.type === 'subagent/descriptor')) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: subagent %s has no descriptor in its mirror window; skipping its local mirror',
         remoteSessionId,
       )
@@ -5129,7 +5270,7 @@ export class RemoteMirrorService {
       this.#startStream(runtime)
       this.#startAssistantStream(runtime)
     }
-    this.#ctx.logger.info(
+    this.#log.info(
       'dsh-waypoint: reattached remote session %s to local %s',
       remote.sessionId,
       reuse.id,
@@ -5173,14 +5314,14 @@ export class RemoteMirrorService {
         },
       })
     } catch (error) {
-      this.#ctx.logger.warn('dsh-waypoint: could not seed mirror for %s: %s', remote.sessionId, String(error))
+      this.#log.warn('dsh-waypoint: could not seed mirror for %s: %s', remote.sessionId, String(error))
       return undefined
     }
     await this.#attach(target.workspace, session.id)
     try {
       await this.#sessions.flush(session)
     } catch (error) {
-      this.#ctx.logger.debug('dsh-waypoint: mirror flush failed: %s', String(error))
+      this.#log.debug('dsh-waypoint: mirror flush failed: %s', String(error))
     }
     return session
   }
@@ -5235,7 +5376,7 @@ export class RemoteMirrorService {
           localSeqAtLastSeq: session.seq,
           updatedAt: this.#clock.stamp(),
         }
-    this.#state.sessions[ref] = record
+    this.#sessionRows[ref] = record
     return record
   }
 
@@ -5277,7 +5418,7 @@ export class RemoteMirrorService {
       // nothing can be duplicated either — an empty log is the one case where
       // replaying the whole window is the correct answer.
       if (remoteToLocal.size > 0) {
-        this.#ctx.logger.warn(
+        this.#log.warn(
           'dsh-waypoint: dropping %d mapping entries for %s; the local log is empty',
           remoteToLocal.size,
           record.remoteSessionId,
@@ -5296,7 +5437,7 @@ export class RemoteMirrorService {
       }
     }
     if (dropped > 0) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: dropped %d mapping entries for %s beyond local seq %s',
         dropped,
         record.remoteSessionId,
@@ -5521,7 +5662,7 @@ export class RemoteMirrorService {
       diverged: undefined,
     } satisfies MirrorRuntime
     if (beyondRecord !== undefined) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: %s holds mirrored content from local seq %s past lastSeq %s; moving the '
           + 'replay floor to %s instead of appending it again',
         record.remoteSessionId,
@@ -5591,7 +5732,7 @@ export class RemoteMirrorService {
     const remoteMode = latestRemoteSandboxMode(snapshot.events)
     if (localMode !== undefined && remoteMode !== undefined && localMode !== remoteMode) {
       void this.#hosts.setSandboxMode(record.hostId, record.remoteSessionId, localMode).catch(error => {
-        this.#ctx.logger.warn('dsh-waypoint: initial sandbox mode failed: %s', String(error))
+        this.#log.warn('dsh-waypoint: initial sandbox mode failed: %s', String(error))
       })
     }
     await this.#saveCritical()
@@ -5619,7 +5760,7 @@ export class RemoteMirrorService {
       // a teardown race that is already shutting the mirror down.
       () => {
         void this.#polls.run(() => this.#poll(runtime)).catch((error: unknown) => {
-          this.#ctx.logger.warn(
+          this.#log.warn(
             'dsh-waypoint: mirror poll %s threw: %s',
             runtime.record.remoteSessionId,
             String(error),
@@ -5662,7 +5803,7 @@ export class RemoteMirrorService {
    *   the gate's own answer.
    */
   async advance(remoteSessionId: string): Promise<boolean> {
-    const record = Object.values(this.#state.sessions)
+    const record = Object.values(this.#sessionRows)
       .find(candidate => candidate.remoteSessionId === remoteSessionId)
     if (record === undefined) return false
     const runtime = this.#runtimes.get(record.localSessionId)
@@ -5716,7 +5857,7 @@ export class RemoteMirrorService {
         // there. So it can justify a *local* end only when the log agrees the turn
         // is over; otherwise the turn is "not observable from here", which is a
         // different fact from "finished" and must not be written as one.
-        const boundary = turnBoundaryState(this.#ctx, runtime.session)
+        const boundary = turnBoundaryState(this.#projections, runtime.session)
         // `openTurnStartSeq` is `number | null`: set to the `turn/start` seq when a
         // turn opens, and explicitly `null` once it ends. `!= null` therefore covers
         // both "no projection" and "the projection says closed", which is what the
@@ -5763,9 +5904,9 @@ export class RemoteMirrorService {
       // One report per distinct failure: `runtime.lastError` is the previous
       // round's message, so a repeat is a log line nobody needs at warn level.
       if (runtime.lastError === message) {
-        this.#ctx.logger.debug('dsh-waypoint: mirror poll %s still failing: %s', runtime.record.remoteSessionId, message)
+        this.#log.debug('dsh-waypoint: mirror poll %s still failing: %s', runtime.record.remoteSessionId, message)
       } else {
-        this.#ctx.logger.warn('dsh-waypoint: mirror poll %s failed: %s', runtime.record.remoteSessionId, message)
+        this.#log.warn('dsh-waypoint: mirror poll %s failed: %s', runtime.record.remoteSessionId, message)
       }
       runtime.lastError = message
       runtime.pollFailures += 1
@@ -5779,7 +5920,7 @@ export class RemoteMirrorService {
         runtime.stopped = true
         runtime.stream?.abort()
         runtime.assistant?.abort()
-        this.#ctx.logger.warn(
+        this.#log.warn(
           'dsh-waypoint: remote Session %s is gone from its host; mirror stopped following it',
           runtime.record.remoteSessionId,
         )
@@ -5818,7 +5959,7 @@ export class RemoteMirrorService {
       // one more poll, and the cost of being wrong is a Session that has to be
       // re-added by hand.
       if (runtime.persistDegraded) {
-        this.#ctx.logger.debug(
+        this.#log.debug(
           'dsh-waypoint: %s looks diverged but the mirror record is not persisted; not stopping it on evidence '
             + 'from a file this side could not write',
           runtime.record.remoteSessionId,
@@ -5830,7 +5971,7 @@ export class RemoteMirrorService {
       runtime.stream?.abort()
       runtime.assistant?.abort()
       this.#setRunning(runtime, false)
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: remote log for %s moved backwards (%s); mirror stopped instead of overwriting history',
         runtime.record.remoteSessionId,
         runtime.diverged.reason,
@@ -5864,7 +6005,7 @@ export class RemoteMirrorService {
     if (runtime.diverged !== undefined) return
     if (snapshot.truncated && (snapshot.events[0]?.seq ?? 0) > runtime.record.lastSeq) {
       const first = snapshot.events[0]?.seq
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: remote log for %s skipped ahead to seq %s (window %d); the gap is marked in the transcript',
         runtime.record.remoteSessionId,
         String(first ?? snapshot.cursor),
@@ -5917,7 +6058,7 @@ export class RemoteMirrorService {
         // Same ordering requirement as the summary above, and stricter: the
         // image loader does not retry a miss, so these bytes have to be in the
         // local store before any client can observe the message.
-        await prefetchAttachments(this.#ctx, this.#hosts, runtime, event)
+        await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
         this.#appendEvent(runtime, event)
       } catch (error) {
         // One event the local projection rejects must not freeze every event
@@ -5948,7 +6089,7 @@ export class RemoteMirrorService {
     adoptSnapshotSequence(runtime, nextSeq)
     this.#markPlaced(runtime.record, runtime.session)
     runtime.record.lastSeq = nextSeq
-    this.#ctx.logger.warn(
+    this.#log.warn(
       'dsh-waypoint: remote log for %s jumped to seq %s (was %s); realigned from the snapshot',
       runtime.record.remoteSessionId,
       String(nextSeq),
@@ -6036,7 +6177,7 @@ export class RemoteMirrorService {
     if (grew) return
     if (runtime.skippedRemoteSeqs.has(event.seq)) return
     if (isMirrorNoise(event) || unplaceableCheckpoint(event, runtime.remoteToLocalSeq)) {
-      this.#ctx.logger.debug(
+      this.#log.debug(
         'dsh-waypoint: filtered remote %s (seq %s) for %s by design',
         event.type,
         String(event.seq),
@@ -6044,7 +6185,7 @@ export class RemoteMirrorService {
       )
       return
     }
-    this.#ctx.logger.warn(
+    this.#log.warn(
       'dsh-waypoint: remote %s (seq %s) advanced lastSeq to %s for %s without appending to the local log (local seq %s)',
       event.type,
       String(event.seq),
@@ -6066,7 +6207,7 @@ export class RemoteMirrorService {
 
   /** Record one event the local projection rejected. */
   #noteSkipped(runtime: MirrorRuntime, event: RemoteSessionEvent, error: unknown): void {
-    this.#ctx.logger.warn(
+    this.#log.warn(
       'dsh-waypoint: skipped remote %s (seq %s) for %s: %s',
       event.type,
       String(event.seq),
@@ -6119,7 +6260,7 @@ export class RemoteMirrorService {
           // Fall through to the single warning below.
         }
       }
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not record a log gap for %s: %s',
         runtime.record.remoteSessionId,
         String(error),
@@ -6133,7 +6274,7 @@ export class RemoteMirrorService {
    * every later prompt in its local inbox, and never follows the remote again.
    */
   #closeAbandonedTurn(runtime: MirrorRuntime): void {
-    const event = abandonedTurnEnd(turnBoundaryState(this.#ctx, runtime.session), runtime.latestTurn)
+    const event = abandonedTurnEnd(turnBoundaryState(this.#projections, runtime.session), runtime.latestTurn)
     if (event === undefined) return
     try {
       runtime.session.append('turn/end', event as never)
@@ -6141,7 +6282,7 @@ export class RemoteMirrorService {
       // instead of closing the same turn twice.
       runtime.closedTurns.add(event.turn)
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not close the abandoned turn of %s: %s',
         runtime.record.remoteSessionId,
         String(error),
@@ -6179,7 +6320,7 @@ export class RemoteMirrorService {
           // made a healthy mirror look like a failing one and left the string behind
           // for good once the stream returned. The gap ends this stream and the
           // snapshot replay repairs it; the log line is where it belongs.
-          this.#ctx.logger.warn(
+          this.#log.warn(
             'dsh-waypoint: live stream for %s is at seq %s while the mirror is at %s; handing the gap to the '
               + 'snapshot replay',
             runtime.record.remoteSessionId,
@@ -6217,7 +6358,7 @@ export class RemoteMirrorService {
             // reference projected against a store that would never be filled:
             // the stream advances `lastSeq`, so the later snapshot replay skips
             // the same seq and the image stays blank for good.
-            await prefetchAttachments(this.#ctx, this.#hosts, runtime, event)
+            await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
             this.#appendEvent(runtime, event)
           } catch (error) {
             skipped = true
@@ -6238,7 +6379,7 @@ export class RemoteMirrorService {
     } catch (error) {
       if (signal.aborted || runtime.stopped || this.#disposed) return
       runtime.lastError = error instanceof Error ? error.message : String(error)
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: mirror stream %s failed: %s',
         runtime.record.remoteSessionId,
         runtime.lastError,
@@ -6346,7 +6487,7 @@ export class RemoteMirrorService {
     const next = inbox.nextTurn[0]
     if (next === undefined) return
     if (!inbox.remove(messageIdentity(next))) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not record the removal of a queued message for %s; leaving it queued',
         runtime.record.remoteSessionId,
       )
@@ -6392,7 +6533,7 @@ export class RemoteMirrorService {
       // exists to be honest about. A debug line keeps the trace: nothing needs
       // acting on, but a silent catch would hide a real bookkeeping fault.
       if (accepted) {
-        this.#ctx.logger.debug(
+        this.#log.debug(
           'dsh-waypoint: queued prompt for %s was accepted before this side failed: %s',
           runtime.record.remoteSessionId,
           error instanceof Error ? error.message : String(error),
@@ -6411,7 +6552,7 @@ export class RemoteMirrorService {
         // the warning below is the only report left.
       }
       if (!restored) {
-        this.#ctx.logger.warn(
+        this.#log.warn(
           'dsh-waypoint: could not restore a queued message after a failed send for %s',
           runtime.record.remoteSessionId,
         )
@@ -6439,7 +6580,7 @@ export class RemoteMirrorService {
     )
     for (const id of delivered) {
       if (!inbox.remove(id)) continue
-      this.#ctx.logger.info(
+      this.#log.info(
         'dsh-waypoint: dropped the queued message %s of %s; its prompt is already in the log',
         id,
         runtime.record.remoteSessionId,
@@ -6469,7 +6610,7 @@ export class RemoteMirrorService {
       if (mode !== 'read-only' && mode !== 'workspace-write' && mode !== 'danger-full-access') return
       void this.#hosts.setSandboxMode(runtime.record.hostId, runtime.record.remoteSessionId, mode).catch(error => {
         runtime.lastError = error instanceof Error ? error.message : String(error)
-        this.#ctx.logger.warn('dsh-waypoint: remote sandbox mode failed: %s', runtime.lastError)
+        this.#log.warn('dsh-waypoint: remote sandbox mode failed: %s', runtime.lastError)
       })
       return
     }
@@ -6482,7 +6623,7 @@ export class RemoteMirrorService {
     if (runtime.handlingSelection) return
     void this.#hosts.selectModel(runtime.record.hostId, runtime.record.remoteSessionId, selection).catch(error => {
       runtime.lastError = error instanceof Error ? error.message : String(error)
-      this.#ctx.logger.warn('dsh-waypoint: remote model selection failed: %s', runtime.lastError)
+      this.#log.warn('dsh-waypoint: remote model selection failed: %s', runtime.lastError)
     })
   }
 
@@ -6500,20 +6641,15 @@ export class RemoteMirrorService {
     const record = data as { title?: unknown; source?: { kind?: unknown } }
     if (record.source?.kind === 'user') return
     if (typeof record.title !== 'string' || record.title === '') return
-    const service = this.#ctx.get('sessionTitle') as
-      | { rename?: (session: Session, title: string) => unknown }
-      | undefined
-    if (service === undefined || typeof service.rename !== 'function') return
+    const service = this.#titleService
+    if (service?.rename === undefined) return
     try {
       service.rename(runtime.session, record.title)
     } catch (error) {
       // A rejected pin (a title that normalizes to empty, a disposed service) is a
       // missed optimisation, not a reason to fail the mount or the replay.
-      this.#ctx.logger.debug(
-        'dsh-waypoint: could not pin the mirrored title of %s: %s',
-        runtime.record.remoteSessionId,
-        String(error),
-      )
+      this.#log.debug('dsh-waypoint: could not pin the mirrored title of %s: %s',
+        runtime.record.remoteSessionId, String(error))
     }
   }
 
@@ -6527,22 +6663,16 @@ export class RemoteMirrorService {
    * @param runtime - the mirror that was just mounted.
    */
   #pinSeededTitle(runtime: MirrorRuntime): void {
-    const service = this.#ctx.get('sessionTitle') as
-      | { get?: (session: Session) => { title?: unknown; source?: { kind?: unknown } } | undefined }
-      | undefined
-    const current = service?.get?.(runtime.session)
-    if (current === undefined) return
-    this.#pinMirroredTitle(runtime, { title: current.title, source: current.source })
+    const current = this.#titleService?.get?.(runtime.session)
+    if (current !== undefined) this.#pinMirroredTitle(runtime, { title: current.title, source: current.source })
   }
 
   #localSandboxMode(session: Session): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
-    return sandboxModeState(this.#ctx, session)
+    return sandboxModeState(this.#projections, session)
   }
 
   #defaultSelection(): MirrorModelSelection | undefined {
-    const defaults = this.#ctx.get('agentDefaultModel') as unknown as {
-      currentSelection?: () => unknown
-    } | undefined
+    const defaults = this.#defaultModelService
     return toMirrorSelection(defaults?.currentSelection?.())
   }
 
@@ -6564,10 +6694,9 @@ export class RemoteMirrorService {
 
   #emitAssistant(runtime: MirrorRuntime, frame: RemoteAssistantFrame): void {
     try {
-      const emit = this.#ctx.emit as unknown as (name: string, payload: unknown) => void
-      emit.call(this.#ctx, 'agent/assistant-stream', { agent: runtime.agent, frame })
+      this.#events.emit('agent/assistant-stream', { agent: runtime.agent, frame })
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: local assistant frame %s failed: %s',
         runtime.record.remoteSessionId,
         String(error),
@@ -6661,7 +6790,7 @@ export class RemoteMirrorService {
       }
     } catch (error) {
       if (signal.aborted || runtime.stopped || this.#disposed) return
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: assistant stream %s failed: %s',
         runtime.record.remoteSessionId,
         error instanceof Error ? error.message : String(error),
@@ -6676,13 +6805,12 @@ export class RemoteMirrorService {
       for (const waiter of runtime.waiters.splice(0)) waiter()
     }
     try {
-      const emit = this.#ctx.emit as unknown as (name: string, payload: unknown) => void
-      emit.call(this.#ctx, 'agent/status', {
+      this.#events.emit('agent/status', {
         agent: runtime.agent,
         status: running ? 'running' : 'idle',
       })
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: local agent status %s failed: %s',
         runtime.record.remoteSessionId,
         String(error),
@@ -6715,7 +6843,7 @@ export class RemoteMirrorService {
       const key = String(sessionId)
       if (!this.#attachWarned.has(key)) {
         this.#attachWarned.add(key)
-        this.#ctx.logger.warn(
+        this.#log.warn(
           'dsh-waypoint: could not attach mirror %s to its workspace; it will appear under ungrouped until a '
             + 'later pass succeeds (%s)',
           key,
@@ -6748,7 +6876,7 @@ export class RemoteMirrorService {
       await this.#workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
     } catch (error) {
       // Missing/active sessions are left alone; the new mirror is still usable.
-      this.#ctx.logger.debug('dsh-waypoint: archive %s failed: %s', sessionId, String(error))
+      this.#log.debug('dsh-waypoint: archive %s failed: %s', sessionId, String(error))
     } finally {
       this.#localOnlyArchives.delete(String(sessionId))
     }
@@ -6783,9 +6911,9 @@ export class RemoteMirrorService {
   /** Repair sessions left orphaned by removals persisted before archival existed. */
   async #archiveRemovedSessions(): Promise<void> {
     const archived = new Set(this.#workspaceRegistry.archivedSessionIds)
-    for (const record of Object.values(this.#state.workspaces)) {
+    for (const record of Object.values(this.#workspaceRows)) {
       if (!record.removed) continue
-      for (const session of Object.values(this.#state.sessions)) {
+      for (const session of Object.values(this.#sessionRows)) {
         if (session.hostId !== record.hostId || session.anchor !== record.anchor) continue
         const id = session.localSessionId as SessionId
         if (!archived.has(id)) await this.#archive(id)
@@ -6794,7 +6922,7 @@ export class RemoteMirrorService {
   }
 
   #anchorFor(workspace: Workspace): string {
-    for (const record of Object.values(this.#state.workspaces)) {
+    for (const record of Object.values(this.#workspaceRows)) {
       if (record.localWorkspaceId === String(workspace.id)) return record.anchor
     }
     return join(this.#config.stateDir, 'anchors', safe(String(workspace.id)))
@@ -6823,7 +6951,7 @@ export class RemoteMirrorService {
     } catch (error) {
       const code = (error as { code?: unknown }).code
       if (code === 'ENOENT') return
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: could not read %s (%s); mirrored Sessions will be re-created rather than resumed, so '
           + 'their previous local logs stay on disk unmapped',
         path,
@@ -6836,7 +6964,7 @@ export class RemoteMirrorService {
     try {
       parsed = JSON.parse(raw) as Partial<MirrorState>
     } catch (error) {
-      this.#ctx.logger.warn(
+      this.#log.warn(
         'dsh-waypoint: %s is not valid JSON (%s); refusing to re-map every mirrored Session over it',
         path,
         String(error),
@@ -6848,7 +6976,7 @@ export class RemoteMirrorService {
       // A version this build does not understand is not "an old cache". Rebuilding
       // over it loses the mapping the file describes, so say so and stop: the next
       // write would otherwise replace the file with the empty state.
-      this.#ctx.logger.warn(
+      this.#log.warn(
         `dsh-waypoint: ${path} was written by a build with record version ${String(parsed.version)} and no `
           + 'sessions/workspaces this build can read; refusing to re-map every mirrored Session over it',
       )
@@ -6863,8 +6991,8 @@ export class RemoteMirrorService {
     }
     // Older test-hiding code removed native rows but retained their ids.
     // Normalize those plugin-owned deletions before checking for user removal.
-    for (const ref of this.#state.testHidden) {
-      const workspace = this.#state.workspaces[ref]
+    for (const ref of this.#hiddenRows) {
+      const workspace = this.#workspaceRows[ref]
       if (workspace !== undefined) workspace.localWorkspaceId = undefined
     }
     // The replay tables are no longer written into this file; they come
@@ -6938,7 +7066,7 @@ export class RemoteMirrorService {
     const message = error instanceof Error ? error.message : String(error)
     if (runtime.persistDegraded) return
     runtime.persistDegraded = true
-    this.#ctx.logger.warn(
+    this.#log.warn(
       'dsh-waypoint: could not write the mirror record (%s); following %s continues, and the next successful '
         + 'write clears this',
       message,
@@ -6989,7 +7117,7 @@ export class RemoteMirrorService {
    */
   #windowsSnapshot(): Record<string, ReadonlyArray<readonly [number, number]>> {
     const windows: Record<string, ReadonlyArray<readonly [number, number]>> = {}
-    for (const [ref, record] of Object.entries(this.#state.sessions)) {
+    for (const [ref, record] of Object.entries(this.#sessionRows)) {
       const pairs = record.replayWindow
       if (pairs !== undefined && pairs.length > 0) windows[ref] = pairs
     }
@@ -7007,7 +7135,7 @@ export class RemoteMirrorService {
   async #adoptWindows(): Promise<void> {
     const windows = await loadWindows(windowsFile(this.#config.stateDir))
     if (windows === undefined) return
-    for (const [ref, record] of Object.entries(this.#state.sessions)) {
+    for (const [ref, record] of Object.entries(this.#sessionRows)) {
       if (record.replayWindow !== undefined) continue
       const pairs = windows[ref]
       if (pairs !== undefined) record.replayWindow = pairs
@@ -7046,7 +7174,7 @@ export class RemoteMirrorService {
       } catch (error) {
         // Not a correctness dependency: a stale table only narrows what a fork
         // or a replacement can be proved against, and that refusal exists.
-        this.#ctx.logger.warn(
+        this.#log.warn(
           'dsh-waypoint: could not persist mirror replay windows: %s',
           String(error),
         )

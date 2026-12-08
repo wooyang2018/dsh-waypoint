@@ -109,6 +109,20 @@ export interface AttachmentStore {
   readFileStream(ref: unknown, signal?: AbortSignal): AsyncIterable<Uint8Array>
 }
 
+/**
+ * What this module needs from a composition, rather than the composition itself.
+ *
+ * `prefetchAttachments` and `seedAttachments` are called from `service.ts` for
+ * every event, and both only ever hand the context on to `syncRemoteAttachment`,
+ * which logs with it. Taking a `Context` forced those two call sites to hold the
+ * composition root — for a logger. This is the smallest shape that works, and a
+ * real `Context` satisfies it.
+ */
+export interface AttachmentContext {
+  readonly logger: Context['logger']
+  get(name: 'attachments'): unknown
+}
+
 /** One non-text prompt part, as the local composer staged it. */
 interface StagedAttachmentPart {
   readonly attachment: unknown
@@ -219,7 +233,7 @@ export async function forwardFilePart(
  * @param event - the event about to be projected.
  */
 export async function prefetchAttachments(
-  ctx: Context,
+  ctx: AttachmentContext,
   hosts: RemoteHostsService,
   runtime: MirrorRuntime,
   event: RemoteSessionEvent,
@@ -230,7 +244,7 @@ export async function prefetchAttachments(
 
 /** Seed-time counterpart of {@link prefetchAttachments}, without a runtime. */
 export async function seedAttachments(
-  ctx: Context,
+  ctx: AttachmentContext,
   hosts: RemoteHostsService,
   hostId: string,
   events: readonly RemoteSessionEvent[],
@@ -255,7 +269,7 @@ export async function seedAttachments(
  * @param event - candidate event.
  */
 async function syncEventAttachments(
-  ctx: Context,
+  ctx: AttachmentContext,
   hosts: RemoteHostsService,
   hostId: string,
   event: RemoteSessionEvent,

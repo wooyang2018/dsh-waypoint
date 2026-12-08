@@ -198,15 +198,28 @@ async function exists(path: string): Promise<boolean> {
  * prefetch in `remote/workspace-changes.ts` takes the same route for the same
  * reason.
  *
- * @param ctx - plugin context, for logging only.
+ * @param ctx - a logger and the local store by name; see {@link AttachmentLogContext}.
  * @param hosts - host service owning the tunnel.
  * @param hostId - host the reference came from.
  * @param kind - which store to read on the remote side.
  * @param ref - durable reference from the remote event log, forwarded untouched.
  * @returns what happened.
  */
+/**
+ * What syncing one attachment needs: a logger, and the local store by name.
+ *
+ * Narrow on purpose. This function is reached from the mirror's seed, its live
+ * stream and its snapshot replay, and requiring a `Context` meant each of those
+ * call sites had to keep the composition root around just to pass it along. Both
+ * a real `Context` and the mirror's own narrow context object satisfy this.
+ */
+export interface AttachmentLogContext {
+  readonly logger: { debug(message: string, ...args: unknown[]): void }
+  get(name: 'attachments'): unknown
+}
+
 export async function syncRemoteAttachment(
-  ctx: Context,
+  ctx: AttachmentLogContext,
   hosts: RemoteHostsService,
   hostId: string,
   kind: 'image' | 'file',
@@ -305,7 +318,7 @@ export async function syncRemoteAttachment(
  * where this module needs `undefined`. The service is looked up once per call
  * because a provider that remounts replaces the object.
  */
-function getLocalStore(ctx: Context): LocalAttachmentStore | undefined {
+function getLocalStore(ctx: AttachmentLogContext): LocalAttachmentStore | undefined {
   return ctx.get('attachments') as LocalAttachmentStore | undefined
 }
 
