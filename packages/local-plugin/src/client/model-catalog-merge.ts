@@ -146,6 +146,15 @@ export function remoteGroups(catalog: ModelCatalogResult): ProviderGroup[] {
  * remote's own catalog and is not localized here either, and mixing a translated
  * marker with an untranslated name reads worse than a plain one.
  *
+ * **This is a deliberate product decision, not an unfinished translation.** The
+ * product owner has decided to keep the English `Remote · ` prefix as a brand
+ * identifier, so a zh user seeing `Remote · DeepSeek` is the intended result
+ * rather than a leaked string. Do not "fix" it by adding a `zh` entry for the
+ * marker: the mixed sentence was reviewed and rejected. The pinned expectation
+ * in `test/client/model-catalog-merge.test.ts` (`'Remote · DeepSeek'`) is the
+ * regression protection for this decision, and it is why changing the marker is
+ * a product change that has to move that assertion with it.
+ *
  * The host name is deliberately omitted: it lengthens every row and the mirror a
  * Session belongs to is already the Session's own context, so the marker alone
  * carries the information a pick depends on.
