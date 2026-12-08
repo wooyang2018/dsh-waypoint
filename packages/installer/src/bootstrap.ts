@@ -292,7 +292,10 @@ export DSH_PREFIX DSH_BIN DSH_NODE_BIN_DIR`
 export function pnpmResolutionPrelude(pnpmVersion: string): string {
   return `# Decide how to reach pnpm without disturbing a corepack install.
 DSH_PNPM=""
-DSH_PNPM_VERSION="${pnpmVersion}"
+# Quoted like every other configured value. It used to be interpolated straight
+# into the double quotes below, which made a version containing a quote render a
+# live command line — six of them — on the remote host.
+DSH_PNPM_VERSION=${shellLiteral(pnpmVersion)}
 if [ -f "$DSH_PREFIX/bin/pnpm" ]; then
   # npm installs pnpm as a symlink into <prefix>/lib/node_modules/pnpm, so a
   # link alone proves nothing; what matters is whether it resolves inside the
@@ -305,14 +308,14 @@ fi
 if [ -z "$DSH_PNPM" ] && [ -L "$DSH_PREFIX/bin/pnpm" ] && command -v corepack >/dev/null 2>&1; then
   # A corepack shim owns this name. Prepare the version in corepack's own store
   # so the link keeps working for every other project in this account.
-  if corepack prepare "pnpm@${pnpmVersion}" --activate >/dev/null 2>&1; then
+  if corepack prepare "pnpm@$DSH_PNPM_VERSION" --activate >/dev/null 2>&1; then
     DSH_PNPM="corepack pnpm"
-    echo "dsh-waypoint: using corepack for pnpm@${pnpmVersion} (a corepack shim owns $DSH_PREFIX/bin/pnpm)"
+    echo "dsh-waypoint: using corepack for pnpm@$DSH_PNPM_VERSION (a corepack shim owns $DSH_PREFIX/bin/pnpm)"
   fi
 fi
 if [ -z "$DSH_PNPM" ]; then
-  echo "dsh-waypoint: installing pnpm@${pnpmVersion} globally into $DSH_PREFIX"
-  if ! npm install --global --prefix "$DSH_PREFIX" --no-audit --no-fund "pnpm@${pnpmVersion}"; then
+  echo "dsh-waypoint: installing pnpm@$DSH_PNPM_VERSION globally into $DSH_PREFIX"
+  if ! npm install --global --prefix "$DSH_PREFIX" --no-audit --no-fund "pnpm@$DSH_PNPM_VERSION"; then
     echo "dsh-waypoint: npm could not install pnpm into $DSH_PREFIX" >&2
     echo "dsh-waypoint: npm writes <prefix>/lib/node_modules and <prefix>/bin, so $DSH_PREFIX must be writable by this account" >&2
     echo "dsh-waypoint: if it is writable, npm probably refused to replace an existing file there; see the npm error above, or set remoteGlobalPrefix to an empty directory this account owns" >&2
@@ -322,7 +325,7 @@ if [ -z "$DSH_PNPM" ]; then
     # dsh failure. Two paths are named because removing the shim costs the account
     # its corepack setup, and that is not a decision this installer should force.
     echo "dsh-waypoint: if <prefix>/bin/pnpm or pnpx are corepack shims, either use them:" >&2
-    echo "dsh-waypoint:   corepack prepare \\"pnpm@${pnpmVersion}\\" --activate" >&2
+    echo "dsh-waypoint:   corepack prepare \\"pnpm@$DSH_PNPM_VERSION\\" --activate" >&2
     echo "dsh-waypoint: or remove them and retry:" >&2
     echo "dsh-waypoint:   rm -f \\"$DSH_PREFIX/bin/pnpm\\" \\"$DSH_PREFIX/bin/pnpx\\"" >&2
     exit 25
