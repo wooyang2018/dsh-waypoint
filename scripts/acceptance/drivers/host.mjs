@@ -551,12 +551,16 @@ export async function apiCall(page, endpoint, payload = {}) {
 /**
  * Read the plugin's state through the route the Settings page uses.
  *
+ * The return type is `Record<string, any>` on purpose. A typed shape here would
+ * have to grow in lockstep with `RemoteHostsState` for the harness to read one new
+ * field, and the harness is not a consumer of that contract: it is a probe of it.
+ * The panel is the real consumer, and it is typechecked by the package.
+ *
  * @param {Page} page
- * @returns {Promise<{ hosts: HostRow[], fileRouting?: { status: string } }>}
+ * @returns {Promise<Record<string, any>>}
  */
 export async function readState(page) {
-  const value = await apiCall(page, 'state')
-  return /** @type {{ hosts: HostRow[], fileRouting?: { status: string } }} */ (value)
+  return await apiCall(page, 'state')
 }
 
 /**
@@ -570,7 +574,9 @@ export async function readState(page) {
  * @typedef {object} HostApi
  * @property {Page} page
  * @property {string} hostId
- * @property {() => Promise<{ hosts: HostRow[], fileRouting?: { status: string } }>} state
+ * @property {() => Promise<Record<string, any>>} state The plugin's own `state` document.
+ *   Deliberately wide: the acceptance harness reads the fields the panel reads, and a
+ *   narrow typedef here would have to grow in lockstep with the contract for no gain.
  * @property {() => Promise<Record<string, unknown>[]>} workspaces
  * @property {(path: string, title?: string) => Promise<Record<string, unknown>>} createWorkspace
  * @property {(request: Record<string, unknown>) => Promise<Record<string, unknown>>} createSession
@@ -584,14 +590,19 @@ export async function readState(page) {
 /**
  * Bind the plugin API to the run's host.
  *
+ * A run started with `requires.noHost` has no registered host on purpose, and the
+ * states it exists to reach are exactly the ones that happen before one is added.
+ * Throwing here would make those scenarios impossible to write, so `hostId` is
+ * `''` instead and the verbs that need a host fail with their own message — which
+ * names the verb, not the driver.
+ *
  * @param {Page} page
  * @returns {Promise<HostApi>}
  */
 export async function hostApi(page) {
   const state = await readState(page)
   const host = state.hosts[0]
-  if (host === undefined) throw new Error('hostApi: the run has no registered host')
-  const hostId = host.id
+  const hostId = host === undefined ? '' : host.id
   /** @param {string} endpoint @param {Record<string, unknown>} [payload] */
   const call = (endpoint, payload = {}) => apiCall(page, endpoint, payload)
   return {
@@ -641,7 +652,7 @@ export async function addAndWaitConnected(page, target) {
     const state = await readState(page)
     const host = state.hosts[0]
     if (host !== undefined && host.phase === 'connected') return
-    last = state.hosts.map(row => `${row.id}:${row.phase}`).join(', ') || 'no host rows'
+    last = state.hosts.map((/** @type {HostRow} */ row) => `${row.id}:${row.phase}`).join(', ') || 'no host rows'
     await new Promise(done => setTimeout(done, 500))
   }
   throw new Error(`host ${target} did not reach "connected" within ${String(CONNECT_TIMEOUT_MS)}ms (last: ${last})`)

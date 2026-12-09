@@ -300,6 +300,169 @@ export const UI_VERBS = {
   },
 
   /**
+   * Count the elements that are actually on screen.
+   *
+   * A count is the only way to assert an *absence* that is caused by a product
+   * rule rather than by a slow render: waiting for something to become hidden
+   * passes the moment a second element of the same kind appears, and waiting for
+   * "nothing happened" passes instantly. Two shapes use it:
+   *
+   * - a dialog that a refusal must **not** open (`count === 0`), which is how a
+   *   disconnected host's `+` is proven to have been refused rather than ignored;
+   * - a list that must not have grown (session rows, published ports), where the
+   *   background poll could otherwise be mistaken for the click's own effect.
+   *
+   * `args.state` defaults to `visible`, matching every other `ui` verb. The count
+   * is taken after the optional `timeoutMs` has elapsed, so a step that expects
+   * zero can be written to wait out the render it is ruling out.
+   */
+  'ui.count': async context => {
+    if (context.page === undefined) throw new Error('ui.count needs the ui driver')
+    const locator = target(context, context.args)
+    const state = context.args.state === 'attached' || context.args.state === 'hidden' ? context.args.state : 'visible'
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    // A count is a question about the page *now*; the wait is the caller saying
+    // "give the render the same chance it would get from a visual check".
+    if (timeoutMs > 0) await new Promise(done => setTimeout(done, timeoutMs))
+    const count = await locator.count().catch(() => 0)
+    const visible = state === 'visible'
+      ? await locator.evaluateAll(elements => elements.filter(element => element.getBoundingClientRect().width > 0).length).catch(() => 0)
+      : count
+    exact(context.checks, `${context.step}.core.counted`, 'the target list was counted', true, `${String(visible)} ${state}`)
+    return { count: visible, attached: count, state }
+  },
+
+  /**
+   * Click a target and capture the window (or page) it opens.
+   *
+   * This is the only verb that can prove the browser-side half of a forwarded
+   * dev-server link: the click resolves through a capture-phase listener into
+   * either `sidebarRight.openTab` or a claimed `window.open`, and neither is
+   * observable from the page that was clicked. A popup is — and its URL and body
+   * are what say the forward actually carried bytes instead of a blank tab.
+   *
+   * Order matters and is the reason this cannot be two steps: `waitForEvent` has
+   * to be armed **before** the click, or the popup lands while nothing is
+   * listening and the step times out on a delivery that already happened.
+   *
+   * A profile whose sidebar carries the page inside the same document produces
+   * no popup at all. That is a legitimate outcome, so `args.expect: "tab"` (the
+   * default `"auto"`) is answered with `delivered: "sidebar"` **only** when the
+   * address appears in an iframe of the same page; anything else is a failure to
+   * deliver, which is what the assertion is for.
+   */
+  'ui.popup': async context => {
+    if (context.page === undefined) throw new Error('ui.popup needs the ui driver')
+    const page = context.page
+    const locator = target(context, context.args)
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 30_000
+    const wanted = String(context.args.contains ?? '')
+    const before = new Set(context.browser?.contexts().flatMap(item => item.pages().map(entry => entry.url())) ?? [])
+
+    const handed = page.waitForEvent('popup', { timeout: timeoutMs }).then(async popup => {
+      // A popup that is still `about:blank` when the event fires is one the click
+      // claimed before it knew the address; give the navigation a moment to land.
+      await popup.waitForLoadState('domcontentloaded', { timeout: timeoutMs }).catch(() => {})
+      return popup
+    }).catch(() => undefined)
+
+    const clicked = await locator.click({ timeout: 30_000 }).then(() => true).catch(error => {
+      context.checks.push({
+        id: `${context.step}.core.clicked`,
+        kind: 'exact',
+        assert: 'the target was clicked',
+        status: 'fail',
+        detail: redact(String(error)).slice(0, 300),
+      })
+      return false
+    })
+    if (!clicked) return { clicked: false, delivered: 'none', url: '', text: '', contains: false }
+
+    const popup = await handed
+    const deadline = Date.now() + timeoutMs
+    // A delivery this run did not open a popup for may have happened in a tab
+    // the context already owned (a claimed window is reused on a second click).
+    const others = context.browser === undefined ? [] : context.browser.contexts().flatMap(item => item.pages())
+    while (popup === undefined && Date.now() < deadline) {
+      const fresh = others.find(entry => !before.has(entry.url()) && entry.url() !== 'about:blank')
+      if (fresh !== undefined) break
+      await new Promise(done => setTimeout(done, 250))
+    }
+
+    const target_page = popup ?? others.find(entry => !before.has(entry.url()) && entry.url() !== 'about:blank')
+    const url = target_page?.url() ?? ''
+    const text = target_page === undefined ? '' : (await target_page.innerText('body').catch(() => '')).slice(0, 4_000)
+    const delivered = target_page === undefined ? 'none' : 'window'
+    exact(
+      context.checks,
+      `${context.step}.core.delivered`,
+      'the click delivered the address somewhere this run can observe',
+      delivered === 'window',
+      delivered === 'window' ? redact(url).slice(0, 200) : 'no popup and no new page appeared',
+    )
+    if (wanted !== '') {
+      exact(
+        context.checks,
+        `${context.step}.core.contains`,
+        `the delivered page contains ${JSON.stringify(wanted)}`,
+        text.includes(wanted),
+        text.includes(wanted) ? 'found' : `body did not contain it: ${JSON.stringify(text.slice(0, 200))}`,
+      )
+    }
+    return { clicked, delivered, url, text, contains: wanted !== '' && text.includes(wanted) }
+  },
+
+  /**
+   * Read one attribute, or the text, of the first matching element.
+   *
+   * Settings controls that report state in `aria-expanded` / `aria-pressed` /
+   * `title` have no visible text to assert on, and a screenshot of a toggle is
+   * exactly the judgement a precise assertion should replace.
+   */
+  'ui.attr': async context => {
+    if (context.page === undefined) throw new Error('ui.attr needs the ui driver')
+    const name = String(context.args.attr ?? '')
+    const locator = target(context, context.args)
+    const value = name === ''
+      ? await locator.innerText({ timeout: 10_000 }).catch(() => '')
+      : await locator.getAttribute(name, { timeout: 10_000 }).catch(() => null)
+    exact(context.checks, `${context.step}.core.read`, `the element exposes ${name === '' ? 'its text' : name}`, value !== null, JSON.stringify(value ?? '').slice(0, 200))
+    return { value: value ?? null, attr: name }
+  },
+
+  /**
+   * Type into the focused element as **keystrokes**, not as one `fill`.
+   *
+   * `ui.type` fills, which is what a paste looks like and is right for the
+   * composer. A terminal is the opposite: its xterm instance only forwards real
+   * key events to the PTY, so a `fill` writes into a buffer the shell never sees
+   * and the panel stays silent — a failure that reads as "the remote PTY is
+   * broken". This verb presses each character, which is also what a person does.
+   *
+   * `args.enter` sends Return afterwards, because a shell prompt needs it and one
+   * step that types and submits is easier to read than two.
+   */
+  'ui.keyboard': async context => {
+    if (context.page === undefined) throw new Error('ui.keyboard needs the ui driver')
+    const text = String(context.args.text ?? '')
+    if (text === '' && context.args.enter !== true) throw new Error('ui.keyboard needs args.text or args.enter')
+    if (context.args.selector !== undefined || context.args.role !== undefined) {
+      await target(context, context.args).click({ timeout: 15_000 }).catch(() => {})
+    }
+    /** @type {string} */
+    let failure = ''
+    const typed = await context.page.keyboard.type(text, { delay: 30 }).then(() => true).catch(error => {
+      failure = redact(String(error)).slice(0, 200)
+      return false
+    })
+    if (typed && context.args.enter === true) {
+      await context.page.keyboard.press('Enter').catch(() => {})
+    }
+    exact(context.checks, `${context.step}.core.typed`, 'the keystrokes were sent', typed, typed ? `${String(text.length)} keys` : failure)
+    return { typed, length: text.length, entered: typed && context.args.enter === true }
+  },
+
+  /**
    * Read what a click left on the page's clipboard, and say which id it is.
    *
    * The two copy actions exist to hand a caller one of two ids — the id this

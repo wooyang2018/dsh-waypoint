@@ -6,6 +6,7 @@
     "desktop-carriers.scenario.json": "cb7d4db8ce3b186c4dbf9207684452940870fb490225811ad74eaed5533e9dbf",
     "env-certify.scenario.json": "4f9758d50b34d8dc2d85ca5183dd0b3a2e07e22fb078d707a4c1e8e85c894420",
     "forward-publish.scenario.json": "73e5bfcad98ff90e29d178b394b0b93f5fd44a26a39734060a8f88a913415e8b",
+    "harness-smoke.scenario.json": "cac0af384ac0c822ffa756f459d7966eefbfe3e20d596f06aa52876ccb271b08",
     "host-restart-recovery.scenario.json": "1509530ce6b2861b0e34ecbc08b41c2a54d9251da17d5d6a3b14ab73232c2df8",
     "model-catalog.scenario.json": "e2875a1ff278713e5956aefde6f0e0d92875967d50c3409c92225e158f88e360",
     "model-menu.scenario.json": "e48eaf4beeb01a1104a8e5ad236607ddb7e0976e9bc649729f56a62ca267b124",
@@ -18,6 +19,7 @@
     "settings-page.scenario.json": "71fe740c87ee59fc0519b5c5ae85c674fd8ab2cd10bee638c5cc650a59c55bbd",
     "settings-workspaces.scenario.json": "bd450e6f5b713382e1cc9895522651638c232fefbee73f120e54ee9738bb8d8c",
     "terminal-remote.scenario.json": "35f4c49ef82980a0a8d0bf9a994d4ec4e92368bf8dc74c92548d280eb82e2373",
+    "workspace-dialog-nohost.scenario.json": "4dc4a293dea420c7fa4c4b3ef0da6f1a509d5f159a0e7b421b2567f6fb1c7b1c",
     "workspace-remove.scenario.json": "1f2853ebe5c8120a0024d40286e99dcc08d6526d88fa9adfba0a94068bac9d8b"
   }
 }

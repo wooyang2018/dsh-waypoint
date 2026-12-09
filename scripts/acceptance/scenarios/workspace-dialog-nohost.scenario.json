@@ -1,0 +1,66 @@
+{
+  "id": "workspace-dialog-nohost",
+  "title": "With no connected host the create dialog still opens and offers the way out",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "noHost": true,
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    { "verb": "state.view", "expect": { "hostCount": 0 } },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "button", "name": ["添加工作区", "Add workspace"], "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "dialog" },
+      "expect": { "count": 0 }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["添加工作区", "Add workspace"] }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "dialog", "timeoutMs": 30000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.attr",
+      "args": { "role": "dialog", "attr": "aria-label" },
+      "expect": { "value": { "matches": "工作区|workspace" } }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "selector": ".dshwp-workspace-add-dialog-select" }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": ["连接远端主机…", "Connect a remote host…"],
+        "timeoutMs": 20000,
+        "limit": 8000
+      },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "workspace-dialog-nohost" }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "selector": ".dshwp-workspace-add-dialog-button:not(.dshwp-workspace-add-dialog-primary)" }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "dialog", "timeoutMs": 1000 },
+      "expect": { "count": 0 }
+    }
+  ]
+}

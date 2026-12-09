@@ -344,6 +344,10 @@ export async function readAgentState(destination, options = {}) {
  * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
  * @property {boolean} [fault] The scenario changes the host on purpose (a restart), so
  *   `run.identity-stable` reports `skipped` instead of failing.
+ * @property {boolean} [noHost] Boot the driver's host **without registering the SSH
+ *   destination** on it, so the states that only exist before a host is added can be
+ *   reached. Screenshots of a first use are one example; another is the refusal an
+ *   action owes when there is nothing to act on.
  * @property {Record<string, unknown>} [pluginConfig] Plugin settings the scenario needs.
  */
 

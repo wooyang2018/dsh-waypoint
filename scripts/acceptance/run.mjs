@@ -498,12 +498,21 @@ if (environment.status === 'invalid' && args.force !== true) finish('environment
 // A `host`, `ui` or `desktop` scenario mounts the plugin in a throwaway DSH home
 // wired to the same real host, and tears it down however the steps end. The two
 // carriers differ only in what renders the page, which `startHost` decides.
+//
+// `requires.noHost` is the one shape that boots the same host **without**
+// registering anything on it. The plugin has states that only exist before a host
+// is added — the create-workspace dialog ending in "Connect a remote host…", the
+// empty discovery list, a home with no mirror records at all — and a run that
+// quietly adds the host first can never reach them. It is a requirement rather
+// than a step so the driver decides, once, instead of a scenario trying to undo
+// an add it did not ask for.
 const hasPage = driver === 'ui' || driver === 'desktop'
+const addHost = requirements.noHost !== true
 const host = driver === 'agent'
   ? undefined
   : driver === 'desktop'
-    ? await startDesktop({ target, pluginConfig: requirements.pluginConfig })
-    : await startHost({ target, pluginConfig: requirements.pluginConfig })
+    ? await startDesktop({ target, pluginConfig: requirements.pluginConfig, addHost })
+    : await startHost({ target, pluginConfig: requirements.pluginConfig, addHost })
 const api = host === undefined ? undefined : await hostApi(host.page)
 /** @type {Record<string, unknown>} */
 const scratch = {}
@@ -537,6 +546,11 @@ try {
         scratch,
         api,
         page: hasPage ? host?.page : undefined,
+        // A `ui.popup` step has to arm `waitForEvent('popup')` and later look for a
+        // page the click opened into, and both are facts about the browser rather
+        // than about the page. Handed over as a value, never re-derived from `page`,
+        // because a claimed window is a sibling page and not a child of it.
+        browser: hasPage ? host?.browser : undefined,
         carrier: host?.carrier,
         // A delivery may have replaced the window this run was driving, so a step
         // that needs a live page again asks for one instead of asserting on a

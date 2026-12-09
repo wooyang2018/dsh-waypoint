@@ -73,6 +73,10 @@ import { requireApi } from './verb-context.mjs'
  *   arguments that choose between those sources.
  * @property {import('./drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui`/`desktop` drivers.
  * @property {import('@playwright/test').Page | undefined} page Present under `ui` (a browser) and `desktop` (the shell).
+ * @property {import('@playwright/test').Browser | undefined} [browser] The Playwright handle
+ *   behind `page`. A verb that captures what a click opened needs the context, not
+ *   the page: a claimed window is a sibling of the clicked document, and asking the
+ *   clicked page for its children finds nothing.
  * @property {'web' | 'desktop' | undefined} [carrier] Which host rendered `page`. A verb that
  *   opens an address must read this: the two hosts deliver differently, so "did it
  *   work" has a different observable answer in each.
@@ -432,6 +436,90 @@ export const CORE_VERBS = {
   },
 
   /**
+   * The plugin's own state, as the Settings page reads it.
+   *
+   * Every assertion a scenario can make about a *card* is ultimately an assertion
+   * about one of these fields, and reading them through the route the panel reads
+   * is what keeps a `ui` step honest: the click changes something, and the thing
+   * it changed is observable here even when the pixel is ambiguous.
+   *
+   * Two shapes are returned on purpose:
+   *
+   * - `host` is the run's own host (`hosts[0]`), flattened, so a scenario writes
+   *   `host.forwards.count` rather than a JSONPath;
+   * - `hosts` is the raw list, for a step that needs to prove a host is *gone*.
+   *
+   * Nothing is asserted by the call itself beyond "it answered": a missing field
+   * is the observation, and a scenario that expected it fails on the expectation
+   * rather than on the verb.
+   */
+  'state.view': async context => {
+    const api = requireApi(context)
+    const state = await api.state()
+    const hosts = Array.isArray(state.hosts) ? state.hosts : []
+    /** @type {Record<string, unknown>} */
+    const host = hosts[0] === undefined ? {} : { ...hosts[0] }
+    const forwards = Array.isArray(host.forwards) ? host.forwards : []
+    exact(context.checks, `${context.step}.core.readable`, 'the plugin state answered', true,
+      `${String(hosts.length)} host(s), ${String(forwards.length)} forward(s)`)
+    // Flat keys, not nested objects. The expectation dialect compares a named
+    // observation, and a nested literal would be an expectation form it does not
+    // have — the first draft of this verb answered `host: { connected: true }` and
+    // the step failed with "unsupported expectation", which is the dialect working
+    // as designed: a scenario format rich enough to express a nested comparison is
+    // one nobody reads.
+    const phase = String(host.phase ?? '')
+    return {
+      hostCount: hosts.length,
+      hostIds: hosts.map(row => String((/** @type {Record<string, unknown>} */ (row)).id ?? '')),
+      hosts,
+      phase,
+      connected: phase === 'connected',
+      disconnected: phase === 'disconnected',
+      failed: phase === 'error',
+      label: String(host.label ?? ''),
+      sshTarget: String(host.sshTarget ?? ''),
+      agentVersion: String((/** @type {Record<string, unknown>} */ (host.hostInfo ?? {})).agentVersion ?? ''),
+      dshVersion: String((/** @type {Record<string, unknown>} */ (host.hostInfo ?? {})).dshVersion ?? ''),
+      modelSource: String(host.modelSource ?? ''),
+      autoProvision: host.autoProvision === true,
+      updateAvailable: host.dshUpdate !== null && host.dshUpdate !== undefined,
+      forwardCount: forwards.length,
+      forwardPorts: forwards.map(row => Number((/** @type {Record<string, unknown>} */ (row)).remotePort ?? 0)),
+      fileRouting: String((/** @type {Record<string, unknown>} */ (state.fileRouting ?? {})).status ?? ''),
+      workingDirectoryRouting: String((/** @type {Record<string, unknown>} */ (state.workingDirectoryRouting ?? {})).status ?? ''),
+      agentToolsHosts: (/** @type {Record<string, unknown>} */ (state.agentTools ?? {})).hosts === true,
+      agentToolsWorkspaces: (/** @type {Record<string, unknown>} */ (state.agentTools ?? {})).workspaces === true,
+      agentToolsSessions: (/** @type {Record<string, unknown>} */ (state.agentTools ?? {})).sessions === true,
+      mirroredWorkspaceCount: Array.isArray(state.mirroredWorkspaceIds) ? state.mirroredWorkspaceIds.length : 0,
+    }
+  },
+
+  /**
+   * Write a fixture file on the host, so a remote file panel has something to show.
+   *
+   * The file panel is a read of *the host's* disk; a scenario that wants to assert
+   * the panel shows remote content needs content that only exists there. The text
+   * is written through `base64` rather than a heredoc because the payload crosses
+   * `bash -s` on stdin, where quoting a `$` or a backtick would change what the
+   * shell receives instead of what the file contains.
+   */
+  'remote.write': async context => {
+    const path = safeRemotePath(requireArg(context.args.path, 'args.path'))
+    const text = String(context.args.text ?? '')
+    const encoded = Buffer.from(text, 'utf8').toString('base64')
+    await sshRun(
+      context.destination,
+      `mkdir -p "$(dirname '${path}')" && printf '%s' '${encoded}' | base64 -d > '${path}' && test -f '${path}'`,
+      { timeoutMs: 20_000 },
+    )
+    const echo = await sshRun(context.destination, `cat '${path}'`, { timeoutMs: 20_000 })
+    exact(context.checks, `${context.step}.core.written`, 'the remote file holds the text that was written',
+      echo === text, `${String(echo.length)} chars at ${path}`)
+    return { path, bytes: Buffer.byteLength(text, 'utf8'), roundTrip: echo === text }
+  },
+
+  /**
    * The workspaces the remote host already has.
    *
    * Answers for the remote registry, not the local sidebar: `localWorkspaceId`
@@ -551,6 +639,14 @@ export const CORE_VERBS = {
       // what lets a scenario assert "the file crossed the tunnel" without pinning
       // the exact part shape, which is DSH's to change.
       attachmentParts: countAttachments(events),
+      // The two Session-log facts a mirrored row renders but never shows as text of
+      // its own: the title the *host* accepted, and the model selection a turn ran
+      // under. Both are ordinary events in the log, so reading them here is the
+      // same replay the sidebar does — no extra route, no plugin-side state.
+      title: lastEventData(events, 'session/title', 'title'),
+      model: lastEventData(events, 'model/selection', 'model'),
+      selectionSeq: lastEventSeq(events, 'model/selection'),
+      userMessageCount: events.filter(event => isRecord(event) && String(event.type ?? '') === 'user/message').length,
     }
   },
 
@@ -652,10 +748,26 @@ export const CORE_VERBS = {
     // already holds sessions from earlier runs, so "the last one" is the wrong guess.
     const newIds = recordedIds === undefined ? [] : ids.filter(candidate => !recordedIds.includes(candidate))
     if (newIds.length > 0) context.scratch.newSessionId = newIds[0]
+    // The host's archive set travels beside the list, and it is the only place an
+    // archived Session remains visible: `sessions` deliberately leaves them out so
+    // they stay out of the sidebar. An archive assertion that read only `ids`
+    // would therefore pass for a Session that was *deleted*, which is why the set
+    // is observed here rather than inferred from the list shrinking.
+    const raw = await api.call('host/sessions', {
+      hostId: api.hostId,
+      ...workspaceId === undefined ? {} : { workspaceId },
+    })
+    const archived = Array.isArray(raw.archivedSessionIds) ? raw.archivedSessionIds.map(String) : []
     return {
       count: ids.length,
       ids,
-      ...wanted === '' ? {} : { sessionId: wanted, contains: ids.includes(wanted) },
+      archived,
+      archivedCount: archived.length,
+      ...wanted === '' ? {} : {
+        sessionId: wanted,
+        contains: ids.includes(wanted),
+        archivedWanted: archived.includes(wanted),
+      },
       ...context.args.compare === true && recorded !== undefined ? { unchanged: recorded === ids.length, baseline: recorded } : {},
       ...recordedIds === undefined ? {} : { newCount: newIds.length, newIds },
     }
@@ -838,9 +950,13 @@ assertNoVerbCollisions([CORE_VERBS, UI_VERBS, FORWARD_VERBS, FAULT_VERBS], VERBS
  * plain host action in the core file. Listing the prefixes per file turns that from
  * folklore into an assertion (`verbs.test.mjs`): a verb whose prefix is not in its
  * file's list fails, so moving one to the wrong registry is caught.
+ *
+ * `state` is here for the same reason as `remote.mkdir`: it reads the plugin's own
+ * document over the same authenticated route as everything else on this side, and
+ * needs neither a page nor a process to kill.
  */
 export const VERB_OWNERSHIP = {
-  core: ['env', 'agent', 'workspace', 'remote', 'session', 'mirror', 'model'],
+  core: ['env', 'agent', 'state', 'workspace', 'remote', 'session', 'mirror', 'model'],
   ui: ['ui'],
   forward: ['forward', 'remote'],
   fault: ['fault', 'host'],
@@ -854,6 +970,50 @@ export const VERB_OWNERSHIP = {
  */
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * The `data[key]` of the last event of one type, or `null` when the log has none.
+ *
+ * Events arrive oldest-first, so the last match is the current value: a Session
+ * renamed twice must answer with the second title, and a log that answered the
+ * first would make a rename scenario pass without the second rename landing.
+ *
+ * @param {readonly unknown[]} events Snapshot events.
+ * @param {string} type Event type.
+ * @param {string} key Field inside `data`.
+ * @returns {string | null}
+ */
+function lastEventData(events, type, key) {
+  let value = null
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== type) continue
+    const data = event.data
+    if (!isRecord(data)) continue
+    const field = data[key]
+    if (typeof field === 'string') value = field
+  }
+  return value
+}
+
+/**
+ * The `seq` of the last event of one type, or `-1`.
+ *
+ * Needed to assert *ordering* rather than mere presence: "the model selection
+ * preceded the first user message" is the whole content of the promise that a
+ * choice travels with the turn, and presence alone cannot prove it.
+ *
+ * @param {readonly unknown[]} events Snapshot events.
+ * @param {string} type Event type.
+ * @returns {number}
+ */
+function lastEventSeq(events, type) {
+  let seq = -1
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== type) continue
+    if (typeof event.seq === 'number' && event.seq > seq) seq = event.seq
+  }
+  return seq
 }
 
 /**
