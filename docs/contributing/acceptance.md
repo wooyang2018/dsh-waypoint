@@ -85,10 +85,14 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-create` | `host` | 远端工作区与会话被创建，插件把会话投影到本地，镜像查询与远端返回的 id 一致 |
 | `session-prompt` | `host` | 一次被接受的提示到达远端日志。`requires.model`，所以它在主机上花掉一次真实模型调用，没有 `--allow-model` 就被拒 |
 | `workspace-remove` | `ui` | 通过侧边栏自己的菜单移除一个镜像工作区，会丢掉本地镜像而远端工作区留着，也就是 README 说的那条契约 |
-| `settings-page` | `ui` | 远程开发面板渲染出已连接的主机。一个 gate 步截下页面，读者回答评分表，判定在带引用的答案到来之前保持 `awaiting-judgement` |
+| `settings-page` | `ui` | 远程开发面板渲染出已连接的主机：主机行数恰好一行、错误元素数为零、`state` 报 `connected`，外加一张截图。**没有判定检查**——原先那条「这行是不是绿的」被换成了三个精确断言，理由见上一节 |
 | `settings-workspaces` | `ui` | 工作区行从设置页管理：在侧边栏移除过的镜像显示 **Removed here** 圆点，并以 **Restore mirror** 作为第一个菜单项；**Sync to this machine** 把它这一趟的报告留在按钮下方；就地输入的重命名到达 host 注册表；**Delete**（含就地确认）移除注册，而侧边栏那次删除是本地决定。状态经 `host/workspaces` 断言，点击经面板 |
 | `model-catalog` | `host` | 镜像会话的模型菜单是**远端**主机的目录，而一次选择被记下却不创建远端会话 |
-| `forward-publish` | `host` | 远端 loopback 上的 dev server 被发布到本机：页面带着完整路径到达、WebSocket upgrade 完成**并且**帧到达、重复发布复用端口而不是开第二条隧道 |
+| `forward-publish` | `host` | 远端 loopback 上的 dev server 被发布到本机：页面带着完整路径到达、WebSocket upgrade 完成**并且**帧到达、重复发布复用同一个本地端口（`sameAsPrevious`）而不是开第二条隧道 |
+| `host-card-details` | `ui` | 展开主机卡片后读到用户看得见的那几行：**本地隧道**、**模型来源**、**自动部署**，`aria-expanded` 为真，转发端口区为空，且 `state` 报 `fileRouting` 与 `workingDirectoryRouting` 都是 `active` |
+| `host-disconnect` | `ui` | 点 **断开**：`state` 报 `connected: false` / `forwardCount: 0`；再点 **连接**：回到 `connected`，远端 agent 仍活着 |
+| `harness-smoke` | `ui` | 这一轮新增的 verb 在真主机上答得出来：`state.view`、`ui.count`、`ui.attr` 各自给出卡片与对话框需要的观测 |
+| `workspace-dialog-nohost` | `ui` | `requires.noHost`：没有已连接主机时侧栏 `+` 仍打开创建对话框，目的地列表以 **Connect a remote host…** 收尾，取消后对话框数为零 |
 | `host-restart-recovery` | `host` | 远端 `dsh web` 在一个已连接主机底下被杀掉并重启；插件重新发现新端口并回到 `connected` |
 | `session-lazy` | `host` | 对一个镜像工作区打开空白会话只在本地创建会话、远端什么都不建，而镜像查询已经把它归属到它的主机——这正是「第一条消息还不存在时 dev server 链接就能转发」的原因 |
 | `terminal-remote` | `ui` | 在镜像会话里打开的终端是**远端**主机上的 shell：面板标题是 `Remote ·`，提示符停在远端工作区路径上 |
@@ -160,15 +164,39 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 }
 ```
 
-- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`python3`、`singleProcess`、`driver`、`model`、`fault`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒。
+- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`python3`、`singleProcess`、`driver`、`model`、`fault`、`noHost`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒。
+- `requires.noHost` 让驱动**不注册**那台 SSH 主机，于是只有「加主机之前」才存在的状态可达：空的发现列表、创建对话框结尾的 **Connect a remote host…**、一个没有任何镜像记录的一次性 home。它是 `requires` 而不是一步，因为驱动要一次性决定，而不是让场景去撤销一次自己没要求的 `host/add`。声明它的场景里 `hostApi.hostId` 是空串而不是抛错，于是需要主机的 verb 以自己的措辞失败，而不是报在驱动上。
 - `requires.pluginConfig.remoteDshHome` 换掉这次运行跟**哪个** agent 说话：`/tmp` 下的一个绝对路径会让插件在那边部署并使用一次性 home，而不是操作者的 `~/.dsh`，认证与每个 `agent.state` 步都读那个 home。当场景需要一个主机上并没有在跑的构建时用它——否则对象就是操作者自己的 agent，而一个往它里面装的场景没法跑两次而不被察觉。那个 home 必须在运行**之前**存在且是当前的（认证发生在驱动启动之前）；场景里的 `autoProvision` 只是不让连接时的对账变成一次安装。
 - `steps` 就是运行：`verb`、可选 `args`、可选 `expect`、可选 `gate`。
 - `expect` 的键命名一个**观测**并比较它。支持四种比较形式：字面量（或标记）表示相等，`{ min: n }` 表示下界，`{ matches: "…" }` 表示正则，`{ includes: [...] }` 表示包含。有五个标记——`$manifest`、`$build`、`$buildBase`、`$dshTarget`、`$target`——它们在更长的字符串里也会展开，这正是 `^$buildBase` 有用的原因。更丰富的 DSL 被否决了：一个能表达任意逻辑的场景格式是没人读的格式。把 `includes` 放在 `expect` 顶层的旧形式已退役，并会明确失败。
-- `judged`（顶层）声明只有读者能决定的检查。它一直开着，直到一份判定文件回答它，这就是未判定的运行以 3 而非 0 退出的原因。
+  **没有嵌套对象**：`{ "host": { "connected": true } }` 会以 `unsupported expectation` 失败。需要子字段时让 verb 把它拍平成一个观测（`state.view` 就是为此把主机行摊成 `connected`、`forwardCount`、`modelSource` 等平铺键），而不是让场景去表达一次嵌套比较。
+- `judged`（顶层）声明只有读者能决定的检查。它一直开着，直到一份判定文件回答它，这就是未判定的运行以 3 而非 0 退出的原因。**能写成精确断言就别用 `judged`**，理由见下一节。
 
-verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts/acceptance/verbs.mjs)（环境、agent、工作区、会话、提示、附件）、`ui-verbs.mjs`（点击、读取、拖放、截图）、`forward-verbs.mjs`（已发布端口的检查）与 `fault-verbs.mjs`（故意重启或杀掉远端）。两个注册表抢同一个 verb 名时 `verbs.test.mjs` 会失败。
+verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts/acceptance/verbs.mjs)（环境、agent、`state`、工作区、会话、提示、附件）、`ui-verbs.mjs`（点击、计数、属性、键入、拖放、弹窗、截图）、`forward-verbs.mjs`（已发布端口的检查）与 `fault-verbs.mjs`（故意重启或杀掉远端）。两个注册表抢同一个 verb 名时 `verbs.test.mjs` 会失败。
+
+### 断言「用户看得见」的那几个 verb
+
+写 `ui` 场景时最常缺的不是点击而是**观测**，所以这几个是专门补上来的：
+
+| verb | 回答什么 | 什么时候非它不可 |
+|---|---|---|
+| `state.view` | 插件自己的 `state` 文档，摊平成 `connected`、`phase`、`forwardCount`、`modelSource`、`agentToolsHosts`、`fileRouting` 等键 | 一次点击改变了某件事，而像素上读不出来（开关状态、阶段、路由是否被绕过） |
+| `ui.count` | 按 role/selector 数可见元素 | 断言**缺失**：拒绝时不该出现的对话框（`count: 0`）、不该增长的列表。等「隐藏」会在同类第二个元素出现时假通过，等「什么都没发生」会立刻通过 |
+| `ui.attr` | 一个元素的某个属性或文本 | 控件把状态放在 `aria-expanded` / `aria-pressed` / `title` 里，屏幕上只是一颗图钉 |
+| `ui.popup` | 点击之后**打开了什么**：新窗口/页签的 URL 与正文 | 转发链接那一跳。先 `waitForEvent('popup')` 再点击，顺序反了就会丢一次已经发生的投递 |
+| `ui.keyboard` | 逐字键入（可带回车） | 终端：xterm 只转发真实按键，`fill` 写进它的缓冲区而 PTY 永远收不到，症状读起来像「远端 shell 坏了」 |
+| `remote.write` | 在主机上写一个 fixture 文件 | 断言远端文件面板真的在读**远端**磁盘，而不是本地锚点 |
 
 一次运行把产物写进 `test-results/acceptance/<run>/`：`env.json`（认证过的事实）、`agent-state.json`、每一步一个 `stepN-<verb>.json`、`verdict.json` 与 `checks.json`，另外 gate 停下它时还有 `resume.json`，以及驱动暂存任何东西用的 `scratch.json`。`--out` 换目录；`--json` 把判定文档打到 stdout。
+
+### 写一个场景时踩过的四件事
+
+四件都在真主机上量出来的，写在这里是因为每一次都先被读成了「控件不存在」：
+
+- **创建对话框的输入框按 `id` 寻址，不按 class。** `dshwp-workspace-add-dialog-name` / `-path` 是 `id`，它们的 class 是共享的 `dshwp-workspace-add-dialog-control`。按 class 会打到错的节点。两个输入框都有 `<label for>` 给的 accessible name，所以 `role=textbox` 加名字更稳。
+- **有些行没有 accessible name。** 对话框的目的地行、文件面板的文件行都是只带 `<span>` 文本的按钮，没有 `aria-label`、没有 `role=treeitem`。这些只能用 CSS（文件面板还得靠 `li[data-files-entry="file"][data-files-path="…"]`），并且场景里要说明这一点——`acceptance.md` 的另一条规则仍然成立：没有无障碍名的控件对 role+name 寻址是不可达的。
+- **模型菜单是两层。** 输入框的模型按钮先给 `menuitem`（模型 / 推理等级），选「模型」之后才有 `menuitemradio` 行。`model-menu` 已经把这两步按顺序写下来了。
+- **`session.snapshot.userMessageCount` 数的是 `user/message` 事件，不是提示。** DSH 每轮会注入三条 `<system-reminder>` 用户消息，于是一条提示答 4、两条答 6。要断言「两条提示」用 `promptCount`，它按 `data.source.kind` 过滤（`user` 是用户打的，`system` 是注入的提醒）。这个差是在真机上量到的：`promptCount: 1, userMessageCount: 4`。
 
 ## 判定检查，以及它们为什么有界
 
@@ -180,6 +208,24 @@ verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts
 
 前两条由 [`checks.test.mjs`](../../scripts/acceptance/checks.test.mjs) 与 [`evidence.test.mjs`](../../scripts/acceptance/evidence.test.mjs) 钉住。
 
+### 判定是最后手段，不是省事的写法
+
+一个 `judged` 检查让整趟运行停在 `awaiting-judgement`，而 `suite.mjs` 把 4 折进 3——也就是说**带判定检查的场景永远不可能让套件返回 0**，无论产品多正确。它是为「只有人看得出」留的出口，而「只有人看得出」比直觉上少得多。
+
+原先六条判定检查里，四条被换成了精确断言，因为产品本来就在发布那个事实，只是测试没读它：
+
+| 原先的判定问题 | 现在断言什么 | 靠哪个观测 |
+|---|---|---|
+| 那一行是不是绿的、有没有错误文本？ | `.dshwp-host-row` 数 1、`.dshwp-host-error` 数 0、`state` 报 `connected` | `ui.count`、`state.view` |
+| 模型菜单里是不是远端模型？ | `[role="menuitemradio"]` 出现且文本含 provider 名 | `ui.wait` + `ui.text` |
+| 终端是不是远端的 shell？ | 面板文本含远端路径，标题含 `Remote · ` | `ui.text` |
+| 重复发布是不是同一个端口？ | `sameAsPrevious`（`forward.publish` 一直在算，只是没人读） | `forward.publish` |
+| 带修饰键的投递有没有被丢掉？ | 渲染进程的 `Page.frameRequestedNavigation` 请示了带 token 的地址，且页面没有跟过去 | `ui.open-web-ui` 的 CDP 观测 |
+
+最后一条值得说清为什么需要新仪器：desktop 外壳拒绝每一个 `window.open`，并在 `will-navigate` 里取消 http(s) 导航，所以这个动作用的是「浏览器进程数变多了」——而 Chrome 会把地址交给已经在跑的实例然后自己退出，于是**第二次投递永远读成 `none`**。实测：一个中止请求的 route 下，`Page.frameRequestedNavigation` 会带着完整地址触发而页面不跟过去，正是同样的取消形状。
+
+剩下的一条（`desktop-attachment` 的原生选择）**不是判定问题而是人手问题**，见下一节。
+
 ### Gate
 
 标了 `"gate": true` 的步在它之后以退出码 4 停下运行，并在其它产物旁边写下 `resume.json`。这让读者能在截图还新鲜的时候看它，而不是等到一长趟运行的末尾。
@@ -190,7 +236,14 @@ node scripts/acceptance/run.mjs --target <host> --scenario settings-page   # 退
 node scripts/acceptance/run.mjs --resume test-results/acceptance/<run> --judge judgement.json
 ```
 
-`--resume` **只重算，从不重跑。** 文件存在的时候，浏览器与一次性 `DSH_HOME` 都已经没了，而一次报告了自己没执行过的步的运行，比一次拒绝的运行更糟。恢复的运行读的是原运行用过的场景，所以它的评分表不可能来自另一个文件。
+`--resume` **默认只重算，从不重跑。** 文件存在的时候，浏览器与一次性 `DSH_HOME` 都已经没了，而一次报告了自己没执行过的步的运行，比一次拒绝的运行更糟。恢复的运行读的是原运行用过的场景，所以它的评分表不可能来自另一个文件。
+
+**`keep-alive` 是唯一的例外，而且它必须重跑。** 普通 gate 结束时会把 host 关掉（`finish` 会 `process.exit`，跳过清理），而 `keep-alive` 是给「必须由人在那个窗口里做事」的检查用的：场景停在 gate 上，应用留着，人把事做完，然后 `--resume` 从 `nextStep` 起把 gate 之后的步跑完——那些步断言的正是人刚才做了什么，只能在还活着的那个窗口上断言。`resume.json` 为此记下 `keptAlive.endpoint`，恢复时按它**重新附着**到同一个应用，而不是再起第三个。
+
+这条路径原先不成立，三处一起坏：子进程的输出接在本进程持有的管道上（`process.exit` 之后 EPIPE）、Windows 上子进程没 detach 于是随父进程被杀、以及步循环内联在 `run.mjs` 里所以 gate 之后的步根本没有执行的地方。三处都已修，实测一个 spawn 后立即 `process.exit` 的探针能在八秒后仍然答 `/json/version`。
+
+一个 keep-alive 恢复的探针会在残留的应用窗口上留下证据，收尾要自己关掉它；`docs/usage/operations.md` §11 的清理顺序对 `dsh web` 进程仍然适用。
+
 
 要手工判完一个判定，不必用 gate。一次运行走到末尾仍有一个悬着的判定检查时写下 `checks.json` 并以 3 退出；带判定文件的 `--resume <run-dir>` 从那里重算，gate 写过就用 `resume.json`，运行只是结束过就用 `checks.json`。
 
@@ -219,6 +272,34 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 1. **白名单。** 证据按命名字段收集。`env.mjs` 里的 `readAgentState` 命名它返回的字段，所以 `agent.json` 里的 bearer token 压根不被读；agent 自己的路由由主机上的一个 Python 进程调用，所以这台机器上不需要 token。
 2. **脱敏**（[`redact.mjs`](../../scripts/acceptance/redact.mjs)）作用于一切被打印或持久化的东西，包括按 key 名——`{ "token": "…" }` 一旦被解构看起来就是个普通词，所以 key 本身即是证据。
+
+## 需要人手的清单
+
+这一节是唯一一份「自动化做不到、要你自己动手」的清单。判断标准很窄：**不是「麻烦」，而是「本轮已经把每条自动化路径都试过并失败」**，且每一行都写下试过什么。
+
+### 原生文件选择（`desktop-attachment`）
+
+桌面端把一个**被操作系统交给应用**的文件变成 `@<path>` 引用而不是上传，preload 的 `__DSH_HOST_PATHS__.pathFor(file)` 只对那种文件作答。所以这个检查必须经原生对话框选一个文件，而 `setInputFiles` 造的合成 `File` 会走上传分支——它证明的是 web 那一半。
+
+试过并失败的路径（都在真机上量过）：
+
+| 尝试 | 结果 |
+|---|---|
+| `page.setInputFiles` / 合成 `DataTransfer` | 走上传分支，证明不了 shell 分支 |
+| `dispatchEvent('click')` 点 `/` 菜单里的 **文件 file** 行 | 行高亮，选择器不开：合成事件没有用户激活 |
+| 同样的行改用 `page.mouse.click`（可信指针） | 原生 `打开` 对话框**确实弹出**（`#32770`），但文件还是得有人选 |
+| `windows_computer_use` 的 click / keypress 打向那个对话框 | `HOST_INPUT_DENIED`：桌面输入不允许指向 DSH 宿主窗口 |
+| 用 UIA `ValuePattern` 直接写「文件名」框 | 本机枚举不到那个 `Edit`（整棵子树遍历会超时），`NO_EDIT` |
+
+所以这一条由人完成：`node scripts/acceptance/run.mjs --target <host> --driver desktop --scenario desktop-attachment --allow-model` 停在 gate 上，脚本把应用留着；在**那个窗口里**点输入框旁的 `+` → **文件 file** → 选 `scripts/acceptance/fixtures/attachment.txt` → **打开**；然后 `--resume <run-dir>`。gate 之后的步（`ui.composer` 断言 `reference: true` / `chip: false`）会自己跑，判定不需要人再作答。
+
+`AGENTS.md` 里有两句关于这件事的话仍然成立：agent 的桌面输入工具拒绝把 DSH host 窗口当目标（`HOST_INPUT_DENIED`），而 Windows 拒绝一个辅助进程对那个对话框调 `SetForegroundWindow`。
+
+### 尚未找到自动化路径的其它行为
+
+以下每一项都是 `ui` 驱动目前**能**表达、但没人写出稳定场景的行为。它们是「缺一个人写」，不是「缺一个能力」：
+
+（本节随每条被写出来而缩短。写出来之后把它从这里删掉，加到下面的场景表里。）
 
 ## 覆盖归属
 
@@ -263,7 +344,7 @@ node scripts/acceptance/suite.mjs --target <host> --only env-certify,session-laz
 node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out test-results/suite
 ```
 
-**手工跑十六个场景**是这个套件不再采用的形状：一个被问「这个构建可不可接受？」的 agent，需要的是一条命令、一个退出码、一张表。十六是磁盘上的场景数（`ls scripts/acceptance/scenarios/*.json | wc -l`），`scenarios.lock.json` 也锁十六项——加了场景却只改一处，`scenarios.test.mjs` 或那张表会当场不一致。
+**手工一条一条跑**是这个套件不再采用的形状：一个被问「这个构建可不可接受？」的 agent，需要的是一条命令、一个退出码、一张表。**场景数写在磁盘上，不写在这句话里**——`ls scripts/acceptance/scenarios/*.json | wc -l` 是唯一权威，`scenarios.lock.json` 锁的项数必须与它相等，`scenarios.test.mjs` 当场比对两者。这句话曾经写死「十六」，在场景增加到十八个之后没人改，于是它成了一句读起来很像事实的错话；从现在起它不再复述这个数字。
 
 每个场景仍然跑在**自己的进程、自己的一次性 host home** 里，所以没有场景能依赖另一个的顺序——那正是一个套件开始因为错误的原因通过的方式。套件把 `suite.json` 写在逐场景产物旁并打印一张矩阵；它的退出码是其中最差的判定（`fail` > `environment-invalid` > `inconclusive` > `pass`）。`awaiting-judgement`（4）被折进 3：矩阵已经写明哪些行是开着的，所以套件进程永远不返回 4。一个每一行都是 `skipped` 的套件——整个列表被排除，或不允许花任何一次模型调用——同样返回 3：什么都没被认证，就没有判定可以报成通过。
 
@@ -302,6 +383,10 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 
 导航靠点击前注入的探针观测：客户端调 `location.assign`，探针记下参数并吞掉这次赋值——真的跟过去会把应用换成转发的页面，那是这个 run 唯一不能发生的事。
 
+**第二只仪器是 CDP，因为它必须。** 上面那套在 `desktop` 上原本只靠「浏览器进程数变了没有」，而那在**第二次**投递上必然读错：Chrome 把地址交给已经在跑的实例然后自己退出，进程数不动，于是成功的投递被读成 `none`。所以这个 verb 现在同时开一个 CDP 会话订阅 `Page.frameRequestedNavigation`——那是渲染进程**请示**导航的事件，发生在主进程 `will-navigate` 取消它之前，正是这个动作产生的时刻。实测（一个中止请求的 route 下）它会带着完整地址触发而页面不跟过去。
+
+于是 `desktop` 那一侧现在断言两件分开的事：地址被请示过（`core.carrier`），并且应用**没有**跟过去（`core.not-navigated`，页面没关、也没有一次被应用的导航）——后者正是「送到了别的载体上」的反面。第一次投递上 token 仍然读不到（地址随 OS 浏览器离开本进程），那条检查报 `skipped` 而不是 `false`。
+
 ### 原生文件选择：唯一保留的人手环节
 
 有一个行为只存在于桌面应用里：被选中的非图片文件变成一个 `@<path>` 引用而不是一次上传，因为 preload 暴露了 `__DSH_HOST_PATHS__.pathFor(file)`，而输入框在那个桥答得出话时优先用路径。那个桥只对由**操作系统**交给应用的文件作答，所以 `setInputFiles` 造的合成 `File` 走上传分支——选择必须经原生对话框，而原生对话框没法从 Node 驱动。
@@ -311,11 +396,15 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 ```sh
 node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario desktop-attachment
 # 场景停住（awaiting-judgement），应用与临时 home 留着
-# 现在在那个窗口里点附件、经原生对话框挑 fixtures/attachment.txt
-node scripts/acceptance/run.mjs --resume <outDir> ...
+# 现在在那个窗口里点附件 → 文件 file → 经原生对话框挑 fixtures/attachment.txt
+node scripts/acceptance/run.mjs --resume <outDir>
 ```
 
-`"gate": "keep-alive"` 是为此新增的语义。普通 gate 结束 run 时会**先关掉 host**（`process.exit` 会跳过清理），但这里读者被要求在那个 host **里**做事，关掉它等于取消检查。所以 `resume.json` 会记下 `keptAlive.home` 与 `logPath`，它们是这次 run 故意留下的东西。
+`"gate": "keep-alive"` 是为此新增的语义。普通 gate 结束 run 时会**先关掉 host**（`process.exit` 会跳过清理），但这里读者被要求在那个 host **里**做事，关掉它等于取消检查。所以 `resume.json` 会记下 `keptAlive.home`、`logPath` 与 `endpoint`，它们是这次 run 故意留下的东西；`--resume` 按 `endpoint` 重新附着到**同一个**应用，把 gate 之后的步跑完。
+
+这条路径曾经完全不成立，三处一起坏，全部已修并量过：子进程的输出接在本进程持有的管道上（`process.exit` 之后 EPIPE）、Windows 上子进程没有 detach 于是随父进程被杀、以及步循环内联在 `run.mjs` 里所以 gate 之后的步没有执行的地方。修完之后，一个 spawn 后立即 `process.exit` 的探针八秒后仍在答 `/json/version`。
+
+**触发对话框的那一下可以自动化，选文件不行。** 输入框的 `+` 打开的是 `/` 菜单，第一行 **文件 file** 才是原生选择器；用 `dispatchEvent('click')` 点它会高亮但不弹窗（合成事件没有用户激活），改用 `page.mouse.click` 就弹得出来。弹出来之后，本仓库试过并失败的路径写在「需要人手的清单」一节里。
 
 两半都要断言，因为单独任何一半都可以因为错误的原因而满足：`ui.composer` 要求输入框持有一个 `@` 引用**并且**没有 chip，而 `session.snapshot` 要求远端日志带着文件分片。
 
