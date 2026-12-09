@@ -7,200 +7,647 @@
     "driver": "ui"
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
       "expect": {
         "present": true,
         "pidAlive": true,
-        "agentVersion": { "matches": "^$buildBase" },
+        "agentVersion": {
+          "matches": "^$buildBase"
+        },
         "dshVersion": "$dshTarget"
       }
     },
     {
       "verb": "agent.info",
       "expect": {
-        "capabilities": { "includes": ["workspace.rename", "workspace.delete", "session.archive-list"] }
+        "capabilities": {
+          "includes": [
+            "workspace.rename",
+            "workspace.delete",
+            "session.archive-list"
+          ]
+        }
       }
     },
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-workspaces" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-workspaces"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-workspaces" },
-      "expect": { "path": "/tmp/dsh-waypoint-workspaces" }
+      "args": {
+        "path": "/tmp/dsh-waypoint-workspaces"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-workspaces"
+      }
     },
-    { "verb": "session.create", "expect": { "mirrored": true } },
-    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
     {
       "verb": "ui.wait",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-workspaces", "timeoutMs": 60000 },
-      "expect": { "appeared": true }
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-workspaces",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
-    { "verb": "ui.hover", "args": { "role": "treeitem", "name": "dsh-waypoint-workspaces" }, "expect": { "hovered": true } },
+    {
+      "verb": "ui.hover",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-workspaces"
+      },
+      "expect": {
+        "hovered": true
+      }
+    },
     {
       "verb": "ui.click",
       "args": {
         "role": "button",
-        "name": ["工作区“$target · dsh-waypoint-workspaces”的操作", "Workspace actions for $target · dsh-waypoint-workspaces"]
+        "name": [
+          "工作区“$target · dsh-waypoint-workspaces”的操作",
+          "Workspace actions for $target · dsh-waypoint-workspaces"
+        ]
       },
-      "expect": { "clicked": true }
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["删除工作区", "Delete workspace"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "删除工作区",
+          "Delete workspace"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
     },
-    {
-      "verb": "ui.click",
-      "args": { "role": "button", "name": ["删除工作区", "Delete workspace"] },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "workspace.state",
-      "args": { "path": "/tmp/dsh-waypoint-workspaces", "until": { "mirror": "removed" }, "timeoutMs": 30000 },
-      "expect": { "mirror": "removed", "present": true }
-    },
-    {
-      "verb": "ui.click",
-      "args": { "role": "button", "name": ["账号菜单", "Account menu"] },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["设置", "Settings"] },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.click",
-      "args": { "role": "button", "name": ["远程开发", "Remote development"] },
-      "expect": { "clicked": true }
-    },
-    { "verb": "ui.wait", "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 }, "expect": { "appeared": true } },
-    {
-      "verb": "ui.click",
-      "args": { "selector": ".dshwp-host-row" },
-      "expect": { "clicked": true }
-    },
-    { "verb": "ui.wait", "args": { "selector": ".dshwp-workspaces", "timeoutMs": 30000 }, "expect": { "appeared": true } },
-    {
-      "verb": "ui.wait",
-      "args": { "selector": ".dshwp-workspace-state-removed", "timeoutMs": 30000 },
-      "expect": { "appeared": true }
-    },
-    { "verb": "ui.screenshot", "args": { "name": "settings-workspace-removed" } },
     {
       "verb": "ui.click",
       "args": {
         "role": "button",
-        "name": ["工作区操作: /tmp/dsh-waypoint-workspaces", "Workspace actions: /tmp/dsh-waypoint-workspaces"]
+        "name": [
+          "删除工作区",
+          "Delete workspace"
+        ]
       },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["恢复镜像", "Restore mirror"] },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.wait",
-      "args": { "selector": ".dshwp-workspace-state-active", "timeoutMs": 30000 },
-      "expect": { "appeared": true }
-    },
-    {
-      "verb": "ui.wait",
-      "args": { "selector": ".dshwp-workspace-state-removed", "state": "hidden", "timeoutMs": 30000 },
-      "expect": { "appeared": true }
-    },
-    {
-      "verb": "workspace.state",
-      "args": { "path": "/tmp/dsh-waypoint-workspaces", "until": { "mirror": "active" }, "timeoutMs": 30000 },
-      "expect": { "mirror": "active", "mirrored": true }
-    },
-    { "verb": "ui.screenshot", "args": { "name": "settings-workspace-row" } },
-    {
-      "verb": "ui.click",
-      "args": { "role": "button", "name": ["同步到本地", "Sync to this machine"] },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.wait",
-      "args": { "selector": ".dshwp-sync-line", "timeoutMs": 20000 },
-      "expect": { "appeared": true }
-    },
-    {
-      "verb": "ui.text",
-      "args": { "anyOf": ["上次同步", "Last sync"], "timeoutMs": 20000 },
-      "expect": { "contains": true }
-    },
-    {
-      "verb": "ui.click",
-      "args": { "selector": ".dshwp-models-toggle" },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.wait",
-      "args": { "selector": ".dshwp-chip-list", "timeoutMs": 20000 },
-      "expect": { "appeared": true }
-    },
-    { "verb": "ui.screenshot", "args": { "name": "settings-models" } },
-    {
-      "verb": "ui.click",
-      "args": {
-        "role": "button",
-        "name": ["工作区操作: /tmp/dsh-waypoint-workspaces", "Workspace actions: /tmp/dsh-waypoint-workspaces"]
-      },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["重命名", "Rename"] },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.type",
-      "args": { "selector": ".dshwp-workspace-rename", "text": "renamed-by-acceptance" },
-      "expect": { "typed": true }
-    },
-    {
-      "verb": "ui.press",
-      "args": { "selector": ".dshwp-workspace-rename", "key": "Enter" },
-      "expect": { "pressed": true }
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "workspace.state",
       "args": {
         "path": "/tmp/dsh-waypoint-workspaces",
-        "until": { "title": "renamed-by-acceptance" },
+        "until": {
+          "mirror": "removed"
+        },
         "timeoutMs": 30000
       },
-      "expect": { "title": "renamed-by-acceptance" }
+      "expect": {
+        "mirror": "removed",
+        "present": true
+      }
     },
     {
       "verb": "ui.click",
       "args": {
         "role": "button",
-        "name": ["工作区操作: /tmp/dsh-waypoint-workspaces", "Workspace actions: /tmp/dsh-waypoint-workspaces"]
+        "name": [
+          "账号菜单",
+          "Account menu"
+        ]
       },
-      "expect": { "clicked": true }
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["删除", "Delete"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "设置",
+          "Settings"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["删除", "Delete"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "button",
+        "name": [
+          "远程开发",
+          "Remote development"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-dot-connected",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": ".dshwp-host-row"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-workspaces",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-workspace-state-removed",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "settings-workspace-removed"
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "工作区操作: /tmp/dsh-waypoint-workspaces",
+          "Workspace actions: /tmp/dsh-waypoint-workspaces"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "恢复镜像",
+          "Restore mirror"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-workspace-state-active",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-workspace-state-removed",
+        "state": "hidden",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "workspace.state",
-      "args": { "path": "/tmp/dsh-waypoint-workspaces", "until": { "present": false }, "timeoutMs": 30000 },
-      "expect": { "present": false }
+      "args": {
+        "path": "/tmp/dsh-waypoint-workspaces",
+        "until": {
+          "mirror": "active"
+        },
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "mirror": "active",
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "settings-workspace-row"
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "同步到本地",
+          "Sync to this machine"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-sync-line",
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": [
+          "上次同步",
+          "Last sync"
+        ],
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": ".dshwp-models-toggle"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-chip-list",
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "settings-models"
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "工作区操作: /tmp/dsh-waypoint-workspaces",
+          "Workspace actions: /tmp/dsh-waypoint-workspaces"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "重命名",
+          "Rename"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": ".dshwp-workspace-rename",
+        "text": "renamed-by-acceptance"
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.press",
+      "args": {
+        "selector": ".dshwp-workspace-rename",
+        "key": "Enter"
+      },
+      "expect": {
+        "pressed": true
+      }
+    },
+    {
+      "verb": "workspace.state",
+      "args": {
+        "path": "/tmp/dsh-waypoint-workspaces",
+        "until": {
+          "title": "renamed-by-acceptance"
+        },
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "title": "renamed-by-acceptance"
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-workspaces"
+        },
+        "opener": {
+          "selector": ".dshwp-host-row"
+        },
+        "attempts": 5,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "工作区操作: /tmp/dsh-waypoint-workspaces",
+          "Workspace actions: /tmp/dsh-waypoint-workspaces"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "删除",
+          "Delete"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "删除",
+          "Delete"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "workspace.state",
+      "args": {
+        "path": "/tmp/dsh-waypoint-workspaces",
+        "until": {
+          "present": false
+        },
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "present": false
+      }
     }
   ]
 }

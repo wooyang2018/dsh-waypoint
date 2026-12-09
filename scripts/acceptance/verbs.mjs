@@ -749,8 +749,37 @@ export const CORE_VERBS = {
   'session.list': async context => {
     const api = requireApi(context)
     const workspaceId = typeof context.args.workspaceId === 'string' ? context.args.workspaceId : undefined
-    const rows = await api.sessions(workspaceId)
-    const ids = rows.map(row => String(row.sessionId ?? ''))
+    // Archiving is a write that lands asynchronously: the sidebar's shortcut asks
+    // the Host, the Host appends to the Session log, and the *list* changes when
+    // that append is durable. A single read right after the keypress therefore
+    // races the write, which is how `session-archive` failed once in a suite run
+    // while passing alone.
+    //
+    // `args.until` says what the list must eventually answer, and the read polls
+    // for it. It is the same "wait for the symptom you assert" the `ui` verbs use,
+    // applied to a route, and it is opt-in so a step that wants one snapshot still
+    // gets one.
+    const until = context.args.until !== undefined && typeof context.args.until === 'object' && context.args.until !== null
+      ? /** @type {Record<string, unknown>} */ (context.args.until)
+      : {}
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    const deadline = Date.now() + timeoutMs
+    /** @type {Record<string, unknown>[]} */
+    let rows = []
+    /** @type {string[]} */
+    let ids = []
+    for (;;) {
+      rows = await api.sessions(workspaceId)
+      ids = rows.map(row => String(row.sessionId ?? ''))
+      const wantedId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
+      const settled = Object.entries(until).every(([key, value]) => {
+        if (key === 'contains') return wantedId !== '' && ids.includes(wantedId) === (value === true)
+        if (key === 'count') return ids.length === value
+        return true
+      })
+      if (settled || Date.now() >= deadline) break
+      await new Promise(done => setTimeout(done, 500))
+    }
     const wanted = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
     exact(context.checks, `${context.step}.core.listed`, 'the session listing returned', true, `${String(ids.length)} session(s)`)
     // `record` / `compare` are how a scenario states "this step added nothing"
