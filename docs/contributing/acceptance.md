@@ -101,6 +101,23 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-fork` | `ui` | `Ctrl+Shift+F`（web 绑定；桌面载体是 `Ctrl+Alt+F`）从侧边栏 fork 打开着的镜像会话，**远端**目录恰好新增一个种子来自源前缀的子会话，侧边栏显示它那一行。跑在 `/tmp/waypoint-acceptance` 一次性 home 上，因为 fork 路由只存在于本构建的 agent 里；本地的切分、边界翻译与两个拒绝码由 `remote-refusals.test.ts` / `agent.test.ts` 的单元测试钉住，真实主机那一半由 `test-e2e/session-fork.e2e.ts` 钉住 |
 | `attachment-roundtrip` | `ui` | 拖到镜像会话输入框上的文件以文件分片出现在远端日志里——字节过了隧道，而远端引用的收据是它自己的 |
 | `model-menu` | `ui` | 镜像会话输入框里的模型菜单把**远端**主机的模型作为可选行提供，选一个仍然不创建远端会话 |
+| `host-disconnect` | `ui` | 点 **断开** 后 `state` 报 `connected: false` 且转发集合清空；再点 **连接** 回到 `connected`，远端 agent 仍活着 |
+| `host-menu` | `ui` | 卡片 `⋯` 菜单提供 **安装远端 Node.js** 与 **重装远端 Agent**；点 **删除主机** 一次只把条目改成「确认移除？」而主机仍在（两次点击才真的删），Escape 关掉菜单后主机还在 |
+| `host-node-probe` | `ui` | 点 **安装远端 Node.js** 在一台已满足的主机上只探测：卡片写出「已满足要求」，agent pid 不变。这一条会撞上设置页的重挂载缺陷（见下），`ui.ensure` 与 `ui.text` 的 `reopen` 就是为它写的 |
+| `host-restart-refusal` | `ui` | 在 `nohup` 部署上点 **重启远端 DSH** 是**拒绝**：卡片给出错误而不是静默无事发生，主机随后仍 `connected`。这一条记录的是本机宿主没有 `systemd --user` bus 时那条动作的诚实结局，不是它坏 |
+| `settings-agent-tools` | `ui` | 关掉一个工具分组后 `state` 报该组为 `false`、面板文案变「已关闭」；再打开复原。开关本身不可按（`input[role=switch]` 被 1×1 透明覆盖），所以用 `ui.press` + Space |
+| `settings-model-source-arm` | `ui` | 点「本地代理」只**武装**确认条、不重启远端；取消后 `state.modelSource` 不变。确认按钮永不点：应用它会重写远端环境 |
+| `settings-remove-host-refused` | `ui` | 菜单删除经两次点击后主机从 `state` 消失、面板进空态。它在自己的运行里是最后一步，因为它移除了那个一次性 profile 的主机 |
+| `workspace-create-dialog` | `ui` | 侧栏 **+** 打开插件的创建对话框，填名字、选远端设备、填远端路径、点创建，侧栏出现 `<主机> · <标题>` 行且远端注册存在——这是迁移表里「通过真实对话框创建」那一行 |
+| `workspace-dialog-nohost` | `ui` | `requires.noHost`：没有任何已连接主机时 `+` 仍打开对话框，目的地列表以 **Connect a remote host…** 收尾，取消后对话框数为零 |
+| `session-row-rename` | `ui` | 行菜单 **重命名** → 对话框 → 确认，然后断言 `session.snapshot.title` 等于新标题——那个事件只存在于**远端**日志，所以它证明重命名被转发而不是本地写 |
+| `session-unarchive` | `ui` | `Ctrl+Alt+A` 归档后远端列表把它移进归档集合，再从行菜单取消归档把它移回来。每一步都用 `session.list` 的 `until` 等写入落地 |
+| `session-stop` | `ui` | 发一条长任务 → 点 **停止** → 远端日志出现 `turn/end`、`promptCount` 为 1、错误元素数为 0——即输入框回到空闲而不是卡在 running |
+| `session-multiturn` | `ui` | 连发两条提示，`session.snapshot.promptCount` 恰好 2：既不是 0（没发出去）也不是 3/4（乐观回声重复） |
+| `session-model-first-turn` | `ui` | 菜单选一个模型、再发一条提示后，日志里有非空的 `model/selection` 且 `promptCount` 增加——菜单选择真的随轮次走了，而不只是一条本地偏好 |
+| `files-panel-remote` | `ui` | `remote.write` 在远端写一个带唯一标记的文件，右侧边栏的 **Workspace files** 列出它、打开后读到那个标记——面板读的是远端磁盘，不是本地空锚点 |
+| `terminal-input` | `ui` | 在远端终端里用 `ui.keyboard` 逐字键入 `echo WP-$((6*7))` 并回车，面板出现 `WP-42`。`terminal-remote` 只证明提示符在远端，这一条证明**按键到达了远端 PTY**——xterm 只转发真实按键，`fill` 永远到不了 |
+| `link-forward-click` | `ui` | 转写里那个远端 loopback 地址被渲染成 `target="_blank"` 的锚点、`href` 精确等于远端地址；同一端口经 `host/ports/publish` 发布后在本机服务 fixture 的内容与深路径。**点击那一半仍未证明**，见下：这一条的标题写明了它只管隧道那一半 |
 
 ## 故障
 
@@ -297,9 +314,17 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 ### 尚未找到自动化路径的其它行为
 
-以下每一项都是 `ui` 驱动目前**能**表达、但没人写出稳定场景的行为。它们是「缺一个人写」，不是「缺一个能力」：
+以下每一项都是 `ui` 驱动目前**能**表达、或需要一次模型轮次才能覆盖的行为。它们是「缺一个人写」或「缺一次真实轮」，不是「缺一个能力」：
 
-（本节随每条被写出来而缩短。写出来之后把它从这里删掉，加到下面的场景表里。）
+- **全局「新建会话」动作**（不是工作区行那条）解析到当前远端工作区。
+- **连点两次**工作区的「新建会话」仍保持远端创建惰性。
+- **断开之后**点 `+` 被拒绝且不创建本地空白——`workspace-dialog-nohost` 只覆盖了「一开始就没有主机」那一半。
+- **审批与提问**到达本地卡片并把决定送回远端，需要一次会真的发起它们的远端轮次。
+- **两个工作区的未发送草稿**互相隔离。
+- **重启后创建的原生空白**在第一次提示时被提拔（`startHost.restart()` 已存在，没人用它）。
+- **镜像会话里敲 `/`** 出现只有远端才有的命令。
+
+（本节随每条被写出来而缩短。写出来之后把它从这里删掉，加到上面的场景表里。）
 
 ## 覆盖归属
 
@@ -319,16 +344,18 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 输入框里附上的文件到达远端会话 | 已覆盖 | `attachment-roundtrip` |
 | 已发布的 dev server 端口在这里服务，含 WebSocket | 已覆盖 | `forward-publish` |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
-| 全局「新建会话」动作解析到当前远端工作区 | **未覆盖** | 没有场景驱动那个动作；`session-lazy` 覆盖的是工作区行那条路 |
-| 连点两次工作区的「新建会话」仍保持远端创建惰性 | **未覆盖** | 需要一个 `ui` 场景点两次并数远端会话 |
-| 通过真实对话框创建远端工作区 | **未覆盖** | 场景都走 `workspace.create` 路由；对话框只被 `screenshots.mjs` 走 |
-| 选中的模型确实随第一条提示被转发 | **未覆盖** | 需要一次真实的轮（`requires.model`） |
-| 审批到达本地 UI 且决定回到远端 | **未覆盖** | 需要 `ui` 驱动加一个会提问的远端工具 |
+| 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
+| 选中的模型确实随第一条提示被转发 | 已覆盖 | `session-model-first-turn`（非空 `model/selection` + `promptCount` 递增） |
+| 断开的主机拒绝 `+` 且不创建本地空白 | 已覆盖 | `workspace-dialog-nohost` 证明了「没有已连接主机时对话框以 Connect a remote host… 收尾」这一半；**「断开之后点 `+`」那一半仍未覆盖**，因为一个场景只能声明一次 `noHost`，而断开是一个运行期状态 |
+| 全局「新建会话」动作解析到当前远端工作区 | **未覆盖** | 没有场景驱动那个动作；`session-lazy` 与新加的 `session-*` 都走工作区行那条路 |
+| 连点两次工作区的「新建会话」仍保持远端创建惰性 | **未覆盖** | 需要一个 `ui` 场景点两次并数远端会话；`session-lazy` 只点一次 |
+| 审批到达本地 UI 且决定回到远端 | **未覆盖** | 需要一次会真的发起审批的远端轮次（把沙箱切 read-only 再让模型写文件），模型侧不确定 |
+| 提问到达本地卡片 | **未覆盖** | 需要模型主动调 `ask_user_question`，同样不确定 |
 | 两个工作区的未发送草稿互相隔离 | **未覆盖** | `ui` 驱动有了；没人写它 |
-| 断开的主机拒绝 `+` 且不创建本地空白 | **未覆盖** | 需要 `ui` 驱动加一个故障 |
-| 重启后创建的原生空白在第一次提示时被提拔 | **未覆盖** | 需要 `ui` 驱动加 `restart()` |
+| 重启后创建的原生空白在第一次提示时被提拔 | **未覆盖** | 需要 `ui` 驱动加 `restart()`；`restart()` 在 `startHost` 上存在，但没有场景用它 |
+| 镜像会话里敲 `/` 出现远端命令 | **未覆盖** | 见 [session-adapters.md](../internals/session-adapters.md#9-斜杠菜单与命令执行) §9 的验证表：链路四层里前三层有，用户敲 `/` 那一层没有 |
 
-其中两行便宜到该被补上却没人补：连点两次的惰性与断开主机的拒绝。其余需要一次模型轮或一个原生对话框，所以它们被列着而不是被尝试。
+`workspace-dialog-nohost` 那一行值得读第二遍，因为它是「一行覆盖了一半」的例子：`requires.noHost` 让驱动**一开始就不注册**主机，所以「断开之后」这个运行期状态它到不了。要补那一半，需要一个能在场景中途断开主机的 verb——`fault.restart-remote` 的同类，但作用在连接而不是进程上。
 
 两条断言花了整整一轮试行、值得留着：
 
