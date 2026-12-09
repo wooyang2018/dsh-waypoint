@@ -156,4 +156,17 @@ Host 的 `TerminalController` 暴露十二个方法；九个映射到远端 PTY 
 
 `PATCHED_TERMINAL_METHODS`（`packages/local-plugin/src/remote/terminal-controller.ts`）是那份声明出来的清单，而 `packages/local-plugin/test/node/remote-terminal-controller.test.ts` 把它对着 Host 自己的 Remote 面（`@deepseek-ai/dsh-api-terminal-controller/typert`）比一遍。一个加了终端方法的 DSH 版本会让那个测试失败，而不是悄悄从本地 PTY 服务那个新方法。
 
-相关页：[workspaces.md](workspaces.md)（锚点为什么是空的）、[mirror-host-resolution.md](mirror-host-resolution.md)（一条路径归哪台主机）、[session-adapters.md](session-adapters.md)（`@` 所有权规则的唯一权威）、[protocol.md](protocol.md)（`/file-references` 与 `/terminals/*` 的线上契约）。
+## 5. 这一层怎么被验证
+
+一个适配器可以由单元测试证明「形状对」，而它要回答的是「远端那台机器真的答得出这些字节吗」。所以每一块表面都有一个比单测贵的层：
+
+| 表面 | 便宜层 | 真主机那一层 |
+|---|---|---|
+| 文件树、预览、搜索 | `test/node/remote-fs.test.ts`、`files*.test.ts`（适配器一层） | `files-panel-remote`：`remote.write` 在远端写一个带唯一标记的文件，然后从右侧边栏的 **Workspace files** 里读回来 |
+| `@` 菜单 | `test/node/remote-file-references.test.ts` | `at-menu-remote`：输入框里敲 `@`，候选里出现只存在于远端 fixture 目录的文件 |
+| Git / 变更卡片 | 无（适配器不认识的服务调用会抛） | `scripts/e2e-review/`：对着一个有真实 pending 变更的 checkout 驱动 Forge 面板自己的代码。它抓到过两个所有单元测试都放过的缺陷，也**不在** `pnpm test` 里 |
+| 终端 | `test/node/remote-terminal-controller.test.ts` | `terminal-remote`（提示符停在远端路径、标题带 `Remote · `）与 `terminal-input`（键入 `echo WP-$((6*7))` 并读到 `WP-42`） |
+
+终端那一行值得单独说，因为它区分了两件容易混为一谈的事：**提示符在远端**只证明 PTY 是远端的；**按键到达 PTY** 还要证明输入这条路通。一个 xterm 只转发真实按键事件，`fill` 写进它的缓冲区而 shell 永远收不到——那个失败读起来像「远端 shell 坏了」，而它其实一行输入都没发出去。所以 `terminal-input` 用 `ui.keyboard` 逐字键入，而不是 `ui.type`。
+
+相关页：[workspaces.md](workspaces.md)（锚点为什么是空的）、[mirror-host-resolution.md](mirror-host-resolution.md)（一条路径归哪台主机）、[session-adapters.md](session-adapters.md)（`@` 所有权规则的唯一权威）、[protocol.md](protocol.md)（`/file-references` 与 `/terminals/*` 的线上契约）、[testing.md](../contributing/testing.md#审查与变更面)（`scripts/e2e-review/` 怎么跑）。
