@@ -220,6 +220,14 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 `sidebarRightTabs.register` 是一个每种类型一个槽的注册表，body 按定义自己的 id 派发，所以「替换」浏览器意味着把它的整个 UI 在构建期 fork 一遍重写。这条路由本仓库为终端试过、后来又删掉了，没有任何收益。端口转发才是绕开它的那个办法（[port-forwarding.md](../internals/port-forwarding.md)）。
 
+### 把「占住一个窗口」当成交付的唯一途径
+
+`window.open` 的返回值曾被当成「能不能打开」的答案：拿到句柄就 `location.replace` 过去，拿到 `null` 就当作弹窗被拦、安静结束。这个读法在浏览器里成立，在**桌面应用里不成立**——主窗口的 `setWindowOpenHandler` 无差别 `deny`，句柄永远 `null`，于是「Open remote Web UI」在桌面端点了没反应，而同一份代码在 Web profile 里是好的。这是 v1.4.0 引入先占后导（commit `349f2b9`）之后留下的缺陷，直到 1.5.0 之后才被发现。
+
+教训不是「再加一次 `window.open`」——await 之后那次同样会被拒——而是**一个被拒绝的句柄不等于没有载体**：主窗口的 `will-navigate` 会把外部 http(s) 地址转给 `shell.openExternal`，这就是桌面外壳的第二个载体，而且不需要瞬时激活。它只在 `dshDesktop.browser` 这个产品桥存在时才可用，因为普通浏览器里同一调用会导航走整个 DSH 页面。见 [port-forwarding.md](../internals/port-forwarding.md) §4 第 5 步。
+
+回归为 `open-web-ui.test.ts` 与 `link-forwarding.test.ts` 里的 `a refused claim inside the desktop shell` 组：把兜底删掉，两组各有一条用例变红。
+
 ### 请求侧也生成字段表
 
 响应侧的守卫由 `schema-fields.ts` 的字段表生成，因为那边没有类型连接（守卫的返回值是一个布尔 `value is X`）。请求侧不这么做：`as*` 解析器的返回类型**就是** protocol 里的 interface，往接口加一个必填字段，解析器立刻编译不过。同一个问题在请求侧已被类型系统兜住，再加一层表只会多一处要同步的地方。

@@ -56,7 +56,7 @@ interface SidebarRightTabsFace {
 const BROWSER_KIND = 'browser'
 
 /** Where a forwarded address ended up once its port was known. */
-export type ForwardDelivery = 'sidebar' | 'window' | 'none'
+export type ForwardDelivery = 'sidebar' | 'window' | 'external' | 'none'
 
 /** What a click knows, synchronously, about where its address can go. */
 export interface ForwardCarrier {
@@ -181,6 +181,57 @@ export function discardClaimedWindow(held: Window | null | undefined): void {
 }
 
 /**
+ * Whether this page runs inside the DSH desktop shell.
+ *
+ * The shell's preload exposes its product API on the main frame only
+ * (`lib/preload-app.cjs`), and `browser` is the part of it no Web profile has:
+ * there is no preload there at all, so `dshDesktop` is absent rather than
+ * merely smaller. The test is therefore "a real product bridge exists", not
+ * "the global exists" — a Web profile that ever gained a stub must not be
+ * mistaken for the shell.
+ *
+ * The distinction is load-bearing because the shell denies every `window.open`:
+ * its main window installs `setWindowOpenHandler` that answers
+ * `{ action: 'deny' }` for any URL and routes http(s) to `shell.openExternal`
+ * instead. A claim there therefore always answers `null`, which is why an
+ * action that trusted the handle alone — the Settings page's Open remote Web UI
+ * did — appeared to do nothing at all when clicked.
+ */
+export function desktopShellPresent(): boolean {
+  const desktop = (globalThis as { dshDesktop?: { browser?: { acquire?: unknown } } }).dshDesktop
+  return typeof desktop?.browser?.acquire === 'function'
+}
+
+/**
+ * Hand an address to the desktop shell by navigating to it.
+ *
+ * This is the one carrier the shell offers besides a claimed window, and it
+ * needs no transient activation: `location.assign` is an ordinary navigation.
+ * In the shell it does not move the app — the window's `will-navigate` handler
+ * cancels any http(s) address that is not the app's own origin and passes it to
+ * `shell.openExternal`, so the forwarded URL lands in a real browser.
+ *
+ * Deliberately not offered to a browser profile. The same call there replaces
+ * the DSH page with the forwarded address and loses the application, which is
+ * why the caller asks {@link desktopShellPresent} first rather than treating a
+ * missing handle as permission to navigate.
+ *
+ * @param url - an `http://127.0.0.1:<port>/` address from `host/web-url`.
+ * @returns true when the navigation was requested; false when this page has no
+ *   location to navigate, or the assignment threw.
+ */
+export function navigateToShell(url: string): boolean {
+  const location = (globalThis as { location?: { assign?: (target: string) => void } }).location
+  if (typeof location?.assign !== 'function') return false
+  try {
+    location.assign(url)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Put a forwarded address where the click promised, after the port is known.
  *
  * Only the three actions that ignore activation are allowed here. The sidebar
@@ -191,6 +242,13 @@ export function discardClaimedWindow(held: Window | null | undefined): void {
  * window is the fallback, and a second failure has nowhere to go. When this
  * click claimed no window (a proven sidebar) that fallback is absent, and the
  * delivery ends: opening one now would be refused without a trace.
+ *
+ * That "nowhere to go" is not the end of the road inside the desktop shell,
+ * which accepts one more carrier for free: a plain navigation, which its
+ * `will-navigate` handler turns into `shell.openExternal`. It is tried last,
+ * only when a sidebar could not take the address and no window was claimed, and
+ * only when {@link desktopShellPresent} says the shell is the host — in a
+ * browser profile the same call would navigate the DSH page away.
  *
  * @param options - the rewritten URL, the carrier read at click time, and the
  *   window the click claimed (`undefined` when it claimed none).
@@ -212,5 +270,7 @@ export function deliverForwardedUrl(options: {
       // Session whose store the column has not adopted yet.
     }
   }
-  return steerClaimedWindow(held, url) ? 'window' : 'none'
+  if (steerClaimedWindow(held, url)) return 'window'
+  if (desktopShellPresent() && navigateToShell(url)) return 'external'
+  return 'none'
 }

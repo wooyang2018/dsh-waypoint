@@ -103,6 +103,9 @@ afterEach(() => {
   Object.defineProperty(globalThis, 'location', { value: originalLocation, configurable: true })
   Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true })
   Object.defineProperty(globalThis, 'setTimeout', { value: originalSetTimeout, configurable: true })
+  // A leaked shell bridge would make every later case in this file take the
+  // navigation fallback, so the desktop double is torn down with the rest.
+  delete (globalThis as { dshDesktop?: unknown }).dshDesktop
 })
 
 /**
@@ -130,6 +133,8 @@ function harness(options: {
   readonly openTabThrows?: boolean
   /** `true` makes `window.open` answer `null`, the way a blocked popup does. */
   readonly blockWindows?: boolean
+  /** `true` exposes the desktop shell's `dshDesktop.browser` product bridge. */
+  readonly desktop?: boolean
 } = {}): Harness {
   const calls: string[] = []
   const windows: FakeWindow[] = []
@@ -205,6 +210,15 @@ function harness(options: {
   }
   if (options.browserTab === true) {
     ctx.sidebarRightTabs = { get: (kind: string) => (kind === 'browser' ? { kind } : undefined) }
+  }
+  // The shell's bridge is a `globalThis` product API, not a context service: the
+  // preload exposes it on the main frame only. `acquire` is what
+  // `desktopShellPresent` tests for, so the double has to carry it.
+  if (options.desktop === true) {
+    Object.defineProperty(globalThis, 'dshDesktop', {
+      value: { protocolVersion: 1, browser: { acquire: () => {}, release: () => {}, onOpenRequested: () => () => {} } },
+      configurable: true,
+    })
   }
 
   // The poll is a self-rescheduling timer; the test captures the callback so a
@@ -454,6 +468,11 @@ describe('the window a click is forwarded in', () => {
     // A blocked popup has no handle to steer, and a second `window.open` after
     // the publish would be refused the same way. The forward itself still lands
     // on the host's `forwards` row in Settings.
+    //
+    // Outside the desktop shell there is no third carrier, and that is asserted
+    // rather than assumed: `location.assign` here would replace the DSH page
+    // with the forwarded address, losing the application to report a refused
+    // popup. The shell's own case is in the `desktop shell` block below.
     const h = harness({ blockWindows: true })
     await h.settle()
     h.fire(click('http://localhost:5173/app').event)
@@ -466,6 +485,60 @@ describe('the window a click is forwarded in', () => {
     assert.ok(
       !h.calls.some(call => call.startsWith('window.replace:') || call.startsWith('window.close')),
     )
+  })
+})
+
+/**
+ * The desktop shell denies every `window.open` its main window makes.
+ *
+ * `lib/main.js` installs `setWindowOpenHandler` on the app window that answers
+ * `{ action: 'deny' }` unconditionally and sends http(s) to
+ * `shell.openExternal`. A claim there therefore always answers `null`, which is
+ * why the Settings action that only steered a handle did nothing at all inside
+ * the desktop app while working in a browser profile.
+ *
+ * What the shell does accept is a plain navigation: its `will-navigate` handler
+ * cancels any http(s) address that is not the app's origin and forwards it to
+ * `shell.openExternal`. These cases pin that as the fallback, and pin that it
+ * stays a fallback — never a second delivery, and never in a plain browser.
+ */
+describe('a refused claim inside the desktop shell', () => {
+  it('navigates to the address when the shell refuses the placeholder', async () => {
+    const h = harness({ blockWindows: true, desktop: true })
+    await h.settle()
+    h.fire(click('http://localhost:5173/app').event)
+    await h.settle()
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'publish:host-1:5173',
+      'navigate:http://127.0.0.1:5173/app',
+    ], 'the shell turns this navigation into the external tab the claim could not provide')
+  })
+
+  it('keeps the navigation as a fallback, not a second delivery', async () => {
+    // A delivered claim already opened the address. Navigating after it would
+    // open the same page twice, which is how a fallback silently becomes the
+    // primary path.
+    const h = harness({ desktop: true })
+    await h.settle()
+    h.fire(click('http://localhost:5173/app').event)
+    await h.settle()
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'publish:host-1:5173',
+      'window.replace:http://127.0.0.1:5173/app',
+    ])
+  })
+
+  it('still prefers the sidebar when the shell has a browser tab type', async () => {
+    const h = harness({ sidebar: true, browserTab: true, desktop: true })
+    await h.settle()
+    h.fire(click('http://localhost:5173/app').event)
+    await h.settle()
+    assert.deepEqual(steps(h), [
+      'publish:host-1:5173',
+      'sidebar:openTab:http://127.0.0.1:5173/app',
+    ], 'a sidebar that can take the address is better than leaving the app')
   })
 })
 

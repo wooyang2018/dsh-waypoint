@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **"Open remote Web UI" did nothing inside the desktop app.** The action resolved the tunnelled
+  URL, then steered a window it had claimed before the request — correct in a browser, where
+  `window.open` is only legal while the click's activation survives. The desktop shell, however,
+  installs a `setWindowOpenHandler` that answers `{ action: 'deny' }` for every URL and routes
+  http(s) to `shell.openExternal` instead, so the claim **always** answered `null` and the whole
+  action boiled down to closing the placeholder it had just been refused: the button spun, stopped,
+  and no tab appeared. It had worked before v1.4.0, when the code simply called `window.open` with
+  the final URL; the claim-then-steer rewrite that fixed the browser case left the shell with no
+  carrier at all, and nothing in the suite noticed because every case ran under a plain browser
+  double.
+
+  A refused handle is not the same as no carrier. The shell's main window cancels any http(s)
+  navigation that is not the app's own origin and hands it to `shell.openExternal`, which is the
+  same external tab the claim would have opened — and `location.assign` needs no transient
+  activation. `open-browser.ts` now exposes that as `navigateToShell`, gated on
+  `desktopShellPresent` (the `dshDesktop.browser` product bridge, which only the shell's main frame
+  has) because in a browser profile the same call would replace the DSH page with the forwarded
+  address. Both the Settings action and the transcript's loopback links use it, as a last resort
+  after the sidebar and the claimed window.
+
 ## 1.5.0
 
 ### Added

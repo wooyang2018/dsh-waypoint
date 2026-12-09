@@ -146,17 +146,74 @@ describe('open remote Web UI', () => {
     // A blocked popup leaves no handle to steer, and `window.open` after the
     // await would be refused as well. The panel has no banner area, so the
     // click stays silent rather than inventing a warning.
+    //
+    // The navigation below is asserted to be absent as well: outside the
+    // desktop shell there is no second carrier, and `location.assign` here
+    // would replace the DSH page with the forwarded address — losing the
+    // application to report a failed popup.
     const opened: string[] = []
-    const component = await panel({ window: browserWindow(url => { opened.push(url); return null }) })
+    const navigated: string[] = []
+    const component = await panel({
+      window: browserWindow(url => { opened.push(url); return null }),
+      location: { origin: 'http://127.0.0.1:9127', assign: (url: string) => { navigated.push(url) } },
+    })
     const api = {
       state,
       webUrl: async () => ({ url: 'http://127.0.0.1:9999/?token=abc' }),
     }
     const renderer = await clickWebUi(component, api)
     assert.deepEqual(opened, [''], 'the claim was refused, so the address was never handed over')
+    assert.deepEqual(navigated, [],
+      'a browser profile has no second carrier: navigating would replace the app with the address')
     const text = JSON.stringify(renderer.toJSON())
     assert.equal(text.includes('settings.openWebUiBlocked'), false,
       'a refused claim is not reported as an error')
+  })
+
+  it('reaches the shell through a navigation when the shell denies the claim', async () => {
+    // The desktop shell denies every `window.open` from its main window and
+    // routes http(s) navigations to `shell.openExternal`. Before this case the
+    // action only ever steered a handle, so in the shell it did nothing at all:
+    // the button spun, stopped, and no tab appeared.
+    const opened: string[] = []
+    const navigated: string[] = []
+    const component = await panel({
+      window: browserWindow(url => { opened.push(url); return null }),
+      location: { origin: 'http://127.0.0.1:9127', assign: (url: string) => { navigated.push(url) } },
+      // Only the real shell exposes the product bridge's `browser` face; the
+      // `acquire` method is what `desktopShellPresent` tests for.
+      dshDesktop: { protocolVersion: 1, browser: { acquire: () => {}, release: () => {}, onOpenRequested: () => () => {} } },
+    })
+    const api = {
+      state,
+      webUrl: async () => ({ url: 'http://127.0.0.1:9999/?token=abc' }),
+    }
+    await clickWebUi(component, api)
+    assert.deepEqual(opened, [''], 'the claim is still attempted first')
+    assert.deepEqual(navigated, ['http://127.0.0.1:9999/?token=abc'],
+      'the shell turns this navigation into the external tab the claim would have produced')
+  })
+
+  it('steers the claimed tab and never navigates, even in the shell', async () => {
+    // The navigation is a fallback, not a second delivery: when the claim
+    // answers, steering it is the whole result and the page must stay put.
+    const navigated: string[] = []
+    const component = await panel({
+      window: browserWindow(() => ({
+        opener: {},
+        location: { replace() {} },
+        close() {},
+      })),
+      location: { origin: 'http://127.0.0.1:9127', assign: (url: string) => { navigated.push(url) } },
+      dshDesktop: { protocolVersion: 1, browser: { acquire: () => {}, release: () => {}, onOpenRequested: () => () => {} } },
+    })
+    const api = {
+      state,
+      webUrl: async () => ({ url: 'http://127.0.0.1:9999/?token=abc' }),
+    }
+    await clickWebUi(component, api)
+    assert.deepEqual(navigated, [],
+      'a delivered claim needs no navigation, and one here would open the address twice')
   })
 
   it('closes the claimed tab when the URL lookup fails, and says nothing', async () => {
