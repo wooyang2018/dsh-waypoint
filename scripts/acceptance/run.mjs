@@ -31,6 +31,7 @@ import { join, resolve } from 'node:path'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
 import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, skipped, tally } from './checks.mjs'
 import { hostApi, startHost } from './drivers/host.mjs'
+import { startDesktop } from './drivers/desktop.mjs'
 import { certify, probe, readAgentState } from './env.mjs'
 import { archiveIsStale, inspectPluginTarball, newestSourceMtime } from './package-contract.mjs'
 import { validateCitation } from './evidence.mjs'
@@ -51,9 +52,16 @@ import { VERBS } from './verbs.mjs'
  * `agent` speaks to the remote agent only; `host` adds a real `dsh web` with the
  * plugin mounted; `ui` adds a browser on top of `host`.
  *
+ * `desktop` is `ui` rendered by the DSH Desktop shell instead of by Chrome. It
+ * exists because the two hosts do not offer the same capabilities — the shell
+ * refuses every `window.open` and turns an http(s) navigation into
+ * `shell.openExternal` — so a fact that holds in one can be false in the other,
+ * and only a real application can say which. `docs/contributing/adapting-to-dsh-releases.md` §7
+ * tabulates the differences; `drivers/desktop.mjs` starts an isolated instance.
+ *
  * @type {ReadonlySet<string>}
  */
-const DRIVERS = new Set(['agent', 'host', 'ui'])
+const DRIVERS = new Set(['agent', 'host', 'ui', 'desktop'])
 
 /**
  * One declarative assertion block.
@@ -62,7 +70,13 @@ const DRIVERS = new Set(['agent', 'host', 'ui'])
  * @property {string} verb Verb name from the registry.
  * @property {Record<string, unknown>} [args] Per-step arguments the verb reads.
  * @property {Record<string, unknown>} [expect] Per-observation expectations.
- * @property {boolean} [gate] Stop after this step and wait for a reader.
+ * @property {boolean | 'keep-alive'} [gate] Stop after this step and wait for a reader.
+ *   `'keep-alive'` leaves the host running for them; `true` closes it first. The
+ *   exception exists because a gate is normally the end of the run — evidence is
+ *   folded into a verdict and the process exits — but the one check that needs a
+ *   *person* (a native file dialog no automation can reach) needs the application
+ *   they are about to click in. Closing it there would stop the very thing the
+ *   reader was asked to drive.
  */
 
 /**
@@ -481,9 +495,15 @@ function finish(verdict, extra = {}) {
 
 if (environment.status === 'invalid' && args.force !== true) finish('environment-invalid')
 
-// A `host` or `ui` scenario mounts the plugin in a throwaway DSH home wired to the
-// same real host, and tears it down however the steps end.
-const host = driver === 'agent' ? undefined : await startHost({ target, pluginConfig: requirements.pluginConfig })
+// A `host`, `ui` or `desktop` scenario mounts the plugin in a throwaway DSH home
+// wired to the same real host, and tears it down however the steps end. The two
+// carriers differ only in what renders the page, which `startHost` decides.
+const hasPage = driver === 'ui' || driver === 'desktop'
+const host = driver === 'agent'
+  ? undefined
+  : driver === 'desktop'
+    ? await startDesktop({ target, pluginConfig: requirements.pluginConfig })
+    : await startHost({ target, pluginConfig: requirements.pluginConfig })
 const api = host === undefined ? undefined : await hostApi(host.page)
 /** @type {Record<string, unknown>} */
 const scratch = {}
@@ -516,7 +536,8 @@ try {
         args: /** @type {Record<string, unknown>} */ (expandMarkers(step.args ?? {}, markers)),
         scratch,
         api,
-        page: driver === 'ui' ? host?.page : undefined,
+        page: hasPage ? host?.page : undefined,
+        carrier: host?.carrier,
         hostLogPath: host?.logPath,
         outDir,
       })
@@ -540,17 +561,31 @@ try {
       // `${label}.core.*`, this writes `${label}.${verb}.*`.
       applyExpect(checks, `${label}.${step.verb}`, observations, step.expect, markers)
     }
-    if (step.gate === true) {
-      // Close the host *before* finishing: `finish` ends the process, and a
-      // `process.exit` skips the `finally` below, so a gated run would otherwise
+    if (step.gate === true || step.gate === 'keep-alive') {
+      const keepAlive = step.gate === 'keep-alive'
+      // Close the host *before* finishing, because `finish` ends the process and a
+      // `process.exit` skips the `finally` below — a gated run would otherwise
       // leave a DSH host and its tunnel alive behind it.
-      await host?.close()
+      //
+      // `keep-alive` is the deliberate exception: the reader has been asked to do
+      // something *in* this host, so closing it would stop the check. The home and
+      // the process are then this process's leftovers on purpose, and the resume
+      // instructions below say where they are.
+      if (!keepAlive) await host?.close()
       // Stop while the evidence is fresh, so a reader can look before the verdict
       // is folded. Resuming re-folds and never re-runs: the browser and the
       // throwaway home are gone by then, and pretending otherwise would let a
       // resumed run report a step it never executed.
       finish('awaiting-judgement', {
-        'resume.json': { scenario: scenarioId, target, driver, nextStep: index + 1, checks, scratch },
+        'resume.json': {
+          scenario: scenarioId,
+          target,
+          driver,
+          nextStep: index + 1,
+          checks,
+          scratch,
+          ...keepAlive && host !== undefined ? { keptAlive: { home: host.home, logPath: host.logPath } } : {},
+        },
       })
     }
   }

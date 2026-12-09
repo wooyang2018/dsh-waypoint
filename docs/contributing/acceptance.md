@@ -275,31 +275,53 @@ node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out t
 
 ## 桌面载体
 
-有一个行为只存在于桌面应用里：被选中的非图片文件变成一个 `@<path>` 引用而不是一次上传，因为 preload 暴露了 `__DSH_HOST_PATHS__.pathFor(file)`，而输入框在那个桥答得出话时优先用路径。`dsh web` 没有这样的桥，所以那里每个被选中的文件都走上传——这就是它没法在浏览器里检查、也就是 web 侧的 `attachment-roundtrip` 不覆盖它的原因。
+`--driver desktop` 把一个场景跑在**真实的 DSH 桌面应用**里，而不是 Chrome。它存在的理由是一个事实：两个宿主的能力面不同，而差异是**单向**的——桌面缺的东西在 Web 上测不出来，失败又全是静默的。能力表在 [adapting-to-dsh-releases.md §7](adapting-to-dsh-releases.md)（每次挪基线要对 `app.asar` 重核）。
 
-两个后果使它成为一条两命令的检查而不是一个场景：
-
-- 那个桥只对一个由**操作系统**交给应用的文件作答。一个合成的 `File`——`setInputFiles` 造出来的就是——没有路径，于是走上传分支。选择必须经原生对话框；
-- 原生对话框没法从 Node 脚本驱动，而这个 harness 没有桌面自动化依赖。由一个人（或 agent 自己的桌面工具）完成选择，harness 在它两侧断言。
+和其它 driver 一样，它挂同一份插件、连同一台真实主机，只换渲染页面的载体：
 
 ```sh
-node scripts/acceptance/desktop-check.mjs --record --target <alias> --out <dir>
-# 在输入框里挑一个 fixture 并发送
-node scripts/acceptance/desktop-check.mjs --verify --target <alias> \
-  --baseline <dir>/baseline.json --expect scripts/acceptance/fixtures/attachment.txt
+node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario desktop-carriers
 ```
 
-两半都要断言，因为单独任何一半都可以因为错误的原因而满足：输入框必须持有一个 `@` 引用**并且**没有 chip（preload 的桥答了话），而远端日志必须带着一个在 `--record` 时刻还不存在的会话的文件分片（插件解析了引用并转发了字节）。
+### 隔离，以及为什么它不是可选的
 
-那条引用在编辑器文本里不是一个字面的 `@`——它渲染成一个装饰 chip，所以 `innerText` 里永远不含它。输入框给自己的 chip 打标记（`data-composer-chip="reference"`），而那个标记才是检查读的东西：从文本猜，会把一个正确的引用判成上传。
+[`drivers/desktop.mjs`](../../scripts/acceptance/drivers/desktop.mjs) 自己起一个应用，不连操作者正在用的那个。两个身份各自独立：
 
-### 这一对确立了什么
+- **`DSH_HOME`** 决定加载哪个 profile。`resolveDesktopPaths` 把它放在 `$DSH_HOME/profiles/desktop`，所以新的 home 就是新的 profile，插件可以装进去而不碰操作者的。
+- **`--user-data-dir`** 决定这是哪个应用实例。`claimDesktopSingleInstance` 用的是 `requestSingleInstanceLock()`，它按 Electron 的 user-data 目录区分；不带这个 flag，新进程会抢不到锁并立刻退出。
 
-对着操作者自己的应用、经原生对话框挑 fixture 的一次运行，产出了唯一只有一种解释的组合：输入框持有一个**引用**（`data-composer-chip="reference"`，没有上传 chip），而一个在 `--record` 时刻还不存在的会话的远端日志带着 `name: attachment.txt` 与三个文件分片。桌面输入框引用了一条路径，插件在本地文件系统上解析了它，远端把它作为自己暂存的附件接纳了。`dsh web` 根本产生不了前一半，这就是它不能做成场景的原因。
+两条都实测过：与正在运行的应用并存的隔离实例会报 `DevTools listening on ws://127.0.0.1:<port>`、打印自己的 `dsh web:` URL，另一个不受影响。
 
-选择本身正是它没被自动化的理由：`webUtils.getPathForFile` 只对由操作系统交给应用的文件作答，所以一个合成的 `File` 走上传分支。另外两条路试过并且是封死的——agent 的桌面输入工具拒绝把 DSH host 窗口当目标（`HOST_INPUT_DENIED`），而 Windows 拒绝一个辅助进程对那个对话框调 `SetForegroundWindow`。
+插件经**受支持的路径**进入那个 profile：`dsh plugin --profile desktop add` 在参数解析阶段就被拒，所以 driver 跑 `scripts/dev/install-local.mjs`（它 import 了导出函数 `runCli` 并传 `manageDesktopProfile`），把 `DSH_HOME` 指向临时 home、`DSH_INSTALL_TARBALL` 指向待测构建——那是脚本自己文档化的移交方式。
 
-两条命令都通过 DevTools 协议连接，所以应用必须带 `--remote-debugging-port=9222` 启动；[`desktop.mjs`](../../scripts/acceptance/desktop.mjs) 里的 `connectDesktop` 会等那个端点（`DEFAULT_ENDPOINT`）而不是立刻失败，因为「重启它并带上那个参数，然后告诉我」本身就是一场竞态。`desktop-check.mjs` 以 0/1/2 对应 通过/失败/无法判断，`--composer` 在你不跑整对的时候只读输入框。
+### `ui.open-web-ui`：一个只有桌面能回答的问题
+
+**Open remote Web UI** 解析出一个隧道地址，然后必须把它送到某处，而两个载体的答案不同：浏览器开一个窗口（Playwright 看得见），桌面外壳**拒绝每一个 `window.open`** 并把 http(s) 导航转成 `shell.openExternal`（本进程看不见）。
+
+所以这个 verb 断言**每个载体可观测的后果**，而不是「出现了标签页」：`desktop` 要求发出了一次带正确 URL 的导航，`web` 要求一个弹窗且**禁止**导航。两个方向都断言，因为「另一个载体不该被用到」正是缺陷的形状——桌面端在修好之前，那个动作既没弹窗也没导航，只是安静地什么都不做。
+
+导航靠点击前注入的探针观测：客户端调 `location.assign`，探针记下参数并吞掉这次赋值——真的跟过去会把应用换成转发的页面，那是这个 run 唯一不能发生的事。
+
+### 原生文件选择：唯一保留的人手环节
+
+有一个行为只存在于桌面应用里：被选中的非图片文件变成一个 `@<path>` 引用而不是一次上传，因为 preload 暴露了 `__DSH_HOST_PATHS__.pathFor(file)`，而输入框在那个桥答得出话时优先用路径。那个桥只对由**操作系统**交给应用的文件作答，所以 `setInputFiles` 造的合成 `File` 走上传分支——选择必须经原生对话框，而原生对话框没法从 Node 驱动。
+
+`desktop-attachment` 场景因此停在一步 gate 上等人，而不是放弃检查：
+
+```sh
+node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario desktop-attachment
+# 场景停住（awaiting-judgement），应用与临时 home 留着
+# 现在在那个窗口里点附件、经原生对话框挑 fixtures/attachment.txt
+node scripts/acceptance/run.mjs --resume <outDir> ...
+```
+
+`"gate": "keep-alive"` 是为此新增的语义。普通 gate 结束 run 时会**先关掉 host**（`process.exit` 会跳过清理），但这里读者被要求在那个 host **里**做事，关掉它等于取消检查。所以 `resume.json` 会记下 `keptAlive.home` 与 `logPath`，它们是这次 run 故意留下的东西。
+
+两半都要断言，因为单独任何一半都可以因为错误的原因而满足：`ui.composer` 要求输入框持有一个 `@` 引用**并且**没有 chip，而 `session.snapshot` 要求远端日志带着文件分片。
+
+那条引用在编辑器文本里不是一个字面的 `@`——它渲染成装饰 chip，所以 `innerText` 里永远不含它。输入框给自己的 chip 打标记（`data-composer-chip="reference"`），检查读的是那个标记：从文本猜，会把一个正确的引用判成上传。
+
+另外两条自动化路试过并且是封死的：agent 的桌面输入工具拒绝把 DSH host 窗口当目标（`HOST_INPUT_DENIED`），而 Windows 拒绝一个辅助进程对那个对话框调 `SetForegroundWindow`。
 
 ## 这一层不做什么
 

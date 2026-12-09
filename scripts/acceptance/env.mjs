@@ -25,6 +25,7 @@
  * @module scripts/acceptance/env
  */
 import { spawn } from 'node:child_process'
+import { appExecutable } from '../lib/dsh-runtime.mjs'
 
 /**
  * SSH options shared by every command this harness runs.
@@ -339,7 +340,7 @@ export async function readAgentState(destination, options = {}) {
  * @property {boolean} [singleProcess] At most one `dsh web` **on the host**. The
  *   per-`DSH_HOME` rule is always enforced; this is the stricter fact a scenario
  *   states when it needs the machine to itself.
- * @property {'agent' | 'host' | 'ui'} [driver] Which driver must run the scenario.
+ * @property {'agent' | 'host' | 'ui' | 'desktop'} [driver] Which driver must run the scenario.
  * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
  * @property {boolean} [fault] The scenario changes the host on purpose (a restart), so
  *   `run.identity-stable` reports `skipped` instead of failing.
@@ -387,6 +388,14 @@ export function certify(facts, state, requirements) {
     problems.push(`profile has ${String(facts.deepseekModules)} packages under node_modules/@deepseek-ai (installed by hand)`)
   }
   if (facts.npmLockfile) problems.push('profile carries a package-lock.json (npm install, not pnpm)')
+
+  // The `desktop` carrier drives a real application, so a machine without one
+  // cannot run the scenario — and that is an environment fact, not a product
+  // defect. Reporting it as `invalid` is what keeps a missing Electron away from
+  // the verdict the run is actually about.
+  if (requirements.driver === 'desktop' && appExecutable?.() === undefined) {
+    problems.push('the desktop driver needs the DSH Desktop application; set DSH_APP_EXECUTABLE')
+  }
 
   // One `dsh web` per DSH_HOME. Two write the same agent.json, so the recorded
   // port can belong to a process that has already exited.

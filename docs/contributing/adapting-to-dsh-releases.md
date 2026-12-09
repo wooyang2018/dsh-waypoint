@@ -155,4 +155,30 @@ pnpm build && pnpm typecheck && pnpm test && node scripts/release/release-plugin
 
 这一页只写可执行的动作，不记版本之间的对照数字：CHANGELOG 留着每次发布的摘要。
 
-相关页：[development.md](development.md)、[testing.md](testing.md)、[acceptance.md](acceptance.md)、[protocol.md](../internals/protocol.md)
+## 7. 重新确认桌面外壳的能力面
+
+客户端是**同一份产物**跑在两个宿主里：DSH Web profile（普通浏览器）与 DSH Desktop（Electron 外壳）。`packages/local-plugin/package.json` 声明 `dsh.client.platform: "web"`，两边加载的是同一个 `lib/client.js`，但宿主给的**能力面不同**，而且差异是单向的：桌面侧缺的东西在 Web 上测不出来，失败又全是静默的。
+
+这些事实住在 **`resources/app.asar` 里，不在本仓库**，所以每次挪基线都要重新核对一遍，不能靠记忆：
+
+| 能力 | Web profile | 桌面外壳 | 怎么核对 |
+|---|---|---|---|
+| `window.open` 新窗口 | 正常 | **一律被拒** | `lib/main.js` 里主窗口的 `setWindowOpenHandler` 是否仍无差别返回 `{ action: 'deny' }` |
+| 外部链接 | `window.open` | http(s) **导航**被 `will-navigate` 拦下后交给 `shell.openExternal` | 同一个 `createWindow` 里的 `will-navigate` 分支 |
+| `location.assign(外部地址)` | 把应用导航走 | 交给系统浏览器 | 同上 |
+| `dshDesktop.browser` | 不存在（无 preload） | 主 frame 上有完整产品桥 | `lib/preload-app.cjs` 里 `exposeInMainWorld("dshDesktop", …)` 的条件 |
+| `__DSH_DIRECTORY_PICKER__` | 不存在 | 存在，走原生 `dialog.showOpenDialog` | preload 的 expose 列表 |
+| `navigator.clipboard` | 浏览器权限 | 主进程对**除 `media` 外全部放行** | `installMicrophonePermissions` 里 `permission !== "media"` 的分支 |
+| 页面 origin | `http://127.0.0.1:<port>` | `dsh-app://app` | `registerSchemesAsPrivileged` 的 privileges |
+| CSP | Host 决定 | 主进程**不注入** | 搜 `Content-Security-Policy` 应无命中 |
+
+读 `app.asar` 要经应用自己的二进制（普通 Node 打不开）：`ELECTRON_RUN_AS_NODE=1 "./DeepSeek Harness.exe" -e "…"`。
+
+判定「我在外壳里」的**唯一**可靠依据是 `dshDesktop.browser.acquire` 存在，不是全局本身（non-main frame 只有一个 `{ protocolVersion }`）、不是协议名、不是 `process`（`sandbox` + `contextIsolation` 全开）。实现在 `packages/local-plugin/src/client/open-browser.ts` 的 `desktopShellPresent`。
+
+两处不随 DSH 版本变、因此写在这里的结论：
+
+- **一个被拒绝的句柄不等于没有载体。** 桌面端 `window.open` 必然返回 `null`，把返回值当成「能不能打开」的答案会让动作退化成「关掉刚被拒绝的占位窗口」——按钮转了、停了、什么都没发生。这是 v1.4.0 引入「先占后导」后、直到 v1.5.0 之后才被用户发现的缺陷。
+- **测试桩必须能表达两个宿主。** 只测「弹窗没被拦的浏览器」的桩，对桌面端零证据力。`packages/local-plugin/test/support/host-double.ts` 是这条的唯一实现；端到端那一侧是 `scripts/acceptance/drivers/desktop.mjs` 与 `--driver desktop`。
+
+相关页：[development.md](development.md)、[testing.md](testing.md)、[acceptance.md](acceptance.md)、[protocol.md](../internals/protocol.md)、[pitfalls.md](pitfalls.md)

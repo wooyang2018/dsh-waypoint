@@ -226,7 +226,19 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 教训不是「再加一次 `window.open`」——await 之后那次同样会被拒——而是**一个被拒绝的句柄不等于没有载体**：主窗口的 `will-navigate` 会把外部 http(s) 地址转给 `shell.openExternal`，这就是桌面外壳的第二个载体，而且不需要瞬时激活。它只在 `dshDesktop.browser` 这个产品桥存在时才可用，因为普通浏览器里同一调用会导航走整个 DSH 页面。见 [port-forwarding.md](../internals/port-forwarding.md) §4 第 5 步。
 
-回归为 `open-web-ui.test.ts` 与 `link-forwarding.test.ts` 里的 `a refused claim inside the desktop shell` 组：把兜底删掉，两组各有一条用例变红。
+回归为 `open-web-ui.test.ts` 与 `link-forwarding.test.ts` 里的 `a refused claim inside the desktop shell` 组：把兜底删掉，两组各有一条用例变红；端到端那一侧是 `--driver desktop` 的 `desktop-carriers` 场景。
+
+同一缺陷在转写链接上有第二个入口：`ctrl`/`meta`/`shift` 点击或 `target=_blank` 会跳过侧栏（它满足不了「新标签页」）直接 steer 已占窗口，而桌面端那个窗口永远是 `null`，于是「发布了一个端口、然后什么也没打开」。修法是 `deliverNewTab`，两条路径共用。
+
+### 同一个能力在两个宿主上失败方式不同，而测试只认识其中一个
+
+除 `window.open` 之外，还有三处差异容易在同一份代码里被当成「通用」的：
+
+- **剪贴板**：两处写剪贴板曾分叉——`session-id-copy` 失败会 toast，`panel-workspaces` 的 `copyPath` 把 rejection 交给空函数体，于是同一失败下菜单项一个会解释、一个像死的。现在共用 `client/clipboard.ts` 的 `copyText`。
+- **目录选择**：`pickLocalDirectory` 依次试 `__DSH_DIRECTORY_PICKER__` → `uiWorkspace.pickDirectory` → `remote.directoryPicker`。桌面端命中第一条，Web 端命中第二条，而测试只覆盖过第二条——删掉桌面桥全套仍绿。
+- **可见性**：`promotion-poll.ts` 的 `HIDDEN_MS`（5s）贴着宿主 `VISIBLE_SESSION_TTL_MS`（5s），`STEADY_MS` 留了 10 倍余量。这一条**没有**差异（最小化也是 `hidden`），但改任一侧都要重核余量。
+
+三者的共同教训是：**「在浏览器里成立」不是证据**。测试桩必须能表达两个宿主，`packages/local-plugin/test/support/host-double.ts` 是这条的唯一实现（沙箱形态给加载构建产物的套件，全局形态给 import 源码的），端到端那一侧是 `--driver desktop`。
 
 ### 请求侧也生成字段表
 

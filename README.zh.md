@@ -287,7 +287,7 @@ pnpm verify
 - [会话适配器](docs/internals/session-adapters.md)——Remote 命名空间分类、下行提示、审批、提问，以及由远端作答的 `/` 菜单
 - [文件与终端](docs/internals/files-and-terminals.md)——文件列表、搜索、Git、`@` 菜单与 PTY 如何到达远端主机
 - [端口转发](docs/internals/port-forwarding.md)——点击一个 loopback 链接如何打开远端 dev server
-- [桌面与 Web 的能力差异](docs/internals/desktop-vs-web.md)——两个宿主的浏览器能力哪里不同、唯一可靠的区分办法，以及为什么只测浏览器的桩会盖住桌面端的失败
+- [适配新的 DSH 发布](docs/contributing/adapting-to-dsh-releases.md) §7——桌面外壳的能力表（每次挪基线都要对 `app.asar` 重核），以及唯一可靠的区分办法
 - [模型凭据](docs/internals/model-credentials.md)——模型密钥放在哪台机器上，远端被告知了什么
 - [Wire protocol](docs/internals/protocol.md)——路由、信封、错误表、数值边界，以及机器校验的导出清单
 - [镜像路径的主机归属](docs/internals/mirror-host-resolution.md)——为什么远端路径不指向某台主机、为什么歧义被拒绝而不是猜测，以及 `spawn git ENOENT` 到底是什么

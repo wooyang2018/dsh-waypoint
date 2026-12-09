@@ -2,7 +2,7 @@
  * The host a client case runs in: a browser profile, or the desktop shell.
  *
  * The client is one bundle loaded by both, and the two hosts do **not** offer
- * the same capabilities — see `docs/internals/desktop-vs-web.md`. The expensive
+ * the same capabilities — see `docs/contributing/adapting-to-dsh-releases.md` §7. The expensive
  * difference is that the desktop shell refuses every `window.open` from its main
  * window (routing http(s) to `shell.openExternal` instead), so a claim answers
  * `null`. A double whose `window.open` simply succeeds models the one case that

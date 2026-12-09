@@ -40,7 +40,6 @@
 | [会话适配器](internals/session-adapters.md) | Remote 命名空间分类（什么转发、什么拒绝、什么留本地）、下行提示、审批桥、提问桥、`/` 菜单 | 改适配器的人 |
 | [文件与终端](internals/files-and-terminals.md) | 文件列表、搜索、Git、`@` 菜单与 PTY 怎么到达远端机器 | 开发者 |
 | [端口转发](internals/port-forwarding.md) | 点一个 loopback 链接怎么打开远端 dev server，以及它做不到什么 | 开发者 |
-| [桌面与 Web 的能力差异](internals/desktop-vs-web.md) | 同一份客户端产物在两个宿主里可用的浏览器能力哪里不同、怎么可靠地区分、为什么只测浏览器桩会盖住桌面端失败 | 改客户端的人 |
 | [模型凭据](internals/model-credentials.md) | 模型密钥放在哪台机器上，远端被告知了什么 | 开发者、运维 |
 | [Wire protocol](internals/protocol.md) | 线上契约：端点、信封、错误表、每条路由、数值边界、机器校验的导出清单 | 实现者、审计者 |
 | [镜像路径的主机归属](internals/mirror-host-resolution.md) | 一个远端绝对路径为什么不能反推出主机，歧义为什么被拒绝而不是猜 | 改路径归属的人 |

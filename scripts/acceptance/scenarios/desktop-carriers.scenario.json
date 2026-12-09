@@ -1,0 +1,31 @@
+{
+  "id": "desktop-carriers",
+  "title": "The desktop shell delivers an external address where a browser would open a window",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "driver": "desktop",
+    "agent": true,
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.open-web-ui",
+      "args": { "expectCarrier": "desktop" },
+      "expect": { "carrier": "desktop", "delivered": "external", "carriesToken": true }
+    },
+    {
+      "verb": "ui.open-web-ui",
+      "args": { "expectCarrier": "desktop", "modifier": "ctrl" },
+      "expect": { "carrier": "desktop", "delivered": "external", "carriesToken": true }
+    }
+  ],
+  "judged": [
+    {
+      "id": "desktop.modifier-still-delivers",
+      "assert": "a ctrl-click on the Web UI action reached the shell instead of being dropped",
+      "rubric": "Compare the two ui.open-web-ui observations: the second used modifiers ['Control'] and still reports delivered 'external'. A second observation reporting delivered 'none' means the new-tab branch trusted a window handle the shell always refuses."
+    }
+  ]
+}

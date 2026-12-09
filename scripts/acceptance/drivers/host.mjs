@@ -32,11 +32,11 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { chromium } from '@playwright/test'
 import { electronCliLaunch } from '../../lib/dsh-runtime.mjs'
 import { readManifest, repoRoot } from '../../lib/paths.mjs'
 import { newestPluginTarball } from '../package-contract.mjs'
 import { redact } from '../redact.mjs'
+import { connectPage } from './page.mjs'
 
 /**
  * @typedef {import('node:child_process').ChildProcess} ChildProcess
@@ -219,7 +219,7 @@ export function sshFacts(destination) {
  * @param {string} destination Alias to keep.
  * @returns {string} Path of the written config.
  */
-function writeSshConfig(home, destination) {
+export function writeSshConfig(home, destination) {
   const facts = sshFacts(destination)
   if (facts.hostname === '') throw new Error(`ssh -G ${destination} reported no hostname`)
   const path = join(home, 'ssh-config')
@@ -275,7 +275,7 @@ export function dshTargetVersion() {
  * @param {Record<string, unknown>} extra
  * @returns {string} YAML patch text.
  */
-function patchYaml(sshConfigPath, extra) {
+export function patchYaml(sshConfigPath, extra) {
   /** @type {Record<string, unknown>} */
   const config = {
     sshBinary: 'ssh',
@@ -306,6 +306,7 @@ function patchYaml(sshConfigPath, extra) {
  * @property {string} logPath Concatenated host stdout/stderr.
  * @property {string} sshConfigPath The config discovery must have read.
  * @property {Page} page Authenticated browser page.
+ * @property {'web' | 'desktop'} carrier Which host rendered that page.
  * @property {Browser} browser
  * @property {ChildProcess} child
  * @property {() => Promise<string>} restart Stop and start the same home again.
@@ -321,6 +322,7 @@ function patchYaml(sshConfigPath, extra) {
  * @property {Record<string, unknown>} [pluginConfig] Extra plugin config keys.
  * @property {(home: string) => void} [prepareHome] Runs before the plugin is installed.
  * @property {boolean} [addHost] Add and connect the host (default true).
+ * @property {'web' | 'desktop'} [carrier] Which host renders the page (default `web`).
  */
 
 /**
@@ -333,7 +335,8 @@ export async function startHost(options) {
   const destination = options.target
   if (destination === '') throw new Error('startHost: a target destination is required')
   const launch = toLaunch(findDshCli())
-  const chromiumPath = findChromium()
+  /** @type {import('./page.mjs').CarrierKind} */
+  const carrier = options.carrier ?? 'web'
 
   const home = mkdtempSync(join(tmpdir(), 'dsh-waypoint-acceptance-'))
   options.prepareHome?.(home)
@@ -376,33 +379,43 @@ export async function startHost(options) {
   let child = startChild()
   try {
     const url = await waitForUrl(child, logPath)
-    const browser = await chromium.launch({ executablePath: chromiumPath, headless: true })
-    // Clipboard APIs are how `ui.clipboard` reads what a menu action copied, and a
-    // stock context denies the read. The grant is best-effort on purpose: a carrier
-    // that cannot grant it should fail the step that needs the clipboard, not the
-    // run that boots, so every other `ui` scenario keeps working there.
-    const context = await browser.newContext()
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {})
-    const page = await context.newPage()
-    await page.goto(url, { waitUntil: 'domcontentloaded' })
+    const attached = await connectPage(carrier, { url })
+    let page = attached.page
     if (options.addHost !== false) await addAndWaitConnected(page, destination)
     return {
       home,
       url,
       logPath,
       sshConfigPath,
-      page,
-      browser,
+      get page() { return page },
+      browser: attached.browser,
+      carrier,
       child,
+      /**
+       * Stop and start the same home again, re-attaching a page.
+       *
+       * `web` only, and the caller is expected to know: restarting the web host
+       * is a supported scenario, while the desktop carrier's Host is the
+       * application's own child process. Restarting *that* means stopping the
+       * application, which the caller started and therefore owns — a driver must
+       * not reach into it.
+       */
       async restart() {
+        if (carrier !== 'web') {
+          throw new Error('startHost.restart: only the web carrier can restart its own host')
+        }
         const previous = child
         stopChild(previous)
         await waitForExit(previous)
         child = startChild()
-        return await waitForUrl(child, logPath)
+        const next = await waitForUrl(child, logPath)
+        await attached.close()
+        const reattached = await connectPage(carrier, { url: next })
+        page = reattached.page
+        return next
       },
       async close() {
-        await browser.close().catch(() => {})
+        await attached.close().catch(() => {})
         stopChild(child)
         await waitForExit(child)
         logStream.end()
@@ -469,7 +482,7 @@ function waitForUrl(child, logPath) {
  * @param {ChildProcess} child
  * @returns {Promise<void>}
  */
-async function waitForExit(child) {
+export async function waitForExit(child) {
   if (child.exitCode !== null) return
   /** @type {Promise<void>} */
   const exited = new Promise((resolveExit) => {
@@ -619,7 +632,7 @@ export async function hostApi(page) {
  * @param {string} target
  * @returns {Promise<void>}
  */
-async function addAndWaitConnected(page, target) {
+export async function addAndWaitConnected(page, target) {
   await apiCall(page, 'host/add', { sshTarget: target, autoConnect: true })
   const deadline = Date.now() + CONNECT_TIMEOUT_MS
   /** @type {string} */

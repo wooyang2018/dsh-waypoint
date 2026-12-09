@@ -139,7 +139,7 @@ pnpm verify     # build + test
 | `scripts/test/keep-alive.mjs` | 每个包的 `test` 脚本都会 import 的预载，好让产品故意 `unref` 的定时器仍然触发 |
 | `scripts/test/extract-dsh-modules.mjs` | 从 `app.asar`（或普通 `node_modules`）里把 DSH 模块闭包抽出来给验收脚本用 |
 
-`acceptance/`——真实主机 harness。`run.mjs` 跑一个场景，`suite.mjs` 跑全部，`env.mjs` 认证主机，`verbs.mjs`/`ui-verbs.mjs`/`forward-verbs.mjs`/`fault-verbs.mjs` 是 verb 注册表，`checks.mjs`/`evidence.mjs` 判定期望与引用，`redact.mjs` 把密钥挡在制品之外，`drivers/host.mjs` 起一次性 host，`desktop.mjs`/`desktop-check.mjs` 通过 DevTools 协议驱动真实桌面应用。`scenarios/` 放场景文件，`scenarios.lock.json` 放它们的哈希。它在 [acceptance.md](acceptance.md) 里描述，需要一台可达的 SSH 主机。
+`acceptance/`——真实主机 harness。`run.mjs` 跑一个场景，`suite.mjs` 跑全部，`env.mjs` 认证主机，`verbs.mjs`/`ui-verbs.mjs`/`forward-verbs.mjs`/`fault-verbs.mjs` 是 verb 注册表，`checks.mjs`/`evidence.mjs` 判定期望与引用，`redact.mjs` 把密钥挡在制品之外，`drivers/host.mjs` 起一次性 host，`drivers/page.mjs` 决定页面由哪个宿主渲染，`drivers/desktop.mjs` 起一次性桌面应用（各自独立的 `DSH_HOME` 与 `--user-data-dir`），`desktop.mjs` 是那个经 DevTools 协议连窗口的连接器。`scenarios/` 放场景文件，`scenarios.lock.json` 放它们的哈希。它在 [acceptance.md](acceptance.md) 里描述，需要一台可达的 SSH 主机。
 
 `e2e-review/`——`bundle-adapters.mjs` 从 Forge 源码生成 `adapters/`，`run.mjs` 是你要拷到主机上跑的那个脚本。生成的目录被排除在 `scripts/tsconfig.json` 之外，因为它 import 的文件只存在于那台主机上。
 

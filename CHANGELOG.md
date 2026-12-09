@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### Added
+
+- **A `--driver desktop` scenario runs in the real DSH Desktop application.** The acceptance harness
+  could only ever render a page in Chrome: `startHost` booted `dsh web` and navigated a browser at it,
+  so "which driver" and "which host renders the page" were the same question, and the desktop shell —
+  whose `window.open` is refused outright — had no automated coverage at all. `drivers/page.mjs` splits
+  that decision out of the host lifecycle, and `drivers/desktop.mjs` supplies the other half: an
+  **isolated** application, with its own `DSH_HOME` (which decides the profile, via
+  `resolveDesktopPaths`) and its own `--user-data-dir` (which decides the Electron instance, via
+  `requestSingleInstanceLock`), so a run never touches the operator's application. Both facts were
+  measured rather than assumed. The plugin reaches that profile through `install-local.mjs`, the
+  documented path for a profile the CLI refuses.
+
+- **`ui.open-web-ui` asserts the consequence each host actually has.** A browser opens a popup
+  Playwright can see; the shell refuses every `window.open` and turns an http(s) navigation into
+  `shell.openExternal`, which no process here can see. The verb therefore requires a navigation with
+  the right URL on `desktop` and a popup with *no* navigation on `web` — both directions, because
+  "the other carrier was used" is the shape of the defect: before the fix the action produced neither.
+
+- **`"gate": "keep-alive"` stops a run without closing the host.** A gate normally tears the host down
+  first, since `finish` exits and `process.exit` skips the cleanup. The one check that needs a person —
+  a native file dialog `setInputFiles` cannot reach — needs the application they are about to click
+  in, so this variant leaves it running and records `keptAlive.home`/`logPath` in `resume.json`.
+
+### Changed
+
+- **`desktop-check.mjs` is gone, and its two halves are scenarios.** The record/verify pair used to be
+  hand-run around a native pick; `desktop-attachment` is now one scenario with a `keep-alive` gate
+  where the person works, and `ui.composer` plus the existing `session.snapshot` fold the verdict. The
+  shipped page `docs/internals/desktop-vs-web.md` is gone too: its capability table moved to
+  [adapting-to-dsh-releases.md §7](docs/contributing/adapting-to-dsh-releases.md), where it is
+  re-checked on every baseline move because the facts live in `app.asar`, and its traps joined
+  [pitfalls.md](docs/contributing/pitfalls.md). What remained became executable instead of prose.
+
 ### Fixed
 
 - **A ctrl-click on a loopback link did nothing inside the desktop app.** This is the same carrier bug
@@ -33,11 +67,12 @@
 
 ### Added
 
-- **[Desktop versus Web](docs/internals/desktop-vs-web.md) is now written down.** Two bugs of the same
+- **The desktop shell's capability gap is written down.** Two bugs of the same
   shape — a browser behaviour the desktop shell does not have — were each found by a user rather than
   by the suite, because the client's test doubles model a browser where the popup is allowed. The page
-  tabulates which capabilities actually differ (read from `app.asar`), names the one reliable way to
-  detect the shell, and states the double each new case needs: a browser double whose `open` succeeds,
+  tabulates which capabilities actually differ (read from `app.asar`) in
+  [adapting-to-dsh-releases.md §7](docs/contributing/adapting-to-dsh-releases.md), names the one reliable
+  way to detect the shell, and states the double each new case needs: a browser double whose `open` succeeds,
   one whose `open` is refused, and a shell double, because only the third can regress this class.
 
 - **The host doubles are a shared fixture rather than a copy per suite.** `test/support/host-double.ts`

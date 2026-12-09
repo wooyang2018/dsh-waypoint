@@ -71,8 +71,11 @@ import { requireApi } from './verb-context.mjs'
  *   Every reader takes `args.<name>` first, so a scenario can override what the
  *   previous step recorded; `compare: true` / `useNew` / `blank` are the three
  *   arguments that choose between those sources.
- * @property {import('./drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui` drivers.
- * @property {import('@playwright/test').Page | undefined} page Present only under the `ui` driver.
+ * @property {import('./drivers/host.mjs').HostApi | undefined} api Present only under the `host`/`ui`/`desktop` drivers.
+ * @property {import('@playwright/test').Page | undefined} page Present under `ui` (a browser) and `desktop` (the shell).
+ * @property {'web' | 'desktop' | undefined} [carrier] Which host rendered `page`. A verb that
+ *   opens an address must read this: the two hosts deliver differently, so "did it
+ *   work" has a different observable answer in each.
  * @property {string | undefined} hostLogPath The DSH host's own log, for diagnosing a failure.
  * @property {string} outDir Where a ui verb writes its screenshots.
  * @property {string} [remoteHome] The isolated remote home this run talks to, when

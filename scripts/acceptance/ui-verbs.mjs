@@ -483,6 +483,63 @@ export const UI_VERBS = {
    * The path lands in `verdict.json`, which is what makes a judged check's
    * citation checkable: an answer that names a screenshot must be able to.
    */
+  /**
+   * Read what the composer holds, and say which branch the attachment took.
+   *
+   * In the desktop application a picked non-image file becomes an `@<path>`
+   * reference, because the preload exposes `__DSH_HOST_PATHS__.pathFor(file)` and
+   * the composer prefers a path when that bridge answers. In `dsh web` the same
+   * pick becomes an uploaded chip. The two are distinguishable from the product's
+   * own marker (`data-composer-chip`), which beats guessing from text: a
+   * reference renders as a decorator chip, so no `@` appears in `innerText` at all.
+   *
+   * The pick itself is not driven here and cannot be: `getPathForFile` answers
+   * only for a file the operating system handed the application, so a synthetic
+   * `File` takes the upload branch. That is why the scenario using this verb
+   * stops at a gate for a person to pick the file.
+   */
+  'ui.composer': async context => {
+    if (context.page === undefined) throw new Error('ui.composer needs the ui driver')
+    const basename = String(context.args.basename ?? '')
+    const read = await context.page.evaluate((wanted) => {
+      /** @type {any} */
+      const view = globalThis
+      const editor = view.document.querySelector('textarea, [contenteditable="true"]')
+      if (editor === null) return { missing: true, text: '', html: '', chips: [], pathSegments: [] }
+      const chips = [...editor.querySelectorAll('[data-composer-chip]')].map((chip) => ({
+        kind: chip.getAttribute('data-composer-chip') ?? '',
+        title: chip.querySelector('[title]')?.getAttribute('title') ?? chip.getAttribute('title') ?? '',
+      }))
+      const text = editor.innerText ?? ''
+      const html = (editor.innerHTML ?? '').slice(0, 800)
+      const pathSegments = [...text.matchAll(/@([^\s@]+)/gu)].map((match) => match[1] ?? '')
+      return { missing: false, text, html, chips, pathSegments, wanted }
+    }, basename)
+    exact(context.checks, `${context.step}.core.editor`, 'the composer is on screen', read.missing !== true,
+      read.missing === true ? 'no textarea or [contenteditable]' : `${String(read.text.length)} chars`)
+
+    const referenceChips = read.chips.filter((chip) => chip.kind === 'reference')
+    const reference = referenceChips.some((chip) => basename === '' || chip.title.includes(basename))
+      || (read.pathSegments.length > 0 && (basename === '' || read.pathSegments.some((segment) => segment.includes(basename))))
+    // Anything in the attribute that is not `reference` is the upload branch.
+    const chip = read.chips.some((c) => c.kind !== 'reference')
+    exact(
+      context.checks,
+      `${context.step}.core.reference`,
+      'the composer holds an @ reference',
+      reference,
+      reference ? `reference chip${basename === '' ? '' : ` naming ${basename}`}` : `chips=${JSON.stringify(read.chips).slice(0, 200)}`,
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.no-upload`,
+      'the composer did not take the upload branch',
+      !chip,
+      chip ? 'an upload chip is present, so the preload bridge did not answer' : 'no upload chip',
+    )
+    return { reference, chip, text: read.text.slice(0, 400), html: read.html, chips: read.chips, pathSegments: read.pathSegments }
+  },
+
   'ui.screenshot': async context => {
     if (context.page === undefined) throw new Error('ui.screenshot needs the ui driver')
     const name = String(context.args.name ?? 'screenshot').replace(/[^A-Za-z0-9._-]/gu, '-')
@@ -499,5 +556,122 @@ export const UI_VERBS = {
     await context.page.screenshot({ path, type: 'png', fullPage: false })
     exact(context.checks, `${context.step}.core.captured`, 'the page was captured', true, path)
     return { path, captured: true }
+  },
+
+  /**
+   * Click a host row's **Open remote Web UI** action and report how it arrived.
+   *
+   * This is the verb the `desktop` driver exists for. The action resolves a
+   * tunnelled URL over the Host channel and then has to put it somewhere, and the
+   * two carriers answer differently:
+   *
+   * - a browser opens a window, which Playwright can see as a popup;
+   * - the DSH desktop shell **refuses every `window.open`** and turns an http(s)
+   *   navigation into `shell.openExternal`, which is a window this process cannot
+   *   see at all.
+   *
+   * So the verb asserts the *observable consequence of each carrier* rather than
+   * "a tab appeared": for `desktop` it requires that a navigation was requested
+   * with the right URL, for `web` it requires a popup and forbids a navigation.
+   * Asserting the carrier rather than sniffing keeps the expectation in the
+   * scenario, where a reader can argue with it.
+   *
+   * The navigation is observed by installing a probe before the click. The
+   * client calls `location.assign`, and the probe records the argument and
+   * swallows the assignment — following it would replace the application with the
+   * forwarded page, which is the one thing this must not do to the run.
+   */
+  'ui.open-web-ui': async context => {
+    if (context.page === undefined) throw new Error('ui.open-web-ui needs the ui driver')
+    const page = context.page
+    const hostLabel = String(context.args.hostLabel ?? '')
+    const expectCarrier = String(context.args.expectCarrier ?? context.carrier ?? '')
+    if (expectCarrier !== 'web' && expectCarrier !== 'desktop') {
+      throw new Error(`ui.open-web-ui needs expectCarrier "web" or "desktop", got ${JSON.stringify(expectCarrier)}`)
+    }
+    const modifier = context.args.modifier === 'ctrl'
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 30_000
+
+    // Install both observers in one evaluation, before the click: the popup
+    // listener has to be registered before the gesture, and the navigation probe
+    // has to exist before the client reaches the await that follows it.
+    await page.evaluate(() => {
+      /** @type {any} */
+      const view = globalThis
+      view.__dshwpProbe = { navigations: [], popups: [] }
+      const originalAssign = view.location.assign.bind(view.location)
+      view.__dshwpRestoreAssign = () => { view.location.assign = originalAssign }
+      /** @param {string} url */
+      view.location.assign = (url) => { view.__dshwpProbe.navigations.push(String(url)) }
+      view.__dshwpOpen = view.open.bind(view)
+      /** @param {unknown} url */
+      view.open = (url) => { view.__dshwpProbe.popups.push(String(url)); return null }
+    })
+
+    /** The row's globe button is named by the plugin's own locale entry. */
+    const names = ['Open remote Web UI', '打开远端 Web UI']
+    let clicked = false
+    let failure = ''
+    for (const name of names) {
+      const candidate = hostLabel === ''
+        ? page.getByRole('button', { name }).first()
+        : page.locator('[data-dshwp-host]', { hasText: hostLabel }).getByRole('button', { name }).first()
+      if (!await candidate.isVisible().catch(() => false)) continue
+      await candidate.click({ timeout: 15_000, modifiers: modifier ? ['Control'] : [] }).catch((error) => {
+        failure = redact(String(error)).slice(0, 200)
+      })
+      clicked = failure === ''
+      if (clicked) break
+    }
+    exact(context.checks, `${context.step}.core.reachable`, 'the Web UI action is on a host row', clicked,
+      clicked ? (modifier ? 'ctrl-click' : 'click') : failure || 'no host row offered the action')
+
+    // The Host call and the delivery are both async; poll until the carrier
+    // reacts or the budget runs out, so a slow tunnel is not a failure.
+    const deadline = Date.now() + timeoutMs
+    /** @type {{ navigations: string[], popups: string[] }} */
+    let probe = { navigations: [], popups: [] }
+    for (;;) {
+      probe = await page.evaluate(() => /** @type {any} */ (globalThis).__dshwpProbe ?? { navigations: [], popups: [] })
+        .catch(() => ({ navigations: [], popups: [] }))
+      if (probe.navigations.length > 0 || probe.popups.length > 0 || Date.now() >= deadline) break
+      await page.waitForTimeout(250)
+    }
+    await page.evaluate(() => /** @type {any} */ (globalThis).__dshwpRestoreAssign?.()).catch(() => {})
+
+    const navigation = probe.navigations.at(-1) ?? ''
+    const popup = probe.popups.at(-1) ?? ''
+    // A token in the address is what proves the browser lands signed in on the
+    // remote instead of on a login page, and it is the half of this action the
+    // carrier does not change.
+    const carriesToken = /[?&]token=/.test(navigation !== '' ? navigation : popup)
+    const delivered = expectCarrier === 'desktop'
+      ? (navigation !== '' ? 'external' : 'none')
+      : (popup !== '' ? 'window' : 'none')
+
+    exact(
+      context.checks,
+      `${context.step}.core.carrier`,
+      `the address was delivered the way the ${expectCarrier} carrier requires`,
+      delivered === (expectCarrier === 'desktop' ? 'external' : 'window'),
+      `carrier=${expectCarrier} delivered=${delivered} nav=${navigation.slice(0, 60)} popup=${popup.slice(0, 60)}`,
+    )
+    // The negative half: the shell must not have opened a popup it cannot open,
+    // and the browser must not have navigated itself away from the application.
+    exact(
+      context.checks,
+      `${context.step}.core.no-wrong-carrier`,
+      'no delivery happened through a carrier this host does not have',
+      expectCarrier === 'desktop' ? popup === '' : navigation === '',
+      `nav=${navigation !== ''} popup=${popup !== ''}`,
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.token`,
+      'the delivered address carries the browser token',
+      carriesToken,
+      carriesToken ? 'token present' : 'no token= in the address',
+    )
+    return { carrier: expectCarrier, delivered, navigation, popup, carriesToken, modifiers: modifier ? ['Control'] : [] }
   },
 }
