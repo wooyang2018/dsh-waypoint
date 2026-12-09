@@ -57,9 +57,9 @@ import type { Translate } from './locale.ts'
 import {
   claimForwardWindow,
   deliverForwardedUrl,
+  deliverNewTab,
   discardClaimedWindow,
   forwardNeedsWindow,
-  steerClaimedWindow,
   type ForwardCarrier,
 } from './open-browser.ts'
 
@@ -229,6 +229,11 @@ function readCarrier(ctx: Context, newTab: boolean): ForwardCarrier {
  * answered. A modifier and a `target` are honoured because the user pressed them
  * and the anchor asked for them; anything else is a same-tab navigation.
  *
+ * The shell's own navigation is the fourth carrier, and it is why the "new tab"
+ * branch is not allowed to end at `steerClaimedWindow`: that call answers false
+ * for a refused claim, which in the desktop shell is *every* claim, so a
+ * ctrl-click there would otherwise publish a forward and then open nothing.
+ *
  * @param held - the window the click claimed, when it claimed one.
  */
 function nativeNavigation(
@@ -249,7 +254,12 @@ function nativeNavigation(
     // after the await. Without one, the browser refused to open a window for
     // this click at all, so a `window.open` here would be refused too — and it
     // would be the post-await call the two-phase split exists to remove.
-    steerClaimedWindow(held, href)
+    //
+    // `deliverNewTab` rather than a bare `steerClaimedWindow`, because the
+    // refused claim is the normal case in the desktop shell: steering alone
+    // would drop the click there, which is the same silent no-op the Settings
+    // button had.
+    deliverNewTab({ url: href, held })
   }
 }
 

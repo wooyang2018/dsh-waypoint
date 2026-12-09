@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- **A ctrl-click on a loopback link did nothing inside the desktop app.** This is the same carrier bug
+  as the Settings action below, on the transcript's path: a click that asked for its own tab skipped
+  the sidebar and steered the window it had claimed, and the shell refuses every claim. So the click
+  published a forward, got `null` back, and opened nothing at all. `deliverForwardedUrl` now routes
+  the new-tab case through `deliverNewTab`, which still prefers a delivered claim and falls back to
+  the shell's navigation — the one carrier that needs no window.
+
 - **"Open remote Web UI" did nothing inside the desktop app.** The action resolved the tunnelled
   URL, then steered a window it had claimed before the request — correct in a browser, where
   `window.open` is only legal while the click's activation survives. The desktop shell, however,
@@ -23,6 +30,15 @@
   has) because in a browser profile the same call would replace the DSH page with the forwarded
   address. Both the Settings action and the transcript's loopback links use it, as a last resort
   after the sidebar and the claimed window.
+
+### Added
+
+- **[Desktop versus Web](docs/internals/desktop-vs-web.md) is now written down.** Two bugs of the same
+  shape — a browser behaviour the desktop shell does not have — were each found by a user rather than
+  by the suite, because the client's test doubles model a browser where the popup is allowed. The page
+  tabulates which capabilities actually differ (read from `app.asar`), names the one reliable way to
+  detect the shell, and states the double each new case needs: a browser double whose `open` succeeds,
+  one whose `open` is refused, and a shell double, because only the third can regress this class.
 
 ## 1.5.0
 

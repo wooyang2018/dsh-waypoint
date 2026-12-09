@@ -260,7 +260,8 @@ export function deliverForwardedUrl(options: {
   readonly held: Window | null | undefined
 }): ForwardDelivery {
   const { url, carrier, held } = options
-  if (!carrier.newTab && sidebarCanOpen(carrier.sidebar)) {
+  if (carrier.newTab) return deliverNewTab({ url, held })
+  if (sidebarCanOpen(carrier.sidebar)) {
     try {
       (carrier.sidebar as SidebarRightFace).openTab(BROWSER_KIND, { params: { url } })
       discardClaimedWindow(held)
@@ -270,6 +271,34 @@ export function deliverForwardedUrl(options: {
       // Session whose store the column has not adopted yet.
     }
   }
+  return deliverNewTab({ url, held })
+}
+
+/**
+ * Put a forwarded address in a tab of its own, from a click that asked for one.
+ *
+ * A modifier (`ctrl`/`meta`/`shift`) and `target=_blank` mean "not this page",
+ * so the sidebar — which can only take over the pane beside the conversation —
+ * is not a candidate at all. That leaves the claimed window as the only carrier
+ * that honours the request, and it is `null` in exactly the environment where
+ * every claim is refused (the desktop shell). Leaving the address undelivered
+ * there makes a ctrl-click do nothing at all, which is the same broken gesture
+ * the Settings button had.
+ *
+ * The shell's navigation is a whole-page one, so it cannot honour "new tab"
+ * either — but it hands the address to `shell.openExternal`, and an external
+ * browser opening a URL is a new tab from the user's point of view. It is the
+ * last resort, not the first choice: a delivered claim is still preferred
+ * because it keeps the address inside the application.
+ *
+ * @param options - the rewritten URL and the window the click claimed.
+ * @returns where the address landed.
+ */
+export function deliverNewTab(options: {
+  readonly url: string
+  readonly held: Window | null | undefined
+}): ForwardDelivery {
+  const { url, held } = options
   if (steerClaimedWindow(held, url)) return 'window'
   if (desktopShellPresent() && navigateToShell(url)) return 'external'
   return 'none'

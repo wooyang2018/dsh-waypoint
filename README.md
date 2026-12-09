@@ -462,6 +462,8 @@ look.
 - [Files and terminals](docs/internals/files-and-terminals.md) — how file listing, search, Git, the `@` menu and
   the PTY reach the remote machine
 - [Port forwarding](docs/internals/port-forwarding.md) — how clicking a loopback link opens a remote dev server
+- [Desktop versus Web](docs/internals/desktop-vs-web.md) — which browser capabilities the two hosts differ on, the
+  only reliable way to tell them apart, and why a browser-only test double hides desktop failures
 - [Model credentials](docs/internals/model-credentials.md) — which machine holds the model key, and what the
   remote is told
 - [Wire protocol](docs/internals/protocol.md) — routes, envelopes, the error table, bounds, and the

@@ -540,6 +540,36 @@ describe('a refused claim inside the desktop shell', () => {
       'sidebar:openTab:http://127.0.0.1:5173/app',
     ], 'a sidebar that can take the address is better than leaving the app')
   })
+
+  it('honours a modifier by reaching the shell when the claim is refused', async () => {
+    // A modifier asks for a tab of its own, so the sidebar is not a candidate
+    // and the claimed window is the only carrier that honours the request — and
+    // in the shell that claim is always refused. Steering alone drops the click
+    // there, which is the same silent no-op the Settings button had; the
+    // navigation is the one carrier left.
+    const h = harness({ blockWindows: true, desktop: true })
+    await h.settle()
+    h.fire(click('http://localhost:5173/app', { ctrlKey: true }).event)
+    await h.settle()
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'publish:host-1:5173',
+      'navigate:http://127.0.0.1:5173/app',
+    ], 'the modifier still gets a tab, via the shell, instead of nothing')
+  })
+
+  it('leaves a modifier undelivered outside the shell, where there is no carrier', async () => {
+    // The control for the case above: a browser profile whose popup the user
+    // blocked has nothing left, and navigating would replace the DSH page.
+    const h = harness({ blockWindows: true })
+    await h.settle()
+    h.fire(click('http://localhost:5173/app', { ctrlKey: true }).event)
+    await h.settle()
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'publish:host-1:5173',
+    ], 'no navigation in a browser profile: it would lose the application')
+  })
 })
 
 /**
