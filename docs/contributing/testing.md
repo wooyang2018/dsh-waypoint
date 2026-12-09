@@ -285,6 +285,10 @@ pnpm -F dsh-waypoint test        # 它就在 pnpm test 里
 
 没有任何一层覆盖的，是浏览器侧的那个点击本身，因为它需要一个活 GUI 里的镜像会话。`test/client/link-forwarding.test.ts` 覆盖 handler；要端到端确认，就在一个镜像会话里点一个 `http://localhost:<port>/` 链接，确认页面在**第一次**点击时就在浏览器标签里加载，并确认设置页里该主机的展开行显示出那条映射。
 
+**这句话曾经骗过人，而且骗法值得记下来。** 它说「handler 由单元测试覆盖」，而那句话字面为真、实际为假：`link-forwarding.test.ts` 的每个用例都**构造**事件并把 anchor 直接放在 `target` 上，而真实点击从不产生那个形状——转写渲染在 shadow root 里，跨过边界的点击在 `document` 级监听器看到时已经被 retarget 成宿主元素，于是 `event.target.closest('a[href]')` 什么也找不到，handler 在第一个守卫处返回，浏览器照着 `target="_blank"` 打开了**原始**远端地址。这个缺陷活了很久，因为在真主机上量到的三条事实它全都解释得了（capture 监听器从未 `preventDefault`、window 级 **bubble** 监听器仍然触发、`host/ports/publish` 一次没被调用），而单元测试里一条都没触发。
+
+所以这一层的说法现在是：handler 由单元测试覆盖，**包括一次 retarget 过的点击**（`a click that crosses a shadow boundary`，没有修复时它失败）；而「浏览器里那一次真实点击」仍由 `link-forward-click` 这个验收场景覆盖——它是唯一会在 shadow root 里真的点一下的地方。
+
 ### 真实主机的转发检查（第 5 层）
 
 脚本化，所以不需要 profile：
