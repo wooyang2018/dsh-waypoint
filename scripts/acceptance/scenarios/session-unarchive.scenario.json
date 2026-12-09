@@ -1,0 +1,131 @@
+{
+  "id": "session-unarchive",
+  "title": "Archiving then unarchiving a mirrored Session moves it out of and back into the host's list",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-sessions" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-sessions" },
+      "expect": { "path": "/tmp/dsh-waypoint-sessions" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.prompt",
+      "args": { "text": "Reply with the single word: ok" },
+      "expect": { "accepted": true }
+    },
+    {
+      "verb": "session.await",
+      "args": { "types": ["user/message"], "timeoutMs": 90000 },
+      "expect": { "found": true }
+    },
+    {
+      "verb": "session.list",
+      "expect": { "contains": true, "archivedWanted": false }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "treeitem", "name": "$target · dsh-waypoint-sessions", "timeoutMs": 90000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "treeitem", "name": "$target · dsh-waypoint-sessions" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "row": "created", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "row": "created" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.press",
+      "args": { "key": "Control+Alt+A" },
+      "expect": { "pressed": true }
+    },
+    {
+      "verb": "session.list",
+      "expect": { "contains": false, "archivedWanted": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "after-archive" } },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["视图选项", "View options"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "menuitem", "name": ["全部对话（显示已归档）", "All conversations (show archived)"], "timeoutMs": 20000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "view-options-menu" }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["全部对话（显示已归档）", "All conversations (show archived)"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "row": "created", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    { "verb": "ui.hover", "args": { "row": "created" }, "expect": { "hovered": true } },
+    {
+      "verb": "ui.click",
+      "args": { "row": "created", "button": "right" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "menuitem", "name": ["取消归档", "Unarchive session"], "timeoutMs": 20000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "archived-row-menu" }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["取消归档", "Unarchive session"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "session.list",
+      "expect": { "contains": true, "archivedWanted": false }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "after-unarchive" } }
+  ],
+  "judged": [
+    {
+      "id": "session-unarchive.round-trip",
+      "assert": "the archived row showed its Archived state before unarchiving, so the list round trip is the one the reader saw",
+      "rubric": "In archived-row-menu.png, is the mirrored Session's row visibly marked archived (dimmed title or an '已归档'/'Archived' marker) at the same time its menu offers 取消归档/Unarchive session? A row that looks active but is unbootable would mean the archived state never reached the sidebar."
+    }
+  ]
+}

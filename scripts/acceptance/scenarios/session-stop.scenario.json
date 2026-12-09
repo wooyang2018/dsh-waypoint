@@ -1,0 +1,115 @@
+{
+  "id": "session-stop",
+  "title": "The composer's Stop ends a running turn: the remote log closes the turn and the composer returns to idle",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-sessions" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-sessions" },
+      "expect": { "path": "/tmp/dsh-waypoint-sessions" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.prompt",
+      "args": { "text": "Use the bash tool to run exactly: sleep 150. Then reply with the single word done." },
+      "expect": { "accepted": true }
+    },
+    {
+      "verb": "session.await",
+      "args": { "types": ["user/message", "turn/start"], "timeoutMs": 90000 },
+      "expect": { "found": true }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": { "limit": 200 },
+      "expect": { "types": { "includes": ["turn/start"] } }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "treeitem", "name": "$target · dsh-waypoint-sessions", "timeoutMs": 90000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "treeitem", "name": "$target · dsh-waypoint-sessions" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "row": "created", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "row": "created" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "button", "name": ["停止生成", "Stop generating"], "timeoutMs": 90000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "turn-running" }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["停止生成", "Stop generating"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "session.await",
+      "args": { "types": ["turn/end"], "timeoutMs": 60000 },
+      "expect": { "found": true }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": { "limit": 200 },
+      "expect": { "types": { "includes": ["turn/end"] }, "promptCount": 1 }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "button", "name": ["发送消息", "Send message"], "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "button", "name": ["停止生成", "Stop generating"], "timeoutMs": 3000 },
+      "expect": { "count": 0 }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "after-stop" }
+    }
+  ],
+  "judged": [
+    {
+      "id": "session-stop.composer-idle",
+      "assert": "the composer returned to idle rather than to a stuck running state",
+      "rubric": "In after-stop.png, does the composer show the send affordance again (a send button, not a stop button) with no running spinner left on the turn card, and no error banner saying the cancel failed? The exact half is the stop-button count of 0 and the turn/end event; this image shows what a person would see."
+    },
+    {
+      "id": "session-stop.turn-aborted",
+      "assert": "the closed turn reads as aborted rather than as a completed answer",
+      "rubric": "In after-stop.png, does the interrupted turn's cards show an aborted/stopped marker (or no assistant answer at all), rather than a completed reply? A 'sleep 150' turn cannot have completed within the run, so a completed-looking turn would mean the log's turn/end was written by something other than the cancel."
+    }
+  ]
+}

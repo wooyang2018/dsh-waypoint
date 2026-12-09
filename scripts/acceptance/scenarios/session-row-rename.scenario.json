@@ -1,0 +1,278 @@
+{
+  "id": "session-row-rename",
+  "title": "Renaming a mirrored Session from its row menu writes the title on the remote log, not only locally",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Reply with the single word: ok"
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "user/message",
+          "turn/end",
+          "session/title"
+        ],
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200
+      },
+      "expect": {
+        "title": {
+          "matches": ".+"
+        }
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-sessions",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-sessions"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "row": "created",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.hover",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "hovered": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created",
+        "button": "right"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "重命名",
+          "Rename"
+        ],
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "session-row-menu"
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "重命名",
+          "Rename"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "dialog",
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.attr",
+      "args": {
+        "role": "dialog",
+        "attr": "aria-label"
+      },
+      "expect": {
+        "value": {
+          "matches": "重命名会话|Rename session"
+        }
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "[role=\"dialog\"] input",
+        "text": "wp-acceptance-renamed"
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[role=\"dialog\"] button[type=\"button\"]:not(:disabled)",
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[role=\"dialog\"] button:not(:disabled):text-is(\"重命名\"), [role=\"dialog\"] button:not(:disabled):text-is(\"Rename\")"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[role=\"treeitem\"]:has-text(\"wp-acceptance-renamed\")",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200
+      },
+      "expect": {
+        "title": "wp-acceptance-renamed"
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "after-rename"
+      }
+    }
+  ],
+  "judged": [
+    {
+      "id": "session-row-rename.remote-title",
+      "assert": "the renamed title is the one the host accepted, so the rename was forwarded instead of written locally",
+      "rubric": "In after-rename.png and session-row-menu.png, does the sidebar row show the new title 'wp-acceptance-renamed' after the rename dialog was confirmed, with no error toast or inline error in the dialog? The precise half is the session.snapshot title check, which reads session/title from the remote log; this image only shows that the row agrees with it."
+    }
+  ]
+}

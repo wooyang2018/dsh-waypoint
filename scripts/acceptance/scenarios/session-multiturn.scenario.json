@@ -1,0 +1,59 @@
+{
+  "id": "session-multiturn",
+  "title": "Two prompts in a row reach the remote Session as exactly two user messages, with no duplicated echo",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "host",
+    "model": true,
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-sessions" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-sessions" },
+      "expect": { "path": "/tmp/dsh-waypoint-sessions" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.prompt",
+      "args": { "text": "Reply with the single word: ok" },
+      "expect": { "accepted": true }
+    },
+    {
+      "verb": "session.await",
+      "args": { "types": ["user/message", "turn/end"], "timeoutMs": 120000 },
+      "expect": { "found": true }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": { "limit": 200 },
+      "expect": { "promptCount": 1 }
+    },
+    {
+      "verb": "session.prompt",
+      "args": { "text": "Reply with the single word: ok" },
+      "expect": { "accepted": true }
+    },
+    {
+      "verb": "session.await",
+      "args": { "types": ["user/message", "turn/end"], "timeoutMs": 120000 },
+      "expect": { "found": true }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": { "limit": 200 },
+      "expect": { "promptCount": 2, "userMessageCount": { "min": 2 } }
+    }
+  ]
+}

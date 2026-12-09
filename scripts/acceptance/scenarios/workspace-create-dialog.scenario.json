@@ -1,0 +1,115 @@
+{
+  "id": "workspace-create-dialog",
+  "title": "The sidebar's + opens the plugin's create dialog, and a remote workspace created through it is mirrored",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui"
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-sessions" },
+      "expect": { "exists": true }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "button", "name": ["添加工作区", "Add workspace"], "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "dialog" },
+      "expect": { "count": 0 }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["添加工作区", "Add workspace"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "dialog", "timeoutMs": 30000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.attr",
+      "args": { "role": "dialog", "attr": "aria-label" },
+      "expect": { "value": { "matches": "工作区|workspace" } }
+    },
+    {
+      "verb": "ui.type",
+      "args": { "role": "textbox", "name": ["工作区名称", "Workspace name"], "text": "dsh-waypoint-sessions" },
+      "expect": { "typed": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "selector": ".dshwp-workspace-add-dialog-select" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-workspace-add-dialog-destination-item", "timeoutMs": 20000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "selector": ".dshwp-workspace-add-dialog-destination-item:has-text(\"$target\")" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.text",
+      "args": { "anyOf": ["$target"], "timeoutMs": 15000, "limit": 8000 },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "ui.type",
+      "args": { "role": "textbox", "name": ["选择源目录", "Choose a source folder"], "text": "/tmp/dsh-waypoint-sessions" },
+      "expect": { "typed": true }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "selector": ".dshwp-workspace-add-dialog-primary[disabled]" },
+      "expect": { "count": 0 }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "create-dialog-remote" }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "selector": ".dshwp-workspace-add-dialog-primary" },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "treeitem", "name": "$target · dsh-waypoint-sessions", "timeoutMs": 90000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "dialog", "timeoutMs": 2000 },
+      "expect": { "count": 0 }
+    },
+    {
+      "verb": "ui.text",
+      "args": { "anyOf": ["$target · dsh-waypoint-sessions"], "timeoutMs": 15000, "limit": 8000 },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "workspace.state",
+      "args": { "path": "/tmp/dsh-waypoint-sessions", "until": { "mirror": "active" }, "timeoutMs": 30000 },
+      "expect": { "present": true, "mirrored": true, "mirror": "active" }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "workspace-row-from-dialog" }
+    }
+  ]
+}

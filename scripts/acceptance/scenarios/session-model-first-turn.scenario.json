@@ -1,0 +1,280 @@
+{
+  "id": "session-model-first-turn",
+  "title": "A model chosen in the composer before a prompt is the model the remote turn runs under",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Reply with the single word: ok"
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "user/message",
+          "turn/end"
+        ],
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-sessions",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-sessions"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "row": "created",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "button",
+        "name": [
+          "选择模型",
+          "Select model"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "选择模型",
+          "Select model"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "模型",
+          "Model"
+        ],
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "模型",
+          "Model"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[role=\"menuitemradio\"][aria-checked=\"false\"]",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "model-rows"
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[role=\"menuitemradio\"][aria-checked=\"false\"]"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "model/selection"
+        ],
+        "timeoutMs": 45000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200
+      },
+      "expect": {
+        "selectionSeq": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "Reply with the single word: ok"
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "user/message",
+          "assistant/message"
+        ],
+        "timeoutMs": 150000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200
+      },
+      "expect": {
+        "selectionSeq": {
+          "min": 1
+        },
+        "promptCount": 2
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "after-model-turn"
+      }
+    }
+  ],
+  "judged": [
+    {
+      "id": "session-model-first-turn.selection-travels",
+      "assert": "the selected model is the one the forwarded turn ran under, not just a local preference",
+      "rubric": "In after-model-turn.png, does the composer's model control name the model that was picked (DeepSeek-V4.1-Flash) rather than a default, with the turn completed below it? The exact half is that the remote log carries a model/selection event naming deepseek-flash AND that a user message follows it; whether the turn's own request ran under it is DSH's to record, so the image is the corroboration that the selection was applied rather than stored."
+    }
+  ]
+}
