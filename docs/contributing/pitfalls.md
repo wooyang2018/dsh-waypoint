@@ -6,6 +6,43 @@
 
 ## 测试与 CI
 
+### 单元测试构造的事件，是真实点击从不产生的那个形状
+
+`link-forwarding.test.ts` 有二十多个用例覆盖「点一个 loopback 链接会怎样」，全部通过，而那个功能在真实转写里**从未工作过**。原因是每个用例都自己造事件，并把 anchor 直接放进 `target`：
+
+```ts
+const anchor = new StubElement({ href })
+const event = { …, target: anchor, preventDefault() {…} }
+```
+
+真实点击从不产生这个形状。转写渲染在 shadow root 里，而跨过边界的点击在 `document` 级监听器看到时已经被 **retarget** 成宿主元素——`event.target.closest('a[href]')` 找的是宿主的祖先链，永远找不到那个 anchor。处理函数在第一个守卫处返回，浏览器照着 `target="_blank"` 打开**原始**远端地址 `http://127.0.0.1:<remotePort>/`，在这台机器上什么都没有，而界面上没有任何错误。
+
+**它是怎么被找到的**，因为没有一条单元测试可能找到它：验收场景 `link-forward-click` 在真浏览器里点了一下，然后三条可观测的事实在同一时刻出现——
+
+- capture 阶段的监听器从未 `preventDefault`；
+- window 级的 **bubble** 监听器**仍然触发了**（如果 `stopImmediatePropagation` 跑过，它不可能触发）；
+- `host/ports/publish` 一次也没被调用（`publishPort` 是唯一的 `await`，没被调用说明 `open()` 压根没进）。
+
+而 `host/session/mirror` 在九次轮询里对同一个 id 一致地答出了主机，所以不是缓存里那个 `null`。四条候选死掉三条之后剩下的那个，就是「处理函数没跑」。
+
+**现在的规则**：一个需要「事件从哪来」的用例，必须有一个**retarget 过**的分支——`a click that crosses a shadow boundary` 交给事件一个 `composedPath()`，其中第一个元素是 anchor 而 `target` 是宿主。它在修复前失败、修复后通过（`82ef1f4`）。这条规则比「多点一测」更具体：**替身要复现的是被观测对象的形状，不是它最方便的那个形状**。
+
+### 一个没有判定检查的套件才可能返回 0
+
+`acceptance.md` 的判定机制设计得对：没有证据的 `met` 被拒、引用的产物必须存在、失败优先于悬而未决。问题不在机制，在**用法**——六条判定检查里，四条问的是产品已经在发布的事实（那行是不是绿的、菜单里有没有行、终端在不在远端、重复发布是不是同一个端口），而每一条都让整趟运行停在 `awaiting-judgement`，`suite.mjs` 把 4 折进 3，于是**带判定检查的场景永远不可能让套件返回 0**。
+
+**现在的规则**：判定是最后手段，写之前先问「产品把这件事发布成什么可观测的形态」。四条被换成精确断言之后，「全绿」第一次成为一个机器能给出的答案。剩下的一条（原生文件选择）不是判定问题而是**人手问题**，`acceptance.md` 的「需要人手的清单」一节把试过的五条自动化路径和各自的失败方式都写下来了。
+
+### 一个 `keep-alive` gate 得先真的活着
+
+`desktop-attachment` 需要在 gate 之后由人在**还开着**的应用窗口里操作，而那条路径三处同时坏，且三处都只在真机上暴露：
+
+- 子进程的 stdout/stderr 接在本进程持有的 `createWriteStream` 上，`finish()` 的 `process.exit` 之后子进程下一次写入就 EPIPE，应用自己退出；
+- Windows 上子进程没有 `detached`，于是它随父进程一起被杀；
+- `--resume` 里根本没有步循环——gate 之后的步在结构上无法执行，而 `resume.json` 也没记下重新附着所需的 endpoint。
+
+**现在的规则**：一个「把东西留给调用者」的驱动，日志走**文件描述符**（子进程持有自己的副本，父进程退出不影响它），子进程 `detached: true` 且父进程 `unref()`，并且把「怎么回到它」记进产物里。`stopChild` 在 Windows 上用 `taskkill /T` 关整棵树，所以生命周期没变。
+
 ### 宿主提供的输入形状让两边都绿
 
 1.4.0 那次发布是这么过去的：`mirror-subagent-start.test.ts` 拿 `test.record.anchor` 断言目录翻译，而它在 Windows 机上形如 `C:\…`、在 CI 上形如 `/tmp/…`，于是本地跑证明的是盘符那一种形状，ubuntu 跑证明的是 POSIX 那一种。两边都绿，而规则只对 POSIX 客户端是坏的，只有 CI 那台机器看得见。
