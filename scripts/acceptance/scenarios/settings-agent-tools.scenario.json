@@ -1,0 +1,82 @@
+{
+  "id": "settings-agent-tools",
+  "title": "The Agent tools card switches one tool group off and back on again",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["账号菜单", "Account menu"] } },
+    { "verb": "ui.click", "args": { "role": "menuitem", "name": ["设置", "Settings"] } },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["远程开发", "Remote development"] } },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-agent-groups", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "agentToolsHosts": true, "agentToolsWorkspaces": true, "agentToolsSessions": true }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "switch", "name": ["主机工具", "Host tools"] },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "switch", "name": ["工作区工具", "Workspace tools"] },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "switch", "name": ["会话工具", "Session tools"] },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "ui.press",
+      "args": { "role": "switch", "name": ["主机工具", "Host tools"], "key": "Space" }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-agent-note", "timeoutMs": 20000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": ["可能缺少 hostId", "may lack a hostId"],
+        "timeoutMs": 15000,
+        "limit": 12000
+      },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "agentToolsHosts": false, "agentToolsWorkspaces": true, "agentToolsSessions": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "agent-tools-host-off" } },
+    {
+      "verb": "ui.press",
+      "args": { "role": "switch", "name": ["主机工具", "Host tools"], "key": "Space" }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-agent-note", "state": "hidden", "timeoutMs": 20000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "agentToolsHosts": true, "agentToolsWorkspaces": true, "agentToolsSessions": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "agent-tools-host-on" } }
+  ]
+}

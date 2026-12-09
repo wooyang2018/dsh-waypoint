@@ -1,0 +1,68 @@
+{
+  "id": "host-disconnect",
+  "title": "Disconnecting a host drops its forwards, and connecting it again brings the session back",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": { "mirrorSessions": false, "reconnect": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    { "verb": "ui.dismiss-overlays" },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["账号菜单", "Account menu"] } },
+    { "verb": "ui.click", "args": { "role": "menuitem", "name": ["设置", "Settings"] } },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["远程开发", "Remote development"] } },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "connected": true }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "host-before-disconnect" }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["断开", "Disconnect"] }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-dot-connected", "state": "hidden", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "connected": false,
+        "disconnected": true,
+        "forwardCount": 0
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "host-after-disconnect" }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["连接", "Connect"] }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 120000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "connected": true }
+    },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true }
+    }
+  ]
+}

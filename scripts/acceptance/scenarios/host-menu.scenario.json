@@ -1,0 +1,83 @@
+{
+  "id": "host-menu",
+  "title": "The host overflow menu offers the deliberate actions, and Remove host arms instead of firing",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["账号菜单", "Account menu"] } },
+    { "verb": "ui.click", "args": { "role": "menuitem", "name": ["设置", "Settings"] } },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["远程开发", "Remote development"] } },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "hostCount": 1, "connected": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["主机操作: $target", "Host actions: $target"] }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "menu", "name": ["主机操作: $target", "Host actions: $target"], "timeoutMs": 20000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "menuitem", "name": ["安装远端 Node.js", "Install remote Node.js"] },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "menuitem", "name": ["重装远端 Agent", "Reinstall remote agent"] },
+      "expect": { "count": 1 }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "host-menu-open" } },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["删除主机", "Remove host"] }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "menuitem", "name": ["确认移除？", "Confirm removal?"] },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "menuitem", "name": ["删除主机", "Remove host"] },
+      "expect": { "count": 0 }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "hostCount": 1, "connected": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "host-menu-armed" } },
+    { "verb": "ui.press", "args": { "key": "Escape" }, "expect": { "pressed": true } },
+    {
+      "verb": "ui.count",
+      "args": {
+        "role": "menu",
+        "name": ["主机操作: $target", "Host actions: $target"],
+        "timeoutMs": 800
+      },
+      "expect": { "count": 0 }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "hostCount": 1, "connected": true, "label": "$target" }
+    }
+  ]
+}

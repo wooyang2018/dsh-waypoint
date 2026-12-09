@@ -1,0 +1,95 @@
+{
+  "id": "settings-remove-host-refused",
+  "title": "Confirming Remove host drops the registration and leaves the panel on its empty state",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["账号菜单", "Account menu"] } },
+    { "verb": "ui.click", "args": { "role": "menuitem", "name": ["设置", "Settings"] } },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["远程开发", "Remote development"] } },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "hostCount": 1, "connected": true, "label": "$target" }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "selector": ".dshwp-host-row" },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["主机操作: $target", "Host actions: $target"] }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "menu", "name": ["主机操作: $target", "Host actions: $target"], "timeoutMs": 20000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["删除主机", "Remove host"] }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "menuitem", "name": ["确认移除？", "Confirm removal?"] },
+      "expect": { "count": 1 }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "hostCount": 1 }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "remove-host-armed" } },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["确认移除？", "Confirm removal?"] }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-host-row", "state": "hidden", "timeoutMs": 30000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "hostCount": 0 }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": ["还没有远程主机", "No remote hosts yet"],
+        "timeoutMs": 20000,
+        "limit": 12000
+      },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "selector": ".dshwp-host-row" },
+      "expect": { "count": 0 }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "role": "menu",
+        "name": ["主机操作: $target", "Host actions: $target"],
+        "timeoutMs": 800
+      },
+      "expect": { "count": 0 }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "remove-host-empty" } }
+  ]
+}

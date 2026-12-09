@@ -1,0 +1,77 @@
+{
+  "id": "host-restart-refusal",
+  "title": "Restart remote DSH on a nohup deployment is refused on the card instead of doing nothing",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": { "mirrorSessions": false, "reconnect": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true }
+    },
+    { "verb": "ui.dismiss-overlays" },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["账号菜单", "Account menu"] } },
+    { "verb": "ui.click", "args": { "role": "menuitem", "name": ["设置", "Settings"] } },
+    { "verb": "ui.click", "args": { "role": "button", "name": ["远程开发", "Remote development"] } },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    { "verb": "ui.click", "args": { "selector": ".dshwp-host-toggle" } },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-host-detail", "timeoutMs": 20000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["重启远端 DSH", "Restart remote DSH"] }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-host-error", "timeoutMs": 120000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.count",
+      "args": { "role": "alert" },
+      "expect": { "count": { "min": 1 } }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": ["远端 Agent 不可用", "Remote agent is unavailable"],
+        "timeoutMs": 15000,
+        "limit": 12000
+      },
+      "expect": { "contains": true }
+    },
+    { "verb": "ui.screenshot", "args": { "name": "host-restart-refused" } },
+    {
+      "verb": "state.view",
+      "expect": { "hostCount": 1, "connected": false }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["连接", "Connect"] }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 120000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "state.view",
+      "expect": { "connected": true, "hostCount": 1 }
+    },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true }
+    }
+  ]
+}
