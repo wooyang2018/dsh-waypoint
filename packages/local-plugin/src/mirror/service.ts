@@ -5790,6 +5790,8 @@ export class RemoteMirrorService {
       changesTurns: new Map(seededChanges),
       closedTurns: new Set(),
       expiredQuestions: new Set(),
+      remoteAnswered: new Set(),
+      approvalCalls: new Map(),
       diverged: undefined,
     } satisfies MirrorRuntime
     if (beyondRecord !== undefined) {
@@ -6540,6 +6542,12 @@ export class RemoteMirrorService {
     // Recorded before the projection below: the pair describes the remote, not this
     // log, so it stays correct even if the append is rejected.
     this.#attribution.noteReplayedDirectory(runtime.record.hostId, event)
+    // A browser answering a card this side is also showing. The decision is a
+    // Remote Session fact, so the replay is how it reaches this mirror; the
+    // listener has to run before the append so a card closed here cannot be
+    // re-opened by the same pass, and it runs either way because the audit event
+    // itself is bookkeeping the mirror may drop.
+    this.#noteRemoteAnswer(runtime, event)
     const before = localSeq(runtime.session)
     runtime.applyingRemote = true
     let mappedSeq: number | undefined
@@ -6821,6 +6829,60 @@ export class RemoteMirrorService {
   #defaultSelection(): MirrorModelSelection | undefined {
     const defaults = this.#defaultModelService
     return toMirrorSelection(defaults?.currentSelection?.())
+  }
+
+  /**
+   * Close a local card whose decision a browser already made.
+   *
+   * `dualAnswer: both` means one pending decision has two cards: the mirror's,
+   * and the remote Web UI's. When the browser's wins, the Host records the
+   * decision in the Remote Session log and the replay brings it here, so this is
+   * the only channel that closes the local card — there is no downward frame for
+   * it, and inventing one would be a protocol change for a fact the log already
+   * carries.
+   *
+   * Two event shapes settle the two bridges, and they differ because DSH records
+   * them differently:
+   *
+   * - an approval writes a durable `approval/asked` / `approval/decided` audit
+   *   pair, so the decision arrives as its own event keyed by the Host's request
+   *   id — the same id this side opened its card with;
+   * - a question has no such pair: the answer is the `tool/result` that closes
+   *   the `tool/call`, so the tool call id is what names the card.
+   *
+   * The id is recorded on the runtime and the wait is aborted *marked*, for the
+   * reason `expiredQuestions` exists: the abort path otherwise reports
+   * `cancelled`/`delegated`, which would tell the model a human declined a
+   * decision the Host has already settled.
+   * @param runtime - the mirror receiving the replay.
+   * @param event - one replayed remote event.
+   */
+  #noteRemoteAnswer(runtime: MirrorRuntime, event: RemoteSessionEvent): void {
+    const data = event.data as
+      | { id?: unknown; callId?: unknown; message?: { toolCallId?: unknown } }
+      | undefined
+    if (event.type === 'approval/asked') {
+      // `approval/decided` names only the Host's own audit id, so the pair has to
+      // be correlated here: this side knows a card by the tool call it belongs to.
+      const id = typeof data?.id === 'string' ? data.id : undefined
+      const callId = typeof data?.callId === 'string' ? data.callId : undefined
+      if (id !== undefined && callId !== undefined) runtime.approvalCalls.set(id, callId)
+      return
+    }
+    if (event.type === 'approval/decided') {
+      const id = typeof data?.id === 'string' ? data.id : undefined
+      if (id === undefined) return
+      const callId = runtime.approvalCalls.get(id)
+      runtime.approvalCalls.delete(id)
+      if (callId !== undefined) this.#approvals.noteAnswered(runtime, callId)
+      return
+    }
+    if (event.type !== 'tool/result') return
+    // A question is settled by the tool result that closes its call, and the call
+    // id is what the card was opened with — the wire request carries it as
+    // `callId`, so no mapping table is needed on this side.
+    const callId = typeof data?.message?.toolCallId === 'string' ? data.message.toolCallId : undefined
+    if (callId !== undefined) this.#questions.noteAnswered(runtime, callId)
   }
 
   #flushAssistantEnd(runtime: MirrorRuntime, remoteSeq: number): void {

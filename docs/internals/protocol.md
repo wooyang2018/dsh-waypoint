@@ -212,6 +212,8 @@ HTTP 写面能创建会话与工作区、提交提示、取消一轮、重命名
 
 `GET /approvals/events` 先发 `ready`，然后每个待决审批一帧 `request`，这些帧在有跟随者连上时重放。每帧携带远端会话 id、工具名、可选的调用 id/原因，以及本地化的展示文本。本地插件把它转发进本地 `approval/request` 瀑布，再把决定 POST 到 `/approvals/answer`。
 
+**两侧同时显示不改变这条流的形状。** 宿主机默认（`dualAnswer: both`）会把同一个请求也转给它自己的 Web UI，但那是宿主机进程内的瀑布分发，不经过这条协议：本插件仍然是"认领一个 id、答一个 id"。反方向同理——浏览器先答时，宿主机把决定写进会话日志，镜像靠重放 `approval/decided` / `tool/result` 关掉本地卡片，而不是靠一条新增的下行帧。因此这次改动没有移动 `PROTOCOL_VERSION`。
+
 ## Questions
 
 `GET /questions/events` 是 `ask_user_question` 的对应流：`ready`，然后每个待决提问一帧 `request`，在有跟随者连上时重放。每帧携带远端会话 id、工具调用 id，以及问题本身（id、文本、可选的 detail/header/options/multi-select，以及提问主机的展示 `intent`）。

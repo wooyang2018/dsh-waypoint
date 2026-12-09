@@ -126,6 +126,21 @@
 
 ## 写入方向
 
+### 一条瀑布只分发一次，所以「认领」等于「独占」
+
+`approval/request` 与 `user-questions/request` 是 Cordis 的 **waterfall**：第一个 settle 的监听者否决后面全部。镜像的桥用 `{ prepend: true }` 抢在最前面，于是它一认领，`dsh-api-remotes`（把同一个请求转给浏览器的那条）就再也不会被调用——这一次确认只出现在一侧，而打开远端 Web UI 的人什么也看不到。
+
+这个错误的形状值得记住：它不报错、不告警，卡片在该出现的那一侧正常出现，只有**另一侧**是空的，而那一侧恰好是用户正在看的时候才会被发现。
+
+**现在的规则**：默认 `dualAnswer: both`，桥认领的同时把请求继续交给 `dsh-api-remotes`，两侧各出一张卡、先答者胜（`packages/remote-agent/src/fanout.ts`）。三个承重细节：`request.signal` 必须在 `next()` **之前**换成子控制器（Gateway 从那上面读，abort 它才是"收回远端那张卡"而不是"取消工具调用"）；`next()` 的 rejection 要当场挂 handler（收回就是 emit rejection，未处理即进程退出）；`next()` 立刻答的 `unavailable` **不是**决定（远端没有 owner Client 时链条马上 fail-closed，把它当拒绝会让真人正在看的本地卡被系统否掉）。
+
+### 瀑布里的 `next()` 只能调一次，所以双发要在 `await` 之前启动远端半边
+
+`Promise.race` 的写法会诱导人先 `await` 本地答案、再决定要不要问远端。那条路在 Cordis 里直接抛 `next() called multiple times`：continuation 是一次性的。
+
+**现在的规则**：远端半边在任何 `await` 之前启动（`#startRemote`），本地答案随后只是与它赛跑；`delegated` 这种"本地不收，交给远端"的结局在双发下不能再调一次 `next()`，而要等**已经开始的那次**远端的答案。
+
+
 ### 被替换的方法不能 `bind`
 
 Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.extend({ invocation })`），所以安装时 `controller.updateQueue.bind(controller)` 冻结下来的委托会丢掉那次调用的 invocation。

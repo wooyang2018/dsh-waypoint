@@ -104,9 +104,31 @@ export class QuestionBridge {
    */
   readonly #streams = new Set<object>()
   readonly #timeoutMs: number
+  /**
+   * Whether a claimed question is also shown in the remote Web UI.
+   *
+   * Off for `dualAnswer: 'local'` and for a Host whose Gateway cannot be probed,
+   * because in both cases the bridge keeps the exclusive claim it had before
+   * fan-out existed. See `fanout.ts`.
+   */
+  readonly #fanOut: boolean
+  /** Diagnostic sink, so this module never reaches for a host logger itself. */
+  readonly #log: (message: string, ...args: unknown[]) => void
 
-  constructor(timeoutMs: number) {
+  /**
+   * @param timeoutMs - how long to wait for an answer; `0` waits indefinitely.
+   * @param options - fan-out switch and diagnostics.
+   */
+  constructor(
+    timeoutMs: number,
+    options: {
+      readonly fanOut?: boolean
+      readonly log?: (message: string, ...args: unknown[]) => void
+    } = {},
+  ) {
     this.#timeoutMs = timeoutMs
+    this.#fanOut = options.fanOut === true
+    this.#log = options.log ?? (() => {})
   }
 
   /** Pending questions, replayed when a follower connects. */
@@ -155,6 +177,97 @@ export class QuestionBridge {
   /** Whether any local bridge is attached and able to answer a question. */
   hasSubscriber(): boolean {
     return this.#streams.size > 0
+  }
+
+  /**
+   * Start the remote-UI half of one claimed question.
+   *
+   * The request's `signal` is replaced *before* `next()`, because
+   * `dsh-api-gateway` projects the signal off the object the chain hands it —
+   * that substitution is what lets this side withdraw the browser's card without
+   * cancelling the tool call. See `fanout.ts`.
+   *
+   * The returned handle never rejects: a withdrawn delivery is the expected path
+   * when the local card answers first, and an unhandled rejection would end this
+   * process. `answer` has already been made safe.
+   * @param next - the waterfall continuation, called exactly once.
+   * @param request - the question whose signal is handed to the remote card.
+   * @returns the remote answer and a way to withdraw it.
+   */
+  #startRemote(
+    next: () => Promise<AskUserQuestionAnswer>,
+    request: AskUserQuestionRequest,
+  ): { readonly answer: Promise<AskUserQuestionAnswer | undefined>; readonly withdraw: () => void } {
+    const fanout = new AbortController()
+    const parent = request.signal
+    if (parent !== undefined) {
+      if (parent.aborted) fanout.abort(parent.reason)
+      else parent.addEventListener('abort', () => { fanout.abort(parent.reason) }, { once: true })
+    }
+    request.signal = fanout.signal
+    const answer = next().catch(error => {
+      // Withdrawing the card, or a carrier going away, lands here.
+      this.#log('the remote half of a bridged question ended: %s', String(error))
+      return undefined
+    })
+    return {
+      answer,
+      withdraw: () => {
+        if (fanout.signal.aborted) return
+        fanout.abort(new Error('answered in the local UI'))
+      },
+    }
+  }
+
+  /**
+   * Let the local card and the remote card race, and turn the winner into the
+   * outcome the rest of {@link ask} already handles.
+   *
+   * Only two local outcomes race: a real answer batch, and `cancelled` (the card
+   * was closed). `delegated` is decided by the caller, because it is not a
+   * decision at all — it means no mirror could show the question.
+   *
+   * A remote `undefined` is not an answer either: it is the forwarded event
+   * having ended (withdrawn, or no browser to show it), so the local card stays
+   * the only one and its verdict is what this returns.
+   * @param remote - the running remote half.
+   * @param local - the pending local card verdict.
+   * @returns which side decided, as a {@link RemoteQuestionOutcome}.
+   */
+  async #resolveBoth(
+    remote: { readonly answer: Promise<AskUserQuestionAnswer | undefined>; readonly withdraw: () => void },
+    local: Promise<RemoteQuestionOutcome>,
+    retire: (outcome: RemoteQuestionOutcome) => void,
+  ): Promise<RemoteQuestionOutcome> {
+    type Settled =
+      | { readonly side: 'local'; readonly value: RemoteQuestionOutcome }
+      | { readonly side: 'remote'; readonly value: AskUserQuestionAnswer | undefined }
+    const first = await Promise.race<Settled>([
+      local.then(value => ({ side: 'local', value })),
+      remote.answer.then(value => ({ side: 'remote', value })),
+    ])
+    if (first.side === 'local') {
+      remote.withdraw()
+      return first.value
+    }
+    if (first.value === undefined) {
+      // The remote half ended without an answer. The mirror's card is all that is
+      // left, so its verdict decides.
+      this.#log('the remote half of a bridged question could not answer; using the local card')
+      return await local
+    }
+    // A browser answered. Retire the local card before returning, or its timer and
+    // pending record outlive the decision they were watching for — and its
+    // composer keeps offering an answer the remote has already taken.
+    retire({ kind: 'cancelled' })
+    return {
+      kind: 'answer',
+      answers: first.value.answers.map(item => ({
+        id: item.id,
+        selected: [...item.selected],
+        ...item.custom === undefined ? {} : { custom: item.custom },
+      })),
+    }
   }
 
   /**
@@ -226,7 +339,12 @@ export class QuestionBridge {
     }
     let timedOut = false
     let expiredCallId: string | undefined
-    const outcome = await new Promise<RemoteQuestionOutcome>(resolve => {
+    // Captured out of the executor so a browser that answers first can retire this
+    // card: without it the pending record, its timer and its abort listener would
+    // outlive the decision, and the mirrored composer would keep offering an
+    // answer the remote had already taken.
+    let settleLocal: (value: RemoteQuestionOutcome) => void = () => {}
+    const localOutcome = new Promise<RemoteQuestionOutcome>(resolve => {
       let settled = false
       const finish = (value: RemoteQuestionOutcome, keep = false): void => {
         if (settled) return
@@ -240,6 +358,7 @@ export class QuestionBridge {
         if (!keep) this.#pending.delete(id)
         resolve(value)
       }
+      settleLocal = value => { finish(value) }
       const onAbort = (): void => {
         // Two very different events abort this signal. DSH's own timed wait closes
         // with an `ASK_TIMED_OUT` reason and keeps the call answerable as a late
@@ -284,12 +403,27 @@ export class QuestionBridge {
       })
       this.#events.emit('request', projected)
     })
+    // Fan-out: the mirrored card and the remote browser's card both describe this
+    // pending question, so both may show it and the first answer wins. See
+    // `fanout.ts` for why the waterfall cannot do this by itself.
+    //
+    // The remote half starts here, before any `await`, because a Cordis `next()`
+    // may be called exactly once and the local answer below consumes several
+    // turns of the microtask queue.
+    const remoteHalf = this.#fanOut ? this.#startRemote(next, request) : undefined
+    const outcome = remoteHalf === undefined
+      ? await localOutcome
+      : await this.#resolveBoth(remoteHalf, localOutcome, value => { settleLocal(value) })
     // An expiry is not a decision, and the record cannot stay: a submission would
     // land on a waterfall nobody awaits, because DSH's late-reply path needs the
     // live Agent that asked. What survives is a tombstone, so a bridge that
     // reconnects after this moment closes its card instead of offering an answer
     // that can never be delivered.
+    //
+    // This check sits AFTER the wait on purpose: the expiry happens *during* it,
+    // and reading the flag before the window closes would miss every timeout.
     if (timedOut) {
+      remoteHalf?.withdraw()
       const reason = 'the question window closed before it was answered'
       this.#recordExpiry(id, reason)
       // A timed wait keeps DSH's own code: `ASK_TIMED_OUT` is what tells DSH the
@@ -297,7 +431,22 @@ export class QuestionBridge {
       // deployment bounded has no such path, so it stays `ASK_CANCELLED`.
       throw questionError(reason, expiredCallId === undefined ? 'ASK_CANCELLED' : 'ASK_TIMED_OUT')
     }
-    if (outcome.kind === 'delegated') return await next()
+    if (outcome.kind === 'delegated') {
+      // A delegated local card means no mirror can show this question. With
+      // fan-out the remote half is already running, so handing it `next()` again
+      // would be the second call to a continuation that permits one — the remote
+      // answer we already started *is* that delegation's destination.
+      //
+      // `undefined` here means the forwarded event ended without an answer (no
+      // browser to show it, or the card was withdrawn). Reporting that as an
+      // answer would invent one, and reporting it as `cancelled` would tell the
+      // model a human declined a question nobody saw, so it stays the delegation
+      // it was.
+      if (remoteHalf === undefined) return await next()
+      const remote = await remoteHalf.answer
+      if (remote !== undefined) return remote
+      throw questionError('no UI could show the question', 'ASK_ABORTED')
+    }
     if (outcome.kind === 'cancelled') {
       // Two facts share the wire's `cancelled` kind but must not share a code:
       // a withdrawal says the user decided against the question, while an

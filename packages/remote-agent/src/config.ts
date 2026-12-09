@@ -64,7 +64,36 @@ export interface Config {
    * expresses.
    */
   readonly approvalTimeoutMs?: number
+  /**
+   * Which UIs a bridged approval or question is shown in.
+   *
+   * - `'both'` (the default) — this bridge claims the request **and** fans it
+   *   out to the remote Web UI, so the mirrored card and the remote browser's
+   *   card both appear and whichever is answered first wins.
+   * - `'local'` — the pre-change behaviour: this bridge claims the request and
+   *   the remote browser never sees it. An escape hatch, and the value an
+   *   unprobeable Host falls back to.
+   *
+   * A mirrored Session is a *view* of a conversation running on this Host, so
+   * showing the pending decision in both places is the honest arrangement:
+   * exactly one of them is the user's, and nothing here can know which. The
+   * cost of the old exclusivity was that opening the remote Web UI showed no
+   * card at all — the request had already been claimed here.
+   */
+  readonly dualAnswer?: DualAnswerScope
 }
+
+/**
+ * Which UIs a bridged interaction reaches.
+ *
+ * `'local'` reproduces the behaviour this plugin shipped before fan-out, which
+ * is why it is also the fallback: a Host whose Gateway cannot be probed keeps
+ * the arrangement whose failure mode is known.
+ */
+export type DualAnswerScope = 'both' | 'local'
+
+/** Every {@link DualAnswerScope}, for runtime validation of untrusted values. */
+export const DUAL_ANSWER_SCOPES: readonly DualAnswerScope[] = ['both', 'local']
 
 /** Schema validated by the Cordis Loader. */
 export const Config: z<Config> = z.object({
@@ -78,6 +107,7 @@ export const Config: z<Config> = z.object({
   questionTimeoutMs: z.number().min(0).max(86_400_000).default(0),
   terminalIdleTimeoutMs: z.number().min(0).max(86_400_000).default(1_800_000),
   approvalTimeoutMs: z.number().min(0).max(86_400_000).default(0),
+  dualAnswer: z.union(['both', 'local'] as const).default('both'),
 })
 
 /** Config with every default materialized. */
@@ -92,6 +122,7 @@ export interface ResolvedConfig {
   readonly questionTimeoutMs: number
   readonly terminalIdleTimeoutMs: number
   readonly approvalTimeoutMs: number
+  readonly dualAnswer: DualAnswerScope
 }
 
 /** DSH home: explicit `$DSH_HOME`, otherwise `~/.dsh`. */
@@ -136,6 +167,7 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
     questionTimeoutMs: config.questionTimeoutMs ?? 0,
     terminalIdleTimeoutMs: config.terminalIdleTimeoutMs ?? 1_800_000,
     approvalTimeoutMs: config.approvalTimeoutMs ?? 0,
+    dualAnswer: config.dualAnswer ?? 'both',
   }
 }
 

@@ -19,6 +19,30 @@
   `StartLimitBurst=5` ride out a transient failure and leave a real misconfiguration in `failed`, where
   its log is readable.
 
+### Added
+
+- **A mirrored Session's approval and question now appear in both UIs, and either may answer it.**
+  `approval/request` and `user-questions/request` are Cordis waterfalls: the first listener to settle a
+  request vetoes every later one, and this plugin's bridge is `prepend`ed so it runs first. Claiming the
+  request therefore took it away from `dsh-api-remotes` — the listener that forwards it to the host's
+  own browser — so exactly one UI ever showed the card, and opening the remote Web UI showed nothing at
+  all. A mirrored Session is a *view* of a conversation running on the host, so a pending decision holds
+  in both places and nothing here can know which window the user is reading; `dualAnswer: both` (the new
+  default) claims it **and** fans it out, and the first answer wins. `packages/remote-agent/src/fanout.ts`
+  owns the race; three details carry it. The request's `signal` is replaced with a child controller
+  *before* `next()`, because `dsh-api-gateway` projects that field and aborting the parent would cancel
+  the tool call instead of withdrawing the remote card. `next()`'s rejection is handled on the spot,
+  because a withdrawal rejects the forwarded event and an unhandled rejection is a process exit. And a
+  `next()` that answers `unavailable` immediately is *not* a decision — with no owner Client the chain
+  fails closed, and treating that as a refusal would revoke a card a human was looking at. Closing the
+  other side needed no new protocol frame: DSH already records the outcome in the Remote Session log
+  (`approval/asked` + `approval/decided`, or the `tool/result` that closes a question), the mirror already
+  replays both, and `#noteRemoteAnswer` closes the local card from that — at the cost of up to one poll
+  interval (`mirrorPollMs`, 1.5 s by default) when the browser answers first. `dualAnswer: 'local'`
+  restores the previous exclusive claim, and a Host whose Gateway offers no `hasLiveClient` probe falls
+  back to it automatically. Plan review is covered by the same change: `EXIT_PLAN_MODE` asks through
+  `userQuestions` with `intent.kind === 'plan-review'`, so both renderers draw their plan panel.
+
 ## 1.5.1
 
 ### Added

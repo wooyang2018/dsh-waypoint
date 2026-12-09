@@ -136,6 +136,7 @@ import {
 } from './state.ts'
 import { AsyncQueue } from './queue.ts'
 import { QuestionBridge } from './questions.ts'
+import { raceLocalAndRemote, remoteUiAttached } from './fanout.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { RemoteTerminalManager, resolveLoginShell } from './terminal.ts'
@@ -284,7 +285,12 @@ export class RemoteAgentService {
   readonly #subagentReceipts = new SubagentReceipts()
 
   private constructor(ctx: Context, config: ResolvedConfig, state: AgentState, token: string, dshVersion: string) {
-    this.#questions = new QuestionBridge(config.questionTimeoutMs)
+    this.#questions = new QuestionBridge(config.questionTimeoutMs, {
+      fanOut: config.dualAnswer !== 'local' && remoteUiAttached(ctx),
+      log: (message, ...args) => {
+        this.ctx.logger.debug(`dsh-waypoint-agent: ${message}`, ...args)
+      },
+    })
     this.ctx = ctx
     this.config = config
     this.#state = state
@@ -1149,7 +1155,11 @@ export class RemoteAgentService {
       ...request.reason === undefined ? {} : { reason: request.reason },
       ...request.displayReason === undefined ? {} : { displayReason: request.displayReason },
     }
-    return new Promise<ApprovalOutcome>(resolve => {
+    // `settle` is captured out of the executor so the fan-out below can retire
+    // this card when a browser answers first. Without that call the pending
+    // record, its timer and its abort listener would outlive the decision.
+    let settle: (outcome: ApprovalOutcome) => void = () => {}
+    const local = new Promise<ApprovalOutcome>(resolve => {
       let settled = false
       // Declared before `finish`, because a listener of the emit below may answer
       // synchronously through `answerApproval`, and `finish` clears this timer.
@@ -1162,6 +1172,7 @@ export class RemoteAgentService {
         this.#pendingApprovals.delete(id)
         resolve(outcome)
       }
+      settle = finish
       const onAbort = (): void => { finish('cancelled') }
       // No clock by default, because `dsh-user-approval` has none: its outcome
       // vocabulary is about who answered, not how long they took, and
@@ -1181,6 +1192,61 @@ export class RemoteAgentService {
       }
       request.signal?.addEventListener('abort', onAbort, { once: true })
     })
+    // `'local'` is the arrangement this plugin shipped before fan-out, and it is
+    // also what an unprobeable Gateway falls back to — see `remoteUiAttached`.
+    if (this.config.dualAnswer === 'local' || !remoteUiAttached(this.ctx)) return local
+    return this.#raceWithRemoteUi({
+      request,
+      next,
+      local,
+      retire: outcome => { settle(outcome) },
+      isRefusal: outcome => outcome === 'unavailable',
+      label: `approval ${id}`,
+    })
+  }
+
+  /**
+   * Show one claimed request in the remote Web UI as well, and let the first
+   * answer win.
+   *
+   * Both bridges reach the same three-state conclusion — local first, remote
+   * first, or the remote half cannot answer — so the race is one function and
+   * the differences stay in the callers: what counts as a refusal, and what has
+   * to be retired when the other side wins.
+   *
+   * @param options - the request to fan out and the local card's handle.
+   * @returns the winning outcome, which settles the waterfall.
+   */
+  async #raceWithRemoteUi<T extends string>(options: {
+    readonly request: { signal?: AbortSignal }
+    readonly next: () => Promise<T>
+    readonly local: Promise<T>
+    readonly retire: (outcome: T) => void
+    readonly isRefusal: (outcome: T) => boolean
+    readonly label: string
+  }): Promise<T> {
+    const race = await raceLocalAndRemote({
+      request: options.request,
+      next: options.next,
+      local: options.local,
+      isRefusal: options.isRefusal,
+      log: (message, ...args) => {
+        this.ctx.logger.debug(`dsh-waypoint-agent: ${message}`, ...args)
+      },
+    }).catch(error => {
+      // The local card failing is a real failure of this bridge, not a refusal,
+      // and it must still leave the chain with an answer.
+      this.ctx.logger.warn(
+        'dsh-waypoint-agent: %s could not be answered locally: %s',
+        options.label,
+        String(error),
+      )
+      return { outcome: 'unavailable' as T, winner: 'local' as const }
+    })
+    // A browser answered, or the local wait ended without one: either way the
+    // local card is done and its record must not outlive this call.
+    if (race.winner === 'remote') options.retire(race.outcome)
+    return race.outcome
   }
 
 

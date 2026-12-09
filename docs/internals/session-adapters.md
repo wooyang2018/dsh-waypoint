@@ -240,6 +240,22 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 重放去重是必需的：一条重连的审批流会重放待决请求，而同一个远端审批必须变成**一个**本地待决事件，不是一个重连一条。去重的键是 `hostId + sessionId + request.id`，而且在分发期间被占用（`#approvingApprovals`），所以并行重放也不会双开。
 
+### 认领之后：两处都显示，先答者胜
+
+那道门只回答"有没有人在听"。它挡不住的另一种错误是**独占**：桥一认领，`dsh-api-remotes`（把同一个请求转给浏览器的那条监听者）就再也不会被调用，于是这次确认只出现在一侧。镜像会话是一段跑在别处的对话的**投影**，那次待确认的决定在本地与远端都成立，而这边无从知道用户此刻在看哪个窗口——所以默认（`dualAnswer: both`）改成两侧同时显示、先答者胜。
+
+`packages/remote-agent/src/fanout.ts` 是这条规则的全部实现，它依赖三个容易被改坏的点：
+
+- **信号必须在 `next()` 之前替换。** `dsh-api-gateway` 的 `startRemoteEvent` 从链上交给它的那个对象读 `signal`，所以把子控制器赋到 `request.signal` 上才是"远端那张卡也能被这边收回"的唯一途径。abort 父信号会取消工具调用，那是另一件事。
+- **`next()` 的 rejection 必须当场挂上。** 收回卡片会让转发的事件 reject，而这次调用没有别的 await 者，一次未处理的 rejection 在 Node 里就是进程退出。
+- **`next()` 立刻答 `unavailable` 不是决定。** 远端没有 owner Client 时链条会马上给出 fail-closed 的答案；把它当成"用户拒绝了"会让一张本地正在显示、真人正在看的卡片被系统自己否掉。所以本地继续等。
+
+反方向——浏览器先答——不需要新增协议帧：DSH 自己把决定写进远端会话日志（审批是 `approval/asked` + `approval/decided` 这对审计事件，提问是关掉那次调用的 `tool/result`），而镜像本来就在重放这两类。`#noteRemoteAnswer`（`packages/local-plugin/src/mirror/service.ts`）在重放时把 id 记进 `runtime.remoteAnswered` 并 abort 对应卡片的控制器，桥的收尾看到这个标记就**不**再向宿主机提交决定——那个决定已经存在，再发一次只会得到 `not pending`，而把 abort 报成 `cancelled` 等于告诉模型有人拒绝了一个已经有答案的问题。代价是宿主机先答时，本地卡片最多晚一个轮询周期（`mirrorPollMs`，默认 1.5s）才关闭。
+
+探测不到宿主机 Gateway（没有 `typertGateway.hasLiveClient`）时自动退回 `dualAnswer: 'local'`，也就是本插件此前的独占认领。这个方向的"保守"与本地侧 `answeringClientAttached` 的相反，是刻意的：那边猜错的代价是拒绝一个没人拒绝的提问，这边猜错的代价是在某个浏览器里留下一张这边收不回的卡片。
+
+> **plan review 走的是同一条路。** `dsh-plan-mode` 的 `EXIT_PLAN_MODE` 用 `userQuestions.ask` 带着 `intent.kind === 'plan-review'` 提问，所以提问桥的双发一落地，计划审阅也自动两侧都出现；本地门面 Agent 没有预设绑定不影响这件事，那只决定**呈现**（各自的 `dsh-client-ui-user-questions` 会把它渲染成计划面板）。
+
 ### 挂载前排队，挂载后冲刷
 
 `#dispatch`（`packages/local-plugin/src/mirror/approval-bridge.ts`）先查运行时。没有运行时意味着两件事：

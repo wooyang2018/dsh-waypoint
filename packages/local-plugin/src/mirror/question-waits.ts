@@ -97,6 +97,26 @@ export class QuestionWaits {
   }
 
   /**
+   * The open card for one tool call, across every host.
+   *
+   * A `tool/result` names the call, not the remote question id, so this is the
+   * only route from a replayed answer to the card it closes. Tool call ids come
+   * from the asking model and are unique per call, so scanning every host is
+   * unambiguous in practice; the alternative — a second index — would have to be
+   * kept in step with `open`/`take` for one caller.
+   * @param callId - tool call the card was opened for.
+   * @returns that card's wait, or `undefined` when nothing is showing it.
+   */
+  byCallId(callId: string): QuestionWait | undefined {
+    for (const waits of this.#questionWaits.values()) {
+      for (const wait of waits.values()) {
+        if (wait.callId === callId) return wait
+      }
+    }
+    return undefined
+  }
+
+  /**
    * Record that the remote no longer holds this question.
    *
    * The abort path in the dispatch reports `cancelled` unless its runtime carries

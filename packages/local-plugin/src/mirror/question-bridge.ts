@@ -251,7 +251,12 @@ export class QuestionBridge {
       )
     }
     const local = new AbortController()
-    this.#waits.open(hostId, request.id, { controller: local, runtime })
+    this.#waits.open(hostId, request.id, {
+      controller: local,
+      runtime,
+      questionId: request.id,
+      ...request.callId === undefined ? {} : { callId: request.callId },
+    })
     let outcome: RemoteQuestionOutcome = { kind: 'delegated' }
     try {
       const waterfall = this.#ctx.waterfall as unknown as (
@@ -303,6 +308,17 @@ export class QuestionBridge {
       // The remote already reported this question closed and has dropped its
       // record, so answering would only earn a `not pending` rejection. The card
       // was aborted for the same reason; there is nothing left to tell anyone.
+      return
+    }
+    if (request.callId !== undefined && runtime.remoteAnswered?.delete(request.callId) === true) {
+      // A browser answered this question while the local card was up. The Host
+      // has already resolved the tool call, so posting here would be refused —
+      // and reporting `cancelled` would tell the model a human declined a
+      // question that has an answer.
+      this.#ctx.logger.debug(
+        'dsh-waypoint: question %s was answered in the remote UI; the local card closes without an answer',
+        request.id,
+      )
       return
     }
     await this.#answer(hostId, request.id, outcome)
@@ -381,6 +397,36 @@ export class QuestionBridge {
       closed,
       dropped,
     )
+  }
+
+  /**
+   * Close the local card for a question a browser already answered.
+   *
+   * The replay names it by tool call id, which is the id the wire request carried
+   * and the card's own `wait.callId` — so no mapping table is needed here, unlike
+   * the approval side.
+   *
+   * The wait is marked gone *before* the abort, for the reason `#expire` does it:
+   * the abort path otherwise reports `cancelled`, and `cancelled` tells the model a
+   * human declined a question the Host has already answered.
+   * @param runtime - the mirror whose card is open.
+   * @param callId - tool call the answered question belongs to.
+   */
+  noteAnswered(runtime: MirrorRuntime, callId: string): void {
+    const wait = this.#waits.byCallId(callId)
+    // A runtime built by a test double has no marker table; the wait handle is then
+    // the whole story.
+    runtime.remoteAnswered?.add(callId)
+    if (wait === undefined) {
+      // No local card: either none was ever shown or it already closed.
+      return
+    }
+    this.#waits.gone(wait.runtime, wait.questionId)
+    this.#ctx.logger.debug(
+      'dsh-waypoint: question for call %s was answered in the remote UI; closing the local card',
+      callId,
+    )
+    wait.controller.abort(new Error('answered in the remote UI'))
   }
 
   /** Hold one question until its mirror runtime exists and a client shows it. */

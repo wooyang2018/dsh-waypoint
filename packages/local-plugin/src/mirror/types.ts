@@ -317,6 +317,31 @@ export interface MirrorRuntime {
    */
   expiredQuestions: Set<string>
   /**
+   * Requests a browser answered while this mirror's own card was still up.
+   *
+   * With `dualAnswer: both` a bridge on the host claims the request *and* shows
+   * it in the remote Web UI, so the two cards describe one pending decision and
+   * either may settle it. When the browser's card wins, the Host writes its
+   * decision into the Remote Session log (`approval/decided`, or the
+   * `tool/result` that closes an `ask_user_question`) and the replay reaches this
+   * side a poll later. Listing the id here is what lets the local card close
+   * without reporting an outcome — the Host already has one, and answering again
+   * would be refused as `not pending`.
+   *
+   * Keyed by the local card's own id: the remote approval id for approvals, the
+   * tool call id for questions.
+   */
+  remoteAnswered: Set<string>
+  /**
+   * Host audit id → tool call id, for the approvals that have not decided yet.
+   *
+   * `approval/asked` carries both and `approval/decided` carries only the Host's
+   * own id, so the pair has to be correlated as it replays. The mirror's card is
+   * keyed by the tool call (that is what the wire request names), which is why the
+   * mapping exists rather than the ids being interchangeable.
+   */
+  approvalCalls: Map<string, string>
+  /**
    * Set once the remote log is observed moving backwards.
    *
    * A remote that restarts can resume its sequence numbers from the start. That
@@ -338,6 +363,16 @@ export interface MirrorRuntime {
 export interface QuestionWait {
   readonly controller: AbortController
   readonly runtime: MirrorRuntime
+  /**
+   * The tool call this card was opened for, when the wire request carried one.
+   *
+   * Present for every card opened from a `wait.callId`, which is the only shape
+   * an `ask_user_question` call has. It is how a replayed `tool/result` finds the
+   * card a browser just answered — see `QuestionBridge.noteAnswered`.
+   */
+  readonly callId?: string
+  /** The remote question id this wait belongs to, for the abort-side bookkeeping. */
+  readonly questionId: string
 }
 
 /**

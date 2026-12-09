@@ -36,3 +36,9 @@
         questionTimeoutMs: 0
         # The same for a bridged approval; expiry answers `unavailable`.
         approvalTimeoutMs: 0
+        # Which UIs a bridged approval or question appears in. `both` shows the
+        # mirrored card AND the remote Web UI's card, and whichever is answered
+        # first wins; `local` restores the pre-1.6 behaviour where this bridge
+        # claimed the request and the remote browser never saw it. A Host whose
+        # Gateway cannot be probed falls back to `local` on its own.
+        dualAnswer: both

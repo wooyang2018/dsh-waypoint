@@ -43,6 +43,17 @@ export class ApprovalBridge {
   #pendingApprovals = new Map<string, RemoteApprovalRequest[]>()
   #approvingApprovals = new Set<string>()
   #approvalStreams = new Map<string, AbortController>()
+  /**
+   * The local wait of every approval card currently on screen, keyed by host and
+   * tool call id.
+   *
+   * `noteAnswered` needs a handle to abort: with `dualAnswer: both` the remote Web
+   * UI may answer while this card is still up, and the only thing that closes a
+   * local card is aborting the controller its waterfall was given. The tool call
+   * is the key because that is what `approval/decided` is correlated to on replay
+   * (see `#noteRemoteAnswer` in `service.ts`).
+   */
+  readonly #openCards = new Map<string, AbortController>()
 
   constructor(deps: ApprovalBridgeDeps) {
     this.#ctx = deps.ctx
@@ -144,6 +155,13 @@ export class ApprovalBridge {
       )
     }
     const local = new AbortController()
+    // The card's identity: the tool call when the Host named one, otherwise the
+    // Host's own request id. `noteAnswered` is called with the same key, which is
+    // what makes the "answered in the remote UI" marker readable here.
+    const cardKey = `${hostId}\u0000${request.callId ?? request.id}`
+    // Registered before the waterfall runs, so an `approval/decided` that the
+    // replay delivers while the card is up still finds a handle to abort.
+    this.#openCards.set(cardKey, local)
     let outcome: ApprovalOutcome = 'unavailable'
     try {
       const waterfall = this.#ctx.waterfall as unknown as (
@@ -168,11 +186,51 @@ export class ApprovalBridge {
     } catch (error) {
       this.#ctx.logger.warn('dsh-waypoint: local approval bridge failed: %s', String(error))
       outcome = 'unavailable'
+    } finally {
+      this.#openCards.delete(cardKey)
     }
     if (runtime.stopped) return
+    // A card closed by `noteAnswered` was answered in the remote UI, so the Host
+    // already holds a decision: posting this one would be refused as `not pending`
+    // and would leave a second audit event behind if it were not.
+    if (runtime.remoteAnswered?.delete(request.callId ?? request.id) === true) {
+      this.#ctx.logger.debug(
+        'dsh-waypoint: approval %s was answered in the remote UI; the local card closes without an answer',
+        request.id,
+      )
+      return
+    }
     await this.#hosts.answerApproval(hostId, request.id, outcome).catch(error => {
       this.#ctx.logger.warn('dsh-waypoint: approval answer failed: %s', String(error))
     })
+  }
+
+  /**
+   * Close the local card for an approval a browser already answered.
+   *
+   * Called from the replay path with the tool call id (the id the card is keyed
+   * by). The marker is recorded before the abort because the abort path reaches
+   * `#dispatch`'s tail, which must skip the POST; `cancelled` would otherwise be
+   * sent to a Host that has no pending record left.
+   * @param runtime - the mirror whose card is open.
+   * @param callId - tool call the answered approval belongs to.
+   */
+  noteAnswered(runtime: MirrorRuntime, callId: string): void {
+    const cardKey = `${runtime.record.hostId}\u0000${callId}`
+    const card = this.#openCards.get(cardKey)
+    // A runtime built by a test double, or one this build did not populate, has no
+    // marker table; the card handle is then the whole story.
+    runtime.remoteAnswered?.add(callId)
+    if (card === undefined) {
+      // No local card: either this side never showed it (no attached Client, or a
+      // Session nobody opened) or it already closed. Both are finished states.
+      return
+    }
+    this.#ctx.logger.debug(
+      'dsh-waypoint: approval for call %s was answered in the remote UI; closing the local card',
+      callId,
+    )
+    card.abort(new Error('answered in the remote UI'))
   }
 
   /** Hold one approval until its mirror runtime exists and a client shows it. */
