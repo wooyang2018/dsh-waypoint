@@ -248,7 +248,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 - **信号必须在 `next()` 之前替换。** `dsh-api-gateway` 的 `startRemoteEvent` 从链上交给它的那个对象读 `signal`，所以把子控制器赋到 `request.signal` 上才是"远端那张卡也能被这边收回"的唯一途径。abort 父信号会取消工具调用，那是另一件事。
 - **`next()` 的 rejection 必须当场挂上。** 收回卡片会让转发的事件 reject，而这次调用没有别的 await 者，一次未处理的 rejection 在 Node 里就是进程退出。
-- **`next()` 立刻答 `unavailable` 不是决定。** 远端没有 owner Client 时链条会马上给出 fail-closed 的答案；把它当成"用户拒绝了"会让一张本地正在显示、真人正在看的卡片被系统自己否掉。所以本地继续等。
+- **没有浏览器时 `next()` 根本不会 settle。** 这不是"链条立刻 fail-closed"——Gateway 只在某个**投递**被移除之后才回退到 `next`（`receiveRemoteEventResult` 里 `deliveries.size === 0` 那一条），而零投递的 frame 没有任何投递可移除，于是那个 promise 永远挂着。这是独占认领那条路仍然存在的**唯一**理由：没有它就等于把一次审批交给一个永不到达的答案。反过来，`isRefusal` 覆盖的是另一种情形——有浏览器、但它把请求 `delegate` 回来了，那时链条确实会给出 `unavailable`，而那不是"用户拒绝了"，本地卡应当继续等。
 
 反方向——浏览器先答——不需要新增协议帧：DSH 自己把决定写进远端会话日志（审批是 `approval/asked` + `approval/decided` 这对审计事件，提问是关掉那次调用的 `tool/result`），而镜像本来就在重放这两类。`#noteRemoteAnswer`（`packages/local-plugin/src/mirror/service.ts`）在重放时把 id 记进 `runtime.remoteAnswered` 并 abort 对应卡片的控制器，桥的收尾看到这个标记就**不**再向宿主机提交决定——那个决定已经存在，再发一次只会得到 `not pending`，而把 abort 报成 `cancelled` 等于告诉模型有人拒绝了一个已经有答案的问题。代价是宿主机先答时，本地卡片最多晚一个轮询周期（`mirrorPollMs`，默认 1.5s）才关闭。
 

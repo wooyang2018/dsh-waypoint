@@ -132,7 +132,11 @@
 
 这个错误的形状值得记住：它不报错、不告警，卡片在该出现的那一侧正常出现，只有**另一侧**是空的，而那一侧恰好是用户正在看的时候才会被发现。
 
-**现在的规则**：默认 `dualAnswer: both`，桥认领的同时把请求继续交给 `dsh-api-remotes`，两侧各出一张卡、先答者胜（`packages/remote-agent/src/fanout.ts`）。三个承重细节：`request.signal` 必须在 `next()` **之前**换成子控制器（Gateway 从那上面读，abort 它才是"收回远端那张卡"而不是"取消工具调用"）；`next()` 的 rejection 要当场挂 handler（收回就是 emit rejection，未处理即进程退出）；`next()` 立刻答的 `unavailable` **不是**决定（远端没有 owner Client 时链条马上 fail-closed，把它当拒绝会让真人正在看的本地卡被系统否掉）。
+**现在的规则**：默认 `dualAnswer: both`，桥认领的同时把请求继续交给 `dsh-api-remotes`，两侧各出一张卡、先答者胜（`packages/remote-agent/src/fanout.ts`）。三个承重细节：`request.signal` 必须在 `next()` **之前**换成子控制器（Gateway 从那上面读，abort 它才是"收回远端那张卡"而不是"取消工具调用"）；`next()` 的 rejection 要当场挂 handler（收回就是 emit rejection，未处理即进程退出）；而**没有 owner Client 时那个 promise 永远不 settle**——Gateway 只在某个投递被移除之后才回退到 `next`，零投递的 frame 没有投递可移除。最后这一条是"独占认领"那条老路不能删的唯一理由，也是它唯一还在做的事。
+
+### 「没人可答」与「对方把请求退回来」是两件事
+
+前者（零投递）让 `next()` 永久挂起；后者（有浏览器但点了 delegate、或它的 carrier 掉了）会真的 resolve 成 `unavailable`。把它当决定，就等于用"没有可达的作答者"去否决一个真人正在看的卡片。`fanout.ts` 的 `isRefusal` 只覆盖后者——写这条是为了记住：**这两个状态在代码里长得几乎一样，在因果上完全不同。**
 
 ### 瀑布里的 `next()` 只能调一次，所以双发要在 `await` 之前启动远端半边
 

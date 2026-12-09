@@ -56,12 +56,16 @@ class RemoteHalf {
   }
 
   /** The continuation `dsh-api-remotes` installs: forward, then wait. */
+  /**
+   * The continuation `dsh-api-remotes` installs: forward, then wait.
+   *
+   * With no owner Client the frame is projected but delivered to nobody, and the
+   * Gateway has no zero-delivery fallback — it settles `next` only once a
+   * *delivery* is removed (`receiveRemoteEventResult`). So the promise simply never
+   * settles, which is exactly why the exclusive claim still exists.
+   */
   readonly next = (): Promise<Outcome> => new Promise<Outcome>(resolve => {
     this.#resolve = resolve
-    if (this.#browsers === 0) {
-      resolve('unavailable')
-      return
-    }
     this.delivered += this.#browsers
   })
 
@@ -140,10 +144,13 @@ describe('fan-out: both UIs show one pending request', () => {
     assert.equal(run.remote.cancelled, 0, 'a decision was delivered, so nothing is withdrawn')
   })
 
-  it('keeps waiting for the human when no browser can answer', async () => {
-    // The trap: with no browser the chain answers `unavailable` at once. If that
-    // outvoted the local card, every mirrored approval would resolve itself as
-    // "no answerer" the moment the remote Web UI was closed.
+  it('still settles on the local answer when no browser ever shows the card', async () => {
+    // The reason the exclusive claim cannot simply be deleted: with no owner Client
+    // the forwarded event is projected but delivered to nobody, and the Gateway has
+    // no zero-delivery fallback — it settles `next` only once a delivery is
+    // *removed*. So the remote half never settles. The local card must still decide,
+    // and withdrawing the projection is what keeps the pending event from
+    // accumulating on the Host.
     const run = startRace({ browsers: 0 })
     run.answerLocally('allowed-once')
     const settled = await run.settle
