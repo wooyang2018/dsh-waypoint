@@ -4,6 +4,23 @@
 
 ### Fixed
 
+- **A loopback address in a transcript never published its port.** The interceptor resolved its anchor
+  with `event.target.closest('a[href]')` from a `document`-level capture listener, and a transcript
+  renders inside a shadow root: the click arrives **retargeted** to the host element, so `closest()`
+  walked the host's own ancestors and found nothing. The handler returned at its first guard and the
+  browser followed the anchor's `target="_blank"` to the raw remote address — nothing on this machine.
+  It is now resolved through `event.composedPath()`, with `closest()` kept for synthetic events. Why it
+  survived is worth more than the fix: every case in `link-forwarding.test.ts` constructed its event
+  with the anchor in `target`, a shape a real click never produces, so twenty passing cases covered a
+  feature that did not work.
+- **A `keep-alive` gate did not leave its application running.** The one acceptance check that needs a
+  person — a native file picker, because the preload's `pathFor` bridge answers only for a file the
+  operating system handed the application — stops on a gate that is supposed to leave the app open.
+  Three independent reasons it did not: the child's output was piped to a stream this process owned and
+  died of EPIPE when the gate exited; the child was not detached on Windows and was killed with its
+  parent; and `--resume` had no step loop, so the post-gate steps could never run and the gate recorded
+  no endpoint to re-attach to. The log now goes to a file descriptor the child owns, the child is
+  detached on both platforms, and a resume re-attaches to the same window.
 - **A run that fails after removing the provider overlay no longer leaves the host unbootable.** The
   bootstrap and restart scripts removed `waypoint-agent/model-routes.json` near their top and only
   rewrote the launcher near their bottom, so any failure in between — a failing `npm install`, the
@@ -21,6 +38,26 @@
 
 ### Added
 
+- **The acceptance harness covers the surfaces a person clicks, not just the routes behind them.** The
+  suite had eighteen scenarios, nine of them `ui`; it now has thirty-seven, twenty-seven of them `ui`,
+  and every one runs against a real host in a throwaway `DSH_HOME`. The new scenarios are the host card
+  (expand, disconnect and reconnect, the overflow menu and its two-click removal, the Node.js probe, the
+  refusal a `nohup` deployment owes the restart action), the Settings panel (Agent tools toggles, the
+  armed-but-unapplied model-source switch, removing a host), workspace creation **through the real
+  dialog**, Session rows (rename, unarchive, stop, two turns, a model selection travelling with the
+  first turn), the remote file panel, typing into the remote terminal, and the create dialog with no
+  host connected at all.
+- **`state.view`, `ui.count`, `ui.attr`, `ui.ensure`, `ui.popup`, `ui.keyboard` and `remote.write`**, and
+  `requires.noHost`. Each exists because a user-visible fact had no observation: the plugin's own state
+  document flattened for assertion, a count (the only honest way to assert an absence), an attribute (a
+  toggle's `aria-expanded` is the answer, not a screenshot), a re-open for a container DSH re-mounts, the
+  window a click actually opened, real keystrokes for a terminal, and a fixture file on the host so a
+  file panel can prove it reads the remote disk.
+- **`session.snapshot` answers `title`, `model`, `selectionSeq` and `promptCount`.** The first three are
+  Session-log events a mirrored row renders but never shows as text of its own; `promptCount` counts
+  what a person typed, because `userMessageCount` also counts the three `<system-reminder>` messages
+  DSH injects per turn — one prompt answers 4, and a scenario asserting `=== 2` against that field was
+  asserting the reminder count.
 - **A mirrored Session's approval and question now appear in both UIs, and either may answer it.**
   `approval/request` and `user-questions/request` are Cordis waterfalls: the first listener to settle a
   request vetoes every later one, and this plugin's bridge is `prepend`ed so it runs first. Claiming the
