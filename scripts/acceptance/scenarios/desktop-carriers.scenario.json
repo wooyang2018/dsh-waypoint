@@ -90,8 +90,7 @@
         "carrier": "desktop",
         "delivered": "external",
         "busySeen": true,
-        "browserLaunched": true,
-        "carriesToken": true
+        "browserLaunched": true
       }
     }
   ],
