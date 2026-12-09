@@ -4,6 +4,14 @@
 
 ### Fixed
 
+- **A killed pnpm no longer makes every later install fail before pnpm starts.** `dsh plugin add`
+  refuses to run while `.plugin-manager/run.json` names a package run it believes is alive, and it
+  decides that with `kill -0 <pid>` alone. Once the recorded pnpm is killed and the kernel reuses its
+  pid, that test answers "alive" forever, so each retry returned "process N … is still running" and
+  never spawned pnpm — one observed host had failed this way since 19:13. The bootstrap now judges the
+  record the way it already judges `web.pid`: a pid that is gone, or whose command is no longer
+  `node`/`pnpm`, is cleared before the add. A record whose pid cannot be named (no `ps`, or an empty
+  answer) is left alone rather than deleted, so a live run is never unguarded.
 - **A run that fails after removing the provider overlay no longer leaves the host unbootable.** The
   bootstrap and restart scripts removed `waypoint-agent/model-routes.json` near their top and only
   rewrote the launcher near their bottom, so any failure in between — a failing `npm install`, the
