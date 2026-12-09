@@ -42,17 +42,37 @@ async function mirror() {
   return { ...test, localSessionId: record.localSessionId }
 }
 
-/** Wait for the sidecar, written off the event path, to appear. */
-async function waitForWindows(file: string, timeoutMs = 2_000): Promise<void> {
+/**
+ * Wait until the sidecar holds a table for `ref`.
+ *
+ * Waiting for the *file* is not enough, and that is what made this case fail on
+ * macOS while passing everywhere else. `#writeRecords` awaits the `mirrors.json`
+ * write but only *requests* the sidecar write (`#requestWindowsSave` kicks off a
+ * merged, throttled queue), so by the time `poll()` resolves the file may be
+ * absent — or present from an earlier request that snapshotted no table yet, and
+ * `saveWindows` replaces the whole file each time. On a slower filesystem the
+ * read then lands between those two states and finds no key.
+ *
+ * Nothing about the product is wrong here: a table is advisory, and the reader
+ * treats a missing one as "nothing can be proved" (see `windows-store.ts`). It is
+ * the case that assumed a stronger guarantee than the code gives.
+ *
+ * @param file - the sidecar path.
+ * @param ref - the mirror key the table must be filed under.
+ * @param timeoutMs - how long the write may take.
+ * @returns the table, once it exists.
+ */
+async function waitForWindows(file: string, ref: string, timeoutMs = 5_000): Promise<Array<[number, number]>> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    try {
-      await readFile(file, 'utf8')
-      return
-    } catch {
-      if (Date.now() > deadline) throw new Error(`no mirror window file at ${file}`)
-      await new Promise(resolve => setTimeout(resolve, 10))
+    const windows = await loadWindows(file)
+    const table = windows?.[ref]
+    if (table !== undefined && table.length > 0) return table
+    if (Date.now() > deadline) {
+      const seen = windows === undefined ? 'no readable file' : `keys ${JSON.stringify(Object.keys(windows))}`
+      throw new Error(`no replay table for ${ref} in ${file} (${seen})`)
     }
+    await new Promise(resolve => setTimeout(resolve, 10))
   }
 }
 
@@ -70,12 +90,12 @@ describe('mirror replay-window persistence', () => {
       assert.ok(text.includes('lastSeq'), 'the replay floor still travels with the record')
 
       const file = windowsFile(test.stateDir)
-      await waitForWindows(file)
+      // The wait returns the table, so "the sidecar is keyed like the mirror
+      // state" and "the mount stored a table" are what it proves rather than two
+      // assertions that could each be reached too early.
+      const table = await waitForWindows(file, REF)
       const windows = await loadWindows(file)
       assert.ok(windows !== undefined, 'the mount wrote the sidecar')
-      const table = windows[REF]
-      assert.ok(table !== undefined, 'the sidecar is keyed like the mirror state')
-      assert.ok(table.length > 0, 'the mount stored a table')
       for (const pair of table) {
         assert.equal(pair.length, 2)
         assert.ok(
@@ -101,9 +121,7 @@ describe('mirror replay-window persistence', () => {
     let disposed = false
     try {
       const file = windowsFile(test.stateDir)
-      await waitForWindows(file)
-      const mounted = (await loadWindows(file))?.[REF]
-      assert.ok(mounted !== undefined && mounted.length > 0, 'the mount stored a table')
+      const mounted = await waitForWindows(file, REF)
 
       // Grow the remote log one event at a time, so each poll is a separate
       // save: the merged write must not lose the table a previous save stored.
