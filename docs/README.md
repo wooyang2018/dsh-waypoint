@@ -43,6 +43,7 @@
 | [模型凭据](internals/model-credentials.md) | 模型密钥放在哪台机器上，远端被告知了什么 | 开发者、运维 |
 | [Wire protocol](internals/protocol.md) | 线上契约：端点、信封、错误表、每条路由、数值边界、机器校验的导出清单 | 实现者、审计者 |
 | [镜像路径的主机归属](internals/mirror-host-resolution.md) | 一个远端绝对路径为什么不能反推出主机，歧义为什么被拒绝而不是猜 | 改路径归属的人 |
+| [本地状态的所有权](internals/local-state-ownership.md) | 影子会话自留了哪些状态（日志、磁盘、内存、纯本地）、重建会丢什么、六类冲突来源，以及新增状态时的判据 | 给镜像加状态、或解释“两边为什么不一样”的人 |
 
 ## `contributing/` — 贡献与发版
 

@@ -291,6 +291,7 @@ pnpm verify
 - [模型凭据](docs/internals/model-credentials.md)——模型密钥放在哪台机器上，远端被告知了什么
 - [Wire protocol](docs/internals/protocol.md)——路由、信封、错误表、数值边界，以及机器校验的导出清单
 - [镜像路径的主机归属](docs/internals/mirror-host-resolution.md)——为什么远端路径不指向某台主机、为什么歧义被拒绝而不是猜测，以及 `spawn git ENOENT` 到底是什么
+- [本地状态的所有权](docs/internals/local-state-ownership.md)——影子会话在这台机器上留了什么（日志、记录、运行时表、纯本地状态）、重建会丢什么、六类与远端冲突的来源，以及新增状态前该回答的问题
 
 **`docs/contributing/` 贡献与发版**
 

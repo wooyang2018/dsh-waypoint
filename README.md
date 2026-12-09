@@ -470,6 +470,9 @@ look.
   machine-checked export inventory
 - [Host routing for mirrored paths](docs/internals/mirror-host-resolution.md) — why a remote path does not name
   a host, how ambiguity is refused instead of guessed, and what `spawn git ENOENT` actually means
+- [Local state ownership](docs/internals/local-state-ownership.md) — what a mirrored Session keeps on this
+  machine (log, records, runtime tables, deliberately local state), what a rebuild loses, the six ways that
+  state can disagree with the host, and the questions to answer before adding more
 
 **`docs/contributing/` — contributing and releasing**
 
