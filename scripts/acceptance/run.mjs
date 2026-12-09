@@ -157,7 +157,7 @@ const resumeDir = stringArg(args, 'resume', '')
 // did not perform is worse than one that refuses.
 if (resumeDir !== '') {
   const dir = resolve(resumeDir)
-  /** @type {{ scenario?: string, target?: string, driver?: string, nextStep?: number, checks?: Check[] }} */
+  /** @type {{ scenario?: string, target?: string, driver?: string, nextStep?: number, checks?: Check[], keptAlive?: { home?: string, logPath?: string, endpoint?: string } }} */
   let saved
   try {
     saved = JSON.parse(readFileSync(join(dir, 'resume.json'), 'utf8'))
@@ -186,6 +186,61 @@ if (resumeDir !== '') {
     savedScenario = JSON.parse(readFileSync(join(repoRoot, 'scripts', 'acceptance', 'scenarios', `${savedScenarioId}.scenario.json`), 'utf8'))
   } catch {
     savedScenario = undefined
+  }
+
+  // A `keep-alive` gate is the one case where resuming does more than fold: the
+  // reader was asked to act inside the application, the steps after the gate
+  // assert what they did, and those assertions can only run against the window
+  // that is still open. `keptAlive.endpoint` is how it is found. Everything else
+  // — a run that reached its end, or a plain gate that closed the host — is a
+  // fold, and re-executing steps against a host that is gone would be the lie
+  // `--resume` exists to prevent.
+  const kept = /** @type {{ home?: string, logPath?: string, endpoint?: string }} */ (saved.keptAlive ?? {})
+  if (kept.endpoint !== undefined && kept.endpoint !== '' && savedScenario !== undefined && saved.nextStep !== undefined) {
+    process.stdout.write(`resuming ${savedScenario.id} against the application the gate left running\n`)
+    const app = await startDesktop({
+      target: saved.target ?? target,
+      pluginConfig: savedScenario.requires?.pluginConfig,
+      addHost: true,
+      endpoint: kept.endpoint,
+      home: kept.home ?? '',
+      logPath: kept.logPath ?? '',
+    })
+    try {
+      // The first process wrote the checks it made before stopping; this process
+      // appends to them, so both halves land in one verdict and a reader cannot
+      // fold a run that only half happened.
+      const resumedChecks = restored
+      await runSteps(savedScenario.steps, saved.nextStep, { host: app, checks: resumedChecks })
+      settleJudged(resumedChecks, savedScenario, stringArg(args, 'judge', ''), dir)
+      const next = fold(resumedChecks)
+      const document = {
+        runId: `${savedScenario.id} (resumed)`,
+        scenario: savedScenario.id,
+        target: saved.target ?? target,
+        driver: saved.driver ?? 'desktop',
+        verdict: next,
+        tally: tally(resumedChecks),
+        checks: resumedChecks,
+        identity: {},
+        environment: { status: 'ok', problems: [], warnings: [] },
+        evidence: [join(dir, 'run.log')],
+      }
+      writeFileSync(join(dir, 'verdict.json'), `${JSON.stringify(redactDeep(document), null, 2)}\n`)
+      writeFileSync(join(dir, 'checks.json'), `${JSON.stringify(redactDeep(resumedChecks), null, 2)}\n`)
+      process.stdout.write(`scenario   ${document.scenario} (resumed after step ${String(stepsRun)})\n`)
+      for (const check of resumedChecks) {
+        const mark = check.status === 'pass' ? '✓' : check.status === 'fail' ? '✗' : check.status === 'skipped' ? '-' : '?'
+        process.stdout.write(`  ${mark} ${check.id}  ${check.assert}${check.detail === undefined ? '' : `  [${check.detail}]`}\n`)
+      }
+      process.stdout.write(`verdict    ${String(next).toUpperCase()}\nartifacts  ${dir}\n`)
+    } finally {
+      // The application is the gate's leftover, not this process's: closing it is
+      // what a reader does when they are done, and doing it here is what keeps a
+      // resumed run from leaving a third window behind.
+      await app.close()
+    }
+    process.exit(0)
   }
   settleJudged(restored, savedScenario, stringArg(args, 'judge', ''), dir)
   const verdict = fold(restored)
@@ -523,7 +578,36 @@ const scratch = {}
 for (const item of scenario.judged ?? []) judged(checks, item.id, item.assert, item.rubric)
 
 try {
-  for (const [index, step] of scenario.steps.entries()) {
+  await runSteps(scenario.steps, 0)
+} finally {
+  // The gate closes the host itself when the reader does not need it; this is the
+  // ordinary path's cleanup, and it is a no-op after a `finish` that already did.
+  await host?.close()
+}
+
+/**
+ * Run a scenario's steps, from `from` to the end.
+ *
+ * Shared by the ordinary path and by a `keep-alive` resume, which is why it takes
+ * its starting index: a resume must not re-execute the steps the first process
+ * already ran (they would re-open dialogs and re-send prompts), and it *must*
+ * execute the ones after the gate, because those are the assertions about what
+ * the reader did inside the still-running application. A plain gate ends the
+ * process where it stands; the `keep-alive` variant leaves the host running for
+ * whoever is about to use it, and records the endpoint a resume needs to reach it.
+ *
+ * @param {readonly ScenarioStep[]} steps
+ * @param {number} from Index of the first step to run.
+ * @param {object} [overrides] What a resume must substitute.
+ * @param {unknown} [overrides.host] The re-attached driver facade.
+ * @param {Check[]} [overrides.checks] The saved checks to append to.
+ * @returns {Promise<void>}
+ */
+async function runSteps(steps, from, overrides = {}) {
+  const target$ = /** @type {any} */ (overrides.host ?? host)
+  const checks$ = overrides.checks ?? checks
+  for (let index = from; index < steps.length; index += 1) {
+    const step = /** @type {ScenarioStep} */ (steps[index])
     const label = `step${String(index + 1)}`
     const verb = VERBS[step.verb]
     log(`step ${label} verb=${step.verb}`)
@@ -540,27 +624,27 @@ try {
         facts,
         state,
         requirements,
-        checks,
+        checks: checks$,
         ...remoteHome === '' ? {} : { remoteHome },
         args: /** @type {Record<string, unknown>} */ (expandMarkers(step.args ?? {}, markers)),
         scratch,
         api,
-        page: hasPage ? host?.page : undefined,
+        page: hasPage ? target$?.page : undefined,
         // A `ui.popup` step has to arm `waitForEvent('popup')` and later look for a
         // page the click opened into, and both are facts about the browser rather
         // than about the page. Handed over as a value, never re-derived from `page`,
         // because a claimed window is a sibling page and not a child of it.
-        browser: hasPage ? host?.browser : undefined,
-        carrier: host?.carrier,
+        browser: hasPage ? target$?.browser : undefined,
+        carrier: target$?.carrier,
         // A delivery may have replaced the window this run was driving, so a step
         // that needs a live page again asks for one instead of asserting on a
         // closed target.
-        reattach: host !== undefined && 'reattach' in host ? host.reattach : undefined,
-        hostLogPath: host?.logPath,
+        reattach: target$ !== undefined && 'reattach' in target$ ? target$.reattach : undefined,
+        hostLogPath: target$?.logPath,
         outDir,
       })
     } catch (error) {
-      checks.push({
+      checks$.push({
         id: `${label}.${step.verb}.threw`,
         kind: 'exact',
         assert: `${step.verb} completes`,
@@ -577,7 +661,7 @@ try {
       // the same `checks` array, which is why a scenario may assert a fact the verb
       // already recorded. They are distinguishable by id: the verb writes
       // `${label}.core.*`, this writes `${label}.${verb}.*`.
-      applyExpect(checks, `${label}.${step.verb}`, observations, step.expect, markers)
+      applyExpect(checks$, `${label}.${step.verb}`, observations, step.expect, markers)
     }
     if (step.gate === true || step.gate === 'keep-alive') {
       const keepAlive = step.gate === 'keep-alive'
@@ -589,7 +673,7 @@ try {
       // something *in* this host, so closing it would stop the check. The home and
       // the process are then this process's leftovers on purpose, and the resume
       // instructions below say where they are.
-      if (!keepAlive) await host?.close()
+      if (!keepAlive) await target$?.close()
       // Stop while the evidence is fresh, so a reader can look before the verdict
       // is folded. Resuming re-folds and never re-runs: the browser and the
       // throwaway home are gone by then, and pretending otherwise would let a
@@ -600,15 +684,25 @@ try {
           target,
           driver,
           nextStep: index + 1,
-          checks,
+          checks: checks$,
           scratch,
-          ...keepAlive && host !== undefined ? { keptAlive: { home: host.home, logPath: host.logPath } } : {},
+          ...keepAlive && target$ !== undefined
+            ? {
+                keptAlive: {
+                  home: target$.home,
+                  logPath: target$.logPath,
+                  // The DevTools endpoint is what lets a resume reach the *same*
+                  // application instead of booting a third one: the reader has
+                  // just clicked inside that window, and its state is the evidence.
+                  // Empty for the web carrier, whose home is enough to restart.
+                  endpoint: /** @type {{ endpoint?: string }} */ (target$).endpoint ?? '',
+                },
+              }
+            : {},
         },
       })
     }
   }
-} finally {
-  await host?.close()
 }
 
 // ── after the scenario ───────────────────────────────────────────────────────

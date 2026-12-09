@@ -6,64 +6,125 @@
     "agent": true,
     "driver": "desktop",
     "model": true,
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
     },
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
-      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      }
     },
-    { "verb": "session.create", "expect": { "mirrored": true } },
-    { "verb": "session.list", "args": { "record": true }, "expect": {} },
-    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "args": {
+        "record": true
+      },
+      "expect": {}
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
     {
       "verb": "ui.wait",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance", "timeoutMs": 90000 },
-      "expect": { "appeared": true }
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-acceptance",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.hover",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance" },
-      "expect": { "hovered": true }
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "hovered": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["中新建会话", "New session in"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "button",
+        "name": [
+          "中新建会话",
+          "New session in"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.wait",
-      "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 30000 },
-      "expect": { "appeared": true }
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.screenshot",
-      "args": { "name": "desktop-before-pick" },
+      "args": {
+        "name": "desktop-before-pick"
+      },
       "gate": "keep-alive"
     },
     {
       "verb": "ui.composer",
-      "args": { "basename": "attachment.txt" },
-      "expect": { "reference": true, "chip": false }
+      "args": {
+        "basename": "attachment.txt"
+      },
+      "expect": {
+        "reference": true,
+        "chip": false
+      }
     },
-    { "verb": "ui.screenshot", "args": { "name": "desktop-composer-reference" } }
-  ],
-  "judged": [
     {
-      "id": "desktop.native-pick-branch",
-      "assert": "the composer holds an @ reference rather than an uploaded chip, after a pick made through the native dialog",
-      "rubric": "Read the ui.composer observation: `reference: true` means the preload's pathFor bridge answered, which is the desktop branch. `chip: true` means it did not and the composer fell back to uploading, which is the web branch — the same code in a browser, and therefore not evidence about the shell."
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "desktop-composer-reference"
+      }
     }
-  ]
+  ],
+  "judged": []
 }
