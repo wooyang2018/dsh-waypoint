@@ -647,6 +647,23 @@ export const CORE_VERBS = {
       model: lastEventData(events, 'model/selection', 'model'),
       selectionSeq: lastEventSeq(events, 'model/selection'),
       userMessageCount: events.filter(event => isRecord(event) && String(event.type ?? '') === 'user/message').length,
+      // The count a multi-turn assertion actually wants.
+      //
+      // `userMessageCount` counts every `user/message` event, and DSH injects three
+      // `<system-reminder>` user messages alongside each real prompt, so one prompt
+      // answers 4 and two answer 6. A scenario asserting `=== 2` against that field
+      // is asserting the reminder count, which is DSH's to change and not what the
+      // step means. This filters to messages the user typed: `data.source.kind`
+      // is `user` for those and `system` for an injected reminder, and a message
+      // with no `source` is treated as the user's (the shape older agents write).
+      promptCount: events.filter(event => {
+        if (!isRecord(event) || String(event.type ?? '') !== 'user/message') return false
+        const data = event.data
+        if (!isRecord(data)) return true
+        const source = data.source
+        if (!isRecord(source)) return true
+        return String(source.kind ?? 'user') === 'user'
+      }).length,
     }
   },
 
