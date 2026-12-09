@@ -789,10 +789,12 @@ export const UI_VERBS = {
     const popup = attemptedPopups.at(-1) ?? ''
     // A token in the address is what proves the browser lands signed in on the
     // remote instead of on a login page, and it is the half of this action the
-    // carrier does not change. A window the shell closed carried that address out
-    // of this process, so the token is not observable here — which is a fact about
-    // the carrier, not a missing assertion, and `carriesToken` reports `null`
-    // rather than `false` so a reader is not told the address was wrong.
+    // carrier does not change. In the shell the address leaves this process with
+    // the OS browser and the window stays exactly as it was (measured: the
+    // application and its page are both still alive after the delivery), so the
+    // token is not observable here — a fact about the carrier, not a missing
+    // assertion. `carriesToken` reports `null` rather than `false` so a reader is
+    // not told the address was wrong.
     const carriesToken = navigation !== '' || popup !== ''
       ? /[?&]token=/.test(navigation !== '' ? navigation : popup)
       : null
@@ -825,7 +827,8 @@ export const UI_VERBS = {
     if (carriesToken === null) {
       skipped(context.checks, `${context.step}.core.token`,
         'the delivered address carries the browser token',
-        'the shell closed this window after handing the address on, so the URL is not observable here')
+        'the shell handed the address to the OS browser and this window never saw it,'
+        + ' so the URL is not observable here')
     } else {
       exact(
         context.checks,
