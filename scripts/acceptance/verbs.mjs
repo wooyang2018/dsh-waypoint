@@ -768,13 +768,27 @@ export const CORE_VERBS = {
     let rows = []
     /** @type {string[]} */
     let ids = []
+    /** @type {string[]} */
+    let archivedNow = []
     for (;;) {
-      rows = await api.sessions(workspaceId)
+      // One call answers both lists, so the settlement below can compare the
+      // archive set and the visible set from the *same* read. Reading them
+      // separately let a step settle on `contains: false` while the archive set
+      // still said the Session was unarchived — the transient where the host has
+      // dropped it from the list but not yet marked it archived.
+      const raw = await api.call('host/sessions', {
+        hostId: api.hostId,
+        ...workspaceId === undefined ? {} : { workspaceId },
+      })
+      const listed = Array.isArray(raw.sessions) ? /** @type {Record<string, unknown>[]} */ (raw.sessions) : []
+      rows = listed
       ids = rows.map(row => String(row.sessionId ?? ''))
+      archivedNow = Array.isArray(raw.archivedSessionIds) ? raw.archivedSessionIds.map(String) : []
       const wantedId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
       const settled = Object.entries(until).every(([key, value]) => {
         if (key === 'contains') return wantedId !== '' && ids.includes(wantedId) === (value === true)
         if (key === 'count') return ids.length === value
+        if (key === 'archivedWanted') return wantedId !== '' && archivedNow.includes(wantedId) === (value === true)
         return true
       })
       if (settled || Date.now() >= deadline) break
@@ -798,12 +812,10 @@ export const CORE_VERBS = {
     // archived Session remains visible: `sessions` deliberately leaves them out so
     // they stay out of the sidebar. An archive assertion that read only `ids`
     // would therefore pass for a Session that was *deleted*, which is why the set
-    // is observed here rather than inferred from the list shrinking.
-    const raw = await api.call('host/sessions', {
-      hostId: api.hostId,
-      ...workspaceId === undefined ? {} : { workspaceId },
-    })
-    const archived = Array.isArray(raw.archivedSessionIds) ? raw.archivedSessionIds.map(String) : []
+    // is observed here rather than inferred from the list shrinking. It comes from
+    // the same read the settlement used, so the two facts in one verdict are never
+    // from two different instants.
+    const archived = archivedNow
     return {
       count: ids.length,
       ids,
