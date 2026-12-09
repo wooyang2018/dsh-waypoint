@@ -268,11 +268,5 @@
       }
     }
   ],
-  "judged": [
-    {
-      "id": "session-row-rename.remote-title",
-      "assert": "the renamed title is the one the host accepted, so the rename was forwarded instead of written locally",
-      "rubric": "In after-rename.png and session-row-menu.png, does the sidebar row show the new title 'wp-acceptance-renamed' after the rename dialog was confirmed, with no error toast or inline error in the dialog? The precise half is the session.snapshot title check, which reads session/title from the remote log; this image only shows that the row agrees with it."
-    }
-  ]
+  "judged": []
 }

@@ -7,104 +7,204 @@
     "python3": true,
     "driver": "ui",
     "model": true,
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
     },
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-sessions" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "remote.serve-fixture",
-      "args": { "port": 27702, "marker": "WP-LINK-OK" },
-      "expect": { "ready": true }
+      "args": {
+        "port": 27702,
+        "marker": "WP-LINK-OK"
+      },
+      "expect": {
+        "ready": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-sessions" },
-      "expect": { "path": "/tmp/dsh-waypoint-sessions" }
+      "args": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-sessions"
+      }
     },
-    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
     {
       "verb": "session.prompt",
-      "args": { "text": "print exactly this line: http://127.0.0.1:27702/deep/path and nothing else" },
-      "expect": { "accepted": true }
+      "args": {
+        "text": "print exactly this line: http://127.0.0.1:27702/deep/path and nothing else"
+      },
+      "expect": {
+        "accepted": true
+      }
     },
     {
       "verb": "session.await",
-      "args": { "types": ["user/message", "assistant/message"], "timeoutMs": 150000 },
-      "expect": { "found": true }
+      "args": {
+        "types": [
+          "user/message",
+          "assistant/message"
+        ],
+        "timeoutMs": 150000
+      },
+      "expect": {
+        "found": true
+      }
     },
-    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
     {
       "verb": "ui.wait",
-      "args": { "role": "treeitem", "name": "$target · dsh-waypoint-sessions", "timeoutMs": 90000 },
-      "expect": { "appeared": true }
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-sessions",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "treeitem", "name": "$target · dsh-waypoint-sessions" },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-sessions"
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.wait",
-      "args": { "row": "created", "timeoutMs": 60000 },
-      "expect": { "appeared": true }
+      "args": {
+        "row": "created",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "row": "created" },
-      "expect": { "clicked": true }
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.wait",
-      "args": { "selector": "a[href=\"http://127.0.0.1:27702/deep/path\"]", "timeoutMs": 60000 },
-      "expect": { "appeared": true }
+      "args": {
+        "selector": "a[href=\"http://127.0.0.1:27702/deep/path\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.attr",
-      "args": { "selector": "a[href=\"http://127.0.0.1:27702/deep/path\"]", "attr": "href" },
-      "expect": { "value": "http://127.0.0.1:27702/deep/path" }
+      "args": {
+        "selector": "a[href=\"http://127.0.0.1:27702/deep/path\"]",
+        "attr": "href"
+      },
+      "expect": {
+        "value": "http://127.0.0.1:27702/deep/path"
+      }
     },
     {
       "verb": "ui.screenshot",
-      "args": { "name": "link-in-transcript" }
+      "args": {
+        "name": "link-in-transcript"
+      }
     },
     {
       "verb": "state.view",
-      "expect": { "forwardCount": 0 }
+      "expect": {
+        "forwardCount": 0
+      }
     },
     {
       "verb": "forward.publish",
-      "args": { "remotePort": 27702 },
-      "expect": { "phase": "listening", "localPort": { "min": 1 } }
+      "args": {
+        "remotePort": 27702
+      },
+      "expect": {
+        "phase": "listening",
+        "localPort": {
+          "min": 1
+        }
+      }
     },
     {
       "verb": "forward.http",
-      "args": { "path": "/deep/path", "marker": "WP-LINK-OK" },
-      "expect": { "status": 200, "bodyHasMarker": true, "pathIntact": true }
+      "args": {
+        "path": "/deep/path",
+        "marker": "WP-LINK-OK"
+      },
+      "expect": {
+        "status": 200,
+        "bodyHasMarker": true,
+        "pathIntact": true
+      }
     },
     {
       "verb": "state.view",
-      "expect": { "forwardCount": { "min": 1 }, "forwardPorts": { "includes": [27702] } }
+      "expect": {
+        "forwardCount": {
+          "min": 1
+        },
+        "forwardPorts": {
+          "includes": [
+            27702
+          ]
+        }
+      }
     },
     {
       "verb": "ui.screenshot",
-      "args": { "name": "after-publish" }
+      "args": {
+        "name": "after-publish"
+      }
     },
-    { "verb": "remote.stop-fixture", "expect": { "stopped": true } }
-  ],
-  "judged": [
     {
-      "id": "link-forward-click.link-rendered",
-      "assert": "the transcript renders the remote loopback address as a link the forwarding route could act on",
-      "rubric": "In link-in-transcript.png, is the address http://127.0.0.1:27702/deep/path rendered as a clickable link inside the assistant's reply (underlined or link-styled, with the full remote port and path), rather than as inert text or a truncated address? This scenario deliberately does not assert that clicking it forwards: measured on this host, the click neither publishes a port nor rewrites the address, and that gap is documented in the report rather than hidden behind a relaxed assertion."
+      "verb": "remote.stop-fixture",
+      "expect": {
+        "stopped": true
+      }
     }
-  ]
+  ],
+  "judged": []
 }

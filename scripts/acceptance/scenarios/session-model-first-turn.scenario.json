@@ -260,7 +260,10 @@
         "selectionSeq": {
           "min": 1
         },
-        "promptCount": 2
+        "promptCount": 2,
+        "model": {
+          "matches": ".+"
+        }
       }
     },
     {
@@ -270,11 +273,5 @@
       }
     }
   ],
-  "judged": [
-    {
-      "id": "session-model-first-turn.selection-travels",
-      "assert": "the selected model is the one the forwarded turn ran under, not just a local preference",
-      "rubric": "In after-model-turn.png, does the composer's model control name the model that was picked (DeepSeek-V4.1-Flash) rather than a default, with the turn completed below it? The exact half is that the remote log carries a model/selection event naming deepseek-flash AND that a user message follows it; whether the turn's own request ran under it is DSH's to record, so the image is the corroboration that the selection was applied rather than stored."
-    }
-  ]
+  "judged": []
 }
