@@ -403,6 +403,17 @@ state machine, and the client bundle. The real-host layers — the end-to-end ru
 harness — never run in CI: [docs/contributing/testing.md](docs/contributing/testing.md) describes what each one proves and
 [docs/contributing/acceptance.md](docs/contributing/acceptance.md) how a host is certified before a scenario may run.
 
+```sh
+node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir .e2e/judgements
+```
+
+Thirty-seven scenarios, twenty-seven of them driving real clicks in a real browser, against a real SSH
+host in a throwaway `DSH_HOME`: the host card and Settings panel, workspace creation through the actual
+dialog, mirrored Session rows (rename, archive, unarchive, stop, fork, two turns), the remote file panel
+and terminal, forwarded dev-server links, attachments, and the model menu. One check needs a person — a
+native file picker, which no automation can complete — and
+[the human-only list](docs/contributing/acceptance.md#需要人手的清单) says exactly which and why.
+
 ## Relationship to upstream
 
 `dsh-waypoint` started as a fork of [Golden-Pigeon/dsh-remote](https://github.com/Golden-Pigeon/dsh-remote).

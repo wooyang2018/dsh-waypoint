@@ -250,6 +250,12 @@ pnpm verify
 
 该套件覆盖协议/SSE/cursor/写入契约、安装器渲染、代理解析转发、镜像状态机与客户端 bundle。真实主机分层——端到端运行与验收 harness——从不在 CI 里跑：每一层证明了什么见 [docs/contributing/testing.md](docs/contributing/testing.md)，场景运行前如何认证主机见 [docs/contributing/acceptance.md](docs/contributing/acceptance.md)。
 
+```sh
+node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir .e2e/judgements
+```
+
+三十七个场景，其中二十七个在真实浏览器里点真实控件，对着一台真实 SSH 主机、跑在一次性的 `DSH_HOME` 里：主机卡片与设置页、**经真正的对话框**创建工作区、镜像会话的行（重命名、归档、取消归档、停止、fork、两轮），远端文件面板与终端，转写里被转发的 dev server 链接，附件，以及模型菜单。只有一条需要人——原生文件选择，没有任何自动化能完成它——[需要人手的清单](docs/contributing/acceptance.md#需要人手的清单)写明是哪一条以及为什么。
+
 ## 与上游的关系
 
 `dsh-waypoint` 起始于 [Golden-Pigeon/dsh-remote](https://github.com/Golden-Pigeon/dsh-remote) 的 fork。以下改动曾回馈上游，被拒绝，之后作为一个独立项目以自己的名字继续。两者都是 MIT 许可，原作者在 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 中保留署名，而仓库历史——包含每一个上游提交——原样保留。
