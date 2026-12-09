@@ -315,6 +315,21 @@ fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-s
 
 被拒的切口会以**两个**码之一到达，二者不可互换，因为浏览器按它们分支（`SessionForkError.rpcError.code`）：`session/migration-required` 唤起侧栏的"打开源会话完成迁移后再 fork"通知，**并把那个会话作为动作**；`session/fork-unavailable` 只在快捷键路径上报"缺一个完成的轮次"。Host Gateway 只为带结构化 `isDSHRemoteError` 标记的错误保留码，所以 `forwardFork` 把两者都按那个形状重新抛出（`forkRefusalFor`，`packages/local-plugin/src/mirror/refusals.ts`，与 `packages/local-plugin/src/remote/rename.ts` 处理被拒标题用的是同一机制），而不是重抛原始协议错误——后者会以 `gateway/internal` 到达并静默吞掉那个可操作的场景。聊天页脚自己的失败路径按 DSH 的设计保持静默（"fork 或子标题失败不改变源视图"），所以本地日志记下宿主机与原因。
 
+### 这三个动作各自由哪一层证明
+
+归档、重命名、fork 都遵守同一条规则（能转发就转发，不能就**让这次操作失败并说明原因**），而它们的验证也都在「机制」与「用户表面」两层上分开：
+
+| 动作 | 单元/夹具 | 真主机无页面 | 真主机 + 真浏览器 |
+|---|---|---|---|
+| 归档 / 取消归档 | `test/node/session-archive.test.ts`（15 条：两个方向的顺序、能力门、失败通知、重启后不重建） | — | `session-archive`（按 `Ctrl+Alt+A` 后问**远端**列表）、`session-unarchive` |
+| 重命名 | `test/node/remote-rename.test.ts`（9 条：转发、收敛、被拒时不动本地、草稿标题、空标题拒绝） | — | `session-row-rename`（行菜单改名，断言 `session/title` 事件来自远端日志） |
+| fork | `test/node/remote-refusals.test.ts`、`mirror-subagent-start.test.ts`（边界翻译与两个拒绝码） | `test-e2e/session-fork.e2e.ts`（默认边界、显式 `atSeq`、两个拒绝码过线） | `session-fork`（`Ctrl+Shift+F`，断言远端恰好新增一个子会话） |
+
+fork 是唯一三层都有的，因为它的失败模式恰好住在三层之间：本地切分对不对只有单测答得出，管道通不通只有 e2e 答得出，而「按了那个快捷键之后用户看到什么」只有验收答得出。另外两个不需要无页面的那一层，因为它们的实际写入就是一次请求，没有中间态可测。
+
+**重命名有一个至今只在单元层的半边**：`session-row-rename` 证明行菜单改名会到达远端日志，而「远端拒绝之后本地标题不动」这条只在 `remote-rename.test.ts` 里。要端到端证明它需要一个会拒绝的远端（例如同时被另一个客户端改名），目前没有稳定构造，所以它是**已知的覆盖缺口**，不是遗漏。
+
+
 ## 9. 相关页
 
 - 上行事件流、空洞的五态、序号映射持久化与压缩卡片重建：[session-events.md](session-events.md#5-上行事件流与序号映射)
