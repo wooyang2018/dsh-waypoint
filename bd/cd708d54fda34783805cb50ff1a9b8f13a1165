@@ -1,0 +1,42 @@
+packages/installer/test/installer.test.ts
+  s_9b06263601cf2a::t_ecc9076836f44a 272,278-285,289-300
+  s_9b06263601cf2a::t_0033063587360f 286-288
+  s_9b06263601cf2a::t_335554dfb00d8d 269
+docs/internals/model-credentials.md
+  s_9b06263601cf2a::t_58c3da36ef8e53 25-26
+packages/installer/src/unit.ts
+  s_9b06263601cf2a::t_98199d81f7b908 21-28
+packages/installer/test/restart-script.test.ts
+  s_9b06263601cf2a::t_009c3779e75c78 47,51-53,55-56
+packages/installer/test/errors.test.ts
+  s_9b06263601cf2a::t_40a4f7f57a723c 138
+  s_9b06263601cf2a::t_fc5cea4caf1b2a 162
+packages/installer/README.md
+  s_9b06263601cf2a::t_06b396c8c9b31c 42-47
+CHANGELOG.md
+  s_9b06263601cf2a::t_7afe650757dc61 3-21
+packages/installer/src/prelude.ts
+  s_9b06263601cf2a::t_5277f500be970c 343,346,348-365,369,371-373,377-386,393-394
+  s_9b06263601cf2a::t_e0c5245f0bacd8 389-392,395
+  s_9b06263601cf2a::t_df4a0eef7a4032 374-376
+packages/installer/src/errors.ts
+  s_9b06263601cf2a::t_814d72a8229233 121-129
+  s_9b06263601cf2a::t_3e6612b6e708d2 193-197
+  s_9b06263601cf2a::t_32c240523fcc74 67-74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.12",
+  "base_commit_sha": "bdcd708d54fda34783805cb50ff1a9b8f13a1165",
+  "prompts": {},
+  "sessions": {
+    "s_9b06263601cf2a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0e433cd2-bc12-4791-bbe0-d7f545f8fd05",
+        "model": "unknown"
+      },
+      "human_author": "weyoungli <weyoungli@tencent.com>"
+    }
+  }
+}
