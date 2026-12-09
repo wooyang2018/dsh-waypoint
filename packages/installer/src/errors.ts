@@ -64,6 +64,14 @@ export type InstallerErrorCode =
    * missing runtime is not a slow start but a profile that has to be replaced.
    */
   | 'install/runtime-missing'
+  /**
+   * The provider overlay could not be written.
+   *
+   * The launcher names the overlay as a required `--patch` file, so continuing
+   * would start a unit that cannot boot. Both scripts report it, and both stop
+   * before the start block.
+   */
+  | 'install/overlay-write-failed'
 
 /** One bootstrap exit code and what it means. */
 export interface BootstrapExitCode {
@@ -110,6 +118,15 @@ export const EXIT = {
   profileLocked: 29,
   /** The restart path found no `dsh` at the prefix it was told about. */
   runtimeMissing: 30,
+  /**
+   * The provider overlay could not be written.
+   *
+   * The launcher names the file as `--patch`, and a missing one aborts startup,
+   * so continuing would start a unit that can never boot. Refusing the write is
+   * the difference between a named failure on this run and a restart loop on
+   * the next.
+   */
+  overlayWriteFailed: 31,
 } as const
 
 /**
@@ -172,6 +189,11 @@ export const BOOTSTRAP_EXIT_CODES: readonly BootstrapExitCode[] = [
     code: EXIT.runtimeMissing,
     installerCode: 'install/runtime-missing',
     message: 'the remote `dsh` runtime is missing, so the agent has to be reinstalled rather than restarted',
+  },
+  {
+    code: EXIT.overlayWriteFailed,
+    installerCode: 'install/overlay-write-failed',
+    message: 'the provider overlay could not be written, so the launcher would name a file that cannot be read',
   },
 ]
 

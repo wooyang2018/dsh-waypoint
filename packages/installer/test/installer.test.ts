@@ -266,18 +266,38 @@ describe('bootstrap rendering', () => {
     assert.equal(script.includes('touch /tmp/pwned'), false)
     const encoded = Buffer.from(overlay, 'utf8').toString('base64')
     assert.ok(script.includes(encoded), 'it must travel as base64')
-    assert.match(script, /base64 "\$DSH_BASE64_FLAG" > "\$MODEL_ROUTES_FILE"/)
+    assert.match(script, /base64 "\$DSH_BASE64_FLAG" > "\$MODEL_ROUTES_TMP"/)
   })
 
-  it('removes a stale overlay when nothing is published', () => {
+  it('publishes the empty patch list instead of removing the overlay', () => {
     const script = renderBootstrapScript({
       profile: 'web', port: 0, dshHome: '/srv/dsh',
       dshVersion: '0.2.1-rc.2', pnpmVersion: '11.21.0', start: 'nohup',
       agentTarball: '/tmp/a.tgz',
     })
-    // Switching a host back to direct mode has to clear the file, or the next
-    // start would keep publishing providers the user just disabled.
-    assert.match(script, /rm -f "\$MODEL_ROUTES_FILE"/)
+    // Switching a host back to direct mode must stop publishing providers, and
+    // it must do so without deleting the file: the launcher names the path as
+    // `--patch`, and a missing file aborts startup. The empty patch list is the
+    // same behaviour and keeps the unit and the disk in agreement even if the
+    // run dies before it rewrites the launcher.
+    assert.equal(script.includes('rm -f "$MODEL_ROUTES_FILE"'), false, 'the overlay file must outlive every run')
+    const emptyB64 = Buffer.from('[]\n', 'utf8').toString('base64')
+    assert.ok(script.includes(emptyB64), 'an absent overlay travels as []')
+    // The write tool changed from `> "$MODEL_ROUTES_FILE"` to a temp file plus a
+    // rename; the base64 payload must still be fed to the decoder.
+    assert.match(script, /base64 "\$DSH_BASE64_FLAG" > "\$MODEL_ROUTES_TMP"/)
+  })
+
+  it('writes the overlay beside its target and renames it into place', () => {
+    const script = renderBootstrapScript({
+      profile: 'web', port: 0, dshHome: '/srv/dsh',
+      dshVersion: '0.2.1-rc.2', pnpmVersion: '11.21.0', start: 'nohup',
+      agentTarball: '/tmp/a.tgz', modelRoutes: '[{"id":"llm-pi-ai"}]',
+    })
+    // A run killed mid-write must not leave half a JSON file for the next boot
+    // to reject; the rename is what makes the previous overlay survive.
+    assert.match(script, /MODEL_ROUTES_TMP="\$MODEL_ROUTES_FILE\.tmp\.\$\$"/)
+    assert.match(script, /mv -f "\$MODEL_ROUTES_TMP" "\$MODEL_ROUTES_FILE"/)
   })
 
   it('renders proxy env only when configured', () => {    const script = renderBootstrapScript({

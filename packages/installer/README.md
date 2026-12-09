@@ -39,6 +39,12 @@ a stale record, starts the host in the configured mode, and exits `30` (`install
 `$DSH_BIN` is gone — only a reinstall fixes that. A model-source switch and the per-connect model
 reconcile both use it; `remoteStart: none` starts nothing and therefore waits for nothing.
 
+The provider overlay (`waypoint-agent/model-routes.json`) is written by both scripts, always, and
+atomically. "Publish nothing" is the empty patch list `[]`, never a delete: the launcher names the file
+as a required `--patch`, so a run that stopped between deleting it and rewriting the launcher would
+leave a unit that cannot boot. A failed write stops with `exit 31` (`install/overlay-write-failed`)
+before the start block, for the same reason.
+
 There is no fallback prefix: an unwritable `npm prefix -g` fails the install with npm's own error rather
 than placing `dsh` where the operator will not look. Nothing is installed outside that prefix and the
 remote profile.

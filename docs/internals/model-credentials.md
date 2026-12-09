@@ -22,6 +22,8 @@
 2. **投影。** `projectProviders`（`packages/local-plugin/src/model/providers.ts`）复制每个本地 `llm-pi-ai` profile，并且只重写两个字段：`baseURL` → `<proxy>/p/<id>`，`apiKeyEnv` → 远端已经持有的那个占位符。`api`、`models`、`compat`、`headers`、`reasoning`、`cacheRetention`、`modelOverrides` 一个都不动。因为方言和端点都是 provider 被配置时的那些，代理转发的是字节而不是解释它们。
 3. **overlay。** 投影被渲染成一份 `--patch` overlay（`renderModelOverlay`，`packages/local-plugin/src/model/providers.ts`），由 bootstrap 写到 `$DSH_HOME/waypoint-agent/model-routes.json`（`packages/installer/src/bootstrap.ts`）；systemd unit 与 nohup 启动器把它传给 `dsh web`。它**整块替换** `llm-pi-ai` 那一行的 `config`——patch 层是替换而不是合并——所以一个被代理的主机提供的正是本机的列表，而 `agent-default-model` 在同一份 overlay 里被重写，因为原来的默认模型可能已经不存在了。
 
+   **这个文件永远存在，"不发布"写成空 patch 列表 `[]`，而不是删掉它。** 启动器把路径当作必需的 `--patch` 传给 `dsh web`，而 `dsh` 对命名了的 overlay 是强制的：文件缺失就中止启动。所以「删掉它」必须和「重写启动器」在同一时刻发生，而脚本做不到——删除发生在开头，启动器写到结尾，中间任何一次失败（npm、profile 锁、超时）都会留下「unit 点名一个已经不存在的文件」的状态，`Restart=always` 再把它放大成每 3 秒一次的启动失败。写入改用临时文件加 `mv`，被中断时留下的是上一份 overlay，而不是半截 JSON。
+
 两个细节是刻意的。overlay 是 **JSON**，它是 YAML 1.2 的子集、因此是一份合法的 patch 列表：手拼 YAML 就得转义 provider 显示名（常常带空格、中文和 `·`）、模型描述和任意 `headers`，而第一个漏掉的 case 会悄悄弄坏一个 provider，而不是响亮地失败。它以 **base64** 传到主机，所以运维写的文本里没有一个字节会被读成 shell 语法。
 
 远端通过 `HostInfo.modelRouteIds` 报告实际生效了什么，那是从它活着的 `llm` 注册表读的，不是从它启动时拿到的 overlay 读的。`#compareModelRoutes` 把那份报告与已公布的 overlay 点名的 id 比较，所以一次被拒绝或被忽略的 `--patch` 会表现为一组不同的 id，而不是表现为之后某次提示失败。报告缺失或为空意味着"这个 agent 不报告路由"，永远不强制重装——这正是让更老的 agent 继续能用的原因。已认证的远端 Web UI 保有自己的模型选择器——被代理主机的 `--patch` overlay 替换它的 provider 列表，和替换镜像会话用的那一份完全一样。

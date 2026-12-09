@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A run that fails after removing the provider overlay no longer leaves the host unbootable.** The
+  bootstrap and restart scripts removed `waypoint-agent/model-routes.json` near their top and only
+  rewrote the launcher near their bottom, so any failure in between — a failing `npm install`, the
+  remote profile lock, a timeout — left a systemd unit that passed `--patch` on a file that no longer
+  existed. `dsh` makes a named overlay compulsory and aborts startup, and `Restart=always` turned that
+  into a restart every 3 s: one observed host cycled 41 times and never reached the step that would have
+  repaired it. The overlay is now always written, with "publish nothing" expressed as the empty patch
+  list `[]`, and written to a temp file that is renamed into place, so an interrupted run leaves either
+  the previous overlay or the new one. A failed write stops with `exit 31`
+  (`install/overlay-write-failed`) before the start block instead of starting a host that cannot boot.
+- **The systemd unit stops after five failed starts instead of retrying forever.** `Restart=always` with
+  no ceiling hid the one error line under hundreds of restarts; `StartLimitIntervalSec=60` /
+  `StartLimitBurst=5` ride out a transient failure and leave a real misconfiguration in `failed`, where
+  its log is readable.
+
 ## 1.5.1
 
 ### Added

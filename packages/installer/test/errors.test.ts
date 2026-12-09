@@ -135,6 +135,7 @@ describe('bootstrap exit codes', () => {
     // "no node at all" and "node is not on PATH, so its directory is unknown"
     // are the same operator problem with the same repair.
     assertExitSites(bootstrap, [
+      [31, 'could not write the provider overlay'],
       [21, 'Node.js was not found through this account'],
       [22, 'is required (found'],
       [23, 'npm is required; install a Node.js distribution'],
@@ -158,6 +159,7 @@ describe('bootstrap exit codes', () => {
       [27, 'could not read the npm global prefix'],
       [21, 'node is not on PATH, so the directory that holds it is unknown'],
       [30, 'is missing, so only a reinstall can start this host'],
+      [31, 'could not write the provider overlay'],
       [28, 'is still running; refusing to start a second dsh web'],
     ])
   })

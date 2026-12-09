@@ -340,28 +340,58 @@ fi
 }
 
 /**
- * Shell block that writes or removes the provider overlay.
+ * Shell block that publishes the provider overlay.
  *
  * The overlay is carried as base64 so no byte of a provider display name,
- * header value or model description can be read as shell syntax. An empty value
- * removes a previously written overlay, which is both how a host returns to
- * direct mode and how a restart stops publishing this machine's providers.
+ * header value or model description can be read as shell syntax.
  *
- * @param options - overlay text, or nothing to remove the one already published.
+ * The file is written **unconditionally and atomically**, and "publish nothing"
+ * is expressed as the empty patch list `[]` rather than by removing the file.
+ * That invariant is what keeps a host bootable through any interruption:
+ *
+ * - The systemd unit and the nohup launch name `--patch <file>`, and `dsh`
+ *   makes a named overlay compulsory — a missing file aborts startup. Removing
+ *   the file therefore has to happen in the same breath as rewriting the
+ *   launcher, and it did not: the removal ran at the top of each script, the
+ *   launcher was rewritten at the bottom, and every failure in between (npm,
+ *   the profile lock, a timeout) left a unit pointing at a file that no longer
+ *   existed. `Restart=always` turned that into a restart loop that never
+ *   reached the step which would have fixed it.
+ * - Writing to a temp file and renaming means a killed run leaves either the
+ *   previous overlay or the new one, never a half-written JSON that would fail
+ *   to parse at the next boot. `[]` parses as an empty patch list, which is
+ *   exactly the behaviour removal was trying to express.
+ *
+ * @param options - overlay text, or nothing to publish (written as `[]`).
  * @returns the shell block; `MODEL_ROUTES_FILE` must already be defined.
  */
 export function renderModelRoutesBlock(options: { readonly modelRoutes?: string }): string {
+  const published = options.modelRoutes ?? '[]\n'
   return `# The provider overlay is carried as base64 so no byte of a provider display
-# name, header value or model description can be read as shell syntax. An empty
-# value removes a previously written overlay, which is what switching a host
-# back to direct mode has to do.
-MODEL_ROUTES_B64=${options.modelRoutes === undefined ? "''" : shellLiteral(Buffer.from(options.modelRoutes, 'utf8').toString('base64'))}
-if [ -n "$MODEL_ROUTES_B64" ]; then
-${base64FlagSnippet('  ')}
-  printf '%s' "$MODEL_ROUTES_B64" | base64 "$DSH_BASE64_FLAG" > "$MODEL_ROUTES_FILE"
-  chmod 600 "$MODEL_ROUTES_FILE"
+# name, header value or model description can be read as shell syntax.
+#
+# It is always written, and "nothing to publish" is the empty patch list [].
+# A launcher that names this file as a required overlay aborts startup when it
+# is missing, so deleting the file is never correct here: it would leave the
+# unit and the disk disagreeing whenever the run stopped between the two.
+MODEL_ROUTES_B64=${shellLiteral(Buffer.from(published, 'utf8').toString('base64'))}
+${base64FlagSnippet('')}
+# Write beside the target and rename, so an interrupted run cannot leave a
+# half-written JSON file for the next boot to reject.
+MODEL_ROUTES_DIR="\${MODEL_ROUTES_FILE%/*}"
+[ "$MODEL_ROUTES_DIR" = "$MODEL_ROUTES_FILE" ] || mkdir -p "$MODEL_ROUTES_DIR"
+MODEL_ROUTES_TMP="$MODEL_ROUTES_FILE.tmp.$$"
+if printf '%s' "$MODEL_ROUTES_B64" | base64 "$DSH_BASE64_FLAG" > "$MODEL_ROUTES_TMP"; then
+  chmod 600 "$MODEL_ROUTES_TMP"
+  mv -f "$MODEL_ROUTES_TMP" "$MODEL_ROUTES_FILE"
   echo "dsh-waypoint: wrote provider overlay"
 else
-  rm -f "$MODEL_ROUTES_FILE"
+  # Reflection, not the only guard: the file is only ever removed by hand now,
+  # so the launcher naming it is who a missing file actually breaks. Refuse the
+  # write — and say so — rather than let the start block run into a boot the
+  # unit will repeat forever.
+  rm -f "$MODEL_ROUTES_TMP"
+  echo "dsh-waypoint: could not write the provider overlay; the previous one stays in place" >&2
+  exit ${EXIT.overlayWriteFailed}
 fi`
 }

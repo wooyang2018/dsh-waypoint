@@ -18,6 +18,14 @@ export function renderSystemdUnit(options: StartBlockOptions): string {
     '[Unit]',
     'Description=DSH remote agent (DeepSeek Harness Web)',
     'After=network.target',
+    // A configuration error must stop the unit, not spin it. `Restart=always`
+    // with no ceiling retried a startup that failed on every attempt (a
+    // `--patch` file that went missing) once every 3 seconds for the better part
+    // of an hour, hiding the one error line in hundreds of restarts. Five tries
+    // in a minute is enough to ride out a transient failure and few enough that
+    // a real misconfiguration leaves the service failed and readable.
+    'StartLimitIntervalSec=60',
+    'StartLimitBurst=5',
     '',
     '[Service]',
     'Type=simple',

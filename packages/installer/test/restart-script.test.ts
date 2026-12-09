@@ -44,12 +44,16 @@ describe('restart script', () => {
     }
   })
 
-  it('publishes or removes the provider overlay', () => {
+  it('publishes the provider overlay, writing [] when there is nothing to publish', () => {
     const withOverlay = renderRestartScript({ ...BASE, start: 'systemd', modelRoutes: '[{"id":"llm-pi-ai"}]' })
     assert.match(withOverlay, /MODEL_ROUTES_B64='/u)
     assert.match(withOverlay, /--patch "\$DSH_HOME\/waypoint-agent\/model-routes.json"/u)
+    // A restart with no model environment to apply must still leave the file
+    // the launcher names on disk. Removing it is what turned one failed restart
+    // into a `Restart=always` loop that booted, hit ENOENT, and died.
     const withoutOverlay = renderRestartScript({ ...BASE, start: 'systemd' })
-    assert.match(withoutOverlay, /rm -f "\$MODEL_ROUTES_FILE"/u)
+    assert.equal(withoutOverlay.includes('rm -f "$MODEL_ROUTES_FILE"'), false, 'the overlay file must outlive every run')
+    assert.ok(withoutOverlay.includes(Buffer.from('[]\n', 'utf8').toString('base64')), 'an absent overlay travels as []')
   })
 
   it('drops the old state file before waiting for the new process', () => {
