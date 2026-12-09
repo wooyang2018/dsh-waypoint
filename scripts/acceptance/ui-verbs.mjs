@@ -290,13 +290,44 @@ export const UI_VERBS = {
       : [String(context.args.contains ?? '')].filter(entry => entry !== '')
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
     const deadline = Date.now() + timeoutMs
-    let text = (await context.page.innerText('body')).slice(0, limit)
+    // Captured once so the closure below sees a non-optional page: the guard above
+    // has already established it, and repeating that guard inside a polling closure
+    // is a check the type checker cannot carry across the boundary.
+    const page = context.page
+    let text = (await page.innerText('body')).slice(0, limit)
     const found = () => wanted.some(entry => text.includes(entry))
+    // `args.reopen` re-opens a container during the wait.
+    //
+    // DSH's settings shell re-mounts this plugin's section (measured at 10–90 s
+    // intervals, with no period), which folds an expanded host card and takes the
+    // row this step is waiting for off screen. Re-opening once before the read does
+    // not help when the fold lands *during* the wait: `host-node-probe` failed
+    // exactly that way, having re-opened successfully and then folded while waiting
+    // up to 60 s for the node-install line. Re-clicking the opener here is the same
+    // allowance `ui.ensure` makes, applied to the wait rather than to the read.
+    const reopen = context.args.reopen === undefined
+      ? undefined
+      : /** @type {Record<string, unknown>} */ (context.args.reopen)
+    let reopened = 0
+    /** @returns {Promise<void>} */
+    const poll = async () => {
+      text = (await page.innerText('body')).slice(0, limit)
+      if (reopen === undefined || found()) return
+      const opener = target(context, reopen)
+      // `isVisible` on a detached node resolves false rather than throwing, which is
+      // the state a re-mount leaves behind.
+      if (await opener.isVisible().catch(() => false)) {
+        await opener.click({ timeout: 5_000 }).catch(() => {})
+        reopened += 1
+        await new Promise(done => setTimeout(done, 300))
+        text = (await page.innerText('body')).slice(0, limit)
+      }
+    }
     while (wanted.length > 0 && !found() && Date.now() < deadline) {
       await new Promise(done => setTimeout(done, 500))
-      text = (await context.page.innerText('body')).slice(0, limit)
+      await poll()
     }
-    return { text, contains: wanted.length === 0 ? false : found(), wanted }
+    return { text, contains: wanted.length === 0 ? false : found(), wanted, reopened }
   },
 
   /**

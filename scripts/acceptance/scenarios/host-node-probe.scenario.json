@@ -137,7 +137,10 @@
           "already meets the requirement"
         ],
         "timeoutMs": 60000,
-        "limit": 12000
+        "limit": 12000,
+        "reopen": {
+          "selector": ".dshwp-host-toggle"
+        }
       },
       "expect": {
         "contains": true
