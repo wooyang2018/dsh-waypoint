@@ -517,3 +517,106 @@ describe('the folder browser', () => {
     assert.equal(dom.overlays().length, 0)
   })
 })
+
+/**
+ * Where a local folder pick comes from, which is not one path but three.
+ *
+ * `pickLocalDirectory` tries the desktop shell's bridge, then DSH's
+ * `uiWorkspace.pickDirectory`, then the Host-side `remote.directoryPicker`. Only
+ * the middle one was reachable from this suite, so the desktop bridge — the one
+ * a desktop user actually hits — had no assertion at all: deleting it from the
+ * chain would have left every case green.
+ *
+ * The bridge is a `globalThis` product API installed by the shell's preload
+ * before the client mounts (`lib/preload-app.cjs`), which is why it is a global
+ * here and not a context service.
+ */
+describe('choosing a local folder', () => {
+  const original = { picker: (globalThis as { __DSH_DIRECTORY_PICKER__?: unknown }).__DSH_DIRECTORY_PICKER__ }
+
+  afterEach(() => {
+    if (original.picker === undefined) delete (globalThis as { __DSH_DIRECTORY_PICKER__?: unknown }).__DSH_DIRECTORY_PICKER__
+    else Object.defineProperty(globalThis, '__DSH_DIRECTORY_PICKER__', { value: original.picker, configurable: true })
+  })
+
+  /** Click the dialog's browse action and let its promise chain settle. */
+  async function browseLocal(): Promise<void> {
+    buttonNamed(dialog(dom), zh['dialog.browse'])!.dispatch({ type: 'click' })
+    await settleQueue()
+    for (let index = 0; index < 8; index += 1) await Promise.resolve()
+  }
+
+  it('uses the desktop bridge when the shell installed one', async () => {
+    const calls: string[] = []
+    Object.defineProperty(globalThis, '__DSH_DIRECTORY_PICKER__', {
+      value: { pick: async () => { calls.push('desktop'); return '/home/me/project' } },
+      configurable: true,
+    })
+    const run = flow()
+    const handle = openCreateDialog(run)
+    try {
+      await settleQueue()
+      await browseLocal()
+      assert.deepEqual(calls, ['desktop'], 'the shell bridge is asked first, because it is the native dialog')
+      assert.equal(pathField(dialog(dom)).value, '/home/me/project', 'the field takes the chosen path')
+    } finally { handle.close() }
+  })
+
+  it('falls through to the context when the shell installed no bridge', async () => {
+    // A Web profile has no preload, so `__DSH_DIRECTORY_PICKER__` is absent and
+    // the DSH service answers instead. Asserted as the control for the case
+    // above: without it, a bridge that never ran would look like a working pick.
+    delete (globalThis as { __DSH_DIRECTORY_PICKER__?: unknown }).__DSH_DIRECTORY_PICKER__
+    const picked: string[] = []
+    const run = flow()
+    const ctx = run.ctx as unknown as { uiWorkspace?: Record<string, unknown> }
+    ctx.uiWorkspace = {
+      ...ctx.uiWorkspace,
+      pickDirectory: async () => { picked.push('context'); return '/tmp/elsewhere' },
+    }
+    const handle = openCreateDialog(run)
+    try {
+      await settleQueue()
+      await browseLocal()
+      assert.deepEqual(picked, ['context'], 'the context service answers when no bridge exists')
+      assert.equal(pathField(dialog(dom)).value, '/tmp/elsewhere')
+    } finally { handle.close() }
+  })
+
+  it('leaves the field alone when the picker is cancelled', async () => {
+    Object.defineProperty(globalThis, '__DSH_DIRECTORY_PICKER__', {
+      value: { pick: async () => null },
+      configurable: true,
+    })
+    const run = flow()
+    const handle = openCreateDialog(run)
+    try {
+      await settleQueue()
+      const field = pathField(dialog(dom))
+      type(field, '/already/typed')
+      await browseLocal()
+      assert.equal(field.value, '/already/typed', 'a cancelled native dialog is not an empty selection')
+    } finally { handle.close() }
+  })
+
+  it('reports a failing picker on the dialog instead of swallowing it', async () => {
+    // A bridge that throws is not the same as one that cancels: the user asked
+    // for a folder and nothing happened, so the dialog has to say why.
+    Object.defineProperty(globalThis, '__DSH_DIRECTORY_PICKER__', {
+      value: { pick: async () => { throw new Error('dialog unavailable') } },
+      configurable: true,
+    })
+    const run = flow()
+    const handle = openCreateDialog(run)
+    try {
+      await settleQueue()
+      await browseLocal()
+      const text = JSON.stringify(dialog(dom).fullText ?? '')
+      assert.equal(
+        dialog(dom).findAll(node => node.tagName === 'P').some(node => node.textContent !== ''),
+        true,
+        `the failure must reach the dialog, got: ${text.slice(0, 200)}`,
+      )
+    } finally { handle.close() }
+  })
+})

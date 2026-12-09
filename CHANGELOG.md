@@ -40,6 +40,28 @@
   detect the shell, and states the double each new case needs: a browser double whose `open` succeeds,
   one whose `open` is refused, and a shell double, because only the third can regress this class.
 
+- **The host doubles are a shared fixture rather than a copy per suite.** `test/support/host-double.ts`
+  defines "a browser profile" and "the desktop shell" once and exports them in the two shapes suites
+  need — sandbox surfaces for a suite loading the built bundle, globals for one importing source.
+  `open-web-ui.test.ts` now runs each case on a stated host instead of a hand-assembled `window`, and
+  covers the shell for the first time: the claim is *attempted* before the URL lookup on both hosts,
+  steering happens only in a browser, and a navigation happens only in the shell.
+
+- **A local folder pick is covered on the desktop path.** `pickLocalDirectory` tries the shell's
+  `__DSH_DIRECTORY_PICKER__` bridge, then `uiWorkspace.pickDirectory`, then the Host-side picker; only
+  the middle one was reachable from the suite, so deleting the desktop bridge left everything green.
+  Four cases now pin each path, the cancelled pick, and a failing picker reaching the dialog.
+
+### Fixed
+
+- **"Copy path" said nothing when the clipboard refused the write.** Two menu entries copy a value and
+  they had drifted: **Copy remote Session id** reported a refusal through a toast, **Copy path** passed
+  the rejection to a handler with an empty body, so the entry's only visible result was nothing — which
+  reads as a dead menu item. Both now call one `copyText`, and both report the same way. The refusal is
+  not hypothetical on either host: a browser rejects the write outside a secure context or after a
+  denied permission, and the shell grants everything except `media` but can still refuse.
+
+
 ## 1.5.0
 
 ### Added

@@ -23,6 +23,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { HostsApi } from './api.ts'
+import { copyText } from './clipboard.ts'
 import type { Translate } from './locale.ts'
 import { showToast } from './toast.ts'
 
@@ -58,17 +59,6 @@ interface SessionMenuContribution {
 /** The registry service, narrowed to the one call used here. */
 interface ContextMenusLike {
   register(contribution: SessionMenuContribution): () => void
-}
-
-/** Write one id to the clipboard; false when the page has none or refuses the write. */
-async function copyText(text: string): Promise<boolean> {
-  if (typeof navigator === 'undefined' || navigator.clipboard === undefined) return false
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    return false
-  }
 }
 
 /**

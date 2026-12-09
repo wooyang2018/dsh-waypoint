@@ -18,6 +18,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { HostView } from '../hosts/types.ts'
 import type { HostWorkspace } from '../host-api/contract.ts'
 import type { HostsApi } from './api.ts'
+import { copyText } from './clipboard.ts'
 import { localizedError } from './errors.ts'
 import { fill } from './fill.ts'
 import { HostActionMenu, type MenuAction } from './HostActionMenu.tsx'
@@ -319,11 +320,16 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
     })
   }
 
-  /** Copy one remote path, the value people paste into a shell or an editor. */
+  /**
+   * Copy one remote path, the value people paste into a shell or an editor.
+   *
+   * The refusal is reported: this menu entry's whole visible result is the
+   * toast, so a swallowed rejection reads as a dead menu item. `session-id-copy`
+   * had always said so; this one had not.
+   */
   function copyPath(path: string): void {
-    void navigator.clipboard?.writeText(path).then(
-      () => { showToast(t('toast.workspacePathCopied')) },
-      () => { /* No clipboard permission: nothing to offer the user. */ },
+    void copyText(path).then(
+      copied => { showToast(t(copied ? 'toast.workspacePathCopied' : 'toast.sessionIdCopyFailed')) },
     )
   }
 

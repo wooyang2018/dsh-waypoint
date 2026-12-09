@@ -86,16 +86,29 @@ window: { open: () => ({ opener: {}, location: { replace() {} }, close() {} }) }
 
 第三组缺了，这类缺陷就永远回归不了。`link-forwarding.test.ts` 的 `a refused claim inside the desktop shell` 与 `open-web-ui.test.ts` 的同名用例是模板。
 
-### 4.2 断言要能被变异杀掉
+### 4.2 两套套件需要同一个宿主，两种形态
+
+宿主桩不能各写一份，否则「桌面端是什么样」会有两个定义，而它们迟早会漂移——这正是本页要防的那类问题，只是上升了一层。`test/support/host-double.ts` 因此只定义一次，并从同一份定义导出两种形态：
+
+- `hostSurfaces(double)` 给**加载构建产物**的套件（`open-web-ui.test.ts`）。`client-bundle-fixture.ts` 把 `lib/client.js` 求值在一个 VM 沙箱里，沙箱的全局**就是**传进去的那些值，所以宿主必须在 `loadClientBundle` 的入参里，事后写 `globalThis` 是看不见的。
+- `installHostGlobals(double)` 给**直接 import 源码**或跑读 `globalThis` 的模块的套件。
+
+这条区别本身值得记住：把宿主桩装在 `globalThis` 上却指望构建产物读到它，会让每个用例都走同一条路径——而失败长得像「用例写错了」，不像「桩没生效」。
+
+### 4.3 断言要能被变异杀掉
 
 「什么都没发生」是最难证明的断言：监听器根本没装上时，调用日志也是空的。本仓库的惯例是每组否定断言配一条**阳性对照**——同一份桩、只差一个字段，证明确实会动。`link-forwarding.test.ts` 的 `navigation that must stay native` 组就是按这个写法组织的，改机制时先看它。
+
+每条新增用例都应当能回答一个问题：**删掉它保护的那行代码，它会红吗？** 本页加入时新增的用例都做了这个检查（`open-web-ui` 的桌面分支、`link-forwarding` 的修饰键分支、`workspace-add-dialog` 的桌面 picker 分支、`clipboard` 的拒绝分支，各删一行即各自变红）。
+
 
 ## 5. 改动客户端时的检查清单
 
 1. 这段代码会打开地址吗？→ 先问 `desktopShellPresent()`，别假设 `window.open` 能成。
 2. 它写剪贴板、选目录、读可见性吗？→ 对照 §1 的表，确认两边都有可用实现。
 3. 新增的测试有没有一条**外壳桩**？只有浏览器桩的用例对桌面端没有证据力。
-4. 否定断言旁边有没有阳性对照？
+4. 否定断言旁边有没有阳性对照？删掉被保护的那行，它会红吗？
 5. 涉及 `location.assign` 的新用法：它会不会在 Web profile 里把应用导航走？
+6. 宿主桩从 `test/support/host-double.ts` 取，不要在本套件里另拼一个 `window`。
 
 相关页：[port-forwarding.md](port-forwarding.md)（第四种载体的完整推导）、[testing.md](../contributing/testing.md)（真实主机与沙箱怎么跑）、[pitfalls.md](../contributing/pitfalls.md)（这类缺陷的历史）。
