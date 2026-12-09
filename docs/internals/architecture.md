@@ -210,7 +210,9 @@
 两层自动化覆盖远端面，哪一层都不是可省的：这里一条没有测试或场景覆盖的断言，是从代码读出来的，不是观察到的。
 
 - `packages/local-plugin/test-e2e/` 放端到端跑法，包括 `remote-forward.e2e.ts`：它拿真实 `RemoteHostsService` 对着隔离的 `stateDir`、`autoProvision: false` 跑，并通过真实隧道驱动一个已发布端口。
-- `scripts/acceptance/scenarios/` 放真机场景，当前共 **16 个**（`ls scripts/acceptance/scenarios/*.json | wc -l`）。碰到本文所述机制的是 `forward-publish`、`terminal-remote`、`attachment-roundtrip`、`session-archive`、`settings-workspaces` 与 `host-restart-recovery`；[acceptance.md](../contributing/acceptance.md) 讲一台主机在被场景使用前如何先被认证，以及为何一次判定式检查必须引用一个真实存在的产物。
+- `scripts/acceptance/scenarios/` 放真机场景。**数量不写在这里**——`ls scripts/acceptance/scenarios/*.json | wc -l` 是唯一权威，`scenarios.lock.json` 锁的项数与它相等，`scenarios.test.mjs` 当场比对；这一节曾经写死「16 个」，在场景增加到二十几个之后成了一句读起来很像事实的错话。碰到本文所述机制的是 `forward-publish`、`terminal-remote`、`attachment-roundtrip`、`session-archive`、`settings-workspaces`、`host-restart-recovery` 与 `host-card-details`；[acceptance.md](../contributing/acceptance.md) 讲一台主机在被场景使用前如何先被认证、为何一次判定式检查必须引用一个真实存在的产物，以及**哪些行为确实需要人**——那份清单也在那一页，因为它是会变的东西。
+
+两层之外还有第三个判据，它不跑代码但会拦住一类错误：**一条断言引用的产物必须存在**。判定检查的引用、`run.identity-stable` 的 pid 比对、以及 `run.process-hygiene` 的进程数，都是这个形状——它们回答的不是「产品对不对」，而是「这一趟测的是不是一个东西」。
 
 `node scripts/test/test-sandbox.mjs` 是最小的可复现环境：它在一个隔离环境里构建并安装；[testing.md](../contributing/testing.md) 覆盖它之上的各层。
 
