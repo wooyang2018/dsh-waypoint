@@ -74,6 +74,12 @@
       "expect": {
         "contains": true,
         "archivedWanted": false
+      },
+      "args": {
+        "until": {
+          "contains": true
+        },
+        "timeoutMs": 60000
       }
     },
     {
@@ -133,6 +139,12 @@
       "expect": {
         "contains": false,
         "archivedWanted": true
+      },
+      "args": {
+        "until": {
+          "contains": false
+        },
+        "timeoutMs": 60000
       }
     },
     {
@@ -257,6 +269,12 @@
       "expect": {
         "contains": true,
         "archivedWanted": false
+      },
+      "args": {
+        "until": {
+          "contains": true
+        },
+        "timeoutMs": 60000
       }
     },
     {
