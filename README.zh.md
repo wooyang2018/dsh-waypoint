@@ -254,7 +254,7 @@ pnpm verify
 node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir .e2e/judgements
 ```
 
-三十七个场景，其中二十七个在真实浏览器里点真实控件，对着一台真实 SSH 主机、跑在一次性的 `DSH_HOME` 里：主机卡片与设置页、**经真正的对话框**创建工作区、镜像会话的行（重命名、归档、取消归档、停止、fork、两轮），远端文件面板与终端，转写里被转发的 dev server 链接，附件，以及模型菜单。只有一条需要人——原生文件选择，没有任何自动化能完成它——[需要人手的清单](docs/contributing/acceptance.md#需要人手的清单)写明是哪一条以及为什么。
+四十个场景，其中三十个在真实浏览器里点真实控件，对着一台真实 SSH 主机、跑在一次性的 `DSH_HOME` 里：主机卡片与设置页、**经真正的对话框**创建工作区、镜像会话的行（重命名、归档、取消归档、停止、fork、两轮），远端文件面板与终端，转写里被转发的 dev server 链接，附件，以及模型菜单。只有一条需要人——原生文件选择，没有任何自动化能完成它——[需要人手的清单](docs/contributing/acceptance.md#需要人手的清单)写明是哪一条以及为什么。
 
 ## 与上游的关系
 

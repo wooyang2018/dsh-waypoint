@@ -407,11 +407,11 @@ harness — never run in CI: [docs/contributing/testing.md](docs/contributing/te
 node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir .e2e/judgements
 ```
 
-Thirty-seven scenarios, twenty-seven of them driving real clicks in a real browser, against a real SSH
+Forty scenarios, thirty of them driving real clicks in a real browser, against a real SSH
 host in a throwaway `DSH_HOME`: the host card and Settings panel, workspace creation through the actual
 dialog, mirrored Session rows (rename, archive, unarchive, stop, fork, two turns), the remote file panel
-and terminal, forwarded dev-server links, attachments, and the model menu. One check needs a person — a
-native file picker, which no automation can complete — and
+and terminal, forwarded dev-server links, attachments, the `/` menu, and the model menu. One check needs
+a person — a native file picker, which no automation can complete — and
 [the human-only list](docs/contributing/acceptance.md#需要人手的清单) says exactly which and why.
 
 ## Relationship to upstream
