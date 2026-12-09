@@ -1,0 +1,26 @@
+packages/installer/test/profile-lock.test.ts
+  s_9b06263601cf2a::t_0dd15844a28338 51-65
+packages/installer/README.md
+  s_9b06263601cf2a::t_57ef8a82e175c0 31-33
+packages/installer/src/script.ts
+  s_9b06263601cf2a::t_4d170e34d755f4 287-289,294-302,304-315
+  s_9b06263601cf2a::t_d86998ce3acbbb 285-286,290-293,303
+CHANGELOG.md
+  s_9b06263601cf2a::t_c0e2e865de3367 7-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.12",
+  "base_commit_sha": "aac46f48879c5ddb40ddfe519fd993a1e7856148",
+  "prompts": {},
+  "sessions": {
+    "s_9b06263601cf2a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0e433cd2-bc12-4791-bbe0-d7f545f8fd05",
+        "model": "deepseek-v4.1-flash-ioa"
+      },
+      "human_author": "weyoungli <weyoungli@tencent.com>"
+    }
+  }
+}
