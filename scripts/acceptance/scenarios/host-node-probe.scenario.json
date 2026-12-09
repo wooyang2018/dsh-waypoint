@@ -5,64 +5,189 @@
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
     "driver": "ui",
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true }
+      "expect": {
+        "present": true,
+        "pidAlive": true
+      }
     },
-    { "verb": "ui.dismiss-overlays" },
-    { "verb": "ui.click", "args": { "role": "button", "name": ["账号菜单", "Account menu"] } },
-    { "verb": "ui.click", "args": { "role": "menuitem", "name": ["设置", "Settings"] } },
-    { "verb": "ui.click", "args": { "role": "button", "name": ["远程开发", "Remote development"] } },
     {
-      "verb": "ui.wait",
-      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 },
-      "expect": { "appeared": true }
-    },
-    { "verb": "ui.click", "args": { "selector": ".dshwp-host-toggle" } },
-    {
-      "verb": "ui.wait",
-      "args": { "selector": ".dshwp-host-detail", "timeoutMs": 20000 },
-      "expect": { "appeared": true }
+      "verb": "ui.dismiss-overlays"
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["主机操作: $target", "Host actions: $target"] }
-    },
-    {
-      "verb": "ui.wait",
-      "args": { "role": "menu", "name": ["主机操作: $target", "Host actions: $target"], "timeoutMs": 20000 },
-      "expect": { "appeared": true }
+      "args": {
+        "role": "button",
+        "name": [
+          "账号菜单",
+          "Account menu"
+        ]
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["安装远端 Node.js", "Install remote Node.js"] }
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "设置",
+          "Settings"
+        ]
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "远程开发",
+          "Remote development"
+        ]
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-dot-connected",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": ".dshwp-host-toggle"
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-host-detail",
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "主机操作: $target",
+          "Host actions: $target"
+        ]
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "menu",
+        "name": [
+          "主机操作: $target",
+          "Host actions: $target"
+        ],
+        "timeoutMs": 20000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "安装远端 Node.js",
+          "Install remote Node.js"
+        ]
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-host-detail"
+        },
+        "opener": {
+          "selector": ".dshwp-host-toggle"
+        },
+        "attempts": 4,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
     },
     {
       "verb": "ui.text",
       "args": {
-        "anyOf": ["已满足要求", "already meets the requirement"],
+        "anyOf": [
+          "已满足要求",
+          "already meets the requirement"
+        ],
         "timeoutMs": 60000,
         "limit": 12000
       },
-      "expect": { "contains": true }
+      "expect": {
+        "contains": true
+      }
     },
     {
       "verb": "ui.count",
-      "args": { "role": "alert", "timeoutMs": 0 },
-      "expect": { "count": 0 }
+      "args": {
+        "role": "alert",
+        "timeoutMs": 0
+      },
+      "expect": {
+        "count": 0
+      }
     },
-    { "verb": "ui.screenshot", "args": { "name": "host-node-satisfied" } },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "host-node-satisfied"
+      }
+    },
+    {
+      "verb": "ui.ensure",
+      "args": {
+        "target": {
+          "selector": ".dshwp-host-detail"
+        },
+        "opener": {
+          "selector": ".dshwp-host-toggle"
+        },
+        "attempts": 4,
+        "timeoutMs": 15000
+      },
+      "expect": {
+        "visible": true
+      }
+    },
     {
       "verb": "state.view",
-      "expect": { "hostCount": 1, "connected": true }
+      "expect": {
+        "hostCount": 1,
+        "connected": true
+      }
     },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true }
+      "expect": {
+        "present": true,
+        "pidAlive": true
+      }
     }
   ]
 }

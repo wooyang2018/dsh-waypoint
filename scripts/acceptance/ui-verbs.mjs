@@ -300,6 +300,54 @@ export const UI_VERBS = {
   },
 
   /**
+   * Make sure an element is on screen, clicking its opener at most `attempts` times.
+   *
+   * Written for one measured defect and useful past it. **DSH's settings shell
+   * re-mounts this plugin's section**, which resets the panel's `useState` and
+   * folds an expanded host card — measured at 10.6 s, 24.3 s, 44.6 s, 71.2 s and
+   * 87.4 s after opening, with no period, and the section's own DOM node is
+   * *replaced* each time (the surrounding dialog is not). So a scenario that
+   * expands a card, waits for something asynchronous, then reads a row inside it
+   * is reading a card that may have folded itself.
+   *
+   * The honest assertion is therefore "eventually visible, re-opening if the shell
+   * folded it" — not "visible after one click", which fails for a reason that has
+   * nothing to do with what the step is about, and not "assert it never folds",
+   * which would be asserting a vendor defect out of existence.
+   *
+   * `args.target` is the element that must be present; `args.opener` is what to
+   * click to bring it back. An opener that is already showing the target is not
+   * clicked, so this is idempotent and safe to put before every read.
+   */
+  'ui.ensure': async context => {
+    if (context.page === undefined) throw new Error('ui.ensure needs the ui driver')
+    const targetArgs = /** @type {Record<string, unknown>} */ (context.args.target ?? {})
+    const openerArgs = /** @type {Record<string, unknown>} */ (context.args.opener ?? {})
+    if (Object.keys(targetArgs).length === 0) throw new Error('ui.ensure needs args.target')
+    if (Object.keys(openerArgs).length === 0) throw new Error('ui.ensure needs args.opener')
+    const attempts = typeof context.args.attempts === 'number' ? context.args.attempts : 3
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 15_000
+    const present = target(context, targetArgs)
+    let reopened = 0
+    let visible = false
+    for (let attempt = 0; attempt < attempts && !visible; attempt += 1) {
+      visible = await present.waitFor({ state: 'visible', timeout: timeoutMs }).then(() => true).catch(() => false)
+      if (visible) break
+      // The shell folded it (or it never opened): re-open and try again.
+      reopened += 1
+      await target(context, openerArgs).click({ timeout: 15_000 }).catch(() => {})
+    }
+    exact(
+      context.checks,
+      `${context.step}.core.present`,
+      'the target is on screen, re-opening it after a shell re-mount if needed',
+      visible,
+      visible ? `visible after ${String(reopened)} re-open(s)` : `not visible after ${String(attempts)} attempt(s)`,
+    )
+    return { visible, reopened, attempts }
+  },
+
+  /**
    * Count the elements that are actually on screen.
    *
    * A count is the only way to assert an *absence* that is caused by a product
