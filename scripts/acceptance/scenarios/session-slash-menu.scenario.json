@@ -1,0 +1,85 @@
+{
+  "id": "session-slash-menu",
+  "title": "The / menu in a mirrored Session is the host's catalog, not this machine's",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+    },
+    { "verb": "remote.mkdir", "args": { "path": "/tmp/dsh-waypoint-slash" }, "expect": { "exists": true } },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-slash" },
+      "expect": { "path": "/tmp/dsh-waypoint-slash" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    { "verb": "session.list", "args": { "record": true }, "expect": {} },
+    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.wait",
+      "args": { "role": "treeitem", "name": "dsh-waypoint-slash", "timeoutMs": 90000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.hover",
+      "args": { "role": "treeitem", "name": "dsh-waypoint-slash" },
+      "expect": { "hovered": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": ["在“$target · dsh-waypoint-slash”中新建会话", "New session in"]
+      },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["添加文件或调用指令", "Add file or run a command"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": ["压缩", "compact"],
+        "timeoutMs": 20000,
+        "limit": 8000
+      },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": ["目标", "goal"],
+        "timeoutMs": 10000,
+        "limit": 8000
+      },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": ["下载日志", "export"],
+        "timeoutMs": 10000,
+        "limit": 8000
+      },
+      "expect": { "contains": true }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": { "name": "slash-menu" }
+    }
+  ]
+}

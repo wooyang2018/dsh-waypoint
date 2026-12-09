@@ -1,0 +1,144 @@
+{
+  "id": "new-session-global",
+  "title": "The sidebar's global New session resolves to the mirrored workspace and stays remote-lazy",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-global"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-global"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-global"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "args": {
+        "record": true
+      },
+      "expect": {}
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-global",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-global"
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "role": "dialog",
+        "timeoutMs": 500
+      },
+      "expect": {
+        "count": 0
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "新建会话",
+          "New chat"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "args": {
+        "compare": true
+      },
+      "expect": {
+        "unchanged": true
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "connected": true,
+        "hostCount": 1
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "after-global-new-session"
+      }
+    }
+  ]
+}
