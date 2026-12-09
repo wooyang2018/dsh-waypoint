@@ -143,12 +143,10 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi, t: Trans
       // A middle click and a keyboard-activated link never reach here as a plain
       // click, and the browser's own behaviour for them is preferable.
       if (event.defaultPrevented || event.button !== 0) return
-      const target = event.target
-      if (!(target instanceof Element)) return
-      const anchor = target.closest('a[href]')
+      const anchor = anchorFrom(event)
       if (anchor === null) return
 
-      // `closest('a[href]')` selects the element but does not narrow the type,
+      // `anchorFrom` answers an `Element` but does not narrow it to an anchor,
       // so the attribute is read through the DOM rather than off `Element`.
       const href = anchor.getAttribute('href')
       if (href === null) return
@@ -209,6 +207,43 @@ export function installLoopbackLinkRouting(ctx: Context, api: HostsApi, t: Trans
 function opensOwnTab(event: MouseEvent, anchor: Element): boolean {
   return event.ctrlKey || event.metaKey || event.shiftKey
     || anchor.getAttribute('target') === '_blank'
+}
+
+/**
+ * The anchor a click landed in, resolved across shadow boundaries.
+ *
+ * `event.target.closest('a[href]')` is the obvious answer and it is wrong for
+ * exactly the transcripts this feature exists for: a click originating inside a
+ * shadow root is retargeted before it reaches this `document`-level listener, so
+ * `event.target` is the **host** element and `closest()` walks the host's own
+ * ancestors — never the anchor. The handler then returned at its first guard and
+ * the browser did what the anchor's `target="_blank"` said: opened the **raw**
+ * remote address, which on this machine is nothing.
+ *
+ * Measured on a real host before this function existed: the plugin's capture
+ * listener never called `preventDefault`, a window-level **bubble** listener
+ * fired (it could not have, had `stopImmediatePropagation` run), and the popup
+ * that appeared carried `http://127.0.0.1:<remotePort>/…` instead of a rewritten
+ * local address.
+ *
+ * `composedPath()` is the event's own answer to "where did this happen", and it
+ * crosses shadow boundaries by definition. The fallback keeps a listener driven
+ * by a synthetic event — which has no path — working as it did: every unit test
+ * in `test/client/link-forwarding.test.ts` constructs its event rather than
+ * dispatching one, which is why none of them could see this.
+ *
+ * @param event - the click being handled.
+ * @returns the anchor, or `null` when the click was not inside one.
+ */
+function anchorFrom(event: MouseEvent): Element | null {
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+  for (const entry of path) {
+    if (!(entry instanceof Element)) continue
+    if (entry.matches('a[href]')) return entry
+  }
+  const target = event.target
+  if (!(target instanceof Element)) return null
+  return target.closest('a[href]')
 }
 
 /**

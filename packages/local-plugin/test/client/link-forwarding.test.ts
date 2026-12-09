@@ -43,6 +43,14 @@ class StubElement {
   closest(selector: string): unknown {
     return selector === 'a[href]' ? this : null
   }
+  /**
+   * `Element.matches`, which the interceptor uses to find the anchor in
+   * `composedPath()`. The double needs it because that is how a real element
+   * answers "are you the anchor"; a host element with no `href` answers false.
+   */
+  matches(selector: string): boolean {
+    return selector === 'a[href]' && this.href !== ''
+  }
 }
 
 /** One recorded `document` listener, so a test can dispatch a synthetic click. */
@@ -783,5 +791,63 @@ describe('the carrier decisions', () => {
       'a Web profile has the column but no browser type')
     assert.equal(forwardNeedsWindow(carrier(face, registry, true), true), true,
       'a tab of the click\'s own is always claimed')
+  })
+})
+
+describe('a click that crosses a shadow boundary', () => {
+  /**
+   * The transcript renders inside a shadow root, and an event crossing one is
+   * retargeted: a `document`-level listener sees the **host** element as
+   * `event.target`, not the anchor inside it. The first version of the handler
+   * read `event.target.closest('a[href]')`, so for every real transcript link it
+   * found nothing, returned at its first guard, and the browser followed the
+   * anchor's `target="_blank"` to the **raw** remote address.
+   *
+   * Measured on a real host: the capture listener never called `preventDefault`,
+   * a window-level bubble listener fired (impossible had `stopImmediatePropagation`
+   * run), and the popup carried `http://127.0.0.1:<remotePort>/…`.
+   *
+   * `composedPath()` is the event's own answer to where it happened, and it
+   * crosses the boundary. These two cases pin both directions: the retargeted
+   * click forwards, and an event with no path still works the way the rest of
+   * this file drives it.
+   */
+  it('finds the anchor through composedPath when the target is retargeted to the host', async () => {
+    const h = harness({ settlePoll: true })
+    await h.settle()
+    const anchor = new StubElement({ href: 'http://localhost:5173/shadow/app' })
+    /** The host element the listener is handed instead of the anchor. */
+    const host = new StubElement({})
+    let prevented = false
+    h.fire({
+      defaultPrevented: false,
+      button: 0,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      target: host,
+      composedPath: () => [anchor, host],
+      preventDefault: () => { prevented = true },
+      stopImmediatePropagation: () => {},
+    })
+    await h.settle()
+    assert.equal(prevented, true, 'the retargeted click must still be suppressed')
+    assert.ok(
+      steps(h).some(call => call.startsWith('publish:host-1:5173')),
+      'the forward must be published rather than the raw address opened',
+    )
+  })
+
+  it('falls back to closest() for an event that carries no path', async () => {
+    // Every other case in this file builds its event rather than dispatching one,
+    // so `composedPath()` is absent or empty. That path must keep working.
+    const h = harness({ settlePoll: true })
+    await h.settle()
+    const { event, prevented } = click('http://localhost:5173/no-path')
+    assert.equal(typeof (event as { composedPath?: unknown }).composedPath, 'undefined')
+    h.fire(event)
+    await h.settle()
+    assert.equal(prevented(), true)
+    assert.ok(steps(h).some(call => call.startsWith('publish:host-1:5173')))
   })
 })
