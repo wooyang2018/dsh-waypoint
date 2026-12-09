@@ -868,6 +868,28 @@ export const UI_VERBS = {
     page.on('popup', popup => { attemptedPopups.push(popup.url()) })
     page.on('close', () => { pageClosed = true })
 
+    // The renderer's own navigation request, which is emitted **before** the main
+    // process decides what to do with it. That ordering is the whole point: the
+    // shell's `will-navigate` cancels the navigation, so neither a `request` nor a
+    // popup exists, and the browser-process count was the only signal left — an
+    // instrument that reports a second delivery as `none`, because Chrome hands the
+    // URL to the instance it already runs and exits without a new process.
+    //
+    // Measured on a plain Chromium with a route that aborts the request: the event
+    // fires with the full URL and the page never follows it, which is the same
+    // cancellation shape. `Page.enable` is what turns it on, and a page that cannot
+    // open a CDP session keeps the older signal rather than failing the step.
+    /** @type {string[]} */
+    const requestedNavigations = []
+    let cdp = null
+    try {
+      cdp = await page.context().newCDPSession(page)
+      cdp.on('Page.frameRequestedNavigation', (event) => { requestedNavigations.push(String(event.url ?? '')) })
+      await cdp.send('Page.enable')
+    } catch {
+      cdp = null
+    }
+
     const browserProcessCount = () => {
       try {
         const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(chrome|msedge|firefox|brave|vivaldi)\\.exe$' } | Measure-Object | Select-Object -ExpandProperty Count"
@@ -935,7 +957,7 @@ export const UI_VERBS = {
     const deadline = Date.now() + timeoutMs
     let browsersAfter = browsersBefore
     for (;;) {
-      if (attemptedNavigations.length > 0 || attemptedPopups.length > 0) break
+      if (attemptedNavigations.length > 0 || attemptedPopups.length > 0 || requestedNavigations.length > 0) break
       if (expectCarrier === 'desktop') {
         browsersAfter = browserProcessCount()
         if (browsersAfter > browsersBefore) break
@@ -946,20 +968,19 @@ export const UI_VERBS = {
       if (Date.now() >= deadline) break
       await new Promise(done => setTimeout(done, 250))
     }
-    const browserLaunched = expectCarrier === 'desktop' && browsersAfter > browsersBefore
+    const browserLaunched = expectCarrier === 'desktop'
+      && (browsersAfter > browsersBefore || requestedNavigations.length > 0)
 
     const navigation = attemptedNavigations.at(-1) ?? ''
     const popup = attemptedPopups.at(-1) ?? ''
-    // A token in the address is what proves the browser lands signed in on the
-    // remote instead of on a login page, and it is the half of this action the
-    // carrier does not change. In the shell the address leaves this process with
-    // the OS browser and the window stays exactly as it was (measured: the
-    // application and its page are both still alive after the delivery), so the
-    // token is not observable here — a fact about the carrier, not a missing
-    // assertion. `carriesToken` reports `null` rather than `false` so a reader is
-    // not told the address was wrong.
-    const carriesToken = navigation !== '' || popup !== ''
-      ? /[?&]token=/.test(navigation !== '' ? navigation : popup)
+    // The address the shell was asked for, and the one a *browser* carrier was
+    // asked for, are now two different signals: on the shell the renderer's request
+    // is the only one that survives the main process's cancellation, and on a
+    // browser the `request` event is the one Playwright issues.
+    const requested = requestedNavigations.at(-1) ?? ''
+    const deliveredAddress = expectCarrier === 'desktop' ? requested : (popup !== '' ? popup : navigation)
+    const carriesToken = deliveredAddress !== ''
+      ? /[?&]token=/u.test(deliveredAddress)
       : null
     const delivered = expectCarrier === 'desktop'
       ? (browserLaunched ? 'external' : 'none')
@@ -971,8 +992,21 @@ export const UI_VERBS = {
       `the address was delivered the way the ${expectCarrier} carrier requires`,
       delivered === (expectCarrier === 'desktop' ? 'external' : 'window'),
       `carrier=${expectCarrier} delivered=${delivered} browsers=${String(browsersBefore)}->${String(browsersAfter)}`
-      + ` nav=${navigation.slice(0, 40)} popup=${popup.slice(0, 40)}`,
+      + ` requested=${requested.slice(0, 60)} nav=${navigation.slice(0, 40)} popup=${popup.slice(0, 40)}`,
     )
+    // The shell's delivery is only *proved* when the cancelling half can be seen
+    // too: a renderer navigation request plus a page that did not follow it is the
+    // shape of "handed to the OS browser", while a request the page followed would
+    // be the application having navigated away — the one outcome this must not do.
+    if (expectCarrier === 'desktop') {
+      exact(
+        context.checks,
+        `${context.step}.core.not-navigated`,
+        'the application itself did not follow the address',
+        !pageClosed && !attemptedNavigations.includes(requested),
+        `pageClosed=${String(pageClosed)} navApplied=${String(attemptedNavigations.includes(requested))}`,
+      )
+    }
     // The negative half: the shell must not have opened a popup it cannot open,
     // and the browser must not have navigated itself away from the application.
     exact(
@@ -982,15 +1016,16 @@ export const UI_VERBS = {
       expectCarrier === 'desktop' ? popup === '' : navigation === '',
       `nav=${navigation !== ''} popup=${popup !== ''}`,
     )
-    // Skipped rather than failed when the address left this process: the shell
-    // opened a real browser with it, and neither the URL on that browser's command
-    // line nor its page is reachable from here (Chrome and Edge hand the address to
-    // an existing instance and exit). The action's own result is asserted by
-    // `core.carrier`; this check would be guessing at a value no observer holds.
+    // Skipped rather than failed when the address left this process **and** the
+    // request that carried it is not observable: on the shell the renderer's
+    // request now names it, so the check is exact there; a carrier that only
+    // produced a browser process leaves nothing to read. The action's own result is
+    // asserted by `core.carrier`; this one would be guessing at a value no observer
+    // holds.
     if (carriesToken === null) {
       skipped(context.checks, `${context.step}.core.token`,
         'the delivered address carries the browser token',
-        'the shell handed the address to the OS browser and this window never saw it,'
+        'the address left this process without a navigation this run could read,'
         + ' so the URL is not observable here')
     } else {
       exact(
@@ -998,7 +1033,7 @@ export const UI_VERBS = {
         `${context.step}.core.token`,
         'the delivered address carries the browser token',
         carriesToken,
-        carriesToken ? 'token present' : 'no token= in the address',
+        carriesToken ? 'token present' : `no token= in ${JSON.stringify(deliveredAddress.slice(0, 80))}`,
       )
     }
     return {
@@ -1008,6 +1043,7 @@ export const UI_VERBS = {
       browsersBefore,
       browsersAfter,
       navigation,
+      requested,
       popup,
       carriesToken,
       busySeen,

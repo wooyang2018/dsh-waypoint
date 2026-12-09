@@ -5,46 +5,123 @@
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
     "driver": "ui",
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
     },
-    { "verb": "ui.dismiss-overlays" },
     {
-      "verb": "ui.click",
-      "args": { "role": "button", "name": ["账号菜单", "Account menu"] },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["设置", "Settings"] },
-      "expect": { "clicked": true }
+      "verb": "ui.dismiss-overlays"
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["远程开发", "Remote development"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "button",
+        "name": [
+          "账号菜单",
+          "Account menu"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "设置",
+          "Settings"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "远程开发",
+          "Remote development"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.wait",
-      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 },
-      "expect": { "appeared": true }
+      "args": {
+        "selector": ".dshwp-dot-connected",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "selector": ".dshwp-host-row"
+      },
+      "expect": {
+        "count": 1
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "hostCount": 1,
+        "connected": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "selector": ".dshwp-host-error"
+      },
+      "expect": {
+        "count": 0
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": [
+          "Agent ",
+          "远",
+          "代理",
+          "直连"
+        ],
+        "timeoutMs": 15000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
+      }
     },
     {
       "verb": "ui.screenshot",
-      "args": { "name": "settings-page" },
-      "gate": true
+      "args": {
+        "name": "settings-page"
+      }
     }
   ],
-  "judged": [
-    {
-      "id": "settings.host-row",
-      "assert": "the Remote development panel shows one connected host",
-      "rubric": "In settings-page.png, does the plugin's Remote development section list exactly one host row, with a connected (green) phase dot and its agent version, and no error text?"
-    }
-  ]
+  "judged": []
 }

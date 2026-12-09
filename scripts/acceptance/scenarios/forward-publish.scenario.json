@@ -6,42 +6,81 @@
     "agent": true,
     "python3": true,
     "driver": "host",
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
     },
     {
       "verb": "remote.serve-fixture",
-      "args": { "port": 27701, "marker": "WP-FORWARD-OK" },
-      "expect": { "ready": true }
+      "args": {
+        "port": 27701,
+        "marker": "WP-FORWARD-OK"
+      },
+      "expect": {
+        "ready": true
+      }
     },
     {
       "verb": "forward.publish",
-      "args": { "remotePort": 27701 },
-      "expect": { "phase": "listening", "localPort": { "min": 1 } }
+      "args": {
+        "remotePort": 27701
+      },
+      "expect": {
+        "phase": "listening",
+        "localPort": {
+          "min": 1
+        }
+      }
     },
     {
       "verb": "forward.http",
-      "args": { "path": "/deep/path", "marker": "WP-FORWARD-OK" },
-      "expect": { "status": 200, "bodyHasMarker": true, "pathIntact": true }
+      "args": {
+        "path": "/deep/path",
+        "marker": "WP-FORWARD-OK"
+      },
+      "expect": {
+        "status": 200,
+        "bodyHasMarker": true,
+        "pathIntact": true
+      }
     },
-    { "verb": "forward.upgrade", "expect": { "upgraded": true, "framed": true } },
+    {
+      "verb": "forward.upgrade",
+      "expect": {
+        "upgraded": true,
+        "framed": true
+      }
+    },
     {
       "verb": "forward.publish",
-      "args": { "remotePort": 27701 },
-      "expect": { "phase": "listening" }
+      "args": {
+        "remotePort": 27701
+      },
+      "expect": {
+        "phase": "listening",
+        "sameAsPrevious": true
+      }
     },
-    { "verb": "remote.stop-fixture", "expect": { "stopped": true } }
-  ],
-  "judged": [
     {
-      "id": "forward.single-tunnel",
-      "assert": "republishing reused the same local port instead of opening a second tunnel",
-      "rubric": "Comparing the two forward.publish observations for remotePort 27701, is the second localPort identical to the first? A different number means a click that lands twice would leak an ssh child."
+      "verb": "remote.stop-fixture",
+      "expect": {
+        "stopped": true
+      }
     }
-  ]
+  ],
+  "judged": []
 }

@@ -3,23 +3,23 @@
   "files": {
     "attachment-roundtrip.scenario.json": "c857919cdfddb51eab4cd860ca75247922737222862d8d46093851d90a67a93a",
     "desktop-attachment.scenario.json": "7f0507275826cc05d4fbae256ea18fd093563e23b4bd2e0b69c6994563d356e5",
-    "desktop-carriers.scenario.json": "cb7d4db8ce3b186c4dbf9207684452940870fb490225811ad74eaed5533e9dbf",
+    "desktop-carriers.scenario.json": "3b5593c3d53db0d47bb52b8edc22f8c57a92647123caec0c5731b8dcf7c57fee",
     "env-certify.scenario.json": "4f9758d50b34d8dc2d85ca5183dd0b3a2e07e22fb078d707a4c1e8e85c894420",
-    "forward-publish.scenario.json": "73e5bfcad98ff90e29d178b394b0b93f5fd44a26a39734060a8f88a913415e8b",
+    "forward-publish.scenario.json": "4b5beeee23575514c7a03fda85e0649d880d3bd0651b316a0821a2b34623262e",
     "harness-smoke.scenario.json": "cac0af384ac0c822ffa756f459d7966eefbfe3e20d596f06aa52876ccb271b08",
     "host-restart-recovery.scenario.json": "1509530ce6b2861b0e34ecbc08b41c2a54d9251da17d5d6a3b14ab73232c2df8",
     "model-catalog.scenario.json": "e2875a1ff278713e5956aefde6f0e0d92875967d50c3409c92225e158f88e360",
-    "model-menu.scenario.json": "e48eaf4beeb01a1104a8e5ad236607ddb7e0976e9bc649729f56a62ca267b124",
+    "model-menu.scenario.json": "c5963de3fea5fdbaaf9cd51cae2687c3af3fbccd27f71a853a8dfd893ef3ff34",
     "session-archive.scenario.json": "c743a65239513628381753424d4149b73342ebff6fceaa7afeaa32c7fc51d137",
     "session-create.scenario.json": "0a0f53ba44fdc69710d601bb90969edeace10dbed22dc6eb55a82e9536842484",
     "session-fork.scenario.json": "0701a54a94db1ad92bd1bdcdaf5448aee25f4c603d1e857be84ee6ab7d009451",
     "session-id-copy.scenario.json": "6aac820528a730edac44b736eee1c35a1a24989e42fbc85929d60d8f175a0557",
     "session-lazy.scenario.json": "f2c5b5187d0d4df0bde41d0d21c7d7992dc638d6f593fc65e39c0f0eb5bbf20d",
     "session-prompt.scenario.json": "8db5391d663d6b2ccb8a57786a8880b568a984e8285c7c8626746f88efbc066a",
-    "settings-page.scenario.json": "71fe740c87ee59fc0519b5c5ae85c674fd8ab2cd10bee638c5cc650a59c55bbd",
+    "settings-page.scenario.json": "08058cc8196d8360c21f8ce74114fd9998017ba7956092039fe1c0fd4a869006",
     "settings-workspaces.scenario.json": "bd450e6f5b713382e1cc9895522651638c232fefbee73f120e54ee9738bb8d8c",
-    "terminal-remote.scenario.json": "35f4c49ef82980a0a8d0bf9a994d4ec4e92368bf8dc74c92548d280eb82e2373",
+    "terminal-remote.scenario.json": "aad898fcbff5359140f6c3b45fddf3fe64f0bd5cf0860ffd08d91f496727f3da",
     "workspace-dialog-nohost.scenario.json": "4dc4a293dea420c7fa4c4b3ef0da6f1a509d5f159a0e7b421b2567f6fb1c7b1c",
-    "workspace-remove.scenario.json": "1f2853ebe5c8120a0024d40286e99dcc08d6526d88fa9adfba0a94068bac9d8b"
+    "workspace-remove.scenario.json": "1912222c827a6a3fb505e0f08e9309356ee8fa6cd8c375aad2b81ca7f3dc8332"
   }
 }

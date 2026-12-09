@@ -5,88 +5,172 @@
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
     "driver": "ui",
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
     },
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
-      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      }
     },
-    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
     {
       "verb": "session.list",
-      "args": { "record": true },
+      "args": {
+        "record": true
+      },
       "expect": {}
     },
-    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
     {
       "verb": "ui.wait",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance", "timeoutMs": 90000 },
-      "expect": { "appeared": true }
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-acceptance",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.hover",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance" },
-      "expect": { "hovered": true }
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "hovered": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["中新建会话", "New session in"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "button",
+        "name": [
+          "中新建会话",
+          "New session in"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.wait",
-      "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 30000 },
-      "expect": { "appeared": true }
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["选择模型", "Select model"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "button",
+        "name": [
+          "选择模型",
+          "Select model"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["模型", "Model"], "optional": true },
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "模型",
+          "Model"
+        ],
+        "optional": true
+      },
       "expect": {}
     },
     {
       "verb": "ui.wait",
-      "args": { "selector": "[role=\"menuitemradio\"]", "timeoutMs": 30000 },
-      "expect": { "appeared": true }
+      "args": {
+        "selector": "[role=\"menuitemradio\"]",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.text",
-      "args": { "contains": "DeepSeek", "timeoutMs": 15000, "limit": 8000 },
-      "expect": { "contains": true }
+      "args": {
+        "contains": "DeepSeek",
+        "timeoutMs": 15000,
+        "limit": 8000
+      },
+      "expect": {
+        "contains": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "selector": "[role=\"menuitemradio\"]" },
-      "expect": { "clicked": true }
+      "args": {
+        "selector": "[role=\"menuitemradio\"]"
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "session.list",
-      "args": { "compare": true },
-      "expect": { "unchanged": true }
+      "args": {
+        "compare": true
+      },
+      "expect": {
+        "unchanged": true
+      }
     },
-    { "verb": "ui.screenshot", "args": { "name": "model-menu" } }
-  ],
-  "judged": [
     {
-      "id": "model-menu.rows",
-      "assert": "the menu lists selectable model rows rather than an error or an empty pane",
-      "rubric": "In model-menu.png, does the composer's model menu show one or more selectable model rows (radio-style) with provider/model names, and no error text or empty list?"
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "model-menu"
+      }
     }
-  ]
+  ],
+  "judged": []
 }
