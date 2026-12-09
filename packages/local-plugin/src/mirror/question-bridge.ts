@@ -20,7 +20,7 @@ import type {
 import { answeringClientAttached } from './answering-client.ts'
 import { isNoLocalAnswerer, key, noLocalAnswerer } from './events.ts'
 import { QuestionWaits } from './question-waits.ts'
-import type { MirrorRecord, MirrorRuntime } from './types.ts'
+import type { MirrorRecord, MirrorRuntime, QuestionWait } from './types.ts'
 import type { HostView } from '../hosts/types.ts'
 import type { RemoteHostsService } from '../service.ts'
 
@@ -310,7 +310,7 @@ export class QuestionBridge {
       // was aborted for the same reason; there is nothing left to tell anyone.
       return
     }
-    if (request.callId !== undefined && runtime.remoteAnswered?.delete(request.callId) === true) {
+    if (runtime.remoteAnswered?.delete(request.id) === true) {
       // A browser answered this question while the local card was up. The Host
       // has already resolved the tool call, so posting here would be refused —
       // and reporting `cancelled` would tell the model a human declined a
@@ -402,31 +402,53 @@ export class QuestionBridge {
   /**
    * Close the local card for a question a browser already answered.
    *
-   * The replay names it by tool call id, which is the id the wire request carried
-   * and the card's own `wait.callId` — so no mapping table is needed here, unlike
-   * the approval side.
+   * The replay names the answered call by its tool call id, but the wire request
+   * does not always carry one: `plan review` (`dsh-plan-mode`'s `EXIT_PLAN_MODE`)
+   * and the legacy blocking `ask_user_question` both call `userQuestions.ask`
+   * without `wait`, so their `callId` is absent. Correlating on the call id alone
+   * therefore left those two cards open forever when a browser answered.
+   *
+   * The fallback is sound rather than a guess: a blocking question stops the turn
+   * until it is answered, so a Session can hold exactly one open card. "The one
+   * open card on that runtime" is that card, and when it is not exactly one the
+   * correlation is refused rather than guessed.
    *
    * The wait is marked gone *before* the abort, for the reason `#expire` does it:
    * the abort path otherwise reports `cancelled`, and `cancelled` tells the model a
-   * human declined a question the Host has already answered.
+   * human declined a question the Host has already answered. The marker is keyed by
+   * the question id, which every request carries, so the dispatch can always find
+   * it again — a marker keyed by an absent call id would never be deleted.
    * @param runtime - the mirror whose card is open.
    * @param callId - tool call the answered question belongs to.
    */
   noteAnswered(runtime: MirrorRuntime, callId: string): void {
-    const wait = this.#waits.byCallId(callId)
-    // A runtime built by a test double has no marker table; the wait handle is then
-    // the whole story.
-    runtime.remoteAnswered?.add(callId)
+    const wait = this.#waits.byCallId(callId) ?? this.#onlyOpenWait(runtime)
     if (wait === undefined) {
       // No local card: either none was ever shown or it already closed.
       return
     }
-    this.#waits.gone(wait.runtime, wait.questionId)
+    // A runtime built by a test double has no marker table; the wait handle is then
+    // the whole story.
+    runtime.remoteAnswered?.add(wait.questionId)
+    this.#waits.gone(runtime, wait.questionId)
     this.#ctx.logger.debug(
-      'dsh-waypoint: question for call %s was answered in the remote UI; closing the local card',
-      callId,
+      'dsh-waypoint: question %s was answered in the remote UI; closing the local card',
+      wait.questionId,
     )
     wait.controller.abort(new Error('answered in the remote UI'))
+  }
+
+  /**
+   * The single question card open on one runtime, when exactly one is.
+   *
+   * The correlation for a request that arrived without a `callId` — see
+   * {@link noteAnswered}. Two open cards mean the id-less request cannot be told
+   * apart, so this answers `undefined` and the card closes on its own expiry or
+   * reconcile instead of closing the wrong one.
+   */
+  #onlyOpenWait(runtime: MirrorRuntime): QuestionWait | undefined {
+    const open = this.#waits.all().filter(wait => wait.runtime === runtime)
+    return open.length === 1 ? open[0] : undefined
   }
 
   /** Hold one question until its mirror runtime exists and a client shows it. */

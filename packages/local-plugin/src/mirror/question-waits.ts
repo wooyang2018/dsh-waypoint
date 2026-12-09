@@ -117,6 +117,19 @@ export class QuestionWaits {
   }
 
   /**
+   * Every open card, across every host.
+   *
+   * The counterpart of {@link byCallId} for a request whose wire shape carries no
+   * call id at all: `plan review` and the legacy blocking `ask_user_question` both
+   * arrive without one, so an answered browser can only be matched to "the card
+   * open on that runtime".
+   * @returns every wait currently held.
+   */
+  all(): readonly QuestionWait[] {
+    return [...this.#questionWaits.values()].flatMap(waits => [...waits.values()])
+  }
+
+  /**
    * Record that the remote no longer holds this question.
    *
    * The abort path in the dispatch reports `cancelled` unless its runtime carries

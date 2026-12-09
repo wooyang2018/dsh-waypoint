@@ -53,7 +53,7 @@ export class ApprovalBridge {
    * is the key because that is what `approval/decided` is correlated to on replay
    * (see `#noteRemoteAnswer` in `service.ts`).
    */
-  readonly #openCards = new Map<string, AbortController>()
+  readonly #openCards = new Map<string, { controller: AbortController; mark: string }>()
 
   constructor(deps: ApprovalBridgeDeps) {
     this.#ctx = deps.ctx
@@ -155,13 +155,14 @@ export class ApprovalBridge {
       )
     }
     const local = new AbortController()
-    // The card's identity: the tool call when the Host named one, otherwise the
-    // Host's own request id. `noteAnswered` is called with the same key, which is
-    // what makes the "answered in the remote UI" marker readable here.
-    const cardKey = `${hostId}\u0000${request.callId ?? request.id}`
+    // The key the dispatch tail deletes from `remoteAnswered`, derived once here so
+    // `noteAnswered` cannot disagree with it: the marker is keyed by what this card
+    // was opened with, and an asker with no call id gives `request.id`.
+    const mark = request.callId ?? request.id
+    const cardKey = `${hostId}\u0000${mark}`
     // Registered before the waterfall runs, so an `approval/decided` that the
     // replay delivers while the card is up still finds a handle to abort.
-    this.#openCards.set(cardKey, local)
+    this.#openCards.set(cardKey, { controller: local, mark })
     let outcome: ApprovalOutcome = 'unavailable'
     try {
       const waterfall = this.#ctx.waterfall as unknown as (
@@ -193,7 +194,7 @@ export class ApprovalBridge {
     // A card closed by `noteAnswered` was answered in the remote UI, so the Host
     // already holds a decision: posting this one would be refused as `not pending`
     // and would leave a second audit event behind if it were not.
-    if (runtime.remoteAnswered?.delete(request.callId ?? request.id) === true) {
+    if (runtime.remoteAnswered?.delete(mark) === true) {
       this.#ctx.logger.debug(
         'dsh-waypoint: approval %s was answered in the remote UI; the local card closes without an answer',
         request.id,
@@ -217,20 +218,35 @@ export class ApprovalBridge {
    */
   noteAnswered(runtime: MirrorRuntime, callId: string): void {
     const cardKey = `${runtime.record.hostId}\u0000${callId}`
-    const card = this.#openCards.get(cardKey)
-    // A runtime built by a test double, or one this build did not populate, has no
-    // marker table; the card handle is then the whole story.
-    runtime.remoteAnswered?.add(callId)
+    const card = this.#openCards.get(cardKey) ?? this.#onlyOpenCard(runtime.record.hostId)
     if (card === undefined) {
       // No local card: either this side never showed it (no attached Client, or a
       // Session nobody opened) or it already closed. Both are finished states.
       return
     }
+    // Marked with the card's own key, which is what the dispatch tail deletes.
+    runtime.remoteAnswered?.add(card.mark)
     this.#ctx.logger.debug(
-      'dsh-waypoint: approval for call %s was answered in the remote UI; closing the local card',
-      callId,
+      'dsh-waypoint: approval %s was answered in the remote UI; closing the local card',
+      card.mark,
     )
-    card.abort(new Error('answered in the remote UI'))
+    card.controller.abort(new Error('answered in the remote UI'))
+  }
+
+  /**
+   * The single approval card open on one host, when exactly one is.
+   *
+   * `approval/decided` is correlated through `approval/asked`, and that pair only
+   * carries a call id when the asker had one — `dsh-sandbox`'s escalation does, but
+   * an approval raised for a tool call without one has nothing to correlate. A tool
+   * call that needs approval blocks its turn, so at most one card is open per host;
+   * when it is not exactly one this answers `undefined` rather than closing the
+   * wrong card.
+   */
+  #onlyOpenCard(hostId: string): { controller: AbortController; mark: string } | undefined {
+    const prefix = `${hostId}\u0000`
+    const open = [...this.#openCards.entries()].filter(([key]) => key.startsWith(prefix))
+    return open.length === 1 ? open[0]?.[1] : undefined
   }
 
   /** Hold one approval until its mirror runtime exists and a client shows it. */
