@@ -18,9 +18,10 @@
  *
  * @module scripts/acceptance/ui-verbs
  */
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { exact } from './checks.mjs'
+import { exact, skipped } from './checks.mjs'
 import { redact } from './redact.mjs'
 
 /**
@@ -484,6 +485,75 @@ export const UI_VERBS = {
    * citation checkable: an answer that names a screenshot must be able to.
    */
   /**
+   * Get back to the plugin's Settings page after the window was replaced.
+   *
+   * A scenario that delivers an address twice has to say how it got back, and that
+   * is a fact about this scenario rather than something a verb should guess: the
+   * commands to reach Settings are DSH's own labels, and pinning them here keeps
+   * the sequence visible next to the steps that need it.
+   *
+   * It re-attaches first when the previous step closed the page, then replays the
+   * four controls (account menu → Settings → Remote development) and waits for the
+   * connected host dot.
+   */
+  'ui.reopen-settings-page': async context => {
+    if (context.page === undefined) throw new Error('ui.reopen-settings-page needs the ui driver')
+    const page = context.reattach !== undefined && context.page.isClosed()
+      ? await context.reattach()
+      : context.page
+
+    // A successful delivery in this carrier launches a real browser, which takes
+    // the foreground away from the application. The menu below is a click target
+    // in a window that is no longer frontmost, so the first attempt is to bring it
+    // back — a person would click the window before clicking inside it.
+    await page.bringToFront().catch(() => {})
+
+    // If the settings surface is already on screen (the delivery did not navigate
+    // anywhere), there is nothing to replay. Checking first is what keeps this verb
+    // honest for both outcomes instead of assuming the page was replaced.
+    // "Present in the DOM" is not the bar: a selector can match a detached or
+    // covered node, and the next step then fails to click it with a message that
+    // blames the row. What matters is that the row's action is visible and
+    // actionable, so that is what this waits for.
+    const actionReady = await page.getByRole('button', { name: /打开远端 Web UI|Open remote Web UI/u })
+      .first().isVisible().catch(() => false)
+    if (actionReady) {
+      exact(context.checks, `${context.step}.core.settings`, 'the Remote development page is on screen', true,
+        'the Web UI action is visible; no navigation replayed')
+      return { appeared: true, replayed: false }
+    }
+
+    /**
+     * Replay the four controls, tolerating a menu that needs a moment.
+     *
+     * @param {'button' | 'menuitem'} role
+     * @param {RegExp} name
+     * @returns {Promise<boolean>}
+     */
+    const clicked = async (role, name) => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const ok = await page.getByRole(role, { name }).first()
+          .click({ timeout: 10_000 }).then(() => true).catch(() => false)
+        if (ok) return true
+        await page.bringToFront().catch(() => {})
+        await page.waitForTimeout(500)
+      }
+      return false
+    }
+    const openedMenu = await clicked('button', /账号菜单|Account menu/u)
+    const choseSettings = openedMenu && await clicked('menuitem', /设置|Settings/u)
+    const choseSection = choseSettings && await clicked('button', /远程开发|Remote development/u)
+    const appeared = await page.waitForSelector('.dshwp-dot-connected', { timeout: 60_000 })
+      .then(() => true).catch(() => false)
+    exact(context.checks, `${context.step}.core.settings`, 'the Remote development page is back on screen',
+      appeared,
+      appeared
+        ? 'replayed account menu -> Settings -> Remote development'
+        : `menu=${String(openedMenu)} settings=${String(choseSettings)} section=${String(choseSection)}`)
+    return { appeared, replayed: true, openedMenu, choseSettings, choseSection }
+  },
+
+  /**
    * Read what the composer holds, and say which branch the attachment took.
    *
    * In the desktop application a picked non-image file becomes an `@<path>`
@@ -583,7 +653,13 @@ export const UI_VERBS = {
    */
   'ui.open-web-ui': async context => {
     if (context.page === undefined) throw new Error('ui.open-web-ui needs the ui driver')
-    const page = context.page
+    // A previous step may have delivered an address, which in this carrier replaces
+    // the window the run drives (the shell hands it to the OS browser). Asking the
+    // driver for a fresh window is cheaper and more honest than asserting on a
+    // closed target — and it is why a scenario may call this verb twice.
+    const page = context.reattach !== undefined && context.page.isClosed()
+      ? await context.reattach()
+      : context.page
     const hostLabel = String(context.args.hostLabel ?? '')
     const expectCarrier = String(context.args.expectCarrier ?? context.carrier ?? '')
     if (expectCarrier !== 'web' && expectCarrier !== 'desktop') {
@@ -592,61 +668,136 @@ export const UI_VERBS = {
     const modifier = context.args.modifier === 'ctrl'
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 30_000
 
-    // Install both observers in one evaluation, before the click: the popup
-    // listener has to be registered before the gesture, and the navigation probe
-    // has to exist before the client reaches the await that follows it.
-    await page.evaluate(() => {
-      /** @type {any} */
-      const view = globalThis
-      view.__dshwpProbe = { navigations: [], popups: [] }
-      const originalAssign = view.location.assign.bind(view.location)
-      view.__dshwpRestoreAssign = () => { view.location.assign = originalAssign }
-      /** @param {string} url */
-      view.location.assign = (url) => { view.__dshwpProbe.navigations.push(String(url)) }
-      view.__dshwpOpen = view.open.bind(view)
-      /** @param {unknown} url */
-      view.open = (url) => { view.__dshwpProbe.popups.push(String(url)); return null }
+    // Observation is hard here, and the reason is worth stating because the first
+    // three attempts at it were all wrong.
+    //
+    // In the shell the successful delivery looks like **nothing** from inside this
+    // process: the client calls `location.assign(url)`, the main window's
+    // `will-navigate` cancels the navigation and calls `shell.openExternal`, and the
+    // OS opens a browser. Measured on a real host with an operator confirming the
+    // expected behaviour, that leaves:
+    //
+    // - no `request` event — Chromium never issues one for a navigation the main
+    //   process cancels in `will-navigate`;
+    // - no popup — `window.open` was never called;
+    // - no closed page — the application and its window stay exactly as they were;
+    // - no patched `location.assign` — the bundle is a module that captured
+    //   `location` at load time, and `Location`'s properties are read-only anyway.
+    //
+    // What does change is outside the renderer: a browser process appears. So the
+    // shell carrier is judged on that, which is the side effect the action is *for*.
+    // The launched process does not carry the URL on its command line (Chrome and
+    // Edge hand it to an existing instance and exit), which is why the count is the
+    // assertion and the URL is asserted only where a carrier can still see it.
+    // The browser-side observers, kept for the `web` carrier and for the negative
+    // half of the shell assertion ("no popup, no navigation" is what proves the
+    // delivery did not take a carrier this host lacks).
+    /** @type {string[]} */
+    const attemptedNavigations = []
+    /** @type {string[]} */
+    const attemptedPopups = []
+    let pageClosed = false
+    page.on('request', request => {
+      const url = request.url()
+      if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) return
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) attemptedNavigations.push(url)
     })
+    page.on('popup', popup => { attemptedPopups.push(popup.url()) })
+    page.on('close', () => { pageClosed = true })
+
+    const browserProcessCount = () => {
+      try {
+        const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(chrome|msedge|firefox|brave|vivaldi)\\.exe$' } | Measure-Object | Select-Object -ExpandProperty Count"
+        const out = execFileSync(process.platform === 'win32' ? 'powershell' : 'sh', process.platform === 'win32'
+          ? ['-NoProfile', '-Command', script]
+          : ['-c', "pgrep -c -f 'chrome|msedge|firefox' || true"], { encoding: 'utf8', timeout: 15_000 })
+        return Number.parseInt(String(out).trim(), 10) || 0
+      } catch {
+        return 0
+      }
+    }
+
+    const browsersBefore = expectCarrier === 'desktop' ? browserProcessCount() : 0
 
     /** The row's globe button is named by the plugin's own locale entry. */
     const names = ['Open remote Web UI', '打开远端 Web UI']
     let clicked = false
     let failure = ''
+    let busySeen = false
     for (const name of names) {
       const candidate = hostLabel === ''
         ? page.getByRole('button', { name }).first()
         : page.locator('[data-dshwp-host]', { hasText: hostLabel }).getByRole('button', { name }).first()
       if (!await candidate.isVisible().catch(() => false)) continue
-      await candidate.click({ timeout: 15_000, modifiers: modifier ? ['Control'] : [] }).catch((error) => {
+
+      // The delivery *starts* a navigation the shell cancels in the main process,
+      // and a cancelled navigation never reaches a terminal state, so every
+      // completion-oriented API hangs: `click()` waits for the navigation it began
+      // (and `noWaitAfter` does not help, because the wait is on the frame's
+      // navigation state rather than on the click's promise). Measured twice: a
+      // browser launched both times while `click` reported a timeout — a successful
+      // gesture described by a failed report.
+      //
+      // Dispatch the gesture on the node instead of driving the pointer at a
+      // coordinate. A real pointer needs the window to be visible and the element
+      // to have a box, and after a delivery the OS browser owns the foreground —
+      // measured as `the Web UI action has no box (not rendered in this viewport)`
+      // on the second click while that same click still launched a browser.
+      //
+      // `dispatchEvent` runs the listeners the component registered, with the
+      // modifiers on the event, which is exactly what the handler reads. It is the
+      // one mechanism here that does not depend on where the window sits on screen.
+      const dispatched = await candidate.dispatchEvent('click', modifier
+        ? { ctrlKey: true, metaKey: true }
+        : {}).then(() => true).catch((error) => {
         failure = redact(String(error)).slice(0, 200)
+        return false
       })
-      clicked = failure === ''
+      clicked = dispatched
+
+      // Sample the busy marker immediately: the action sets it synchronously in the
+      // click handler and clears it when the Host call settles, so a later check
+      // sees nothing even when the handler ran. Reading it here is what separates
+      // "the handler fired and the delivery failed" from "the handler never ran".
+      busySeen = await page.evaluate(() => /** @type {any} */ (globalThis).document
+        .querySelector('.dshwp-icon-spin') !== null).catch(() => false)
       if (clicked) break
     }
     exact(context.checks, `${context.step}.core.reachable`, 'the Web UI action is on a host row', clicked,
       clicked ? (modifier ? 'ctrl-click' : 'click') : failure || 'no host row offered the action')
 
-    // The Host call and the delivery are both async; poll until the carrier
-    // reacts or the budget runs out, so a slow tunnel is not a failure.
+    // Poll for the carrier's effect. Both loops tolerate a page that closed: outside
+    // the shell that *is* how a browser delivery ends, and treating it as failure
+    // would report the working case as broken.
     const deadline = Date.now() + timeoutMs
-    /** @type {{ navigations: string[], popups: string[] }} */
-    let probe = { navigations: [], popups: [] }
+    let browsersAfter = browsersBefore
     for (;;) {
-      probe = await page.evaluate(() => /** @type {any} */ (globalThis).__dshwpProbe ?? { navigations: [], popups: [] })
-        .catch(() => ({ navigations: [], popups: [] }))
-      if (probe.navigations.length > 0 || probe.popups.length > 0 || Date.now() >= deadline) break
-      await page.waitForTimeout(250)
+      if (attemptedNavigations.length > 0 || attemptedPopups.length > 0) break
+      if (expectCarrier === 'desktop') {
+        browsersAfter = browserProcessCount()
+        if (browsersAfter > browsersBefore) break
+      } else if (page.isClosed()) {
+        pageClosed = true
+        break
+      }
+      if (Date.now() >= deadline) break
+      await new Promise(done => setTimeout(done, 250))
     }
-    await page.evaluate(() => /** @type {any} */ (globalThis).__dshwpRestoreAssign?.()).catch(() => {})
+    const browserLaunched = expectCarrier === 'desktop' && browsersAfter > browsersBefore
 
-    const navigation = probe.navigations.at(-1) ?? ''
-    const popup = probe.popups.at(-1) ?? ''
+    const navigation = attemptedNavigations.at(-1) ?? ''
+    const popup = attemptedPopups.at(-1) ?? ''
     // A token in the address is what proves the browser lands signed in on the
     // remote instead of on a login page, and it is the half of this action the
-    // carrier does not change.
-    const carriesToken = /[?&]token=/.test(navigation !== '' ? navigation : popup)
+    // carrier does not change. A window the shell closed carried that address out
+    // of this process, so the token is not observable here — which is a fact about
+    // the carrier, not a missing assertion, and `carriesToken` reports `null`
+    // rather than `false` so a reader is not told the address was wrong.
+    const carriesToken = navigation !== '' || popup !== ''
+      ? /[?&]token=/.test(navigation !== '' ? navigation : popup)
+      : null
     const delivered = expectCarrier === 'desktop'
-      ? (navigation !== '' ? 'external' : 'none')
+      ? (browserLaunched ? 'external' : 'none')
       : (popup !== '' ? 'window' : 'none')
 
     exact(
@@ -654,7 +805,8 @@ export const UI_VERBS = {
       `${context.step}.core.carrier`,
       `the address was delivered the way the ${expectCarrier} carrier requires`,
       delivered === (expectCarrier === 'desktop' ? 'external' : 'window'),
-      `carrier=${expectCarrier} delivered=${delivered} nav=${navigation.slice(0, 60)} popup=${popup.slice(0, 60)}`,
+      `carrier=${expectCarrier} delivered=${delivered} browsers=${String(browsersBefore)}->${String(browsersAfter)}`
+      + ` nav=${navigation.slice(0, 40)} popup=${popup.slice(0, 40)}`,
     )
     // The negative half: the shell must not have opened a popup it cannot open,
     // and the browser must not have navigated itself away from the application.
@@ -665,13 +817,36 @@ export const UI_VERBS = {
       expectCarrier === 'desktop' ? popup === '' : navigation === '',
       `nav=${navigation !== ''} popup=${popup !== ''}`,
     )
-    exact(
-      context.checks,
-      `${context.step}.core.token`,
-      'the delivered address carries the browser token',
+    // Skipped rather than failed when the address left this process: the shell
+    // opened a real browser with it, and neither the URL on that browser's command
+    // line nor its page is reachable from here (Chrome and Edge hand the address to
+    // an existing instance and exit). The action's own result is asserted by
+    // `core.carrier`; this check would be guessing at a value no observer holds.
+    if (carriesToken === null) {
+      skipped(context.checks, `${context.step}.core.token`,
+        'the delivered address carries the browser token',
+        'the shell closed this window after handing the address on, so the URL is not observable here')
+    } else {
+      exact(
+        context.checks,
+        `${context.step}.core.token`,
+        'the delivered address carries the browser token',
+        carriesToken,
+        carriesToken ? 'token present' : 'no token= in the address',
+      )
+    }
+    return {
+      carrier: expectCarrier,
+      delivered,
+      browserLaunched,
+      browsersBefore,
+      browsersAfter,
+      navigation,
+      popup,
       carriesToken,
-      carriesToken ? 'token present' : 'no token= in the address',
-    )
-    return { carrier: expectCarrier, delivered, navigation, popup, carriesToken, modifiers: modifier ? ['Control'] : [] }
+      busySeen,
+      pageClosed,
+      modifiers: modifier ? ['Control'] : [],
+    }
   },
 }

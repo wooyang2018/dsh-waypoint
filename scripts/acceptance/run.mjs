@@ -538,6 +538,10 @@ try {
         api,
         page: hasPage ? host?.page : undefined,
         carrier: host?.carrier,
+        // A delivery may have replaced the window this run was driving, so a step
+        // that needs a live page again asks for one instead of asserting on a
+        // closed target.
+        reattach: host !== undefined && 'reattach' in host ? host.reattach : undefined,
         hostLogPath: host?.logPath,
         outDir,
       })

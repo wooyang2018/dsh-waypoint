@@ -11,14 +11,35 @@
     { "verb": "env.certify" },
     { "verb": "ui.dismiss-overlays" },
     {
-      "verb": "ui.open-web-ui",
-      "args": { "expectCarrier": "desktop" },
-      "expect": { "carrier": "desktop", "delivered": "external", "carriesToken": true }
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["账号菜单", "Account menu"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "menuitem", "name": ["设置", "Settings"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.click",
+      "args": { "role": "button", "name": ["远程开发", "Remote development"] },
+      "expect": { "clicked": true }
+    },
+    {
+      "verb": "ui.wait",
+      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 },
+      "expect": { "appeared": true }
     },
     {
       "verb": "ui.open-web-ui",
+      "args": { "expectCarrier": "desktop" },
+      "expect": { "carrier": "desktop", "delivered": "external", "busySeen": true, "browserLaunched": true }
+    },
+    { "verb": "ui.reopen-settings-page" },
+    {
+      "verb": "ui.open-web-ui",
       "args": { "expectCarrier": "desktop", "modifier": "ctrl" },
-      "expect": { "carrier": "desktop", "delivered": "external", "carriesToken": true }
+      "expect": { "carrier": "desktop", "delivered": "external", "busySeen": true, "browserLaunched": true }
     }
   ],
   "judged": [

@@ -69,6 +69,23 @@ import { addAndWaitConnected, patchYaml, stopChild, waitForExit, writeSshConfig 
 const ATTACH_TIMEOUT_MS = 150_000
 
 /**
+ * How long the application may take to write its own profile manifest.
+ *
+ * Measured at a few seconds on a warm machine; the budget is generous because a
+ * cold Electron start plus a disk that has just been asked for the app binary can
+ * be much slower, and this step has no failure mode worth being impatient about.
+ */
+const PROFILE_INIT_TIMEOUT_MS = 120_000
+
+/**
+ * How long the application may take to boot its Host far enough to answer.
+ *
+ * A desktop start is an Electron launch plus a Host boot plus a profile install,
+ * and the window is attachable well before any of that is finished.
+ */
+const ROUTE_READY_TIMEOUT_MS = 180_000
+
+/**
  * Pick a loopback port nothing is listening on.
  *
  * `--remote-debugging-port=0` would let Chromium choose, but the chosen port is
@@ -143,8 +160,113 @@ function installPlugin(home, pluginSpec) {
  * @property {Browser} browser
  * @property {'desktop'} carrier
  * @property {ChildProcess} child
+ * @property {() => Promise<Page>} reattach Attach a fresh window after the one this
+ *   run was driving was replaced by a delivery the shell handed to the OS browser.
  * @property {() => Promise<void>} close Stop the application and remove the home.
  */
+
+/**
+ * Start the application once so it initializes its own profile, then stop it.
+ *
+ * `dsh plugin --profile desktop add` refuses to run until
+ * `$DSH_HOME/profiles/desktop/package.json` exists, and nothing on the CLI side
+ * creates it: `requireDesktopProfile` only checks for the file, and
+ * `loadProfileDirectory` throws rather than initializing when it is missing. The
+ * profile is the *application's* to create — its first launch writes the manifest,
+ * an empty patch layer and the pnpm settings — which is why the CLI's own advice
+ * is "open the Desktop app once, then fully quit it".
+ *
+ * So the driver does exactly that, against its throwaway home. Measured: the
+ * manifest appears within a few seconds, holding `@deepseek-ai/dsh-base` and
+ * `@deepseek-ai/dsh-web-app`, and the process can then be stopped.
+ *
+ * @param {string} executable The Electron binary.
+ * @param {string} home Temporary DSH home the application should initialize.
+ * @param {string} userData Isolated Electron user-data directory.
+ * @param {string} logPath Where to append the launch output.
+ * @returns {Promise<void>}
+ */
+async function initializeProfile(executable, home, userData, logPath) {
+  const manifestPath = join(home, 'profiles', 'desktop', 'package.json')
+  if (existsSync(manifestPath)) return
+  const child = spawn(
+    executable,
+    [`--user-data-dir=${userData}`],
+    {
+      cwd: home,
+      env: { ...withoutRunAsNode(process.env), DSH_HOME: home },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    },
+  )
+  const logStream = createWriteStream(logPath, { flags: 'a' })
+  child.stdout?.pipe(logStream)
+  child.stderr?.pipe(logStream)
+  const deadline = Date.now() + PROFILE_INIT_TIMEOUT_MS
+  try {
+    while (Date.now() < deadline) {
+      if (existsSync(manifestPath)) return
+      if (child.exitCode !== null) break
+      await new Promise(done => setTimeout(done, 500))
+    }
+    throw new Error(
+      `desktop driver: the application did not initialize ${manifestPath} within `
+      + `${String(PROFILE_INIT_TIMEOUT_MS)}ms\n${existsSync(logPath) ? redact(readLast(logPath)) : '<no log>'}`,
+    )
+  } finally {
+    logStream.end()
+    stopChild(child)
+    await waitForExit(child)
+  }
+}
+
+/**
+ * Wait until the plugin's authenticated route answers on the attached page.
+ *
+ * This is the readiness bar that matters, and it is stricter than "the page
+ * loaded" on purpose: a `dsh web` host prints its URL only once it is serving,
+ * while the desktop window is created before its Host has a URL and answers 503
+ * for a while. Both carriers therefore end up at the same starting point — a page
+ * that can talk to this plugin — which is what every `ui.*` verb assumes.
+ *
+ * The probe asks for `state`, which the plugin answers without touching a host,
+ * and accepts only a parsed JSON `ok`. Anything else (a 503, an empty body, a
+ * rejected fetch) is a "not yet", not a failure, until the deadline.
+ *
+ * @param {Page} page
+ * @param {string} logPath
+ * @returns {Promise<void>}
+ */
+async function waitForPluginRoute(page, logPath) {
+  const deadline = Date.now() + ROUTE_READY_TIMEOUT_MS
+  /** @type {string} */
+  let last = 'no attempt'
+  while (Date.now() < deadline) {
+    last = await page.evaluate(async () => {
+      try {
+        const response = await fetch('/api/dsh-waypoint', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ endpoint: 'state' }),
+        })
+        if (!response.ok) return `HTTP ${String(response.status)}`
+        const text = await response.text()
+        if (text === '') return 'empty body'
+        const parsed = JSON.parse(text)
+        return parsed?.ok === true ? 'ok' : `answer not ok: ${text.slice(0, 120)}`
+      } catch (error) {
+        return String(error).slice(0, 200)
+      }
+    }).catch(error => String(error).slice(0, 200))
+    if (last === 'ok') return
+    await new Promise(done => setTimeout(done, 500))
+  }
+  throw new Error(
+    `desktop driver: the plugin route did not answer within ${String(ROUTE_READY_TIMEOUT_MS)}ms `
+    + `(last: ${last})\n--- ${logPath} ---\n${existsSync(logPath) ? redact(readLast(logPath)) : '<no log>'}`,
+  )
+}
 
 /**
  * Start an isolated desktop application wired to a real host.
@@ -178,6 +300,9 @@ export async function startDesktop(options) {
   // operator's `~/.ssh/config` and every alias they own would leak into the run),
   // and nothing may be installed on the remote.
   const sshConfigPath = writeSshConfig(home, destination)
+  const logPath = join(home, 'app.log')
+  // The application must create its profile before the CLI will install into it.
+  await initializeProfile(executable, home, userData, logPath)
   installPlugin(home, pluginSpec)
   mkdirSync(join(home, 'profiles', 'desktop'), { recursive: true })
   writeFileSync(
@@ -187,8 +312,7 @@ export async function startDesktop(options) {
 
   const port = await freePort()
   const endpoint = `http://127.0.0.1:${String(port)}`
-  const logPath = join(home, 'app.log')
-  const logStream = createWriteStream(logPath)
+  const logStream = createWriteStream(logPath, { flags: 'a' })
 
   const child = spawn(
     executable,
@@ -211,13 +335,51 @@ export async function startDesktop(options) {
 
   try {
     const attached = await connectPage('desktop', { endpoint, timeoutMs: ATTACH_TIMEOUT_MS })
+    // The window exists before the application has finished booting its Host: the
+    // DevTools target is created by Chromium, and `dsh-app://app` answers 503 until
+    // the backend and its Host URL are ready (`lib/main.js`'s protocol handler).
+    // Loading a page in that window therefore succeeds while `fetch('/api/...')`
+    // gets an empty body — the failure surfaces as `Unexpected end of JSON input`,
+    // which names nothing useful. So the driver waits for the plugin's own route to
+    // answer before handing the page to anything that calls it.
+    await waitForPluginRoute(attached.page, logPath)
     if (options.addHost !== false) await addAndWaitConnected(attached.page, destination)
+
+    /**
+     * The window this driver currently drives.
+     *
+     * A successful **Open remote Web UI** in this shell hands an address to the OS
+     * browser, and the run's own page is what notices: measured on a real host, the
+     * CDP session reported "Target page, context or browser has been closed" about
+     * three seconds after the click. The application is still running — only the
+     * window the delivery replaced is gone — so a scenario with a second step needs
+     * a live page again, and re-attaching is the honest way to get one.
+     *
+     * `attach` re-runs the whole readiness handshake, because the replacement
+     * window boots a Host the same way the first one did.
+     */
+    let live = attached
+    const current = () => live.page
+    const attach = async () => {
+      const next = await connectPage('desktop', { endpoint, timeoutMs: ATTACH_TIMEOUT_MS })
+      await waitForPluginRoute(next.page, logPath)
+      live = next
+      return next.page
+    }
     return {
       home,
       url: attached.url,
       endpoint,
       logPath,
-      get page() { return attached.page },
+      get page() { return current() },
+      /**
+       * Re-attach after the delivery destroyed the window this run was driving.
+       *
+       * A verb cannot do this itself: it has no endpoint and no readiness bar, and
+       * letting it retry `connectDesktop` would duplicate both. So the driver
+       * exposes the one recovery it knows how to perform.
+       */
+      async reattach() { return await attach() },
       browser: attached.browser,
       carrier: 'desktop',
       child,

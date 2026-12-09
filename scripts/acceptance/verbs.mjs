@@ -76,6 +76,10 @@ import { requireApi } from './verb-context.mjs'
  * @property {'web' | 'desktop' | undefined} [carrier] Which host rendered `page`. A verb that
  *   opens an address must read this: the two hosts deliver differently, so "did it
  *   work" has a different observable answer in each.
+ * @property {(() => Promise<import('@playwright/test').Page>) | undefined} [reattach]
+ *   Present under `desktop` only. A delivery the shell hands to the OS browser
+ *   destroys the window this run drives, so a later step that needs a page asks for
+ *   a fresh one rather than failing on a closed target.
  * @property {string | undefined} hostLogPath The DSH host's own log, for diagnosing a failure.
  * @property {string} outDir Where a ui verb writes its screenshots.
  * @property {string} [remoteHome] The isolated remote home this run talks to, when
