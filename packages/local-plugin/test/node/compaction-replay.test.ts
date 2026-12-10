@@ -54,7 +54,7 @@ const injected = (seq: number): RawEvent => ({
   data: { source: { kind: 'instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
 })
 
-/** The remote compaction lock; the mirror must not reproduce it. */
+/** The remote compaction transaction's opening bracket; replayed as bookkeeping. */
 const lock = (seq: number): RawEvent => ({
   seq,
   type: 'compaction/start',
@@ -139,7 +139,7 @@ async function mounted(events: RawEvent[]) {
 }
 
 describe('compaction in a mirrored Session', () => {
-  it('replays the checkpoint and the summary but not the remote lock', async () => {
+  it('replays the whole transaction: the bracket, the summary and the checkpoint', async () => {
     const events: RawEvent[] = [
       start(1, 0), say(1, 1), end(1, 2),
       lock(3),
@@ -161,8 +161,16 @@ describe('compaction in a mirrored Session', () => {
       const types = local.map(event => event.type)
 
       assert.ok(types.includes('compaction/summary'), 'the summary is the card text and must land')
-      assert.ok(!types.includes('compaction/start'), 'the remote lock is not local state')
-      assert.ok(!types.includes('compaction/end'), 'the remote release is not local state')
+      // The bracket is replayed: the client's trajectory and stats folds both
+      // require `compaction/start` as their start role. Neither is
+      // surface-eligible, so this adds bookkeeping and no conversation.
+      assert.ok(types.includes('compaction/start'), 'the opening bracket is replayed')
+      assert.ok(types.includes('compaction/end'), 'and its close')
+      assert.deepEqual(
+        local.filter(event => event.type === 'compaction/start').map(event => 'surfaceOp' in event),
+        [false],
+        'the bracket never joins the transcript surface',
+      )
 
       const landed = local.find(event => event.type === 'user/message'
         && (event.data as { source?: { kind?: string } }).source?.kind === 'compact-checkpoint')
@@ -178,18 +186,20 @@ describe('compaction in a mirrored Session', () => {
     }
   })
 
-  it('drops a checkpoint whose range survives only as noise', async () => {
+  it('drops a checkpoint whose range survives only as injected context', async () => {
     // The seed decides whether a checkpoint fits using the table `toSeedEvent`
     // will place it with. Judging it against the unfiltered window kept the ones
     // whose range held only events the mirror drops — and an append of the
     // checkpoint is not a replacement, so the summary rendered as an ordinary
     // user bubble instead of the command's card.
+    //
+    // Injected context is the only drop left, and it is the right one to test:
+    // the compaction bracket is replayed now, so a range over it is placeable.
     const events: RawEvent[] = [
       start(1, 0), say(1, 1), end(1, 2),
-      lock(3),
+      injected(3),
       injected(4),
       checkpoint(5, { start: 3, end: 4 }),
-      release(6),
     ]
     const test = await mounted(events)
     try {
@@ -211,17 +221,17 @@ describe('compaction in a mirrored Session', () => {
   })
 
   it('translates a replacement range into local numbering instead of passing it through', async () => {
-    // The remote log opens with a compaction lock the mirror drops, so every later
+    // The remote log opens with injected context the mirror drops, so every later
     // remote seq sits one position higher than its local counterpart. An
     // untranslated range would therefore name `end 3`, which locally is the turn
-    // end — and the dropped lock is the only reason the two numbers differ.
+    // end — and the dropped context is the only reason the two numbers differ.
     //
-    // The lock used to be dropped together with an inbox splice, and this case used
-    // the splice as the offset. The splice is replayed now (the queue is remote
-    // fact), so the lock takes over the role; what must not change is that the
-    // offset exists and the range is translated into it.
+    // This offset has had three carriers: an inbox splice, then the compaction
+    // lock, and now injected context. The first two became remote fact worth
+    // replaying; context injection is permanent because it is about what the event
+    // *is* rather than about a class of types.
     const events: RawEvent[] = [
-      lock(0),
+      injected(0),
       start(1, 1), say(1, 2), end(1, 3),
       lock(4),
       summary(5, { start: 1, end: 3 }),
@@ -232,7 +242,8 @@ describe('compaction in a mirrored Session', () => {
     try {
       const local = test.local.snapshotEvents()
       assert.equal(
-        local.some(event => event.type === 'compaction/start'),
+        local.some(event => event.type === 'user/message'
+          && (event.data as { source?: { kind?: string } }).source?.kind === 'instructions'),
         false,
         'the preamble proves the two logs are offset',
       )
@@ -256,10 +267,10 @@ describe('compaction in a mirrored Session', () => {
     // original defect survived. This case mounts an ordinary conversation first
     // and then streams the compaction through `#appendEvent`, which is the path
     // a `/compact` in an already-open mirror takes.
-    // The head is the remote's own compaction lock, which the mirror drops: it is
-    // what keeps the remote and local numberings one apart, so an untranslated
-    // range stays observably wrong on this path too.
-    const base: RawEvent[] = [lock(0), start(1, 1), say(1, 2), end(1, 3)]
+    // The head is injected context, which the mirror drops: it is what keeps the
+    // remote and local numberings one apart, so an untranslated range stays
+    // observably wrong on this path too.
+    const base: RawEvent[] = [injected(0), start(1, 1), say(1, 2), end(1, 3)]
     const test = await mounted(base)
     try {
       test.setSnapshot(parent.sessionId, snapshotOf([

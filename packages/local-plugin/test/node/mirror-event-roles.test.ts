@@ -1,7 +1,7 @@
 /**
  * One table answers "what is this event to the mirror", and it is exhaustive.
  *
- * Three lists used to answer that question separately: `isMirrorNoise` in
+ * Three lists used to answer that question separately: `isInjectedContext` in
  * `mirror/events.ts`, `SURFACE_TYPES` in the same file, and `MIRROR_LOCAL_APPENDS`
  * in `mirror/service.ts`. They described one vocabulary, and the failure when they
  * drift is not a wrong branch — it is `#transcriptBeyondRecord` mistaking the
@@ -24,12 +24,12 @@ import {
   eventRole,
   isClassifiedEventType,
   isMirrorLocalAppend,
-  isMirrorNoise,
+  isInjectedContext,
 } from '../../src/mirror/events.ts'
 
 /** A remote event of one type, with whatever data the caller needs. */
-function remoteEvent(type: string, data: unknown = {}): Parameters<typeof isMirrorNoise>[0] {
-  return { seq: 1, type, time: 0, data } as Parameters<typeof isMirrorNoise>[0]
+function remoteEvent(type: string, data: unknown = {}): Parameters<typeof isInjectedContext>[0] {
+  return { seq: 1, type, time: 0, data } as Parameters<typeof isInjectedContext>[0]
 }
 
 describe('mirror event roles', () => {
@@ -85,30 +85,45 @@ describe('mirror event roles', () => {
     // used to make a mirrored Session's queue a local invention, so this asserts
     // both halves — replayed, and not a transcript node.
     assert.equal(eventRole('agent/inbox/spliced'), 'bookkeeping')
-    assert.equal(isMirrorNoise(remoteEvent('agent/inbox/spliced')), false)
+    assert.equal(isInjectedContext(remoteEvent('agent/inbox/spliced')), false)
     assert.equal(isClassifiedEventType('agent/inbox/spliced'), true)
     // Bookkeeping, not "the mirror wrote it": the mirror no longer appends one.
     assert.equal(isMirrorLocalAppend('agent/inbox/spliced'), false)
   })
 
-  it('drops the remote compaction lock and keeps its summary', () => {
-    // The pair is the *remote* transaction; the middle is conversation evidence.
-    // Replaying the lock would imply a local one, dropping the summary would lose
-    // the card.
-    assert.equal(eventRole('compaction/start'), 'noise')
-    assert.equal(eventRole('compaction/end'), 'noise')
-    assert.equal(eventRole('compaction/summary'), 'bookkeeping')
-    assert.equal(isMirrorNoise(remoteEvent('compaction/start')), true)
-    assert.equal(isMirrorNoise(remoteEvent('compaction/summary')), false)
+  it('replays the whole compaction transaction as bookkeeping', () => {
+    // All three are bookkeeping: appended, never a transcript node. `start` and
+    // `end` used to be dropped as a transaction this log "could not run", which
+    // was the wrong reading — they are not surface-eligible, so replaying them
+    // adds no conversation, and the lock they carry is inert here because a
+    // mirror never compacts. The client's trajectory and stats folds both need
+    // `start` as their start role, so dropping it silently omitted a mirrored
+    // compaction from those panels while the chat card still rendered.
+    for (const type of ['compaction/start', 'compaction/summary', 'compaction/end']) {
+      assert.equal(eventRole(type), 'bookkeeping', type)
+      assert.equal(isInjectedContext(remoteEvent(type)), false, type)
+      assert.equal(isClassifiedEventType(type), true, type)
+    }
+    // None of them is a transcript node, which is what "bookkeeping" buys.
+    assert.equal(eventRole('compaction/start'), eventRole('turn/start'))
+  })
+
+  it('has no role left for a type the mirror simply drops', () => {
+    // The role table used to carry `noise` for the compaction lock. With that
+    // reversed, the only drop left is content-dependent (`isInjectedContext`),
+    // so a type-level `noise` answer would be a role nothing returns — the kind
+    // of residue that later reads as "somebody must be using this".
+    const roles = new Set([...KNOWN_SESSION_EVENT_TYPES].map(type => eventRole(type)))
+    assert.deepEqual([...roles].sort(), ['bookkeeping', 'local-only', 'remote-surface'])
   })
 
   it('keeps injected remote context out but lets a real prompt through', () => {
     // The one content-dependent case: the type is `user/message` either way, so the
-    // role table cannot answer it and `isMirrorNoise` reads the source.
+    // role table cannot answer it and `isInjectedContext` reads the source.
     assert.equal(eventRole('user/message'), 'remote-surface')
-    assert.equal(isMirrorNoise(remoteEvent('user/message', { source: { kind: 'user' } })), false)
-    assert.equal(isMirrorNoise(remoteEvent('user/message', { source: { kind: 'developer' } })), true)
-    assert.equal(isMirrorNoise(remoteEvent('user/message', { source: { kind: 'compact-checkpoint' } })), false)
+    assert.equal(isInjectedContext(remoteEvent('user/message', { source: { kind: 'user' } })), false)
+    assert.equal(isInjectedContext(remoteEvent('user/message', { source: { kind: 'developer' } })), true)
+    assert.equal(isInjectedContext(remoteEvent('user/message', { source: { kind: 'compact-checkpoint' } })), false)
   })
 
   it('counts a type the mirror writes itself as no evidence of remote content', () => {

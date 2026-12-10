@@ -171,7 +171,7 @@ describe('the change summary is cached before its event is visible', () => {
  */
 describe('a seeded mirror resolves its change announcements', () => {
   it('keys the announcement by the local seq it actually landed on', async () => {
-    // A realistic window: noise interleaved with content. `isMirrorNoise` drops the
+    // A realistic window: noise interleaved with content. `isInjectedContext` drops the
     // splices and the scheduled job rows are kept, so a seeded event's index is not
     // its remote seq — which is exactly the case a clean four-event fixture hides.
     const test = harness()
@@ -309,15 +309,22 @@ describe('the projection diagnostic accounts for consumed events', () => {
   it('reports a filtered event as routine, not as a loss', async () => {
     const test = await mounted()
     try {
-      // `compaction/start` is filtered by `isMirrorNoise`, so it never appends.
+      // Injected model context is the only drop left, so it is what
+      // `isInjectedContext` filters and what the diagnostic has to account for.
+      // (This used to be `compaction/start`, until that pair became bookkeeping
+      // worth replaying.)
       test.setSnapshot(parent.sessionId, snapshotOf([
         ...HEALTHY,
-        { seq: 3, type: 'compaction/start', data: { compactionId: 'c-1' } },
+        {
+          seq: 3,
+          type: 'user/message',
+          data: { source: { kind: 'instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
+        },
       ], false, 4))
       await test.poll(parent.sessionId)
 
       const debug = test.debugLines.join('\n')
-      assert.match(debug, /filtered remote .*compaction\/start/u, 'the filter is stated')
+      assert.match(debug, /filtered remote .*user\/message/u, 'the filter is stated')
       assert.doesNotMatch(
         test.warnings.join('\n'),
         /advanced lastSeq.*without appending/u,

@@ -118,7 +118,7 @@ describe('mirrored Session rename', () => {
 
       // The projection follows the remote log, which is what makes the rename
       // survive a rebuilt mirror. `session/title` must stay out of
-      // `isMirrorNoise`; `mirror-lifecycle` covers that guard directly.
+      // `isInjectedContext`; `mirror-lifecycle` covers that guard directly.
       assert.deepEqual(titleEvents(f.local), ['Renamed on the remote'])
       assert.equal(f.renames.length, 0, 'a replayed title is not a local rename')
     } finally {

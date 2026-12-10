@@ -10,7 +10,7 @@ const SURFACE_TYPES = new Set([
  * What one event type is *to the mirror*, as three answers at once.
  *
  * The mirror reads a remote log three ways, and each reading used to own its own
- * list of type names: `isMirrorNoise` decided what replay drops, `SURFACE_TYPES`
+ * list of type names: `isInjectedContext` decided what replay drops, `SURFACE_TYPES`
  * decided what is a transcript node, and `MIRROR_LOCAL_APPENDS` (in
  * `mirror/service.ts`) decided what the mirror might itself have written. Three
  * lists of the same vocabulary drift, and the drift is silent in the worst
@@ -22,8 +22,6 @@ const SURFACE_TYPES = new Set([
  * - `remote-surface` — a surface-eligible message node, and exactly that set
  *   (`isSurfaceEligibleType` in `@deepseek-ai/dsh-session`). It is appended with
  *   its `surfaceOp`, and finding one in the local log is proof of remote content.
- * - `noise` — the remote *context window* or remote transaction lock rather than
- *   the conversation. Never appended.
  * - `local-only` — a type whose local copy is the authority, so it is not seeded
  *   from a remote snapshot: `request/header`, which the mirror rewrites as its own
  *   anchor, and every `plugin:` record, which the mirror writes.
@@ -31,11 +29,11 @@ const SURFACE_TYPES = new Set([
  *   so it is neither surface evidence nor a reason to warn.
  *
  * The role is a *type-level* answer. One case depends on content and stays in
- * {@link isMirrorNoise}: a `user/message` carrying a remote-injected source
- * (`developer` instructions, runtime context, the skill catalog) is noise even
+ * {@link isInjectedContext}: a `user/message` carrying a remote-injected source
+ * (`developer` instructions, runtime context, the skill catalog) is dropped even
  * though the same type also carries real prompts.
  */
-export type EventRole = 'remote-surface' | 'local-only' | 'noise' | 'bookkeeping'
+export type EventRole = 'remote-surface' | 'local-only' | 'bookkeeping'
 
 /** Types that are remote transaction bookkeeping rather than conversation. */
 const BOOKKEEPING_TYPES: readonly string[] = [
@@ -55,7 +53,17 @@ const BOOKKEEPING_TYPES: readonly string[] = [
   'assistant/attempt',
   'command/done',
   'command/run',
+  /**
+   * The compaction transaction's own bracket, replayed.
+   *
+   * Neither is surface-eligible, so replaying them adds no transcript node — but
+   * the client's trajectory and stats folds need `start` as their start role to
+   * render a compaction at all. The lock `start` carries is inert in a mirror,
+   * which never compacts; the argument is at the top of this module.
+   */
+  'compaction/end',
   'compaction/prune',
+  'compaction/start',
   'compaction/summary',
   'deliverables/presented',
   'feedback/message-delete',
@@ -104,26 +112,41 @@ const BOOKKEEPING_TYPES: readonly string[] = [
   'workspace/changes',
 ]
 
-/**
- * Types the mirror drops, because replaying them would invent a transaction.
+/*
+ * Two types used to be dropped here as "noise", and both decisions were reversed.
  *
- * `compaction/start` is not a record of something that happened — it is a **lock**.
- * DSH decides whether compaction may run by scanning the log backwards for an
- * unmatched `start` (`inspectCompactionEntryState`) and then refusing `busy`
- * (`assertCompactionInactive`). The mirror never compacts and never writes
- * `session/end-seed`, which is the only thing that invalidates a stale lock, so a
- * replayed pair whose `end` fell outside the seeded window would leave a lock here
- * that nothing on this side can open: every later compaction in the Session would
- * answer `busy`, permanently. The lock is therefore dropped and its middle,
- * `compaction/summary`, is kept — that one is conversation evidence, not a
- * transaction.
+ * `compaction/start` / `compaction/end` are now replayed. They are not
+ * surface-eligible (`SURFACE_EVENT_TYPES` in `@deepseek-ai/dsh-session` holds only
+ * the message types), so replaying them adds no transcript node and cannot invent
+ * a conversation. `start` *is* a lock — DSH scans backwards for an unmatched one
+ * and refuses `busy` — but the lock is inert here: the mirror never compacts.
+ * Automatic compaction rides `agent/pre-step`, which only `dsh-agent-loop`
+ * dispatches and this façade is not a loop agent; `/compact` is forwarded through
+ * `session.command` rather than run here (it is absent from
+ * `MIRROR_REFUSED_COMMANDS`), and nothing in this package calls `compactNow` or
+ * `compactIfNeeded`. Replaying the pair is also what the client needs: the
+ * `trajectory-compaction` and `stats-compaction` folds both require `start` as
+ * their `start` role, so without it a mirrored compaction is missing from the
+ * trajectory and stats panels even though the chat card renders.
  *
- * `agent/inbox/spliced` used to be here for a different reason, and it was wrong.
- * It is not a lock and carries no forward-only semantics: it is an exact array
- * splice, so replaying it is idempotent and builds the queue the Session actually
- * holds. Dropping it is what made a mirrored Session's queue a local invention.
+ * The half-pair worry does not survive inspection of the writer either. A failed
+ * compaction closes its own lock in the `catch` — every error path appends
+ * `compaction/end`, and only that `end` append itself failing leaves an unmatched
+ * `start`, which is a disk fault rather than a compaction fault. A snapshot is
+ * also a contiguous slice of one log both ways, so a truncation cannot land
+ * between the two.
+ *
+ * One real consequence, recorded because it is surprising: desktop profiles mount
+ * `product-analytics`, which listens for `session/event` on `compaction/start` and
+ * reports a `context_compression` telemetry event. A replayed `start` therefore
+ * reports the *remote's* compaction as a local one. That is a duplicate count in
+ * analytics, not a state error, and the alternative is two client panels that
+ * silently omit every compaction.
+ *
+ * `agent/inbox/spliced` used to be here too, for a reason that was simply wrong:
+ * it is not a lock and carries no forward-only semantics, so replaying it is
+ * idempotent and builds the queue the Session actually holds.
  */
-const NOISE_TYPES: readonly string[] = ['compaction/start', 'compaction/end']
 
 /**
  * Types whose local copy is authoritative, so a seed window does not replay them.
@@ -141,7 +164,6 @@ const PLUGIN_RECORD_PREFIX = 'plugin:'
 /** Every type this table names, for the exhaustiveness test. */
 const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
   ...SURFACE_TYPES,
-  ...NOISE_TYPES,
   ...LOCAL_ONLY_TYPES,
   ...BOOKKEEPING_TYPES,
 ])
@@ -178,7 +200,6 @@ const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
  */
 export function eventRole(type: string): EventRole {
   if (SURFACE_TYPES.has(type)) return 'remote-surface'
-  if (NOISE_TYPES.includes(type)) return 'noise'
   if (LOCAL_ONLY_TYPES.includes(type) || type.startsWith(PLUGIN_RECORD_PREFIX)) return 'local-only'
   return 'bookkeeping'
 }
@@ -213,8 +234,7 @@ export function isClassifiedEventType(type: string): boolean {
 export const MIRROR_LOCAL_APPENDS: ReadonlySet<string> = new Set([
   ...MIRROR_WRITES_TOO,
   ...[...CLASSIFIED_TYPES].filter(type => {
-    const role = eventRole(type)
-    return role === 'noise' || role === 'local-only'
+    return eventRole(type) === 'local-only'
   }),
 ])
 
@@ -522,7 +542,7 @@ export function trimmedCompactionSummary(data: unknown): unknown {
  * peer the host profile owns, and the rule is three lines of property checks.
  * A header that declares the schema without a `timeout` parameter is the
  * blocking legacy tool, which the projection deliberately ignores.
- * @param events - the raw snapshot window, before noise filtering.
+ * @param events - the raw snapshot window, before the drop filters.
  * @returns true when the remote asked questions under the timed schema.
  */
 export function declaresTimedQuestions(events: readonly RemoteSessionEvent[]): boolean {
@@ -658,33 +678,31 @@ export function isNoLocalAnswerer(error: unknown): boolean {
 }
 
 /**
- * Whether a remote event describes the remote *context window* rather than the
- * conversation, and therefore has no local counterpart.
+ * Whether a remote event is context the remote injected for *its own* model.
  *
- * Two families are filtered, and the reasons are deliberately separate:
+ * Remote DSH adds instructions, runtime context and the skill catalog as
+ * `user/message` events with non-human sources. Replaying those corrupts the local
+ * transcript's prompts and can stall the mirror on a large synthetic message, so
+ * they are dropped.
  *
- * - **The remote compaction lock.** `compaction/start` / `compaction/end` is the
- *   *remote* compaction lock, and a local copy would imply a transaction this log
- *   cannot run — it would answer `busy` forever, because only a remote `end` can
- *   open it. See `NOISE_TYPES` for the full argument. Its middle,
- *   `compaction/summary`, is conversation evidence and survives.
- * - **Injected model context.** Remote DSH adds instructions, runtime context
- *   and the skill catalog as `user/message` events with non-human sources.
- *   Replaying those corrupts the local transcript's prompts and can stall the
- *   mirror on a large synthetic message.
+ * This is the only filter left on replay, and the name says why. It used to be
+ * `isMirrorNoise` and also dropped a type-level class — the remote compaction
+ * lock — which is now replayed instead; that reversal, and why the lock is inert
+ * here, is argued at the top of this module. What remains is genuinely about one
+ * event *source*, not about a class of types, so a type-level role cannot answer
+ * it and the function reads the payload.
  *
  * A compaction checkpoint is a `user/message` too, but it is *not* injection: it
  * is a real surface replacement that belongs in the transcript. It shares the
- * shape and not the meaning, so it is excluded from the injection rule below —
- * that is what lets a mirrored `/compact` show its card. Whether a particular
- * checkpoint can be *placed* is a separate question, answered where the seq map
- * is available (see {@link unplaceableCheckpoint}).
+ * shape and not the meaning, so it is excluded from the rule below — that is what
+ * lets a mirrored `/compact` show its card. Whether a particular checkpoint can be
+ * *placed* is a separate question, answered where the seq map is available (see
+ * {@link unplaceableCheckpoint}).
  *
  * @param event - remote event about to be replayed.
  * @returns whether to drop it.
  */
-export function isMirrorNoise(event: RemoteSessionEvent): boolean {
-  if (eventRole(event.type) === 'noise') return true
+export function isInjectedContext(event: RemoteSessionEvent): boolean {
   if (event.type === 'user/message') {
     const source = (event.data as { source?: { kind?: unknown } }).source
     if (source?.kind === 'compact-checkpoint') return false

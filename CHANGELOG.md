@@ -17,11 +17,25 @@
   the log at all, so no replay could produce it. Both ride new capabilities, `session.queue` and
   `session.pending`; an agent without them falls back to the replayed projection for reads and refuses
   the write rather than editing a local copy. `agent/inbox/spliced` is now replayed as bookkeeping
-  instead of dropped, which is what makes that projection the queue's durable history; the
-  `compaction/start`/`compaction/end` pair is still dropped, and for a different reason — it is a lock,
-  not a record, and a mirrored copy would answer `busy` forever. The costs are stated in
-  `docs/internals/sessions.md` rather than glossed: one round trip per enqueue, and the queue is only as
-  fresh as the last poll when the host cannot be reached.
+  instead of dropped, which is what makes that projection the queue's durable history. The costs are
+  stated in `docs/internals/sessions.md` rather than glossed: one round trip per enqueue, and the queue
+  is only as fresh as the last poll when the host cannot be reached.
+- **`compaction/start` and `compaction/end` are replayed, and the "noise" role is gone.** They were
+  dropped on the argument that a local copy would claim a transaction this log cannot run and leave the
+  Session answering `busy` forever. Half of that is right — `start` *is* a lock, and DSH scans backwards
+  for an unmatched one — but the lock is inert in a mirror, which never compacts: automatic compaction
+  rides `agent/pre-step`, which only `dsh-agent-loop` dispatches, and a mirrored `/compact` is forwarded
+  through `session.command` rather than run here. Dropping the pair also cost something nobody had
+  traced: the client's `trajectory-compaction` and `stats-compaction` folds both need `start` as their
+  start role, so every mirrored compaction was missing from the trajectory and stats panels while the
+  chat card rendered. The half-pair worry does not survive the writer either — a failed compaction closes
+  its own lock in its `catch`, so only that `end` append itself failing leaves an unmatched `start` (a
+  disk fault), and a snapshot is a contiguous slice of one log both ways. One consequence is recorded
+  because it is surprising: desktop profiles mount `product-analytics`, which reports a
+  `context_compression` event on `compaction/start`, so a replayed start double-counts the *remote's*
+  compaction in analytics. `isMirrorNoise` is renamed `isInjectedContext` and now only drops injected
+  model context, because that is the one drop that remains and it is about an event's source, not a
+  class of types.
 
 ### Fixed
 

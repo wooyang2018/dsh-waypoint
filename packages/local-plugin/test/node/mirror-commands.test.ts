@@ -76,26 +76,31 @@ async function mounted(events: RawEvent[] = HEALTHY) {
 
 describe('command lifecycle in a mirrored Session', () => {
   it('replays both events and maps sourceEventSeq into the local numbering', async () => {
-    // The remote log opens with an event the mirror does not reproduce (a
-    // compaction lock names a transaction this log cannot run), so every later
-    // remote seq sits one position higher than its local counterpart. An
-    // unremapped citation would therefore name the event *after* the one the
-    // command actually points at — here, the turn end instead of the message.
+    // The remote log opens with injected model context, which the mirror drops, so
+    // every later remote seq sits one position higher than its local counterpart. An
+    // unremapped citation would therefore name the event *after* the one the command
+    // actually points at — here, the turn end instead of the message.
     //
-    // The dropped event used to be an inbox splice. That one is replayed now, so
-    // the lock carries the role; the offset itself is what this case is about.
-    const locked: RawEvent = { seq: 0, type: 'compaction/start', data: { compactionId: 'c-1' } }
-    const test = await mounted([locked, say(1, 'hello', 1), end(1, 2)])
+    // The dropped event has been an inbox splice and then a compaction lock; both
+    // are replayed now. Context injection is the drop that stays, because it is
+    // about the event's *source* rather than about a class of types.
+    const injected: RawEvent = {
+      seq: 0,
+      type: 'user/message',
+      data: { source: { kind: 'instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
+    }
+    const test = await mounted([injected, say(1, 'hello', 1), end(1, 2)])
     try {
       const local = test.local
       assert.equal(
-        local.snapshotEvents().some(event => event.type === 'compaction/start'),
+        local.snapshotEvents().some(event => event.type === 'user/message'
+          && (event.data as { source?: { kind?: string } }).source?.kind === 'instructions'),
         false,
         'the preamble proves the two logs are offset',
       )
 
       test.setSnapshot(parent.sessionId, snapshotOf([
-        locked, say(1, 'hello', 1), end(1, 2),
+        injected, say(1, 'hello', 1), end(1, 2),
         run(3, 'goal'), done(4, 1),
       ], true))
       await test.poll(parent.sessionId)

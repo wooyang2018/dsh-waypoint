@@ -33,7 +33,7 @@ const end = (seq: number, turn: number): RawEvent => event(seq, 'turn/end', { tu
 /**
  * The remote `user/message` a forwarded prompt comes back as.
  *
- * `source.kind === 'user'` is what keeps it out of `isMirrorNoise`: an injected
+ * `source.kind === 'user'` is what keeps it out of `isInjectedContext`: an injected
  * remote message is dropped, so a fixture echo without it would test nothing.
  */
 const echo = (seq: number, content: RemoteSessionEvent['data'][]): RawEvent => event(seq, 'user/message', {

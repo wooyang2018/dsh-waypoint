@@ -134,7 +134,7 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   isCompactionCheckpoint,
   eventRole,
   isMirrorLocalAppend,
-  isMirrorNoise,
+  isInjectedContext,
   isSelectionRejection,
   isSessionLike,
   isUserPromptMessage,
@@ -4111,7 +4111,7 @@ export class RemoteMirrorService {
    * `atSeq` needs translating, and that is the subtle half. The client names a
    * boundary in its **projection's** numbering (the chat's "branch from here"
    * reads a local `turn/end`), while the host cuts its own log: mirror seeds drop
-   * events (remote `request/header`s, mirror noise) and inject local ones (the
+   * events (remote `request/header`s, injected context) and inject local ones (the
    * question anchor), so the two numberings diverge. The runtime's
    * `remoteToLocalSeq` table is the authority; {@link #remoteBoundaryFor} applies
    * its exact-or-last-visible rule and refuses a point it cannot express, rather
@@ -4584,8 +4584,9 @@ export class RemoteMirrorService {
    * The two logs are different numbering spaces, so this is a translation and
    * never a guess. `remoteToLocalSeq` is the authority: the mirror records where
    * every remote event landed, and it is not injective — several remote events can
-   * map to one local seq (noise that was filtered, or an event that projected
-   * nothing) — while a few local events have no remote counterpart at all (the
+   * map to one local seq (injected context that was dropped, or an event that
+   * projected nothing) — while a few local events have no remote counterpart at
+   * all (the
    * question anchor, optimistic queue messages, and the synthetic `turn/end`
    * `mirror/recovery.ts` writes for a turn the host abandoned).
    *
@@ -5268,21 +5269,19 @@ export class RemoteMirrorService {
     // Build the table the seed will actually have *before* judging whether a
     // checkpoint fits. `toSeedEvent` places a checkpoint over this table's local
     // span; judging it against the unfiltered window kept the checkpoints whose
-    // range survived only as noise (`agent/inbox/spliced`, injected context, the
-    // compaction lock) or as a remote header. Those then degraded to `append`,
-    // which is not a replacement, so the summary rendered as an ordinary user
-    // bubble instead of the command's card.
+    // range survived only as injected context or as a remote header. Those then
+    // degraded to `append`, which is not a replacement, so the summary rendered as
+    // an ordinary user bubble instead of the command's card.
     //
     // The rule is "this event would be projected", which is the union of two
-    // facts the role table already states: noise is dropped, and a `local-only`
-    // type is rewritten here rather than replayed. It used to be spelled
-    // `!isMirrorNoise(event) && event.type !== 'request/header'` — a hand-written
-    // exception for the one `local-only` type anybody remembered, which is how
-    // this filter drifted from the table in the first place: a second local-only
-    // type would have been seeded and a second noise type would not have been
-    // dropped, both silently.
+    // facts: `isInjectedContext` drops a message, and a `local-only` type is
+    // rewritten here rather than replayed. It used to be spelled
+    // `!isInjectedContext(event) && event.type !== 'request/header'` — a
+    // hand-written exception for the one `local-only` type anybody remembered,
+    // which is how this filter drifted from the table in the first place: a second
+    // local-only type would have been seeded, both silently.
     const seedable = seedEvents.filter(event =>
-      !isMirrorNoise(event) && eventRole(event.type) !== 'local-only')
+      !isInjectedContext(event) && eventRole(event.type) !== 'local-only')
     const seedMap = new Map(seedable.map((event, index) => [event.seq, index]))
     const filtered = seedable.filter(event =>
       !(isCompactionCheckpoint(event) && localSpan(event, seedMap) === undefined))
@@ -5522,7 +5521,7 @@ export class RemoteMirrorService {
    * makes the next `#replaySnapshot` append events the transcript already holds,
    * and append is the one operation nothing can undo. The window that showed the
    * problem was an *absent* mapping — an empty snapshot, or one that was nothing
-   * but headers and noise — which proved "nothing" and clamped `lastSeq` to 1,
+   * but headers and dropped context — which proved "nothing" and clamped `lastSeq` to 1,
    * so the following poll re-appended the entire remote history. A second
    * `goal/change` create is enough for DSH's strict goal fold to latch
    * `failure`, which freezes the local goal banner permanently and makes every
@@ -6319,10 +6318,11 @@ export class RemoteMirrorService {
    *
    * `lastSeq` tracks the remote position; the local Session has its own seq
    * space, so the two values legitimately differ. What must not differ is
-   * progress: every consumed, non-noise event should have appended a node. When
-   * one does not, this line is the only durable record that the mirror fell
-   * behind — otherwise the symptom is a `mirrors.json` `lastSeq` ahead of the
-   * session's own last seq, with nothing saying which event caused it.
+   * progress: every consumed event that is not dropped by design should have
+   * appended a node. When one does not, this line is the only durable record that
+   * the mirror fell behind — otherwise the symptom is a `mirrors.json` `lastSeq`
+   * ahead of the session's own last seq, with nothing saying which event caused
+   * it.
    *
    * A filtered event is routine and logs at debug; a dropped one is a real loss
    * and logs as a warning naming the seq and type needed to chase it.
@@ -6330,7 +6330,7 @@ export class RemoteMirrorService {
   #noteProjection(runtime: MirrorRuntime, event: RemoteSessionEvent, grew: boolean): void {
     if (grew) return
     if (runtime.skippedRemoteSeqs.has(event.seq)) return
-    if (isMirrorNoise(event) || unplaceableCheckpoint(event, runtime.remoteToLocalSeq)) {
+    if (isInjectedContext(event) || unplaceableCheckpoint(event, runtime.remoteToLocalSeq)) {
       this.#log.debug(
         'dsh-waypoint: filtered remote %s (seq %s) for %s by design',
         event.type,
@@ -6566,7 +6566,7 @@ export class RemoteMirrorService {
     runtime.applyingRemote = true
     let mappedSeq: number | undefined
     try {
-      if (!isMirrorNoise(event) && !unplaceableCheckpoint(event, runtime.remoteToLocalSeq)
+      if (!isInjectedContext(event) && !unplaceableCheckpoint(event, runtime.remoteToLocalSeq)
         && this.#spanInsideWindow(runtime, event)) {
         mappedSeq = appendRemoteEvent(
           runtime.session,

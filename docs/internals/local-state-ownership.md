@@ -83,7 +83,7 @@
 
 `eventRole` 把 `plugin:` 前缀整体判为 `local-only`，于是 seed 过滤器（`#buildSeedWindow` 里那条 `eventRole(event.type) !== 'local-only'`）把远端插件记录全部丢掉——**重建路径直接丢**。
 
-实时路径看似保住了：`#appendEvent` 只按 `isMirrorNoise` 与 `spanInsideWindow` 过滤，两者对插件记录都返回 false，`appendRemoteEvent` 于是走 `session.append(type, data)`。但这一步**不是** `appendPluginRecord`：`Session.append` 产出的信封没有 `ignorable: true`，而 DSH 的 `pluginRecordOf` 明确要求 `event.ignorable === true` 才承认一条记录是插件记录（`dsh-session` 的 `#appendRecord` 是唯一会写这个标记的地方）。实测结果：
+实时路径看似保住了：`#appendEvent` 只按 `isInjectedContext` 与 `spanInsideWindow` 过滤，两者对插件记录都返回 false，`appendRemoteEvent` 于是走 `session.append(type, data)`。但这一步**不是** `appendPluginRecord`：`Session.append` 产出的信封没有 `ignorable: true`，而 DSH 的 `pluginRecordOf` 明确要求 `event.ignorable === true` 才承认一条记录是插件记录（`dsh-session` 的 `#appendRecord` 是唯一会写这个标记的地方）。实测结果：
 
 ```
 append()            -> plugin:worktree/created | ignorable = (absent)
@@ -159,7 +159,7 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 
 ### 3.2 过滤
 
-`isMirrorNoise` 丢掉两类：远端压缩锁（`compaction/start`、`compaction/end`），以及 **`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`**。队列的 `agent/inbox/spliced` 曾经也在第一类里，那是个错误——它是队列的持久历史，不是锁，见 [sessions.md](sessions.md) §3。
+`isInjectedContext` 现在只丢一类：**`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`**。它曾经叫 `isMirrorNoise`，还丢过 `agent/inbox/spliced` 与压缩括号 `compaction/start`/`end`，两项都已反转为重放——前者是队列的持久历史（见 [sessions.md](sessions.md) §3），后者是轨迹与统计面板渲染压缩所必需（见 [session-events.md](session-events.md)）。
 
 第二条的意图是「丢弃远端注入的上下文」（`agent-instructions`、`runtime-context`、`skill-catalog`、`time-context`），但实现是「非 user 即噪声」，于是把**不是注入、而是远端事实**的消息一起丢了：`goal` 轮次准入、`tool-goal` 完成通知，以及客户端本来有 trigger 卡片的 `agent-message`、`team-message`、`subagent-settled`、`webhook`、`schedule`、`tool-jobs`。
 
@@ -313,7 +313,7 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 公理不给选项，只给顺序。下面按「违反得最彻底、修起来最便宜」排列；每条都写明按公理修的手法和必须接受的代价，因为代价才是决策依据。
 
 **第一优先：让重放无损（写侧，对应 §3.2 与 §4.1）。**
-`isMirrorNoise` 的 `user/message` 规则从「非 user 即噪声」改成**显式列举注入来源**，注入上下文交给客户端隐藏（它本来就会）。这一处同时修好 goal 锁死、trigger 卡片缺失、`turnOutline` 空预览三项，并且让「DSH 新增一个 source kind」不再自动变成新 bug。
+`isInjectedContext` 的 `user/message` 规则从「非 user 即噪声」改成**显式列举注入来源**，注入上下文交给客户端隐藏（它本来就会）。这一处同时修好 goal 锁死、trigger 卡片缺失、`turnOutline` 空预览三项，并且让「DSH 新增一个 source kind」不再自动变成新 bug。
 代价：本地日志多出节点。必须复核 `#transcriptBeyondRecord` / `MIRROR_LOCAL_APPENDS` 的判定仍然成立——这是本仓库自己记录过的漂移方向。附带一条：远端 `plugin:*` 记录要在实时路径改用 `appendPluginRecord`，seed 路径停止把整个前缀当 `local-only` 丢掉；两条都修，只修一条会变成「有时能读到、重建后消失」。
 
 **第二优先：把本地写入移出日志（写侧，对应 §1.1 的表）。**

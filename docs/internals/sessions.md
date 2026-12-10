@@ -77,7 +77,7 @@
 
 `createMirrorInbox`（`packages/local-plugin/src/mirror/inbox.ts`）因此退化成一个**只读视图**：所有 mutator 都答 `false` / 空数组，`clear()` 是空操作。它们存在只是因为 DSH 的 `Agent` 契约要求这几个方法，而每一个都必须拒绝——写下去就是伪造一份远端没收到过的队列。`clear()` 尤其重要：DSH 的 `agent.cancel` 会清空收件箱，而远端自己的 cancel 保留它，本地照做就会删掉"用户已经写好但还没发"的唯一可见副本。
 
-重放 `agent/inbox/spliced` 与丢弃 `compaction/start` 是两件事，不能一起处理。前者是队列的持久历史，按精确 splice 折叠天然幂等，没有"只能远端解"的锁语义；后者是一把锁（见 [session-events.md](session-events.md)），重放它就等于宣称本地有一笔跑不起来的压缩事务。
+`agent/inbox/spliced` 与 `compaction/start` 都曾经是"镜像丢弃的类型"，现在两者都重放，但理由不同：前者是队列的持久历史，按精确 splice 折叠天然幂等；后者是压缩事务的括号，重放只为让客户端的轨迹与统计折叠能渲染（见 [session-events.md](session-events.md)）。
 
 代价要如实写下来，因为它就是这条设计的账单：
 
@@ -168,8 +168,10 @@ session = this.#sessions.create(localId as SessionId, {
 
 种之前有两道过滤器，目的都不是"完整"，而是让本地历史**可渲染**：
 
-- `isMirrorNoise`（`packages/local-plugin/src/mirror/events.ts`）丢掉本地根本没有对应物的事件：`agent/inbox/spliced`、`compaction/start`、`compaction/end`，以及 `source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`（远端注入的上下文与技能目录）。把远端注入的合成消息重放进本地对话，既污染提示、也可能让镜像卡在超大消息上。压缩**不是**噪声：检查点与 `compaction/summary` 正是聊天里命令卡片渲染的来源，两者都保留。这条规则的实现细节值得看一眼：`user/message` 分支是"先是检查点就返回 false，否则 `source.kind !== 'user'` 即丢弃"，因为检查点借用了同一个 `surfaceOp` 形状却不是注入。它共享形状而不共享含义。
-- `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把替换（replacement）改成追加，只有一个例外。远端替换区间定义在远端 seq 空间里，而镜像可能裁掉了前缀、也可能跳过了事件，逐字重放会让本地表面投影指向一个已不存在的节点，甚至毒化整个表面投影。例外是"本窗口仍持有其区间的压缩检查点"：它被作为 `replace` 放在该区间在本地的交集上（`localSpan`，`packages/local-plugin/src/mirror/events.ts`），这样它才仍是替换而不是一条普通用户气泡。这个判断针对的是 `toSeedEvent` 拿到的**同一张过滤后**的表，所以一个区间只剩噪声的检查点会被丢弃，而不是降级成 `append`——append 进来的检查点不再是替换，客户端的 `compactSource` 就不认识它了，摘要会变成一条普通用户气泡，比只有命令卡片更糟。
+- `isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）只丢一种事件：`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`（远端注入的上下文与技能目录）。把远端注入的合成消息重放进本地对话，既污染提示、也可能让镜像卡在超大消息上。这条规则的实现细节值得看一眼：`user/message` 分支是"先是检查点就返回 false，否则 `source.kind !== 'user'` 即丢弃"，因为检查点借用了同一个 `surfaceOp` 形状却不是注入——它共享形状而不共享含义。
+
+  这个函数曾经叫 `isMirrorNoise`，并且还丢掉一个**类型层面**上的类：先是 `agent/inbox/spliced`，后是压缩括号 `compaction/start`/`end`。两项都已反转为重放，理由各不相同（队列是远端事实、压缩括号是轨迹与统计面板渲染所必需，见 [session-events.md](session-events.md)）。名字随之改掉，是因为剩下的规则只关于一条事件的**来源**，与类型分类无关——留一个叫"噪声"的函数却只判来源，正是下一个读代码的人会把新类型往里加的入口。压缩**不是**噪声：检查点与 `compaction/summary` 正是聊天里命令卡片渲染的来源，两者都保留。
+- `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把替换（replacement）改成追加，只有一个例外。远端替换区间定义在远端 seq 空间里，而镜像可能裁掉了前缀、也可能跳过了事件，逐字重放会让本地表面投影指向一个已不存在的节点，甚至毒化整个表面投影。例外是"本窗口仍持有其区间的压缩检查点"：它被作为 `replace` 放在该区间在本地的交集上（`localSpan`，`packages/local-plugin/src/mirror/events.ts`），这样它才仍是替换而不是一条普通用户气泡。这个判断针对的是 `toSeedEvent` 拿到的**同一张过滤后**的表，所以一个区间只剩下被丢掉的注入上下文的检查点会被丢弃，而不是降级成 `append`——append 进来的检查点不再是替换，客户端的 `compactSource` 就不认识它了，摘要会变成一条普通用户气泡，比只有命令卡片更糟。
 
 当远端日志超过 `mirrorMaxEvents`（默认 2 000）时，快照只保留尾部并带 `truncated=true`，此时由 `seedWindow`（`packages/local-plugin/src/mirror/events.ts`）挑窗口，三种取法：
 
@@ -290,7 +292,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 **顺序与归档相反，而且是故意的。** 归档先写本地，因为藏起一行是 fail-open——远端调用失败时同步趟次也会拦住已归档的镜像不让它回来。重命名没有这种修复：本地写入正是让侧栏变化的那个动作，先写就会在一次拒绝之后留下两本永远对不上的日志，而本地标题本来就是会丢的那一份。重命名重试便宜、什么也不藏，所以没有理由为了本地一致性牺牲诚实的失败。判据可以概括成一句：**失败之后，哪一侧的状态还能被自动修复，就先写哪一侧**——归档有同步趟次兜底，重命名没有。
 
-因此转发的那次调用就是**唯一**的写入：远端追加 `session/title`，镜像把它重放（它不在 `isMirrorNoise` 里，`mirror-lifecycle.test.ts` 钉住了这一点），投影从事件收敛。第二个本地写者会被下一条重放事件覆盖，重命名就静默回滚了。
+因此转发的那次调用就是**唯一**的写入：远端追加 `session/title`，镜像把它重放（它不被 `isInjectedContext` 丢掉，`mirror-lifecycle.test.ts` 钉住了这一点），投影从事件收敛。第二个本地写者会被下一条重放事件覆盖，重命名就静默回滚了。
 
 **远端调用之前什么都不写，包括校验。** 标题服务会拒绝的标题必须在进隧道之前就被拒绝，但那个服务没有"只校验"的路径——`rename` 是唯一应用其规则的入口，而它同时会追加这个插值点存在就是为了避免的那条事件。所以空标题规则被抄进了插值点，附一条 TODO 指向它最终的替代方案。**字节上限不抄**：服务是截断而不是拒绝，而且上限是插件读不到的配置，任何本地副本都会是猜的、并且会和宿主机不一致——一个猜出来的上限会拒掉宿主机本来接受的标题，而这个错误的可见形式是"这台机器上重命名不了"。超长标题原样过去，在存储处被截断。拒绝以 `session/title-invalid` 抛出，带一个结构性构造的 Remote 失败，于是无论拒绝来自这台机器还是宿主机，浏览器报的都是同一个码和同一句话。
 
@@ -308,7 +310,7 @@ fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-s
 
 ### 边界翻译只有三种结果
 
-有三个入口，只有聊天的那个会传边界：侧栏会话行菜单（`ForkSessionInjected`、`menu.fork`）和 `session.fork` 快捷键按宿主机认定的"最近完成的轮次"切；聊天轮次页脚的"从此处分支"则传一个本地 `turn/end` 的 seq。那个 seq 在**投影的**编号里是精确的，而宿主机切的是**它自己的**日志：镜像个会丢事件（`request/header`、`agent/inbox/spliced` 这类镜像噪声）也会注入本地事件（提问锚点、乐观队列消息），所以两套编号不同，而且差异不是常量偏移。
+有三个入口，只有聊天的那个会传边界：侧栏会话行菜单（`ForkSessionInjected`、`menu.fork`）和 `session.fork` 快捷键按宿主机认定的"最近完成的轮次"切；聊天轮次页脚的"从此处分支"则传一个本地 `turn/end` 的 seq。那个 seq 在**投影的**编号里是精确的，而宿主机切的是**它自己的**日志：镜像个会丢事件（`request/header` 会被换成本地锚点，注入上下文会被丢弃）也会注入本地事件（提问锚点、乐观队列消息、标题 pin），所以两套编号不同，而且差异不是常量偏移。
 
 `#remoteBoundaryFor`（`packages/local-plugin/src/mirror/service.ts`）经运行时的 `remoteToLocalSeq` 翻译——那张表是权威——答案只有三种，不猜：
 
