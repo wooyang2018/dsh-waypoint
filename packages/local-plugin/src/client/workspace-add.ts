@@ -94,7 +94,13 @@ async function pickLocalDirectory(ctx: Context): Promise<string | null> {
   if (desktop !== undefined) return desktop.pick()
   const uiWorkspace = (ctx as unknown as { uiWorkspace?: { pickDirectory?: () => Promise<string | null> } }).uiWorkspace
   if (uiWorkspace?.pickDirectory !== undefined) return uiWorkspace.pickDirectory()
-  const remote = (ctx as unknown as { remote?: { directoryPicker?: HostDirectoryPicker } }).remote
+  // `ctx.get`, not `ctx.remote`: Cordis throws
+  // `cannot get property "remote" without inject` for a service this plugin did
+  // not declare, so the property read made every call to this function throw
+  // rather than fall through to the "picker is unavailable" message. Reaching it
+  // needs a click, so it did not take the plugin down — it just made the local
+  // directory path fail wherever DSH offers no `uiWorkspace.pickDirectory`.
+  const remote = ctx.get('remote') as { directoryPicker?: HostDirectoryPicker } | undefined
   if (remote?.directoryPicker === undefined) throw new Error('directory picker is unavailable')
   const result = await remote.directoryPicker.pick()
   if (!result.ok) throw new Error(result.error.message)

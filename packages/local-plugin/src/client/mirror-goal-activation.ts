@@ -104,8 +104,15 @@ function asRemoteResult(answer: HostedGoalRead | null): unknown {
  * @param api - host API, whose `sessionGoal` is the routed read.
  * @returns a disposer, or undefined when the composed DSH exposes no goal face.
  */
-export function installMirrorGoalActivation(ctx: Context, api: HostsApi): (() => void) | undefined {
-  const remote = (ctx as unknown as { remote?: { goals?: GoalsRemoteLike } }).remote
+export function installMirrorGoalActivation(
+  remote: { goals?: GoalsRemoteLike } | undefined,
+  api: HostsApi,
+): (() => void) | undefined {
+  // The caller supplies the Remote faces from a context that *declared* `remote`,
+  // or `undefined` when this composition has none. It is a parameter rather than a
+  // `ctx` read because Cordis resolves a service through the context it is read
+  // from and throws on a name that context did not inject — a property read here
+  // was a hard failure during `apply`, not a nullable peek.
   const goals = remote?.goals
   if (goals === undefined || typeof goals.get !== 'function') return undefined
   const original = goals.get.bind(goals)

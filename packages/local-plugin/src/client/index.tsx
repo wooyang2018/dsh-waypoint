@@ -27,7 +27,15 @@ import { installWorkspaceAddMenu } from './workspace-add.ts'
 import { installWorkspaceDirectoryFlow } from './workspace-flow.tsx'
 import { installWorkspaceDeleteCopy } from './workspace-delete-copy.ts'
 
-/** The Settings shell's slot registry and the authenticated connection. */
+/**
+ * The Settings shell's slot registry and the authenticated connection.
+ *
+ * `remote` is optional, which is why it is not listed: a browser context exposes
+ * the Remote client faces only on a host that composed them, and Cordis **throws**
+ * on reading a service this plugin did not inject rather than returning
+ * `undefined`. Anything that peeks at it must therefore go through
+ * `ctx.get('remote')`, which answers `undefined` when it is absent.
+ */
 export const inject = ['slots', 'uiWorkspace', 'uiSession', 'locale']
 
 /** Register the Remote development settings page. */
@@ -71,10 +79,23 @@ export function apply(ctx: Context): void {
   // projection; only `activation` exists solely in the host's process, and a
   // replayed change always folds to `disarmed` here — so without this every
   // mirrored goal offers Resume for automation that is already armed remotely.
-  ctx.effect(() => {
-    const dispose = installMirrorGoalActivation(ctx, api)
-    return () => dispose?.()
-  }, 'dsh-waypoint: mirror goal activation')
+  //
+  // `remote` is declared through a scoped `inject` rather than read off this
+  // plugin's own context. Cordis resolves a service through the context it is
+  // read from and **throws** `cannot get property "remote.goals" without inject`
+  // otherwise — measured as the whole plugin failing to activate on every host
+  // ("web boot: warning: 1 entry did not activate"), which took the Settings
+  // section, the `/` menu bridge and every mirror path with it. The scope also
+  // keeps `remote` optional: a composition without the Remote faces simply never
+  // runs the callback, which is the "no goal banner" behaviour rather than a
+  // plugin that does not mount.
+  ctx.inject(['remote'], scope => {
+    const scoped = /** @type {{ remote?: { goals?: { get(agent: unknown): Promise<unknown> } } }} */ (scope)
+    ctx.effect(() => {
+      const dispose = installMirrorGoalActivation(scoped.remote, api)
+      return () => dispose?.()
+    }, 'dsh-waypoint: mirror goal activation')
+  })
   installSessionIdCopy(ctx, api, t)
   ctx.effect(() => installWorkspaceDeleteCopy(api), 'dsh-waypoint: mirrored workspace delete copy')
   // No client-side workspace-files proxy: the Host's Typert Gateway resolves a
