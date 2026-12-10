@@ -294,9 +294,19 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 这一节是唯一一份「自动化做不到、要你自己动手」的清单。判断标准很窄：**不是「麻烦」，而是「本轮已经把每条自动化路径都试过并失败」**，且每一行都写下试过什么。
 
-### 原生文件选择（`desktop-attachment`）
+### 原生文件选择（`desktop-attachment`）——这一条不进自动套件
 
-桌面端把一个**被操作系统交给应用**的文件变成 `@<path>` 引用而不是上传，preload 的 `__DSH_HOST_PATHS__.pathFor(file)` 只对那种文件作答。所以这个检查必须经原生对话框选一个文件，而 `setInputFiles` 造的合成 `File` 会走上传分支——它证明的是 web 那一半。
+**这个场景声明 `requires.manual: true`，所以 `suite.mjs` 把它报成 `skipped` 而不是跑它。** 理由很简单：它的最后两步断言的是「一个人在原生对话框里做完选择之后」的结果，而这件事没有任何 agent 能完成。让一趟无人值守的运行停在那里等一个它自己解决不了的答案，会把整套一起拖成非绿——那不是覆盖，那是把责任藏在一个 `awaiting-judgement` 后面。
+
+它仍然完整地存在、仍然被 `scenarios.lock.json` 锁着、仍然可以被跑：
+
+```sh
+node scripts/acceptance/run.mjs --target <host> --driver desktop --scenario desktop-attachment --allow-model
+```
+
+`--only desktop-attachment` 也会跑它（那是「我知道这一步要我自己做」的人主动要求的），行为与以前一致：停在 gate 上，应用留着。
+
+**为什么必须由人做。** 桌面端把一个**被操作系统交给应用**的文件变成 `@<path>` 引用而不是上传，preload 的 `__DSH_HOST_PATHS__.pathFor(file)` 只对那种文件作答。所以这个检查必须经原生对话框选一个文件，而 `setInputFiles` 造的合成 `File` 会走上传分支——它证明的是 web 那一半，不是 shell 那一半。
 
 试过并失败的路径（都在真机上量过）：
 
@@ -308,7 +318,14 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | `windows_computer_use` 的 click / keypress 打向那个对话框 | `HOST_INPUT_DENIED`：桌面输入不允许指向 DSH 宿主窗口 |
 | 用 UIA `ValuePattern` 直接写「文件名」框 | 本机枚举不到那个 `Edit`（整棵子树遍历会超时），`NO_EDIT` |
 
-所以这一条由人完成：`node scripts/acceptance/run.mjs --target <host> --driver desktop --scenario desktop-attachment --allow-model` 停在 gate 上，脚本把应用留着；在**那个窗口里**点输入框旁的 `+` → **文件 file** → 选 `scripts/acceptance/fixtures/attachment.txt` → **打开**；然后 `--resume <run-dir>`。gate 之后的步（`ui.composer` 断言 `reference: true` / `chip: false`）会自己跑，判定不需要人再作答。
+所以这一条由人完成，而这就是它不进自动套件的原因。手工跑法（我在上面列了一次，这里按步骤再写一遍，因为它就是这份清单的全部内容）：
+
+1. `node scripts/acceptance/run.mjs --target <host> --driver desktop --scenario desktop-attachment --allow-model`
+2. 运行停在 `"gate": "keep-alive"` 上，并把那个桌面应用**留着**（普通 gate 会先关掉 host，这一条不会）。
+3. 在**那个窗口里**点输入框旁的 `+` → **文件 file** → 选 `scripts/acceptance/fixtures/attachment.txt` → **打开**。
+4. `node scripts/acceptance/run.mjs --resume <run-dir>`
+
+第 4 步会从 `nextStep` 起把 gate 之后的步跑完——`ui.composer` 断言 `reference: true` / `chip: false`，也就是「桥答了话，走的是引用分支而不是上传分支」；随后 `session.snapshot` 断言远端日志里带着文件分片。两半都要断言，因为单独任一半都能因为错误的原因成立。
 
 `AGENTS.md` 里有两句关于这件事的话仍然成立：agent 的桌面输入工具拒绝把 DSH host 窗口当目标（`HOST_INPUT_DENIED`），而 Windows 拒绝一个辅助进程对那个对话框调 `SetForegroundWindow`。
 
