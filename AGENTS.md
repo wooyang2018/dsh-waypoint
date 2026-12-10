@@ -63,6 +63,25 @@ member" error. [docs/contributing/development.md](docs/contributing/development.
 
 ## Tests
 
+**Prefer the highest layer that can actually prove the behaviour, and work down only when it cannot.**
+The order is: real-host acceptance scenario driving the real UI → real-host end-to-end script with no
+page → unit test against the real service with a stubbed transport → unit test against a double. A
+behaviour a person can see belongs in `scripts/acceptance/scenarios/` with a `ui` driver before it
+belongs anywhere else; a route or contract belongs in `test/node/`; a double is for what needs no host,
+never for what merely would be easier there.
+
+Two rules follow from that, and both have already been learned the hard way:
+
+- **A lower layer may not be used to declare a higher one verified.** "The handler is covered" said for
+  twenty passing cases that built their own event with the anchor in `target` — a shape a real click never
+  produces — while the feature did not work at all in a real transcript. Say which layer proves the fact,
+  and if the fact is user-visible, that layer is a scenario.
+- **A judged check is a last resort.** It caps the whole run below green (an open one exits 3, and the
+  suite folds 4 into 3), so before writing one, look for the observation the product already publishes.
+  If a check still needs a person, it belongs in
+  [docs/contributing/acceptance.md](docs/contributing/acceptance.md#需要人手的清单) with the automation
+  paths that were tried and how each failed — not silently left open.
+
 Never test against the user's primary DSH profile or a production remote `~/.dsh`. Use the isolated
 environment, which builds and installs into a fresh temporary `DSH_HOME` and prints its URL:
 
