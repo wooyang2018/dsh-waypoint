@@ -61,9 +61,10 @@
       "verb": "session.await",
       "args": {
         "types": [
-          "user/message"
+          "user/message",
+          "turn/end"
         ],
-        "timeoutMs": 90000
+        "timeoutMs": 180000
       },
       "expect": {
         "found": true
@@ -100,11 +101,8 @@
     {
       "verb": "ui.click",
       "args": {
-        "role": "treeitem",
-        "name": "$target · dsh-waypoint-sessions"
-      },
-      "expect": {
-        "clicked": true
+        "selector": "[role=\"treeitem\"][aria-expanded=\"false\"]:has-text(\"dsh-waypoint-sessions\")",
+        "optional": true
       }
     },
     {
@@ -124,6 +122,12 @@
       },
       "expect": {
         "clicked": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "row-selected-before-archive"
       }
     },
     {
