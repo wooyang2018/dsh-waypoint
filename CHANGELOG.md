@@ -56,6 +56,14 @@
   parent; and `--resume` had no step loop, so the post-gate steps could never run and the gate recorded
   no endpoint to re-attach to. The log now goes to a file descriptor the child owns, the child is
   detached on both platforms, and a resume re-attaches to the same window.
+- **A killed pnpm no longer makes every later install fail before pnpm starts.** `dsh plugin add`
+  refuses to run while `.plugin-manager/run.json` names a package run it believes is alive, and it
+  decides that with `kill -0 <pid>` alone. Once the recorded pnpm is killed and the kernel reuses its
+  pid, that test answers "alive" forever, so each retry returned "process N … is still running" and
+  never spawned pnpm — one observed host had failed this way since 19:13. The bootstrap now judges the
+  record the way it already judges `web.pid`: a pid that is gone, or whose command is no longer
+  `node`/`pnpm`, is cleared before the add. A record whose pid cannot be named (no `ps`, or an empty
+  answer) is left alone rather than deleted, so a live run is never unguarded.
 - **A run that fails after removing the provider overlay no longer leaves the host unbootable.** The
   bootstrap and restart scripts removed `waypoint-agent/model-routes.json` near their top and only
   rewrote the launcher near their bottom, so any failure in between — a failing `npm install`, the
@@ -70,14 +78,35 @@
   no ceiling hid the one error line under hundreds of restarts; `StartLimitIntervalSec=60` /
   `StartLimitBurst=5` ride out a transient failure and leave a real misconfiguration in `failed`, where
   its log is readable.
+- **"Restart remote DSH" failed on every container host, and told the operator to reinstall.** The
+  button ran `systemctl --user restart dsh-waypoint-agent.service` over SSH. That command is correct
+  only for a `systemd` deployment, and a machine with no reachable user manager — a container, most
+  commonly — is a `nohup` deployment the install path had already fallen back to: `daemon-reload` was
+  what failed during the install, so the unit was never the thing running. The restart then exited with
+  a bare `4` whose only advice was "use Reinstall or restart the remote DSH manually", which is minutes
+  of `npm install` to restart a process that is running the whole time.
+
+  It now goes through the installer's own restart script (`RemoteProvisioner.restartRemote`), the same
+  one a model-source switch uses: that script decides from the deployment actually on the host —
+  rewriting and restarting the unit where there is one, re-running the nohup launch where there is
+  not — and installs nothing either way. `packages/local-plugin/src/remote/restart.ts`, whose whole
+  content was that one command, is gone; a second hard-coded copy of the start policy is how the two
+  paths drifted apart in the first place.
+
+  The restart also re-publishes the model environment and the provider overlay. Both are read only when
+  the process starts, so a restart that dropped them brought the host back healthy and unable to answer
+  a single prompt. And the 90-second readiness poll after the script is now a margin rather than a
+  second wait: the script already waits for the state file the new process writes, so a second wait
+  could only time out where the first had already succeeded — which is exactly what `remoteStart: none`
+  did, since that mode starts nothing at all.
 
 ### Added
 
 - **The acceptance harness covers the surfaces a person clicks, not just the routes behind them.** The
   suite had eighteen scenarios, nine of them `ui`; it now has thirty-seven, twenty-seven of them `ui`,
   and every one runs against a real host in a throwaway `DSH_HOME`. The new scenarios are the host card
-  (expand, disconnect and reconnect, the overflow menu and its two-click removal, the Node.js probe, the
-  refusal a `nohup` deployment owes the restart action), the Settings panel (Agent tools toggles, the
+  (expand, disconnect and reconnect, the overflow menu and its two-click removal, the Node.js probe, and
+  a restart on a `nohup` deployment that replaces the process), the Settings panel (Agent tools toggles, the
   armed-but-unapplied model-source switch, removing a host), workspace creation **through the real
   dialog**, Session rows (rename, unarchive, stop, two turns, a model selection travelling with the
   first turn), the remote file panel, typing into the remote terminal, and the create dialog with no

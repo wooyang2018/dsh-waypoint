@@ -19,7 +19,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 |---|---|
 | profile 是用 `npm install` 装的 | 每次会话 **resume** 都失败：`prompt section "deployment:persona-prefix" is already registered` |
 | 两个 `dsh web` 共用一个 `DSH_HOME` | `agent.json` 记着一个主人刚退出的端口；主机「反复掉线」 |
-| 磁盘上有 `systemd --user` unit 但没有 user bus | **重启远端 DSH** 无路可走，而部署已经静默回落到了 `nohup` |
+| 磁盘上有 `systemd --user` unit 但没有 user bus | 部署已经静默回落到了 `nohup`，那个 unit 不是真正在跑的东西——重启必须按 `nohup` 走 |
 
 这一层最早开发时对着的那台主机同时处在其中两种状态：三个 `dsh web` 进程，以及一份刚被将死进程覆盖成 `port: null` 的 `agent.json`。所以认证不是讲究——它在每个场景之前都跑，它的失败被报成 `environment-invalid` 而不是一个失败的检查。
 
@@ -104,7 +104,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `host-disconnect` | `ui` | 点 **断开** 后 `state` 报 `connected: false` 且转发集合清空；再点 **连接** 回到 `connected`，远端 agent 仍活着 |
 | `host-menu` | `ui` | 卡片 `⋯` 菜单提供 **安装远端 Node.js** 与 **重装远端 Agent**；点 **删除主机** 一次只把条目改成「确认移除？」而主机仍在（两次点击才真的删），Escape 关掉菜单后主机还在 |
 | `host-node-probe` | `ui` | 点 **安装远端 Node.js** 在一台已满足的主机上只探测：卡片写出「已满足要求」，agent pid 不变。这一条会撞上设置页的重挂载缺陷（见下），`ui.ensure` 与 `ui.text` 的 `reopen` 就是为它写的 |
-| `host-restart-refusal` | `ui` | 在 `nohup` 部署上点 **重启远端 DSH** 是**拒绝**：卡片给出错误而不是静默无事发生，主机随后仍 `connected`。这一条记录的是本机宿主没有 `systemd --user` bus 时那条动作的诚实结局，不是它坏 |
+| `host-restart-nohup` | `ui` | 在 `nohup` 部署（本机宿主没有 `systemd --user` bus）上点 **重启远端 DSH**：卡片的错误行**不**出现，主机回到 `connected`，`agent.json` 的 pid **变了**而健康检查仍然 200——即那个按钮真的重启了这台主机，而不是像从前那样拒绝并让人去重装。它替换了 `host-restart-refusal`，后者记录的正是被修掉的那条行为 |
 | `settings-agent-tools` | `ui` | 关掉一个工具分组后 `state` 报该组为 `false`、面板文案变「已关闭」；再打开复原。开关本身不可按（`input[role=switch]` 被 1×1 透明覆盖），所以用 `ui.press` + Space |
 | `settings-model-source-arm` | `ui` | 点「本地代理」只**武装**确认条、不重启远端；取消后 `state.modelSource` 不变。确认按钮永不点：应用它会重写远端环境 |
 | `settings-remove-host-refused` | `ui` | 菜单删除经两次点击后主机从 `state` 消失、面板进空态。它在自己的运行里是最后一步，因为它移除了那个一次性 profile 的主机 |

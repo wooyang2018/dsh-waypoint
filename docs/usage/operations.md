@@ -57,7 +57,7 @@ Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本
 |---|---|
 | **Connect** / **Disconnect** | 开或关隧道。断开是一个决定，所以后面不跟自动重连——每个已发布端口也随传输一起释放 |
 | **Open remote Web UI** | 经隧道用它自己的启动令牌打开远端 DSH 自己的浏览器界面。用于装远端插件，或看看一个合并表面长什么样 |
-| **Restart remote DSH** | 重启安装器拥有的 systemd 用户单元并重连。不安装、不改写 profile（[connection.md](../internals/connection.md) §7） |
+| **Restart remote DSH** | 重启远端 DSH 并重连：`systemd` 部署重写并重启那个用户单元，`nohup` 部署重跑它的启动命令。不安装、不改写 profile（[connection.md](../internals/connection.md) §6） |
 | `⋯` → **Update remote DSH** | 只在主机报告的运行时比这份构建更老时出现 |
 | `⋯` → **Install remote Node.js** | 下面讲的可选运行时安装 |
 | `⋯` → **Reinstall remote agent** | 替换 agent（目标版本不同时连运行时一起），并重启 |
@@ -253,7 +253,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 - **本地插件**：退出 DSH，跑 `node scripts/dev/install-local.mjs`，重新打开。脚本自己装进 `desktop` profile。
 - **远端 agent**：`⋯` → **Reinstall remote agent**。只要它的版本与打进包里的那个不同就替换（不只是更老时），并重启远端 DSH。
 - **远端 DSH**：卡片报告运行时比本地老时，点 **Update remote DSH**。更新待办期间主机仍然可用；插件替换运行时、重启服务、重连。
-- **只重启不重装**：**Restart remote DSH**（agent 工具 `remote_host_restart`）重启安装器拥有的 systemd 用户单元、等状态文件、重连。它保留已装的远端插件，也不覆盖远端 profile。只有 `systemd` 部署有这个单元；`nohup` 部署改用 **Reinstall remote agent** 或手动重启。
+- **只重启不重装**：**Restart remote DSH**（agent 工具 `remote_host_restart`）按主机**实际的**部署方式重启、等状态文件、重连：`systemd` 重写并重启那个用户单元，`nohup` 重跑它的启动命令。它保留已装的远端插件，也不覆盖远端 profile，并且不跑 `npm install`／`dsh plugin add`，所以是秒级而不是分钟级。没有 systemd user manager 的容器也走这条路——安装时就已经降级成 `nohup`，重启照同样的方式启动。
 - 新主机跟随本地 DSH 版本，除非 `remoteDshVersion` 钉住一个。既有主机永不被自动升级。
 - 因为 `dsh` 活在 npm 全局前缀里，任何替换它的动作都在下一次重启时生效：一次手动的 `npm i -g @deepseek-ai/dsh@…` 会让那个版本一直跑到下一次 provision 重新钉住目标版本。
 - 远端重启若改变了端口，隧道会断，插件会重连并自己重跑发现；**Restart remote DSH** 或 **Reinstall remote agent** 可随时做同样的事。

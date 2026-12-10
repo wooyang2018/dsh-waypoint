@@ -254,7 +254,11 @@
     {
       "verb": "session.snapshot",
       "args": {
-        "limit": 200
+        "limit": 200,
+        "until": {
+          "promptCount": 2
+        },
+        "timeoutMs": 150000
       },
       "expect": {
         "selectionSeq": {

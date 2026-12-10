@@ -49,7 +49,7 @@
 - 提示、停止、转录、工具卡片、用量
 - 每主机独立的模型 key 来源（本地代理或远端直连）
 - 远端模型目录，镜像会话的模型菜单直接可选
-- 不重装即可重启远端 DSH（`systemd` unit；`nohup` 部署用「重装远端 Agent」）
+- 不重装即可重启远端 DSH（`systemd` unit 或 `nohup` 启动，按主机实际的部署走）
 - 通过隧道打远端 DSH Web UI
 - 远端文件树与预览，走 SSH 隧道、由 agent 提供
 - 在原生文件面板里做远端工作区搜索（按名称或工作区相对路径）
@@ -151,7 +151,7 @@ node scripts/dev/install-local.mjs --profile web
 | `remote_session_snapshot` | 读取一页转录 |
 | `remote_session_cancel` | 取消当前轮 |
 
-`remote_host_add`、`remote_host_connect`、`remote_host_provision`、`remote_host_restart`、`remote_host_auto_provision` 运行前要审批。前四个可能打开 SSH 连接，并且在直连模式下部署会把本机模型 key 写进远端服务环境；`remote_host_auto_provision` 本身不写任何东西，但它决定此后每次连接是否可重装该主机，所以批准它就等于批准这个插件对该机器的一项长期改动。`remote_host_restart` 需要安装器创建的 systemd user unit；`nohup` 部署请改用**重装远端 Agent** 或手工重启。
+`remote_host_add`、`remote_host_connect`、`remote_host_provision`、`remote_host_restart`、`remote_host_auto_provision` 运行前要审批。前四个可能打开 SSH 连接，并且在直连模式下部署会把本机模型 key 写进远端服务环境；`remote_host_auto_provision` 本身不写任何东西，但它决定此后每次连接是否可重装该主机，所以批准它就等于批准这个插件对该机器的一项长期改动。`remote_host_restart` 两种部署都能用：有可达的 systemd user manager 就重启那个用户单元，没有就重跑 `nohup` 启动命令，两者都不安装任何东西。
 
 整族工具可按组关闭。**设置 → 远程开发 → Agent 工具**列出这些工具，主机（6）、工作区（2）、会话（5）各一个开关，默认全开。关掉的组不会出现在该 profile 的下一次模型请求里，因此不占上下文（十三个全部约 1.5k token），切换时已打开的对话会显示 DSH 自己的「工具已更新」提示。镜像会话、设置页与主机操作不依赖这些工具。工作区与会话工具需要 `hostId`；关掉主机组后，只有在对话里已存在 `hostId` 时它们仍可用，卡片上写明了这一点。
 

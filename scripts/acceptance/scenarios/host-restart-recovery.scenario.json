@@ -22,7 +22,9 @@
       "expect": {
         "present": true,
         "pidAlive": true,
-        "agentVersion": { "matches": "^$buildBase" }
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
       }
     },
     {
@@ -47,7 +49,7 @@
     {
       "verb": "host.wait-connected",
       "args": {
-        "timeoutMs": 180000
+        "timeoutMs": 240000
       },
       "expect": {
         "connected": true

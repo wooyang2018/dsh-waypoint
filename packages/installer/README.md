@@ -28,6 +28,9 @@ The bootstrap script:
 4. asks the remote profile's lock (`profiles/<profile>/package.json.lock`) before adding anything:
    `dsh plugin add` would wait on a live holder with no bound, so the script waits 60 s and then fails
    with `exit 29` (`install/profile-locked`) naming the pid, and removes a lock whose pid is dead;
+   it also clears `.plugin-manager/run.json` when its pid is gone or no longer names a `node`/`pnpm`
+   process, because `dsh` judges that record with `kill -0` alone and a recycled pid would block every
+   later add;
 5. proves the install by running `dsh -V` and comparing it with the requested version;
 6. adds the agent tarball to the chosen remote profile;
 7. starts `dsh web` on `127.0.0.1` using that same global `dsh`, via a systemd user unit or `nohup`;
