@@ -6067,41 +6067,49 @@ export class RemoteMirrorService {
       this.#startStream(runtime)
       this.#startAssistantStream(runtime)
     }
-    // A mount is the second chance for a Session whose goal diverged while
-    // nothing was mounted. It runs after the streams start so a repair cannot
-    // hold up the first paint, and it is a no-op for a healthy mirror.
-    void this.#reconcileGoalQuietly(record.localSessionId)
+    // A mount is the second chance to *notice* a latched goal, for a Session that
+    // diverged while nothing was mounted. It only reports: see `#noticeLatchedGoal`.
+    this.#noticeLatchedGoal(runtime)
   }
 
   /**
-   * Run {@link reconcileGoal} where a failure must not escape.
+   * Report a latched goal projection, once, without acting on it.
    *
-   * Both call sites are ordinary lifecycle steps — a mount completing, a poll
-   * tick — and neither may fail because a mount was briefly unsettled. The
-   * outcome is reported by the reconciliation itself (a notice, or a log line),
-   * so the caller has nothing left to do with it.
+   * A latch is the one failure a replay cannot leave: `applyGoalProjection` keeps
+   * the first event it could not place and answers every later event with that
+   * same state, so the banner freezes at a value that still looks valid. The only
+   * recovery is a different log, and this method deliberately does not build one.
    *
-   * The guard is one local projection read and nothing else: a healthy mirror
-   * costs no round trip, which is what makes this affordable at poll frequency.
-   * "Healthy" here means exactly "the fold did not latch" — a fold that merely
-   * trails the host is what the next replay step catches up on, and reconciling
-   * it would rebuild a Session for no reason.
+   * It reports because a rebuild has costs the user should accept rather than
+   * discover: the Session they are reading is archived and a new one opened in its
+   * place, and — because the replacement re-seeds the *same* host log — a log that
+   * latches will latch again there. An automatic loop would therefore rebuild
+   * forever against a cause only the host can remove, and doing that from a poll
+   * timer, under a user who never asked, is the wrong trade. The rebuild stays
+   * available as an explicit request.
    *
-   * @param localSessionId - the mirrored Session to check.
+   * A mount and a poll tick both call this, and both stay cheap: one projection
+   * read, no round trip, and nothing at all for a healthy mirror.
+   *
+   * @param runtime - the mirror just mounted or replayed into.
    */
-  async #reconcileGoalQuietly(localSessionId: string): Promise<void> {
-    const runtime = this.runtimeForLocalSession(localSessionId)
-    if (runtime === undefined || runtime.stopped) return
-    if (this.#latchedGoal(runtime) === undefined) return
-    try {
-      await this.reconcileGoal(localSessionId)
-    } catch (error) {
-      this.#log.warn(
-        'dsh-waypoint: goal reconciliation for %s failed: %s',
-        runtime.record.remoteSessionId,
-        String(error),
-      )
-    }
+  #noticeLatchedGoal(runtime: MirrorRuntime): void {
+    const failure = this.#latchedGoal(runtime)
+    if (failure === undefined) return
+    // Once per runtime. The poll runs on a timer, so without this the user would
+    // get a toast per tick for a condition that has not changed.
+    if (runtime.latchedGoalNoticed === true) return
+    runtime.latchedGoalNoticed = true
+    this.#log.warn(
+      'dsh-waypoint: the goal of %s stopped folding (%s); it stays at that value until the Session is rebuilt',
+      runtime.record.remoteSessionId,
+      failure,
+    )
+    this.#queueNotice({
+      kind: 'mirrorGoalLatched',
+      localSessionId: runtime.record.localSessionId,
+      ui: { key: 'toast.mirrorGoalLatched' },
+    })
   }
 
   /**
@@ -6258,12 +6266,10 @@ export class RemoteMirrorService {
         this.#startStream(runtime)
         this.#startAssistantStream(runtime)
       }
-      // After the replay, so a divergence the replay just produced is what gets
-      // compared, and after the save, so a repair never rewrites `lastSeq` on
-      // its way out. Awaited: the poll is already serialized per mirror, and a
-      // repair that lands after the next snapshot would be judged against a log
-      // that has moved.
-      await this.#reconcileGoalQuietly(runtime.record.localSessionId)
+      // After the replay, so a latch the replay just produced is what gets
+      // noticed. Reporting only: this path runs on a timer, and a rebuild from a
+      // timer would replace the Session under a user who never asked.
+      this.#noticeLatchedGoal(runtime)
     } catch (error) {
       if (this.#disposed) return
       const message = error instanceof Error ? error.message : String(error)

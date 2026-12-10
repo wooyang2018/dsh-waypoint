@@ -442,7 +442,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 | 路由 | 能力 | 远端写者 |
 |---|---|---|
 | `POST /sessions/:id/goals` | `session.goals` | `ctx.goals.<op>`，它会追加 `goal/change` |
-| `POST /sessions/:id/goals`（`op: "get"`） | `session.goal-read` | 无写者：答的是 `ctx.goals.get(agent)` 此刻的视图，调用方只取其中的 `activation` |
+| `POST /sessions/:id/goals`（`op: "get"`） | `session.goal-read` | 无写者：答的是 `ctx.goals.get(agent)` 此刻的视图，调用方只取其中的 `activation`——goal 本身的状态永远来自本地重放 |
 | `POST /sessions/:id/team` | `session.team` | `ctx.agentTeams.setEnabled`，它会追加 `team/mode` |
 | `GET /sessions/:id/jobs`、`GET /sessions/:id/jobs/:jobId` | `session.jobs` | `ctx.jobController.list`/`follow`，从远端 registry 流出 |
 | `POST /sessions/:id/working-directory` | `session.working-directory` | `ctx.workingDirectory.set`，它会追加 `working-directory/change` |

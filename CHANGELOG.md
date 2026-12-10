@@ -64,17 +64,17 @@
 
 ### Added
 
-- **A mirrored Session whose goal projection froze is now rebuilt instead of staying broken.** Correct
-  replay stops new divergences but cannot heal a Session already frozen on a user's machine: the strict
-  fold latches its first failure for the life of the log, so no further event is folded at all and no
-  appended repair is ever read. Recovery is therefore a fresh seed and a replay of the same host log,
-  which is the one action that asks the host nothing — the latch is visible locally
-  (`goalProjectionState().failure`), and having this side ask "what is your goal" and write that answer
-  back would make it a second reader of a fact it already projects, with no way to arbitrate when the
-  two disagree and a banner that behaves differently online and offline. The check costs one projection
-  read per mount and per poll, and the rebuild costs what it costs: a new local Session id (DSH has no
-  delete verb, so the old row is archived and the user moved to the new one), the in-process nodes that
-  never came from the host, and one full replay.
+- **A mirrored Session whose goal projection froze now says so instead of silently going stale.** The
+  strict fold latches its first failure for the life of the log, so no appended event is ever read
+  again and the banner keeps showing a valid-looking value while the host has moved on. Recovery is a
+  fresh seed and a replay of the same host log — the one action that asks the host nothing, since the
+  latch is visible locally and consulting the host would make this side a second reader of a fact it
+  already projects. But that recovery is *not* automatic, because it cannot converge: the replacement
+  re-seeds the same host log, so a log that latches latches again, and a timer would archive one
+  Session per tick forever against a cause only the host can remove — while replacing the Session the
+  user was reading without being asked. A mount and a poll therefore report the latch once
+  (`toast.mirrorGoalLatched`) and leave the Session alone; rebuilding stays available as an explicit
+  request.
 - **The goal banner now offers Resume for a mirror whose automation is armed on the host.** `activation`
   exists only in the process running the conversation, and a *replayed* `goal/change` always folds to
   `disarmed` — deliberately, since it is what keeps this side's round driver from treating a mirror as

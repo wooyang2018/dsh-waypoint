@@ -322,31 +322,43 @@ const HANDLERS: EndpointHandlers = {
     )
   },
   /**
-   * The owning host's goal for one mirrored Session.
+   * The owning host's goal for one mirrored Session — a read, and only a read.
    *
-   * Two uses, one endpoint. Without `reconcile` it is the read a browser makes
-   * to learn the host's real `activation`, which this process cannot know: a
-   * client reading the local projection is always told `disarmed`, so a Resume
-   * whose automation is armed on the host could never be offered. With
-   * `reconcile` it also repairs this side's fold first, which is what a banner
-   * shown for a Session whose goal stopped following the host needs.
+   * It exists for one field: `activation`. That value lives in the process running
+   * the conversation, and a *replayed* `goal/change` always folds to `disarmed` by
+   * design, which is what keeps this side's round driver from treating a mirror as
+   * drivable. Without this read the banner would offer Resume for goals whose
+   * automation is already running on the host.
+   *
+   * Deliberately not a repair entry point. The goal's own state is a local
+   * projection and is never taken from this answer — that would make this side a
+   * second reader of a fact it already projects, with nothing able to arbitrate
+   * when the two disagree. Recovery is a separate, explicit request
+   * (`host/session/goal/rebuild`) because it changes the Session the user is
+   * looking at.
    */
   'host/session/goal': async ({ mirrors, payload }) => {
     if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
     const body = requireRecord(payload)
-    const localSessionId = requireStringField(body, 'localSessionId')
-    const reconcile = body.reconcile === true
-    if (!reconcile) {
-      const answer = await mirrors.remoteGoal(localSessionId)
-      if (answer === undefined) return null
-      return answer.view === undefined ? {} : { view: answer.view }
-    }
-    const report = await mirrors.reconcileGoal(localSessionId)
-    // A rebuild moved the user to a Session built from a fresh log, so the goal
-    // has to be read back from that one rather than reported for the frozen id.
-    const answer = await mirrors.remoteGoal(report.localSessionId).catch(() => undefined)
+    const answer = await mirrors.remoteGoal(requireStringField(body, 'localSessionId'))
+    if (answer === undefined) return null
+    return answer.view === undefined ? {} : { view: answer.view }
+  },
+  /**
+   * Replace a mirror whose goal projection can never fold again.
+   *
+   * Separate from the read on purpose. The fold latches the first event it cannot
+   * place and never recovers, so the only remedy is a different log — which means
+   * archiving the Session the user is reading and opening a new one in its place.
+   * Because the replacement re-seeds the *same* host log, a log that latches will
+   * latch again, so this must be something a caller chooses rather than something
+   * a timer does.
+   */
+  'host/session/goal/rebuild': async ({ mirrors, payload }) => {
+    if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    const body = requireRecord(payload)
+    const report = await mirrors.reconcileGoal(requireStringField(body, 'localSessionId'))
     return {
-      ...answer?.view === undefined ? {} : { view: answer.view },
       outcome: report.outcome,
       localSessionId: report.localSessionId,
       ...report.reason === undefined ? {} : { reason: report.reason },

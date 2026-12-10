@@ -56,6 +56,7 @@ export type HostApiEndpoint =
   | 'host/session/blank'
   | 'host/session/open/claim'
   | 'host/session/goal'
+  | 'host/session/goal/rebuild'
   | 'host/session/prompt'
   | 'host/session/command'
   | 'host/session/cancel'
@@ -100,6 +101,7 @@ export type HostNotice =
   | MirrorPromptFailedNotice
   | MirrorRenameFailedNotice
   | RemoteArchivedNotice
+  | MirrorGoalLatchedNotice
   | MirrorGoalRebuiltNotice
 
 /**
@@ -112,6 +114,21 @@ export type HostNotice =
  * thing that explains why the conversation the user was reading has a different
  * identity — and why its history now starts where the host's snapshot does.
  */
+/**
+ * One mirror's goal projection stopped folding and will not recover by itself.
+ *
+ * Its own notice rather than the rebuild's: nothing has been rebuilt yet, and
+ * saying otherwise would be false. What the user needs to know is that the banner
+ * has stopped following the host, not that their Session moved.
+ */
+export interface MirrorGoalLatchedNotice {
+  readonly kind: 'mirrorGoalLatched'
+  /** The Session whose banner is frozen. */
+  readonly localSessionId: string
+  /** Stable localizable reference; the client owns the wording. */
+  readonly ui: UiText
+}
+
 export interface MirrorGoalRebuiltNotice {
   readonly kind: 'mirrorGoalRebuilt'
   /** The replacement Session the client is being sent to. */
@@ -407,7 +424,8 @@ export interface HostApiPayloads {
    * value, so the banner looks valid while the host has moved on. Only the host
    * can say what it actually holds.
    */
-  'host/session/goal': { localSessionId: string; reconcile?: boolean }
+  'host/session/goal': { localSessionId: string }
+  'host/session/goal/rebuild': { localSessionId: string }
   'host/session/prompt': {
     hostId: string
     sessionId: string
@@ -491,6 +509,11 @@ export interface HostApiValues {
    * own answer.
    */
   'host/session/goal': MirrorGoalAnswer | null
+  'host/session/goal/rebuild': {
+    readonly outcome: 'unchanged' | 'rebuilt' | 'unreachable'
+    readonly localSessionId: string
+    readonly reason?: string
+  }
   'host/session/prompt': AcceptedResult
   'host/session/cancel': AcceptedResult
   'host/web-url': WebUrlResult

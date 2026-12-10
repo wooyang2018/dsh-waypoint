@@ -138,7 +138,19 @@ export interface HostsApi {
    * `disarmed`, and a goal whose automation is armed there could never be
    * offered a Resume here.
    */
-  readonly sessionGoal: (localSessionId: string, reconcile?: boolean) => Promise<MirrorGoalAnswer | null>
+  readonly sessionGoal: (localSessionId: string) => Promise<MirrorGoalAnswer | null>
+  /**
+   * Replace a mirror whose goal projection has latched.
+   *
+   * An explicit request rather than something a timer does: it archives the
+   * Session the user is reading and opens a new one, and the replacement re-seeds
+   * the same host log — so a log that latches will latch again.
+   */
+  readonly rebuildMirrorGoal: (localSessionId: string) => Promise<{
+    readonly outcome: 'unchanged' | 'rebuilt' | 'unreachable'
+    readonly localSessionId: string
+    readonly reason?: string
+  }>
   readonly setSessionModel: (input: {
     localSessionId: string
     provider: string
@@ -221,10 +233,8 @@ export function createHostsApi(ctx: Context): HostsApi {
     installNode: hostId => call('host/node-install', { hostId }),
     modelCatalog: hostId => call('host/model-catalog', { hostId }),
     sessionMirror: localSessionId => call('host/session/mirror', { localSessionId }),
-    sessionGoal: (localSessionId, reconcile) => call('host/session/goal', {
-      localSessionId,
-      ...reconcile === true ? { reconcile: true } : {},
-    }),
+    sessionGoal: localSessionId => call('host/session/goal', { localSessionId }),
+    rebuildMirrorGoal: localSessionId => call('host/session/goal/rebuild', { localSessionId }),
     setModelSource: (hostId, source) => call('host/model-source', { hostId, source }),
     setAutoProvision: (hostId, enabled) => call('host/auto-provision', { hostId, enabled }),
     setAgentTools: patch => call('agent-tools', patch),

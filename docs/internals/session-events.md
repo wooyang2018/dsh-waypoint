@@ -256,15 +256,15 @@ runtime.record.lastSeq = event.seq + 1
 
 那张"丢弃"清单就是 `INJECTED_CONTEXT_SOURCES`（`packages/local-plugin/src/mirror/events.ts`）本身，它是一份显式名单而不是一条推断规则：加一个名字才会弄坏重放。它另有一条结构性半条——`ContextForm` 声明为 `instructions`/`catalog`/`snapshot` 的来源同样丢弃——于是将来新增的常驻上下文生产者自动被覆盖，而不需要有人想起来改这张表。
 
-### 修复之后：唯一的兜底是重建
+### 修复之后：报告，而不是自动重建
 
 有了正确的输入，折叠就不会再错；但已经在用户机器上错掉的日志（历史版本写下的那份）重放必然重现同一个错误，而 `applyGoalProjection` 会 latch 第一条折不进去的事件，**此后任何追加它都不再消费**。所以这种状态修不了——只能换掉本地日志：归档旧行、丢掉它的 record、按远端快照重新 seed（`#rebuildForGoal`）。
 
-为什么不做"补上漏掉的事件"：补一条 `user/message` 或一条合成 `goal/change`，要求这一侧能说出宿主机当前的确切状态，也就是要**再问一次远端**。那会把本地变成同一个事实的第二个读者，而两个读者不一致时没有任何东西能判断谁对，横幅还会因此在线与断线时行为不同。`local-state-ownership.md` §1.2 明确把这条路判掉，并把「重新 seed、再重放」列为唯一合法的恢复动作。
+为什么不做"补上漏掉的事件"：补一条 `user/message` 或一条合成 `goal/change`，要求这一侧能说出宿主机当前的确切状态，也就是要**再问一次远端**。那会把本地变成同一个事实的第二个读者，而两个读者不一致时没有任何东西能判断谁对。`local-state-ownership.md` §1.2 明确把这条路判掉。
 
-代价是真实的，而且是刻意的：重建会换掉用户正在看的 Session id（DSH 没有删除会话的动词，所以是把用户移到新建的那个），会丢掉本进程内不来自远端的那些节点，也要多花一次完整重放的时间。这些都是已知且可接受的代价，换取的是"本地永远不持有第二份权威"。
+**为什么连自动重建也不做。** 重建本身有两个别人看不见的后果：用户正在读的那个会话被归档、被换成一个新 id；而替代品 re-seed 的**是同一份宿主日志**，所以一份会 latch 的日志在新会话里同样会 latch。把这两条放在一个定时器上，就是"每个 poll 归档一个会话、永远不会收敛"，而原因只在宿主那边、这边无论重建多少次都碰不到。所以挂载与每次 poll 只做一件事：**发现 latch 就报一次**（`#noticeLatchedGoal`，每个 runtime 一次，不是每 tick 一次），把"横幅停了"这件事说出来；重建保留为一次显式请求。
 
-触发点是**本地可观测的**，不需要任何远端读取：`goalProjectionState`（`packages/local-plugin/src/mirror/projections.ts`）里的 `failure` 一旦非空就说明折叠已经停下——一个 `current: null` 的投影既可能是"宿主没有 goal"，也可能是"这一侧停止监听了"，只有 `failure` 能分开这两者。检查跑在挂载完成和每次 poll 之后（`#reconcileGoalQuietly` → `#latchedGoal`），所以健康镜像的代价只是一次投影读，没有往返。
+触发点必须是本地可观测的，不需要任何远端读取：`goalProjectionState`（`packages/local-plugin/src/mirror/projections.ts`）里的 `failure` 一旦非空就说明折叠已经停下——一个 `current: null` 的投影既可能是"宿主没有 goal"，也可能是"这一侧停止监听了"，只有 `failure` 能分开这两者。健康镜像的代价只是一次投影读，没有往返。
 
 摘要的裁剪在 `trimmedCompactionSummary`（`packages/local-plugin/src/mirror/events.ts`）里，它只碰 `rawOutput`；`summary`、`shadowedSeqs`、`shadowedTokenCount`、`provider`、`model`、`usage` 全部原样通过。`text` 块被丢掉而不是留作 `summary` 的第二份副本——同一段文本存两份，读者无法判断哪一份是权威。
 

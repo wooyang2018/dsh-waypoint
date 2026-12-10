@@ -309,6 +309,14 @@ export interface MirrorRuntime {
    */
   noiseWarned: boolean
   /**
+   * The latched-goal report was already sent for this runtime.
+   *
+   * The poll re-checks every tick and the projection never recovers on its own, so
+   * without this the user would get one toast per poll for a condition that has
+   * not changed. Reset only by a rebuild, which is a different runtime.
+   */
+  latchedGoalNoticed?: boolean
+  /**
    * Local sequence of each projected `workspace/changes` event, and the turn it
    * announced.
    *

@@ -280,24 +280,19 @@ describe('a goal that a real conversation produced', () => {
 })
 
 describe('a latched goal projection', () => {
-  it('is detected locally and rebuilt from the host log, asking the host nothing', async () => {
-    // The one failure a replay cannot leave. `applyGoalProjection` latches its
-    // first failure for the life of the log, so the Session is rebuilt instead:
-    // a fresh seed plus the same host log. Two assertions carry the design —
-    // the Session id changes (a rebuild, not a patch), and the host's goal route
-    // is never consulted, because asking it and writing the answer back would
-    // make this side a second reader of a fact it already projects
-    // (`local-state-ownership.md` §1.2).
+  it('is reported once and left alone, because an automatic rebuild cannot converge', async () => {
+    // The latch is locally observable, so noticing it needs no round trip — but
+    // *acting* on it does not belong on a timer. The replacement re-seeds the same
+    // host log, so a log that latches latches again there: an automatic rebuild
+    // would loop forever against a cause only the host can remove, archiving one
+    // Session per tick under a user who never asked.
     //
-    // The log is the broken one from above: a completion whose round was dropped.
-    // It cannot arise any more — the filter keeps rounds — but a user's machine
-    // still holds logs written by the release that dropped them, and that is
-    // exactly who this path exists for.
+    // The log is the broken one from above — a completion whose round was dropped.
+    // It cannot arise any more, because the filter keeps rounds, but a user's
+    // machine still holds logs written by the release that dropped them.
     const test = harness()
     test.foldGoalProjections()
     test.setRemote([parent])
-    // Mount on an empty cold window first: the rebuild swaps the local Session, so
-    // the case has to observe the id it started from.
     test.setSnapshot(parent.sessionId, { cursor: 0, live: false, truncated: false, events: [] })
     await test.service.start()
     const before = Object.values((await test.state()).sessions)
@@ -318,22 +313,59 @@ describe('a latched goal projection', () => {
           change(7, 'complete', 'complete', 2, 1, CREATED_AT + 1),
         ].map(event => ({ ...event, time: Date.parse('2026-12-10T00:00:00.000Z') })),
       })
-      // One replay tick is enough: the latch is detected during the replay that
-      // produced it, which is the whole point of checking on the poll path rather
-      // than on a timer.
       await test.poll(parent.sessionId)
 
+      // Reported, not acted on.
+      assert.deepEqual(
+        test.service.takeNotices().map(notice => notice.kind),
+        ['mirrorGoalLatched'],
+        'a frozen banner is announced, because nothing else would say so',
+      )
       const after = Object.values((await test.state()).sessions)
         .find(entry => entry.remoteSessionId === parent.sessionId)
-      assert.ok(after !== undefined, 'the mirror still tracks the remote Session')
-      assert.notEqual(after.localSessionId, before.localSessionId,
-        'a latched fold is rebuilt, so the user is moved to a fresh local Session')
+      assert.ok(after !== undefined)
+      assert.equal(after.localSessionId, before.localSessionId,
+        'and the Session the user is reading is not replaced under them')
 
-      // The replacement re-seeds the same host log, which contains the offending
-      // sequence — so the fold latches there too, and the point of the assertion is
-      // that the *attempt* never consults the host, not that the log is repairable.
-      assert.equal(typeof (test.hosts as { goalOperation?: unknown }).goalOperation, 'undefined',
-        'recovery never asks the host for the goal')
+      // Further ticks say nothing new: the condition has not changed.
+      await test.poll(parent.sessionId)
+      assert.deepEqual(test.service.takeNotices(), [], 'one report per latch, not one per tick')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('rebuilds only when a caller explicitly asks', async () => {
+    // The recovery still exists; it is simply a request rather than a reflex.
+    const test = harness()
+    test.foldGoalProjections()
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, { cursor: 0, live: false, truncated: false, events: [] })
+    await test.service.start()
+    const before = Object.values((await test.state()).sessions)
+      .find(entry => entry.remoteSessionId === parent.sessionId)
+    assert.ok(before !== undefined)
+    try {
+      test.setSnapshot(parent.sessionId, {
+        cursor: 8,
+        live: true,
+        truncated: false,
+        events: [
+          start(1, 0),
+          prompt('请你打印print', 1),
+          end(1, 2),
+          change(3, 'create', 'active', 1, 0, CREATED_AT),
+          start(2, 4),
+          end(2, 6),
+          change(7, 'complete', 'complete', 2, 1, CREATED_AT + 1),
+        ].map(event => ({ ...event, time: Date.parse('2026-12-10T00:00:00.000Z') })),
+      })
+      await test.poll(parent.sessionId)
+
+      const report = await test.service.reconcileGoal(before.localSessionId)
+      assert.equal(report.outcome, 'rebuilt', 'an explicit request does rebuild')
+      assert.notEqual(report.localSessionId, before.localSessionId, 'onto a fresh local Session')
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()
@@ -341,9 +373,8 @@ describe('a latched goal projection', () => {
   })
 
   it('leaves a healthy mirror alone', async () => {
-    // The guard that keeps this affordable at poll frequency: a fold that simply
-    // trails the host is caught up by the next replay step and must never cause a
-    // rebuild, and neither must a Session that simply is not mounted.
+    // A fold that merely trails the host is caught up by the next replay step and
+    // must never be reported as frozen.
     const test = harness()
     test.foldGoalProjections()
     test.setRemote([parent])
@@ -366,11 +397,11 @@ describe('a latched goal projection', () => {
       })
       await test.poll(parent.sessionId)
 
+      assert.deepEqual(test.service.takeNotices(), [], 'a healthy fold says nothing')
       const after = Object.values((await test.state()).sessions)
         .find(entry => entry.remoteSessionId === parent.sessionId)
       assert.ok(after !== undefined)
-      assert.equal(after.localSessionId, record.localSessionId,
-        'a fold that still folds keeps the Session the user was reading')
+      assert.equal(after.localSessionId, record.localSessionId, 'and keeps the Session the user was reading')
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()
