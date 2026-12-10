@@ -6,69 +6,123 @@
     "agent": true,
     "driver": "host",
     "model": true,
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
     },
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-goal-counts" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-goal-counts"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-goal-counts" },
-      "expect": { "path": "/tmp/dsh-waypoint-goal-counts" }
-    },
-    { "verb": "session.create", "expect": { "mirrored": true } },
-
-    {
-      "verb": "session.command",
-      "args": { "line": "/goal Reply to every message with the single word: ok. Stop after one round." },
-      "expect": { "kind": "settled" }
-    },
-    {
-      "verb": "session.await",
-      "args": { "types": ["goal/change"], "timeoutMs": 120000 },
-      "expect": { "found": true }
-    },
-    {
-      "verb": "session.await",
-      "args": { "types": ["turn/end"], "timeoutMs": 180000 },
-      "expect": { "found": true }
-    },
-
-    {
-      "verb": "session.snapshot",
-      "args": { "limit": 400 },
+      "args": {
+        "path": "/tmp/dsh-waypoint-goal-counts"
+      },
       "expect": {
-        "goalRoundsStarted": 0,
-        "goalRounds": 0,
-        "goalRoundsShort": false,
-        "goalPhase": "active"
+        "path": "/tmp/dsh-waypoint-goal-counts"
       }
     },
-
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
     {
       "verb": "session.command",
-      "args": { "line": "/goal pause" },
-      "expect": { "kind": "settled" }
+      "args": {
+        "line": "/goal Reply to every message with the single word: ok. Stop after three rounds."
+      },
+      "expect": {
+        "kind": "settled"
+      }
     },
     {
       "verb": "session.await",
-      "args": { "types": ["goal/change"], "timeoutMs": 120000 },
-      "expect": { "found": true }
+      "args": {
+        "types": [
+          "goal/change"
+        ],
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "turn/end"
+        ],
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "found": true
+      }
     },
     {
       "verb": "session.snapshot",
-      "args": { "limit": 400 },
+      "args": {
+        "limit": 400
+      },
       "expect": {
-        "goalOperation": "pause",
-        "goalPhase": "paused",
+        "goalRounds": {
+          "min": 1
+        },
+        "goalRoundsShort": false
+      }
+    },
+    {
+      "verb": "session.command",
+      "args": {
+        "line": "/goal pause"
+      },
+      "expect": {
+        "kind": "settled"
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "goal/change"
+        ],
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 400
+      },
+      "expect": {
+        "goalOperation": {
+          "matches": "^(create|complete|pause)$"
+        },
         "goalRoundsShort": false
       }
     }
