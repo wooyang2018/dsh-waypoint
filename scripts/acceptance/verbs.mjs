@@ -626,7 +626,33 @@ export const CORE_VERBS = {
     const sessionId = remoteSessionIdFor(context)
     if (sessionId === '') throw new Error('session.snapshot needs args.sessionId, args.useNew, or a preceding session.create')
     const limit = typeof context.args.limit === 'number' ? context.args.limit : undefined
-    const snapshot = await api.snapshot(sessionId, limit)
+    // `args.until` polls until the named observations hold, which a step that
+    // asserts a *count* needs: `session.await` answers on the first matching event,
+    // and a turn's events look exactly like its predecessor's, so the wait returns
+    // while the next turn is still in flight and the count read immediately after
+    // is one short. Measured: `promptCount: 1` for a list that ended up with two.
+    const until = context.args.until !== undefined && typeof context.args.until === 'object' && context.args.until !== null
+      ? /** @type {Record<string, unknown>} */ (context.args.until)
+      : {}
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    const deadline = Date.now() + timeoutMs
+    /** @type {Record<string, unknown>} */
+    let snapshot = {}
+    for (;;) {
+      snapshot = await api.snapshot(sessionId, limit)
+      const seen = Array.isArray(snapshot.events) ? snapshot.events : []
+      const holds = Object.entries(until).every(([key, value]) => {
+        if (key === 'promptCount') return countPrompts(seen) === value
+        if (key === 'eventCount') return seen.length === value
+        if (typeof value === 'object' && value !== null && 'min' in value) {
+          const field = key === 'promptCount' ? countPrompts(seen) : seen.length
+          return field >= Number(/** @type {{ min: number }} */ (value).min)
+        }
+        return true
+      })
+      if (holds || Date.now() >= deadline) break
+      await new Promise(done => setTimeout(done, 500))
+    }
     const events = Array.isArray(snapshot.events) ? snapshot.events : []
     const types = [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
     exact(context.checks, `${context.step}.core.readable`, 'the snapshot call returned', true, `${String(events.length)} event(s)`)
@@ -656,14 +682,7 @@ export const CORE_VERBS = {
       // step means. This filters to messages the user typed: `data.source.kind`
       // is `user` for those and `system` for an injected reminder, and a message
       // with no `source` is treated as the user's (the shape older agents write).
-      promptCount: events.filter(event => {
-        if (!isRecord(event) || String(event.type ?? '') !== 'user/message') return false
-        const data = event.data
-        if (!isRecord(data)) return true
-        const source = data.source
-        if (!isRecord(source)) return true
-        return String(source.kind ?? 'user') === 'user'
-      }).length,
+      promptCount: countPrompts(events),
     }
   },
 
@@ -1028,6 +1047,33 @@ export const VERB_OWNERSHIP = {
  */
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Count the messages a person typed, not the reminders DSH injects.
+ *
+ * `userMessageCount` counts every `user/message` event, and DSH injects three
+ * `<system-reminder>` user messages alongside each real prompt, so one prompt
+ * answers 4 and two answer 6. This filters on `data.source.kind`: `user` for what
+ * a person typed, `system` for an injected reminder, and a missing `source` counts
+ * as the user's (the shape an older agent writes).
+ *
+ * Shared rather than inlined because `args.until` polls on it: a step that settles
+ * on `promptCount` and the value it reports have to use one definition, or a poll
+ * can stop on a number the assertion then computes differently.
+ *
+ * @param {readonly unknown[]} events Snapshot events.
+ * @returns {number} How many prompts the log records.
+ */
+function countPrompts(events) {
+  return events.filter((event) => {
+    if (!isRecord(event) || String(event.type ?? '') !== 'user/message') return false
+    const data = event.data
+    if (!isRecord(data)) return true
+    const source = data.source
+    if (!isRecord(source)) return true
+    return String(source.kind ?? 'user') === 'user'
+  }).length
 }
 
 /**
