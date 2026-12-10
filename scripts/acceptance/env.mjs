@@ -372,6 +372,13 @@ export async function readAgentState(destination, options = {}) {
  * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
  * @property {boolean} [fault] The scenario changes the host on purpose (a restart), so
  *   `run.identity-stable` reports `skipped` instead of failing.
+ * @property {boolean} [manual] One of the scenario's steps can only be performed by a
+ *   person, so `suite.mjs` reports it `skipped` rather than leaving the whole run at
+ *   `awaiting-judgement` for a reason no agent can resolve. `--only <id>` still runs
+ *   it, which is how the person who will finish it by hand asks for it. Exactly one
+ *   scenario declares this today — `desktop-attachment`, whose native file picker no
+ *   automation in this repository can complete; the five attempts are recorded in
+ *   `docs/contributing/acceptance.md`.
  * @property {boolean} [noHost] Boot the driver's host **without registering the SSH
  *   destination** on it, so the states that only exist before a host is added can be
  *   reached. Screenshots of a first use are one example; another is the refusal an

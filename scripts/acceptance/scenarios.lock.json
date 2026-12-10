@@ -2,7 +2,7 @@
   "note": "Hashes of scripts/acceptance/scenarios. A change here means a scenario changed what it asserts; review it with the scenario.",
   "files": {
     "attachment-roundtrip.scenario.json": "c857919cdfddb51eab4cd860ca75247922737222862d8d46093851d90a67a93a",
-    "desktop-attachment.scenario.json": "21f2cc5f24f81c563be69aa91e18fcc6cb205c42206002ac2d45844f2267c3be",
+    "desktop-attachment.scenario.json": "774e784545019a6a4d190d7a4d4aac313e125b4ffdc0aabbd09be323d9f61806",
     "desktop-carriers.scenario.json": "3f7bc06f027c2332577f0fcde6cd295e5d505e0e77b6e9bac4bebe3914f2be63",
     "env-certify.scenario.json": "4f9758d50b34d8dc2d85ca5183dd0b3a2e07e22fb078d707a4c1e8e85c894420",
     "files-panel-remote.scenario.json": "6b0899fba2660d0f22e6d99337381790b21ae496e90e09c166bf1ef6d601fccb",

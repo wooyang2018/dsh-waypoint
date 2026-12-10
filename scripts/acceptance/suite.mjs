@@ -43,7 +43,7 @@ const SCENARIO_DIR = join(repoRoot, 'scripts', 'acceptance', 'scenarios')
  * @typedef {object} ScenarioFile
  * @property {string} id
  * @property {string} title
- * @property {{ driver?: string, model?: boolean }} [requires]
+ * @property {{ driver?: string, model?: boolean, manual?: boolean }} [requires]
  */
 
 /**
@@ -144,6 +144,24 @@ for (const scenario of scenarios) {
   }
   if (scenario.requires?.model === true && !allowModel) {
     rows.push({ id, verdict: 'skipped', code: 0, detail: 'needs --allow-model (it spends a model call on the host)' })
+    continue
+  }
+  // `requires.manual` is a scenario whose one remaining step only a person can
+  // perform — the native file picker, which no automation in this repository can
+  // complete (the five attempts and how each failed are in
+  // `docs/contributing/acceptance.md`). Running it inside a suite would leave the
+  // whole run at `awaiting-judgement` for a reason no agent can resolve.
+  //
+  // Reported as `skipped` rather than silently dropped, so the matrix still shows
+  // the behaviour and says who owns it. An explicit `--only <id>` still runs it,
+  // because that is a person asking for the run they are about to finish by hand.
+  if (scenario.requires?.manual === true && only?.has(id) !== true) {
+    rows.push({
+      id,
+      verdict: 'skipped',
+      code: 0,
+      detail: 'manual: its last step needs a person (native file picker); run it with --only and finish it by hand',
+    })
     continue
   }
 
