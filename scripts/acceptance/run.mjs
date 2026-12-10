@@ -22,7 +22,7 @@
  * | 1 | `fail` — a check proved the product wrong |
  * | 2 | `environment-invalid` — the host, or the scenario's own preconditions |
  * | 3 | `inconclusive` — a judged check has no accepted answer |
- * | 4 | `awaiting-judgement` — a gated step stopped the run for a reader |
+ * | 4 | `awaiting-judgement` — reserved; no scenario stops a run any more |
  *
  * @module scripts/acceptance/run
  */
@@ -70,13 +70,6 @@ const DRIVERS = new Set(['agent', 'host', 'ui', 'desktop'])
  * @property {string} verb Verb name from the registry.
  * @property {Record<string, unknown>} [args] Per-step arguments the verb reads.
  * @property {Record<string, unknown>} [expect] Per-observation expectations.
- * @property {boolean | 'keep-alive'} [gate] Stop after this step and wait for a reader.
- *   `'keep-alive'` leaves the host running for them; `true` closes it first. The
- *   exception exists because a gate is normally the end of the run — evidence is
- *   folded into a verdict and the process exits — but the one check that needs a
- *   *person* (a native file dialog no automation can reach) needs the application
- *   they are about to click in. Closing it there would stop the very thing the
- *   reader was asked to drive.
  */
 
 /**
@@ -152,20 +145,20 @@ const target = stringArg(args, 'target', '')
 const scenarioId = stringArg(args, 'scenario', 'env-certify')
 const resumeDir = stringArg(args, 'resume', '')
 
-// `--resume` finishes a run a gate stopped. It never re-executes steps: the
-// browser and the throwaway `DSH_HOME` are gone, and a run that reports a step it
-// did not perform is worse than one that refuses.
+// `--resume` folds a reader's judgement into a run that already finished. It never
+// re-executes steps: the browser and the throwaway `DSH_HOME` are gone, and a run
+// that reports a step it did not perform is worse than one that refuses.
 if (resumeDir !== '') {
   const dir = resolve(resumeDir)
-  /** @type {{ scenario?: string, target?: string, driver?: string, nextStep?: number, checks?: Check[], keptAlive?: { home?: string, logPath?: string, endpoint?: string } }} */
+  /** @type {{ scenario?: string, target?: string, driver?: string, checks?: Check[] }} */
   let saved
   try {
     saved = JSON.parse(readFileSync(join(dir, 'resume.json'), 'utf8'))
   } catch {
-    // A run that reached its end has no `resume.json`: it finished. Folding a
-    // judgement into a *completed* run is the ordinary path — the run ends
+    // Folding a judgement into a completed run is the ordinary path — the run ends
     // `inconclusive`, a reader looks, and the verdict is finished here — so the
-    // saved checks are enough.
+    // saved checks are enough. An older run may also carry `resume.json` from when
+    // a gate could stop one mid-scenario; only its `checks` are used.
     try {
       saved = { checks: JSON.parse(readFileSync(join(dir, 'checks.json'), 'utf8')) }
     } catch (error) {
@@ -173,74 +166,18 @@ if (resumeDir !== '') {
       process.exit(2)
     }
   }
-  const stepsRun = typeof saved.nextStep === 'number' ? saved.nextStep : 0
   /** @type {Check[]} */
   const restored = Array.isArray(saved.checks) ? saved.checks : []
   // The open questions come from the scenario, and `--resume` names a run rather
   // than a scenario: read the one the run actually used, so a resumed verdict
   // cannot be folded against a different file's rubric.
-  const savedScenarioId = saved.scenario ?? scenarioId
   /** @type {Scenario | undefined} */
   let savedScenario
   try {
+    const savedScenarioId = saved.scenario ?? scenarioId
     savedScenario = JSON.parse(readFileSync(join(repoRoot, 'scripts', 'acceptance', 'scenarios', `${savedScenarioId}.scenario.json`), 'utf8'))
   } catch {
     savedScenario = undefined
-  }
-
-  // A `keep-alive` gate is the one case where resuming does more than fold: the
-  // reader was asked to act inside the application, the steps after the gate
-  // assert what they did, and those assertions can only run against the window
-  // that is still open. `keptAlive.endpoint` is how it is found. Everything else
-  // — a run that reached its end, or a plain gate that closed the host — is a
-  // fold, and re-executing steps against a host that is gone would be the lie
-  // `--resume` exists to prevent.
-  const kept = /** @type {{ home?: string, logPath?: string, endpoint?: string }} */ (saved.keptAlive ?? {})
-  if (kept.endpoint !== undefined && kept.endpoint !== '' && savedScenario !== undefined && saved.nextStep !== undefined) {
-    process.stdout.write(`resuming ${savedScenario.id} against the application the gate left running\n`)
-    const app = await startDesktop({
-      target: saved.target ?? target,
-      pluginConfig: savedScenario.requires?.pluginConfig,
-      addHost: true,
-      endpoint: kept.endpoint,
-      home: kept.home ?? '',
-      logPath: kept.logPath ?? '',
-    })
-    try {
-      // The first process wrote the checks it made before stopping; this process
-      // appends to them, so both halves land in one verdict and a reader cannot
-      // fold a run that only half happened.
-      const resumedChecks = restored
-      await runSteps(savedScenario.steps, saved.nextStep, { host: app, checks: resumedChecks })
-      settleJudged(resumedChecks, savedScenario, stringArg(args, 'judge', ''), dir)
-      const next = fold(resumedChecks)
-      const document = {
-        runId: `${savedScenario.id} (resumed)`,
-        scenario: savedScenario.id,
-        target: saved.target ?? target,
-        driver: saved.driver ?? 'desktop',
-        verdict: next,
-        tally: tally(resumedChecks),
-        checks: resumedChecks,
-        identity: {},
-        environment: { status: 'ok', problems: [], warnings: [] },
-        evidence: [join(dir, 'run.log')],
-      }
-      writeFileSync(join(dir, 'verdict.json'), `${JSON.stringify(redactDeep(document), null, 2)}\n`)
-      writeFileSync(join(dir, 'checks.json'), `${JSON.stringify(redactDeep(resumedChecks), null, 2)}\n`)
-      process.stdout.write(`scenario   ${document.scenario} (resumed after step ${String(stepsRun)})\n`)
-      for (const check of resumedChecks) {
-        const mark = check.status === 'pass' ? '✓' : check.status === 'fail' ? '✗' : check.status === 'skipped' ? '-' : '?'
-        process.stdout.write(`  ${mark} ${check.id}  ${check.assert}${check.detail === undefined ? '' : `  [${check.detail}]`}\n`)
-      }
-      process.stdout.write(`verdict    ${String(next).toUpperCase()}\nartifacts  ${dir}\n`)
-    } finally {
-      // The application is the gate's leftover, not this process's: closing it is
-      // what a reader does when they are done, and doing it here is what keeps a
-      // resumed run from leaving a third window behind.
-      await app.close()
-    }
-    process.exit(0)
   }
   settleJudged(restored, savedScenario, stringArg(args, 'judge', ''), dir)
   const verdict = fold(restored)
@@ -261,7 +198,7 @@ if (resumeDir !== '') {
   if (args.json === true) {
     process.stdout.write(`${JSON.stringify(redactDeep(document), null, 2)}\n`)
   } else {
-    process.stdout.write(`scenario   ${document.scenario} (resumed after step ${String(stepsRun)})\n`)
+    process.stdout.write(`scenario   ${document.scenario} (resumed)\n`)
     for (const check of restored) {
       const mark = check.status === 'pass' ? '✓' : check.status === 'fail' ? '✗' : check.status === 'skipped' ? '-' : '?'
       process.stdout.write(`  ${mark} ${check.id}  ${check.assert}${check.detail === undefined ? '' : `  [${check.detail}]`}\n`)
@@ -572,41 +509,26 @@ const api = host === undefined ? undefined : await hostApi(host.page)
 /** @type {Record<string, unknown>} */
 const scratch = {}
 
-// Declared before the steps, not after: a gate stops the run, and a resume can
-// only fold the checks it was given. Declaring them here is what makes
-// `resume.json` carry the open questions a reader is being asked.
+// Declared before the steps, not after: the checks a scenario asks a reader to
+// answer have to exist in the list a resume folds, or the fold would drop them.
 for (const item of scenario.judged ?? []) judged(checks, item.id, item.assert, item.rubric)
 
 try {
-  await runSteps(scenario.steps, 0)
+  await runSteps()
 } finally {
-  // The gate closes the host itself when the reader does not need it; this is the
-  // ordinary path's cleanup, and it is a no-op after a `finish` that already did.
   await host?.close()
 }
 
 /**
  * Run a scenario's steps, from `from` to the end.
  *
- * Shared by the ordinary path and by a `keep-alive` resume, which is why it takes
- * its starting index: a resume must not re-execute the steps the first process
- * already ran (they would re-open dialogs and re-send prompts), and it *must*
- * execute the ones after the gate, because those are the assertions about what
- * the reader did inside the still-running application. A plain gate ends the
- * process where it stands; the `keep-alive` variant leaves the host running for
- * whoever is about to use it, and records the endpoint a resume needs to reach it.
- *
- * @param {readonly ScenarioStep[]} steps
- * @param {number} from Index of the first step to run.
- * @param {object} [overrides] What a resume must substitute.
- * @param {unknown} [overrides.host] The re-attached driver facade.
- * @param {Check[]} [overrides.checks] The saved checks to append to.
  * @returns {Promise<void>}
  */
-async function runSteps(steps, from, overrides = {}) {
-  const target$ = /** @type {any} */ (overrides.host ?? host)
-  const checks$ = overrides.checks ?? checks
-  for (let index = from; index < steps.length; index += 1) {
+async function runSteps() {
+  const target$ = host
+  const checks$ = checks
+  const steps = scenario.steps
+  for (let index = 0; index < steps.length; index += 1) {
     const step = /** @type {ScenarioStep} */ (steps[index])
     const label = `step${String(index + 1)}`
     const verb = VERBS[step.verb]
@@ -663,45 +585,7 @@ async function runSteps(steps, from, overrides = {}) {
       // `${label}.core.*`, this writes `${label}.${verb}.*`.
       applyExpect(checks$, `${label}.${step.verb}`, observations, step.expect, markers)
     }
-    if (step.gate === true || step.gate === 'keep-alive') {
-      const keepAlive = step.gate === 'keep-alive'
-      // Close the host *before* finishing, because `finish` ends the process and a
-      // `process.exit` skips the `finally` below — a gated run would otherwise
-      // leave a DSH host and its tunnel alive behind it.
-      //
-      // `keep-alive` is the deliberate exception: the reader has been asked to do
-      // something *in* this host, so closing it would stop the check. The home and
-      // the process are then this process's leftovers on purpose, and the resume
-      // instructions below say where they are.
-      if (!keepAlive) await target$?.close()
-      // Stop while the evidence is fresh, so a reader can look before the verdict
-      // is folded. Resuming re-folds and never re-runs: the browser and the
-      // throwaway home are gone by then, and pretending otherwise would let a
-      // resumed run report a step it never executed.
-      finish('awaiting-judgement', {
-        'resume.json': {
-          scenario: scenarioId,
-          target,
-          driver,
-          nextStep: index + 1,
-          checks: checks$,
-          scratch,
-          ...keepAlive && target$ !== undefined
-            ? {
-                keptAlive: {
-                  home: target$.home,
-                  logPath: target$.logPath,
-                  // The DevTools endpoint is what lets a resume reach the *same*
-                  // application instead of booting a third one: the reader has
-                  // just clicked inside that window, and its state is the evidence.
-                  // Empty for the web carrier, whose home is enough to restart.
-                  endpoint: /** @type {{ endpoint?: string }} */ (target$).endpoint ?? '',
-                },
-              }
-            : {},
-        },
-      })
-    }
+
   }
 }
 
@@ -760,3 +644,4 @@ const rejected = settleJudged(checks, scenario, stringArg(args, 'judge', ''), ou
 if (rejected.length > 0) log(`rejected judgements or citations: ${rejected.join(', ')}`)
 
 finish(fold(checks), { 'scratch.json': scratch })
+

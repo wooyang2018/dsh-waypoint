@@ -156,7 +156,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 **Agent tools** 是同一个插件在模型那一侧的形状。**设置 → 远程开发 → Agent tools** 列出 13 个 `remote_*` 工具，每个分组一个开关——hosts（6）、workspaces（2）、sessions（5），默认全开。关掉一个分组就是在该 profile 的下一次模型请求里整个省掉它。每个主机写工具在运行前都要一次审批。开关持久化到 `$DSH_HOME/waypoint/preferences.json`；丢掉那个文件会重新启用全部分组。
 
-**这一层今天没有任何验收场景**，所以它是一条**已知的覆盖缺口**而不是"已验证"：`test/node/agent-tools.test.ts` 与 `tool-guards.test.ts` 证明形状与审批守卫，`agent-tools-panel.test.ts` 证明面板把三组工具名点全了，但没有一条真主机场景**让模型真的调用一个工具**。原因是结构性的：验收场景一律走 `/api` 路由，而工具走的是模型的那一次工具调用，要证明它需要一次真实的轮次加一个会选那个工具的提示。写它之前先读 [acceptance.md](../contributing/acceptance.md#需要人手的清单)。
+**这一层今天没有任何验收场景**，所以它是一条**已知的覆盖缺口**而不是"已验证"：`test/node/agent-tools.test.ts` 与 `tool-guards.test.ts` 证明形状与审批守卫，`agent-tools-panel.test.ts` 证明面板把三组工具名点全了，但没有一条真主机场景**让模型真的调用一个工具**。原因是结构性的：验收场景一律走 `/api` 路由，而工具走的是模型的那一次工具调用，要证明它需要一次真实的轮次加一个会选那个工具的提示。写它之前先读 [acceptance.md](../contributing/acceptance.md#尚未找到自动化路径的其它行为)。
 
 ## 5. 预览远端 dev server
 

@@ -79,7 +79,7 @@ Two rules follow from that, and both have already been learned the hard way:
 - **A judged check is a last resort.** It caps the whole run below green (an open one exits 3, and the
   suite folds 4 into 3), so before writing one, look for the observation the product already publishes.
   If a check still needs a person, it belongs in
-  [docs/contributing/acceptance.md](docs/contributing/acceptance.md#需要人手的清单) with the automation
+  [docs/contributing/acceptance.md](docs/contributing/acceptance.md#尚未找到自动化路径的其它行为) with the automation
   paths that were tried and how each failed — not silently left open.
 
 Never test against the user's primary DSH profile or a production remote `~/.dsh`. Use the isolated

@@ -413,7 +413,7 @@ host in a throwaway `DSH_HOME`: the host card and Settings panel, workspace crea
 dialog, mirrored Session rows (rename, archive, unarchive, stop, fork, two turns), the remote file panel
 and terminal, forwarded dev-server links, attachments, the `/` menu, and the model menu. One check needs
 a person — a native file picker, which no automation can complete — and
-[the human-only list](docs/contributing/acceptance.md#需要人手的清单) says exactly which and why.
+[the human-only list](docs/contributing/acceptance.md#尚未找到自动化路径的其它行为) says exactly which and why.
 
 ## Relationship to upstream
 
