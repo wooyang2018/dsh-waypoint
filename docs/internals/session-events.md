@@ -245,9 +245,27 @@ runtime.record.lastSeq = event.seq + 1
 | `compaction/start`、`compaction/end` | 丢弃 | 它们是**远端**的压缩锁。本地副本会暗示一个这份日志跑不了的事务 |
 | `compaction/summary` | 重放，`rawOutput` 缩到它的 `reasoning` 块 | `summary` 本身就是文本：默认后端把 `rawOutput` 投影到它的文本块上。它丢掉的块才是值得转发的，而只有 `reasoning` 有读者——轨迹面板从它画压缩的思考过程。没有 reasoning 存活时，`rawOutput` 与它的 `llmStreamCall` 判别字段一起丢掉，因为一条声称发生过流式调用却没有任何输出的摘要，正是格式校验器拒绝的形状 |
 | 检查点的 `user/message` | 作为替换重放 | 它是真正的表面替换，不是注入。把它当注入丢掉，正是 `runtime-context.ts` 那条 `source.kind !== 'user'` 规则会做的事——而那个模块用**相同**的 `surfaceOp` 形状注入，于是同一条规则会把检查点一起抓走 |
-| 注入的上下文（指令、运行时上下文、技能目录） | 丢弃 | 不变。它们会污染本地提示的来源 |
+| 注入的上下文（指令、运行时上下文、技能目录、时钟、提醒、技能正文、`@` 引用、目录变更通知） | 丢弃 | 不变。它们会污染本地提示的来源 |
+| **自动回合与注入触发器**（goal 轮、tool-goal、agent-message、team-message、subagent-settled、webhook、schedule、tool-jobs、cordis-host-runner、retry…） | **重放** | 它们是**对话**，不是上下文。第三条规则曾经写成"来源不是 `user` 就是注入"，它和当时存在的每一个生产者都一致，和此后新增的每一个都相反 |
 
 第三行是这个表格里唯一起草处要小心的形状：`isMirrorNoise`（`packages/local-plugin/src/mirror/events.ts`）对 `user/message` 先判检查点再判来源，因为**共享形状不等于共享含义**——`runtime-context.ts` 用相同的 `surfaceOp` 形状注入，只看来源会把检查点一起抓走。而某个具体检查点能不能**放置**是另一个问题，由持有序号映射的地方回答（`unplaceableCheckpoint`，`packages/local-plugin/src/mirror/events.ts`）。
+
+**第六条规则是这五条里唯一曾把镜像弄坏的那条，代价是永久性的。** DSH 的 goal 续跑会给每一轮追加一条 `user/message`，来源是 `{ kind: 'goal', goalId, revision, round }`——不是人，而且**是**这一轮计数器的唯一载体。把它当注入丢掉，严格折叠（`@deepseek-ai/dsh-goal`）就会在声明 `roundsStarted: 1` 的 `goal complete` 上读到 `0`，抛出 `does not preserve the current counters and timestamps`，然后**latch** 进投影的 `failure`：此后这条会话的每一条 goal 事件都返回同一个状态，横幅停在冻结的相位上，用户在宿主机上的每一次变更都被当成 stale revision 拒绝，而重启不能自愈（同一份日志必然重演同一个错误）。
+
+丢弃是不可逆的——重放水位已经越过那个 seq，机制上没有任何办法把它补回来——所以判据只能倒过来写：**只丢弃本侧会自己重建或无法渲染成回合的东西，其余一律保留，包括这个版本从没见过的来源。** 保留错误来源的代价是一张多余的卡片；丢弃一个回合的代价是一个再也不会更新的投影。
+
+那张"丢弃"清单就是 `INJECTED_CONTEXT_SOURCES`（`packages/local-plugin/src/mirror/events.ts`）本身，它是一份显式名单而不是一条推断规则：加一个名字才会弄坏重放。它另有一条结构性半条——`ContextForm` 声明为 `instructions`/`catalog`/`snapshot` 的来源同样丢弃——于是将来新增的常驻上下文生产者自动被覆盖，而不需要有人想起来改这张表。
+
+### 修复之后：对账兜底
+
+有了正确的输入，折叠就不会再错；但如果它已经在用户机器上错了（历史版本写下的日志就是错的，重放必然重现），只有追加才能修。而追加能不能修，取决于是不是已经 latch 了：
+
+- **没 latch，只是落后**——折叠还在消费事件，把缺的补上它就会继续折。这是 `repairPlan` 的 `repair`：按轮次先补 `user/message`（快照变更的 `roundsStarted` 是对着折叠计数器校验的），再按相位补一条 `goal/change`，每个字段都取自宿主机自己的视图。
+- **已经 latch**——后续任何追加都不会再被折叠，只有换掉本地日志才行。这是 `rebuild`：归档旧行、丢掉它的 record、按远端快照重新 seed。它昂贵且会换掉用户正在看的 Session id，所以是最后手段、且绝不先试。
+
+判断两者的是 `goalProjectionState`（`packages/local-plugin/src/mirror/projections.ts`）读到的 `failure` 字段——一个 `current: null` 的投影既可能是"宿主没有 goal"，也可能是"这一侧停止监听了"，只有 `failure` 能分开。对账本身在 `mirror/projection-lock.ts` 的那把锁里跑，因为它和重放循环写同一份日志；`goal-reconcile.ts` 是纯函数，所以"追加还是重建"这个判断不需要宿主机、不需要镜像也能测。
+
+替换的正确性还依赖一条约束：**合成的事件必须被折叠接受**。`applyGoalProjection` 会 latch 第一条它折叠不进去的事件，所以一条猜出来的修复事件会把"能修的偏差"变成"永久冻结"——比不修更糟。因此每条计划事件在追加前要过 `repairableEvent`，追加后要重读投影确认它真的前进了。
 
 摘要的裁剪在 `trimmedCompactionSummary`（`packages/local-plugin/src/mirror/events.ts`）里，它只碰 `rawOutput`；`summary`、`shadowedSeqs`、`shadowedTokenCount`、`provider`、`model`、`usage` 全部原样通过。`text` 块被丢掉而不是留作 `summary` 的第二份副本——同一段文本存两份，读者无法判断哪一份是权威。
 

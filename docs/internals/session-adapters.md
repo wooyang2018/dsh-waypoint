@@ -62,6 +62,7 @@
 | Remote 命名空间 / 操作 | 策略 | 含义 |
 |---|---|---|
 | `goals` | forward | `POST /sessions/:id/goals` 在拥有该会话的宿主机上执行，追加 `goal/change`；重放更新本地横幅。`goals.get` 保持投影读，`goals.remoteExportCreate`（`create` 的线上孪生）像其他变更一样转发。调用**形状**也是契约的一部分：原装方法是同步的，所以本机拥有的会话原样答回 `GoalView`（或同步抛 `GoalError`），只有镜像会话返回 promise。那个 promise 在它被创建的地方处理，所以一次拒绝会被记录、并且仍然到达 Gateway——绝不成为未处理的 rejection，因为 DSH 对它的回答是 `process.exit(1)` |
+| `goals`（`op: "get"`） | forward | 同一路由的读那一半，能力是 `session.goal-read`。它**不**替换 `goals.get`：进程内的 `get` 必须保持同步（`dsh-tool-goal` 的 completion authority、`/goal` 命令、以及 round driver 的 `drivable()` 都同步调用它），而且它必须继续答**本进程折叠出来的** `activation`，否则这条镜像会被自己的 round driver 当成可驱动的，于是两个驱动器同时跑。浏览器侧要的是宿主机的 `activation`（那是进程内状态，重放永远折成 `disarmed`），它走 `host/session/goal` 这条 host-api 路由，由 `client/mirror-goal-activation.ts` 打到那条路由——`useGoalActivation` 本来就 await 一个 promise，所以那里没有形状问题 |
 | `job` | forward | `GET /sessions/:id/jobs` 流式返回宿主机自己的名册（`list`），`GET /sessions/:id/jobs/:jobId` 返回它的输出（`follow`） |
 | `job/kill` | refuse | 停一个作业需要拥有它的那个注册表；携带的 id 是远端的，而本版本没有用于任务控制的远端 id 路由 |
 | `agentTeams` | forward | `POST /sessions/:id/team` 在宿主机上追加 `team/mode` |

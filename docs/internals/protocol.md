@@ -175,7 +175,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `POST` | `/sessions/:id/unarchive` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/rename` | `{ "title": "…" }` | `RenameSessionResult`：`{ "title": "…" }` —— 主机按自己的归一化之后接受的标题 |
 | `POST` | `/sessions/:id/working-directory` | `{ "path": "/abs/dir" }` | `RemoteWorkingDirectoryResult`：`{ "cwd": "…" }` —— 主机解析、校验并提交的标准目录 |
-| `POST` | `/sessions/:id/goals` | `{ "op": "create" \| "edit" \| "pause" \| "resume" \| "complete" \| "clear" \| "block", "objective"?, "maxGoalRounds"?, "ref"?: { "id", "revision" }, "reason"?: { "code", "message" } }` | `{ "op", "view"?: RemoteGoalView, "cleared"?: RemoteGoalRef }`；goal 服务自己的拒绝（`GOAL_*`）以 `internal` 加它的消息出现 |
+| `POST` | `/sessions/:id/goals` | `{ "op": "create" \| "edit" \| "pause" \| "resume" \| "complete" \| "clear" \| "block" \| "get", "objective"?, "maxGoalRounds"?, "ref"?: { "id", "revision" }, "reason"?: { "code", "message" } }` | `{ "op", "view"?: RemoteGoalView, "cleared"?: RemoteGoalRef }`；goal 服务自己的拒绝（`GOAL_*`）以 `internal` 加它的消息出现 |
 | `POST` | `/sessions/:id/team` | `{ "enabled": true \| false }` | `{ "enabled": … }` |
 | `POST` | `/attachments/read` | `{ "kind": "image", "ref": { "mediaType": "image/png", "bytes": 143563, "width": 870, "height": 627 } }` 或 `{ "kind": "file", "ref": { "name": "report.txt" } }` | `AttachmentReadResult`；缺字段是 `request/invalid`，对象被裁掉是 `attachment/not-found` |
 | `POST` | `/catalog/commands` | `{ "sessionId": "…" }` 或 `{ "agentPreset": "…", "cwd": "/abs/dir" }` | `{ commands: RemoteCommandDescriptor[] }` |
@@ -442,11 +442,14 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 | 路由 | 能力 | 远端写者 |
 |---|---|---|
 | `POST /sessions/:id/goals` | `session.goals` | `ctx.goals.<op>`，它会追加 `goal/change` |
+| `POST /sessions/:id/goals`（`op: "get"`） | `session.goal-read` | 无写者：答的是 `ctx.goals.get(agent)` 此刻持有的那个 goal |
 | `POST /sessions/:id/team` | `session.team` | `ctx.agentTeams.setEnabled`，它会追加 `team/mode` |
 | `GET /sessions/:id/jobs`、`GET /sessions/:id/jobs/:jobId` | `session.jobs` | `ctx.jobController.list`/`follow`，从远端 registry 流出 |
 | `POST /sessions/:id/working-directory` | `session.working-directory` | `ctx.workingDirectory.set`，它会追加 `working-directory/change` |
 
 - **重点在写者，不在值。** 这些路由每一条都终结于一次向远端会话日志的追加；镜像像重放任何其他事件一样重放那次追加，于是本地投影、goal 横幅与 job 面板保持正确，且没有第二个写者要对账。
+- **读那一条是例外，而且需要它自己的能力。** `op: "get"` 不写任何东西，它存在是因为镜像侧的 goal 折叠**可能已经错了而看不出来**：DSH 把第一条折叠不进去的事件 latch 进投影的 `failure`，此后每条事件都答同一个状态。冻结下来的值看起来完全正常，只有宿主能说出真相。它单独占 `session.goal-read` 而不是搭 `session.goals` 的便车，因为两者的回退方向相反：缺写能力退化成"照旧本地写"（错，但和上一个版本一致），缺读能力**没有诚实的回退**——重读本地折叠等于向自己确认那个正在被怀疑的分叉。所以旧 agent 在这里必须大声失败。
+- **`get` 的空答案是答案。** 宿主当前没有 goal 时答 `{ "op": "get" }`，`view` 缺席。把它当成畸形帧就把"宿主没有 goal"变成了传输失败，调用方会保留它正想替换掉的旧值。
 - **目录变更由它的拥有者决定。** 主机把请求的路径相对会话自己的目录解析（相对路径在那里解析，不在这里），校验它指名一个已存在的目录，然后才提交。主机没有的路径答 `working-directory/not-found`；两侧都不写。
 - **Agent 是被解析的，不是被接收的。** 每个 handler 拿一个会话 id，并通过 `sessionController.resolveAgent`（在没有它的版本上回退到 `ctx.agents.get`）解析活的 Agent，因为 goal 与 Team 服务检查的是**实例身份**，一个从线上重建的值永远满足不了。
 - **打不开的 job 流要大声失败。** 第一帧在 SSE 头写出之前就被拉取，所以"这台主机没有 job controller"或"没有这个 job"是 JSON 失败；一条打开了又没发帧就关掉的 SSE 会读成"job 已结束"。

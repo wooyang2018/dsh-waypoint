@@ -4,6 +4,27 @@
 
 ### Fixed
 
+- **A mirrored Session's goal banner froze permanently and never recovered.** The replay filter dropped
+  every `user/message` whose source was not a human, on the theory that a non-human source means
+  injected model context. That held for every producer that existed when the rule was written and for
+  none added since — and DSH's goal continuation appends exactly such a message for each round, which
+  is the only thing that carries the round counter. With it dropped, a `goal complete` declaring
+  `roundsStarted: 1` reached a strict fold still reading `0`, which latched
+  `goal complete does not preserve the current counters and timestamps` and then answered every later
+  goal event with the same state. What made it expensive is that nothing looked wrong: the frozen value
+  is a valid-looking goal, so the banner kept claiming the goal was running while the host had finished
+  it, every edit or clear was refused on the host as a stale revision, and reopening the Session
+  re-derived the same failure from the same log. The filter is now an explicit allowlist of injected
+  context rather than an exclusion rule, so a source this build has never heard of is kept — an extra
+  card is visible and harmless, a dropped event is unrecoverable because the replay floor has already
+  passed it — and a dropped conversation message now warns once per Session instead of logging at debug.
+- **A mirrored Session's turn outline listed every turn with an empty prompt.** The prompt preview in
+  the rail attaches only to a `user/message` that arrives *after* that turn's `turn/start`. The mirror
+  wrote its optimistic bubble after awaiting the forward, so when the replayed `turn/start` landed
+  during that await the local log read prompt-then-turn-start — an order the remote never produces.
+  The conversation itself rendered correctly, which is why only the outline was mute. The echo is now
+  re-appended as a surface replacement over its own node, moving it inside the turn without a second
+  bubble, and only when the order is actually wrong.
 - **A loopback address in a transcript never published its port.** The interceptor resolved its anchor
   with `event.target.closest('a[href]')` from a `document`-level capture listener, and a transcript
   renders inside a shadow root: the click arrives **retargeted** to the host element, so `closest()`
@@ -38,6 +59,24 @@
 
 ### Added
 
+- **A mirrored Session's goal is now reconciled against the host that owns it.** Correct input stops
+  new divergences, but a Session already frozen on a user's machine can only be repaired, and the fold
+  that broke is append-only: once latched, no further event is folded at all. So reconciliation asks
+  the owning host what it actually holds — `op: "get"` on the existing goal route, gated by its own
+  `session.goal-read` capability because a missing read has no honest local fallback — and then either
+  replays the events this side missed (the missing rounds, then the phase change, every field taken
+  from the host's own view) or rebuilds the mirror from a fresh snapshot when no append can work. Each
+  synthesized event is validated before it is appended and the projection is read back afterwards,
+  because a repair event the fold rejects would turn a repairable divergence into the permanent freeze
+  the mechanism exists to undo.
+- **The goal banner now offers Resume for a mirror whose automation is armed on the host.** `activation`
+  exists only in the process running the conversation, and a *replayed* `goal/change` always folds to
+  `disarmed` — deliberately, since it is what keeps this side's round driver from treating a mirror as
+  drivable. The banner reads it through a new `host/session/goal` route instead of the local fold, so a
+  goal whose rounds are being driven remotely no longer looks paused here. The in-process read keeps
+  its synchronous local answer, because the three callers that hold it (`dsh-tool-goal`'s completion
+  authority, the `/goal` command, and the round driver) depend on that shape and on seeing *this*
+  process's activation.
 - **The acceptance harness covers the surfaces a person clicks, not just the routes behind them.** The
   suite had eighteen scenarios, nine of them `ui`; it now has thirty-seven, twenty-seven of them `ui`,
   and every one runs against a real host in a throwaway `DSH_HOME`. The new scenarios are the host card
