@@ -258,6 +258,11 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // fixture that answered `false` would silently exercise the offline fallback
   // instead of the forwarding every queue case is about.
   'session.pending', 'session.queue',
+  // The host records a prompt's caller-supplied identity as the durable message's
+  // `source.rpcId`. A fixture that answered `false` would make every prompt with
+  // an id refuse, which is what the capability's own case asserts — a case that
+  // subtracts this one is the "older agent" shape.
+  'session.prompt-identity',
 ]
 
 /**
@@ -517,6 +522,14 @@ export function harness(
      * one would still look identical by text alone.
      */
     content?: readonly PromptContentPart[]
+    /**
+     * The identity the prompt already had when it reached the mirror.
+     *
+     * Recorded because it is the only thing that lets the echo be recognised now
+     * that no local copy exists: the fake host echoes it back as `source.rpcId`,
+     * exactly as the real one records the id it was given.
+     */
+    requestId?: string
   }> = []
   /** Prompts the fixture refused because the selection was "unavailable". */
   const rejectedPrompts: Array<{ sessionId: string; text: string }> = []
@@ -578,7 +591,7 @@ export function harness(
   /** Remote Sessions whose active turn was cancelled. */
   const cancelled: string[] = []
   /** Generation continuations forwarded to the fake host. */
-  const continuations: Array<{ hostId: string; sessionId: string }> = []
+  const continuations: Array<{ hostId: string; sessionId: string; requestId?: string }> = []
   /** Approval policies forwarded to the fake host. */
   const approvalPolicies: Array<{ hostId: string; sessionId: string; policy: string }> = []
   /** Titles this side pinned on the local title service, in order. */
@@ -938,8 +951,8 @@ export function harness(
     },
     async selectModel(_host: string, _session: string, selection: unknown) { selections.push(selection) },
     /** One generation continuation forwarded to the fake host. */
-    async promptContinuation(hostId: string, sessionId: string): Promise<AcceptedResult> {
-      continuations.push({ hostId, sessionId })
+    async promptContinuation(hostId: string, sessionId: string, requestId?: string): Promise<AcceptedResult> {
+      continuations.push({ hostId, sessionId, ...requestId === undefined ? {} : { requestId } })
       return { accepted: true }
     },
     /** One approval policy forwarded to the fake host. */
@@ -1074,6 +1087,7 @@ export function harness(
       mode?: unknown,
       selection?: { provider: string; model: string },
       content?: readonly PromptContentPart[],
+      requestId?: string,
     ): Promise<AcceptedResult> {
       if (failPrompt) throw new Error('remote prompt failed')
       if (selection !== undefined && rejectSelection !== undefined
@@ -1087,6 +1101,7 @@ export function harness(
         ...mode === 'queue' || mode === 'steer' ? { mode } : {},
         ...selection === undefined ? {} : { selection },
         ...content === undefined ? {} : { content },
+        ...requestId === undefined ? {} : { requestId },
       })
       order.push(`prompt:${sessionId}`)
       return { accepted: true }

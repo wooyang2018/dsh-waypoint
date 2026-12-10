@@ -131,60 +131,32 @@ export interface MirrorInbox {
  */
 export interface PendingUser {
   /**
-   * Flattened text of the prompt, used to tell which remote `user/message`
-   * this optimistic entry belongs to.
+   * The identity the prompt already had when it reached this side, forwarded to
+   * the host that writes the durable message.
    *
-   * Pairing by position alone is what let a cancelled prompt claim the next
-   * message another client sent: the queue shifted whatever arrived. Matching
-   * on text cannot bind the wrong entry, and an unmatched remote message then
-   * falls through to a normal append instead of overwriting a local one.
+   * A message carries it in `source.rpcId`, and the host records the id it is
+   * given as that message's own `source.rpcId` — so the replayed `user/message`
+   * comes back carrying the id that was forwarded, and that is what the echo is
+   * recognised by. Absent for a message that never had one (an automatic turn, a
+   * relay from another agent): nothing is waiting for those, and such an entry
+   * can only be retired by a cancel or by the send's own failure.
    *
-   * Mutable because the forwarded text is not always the composed text: a local
-   * file reference is replaced on the way out, and the remote echoes the
-   * replacement. `#sendPrompt` settles this to the text it actually sent before
-   * the request leaves, so the echo still pairs with this entry.
-   *
-   * It is empty for a prompt that carries only attachments, which is why
-   * {@link PendingUser.signature} exists.
+   * Pairing used to be three tiers of *resemblance* — text, then an attachment
+   * signature, then a looser attachment shape — because a local copy existed and
+   * the echo had to be matched back to it. Each tier was a guess about what the
+   * remote is entitled to change (it re-encodes an image, it sanitizes a name),
+   * and a wrong guess claimed another client's message. An id is not a guess:
+   * either it is this prompt's or it is not.
    */
-  text: string
-  /**
-   * Stable signature of the parts this prompt sent, so a prompt with no text
-   * still has an identity the echo can be matched against.
-   *
-   * A prompt carrying only an image has `text === ''`, so the text comparison
-   * cannot bind it and the replayed `user/message` used to be appended as a
-   * second node — one image, two bubbles. The empty-text guard cannot simply be
-   * dropped: an empty entry would then claim the first empty-text remote
-   * message whatever it carried, which is worse than the duplicate.
-   *
-   * Derived from {@link attachmentSignature}, which both sides compute from the
-   * same parts, so the two agree by construction — until the remote re-encodes
-   * the image on admission, which is exactly what {@link PendingUser.shape} is
-   * for.
-   */
-  signature: string
-  /**
-   * The ordered *kinds* of attachment parts, with no media type and no name.
-   *
-   * The exact signature above names the media type and display name, and the
-   * remote is entitled to change both: admission normalizes an image (alpha
-   * routing picks JPEG or WebP) and may sanitize a name. For a prompt that also
-   * carries text that drift is harmless, because text alone identifies it — but
-   * an attachment-only prompt has no text to fall back on, so a strict signature
-   * would duplicate every image the remote re-encoded. This tier survives that:
-   * a re-encode changes the media type, not the fact that the prompt carried one
-   * image.
-   */
-  shape: string
+  rpcId?: string
   /**
    * The remote echo consumed this entry before `promptSession` answered.
    *
    * Both sides race: the pump is an independent async iterator, so the replayed
-   * `user/message` can arrive while the send is still awaiting its RPC. The echo
-   * path cannot return a local seq yet (`localSeq` is still -1), so it records the
-   * fact here instead of leaving the sender to conclude, from an array the entry
-   * has already left, that the user cancelled.
+   * `user/message` can arrive while the send is still awaiting its RPC. The entry
+   * is removed from the queue when that happens, so without this flag the sender
+   * would conclude, from an array its entry has already left, that the user
+   * cancelled.
    */
   echoed?: boolean
   /**

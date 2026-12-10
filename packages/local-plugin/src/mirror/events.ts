@@ -173,17 +173,21 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
 /**
  * Types the mirror also appends itself, so their presence proves nothing.
  *
- * An optimistic `user/message` is written before the remote echoes it, a
- * `turn/end` is written to close a turn the mirror cancelled or abandoned, and
+ * A `turn/end` is written to close a turn the mirror cancelled or abandoned, and
  * `model/selection` records a local choice. Each is a real remote type as well —
  * membership here says "the mirror may have written this", not "the remote did
  * not".
+ *
+ * `user/message` is deliberately absent. It used to be here for the optimistic
+ * copy `#sendPrompt` appended before the host echoed the prompt; that copy is
+ * gone, so a `user/message` above the recorded floor is now exactly what it looks
+ * like — remote content the record does not account for — and reading it as the
+ * mirror's own work would hide the one condition this set exists to detect.
  */
 const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
   'model/selection',
   'request/header',
   'turn/end',
-  'user/message',
 ])
 
 /**
@@ -319,27 +323,14 @@ interface MirrorDegradedEvent {
 }
 
 
-import { randomUUID } from 'node:crypto'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { isLocalAbsolutePath } from './anchor-path.ts'
-import type { MirrorAgent, MirrorModelSelection, MirrorRuntime, PendingUser } from './types.ts'
+import type { MirrorAgent, MirrorModelSelection, MirrorRuntime } from './types.ts'
 
 /** Re-exported so a caller that already imports this module keeps its import path. */
 export { canonicalPath, key, readAllBytes, safe } from './util.ts'
 export { isLocalAbsolutePath }
-
-/**
- * The `id` a queued message carries, whatever type it has.
- *
- * Returns `unknown` on purpose: `locate` has to match the value the caller passed
- * in, including a missing id (`undefined`). See {@link messageIdentityOf} for the
- * stricter form used where an identity must be a non-empty string.
- */
-export function messageIdentity(message: unknown): unknown {
-  return typeof message === 'object' && message !== null ? (message as { id?: unknown }).id : undefined
-}
-
 
 export function replacementResolves(
   event: RemoteSessionEvent,
@@ -827,16 +818,18 @@ export function appendRemoteEvent(
   // only has to record that the echo arrived before the send's RPC answered, so
   // the sender does not conclude from an emptied array that the user cancelled.
   //
-  // Matching stays by text and attachment identity rather than by position,
-  // because a prompt the host never accepted leaves an entry behind, and shifting
-  // the queue would let that entry claim a message another client sent.
+  // The match is the id the prompt already carried and the host wrote back as
+  // `source.rpcId`. It used to be resemblance — text, then an attachment
+  // signature, then a looser attachment shape — because a local copy existed and
+  // the echo had to be matched back to it; every tier was a guess about what the
+  // remote may legitimately change, and a wrong guess claimed a message another
+  // client had sent. An id is not a guess: an echo that does not carry this
+  // prompt's id is not this prompt's echo, and it is appended as the history it
+  // is.
   if (event.type === 'user/message' && runtime.pendingUsers.length > 0) {
-    const source = (event.data as { source?: { kind?: unknown } }).source
-    if (source?.kind === 'user') {
-      const text = promptTextFromRemote(event.data)
-      const signature = promptSignatureFromRemote(event.data)
-      const shape = promptShapeFromRemote(event.data)
-      const index = pendingUserIndex(runtime.pendingUsers, text, signature, shape)
+    const rpcId = messageRpcId(event.data)
+    if (rpcId !== undefined) {
+      const index = runtime.pendingUsers.findIndex(pending => pending.rpcId === rpcId)
       if (index >= 0) {
         const [pending] = runtime.pendingUsers.splice(index, 1)
         if (pending !== undefined) pending.echoed = true
@@ -856,17 +849,6 @@ export function appendRemoteEvent(
   return undefined
 }
 
-
-export function messageData(message: unknown): unknown {
-  if (typeof message !== 'object' || message === null) return message
-  const record = message as { id?: unknown; role?: unknown; content?: unknown; source?: unknown }
-  return {
-    ...typeof record.id === 'string' ? { id: record.id } : { id: `msg-${randomUUID()}` },
-    role: 'user',
-    content: Array.isArray(record.content) ? record.content : [],
-    source: record.source ?? { kind: 'user' },
-  }
-}
 
 export function toSeedEvent(
   event: RemoteSessionEvent,
@@ -1018,15 +1000,41 @@ export function latestRemoteSandboxMode(events: readonly RemoteSessionEvent[]): 
 /**
  * The `id` of a message, or `undefined` when it has none usable.
  *
- * Stricter than {@link messageIdentity} by design: a prompt is paired with the
- * remote message it replays, and pairing on an empty or non-string id would
- * match unrelated messages. Callers that only need to find the same object they
- * queued want `messageIdentity`.
+ * A message id names one object: a promotion has to find the same message it
+ * already sent, and matching on an empty or non-string id would bind an
+ * unrelated one. This is the message's *own* identity — what {@link messageRpcId}
+ * carries is the caller's identity for the prompt it is, and the two are not the
+ * same thing.
  */
 export function messageIdentityOf(message: unknown): string | undefined {
   if (typeof message !== 'object' || message === null) return undefined
   const id = (message as { id?: unknown }).id
   return typeof id === 'string' && id !== '' ? id : undefined
+}
+
+/**
+ * The caller identity one message carries, or `undefined` when it has none.
+ *
+ * DSH records the id a prompt was submitted under as `source.rpcId`, and only on
+ * a source that can have one: a human prompt and a retry. Injected model context,
+ * a goal's automatic round, a schedule, a relay from another agent — none of them
+ * carries an id, which is precisely what lets the echo be recognised: an event
+ * with this prompt's id is this prompt's echo, and anything else is history.
+ *
+ * Read on both sides of the tunnel. The local message carries the id the client
+ * minted when it submitted, and the replayed remote message carries the same id
+ * back because it was forwarded rather than re-minted.
+ *
+ * @param message - a local user message, or a replayed event's `data`.
+ * @returns the non-empty id, or undefined.
+ */
+export function messageRpcId(message: unknown): string | undefined {
+  if (typeof message !== 'object' || message === null) return undefined
+  const source = (message as { source?: unknown }).source
+  if (typeof source !== 'object' || source === null) return undefined
+  const record = source as { kind?: unknown; rpcId?: unknown }
+  if (record.kind !== 'user' && record.kind !== 'retry') return undefined
+  return typeof record.rpcId === 'string' && record.rpcId !== '' ? record.rpcId : undefined
 }
 
 export function isUserPromptMessage(message: unknown): boolean {
@@ -1038,162 +1046,7 @@ export function isUserPromptMessage(message: unknown): boolean {
     && (record.source as { kind?: unknown }).kind === 'user'
 }
 
-/**
- * Flatten a prompt's text parts into one comparable string.
- *
- * Only text is compared here. A part that carries an attachment has no id the
- * remote echoes back — the id it echoes names bytes in *its* store — so
- * {@link attachmentSignature} describes such a part by its kind, media type and
- * display name instead, and {@link pendingUserIndex} combines the two.
- */
-export function promptTextFromRemote(data: unknown): string {
-  const content = typeof data === 'object' && data !== null
-    ? (data as { content?: unknown }).content
-    : undefined
-  if (Array.isArray(content)) {
-    return content
-      .map(part => typeof part === 'object' && part !== null && (part as { type?: unknown }).type === 'text'
-        ? String((part as { text?: unknown }).text ?? '')
-        : '')
-      .filter(text => text.trim() !== '')
-      .map(text => text.trim())
-      .join('\n')
-  }
-  const text = typeof data === 'object' && data !== null ? (data as { text?: unknown }).text : undefined
-  return typeof text === 'string' ? text.trim() : ''
-}
 
-export function promptText(message: unknown): string {
-  return promptParts(message)
-    .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
-    .map(part => part.text.trim())
-    .join('\n')
-}
-
-/**
- * Ordered kinds of one prompt's non-text parts, without media type or name.
- *
- * The tier below {@link attachmentSignature}, and the reason it exists: the
- * remote re-normalizes an image on admission, so the media type it echoes can
- * differ from the one that was forwarded (alpha routing picks JPEG or WebP) and
- * a display name may be sanitized. A prompt that also carries text does not care,
- * because the text identifies it. One that carries *only* an attachment does,
- * and this is what survives the drift: a re-encode changes a media type, not the
- * fact that the prompt carried one image.
- *
- * A content part counts by its `type` alone; anything unrecognised is skipped, so
- * an added text part cannot shift the shape.
- *
- * @param content - ordered content parts, forwarded or echoed.
- * @returns the shape; empty when the prompt carries no attachment part.
- */
-export function attachmentShape(content: readonly unknown[]): string {
-  const kinds: string[] = []
-  for (const part of content) {
-    if (typeof part !== 'object' || part === null) continue
-    const type = (part as { type?: unknown }).type
-    if (type === 'image' || type === 'file') kinds.push(type)
-  }
-  return kinds.join('\n')
-}
-
-/**
- * Stable signature of one prompt's non-text parts, in order.
- *
- * Each part is described as `type:mediaType:name` with empty fields when the
- * part has none, so the description carries what the remote echoes back — the
- * kind, the media type of an image, and the display name — and nothing that
- * would differ between the two sides, such as a local attachment id or the
- * bytes themselves. Parts are joined in order, because a prompt may carry
- * several and "an image and a file" must not read the same as "a file and an
- * image".
- *
- * Computed by the same function on both sides: the forward side passes what
- * `#promptContent` returned, the echo side passes the replayed `user/message`
- * content, so the two agree by construction. Both spellings of a part are read
- * because they differ: a forwarded image carries `mediaType` and `name` on the
- * part, while a persisted one keeps them inside its `attachment` reference.
- *
- * @param content - ordered content parts, forwarded or echoed.
- * @returns the signature; empty when the prompt carries no attachment part.
- */
-export function attachmentSignature(content: readonly unknown[]): string {
-  const described: string[] = []
-  for (const part of content) {
-    if (typeof part !== 'object' || part === null) continue
-    const record = part as { type?: unknown; mediaType?: unknown; name?: unknown; attachment?: unknown }
-    if (record.type !== 'image' && record.type !== 'file') continue
-    const attachment = typeof record.attachment === 'object' && record.attachment !== null
-      ? record.attachment as { mediaType?: unknown; name?: unknown }
-      : undefined
-    const mediaType = typeof record.mediaType === 'string'
-      ? record.mediaType
-      : typeof attachment?.mediaType === 'string' ? attachment.mediaType : ''
-    const name = typeof record.name === 'string'
-      ? record.name
-      : typeof attachment?.name === 'string' ? attachment.name : ''
-    described.push(`${record.type}:${mediaType}:${name}`)
-  }
-  return described.join('\n')
-}
-
-/** Signature of the attachment parts a replayed `user/message` echoes. */
-export function promptSignatureFromRemote(data: unknown): string {
-  const content = typeof data === 'object' && data !== null
-    ? (data as { content?: unknown }).content
-    : undefined
-  return Array.isArray(content) ? attachmentSignature(content) : ''
-}
-
-/** Attachment shape of the parts a replayed `user/message` echoes. */
-export function promptShapeFromRemote(data: unknown): string {
-  const content = typeof data === 'object' && data !== null
-    ? (data as { content?: unknown }).content
-    : undefined
-  return Array.isArray(content) ? attachmentShape(content) : ''
-}
-
-/**
- * Where in the pending queue a replayed `user/message` belongs.
- *
- * Text and attachment signature together, in that order of emphasis, with a
- * shallow third tier for the prompts that have neither:
- *
- * - An entry with text is identified by that text. The signature is tried first
- *   and is the better answer when it matches, but the remote is allowed to
- *   re-encode an image (normalization picks the media type) or sanitize a
- *   display name, and one drifted part must not turn an ordinary `text + image`
- *   prompt into the duplicate bubble this matching exists to remove. Falling
- *   back to text keeps that case where it has always been.
- * - A prompt with no text — one image, one file — has no text fallback, so it
- *   matches on the exact signature and then on {@link attachmentShape}. The
- *   second tier is what closes the re-encode case: the remote's normalization
- *   changes a media type, not the ordered kinds, so the echo still binds.
- * - An entry with neither text nor a matching shape is left alone: the remote
- *   message is appended as history. That is the safe direction, and it is what
- *   keeps an empty queue from claiming the first attachment the remote sends
- *   whatever it carries — the shape tier still requires the same ordered kinds,
- *   so an image never claims a file.
- *
- * @param pending - the queue, oldest first.
- * @param text - flattened text of the replayed message.
- * @param signature - attachment signature of the replayed message.
- * @param shape - attachment kinds of the replayed message.
- * @returns the index to consume, or -1 when nothing matches.
- */
-export function pendingUserIndex(
-  pending: readonly PendingUser[],
-  text: string,
-  signature: string,
-  shape: string,
-): number {
-  const exact = pending.findIndex(entry => entry.text === text && entry.signature === signature)
-  if (exact >= 0) return exact
-  if (text === '') {
-    return shape === '' ? -1 : pending.findIndex(entry => entry.text === '' && entry.shape === shape)
-  }
-  return pending.findIndex(entry => entry.text === text)
-}
 
 /** One prompt part this mirror knows how to forward, in message order. */
 type MirrorPromptPart =

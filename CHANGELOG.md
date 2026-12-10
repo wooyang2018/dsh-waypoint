@@ -19,6 +19,19 @@
 
 ### Changed
 
+- **A prompt is recognised by the identity it carries, and the three tiers of resemblance are gone.**
+  The mirror appends no prompt of its own, so what remained of the pairing was a guess: `pendingUsers`
+  matched the replayed `user/message` by text, then by an attachment signature (`type:mediaType:name`),
+  then by the ordered *kinds* of the non-text parts. Every tier existed because a local copy had to be
+  matched back, and every tier was a guess about what the remote is entitled to change — it re-encodes an
+  image on admission, it sanitizes a display name — so a strict tier missed and a loose one claimed a
+  message another client had sent: a cancelled prompt's leftover entry swallowed the next same-text
+  message. The forwarded `requestId` is now the whole of it, and `attachmentSignature`,
+  `attachmentShape`, `promptSignatureFromRemote`, `promptShapeFromRemote`, `promptTextFromRemote` and
+  `pendingUserIndex` are gone with the local copy. `user/message` also leaves `MIRROR_WRITES_TOO`: it
+  was listed for the optimistic append that no longer exists, and keeping it there would read a real
+  replay gap as the mirror's own bookkeeping. A prompt the host accepted now leaves no entry behind at
+  all, so the table cannot grow with every message ever typed.
 - **The queue a mirrored Session shows is the remote Agent's, not a local copy.** Enqueueing, editing,
   removing and steering a pending message used to be answered by this side: `createMirrorInbox` appended
   its own `agent/inbox/spliced`, `turn/end` flushed that list to the host, and `updateQueue` edited it in

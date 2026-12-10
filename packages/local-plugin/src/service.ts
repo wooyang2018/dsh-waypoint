@@ -1293,6 +1293,7 @@ export class RemoteHostsService {
     mode?: PromptDeliveryMode,
     selection?: { provider: string; model: string; reasoningEffort?: string },
     content?: readonly import('@dsh-waypoint/protocol').PromptContentPart[],
+    requestId?: string,
   ): Promise<AcceptedResult> {
     return this.#withClient(id, async client => {
       await client.promptSession(sessionId, {
@@ -1300,6 +1301,7 @@ export class RemoteHostsService {
         ...mode === undefined ? {} : { mode },
         ...content === undefined ? {} : { content },
         ...selection === undefined ? {} : selection,
+        ...requestId === undefined ? {} : { requestId },
       })
       return { accepted: true }
     })
@@ -1313,10 +1315,15 @@ export class RemoteHostsService {
    * `session/agent-busy` when a turn is running or input is already queued).
    * @param id - host id.
    * @param sessionId - remote Session to continue.
+   * @param requestId - the caller's identity, recorded as the `retry` message's
+   *   `source.rpcId` so the caller can settle its own echo.
    */
-  async promptContinuation(id: string, sessionId: string): Promise<AcceptedResult> {
+  async promptContinuation(id: string, sessionId: string, requestId?: string): Promise<AcceptedResult> {
     return this.#withClient(id, async client => {
-      await client.promptSession(sessionId, { continuation: true })
+      await client.promptSession(sessionId, {
+        continuation: true,
+        ...requestId === undefined ? {} : { requestId },
+      })
       return { accepted: true }
     })
   }

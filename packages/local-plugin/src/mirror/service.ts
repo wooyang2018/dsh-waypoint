@@ -130,8 +130,6 @@ import type {
   WorkspaceRecord,
 } from './types.ts'
 import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
-  attachmentShape,
-  attachmentSignature,
   canonicalPath,
   declaresTimedQuestions,
   isCompactionCheckpoint,
@@ -150,9 +148,9 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   localQuestionHeader,
   localSpan,
   messageIdentityOf,
+  messageRpcId,
   modelOptions,
   promptParts,
-  promptText,
   remapRemoteEvent,
   safe,
   selectionKey,
@@ -2462,7 +2460,16 @@ export class RemoteMirrorService {
       // DSH's own "continue the turn that just ended": an empty-content prompt is
       // a continuation, not a prompt with nothing in it. Dropping it here is what
       // made a retry on a mirrored Session do nothing at all.
-      void this.#sendContinuation(runtime).catch(error => {
+      //
+      // A continuation is a message too, and it carries the caller's id just as a
+      // typed prompt does: the remote records it as a `retry` message, and the
+      // client settles the retry button's own echo the same way.
+      const rpcId = messageRpcId(message)
+      if (rpcId !== undefined && !this.#roster.supportsAgent(runtime.record.hostId, 'session.prompt-identity')) {
+        this.#reportPromptError(runtime, outdatedAgent('prompt identity', runtime.record.hostId, runtime.record.localSessionId))
+        return
+      }
+      void this.#sendContinuation(runtime, rpcId).catch(error => {
         this.#reportPromptError(runtime, error)
       })
       return
@@ -2489,13 +2496,17 @@ export class RemoteMirrorService {
    * the replay like any other step. A refusal — `session/agent-busy` when a turn is
    * running or input is already queued — travels to the notice surface, because a
    * retry that cannot happen has to say why.
+   *
+   * @param runtime - mirror whose turn is continued.
+   * @param requestId - the caller's identity for this continuation, forwarded so
+   *   the remote's `retry` message carries it.
    */
-  async #sendContinuation(runtime: MirrorRuntime): Promise<void> {
+  async #sendContinuation(runtime: MirrorRuntime, requestId?: string): Promise<void> {
     if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
     if (runtime.record.remoteArchived === true) {
       throw remoteArchivedError()
     }
-    await this.#hosts.promptContinuation(runtime.record.hostId, runtime.record.remoteSessionId)
+    await this.#hosts.promptContinuation(runtime.record.hostId, runtime.record.remoteSessionId, requestId)
   }
 
   /**
@@ -2526,7 +2537,18 @@ export class RemoteMirrorService {
       throw remoteArchivedError()
     }
     if (promptParts(message).length === 0) throw new Error('prompt has no content')
-    const pending: PendingUser = { text: promptText(message), signature: '', shape: '' }
+    // The prompt keeps the identity it arrived with. The client that submitted it
+    // settles its own echo when a durable message comes back carrying this id, and
+    // retires the uploads it bound to it — so the id has to reach the process that
+    // writes that message. An agent that cannot record it is refused rather than
+    // asked to mint its own: an id this side never sees again leaves the client's
+    // echo on screen beside the real message, forever, with no event that could
+    // take it away.
+    const rpcId = messageRpcId(message)
+    if (rpcId !== undefined && !this.#roster.supportsAgent(runtime.record.hostId, 'session.prompt-identity')) {
+      throw outdatedAgent('prompt identity', runtime.record.hostId, runtime.record.localSessionId)
+    }
+    const pending: PendingUser = { ...rpcId === undefined ? {} : { rpcId } }
     runtime.pendingUsers.push(pending)
     if (!runtime.running) runtime.awaitingTurn = runtime.latestTurn + 1
     this.#setRunning(runtime, true)
@@ -2542,20 +2564,10 @@ export class RemoteMirrorService {
     try {
       const { text, content } = await this.#promptContent(message, runtime)
       if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
-      // Pair the optimistic entry with the text that will come back. Local file
-      // references are rewritten on the way out (see `#resolveTextReferences`),
-      // and the remote echoes the rewritten text, so recording the original here
-      // would leave this entry unmatched — the replayed `user/message` would then
-      // be appended as history instead of reusing the bubble the user is looking
-      // at. Assignment before the send is what keeps that pairing intact.
-      //
-      // The signature extends the same discipline to the parts that carry no
-      // text: it is computed from what is actually forwarded, so an
-      // attachment-only prompt is still identifiable when it comes back.
-      pending.text = text
-      pending.signature = attachmentSignature(content)
-      pending.shape = attachmentShape(content)
-      await this.#forwardWithSelectionFallback(runtime, text, mode, content, selection)
+      // Both attempts carry the same id. The remote treats a repeated request id
+      // as the same request, so the resend below cannot deliver a prompt twice,
+      // and the message it does write is still the one the client is waiting for.
+      await this.#forwardWithSelectionFallback(runtime, text, mode, content, selection, rpcId)
       // The host has the prompt from here on. What this method can still throw
       // below is about this side's bookkeeping, so a caller must not read it as
       // "nothing was delivered".
@@ -2585,6 +2597,14 @@ export class RemoteMirrorService {
       if (index >= 0) runtime.pendingUsers.splice(index, 1)
       this.#setRunning(runtime, false)
       throw error
+    } finally {
+      // A prompt that got as far as the host is not this side's to keep. The
+      // entry answers one question — "was this prompt accepted or cancelled?" —
+      // and a send that has answered is past it: the echo either already
+      // retired the entry, or it never will, and an entry nobody can retire is
+      // an unbounded table that grows with every message ever typed.
+      const index = runtime.pendingUsers.indexOf(pending)
+      if (index >= 0) runtime.pendingUsers.splice(index, 1)
     }
   }
 
@@ -2613,6 +2633,8 @@ export class RemoteMirrorService {
    * @param mode - delivery mode for the remote queue.
    * @param content - forwarded parts, images and files included.
    * @param selection - the selection to try first, if any.
+   * @param requestId - the caller's identity for this prompt, forwarded on both
+   *   attempts so a resend cannot become a second prompt.
    */
   async #forwardWithSelectionFallback(
     runtime: MirrorRuntime,
@@ -2620,6 +2642,7 @@ export class RemoteMirrorService {
     mode: PromptDeliveryMode,
     content: readonly PromptContentPart[],
     selection: MirrorModelSelection | undefined,
+    requestId: string | undefined,
   ): Promise<void> {
     let candidate = selection
     if (candidate !== undefined && await this.#selectionUnavailable(runtime, candidate)) {
@@ -2641,6 +2664,7 @@ export class RemoteMirrorService {
         mode,
         forwarded,
         content,
+        requestId,
       )
     } catch (error) {
       if (forwarded === undefined || !isSelectionRejection(error)) throw error
@@ -2662,6 +2686,7 @@ export class RemoteMirrorService {
         mode,
         undefined,
         content,
+        requestId,
       )
     }
   }

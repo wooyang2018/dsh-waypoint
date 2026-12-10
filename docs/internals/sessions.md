@@ -45,9 +45,10 @@
 | 方法 | 行为 |
 |---|---|
 | `status` | 跟随镜像的 `running` 标志（由远端 `turn/start` / `turn/end` 驱动），只回答 `running` 或 `idle` |
-| `cancel()` | 发 `POST /sessions/:id/cancel`，只把乐观条目标记为已取消、在本地闭合轮次；队列**不动**，因为远端自己的 cancel 保留收件箱。只有远端**接受**才算数，一次失败的取消保持 UI 处于 running，让 Stop 还能再按一次 |
+| `cancel()` | 发 `POST /sessions/:id/cancel`，只把待定条目标记为已取消、在本地闭合轮次；队列**不动**，因为远端自己的 cancel 保留收件箱。只有远端**接受**才算数，一次失败的取消保持 UI 处于 running，让 Stop 还能再按一次 |
 | `whenIdle()` | 等 `running` 变 false，用运行时自己的 waiter 列表 |
 | `send` / `followup` | 一律以 `mode: 'queue'` 转发；正在运行时由远端的 `followup` 入队，空闲时由远端立刻起一个轮次。本地不排队 |
+| 提示的身份 | 消息带着的 `source.rpcId` 原样转发给宿主机（`session.prompt-identity`），于是它写下的那条持久消息带着**客户端自己铸的那个 id** 回来——客户端靠它结算回声气泡、回收绑定的那次上传。本地不追加任何节点 |
 | `steer` | 立即以 `mode: 'steer'` 发送，不排队 |
 | `sessionController.updateQueue` | 编辑、删除、或把待发条目改成 steer，**转发**到宿主机自己的 `sessionController.updateQueue`（`PendingQueueBridge`，`packages/local-plugin/src/mirror/pending-queue.ts`）；成功后重读 pending。条目 id 是远端铸的，所以远端能找到它 |
 | `inbox` | 队列是远端 Agent 的收件箱。本地读两处：宿主机自己的 pending 应答（`GET /sessions/:id/pending`，每次 poll 与每次变更后刷新），回落到会话 `inbox` 投影对重放出来的 `agent/inbox/spliced` 的折叠 |
