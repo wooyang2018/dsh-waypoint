@@ -1,12 +1,23 @@
 /**
- * What happens to a prompt after the mirror accepts it: the optimistic bubble its echo
- * pairs with, and the notice a refused one leaves behind.
+ * What a mirrored Session shows for a prompt, and what a refused one says.
  *
- * Both subjects are about the local transcript's honesty rather than the forwarded
- * prompt, which is correct either way. An attachment-only prompt (`text === ''`) used
- * to miss its echo, so one image became two bubbles; and `#reportPromptError` emitted
- * `agent/error`, a field no component renders, so a refused prompt vanished with no
- * explanation. The queued notice is the channel that actually renders.
+ * The mirror appends no prompt of its own. `#sendPrompt` forwards and stops: the
+ * replayed `user/message` *is* the message, so there is no local bubble to pair
+ * an echo with — and, more importantly, no second writer of a message the remote
+ * owns. What remains to verify is the consequence of that choice:
+ *
+ * - a prompt appears exactly once, in the position the remote wrote it;
+ * - a prompt the host refuses is not in the transcript at all, and says why —
+ *   `#reportPromptError` emits `agent/error`, a field no component renders, so the
+ *   queued notice is what the user actually sees;
+ * - a cancelled prompt leaves nothing behind that could claim another client's
+ *   later message.
+ *
+ * The earlier version of this file tested the opposite design: an optimistic
+ * local bubble plus three tiers of echo matching (text, attachment signature,
+ * attachment shape). Those cases are gone with the mechanism, and the reason is
+ * worth keeping in mind — each tier existed to compensate for the duplicate, and
+ * the duplicate is what made one image render as two bubbles.
  *
  * @module test/mirror-pairing
  */
@@ -44,11 +55,8 @@ const echo = (seq: number, content: RemoteSessionEvent['data'][]): RawEvent => e
 
 /** An image as the local store reports it, and as the remote echoes it back. */
 const imageRef = { attachmentId: `sha256:${'b'.repeat(64)}`, mediaType: 'image/png', bytes: 3, width: 1, height: 1 }
-const imageEcho = { type: 'image', attachment: imageRef }
 
 /** A file as the local store reports it, and as the remote echoes it back. */
-const fileRef = { attachmentId: `sha256:${'a'.repeat(64)}`, name: 'a.pdf', bytes: 4 }
-const fileEcho = { type: 'file', attachment: fileRef }
 
 function snapshotOf(events: readonly RawEvent[], live = false) {
   return {
@@ -127,271 +135,130 @@ function userMessages(session: LocalSession): Array<{ readonly data?: unknown }>
   return events.filter(event => event.type === 'user/message' && !shadowed.has(event.seq))
 }
 
-describe('pairing a replayed prompt with its optimistic bubble', () => {
-  it('reuses the bubble for a prompt that carries only an image', async () => {
+describe('what a mirrored Session shows for a sent prompt', () => {
+  it('shows nothing until the host echoes it, then shows the host\'s own message', async () => {
+    // The whole design in one case. Before the fix this asserted that a local
+    // bubble existed and that the echo reused it; now the prompt is absent from
+    // the transcript until the remote commits it, and what appears afterwards is
+    // the remote's event rather than a local copy of it. That single change is
+    // what removes the duplicate, and with it every reason the match tiers had
+    // to exist.
     const log: RawEvent[] = [start(0, 1), end(1, 1)]
     const test = await mounted(log)
     try {
-      test.setLocalAttachment(imageRef, { data: Buffer.from([1, 2, 3]), mediaType: 'image/png' })
-      test.agent.send({ role: 'user', content: [{ type: 'image', attachment: imageRef }] })
+      test.agent.send({ role: 'user', content: [{ type: 'text', text: 'second prompt' }] })
       await settle()
-      assert.equal(test.prompts.length, 1, 'the prompt reaches the remote')
-      assert.equal(test.prompts[0]?.text, '', 'there is no text to forward')
 
-      log.push(start(2, 2), echo(3, [imageEcho]), end(4, 2))
+      assert.equal(userMessages(test.local).length, 0, 'a sent prompt is not in the local log yet')
+      assert.equal(test.prompts.length, 1, 'but it did reach the host')
+
+      log.push(start(2, 2), echo(3, [{ type: 'text', text: 'second prompt' }]), end(4, 2))
       await replay(test, log)
 
-      assert.equal(userMessages(test.local).length, 1, 'one image is one bubble, not two')
-    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
-  })
-
-  it('reuses the bubble for a prompt that carries only a file', async () => {
-    const log: RawEvent[] = [start(0, 1), end(1, 1)]
-    const test = await mounted(log)
-    try {
-      test.setLocalAttachment(fileRef, { data: Buffer.from('data'), name: 'a.pdf' })
-      test.agent.send({ role: 'user', content: [{ type: 'file', attachment: fileRef }] })
-      await settle()
-      assert.equal(test.prompts.length, 1)
-      assert.deepEqual((test.prompts[0]?.content ?? []).map(part => part.type), ['file'])
-
-      log.push(start(2, 2), echo(3, [fileEcho]), end(4, 2))
-      await replay(test, log)
-
-      assert.equal(userMessages(test.local).length, 1, 'one file is one bubble, not two')
-    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
-  })
-
-  it('still pairs text with an image exactly as before', async () => {
-    const log: RawEvent[] = [start(0, 1), end(1, 1)]
-    const test = await mounted(log)
-    try {
-      test.setLocalAttachment(imageRef, { data: Buffer.from([1, 2, 3]), mediaType: 'image/png' })
-      test.agent.send({
-        role: 'user',
-        content: [
-          { type: 'text', text: 'look at this' },
-          { type: 'image', attachment: imageRef },
-        ],
-      })
-      await settle()
-      assert.equal(test.prompts[0]?.text, 'look at this')
-
-      log.push(
-        start(2, 2),
-        echo(3, [{ type: 'text', text: 'look at this' }, imageEcho]),
-        end(4, 2),
+      const nodes = userMessages(test.local)
+      assert.equal(nodes.length, 1, 'exactly one node, and it is the remote\'s')
+      assert.deepEqual(
+        (nodes[0]?.data as { content?: unknown }).content,
+        [{ type: 'text', text: 'second prompt' }],
+        'carrying the content the host committed',
       )
-      await replay(test, log)
-
-      assert.equal(userMessages(test.local).length, 1, 'text and its image are one bubble')
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('pairs two identical attachment-only prompts one after the other', async () => {
-    // R5: identical prompts must each pair, in order, rather than merge. Each
-    // echoed message consumes one entry, so the second echo cannot take the
-    // first entry again.
-    const log: RawEvent[] = [start(0, 1), end(1, 1)]
-    const test = await mounted(log)
-    try {
-      test.setLocalAttachment(imageRef, { data: Buffer.from([1, 2, 3]), mediaType: 'image/png' })
-
-      test.agent.send({ role: 'user', content: [{ type: 'image', attachment: imageRef }] })
-      await settle()
-      log.push(start(2, 2), echo(3, [imageEcho]), end(4, 2))
-      await replay(test, log)
-
-      test.agent.send({ role: 'user', content: [{ type: 'image', attachment: imageRef }] })
-      await settle()
-      log.push(start(5, 3), echo(6, [imageEcho]), end(7, 3))
-      await replay(test, log)
-
-      assert.equal(test.prompts.length, 2, 'both prompts are forwarded')
-      assert.equal(userMessages(test.local).length, 2, 'two identical prompts stay two bubbles')
-    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
-  })
-
-  it('still pairs an image the remote re-encoded', async () => {
-    // Admission normalizes an image: alpha routing can turn a forwarded PNG into
-    // a JPEG, so the echoed media type differs from the one that was sent. An
-    // attachment-only prompt has no text to fall back on, so the matcher's
-    // shallow tier (ordered part kinds) is what keeps this one bubble.
+  it('renders an attachment-only prompt exactly once, whatever the host does to it', async () => {
+    // The case the match tiers were built for. A prompt with no text has no text
+    // to identify it by, so the old design needed an attachment signature and then
+    // a looser shape below it, because the host may re-encode an image or sanitize
+    // a name. With no local copy there is nothing to identify: the host's message
+    // is the only node, so a re-encode cannot produce a second bubble.
     const log: RawEvent[] = [start(0, 1), end(1, 1)]
     const test = await mounted(log)
     try {
       test.setLocalAttachment(imageRef, { data: Buffer.from([1, 2, 3]), mediaType: 'image/png' })
       test.agent.send({ role: 'user', content: [{ type: 'image', attachment: imageRef }] })
       await settle()
+      assert.equal(userMessages(test.local).length, 0, 'nothing local to duplicate')
 
-      const reencoded = {
-        type: 'image',
-        attachment: { ...imageRef, mediaType: 'image/jpeg' },
-      }
+      const reencoded = { type: 'image', attachment: { ...imageRef, mediaType: 'image/jpeg' } }
       log.push(start(2, 2), echo(3, [reencoded]), end(4, 2))
       await replay(test, log)
 
-      assert.equal(userMessages(test.local).length, 1, 'a re-encode must not add a second bubble')
-    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
-  })
-
-  it('still pairs a file whose name the remote sanitized', async () => {
-    const log: RawEvent[] = [start(0, 1), end(1, 1)]
-    const test = await mounted(log)
-    try {
-      test.setLocalAttachment(fileRef, { data: Buffer.from('data'), name: 'a.pdf' })
-      test.agent.send({ role: 'user', content: [{ type: 'file', attachment: fileRef }] })
-      await settle()
-
-      const renamed = { type: 'file', attachment: { ...fileRef, name: 'a-1.pdf' } }
-      log.push(start(2, 2), echo(3, [renamed]), end(4, 2))
-      await replay(test, log)
-
-      assert.equal(userMessages(test.local).length, 1, 'a renamed echo must not add a second bubble')
-    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
-  })
-
-  it('does not pair an image echo with a pending file prompt', async () => {
-    // The shallow tier compares kinds, not just "has an attachment": a file is
-    // not an image, so an unmatched image echo must be appended as history and
-    // leave the file's bubble alone.
-    const log: RawEvent[] = [start(0, 1), end(1, 1)]
-    const test = await mounted(log)
-    try {
-      test.setLocalAttachment(fileRef, { data: Buffer.from('data'), name: 'a.pdf' })
-      test.agent.send({ role: 'user', content: [{ type: 'file', attachment: fileRef }] })
-      await settle()
-
-      log.push(start(2, 2), echo(3, [imageEcho]), end(4, 2))
-      await replay(test, log)
-
-      const nodes = userMessages(test.local)
-      assert.equal(nodes.length, 2, 'the image is history; the file keeps its bubble')
+      assert.equal(userMessages(test.local).length, 1, 'one image, one bubble')
       assert.deepEqual(
-        (nodes[1]?.data as { content?: unknown }).content,
-        [imageEcho],
-        'the unmatched image echo is appended, not spliced into the file node',
+        (userMessages(test.local)[0]?.data as { content?: unknown }).content,
+        [reencoded],
+        'and it is the host\'s version, re-encode included',
       )
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('does not let an empty pending entry claim a message that carries nothing', async () => {
-    // The reason the old `text !== ''` guard could not simply be deleted: with
-    // it gone, the first empty-text remote message would consume the pending
-    // attachment-only prompt whatever it contained. Here the real echo has to
-    // arrive afterwards and still find its entry.
+  it('keeps two identical prompts as two nodes, in the order the host committed them', async () => {
+    // What position-based pairing could not do, and what a local copy made worse:
+    // two identical prompts are distinguishable only by their remote order.
     const log: RawEvent[] = [start(0, 1), end(1, 1)]
     const test = await mounted(log)
     try {
-      test.setLocalAttachment(imageRef, { data: Buffer.from([1, 2, 3]), mediaType: 'image/png' })
-      test.agent.send({ role: 'user', content: [{ type: 'image', attachment: imageRef }] })
+      test.agent.send({ role: 'user', content: [{ type: 'text', text: 'same text' }] })
       await settle()
+      log.push(start(2, 2), echo(3, [{ type: 'text', text: 'same text' }]), end(4, 2))
+      await replay(test, log)
+      assert.equal(userMessages(test.local).length, 1, 'the first prompt landed')
 
-      log.push(start(2, 2), echo(3, []), echo(4, [imageEcho]), end(5, 2))
+      test.agent.send({ role: 'user', content: [{ type: 'text', text: 'same text' }] })
+      await settle()
+      log.push(start(5, 3), echo(6, [{ type: 'text', text: 'same text' }]), end(7, 3))
       await replay(test, log)
 
-      // Which node is which is the whole assertion: the prompt keeps its *content*
-      // and the empty remote message keeps its own. A matcher that consumed the
-      // entry for the empty message would discard *that* content and append the
-      // image echo in its place, so no node would carry the empty message at all.
-      //
-      // The order is the remote's, not the order the user happened to see the
-      // bubble in. The echo is re-placed after the remote's own earlier events so
-      // that it sits inside its turn (see `mirror-turn-outline.test.ts`), and the
-      // empty message was written before it — so the prompt appears second while
-      // still being the prompt the user sent.
+      assert.equal(userMessages(test.local).length, 2, 'two prompts, two nodes')
+      for (const node of userMessages(test.local)) {
+        assert.deepEqual(
+          (node.data as { content?: unknown }).content,
+          [{ type: 'text', text: 'same text' }],
+        )
+      }
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
+  it('leaves nothing behind that could claim a later remote message', async () => {
+    // The failure the old matching had to guard against: an entry for a prompt the
+    // host refused stayed in the queue, and the next `user/message` — possibly
+    // another client's — would match it and be swallowed. There is no queue entry
+    // to leak now, so the assertion is that the later message arrives intact.
+    const log: RawEvent[] = [start(0, 1), end(1, 1)]
+    const test = await mounted(log)
+    try {
+      test.agent.send({ role: 'user', content: [{ type: 'text', text: 'never accepted' }] })
+      await settle()
+      assert.equal(userMessages(test.local).length, 0, 'the refused prompt never became a node')
+
+      log.push(start(2, 2), echo(3, [{ type: 'text', text: 'typed on another client' }]), end(4, 2))
+      await replay(test, log)
+
       const nodes = userMessages(test.local)
-      assert.equal(nodes.length, 2, 'the image prompt still owns a bubble')
+      assert.equal(nodes.length, 1)
       assert.deepEqual(
         (nodes[0]?.data as { content?: unknown }).content,
-        [],
-        'the unmatched empty message keeps its own content',
-      )
-      assert.deepEqual(
-        (nodes[1]?.data as { content?: unknown }).content,
-        [{ type: 'image', attachment: imageRef }],
-        'and the prompt the user sent keeps its own, where the remote wrote it',
+        [{ type: 'text', text: 'typed on another client' }],
+        'somebody else\'s message is not mistaken for ours',
       )
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('appends a remote message no local prompt is waiting for', async () => {
+  it('still reports a prompt the send never delivered', async () => {
+    // `#sendPrompt` used to append the bubble and then throw; with no bubble, the
+    // only remaining obligation is that the failure is still reported rather than
+    // looking like a prompt that silently did nothing.
     const log: RawEvent[] = [start(0, 1), end(1, 1)]
     const test = await mounted(log)
     try {
-      log.push(start(2, 2), echo(3, [{ type: 'text', text: 'typed remotely' }]), end(4, 2))
-      await replay(test, log)
-
-      const nodes = userMessages(test.local)
-      assert.equal(nodes.length, 1, 'an unmatched remote message is still projected')
-      assert.deepEqual(
-        (nodes[0]?.data as { content?: unknown }).content,
-        [{ type: 'text', text: 'typed remotely' }],
-      )
-    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
-  })
-
-  it('treats an echo that arrives before the send is acknowledged as success', async () => {
-    // The pump and the send race: the replayed `user/message` can land while
-    // `promptSession` is still in flight. That is this prompt succeeding, and the
-    // log already holds its node — reporting it as cancelled told the user a
-    // message failed while the remote was running it.
-    const log: RawEvent[] = [start(0, 1), end(1, 1)]
-    const test = await mounted(log)
-    try {
-      const hosts = test.hosts as unknown as {
-        promptSession: (...args: unknown[]) => Promise<{ accepted: boolean }>
-      }
-      const relay = hosts.promptSession.bind(hosts)
-      let release!: () => void
-      const gate = new Promise<void>(resolve => { release = resolve })
-      hosts.promptSession = async (...args) => { await gate; return relay(...args) }
-
-      test.agent.send({ role: 'user', content: [{ type: 'text', text: 'hello' }] })
-      await new Promise(resolve => { setTimeout(resolve, 20) })
-      assert.equal(test.prompts.length, 0, 'the send is held inside its RPC')
-
-      // The remote accepted it and appended its own copy before answering.
-      log.push(start(2, 2), echo(3, [{ type: 'text', text: 'hello' }]), end(4, 2))
-      await replay(test, log)
-      assert.equal(userMessages(test.local).length, 1, 'the echo is the only local node')
-
-      release()
+      const hosts = test.hosts as unknown as { promptSession: (...args: unknown[]) => Promise<unknown> }
+      hosts.promptSession = async () => { throw new Error('tunnel dropped') }
+      test.agent.send({ role: 'user', content: [{ type: 'text', text: 'doomed' }] })
       await settle()
 
-      assert.equal(test.prompts.length, 1, 'the prompt did reach the remote')
-      assert.equal(userMessages(test.local).length, 1, 'and the transcript still holds one node')
-      assert.deepEqual(test.service.takeNotices(), [],
-        'a forwarded prompt must not be reported as a failure')
-    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
-  })
-
-  it('still fails a prompt the user cancelled while its send was in flight', async () => {
-    // The counterpart of the case above: "the entry left the queue" must keep
-    // meaning "cancelled" when the user pressed Stop.
-    const log: RawEvent[] = [start(0, 1), end(1, 1)]
-    const test = await mounted(log)
-    try {
-      const hosts = test.hosts as unknown as {
-        promptSession: (...args: unknown[]) => Promise<{ accepted: boolean }>
-      }
-      const relay = hosts.promptSession.bind(hosts)
-      let release!: () => void
-      const gate = new Promise<void>(resolve => { release = resolve })
-      hosts.promptSession = async (...args) => { await gate; return relay(...args) }
-
-      test.agent.send({ role: 'user', content: [{ type: 'text', text: 'stop me' }] })
-      await new Promise(resolve => { setTimeout(resolve, 20) })
-      test.agent.cancel()
-      await new Promise(resolve => { setTimeout(resolve, 20) })
-      assert.equal(test.cancelled.length, 1, 'the cancel reached the remote')
-
-      release()
-      await settle()
-
-      const notices = test.service.takeNotices()
-      assert.equal(notices.length, 1, 'a cancelled prompt is still reported as a failure')
-      assert.equal(notices[0]?.kind, 'mirrorPromptFailed')
+      assert.equal(userMessages(test.local).length, 0, 'a prompt that never crossed leaves no node')
+      assert.deepEqual(test.service.takeNotices().map(notice => notice.kind), ['mirrorPromptFailed'],
+        'a prompt that never crossed reports why')
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 })

@@ -29,7 +29,7 @@
 | 本地写入 | 为什么存在 | 违反 | 按公理它该去哪 |
 |---|---|---|---|
 | `agent/inbox/spliced` | 队列是本地特有数据：远端镜像的是「已投递」，不是「待发」 | 写者唯一 | 移出日志，放进 `mirrors.json` 的边车（§7）。`nextTurn` 与 `actionCards.queued` 改为读那张表 |
-| `user/message`（乐观） | 按下回车立刻见到气泡，不等一次往返 | 写者唯一 | 只留在 `pendingUsers` 里渲染成「待远端确认」，不进日志。副作用：气泡不再是 transcript 节点，fork 与历史都不含它——这正是对的，远端还没接受 |
+| `user/message`（乐观） | 按下回车立刻见到气泡，不等一次往返 | 写者唯一 | **已按公理消掉**：`#sendPrompt` 不再追加任何本地节点，看到的那个气泡就是重放缓存的远端那条。代价是一次往返的等待，已明确接受。附带收益是三条配对规则（text / attachment signature / attachment shape）连同它们的失效模式一起消失 |
 | `turn/end`（合成） | 本地取消，或挂载时回收一个远端不再闭合的轮次 | 写者唯一 | 不写，让轮次保持打开直到远端闭合。副作用：取消后 UI 会显示仍在运行，直到远端真的结束。若这条不可接受，它就变成一条需要写明的例外 |
 | `model/selection` | 先本地写再转发（§4.2） | 写者唯一 | 只转发，本地由重放读回。副作用：一次往返的延迟；失败必须报错，而不是留在本地 |
 | `session/title`（pin） | `titleService.rename` 是唯一会 pin 标题的入口，镜像借它把标题写进日志 | 写者唯一（且伪装成 `source.kind: 'user'`） | 重命名一律远端先，本地只读重放——这本就是 §4.2 记录的顺序，pin 是它的反例 |
@@ -71,7 +71,7 @@
 | 远端已提交事件（`remote-surface` 与 `bookkeeping`） | 重放 | 有 | 窗口内的保留 |
 | `agent/inbox/spliced`（队列行） | `createMirrorInbox` | **没有** | **丢失** |
 | `model/selection` | `RemoteMirrorAgent.model.select`、`LazyRemoteMirrorAgent.model.select`、`setSelection`、`#promoteNativeDraft` | 有（先本地写，再转发） | 由远端重放恢复 |
-| 乐观 `user/message` | `#sendPrompt` | 有，但 id 是本机铸的 | 由远端回声恢复（id 不同） |
+| ~~乐观 `user/message`~~ | 已移除 | — | — |
 | 合成 `turn/end` | `#closeTurnForCancel`、`#closeAbandonedTurn` | **没有** | 丢失；下次挂载再合成一次 |
 | `session/title`（`source.kind: 'user'`） | `#pinMirroredTitle`、`#pinSeededTitle` 经 `SessionTitleService.rename` | **没有**（远端那次重命名从未发生） | 丢失，然后被重新 pin |
 | `request/header`（只含 `ask_user_question` 的锚点） | `localQuestionHeader`（seed 时） | 远端有它自己的，被刻意丢弃 | 每次重建由本地重新造 |
@@ -122,7 +122,7 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 | 表 | 作用 | 丢失/错位的后果 |
 |---|---|---|
 | `remoteToLocalSeq` + `replayWindow` | 序号对齐 | fork 切错轮次、压缩卡放错位置 |
-| `pendingUsers` | 乐观气泡与远端回声配对（按 text / signature / shape） | 配不上则一条消息两个气泡；配错则覆盖别人的消息 |
+| `pendingUsers` | 认出哪条远端回声是刚发出的提示，以区分「已接受」与「被取消」（按 text / signature / shape） | 认错只会让发送方误报一次取消；不影响 transcript，因为本地不再持有那条消息 |
 | `skippedRemoteSeqs` | 刻意没投影的远端 seq | `sourceEventSeqs` 指向不存在的节点 |
 | `closedTurns` | 本地已闭合的轮次 | 远端 `turn/end` 把同一轮关两次 |
 | `approvalCalls`、`remoteAnswered`、`expiredQuestions` | 审批与提问卡片的 id 关联与去重 | 已答的卡片重开，或重复作答被远端拒绝 |
@@ -317,7 +317,7 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 代价：本地日志多出节点。必须复核 `#transcriptBeyondRecord` / `MIRROR_LOCAL_APPENDS` 的判定仍然成立——这是本仓库自己记录过的漂移方向。附带一条：远端 `plugin:*` 记录要在实时路径改用 `appendPluginRecord`，seed 路径停止把整个前缀当 `local-only` 丢掉；两条都修，只修一条会变成「有时能读到、重建后消失」。
 
 **第二优先：把本地写入移出日志（写侧，对应 §1.1 的表）。**
-队列搬进 `mirrors.json` 的边车；乐观气泡退回 `pendingUsers` 的「待确认」渲染；取消不再合成 `turn/end`；`model/selection` 只转发；重命名一律远端先、删掉 pin。
+队列搬进 `mirrors.json` 的边车；乐观气泡**已彻底移除**（`#sendPrompt` 不再追加本地节点）；取消不再合成 `turn/end`；`model/selection` 只转发；重命名一律远端先、删掉 pin。
 代价要正面承认：队列从此需要自己落盘（多一个文件与一次写盘）；取消之后 UI 会显示"仍在运行"直到远端真的结束；模型选择多一次往返，失败必须报错而不是静默留在本地。
 
 **第三优先：删掉读侧的副本（对应 §4.6）。**

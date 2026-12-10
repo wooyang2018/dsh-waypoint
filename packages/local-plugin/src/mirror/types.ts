@@ -115,9 +115,15 @@ export interface MirrorInbox {
   clear(): void
 }
 
-/** One optimistic local prompt, waiting for the remote to echo it back. */
+/**
+ * One prompt this side forwarded, waiting for the remote to echo it back.
+ *
+ * It is **not** a local copy of the message: `#sendPrompt` appends nothing, so
+ * this entry exists only to answer "was this prompt accepted or cancelled?" and
+ * to recognise the echo so the sender is not left thinking the user cancelled.
+ * Nothing here is ever rendered.
+ */
 export interface PendingUser {
-  readonly message: unknown
   /**
    * Flattened text of the prompt, used to tell which remote `user/message`
    * this optimistic entry belongs to.
@@ -165,7 +171,6 @@ export interface PendingUser {
    * image.
    */
   shape: string
-  localSeq: number
   /**
    * The remote echo consumed this entry before `promptSession` answered.
    *
@@ -303,22 +308,6 @@ export interface MirrorRuntime {
    * a log nobody can read is how the first occurrence stayed invisible.
    */
   noiseWarned: boolean
-  /**
-   * The last goal view the owning host answered with, when this mirror has
-   * reconciled one.
-   *
-   * Reconciliation asks the host for the authoritative goal (see
-   * `#reconcileGoal`), and a poll tick must not pay a round trip per event just
-   * to learn nothing changed. Keeping the last answer lets the next pass skip
-   * the request while the local fold still agrees with it — and forces one when
-   * it does not.
-   */
-  lastRemoteGoal?: {
-    readonly id: string
-    readonly revision: number
-    readonly phase: string
-    readonly roundsStarted: number
-  }
   /**
    * Local sequence of each projected `workspace/changes` event, and the turn it
    * announced.

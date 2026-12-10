@@ -184,7 +184,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 所以 agent 在列表**旁边**报告这个集合（`archivedSessionIds`，能力 `session.archive-list`），每趟同步刷新镜像记录上的 `remoteArchived`（`#applyRemoteArchiveSet`，`packages/local-plugin/src/mirror/service.ts`），这个标志引出两件事：
 
-- **提示在本地就被拒，在提交之前。** `#sendPrompt` 抛 `mirror/unsupported` 并带 `error.remoteSessionArchived`（`packages/local-plugin/src/mirror/service.ts` 附近），已有的提示失败通知把它变成一条 toast。不入队，不画乐观气泡。之所以在这里拒而不是留给宿主机：宿主机的门会拒，但拒的时候这边已经把消息排进队列、也画了乐观气泡，用户看到的是一次"我刚写的提示失败了"的泛化错误，而本地记录里明明写着原因。
+- **提示在本地就被拒，在提交之前。** `#sendPrompt` 抛 `mirror/unsupported` 并带 `error.remoteSessionArchived`（`packages/local-plugin/src/mirror/service.ts` 附近），已有的提示失败通知把它变成一条 toast。不入队，也不发出去。之所以在这里拒而不是留给宿主机：宿主机的门会拒，但拒的时候这边已经把消息转发出去，用户看到的是一次"我刚写的提示失败了"的泛化错误，而本地记录里明明写着原因。
 - **打开会话只说一次。** 某会话第一次成为屏幕上那一个时，`reportVisibleSession`（`packages/local-plugin/src/mirror/service.ts`）排队一条 `remoteArchived` 通知（每个会话五分钟冷却），所以心跳的每秒两次重复不会变成 toast 风暴。
 
 本地那一行是**故意**保留的：历史是用户的，远端也从没要求删掉它。**不**做的是把远端归档反向传播成本地归档——两边可以不一致，而本地归档是用户自己可撤销的决定，替用户做这个决定等于替他撤销掉一次他没做过的操作。宿主机上的取消归档会在下一趟同步清掉标志。一个太旧、不报告该集合的 agent 不动既有标志，提示照常在宿主机那边失败。

@@ -697,10 +697,13 @@ describe('the model a remote session actually used', () => {
 })
 
 describe('pairing an optimistic prompt with its remote echo', () => {
-  it('binds by content, not by queue position', async () => {
+  it('attributes an echo to the remote, never to a local prompt still in flight', async () => {
     // Two prompts are outstanding and the remote echoes the *second* one first.
-    // Positional pairing would bind that echo to the first local message, so
-    // the transcript would attribute the wrong text to the wrong node.
+    // The old design had to match that echo to the right local bubble by content,
+    // or it would attribute the wrong text to the wrong node. With no local copy
+    // there is nothing to attribute: the transcript holds exactly what the remote
+    // recorded, in the remote's order, and an echo cannot be bound to a prompt
+    // this side merely sent.
     const test = await mounted()
     try {
       const agent = test.liveAgents.get(test.record.localSessionId)
@@ -719,16 +722,15 @@ describe('pairing an optimistic prompt with its remote echo', () => {
       const texts = test.local.snapshotEvents()
         .filter(event => event.type === 'user/message')
         .map(event => JSON.stringify(event.data))
-      assert.ok(
-        texts.some(text => text.includes('second prompt')),
-        'the echoed prompt is present exactly as the remote recorded it',
+      assert.equal(
+        texts.filter(text => text.includes('second prompt')).length,
+        1,
+        'the echoed prompt is present exactly once, as the remote recorded it',
       )
-      // The first prompt stays optimistic and unmatched; it must not have been
-      // consumed by the second prompt's echo.
       assert.equal(
         texts.filter(text => text.includes('first prompt')).length,
-        1,
-        'the unmatched optimistic prompt is left alone',
+        0,
+        'a prompt the remote never echoed is not in the transcript',
       )
     } finally {
       await test.service.dispose()
@@ -736,23 +738,20 @@ describe('pairing an optimistic prompt with its remote echo', () => {
   })
 })
 
-describe('cancel clears the optimistic queue', () => {
-  it('leaves no pending entry that could match a later remote echo', async () => {
-    // Even with content matching, a stale entry is wrong: the remote may have
-    // refused the prompt, and keeping it would make the mirror reuse a local
-    // node for a message it never sent.
+describe('a cancelled prompt leaves nothing to match', () => {
+  it('does not absorb a later remote message with the same text', async () => {
+    // The failure a leftover entry caused: the remote refuses the prompt, and a
+    // later `user/message` with the same text — possibly another client's — matched
+    // that stale entry and was swallowed into it. With no local prompt there is no
+    // entry to leak, so the remote's message arrives as itself and only once.
     const test = await mounted()
     try {
       const agent = test.liveAgents.get(test.record.localSessionId)
       assert.ok(agent !== undefined)
       agent.send(userMessage('will be cancelled'))
-      // The optimistic append is asynchronous; cancel must observe the entry
-      // actually being in the queue, which is the state the fix clears.
       await new Promise(resolve => setTimeout(resolve, 20))
       agent.cancel()
 
-      // The remote logs a message with the same text from elsewhere. It must be
-      // appended as remote history, not absorbed into the cancelled entry.
       test.setSnapshot(parent.sessionId, snapshotOf(
         [...HEALTHY, say(2, 'will be cancelled', 3)],
         false,
@@ -763,7 +762,7 @@ describe('cancel clears the optimistic queue', () => {
       const matching = test.local.snapshotEvents()
         .filter(event => event.type === 'user/message')
         .filter(event => JSON.stringify(event.data).includes('will be cancelled'))
-      assert.equal(matching.length, 2, 'the cancelled local prompt stays, and the remote echo is appended')
+      assert.equal(matching.length, 1, 'the remote message is appended once, as itself')
     } finally {
       await test.service.dispose()
     }

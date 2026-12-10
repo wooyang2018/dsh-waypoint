@@ -278,3 +278,102 @@ describe('a goal that a real conversation produced', () => {
     }
   })
 })
+
+describe('a latched goal projection', () => {
+  it('is detected locally and rebuilt from the host log, asking the host nothing', async () => {
+    // The one failure a replay cannot leave. `applyGoalProjection` latches its
+    // first failure for the life of the log, so the Session is rebuilt instead:
+    // a fresh seed plus the same host log. Two assertions carry the design —
+    // the Session id changes (a rebuild, not a patch), and the host's goal route
+    // is never consulted, because asking it and writing the answer back would
+    // make this side a second reader of a fact it already projects
+    // (`local-state-ownership.md` §1.2).
+    //
+    // The log is the broken one from above: a completion whose round was dropped.
+    // It cannot arise any more — the filter keeps rounds — but a user's machine
+    // still holds logs written by the release that dropped them, and that is
+    // exactly who this path exists for.
+    const test = harness()
+    test.foldGoalProjections()
+    test.setRemote([parent])
+    // Mount on an empty cold window first: the rebuild swaps the local Session, so
+    // the case has to observe the id it started from.
+    test.setSnapshot(parent.sessionId, { cursor: 0, live: false, truncated: false, events: [] })
+    await test.service.start()
+    const before = Object.values((await test.state()).sessions)
+      .find(entry => entry.remoteSessionId === parent.sessionId)
+    assert.ok(before !== undefined, 'the fixture mirrors the parent Session')
+    try {
+      test.setSnapshot(parent.sessionId, {
+        cursor: 8,
+        live: true,
+        truncated: false,
+        events: [
+          start(1, 0),
+          prompt('请你打印print', 1),
+          end(1, 2),
+          change(3, 'create', 'active', 1, 0, CREATED_AT),
+          start(2, 4),
+          end(2, 6),
+          change(7, 'complete', 'complete', 2, 1, CREATED_AT + 1),
+        ].map(event => ({ ...event, time: Date.parse('2026-12-10T00:00:00.000Z') })),
+      })
+      // One replay tick is enough: the latch is detected during the replay that
+      // produced it, which is the whole point of checking on the poll path rather
+      // than on a timer.
+      await test.poll(parent.sessionId)
+
+      const after = Object.values((await test.state()).sessions)
+        .find(entry => entry.remoteSessionId === parent.sessionId)
+      assert.ok(after !== undefined, 'the mirror still tracks the remote Session')
+      assert.notEqual(after.localSessionId, before.localSessionId,
+        'a latched fold is rebuilt, so the user is moved to a fresh local Session')
+
+      // The replacement re-seeds the same host log, which contains the offending
+      // sequence — so the fold latches there too, and the point of the assertion is
+      // that the *attempt* never consults the host, not that the log is repairable.
+      assert.equal(typeof (test.hosts as { goalOperation?: unknown }).goalOperation, 'undefined',
+        'recovery never asks the host for the goal')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('leaves a healthy mirror alone', async () => {
+    // The guard that keeps this affordable at poll frequency: a fold that simply
+    // trails the host is caught up by the next replay step and must never cause a
+    // rebuild, and neither must a Session that simply is not mounted.
+    const test = harness()
+    test.foldGoalProjections()
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, { cursor: 0, live: false, truncated: false, events: [] })
+    await test.service.start()
+    const record = Object.values((await test.state()).sessions)
+      .find(entry => entry.remoteSessionId === parent.sessionId)
+    assert.ok(record !== undefined)
+    try {
+      test.setSnapshot(parent.sessionId, {
+        cursor: 4,
+        live: true,
+        truncated: false,
+        events: [
+          start(1, 0),
+          prompt('go', 1),
+          end(1, 2),
+          change(3, 'create', 'active', 1, 0, CREATED_AT),
+        ].map(event => ({ ...event, time: Date.parse('2026-12-10T00:00:00.000Z') })),
+      })
+      await test.poll(parent.sessionId)
+
+      const after = Object.values((await test.state()).sessions)
+        .find(entry => entry.remoteSessionId === parent.sessionId)
+      assert.ok(after !== undefined)
+      assert.equal(after.localSessionId, record.localSessionId,
+        'a fold that still folds keeps the Session the user was reading')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})

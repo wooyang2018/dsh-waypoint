@@ -442,13 +442,13 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 | 路由 | 能力 | 远端写者 |
 |---|---|---|
 | `POST /sessions/:id/goals` | `session.goals` | `ctx.goals.<op>`，它会追加 `goal/change` |
-| `POST /sessions/:id/goals`（`op: "get"`） | `session.goal-read` | 无写者：答的是 `ctx.goals.get(agent)` 此刻持有的那个 goal |
+| `POST /sessions/:id/goals`（`op: "get"`） | `session.goal-read` | 无写者：答的是 `ctx.goals.get(agent)` 此刻的视图，调用方只取其中的 `activation` |
 | `POST /sessions/:id/team` | `session.team` | `ctx.agentTeams.setEnabled`，它会追加 `team/mode` |
 | `GET /sessions/:id/jobs`、`GET /sessions/:id/jobs/:jobId` | `session.jobs` | `ctx.jobController.list`/`follow`，从远端 registry 流出 |
 | `POST /sessions/:id/working-directory` | `session.working-directory` | `ctx.workingDirectory.set`，它会追加 `working-directory/change` |
 
 - **重点在写者，不在值。** 这些路由每一条都终结于一次向远端会话日志的追加；镜像像重放任何其他事件一样重放那次追加，于是本地投影、goal 横幅与 job 面板保持正确，且没有第二个写者要对账。
-- **读那一条是例外，而且需要它自己的能力。** `op: "get"` 不写任何东西，它存在是因为镜像侧的 goal 折叠**可能已经错了而看不出来**：DSH 把第一条折叠不进去的事件 latch 进投影的 `failure`，此后每条事件都答同一个状态。冻结下来的值看起来完全正常，只有宿主能说出真相。它单独占 `session.goal-read` 而不是搭 `session.goals` 的便车，因为两者的回退方向相反：缺写能力退化成"照旧本地写"（错，但和上一个版本一致），缺读能力**没有诚实的回退**——重读本地折叠等于向自己确认那个正在被怀疑的分叉。所以旧 agent 在这里必须大声失败。
+- **读那一条只为一个字段存在：`activation`。** 它是宿主进程内的状态，重放永远折成 `disarmed`（这是本地 round driver 不把镜像当可驱动的依据），所以横幅要判断该显示 Resume 还是 Pause，只能问宿主。它**不**读 goal 本身：goal 的状态由本地重放投影，永远不从这条路由取——那是第二读者，而两个读者不一致时没有任何东西能仲裁。它单独占 `session.goal-read` 而不是搭 `session.goals` 的便车，因为缺读能力没有诚实的回退（把 `activation` 猜成 `disarmed` 会让 Resume 按钮一直挂着），所以旧 agent 在这里必须大声失败。
 - **`get` 的空答案是答案。** 宿主当前没有 goal 时答 `{ "op": "get" }`，`view` 缺席。把它当成畸形帧就把"宿主没有 goal"变成了传输失败，调用方会保留它正想替换掉的旧值。
 - **目录变更由它的拥有者决定。** 主机把请求的路径相对会话自己的目录解析（相对路径在那里解析，不在这里），校验它指名一个已存在的目录，然后才提交。主机没有的路径答 `working-directory/not-found`；两侧都不写。
 - **Agent 是被解析的，不是被接收的。** 每个 handler 拿一个会话 id，并通过 `sessionController.resolveAgent`（在没有它的版本上回退到 `ctx.agents.get`）解析活的 Agent，因为 goal 与 Team 服务检查的是**实例身份**，一个从线上重建的值永远满足不了。

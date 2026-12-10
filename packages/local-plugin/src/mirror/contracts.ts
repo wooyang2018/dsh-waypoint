@@ -163,24 +163,24 @@ export interface SessionRoutingPort {
    */
   mintedHostForPath(path: string): string | undefined
   /**
-   * The owning host's goal for one mirrored Session, or `undefined` when the
+   * The owning host's goal view for one mirrored Session, or `undefined` when the
    * Session is not a materialized mirror.
    *
-   * A read, and the only one this plugin cannot answer locally: the mirrored
-   * `goal` projection is a replay that can freeze without saying so, and a
-   * caller that needs the *host's* answer — the browser, for `activation` — has
-   * no other source.
+   * Read for exactly one field: `activation`, which exists only in the process
+   * running the conversation. The goal's own state is projected locally from the
+   * replay and is never taken from this answer.
    */
   remoteGoal(localSessionId: string): Promise<{ readonly view?: RemoteGoalView } | undefined>
   /**
-   * Repair one mirrored Session's goal against its host.
+   * Rebuild one mirrored Session whose goal fold has latched.
    *
-   * Appends the events this side missed, or rebuilds the mirror when the fold
-   * can no longer be repaired (see `mirror/goal-reconcile.ts` for why those are
-   * different outcomes).
+   * The one legal recovery for a permanently frozen projection, and it asks the
+   * host nothing: the latch is locally observable, and a second reader of a fact
+   * this side already projects is what `local-state-ownership.md` §1.2 rules out.
+   * The cost is a new local Session id and a re-seed, which is accepted.
    */
   reconcileGoal(localSessionId: string): Promise<{
-    readonly outcome: 'unchanged' | 'repaired' | 'rebuilt' | 'unreachable'
+    readonly outcome: 'unchanged' | 'rebuilt' | 'unreachable'
     readonly localSessionId: string
     readonly reason?: string
   }>

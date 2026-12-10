@@ -39,7 +39,7 @@ import type {} from '@deepseek-ai/dsh-user-questions/types'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-session-controller/types'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEvent, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { Workspace, WorkspaceId, WorkspaceDomainState } from '@deepseek-ai/dsh-workspace'
 import type {
   RemoteAssistantFrame,
@@ -111,21 +111,6 @@ import {
   turnBoundaryState,
   type ProjectionSource,
 } from './projections.ts'
-import { repairableEvent, repairPlan, type GoalRepairEvent } from './goal-reconcile.ts'
-
-/**
- * The identity of one goal, as a runtime remembers the host's last answer.
- *
- * Only the four fields reconciliation compares: a cached summary is a way to
- * skip a round trip, so it must not grow into a second copy of the goal.
- * @param view - the host's view, when it holds one.
- * @returns the summary, or undefined for a host with no goal.
- */
-function summarizeRemoteGoal(view: RemoteGoalView | undefined): MirrorRuntime['lastRemoteGoal'] {
-  return view === undefined
-    ? undefined
-    : { id: view.id, revision: view.revision, phase: view.phase, roundsStarted: view.roundsStarted }
-}
 import type { HostView } from '../hosts/types.ts'
 import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
 import type { RemoteHostsService } from '../service.ts'
@@ -166,7 +151,6 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   localPathReferences,
   localQuestionHeader,
   localSpan,
-  messageData,
   messageIdentity,
   messageIdentityOf,
   modelOptions,
@@ -179,7 +163,6 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   toMirrorSelection,
   unplaceableCheckpoint,
 } from './events.ts'
-
 /*
  * Everything these declaration blocks used to hold now lives in `types.ts`, the
  * documented leaf module: the five adapter request shapes (`RemoteChangeTarget`,
@@ -2570,7 +2553,7 @@ export class RemoteMirrorService {
       throw remoteArchivedError()
     }
     if (promptParts(message).length === 0) throw new Error('prompt has no content')
-    const pending: PendingUser = { message, text: promptText(message), signature: '', shape: '', localSeq: -1 }
+    const pending: PendingUser = { text: promptText(message), signature: '', shape: '' }
     runtime.pendingUsers.push(pending)
     if (!runtime.running) runtime.awaitingTurn = runtime.latestTurn + 1
     this.#setRunning(runtime, true)
@@ -2614,21 +2597,15 @@ export class RemoteMirrorService {
       if (pending.cancelled === true || !runtime.pendingUsers.includes(pending)) {
         throw new Error('prompt was cancelled')
       }
-      const before = localSeq(runtime.session)
-      try {
-        // `messageData` returns `unknown` because it accepts an untrusted remote
-        // message; this call site is the one that knows which event the result
-        // becomes, so it names the payload type the overload expects.
-        runtime.session.append(
-          'user/message',
-          messageData(message) as UserMessage,
-          { surfaceOp: 'append' },
-        )
-        const after = localSeq(runtime.session)
-        pending.localSeq = after > before ? after - 1 : -1
-      } catch (error) {
-        this.#log.warn('dsh-waypoint: could not append accepted user message: %s', String(error))
-      }
+      // Nothing is appended here. The host has the prompt, and its own
+      // `user/message` is the message: this side renders the replay, so the
+      // bubble the user sees is the one the remote actually committed, at the
+      // position the remote wrote it. Appending a local copy instead made this
+      // log a second writer of a message it does not own — and every cost the
+      // mirror then carried (matching the echo back by text and attachments,
+      // cancelled entries claiming other clients' messages, a prompt placed
+      // before its own `turn/start`) was a consequence of that duplication
+      // rather than a problem of its own.
     } catch (error) {
       runtime.lastError = error instanceof Error ? error.message : String(error)
       const index = runtime.pendingUsers.indexOf(pending)
@@ -4731,10 +4708,13 @@ export class RemoteMirrorService {
    *   to fall back to is the banner-that-never-left the design exists to remove,
    *   so it gets the same answer a disconnected host does.
    *
-   * `op: 'get'` (the read) travels the same path on purpose. It differs in two
-   * places only — its capability, which is advertised separately because a
-   * missing *read* has no honest fallback, and its refusal to materialize a
-   * draft, because a Session with no remote id has no remote goal to report.
+   * `op: 'get'` (the read) travels the same path on purpose, for the one fact
+   * this side genuinely does not have: `activation` lives only in the process
+   * running the conversation, and a replayed `goal/change` always folds to
+   * `disarmed` *by design* — that is what keeps this side's round driver from
+   * treating a mirror as drivable. So this read is not a second reader of the
+   * goal the replay already projects; it is the only reader of a separate fact,
+   * and the goal's own state is never taken from it.
    * @param localSessionId - the mirrored Session the operation was addressed to.
    * @param request - operation and its fields.
    * @returns the remote's answer, or undefined for a Session that is not mirrored.
@@ -4748,9 +4728,6 @@ export class RemoteMirrorService {
       if (mirror.remoteSessionId === '') return { op: 'get' }
       const readHostId = this.#requireConnectedHost(localSessionId, mirror.hostId)
       if (!this.#hosts.supportsAgent(readHostId, 'session.goal-read')) {
-        // Reporting "no goal" would be a claim about a host nobody asked, and
-        // re-reading the local fold would confirm the divergence this read
-        // exists to find. An older agent is a loud failure here.
         throw outdatedAgent('goal read', readHostId, localSessionId)
       }
       return await this.#hosts.goalOperation(readHostId, mirror.remoteSessionId, { op: 'get' })
@@ -4784,16 +4761,12 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Ask the owning host what goal it currently holds for a mirrored Session.
+   * Ask the owning host for its goal view on a mirrored Session.
    *
-   * The read half of {@link forwardGoal}, and the only authority a frozen local
-   * fold can be repaired against: an in-process `goals.get` would answer from the
-   * same projection that stopped folding.
-   *
-   * `undefined` means "not this plugin's business" — the Session is not a mirror
-   * — and the caller keeps its own answer. A host that cannot answer throws: a
-   * reconciliation that silently reads the local fold back would confirm the
-   * very divergence it was asked to find.
+   * Used for one field only — `activation` — because that value is process-local
+   * on the host and a replayed `goal/change` always folds to `disarmed` here. The
+   * goal's own state comes from the local projection and is never overwritten
+   * with this answer (see {@link reconcileGoal} for why the rebuild asks nothing).
    *
    * @param localSessionId - the mirrored Session whose goal to read.
    * @returns the host's view (`undefined` when it holds no goal), or `undefined`
@@ -4806,189 +4779,82 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Bring a mirrored Session's goal back in line with its owning host.
+   * Rebuild a mirrored Session whose goal fold has latched.
    *
-   * Runs under this mirror's projection lock, because it appends to the same log
-   * the replay loops append to and reads the projection they advance.
+   * The remedy for the one state a replay cannot leave: `applyGoalProjection`
+   * latches the first event it cannot place into the projection's `failure` and
+   * then answers every later event with the same state, so no amount of further
+   * replay — and no appended repair — reaches the fold again. The only thing that
+   * clears it is a log that never contained the offending sequence, which means a
+   * fresh seed and a replay of the same host log.
    *
-   * The report is what the caller decides on: `repaired` appended the events the
-   * mirror had missed, `rebuilt` replaced a log no append could fix (see
-   * `repairPlan` for why a latched fold has to be rebuilt), and `unchanged` is
-   * the ordinary answer that must stay free of side effects and log lines.
+   * **Why this asks nothing.** The latch is locally observable
+   * ({@link latchedGoal}), so the decision needs no second opinion. Asking the
+   * host "what is your goal" and writing that answer here would make this side a
+   * *second reader* of a fact it already projects: the two answers can disagree,
+   * and then nothing on this machine can say which is right, while the banner
+   * behaves differently online and offline. `local-state-ownership.md` §1.2 rules
+   * that out and names this rebuild as the one legal recovery — it is slower, and
+   * that cost is accepted rather than traded for a second authority.
    *
-   * @param localSessionId - the mirrored Session to reconcile.
+   * @param localSessionId - the mirrored Session to rebuild.
    * @returns what happened, plus the Session to show afterwards.
    */
   async reconcileGoal(localSessionId: string): Promise<{
-    readonly outcome: 'unchanged' | 'repaired' | 'rebuilt' | 'unreachable'
+    readonly outcome: 'unchanged' | 'rebuilt' | 'unreachable'
     readonly localSessionId: string
     readonly reason?: string
   }> {
     const runtime = this.runtimeForLocalSession(localSessionId)
     const record = runtime?.record ?? this.mirrorFor(localSessionId)
-    if (record === undefined) {
-      // Not a mirror: no host holds a goal for it, so there is nothing to
-      // reconcile and nothing to report.
+    // Not a mirror: no host produced its log, so there is nothing that could have
+    // latched and nothing to rebuild.
+    if (record === undefined || record.remoteSessionId === '') {
       return { outcome: 'unchanged', localSessionId }
     }
-    const remoteSessionId = record.remoteSessionId
-    if (remoteSessionId === '') return { outcome: 'unchanged', localSessionId }
-    let remote: { readonly view?: RemoteGoalView } | undefined
-    try {
-      remote = await this.remoteGoal(localSessionId)
-    } catch (error) {
-      // The host is unreachable, predates the read, or composes no goal service.
-      // Nothing was written here, and the caller has to say so rather than
-      // report a repair it never performed.
-      const reason = error instanceof Error ? error.message : String(error)
+    if (runtime === undefined || runtime.stopped) {
+      // A record can outlive its runtime: the Session exists and is readable, but
+      // nothing is mounted to fold into, so there is no projection to inspect and
+      // no log to rebuild from yet. `unchanged` rather than an error — the next
+      // mount runs the same check, and reporting a failure here would make an
+      // ordinary "not open right now" look like a broken mirror.
+      return { outcome: 'unchanged', localSessionId, reason: 'the mirror is not currently mounted' }
+    }
+    return await this.#projectionStep(runtime, async () => {
+      const state = goalProjectionState(this.#projections, runtime.session)
+      // This DSH release composes no goal projection, so there is no fold that
+      // could be latched. `unchanged` is the honest answer: nothing here can
+      // disagree with the host.
+      if (state === undefined || state.failure === null) {
+        return { outcome: 'unchanged', localSessionId: runtime.record.localSessionId }
+      }
+      const reason = state.failure
       this.#log.warn(
-        'dsh-waypoint: could not read the goal of %s for %s: %s',
-        remoteSessionId,
-        localSessionId,
+        'dsh-waypoint: the goal of %s stopped folding (%s); rebuilding it from the host log',
+        runtime.record.remoteSessionId,
         reason,
       )
-      return { outcome: 'unreachable', localSessionId, reason }
-    }
-    if (remote === undefined) return { outcome: 'unchanged', localSessionId }
-    // A runtime that lapsed while the read was in flight cannot be repaired
-    // against the runtime the plan was built for.
-    const live = this.runtimeForLocalSession(localSessionId)
-    if (live === undefined || live.stopped) {
-      return { outcome: 'unreachable', localSessionId, reason: 'the mirror is no longer mounted' }
-    }
-    return await this.#projectionStep(live, () => this.#reconcileGoalLocked(live, remote.view))
+      const rebuilt = await this.#rebuildForGoal(runtime, reason)
+      return rebuilt === undefined
+        ? { outcome: 'unreachable', localSessionId: runtime.record.localSessionId, reason }
+        : { outcome: 'rebuilt', localSessionId: rebuilt, reason }
+    })
   }
 
   /**
-   * The body of {@link reconcileGoal}, run with this mirror's projection lock held.
+   * Whether a mirrored Session's goal fold has latched, for the replay path.
    *
-   * @param runtime - the mounted mirror.
-   * @param remote - the host's view, or undefined when it holds no goal.
+   * The check runs after every replay step rather than on a timer, because the
+   * latch happens *during* a replay: the event that triggers it is the one
+   * appended, and the state is frozen from that moment on. Detecting it here is
+   * what turns "the banner silently stops updating" into "the Session is rebuilt
+   * once and works".
+   *
+   * @param runtime - the mirror just replayed into.
+   * @returns the latched reason, or undefined while the fold is healthy.
    */
-  async #reconcileGoalLocked(
-    runtime: MirrorRuntime,
-    remote: RemoteGoalView | undefined,
-  ): Promise<{
-    readonly outcome: 'unchanged' | 'repaired' | 'rebuilt' | 'unreachable'
-    readonly localSessionId: string
-    readonly reason?: string
-  }> {
-    const local = goalProjectionState(this.#projections, runtime.session)
-    if (local === undefined) {
-      // This DSH release composes no goal projection, so there is no fold to be
-      // wrong. Answering `unchanged` is honest: nothing here can disagree.
-      return { outcome: 'unchanged', localSessionId: runtime.record.localSessionId }
-    }
-    const plan = repairPlan(local, remote, this.#goalChangeVersion(runtime))
-    if (plan.kind === 'unchanged') {
-      runtime.lastRemoteGoal = summarizeRemoteGoal(remote)
-      return { outcome: 'unchanged', localSessionId: runtime.record.localSessionId }
-    }
-    if (plan.kind === 'repair') {
-      if (this.#appendGoalRepair(runtime, plan.events, remote)) {
-        runtime.lastRemoteGoal = summarizeRemoteGoal(remote)
-        this.#log.info(
-          'dsh-waypoint: repaired the goal of %s from its host (%d event(s))',
-          runtime.record.remoteSessionId,
-          plan.events.length,
-        )
-        return { outcome: 'repaired', localSessionId: runtime.record.localSessionId }
-      }
-      // The append was refused, so this side is still wrong. Falling through to
-      // a rebuild is the only answer that leaves the user with a working banner.
-    }
-    const reason = plan.kind === 'rebuild' ? plan.reason : 'the repair was rejected by the local log'
-    const rebuilt = await this.#rebuildForGoal(runtime, reason)
-    return rebuilt === undefined
-      ? { outcome: 'unreachable', localSessionId: runtime.record.localSessionId, reason }
-      : { outcome: 'rebuilt', localSessionId: rebuilt, reason }
-  }
-
-  /**
-   * The `goal/change` version this Session's log already speaks.
-   *
-   * A synthesized change has to carry the version the mirror is folding, which
-   * is the one in the log rather than a constant this package would have to keep
-   * in step with a release. Falls back to `1` for a Session whose log holds no
-   * goal change yet — the only value `create` from a fresh fold can accept.
-   *
-   * @param runtime - the mirror whose log to scan.
-   * @returns the newest version written, or 1 when none was.
-   */
-  #goalChangeVersion(runtime: MirrorRuntime): number {
-    // Read structurally: `goal/change` is a merge-extensible Session event type
-    // declared by `@deepseek-ai/dsh-goal`, which this package must not depend on
-    // (a profile that composes no goal service still installs this plugin). The
-    // pinned `SessionEvent` union therefore has no arm for it, and the fields are
-    // read off the record rather than narrowed from the union.
-    const events = runtime.session.snapshotEvents() as readonly {
-      readonly type: string
-      readonly data: unknown
-    }[]
-    for (let index = events.length - 1; index >= 0; index -= 1) {
-      const event = events[index]
-      if (event?.type !== 'goal/change') continue
-      const version = (event.data as { version?: unknown }).version
-      if (typeof version === 'number' && Number.isSafeInteger(version) && version >= 1) return version
-    }
-    return 1
-  }
-
-  /**
-   * Append one planned repair, refusing it unless the fold visibly advances.
-   *
-   * The check is not belt-and-braces: `applyGoalProjection` *latches* a rejected
-   * event, so an event appended on a guess turns a cosmetic divergence into the
-   * permanent freeze this method exists to undo. Progress is therefore verified
-   * against the projection rather than assumed from the append succeeding.
-   *
-   * @param runtime - the mirror being repaired.
-   * @param events - the events to append, in fold order.
-   * @param remote - the view they were derived from, for the guard below.
-   * @returns whether every event was appended and the fold still folds.
-   */
-  #appendGoalRepair(
-    runtime: MirrorRuntime,
-    events: readonly GoalRepairEvent[],
-    remote: RemoteGoalView | undefined,
-  ): boolean {
-    for (const event of events) {
-      // A repair event the fold would reject is not appended at all: the caller
-      // turns that into a rebuild.
-      if (!repairableEvent(event)) return false
-      try {
-        const before = runtime.session.seq
-        // Sent through the structural overload: `goal/change` is a
-        // merge-extensible type this package cannot name (see
-        // `#goalChangeVersion`), so the append is typed by the shape it carries.
-        const append = runtime.session.append.bind(runtime.session) as (...args: unknown[]) => unknown
-        if (event.type === 'user/message') append(event.type, event.data, { surfaceOp: 'append' })
-        else append(event.type, event.data)
-        if (runtime.session.seq <= before) return false
-      } catch (error) {
-        this.#log.warn(
-          'dsh-waypoint: could not append a goal repair to %s: %s',
-          runtime.record.remoteSessionId,
-          error instanceof Error ? error.message : String(error),
-        )
-        return false
-      }
-      // A repair that latched the fold is worse than no repair: it converted a
-      // recoverable divergence into the freeze. Stop and rebuild instead.
-      const after = goalProjectionState(this.#projections, runtime.session)
-      if (after === undefined || after.failure !== null) return false
-    }
-    if (remote === undefined) {
-      const after = goalProjectionState(this.#projections, runtime.session)
-      return after !== undefined && after.current === null && after.failure === null
-    }
-    const after = goalProjectionState(this.#projections, runtime.session)
-    if (after === undefined || after.current === null || after.failure !== null) return false
-    // The fold has to *arrive* at the host's answer, not merely move toward it.
-    return after.current.goal.id === remote.id
-      && after.current.goal.revision === remote.revision
-      && after.current.goal.phase === remote.phase
-      && after.current.roundsStarted === remote.roundsStarted
+  #latchedGoal(runtime: MirrorRuntime): string | undefined {
+    return goalProjectionState(this.#projections, runtime.session)?.failure ?? undefined
   }
 
   /**
@@ -5054,6 +4920,7 @@ export class RemoteMirrorService {
     })
     return localSessionId
   }
+
 
   /**
    * Save one Team mode selection on the host that owns the Session.
@@ -6171,21 +6038,22 @@ export class RemoteMirrorService {
    * Run {@link reconcileGoal} where a failure must not escape.
    *
    * Both call sites are ordinary lifecycle steps — a mount completing, a poll
-   * tick — and neither may fail because a host was briefly unreachable. The
-   * result is reported by the reconciliation itself (a notice, or a log line),
+   * tick — and neither may fail because a mount was briefly unsettled. The
+   * outcome is reported by the reconciliation itself (a notice, or a log line),
    * so the caller has nothing left to do with it.
    *
-   * Only a *suspicious* mirror is reconciled on a tick: a latched fold, or a
-   * runtime whose cached answer no longer matches what it folded. An idle,
-   * healthy mirror costs one projection read and no round trip, which is what
-   * makes this affordable at poll frequency.
+   * The guard is one local projection read and nothing else: a healthy mirror
+   * costs no round trip, which is what makes this affordable at poll frequency.
+   * "Healthy" here means exactly "the fold did not latch" — a fold that merely
+   * trails the host is what the next replay step catches up on, and reconciling
+   * it would rebuild a Session for no reason.
    *
    * @param localSessionId - the mirrored Session to check.
    */
   async #reconcileGoalQuietly(localSessionId: string): Promise<void> {
     const runtime = this.runtimeForLocalSession(localSessionId)
     if (runtime === undefined || runtime.stopped) return
-    if (!this.#goalLooksSuspicious(runtime)) return
+    if (this.#latchedGoal(runtime) === undefined) return
     try {
       await this.reconcileGoal(localSessionId)
     } catch (error) {
@@ -6195,30 +6063,6 @@ export class RemoteMirrorService {
         String(error),
       )
     }
-  }
-
-  /**
-   * Whether this mirror's goal is worth a round trip.
-   *
-   * Two signals, both local. A latched fold is the case the reconciliation
-   * exists for. The second is a fold that has moved off the host's last answer —
-   * which a normal replay does on the way to the next one — so the comparison is
-   * deliberately "differs", not "behind": a stale cache must not hide a repair.
-   *
-   * @param runtime - the mirror to inspect.
-   * @returns whether to reconcile it.
-   */
-  #goalLooksSuspicious(runtime: MirrorRuntime): boolean {
-    const local = goalProjectionState(this.#projections, runtime.session)
-    if (local === undefined) return false
-    if (local.failure !== null) return true
-    const known = runtime.lastRemoteGoal
-    if (known === undefined) return local.current !== null
-    if (local.current === null) return false
-    return local.current.goal.id !== known.id
-      || local.current.goal.revision !== known.revision
-      || local.current.goal.phase !== known.phase
-      || local.current.roundsStarted !== known.roundsStarted
   }
 
   /**
@@ -6694,27 +6538,14 @@ export class RemoteMirrorService {
    * @param runtime - the mirror that consumed the event.
    * @param event - the remote event.
    * @param grew - whether the local log gained a node.
-   * @param replaced - a prompt whose node could not be re-placed over its own
-   *   optimistic copy; the prompt is still visible, but the turn outline will
-   *   not see it as this turn's prompt.
    */
   #noteProjection(
     runtime: MirrorRuntime,
     event: RemoteSessionEvent,
     grew: boolean,
-    replaced?: unknown,
   ): void {
     if (grew) return
     if (runtime.skippedRemoteSeqs.has(event.seq)) return
-    if (replaced !== undefined) {
-      this.#log.warn(
-        'dsh-waypoint: prompt echo for %s (seq %s) could not replace its own bubble (%s); it keeps its earlier position, so this turn\'s outline preview stays empty',
-        runtime.record.remoteSessionId,
-        String(event.seq),
-        replaced instanceof Error ? replaced.message : String(replaced),
-      )
-      return
-    }
     if (isMirrorNoise(event) || unplaceableCheckpoint(event, runtime.remoteToLocalSeq)) {
       if (event.type === 'user/message' && runtime.noiseWarned !== true) {
         runtime.noiseWarned = true
@@ -6968,7 +6799,6 @@ export class RemoteMirrorService {
           runtime.session,
           remapRemoteEvent(event, runtime.remoteToLocalSeq, runtime.skippedRemoteSeqs),
           runtime,
-          error => this.#noteProjection(runtime, event, false, error),
         )
       }
     } finally {

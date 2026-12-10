@@ -256,16 +256,15 @@ runtime.record.lastSeq = event.seq + 1
 
 那张"丢弃"清单就是 `INJECTED_CONTEXT_SOURCES`（`packages/local-plugin/src/mirror/events.ts`）本身，它是一份显式名单而不是一条推断规则：加一个名字才会弄坏重放。它另有一条结构性半条——`ContextForm` 声明为 `instructions`/`catalog`/`snapshot` 的来源同样丢弃——于是将来新增的常驻上下文生产者自动被覆盖，而不需要有人想起来改这张表。
 
-### 修复之后：对账兜底
+### 修复之后：唯一的兜底是重建
 
-有了正确的输入，折叠就不会再错；但如果它已经在用户机器上错了（历史版本写下的日志就是错的，重放必然重现），只有追加才能修。而追加能不能修，取决于是不是已经 latch 了：
+有了正确的输入，折叠就不会再错；但已经在用户机器上错掉的日志（历史版本写下的那份）重放必然重现同一个错误，而 `applyGoalProjection` 会 latch 第一条折不进去的事件，**此后任何追加它都不再消费**。所以这种状态修不了——只能换掉本地日志：归档旧行、丢掉它的 record、按远端快照重新 seed（`#rebuildForGoal`）。
 
-- **没 latch，只是落后**——折叠还在消费事件，把缺的补上它就会继续折。这是 `repairPlan` 的 `repair`：按轮次先补 `user/message`（快照变更的 `roundsStarted` 是对着折叠计数器校验的），再按相位补一条 `goal/change`，每个字段都取自宿主机自己的视图。
-- **已经 latch**——后续任何追加都不会再被折叠，只有换掉本地日志才行。这是 `rebuild`：归档旧行、丢掉它的 record、按远端快照重新 seed。它昂贵且会换掉用户正在看的 Session id，所以是最后手段、且绝不先试。
+为什么不做"补上漏掉的事件"：补一条 `user/message` 或一条合成 `goal/change`，要求这一侧能说出宿主机当前的确切状态，也就是要**再问一次远端**。那会把本地变成同一个事实的第二个读者，而两个读者不一致时没有任何东西能判断谁对，横幅还会因此在线与断线时行为不同。`local-state-ownership.md` §1.2 明确把这条路判掉，并把「重新 seed、再重放」列为唯一合法的恢复动作。
 
-判断两者的是 `goalProjectionState`（`packages/local-plugin/src/mirror/projections.ts`）读到的 `failure` 字段——一个 `current: null` 的投影既可能是"宿主没有 goal"，也可能是"这一侧停止监听了"，只有 `failure` 能分开。对账本身在 `mirror/projection-lock.ts` 的那把锁里跑，因为它和重放循环写同一份日志；`goal-reconcile.ts` 是纯函数，所以"追加还是重建"这个判断不需要宿主机、不需要镜像也能测。
+代价是真实的，而且是刻意的：重建会换掉用户正在看的 Session id（DSH 没有删除会话的动词，所以是把用户移到新建的那个），会丢掉本进程内不来自远端的那些节点，也要多花一次完整重放的时间。这些都是已知且可接受的代价，换取的是"本地永远不持有第二份权威"。
 
-替换的正确性还依赖一条约束：**合成的事件必须被折叠接受**。`applyGoalProjection` 会 latch 第一条它折叠不进去的事件，所以一条猜出来的修复事件会把"能修的偏差"变成"永久冻结"——比不修更糟。因此每条计划事件在追加前要过 `repairableEvent`，追加后要重读投影确认它真的前进了。
+触发点是**本地可观测的**，不需要任何远端读取：`goalProjectionState`（`packages/local-plugin/src/mirror/projections.ts`）里的 `failure` 一旦非空就说明折叠已经停下——一个 `current: null` 的投影既可能是"宿主没有 goal"，也可能是"这一侧停止监听了"，只有 `failure` 能分开这两者。检查跑在挂载完成和每次 poll 之后（`#reconcileGoalQuietly` → `#latchedGoal`），所以健康镜像的代价只是一次投影读，没有往返。
 
 摘要的裁剪在 `trimmedCompactionSummary`（`packages/local-plugin/src/mirror/events.ts`）里，它只碰 `rawOutput`；`summary`、`shadowedSeqs`、`shadowedTokenCount`、`provider`、`model`、`usage` 全部原样通过。`text` 块被丢掉而不是留作 `summary` 的第二份副本——同一段文本存两份，读者无法判断哪一份是权威。
 

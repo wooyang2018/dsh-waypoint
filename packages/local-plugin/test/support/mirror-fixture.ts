@@ -354,6 +354,100 @@ export function harness(
   const ctx = new Context()
   const sessions = new Map<string, FakeSession>()
   const liveAgents = new Map<string, FixtureAgent>()
+  /**
+   * A `sessionProjections` double, so the goal projection is readable here.
+   *
+   * The real service folds DSH's projection units over the Session log; this
+   * double folds the goal itself and answers `{ current, failure }` in the shape
+   * `goalProjectionState` reads. Two behaviours have to match the real thing for
+   * a test to mean anything:
+   *
+   * - the fold is **strict and latches**: the first event it cannot place is kept
+   *   as `failure` forever, and later events return the same state. That latch is
+   *   what the rebuild exists for, so a double that recovered would prove nothing.
+   * - `current: null` with `failure: null` means "no goal", which is different
+   *   from "this side stopped listening".
+   *
+   * Installed only when a test asks (`foldGoals()`), because most fixtures would
+   * otherwise need every other projection key this double does not answer.
+   */
+  const goalFold = (session: FakeSession): { current: unknown, failure: string | null } => {
+    let current: Record<string, unknown> | null = null
+    let roundsStarted = 0
+    let revision = 0
+    let createdAt: number | undefined
+    let updatedAt: number | undefined
+    for (const event of session.snapshotEvents()) {
+      try {
+        if (event.type === 'goal/change') {
+          const change = event.data as {
+            operation: string
+            goal: { id: string, revision: number, objective: string, phase: string, maxGoalRounds: number }
+            roundsStarted: number
+            createdAt: number
+            updatedAt: number
+            cleared?: { id: string, revision: number }
+            clearedAt?: number
+          }
+          if (change.operation === 'clear') {
+            if (change.cleared === undefined || change.cleared.revision !== revision + 1) {
+              throw new Error('goal clear requires the next revision')
+            }
+            current = null
+            revision = 0
+            roundsStarted = 0
+            createdAt = undefined
+            updatedAt = undefined
+            continue
+          }
+          if (change.operation === 'create') {
+            if (change.goal.revision !== 1 || change.roundsStarted !== 0) {
+              throw new Error('goal create requires a fresh active revision-one goal with zero rounds')
+            }
+          } else {
+            if (current === null) throw new Error(`goal ${change.operation} requires a current goal`)
+            if (change.goal.revision !== revision + 1) {
+              throw new Error(`goal ${change.operation} must advance the current goal by one revision`)
+            }
+            if (change.createdAt !== createdAt || change.updatedAt < (updatedAt ?? 0)
+              || change.roundsStarted !== roundsStarted) {
+              throw new Error(`goal ${change.operation} does not preserve the current counters and timestamps`)
+            }
+          }
+          current = { goal: change.goal, roundsStarted: change.roundsStarted, createdAt: change.createdAt, updatedAt: change.updatedAt }
+          revision = change.goal.revision
+          roundsStarted = change.roundsStarted
+          createdAt = change.createdAt
+          updatedAt = change.updatedAt
+          continue
+        }
+        if (event.type !== 'user/message') continue
+        const source = (event.data as { source?: { kind?: string, round?: number, revision?: number } }).source
+        if (source?.kind !== 'goal') continue
+        if (current === null || source.round !== roundsStarted + 1 || source.revision !== revision) {
+          throw new Error('goal round is not the next admitted round of the active goal')
+        }
+        roundsStarted = source.round
+        current = { ...current, roundsStarted }
+      } catch (error) {
+        // Latched: the same failure is returned for the life of the log.
+        return { current, failure: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    return { current, failure: null }
+  }
+  /**
+   * Install the goal half of `sessionProjections`.
+   *
+   * Off by default: every fixture that never asks a goal question would otherwise
+   * be reading a composition that answers one projection key and nothing else,
+   * which is a different environment from the one they mean to test.
+   */
+  const foldGoalProjections = (): void => {
+    ctx.provide('sessionProjections', {
+      stateOf: (session: FakeSession, key: string) => key === 'goal' ? goalFold(session) : undefined,
+    })
+  }
   const selections: unknown[] = []
   const remoteCreates: Array<{ workspaceId?: string; cwd?: string; agentPreset?: string }> = []
   const prompts: Array<{
@@ -1056,6 +1150,7 @@ export function harness(
     get catalogCalls() { return catalogCalls },
     /** Narrow what the fake host advertises, to exercise an older agent. */
     setCapabilities(next: string[]) { capabilities = next },
+    foldGoalProjections,
     /**
      * Pretend this process runs on `next` for every path decision.
      *

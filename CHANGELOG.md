@@ -18,13 +18,18 @@
   context rather than an exclusion rule, so a source this build has never heard of is kept — an extra
   card is visible and harmless, a dropped event is unrecoverable because the replay floor has already
   passed it — and a dropped conversation message now warns once per Session instead of logging at debug.
-- **A mirrored Session's turn outline listed every turn with an empty prompt.** The prompt preview in
-  the rail attaches only to a `user/message` that arrives *after* that turn's `turn/start`. The mirror
-  wrote its optimistic bubble after awaiting the forward, so when the replayed `turn/start` landed
-  during that await the local log read prompt-then-turn-start — an order the remote never produces.
-  The conversation itself rendered correctly, which is why only the outline was mute. The echo is now
-  re-appended as a surface replacement over its own node, moving it inside the turn without a second
-  bubble, and only when the order is actually wrong.
+- **A mirrored Session's prompt no longer exists twice over its own lifetime.** `#sendPrompt` appended
+  the user's message to the local log *after* awaiting the forward, so the bubble the user was looking
+  at was a local fact the host had not confirmed — a second copy of a message the remote owns, kept in
+  the same log the replay writes into. Everything expensive about it follows from that one duplication:
+  the echo had to be matched back to it by text, then by an attachment signature, then by a looser
+  attachment shape, because the remote is entitled to re-encode an image or sanitize a filename; a
+  cancelled prompt could leave an entry that claimed the next message; and when the echoed
+  `turn/start` arrived during the send, the local order became prompt-then-turn-start, which no
+  `turnOutline` can read a preview out of. The mirror now appends nothing before the host answers. The
+  message the user sees is the replayed one, in the position the remote wrote it, and the wait is a
+  round trip — accepted, because the alternative is two writers of one message and a reconciliation
+  problem that cannot resolve itself.
 - **A loopback address in a transcript never published its port.** The interceptor resolved its anchor
   with `event.target.closest('a[href]')` from a `document`-level capture listener, and a transcript
   renders inside a shadow root: the click arrives **retargeted** to the host element, so `closest()`
@@ -59,16 +64,17 @@
 
 ### Added
 
-- **A mirrored Session's goal is now reconciled against the host that owns it.** Correct input stops
-  new divergences, but a Session already frozen on a user's machine can only be repaired, and the fold
-  that broke is append-only: once latched, no further event is folded at all. So reconciliation asks
-  the owning host what it actually holds — `op: "get"` on the existing goal route, gated by its own
-  `session.goal-read` capability because a missing read has no honest local fallback — and then either
-  replays the events this side missed (the missing rounds, then the phase change, every field taken
-  from the host's own view) or rebuilds the mirror from a fresh snapshot when no append can work. Each
-  synthesized event is validated before it is appended and the projection is read back afterwards,
-  because a repair event the fold rejects would turn a repairable divergence into the permanent freeze
-  the mechanism exists to undo.
+- **A mirrored Session whose goal projection froze is now rebuilt instead of staying broken.** Correct
+  replay stops new divergences but cannot heal a Session already frozen on a user's machine: the strict
+  fold latches its first failure for the life of the log, so no further event is folded at all and no
+  appended repair is ever read. Recovery is therefore a fresh seed and a replay of the same host log,
+  which is the one action that asks the host nothing — the latch is visible locally
+  (`goalProjectionState().failure`), and having this side ask "what is your goal" and write that answer
+  back would make it a second reader of a fact it already projects, with no way to arbitrate when the
+  two disagree and a banner that behaves differently online and offline. The check costs one projection
+  read per mount and per poll, and the rebuild costs what it costs: a new local Session id (DSH has no
+  delete verb, so the old row is archived and the user moved to the new one), the in-process nodes that
+  never came from the host, and one full replay.
 - **The goal banner now offers Resume for a mirror whose automation is armed on the host.** `activation`
   exists only in the process running the conversation, and a *replayed* `goal/change` always folds to
   `disarmed` — deliberately, since it is what keeps this side's round driver from treating a mirror as

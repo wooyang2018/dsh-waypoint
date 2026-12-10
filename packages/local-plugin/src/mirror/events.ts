@@ -781,16 +781,19 @@ export function appendRemoteEvent(
   session: Session,
   event: RemoteSessionEvent,
   runtime: MirrorRuntime,
-  onReplaceFailure?: (error: unknown) => void,
 ): number | undefined {
-  // The remote user message carries the remote request id. Reuse the local
-  // optimistic message instead so the client settles its pending submission,
-  // and keep the remote event's position in the turn.
+  // Pairing, and why it now only removes an entry.
   //
-  // Match by text and attachment identity, never by position: a cancelled or
-  // rejected prompt leaves an entry behind, and shifting the queue would make
-  // that entry claim a message another client sent — silently replacing real
-  // remote content.
+  // The mirror appends no prompt of its own: the replayed `user/message` *is* the
+  // message, so a matched entry has nothing local to reuse and is simply retired.
+  // What the entry still bought was a way to tell a forwarded prompt from a
+  // cancelled one, and that answer lives in `#sendPrompt`, not here — this side
+  // only has to record that the echo arrived before the send's RPC answered, so
+  // the sender does not conclude from an emptied array that the user cancelled.
+  //
+  // Matching stays by text and attachment identity rather than by position,
+  // because a prompt the host never accepted leaves an entry behind, and shifting
+  // the queue would let that entry claim a message another client sent.
   if (event.type === 'user/message' && runtime.pendingUsers.length > 0) {
     const source = (event.data as { source?: { kind?: unknown } }).source
     if (source?.kind === 'user') {
@@ -800,43 +803,6 @@ export function appendRemoteEvent(
       const index = pendingUserIndex(runtime.pendingUsers, text, signature, shape)
       if (index >= 0) {
         const [pending] = runtime.pendingUsers.splice(index, 1)
-        if (pending !== undefined && pending.localSeq >= 0) {
-          // The bubble is already on this side's surface — but where? `#sendPrompt`
-          // writes it *after* awaiting the forward, so it lands wherever the log
-          // was when that await returned. The remote wrote its prompt inside the
-          // turn it had just opened, and the stream may have delivered that
-          // `turn/start` while the await was in flight, leaving the local order
-          // as prompt-then-turn-start. The order is not cosmetic: `turnOutline`
-          // attaches a prompt preview only to a `user/message` that arrives *after*
-          // its turn's `turn/start`, so a prompt placed the other way round lists
-          // every such turn with an empty preview — which is what a mirrored
-          // Session showed for every prompt it ever sent.
-          //
-          // Re-appending the message as a surface replacement over its own node
-          // fixes the position without adding a second bubble, but it does add a
-          // log event, so it happens only when the order is actually wrong: an
-          // echo that already follows its turn's start is left exactly as it is.
-          // `mappedSeq` stays `undefined` for a replacement, so the caller records
-          // the new node's seq as this remote event's placement — the map must
-          // point at the live node, not the shadowed one.
-          if (promptPrecedesItsTurn(session, pending.localSeq)
-            && replaceSurfaceNode(session, event, pending.localSeq)) {
-            pending.echoed = true
-            return undefined
-          }
-          if (promptPrecedesItsTurn(session, pending.localSeq)) {
-            // The node is no longer replaceable (a local compaction swallowed it,
-            // or the log rejected the span). Keeping the original placement is the
-            // previous behaviour and still the user's own bubble; duplicating it
-            // would not be.
-            onReplaceFailure?.(new Error(`prompt node ${pending.localSeq} is not replaceable in place`))
-          }
-          return pending.localSeq
-        }
-        // The echo won the race. There is no local seq to reuse yet, so the event
-        // is appended below as the only local node; record that it happened so
-        // `#sendPrompt` recognises its own success once its RPC answers, instead
-        // of concluding from an emptied array that the user cancelled.
         if (pending !== undefined) pending.echoed = true
       }
     }
@@ -854,69 +820,6 @@ export function appendRemoteEvent(
   return undefined
 }
 
-/**
- * Whether the local prompt node is trailing a `turn/start` it should precede.
- *
- * The one condition under which an echo has to be re-placed. `#sendPrompt`
- * appends its optimistic bubble after awaiting the forward, and the remote's
- * `turn/start` can be replayed during that await — so the log can read
- * `user/message` then `turn/start`, which is not an order the remote ever
- * produces and not one `turnOutline` can read a prompt out of.
- *
- * The scan runs **forwards**, and that direction is the whole predicate: what
- * matters is whether the bubble is followed by a turn boundary before anything
- * else on the surface. Scanning backwards would stop at the *previous* turn's
- * prompt and answer "fine" for exactly the case this exists to catch — the
- * bubble sits after its predecessor's prompt, with its own `turn/start` behind
- * it.
- *
- * @param session - the local Session holding the optimistic node.
- * @param localSeq - the seq of that node.
- * @returns whether a `turn/start` follows the node with nothing in between.
- */
-function promptPrecedesItsTurn(session: Session, localSeq: number): boolean {
-  const events = session.snapshotEvents()
-  for (let index = localSeq + 1; index < events.length; index += 1) {
-    const type = events[index]?.type
-    if (type === 'turn/start') return true
-    if (type === 'user/message' || type === 'turn/end') return false
-  }
-  return false
-}
-
-/**
- * Re-append one remote message as a replacement of a single local surface node.
- *
- * The append is what moves the node: the replacement lands at the end of the
- * log, so every projection that folds positionally — `turnOutline` above all —
- * sees the message where the remote actually wrote it. `sourceEventSeqs` has to
- * name the shadowed node, and DSH validates that it names *every* shadowed node
- * and that each is earlier than the new event, so the remote's own citations are
- * unioned in rather than replaced.
- *
- * @param session - the local Session whose surface is being corrected.
- * @param event - the remote message that is being placed.
- * @param localSeq - the local surface node it replaces, which the mirror wrote.
- * @returns whether the replacement was accepted.
- */
-function replaceSurfaceNode(session: Session, event: RemoteSessionEvent, localSeq: number): boolean {
-  const cited = Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : []
-  const sourceEventSeqs = [...new Set([...cited, localSeq])]
-    .filter(seq => Number.isSafeInteger(seq) && seq >= 0)
-    .sort((left, right) => left - right)
-  try {
-    const append = session.append.bind(session) as (...args: unknown[]) => unknown
-    append(event.type, event.data, {
-      surfaceOp: { op: 'replace', startSeq: localSeq, endSeq: localSeq },
-      sourceEventSeqs,
-    })
-    return true
-  } catch {
-    // A replacement the log refuses is not an error the caller may act on: the
-    // prompt is already visible, and the only question left is whether it moved.
-    return false
-  }
-}
 
 export function messageData(message: unknown): unknown {
   if (typeof message !== 'object' || message === null) return message
