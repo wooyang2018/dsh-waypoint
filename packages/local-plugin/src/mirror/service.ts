@@ -105,7 +105,6 @@ import {
   goalProjectionState,
   inboxState,
   modelSelectionState,
-  sandboxModeState,
   turnBoundaryState,
   type ProjectionSource,
 } from './projections.ts'
@@ -139,7 +138,6 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   isSessionLike,
   isUserPromptMessage,
   key,
-  latestRemoteSandboxMode,
   latestSelection,
   latestTitle,
   localPathReferences,
@@ -5929,13 +5927,6 @@ export class RemoteMirrorService {
         String(error),
       )
     })
-    const localMode = this.#localSandboxMode(session)
-    const remoteMode = latestRemoteSandboxMode(snapshot.events)
-    if (localMode !== undefined && remoteMode !== undefined && localMode !== remoteMode) {
-      void this.#hosts.setSandboxMode(record.hostId, record.remoteSessionId, localMode).catch(error => {
-        this.#log.warn('dsh-waypoint: initial sandbox mode failed: %s', String(error))
-      })
-    }
     await this.#saveCritical()
     this.#schedule(runtime)
     if (live) {
@@ -6864,10 +6855,6 @@ export class RemoteMirrorService {
   #pinSeededTitle(runtime: MirrorRuntime): void {
     const current = this.#titleService?.get?.(runtime.session)
     if (current !== undefined) this.#pinMirroredTitle(runtime, { title: current.title, source: current.source })
-  }
-
-  #localSandboxMode(session: Session): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
-    return sandboxModeState(this.#projections, session)
   }
 
   #defaultSelection(): MirrorModelSelection | undefined {

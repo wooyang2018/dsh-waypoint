@@ -1000,16 +1000,6 @@ export function latestTitle(session: Session): string | undefined {
   return undefined
 }
 
-export function latestRemoteSandboxMode(events: readonly RemoteSessionEvent[]): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    if (event === undefined || event.type !== 'sandbox/mode') continue
-    const mode = (event.data as { mode?: unknown }).mode
-    if (mode === 'read-only' || mode === 'workspace-write' || mode === 'danger-full-access') return mode
-  }
-  return undefined
-}
-
 /**
  * The `id` of a message, or `undefined` when it has none usable.
  *

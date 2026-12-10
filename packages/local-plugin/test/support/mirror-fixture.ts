@@ -501,6 +501,8 @@ export function harness(
     })
   }
   const selections: unknown[] = []
+  /** Sandbox modes the mirror pushed to the fake host, in order. */
+  const sandboxModes: Array<{ sessionId: string; mode: unknown }> = []
   const remoteCreates: Array<{ workspaceId?: string; cwd?: string; agentPreset?: string }> = []
   const prompts: Array<{
     sessionId: string
@@ -909,7 +911,9 @@ export function harness(
       }
     },
     async *followAssistantFrames() {},
-    async setSandboxMode() {},
+    async setSandboxMode(_host: string, sessionId: string, mode: unknown) {
+      sandboxModes.push({ sessionId, mode })
+    },
     /**
      * Report one capability set for every host.
      *
@@ -1235,6 +1239,7 @@ export function harness(
     hosts: hostsService,
     liveAgents,
     selections,
+    sandboxModes,
     remoteCreates,
     prompts,
     stateDir,

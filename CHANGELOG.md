@@ -19,6 +19,15 @@
 
 ### Changed
 
+- **Mounting a mirrored Session no longer pushes this machine's sandbox mode over the remote's.** On
+  every mount and re-attach the mirror compared its local `sandboxMode` projection with the newest
+  remote `sandbox/mode` event and, when they differed, wrote the local value to the host. That
+  projection is this machine's fold of whatever it last replayed, so the "repair" was a second writer
+  for a fact the remote log already owns: a mode another client had just switched was silently put
+  back the next time this machine opened the Session, and nothing on either side said so. The remote
+  log is now the only writer, and the four symbols that existed only to read the two values apart
+  (`#localSandboxMode`, `latestRemoteSandboxMode`, `sandboxModeState`, `ProjectedSandboxMode`) are
+  gone with it.
 - **A rename an agent cannot store on the host is refused, and nothing is written on either side.**
   `sessionController.rename` on a mirror used to fall back to the stock method when the agent did not
   advertise `session.rename`: the sidebar changed, the call reported success, and the next replayed
