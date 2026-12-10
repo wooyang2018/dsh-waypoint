@@ -81,6 +81,36 @@
 
 ### Fixed
 
+- **Archiving a mirrored Session reported a missing feature on a host where it worked.** `session-archive`
+  and `session-unarchive` addressed "some Session row" —
+  `[role="treeitem"]:has(button[aria-label^="会话"])` plus `.first()` — and in a workspace holding more
+  than one Session that is a different row, so `Ctrl+Alt+A` archived a neighbour while the assertion
+  watched this run's: `contains` stayed `true`. Measured on a host cleaned of 370 leftover test Sessions
+  (19 in the workspace): the keypress raised "会话已归档，可撤销或筛选已归档会话", the listed count fell
+  21 → 20, the archived set grew 7 → 8, and this run's Session was untouched.
+
+  Three separate faults, each of which alone produces that false red, measured one at a time:
+
+  - **A collapsed workspace group renders no rows**, and `data-row-key` is a document-wide selector, so
+    the wait succeeds as soon as *some* group is open. The expansion now addresses this scenario's own
+    workspace by state rather than `:has-text("dsh-waypoint-")`, which matches every leftover test
+    workspace on the host and expands whichever renders first.
+  - **The selection lags the DOM by a frame**: pressing the shortcut immediately after the click acts on
+    the previously selected Session. One screenshot between them settles it.
+  - **A Session with a live turn is not archived.** The wait stopped at `user/message`, which the host
+    writes when it accepts the prompt — a whole turn before the model answers. Both now wait for
+    `turn/end`.
+
+- **Two goal scenarios asserted a round count the model chooses.** They created a goal, waited for
+  `turn/end` — by which point that round had already run — and then asserted `goalRounds: 0`,
+  `goalRoundsStarted: 0` and `goalPhase: "active"`, i.e. "just created, nothing happened". Across four
+  runs `goalRounds` was 1, 1, 2, 1: the numbers move because they count the rounds the model decided to
+  take. `goalRoundsStarted` is not the same quantity either — it is read from the last `goal/change`, so
+  a `create` change names 0 however many rounds have run since (measured `goalRounds: 2,
+  goalRoundsStarted: 0`), and asserting it `>= 1` asks the host for a field it never claims. The
+  invariant these scenarios exist for is directional: a change may not claim more rounds than the
+  transcript holds goal-sourced messages for (`goalRoundsShort: false`, true on every one of those runs).
+  The assertions now state that, plus `goalRounds: { min: 1 }` so it is not vacuous.
 - **A mirrored Session's goal banner froze permanently and never recovered.** The replay filter dropped
   every `user/message` whose source was not a human, on the theory that a non-human source means
   injected model context. That held for every producer that existed when the rule was written and for

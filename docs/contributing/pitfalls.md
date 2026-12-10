@@ -75,6 +75,26 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 **现在的规则**：目录就是归属——Node 工程报了一个 DOM 名字，说明文件放错了目录。`check-test-projects.mjs` 拒绝落在两个目录之外、以及不再命名它所读世界的工程。
 
+### 折叠的工作区分组里没有会话行，而选择器不会告诉你
+
+一个场景只有在会话行**存在于文档里**时才能点它，而侧边栏把会话行渲染在展开的工作区分组内。折叠的分组里一行都没有。症状不是「找不到元素」那么清楚——`data-row-key` 是文档级选择器，所以只要**别的**分组开着，`ui.wait { row: "created" }` 就会成功，随后那次点击落空，`Ctrl+Alt+A` 于是作用在侧边栏当时选中的那个会话上。
+
+这条花了三轮才定位，因为每一步单独看都「成功」：展开报 `clicked: true`、等行报 `appeared: true`、点击报 `clicked: true`、按键后出现「会话已归档」的提示、归档集合也确实从 7 变成 8。**唯一不对的是归档的不是这个场景创建的会话。**
+
+三条一起修才成立：
+
+- **展开按状态寻址**，不按名字：`[role="treeitem"][aria-expanded="false"]:has-text("<本场景自己的路径>")`。用 `:has-text("dsh-waypoint-")` 会匹配主目录里遗留的每一个测试工作区，`.first()` 展开的是「碰巧先渲染的那个」。
+- **`Ctrl+Alt+A` 需要选区先跟上**。DOM 里行的 `aria-selected` 是即时更新的，应用自己的选中状态晚一帧。点击后立刻按键会归档「上一次选中的」，加一步截图（它换一轮帧）就稳定归档目标。探针里显式等 1.2 秒也是同样的效果。
+- **被判归档的会话必须空闲**。一个正在运行的会话按归档不会归档——主机留着它。截图里看得见：转写写着「深度探索中，用时 1 秒…」、按钮是停止而不是发送。原来的 `session.await` 只等 `user/message`，那是主机**接受提示**那一刻写的，比模型答完早一整个轮次；要等 `turn/end`。
+
+### 目标的轮次数字由模型决定，断言只能是方向性的
+
+`session-goal-counts` 与 `session-goal-rounds` 会发 `/goal … Stop after one round.`，然后等 `turn/end`——到那时那一轮**已经跑完**。可第二步的断言是 `goalRounds: 0`、`goalRoundsStarted: 0`、`goalPhase: "active"`，也就是「刚创建、什么都没发生」。
+
+四次运行里 `goalRounds` 是 1, 1, 2, 1。数字会动，因为它数的是**模型自己决定跑了几轮**，而那不是本仓库控制的东西。`goalRoundsStarted` 也不是同一个量：它取自**最后一次** `goal/change`，创建那一刻就是 0，无论之后跑了多少轮——实测 `goalRounds: 2, goalRoundsStarted: 0, phase: "active"`。断言 `goalRoundsStarted >= 1` 是在向主机索要一个它从不声称的字段。
+
+这两个场景要证明的是标题里那句话，而它是**方向性**的：一次 `goal/change` 不得声称超过转写实际持有的 goal 源消息数。那就是 `goalRoundsShort: false`，它在每一次运行里都成立，包括那些因为写死数字而失败的行。于是断言改成 `goalRounds: { min: 1 }`（让不变量非空）+ `goalRoundsShort: false`，pause 那半段接受 `create|complete|pause`——一个自己跑完的目标不能暂停，`/goal pause` 会答「not valid for the current state」。
+
 ## 打包与发布
 
 ### 装好的 tarball 必须活得比 checkout 久
