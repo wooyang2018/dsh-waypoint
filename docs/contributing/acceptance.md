@@ -307,6 +307,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 以下每一项**不是人的待办**，是 agent 还没做成的事——缺的是环境或能力，不是缺一个人去点。写在这里是为了让「没覆盖」有名字，而不是把它们混进上面那份人的清单：
 
 - **审批与提问**到达本地卡片并把决定送回远端。提示词本身能过，但触发一次审批要求远端模型真的调一个写工具，而两台测试主机上这一轮都以 `MISSING_CREDENTIAL` 结束（`llm-deepseek: no api key for provider route "deepseek-official"`）。补它需要一台配好那个 provider 凭据的主机——那台机器由人提供，场景由 agent 写。
+- **旧 agent 上的拒绝**（重命名缺 `session.rename`、断连拒绝、已命名草稿不物化）。harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以跑不出缺能力的 agent；`autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、能被改回旧版本的主机。
 - **两个工作区的未发送草稿**互相隔离。试写过，没提交：两次点击之间无法确认驱动真的切到了另一个会话，于是「草稿被共享」与「点击没生效」分不开。这是 agent 缺一个能读当前会话的观测，不是人该去手工验的东西。
 - **重启后创建的原生空白**在第一次提示时被提拔（`startHost.restart()` 已存在，没有场景用它）。agent 写一个新的 `ui` 场景即可。
 

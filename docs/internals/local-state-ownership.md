@@ -32,7 +32,7 @@
 | `user/message`（乐观） | 按下回车立刻见到气泡，不等一次往返 | 写者唯一 | **已按公理消掉**：`#sendPrompt` 不再追加任何本地节点，看到的那个气泡就是重放缓存的远端那条。代价是一次往返的等待，已明确接受。附带收益是三条配对规则（text / attachment signature / attachment shape）连同它们的失效模式一起消失 |
 | `turn/end`（合成） | 本地取消，或挂载时回收一个远端不再闭合的轮次 | 写者唯一 | 不写，让轮次保持打开直到远端闭合。副作用：取消后 UI 会显示仍在运行，直到远端真的结束。若这条不可接受，它就变成一条需要写明的例外 |
 | `model/selection` | 先本地写再转发（§4.2） | 写者唯一 | 只转发，本地由重放读回。副作用：一次往返的延迟；失败必须报错，而不是留在本地 |
-| `session/title`（pin） | `titleService.rename` 是唯一会 pin 标题的入口，镜像借它把标题写进日志 | 写者唯一（且伪装成 `source.kind: 'user'`） | 重命名一律远端先，本地只读重放——这本就是 §4.2 记录的顺序，pin 是它的反例 |
+| `session/title`（pin） | `titleService.rename` 是唯一会 pin 标题的入口，镜像借它把标题写进日志 | 写者唯一（且伪装成 `source.kind: 'user'`） | **保留，但归类为本机自己的追加。** 重命名本身一律远端先、本地只读重放；pin 不是重命名，它是让本机标题服务对镜像收手的唯一手段——DSH 的 `onUserMessage` 与 `ensureFallback` 只在当前标题是用户来源时收手，而 `rename` 是唯一写出那种标题的入口。删掉它，远端还没有标题的镜像就会在本机得到一条兜底标题，装了 `all-prompts` 时每次提示还会为本机不拥有的对话花一次模型调用。代价是每次挂载或远端标题变化多一条文本恒等于远端当前标题的本地事件；它必须留在 `MIRROR_WRITES_TOO` 里，否则会被 `#transcriptBeyondRecord` 读成远端内容而抬高重放地板 |
 | `request/header`（本地锚点） | 远端工具表在本地没有意义，本地模型不会打那些调用 | **写者唯一，且是唯一有正当理由的例外** | 承认例外并把它关小：只写 `ask_user_question` 一个工具，绝不让它参与任何「远端有什么工具」的推断。当前 `contextBreakdown.toolsTokens` 正被它污染（§3.4） |
 | `plugin:dsh-waypoint/log-gap`、`plugin:dsh-waypoint/routing-miss` | 诊断记录，自己的命名空间 | 写者唯一，危害最小 | 可以留，但应移出会话日志另存；留着就要说明「只在本次挂载内可见」 |
 | 挂载时对齐 `sandbox/mode` | 本地投影是用户刚设的值 | 写者唯一（把本地值推成远端值） | 不推；改为读远端当前值并按 §4.6 判据决定是否放弃本地设置 |
@@ -317,7 +317,7 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 代价：本地日志多出节点。必须复核 `#transcriptBeyondRecord` / `MIRROR_LOCAL_APPENDS` 的判定仍然成立——这是本仓库自己记录过的漂移方向。附带一条：远端 `plugin:*` 记录要在实时路径改用 `appendPluginRecord`，seed 路径停止把整个前缀当 `local-only` 丢掉；两条都修，只修一条会变成「有时能读到、重建后消失」。
 
 **第二优先：把本地写入移出日志（写侧，对应 §1.1 的表）。**
-队列**不再本地写**，且不是搬进边车，而是改成读远端（`session.pending` / `session.queue`，见 [sessions.md](sessions.md) §3）；乐观气泡**已彻底移除**（`#sendPrompt` 不再追加本地节点）；取消不再合成 `turn/end`；`model/selection` 只转发；重命名一律远端先、删掉 pin。
+队列**不再本地写**，且不是搬进边车，而是改成读远端（`session.pending` / `session.queue`，见 [sessions.md](sessions.md) §3）；乐观气泡**已彻底移除**（`#sendPrompt` 不再追加本地节点）；取消不再合成 `turn/end`；`model/selection` 只转发；重命名一律远端先，缺 `session.rename` 的 agent **拒绝**而不是本地改名；标题 pin 保留为唯一豁免（理由见 §1.1 那一行）。
 代价要正面承认：入队多一次往返，断连时队列停在最后一次读到的样子；乐观气泡同样多一次往返；取消之后 UI 会显示"仍在运行"直到远端真的结束；模型选择多一次往返，失败必须报错而不是静默留在本地。
 
 **第三优先：删掉读侧的副本（对应 §4.6）。**

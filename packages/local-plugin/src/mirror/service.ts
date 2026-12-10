@@ -3302,6 +3302,23 @@ export class RemoteMirrorService {
     if (isAbandonedBlank(pending)) throw blankAbandonedError()
     const host = this.#hosts.list().find(item => item.id === pending.hostId && item.phase === 'connected')
     if (host === undefined) throw new Error('remote host is not connected')
+    // A draft the user named carries a promise: the first prompt hands that name
+    // to the Session it creates. An agent that cannot store a title there cannot
+    // keep the promise, and materializing anyway would spend the user's first
+    // message on a conversation whose name the host's own titler replaces on its
+    // own schedule — the exact loss the remote-first rename exists to end, paid
+    // for with a message. Refusing here leaves the draft and its name intact,
+    // and the refusal reaches the page through `reportBlankFailure`.
+    //
+    // Only while no remote Session exists. One that a previous attempt created
+    // and then failed to mount is already the cost this check avoids, and
+    // refusing from here on would strand it live and invisible for good; there
+    // the hand-off stays best effort and reports what it could not do.
+    if (pending.remoteSessionId === undefined
+      && latestTitle(pending.session) !== undefined
+      && !this.#roster.supportsAgent(pending.hostId, 'session.rename')) {
+      throw outdatedAgent('session rename', pending.hostId, pending.localSessionId)
+    }
     const requestedPreset = this.#agentPresetFor(pending.session)
     if (pending.remoteSessionId === undefined) {
       const created = await this.#hosts.createSession(pending.hostId, {
@@ -3388,10 +3405,13 @@ export class RemoteMirrorService {
    * rename yet; without this the name disappears the moment the conversation
    * starts, which is the same loss this feature exists to end, one step later.
    *
-   * Best effort on purpose. The title is a label, and the prompt that triggered
-   * materialization is the user's actual message: failing the whole turn because
-   * a rename was refused would trade a lost name for a lost message. Nothing
-   * retries it, so a failure is logged with the Session it belongs to.
+   * Best effort on purpose, and only for the transport: the title is a label,
+   * and the prompt that triggered materialization is the user's actual message,
+   * so failing the whole turn because the host refused a rename would trade a
+   * lost name for a lost message. Nothing retries it, so a failure is reported
+   * with the Session it belongs to. Whether the agent can serve the route at all
+   * is settled *before* the Session is created — see `#materializeBlankOnce` —
+   * because at that point nothing exists to lose.
    *
    * @param hostId - host the Session was created on.
    * @param remoteSessionId - the Session that now exists remotely.
@@ -3400,14 +3420,6 @@ export class RemoteMirrorService {
   async #applyDraftTitle(hostId: string, remoteSessionId: string, session: Session): Promise<void> {
     const title = latestTitle(session)
     if (title === undefined) return
-    if (!this.canRenameRemote(hostId)) {
-      this.#log.debug(
-        'dsh-waypoint: host %s cannot rename a remote Session; the draft title %j stays local',
-        hostId,
-        title,
-      )
-      return
-    }
     try {
       await this.#hosts.renameSession(hostId, remoteSessionId, title)
     } catch (error) {
@@ -5087,19 +5099,6 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Whether this host can write a title on behalf of a mirrored Session.
-   *
-   * Unlike the archive pair there is no companion capability to require: an
-   * agent without `session.rename` keeps renaming the local projection, which is
-   * the pre-fix behaviour and a smaller harm than refusing the action.
-   * @param hostId - host owning the remote Session.
-   * @returns true when the agent serves the rename route.
-   */
-  canRenameRemote(hostId: string): boolean {
-    return this.#roster.supportsAgent(hostId, 'session.rename')
-  }
-
-  /**
    * Rename the remote Session behind one local mirror.
    *
    * Called by the host-side rename interposer *before* anything is written
@@ -5108,18 +5107,32 @@ export class RemoteMirrorService {
    * here appends a local copy, because a second writer would be overwritten by
    * the next replayed event and the rename would silently revert.
    *
+   * The capability gate lives here rather than in the interposer because this is
+   * the only place that knows the Session is a mirror: the interposer has to let
+   * a draft and an ordinary local Session through to the stock method, so it
+   * cannot refuse without first deciding which kind it holds. The two refusals
+   * are different answers and must not collapse into one — a disconnected host
+   * has no health document, so `supportsAgent` answers false for it exactly as
+   * it does for an agent one release behind, and telling a user to reinstall an
+   * agent that is merely offline sends them to fix the wrong thing.
+   *
    * @param localSessionId - the mirrored Session a user renamed.
    * @param title - the title to store, as the caller framed it.
    * @returns the title the remote accepted, plus this log's current head as the
    * optimistic `seq` a caller reports before the replayed event lands.
-   * @throws when the Session is not a mirror or the host refuses the rename.
+   * @throws when the Session is not a mirror, the host is not connected, the
+   * agent cannot rename a remote Session, or the host refuses the rename.
    */
   async renameRemoteFor(localSessionId: string, title: string): Promise<{ title: string; seq: number }> {
     const target = this.mirrorFor(localSessionId)
     if (target === undefined || target.remoteSessionId === '') {
       throw new Error('this Session is not a remote mirror')
     }
-    const accepted = await this.#hosts.renameSession(target.hostId, target.remoteSessionId, title)
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#roster.supportsAgent(hostId, 'session.rename')) {
+      throw outdatedAgent('session rename', hostId, localSessionId)
+    }
+    const accepted = await this.#hosts.renameSession(hostId, target.remoteSessionId, title)
     return { title: accepted.title, seq: this.#localHeadSeq(localSessionId) }
   }
 

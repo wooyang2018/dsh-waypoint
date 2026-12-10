@@ -177,6 +177,17 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
  * own anchor. Both are real remote types as well — membership here says "the
  * mirror may have written this", not "the remote did not".
  *
+ * `session/title` and `session/title-llm-request` are here for the same reason,
+ * and they are the entries where being wrong costs the most. Pinning is how this
+ * machine's title service is made to stand down, and a pin is a `session/title`
+ * this process appended; when no pin could be made, a provider run on the mirror
+ * logs its request as `session/title-llm-request`. Reading either as remote
+ * content the record does not account for moves the replay floor to the snapshot
+ * cursor, which silently drops every remote event that arrived in between and
+ * records a hole where there is none. The other direction costs a missed
+ * detection only: a *remote* title the record lost would be replayed a second
+ * time, and a repeated title folds to itself.
+ *
  * Two types are deliberately absent, and each was here for a local write that no
  * longer exists: `user/message` for the optimistic copy `#sendPrompt` appended
  * before the host echoed the prompt, and `turn/end` for the end the mirror wrote
@@ -188,6 +199,8 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
 const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
   'model/selection',
   'request/header',
+  'session/title',
+  'session/title-llm-request',
 ])
 
 /**

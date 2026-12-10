@@ -109,11 +109,11 @@ export type AgentCapability =
    * `session/title`.
    *
    * Its own capability, and not part of a pair like archive/unarchive, because
-   * the fallback is the pre-fix behaviour rather than a refusal: an agent that
-   * predates this keeps renaming the local projection only. That is a smaller
-   * harm than failing the rename outright, and it is not the archive trap — a
-   * one-way archive can strand a Session, while a title that stays local is
-   * merely forgotten when the mirror is rebuilt.
+   * there is nothing to pair it with. The fallback is a refusal, not a local
+   * rename: a title written only into the projection is a name the next replayed
+   * `session/title` overwrites, so the caller would be told the rename happened
+   * and then watch it disappear. A client must therefore be able to see this
+   * capability before offering the action, and refuse when it is absent.
    */
   | 'session.rename'
   | 'approval.follow'

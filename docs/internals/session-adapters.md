@@ -413,6 +413,10 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 镜像用 `sessionTitle.rename` 钉住它看到的每一个标题——重放的和服务自己写的兜底值——那是服务自己的"退下"手段：两条路径在用户来源的标题上都会短路（`#pinMirroredTitle`，`packages/local-plugin/src/mirror/service.ts`；seed 一侧由 `#pinSeededTitle` 补）。代价是每次远端标题变化多一条本地 `session/title` 事件，在投影重建时被丢弃。
 
+这个 pin 是「远端是唯一数据源」下唯一的豁免，理由是它没有替代品：DSH 的标题服务只在当前标题是用户来源时收手（`onUserMessage` 与 `ensureFallback` 都是），而 `rename` 是唯一写出那种标题的入口，`refresh`（显式 unpin）在 DSH 里没有任何调用者。删掉 pin 之后，远端还没有标题的镜像会在本机第一条重放的用户消息上得到一条本机兜底标题；注册了 `all-prompts` provider 时，每次提示还会在本机排一次生成，为一段不归本机拥有的对话花一次模型调用。两者都是远端没有对应事件的本地写。
+
+因此这个类型被归进 `MIRROR_WRITES_TOO`（连同 `session/title-llm-request`，即没能 pin 上时 provider 运行在本机留下的请求记录）：`#transcriptBeyondRecord` 读的是「水位线之上有没有本机没写过的节点」，而 pin 正是本机自己追加的。不归类的话，每次挂载的 pin 都会被读成远端内容，把重放地板抬到快照游标——中间到达的远端事件被静默丢弃，还会记下一个并不存在的洞。归类之后代价只剩漏报：一条记录里丢掉的**远端**标题会被重放第二次，而重复的标题折起来还是它自己。
+
 seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题的那个监听器从不会为这次挂载所依据的那个窗口运行。没有它，用户读到的第一条消息仍然会驱动本地标题服务。
 
 ### 缺口三：`sessionController.selectModel` 已转发

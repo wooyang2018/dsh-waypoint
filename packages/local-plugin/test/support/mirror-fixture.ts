@@ -727,12 +727,34 @@ export function harness(
    * here was invisible to the compiler and the mirror simply found nothing.
    */
   ctx.provide('sessions', store as unknown as SessionStore)
-  // The local title service is provided so the mirror's pinning path is exercised:
-  // DSH's own service stands down on a user-sourced title, and this double records
-  // the pin instead of folding a log.
+  // The local title service is provided so the mirror's pinning path is exercised
+  // against the behaviour it has to match. DSH's own service folds the log, stands
+  // down on a user-sourced title, and pins by *appending* one — so this double
+  // does all three. A double that only recorded the call left the pin out of the
+  // transcript, which is the only place the pin has a consequence: it is an append
+  // above the position the mirror record accounts for.
   ctx.provide('sessionTitle', {
-    get: () => undefined,
-    rename: (session: { id: string }, title: string) => { pinnedTitles.push({ sessionId: String(session.id), title }) },
+    get: (session: FakeSession) => {
+      const events = session.snapshotEvents()
+      for (let index = events.length - 1; index >= 0; index -= 1) {
+        const event = events[index]
+        if (event?.type !== 'session/title') continue
+        const data = event.data as { title?: unknown; messageSeqs?: unknown; source?: unknown }
+        return {
+          title: data.title,
+          messageSeqs: data.messageSeqs,
+          source: data.source,
+          eventSeq: event.seq,
+          updatedAt: event.time,
+        }
+      }
+      return undefined
+    },
+    rename: (session: FakeSession, title: string) => {
+      pinnedTitles.push({ sessionId: String(session.id), title })
+      const seq = session.append('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
+      return { title, messageSeqs: [], source: { kind: 'user' }, eventSeq: seq, updatedAt: Date.now() }
+    },
   } as never)
   ctx.provide('workspaceRegistry', registry as never)
   ctx.provide('agents', agents as never)

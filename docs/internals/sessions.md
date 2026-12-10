@@ -299,7 +299,9 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 **草稿是例外，而且故意留在本地。** 空白镜像在第一次提示之前没有远端会话，那里没有东西可重命名，本地写入就是对的。`#materializeBlankOnce` 在会话存在之后、第一条提示转发之前把标题交出去一次，用户打的字因此活进对话里。这次交接是尽力而为：一个被拒的标题不该让用户失去那条创建了会话的消息。它也不是静默的——失败会排一条 `mirrorRenameFailed` 通知，因为被拒的重命名丢掉的是**置顶**，而远端自动起标题之后侧栏名字会漂回去。
 
-**没有 `session.rename` 的 agent 只在本地重命名**，并在 debug 级别记录。与归档不同，这个回退不是拒绝：无法恢复的已归档远端跑不了模型步骤，而留在本地的标题只损失名字的持久性——代价落在"标题会漂回去"，不落在"会话不能用"。
+**但"agent 能不能改名"必须在创建远端会话之前问。** 上面那条尽力而为只覆盖**传输**失败：标题已经交给了一个存在的东西，只是它没存下。能力缺失是另一回事——一个没有 `session.rename` 的 agent 接不住这个名字，而此时物化会让用户的第一条消息花在一段名字马上会被宿主机自己的起标题器换掉的对话上，正是远端先的重命名要消灭的那种丢失，只不过这次是用一条消息换来的。所以只要草稿已经被命过名、且远端会话还不存在，`#materializeBlankOnce` 就先拒绝（`mirror/unsupported` + `error.agentOutdated`）：不创建远端会话、不转发提示、草稿与它的名字原样留着，拒绝经 `reportBlankFailure` 到达页面。已经创建出远端会话之后的失败仍然按尽力而为处理并报告，因为那时那个会话已经是这次检查要避免的代价，再拒绝只会把它永远留在"活着但看不见"的状态里。
+
+**没有 `session.rename` 的 agent 拒绝改名，两侧都不写。** 这不是归档那种"无法恢复的远端"陷阱，而是更简单的一件事：留在本地的标题会被下一条重放的 `session/title` 覆盖，所以"改名成功"之后用户会看着名字消失。断连的主机得到的是另一个答案（`host/not-connected`，可重试），因为能力查询在主机没有健康文档时同样答"没有"——让用户去重装一台只是掉线的机器，比拒绝本身更糟。**用户在对话框里看到的是一句英文诊断，而不是本地化文案**：浏览器把 `sessionController.rename` 的失败按 `result.error.message` 原样渲染，不按码查文案（与既有的 `session/title-invalid` 相同），而插值点抛出的 `LocalError` 经 Host Gateway 到达时是 `gateway/internal` 加原始消息（Gateway 只为带结构性 `isDSHRemoteError` 标记的错误保留码）。`error.agentOutdated` 这类 `ui` 键只给本插件自己的通知表面用——草稿物化那条拒绝就走那里。
 
 ### fork：宿主机切自己的分支
 
@@ -334,12 +336,14 @@ fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-s
 | 动作 | 单元/夹具 | 真主机无页面 | 真主机 + 真浏览器 |
 |---|---|---|---|
 | 归档 / 取消归档 | `test/node/session-archive.test.ts`（15 条：两个方向的顺序、能力门、失败通知、重启后不重建） | — | `session-archive`（按 `Ctrl+Alt+A` 后问**远端**列表）、`session-unarchive` |
-| 重命名 | `test/node/remote-rename.test.ts`（9 条：转发、收敛、被拒时不动本地、草稿标题、空标题拒绝） | — | `session-row-rename`（行菜单改名，断言 `session/title` 事件来自远端日志） |
+| 重命名 | `test/node/remote-rename.test.ts`（11 条：转发、收敛、被拒时不动本地、草稿标题与交接、空标题拒绝、旧 agent 拒绝、断连拒绝、已命名草稿在旧 agent 上不物化、重建后种子标题、不记空洞） | — | `session-row-rename`（行菜单改名，断言 `session/title` 事件来自远端日志） |
 | fork | `test/node/remote-refusals.test.ts`、`mirror-subagent-start.test.ts`（边界翻译与两个拒绝码） | `test-e2e/session-fork.e2e.ts`（默认边界、显式 `atSeq`、两个拒绝码过线） | `session-fork`（`Ctrl+Shift+F`，断言远端恰好新增一个子会话） |
 
 fork 是唯一三层都有的，因为它的失败模式恰好住在三层之间：本地切分对不对只有单测答得出，管道通不通只有 e2e 答得出，而「按了那个快捷键之后用户看到什么」只有验收答得出。另外两个不需要无页面的那一层，因为它们的实际写入就是一次请求，没有中间态可测。
 
 **重命名有一个至今只在单元层的半边**：`session-row-rename` 证明行菜单改名会到达远端日志，而「远端拒绝之后本地标题不动」这条只在 `remote-rename.test.ts` 里。要端到端证明它需要一个会拒绝的远端（例如同时被另一个客户端改名），目前没有稳定构造，所以它是**已知的覆盖缺口**，不是遗漏。
+
+**能力缺失的拒绝没有验收层。** 「旧 agent 拒绝改名」「断连拒绝改名」「已命名草稿在旧 agent 上不物化」这三条同样只在单元层：验收 harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以它跑不出一个缺 `session.rename` 的 agent，而 `autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、可被改回旧版本的主机。
 
 
 ## 9. 相关页

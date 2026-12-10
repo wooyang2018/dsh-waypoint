@@ -70,6 +70,18 @@ const goal = (
   },
 })
 
+/**
+ * One title the remote logged without a human naming it.
+ *
+ * The source matters: a `user` title already stops this machine's title service,
+ * so only an automatic one is pinned, and the pin is an append this process made.
+ */
+const automaticTitle = (seq: number, title: string): RawEvent => ({
+  seq,
+  type: 'session/title',
+  data: { title, messageSeqs: [], source: { kind: 'fallback' } },
+})
+
 /** A history whose goal is created and then completed. */
 const HISTORY: RawEvent[] = [
   start(1, 0),
@@ -597,6 +609,59 @@ describe('a record that lags its own transcript', () => {
       const repaired = persistedState(test).sessions[ref]
       assert.ok(repaired !== undefined)
       assert.equal(repaired.lastSeq, 4, 'the floor now covers the content the transcript already holds')
+    } finally {
+      await second?.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('a title this machine pinned', () => {
+  it('is not read as remote content the record lags behind', async () => {
+    // Pinning is a local append. The only way to make this machine's title
+    // service stand down is to rename the mirrored Session with the title the
+    // host already has, and a rename appends a `session/title`. That append
+    // lands above `localSeqAtLastSeq` — the record was written before the mount
+    // pinned anything — so the next re-attach found a `session/title` it did not
+    // believe this side could write, and read it as mirrored content the record
+    // does not account for. The floor then jumped to the snapshot cursor, which
+    // silently skipped every remote event that arrived while this machine was
+    // away, and a `record-behind` hole was recorded for a gap that never existed.
+    const history = [...HISTORY, automaticTitle(4, 'Remote fallback title')]
+    const { test, localSessionId } = await mounted(history)
+    let second: ReturnType<Fixture['newService']> | undefined
+    try {
+      assert.deepEqual(test.pinnedTitles, [{
+        sessionId: localSessionId,
+        title: 'Remote fallback title',
+      }], 'the mount pinned the title the host logged')
+      const before = typesOf(test, localSessionId)
+      await test.service.dispose()
+
+      second = test.newService()
+      test.setSnapshot(parent.sessionId, snapshotOf([
+        ...history,
+        start(2, 5),
+        say(2, 'after the restart', 6),
+      ]))
+      await second.start()
+
+      const after = typesOf(test, localSessionId)
+      assert.equal(
+        after.includes('plugin:dsh-waypoint/log-gap'),
+        false,
+        'the pin is this machine\'s own append, so there is no hole to record',
+      )
+      assert.deepEqual(
+        after.filter(type => type !== 'session/title'),
+        [...before.filter(type => type !== 'session/title'), 'turn/start', 'user/message'],
+        'the turn the host added while this machine was away is replayed, not skipped',
+      )
+      assert.equal(
+        after.filter(type => type === 'session/title').length,
+        before.filter(type => type === 'session/title').length,
+        'a title the log already pins is not pinned again',
+      )
     } finally {
       await second?.dispose()
       await test.ctx.fiber.dispose()

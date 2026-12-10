@@ -19,6 +19,33 @@
 
 ### Changed
 
+- **A rename an agent cannot store on the host is refused, and nothing is written on either side.**
+  `sessionController.rename` on a mirror used to fall back to the stock method when the agent did not
+  advertise `session.rename`: the sidebar changed, the call reported success, and the next replayed
+  `session/title` overwrote the name — the exact failure this interposer exists to prevent, one layer
+  down. The capability check now lives in `renameRemoteFor`, where the Session is known to be a mirror
+  (the interposer has to let drafts and ordinary local Sessions through, so it cannot refuse without
+  first deciding which kind it holds), and a disconnected host is answered separately (`host/not-connected`,
+  retryable): a capability lookup answers "no" when there is no health document, so the two must not
+  collapse into "reinstall the agent" for a machine that is merely offline. A draft the user named makes
+  the same check *before* the first prompt creates the remote Session — an agent that cannot take the
+  title would otherwise spend the user's first message on a conversation the host's own titler renames
+  on its own schedule — so nothing is created, the prompt is not forwarded, and the draft keeps the name.
+  Once a remote Session exists the hand-off stays best effort and reports what it could not do, because
+  refusing from there on would strand that Session live and invisible.
+- **A title this machine pinned is no longer read as remote content the record lags behind.** Pinning is
+  how the local title service is made to stand down on a mirror, and a pin is a `session/title` this
+  process appended. It was not in `MIRROR_WRITES_TOO`, so `#transcriptBeyondRecord` read the next
+  re-attach's pin above `localSeqAtLastSeq` as remote content the record did not account for, raised the
+  replay floor to the snapshot cursor — silently dropping every remote event that arrived in between —
+  and recorded a `record-behind` gap where there was none. The same hole opened for a draft renamed
+  locally and then materialized, because the record materialization creates starts with nothing
+  accounted for. `session/title` and `session/title-llm-request` join the set; the cost of being wrong
+  the other way is only a missed detection, since a *remote* title the record lost replays a second time
+  and a repeated title folds to itself. The pin stays: DSH's `onUserMessage` and `ensureFallback` stand
+  down only on a user-sourced title, and `rename` is the only entry that writes one, so deleting it would
+  have the local title service write titles and spend model calls for a conversation this machine does
+  not own.
 - **Cancelling a mirrored turn writes nothing and stops nothing; the host's own `turn/end` is the end.**
   `cancel()` used to answer on this side: it appended a synthetic `turn/end` and set the local Agent idle,
   and the remote's own `turn/end` then had to be filtered out of the replay so the same turn was not

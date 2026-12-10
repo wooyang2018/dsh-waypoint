@@ -142,6 +142,8 @@ runtime.record.lastSeq = event.seq + 1
 
 这一态的判据值得一提：它比较的是"本地对话里出现了远端内容"与"记录说已经在那个位置"，而不是序号——序号仍然完全一致，落后的只是记录本身。所以它不能靠比较游标发现，必须靠一条水位线。
 
+判据里"远端内容"这个词是字面的：水位线之上、且**镜像自己也可能追加**的类型不算（`isMirrorLocalAppend`，即 `MIRROR_WRITES_TOO` 加上 `local-only` 与整个 `plugin:` 前缀）。这一半和另一半一样容易错，而且错的方向更糟——把本机自己的追加读成远端内容，地板就会被抬到快照游标，中间到达的远端事件被静默丢弃，还记下一个并不存在的洞。标题 pin 正是这样一条：它经本机的 `sessionTitle.rename` 写进日志，远端没有对应事件，所以 `session/title` 与 `session/title-llm-request` 都在这张表里。往另一个方向错只损失一次检测：一条记录里丢掉的远端标题会被重放第二次，而重复的标题折起来还是它自己。
+
 ### 每个洞都落成一条记录
 
 每个洞都被记下来而不是丢掉：本地会话日志里一条 `plugin:dsh-waypoint/log-gap` 记录，携带 `{ reason: 'gap' | 'event-skipped' | 'diverged' | 'record-behind', fromSeq, toSeq }`，由 `#noteGap`（`packages/local-plugin/src/mirror/service.ts`）、`#noteSkipped` 与 `#appendPlaceholder` 写入，后者在测试替身无法接受插件记录时退化成一条警告。一次在一个事件上抛出的投影被记为 `event-skipped` 并带上它的类型，因为"一条静默消失的消息"与"模型从没发过那条消息"是无法区分的。
