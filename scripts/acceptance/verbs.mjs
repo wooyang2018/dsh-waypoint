@@ -463,7 +463,37 @@ export const CORE_VERBS = {
    */
   'state.view': async context => {
     const api = requireApi(context)
-    const state = await api.state()
+    // `args.until` polls until the named observations hold. A step that reads the
+    // plugin state right after the page shows something is racy by construction:
+    // the DOM and the service's own state settle independently, so
+    // `ui.wait { selector: '.dshwp-dot-connected' }` can match while `phase` is
+    // still the previous value. Measured in `host-restart-nohup`, where the dot
+    // reappeared and the very next step read `connected: false`.
+    const until = context.args.until !== undefined && typeof context.args.until === 'object' && context.args.until !== null
+      ? /** @type {Record<string, unknown>} */ (context.args.until)
+      : {}
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    const deadline = Date.now() + timeoutMs
+    /** @type {Record<string, any>} */
+    let state = {}
+    for (;;) {
+      state = await api.state()
+      const hosts$ = Array.isArray(state.hosts) ? state.hosts : []
+      const host$ = hosts$[0] === undefined ? {} : { ...hosts$[0] }
+      const phase$ = String(host$.phase ?? '')
+      const flat = {
+        connected: phase$ === 'connected',
+        disconnected: phase$ === 'disconnected',
+        failed: phase$ === 'error',
+        phase: phase$,
+        hostCount: hosts$.length,
+        forwardCount: Array.isArray(host$.forwards) ? host$.forwards.length : 0,
+        autoProvision: host$.autoProvision === true,
+      }
+      const holds = Object.entries(until).every(([key, value]) => flat[key] === value)
+      if (holds || Date.now() >= deadline) break
+      await new Promise(done => setTimeout(done, 500))
+    }
     const hosts = Array.isArray(state.hosts) ? state.hosts : []
     /** @type {Record<string, unknown>} */
     const host = hosts[0] === undefined ? {} : { ...hosts[0] }

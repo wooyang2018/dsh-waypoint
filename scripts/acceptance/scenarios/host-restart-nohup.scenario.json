@@ -110,6 +110,12 @@
       "expect": {
         "hostCount": 1,
         "connected": true
+      },
+      "args": {
+        "until": {
+          "connected": true
+        },
+        "timeoutMs": 60000
       }
     },
     {
