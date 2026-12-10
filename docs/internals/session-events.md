@@ -256,15 +256,19 @@ runtime.record.lastSeq = event.seq + 1
 
 那张"丢弃"清单就是 `INJECTED_CONTEXT_SOURCES`（`packages/local-plugin/src/mirror/events.ts`）本身，它是一份显式名单而不是一条推断规则：加一个名字才会弄坏重放。它另有一条结构性半条——`ContextForm` 声明为 `instructions`/`catalog`/`snapshot` 的来源同样丢弃——于是将来新增的常驻上下文生产者自动被覆盖，而不需要有人想起来改这张表。
 
-### 修复之后：报告，而不是自动重建
+### 修复之后：报告一次就够了
 
-有了正确的输入，折叠就不会再错；但已经在用户机器上错掉的日志（历史版本写下的那份）重放必然重现同一个错误，而 `applyGoalProjection` 会 latch 第一条折不进去的事件，**此后任何追加它都不再消费**。所以这种状态修不了——只能换掉本地日志：归档旧行、丢掉它的 record、按远端快照重新 seed（`#rebuildForGoal`）。
+有了正确的输入，折叠就不会再错；但已经在用户机器上错掉的日志（历史版本写下的那份）重放必然重现同一个错误，而 `applyGoalProjection` 会 latch 第一条折不进去的事件，**此后任何追加它都不再消费**。
 
-为什么不做"补上漏掉的事件"：补一条 `user/message` 或一条合成 `goal/change`，要求这一侧能说出宿主机当前的确切状态，也就是要**再问一次远端**。那会把本地变成同一个事实的第二个读者，而两个读者不一致时没有任何东西能判断谁对。`local-state-ownership.md` §1.2 明确把这条路判掉。
+关键在于：**根因是我们这边的过滤器，远端日志本身是好的。** 所以修好的过滤器重新折一遍，就会干净地折过去——而这一步不需要专门的机制，因为镜像会话**不带持久化日志**（`sessions.md` §8）：重新打开它就是从远端快照重新 seed、重新折叠。这正好就是"修好它"所需要的全部动作。
 
-**为什么连自动重建也不做。** 重建本身有两个别人看不见的后果：用户正在读的那个会话被归档、被换成一个新 id；而替代品 re-seed 的**是同一份宿主日志**，所以一份会 latch 的日志在新会话里同样会 latch。把这两条放在一个定时器上，就是"每个 poll 归档一个会话、永远不会收敛"，而原因只在宿主那边、这边无论重建多少次都碰不到。所以挂载与每次 poll 只做一件事：**发现 latch 就报一次**（`#noticeLatchedGoal`，每个 runtime 一次，不是每 tick 一次），把"横幅停了"这件事说出来；重建保留为一次显式请求。
+于是这里不做两件事：
 
-触发点必须是本地可观测的，不需要任何远端读取：`goalProjectionState`（`packages/local-plugin/src/mirror/projections.ts`）里的 `failure` 一旦非空就说明折叠已经停下——一个 `current: null` 的投影既可能是"宿主没有 goal"，也可能是"这一侧停止监听了"，只有 `failure` 能分开这两者。健康镜像的代价只是一次投影读，没有往返。
+**不做"补上漏掉的事件"。** 补一条 `user/message` 或合成一条 `goal/change`，要求这一侧能说出宿主机当前的确切状态，也就是要再问一次远端——那会把本地变成同一个事实的第二个读者，两个读者不一致时没有仲裁者（`local-state-ownership.md` §1.2）。
+
+**也不做自动重建。** 它和"用户重开会话"效果相同，却多出三个代价：换掉用户正在读的会话 id、丢掉进程内状态、多一次完整重放。用定时器去做一件用户点一下就能做、而代价由用户承担的事，是拿别人的东西换自己的方便。
+
+所以挂载与每次 poll 只做一件事：**发现 latch 就报一次**（`#noticeLatchedGoal`，每个 runtime 一次，不是每 tick 一次）。触发点是本地可观测的，不需要任何远端读取：`goalProjectionState`（`packages/local-plugin/src/mirror/projections.ts`）里的 `failure` 一旦非空就说明折叠停了——`current: null` 既可能是"宿主没有 goal"，也可能是"这一侧停止监听了"，只有 `failure` 能分开。健康镜像的代价只是一次投影读。
 
 摘要的裁剪在 `trimmedCompactionSummary`（`packages/local-plugin/src/mirror/events.ts`）里，它只碰 `rawOutput`；`summary`、`shadowedSeqs`、`shadowedTokenCount`、`provider`、`model`、`usage` 全部原样通过。`text` 块被丢掉而不是留作 `summary` 的第二份副本——同一段文本存两份，读者无法判断哪一份是权威。
 

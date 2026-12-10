@@ -333,9 +333,9 @@ const HANDLERS: EndpointHandlers = {
    * Deliberately not a repair entry point. The goal's own state is a local
    * projection and is never taken from this answer — that would make this side a
    * second reader of a fact it already projects, with nothing able to arbitrate
-   * when the two disagree. Recovery is a separate, explicit request
-   * (`host/session/goal/rebuild`) because it changes the Session the user is
-   * looking at.
+   * when the two disagree. Recovery does not need this endpoint at all: a
+   * mirrored Session holds no persisted log, so reopening it re-seeds from the
+   * host snapshot, which is the whole of what a rebuild would do.
    */
   'host/session/goal': async ({ mirrors, payload }) => {
     if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
@@ -343,26 +343,6 @@ const HANDLERS: EndpointHandlers = {
     const answer = await mirrors.remoteGoal(requireStringField(body, 'localSessionId'))
     if (answer === undefined) return null
     return answer.view === undefined ? {} : { view: answer.view }
-  },
-  /**
-   * Replace a mirror whose goal projection can never fold again.
-   *
-   * Separate from the read on purpose. The fold latches the first event it cannot
-   * place and never recovers, so the only remedy is a different log — which means
-   * archiving the Session the user is reading and opening a new one in its place.
-   * Because the replacement re-seeds the *same* host log, a log that latches will
-   * latch again, so this must be something a caller chooses rather than something
-   * a timer does.
-   */
-  'host/session/goal/rebuild': async ({ mirrors, payload }) => {
-    if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
-    const body = requireRecord(payload)
-    const report = await mirrors.reconcileGoal(requireStringField(body, 'localSessionId'))
-    return {
-      outcome: report.outcome,
-      localSessionId: report.localSessionId,
-      ...report.reason === undefined ? {} : { reason: report.reason },
-    }
   },
   'host/session/blank': ({ mirrors, payload }) => {
     if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')

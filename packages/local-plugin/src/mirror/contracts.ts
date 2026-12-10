@@ -185,19 +185,7 @@ export interface SessionRoutingPort {
    * replay and is never taken from this answer.
    */
   remoteGoal(localSessionId: string): Promise<{ readonly view?: RemoteGoalView } | undefined>
-  /**
-   * Rebuild one mirrored Session whose goal fold has latched.
-   *
-   * The one legal recovery for a permanently frozen projection, and it asks the
-   * host nothing: the latch is locally observable, and a second reader of a fact
-   * this side already projects is what `local-state-ownership.md` §1.2 rules out.
-   * The cost is a new local Session id and a re-seed, which is accepted.
-   */
-  reconcileGoal(localSessionId: string): Promise<{
-    readonly outcome: 'unchanged' | 'rebuilt' | 'unreachable'
-    readonly localSessionId: string
-    readonly reason?: string
-  }>
+
 }
 
 /**

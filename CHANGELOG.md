@@ -64,17 +64,15 @@
 
 ### Added
 
-- **A mirrored Session whose goal projection froze now says so instead of silently going stale.** The
+- **A mirrored Session whose goal projection froze now says so, and recovers by being reopened.** The
   strict fold latches its first failure for the life of the log, so no appended event is ever read
-  again and the banner keeps showing a valid-looking value while the host has moved on. Recovery is a
-  fresh seed and a replay of the same host log — the one action that asks the host nothing, since the
-  latch is visible locally and consulting the host would make this side a second reader of a fact it
-  already projects. But that recovery is *not* automatic, because it cannot converge: the replacement
-  re-seeds the same host log, so a log that latches latches again, and a timer would archive one
-  Session per tick forever against a cause only the host can remove — while replacing the Session the
-  user was reading without being asked. A mount and a poll therefore report the latch once
-  (`toast.mirrorGoalLatched`) and leave the Session alone; rebuilding stays available as an explicit
-  request.
+  again: the banner keeps showing a valid-looking value while the host has moved on, and only a fold
+  built from a fresh log gets past it. The cause was this side's replay filter, not the host's log —
+  which is what makes recovery ordinary: a mirrored Session holds no persisted log, so reopening it
+  re-seeds from the host snapshot, and the corrected filter then folds it cleanly. A mount and a poll
+  therefore report the latch once (`toast.mirrorGoalLatched`) and otherwise leave the Session alone.
+  Nothing is rebuilt behind the user's back: the remedy already exists, costs one click, and does not
+  replace the conversation they are reading with a Session under a different id.
 - **The goal banner now offers Resume for a mirror whose automation is armed on the host.** `activation`
   exists only in the process running the conversation, and a *replayed* `goal/change` always folds to
   `disarmed` — deliberately, since it is what keeps this side's round driver from treating a mirror as

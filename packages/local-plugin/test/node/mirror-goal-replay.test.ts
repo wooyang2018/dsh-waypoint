@@ -280,12 +280,14 @@ describe('a goal that a real conversation produced', () => {
 })
 
 describe('a latched goal projection', () => {
-  it('is reported once and left alone, because an automatic rebuild cannot converge', async () => {
-    // The latch is locally observable, so noticing it needs no round trip — but
-    // *acting* on it does not belong on a timer. The replacement re-seeds the same
-    // host log, so a log that latches latches again there: an automatic rebuild
-    // would loop forever against a cause only the host can remove, archiving one
-    // Session per tick under a user who never asked.
+  it('is reported once and left alone, because reopening the Session is the recovery', async () => {
+    // The latch is locally observable, so noticing it needs no round trip. Acting
+    // on it is not this side's job: a mirrored Session holds no persisted log, so
+    // reopening it re-seeds from the host snapshot — which is exactly what would
+    // fix a fold that latched on an event the filter has since learned to keep.
+    // The remedy therefore already exists and costs one click; rebuilding on a
+    // timer would produce the same result while moving a Session nobody asked to
+    // move.
     //
     // The log is the broken one from above — a completion whose round was dropped.
     // It cannot arise any more, because the filter keeps rounds, but a user's
@@ -330,42 +332,6 @@ describe('a latched goal projection', () => {
       // Further ticks say nothing new: the condition has not changed.
       await test.poll(parent.sessionId)
       assert.deepEqual(test.service.takeNotices(), [], 'one report per latch, not one per tick')
-    } finally {
-      await test.service.dispose()
-      await test.ctx.fiber.dispose()
-    }
-  })
-
-  it('rebuilds only when a caller explicitly asks', async () => {
-    // The recovery still exists; it is simply a request rather than a reflex.
-    const test = harness()
-    test.foldGoalProjections()
-    test.setRemote([parent])
-    test.setSnapshot(parent.sessionId, { cursor: 0, live: false, truncated: false, events: [] })
-    await test.service.start()
-    const before = Object.values((await test.state()).sessions)
-      .find(entry => entry.remoteSessionId === parent.sessionId)
-    assert.ok(before !== undefined)
-    try {
-      test.setSnapshot(parent.sessionId, {
-        cursor: 8,
-        live: true,
-        truncated: false,
-        events: [
-          start(1, 0),
-          prompt('请你打印print', 1),
-          end(1, 2),
-          change(3, 'create', 'active', 1, 0, CREATED_AT),
-          start(2, 4),
-          end(2, 6),
-          change(7, 'complete', 'complete', 2, 1, CREATED_AT + 1),
-        ].map(event => ({ ...event, time: Date.parse('2026-12-10T00:00:00.000Z') })),
-      })
-      await test.poll(parent.sessionId)
-
-      const report = await test.service.reconcileGoal(before.localSessionId)
-      assert.equal(report.outcome, 'rebuilt', 'an explicit request does rebuild')
-      assert.notEqual(report.localSessionId, before.localSessionId, 'onto a fresh local Session')
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()

@@ -56,7 +56,6 @@ export type HostApiEndpoint =
   | 'host/session/blank'
   | 'host/session/open/claim'
   | 'host/session/goal'
-  | 'host/session/goal/rebuild'
   | 'host/session/prompt'
   | 'host/session/command'
   | 'host/session/cancel'
@@ -102,18 +101,7 @@ export type HostNotice =
   | MirrorRenameFailedNotice
   | RemoteArchivedNotice
   | MirrorGoalLatchedNotice
-  | MirrorGoalRebuiltNotice
 
-/**
- * The mirror was replaced because its goal projection could never fold again.
- *
- * A mirrored Session's goal is a strict replay fold, and DSH latches the first
- * event it cannot place: after that the banner stops following the host for the
- * life of that log, and only a Session built from a fresh log recovers. The
- * rebuild archives the old row and opens the new one, so the notice is the only
- * thing that explains why the conversation the user was reading has a different
- * identity — and why its history now starts where the host's snapshot does.
- */
 /**
  * One mirror's goal projection stopped folding and will not recover by itself.
  *
@@ -129,13 +117,6 @@ export interface MirrorGoalLatchedNotice {
   readonly ui: UiText
 }
 
-export interface MirrorGoalRebuiltNotice {
-  readonly kind: 'mirrorGoalRebuilt'
-  /** The replacement Session the client is being sent to. */
-  readonly localSessionId: string
-  /** Stable localizable reference; the client owns the wording. */
-  readonly ui: UiText
-}
 
 /**
  * The host archived the Session this mirror projects.
@@ -425,7 +406,6 @@ export interface HostApiPayloads {
    * can say what it actually holds.
    */
   'host/session/goal': { localSessionId: string }
-  'host/session/goal/rebuild': { localSessionId: string }
   'host/session/prompt': {
     hostId: string
     sessionId: string
@@ -509,11 +489,6 @@ export interface HostApiValues {
    * own answer.
    */
   'host/session/goal': MirrorGoalAnswer | null
-  'host/session/goal/rebuild': {
-    readonly outcome: 'unchanged' | 'rebuilt' | 'unreachable'
-    readonly localSessionId: string
-    readonly reason?: string
-  }
   'host/session/prompt': AcceptedResult
   'host/session/cancel': AcceptedResult
   'host/web-url': WebUrlResult
