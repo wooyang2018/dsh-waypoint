@@ -102,8 +102,8 @@
     {
       "verb": "ui.wait",
       "args": {
-        "selector": "[role=\"treeitem\"]:has(button[aria-label^=\"会话\"]), [role=\"treeitem\"]:has(button[aria-label^=\"Session\"])",
-        "timeoutMs": 30000
+        "timeoutMs": 30000,
+        "row": "created"
       },
       "expect": {
         "appeared": true
@@ -112,7 +112,7 @@
     {
       "verb": "ui.click",
       "args": {
-        "selector": "[role=\"treeitem\"]:has(button[aria-label^=\"会话\"]), [role=\"treeitem\"]:has(button[aria-label^=\"Session\"])"
+        "row": "created"
       },
       "expect": {
         "clicked": true
