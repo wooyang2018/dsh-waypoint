@@ -595,13 +595,28 @@ describe('RemoteAgentClient', () => {
         model: 'reasoner',
         reasoningEffort: 'high',
         content: [{ type: 'text', text: 'hello' }],
+        requestId: 'caller-minted-id',
       }),
       client => client.promptSession('s1', { continuation: true }),
     ], () => promptSessionBody)
     // The value the wire needs, and the reason the body is not a bare spread:
     // `undefined` is not JSON, so an absent text becomes `''` for the host's own
-    // non-empty check to judge.
+    // non-empty check to judge. A caller that mints no id sends none either, and
+    // the host then mints its own — the shape a plain route caller has always
+    // used.
     assert.deepEqual(promptSessionBody, { continuation: true, text: '' })
+  })
+
+  it('carries a caller-minted prompt identity to the host that writes the message', async () => {
+    // The one field whose loss is invisible at this layer and fatal at the
+    // client's: the host records whatever id it is given as the durable message's
+    // `source.rpcId`, and a client settles its pending echo — and retires the
+    // uploads it bound — only when it sees its own id come back. A hand-copied
+    // body that dropped this would compile, pass every other case here, and leave
+    // a second bubble on screen forever.
+    const client = new RemoteAgentClient({ baseUrl, token })
+    await client.promptSession('s1', { text: 'hello', requestId: 'the-caller-id' })
+    assert.deepEqual(promptSessionBody, { text: 'hello', requestId: 'the-caller-id' })
   })
 
   it('forwards every field of ForkSessionRequest', async () => {

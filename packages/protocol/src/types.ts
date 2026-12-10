@@ -80,6 +80,18 @@ export type AgentCapability =
    */
   | 'subagent.control'
   | 'session.prompt'
+  /**
+   * The agent records a prompt's caller-supplied `requestId` as the durable
+   * message's `source.rpcId`, instead of minting its own.
+   *
+   * Deliberately not part of `session.prompt`: an agent that predates this
+   * accepts the route and the unknown key alike, silently mints an id of its own,
+   * and the caller then never sees its own id come back — so a client that could
+   * not see this capability would send a prompt whose echo it can never settle.
+   * The two failures look nothing alike, which is the whole reason they are two
+   * names.
+   */
+  | 'session.prompt-identity'
   | 'session.cancel'
   | 'session.archive'
   | 'session.unarchive'
@@ -880,6 +892,20 @@ export interface PromptSessionRequest {
   readonly provider?: string
   readonly model?: string
   readonly reasoningEffort?: string
+  /**
+   * The identity the *caller* gave this prompt, carried to the host that writes
+   * the durable message.
+   *
+   * A client mints one id per submission and settles its own echo when a durable
+   * `user/message` — or an inbox row — carries that id as `source.rpcId`. A
+   * mirrored Session forwards the prompt to the process that owns the log, so the
+   * id has to travel with it: the host writes `source.rpcId` from whatever it is
+   * given, and one minted here instead would leave the client's echo unsettled
+   * forever (a second bubble next to the real one) and the staged uploads the
+   * client bound to that id never retired. Absent means "nobody is waiting for
+   * an echo", which is the shape a plain route caller sends.
+   */
+  readonly requestId?: string
   /**
    * Continue the turn that ended without a usable answer, exactly as DSH's own
    * empty-content prompt does.

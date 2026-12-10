@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- **`session.prompt-identity`: a prompt keeps the identity its caller gave it, all the way to the host that
+  writes the message.** A client mints one id per submission and settles its own pending echo — and retires
+  the uploads it bound to that id — when a durable `user/message`, or an inbox row, comes back carrying the
+  id as `source.rpcId`. `POST /sessions/:id/prompt` now accepts an optional `requestId` and records it as that
+  message's `source.rpcId` instead of minting one; a caller that sends none still gets an id of the host's
+  own, which is the shape a plain route caller has always used. The capability is deliberately **not** folded
+  into `session.prompt`: an agent that predates the field accepts the route and the unknown key alike,
+  silently mints its own id, and the caller then never sees its own id again — so a client that could not see
+  this capability would send a prompt whose echo it can never settle. The two failures look nothing alike,
+  which is why they are two names, and a mirror that cannot see it refuses the prompt instead of sending one
+  it cannot settle. An empty or non-string id is refused (`request/invalid`) before anything is written: it
+  would be recorded as `source.rpcId` and then match nothing, which reads as a prompt the host silently lost.
+
 ### Changed
 
 - **The queue a mirrored Session shows is the remote Agent's, not a local copy.** Enqueueing, editing,

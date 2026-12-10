@@ -666,6 +666,9 @@ export function asPromptRequest(value: unknown): PromptSessionRequest {
   if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'steer') {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'mode must be queue or steer' })
   }
+  if (body.requestId !== undefined && (typeof body.requestId !== 'string' || body.requestId === '')) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'requestId must be a non-empty string' })
+  }
   if (body.continuation !== undefined && typeof body.continuation !== 'boolean') {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'continuation must be a boolean' })
   }
@@ -683,6 +686,7 @@ export function asPromptRequest(value: unknown): PromptSessionRequest {
     return {
       continuation: true,
       ...body.mode === undefined ? {} : { mode: body.mode },
+      ...typeof body.requestId === 'string' ? { requestId: body.requestId } : {},
     }
   }
   const content = Array.isArray(body.content) ? body.content : undefined
@@ -715,6 +719,7 @@ export function asPromptRequest(value: unknown): PromptSessionRequest {
     text: typeof body.text === 'string' ? body.text : '',
     ...parts.length === 0 ? {} : { content: parts },
     ...body.mode === undefined ? {} : { mode: body.mode },
+    ...typeof body.requestId === 'string' ? { requestId: body.requestId } : {},
     ...typeof body.provider === 'string' ? { provider: body.provider } : {},
     ...typeof body.model === 'string' ? { model: body.model } : {},
     ...typeof body.reasoningEffort === 'string' ? { reasoningEffort: body.reasoningEffort } : {},

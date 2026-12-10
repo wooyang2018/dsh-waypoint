@@ -419,6 +419,10 @@ export class RemoteAgentService {
         ...this.#canStartSubagent() ? ['subagent.start' as const, 'subagent.control' as const] : [],
         ...this.#canSetApprovalPolicy() ? ['session.approval' as const] : [],
         'session.prompt',
+        // Unconditional: the route is always here, and so is the field this
+        // promises to honour. A caller that cannot see it would send a prompt
+        // whose echo it can never settle, which is worse than a refusal.
+        'session.prompt-identity',
         'session.cancel',
         'session.archive',
         'session.unarchive',
@@ -896,8 +900,17 @@ export class RemoteAgentService {
    * a local receipt; only then does the prompt cite it. Skipping that step would
    * hand `sessionController.prompt` an id its staging table has never seen, and
    * admission answers `FILE_NOT_STAGED`.
+   *
+   * `request.requestId` is the caller's own identity for this prompt, and it
+   * becomes the durable message's `source.rpcId`. Minting one here instead is
+   * what the caller cannot see: a client settles its pending echo — and retires
+   * the uploads it bound — when the durable message carries the id it minted, so
+   * an id it never sees again leaves both behind forever. The host's
+   * `commands.prompt` already treats a repeated request id as the same request,
+   * which is what makes resending a prompt under one id safe.
    */
   async promptSession(sessionId: string, request: PromptSessionRequest): Promise<AcceptedResult> {
+    const requestId = (request.requestId ?? randomUUID()) as never
     if (request.continuation === true) {
       // DSH's own continuation: an empty-content prompt continues the turn that
       // ended without a usable answer. Its refusals (`session/agent-busy`) are the
@@ -905,7 +918,7 @@ export class RemoteAgentService {
       // generic internal failure.
       try {
         await this.ctx.sessionController.prompt({
-          requestId: randomUUID() as never,
+          requestId,
           sessionId: sessionId as SessionId,
           mode: 'queue',
           content: [] as never,
@@ -949,7 +962,7 @@ export class RemoteAgentService {
       })
     }
     await this.ctx.sessionController.prompt({
-      requestId: randomUUID() as never,
+      requestId,
       sessionId: sessionId as SessionId,
       mode: request.mode ?? 'queue',
       content: content as never,
