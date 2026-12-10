@@ -11,8 +11,10 @@ import type {
   AcceptedResult,
   PromptContentPart,
   RemoteAgentClient,
+  RemoteQueueMutationRequest,
   RemoteQuestionFrame,
   RemoteSessionEvent,
+  RemoteSessionPending,
   RemoteSessionSummary,
   RemoteWorkspace,
   SessionSnapshot,
@@ -252,7 +254,52 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // code those tests exist to guard.
   'question.follow', 'question.answer',
   'session.catalog', 'session.command', 'session.fork', 'subagent.start', 'subagent.control',
+  // The queue is remote state now, so both halves are part of the shipped set: a
+  // fixture that answered `false` would silently exercise the offline fallback
+  // instead of the forwarding every queue case is about.
+  'session.pending', 'session.queue',
 ]
+
+/**
+ * Apply one queue action to a pending document, as the owning host would.
+ *
+ * The fake host has no Agent, so this stands in for the splice its `updateQueue`
+ * performs: an edit replaces the message in place, a removal takes it out, and a
+ * steer is a removal here — the message leaves the queue because it is being
+ * handed to the running turn, and this double has no turn to hand it to.
+ *
+ * @param current - the pending document before the action.
+ * @param request - the item and the action.
+ * @returns the pending document after it.
+ */
+function applyQueueAction(
+  current: RemoteSessionPending,
+  request: RemoteQueueMutationRequest,
+): RemoteSessionPending {
+  const nextTurn = [...current.queue['next-turn']]
+  const nextStep = [...current.queue['next-step']]
+  const locate = (): { list: unknown[]; index: number } | undefined => {
+    for (const list of [nextTurn, nextStep]) {
+      const index = list.findIndex(message =>
+        typeof message === 'object' && message !== null && (message as { id?: unknown }).id === request.itemId)
+      if (index >= 0) return { list, index }
+    }
+    return undefined
+  }
+  const found = locate()
+  if (found !== undefined) {
+    if (request.action.kind === 'edit') {
+      const message = found.list[found.index]
+      found.list[found.index] = {
+        ...typeof message === 'object' && message !== null ? message : {},
+        content: [...request.action.content],
+      }
+    } else {
+      found.list.splice(found.index, 1)
+    }
+  }
+  return { ...current, queue: { 'next-turn': nextTurn, 'next-step': nextStep } }
+}
 
 /**
  * The part of a host a case chooses.
@@ -506,6 +553,18 @@ export function harness(
   /** Called once the fake host is inside a gated `createSession`. */
   let createSessionEntered: (() => void) | undefined
   let failPrompt = false
+  /**
+   * The pending input the fake host reports, keyed by remote Session id.
+   *
+   * The real host answers from its own Agent's inbox; a case seeds this to model
+   * "the remote has these queued". Absent means an empty queue and an inactive
+   * plan, which is what a Session nobody queued anything on answers.
+   */
+  const pendingBySession = new Map<string, RemoteSessionPending>()
+  /** Queue mutations the mirror forwarded, in order. */
+  const queueMutations: Array<{ hostId: string; sessionId: string; request: RemoteQueueMutationRequest }> = []
+  /** Failure the fake host answers `updateQueue` with, while one is set. */
+  let failUpdateQueue: Error | undefined
   /** Failure the fake host answers `snapshot` with, while one is set. */
   let failSnapshot: Error | undefined
   let failEnter = false
@@ -1032,6 +1091,30 @@ export function harness(
       order.push(`prompt:${sessionId}`)
       return { accepted: true }
     },
+    /**
+     * Report one remote Session's pending input.
+     *
+     * A real host resumes a cold Session first and reads its Agent's inbox; the
+     * fixture answers from the table a case seeded, which is the same fact without
+     * a running Agent. The default is the honest empty answer, not a failure.
+     */
+    async pendingState(_host: string, sessionId: string): Promise<RemoteSessionPending> {
+      return pendingBySession.get(sessionId)
+        ?? { queue: { 'next-turn': [], 'next-step': [] }, plan: { active: false } }
+    },
+    /** Record one forwarded queue mutation, or fail as the host would. */
+    async updateQueue(
+      hostId: string,
+      sessionId: string,
+      request: RemoteQueueMutationRequest,
+    ): Promise<{ accepted: true }> {
+      if (failUpdateQueue !== undefined) throw failUpdateQueue
+      queueMutations.push({ hostId, sessionId, request })
+      const current = pendingBySession.get(sessionId)
+      if (current !== undefined) pendingBySession.set(sessionId, applyQueueAction(current, request))
+      order.push(`queue:${sessionId}`)
+      return { accepted: true }
+    },
   }
 
   /**
@@ -1140,6 +1223,15 @@ export function harness(
     setFailRename(value: Error | undefined) { failRename = value },
     setRemote(next: Summary[]) { remote = next },
     setFailPrompt(value: boolean) { failPrompt = value },
+    /** Seed what the fake host reports as pending, or clear it with `undefined`. */
+    setPending(sessionId: string, value: RemoteSessionPending | undefined) {
+      if (value === undefined) pendingBySession.delete(sessionId)
+      else pendingBySession.set(sessionId, value)
+    },
+    /** Queue mutations the mirror forwarded, in order. */
+    queueMutations,
+    /** Refuse `updateQueue` with this failure until it is cleared. */
+    setUpdateQueueFailure(value: Error | undefined) { failUpdateQueue = value },
     /** Answer `snapshot` with this failure until it is cleared, as a dead host does. */
     setSnapshotFailure(value: Error | undefined) { failSnapshot = value },
     setRejectSelection(value: { provider: string; model: string } | undefined) { rejectSelection = value },

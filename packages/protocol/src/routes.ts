@@ -64,6 +64,8 @@ export type AgentRoute =
   | { readonly kind: 'session-working-directory'; readonly sessionId: string }
   | { readonly kind: 'session-goals'; readonly sessionId: string }
   | { readonly kind: 'session-team'; readonly sessionId: string }
+  | { readonly kind: 'session-pending'; readonly sessionId: string }
+  | { readonly kind: 'session-queue'; readonly sessionId: string }
   | { readonly kind: 'session-jobs'; readonly sessionId: string }
   | { readonly kind: 'session-job-follow'; readonly sessionId: string; readonly jobId: string }
   | { readonly kind: 'workspace-sessions'; readonly workspaceId: string }
@@ -155,6 +157,8 @@ export const SESSION_ROUTE_SUFFIXES = {
   goals: 'session-goals',
   team: 'session-team',
   jobs: 'session-jobs',
+  pending: 'session-pending',
+  queue: 'session-queue',
 } as const satisfies Record<string, AgentRoute['kind']>
 
 /** One Session sub-resource path, from the table's own key. */
@@ -289,6 +293,35 @@ export function sessionGoalsPath(sessionId: string): string {
 /** Path that sets one Session tree's Team mode on its owning host. */
 export function sessionTeamPath(sessionId: string): string {
   return sessionSuffixPath(sessionId, 'team')
+}
+
+/**
+ * Path of one Session's pending input: the queue and the plan selection.
+ *
+ * The mirror keeps no queue of its own, so this is where a queued message
+ * actually lives. It is a read rather than a stream for the same reason the
+ * snapshot is one: a pending item is small, changes only when somebody acts, and
+ * the mirror already polls the host on a timer whose result this read joins.
+ *
+ * The two subjects travel together because they are the same question — "what has
+ * this Session accepted but not yet acted on" — and because a second route would
+ * need its own capability flag, its own error translation and its own refresh
+ * point for no gain.
+ */
+export function sessionPendingPath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'pending')
+}
+
+/**
+ * Path that mutates one Session's queue on its owning host.
+ *
+ * The queue lives there, so the edit, the removal and the steer are all that
+ * host's own `sessionController.updateQueue` — including the item ids it minted.
+ * A mirror that answered them itself would be editing a list the remote has never
+ * heard of, and the item id it was given would be its own invention.
+ */
+export function sessionQueuePath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'queue')
 }
 
 /**

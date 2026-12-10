@@ -115,6 +115,21 @@ export const PROTOCOL_ERROR_CODES = [
    * directory the owning host does not have.
    */
   'working-directory/not-found',
+  /**
+   * The host has no such item waiting in its queue.
+   *
+   * The queue is the owning host's inbox, and an item leaves it either because it
+   * started a turn or because somebody else removed it. Both are ordinary answers
+   * to a stale dock, not faults, and the browser already branches on this code.
+   */
+  'session/queue-item-not-found',
+  /**
+   * The running turn no longer accepts a steer.
+   *
+   * A steer is only legal on a `next-turn` item while the Agent is running; the
+   * turn ending between the render and the click is not an error the user caused.
+   */
+  'session/steer-unavailable',
   'agent/not-ready',
   'workspace-file/not-found',
   'workspace-file/not-regular-file',
@@ -163,6 +178,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'route/not-found':
     case 'workspace/not-found':
     case 'session/not-found':
+    case 'session/queue-item-not-found':
     case 'workspace-file/not-found':
     case 'workspace-file/not-regular-file':
     case 'workspace-file/not-text':
@@ -174,6 +190,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
       return 404
     case 'session/not-live':
     case 'session/agent-busy':
+    case 'session/steer-unavailable':
     case 'session/fork-unavailable':
     case 'session/migration-required':
     case 'subagent/refused':

@@ -159,8 +159,7 @@ function installPlugin(home, pluginSpec) {
  * @property {Page} page The application window.
  * @property {Browser} browser
  * @property {'desktop'} carrier
- * @property {ChildProcess} [child] The process this driver started; absent when the
- *   application belongs to a `keep-alive` gate that a resume re-attached to.
+ * @property {ChildProcess} child The process this driver started.
  * @property {() => Promise<Page>} reattach Attach a fresh window after the one this
  *   run was driving was replaced by a delivery the shell handed to the OS browser.
  * @property {() => Promise<void>} close Stop the application and remove the home.
@@ -278,48 +277,11 @@ async function waitForPluginRoute(page, logPath) {
  * @param {boolean} [options.addHost] Add and connect the host (default true).
  * @param {Record<string, unknown>} [options.pluginConfig] Extra plugin config keys,
  *   merged over the same defaults the web carrier uses.
- * @param {string} [options.endpoint] Re-attach to an application a `keep-alive`
- *   gate left running, instead of booting another one. Nothing is installed,
- *   provisioned or patched on that path.
- * @param {string} [options.home] The gate's throwaway home, for the log path it carries.
- * @param {string} [options.logPath] The gate's log, so a resumed failure has the
- *   first process's output in it.
  * @returns {Promise<StartedDesktop>} The started application.
  */
 export async function startDesktop(options) {
   const destination = options.target
   if (destination === '') throw new Error('startDesktop: a target destination is required')
-
-  // A `keep-alive` resume re-attaches to the application the gate left running
-  // instead of booting another one: the reader has just clicked inside that
-  // window, so its state *is* the evidence. Nothing is provisioned, installed or
-  // patched on this path — the home, the profile and the SSH config are the ones
-  // the first process already made.
-  if (typeof options.endpoint === 'string' && options.endpoint !== '') {
-    const attached = await connectPage('desktop', { endpoint: options.endpoint, timeoutMs: ATTACH_TIMEOUT_MS })
-    return {
-      home: String(options.home ?? ''),
-      url: attached.url,
-      endpoint: options.endpoint,
-      logPath: String(options.logPath ?? ''),
-      get page() { return attached.page },
-      browser: attached.browser,
-      carrier: 'desktop',
-      /**
-       * Re-attach again after a delivery destroyed the window this run drove.
-       *
-       * Detach only: the application belongs to the gate that started it, and a
-       * resume that quit it would delete the evidence a reader came back to see.
-       */
-      async reattach() {
-        const next = await connectPage('desktop', { endpoint: options.endpoint, timeoutMs: ATTACH_TIMEOUT_MS })
-        return next.page
-      },
-      async close() {
-        await attached.close().catch(() => {})
-      },
-    }
-  }
 
   const executable = appExecutable()
   if (executable === undefined) {
@@ -366,25 +328,27 @@ export async function startDesktop(options) {
         DSH_HOME: home,
       },
       // The application's output goes straight to the log **file descriptor**, not
-      // through a pipe this process owns. A `keep-alive` gate ends this process with
-      // `process.exit` while the reader still needs the window, and a piped child
-      // whose reader has gone gets EPIPE on its next write and quits.
+      // through a pipe this process owns. A piped child whose reader exits gets
+      // EPIPE on its next write and quits, and this driver has one path that ends
+      // the parent on purpose while the application should keep running — a
+      // delivery the shell hands to the OS browser, after which the run re-attaches
+      // to a *new* window. A descriptor survives either way; the child holds its
+      // own duplicate.
       stdio: ['ignore', logFd, logFd],
-      // Detached on Windows too, for the same reason and measured the same way:
-      // without it the Electron process is suspended and killed with its parent, so
-      // the gate's window was gone by the time the resume ran (`fetch` to the
-      // DevTools endpoint refused while the application had logged nothing wrong).
-      // With it, a probe that spawns and immediately `process.exit`s leaves a live
-      // app answering `/json/version` eight seconds later. `stopChild` already knows
-      // how to end the tree on Windows (`taskkill /T`), so the lifecycle is intact.
+      // Detached on Windows too, and measured rather than assumed: without it the
+      // Electron process is suspended and killed with its parent. With it, a probe
+      // that spawns and immediately `process.exit`s leaves a live app answering
+      // `/json/version` eight seconds later. `stopChild` already knows how to end
+      // the tree on Windows (`taskkill /T`), so the lifecycle is intact.
       detached: true,
     },
   )
   // The child owns the descriptor now; this process's copy would keep the file open
   // after the application exits and the driver has already closed the log.
   closeSync(logFd)
-  // A gate ends this process while the application must keep running, so the parent
-  // must not wait on it. `stopChild` still ends the tree when the driver owns it.
+  // Detaching is only half of it: the parent must not wait on the child either, or
+  // a run that ends before the application does would hang on it. `stopChild` still
+  // ends the tree when the driver owns it.
   child.unref()
 
   try {

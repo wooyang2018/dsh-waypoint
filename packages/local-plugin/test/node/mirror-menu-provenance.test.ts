@@ -20,18 +20,25 @@ import { describe, it } from 'node:test'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 
 /**
- * A filesystem that can hold *any* path, so the disk answers "readable" for both
- * inputs and provenance is the only thing that can separate them.
+ * A filesystem that holds exactly one file: the one the remote menu offered.
  *
- * That is the shape of the real disagreement: on POSIX both paths are spellable
- * locally, so "can this machine hold it" says yes to a menu offer too. A disk that
- * misses everything makes the two inputs indistinguishable for the opposite
- * reason and the case proves nothing — which is how the first version of this
- * file passed with the guard removed.
+ * That is the shape of the real disagreement. On POSIX both paths are spellable
+ * locally, so "can this machine hold it" is a question only the disk can answer —
+ * and a disk that holds everything makes the mistyped path a readable local file,
+ * which is *supposed* to be uploaded. Provenance is what separates the two, so the
+ * fixture has to make that the only difference: the offered path exists here (and
+ * still must travel as text), the mistyped one does not (and must be refused).
  */
+const OFFERED = '/srv/remote-only/notes.md'
 const holdingDisk = {
-  stat: async () => ({ isFile: () => true, isDirectory: () => false, size: 10 }),
-  readFile: async (path: string) => Buffer.from(`# ${path}\n`),
+  stat: async (path: string) => {
+    if (path !== OFFERED) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    return { isFile: () => true, isDirectory: () => false, size: 10 }
+  },
+  readFile: async (path: string) => {
+    if (path !== OFFERED) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    return Buffer.from(`# ${path}\n`)
+  },
 }
 
 const settle = () => new Promise(resolve => { setTimeout(resolve, 150) })
@@ -49,7 +56,7 @@ describe('@ provenance on a POSIX client', () => {
     const agent = test.liveAgents.get(record.localSessionId)
     assert.ok(agent !== undefined)
 
-    const menuOffered = '/srv/remote-only/notes.md'
+    const menuOffered = OFFERED
     const mistaken = '/srv/typo-direcotry/absent.md'
     try {
       test.service.noteMintedRemotePath(menuOffered, 'host-test')
@@ -57,7 +64,8 @@ describe('@ provenance on a POSIX client', () => {
       agent.send(userMessage(`@${menuOffered} summarize`))
       await settle()
       // The menu path must be forwarded as TEXT. If provenance is ignored it is
-      // read here instead — the disk holds it — and forwarded as BYTES.
+      // read here instead — the disk holds it — and forwarded as BYTES, which the
+      // host would then refuse to open by that name.
       assert.equal(test.prompts.length, 1, 'the menu path is delivered')
       assert.match(
         JSON.stringify(test.prompts[0]?.text ?? ''),

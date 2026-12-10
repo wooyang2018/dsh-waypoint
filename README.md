@@ -56,7 +56,7 @@ Everything below works against a real SSH host, with no client fork:
 - Prompts, stop, transcripts, tool cards, usage
 - Per-host model key source (local proxy or remote direct)
 - Remote model catalog, offered in the model menu for mirrored Sessions
-- Restart the remote DSH without reinstalling (a `systemd` unit; a `nohup` deployment uses Reinstall)
+- Restart the remote DSH without reinstalling (a `systemd` unit or a `nohup` launch, whichever the host actually runs)
 - Open the remote DSH Web UI through the tunnel
 - Remote file tree and file previews, agent-backed over the SSH tunnel
 - Remote workspace search from the native file panel, by name or workspace-relative path
@@ -230,8 +230,9 @@ host uses its own. [docs/usage/operations.md](docs/usage/operations.md) has the 
 connection, and in direct-key mode provisioning copies the local model key into the remote service
 environment; `remote_host_auto_provision` writes nothing itself, but it decides whether every later
 connect may reinstall that host, so approving it approves a standing change in what this plugin does
-to a machine. `remote_host_restart` requires the installer-owned systemd user unit; a `nohup`
-deployment uses **Reinstall remote agent** or a manual restart instead.
+to a machine. `remote_host_restart` works on both deployments: it restarts the systemd user unit
+where there is a reachable user manager and re-runs the nohup launch where there is not, and either
+way installs nothing.
 
 The whole family is optional per group. **Settings → Remote development → Agent tools** lists the
 tools and offers one switch each for hosts (6), workspaces (2) and sessions (5); every group is on by
@@ -412,7 +413,7 @@ host in a throwaway `DSH_HOME`: the host card and Settings panel, workspace crea
 dialog, mirrored Session rows (rename, archive, unarchive, stop, fork, two turns), the remote file panel
 and terminal, forwarded dev-server links, attachments, the `/` menu, and the model menu. One check needs
 a person — a native file picker, which no automation can complete — and
-[the human-only list](docs/contributing/acceptance.md#需要人手的清单) says exactly which and why.
+[the human-only list](docs/contributing/acceptance.md#尚未找到自动化路径的其它行为) says exactly which and why.
 
 ## Relationship to upstream
 

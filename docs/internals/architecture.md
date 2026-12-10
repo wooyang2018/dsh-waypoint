@@ -100,7 +100,7 @@
 | 纯文本里的无 scheme 地址点不动 | 拦截器只读 `a[href]`，改写转写文本去补链接的方案被否掉（[port-forwarding.md](port-forwarding.md)） |
 | 远端 agent 早于 `session.catalog` 时镜像的 `/` 菜单为空 | 目录按 capability 协商，老 agent 保留本地答案而不是给一个空菜单（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
 | 转发命令的结果可能晚于它自己的请求超时 | handler 合法地可以跑几分钟；结算仍从镜像日志回来（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
-| 压缩过的镜像只剩命令行，没有压缩卡片 | 只在窗口丢掉 checkpoint 的 span 或 agent 更老时发生：`isMirrorNoise` 重放 checkpoint 与摘要，放不下的卡片退化成命令行（[session-events.md](session-events.md#9-压缩卡片的重建)） |
+| 压缩过的镜像只剩命令行，没有压缩卡片 | 只在窗口丢掉 checkpoint 的 span 或 agent 更老时发生：`isInjectedContext` 之外的事件都重放，包括压缩括号，放不下的卡片退化成命令行（[session-events.md](session-events.md#9-压缩卡片的重建)） |
 | 远端读失败时镜像的 `@` 菜单退回本机文件 | 空菜单会断言远端项目没有文件，所以只记日志并保留本地答案（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 恰好落在镜像远端工作区里的本地路径被当成远端引用转发 | 归属先于拼写：远端菜单搜的就是那棵树，所以那里的路径算远端的；暂存附件仍可覆盖本地文件（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 落在所有镜像工作区之外的远端 `/cd` 在 POSIX 客户端被当成本地路径 | 没有工作区根认领它，就无法与本地路径区分；与文件菜单同一个边界（[mirror-host-resolution.md](mirror-host-resolution.md)） |
@@ -124,7 +124,7 @@
 | 远端安装与重启 | `packages/installer/src/bootstrap.ts`、`src/provision.ts`、`src/restart.ts`（[connection.md](connection.md)） |
 | 工作区与会话的映射和同步 | `packages/local-plugin/src/mirror/service.ts`（`sync`、`#syncHost`、`#ensureMirrorOnce`） |
 | 本地提示 → 远端 | `#sendPrompt` in `packages/local-plugin/src/mirror/service.ts`、`RemoteMirrorAgent` in `packages/local-plugin/src/mirror/agents.ts` |
-| 远端事件 → 本地会话 | `#appendEvent`、`toSeedEvent`、`isMirrorNoise`、`seedWindow`（后两者在 `mirror/events.ts`） |
+| 远端事件 → 本地会话 | `#appendEvent`、`toSeedEvent`、`isInjectedContext`、`seedWindow`（后两者在 `mirror/events.ts`） |
 | 新增一项远端能力 | `packages/protocol/src/routes.ts` + `packages/remote-agent/src/http.ts` + `RemoteAgentClient`（[protocol.md](protocol.md)） |
 | 文件与终端路由 | `src/remote/files.ts`、`src/remote/terminal-controller.ts`（[files-and-terminals.md](files-and-terminals.md)） |
 | 镜像会话的工作目录 | `src/remote/working-directory.ts`（[files-and-terminals.md](files-and-terminals.md)） |

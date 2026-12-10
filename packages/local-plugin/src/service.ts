@@ -52,6 +52,9 @@ import {
   type RemoteGoalResult,
   type RemoteJobFollowFrame,
   type RemoteJobListFrame,
+  type RemoteQueueMutationRequest,
+  type RemoteQueueMutationResult,
+  type RemoteSessionPending,
   type SessionSnapshot,
   type SessionStreamFrame,
   type StartSubagentRequest,
@@ -100,7 +103,6 @@ import { uiForErrorCode, type UiTextKey } from './messages.ts'
 import { scanSshConfig } from './ssh/config.ts'
 import { mergeAliasGroups } from './ssh/alias-groups.ts'
 import { discoverAgent } from './ssh/probe.ts'
-import { restartRemoteAgent } from './remote/restart.ts'
 import { parseSshTarget, validateHostLabel, type ParsedSshTarget } from './ssh/target.ts'
 import { PortForwardTunnel, MAX_FORWARDS, forwardProblem, planLocalPort, portIsFree } from './ssh/forward.ts'
 import { Tunnel, allocateLocalPort } from './ssh/tunnel.ts'
@@ -265,6 +267,15 @@ export interface RemoteHostsServiceOptions {
   readonly startTunnel?: typeof Tunnel.start
   /** Start one port forward; defaults to {@link PortForwardTunnel.start}. */
   readonly startForward?: typeof PortForwardTunnel.start
+  /**
+   * How long to keep re-reading the agent state after a restart, in ms.
+   *
+   * The restart script already waits for the state file the new process writes
+   * (60 s of its own), so this is only the margin after it: one probe should
+   * already answer. A test that drives the restart path against an unreachable
+   * fixture host has nothing to wait for at all, which is why it is a seam.
+   */
+  readonly restartReadyTimeoutMs?: number
 }
 
 /**
@@ -322,6 +333,7 @@ export class RemoteHostsService {
   readonly #startForward: typeof PortForwardTunnel.start
   readonly #resolveModelKey: (() => Promise<string | undefined>) | undefined
   readonly #localDshVersion: string | undefined
+  readonly #restartReadyTimeoutMs: number
   #proxy: ModelCredentialProxy | undefined
   #proxyAddress: CredentialProxyAddress | undefined
   #directModel: { readonly baseUrl: string; readonly apiKey: string } | undefined
@@ -400,6 +412,7 @@ export class RemoteHostsService {
     this.#startTunnel = options.startTunnel ?? Tunnel.start
     this.#startForward = options.startForward ?? PortForwardTunnel.start
     this.#resolveModelKey = options.resolveModelKey
+    this.#restartReadyTimeoutMs = options.restartReadyTimeoutMs ?? 90_000
   }
 
   /** Load the registry and auto-connect opted-in hosts. */
@@ -975,7 +988,27 @@ export class RemoteHostsService {
     })
   }
 
-  /** Restart the remote DSH service and reconnect without reinstalling. */
+  /**
+   * Restart the remote DSH service and reconnect without reinstalling.
+   *
+   * The restart goes through the installer's own restart script rather than a
+   * `systemctl --user restart` written here. That command is only correct for a
+   * `systemd` deployment, and a host without a reachable user manager — a
+   * container, most commonly — is a `nohup` deployment the install path already
+   * fell back to. Restarting it with systemd then failed on every click with a
+   * bare `exit 4`, and the message told the operator to reinstall, which is
+   * minutes of `npm install` to restart a process that is right there.
+   *
+   * The installer's script decides from the deployment that is actually on the
+   * host: it rewrites the unit or the nohup environment, drops the state file,
+   * starts the process and waits for the new one to write its own. It installs
+   * nothing, so a restart still costs seconds.
+   *
+   * The model environment and the provider overlay are re-published here for the
+   * same reason the model-source switch does: both are read only at startup, and
+   * a restart that dropped them would leave the host running without the
+   * credentials it had a moment ago.
+   */
   async restart(id: string): Promise<HostView> {
     this.#assertAlive()
     const record = this.#requireRecord(id)
@@ -983,6 +1016,7 @@ export class RemoteHostsService {
     this.#manualDisconnect.delete(id)
     this.#clearReconnect(id)
     await this.#stopTransport(id)
+    const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
     this.#setRuntime(id, {
       ...this.#runtimeFor(id),
       phase: 'connecting',
@@ -992,23 +1026,38 @@ export class RemoteHostsService {
       connectedAt: null,
       error: null,
       errorCode: null,
+      modelProxy: proxy !== undefined,
+      modelDirect: direct !== undefined,
       detail: 'restarting',
       dshUpdate: null,
       retry: null,
     })
     try {
-      await restartRemoteAgent(target, {
-        sshBinary: this.config.sshBinary,
-        strictHostKeyChecking: this.config.strictHostKeyChecking,
+      await this.#provisioner.restartRemote(target, {
+        ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
+        onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
       })
     } catch (error) {
+      // The same shape the model-source switch uses: the code travels in
+      // `details`, and `install/runtime-missing` is the one cause that only a
+      // reinstall repairs — the `dsh` the restart would launch is not there.
+      const wrapped = (error as { details?: { installerCode?: unknown } } | null | undefined)?.details?.installerCode
+      if ((installerCodeOf(error) ?? wrapped) === 'install/runtime-missing') return this.provision(id)
       const failure = this.#markError(id, error, 'agent/unavailable')
       throw failure
     }
 
-    const deadline = Date.now() + 90_000
+    // The restart script waits for the state file the new process writes before
+    // it returns, so reading it once should already answer. This margin is for the
+    // case it could not: a host whose `dsh` writes slower than the script's own
+    // 60 s, or one where the process came back after the script gave up with a
+    // warning. `remoteStart: none` starts nothing, so there is nothing to wait
+    // for and the script does not wait either — `#doConnect` reports that.
+    const deadline = Date.now() + this.#restartReadyTimeoutMs
     let lastError: unknown
-    while (Date.now() < deadline) {
+    // Probed once even with a zero margin: a poll that never ran would report a
+    // timeout it did not measure.
+    do {
       try {
         const discovery = await this.#discover(target)
         if (isAgentLive(discovery.state)) {
@@ -1021,16 +1070,21 @@ export class RemoteHostsService {
       } catch (error) {
         lastError = error
       }
+      if (Date.now() >= deadline) break
       await new Promise(resolve => setTimeout(resolve, 1_000))
-    }
-    const failure = new LocalError('agent/unavailable', 'the remote DSH did not become ready within 90 seconds of a restart', {
-      details: {
-        host: target.canonical,
-        reason: lastError instanceof Error ? lastError.message : String(lastError ?? 'state file not ready'),
+    } while (true)
+    const failure = new LocalError(
+      'agent/unavailable',
+      `the remote DSH did not become ready within ${String(this.#restartReadyTimeoutMs)}ms of a restart`,
+      {
+        details: {
+          host: target.canonical,
+          reason: lastError instanceof Error ? lastError.message : String(lastError ?? 'state file not ready'),
+        },
+        retryable: true,
+        ui: { key: 'error.dshRestartTimeout' },
       },
-      retryable: true,
-      ui: { key: 'error.dshRestartTimeout' },
-    })
+    )
     throw this.#markError(id, failure, 'agent/unavailable')
   }
 
@@ -1385,6 +1439,35 @@ export class RemoteHostsService {
    */
   async setTeamMode(id: string, sessionId: string, enabled: boolean): Promise<{ enabled: boolean }> {
     return this.#withClient(id, client => client.setTeamMode(sessionId, enabled))
+  }
+
+  /**
+   * Read one remote Session's pending input on its owning host.
+   *
+   * Both halves of the answer — the queue and a plan selection awaiting the next
+   * pre-step — exist only in the process that runs the conversation, so this is a
+   * read of that process rather than of anything the log could supply.
+   * @param id - host id.
+   * @param sessionId - remote Session whose pending input is wanted.
+   * @returns the owner's queue and plan state.
+   */
+  async pendingState(id: string, sessionId: string): Promise<RemoteSessionPending> {
+    return this.#withClient(id, client => client.pendingState(sessionId))
+  }
+
+  /**
+   * Apply one queue mutation on the host that owns a remote Session.
+   *
+   * The queue lives there, so the host mints the item ids, decides whether a steer
+   * is allowed, and owns the splice that removes a delivered message. The mirror
+   * forwards and re-reads; it does not keep a second copy to edit.
+   * @param id - host id.
+   * @param sessionId - remote Session whose queue changes.
+   * @param request - the item and the action.
+   * @returns the host's acceptance receipt.
+   */
+  async updateQueue(id: string, sessionId: string, request: RemoteQueueMutationRequest): Promise<RemoteQueueMutationResult> {
+    return this.#withClient(id, client => client.updateQueue(sessionId, request))
   }
 
   /**

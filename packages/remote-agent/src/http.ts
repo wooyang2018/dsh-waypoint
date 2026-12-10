@@ -50,6 +50,7 @@ import {
   asForkRequest,
   asGitRequest,
   asGoalRequest,
+  asQueueMutation,
   asPath,
   asPromptRequest,
   asQuestionAnswer,
@@ -411,6 +412,22 @@ const AGENT_HANDLERS = {
   'session-team': entry('session-team', {
     POST: async (route, body, { service, res }) => {
       sendJson(res, await service.setTeamMode(route.sessionId, asTeamModeRequest(body)))
+    },
+  }),
+  // A read, like the job roster: what the Session has accepted but not acted on
+  // is process state on this host, so the answer is this host's, not a projection
+  // the caller could have folded for itself.
+  'session-pending': entry('session-pending', {
+    GET: async (route, { service, res }) => {
+      sendJson(res, await service.pendingState(route.sessionId))
+    },
+  }),
+  // The write half of the pair above. The queue is this host's inbox, so the item
+  // id in the request is one this host minted, and the mutation is its own
+  // `updateQueue` — including the refusals the caller's dock already branches on.
+  'session-queue': entry('session-queue', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.updateQueue(route.sessionId, asQueueMutation(body)))
     },
   }),
   'session-archive': entry('session-archive', {

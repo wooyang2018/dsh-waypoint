@@ -17,7 +17,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
-import type { RemoteAssistantFrame } from '@dsh-waypoint/protocol'
+import type { RemoteAssistantFrame, RemoteSessionPending } from '@dsh-waypoint/protocol'
 
 /** One remote model choice, as the mirror forwards it. */
 export interface MirrorModelSelection {
@@ -88,20 +88,22 @@ export type MirrorQueueTarget = 'next-turn' | 'next-step'
  *
  * The kebab-case and camelCase spellings are the same two lists:
  * `createMirrorInbox` answers `'next-turn'` and `nextTurn` with one list and
- * `'next-step'` and `nextStep` with the other. `locateQueuedItem` and
- * `remove`/`replace` read the camelCase names; `splice` addresses a list by the
- * kebab-case target DSH's queue API passes in. Reading either spelling shows
- * writes made through the other, so neither is a stale copy.
+ * `'next-step'` and `nextStep` with the other. DSH's queue API addresses a list by
+ * the kebab-case target, so both spellings have to exist; neither is a stale copy
+ * of the other.
  *
- * The lists come from the Session's own `inbox` projection — the fold over the
- * persisted `agent/inbox/spliced` events, which is also what the client's queue
- * dock renders. A composition with no projection service (the test doubles)
- * falls back to arrays this inbox owns, exactly as it worked before
- * (`createMirrorInbox`). A private array used to be the only queue, and that
- * made the two disagree the moment the process changed: a row queued before a
- * restart stayed on screen while this side had forgotten it, so nothing could
- * edit, remove or send it. Reading the projection removes that second owner
- * wherever the Host provides one.
+ * Read-only by construction. The queue is the *remote* Agent's inbox, and it
+ * reaches this side two ways: the owning host's pending answer, and the
+ * `agent/inbox/spliced` events that host wrote, folded by the Session's `inbox`
+ * projection. A composition with no projection service (the test doubles) falls
+ * back to an empty pair, which is the honest answer for a Session nobody has
+ * replayed.
+ *
+ * The mutators exist because DSH's `Agent` contract has them — `agent.cancel`
+ * clears the inbox, the queue dock replaces and removes items, the loop splices at
+ * a step boundary — and each answers "not here". A queue this side wrote used to
+ * be indistinguishable from the remote's, and that is what made an edit land in a
+ * list the remote had never heard of.
  */
 export interface MirrorInbox {
   readonly 'next-turn': readonly unknown[]
@@ -109,9 +111,13 @@ export interface MirrorInbox {
   readonly nextTurn: readonly unknown[]
   readonly nextStep: readonly unknown[]
   readonly hasPending: boolean
+  /** Always `false`: a removal belongs to the owning host. */
   remove(id: unknown): boolean
+  /** Always `false`: an edit belongs to the owning host. */
   replace(id: unknown, message: unknown): boolean
+  /** Always empty: an insertion belongs to the owning host. */
   splice(target: string, start: number, deleteCount: number, inserted: unknown[]): unknown[]
+  /** Always a no-op: the remote cancel already preserves the queue. */
   clear(): void
 }
 
@@ -366,6 +372,22 @@ export interface MirrorRuntime {
    * mapping exists rather than the ids being interchangeable.
    */
   approvalCalls: Map<string, string>
+  /**
+   * The pending input the owning host last reported for this Session.
+   *
+   * The queue is the remote Agent's own, so this is a read of that process rather
+   * than anything this log can produce: `pendingUsers` is the optimistic send
+   * bookkeeping and the `inbox` projection is what the remote has already spilled
+   * into its log. `undefined` means no read has succeeded — a draft with no remote
+   * Session, a host that cannot be asked, or one that answered before this runtime
+   * existed — and the reader then falls back to the projection.
+   *
+   * Refreshed by every poll and immediately after a queue mutation, because the
+   * dock must not show a guess in either direction.
+   */
+  pending: RemoteSessionPending | undefined
+  /** When `pending` was last refreshed, for the staleness a reader reports. */
+  pendingAt: number | undefined
   /**
    * Set once the remote log is observed moving backwards.
    *

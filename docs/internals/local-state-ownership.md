@@ -24,11 +24,11 @@
 
 ### 1.1 逐条裁决：现有的本地写入
 
-源码里这些例外是被写下来过的：`MIRROR_WRITES_TOO` 列出「镜像也可能自己追加」的五个类型，`LOCAL_ONLY_TYPES` 列出「本地副本才是权威」的一个，`plugin:` 前缀自成一批。按公理逐条裁决：
+源码里这些例外是被写下来过的：`MIRROR_WRITES_TOO` 列出「镜像也可能自己追加」的类型，`LOCAL_ONLY_TYPES` 列出「本地副本才是权威」的一个，`plugin:` 前缀自成一批。按公理逐条裁决：
 
 | 本地写入 | 为什么存在 | 违反 | 按公理它该去哪 |
 |---|---|---|---|
-| `agent/inbox/spliced` | 队列是本地特有数据：远端镜像的是「已投递」，不是「待发」 | 写者唯一 | 移出日志，放进 `mirrors.json` 的边车（§7）。`nextTurn` 与 `actionCards.queued` 改为读那张表 |
+| ~~`agent/inbox/spliced`~~ | ~~队列是本地特有数据~~ | **已修** | 这一行原先的判断是错的：队列不是本地特有数据，它是远端 Agent 的收件箱。现在镜像**不再写**这条事件，改为重放远端写的那些，并用 `GET /sessions/:id/pending` 读远端当前的队列；编辑/删除/steer 转发到远端的 `sessionController.updateQueue`。见 [sessions.md](sessions.md) §3 |
 | `user/message`（乐观） | 按下回车立刻见到气泡，不等一次往返 | 写者唯一 | **已按公理消掉**：`#sendPrompt` 不再追加任何本地节点，看到的那个气泡就是重放缓存的远端那条。代价是一次往返的等待，已明确接受。附带收益是三条配对规则（text / attachment signature / attachment shape）连同它们的失效模式一起消失 |
 | `turn/end`（合成） | 本地取消，或挂载时回收一个远端不再闭合的轮次 | 写者唯一 | 不写，让轮次保持打开直到远端闭合。副作用：取消后 UI 会显示仍在运行，直到远端真的结束。若这条不可接受，它就变成一条需要写明的例外 |
 | `model/selection` | 先本地写再转发（§4.2） | 写者唯一 | 只转发，本地由重放读回。副作用：一次往返的延迟；失败必须报错，而不是留在本地 |
@@ -69,7 +69,7 @@
 | 事件 | 写入者 | 远端有对应物吗 | 重建后 |
 |---|---|---|---|
 | 远端已提交事件（`remote-surface` 与 `bookkeeping`） | 重放 | 有 | 窗口内的保留 |
-| `agent/inbox/spliced`（队列行） | `createMirrorInbox` | **没有** | **丢失** |
+| `agent/inbox/spliced`（队列行） | 每个镜像只写自己的 splice，见 §3.4 | 有（远端 Agent 自己的队列就是它） | 由重放恢复；新增条目要等远端写下一条 splice，或由 pending 读补上 |
 | `model/selection` | `RemoteMirrorAgent.model.select`、`LazyRemoteMirrorAgent.model.select`、`setSelection`、`#promoteNativeDraft` | 有（先本地写，再转发） | 由远端重放恢复 |
 | ~~乐观 `user/message`~~ | 已移除 | — | — |
 | 合成 `turn/end` | `#closeTurnForCancel`、`#closeAbandonedTurn` | **没有** | 丢失；下次挂载再合成一次 |
@@ -83,7 +83,7 @@
 
 `eventRole` 把 `plugin:` 前缀整体判为 `local-only`，于是 seed 过滤器（`#buildSeedWindow` 里那条 `eventRole(event.type) !== 'local-only'`）把远端插件记录全部丢掉——**重建路径直接丢**。
 
-实时路径看似保住了：`#appendEvent` 只按 `isMirrorNoise` 与 `spanInsideWindow` 过滤，两者对插件记录都返回 false，`appendRemoteEvent` 于是走 `session.append(type, data)`。但这一步**不是** `appendPluginRecord`：`Session.append` 产出的信封没有 `ignorable: true`，而 DSH 的 `pluginRecordOf` 明确要求 `event.ignorable === true` 才承认一条记录是插件记录（`dsh-session` 的 `#appendRecord` 是唯一会写这个标记的地方）。实测结果：
+实时路径看似保住了：`#appendEvent` 只按 `isInjectedContext` 与 `spanInsideWindow` 过滤，两者对插件记录都返回 false，`appendRemoteEvent` 于是走 `session.append(type, data)`。但这一步**不是** `appendPluginRecord`：`Session.append` 产出的信封没有 `ignorable: true`，而 DSH 的 `pluginRecordOf` 明确要求 `event.ignorable === true` 才承认一条记录是插件记录（`dsh-session` 的 `#appendRecord` 是唯一会写这个标记的地方）。实测结果：
 
 ```
 append()            -> plugin:worktree/created | ignorable = (absent)
@@ -159,7 +159,7 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 
 ### 3.2 过滤
 
-`isMirrorNoise` 丢掉两类：远端事务簿记（`agent/inbox/spliced`、`compaction/start`、`compaction/end`），以及 **`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`**。
+`isInjectedContext` 现在只丢一类：**`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`**。它曾经叫 `isMirrorNoise`，还丢过 `agent/inbox/spliced` 与压缩括号 `compaction/start`/`end`，两项都已反转为重放——前者是队列的持久历史（见 [sessions.md](sessions.md) §3），后者是轨迹与统计面板渲染压缩所必需（见 [session-events.md](session-events.md)）。
 
 第二条的意图是「丢弃远端注入的上下文」（`agent-instructions`、`runtime-context`、`skill-catalog`、`time-context`），但实现是「非 user 即噪声」，于是把**不是注入、而是远端事实**的消息一起丢了：`goal` 轮次准入、`tool-goal` 完成通知，以及客户端本来有 trigger 卡片的 `agent-message`、`team-message`、`subagent-settled`、`webhook`、`schedule`、`tool-jobs`。
 
@@ -173,7 +173,7 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 
 | 状态 | 重建后 | 后果 |
 |---|---|---|
-| 队列行（`agent/inbox/spliced`） | 消失 | 「还有三条没发」在进程重启后不见；同一进程内重挂载仍在 |
+| 队列行 | 窗口内重放保留，窗口外靠 `session.pending` 补齐 | 断连时会停在最后一次读到的样子（见 [sessions.md](sessions.md) §3） |
 | 合成 `turn/end` | 消失 | 远端那个未闭合轮次会再被关一次（幂等，但语义上本地从未关过） |
 | 标题 pin | 消失后重 pin | 日志里每次重建多一条「用户重命名」 |
 | `plugin:dsh-waypoint/*` 记录 | 消失 | 空洞与归属告警的历史不再可查 |
@@ -313,12 +313,12 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 公理不给选项，只给顺序。下面按「违反得最彻底、修起来最便宜」排列；每条都写明按公理修的手法和必须接受的代价，因为代价才是决策依据。
 
 **第一优先：让重放无损（写侧，对应 §3.2 与 §4.1）。**
-`isMirrorNoise` 的 `user/message` 规则从「非 user 即噪声」改成**显式列举注入来源**，注入上下文交给客户端隐藏（它本来就会）。这一处同时修好 goal 锁死、trigger 卡片缺失、`turnOutline` 空预览三项，并且让「DSH 新增一个 source kind」不再自动变成新 bug。
+`isInjectedContext` 的 `user/message` 规则从「非 user 即噪声」改成**显式列举注入来源**，注入上下文交给客户端隐藏（它本来就会）。这一处同时修好 goal 锁死、trigger 卡片缺失、`turnOutline` 空预览三项，并且让「DSH 新增一个 source kind」不再自动变成新 bug。
 代价：本地日志多出节点。必须复核 `#transcriptBeyondRecord` / `MIRROR_LOCAL_APPENDS` 的判定仍然成立——这是本仓库自己记录过的漂移方向。附带一条：远端 `plugin:*` 记录要在实时路径改用 `appendPluginRecord`，seed 路径停止把整个前缀当 `local-only` 丢掉；两条都修，只修一条会变成「有时能读到、重建后消失」。
 
 **第二优先：把本地写入移出日志（写侧，对应 §1.1 的表）。**
-队列搬进 `mirrors.json` 的边车；乐观气泡**已彻底移除**（`#sendPrompt` 不再追加本地节点）；取消不再合成 `turn/end`；`model/selection` 只转发；重命名一律远端先、删掉 pin。
-代价要正面承认：队列从此需要自己落盘（多一个文件与一次写盘）；取消之后 UI 会显示"仍在运行"直到远端真的结束；模型选择多一次往返，失败必须报错而不是静默留在本地。
+队列**不再本地写**，且不是搬进边车，而是改成读远端（`session.pending` / `session.queue`，见 [sessions.md](sessions.md) §3）；乐观气泡**已彻底移除**（`#sendPrompt` 不再追加本地节点）；取消不再合成 `turn/end`；`model/selection` 只转发；重命名一律远端先、删掉 pin。
+代价要正面承认：入队多一次往返，断连时队列停在最后一次读到的样子；乐观气泡同样多一次往返；取消之后 UI 会显示"仍在运行"直到远端真的结束；模型选择多一次往返，失败必须报错而不是静默留在本地。
 
 **第三优先：删掉读侧的副本（对应 §4.6）。**
 `RemoteChangesCache`、`remoteArchived`、`rejectedSelections` 这类缓存，逐个回答「过期会不会放大能力」。放大的一律删掉，缩小的保留并标注为缩小。`permissions` 的缺值兜底改成明确的「远端没说过」空态。

@@ -37,6 +37,8 @@ import {
   sessionSubagentPath,
   sessionSubagentDisposePath,
   sessionTeamPath,
+  sessionPendingPath,
+  sessionQueuePath,
   sessionUnarchivePath,
   sessionWorkingDirectoryPath,
   workspaceSessionsPath,
@@ -160,6 +162,8 @@ describe('route table', () => {
       goals: id => sessionGoalsPath(id),
       team: id => sessionTeamPath(id),
       jobs: id => sessionJobsPath(id),
+      pending: id => sessionPendingPath(id),
+      queue: id => sessionQueuePath(id),
     }
     for (const suffix of Object.keys(SESSION_ROUTE_SUFFIXES) as Array<keyof typeof SESSION_ROUTE_SUFFIXES>) {
       const path = builders[suffix]('s-1').split('?')[0] ?? ''

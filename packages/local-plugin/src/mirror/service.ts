@@ -51,6 +51,7 @@ import type {
   RemoteGoalView,
   RemoteJobFollowFrame,
   RemoteJobListFrame,
+  RemoteSessionPending,
   SessionSnapshot,
   RemoteWorkspace,
   PromptContentPart,
@@ -86,17 +87,15 @@ import {
   type AttachmentStore,
 } from './attachments.ts'
 import { WorkspaceAttribution } from './attribution.ts'
-import { migrateMirrorInbox } from './inbox.ts'
 import { singleFlight } from './inflight.ts'
 import { MAX_CONCURRENT_POLLS, PollGate } from './poll-gate.ts'
 import {
-  locateQueuedItem,
   queueMutationError,
-  queueRecordError,
   rejectSelection,
   selectionRejected,
 } from './queue-mutations.ts'
 import { QuestionBridge } from './question-bridge.ts'
+import { PendingQueueBridge } from './pending-queue.ts'
 import { settleAll } from './settle.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { localSeq } from './util.ts'
@@ -119,7 +118,6 @@ import type {
   ForwardedSubagentStart,
   ForwardedSubagentSpec,
   ForwardedSubagentPromptPart,
-  MirrorInbox,
   MirrorModelSelection,
   MirrorQueueMutationRequest,
   MirrorQueueMutationValue,
@@ -136,12 +134,11 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   attachmentSignature,
   canonicalPath,
   declaresTimedQuestions,
-  deliveredQueuedInput,
-  type QueuedInputEvent,
   isCompactionCheckpoint,
   eventRole,
   isMirrorLocalAppend,
-  isMirrorNoise,
+  INJECTED_CONTEXT_SOURCES,
+  isInjectedContext,
   isSelectionRejection,
   isSessionLike,
   isUserPromptMessage,
@@ -152,7 +149,6 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   localPathReferences,
   localQuestionHeader,
   localSpan,
-  messageIdentity,
   messageIdentityOf,
   modelOptions,
   promptParts,
@@ -695,11 +691,6 @@ export class RemoteMirrorService {
    * use, so a service that registers later would never be seen.
    */
   get #storageDomain(): ReturnType<Context['get']> { return this.#ctx.get('storageDomain') }
-  get #uploads(): { retirePrompt(agent: unknown, requestId: string): void } | undefined {
-    return this.#ctx.get('fileUploads') as unknown as
-      | { retirePrompt(agent: unknown, requestId: string): void }
-      | undefined
-  }
   get #agentPresets(): { defaultId?: string } | undefined { return this.#ctx.get('agentPresets') }
   get #attachmentStore(): AttachmentStore | undefined {
     return this.#ctx.get('attachments') as unknown as AttachmentStore | undefined
@@ -843,6 +834,14 @@ export class RemoteMirrorService {
   #changesPrefetch: ((sessionId: string, target: RemoteChangeTarget) => Promise<void>) | undefined
   /** Approval streams, replay dedup and the queue that waits for a mount. */
   readonly #approvals: ApprovalBridge
+  /**
+   * Pending-queue reads and queue mutations, forwarded to the owning host.
+   *
+   * A collaborator so the forwarding, its refusals and the capability questions
+   * around it are one module rather than three more `#hosts` readers here; the
+   * coupling check counts those readers, and this boundary is what it asks for.
+   */
+  readonly #pendingQueue: PendingQueueBridge
   /**
    * The client-claim tables: visible Sessions, queued notices, open claims.
    *
@@ -1015,6 +1014,10 @@ export class RemoteMirrorService {
       ctx,
       hosts,
       ...queries,
+    })
+    this.#pendingQueue = new PendingQueueBridge({
+      hosts,
+      mirrorFor: (localSessionId: string) => this.mirrorFor(localSessionId),
     })
     this.#attribution = new WorkspaceAttribution({
       ctx,
@@ -2306,19 +2309,35 @@ export class RemoteMirrorService {
    *
    * Read through `sessionProjections` — the `inbox` projection the queue dock
    * renders — rather than from this process's arrays. The projection is folded
-   * from the persisted `agent/inbox/spliced` events, so it is the only answer
-   * that is still right after a restart, a host reconnect or a workspace
-   * re-sync; an array would start empty and leave the row on screen with nothing
-   * behind it.
+   * from the replayed `agent/inbox/spliced` events the *remote* wrote, so it is the
+   * offline answer: right after a restart, a host reconnect or a workspace
+   * re-sync, and the only answer while the host cannot be asked.
    *
    * `undefined` means this composition has no projection service (the test
-   * doubles), and the inbox falls back to its own arrays.
+   * doubles), or the Session has no replayed splices yet.
    *
    * @param session - local Session whose queue is wanted.
    * @returns the two queues, or undefined when no projection answers for it.
    */
   queuedInput(session: Session): MirrorQueues | undefined {
     return inboxState(this.#projections, session)
+  }
+
+  /**
+   * The queue the owning host last reported for one mounted mirror.
+   *
+   * The live answer, and the one a dock mutation is checked against: the
+   * projection is a replay of what the host already wrote, while this is the queue
+   * as the host reads it now. `undefined` — no read yet, a draft, an unreachable
+   * host — leaves the caller on {@link queuedInput}.
+   *
+   * @param runtime - mirror whose pending queue is wanted.
+   * @returns the owner's two queues, or undefined when this side has none.
+   */
+  pendingQueues(runtime: MirrorRuntime): MirrorQueues | undefined {
+    const pending = runtime.pending
+    if (pending === undefined) return undefined
+    return { 'next-turn': pending.queue['next-turn'], 'next-step': pending.queue['next-step'] }
   }
 
   /**
@@ -2344,46 +2363,42 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Apply one queue mutation to a mirrored Session's inbox.
+   * Apply one queue mutation on the host that owns the Session.
    *
-   * This is the mirror's counterpart of `sessionController.updateQueue`'s native
-   * body: same refusals, same order, same in-place edit. Nothing crosses the
-   * tunnel — an item that has not been flushed is not remote state yet, which is
-   * the whole reason the mutation is answered here (§4 of the queue spec rejects
-   * forwarding it, because the remote has no such item to find).
+   * The queue is the remote Agent's inbox: it mints the item ids, it decides
+   * whether a steer is allowed, and its own `updateQueue` is the only code that
+   * touches the list the loop drains. This side forwards and then re-reads, so the
+   * dock shows the owner's queue rather than a local edit that happened to succeed.
    *
-   * The body is **synchronous**: it records the change as one `agent/inbox/spliced`
-   * event and answers before the next turn starts. That is load-bearing, not
-   * incidental. `#appendEvent`'s `turn/end` flush reads `hasPending` /
-   * `nextTurn[0]` / `remove` with no `await` between them, and both run on the
-   * same turn queue, so a mutation either lands before the flush reads it (and
-   * the flush sends the new content, or nothing) or after it (and answers
-   * `session/queue-item-not-found`). There is no interleaving in which a deleted
-   * message is still sent. A splice the log refuses is refused to the client
-   * instead of answered as applied: the projection is the queue, so an
-   * unrecorded change has not happened.
+   * That is a reversal of what this method used to do, and the argument for the old
+   * shape was circular: it answered here because "the remote has no such item to
+   * find", and the remote had no such item only because the id had been minted
+   * locally. Once the id is the host's, the host can find it.
    *
-   * @param runtime mirror owning the queued item.
-   * @param request the Session, item and requested mutation.
-   * @returns the acceptance receipt the Remote returns on success.
-   * @throws a `RemoteError`-shaped failure for every case `§7` names: a non-text
-   *   or empty edit, an item that is no longer pending, and a steer the running
-   *   turn cannot accept.
+   * A refusal travels back as the host phrased it — `session/queue-item-not-found`
+   * for an item that is no longer pending, `session/steer-unavailable` for a steer
+   * the running turn will not take — because the dock already branches on those
+   * codes. A host that cannot be asked is a failure, not a silent local fallback:
+   * an edit that lands only here is the divergence this method exists to remove.
+   *
+   * @param runtime mirror whose queued item is being edited.
+   * @param request the item and the requested mutation.
+   * @returns the acceptance receipt the Host returns on success.
    */
-  applyMirrorQueueMutation(
+  async applyMirrorQueueMutation(
     runtime: MirrorRuntime,
     request: MirrorQueueMutationRequest,
-  ): MirrorQueueMutationValue {
+  ): Promise<MirrorQueueMutationValue> {
     const { action } = request
-    // The contract defines three kinds. A caller that sends another one is
-    // refused here rather than falling through to the removal branch below,
-    // where a future variant would silently delete the user's queued message.
+    // The contract defines three kinds. A caller that sends another one is refused
+    // here rather than forwarded, so a future variant cannot reach a remote switch
+    // that reads an unknown kind as "remove the user's message".
     const kind = (action as { readonly kind?: unknown }).kind
     if (kind !== 'edit' && kind !== 'remove' && kind !== 'steer') {
       throw queueMutationError('gateway/bad-request', `queue action ${String(kind)} is not supported`, {})
     }
-    // Both native refusals run before the inbox is touched, so a refused edit
-    // leaves the queue exactly as the user found it.
+    // Both native refusals run before anything crosses the tunnel, so a refused
+    // edit costs nothing and changes nothing on either side.
     if (action.kind === 'edit') {
       if (action.content.some(block => block.type !== 'text')) {
         throw queueMutationError(
@@ -2402,86 +2417,34 @@ export class RemoteMirrorService {
         )
       }
     }
-    const inbox = runtime.agent.inbox
-    const located = locateQueuedItem(inbox, request.itemId)
-    if (located === undefined) {
+    if (this.#detached(runtime)) {
       throw queueMutationError('session/queue-item-not-found', 'queued item is no longer pending', {
         itemId: request.itemId,
       })
     }
-    if (action.kind === 'steer') {
-      // The native guard: only a next-turn item, and only while the Agent is
-      // running. A mirror's `status` follows the remote turn, so the same guard
-      // means the same thing here.
-      //
-      // A detached mirror is refused here rather than inside `prompt`, and before
-      // the item is removed: that method cannot deliver anything (it has no
-      // runtime to send through any more), and the deletion that preceded it
-      // would already have destroyed the only copy of the user's message.
-      if (located.target !== 'next-turn' || !runtime.running || this.#detached(runtime)) {
-        throw queueMutationError('session/steer-unavailable', 'current turn no longer accepts steering', {
-          itemId: request.itemId,
-        })
-      }
-      if (!inbox.remove(request.itemId)) throw queueRecordError(request.itemId)
-      // The façade's own steer path, so there is one delivery route rather than
-      // two: `RemoteMirrorAgent.steer` reaches `#sendPrompt(…, 'steer')` here too.
-      this.prompt(runtime, located.message, 'steer')
-      return { accepted: true }
+    const hostId = runtime.record.hostId
+    const remoteSessionId = runtime.record.remoteSessionId
+    if (!this.#pendingQueue.serves(hostId)) {
+      throw outdatedAgent('queue edit', hostId, runtime.record.localSessionId)
     }
-    if (action.kind === 'edit') {
-      const edited = inbox.replace(request.itemId, {
-        ...typeof located.message === 'object' && located.message !== null ? located.message : {},
-        content: [...action.content],
-      })
-      if (!edited) throw queueRecordError(request.itemId)
-      return { accepted: true }
-    }
-    // The kind guard at the top leaves exactly `remove` here.
-    if (!inbox.remove(request.itemId)) throw queueRecordError(request.itemId)
-    // The native command retires the receipts this occurrence bound, and only
-    // here: a removed message never becomes `user/message`, so the observer that
-    // would otherwise retire them never runs, and every image or file the
-    // deleted prompt carried stays staged forever. `steer` deliberately keeps
-    // its receipts — that message is about to be sent.
-    this.#retireStagedUploads(runtime, located.message)
-    return { accepted: true }
-  }
-
-  /**
-   * Retire the staged uploads one removed queue occurrence bound.
-   *
-   * The receipts are keyed by the prompt identity a local message carries in
-   * `source.rpcId`, which is what `fileUploads.bindPrompt` bound when the
-   * composer submitted. Nothing else references them once the queue item is
-   * gone, so this is the only moment they can be released.
-   *
-   * Best effort by design: a missing `fileUploads` service (a composition that
-   * mounts none) or a throwing retire must not turn a successful queue removal
-   * into a failed one.
-   *
-   * @param runtime - mirror owning the queue item.
-   * @param message - the message that was removed.
-   */
-  #retireStagedUploads(runtime: MirrorRuntime, message: unknown): void {
-    if (typeof message !== 'object' || message === null) return
-    const source = (message as { source?: unknown }).source
-    if (typeof source !== 'object' || source === null) return
-    const { kind, rpcId } = source as { kind?: unknown; rpcId?: unknown }
-    if (kind !== 'user' || typeof rpcId !== 'string' || rpcId === '') return
-    const uploads = this.#uploads as
-      | { retirePrompt(agent: unknown, requestId: string): void }
-      | undefined
-    if (uploads === undefined) return
-    try {
-      uploads.retirePrompt(runtime.agent, rpcId)
-    } catch (error) {
-      this.#log.warn(
-        'dsh-waypoint: could not retire the staged uploads of a removed queue item (%s): %s',
-        rpcId,
+    // A removal that fails on the host leaves the staged uploads bound; only that
+    // host knows whether the receipts are now unreachable, so nothing is retired
+    // here. The item is still pending, which is the answer the caller needs.
+    await this.#pendingQueue.mutate(hostId, remoteSessionId, request)
+    // Read the owner's queue before answering: the dock must not show a row the
+    // host has already dropped, and a mutation the host accepted but has not yet
+    // written into its log would otherwise leave the two disagreeing for a poll.
+    await this.#refreshPending(runtime).catch(error => {
+      this.#log.debug(
+        'dsh-waypoint: could not refresh the pending queue of %s: %s',
+        remoteSessionId,
         String(error),
       )
-    }
+    })
+    // The native command retires the receipts a removed occurrence bound, and only
+    // the owning host can do that — it holds the binding. A `steer` keeps them,
+    // because that message is about to be sent.
+    return { accepted: true }
   }
 
   /** Route one prompt from the local Agent façade to the remote session. */
@@ -3370,7 +3333,7 @@ export class RemoteMirrorService {
       record = await this.#ensureMirror(host, summary, {
         workspace: pending.workspace,
         anchor: pending.anchor,
-      }, undefined, pending.agent.inbox)
+      }, undefined)
       if (record === undefined) throw new Error('could not create the remote mirror')
     } catch (error) {
       if (!this.#runtimes.has(pending.localSessionId) && !this.#registrations.has(pending.localSessionId)) {
@@ -4182,7 +4145,7 @@ export class RemoteMirrorService {
    * `atSeq` needs translating, and that is the subtle half. The client names a
    * boundary in its **projection's** numbering (the chat's "branch from here"
    * reads a local `turn/end`), while the host cuts its own log: mirror seeds drop
-   * events (remote `request/header`s, mirror noise) and inject local ones (the
+   * events (remote `request/header`s, injected context) and inject local ones (the
    * question anchor), so the two numberings diverge. The runtime's
    * `remoteToLocalSeq` table is the authority; {@link #remoteBoundaryFor} applies
    * its exact-or-last-visible rule and refuses a point it cannot express, rather
@@ -4655,8 +4618,9 @@ export class RemoteMirrorService {
    * The two logs are different numbering spaces, so this is a translation and
    * never a guess. `remoteToLocalSeq` is the authority: the mirror records where
    * every remote event landed, and it is not injective — several remote events can
-   * map to one local seq (noise that was filtered, or an event that projected
-   * nothing) — while a few local events have no remote counterpart at all (the
+   * map to one local seq (injected context that was dropped, or an event that
+   * projected nothing) — while a few local events have no remote counterpart at
+   * all (the
    * question anchor, optimistic queue messages, and the synthetic `turn/end`
    * `mirror/recovery.ts` writes for a turn the host abandoned).
    *
@@ -4841,6 +4805,52 @@ export class RemoteMirrorService {
       : mirror.remoteSessionId
     const applied = await this.#hosts.setTeamMode(hostId, remoteSessionId, enabled)
     return applied.enabled
+  }
+
+  /**
+   * Read one mirrored Session's pending input from its owner and remember it.
+   *
+   * Failure is deliberately swallowed by every caller and logged at debug: this is
+   * a convenience read that makes the dock current, and a host that cannot answer
+   * must not stop the mirror from following its Session. What a failure costs is
+   * freshness, not correctness — the `inbox` projection still answers.
+   *
+   * `#detached` is checked after the await because a mount can be torn down while
+   * the request is out, and writing `pending` on a stopped runtime would leave a
+   * value nothing refreshes.
+   * @param runtime - mirror whose pending input is read.
+   */
+  async #refreshPending(runtime: MirrorRuntime): Promise<void> {
+    if (this.#detached(runtime)) return
+    const pending = await this.forwardPending(runtime.record.localSessionId)
+    if (pending === undefined || this.#detached(runtime)) return
+    runtime.pending = pending
+    runtime.pendingAt = this.#clock.now()
+  }
+
+  /**
+   * Reads what one mirrored Session has accepted but not yet acted on.
+   *
+   * The queue and a pending plan selection are process state of the host that
+   * runs the conversation, and neither is derivable here: a queued message reaches
+   * this side only as `agent/inbox/spliced` history, and a selection awaiting the
+   * next pre-step is not written to the log at all. This is a read, not a write, so
+   * it costs nothing to be wrong about — and it is wrong in exactly one direction.
+   *
+   * Three answers, matching {@link forwardGoal}'s shape:
+   * - `undefined` — not a mirror, no connected host, or an agent predating the
+   *   route. Every caller then reads the replayed projections, which is the
+   *   offline answer: correct after a replay, empty before one.
+   * - a value — the owner's own queue and plan state.
+   * - a throw — reserved for a connected host that answered with something other
+   *   than a pending document. A poll failure is reported by the caller, never
+   *   here, because a pending read must not be able to stop the mirror from
+   *   following its Session.
+   * @param localSessionId - the mirrored Session whose pending input is wanted.
+   * @returns the owner's pending input, or undefined when this side must fall back.
+   */
+  async forwardPending(localSessionId: string): Promise<RemoteSessionPending | undefined> {
+    return this.#pendingQueue.read(localSessionId)
   }
 
   /**
@@ -5185,18 +5195,12 @@ export class RemoteMirrorService {
     parentLocalId?: string,
     /**
      * Queue to move onto the runtime before it becomes discoverable, if any.
-     *
-     * A draft's queue lives on the lazy Agent the Host registered for it, while
-     * the `turn/end` flush reads the runtime's Agent and `session-queue.ts` routes
-     * a mutation through `runtimeForLocalSession`. Moving the items must therefore
-     * happen before the runtime is exposed, not after this method returns.
      */
-    migrateFrom?: MirrorInbox,
   ): Promise<MirrorRecord | undefined> {
     return singleFlight(
       this.#mirrorsInFlight,
       key(host.id, remote.sessionId),
-      () => this.#ensureMirrorOnce(host, remote, target, parentLocalId, migrateFrom),
+      () => this.#ensureMirrorOnce(host, remote, target, parentLocalId),
     )
   }
 
@@ -5205,7 +5209,6 @@ export class RemoteMirrorService {
     remote: RemoteSessionSummary,
     target: MirrorTarget,
     parentLocalId: string | undefined,
-    migrateFrom?: MirrorInbox,
   ): Promise<MirrorRecord | undefined> {
     if (this.#anchorRemoved(host.id, target.anchor)) return undefined
     const ref = key(host.id, remote.sessionId)
@@ -5244,7 +5247,7 @@ export class RemoteMirrorService {
 
     const context: SeedContext = { host, remote, target, anchor }
     if (reuse !== undefined) {
-      return this.#reattachExisting(context, existing as MirrorRecord, reuse, snapshot, built, migrateFrom)
+      return this.#reattachExisting(context, existing as MirrorRecord, reuse, snapshot, built)
     }
 
     const localId = existing?.localSessionId
@@ -5256,7 +5259,7 @@ export class RemoteMirrorService {
       await this.#saveCritical()
       return undefined
     }
-    await this.#mountRuntime(record, session, snapshot, built.seqMap, built.latestTurn, remote.live, built.seededChanges, migrateFrom)
+    await this.#mountRuntime(record, session, snapshot, built.seqMap, built.latestTurn, remote.live, built.seededChanges)
     // A seed announced these turns without passing through the projection, so
     // their summaries were never fetched. Doing it here keeps the card readable
     // the moment a client can see the event, which is what the other two paths
@@ -5336,21 +5339,19 @@ export class RemoteMirrorService {
     // Build the table the seed will actually have *before* judging whether a
     // checkpoint fits. `toSeedEvent` places a checkpoint over this table's local
     // span; judging it against the unfiltered window kept the checkpoints whose
-    // range survived only as noise (`agent/inbox/spliced`, injected context, the
-    // compaction lock) or as a remote header. Those then degraded to `append`,
-    // which is not a replacement, so the summary rendered as an ordinary user
-    // bubble instead of the command's card.
+    // range survived only as injected context or as a remote header. Those then
+    // degraded to `append`, which is not a replacement, so the summary rendered as
+    // an ordinary user bubble instead of the command's card.
     //
     // The rule is "this event would be projected", which is the union of two
-    // facts the role table already states: noise is dropped, and a `local-only`
-    // type is rewritten here rather than replayed. It used to be spelled
-    // `!isMirrorNoise(event) && event.type !== 'request/header'` — a hand-written
-    // exception for the one `local-only` type anybody remembered, which is how
-    // this filter drifted from the table in the first place: a second local-only
-    // type would have been seeded and a second noise type would not have been
-    // dropped, both silently.
+    // facts: `isInjectedContext` drops a message, and a `local-only` type is
+    // rewritten here rather than replayed. It used to be spelled
+    // `!isInjectedContext(event) && event.type !== 'request/header'` — a
+    // hand-written exception for the one `local-only` type anybody remembered,
+    // which is how this filter drifted from the table in the first place: a second
+    // local-only type would have been seeded, both silently.
     const seedable = seedEvents.filter(event =>
-      !isMirrorNoise(event) && eventRole(event.type) !== 'local-only')
+      !isInjectedContext(event) && eventRole(event.type) !== 'local-only')
     const seedMap = new Map(seedable.map((event, index) => [event.seq, index]))
     const filtered = seedable.filter(event =>
       !(isCompactionCheckpoint(event) && localSpan(event, seedMap) === undefined))
@@ -5434,7 +5435,6 @@ export class RemoteMirrorService {
    * @param reuse - the local Session to attach to.
    * @param snapshot - the snapshot this mount received.
    * @param built - the seed window built for the same snapshot.
-   * @param migrateFrom - a draft's queue, when one is being adopted.
    * @returns the record, or undefined once the anchor or mount no longer exists.
    */
   async #reattachExisting(
@@ -5443,7 +5443,6 @@ export class RemoteMirrorService {
     reuse: Session,
     snapshot: SessionSnapshot,
     built: SeedBuild,
-    migrateFrom: MirrorInbox | undefined,
   ): Promise<MirrorRecord | undefined> {
     const { remote, target, anchor } = context
     await this.#attach(target.workspace, reuse.id)
@@ -5457,7 +5456,6 @@ export class RemoteMirrorService {
       built.latestTurn,
       false,
       undefined,
-      migrateFrom,
     )
     const runtime = this.#runtimes.get(record.localSessionId)
     if (runtime === undefined || runtime.stopped) return undefined
@@ -5593,7 +5591,7 @@ export class RemoteMirrorService {
    * makes the next `#replaySnapshot` append events the transcript already holds,
    * and append is the one operation nothing can undo. The window that showed the
    * problem was an *absent* mapping — an empty snapshot, or one that was nothing
-   * but headers and noise — which proved "nothing" and clamped `lastSeq` to 1,
+   * but headers and dropped context — which proved "nothing" and clamped `lastSeq` to 1,
    * so the following poll re-appended the entire remote history. A second
    * `goal/change` create is enough for DSH's strict goal fold to latch
    * `failure`, which freezes the local goal banner permanently and makes every
@@ -5806,7 +5804,6 @@ export class RemoteMirrorService {
     latestTurn: number,
     live: boolean,
     seededChanges: ReadonlyMap<number, number> = new Map(),
-    migrateFrom?: MirrorInbox,
   ): Promise<void> {
     // Reconcile the persisted mapping against the local log before anything
     // replays. `lastSeq` is written with `#save()`, while the events are
@@ -5852,6 +5849,8 @@ export class RemoteMirrorService {
       pollFailures: 0,
       notFoundStreak: 0,
       pendingUsers: [],
+      pending: undefined,
+      pendingAt: undefined,
       waiters: [],
       rejectedSelections: new Set(),
       handlingSelection: false,
@@ -5890,26 +5889,21 @@ export class RemoteMirrorService {
     runtime.agent = agent
     const detach = await this.#enterAgentScope(record.localSessionId, agent)
     // A draft's queue belongs to the Agent the Host has registered for it — the
-    // lazy façade — while the `turn/end` flush reads the *runtime's* Agent. Move
-    // the items before the runtime is discoverable: `runtimeForLocalSession` is
-    // what `session-queue.ts` consults, so answering with a runtime whose queue is
-    // still empty routes a delete to an inbox that does not hold the item, and the
-    // migration that follows would put the deleted message back in time for the
-    // flush to send it.
-    if (migrateFrom !== undefined) migrateMirrorInbox(migrateFrom, agent.inbox)
     this.#runtimes.set(record.localSessionId, runtime)
     this.#pinSeededTitle(runtime)
     this.#registrations.set(record.localSessionId, async () => { detach(); await agent.scope.dispose() })
     this.#approvals.flush(record)
     this.#questions.flush(record)
-    // A draft's queue is migrated just above and is already in step with the
-    // turn that is about to start, so only a mount of an existing mirror reads
-    // the log: it clears rows the log says were delivered, then hands the oldest
-    // genuinely pending prompt to the remote.
-    if (migrateFrom === undefined) {
-      this.#reconcileQueuedInput(runtime)
-      this.#drainInbox(runtime)
-    }
+    // The queue belongs to the owning host, so a mount reads it rather than
+    // draining it: what this side shows is the host's own answer, and the last
+    // answer it replayed is what a disconnected mirror falls back to.
+    void this.#refreshPending(runtime).catch(error => {
+      this.#log.debug(
+        'dsh-waypoint: could not read the pending queue of %s: %s',
+        record.remoteSessionId,
+        String(error),
+      )
+    })
     const localMode = this.#localSandboxMode(session)
     const remoteMode = latestRemoteSandboxMode(snapshot.events)
     if (localMode !== undefined && remoteMode !== undefined && localMode !== remoteMode) {
@@ -6126,6 +6120,18 @@ export class RemoteMirrorService {
       runtime.pollFailures = 0
       runtime.notFoundStreak = 0
       runtime.lastError = null
+      // The queue is the owner's, and nothing in the replayed log moves it: a
+      // message queued or steered from the remote Web UI produces no event this
+      // side can fold. One read per poll is what keeps the dock honest, and it is
+      // deliberately after the replay so a splice the same poll carried is already
+      // in the projection the read replaces.
+      void this.#refreshPending(runtime).catch(error => {
+        this.#log.debug(
+          'dsh-waypoint: could not refresh the pending queue of %s: %s',
+          runtime.record.remoteSessionId,
+          String(error),
+        )
+      })
       this.#settleColdRemote(runtime, snapshot)
       if (runtime.record.lastSeq !== lastSeqBefore
         || (runtime.record.remoteArchived === true) !== remoteArchivedBefore) {
@@ -6203,7 +6209,15 @@ export class RemoteMirrorService {
     } else if (turnStillOpen) {
       runtime.lastError = 'remote has no live log for an open turn; waiting for it to come back'
     }
-    if (!turnStillOpen) this.#drainInbox(runtime)
+    if (!turnStillOpen) {
+      void this.#refreshPending(runtime).catch(error => {
+        this.#log.debug(
+          'dsh-waypoint: could not refresh the pending queue of %s: %s',
+          runtime.record.remoteSessionId,
+          String(error),
+        )
+      })
+    }
     if (runtime.running) return
     this.#haltRuntime(runtime, false)
   }
@@ -6438,10 +6452,11 @@ export class RemoteMirrorService {
    *
    * `lastSeq` tracks the remote position; the local Session has its own seq
    * space, so the two values legitimately differ. What must not differ is
-   * progress: every consumed, non-noise event should have appended a node. When
-   * one does not, this line is the only durable record that the mirror fell
-   * behind — otherwise the symptom is a `mirrors.json` `lastSeq` ahead of the
-   * session's own last seq, with nothing saying which event caused it.
+   * progress: every consumed event that is not dropped by design should have
+   * appended a node. When one does not, this line is the only durable record that
+   * the mirror fell behind — otherwise the symptom is a `mirrors.json` `lastSeq`
+   * ahead of the session's own last seq, with nothing saying which event caused
+   * it.
    *
    * A filtered event is routine and logs at debug — with one exception. A
    * dropped `user/message` is not routine, because the sources it carries are
@@ -6463,15 +6478,24 @@ export class RemoteMirrorService {
   ): void {
     if (grew) return
     if (runtime.skippedRemoteSeqs.has(event.seq)) return
-    if (isMirrorNoise(event) || unplaceableCheckpoint(event, runtime.remoteToLocalSeq)) {
-      if (event.type === 'user/message' && runtime.noiseWarned !== true) {
+    if (isInjectedContext(event) || unplaceableCheckpoint(event, runtime.remoteToLocalSeq)) {
+      // A source the table names is dropped by design, and saying so at debug is
+      // right. A source it does *not* name is dropped on the structural half of the
+      // rule — a declared `ContextForm` — which is the one path where a producer
+      // meaning to open a real turn could disappear silently. That distinction is
+      // the whole reason the warn exists: the goal failure was found by noticing an
+      // unexplained drop, not by a test.
+      const source = event.type === 'user/message'
+        ? (event.data as { source?: { kind?: unknown; form?: unknown } }).source
+        : undefined
+      if (source !== undefined && !INJECTED_CONTEXT_SOURCES.has(String(source.kind))
+        && runtime.noiseWarned !== true) {
         runtime.noiseWarned = true
-        const source = (event.data as { source?: { kind?: unknown } }).source?.kind
         this.#log.warn(
-          'dsh-waypoint: dropped remote user message (seq %s) for %s because its source %s is filtered as injection; if that source is a real turn, add it to INJECTED_CONTEXT_SOURCES\' counterpart in mirror/events.ts',
+          'dsh-waypoint: dropped remote user message (seq %s) for %s because it declares the context form %s; if that producer opens real turns, name it in INJECTED_CONTEXT_SOURCES in mirror/events.ts',
           String(event.seq),
           runtime.record.remoteSessionId,
-          String(source),
+          String(source.form),
         )
         return
       }
@@ -6710,7 +6734,7 @@ export class RemoteMirrorService {
     runtime.applyingRemote = true
     let mappedSeq: number | undefined
     try {
-      if (!isMirrorNoise(event) && !unplaceableCheckpoint(event, runtime.remoteToLocalSeq)
+      if (!isInjectedContext(event) && !unplaceableCheckpoint(event, runtime.remoteToLocalSeq)
         && this.#spanInsideWindow(runtime, event)) {
         mappedSeq = appendRemoteEvent(
           runtime.session,
@@ -6760,144 +6784,19 @@ export class RemoteMirrorService {
       const reason = typeof event.data === 'object' && event.data !== null
         ? (event.data as { reason?: { kind?: unknown } }).reason?.kind
         : undefined
-      if (reason === 'aborted') {
-        runtime.agent.inbox.clear()
-      } else {
-        this.#drainInbox(runtime)
-      }
-    }
-  }
-
-  /**
-   * Hand the oldest queued prompt to the remote when no turn is running.
-   *
-   * A queue item is delivered by exactly one of two events: a `turn/end` that
-   * ends the turn it was queued during, or this method, which covers every other
-   * way the mirror becomes idle — a mount that restored the queue from the log, a
-   * remote that went cold mid-turn (an abandoned-turn close), and an idle remote
-   * whose queued row was written by an earlier process. Before this existed the
-   * second and third cases left the item queued forever: the dock showed it, and
-   * nothing was ever going to read it.
-   *
-   * One item per call, like the native inbox: each queued prompt becomes its own
-   * turn, and the next one waits for the turn this one starts.
-   *
-   * The removal splice is recorded *before* the send and its verdict is honoured:
-   * a send the log could not mark as delivered would leave a row that a later
-   * mount sends a second time. {@link #deliverQueued} owns what that order costs
-   * — the row is the only copy of the message, so a send that never reached the
-   * host has to put it back.
-   *
-   * @param runtime - mirror whose queue is read.
-   */
-  #drainInbox(runtime: MirrorRuntime): void {
-    if (this.#disposed || runtime.running) return
-    // A remote the host archived cannot accept the prompt, so consuming the row
-    // would only destroy it; leave it queued, where it stays editable.
-    if (runtime.record.remoteArchived === true) return
-    const inbox = runtime.agent.inbox
-    if (!inbox.hasPending) return
-    const next = inbox.nextTurn[0]
-    if (next === undefined) return
-    if (!inbox.remove(messageIdentity(next))) {
-      this.#log.warn(
-        'dsh-waypoint: could not record the removal of a queued message for %s; leaving it queued',
-        runtime.record.remoteSessionId,
-      )
-      return
-    }
-    void this.#deliverQueued(runtime, next)
-  }
-
-  /**
-   * Forward one queued message, putting it back when the host never took it.
-   *
-   * {@link #drainInbox} removes the row first, so a rejected send used to leave
-   * nothing behind: no bubble was appended (the append happens only after
-   * acceptance), and the row holding the text the user wrote was already gone —
-   * the toast named a failure, and the message it failed to deliver could not be
-   * recovered or retried.
-   *
-   * Restoration is deliberately limited to a send the host never took. A failure
-   * that arrives *after* acceptance — the mirror detached, or the prompt was
-   * cancelled while the RPC was out — is a turn the remote already has, and
-   * re-queuing it would deliver it twice. The one ambiguous case is a request
-   * whose answer never came back: the row wins there, because losing what the
-   * user wrote is what this method exists to prevent, and a later mount drops a
-   * row whose prompt is already in the log (`#reconcileQueuedInput`).
-   *
-   * @param runtime - mirror whose queue the message belongs to.
-   * @param message - the queued message, removed from the queue by the caller.
-   */
-  async #deliverQueued(runtime: MirrorRuntime, message: unknown): Promise<void> {
-    if (this.#detached(runtime) || promptParts(message).length === 0) return
-    let accepted = false
-    try {
-      await this.#sendPrompt(runtime, message, 'queue', () => { accepted = true })
-    } catch (error) {
-      // The host has the prompt, so this failure is about this side's own
-      // bookkeeping — and the user must not be told otherwise. `#sendPrompt` can
-      // still throw after `onAccepted` for three local reasons (a detached
-      // mirror, a `prompt was cancelled` from the cancel that landed while the
-      // RPC was out, a refused append), and every one of them arrives here with
-      // `accepted` already true. Reporting first and returning second put a
-      // `mirrorPromptFailed` toast in front of a turn the remote was running,
-      // which reads as "my message never went out" — the one thing this method
-      // exists to be honest about. A debug line keeps the trace: nothing needs
-      // acting on, but a silent catch would hide a real bookkeeping fault.
-      if (accepted) {
+      // The remote drains its own queue at its own turn and step boundaries, so
+      // there is nothing to hand it here: what this side needs is the resulting
+      // queue, and that is one read away. An aborted turn is the same case — the
+      // remote's cancel keeps the inbox unless the caller drops it, and the read
+      // reports whichever it chose.
+      void reason
+      void this.#refreshPending(runtime).catch(error => {
         this.#log.debug(
-          'dsh-waypoint: queued prompt for %s was accepted before this side failed: %s',
+          'dsh-waypoint: could not refresh the pending queue of %s: %s',
           runtime.record.remoteSessionId,
-          error instanceof Error ? error.message : String(error),
+          String(error),
         )
-        return
-      }
-      this.#reportPromptError(runtime, error)
-      // Back at the front: the queue is ordered to describe the turns the user
-      // asked for, and this one was asked for first.
-      let restored = false
-      try {
-        runtime.agent.inbox.splice('next-turn', 0, 0, [message])
-        restored = runtime.agent.inbox.nextTurn[0] === message
-      } catch {
-        // A session disposing under the restore leaves nothing to put it in;
-        // the warning below is the only report left.
-      }
-      if (!restored) {
-        this.#log.warn(
-          'dsh-waypoint: could not restore a queued message after a failed send for %s',
-          runtime.record.remoteSessionId,
-        )
-      }
-    }
-  }
-
-  /**
-   * Drop restored queue rows whose prompt the Session's own log already delivered.
-   *
-   * Only a mount needs this, and only for a queue written by an earlier process:
-   * the row it produced was left behind when the delivery was recorded without
-   * the removal that should have cleared it. Sending it again would duplicate a
-   * turn the user already ran; leaving it would keep a row no mutation can
-   * resolve, because the live queue never held it. `deliveredQueuedInput` decides
-   * from the log, and the removal splice makes the dock agree.
-   *
-   * @param runtime - mirror being mounted.
-   */
-  #reconcileQueuedInput(runtime: MirrorRuntime): void {
-    const inbox = runtime.agent.inbox
-    if (!inbox.hasPending) return
-    const delivered = deliveredQueuedInput(
-      runtime.session.snapshotEvents() as unknown as readonly QueuedInputEvent[],
-    )
-    for (const id of delivered) {
-      if (!inbox.remove(id)) continue
-      this.#log.info(
-        'dsh-waypoint: dropped the queued message %s of %s; its prompt is already in the log',
-        id,
-        runtime.record.remoteSessionId,
-      )
+      })
     }
   }
 

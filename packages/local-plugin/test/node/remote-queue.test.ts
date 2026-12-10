@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
+import type { RemoteSessionEvent, RemoteSessionPending } from '@dsh-waypoint/protocol'
 
 import { FakeSessionController, type FakeQueueMessage } from '../support/session-queue-fixture.ts'
 
@@ -8,20 +8,19 @@ import { installRemoteSessionQueue } from '../../src/remote/session-queue.ts'
 import { harness, parent } from '../support/mirror-fixture.ts'
 
 /**
- * A queued message's edit, delete and steer have to reach the remote, not just
- * change what the queue dock shows.
+ * A mirrored Session's queue lives on the host that will run it.
  *
- * A follow-up typed during a running turn waits in the mirror's own inbox and is
- * only sent at `turn/end`. The browser's queue dock edits exactly that item
- * through `sessionController.updateQueue`, so two things have to hold together:
- * the mutation must land in the inbox the flush reads, and the flush must read it
- * at send time rather than capture it earlier. If either stops holding, a deleted
- * message is still delivered — the failure that reads as "my delete did not work"
- * with nothing in any log.
+ * Every action the queue dock offers — edit, remove, steer — is forwarded, because
+ * the item's identity is the owning host's and the list it sits in is that host's
+ * Agent inbox. What this side shows is a *read*: the host's own pending answer,
+ * refreshed per poll and after every mutation, falling back to the replayed
+ * `agent/inbox/spliced` projection when the host cannot be asked.
  *
- * These cases drive the real seam: the Host service is the session-queue fixture, the
- * adapter is installed exactly as `src/index.ts` installs it, and the flush runs
- * through the mirror's normal poll path.
+ * These cases used to assert the opposite — that a mutation landed in a local
+ * inbox and that a local flush then delivered it. That arrangement could not
+ * survive a restart, and its justification ("the remote has no such item to find")
+ * was circular: the remote had no such item only because the id had been minted
+ * here. So the cases below drive the wire that replaced it.
  */
 
 type RawEvent = Omit<RemoteSessionEvent, 'time'>
@@ -51,7 +50,7 @@ const OPEN = [start(2, 3), say(2, 'working', 4)]
 
 /** The façade as these cases use it: the Agent the mirror registered. */
 interface QueueAgent {
-  readonly inbox: { readonly nextTurn: unknown[]; readonly nextStep: unknown[] }
+  readonly inbox: { readonly nextTurn: readonly unknown[]; readonly nextStep: readonly unknown[]; hasPending: boolean }
   send(message: unknown): void
   /** Stop the running turn, as the client's Stop button does. */
   cancel(): void
@@ -67,16 +66,12 @@ function queuedMessage(id: string, text: string): FakeQueueMessage {
   }
 }
 
-/** Wait for a condition the mirror satisfies on its own turn queue. */
-async function waitFor(check: () => boolean, message: string, timeoutMs = 2_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!check()) {
-    if (Date.now() > deadline) assert.fail(message)
-    await new Promise(resolve => setTimeout(resolve, 5))
-  }
+/** The pending document a host reports for a queue holding one item. */
+function pendingWith(item: FakeQueueMessage, plan: { active: boolean; pending?: boolean } = { active: false }): RemoteSessionPending {
+  return { queue: { 'next-turn': [item], 'next-step': [] }, plan }
 }
 
-/** Let the fire-and-forget prompt path finish when nothing is expected to arrive. */
+/** Let a fire-and-forget path finish when nothing is expected to arrive. */
 async function settle(): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, 40))
 }
@@ -84,10 +79,12 @@ async function settle(): Promise<void> {
 interface Mounted {
   readonly test: ReturnType<typeof harness>
   readonly sessionId: string
-  readonly local: { snapshotEvents(): Array<{ seq: number; type: string; data: unknown }> }
+  readonly remoteSessionId: string
   readonly agent: QueueAgent
   readonly controller: FakeSessionController
-  /** End the open turn and let the flush run. */
+  /** Serve one more snapshot and let the poll act on it. */
+  poll(next: RawEvent[], live?: boolean): Promise<void>
+  /** End the open turn. */
   endTurn(): Promise<void>
   /** Restore the patched service. */
   dispose(): Promise<void>
@@ -98,8 +95,8 @@ interface Mounted {
  *
  * `running` only becomes true when a `turn/start` is *projected*, and the mount
  * seeds history without projecting it — so the open turn is appended by an
- * explicit poll. That is also how a real session reaches this state: it is
- * already running when the user types the follow-up.
+ * explicit poll. That is also how a real Session reaches this state: it is already
+ * running when the user queues the follow-up.
  */
 async function mountedRunning(): Promise<Mounted> {
   const test = harness()
@@ -110,15 +107,11 @@ async function mountedRunning(): Promise<Mounted> {
   const record = Object.values((await test.state()).sessions)
     .find(candidate => candidate.remoteSessionId === parent.sessionId)
   assert.ok(record !== undefined, 'the remote session was mirrored')
-  const local = test.sessions.get(record.localSessionId)
-  assert.ok(local !== undefined, 'the local mirror session exists')
-
   test.setSnapshot(parent.sessionId, snapshotOf([...HISTORY, ...OPEN], true, 5))
   await test.poll(parent.sessionId)
 
   const agent = test.liveAgents.get(record.localSessionId) as unknown as QueueAgent
   assert.ok(agent !== undefined, 'the mirror Agent is registered')
-  assert.equal(agent.inbox.nextTurn.length, 0, 'the queue starts empty')
 
   // Installed the way `src/index.ts` installs it: the service is looked up by
   // name, so the adapter must patch the instance the context carries.
@@ -129,9 +122,13 @@ async function mountedRunning(): Promise<Mounted> {
   return {
     test,
     sessionId: record.localSessionId,
-    local,
+    remoteSessionId: parent.sessionId,
     agent,
     controller,
+    async poll(next, live = true) {
+      test.setSnapshot(parent.sessionId, snapshotOf(next, live, (next.at(-1)?.seq ?? 0) + 1))
+      await test.poll(parent.sessionId)
+    },
     async endTurn() {
       test.setSnapshot(parent.sessionId, snapshotOf([...HISTORY, ...OPEN, end(2, 5)], false, 6))
       await test.poll(parent.sessionId)
@@ -143,13 +140,53 @@ async function mountedRunning(): Promise<Mounted> {
   }
 }
 
-describe('a queued message deleted before the turn ends', () => {
-  it('never reaches the remote, and the local projection shows the removal', async () => {
+describe('the queue a mirrored Session shows', () => {
+  it('is the owner\u2019s pending answer, not a local list', async () => {
     const view = await mountedRunning()
     try {
-      view.agent.send(queuedMessage('item-delete', 'delete me'))
-      const baseline = view.local.snapshotEvents().length
-      assert.equal(view.agent.inbox.nextTurn.length, 1, 'the follow-up is queued locally')
+      assert.equal(view.agent.inbox.nextTurn.length, 0, 'the queue starts empty')
+      const item = queuedMessage('remote-1', 'queued on the host')
+      view.test.setPending(view.remoteSessionId, pendingWith(item))
+
+      // A poll is the only thing that moves it: nothing in the replayed log
+      // describes input the host has accepted but not yet written.
+      await view.poll([...HISTORY, ...OPEN])
+
+      assert.deepEqual(
+        view.agent.inbox.nextTurn.map(message => (message as { id?: unknown }).id),
+        ['remote-1'],
+        'the host\u2019s queue is what the dock reads',
+      )
+      assert.equal(view.agent.inbox.hasPending, true)
+    } finally {
+      await view.dispose()
+    }
+  })
+
+  it('falls back to the replayed projection when the host cannot answer', async () => {
+    // An old agent, or a composition whose host has no route: the mirror still
+    // knows the queue the host last wrote into the log, which is what a
+    // disconnected client shows.
+    const view = await mountedRunning()
+    try {
+      view.test.setCapabilities(['health', 'host.info', 'session.list', 'session.snapshot', 'session.follow', 'session.prompt', 'session.cancel'])
+      view.test.setPending(view.remoteSessionId, pendingWith(queuedMessage('ignored-1', 'the host would have said this')))
+      await view.poll([...HISTORY, ...OPEN])
+      assert.equal(view.agent.inbox.nextTurn.length, 0, 'an unadvertised route is not guessed at')
+    } finally {
+      await view.dispose()
+    }
+  })
+})
+
+describe('a queued message deleted through the dock', () => {
+  it('is removed on the host, which is the only queue there is', async () => {
+    const view = await mountedRunning()
+    try {
+      const item = queuedMessage('item-delete', 'delete me')
+      view.test.setPending(view.remoteSessionId, pendingWith(item))
+      await view.poll([...HISTORY, ...OPEN])
+      assert.equal(view.agent.inbox.nextTurn.length, 1, 'the host reports it pending')
 
       await view.controller.updateQueue({
         sessionId: view.sessionId,
@@ -157,35 +194,31 @@ describe('a queued message deleted before the turn ends', () => {
         action: { kind: 'remove' },
       })
 
-      // The queue UI reads the local splice projection, so the removal has to be
-      // visible there without a second write.
-      const splice = view.local.snapshotEvents().slice(baseline)
-        .filter(event => event.type === 'agent/inbox/spliced')
-        .at(-1)?.data as { target?: string; removedCount?: number; inserted?: unknown[] } | undefined
-      assert.equal(splice?.target, 'next-turn')
-      assert.equal(splice?.removedCount, 1)
-      assert.deepEqual(splice?.inserted, [])
-      assert.equal(view.agent.inbox.nextTurn.length, 0)
+      assert.deepEqual(
+        view.test.queueMutations.map(mutation => mutation.request.action.kind),
+        ['remove'],
+        'the removal was forwarded, not applied locally',
+      )
+      // The fixture applies the action to its own pending table, so the refresh
+      // that follows the mutation reads the queue the host now holds.
+      assert.equal(view.agent.inbox.nextTurn.length, 0, 'the dock follows the host')
 
       await view.endTurn()
       await settle()
-      assert.deepEqual(
-        view.test.prompts.map(prompt => prompt.text),
-        [],
-        'the flush sends nothing for a queue that is empty again',
-      )
+      assert.deepEqual(view.test.prompts.map(prompt => prompt.text), [], 'nothing was sent for a removed item')
     } finally {
       await view.dispose()
     }
   })
 })
 
-describe('a queued message edited before the turn ends', () => {
-  it('is sent with the edited text', async () => {
+describe('a queued message edited through the dock', () => {
+  it('reaches the host and comes back as the queue\u2019s own content', async () => {
     const view = await mountedRunning()
     try {
-      view.agent.send(queuedMessage('item-edit', 'teh typo'))
-      const baseline = view.local.snapshotEvents().length
+      const item = queuedMessage('item-edit', 'teh typo')
+      view.test.setPending(view.remoteSessionId, pendingWith(item))
+      await view.poll([...HISTORY, ...OPEN])
 
       await view.controller.updateQueue({
         sessionId: view.sessionId,
@@ -193,107 +226,12 @@ describe('a queued message edited before the turn ends', () => {
         action: { kind: 'edit', content: [{ type: 'text', text: 'the corrected text' }] },
       })
 
-      // The edit replaces in place, so the item keeps its identity — the flush
-      // locates it by that id.
-      const splice = view.local.snapshotEvents().slice(baseline)
-        .filter(event => event.type === 'agent/inbox/spliced')
-        .at(-1)?.data as { removedCount?: number; inserted?: FakeQueueMessage[] } | undefined
-      assert.equal(splice?.removedCount, 1)
-      assert.deepEqual(splice?.inserted, [{
-        id: 'item-edit',
-        role: 'user',
-        source: { kind: 'user' },
-        content: [{ type: 'text', text: 'the corrected text' }],
-      }])
+      const forwarded = view.test.queueMutations.at(-1)?.request
+      assert.equal(forwarded?.itemId, 'item-edit', 'the host\u2019s own id travels as-is')
+      assert.deepEqual(forwarded?.action, { kind: 'edit', content: [{ type: 'text', text: 'the corrected text' }] })
 
-      await view.endTurn()
-      await waitFor(() => view.test.prompts.length === 1, 'the flush sends the queued item')
-      assert.equal(view.test.prompts[0]?.text, 'the corrected text', 'the remote receives the edited text')
-      assert.equal(view.test.prompts[0]?.mode, 'queue', 'it is still queued delivery')
-    } finally {
-      await view.dispose()
-    }
-  })
-})
-
-describe('a queued message removed before the turn ends', () => {
-  it('retires the staged uploads the removed item bound', async () => {
-    // The native command releases the receipts a removed occurrence bound, and
-    // this is the only moment it can: a deleted message never becomes
-    // `user/message`, so the observer that would otherwise retire them never
-    // runs. Without it every image or file the deleted prompt carried stays
-    // staged in the local upload table forever.
-    const view = await mountedRunning()
-    const retired: Array<{ sessionId: string; requestId: string }> = []
-    view.test.ctx.provide('fileUploads', {
-      retirePrompt(agent: { session?: { id?: string } }, requestId: string) {
-        retired.push({ sessionId: String(agent.session?.id), requestId })
-      },
-    } as never)
-    try {
-      view.agent.send({
-        id: 'item-staged',
-        role: 'user',
-        source: { kind: 'user', rpcId: 'rpc-1' },
-        content: [{ type: 'image', attachment: { attachmentId: 'sha256:abc', mediaType: 'image/png', bytes: 3 } }],
-      })
-
-      await view.controller.updateQueue({
-        sessionId: view.sessionId,
-        itemId: 'item-staged',
-        action: { kind: 'remove' },
-      })
-
-      assert.deepEqual(retired, [{ sessionId: view.sessionId, requestId: 'rpc-1' }], 'its receipts are released')
-      assert.equal(view.agent.inbox.nextTurn.length, 0, 'the queue is empty')
-    } finally {
-      await view.dispose()
-    }
-  })
-
-  it('keeps them for a steer, whose message is about to be sent', async () => {
-    const view = await mountedRunning()
-    const retired: string[] = []
-    view.test.ctx.provide('fileUploads', {
-      retirePrompt(_agent: unknown, requestId: string) { retired.push(requestId) },
-    } as never)
-    try {
-      view.agent.send({
-        id: 'item-steer-staged',
-        role: 'user',
-        source: { kind: 'user', rpcId: 'rpc-2' },
-        content: [{ type: 'image', attachment: { attachmentId: 'sha256:def', mediaType: 'image/png', bytes: 3 } }],
-      })
-
-      await view.controller.updateQueue({
-        sessionId: view.sessionId,
-        itemId: 'item-steer-staged',
-        action: { kind: 'steer' },
-      })
-
-      assert.deepEqual(retired, [], 'a steered message still needs its staged bytes')
-    } finally {
-      await view.dispose()
-    }
-  })
-
-  it('removes the item even when no upload service is mounted', async () => {
-    // A composition without `fileUploads` cannot have staged anything, and a
-    // missing service must not turn a successful removal into a failure.
-    const view = await mountedRunning()
-    try {
-      view.agent.send({
-        id: 'item-no-uploads',
-        role: 'user',
-        source: { kind: 'user', rpcId: 'rpc-3' },
-        content: [{ type: 'text', text: 'delete me' }],
-      })
-      await view.controller.updateQueue({
-        sessionId: view.sessionId,
-        itemId: 'item-no-uploads',
-        action: { kind: 'remove' },
-      })
-      assert.equal(view.agent.inbox.nextTurn.length, 0)
+      const queued = view.agent.inbox.nextTurn[0] as FakeQueueMessage
+      assert.deepEqual(queued.content, [{ type: 'text', text: 'the corrected text' }])
     } finally {
       await view.dispose()
     }
@@ -301,10 +239,11 @@ describe('a queued message removed before the turn ends', () => {
 })
 
 describe('a queued message promoted to steer', () => {
-  it('enters the running turn as a steer and leaves nothing queued', async () => {
+  it('forwards the action and leaves the host\u2019s queue as it reports it', async () => {
     const view = await mountedRunning()
     try {
-      view.agent.send(queuedMessage('item-steer', 'promote me'))
+      view.test.setPending(view.remoteSessionId, pendingWith(queuedMessage('item-steer', 'promote me')))
+      await view.poll([...HISTORY, ...OPEN])
 
       await view.controller.updateQueue({
         sessionId: view.sessionId,
@@ -312,35 +251,85 @@ describe('a queued message promoted to steer', () => {
         action: { kind: 'steer' },
       })
 
-      await waitFor(() => view.test.prompts.length === 1, 'the steer is delivered')
-      assert.equal(view.test.prompts[0]?.text, 'promote me')
-      assert.equal(view.test.prompts[0]?.mode, 'steer', 'it travels the façade steer path, not the queue flush')
-      assert.equal(view.agent.inbox.nextTurn.length, 0, 'the queue is empty afterwards')
+      assert.deepEqual(view.test.queueMutations.map(mutation => mutation.request.action.kind), ['steer'])
+      assert.equal(view.agent.inbox.nextTurn.length, 0, 'the host took it out of the queue')
     } finally {
-      // The steered prompt opened a new turn the fake remote never ends; dispose
-      // tears the runtime down without waiting for it.
       await view.dispose()
     }
   })
 })
 
-describe('an edit the native command would refuse', () => {
-  it('rejects non-text content and leaves the queue untouched', async () => {
+describe('a mutation the host refuses', () => {
+  it('travels back to the dock with the host\u2019s own code', async () => {
+    // `session/queue-item-not-found` is what the client renders as "that message
+    // has already gone". Wrapping it in a generic failure would turn an ordinary
+    // race — the item started sending while the menu was open — into a fault.
     const view = await mountedRunning()
     try {
-      view.agent.send(queuedMessage('item-attachment', 'keep me'))
-      const baseline = view.local.snapshotEvents().length
+      view.test.setUpdateQueueFailure(
+        Object.assign(new Error('queued item is no longer pending'), {
+          name: 'RemoteError',
+          code: 'session/queue-item-not-found',
+          details: { itemId: 'item-gone' },
+        }),
+      )
 
       await assert.rejects(
         view.controller.updateQueue({
           sessionId: view.sessionId,
+          itemId: 'item-gone',
+          action: { kind: 'remove' },
+        }),
+        (error: unknown) => {
+          assert.equal((error as { code?: unknown }).code, 'session/queue-item-not-found')
+          return true
+        },
+      )
+      assert.deepEqual(view.test.queueMutations, [], 'a refused mutation never reaches the host twice')
+    } finally {
+      await view.dispose()
+    }
+  })
+
+  it('refuses a steer the running turn cannot take', async () => {
+    const view = await mountedRunning()
+    try {
+      view.test.setUpdateQueueFailure(
+        Object.assign(new Error('current turn no longer accepts steering'), {
+          name: 'RemoteError',
+          code: 'session/steer-unavailable',
+          details: { itemId: 'item-steer-gone' },
+        }),
+      )
+      await assert.rejects(
+        view.controller.updateQueue({
+          sessionId: view.sessionId,
+          itemId: 'item-steer-gone',
+          action: { kind: 'steer' },
+        }),
+        (error: unknown) => {
+          assert.equal((error as { code?: unknown }).code, 'session/steer-unavailable')
+          return true
+        },
+      )
+    } finally {
+      await view.dispose()
+    }
+  })
+})
+
+describe('an edit this build would never forward', () => {
+  it('rejects non-text content before anything crosses the tunnel', async () => {
+    const view = await mountedRunning()
+    try {
+      await assert.rejects(
+        view.controller.updateQueue({
+          sessionId: view.sessionId,
           itemId: 'item-attachment',
-          action: {
-            kind: 'edit',
-            // A remote caller can submit untyped JSON; the mirror applies the
-            // native text-only rule instead of trusting the type.
-            content: [{ type: 'image', data: 'aGk=', mediaType: 'image/png' }],
-          },
+          // A remote caller can submit untyped JSON; the native text-only rule is
+          // this side's to enforce, because forwarding it would ask the host to
+          // render an image into a queue that only carries text.
+          action: { kind: 'edit', content: [{ type: 'image', data: 'aGk=', mediaType: 'image/png' }] },
         }),
         (error: unknown) => {
           assert.equal((error as { code?: unknown }).code, 'session/attachment-invalid')
@@ -348,31 +337,17 @@ describe('an edit the native command would refuse', () => {
           return true
         },
       )
-
-      assert.equal(view.agent.inbox.nextTurn.length, 1, 'the item is still queued')
-      assert.deepEqual(
-        (view.agent.inbox.nextTurn[0] as FakeQueueMessage).content,
-        [{ type: 'text', text: 'keep me' }],
-        'the refusal did not touch the content',
-      )
-      assert.equal(
-        view.local.snapshotEvents().slice(baseline).filter(event => event.type === 'agent/inbox/spliced').length,
-        0,
-        'no local splice was appended for a refused edit',
-      )
+      assert.deepEqual(view.test.queueMutations, [], 'nothing was forwarded')
     } finally {
       await view.dispose()
     }
   })
-})
 
-describe('a queue mutation this build does not know', () => {
-  it('refuses an unknown action kind without touching the queue', async () => {
-    // The contract has three kinds. A newer client could send a fourth; falling
-    // through to the removal branch would silently delete the item instead.
+  it('rejects an action kind the contract does not define', async () => {
+    // The contract has three kinds. A newer client could send a fourth; forwarding
+    // it would let a remote switch read an unknown kind as "remove the message".
     const view = await mountedRunning()
     try {
-      view.agent.send(queuedMessage('item-unknown', 'keep me'))
       await assert.rejects(
         view.controller.updateQueue({
           sessionId: view.sessionId,
@@ -384,125 +359,36 @@ describe('a queue mutation this build does not know', () => {
           return true
         },
       )
-      assert.equal(view.agent.inbox.nextTurn.length, 1, 'the item is still queued')
+      assert.deepEqual(view.test.queueMutations, [])
     } finally {
       await view.dispose()
     }
   })
 })
 
-describe('a queued message the host accepted before this side failed', () => {
-  it('is not reported as a failed prompt, and is not queued a second time', async () => {
-    // The flush hands the row over, the host takes it, and *then* the local bookkeeping
-    // throws: pressing Stop while the RPC was out marks every pending entry cancelled,
-    // so `#sendPrompt` reaches its "prompt was cancelled" branch with the remote
-    // already running the turn. `#deliverQueued` used to report that as a failure and
-    // only afterwards notice `accepted` — the user got a "prompt failed" toast for a
-    // message that was being answered, and the contradiction ("Cancelled" plus a
-    // reply) is what makes it expensive to diagnose from the UI alone.
-    const view = await mountedRunning()
-    const relay = view.test.hosts.promptSession
-    try {
-      view.agent.send(queuedMessage('item-cancelled', 'still goes out'))
-      assert.equal(view.agent.inbox.nextTurn.length, 1, 'the follow-up is queued')
-
-      // Hold the RPC open so Stop lands inside it: that is the only window in which
-      // the remote has the prompt and this side has not yet recorded it.
-      const original = relay.bind(view.test.hosts)
-      let release!: () => void
-      const gate = new Promise<void>(resolve => { release = resolve })
-      let entered!: () => void
-      const inside = new Promise<void>(resolve => { entered = resolve })
-      view.test.hosts.promptSession = async (...args: Parameters<typeof original>) => {
-        entered()
-        await gate
-        return original(...args)
-      }
-
-      view.test.setSnapshot(parent.sessionId, snapshotOf([...HISTORY, ...OPEN, end(2, 5)], false, 6))
-      const polling = view.test.poll(parent.sessionId)
-      await inside
-      assert.equal(view.test.prompts.length, 0, 'the prompt is out, not answered yet')
-
-      view.agent.cancel()
-      await settle()
-      release()
-      await polling
-      await settle()
-
-      assert.equal(view.test.prompts.length, 1, 'the host did take the prompt')
-      assert.equal(view.test.prompts[0]?.text, 'still goes out')
-      assert.deepEqual(
-        view.test.service.takeNotices(),
-        [],
-        'an accepted prompt must not also be reported as a failure',
-      )
-      assert.equal(
-        view.agent.inbox.nextTurn.length,
-        0,
-        'and it must not be queued again, or the turn would run twice',
-      )
-    } finally {
-      view.test.hosts.promptSession = relay
-      await view.dispose()
-    }
-  })
-})
-
-describe('a queue item the flush already took', () => {
-  it('answers not-found rather than editing anything', async () => {
+describe('a host that cannot edit queues', () => {
+  it('refuses the mutation instead of editing a local copy', async () => {
+    // An agent older than the route has no queue to edit. The refusal names that
+    // cause: a local edit would land in a list the remote has never heard of, which
+    // is the divergence this whole path exists to remove.
     const view = await mountedRunning()
     try {
-      view.agent.send(queuedMessage('item-gone', 'already sent'))
-      await view.endTurn()
-      await waitFor(() => view.test.prompts.length === 1, 'the flush sent the item')
-
+      view.test.setCapabilities([
+        'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
+        'session.prompt', 'session.cancel', 'session.pending',
+      ])
       await assert.rejects(
         view.controller.updateQueue({
           sessionId: view.sessionId,
-          itemId: 'item-gone',
+          itemId: 'item-old-agent',
           action: { kind: 'remove' },
         }),
         (error: unknown) => {
-          assert.equal((error as { code?: unknown }).code, 'session/queue-item-not-found')
-          assert.equal((error as { details?: { itemId?: unknown } }).details?.itemId, 'item-gone')
+          assert.match(String((error as Error).message), /queue edit/u)
           return true
         },
       )
-    } finally {
-      await view.dispose()
-    }
-  })
-})
-
-describe('a steer on a mirror that is no longer mounted', () => {
-  it('refuses instead of deleting the item and answering accepted', async () => {
-    // The item was removed from the inbox, `prompt` returned without sending
-    // anything because the runtime was detached, and the client was told the
-    // steer was accepted: the message the user typed existed nowhere afterwards.
-    const view = await mountedRunning()
-    try {
-      view.agent.send(queuedMessage('item-detached', 'steer me'))
-      const runtime = view.test.service.runtimeForLocalSession(view.sessionId)
-      assert.ok(runtime !== undefined)
-      assert.equal(runtime.running, true, 'the refusal must come from the detach, not from an idle turn')
-      // Disposing detaches every runtime from the service while leaving this
-      // object — and its inbox — readable, which is exactly the window the queue
-      // seam can still be called in.
-      await view.test.service.dispose()
-
-      assert.throws(
-        () => view.test.service.applyMirrorQueueMutation(runtime, {
-          sessionId: view.sessionId,
-          itemId: 'item-detached',
-          action: { kind: 'steer' },
-        }),
-        (error: unknown) => {
-          assert.equal((error as { code?: unknown }).code, 'session/steer-unavailable')
-          return true
-        },
-      )
-      assert.equal(view.agent.inbox.nextTurn.length, 1, 'the refused steer must leave the message queued')
+      assert.deepEqual(view.test.queueMutations, [])
     } finally {
       await view.dispose()
     }
@@ -558,36 +444,51 @@ describe('a Session that is not mirrored', () => {
   })
 })
 
-describe('a mutation issued while the ending turn is being projected', () => {
-  it('lands before the flush reads the queue, so the new text is what gets sent', async () => {
-    // R7's determinism, from the one direction a test can force: the mutation
-    // runs inside the local `turn/end` handler, which fires while the appended
-    // event is still being processed and before `#appendEvent` reaches its
-    // flush. The flush then re-reads the inbox — the same array the mutation
-    // edited — so the send carries the edited text.
+describe('a steer on a mirror that is no longer mounted', () => {
+  it('refuses instead of reporting an accepted steer', async () => {
+    // Disposing detaches every runtime while leaving the object readable, which is
+    // the window the queue seam can still be called in — and a steer answered
+    // "accepted" there would promise a delivery nothing can make.
     const view = await mountedRunning()
     try {
-      view.agent.send(queuedMessage('item-race', 'text from before'))
-      let mutation: Promise<unknown> | undefined
-      view.test.ctx.on('session/event' as never, ((session: { id?: string }, event: { type?: string }) => {
-        if (event.type !== 'turn/end' || session.id !== view.sessionId) return
-        mutation = view.controller.updateQueue({
+      const runtime = view.test.service.runtimeForLocalSession(view.sessionId)
+      assert.ok(runtime !== undefined)
+      await view.test.service.dispose()
+
+      await assert.rejects(
+        view.test.service.applyMirrorQueueMutation(runtime, {
           sessionId: view.sessionId,
-          itemId: 'item-race',
-          action: { kind: 'edit', content: [{ type: 'text', text: 'text from inside the handler' }] },
-        })
-      }) as never)
-
-      await view.endTurn()
-      assert.ok(mutation !== undefined, 'the change ran while the ending turn was projecting')
-      await mutation
-
-      await waitFor(
-        () => view.test.prompts.length === 1,
-        'the flush sent the item it read after the mutation',
+          itemId: 'item-detached',
+          action: { kind: 'steer' },
+        }),
+        (error: unknown) => {
+          assert.equal((error as { code?: unknown }).code, 'session/queue-item-not-found')
+          return true
+        },
       )
-      assert.equal(view.test.prompts[0]?.text, 'text from inside the handler')
-      assert.equal(view.test.prompts[0]?.mode, 'queue')
+    } finally {
+      await view.dispose()
+    }
+  })
+})
+
+describe('the plan selection a host reports', () => {
+  it('travels with the queue, and a pending one is visible before its turn', async () => {
+    // A plan change made during a turn is not written to the log: it waits for the
+    // next accepted pre-step. Without this read the mirror would show the previous
+    // mode until the change committed, which reads as the toggle doing nothing.
+    const view = await mountedRunning()
+    try {
+      view.test.setPending(view.remoteSessionId, pendingWith(queuedMessage('q-1', 'waiting'), {
+        active: false,
+        pending: true,
+      }))
+      await view.poll([...HISTORY, ...OPEN])
+
+      const runtime = view.test.service.runtimeForLocalSession(view.sessionId)
+      assert.ok(runtime !== undefined)
+      assert.deepEqual(runtime.pending?.plan, { active: false, pending: true })
+      assert.equal(runtime.pendingAt !== undefined, true, 'the read is stamped, so staleness is answerable')
     } finally {
       await view.dispose()
     }

@@ -112,4 +112,34 @@ describe('restart script', () => {
     // satisfied by refusing everything.
     assert.match(renderRestartScript({ ...BASE, start: 'systemd', dshHome: '/srv/dsh' }), /DSH_HOME='\/srv\/dsh'/u)
   })
+
+  it('restarts a container host by falling back to nohup instead of failing on systemd', () => {
+    // `start: systemd` is the configured default, but a container has no
+    // `systemd --user` manager: the install path already ran this same fallback
+    // and the host is a nohup deployment. A restart that assumed the unit was
+    // there failed on every click of "Restart remote DSH" with a bare exit code
+    // and advice to reinstall — minutes of `npm install` to restart a process
+    // that was running the whole time.
+    //
+    // Both halves are asserted: the attempt, and the fallback that makes the
+    // click work on the host that actually exists.
+    const script = renderRestartScript({ ...BASE, start: 'systemd' })
+    assert.match(script, /systemctl --user daemon-reload/u, 'a systemd host is still tried first')
+    assert.match(script, /systemd user manager unavailable; falling back to nohup/u)
+    assert.match(script, /nohup "\$DSH_BIN" web/u, 'the fallback launches the same way the install did')
+    // The unit path must not be the only exit: no "no unit, give up" branch.
+    assert.doesNotMatch(script, /use Reinstall or restart the remote DSH manually/u)
+  })
+
+  it('waits for the state file before it reports the restart done', () => {
+    // The caller used to wait a second time, and the second wait could not
+    // succeed where the first had already: `remoteStart: none` starts nothing, so
+    // a readiness poll after it was a guaranteed 90-second timeout. The script's
+    // own wait is what the service relies on.
+    for (const start of ['systemd', 'nohup'] as const) {
+      const script = renderRestartScript({ ...BASE, start })
+      assert.match(script, /waiting for agent state/u, `${start}: the restart waits for the new process`)
+      assert.match(script, /kill -0 "\$STATE_PID"/u, `${start}: and for a pid that is actually alive`)
+    }
+  })
 })

@@ -108,6 +108,19 @@ export interface ForwardedTeamService {
 }
 
 /**
+ * The slice of this Host's plan-mode service a pending read consults.
+ *
+ * `get` is the whole of it. The service has no Typert wire face — it is reached
+ * by in-process callers only — so there is no Remote namespace to forward, and the
+ * pending-input route is the one place its state crosses the tunnel. `pending` is
+ * present exactly while a selection waits for the next accepted pre-step, which is
+ * the case a mirror cannot reconstruct from the log.
+ */
+export interface ForwardedPlanModeService {
+  get(agent: unknown): { readonly active: boolean; readonly pending?: boolean }
+}
+
+/**
  * The slice of this Host's working-directory service a forwarded change calls.
  *
  * `set` is the only entry point that matters here: the service resolves the

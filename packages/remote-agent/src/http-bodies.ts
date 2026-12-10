@@ -28,6 +28,8 @@ import type {
   RemoteGitRequest,
   RemoteGoalRequest,
   RemoteApprovalPolicy,
+  RemoteQueueMutationRequest,
+  RemoteQueueTextBlock,
   RemoteTeamModeRequest,
   RemoteTerminalCreateRequest,
   RemoteTerminalInput,
@@ -942,4 +944,53 @@ export function asTerminalTitle(value: unknown): string {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'title must be a non-empty string' })
   }
   return title
+}
+
+/**
+ * Read one forwarded queue mutation out of its request body.
+ *
+ * The shape decides whether a message is edited, deleted or handed to a running
+ * turn, so it is validated rather than forwarded as-is: an action this parser
+ * cannot name must fail here instead of reaching a switch whose fall-through would
+ * remove the user's message. Only the envelope is checked — whether the item is
+ * still pending, and whether a steer is allowed, are the owning inbox's answers.
+ * @param value - parsed JSON body.
+ * @returns the item identity and the action to apply.
+ */
+export function asQueueMutation(value: unknown): RemoteQueueMutationRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const body = value as Record<string, unknown>
+  const itemId = body.itemId
+  if (typeof itemId !== 'string' || itemId === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'itemId must name a pending message' })
+  }
+  const action = body.action
+  if (typeof action !== 'object' || action === null || Array.isArray(action)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'action must be an object' })
+  }
+  const record = action as Record<string, unknown>
+  if (record.kind === 'remove' || record.kind === 'steer') {
+    return { itemId, action: { kind: record.kind } }
+  }
+  if (record.kind !== 'edit') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'action.kind must be edit, remove or steer' })
+  }
+  if (!Array.isArray(record.content)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'an edit must carry content blocks' })
+  }
+  const blocks: RemoteQueueTextBlock[] = record.content.map((block: unknown) => {
+    if (typeof block !== 'object' || block === null) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'every content block must be an object' })
+    }
+    const typed = block as Record<string, unknown>
+    if (typeof typed.type !== 'string') {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'every content block must name its type' })
+    }
+    return typed.text === undefined
+      ? { type: typed.type }
+      : { type: typed.type, text: String(typed.text) }
+  })
+  return { itemId, action: { kind: 'edit', content: blocks } }
 }

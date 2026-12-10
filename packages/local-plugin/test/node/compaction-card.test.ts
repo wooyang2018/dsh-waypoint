@@ -39,8 +39,21 @@ function snapshotOf(events: RawEvent[], live = false) {
   }
 }
 
-/** A remote log whose numbering is one ahead of the local one, on purpose. */
-const SPLICED: RawEvent = { seq: 0, type: 'agent/inbox/spliced', data: {} }
+/**
+ * A remote log whose numbering is one ahead of the local one, on purpose.
+ *
+ * The head is injected model context: `source.kind` is not `user`, so the mirror
+ * drops it, and every later remote seq sits one position higher than its local
+ * counterpart. This role has moved twice — first an inbox splice, then the
+ * compaction lock — as each of those stopped being dropped. Context injection is
+ * the one drop that is content-dependent and therefore permanent: it is about what
+ * the event *is*, not about a class of types.
+ */
+const HEAD: RawEvent = {
+  seq: 0,
+  type: 'user/message',
+  data: { source: { kind: 'instructions' }, content: [{ type: 'text', text: 'Project rules' }] },
+}
 
 function turn(turnNumber: number, at: number): RawEvent[] {
   return [
@@ -99,7 +112,7 @@ function compaction(range: { start: number; end: number }, at: number): RawEvent
 
 describe('a mirrored /compact produces the card evidence', () => {
   it('the command, its cited summary and the replacement correlation all line up', async () => {
-    const opening = [SPLICED, ...turn(1, 1)]
+    const opening = [HEAD, ...turn(1, 1)]
     const test = harness()
     test.setRemote([parent])
     test.setSnapshot(parent.sessionId, snapshotOf(opening, true))
@@ -173,13 +186,22 @@ describe('a mirrored /compact produces the card evidence', () => {
       assert.equal(source.sourceCommandId, 'cmd-1', 'it correlates to the command row')
       const op = checkpoint.surfaceOp
       assert.ok(typeof op === 'object' && op !== null, 'it is a replacement, not an append')
-      // Remote 1..3 are local 0..2: the splice was dropped, so the numbers differ.
+      // Remote 1..3 are local 0..2: the head was dropped, so the numbers differ.
       assert.deepEqual(op, { op: 'replace', startSeq: 0, endSeq: 2 }, 'the span is in local numbering')
       assert.ok(op.endSeq < 3, 'an unremapped endSeq would name an event past the span')
 
-      // The remote's own lock must not appear: it is not a transcript node.
-      assert.ok(!types.includes('compaction/start'))
-      assert.ok(!types.includes('compaction/end'))
+      // The transaction's own bracket is replayed, because the client's
+      // trajectory and stats folds need `start` as their start role to render a
+      // compaction at all. It must stay out of the *transcript*, though: it is
+      // bookkeeping, so no chat node is built from it.
+      assert.ok(types.includes('compaction/start'), 'the start crosses so the trajectory can render')
+      assert.ok(types.includes('compaction/end'), 'and its close with it')
+      for (const type of ['compaction/start', 'compaction/end', 'compaction/summary']) {
+        assert.ok(
+          !events.some(event => event.type === type && 'surfaceOp' in event),
+          `${type} must not join the transcript surface`,
+        )
+      }
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()

@@ -96,6 +96,9 @@ import {
   type RemoteGoalRef,
   type RemoteGoalRequest,
   type RemoteGoalResult,
+  type RemoteQueueMutationRequest,
+  type RemoteQueueMutationResult,
+  type RemoteSessionPending,
   type RemoteTeamModeRequest,
   type RemoteTeamModeResult,
   type RemoteWorkingDirectoryResult,
@@ -116,6 +119,7 @@ import {
   type ForwardedFileUploads,
   type ForwardedGoalService,
   type ForwardedJobController,
+  type ForwardedPlanModeService,
   type ForwardedTeamService,
   type ForwardedWorkingDirectoryService,
 } from './forwarded.ts'
@@ -453,6 +457,14 @@ export class RemoteAgentService {
         ...this.#jobController() === undefined ? [] : ['session.jobs' as const],
         ...this.#teamService() === undefined ? [] : ['session.team' as const],
         ...this.#workingDirectoryService() === undefined ? [] : ['session.working-directory' as const],
+        // Conditional: the queue is this host's inbox, and editing it needs the
+        // controller that owns it. A profile without one must not invite a write.
+        ...this.ctx.get('sessionController') === undefined ? [] : ['session.queue' as const],
+        // Unconditional: the queue half of a pending read is the Agent loop's own
+        // inbox, which every profile that can run a Session composes. The plan half
+        // degrades to `{ active: false }` rather than withholding the route, because
+        // a mirror without a queue would be worse than a mirror without a plan.
+        'session.pending',
       ],
       workspaceCount: this.ctx.workspaceRegistry.list().length,
       modelBaseUrl: process.env.DEEPSEEK_BASE_URL ?? null,
@@ -1456,6 +1468,97 @@ export class RemoteAgentService {
   }
 
   /**
+   * Apply one queue mutation on this host's own Session.
+   *
+   * Delegated to the Host's `sessionController.updateQueue` rather than reimplemented:
+   * it is the only code that knows where the item lives (it may be in the inbox the
+   * loop is draining), whether a steer is still allowed, and which staged uploads a
+   * removal retires. A copy here would eventually disagree with the remote Web UI
+   * about all three.
+   *
+   * A refusal is translated, not swallowed: `session/queue-item-not-found` and
+   * `session/steer-unavailable` are the answers the caller's queue dock branches on,
+   * and a generic `internal` would turn "you already sent this" into a fault report.
+   * @param sessionId - Session whose queue changes.
+   * @param request - the pending item and the action to apply.
+   * @returns the host's acceptance receipt.
+   */
+  async updateQueue(sessionId: string, request: RemoteQueueMutationRequest): Promise<RemoteQueueMutationResult> {
+    const controller = this.ctx.get('sessionController') as
+      | { updateQueue?(input: Record<string, unknown>): Promise<unknown> }
+      | undefined
+    if (controller?.updateQueue === undefined) {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'this host composes no session controller that can edit a queue',
+        details: { sessionId },
+      })
+    }
+    try {
+      await controller.updateQueue({
+        sessionId,
+        itemId: request.itemId,
+        action: request.action,
+      } as unknown as Record<string, unknown>)
+    } catch (error) {
+      const code = remoteErrorCode(error)
+      const message = messageOf(error)
+      // The two an ordinary dock can meet: the item left the queue because it
+      // started sending, or the turn it would steer ended first. The Gateway's own
+      // codes for a malformed edit (`gateway/bad-request`,
+      // `session/attachment-invalid`) are not in this protocol's vocabulary, and the
+      // local side refuses both before forwarding — so they arrive here only as a
+      // bug, which is what `internal` reports.
+      if (code === 'session/queue-item-not-found' || code === 'session/steer-unavailable') {
+        throw new RemoteProtocolError({
+          code,
+          message: message === '' ? 'the queue mutation was refused' : message,
+          details: { sessionId, itemId: request.itemId },
+        })
+      }
+      throw new RemoteProtocolError({
+        code: 'internal',
+        message: message === '' ? 'the queue mutation failed' : message,
+        details: { sessionId, itemId: request.itemId },
+        cause: error,
+      })
+    }
+    return { accepted: true }
+  }
+
+  /**
+   * Report what one Session has accepted but not yet acted on.
+   *
+   * Both halves are process state that only this host holds: the queue is the
+   * inbox the Agent loop drains at its own turn and step boundaries, and a pending
+   * plan selection lives in the plan service's `pendingIntents` until the next
+   * accepted pre-step writes `plan/mode`. Neither is derivable from the log — the
+   * selection is not in it yet, and the queue's `agent/inbox/spliced` records are
+   * this host's own history of its queue rather than the queue itself.
+   *
+   * Resolution is `#agentFor`, so a cold Session is resumed first and its pending
+   * input is reported as it stood when the process last held it. A profile with no
+   * plan service answers `{ active: false }` rather than failing: the queue half is
+   * still true, and a missing plan plugin is not an error in a pending read.
+   *
+   * @param sessionId - Session whose pending input is wanted.
+   * @returns the queue and the plan state, as this host reads them now.
+   */
+  async pendingState(sessionId: string): Promise<RemoteSessionPending> {
+    const agent = await this.#agentFor(sessionId) as {
+      readonly inbox: { readonly nextTurn: readonly unknown[]; readonly nextStep: readonly unknown[] }
+    }
+    const plan = this.#planModeService()?.get(agent) ?? { active: false }
+    return {
+      queue: {
+        'next-turn': [...agent.inbox.nextTurn],
+        'next-step': [...agent.inbox.nextStep],
+      },
+      plan: plan.pending === undefined ? { active: plan.active } : { active: plan.active, pending: plan.pending },
+    }
+  }
+
+  /**
    * Stream this host's job roster for one Session.
    *
    * Delegated to the Host's own `job` Remote owner rather than rebuilt here: its
@@ -1526,6 +1629,17 @@ export class RemoteAgentService {
   /** The Team service this profile composes, if any. */
   #teamService(): ForwardedTeamService | undefined {
     return contextService<ForwardedTeamService>(this.ctx, 'agentTeams')
+  }
+
+  /**
+   * The plan-mode service this profile composes, if any.
+   *
+   * Reached through {@link contextService} for the reason stated there: a profile
+   * that omits `plan-mode` must still run this agent, and a pending read then
+   * answers "inactive" rather than failing the whole route.
+   */
+  #planModeService(): ForwardedPlanModeService | undefined {
+    return contextService<ForwardedPlanModeService>(this.ctx, 'planMode')
   }
 
   /** The working-directory service this profile composes, if any. */

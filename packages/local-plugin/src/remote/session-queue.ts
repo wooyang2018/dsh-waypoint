@@ -1,14 +1,17 @@
 /**
- * Route queue mutations for mirrored Sessions through the mirror's own inbox.
+ * Route queue mutations for mirrored Sessions to the host that owns the queue.
  *
  * The browser's queue dock offers three actions on an item still waiting to be
  * sent — edit, remove, and (while a turn runs) steer — and all three travel as
- * one Remote call, `sessionController.updateQueue`. For a mirrored Session that
- * item is not remote state yet: it waits in the façade's own inbox until
- * `turn/end` flushes it. Answering the call from the mirror keeps both halves of
- * that arrangement inside this plugin — the mutation lands in the queue the flush
- * reads, and the flush re-reads it as it sends — instead of relying on the stock
- * command happening to resolve the façade Agent and therefore the same array.
+ * one Remote call, `sessionController.updateQueue`. For a mirrored Session the item
+ * lives in the *remote* Agent's inbox: that host minted its id, decides whether a
+ * steer is still allowed, and owns the splice that removes it once delivered. So
+ * the call is forwarded, and the queue this side shows is re-read afterwards.
+ *
+ * This adapter used to answer the call from the mirror's own inbox, on the argument
+ * that "the remote has no such item to find". That argument was circular: the
+ * remote had no such item only because this side had minted the id and kept the
+ * queue. Once the host is the writer, the host can find it.
  *
  * It is the same mechanism `remote/files.ts` and `remote/terminal-controller.ts`
  * use, and for the same reason: the Gateway resolves a Remote method *per call*
@@ -58,14 +61,12 @@ export function installRemoteSessionQueue(ctx: Context, mirrors: SessionRoutingP
 
   return replaceMethods(controller as unknown as object, {
     /**
-     * Answer from the mirror's queue, or run the stock method for a local
-     * Session.
+     * Forward the mutation for a mirrored Session, or run the stock method for a
+     * local one.
      *
-     * Declared `async` so a refusal arrives as a rejected promise, like the
-     * stock method's: the Gateway awaits every Remote result, and a method that
-     * threw synchronously would answer outside that contract. The mirror
-     * branch's body itself never awaits, which is what keeps its mutation ahead
-     * of any `turn/end` flush.
+     * Declared `async` so a refusal arrives as a rejected promise, like the stock
+     * method's: the Gateway awaits every Remote result, and a method that threw
+     * synchronously would answer outside that contract.
      */
     updateQueue: async function (
       this: SessionControllerLike,

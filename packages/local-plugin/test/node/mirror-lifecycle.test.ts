@@ -133,7 +133,7 @@ describe('mirror Agent integration', () => {
       await test.poll(parent.sessionId)
 
       // A renamed mirror converges on the replayed event and has no local writer
-      // of its own, so adding `session/title` to `isMirrorNoise` would silently
+      // of its own, so adding `session/title` to `isInjectedContext` would silently
       // undo every remote rename — the local title would revert, and the remote
       // Web UI would keep showing one this projection never updates.
       const local = test.sessions.get(test.record.localSessionId)

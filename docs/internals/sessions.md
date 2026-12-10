@@ -45,35 +45,46 @@
 | 方法 | 行为 |
 |---|---|
 | `status` | 跟随镜像的 `running` 标志（由远端 `turn/start` / `turn/end` 驱动），只回答 `running` 或 `idle` |
-| `cancel()` | 先清空本地收件箱，再发 `POST /sessions/:id/cancel`；只有远端**接受**才算数。把乐观条目标记为已取消、丢弃、在本地闭合轮次，然后才报告"未在运行"。一次失败的取消保持 UI 处于 running，让 Stop 还能再按一次 |
+| `cancel()` | 发 `POST /sessions/:id/cancel`，只把乐观条目标记为已取消、在本地闭合轮次；队列**不动**，因为远端自己的 cancel 保留收件箱。只有远端**接受**才算数，一次失败的取消保持 UI 处于 running，让 Stop 还能再按一次 |
 | `whenIdle()` | 等 `running` 变 false，用运行时自己的 waiter 列表 |
-| `send` / `followup` | 空闲时立即发；正在运行时把消息塞进本地收件箱，等 `turn/end` 再冲刷 |
+| `send` / `followup` | 一律以 `mode: 'queue'` 转发；正在运行时由远端的 `followup` 入队，空闲时由远端立刻起一个轮次。本地不排队 |
 | `steer` | 立即以 `mode: 'steer'` 发送，不排队 |
-| `sessionController.updateQueue` | 编辑、删除、或把仍在收件箱里的条目改成 steer（`applyMirrorQueueMutation`，`packages/local-plugin/src/mirror/service.ts`）；`turn/end` 的冲刷会**重读**这个收件箱，所以远端收到的就是用户最后留下的东西 |
-| `inbox` | 队列就是会话自己的 `agent/inbox/spliced` 事件，经 Host 的 `inbox` 投影读出（`RemoteMirrorService.queuedInput`，`packages/local-plugin/src/mirror/service.ts`）。挂载时从日志恢复并投递仍然待发的行；日志说已经投递过的行直接丢弃，不重发 |
+| `sessionController.updateQueue` | 编辑、删除、或把待发条目改成 steer，**转发**到宿主机自己的 `sessionController.updateQueue`（`PendingQueueBridge`，`packages/local-plugin/src/mirror/pending-queue.ts`）；成功后重读 pending。条目 id 是远端铸的，所以远端能找到它 |
+| `inbox` | 队列是远端 Agent 的收件箱。本地读两处：宿主机自己的 pending 应答（`GET /sessions/:id/pending`，每次 poll 与每次变更后刷新），回落到会话 `inbox` 投影对重放出来的 `agent/inbox/spliced` 的折叠 |
 | `model.current()` | 故意返回 `undefined`（见 §7） |
 | `model.select()` | 往本地日志追加一条 `model/selection`；事件桥把选择转发到远端 |
 
 `inject()` 是空实现：远端上下文注入还不属于镜像协议的一部分。
 
-`cancel()` 的"接受才算数"不是吹毛求疵：DSH 的契约里，一个已经结束的轮次本来就没有 cancel 可做，把它当成成功会让下一次 Stop 落在一个不存在的目标上。而 `send` 与 `followup` 在忙碌时走收件箱、在前台时直达，这个分叉也承载了语义——`steer` 插进当前轮次，`followup` 等下一个轮次，二者在远端是两个不同的 `mode`，所以门面不能把它们揉成一个"发消息"。
+`cancel()` 的"接受才算数"不是吹毛求疵：DSH 的契约里，一个已经结束的轮次本来就没有 cancel 可做，把它当成成功会让下一次 Stop 落在一个不存在的目标上。而 `send` 与 `followup` 都只是"把消息交给远端的收件箱"，`steer` 却是"插进正在跑的那个轮次"——两者在远端是两个不同的 `mode`，所以门面不能把它们揉成一个"发消息"。
 
 `whenIdle()` 用的是运行时自己的 `waiters` 数组，而不是一次轮询：`running` 变 false 的那一处（`turn/end` 的追加、冷轮询的背板、一次成功的取消）负责把等待者全部唤醒。用一个信号列表而不是等待循环，是为了让"轮次结束"这件事只有一个唤醒点——多个唤醒点迟早会有一个漏掉，而漏掉的症状是"输入框一直显示正在运行"。
 
-### 收件箱与投影的关系
+### 收件箱：远端唯一的队列
 
-`inbox` 这一行的实现细节值得展开，因为它是"本地状态 vs 远端状态"这条主线的一个正面例子。`createMirrorInbox`（`packages/local-plugin/src/mirror/inbox.ts`）造出来的对象不是一份本地数组，而是一个**适配器**：读的时候经 `queuedInput` 从会话的 `inbox` 投影折出，写的时候追加 `agent/inbox/spliced`。
+这条曾经是本页篇幅最长、也最错的一节。旧设计让镜像**自己写队列**：每次入队、编辑、删除都往本地日志追一条 `agent/inbox/spliced`，`turn/end` 时再从这个本地队列冲刷到远端。它有一整套自洽的理由（活过重挂载、不撒谎、两处读者一致），而理由全部建立在同一个前提上——队列归本插件所有。
+
+这个前提是错的，而且错得很隐蔽：`updateQueue` 当时对"为什么不转发"的回答是"远端没有这条 item 可找"。这句话是循环论证——远端没有，是因为 id 是本机铸的；id 是本机铸的，是因为队列在本机。任何一条断开，整条就塌。
+
+现在的形状只有一句：**队列是远端 Agent 的收件箱，本地只读。**
 
 | 操作 | 实际发生什么 |
 |---|---|
-| 读 `nextTurn` | 从 `queuedInput(session)` 折出，过滤掉日志说已经投递过的行 |
-| 入队 | 追加一条 `agent/inbox/spliced`，然后由投影折出新的队列 |
-| 编辑 / 删除 / 改成 steer | 经 `applyMirrorQueueMutation` 落成 splice，日志拒绝就向客户端报拒绝 |
-| 冲刷 | 重读 `nextTurn[0]`，发出去，日志记下投递 |
+| 读 `nextTurn` | 先读 `runtime.pending.queue`（宿主机的 pending 应答），没有再读 `inbox` 投影对重放 splice 的折叠 |
+| 入队 | `prompt(…, 'queue')` 转发；宿主机自己的 `followup` 决定是排队还是立刻起轮次 |
+| 编辑 / 删除 / 改成 steer | `PendingQueueBridge.mutate` 转发到宿主机的 `updateQueue`；本地只做两项前置校验（只收文本块、不接受未定义的动作种类） |
+| 刷新 | 每次 poll、每次变更后、每次 `turn/end` 后读一次 pending |
 
-这个设计有三处必要。第一，**它活过一次重挂载**：内存数组在同一进程内被重建会话取代时会消失，而 splice 事件留在日志里，所以重新挂载能看到"还有三条没发"。注意限度——镜像会话没有持久化日志（见 §8），所以进程重启之后 splice 事件本身也没了，队列并不活过重启；[local-state-ownership.md](local-state-ownership.md) §3.4 把这条与其它重建丢失项列在一起。第二，**它不撒谎**：一次被日志拒绝的变更不会显示为已应用，因为显示来自投影，而投影没有变。第三，**两处读者看到同一份数据**：输入框底座的队列 dock 与 `turn/end` 的冲刷读的是同一个折叠，所以"用户看到的顺序"与"实际发送的顺序"不可能分叉。
+`createMirrorInbox`（`packages/local-plugin/src/mirror/inbox.ts`）因此退化成一个**只读视图**：所有 mutator 都答 `false` / 空数组，`clear()` 是空操作。它们存在只是因为 DSH 的 `Agent` 契约要求这几个方法，而每一个都必须拒绝——写下去就是伪造一份远端没收到过的队列。`clear()` 尤其重要：DSH 的 `agent.cancel` 会清空收件箱，而远端自己的 cancel 保留它，本地照做就会删掉"用户已经写好但还没发"的唯一可见副本。
 
-代价是每次队列变更都要走一次日志追加，比改一个数组慢。这个代价是故意的：一份只在内存里存在的队列，正是那种"重启后消失而用户以为已经发出去了"的状态。写进镜像日志换来的是一致性，不是耐久性——耐久性要等 [local-state-ownership.md](local-state-ownership.md) §7 里那条落盘路径。
+`agent/inbox/spliced` 与 `compaction/start` 都曾经是"镜像丢弃的类型"，现在两者都重放，但理由不同：前者是队列的持久历史，按精确 splice 折叠天然幂等；后者是压缩事务的括号，重放只为让客户端的轨迹与统计折叠能渲染（见 [session-events.md](session-events.md)）。
+
+代价要如实写下来，因为它就是这条设计的账单：
+
+- **断连时看到的是上一次重放的队列**，没有就是空。它在联网时也成立，只是迟一个 poll。
+- **入队多一次往返**。`#sendPrompt` 会等 `promptSession` 回来才继续，而队列的可见性靠随后的 pending 读，所以感知延迟是一次 RTT，不是 `mirrorPollMs`（默认 1.5 s）。
+- **远端 Web UI 与本机的队列是同一份数据**，所以在远端改一条、本机一个 poll 内跟着变；反过来也一样。这是旧设计做不到的，也是它当初看起来"够用"的原因：只有一台客户端时，两份队列永远同步。
+- **旧版本 agent 没有 `session.pending` / `session.queue`**：读回落到重放投影，写直接拒绝并指名"queue edit"，而不是悄悄改一份本地副本。
 
 ### 队列上的两条陷阱
 
@@ -81,9 +92,7 @@
 
 **第一条：被替换的方法必须以未绑定形式捕获。** Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.extend({ invocation })`），因此在安装时 `controller.updateQueue.bind(controller)` 冻结下来的委托会丢掉那次调用的 invocation。正确写法是调用时 `Reflect.apply(originalUpdateQueue, this, [request])`，实现在 `packages/local-plugin/src/remote/session-queue.ts` 附近。`packages/local-plugin/src/remote/terminal-controller.ts` 用的是同一套写法，那边它守的是原装 `attach` 对每个会话都能拿到本次调用的 uplink。
 
-**第二条：`turn/end` 的冲刷必须重读收件箱。** 在入队那一刻抓住"下一条待发消息"是显而易见的优化，而它会静默丢弃轮次运行期间到达的一次编辑、一次删除、或一次改 steer：用户改过的对象已经不是冲刷将要发送的那个对象了。冲刷在轮次结束的瞬间读 `inbox.nextTurn[0]`——这也正是为什么改动必须落在**这个**收件箱里，而不是落进原装方法会解析到的某个队列。两条陷阱合起来说明同一件事：**这个队列的所有权在本插件，而它的可见性是 UI 的**，中间那层(每次调用的 Gateway 视图、轮次结束的重读)必须被显式尊重。
-
-队列本身从会话的 `inbox` 投影读出，从不来自这个进程自己持有的数组。这正是输入框底座与冲刷在重启后仍能一致的原因：投影由持久化的 splice 事件折叠而出，是唯一活过进程的副本。日志拒绝了一次 splice 变更，就把拒绝报给客户端，而不是报告"已应用"——否则屏幕上会留一行背后空无一物的条目。
+**第二条：前置校验必须比转发更严格。** 转发之后最容易犯的错是"远端会拒绝的，我就不用管"——恰恰相反。远端拿到的是没有类型信息的 JSON，一个 `action.kind` 拼错的请求在它的 switch 上可能落到删除分支；一个带图片块的 edit 会让宿主把图片塞进只承载文本的队列。所以本地先拒绝这两种形状，只在确认真实意图之后才过隧道。旧的第二条陷阱是"冲刷必须重读收件箱"，它随冲刷一起消失了。
 
 ### 门面为什么只实现这些方法
 
@@ -159,8 +168,10 @@ session = this.#sessions.create(localId as SessionId, {
 
 种之前有两道过滤器，目的都不是"完整"，而是让本地历史**可渲染**：
 
-- `isMirrorNoise`（`packages/local-plugin/src/mirror/events.ts`）丢掉本地根本没有对应物的事件：`agent/inbox/spliced`、`compaction/start`、`compaction/end`，以及 `source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`（远端注入的上下文与技能目录）。把远端注入的合成消息重放进本地对话，既污染提示、也可能让镜像卡在超大消息上。压缩**不是**噪声：检查点与 `compaction/summary` 正是聊天里命令卡片渲染的来源，两者都保留。这条规则的实现细节值得看一眼：`user/message` 分支是"先是检查点就返回 false，否则 `source.kind !== 'user'` 即丢弃"，因为检查点借用了同一个 `surfaceOp` 形状却不是注入。它共享形状而不共享含义。
-- `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把替换（replacement）改成追加，只有一个例外。远端替换区间定义在远端 seq 空间里，而镜像可能裁掉了前缀、也可能跳过了事件，逐字重放会让本地表面投影指向一个已不存在的节点，甚至毒化整个表面投影。例外是"本窗口仍持有其区间的压缩检查点"：它被作为 `replace` 放在该区间在本地的交集上（`localSpan`，`packages/local-plugin/src/mirror/events.ts`），这样它才仍是替换而不是一条普通用户气泡。这个判断针对的是 `toSeedEvent` 拿到的**同一张过滤后**的表，所以一个区间只剩噪声的检查点会被丢弃，而不是降级成 `append`——append 进来的检查点不再是替换，客户端的 `compactSource` 就不认识它了，摘要会变成一条普通用户气泡，比只有命令卡片更糟。
+- `isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）只丢一种事件：`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`（远端注入的上下文与技能目录）。把远端注入的合成消息重放进本地对话，既污染提示、也可能让镜像卡在超大消息上。这条规则的实现细节值得看一眼：`user/message` 分支是"先是检查点就返回 false，否则 `source.kind !== 'user'` 即丢弃"，因为检查点借用了同一个 `surfaceOp` 形状却不是注入——它共享形状而不共享含义。
+
+  这个函数曾经叫 `isMirrorNoise`，并且还丢掉一个**类型层面**上的类：先是 `agent/inbox/spliced`，后是压缩括号 `compaction/start`/`end`。两项都已反转为重放，理由各不相同（队列是远端事实、压缩括号是轨迹与统计面板渲染所必需，见 [session-events.md](session-events.md)）。名字随之改掉，是因为剩下的规则只关于一条事件的**来源**，与类型分类无关——留一个叫"噪声"的函数却只判来源，正是下一个读代码的人会把新类型往里加的入口。压缩**不是**噪声：检查点与 `compaction/summary` 正是聊天里命令卡片渲染的来源，两者都保留。
+- `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把替换（replacement）改成追加，只有一个例外。远端替换区间定义在远端 seq 空间里，而镜像可能裁掉了前缀、也可能跳过了事件，逐字重放会让本地表面投影指向一个已不存在的节点，甚至毒化整个表面投影。例外是"本窗口仍持有其区间的压缩检查点"：它被作为 `replace` 放在该区间在本地的交集上（`localSpan`，`packages/local-plugin/src/mirror/events.ts`），这样它才仍是替换而不是一条普通用户气泡。这个判断针对的是 `toSeedEvent` 拿到的**同一张过滤后**的表，所以一个区间只剩下被丢掉的注入上下文的检查点会被丢弃，而不是降级成 `append`——append 进来的检查点不再是替换，客户端的 `compactSource` 就不认识它了，摘要会变成一条普通用户气泡，比只有命令卡片更糟。
 
 当远端日志超过 `mirrorMaxEvents`（默认 2 000）时，快照只保留尾部并带 `truncated=true`，此时由 `seedWindow`（`packages/local-plugin/src/mirror/events.ts`）挑窗口，三种取法：
 
@@ -281,7 +292,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 **顺序与归档相反，而且是故意的。** 归档先写本地，因为藏起一行是 fail-open——远端调用失败时同步趟次也会拦住已归档的镜像不让它回来。重命名没有这种修复：本地写入正是让侧栏变化的那个动作，先写就会在一次拒绝之后留下两本永远对不上的日志，而本地标题本来就是会丢的那一份。重命名重试便宜、什么也不藏，所以没有理由为了本地一致性牺牲诚实的失败。判据可以概括成一句：**失败之后，哪一侧的状态还能被自动修复，就先写哪一侧**——归档有同步趟次兜底，重命名没有。
 
-因此转发的那次调用就是**唯一**的写入：远端追加 `session/title`，镜像把它重放（它不在 `isMirrorNoise` 里，`mirror-lifecycle.test.ts` 钉住了这一点），投影从事件收敛。第二个本地写者会被下一条重放事件覆盖，重命名就静默回滚了。
+因此转发的那次调用就是**唯一**的写入：远端追加 `session/title`，镜像把它重放（它不被 `isInjectedContext` 丢掉，`mirror-lifecycle.test.ts` 钉住了这一点），投影从事件收敛。第二个本地写者会被下一条重放事件覆盖，重命名就静默回滚了。
 
 **远端调用之前什么都不写，包括校验。** 标题服务会拒绝的标题必须在进隧道之前就被拒绝，但那个服务没有"只校验"的路径——`rename` 是唯一应用其规则的入口，而它同时会追加这个插值点存在就是为了避免的那条事件。所以空标题规则被抄进了插值点，附一条 TODO 指向它最终的替代方案。**字节上限不抄**：服务是截断而不是拒绝，而且上限是插件读不到的配置，任何本地副本都会是猜的、并且会和宿主机不一致——一个猜出来的上限会拒掉宿主机本来接受的标题，而这个错误的可见形式是"这台机器上重命名不了"。超长标题原样过去，在存储处被截断。拒绝以 `session/title-invalid` 抛出，带一个结构性构造的 Remote 失败，于是无论拒绝来自这台机器还是宿主机，浏览器报的都是同一个码和同一句话。
 
@@ -299,7 +310,7 @@ fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-s
 
 ### 边界翻译只有三种结果
 
-有三个入口，只有聊天的那个会传边界：侧栏会话行菜单（`ForkSessionInjected`、`menu.fork`）和 `session.fork` 快捷键按宿主机认定的"最近完成的轮次"切；聊天轮次页脚的"从此处分支"则传一个本地 `turn/end` 的 seq。那个 seq 在**投影的**编号里是精确的，而宿主机切的是**它自己的**日志：镜像个会丢事件（`request/header`、`agent/inbox/spliced` 这类镜像噪声）也会注入本地事件（提问锚点、乐观队列消息），所以两套编号不同，而且差异不是常量偏移。
+有三个入口，只有聊天的那个会传边界：侧栏会话行菜单（`ForkSessionInjected`、`menu.fork`）和 `session.fork` 快捷键按宿主机认定的"最近完成的轮次"切；聊天轮次页脚的"从此处分支"则传一个本地 `turn/end` 的 seq。那个 seq 在**投影的**编号里是精确的，而宿主机切的是**它自己的**日志：镜像个会丢事件（`request/header` 会被换成本地锚点，注入上下文会被丢弃）也会注入本地事件（提问锚点、乐观队列消息、标题 pin），所以两套编号不同，而且差异不是常量偏移。
 
 `#remoteBoundaryFor`（`packages/local-plugin/src/mirror/service.ts`）经运行时的 `remoteToLocalSeq` 翻译——那张表是权威——答案只有三种，不猜：
 

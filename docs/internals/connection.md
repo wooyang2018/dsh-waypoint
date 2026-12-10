@@ -26,7 +26,7 @@ sequenceDiagram
     S-->>UI: phase=connected
 ```
 
-`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待。三个数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
+`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待，而重启按钮在脚本返回后只再探一次状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，只是一个余量，不是第二个等待）。这些数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
 
 ## 2. 发现：只读一个文件
 
@@ -108,8 +108,9 @@ return [
 
 三个动作看起来可以互换，其实不行。
 
-- **重启远端 DSH**（`remote_host_restart`，以及卡片上的重启控件）走 SSH 跑 `systemctl --user restart dsh-waypoint-agent.service`（`restartRemoteAgent` in `packages/local-plugin/src/remote/restart.ts`），然后等最多 90 s，等状态文件报出一个活着的 pid，再重连（`packages/local-plugin/src/service.ts`）。它保留已装的运行时和 agent 包，unit 不存在时直接给一条消息拒绝——`nohup` 部署根本没有可重启的服务定义。
-- **应用模型环境**改走安装器重启，因为没有 unit 可以假设：`renderRestartScript` 重写 provider overlay 与 systemd unit 或 `nohup` 环境、删掉 `agent.json`（这样等待过程读不到过期的那个）、按配置的模式启动主机（`systemd`、`nohup`，或 `none`——它什么都不启动，因此也什么都不等），并在 `$DSH_BIN` 缺失时 `exit 30`，因为运行时被删掉了、只有重装能修（`restartRemoteAgent` in `packages/installer/src/restart.ts`，由 `RemoteProvisioner.restartRemote` 调用）。
+- **重启远端 DSH**（`remote_host_restart`，以及卡片上的重启控件）与**应用模型环境**走同一条安装器重启脚本：`renderRestartScript` 重写 provider overlay 与 systemd unit 或 `nohup` 环境、删掉 `agent.json`（这样等待过程读不到过期的那个）、按 `remoteStart` 的模式启动主机（`systemd`、`nohup`，或 `none`——它什么都不启动，因此也什么都不等），等到状态文件报出一个活着的 pid 才返回，并在 `$DSH_BIN` 缺失时 `exit 30`，因为运行时被删掉了、只有重装能修（`restartRemoteAgent` in `packages/installer/src/restart.ts`，由 `RemoteProvisioner.restartRemote` 调用）。重启按钮另带上本次的模型环境与 overlay，因为这两样只在进程启动时读。
+
+  重启**不假设 systemd**：`remoteStart: systemd` 的脚本先试 `systemctl --user`，`daemon-reload` 不通就自己降级成 `nohup` 启动——容器里没有 systemd user manager，安装路径早就走过这条降级，主机实际是个 `nohup` 部署。所以重启按钮在这种主机上也真的能用，不再需要用重装去重启一个一直在跑着的进程。
 - **重装**（`remote_host_provision`）是唯一会跑 `npm install` 和 `dsh plugin add` 的路径。它是**版本**差异需要的动作，也是重启路径报 `install/runtime-missing` 时卡片提供的动作。
 
 三者共享一个顺序约束：都先让远端写出新的状态文件，再让本地重新发现端点。端点（端口 + token）不是本地能算出来的东西，见 §2。

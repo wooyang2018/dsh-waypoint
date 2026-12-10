@@ -48,4 +48,19 @@ describe('profile lock guard', () => {
     assert.match(script, /kill -0 "\$LOCK_PID"/u)
     assert.match(script, /rm -f "\$PROFILE_LOCK"/u)
   })
+
+  it('clears a stale run record before `dsh plugin add` judges it by pid alone', () => {
+    for (const start of ['systemd', 'nohup'] as const) {
+      const script = render(start)
+      const guard = script.indexOf('RUN_RECORD=')
+      const add = script.indexOf('"$DSH_BIN" plugin --profile "$PROFILE" add')
+      assert.ok(guard >= 0, `${start}: the script never looks at .plugin-manager/run.json`)
+      assert.ok(add > guard, `${start}: the stale run record must be cleared before the add that reads it`)
+      // `dsh` decides "alive" with `kill -0` alone, which a recycled pid defeats;
+      // the guard has to also refuse a pid whose command is not a package run.
+      assert.match(script, /ps -p "\$RUN_PID" -o comm=/u)
+      assert.match(script, /\*node\*\|,?\*pnpm\*\)/u)
+      assert.match(script, /rm -f "\$RUN_RECORD"/u)
+    }
+  })
 })

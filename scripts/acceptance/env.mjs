@@ -66,9 +66,39 @@ export async function sshRun(destination, script, options = {}) {
     })
     let stdout = ''
     let stderr = ''
+    let settled = false
+    /**
+     * Finish once, and never hold the process open afterwards.
+     *
+     * Measured hang: `fault.restart-remote` runs a script that SIGKILLs the remote
+     * agent, starts a new `dsh web`, and waits up to 60 s for its state file. When
+     * that script outlived the timeout the promise rejected, the caller moved on,
+     * and the run then **never exited** — `child.kill` left the stdout/stderr pipes
+     * unread, and a `bash -s` whose stdout nobody drains blocks in `write(2)`. The
+     * suite showed it as a scenario that had passed its assertions and then simply
+     * stopped producing output.
+     *
+     * So: detach the listeners, destroy both streams, and kill the process. A
+     * child that is still writing into a destroyed pipe gets an EPIPE and dies,
+     * which `SIGKILL` makes redundant but harmless.
+     *
+     * @param {Error | null} error
+     * @param {string} [value]
+     */
+    const settle = (error, value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.stdout?.removeAllListeners()
+      child.stderr?.removeAllListeners()
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      if (error === null) resolve(value ?? '')
+      else reject(error)
+    }
     const timer = setTimeout(() => {
       child.kill('SIGKILL')
-      reject(new Error(`ssh ${destination} timed out after ${String(timeoutMs)}ms`))
+      settle(new Error(`ssh ${destination} timed out after ${String(timeoutMs)}ms`))
     }, timeoutMs)
     timer.unref()
     child.stdout.setEncoding('utf8')
@@ -76,16 +106,14 @@ export async function sshRun(destination, script, options = {}) {
     child.stdout.on('data', chunk => { stdout += chunk })
     child.stderr.on('data', chunk => { stderr += chunk })
     child.once('error', error => {
-      clearTimeout(timer)
-      reject(new Error(`ssh ${destination} could not start: ${error.message}`))
+      settle(new Error(`ssh ${destination} could not start: ${error.message}`))
     })
     child.once('close', code => {
-      clearTimeout(timer)
       if (code !== 0 && stdout.trim() === '') {
-        reject(new Error(`ssh ${destination} exited ${String(code)}: ${stderr.trim().slice(0, 400)}`))
+        settle(new Error(`ssh ${destination} exited ${String(code)}: ${stderr.trim().slice(0, 400)}`))
         return
       }
-      resolve(stdout)
+      settle(null, stdout)
     })
     child.stdin.end(body)
   })
@@ -423,7 +451,7 @@ export function certify(facts, state, requirements) {
   }
   if (facts.processes.length === 0) warnings.push('no dsh web process is running; provisioning or a restart is required')
 
-  if (!facts.systemdBus) warnings.push('no systemd --user bus: the deployment is nohup, and "Restart remote DSH" has no path here')
+  if (!facts.systemdBus) warnings.push('no systemd --user bus: the deployment is nohup, so a restart re-runs the nohup launch rather than a unit')
   if (facts.python === '' && requirements.python3 === true) problems.push('python3 is missing; a scenario that needs it cannot run')
   else if (facts.python === '') warnings.push('python3 is missing; scenarios that need it will be skipped')
   if (facts.tmpFreeGb > 0 && facts.tmpFreeGb < 2) warnings.push(`/tmp has ${String(facts.tmpFreeGb)} GB free`)

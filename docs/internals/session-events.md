@@ -150,7 +150,7 @@ runtime.record.lastSeq = event.seq + 1
 
 `#noteProjection`（`packages/local-plugin/src/mirror/service.ts`）覆盖相反的失败：一条推进了 `lastSeq` 却什么也没在本地追加的事件。流水线里没有别的东西能看见它，而一个悄悄落后的镜像看起来正好与一个安静的远端一模一样——所以它是一条带事件类型与本地 seq 的警告。这两条记录合起来的意义是：**这条路径上不存在"什么都没发生"**，要么有事件，要么有一条解释。
 
-它有两类正当的沉默，都写在它的前置检查里：被跳过的事件（`skippedRemoteSeqs` 里有它）已经由 `#noteSkipped` 报过，不重复；而被噪声过滤器或 `unplaceableCheckpoint` 丢掉的是一条**设计上**不追加的事件，所以它记 debug 而不是警告。区分"按设计被过滤"与"意外没有落地"是这条检查存在的全部价值——没有它，一个正常工作的镜像会在每次压缩后警告一次，那条警告就再也没人看了。
+它有两类正当的沉默，都写在它的前置检查里：被跳过的事件（`skippedRemoteSeqs` 里有它）已经由 `#noteSkipped` 报过，不重复；而被 `isInjectedContext` 或 `unplaceableCheckpoint` 丢掉的是一条**设计上**不追加的事件，所以它记 debug 而不是警告。区分"按设计被过滤"与"意外没有落地"是这条检查存在的全部价值——没有它，一个正常工作的镜像会在每次压缩后警告一次，那条警告就再也没人看了。
 
 `#appendPlaceholder` 还有一条降级链：先试 `appendPluginRecord`，失败时区分"真 `Session`"与"测试替身"——替身只实现公开表面，所以第一次必然失败（`isSessionLike` 判断）。只有真 `Session` 也写不进去时，才退化成一条警告。**一条丢失的洞记录不该让镜像停下**，但它也不该安静：一个连"历史有个洞"都写不下来的日志，下一次挂载会从头重放，而那次重放会再遇到同一个洞。
 
@@ -242,13 +242,14 @@ runtime.record.lastSeq = event.seq + 1
 
 | 远端事件 | 本地 | 为什么 |
 |---|---|---|
-| `compaction/start`、`compaction/end` | 丢弃 | 它们是**远端**的压缩锁。本地副本会暗示一个这份日志跑不了的事务 |
+| `compaction/start`、`compaction/end` | 重放，作为 bookkeeping | 它们都不是 surface-eligible（`SURFACE_EVENT_TYPES` 只有消息类型），所以重放不会产生任何对话节点。`start` 确实是一把锁——DSH 从后往前扫、找没有配对 `end` 的 `start` 就抛 `busy`——但这把锁在镜像里是**惰性**的：镜像从不压缩（自动压缩挂在 `agent/pre-step`，只有 `dsh-agent-loop` 派发；`/compact` 走 `session.command` 转发到远端），没有任何调用点会撞上它。而客户端的 `trajectory-compaction` 与 `stats-compaction` 两个折叠都要求 `compaction/start` 作为 start role，丢掉它会让镜像里的压缩在轨迹与统计面板里整段消失，而聊天卡片照常显示。半对的风险也不成立：一次失败的压缩在 `catch` 里自己补 `compaction/end`，只有那个 `end` 的 append 本身失败才会留下孤立的 `start`（那是磁盘故障），而快照是连续切片、不会切在两者之间。**代价**：desktop profile 挂着 `product-analytics`，它监听 `compaction/start` 上报 `context_compression`，于是重放会让远端的压缩在本地埋点里再计一次——计数冗余，不是状态错误 |
+| `agent/inbox/spliced` | 重放，作为 bookkeeping | 它是队列的持久历史，`inbox` 投影按它折叠出会话真正的待发输入。它没有锁语义，按精确 splice 折叠天然幂等，所以丢弃它并不"安全"——丢弃正是让镜像的队列变成一份本地发明的原因（[sessions.md](sessions.md) §3） |
 | `compaction/summary` | 重放，`rawOutput` 缩到它的 `reasoning` 块 | `summary` 本身就是文本：默认后端把 `rawOutput` 投影到它的文本块上。它丢掉的块才是值得转发的，而只有 `reasoning` 有读者——轨迹面板从它画压缩的思考过程。没有 reasoning 存活时，`rawOutput` 与它的 `llmStreamCall` 判别字段一起丢掉，因为一条声称发生过流式调用却没有任何输出的摘要，正是格式校验器拒绝的形状 |
 | 检查点的 `user/message` | 作为替换重放 | 它是真正的表面替换，不是注入。把它当注入丢掉，正是 `runtime-context.ts` 那条 `source.kind !== 'user'` 规则会做的事——而那个模块用**相同**的 `surfaceOp` 形状注入，于是同一条规则会把检查点一起抓走 |
 | 注入的上下文（指令、运行时上下文、技能目录、时钟、提醒、技能正文、`@` 引用、目录变更通知） | 丢弃 | 不变。它们会污染本地提示的来源 |
 | **自动回合与注入触发器**（goal 轮、tool-goal、agent-message、team-message、subagent-settled、webhook、schedule、tool-jobs、cordis-host-runner、retry…） | **重放** | 它们是**对话**，不是上下文。第三条规则曾经写成"来源不是 `user` 就是注入"，它和当时存在的每一个生产者都一致，和此后新增的每一个都相反 |
 
-第三行是这个表格里唯一起草处要小心的形状：`isMirrorNoise`（`packages/local-plugin/src/mirror/events.ts`）对 `user/message` 先判检查点再判来源，因为**共享形状不等于共享含义**——`runtime-context.ts` 用相同的 `surfaceOp` 形状注入，只看来源会把检查点一起抓走。而某个具体检查点能不能**放置**是另一个问题，由持有序号映射的地方回答（`unplaceableCheckpoint`，`packages/local-plugin/src/mirror/events.ts`）。
+第三行是这个表格里唯一起草处要小心的形状：`isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）对 `user/message` 先判检查点再判来源，因为**共享形状不等于共享含义**——`runtime-context.ts` 用相同的 `surfaceOp` 形状注入，只看来源会把检查点一起抓走。而某个具体检查点能不能**放置**是另一个问题，由持有序号映射的地方回答（`unplaceableCheckpoint`，`packages/local-plugin/src/mirror/events.ts`）。
 
 **第六条规则是这五条里唯一曾把镜像弄坏的那条，代价是永久性的。** DSH 的 goal 续跑会给每一轮追加一条 `user/message`，来源是 `{ kind: 'goal', goalId, revision, round }`——不是人，而且**是**这一轮计数器的唯一载体。把它当注入丢掉，严格折叠（`@deepseek-ai/dsh-goal`）就会在声明 `roundsStarted: 1` 的 `goal complete` 上读到 `0`，抛出 `does not preserve the current counters and timestamps`，然后**latch** 进投影的 `failure`：此后这条会话的每一条 goal 事件都返回同一个状态，横幅停在冻结的相位上，用户在宿主机上的每一次变更都被当成 stale revision 拒绝，而重启不能自愈（同一份日志必然重演同一个错误）。
 

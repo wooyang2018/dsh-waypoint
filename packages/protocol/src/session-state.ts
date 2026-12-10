@@ -160,6 +160,74 @@ export interface RemoteTeamModeResult {
   readonly enabled: boolean
 }
 
+/** One queued message's replacement content, as an edit supplies it. */
+export interface RemoteQueueTextBlock {
+  readonly type: string
+  readonly text?: string
+}
+
+/**
+ * One action on a still-pending queue item.
+ *
+ * The three members are DSH's own `updateQueue` variants, restated here because
+ * this package does not depend on the Session controller: `edit` replaces the
+ * text, `remove` drops the item, and `steer` hands it to the turn already running.
+ */
+export type RemoteQueueAction =
+  | { readonly kind: 'edit'; readonly content: readonly RemoteQueueTextBlock[] }
+  | { readonly kind: 'remove' }
+  | { readonly kind: 'steer' }
+
+/**
+ * One queue mutation forwarded to the Session's owning host.
+ *
+ * `itemId` is the identity that host minted when the message was queued. That is
+ * the whole point of forwarding: an id this side invented would name nothing on the
+ * machine whose queue is being edited.
+ */
+export interface RemoteQueueMutationRequest {
+  /** Identity of the pending message, as the owning host's inbox names it. */
+  readonly itemId: string
+  readonly action: RemoteQueueAction
+}
+
+/** Receipt for one committed queue mutation. */
+export interface RemoteQueueMutationResult {
+  readonly accepted: true
+}
+
+/**
+ * What one Session has accepted but not yet acted on.
+ *
+ * The queue is the input this process holds before a turn or a step begins; the
+ * plan selection is the mode change it holds until the next accepted pre-step.
+ * Both are process state on the owning host — the queue reaches that host's log
+ * only as `agent/inbox/spliced`, which the mirror replays for its offline
+ * fallback, and a *pending* plan selection is not in the log at all.
+ *
+ * Messages are opaque here on purpose. They are DSH's own `UserMessage` values,
+ * owned by a package this one does not depend on, and every consumer forwards
+ * them back verbatim rather than reading their fields.
+ */
+export interface RemoteSessionPending {
+  /** Input waiting for a turn (`next-turn`) or for the next step (`next-step`). */
+  readonly queue: {
+    readonly 'next-turn': readonly unknown[]
+    readonly 'next-step': readonly unknown[]
+  }
+  /**
+   * The plan mode as the owning host reads it.
+   *
+   * `active` is the logged state. `pending` is present only while a selection
+   * waits for the next accepted pre-step — a change made between turns commits
+   * immediately and shows up in `active` alone.
+   */
+  readonly plan: {
+    readonly active: boolean
+    readonly pending?: boolean
+  }
+}
+
 /**
  * One change to a Session's working directory, forwarded to its owning host.
  *

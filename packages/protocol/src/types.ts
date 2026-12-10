@@ -211,6 +211,31 @@ export type AgentCapability =
    */
   | 'session.team'
   /**
+   * The agent serves `/sessions/:id/pending`, reporting what the Session has
+   * accepted but not yet acted on.
+   *
+   * Two subjects travel together because they are one question. The queue is the
+   * input this process holds before a turn starts, and the plan selection is the
+   * mode change it holds before the next accepted pre-step; both live only in the
+   * process that runs the conversation, so a mirror that reads them from its own
+   * log is reading a copy it may never have written.
+   *
+   * A client without this capability falls back to the replayed projections, which
+   * is what the mirror did before this route existed: correct offline, empty when
+   * nothing was ever replayed, and never written locally.
+   */
+  | 'session.pending'
+  /**
+   * The agent serves `POST /sessions/:id/queue`, editing the queue it owns.
+   *
+   * The write half of `session.pending`: the item id is the host's own, so the
+   * edit, the removal and the steer all have to land there. Its own capability
+   * because the failure modes differ — a client without it must not offer the
+   * queue actions at all, whereas a missing pending read only makes the dock
+   * stale.
+   */
+  | 'session.queue'
+  /**
    * The agent serves `/sessions/:id/working-directory`, committing a new
    * directory on the host that runs the Session.
    *

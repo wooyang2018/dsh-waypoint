@@ -141,7 +141,7 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 `runtime-context.ts` 用 `source.kind !== 'user'` 规则丢掉注入的上下文，而压缩检查点是一条 `source.kind === 'user'` 的 `user/message`，用的是**相同**的 `surfaceOp` 形状。那条规则抓错了对象，于是一次压缩之后压缩卡片消失。
 
-**现在的规则**：`isMirrorNoise` 对 `user/message` 先判是不是检查点、再判来源；某个具体检查点能不能**放置**由持有序号映射的地方回答（`unplaceableCheckpoint`）。
+**现在的规则**：`isInjectedContext` 对 `user/message` 先判是不是检查点、再判来源；某个具体检查点能不能**放置**由持有序号映射的地方回答（`unplaceableCheckpoint`）。
 
 ### 排除法写的过滤器，会把严格折叠永久冻住
 
