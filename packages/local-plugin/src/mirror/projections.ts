@@ -1,5 +1,5 @@
 /**
- * One door to the local `sessionProjections` service, for the five keys the mirror reads.
+ * One door to the local `sessionProjections` service, for the keys the mirror reads.
  *
  * `ctx.get('sessionProjections')` is untyped in the pinned DSH release — the
  * service is not declared in any package the plugin depends on — so every reader
@@ -27,6 +27,7 @@ export const PROJECTION_KEYS = {
   agentPreset: 'agentPreset',
   modelSelection: 'modelSelection',
   sandboxMode: 'sandboxMode',
+  goal: 'goal',
 } as const
 
 /** One of {@link PROJECTION_KEYS}. */
@@ -152,4 +153,83 @@ export function sandboxModeState(source: ProjectionSource, session: Session): Pr
   return state === 'read-only' || state === 'workspace-write' || state === 'danger-full-access'
     ? state
     : undefined
+}
+
+/** The goal a Session currently holds, as its durable projection folds it. */
+export interface GoalProjectionState {
+  readonly goal: {
+    readonly id: string
+    readonly revision: number
+    readonly objective: string
+    readonly phase: 'active' | 'paused' | 'blocked' | 'complete'
+    readonly maxGoalRounds: number
+    readonly blockedReason?: { readonly code: string; readonly message: string }
+  }
+  readonly roundsStarted: number
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/**
+ * What the local `goal` projection holds, including the freeze it may have hit.
+ *
+ * The fold is strict: `@deepseek-ai/dsh-goal` latches the first event it cannot
+ * place into `failure` and then answers every later event with the *same* state,
+ * so this side's goal stops following the host for the rest of the Session's
+ * life — silently, because the frozen value is a perfectly valid-looking goal.
+ * Reading `failure` is how a caller learns the difference between "the host has
+ * no goal" and "this side stopped listening", which are the same `current: null`
+ * otherwise.
+ *
+ * @param source - composition holding the projection service.
+ * @param session - local Session to inspect.
+ * @returns the projection state, or undefined when the projection is not readable.
+ */
+export function goalProjectionState(source: ProjectionSource, session: Session): {
+  readonly current: GoalProjectionState | null
+  readonly failure: string | null
+} | undefined {
+  const state = readProjection(source, session, PROJECTION_KEYS.goal)
+  if (!isRecord(state)) return undefined
+  const failure = state['failure']
+  if (failure !== null && typeof failure !== 'string') return undefined
+  const current = goalProjectionCurrent(state['current'])
+  // A shape this module cannot read is "no answer", exactly like a missing
+  // service: the caller treats it as `undefined` rather than as an empty goal.
+  if (current === undefined) return undefined
+  return { current, failure }
+}
+
+/** Narrow one projected `current` value, or undefined when it is not that shape. */
+function goalProjectionCurrent(value: unknown): GoalProjectionState | null | undefined {
+  if (value === null) return null
+  if (!isRecord(value)) return undefined
+  const goal = value['goal']
+  if (!isRecord(goal)) return undefined
+  const { id, revision, objective, phase, maxGoalRounds, blockedReason } = goal
+  if (typeof id !== 'string' || id === '') return undefined
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return undefined
+  if (typeof objective !== 'string' || objective === '') return undefined
+  if (phase !== 'active' && phase !== 'paused' && phase !== 'blocked' && phase !== 'complete') return undefined
+  if (typeof maxGoalRounds !== 'number' || !Number.isSafeInteger(maxGoalRounds) || maxGoalRounds < 1) return undefined
+  const roundsStarted = value['roundsStarted']
+  const createdAt = value['createdAt']
+  const updatedAt = value['updatedAt']
+  if (typeof roundsStarted !== 'number' || !Number.isSafeInteger(roundsStarted) || roundsStarted < 0) return undefined
+  if (typeof createdAt !== 'number' || typeof updatedAt !== 'number') return undefined
+  return {
+    goal: {
+      id,
+      revision,
+      objective,
+      phase,
+      maxGoalRounds,
+      ...blockedReason === undefined
+        ? {}
+        : { blockedReason: blockedReason as { code: string; message: string } },
+    },
+    roundsStarted,
+    createdAt,
+    updatedAt,
+  }
 }

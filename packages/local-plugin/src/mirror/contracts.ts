@@ -43,6 +43,7 @@
 import type {
   RemoteGoalRequest,
   RemoteGoalResult,
+  RemoteGoalView,
   RemoteJobFollowFrame,
   RemoteJobListFrame,
   SubagentResultValue,
@@ -161,6 +162,28 @@ export interface SessionRoutingPort {
    * alike.
    */
   mintedHostForPath(path: string): string | undefined
+  /**
+   * The owning host's goal for one mirrored Session, or `undefined` when the
+   * Session is not a materialized mirror.
+   *
+   * A read, and the only one this plugin cannot answer locally: the mirrored
+   * `goal` projection is a replay that can freeze without saying so, and a
+   * caller that needs the *host's* answer — the browser, for `activation` — has
+   * no other source.
+   */
+  remoteGoal(localSessionId: string): Promise<{ readonly view?: RemoteGoalView } | undefined>
+  /**
+   * Repair one mirrored Session's goal against its host.
+   *
+   * Appends the events this side missed, or rebuilds the mirror when the fold
+   * can no longer be repaired (see `mirror/goal-reconcile.ts` for why those are
+   * different outcomes).
+   */
+  reconcileGoal(localSessionId: string): Promise<{
+    readonly outcome: 'unchanged' | 'repaired' | 'rebuilt' | 'unreachable'
+    readonly localSessionId: string
+    readonly reason?: string
+  }>
 }
 
 /**

@@ -19,6 +19,7 @@ import { installNativeWorkspaceRouting } from './routing.ts'
 import { installModelCatalogMerge } from './model-catalog-merge.ts'
 import { installLoopbackLinkRouting } from './link-forwarding.ts'
 import { installMirrorCommandRefusals } from './mirror-command-refusals.ts'
+import { installMirrorGoalActivation } from './mirror-goal-activation.ts'
 import { installSessionIdCopy } from './session-id-copy.ts'
 import { NS, en, zh, type LocaleFace } from './locale.ts'
 import { installPromotionPoll } from './promotion-poll.ts'
@@ -66,6 +67,14 @@ export function apply(ctx: Context): void {
   })
   installLoopbackLinkRouting(ctx, api, t)
   installMirrorCommandRefusals(ctx, api, t)
+  // The goal banner's activation read. Durable goal state already arrives in the
+  // projection; only `activation` exists solely in the host's process, and a
+  // replayed change always folds to `disarmed` here — so without this every
+  // mirrored goal offers Resume for automation that is already armed remotely.
+  ctx.effect(() => {
+    const dispose = installMirrorGoalActivation(ctx, api)
+    return () => dispose?.()
+  }, 'dsh-waypoint: mirror goal activation')
   installSessionIdCopy(ctx, api, t)
   ctx.effect(() => installWorkspaceDeleteCopy(api), 'dsh-waypoint: mirrored workspace delete copy')
   // No client-side workspace-files proxy: the Host's Typert Gateway resolves a

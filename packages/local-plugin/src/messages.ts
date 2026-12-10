@@ -108,6 +108,7 @@ export const UI_TEXT_KEYS = [
   'error.unknown',
   'toast.remoteUnavailable',
   'toast.remoteSessionArchived',
+  'toast.mirrorGoalRebuilt',
   'toast.createSessionFailed',
 ] as const
 

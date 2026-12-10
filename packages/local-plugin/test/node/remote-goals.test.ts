@@ -161,12 +161,15 @@ describe('mirrored Session goals', () => {
   it('leaves the read to the replayed projection, which the goal event updates', async () => {
     // `goals.get` is never replaced: the replayed `goal/change` is what keeps the
     // banner correct, so the read must stay a projection read (design §6.3).
+    // Reconciliation does ask the host (`op: 'get'`) — but on its own schedule,
+    // only for a mirror whose fold looks wrong, never on the read path a caller
+    // awaits synchronously.
     const f = await mirroredNamespaceFixture()
     try {
       f.pushEvent({
-        // The fixture's parent snapshot ends at seq 3 with cursor 4, so the live
+        // The fixture's parent snapshot ends at seq 4 with cursor 5, so the live
         // follower starts there; an earlier seq would be dropped as replayed.
-        seq: 4,
+        seq: 5,
         type: 'goal/change',
         data: {
           kind: 'goal/change',

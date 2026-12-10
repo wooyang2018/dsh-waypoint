@@ -32,8 +32,10 @@ const SURFACE_TYPES = new Set([
  *
  * The role is a *type-level* answer. One case depends on content and stays in
  * {@link isMirrorNoise}: a `user/message` carrying a remote-injected source
- * (`developer` instructions, runtime context, the skill catalog) is noise even
- * though the same type also carries real prompts.
+ * (instructions, runtime context, the skill catalog) is noise even though the
+ * same type also carries real prompts and automatic turns. That function names
+ * the injected producers explicitly and keeps everything else, so this table
+ * never has to decide "is this source a human" from a type name.
  */
 export type EventRole = 'remote-surface' | 'local-only' | 'noise' | 'bookkeeping'
 
@@ -655,6 +657,26 @@ export function isNoLocalAnswerer(error: unknown): boolean {
  *   Replaying those corrupts the local transcript's prompts and can stall the
  *   mirror on a large synthetic message.
  *
+ * **The injection rule is an allowlist of what is *not* a prompt, never a
+ * denylist keyed on "the source is not a human".** Those two readings agree on
+ * every producer that existed when the rule was written and disagree on
+ * everything added since, and one of the disagreements is unrecoverable. DSH's
+ * goal continuation appends a `user/message` whose source is
+ * `{ kind: 'goal', goalId, revision, round }` — not a human, and the single
+ * event that carries the goal's round counter. Dropping it leaves the strict
+ * goal fold (`@deepseek-ai/dsh-goal`) seeing `roundsStarted: 0` at a
+ * `goal complete` that declares `1`, which latches its `failure` for the rest of
+ * the Session's life: the banner stops following the host, every later mutation
+ * is refused there as a stale revision, and the freeze survives a restart
+ * because it is re-derived from the same log. A dropped event cannot be
+ * re-appended — the replay floor has already passed it — so the cost of getting
+ * this wrong is permanent, while the cost of keeping an event that did not
+ * belong is one card the user can see.
+ *
+ * Hence: drop what this side *rebuilds itself* or *cannot render as a turn*, and
+ * keep everything else including sources this build has never heard of. See
+ * {@link INJECTED_CONTEXT_SOURCES} for the table and its provenance.
+ *
  * A compaction checkpoint is a `user/message` too, but it is *not* injection: it
  * is a real surface replacement that belongs in the transcript. It shares the
  * shape and not the meaning, so it is excluded from the injection rule below —
@@ -667,13 +689,73 @@ export function isNoLocalAnswerer(error: unknown): boolean {
  */
 export function isMirrorNoise(event: RemoteSessionEvent): boolean {
   if (eventRole(event.type) === 'noise') return true
-  if (event.type === 'user/message') {
-    const source = (event.data as { source?: { kind?: unknown } }).source
-    if (source?.kind === 'compact-checkpoint') return false
-    return source?.kind !== 'user'
-  }
-  return false
+  if (event.type !== 'user/message') return false
+  const source = (event.data as { source?: { kind?: unknown; form?: unknown } }).source
+  // A message with no source at all is a prompt: `user/message` is the real
+  // prompt type, and treating a shapeless one as noise is the same mistake as
+  // treating an unknown producer as noise.
+  if (source === undefined) return false
+  if (source.kind === 'compact-checkpoint') return false
+  if (source.kind === 'user') return false
+  if (typeof source.kind !== 'string') return false
+  if (INJECTED_CONTEXT_SOURCES.has(source.kind)) return true
+  // The structural half, so a producer this table has never heard of is still
+  // filtered when it *declares* what it is. `ContextForm` is the model-facing
+  // contract `@deepseek-ai/dsh-llm` grows one value at a time; `notice`,
+  // `relay`, `recall` and an undeclared form are all conversation, so only the
+  // three that describe standing context are dropped.
+  return source.form === 'instructions' || source.form === 'catalog' || source.form === 'snapshot'
 }
+
+/**
+ * Injected `user/message` sources that describe standing model context.
+ *
+ * Every entry is a producer that republishes or re-injects the same text the
+ * model already sees — instructions read from workspace files, the runtime
+ * snapshot, the skill catalog, the clock, a reminder, or a resolved skill body
+ * or `@`-reference. Replaying them would show the user statements they never
+ * wrote and, for the larger ones, stall the mirror on a message it does not need.
+ *
+ * The list is deliberately **exhaustive-by-decision**: a source missing from it
+ * is kept, so the only way to break replay is to add a name here. Two
+ * measurements keep it honest — `mirror-event-roles.test.ts` pins every entry
+ * and pins the trigger sources that must survive, and DSH's own
+ * `RELEASED_SAME_NAME_PRODUCERS` in `dsh-session-format-v3-to-v4` enumerates the
+ * producer vocabulary each release, which is what a new release should be
+ * diffed against.
+ *
+ * Local-view sources are here for a second reason: this side writes its own copy
+ * from a projection (`plan-mode`, `model-selection`) or replaces it with a live
+ * card (`user-approval`), so a replayed one would duplicate state the Host
+ * already tracks.
+ */
+export const INJECTED_CONTEXT_SOURCES: ReadonlySet<string> = new Set([
+  // Standing model context, republished as it changes.
+  'agent-instructions',
+  'runtime-context',
+  'skill-catalog',
+  'time-context',
+  'tmux-context',
+  'repeat-tool-reminder',
+  // One-off injections whose local equivalent is the surface that already shows
+  // them: an invoked skill body is in the skill's own card, and a `@` reference
+  // resolves to this side's file tree rather than the remote's.
+  'skill-invocation',
+  'session-reference',
+  // A committed `working-directory/change`, announced into model history beside
+  // it. The change is the fact and replays as a projection; the sentence is
+  // context the local working-directory projection already states.
+  'working-directory',
+  // `instructions` is the pre-`agent-instructions` spelling still present in
+  // older logs and fixtures. Keeping it costs nothing — no current producer
+  // writes it — and dropping it would replay a block of project rules as a user
+  // prompt.
+  'instructions',
+  // Local-view state this side projects or bridges itself.
+  'plan-mode',
+  'model-selection',
+  'user-approval',
+])
 
 /**
  * Whether a checkpoint cannot be placed in this log.
@@ -699,6 +781,7 @@ export function appendRemoteEvent(
   session: Session,
   event: RemoteSessionEvent,
   runtime: MirrorRuntime,
+  onReplaceFailure?: (error: unknown) => void,
 ): number | undefined {
   // The remote user message carries the remote request id. Reuse the local
   // optimistic message instead so the client settles its pending submission,
@@ -717,7 +800,39 @@ export function appendRemoteEvent(
       const index = pendingUserIndex(runtime.pendingUsers, text, signature, shape)
       if (index >= 0) {
         const [pending] = runtime.pendingUsers.splice(index, 1)
-        if (pending !== undefined && pending.localSeq >= 0) return pending.localSeq
+        if (pending !== undefined && pending.localSeq >= 0) {
+          // The bubble is already on this side's surface — but where? `#sendPrompt`
+          // writes it *after* awaiting the forward, so it lands wherever the log
+          // was when that await returned. The remote wrote its prompt inside the
+          // turn it had just opened, and the stream may have delivered that
+          // `turn/start` while the await was in flight, leaving the local order
+          // as prompt-then-turn-start. The order is not cosmetic: `turnOutline`
+          // attaches a prompt preview only to a `user/message` that arrives *after*
+          // its turn's `turn/start`, so a prompt placed the other way round lists
+          // every such turn with an empty preview — which is what a mirrored
+          // Session showed for every prompt it ever sent.
+          //
+          // Re-appending the message as a surface replacement over its own node
+          // fixes the position without adding a second bubble, but it does add a
+          // log event, so it happens only when the order is actually wrong: an
+          // echo that already follows its turn's start is left exactly as it is.
+          // `mappedSeq` stays `undefined` for a replacement, so the caller records
+          // the new node's seq as this remote event's placement — the map must
+          // point at the live node, not the shadowed one.
+          if (promptPrecedesItsTurn(session, pending.localSeq)
+            && replaceSurfaceNode(session, event, pending.localSeq)) {
+            pending.echoed = true
+            return undefined
+          }
+          if (promptPrecedesItsTurn(session, pending.localSeq)) {
+            // The node is no longer replaceable (a local compaction swallowed it,
+            // or the log rejected the span). Keeping the original placement is the
+            // previous behaviour and still the user's own bubble; duplicating it
+            // would not be.
+            onReplaceFailure?.(new Error(`prompt node ${pending.localSeq} is not replaceable in place`))
+          }
+          return pending.localSeq
+        }
         // The echo won the race. There is no local seq to reuse yet, so the event
         // is appended below as the only local node; record that it happened so
         // `#sendPrompt` recognises its own success once its RPC answers, instead
@@ -737,6 +852,70 @@ export function appendRemoteEvent(
     append(event.type, event.data)
   }
   return undefined
+}
+
+/**
+ * Whether the local prompt node is trailing a `turn/start` it should precede.
+ *
+ * The one condition under which an echo has to be re-placed. `#sendPrompt`
+ * appends its optimistic bubble after awaiting the forward, and the remote's
+ * `turn/start` can be replayed during that await — so the log can read
+ * `user/message` then `turn/start`, which is not an order the remote ever
+ * produces and not one `turnOutline` can read a prompt out of.
+ *
+ * The scan runs **forwards**, and that direction is the whole predicate: what
+ * matters is whether the bubble is followed by a turn boundary before anything
+ * else on the surface. Scanning backwards would stop at the *previous* turn's
+ * prompt and answer "fine" for exactly the case this exists to catch — the
+ * bubble sits after its predecessor's prompt, with its own `turn/start` behind
+ * it.
+ *
+ * @param session - the local Session holding the optimistic node.
+ * @param localSeq - the seq of that node.
+ * @returns whether a `turn/start` follows the node with nothing in between.
+ */
+function promptPrecedesItsTurn(session: Session, localSeq: number): boolean {
+  const events = session.snapshotEvents()
+  for (let index = localSeq + 1; index < events.length; index += 1) {
+    const type = events[index]?.type
+    if (type === 'turn/start') return true
+    if (type === 'user/message' || type === 'turn/end') return false
+  }
+  return false
+}
+
+/**
+ * Re-append one remote message as a replacement of a single local surface node.
+ *
+ * The append is what moves the node: the replacement lands at the end of the
+ * log, so every projection that folds positionally — `turnOutline` above all —
+ * sees the message where the remote actually wrote it. `sourceEventSeqs` has to
+ * name the shadowed node, and DSH validates that it names *every* shadowed node
+ * and that each is earlier than the new event, so the remote's own citations are
+ * unioned in rather than replaced.
+ *
+ * @param session - the local Session whose surface is being corrected.
+ * @param event - the remote message that is being placed.
+ * @param localSeq - the local surface node it replaces, which the mirror wrote.
+ * @returns whether the replacement was accepted.
+ */
+function replaceSurfaceNode(session: Session, event: RemoteSessionEvent, localSeq: number): boolean {
+  const cited = Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : []
+  const sourceEventSeqs = [...new Set([...cited, localSeq])]
+    .filter(seq => Number.isSafeInteger(seq) && seq >= 0)
+    .sort((left, right) => left - right)
+  try {
+    const append = session.append.bind(session) as (...args: unknown[]) => unknown
+    append(event.type, event.data, {
+      surfaceOp: { op: 'replace', startSeq: localSeq, endSeq: localSeq },
+      sourceEventSeqs,
+    })
+    return true
+  } catch {
+    // A replacement the log refuses is not an error the caller may act on: the
+    // prompt is already visible, and the only question left is whether it moved.
+    return false
+  }
 }
 
 export function messageData(message: unknown): unknown {

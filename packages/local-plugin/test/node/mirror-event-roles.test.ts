@@ -95,8 +95,63 @@ describe('mirror event roles', () => {
     // role table cannot answer it and `isMirrorNoise` reads the source.
     assert.equal(eventRole('user/message'), 'remote-surface')
     assert.equal(isMirrorNoise(remoteEvent('user/message', { source: { kind: 'user' } })), false)
-    assert.equal(isMirrorNoise(remoteEvent('user/message', { source: { kind: 'developer' } })), true)
     assert.equal(isMirrorNoise(remoteEvent('user/message', { source: { kind: 'compact-checkpoint' } })), false)
+    for (const kind of ['agent-instructions', 'runtime-context', 'skill-catalog', 'time-context']) {
+      assert.equal(
+        isMirrorNoise(remoteEvent('user/message', { source: { kind } })),
+        true,
+        `${kind} describes model context, not the conversation`,
+      )
+    }
+    // A producer that *declares* a standing-context form is filtered even when
+    // this build has never heard of its name: the form is the structural half of
+    // the rule, so a new producer cannot silently become a transcript node.
+    assert.equal(
+      isMirrorNoise(remoteEvent('user/message', { source: { kind: 'some-new-producer', form: 'catalog' } })),
+      true,
+    )
+  })
+
+  it('keeps every automatic turn and every injected turn trigger', () => {
+    // The regression this table exists for. The old rule was "a `user/message`
+    // whose source is not `user` is noise", which agreed with every producer that
+    // existed when it was written and silently dropped every one added since. A
+    // goal round was the expensive one: `@deepseek-ai/dsh-goal` counts those
+    // messages, and with one missing it latches `failure` on the *next*
+    // `goal/change` and stops folding for the rest of the Session's life. The
+    // banner then freezes at a valid-looking phase, and every later mutation is
+    // refused by the host as a stale revision — with nothing on this side saying
+    // why, and no way back short of rebuilding the Session.
+    //
+    // Each source below is a real producer in the pinned DSH release, and each
+    // renders as its own card (`turnTriggerDetails` in the chat client), so
+    // dropping one loses a visible turn as well as whatever state it carried.
+    const triggers = [
+      'goal',
+      'tool-goal',
+      'agent-message',
+      'team-message',
+      'subagent-settled',
+      'subagent-report',
+      'webhook',
+      'schedule',
+      'tool-jobs',
+      'cordis-host-runner',
+      'retry',
+    ]
+    for (const kind of triggers) {
+      assert.equal(
+        isMirrorNoise(remoteEvent('user/message', { source: { kind } })),
+        false,
+        `${kind} is a real turn and must be replayed`,
+      )
+    }
+    // A source this build has never seen is kept. The asymmetry is the whole
+    // design: an extra card is visible and harmless, a dropped event is
+    // unrecoverable — the replay floor has already passed it.
+    assert.equal(isMirrorNoise(remoteEvent('user/message', { source: { kind: 'producer-from-a-later-release' } })), false)
+    // A message with no source at all is a prompt, not noise.
+    assert.equal(isMirrorNoise(remoteEvent('user/message', {})), false)
   })
 
   it('counts a type the mirror writes itself as no evidence of remote content', () => {

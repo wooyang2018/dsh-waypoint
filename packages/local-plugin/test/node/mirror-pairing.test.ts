@@ -97,9 +97,34 @@ async function replay(
   await test.poll(parent.sessionId)
 }
 
-/** The `user/message` nodes the local transcript holds. */
+/**
+ * The `user/message` nodes the local transcript **shows**.
+ *
+ * Not the raw log. When a prompt's echo has to be moved inside its turn (see
+ * `mirror-turn-outline.test.ts`), it is re-appended as a surface replacement over
+ * its own node: the shadowed node stays in the log — that is what an append-only
+ * surface is — and the visible one is the replacement. Counting raw events would
+ * read that move as the duplicate it exists to prevent, so every assertion here
+ * is about the surface the user sees.
+ *
+ * @param session - the local Session to read.
+ * @returns the visible user messages, in order.
+ */
 function userMessages(session: LocalSession): Array<{ readonly data?: unknown }> {
-  return session.snapshotEvents().filter(entry => entry.type === 'user/message')
+  const events = session.snapshotEvents() as unknown as ReadonlyArray<{
+    readonly seq: number
+    readonly type: string
+    readonly data?: unknown
+    readonly surfaceOp?: unknown
+  }>
+  const shadowed = new Set<number>()
+  for (const event of events) {
+    if (typeof event.surfaceOp !== 'object' || event.surfaceOp === null) continue
+    const span = event.surfaceOp as { op?: unknown; startSeq?: number; endSeq?: number }
+    if (span.op !== 'replace' || typeof span.startSeq !== 'number' || typeof span.endSeq !== 'number') continue
+    for (let seq = span.startSeq; seq <= span.endSeq; seq += 1) shadowed.add(seq)
+  }
+  return events.filter(event => event.type === 'user/message' && !shadowed.has(event.seq))
 }
 
 describe('pairing a replayed prompt with its optimistic bubble', () => {
@@ -265,22 +290,27 @@ describe('pairing a replayed prompt with its optimistic bubble', () => {
       log.push(start(2, 2), echo(3, []), echo(4, [imageEcho]), end(5, 2))
       await replay(test, log)
 
-      // Which node is which is the whole assertion: the prompt keeps the bubble
-      // the user is looking at, and the empty remote message becomes history of
-      // its own. A matcher that consumed the entry for the empty message would
-      // discard *that* content and append the image echo instead, so the last
-      // node would be the image rather than the empty message.
+      // Which node is which is the whole assertion: the prompt keeps its *content*
+      // and the empty remote message keeps its own. A matcher that consumed the
+      // entry for the empty message would discard *that* content and append the
+      // image echo in its place, so no node would carry the empty message at all.
+      //
+      // The order is the remote's, not the order the user happened to see the
+      // bubble in. The echo is re-placed after the remote's own earlier events so
+      // that it sits inside its turn (see `mirror-turn-outline.test.ts`), and the
+      // empty message was written before it — so the prompt appears second while
+      // still being the prompt the user sent.
       const nodes = userMessages(test.local)
-      assert.equal(nodes.length, 2, 'the image prompt still owns its bubble')
+      assert.equal(nodes.length, 2, 'the image prompt still owns a bubble')
       assert.deepEqual(
         (nodes[0]?.data as { content?: unknown }).content,
-        [{ type: 'image', attachment: imageRef }],
-        'the first node is the prompt the user sent',
+        [],
+        'the unmatched empty message keeps its own content',
       )
       assert.deepEqual(
         (nodes[1]?.data as { content?: unknown }).content,
-        [],
-        'the unmatched empty message is appended, not swapped for the image',
+        [{ type: 'image', attachment: imageRef }],
+        'and the prompt the user sent keeps its own, where the remote wrote it',
       )
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })

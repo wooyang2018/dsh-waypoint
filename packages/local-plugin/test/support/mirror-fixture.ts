@@ -1205,20 +1205,35 @@ export const grandchild: Summary = {
 
 export function parentSnapshot(childIds: string[]): Snapshot {
   return {
-    cursor: childIds.length + 3,
+    cursor: childIds.length + 4,
     live: true,
     truncated: false,
     events: [
       { seq: 0, time: REMOTE_EVENT_TIME, type: 'turn/start', data: { turn: 1 } },
       { seq: 1, time: REMOTE_EVENT_TIME, type: 'user/message', data: { id: 'm1', role: 'user', content: [] } },
+      // One event the mirror drops by design, so the two numberings disagree from
+      // here on. It carries a real injected source: a `user/message` with *no*
+      // source is now kept (see `isMirrorNoise`), and a fixture that relied on a
+      // shapeless message being dropped would be testing a log DSH never writes.
+      {
+        seq: 2,
+        time: REMOTE_EVENT_TIME,
+        type: 'user/message',
+        data: {
+          id: 'm2',
+          role: 'user',
+          content: [{ type: 'text', text: 'Current runtime context: none.' }],
+          source: { kind: 'runtime-context', form: 'snapshot', sections: [] },
+        },
+      },
       ...childIds.map((childId, index) => ({
-        seq: 2 + index,
+        seq: 3 + index,
         time: REMOTE_EVENT_TIME,
         type: 'subagent/catalog',
         data: { version: 0, childId, childCreatedAt: 1, mode: 'continuable', label: `child ${childId}` },
       })),
       {
-        seq: childIds.length + 2,
+        seq: childIds.length + 3,
         time: REMOTE_EVENT_TIME,
         type: 'turn/end',
         data: { turn: 1, reason: { kind: 'completed' } },

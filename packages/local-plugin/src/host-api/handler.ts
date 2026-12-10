@@ -312,6 +312,37 @@ const HANDLERS: EndpointHandlers = {
       ...notices.length === 0 ? {} : { notices },
     }
   },
+  /**
+   * The owning host's goal for one mirrored Session.
+   *
+   * Two uses, one endpoint. Without `reconcile` it is the read a browser makes
+   * to learn the host's real `activation`, which this process cannot know: a
+   * client reading the local projection is always told `disarmed`, so a Resume
+   * whose automation is armed on the host could never be offered. With
+   * `reconcile` it also repairs this side's fold first, which is what a banner
+   * shown for a Session whose goal stopped following the host needs.
+   */
+  'host/session/goal': async ({ mirrors, payload }) => {
+    if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    const body = requireRecord(payload)
+    const localSessionId = requireStringField(body, 'localSessionId')
+    const reconcile = body.reconcile === true
+    if (!reconcile) {
+      const answer = await mirrors.remoteGoal(localSessionId)
+      if (answer === undefined) return null
+      return answer.view === undefined ? {} : { view: answer.view }
+    }
+    const report = await mirrors.reconcileGoal(localSessionId)
+    // A rebuild moved the user to a Session built from a fresh log, so the goal
+    // has to be read back from that one rather than reported for the frozen id.
+    const answer = await mirrors.remoteGoal(report.localSessionId).catch(() => undefined)
+    return {
+      ...answer?.view === undefined ? {} : { view: answer.view },
+      outcome: report.outcome,
+      localSessionId: report.localSessionId,
+      ...report.reason === undefined ? {} : { reason: report.reason },
+    }
+  },
   'host/session/blank': ({ mirrors, payload }) => {
     if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
     const body = requireRecord(payload)

@@ -292,6 +292,34 @@ export interface MirrorRuntime {
    */
   skippedRemoteSeqs: Set<number>
   /**
+   * Whether this runtime already reported a dropped `user/message`.
+   *
+   * A filtered event normally logs at debug, but a dropped *conversation*
+   * message is a different order of mistake: the replay filter decides what a
+   * non-human source means, and getting it wrong silently corrupts whatever
+   * projection folds that message — a goal round is the one that freezes the
+   * goal fold for good. The warning is therefore a warning, but once per
+   * runtime: a source the table forgot would otherwise print on every poll, and
+   * a log nobody can read is how the first occurrence stayed invisible.
+   */
+  noiseWarned: boolean
+  /**
+   * The last goal view the owning host answered with, when this mirror has
+   * reconciled one.
+   *
+   * Reconciliation asks the host for the authoritative goal (see
+   * `#reconcileGoal`), and a poll tick must not pay a round trip per event just
+   * to learn nothing changed. Keeping the last answer lets the next pass skip
+   * the request while the local fold still agrees with it — and forces one when
+   * it does not.
+   */
+  lastRemoteGoal?: {
+    readonly id: string
+    readonly revision: number
+    readonly phase: string
+    readonly roundsStarted: number
+  }
+  /**
    * Local sequence of each projected `workspace/changes` event, and the turn it
    * announced.
    *

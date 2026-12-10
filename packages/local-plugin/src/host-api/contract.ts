@@ -17,6 +17,7 @@ import type {
   DeleteWorkspaceResult,
   ModelCatalogResult,
   PromptDeliveryMode,
+  RemoteGoalView,
   RemoteSessionSummary,
   RemoteWorkspace,
   RenameWorkspaceResult,
@@ -53,6 +54,7 @@ export type HostApiEndpoint =
   | 'host/session/create'
   | 'host/session/blank'
   | 'host/session/open/claim'
+  | 'host/session/goal'
   | 'host/session/prompt'
   | 'host/session/cancel'
   | 'host/web-url'
@@ -91,7 +93,30 @@ export interface MirroredWorkspace {
  * against the wrong transcript would read as a failure of what they are looking
  * at now.
  */
-export type HostNotice = RemoteArchiveFailedNotice | MirrorPromptFailedNotice | MirrorRenameFailedNotice | RemoteArchivedNotice
+export type HostNotice =
+  | RemoteArchiveFailedNotice
+  | MirrorPromptFailedNotice
+  | MirrorRenameFailedNotice
+  | RemoteArchivedNotice
+  | MirrorGoalRebuiltNotice
+
+/**
+ * The mirror was replaced because its goal projection could never fold again.
+ *
+ * A mirrored Session's goal is a strict replay fold, and DSH latches the first
+ * event it cannot place: after that the banner stops following the host for the
+ * life of that log, and only a Session built from a fresh log recovers. The
+ * rebuild archives the old row and opens the new one, so the notice is the only
+ * thing that explains why the conversation the user was reading has a different
+ * identity — and why its history now starts where the host's snapshot does.
+ */
+export interface MirrorGoalRebuiltNotice {
+  readonly kind: 'mirrorGoalRebuilt'
+  /** The replacement Session the client is being sent to. */
+  readonly localSessionId: string
+  /** Stable localizable reference; the client owns the wording. */
+  readonly ui: UiText
+}
 
 /**
  * The host archived the Session this mirror projects.
@@ -295,6 +320,26 @@ export type MirrorTarget = {
   readonly remoteSessionId: string
 } | null
 
+/**
+ * The owning host's goal for one mirrored Session.
+ *
+ * `view` carries the host's own `GoalView` — including the `activation` that
+ * exists only in its process — so a banner in this browser can offer Resume when
+ * the host actually has automation armed. `outcome` reports what a requested
+ * reconciliation did, so the caller can tell "the two already agreed" from "I
+ * rebuilt your Session" without guessing from a changed id.
+ */
+export interface MirrorGoalAnswer {
+  /** The host's view, absent when it currently holds no goal. */
+  readonly view?: RemoteGoalView
+  /** What reconciliation did; only present when one was requested. */
+  readonly outcome?: 'unchanged' | 'repaired' | 'rebuilt' | 'unreachable'
+  /** The Session to show afterwards — a rebuild answers with a new one. */
+  readonly localSessionId?: string
+  /** Why reconciliation could not converge, for the log and the toast. */
+  readonly reason?: string
+}
+
 /** One request body. */
 export interface HostApiRequest {
   readonly endpoint: HostApiEndpoint
@@ -351,6 +396,16 @@ export interface HostApiPayloads {
   'host/session/create': { hostId: string; workspaceId?: string; cwd?: string; agentPreset?: string }
   'host/session/blank': { hostId: string; localWorkspaceId?: string; workspaceId?: string; agentPreset?: string }
   'host/session/open/claim': { visibleSessionId?: string } | undefined
+  /**
+   * Read or reconcile one mirrored Session's goal on the host that owns it.
+   *
+   * The read exists because a mirrored goal is a *replay*, and a replay can stop
+   * matching its source without any local failure surfacing: DSH's goal fold
+   * latches the first event it cannot place and keeps answering with the frozen
+   * value, so the banner looks valid while the host has moved on. Only the host
+   * can say what it actually holds.
+   */
+  'host/session/goal': { localSessionId: string; reconcile?: boolean }
   'host/session/prompt': {
     hostId: string
     sessionId: string
@@ -414,6 +469,16 @@ export interface HostApiValues {
   'host/session/create': HostCreateSessionResult
   'host/session/open/claim': { localSessionId?: string; sourceSessionId?: string; notices?: readonly HostNotice[] }
   'host/session/blank': { localSessionId: string }
+  /**
+   * The host's answer for one mirrored Session's goal.
+   *
+   * `view` is the host's own `GoalView`, including the `activation` this process
+   * cannot know: activation is process-local on the host, so a client reading it
+   * from the local fold would always be told `disarmed` and could never offer
+   * Resume. `null` means the Session is not a mirror, and the caller keeps its
+   * own answer.
+   */
+  'host/session/goal': MirrorGoalAnswer | null
   'host/session/prompt': AcceptedResult
   'host/session/cancel': AcceptedResult
   'host/web-url': WebUrlResult

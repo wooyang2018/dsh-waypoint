@@ -209,7 +209,7 @@ export async function mirroredNamespaceFixture(
     'session.prompt', 'session.cancel', 'llm.catalog',
     ...options.forwarding === false
       ? []
-      : ['session.goals', 'session.jobs', 'session.team', 'session.fork'],
+      : ['session.goals', 'session.goal-read', 'session.jobs', 'session.team', 'session.fork'],
   ])
   await f.service.sync()
 
@@ -496,7 +496,7 @@ export async function mirroredNamespaceFixture(
       f.setCapabilities([
         'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
         'session.prompt', 'session.cancel', 'llm.catalog',
-        ...enabled ? ['session.goals', 'session.jobs', 'session.team', 'session.fork'] : [],
+        ...enabled ? ['session.goals', 'session.goal-read', 'session.jobs', 'session.team', 'session.fork'] : [],
       ])
     },
     async teardown() {

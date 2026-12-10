@@ -191,16 +191,16 @@ describe('mirrored Session refusals', () => {
   it('translates a local fork boundary into the remote numbering', async () => {
     const f = await mirroredNamespaceFixture()
     try {
-      // The fixture's parent log holds a `user/message` the mirror drops as noise
-      // (it carries no `source.kind === 'user'`), so the two numberings already
-      // disagree by one: the projection's `turn/end` is local seq 2, remote seq 3.
-      // A mirror that forwarded the client's number blindly would cut the wrong
-      // event — or none at all — on the host.
+      // The fixture's parent log holds a `user/message` the mirror drops as
+      // injected context, so the two numberings disagree by one from that point:
+      // the projection's `turn/end` is local seq 3, remote seq 4. A mirror that
+      // forwarded the client's number blindly would cut the wrong event — or none
+      // at all — on the host.
       const end = f.localSession().snapshotEvents().find(event => event.type === 'turn/end')
       assert.ok(end !== undefined, 'the fixture must project the seeded turn end')
-      assert.equal(end.seq, 2, 'the projection numbers the turn end after the dropped message')
+      assert.equal(end.seq, 3, 'the projection numbers the turn end after the dropped message')
       await f.services.sessionController.fork({ sessionId: f.localSessionId, atSeq: end.seq })
-      assert.equal(f.calls.forks[0]?.atSeq, 3, 'the boundary the host cuts its own log with')
+      assert.equal(f.calls.forks[0]?.atSeq, 4, 'the boundary the host cuts its own log with')
     } finally {
       await f.teardown()
     }
@@ -257,7 +257,7 @@ describe('mirrored Session refusals', () => {
       const local = f.localSession()
       const localOnly = local.append('todo/write', { todos: [] })
       await f.services.sessionController.fork({ sessionId: f.localSessionId, atSeq: localOnly })
-      assert.equal(f.calls.forks[0]?.atSeq, 3, 'the seeded turn end is the last remote event shown')
+      assert.equal(f.calls.forks[0]?.atSeq, 4, 'the seeded turn end is the last remote event shown')
     } finally {
       await f.teardown()
     }

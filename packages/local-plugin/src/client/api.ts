@@ -20,6 +20,7 @@ import {
   type HostApiValues,
   type HostNotice,
   type MirrorFileResult,
+  type MirrorGoalAnswer,
   type MirrorTarget,
   type PublishPortResult,
   type RemoteHostsState,
@@ -129,6 +130,15 @@ export interface HostsApi {
    */
   readonly setAgentTools: (patch: Partial<AgentToolSettings>) => Promise<AgentToolSettings>
   readonly sessionMirror: (localSessionId: string) => Promise<MirrorTarget>
+  /**
+   * Read — and optionally reconcile — one mirrored Session's goal on its host.
+   *
+   * The only way this browser can learn a mirror's real `activation`: that value
+   * is process-local on the host, so the local projection always says
+   * `disarmed`, and a goal whose automation is armed there could never be
+   * offered a Resume here.
+   */
+  readonly sessionGoal: (localSessionId: string, reconcile?: boolean) => Promise<MirrorGoalAnswer | null>
   readonly setSessionModel: (input: {
     localSessionId: string
     provider: string
@@ -211,6 +221,10 @@ export function createHostsApi(ctx: Context): HostsApi {
     installNode: hostId => call('host/node-install', { hostId }),
     modelCatalog: hostId => call('host/model-catalog', { hostId }),
     sessionMirror: localSessionId => call('host/session/mirror', { localSessionId }),
+    sessionGoal: (localSessionId, reconcile) => call('host/session/goal', {
+      localSessionId,
+      ...reconcile === true ? { reconcile: true } : {},
+    }),
     setModelSource: (hostId, source) => call('host/model-source', { hostId, source }),
     setAutoProvision: (hostId, enabled) => call('host/auto-provision', { hostId, enabled }),
     setAgentTools: patch => call('agent-tools', patch),
