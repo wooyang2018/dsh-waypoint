@@ -52,6 +52,9 @@ import {
   type RemoteGoalResult,
   type RemoteJobFollowFrame,
   type RemoteJobListFrame,
+  type RemoteQueueMutationRequest,
+  type RemoteQueueMutationResult,
+  type RemoteSessionPending,
   type SessionSnapshot,
   type SessionStreamFrame,
   type StartSubagentRequest,
@@ -1362,6 +1365,35 @@ export class RemoteHostsService {
    */
   async setTeamMode(id: string, sessionId: string, enabled: boolean): Promise<{ enabled: boolean }> {
     return this.#withClient(id, client => client.setTeamMode(sessionId, enabled))
+  }
+
+  /**
+   * Read one remote Session's pending input on its owning host.
+   *
+   * Both halves of the answer — the queue and a plan selection awaiting the next
+   * pre-step — exist only in the process that runs the conversation, so this is a
+   * read of that process rather than of anything the log could supply.
+   * @param id - host id.
+   * @param sessionId - remote Session whose pending input is wanted.
+   * @returns the owner's queue and plan state.
+   */
+  async pendingState(id: string, sessionId: string): Promise<RemoteSessionPending> {
+    return this.#withClient(id, client => client.pendingState(sessionId))
+  }
+
+  /**
+   * Apply one queue mutation on the host that owns a remote Session.
+   *
+   * The queue lives there, so the host mints the item ids, decides whether a steer
+   * is allowed, and owns the splice that removes a delivered message. The mirror
+   * forwards and re-reads; it does not keep a second copy to edit.
+   * @param id - host id.
+   * @param sessionId - remote Session whose queue changes.
+   * @param request - the item and the action.
+   * @returns the host's acceptance receipt.
+   */
+  async updateQueue(id: string, sessionId: string, request: RemoteQueueMutationRequest): Promise<RemoteQueueMutationResult> {
+    return this.#withClient(id, client => client.updateQueue(sessionId, request))
   }
 
   /**

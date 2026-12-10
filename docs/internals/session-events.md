@@ -242,7 +242,8 @@ runtime.record.lastSeq = event.seq + 1
 
 | 远端事件 | 本地 | 为什么 |
 |---|---|---|
-| `compaction/start`、`compaction/end` | 丢弃 | 它们是**远端**的压缩锁。本地副本会暗示一个这份日志跑不了的事务 |
+| `compaction/start`、`compaction/end` | 丢弃 | `start` 不是一条"发生过某事"的记录，它是一把**锁**。DSH 判断能否压缩的办法是从后往前扫日志、找没有配对 `end` 的 `start`（`inspectCompactionEntryState`），找到就抛 `busy`（`assertCompactionInactive`）；而镜像从不压缩、也不写 `session/end-seed`（唯一能让陈旧锁失效的东西），一旦重放一把尚未关闭的锁，这个会话之后每一次压缩都只会得到 `busy`，永久。窗口边界正好卡在 start 与 end 之间时尤其危险。中间那条 `compaction/summary` 不是锁，它是对话证据，保留 |
+| `agent/inbox/spliced` | 重放，作为 bookkeeping | 它是队列的持久历史，`inbox` 投影按它折叠出会话真正的待发输入。它没有锁语义，按精确 splice 折叠天然幂等，所以丢弃它并不"安全"——丢弃正是让镜像的队列变成一份本地发明的原因（[sessions.md](sessions.md) §3） |
 | `compaction/summary` | 重放，`rawOutput` 缩到它的 `reasoning` 块 | `summary` 本身就是文本：默认后端把 `rawOutput` 投影到它的文本块上。它丢掉的块才是值得转发的，而只有 `reasoning` 有读者——轨迹面板从它画压缩的思考过程。没有 reasoning 存活时，`rawOutput` 与它的 `llmStreamCall` 判别字段一起丢掉，因为一条声称发生过流式调用却没有任何输出的摘要，正是格式校验器拒绝的形状 |
 | 检查点的 `user/message` | 作为替换重放 | 它是真正的表面替换，不是注入。把它当注入丢掉，正是 `runtime-context.ts` 那条 `source.kind !== 'user'` 规则会做的事——而那个模块用**相同**的 `surfaceOp` 形状注入，于是同一条规则会把检查点一起抓走 |
 | 注入的上下文（指令、运行时上下文、技能目录） | 丢弃 | 不变。它们会污染本地提示的来源 |

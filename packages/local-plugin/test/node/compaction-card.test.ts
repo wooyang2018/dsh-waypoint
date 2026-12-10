@@ -39,8 +39,15 @@ function snapshotOf(events: RawEvent[], live = false) {
   }
 }
 
-/** A remote log whose numbering is one ahead of the local one, on purpose. */
-const SPLICED: RawEvent = { seq: 0, type: 'agent/inbox/spliced', data: {} }
+/**
+ * A remote log whose numbering is one ahead of the local one, on purpose.
+ *
+ * The head is a compaction lock: the mirror drops it because replaying a lock
+ * would claim a transaction this log cannot run, so every later remote seq sits one
+ * position higher than its local counterpart. An inbox splice used to carry this
+ * role; it is replayed now, because the queue is remote fact.
+ */
+const HEAD: RawEvent = { seq: 0, type: 'compaction/start', data: { compactionId: 'compaction-1' } }
 
 function turn(turnNumber: number, at: number): RawEvent[] {
   return [
@@ -99,7 +106,7 @@ function compaction(range: { start: number; end: number }, at: number): RawEvent
 
 describe('a mirrored /compact produces the card evidence', () => {
   it('the command, its cited summary and the replacement correlation all line up', async () => {
-    const opening = [SPLICED, ...turn(1, 1)]
+    const opening = [HEAD, ...turn(1, 1)]
     const test = harness()
     test.setRemote([parent])
     test.setSnapshot(parent.sessionId, snapshotOf(opening, true))
@@ -173,7 +180,7 @@ describe('a mirrored /compact produces the card evidence', () => {
       assert.equal(source.sourceCommandId, 'cmd-1', 'it correlates to the command row')
       const op = checkpoint.surfaceOp
       assert.ok(typeof op === 'object' && op !== null, 'it is a replacement, not an append')
-      // Remote 1..3 are local 0..2: the splice was dropped, so the numbers differ.
+      // Remote 1..3 are local 0..2: the lock was dropped, so the numbers differ.
       assert.deepEqual(op, { op: 'replace', startSeq: 0, endSeq: 2 }, 'the span is in local numbering')
       assert.ok(op.endSeq < 3, 'an unremapped endSeq would name an event past the span')
 

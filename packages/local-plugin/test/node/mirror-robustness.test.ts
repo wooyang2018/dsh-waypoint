@@ -309,15 +309,15 @@ describe('the projection diagnostic accounts for consumed events', () => {
   it('reports a filtered event as routine, not as a loss', async () => {
     const test = await mounted()
     try {
-      // `agent/inbox/spliced` is filtered by `isMirrorNoise`, so it never appends.
+      // `compaction/start` is filtered by `isMirrorNoise`, so it never appends.
       test.setSnapshot(parent.sessionId, snapshotOf([
         ...HEALTHY,
-        { seq: 3, type: 'agent/inbox/spliced', data: {} },
+        { seq: 3, type: 'compaction/start', data: { compactionId: 'c-1' } },
       ], false, 4))
       await test.poll(parent.sessionId)
 
       const debug = test.debugLines.join('\n')
-      assert.match(debug, /filtered remote .*agent\/inbox\/spliced/u, 'the filter is stated')
+      assert.match(debug, /filtered remote .*compaction\/start/u, 'the filter is stated')
       assert.doesNotMatch(
         test.warnings.join('\n'),
         /advanced lastSeq.*without appending/u,

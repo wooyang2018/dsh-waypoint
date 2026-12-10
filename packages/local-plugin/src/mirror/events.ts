@@ -40,6 +40,15 @@ export type EventRole = 'remote-surface' | 'local-only' | 'noise' | 'bookkeeping
 /** Types that are remote transaction bookkeeping rather than conversation. */
 const BOOKKEEPING_TYPES: readonly string[] = [
   'agent-preset/selected',
+  /**
+   * The queue's own durable history, replayed rather than dropped.
+   *
+   * It is bookkeeping and not a transcript node — the `inbox` projection folds it
+   * and nothing renders it — but it is *remote fact*: the queue the Session holds
+   * is exactly this fold. The mirror keeps no queue of its own any more, so this
+   * is how a pending message survives a response, a restart and a re-attach.
+   */
+  'agent/inbox/spliced',
   'approval/asked',
   'approval/decided',
   'approval/policy',
@@ -98,13 +107,23 @@ const BOOKKEEPING_TYPES: readonly string[] = [
 /**
  * Types the mirror drops, because replaying them would invent a transaction.
  *
- * `agent/inbox/spliced` is a projection of remote pending input, and the
- * `compaction/start` / `compaction/end` pair is the *remote* compaction lock. A
- * local copy of the lock would imply a transaction this log cannot run, so only
- * the lock is dropped — its middle, `compaction/summary`, is conversation
- * evidence and survives as bookkeeping.
+ * `compaction/start` is not a record of something that happened — it is a **lock**.
+ * DSH decides whether compaction may run by scanning the log backwards for an
+ * unmatched `start` (`inspectCompactionEntryState`) and then refusing `busy`
+ * (`assertCompactionInactive`). The mirror never compacts and never writes
+ * `session/end-seed`, which is the only thing that invalidates a stale lock, so a
+ * replayed pair whose `end` fell outside the seeded window would leave a lock here
+ * that nothing on this side can open: every later compaction in the Session would
+ * answer `busy`, permanently. The lock is therefore dropped and its middle,
+ * `compaction/summary`, is kept — that one is conversation evidence, not a
+ * transaction.
+ *
+ * `agent/inbox/spliced` used to be here for a different reason, and it was wrong.
+ * It is not a lock and carries no forward-only semantics: it is an exact array
+ * splice, so replaying it is idempotent and builds the queue the Session actually
+ * holds. Dropping it is what made a mirrored Session's queue a local invention.
  */
-const NOISE_TYPES: readonly string[] = ['agent/inbox/spliced', 'compaction/start', 'compaction/end']
+const NOISE_TYPES: readonly string[] = ['compaction/start', 'compaction/end']
 
 /**
  * Types whose local copy is authoritative, so a seed window does not replay them.
@@ -137,7 +156,6 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
  * not".
  */
 const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
-  'agent/inbox/spliced',
   'model/selection',
   'request/header',
   'turn/end',
@@ -645,10 +663,10 @@ export function isNoLocalAnswerer(error: unknown): boolean {
  *
  * Two families are filtered, and the reasons are deliberately separate:
  *
- * - **Remote transaction bookkeeping.** `agent/inbox/spliced` is a projection of
- *   remote pending input, and the `compaction/start` / `compaction/end` pair is
- *   the *remote* compaction lock. A local copy of the lock would imply a
- *   transaction this log cannot run, so only the lock is dropped — its middle,
+ * - **The remote compaction lock.** `compaction/start` / `compaction/end` is the
+ *   *remote* compaction lock, and a local copy would imply a transaction this log
+ *   cannot run — it would answer `busy` forever, because only a remote `end` can
+ *   open it. See `NOISE_TYPES` for the full argument. Its middle,
  *   `compaction/summary`, is conversation evidence and survives.
  * - **Injected model context.** Remote DSH adds instructions, runtime context
  *   and the skill catalog as `user/message` events with non-human sources.
@@ -1075,92 +1093,6 @@ export function pendingUserIndex(
     return shape === '' ? -1 : pending.findIndex(entry => entry.text === '' && entry.shape === shape)
   }
   return pending.findIndex(entry => entry.text === text)
-}
-
-/** One recorded Session event, as {@link deliveredQueuedInput} reads it. */
-export interface QueuedInputEvent {
-  readonly seq?: number
-  readonly type?: string
-  readonly data?: unknown
-}
-
-/**
- * Queued prompts a Session's own log already delivered.
- *
- * The mirror's queue used to live only in a private array, so a row that
- * outlived the process that queued it was unusable: the live queue was empty,
- * `updateQueue` answered `session/queue-item-not-found` ("this message may
- * already have started sending"), and no `turn/end` flush ever read it. The row
- * itself was still in the log — that is what the dock rendered — because the
- * delivery was recorded without the removal splice that should have cleared it.
- *
- * This answers "which of those rows are leftovers" from the log alone, so a
- * mount can drop them instead of delivering the same prompt twice:
- *
- * - A `user/message` carrying the queued item's own id is its delivery. The
- *   forward path appends the accepted message with the queued message's id.
- * - One whose text and attachment signature match, appended *after* the item
- *   was inserted, is the echo-won race: the remote's `user/message` arrived
- *   before the send resolved, so the local node carries the remote's id. The
- *   insertion seq keeps an identical earlier prompt from claiming a newer row.
- *
- * @param events - the Session's own log, oldest first.
- * @returns ids of queued messages that are no longer waiting.
- */
-export function deliveredQueuedInput(events: readonly QueuedInputEvent[]): ReadonlySet<string> {
-  const queues: Record<'next-turn' | 'next-step', unknown[]> = { 'next-turn': [], 'next-step': [] }
-  const insertedAt = new Map<string, number>()
-  const delivered = new Set<string>()
-  for (const event of events) {
-    const seq = typeof event.seq === 'number' ? event.seq : 0
-    if (event.type === 'agent/inbox/spliced') {
-      const data = (event.data ?? {}) as { target?: unknown; start?: unknown; removedCount?: unknown; inserted?: unknown }
-      const target = data.target === 'next-step' ? 'next-step' : 'next-turn'
-      const list = queues[target]
-      const inserted = Array.isArray(data.inserted) ? data.inserted : []
-      // `splice` clamps an out-of-range start or count itself, so a malformed
-      // splice shifts nothing; the fold only needs the shape the projection reads.
-      list.splice(
-        typeof data.start === 'number' ? data.start : list.length,
-        typeof data.removedCount === 'number' ? data.removedCount : 0,
-        ...inserted,
-      )
-      for (const message of inserted) {
-        const id = messageIdentityOf(message)
-        if (id !== undefined && !insertedAt.has(id)) insertedAt.set(id, seq)
-      }
-      continue
-    }
-    if (event.type !== 'user/message') continue
-    const data = event.data
-    if (!isUserPromptMessage(data)) continue
-    const id = messageIdentityOf(data)
-    const text = promptTextFromRemote(data)
-    const signature = promptSignatureFromRemote(data)
-    // One delivery settles exactly one queued row. Consuming the match keeps a
-    // user who queued the same text twice from losing both rows to one prompt.
-    for (const target of ['next-turn', 'next-step'] as const) {
-      const list = queues[target]
-      const index = list.findIndex((pending) => {
-        const pendingId = messageIdentityOf(pending)
-        if (pendingId === undefined) return false
-        if (seq <= (insertedAt.get(pendingId) ?? Number.POSITIVE_INFINITY)) return false
-        if (pendingId === id) return true
-        // No text and no attachment is not an identity; a continuation or an
-        // injected notice with neither must not claim a queued row.
-        if (text === '' && signature === '') return false
-        if (promptText(pending) !== text) return false
-        const content = (pending as { content?: unknown }).content
-        return attachmentSignature(Array.isArray(content) ? content : []) === signature
-      })
-      if (index < 0) continue
-      const [consumed] = list.splice(index, 1)
-      const consumedId = messageIdentityOf(consumed)
-      if (consumedId !== undefined) delivered.add(consumedId)
-      break
-    }
-  }
-  return delivered
 }
 
 /** One prompt part this mirror knows how to forward, in message order. */

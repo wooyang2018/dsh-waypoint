@@ -73,6 +73,8 @@ import type { AgentDiscoveryState } from './discovery.ts'
 import { DISCOVERY_STATE_VERSION } from './discovery.ts'
 import type {
   RemoteGoalResult,
+  RemoteQueueMutationResult,
+  RemoteSessionPending,
   RemoteTeamModeResult,
   RemoteWorkingDirectoryResult,
 } from './session-state.ts'
@@ -759,6 +761,35 @@ export function isRemoteGoalResult(value: unknown): value is RemoteGoalResult {
 /** Guard for one Team mode acknowledgement. */
 export function isRemoteTeamModeResult(value: unknown): value is RemoteTeamModeResult {
   return isRecord(value) && typeof value.enabled === 'boolean'
+}
+
+/** Guard for one committed queue mutation. */
+export function isRemoteQueueMutationResult(value: unknown): value is RemoteQueueMutationResult {
+  return isRecord(value) && value.accepted === true
+}
+
+/**
+ * Guard for one Session's pending input.
+ *
+ * The queue is checked as "two arrays of opaque messages" rather than by message
+ * shape: a pending message is DSH's own `UserMessage`, which this package does not
+ * own, and the caller forwards it back verbatim. What must be provable here is the
+ * envelope — a host that answered something else entirely must not read as an
+ * empty queue.
+ *
+ * `plan.pending` is optional because it appears only while a selection waits for
+ * the next accepted pre-step; a plan selection committed between turns is already
+ * in `active` and has nothing left pending.
+ */
+export function isRemoteSessionPending(value: unknown): value is RemoteSessionPending {
+  if (!isRecord(value)) return false
+  const queue = value.queue
+  if (!isRecord(queue)) return false
+  if (!Array.isArray(queue['next-turn']) || !Array.isArray(queue['next-step'])) return false
+  const plan = value.plan
+  if (!isRecord(plan)) return false
+  if (typeof plan.active !== 'boolean') return false
+  return plan.pending === undefined || typeof plan.pending === 'boolean'
 }
 
 /**

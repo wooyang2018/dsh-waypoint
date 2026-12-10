@@ -1,20 +1,22 @@
 /**
- * The queue a mirrored Session's dock edits, and the refusals when it cannot.
+ * The refusals a mirrored Session's queue answers with, and the model-selection
+ * memory that shares this file.
  *
- * The dock's three actions on an item still waiting to be sent — edit, remove,
- * and steer while a turn runs — are answered from here. The item waits in the
- * façade's own inbox, not in remote state, so a mutation either lands in the
- * list the flush reads or is refused with a code the client already branches
- * on; the half-answer this module exists to prevent is one the dock cannot see.
+ * The dock's three actions on an item still waiting to be sent — edit, remove, and
+ * steer while a turn runs — are forwarded to the host that owns the queue, so the
+ * only thing left here is the shape of a refusal. It has to be the Gateway's own:
+ * structural, never `instanceof`, because a bundle that does not share the
+ * Gateway's copy of the class still has to answer a typed failure.
  *
- * Moved out of `service.ts` unchanged; the inbox is passed in, never reached
- * for.
+ * What is deliberately *not* here any more is the queue itself. `locateQueuedItem`
+ * and `queueRecordError` existed because this side edited the queue and had to find
+ * the item and report a splice the log refused; both questions belong to the host.
  *
  * @module dsh-waypoint/mirror/queue-mutations
  */
 
-import { messageIdentity, selectionKey } from './events.ts'
-import type { MirrorInbox, MirrorModelSelection, MirrorRuntime } from './types.ts'
+import { selectionKey } from './events.ts'
+import type { MirrorModelSelection, MirrorRuntime } from './types.ts'
 
 /** Whether the picker should stop offering a selection the remote refused. */
 export function selectionRejected(runtime: MirrorRuntime, selection: MirrorModelSelection): boolean {
@@ -27,42 +29,18 @@ export function rejectSelection(runtime: MirrorRuntime, selection: MirrorModelSe
 }
 
 /**
- * Find one queued item the way the native command does: next-turn first, then
- * next-step.
- *
- * The target is returned with the message because `steer` is only legal on a
- * next-turn item, and the caller must name the list it is about to touch rather
- * than search a second time.
- *
- * @param inbox the mirror's queue.
- * @param itemId identity the caller named.
- * @returns the list it is in and the message itself, or undefined.
- */
-export function locateQueuedItem(
-  inbox: MirrorInbox,
-  itemId: unknown,
-): { readonly target: 'next-turn' | 'next-step'; readonly message: unknown } | undefined {
-  for (const target of ['next-turn', 'next-step'] as const) {
-    const list = target === 'next-turn' ? inbox.nextTurn : inbox.nextStep
-    const message = list.find(candidate => messageIdentity(candidate) === itemId)
-    if (message !== undefined) return { target, message }
-  }
-  return undefined
-}
-
-/**
  * Build one queue refusal in the shape the Gateway's `RemoteError` has.
  *
  * Discrimination is structural — the marker plus a string `code` — never
  * `instanceof`; that is `dsh-typert-protocol`'s own contract (`remoteErrorOf`),
  * written so a bundle that does not share the Gateway's copy of the class can
  * still answer a typed failure. It cannot be imported here: the package is not a
- * dependency of this plugin, and pulling one in for four refusals would be a
- * runtime dependency the released bundle does not need.
+ * dependency of this plugin, and pulling one in for a handful of refusals would be
+ * a heavier coupling than the four fields it carries.
  *
- * @param code stable failure code the client already branches on.
- * @param message human diagnostic carried across the wire.
- * @param details structured payload typed by the code.
+ * @param code - the Gateway's error code.
+ * @param message - operator-facing sentence; the client localizes its own copy.
+ * @param details - machine-readable context for the client.
  * @returns the error to throw.
  */
 export function queueMutationError(code: string, message: string, details: Record<string, unknown>): Error {
@@ -72,23 +50,4 @@ export function queueMutationError(code: string, message: string, details: Recor
     details,
     isDSHRemoteError: true as const,
   })
-}
-
-/**
- * The refusal for a queue change the Session log would not accept.
- *
- * The queue is durable only through the splice events, so a mutation whose event
- * was refused has not happened. Answering success anyway would leave the dock
- * showing a row the mirror no longer tracks, which is the failure this seam
- * exists to prevent; a LocalError-shaped refusal lets the client say so.
- *
- * @param itemId - the queued item the caller named.
- * @returns the error to throw.
- */
-export function queueRecordError(itemId: unknown): Error {
-  return queueMutationError(
-    'gateway/internal',
-    `queued item ${String(itemId)} could not be updated because the Session log refused the change`,
-    {},
-  )
 }

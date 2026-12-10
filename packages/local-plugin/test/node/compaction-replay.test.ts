@@ -211,13 +211,17 @@ describe('compaction in a mirrored Session', () => {
   })
 
   it('translates a replacement range into local numbering instead of passing it through', async () => {
-    // The inbox splice is filtered, so every later remote seq sits one position
-    // higher than its local counterpart. An untranslated range would therefore
-    // name `end 2`, which locally is the turn end — and the splice is the only
-    // reason the two numbers differ.
-    const spliced: RawEvent = { seq: 0, type: 'agent/inbox/spliced', data: {} }
+    // The remote log opens with a compaction lock the mirror drops, so every later
+    // remote seq sits one position higher than its local counterpart. An
+    // untranslated range would therefore name `end 3`, which locally is the turn
+    // end — and the dropped lock is the only reason the two numbers differ.
+    //
+    // The lock used to be dropped together with an inbox splice, and this case used
+    // the splice as the offset. The splice is replayed now (the queue is remote
+    // fact), so the lock takes over the role; what must not change is that the
+    // offset exists and the range is translated into it.
     const events: RawEvent[] = [
-      spliced,
+      lock(0),
       start(1, 1), say(1, 2), end(1, 3),
       lock(4),
       summary(5, { start: 1, end: 3 }),
@@ -228,7 +232,7 @@ describe('compaction in a mirrored Session', () => {
     try {
       const local = test.local.snapshotEvents()
       assert.equal(
-        local.some(event => event.type === 'agent/inbox/spliced'),
+        local.some(event => event.type === 'compaction/start'),
         false,
         'the preamble proves the two logs are offset',
       )
@@ -252,8 +256,10 @@ describe('compaction in a mirrored Session', () => {
     // original defect survived. This case mounts an ordinary conversation first
     // and then streams the compaction through `#appendEvent`, which is the path
     // a `/compact` in an already-open mirror takes.
-    const spliced: RawEvent = { seq: 0, type: 'agent/inbox/spliced', data: {} }
-    const base: RawEvent[] = [spliced, start(1, 1), say(1, 2), end(1, 3)]
+    // The head is the remote's own compaction lock, which the mirror drops: it is
+    // what keeps the remote and local numberings one apart, so an untranslated
+    // range stays observably wrong on this path too.
+    const base: RawEvent[] = [lock(0), start(1, 1), say(1, 2), end(1, 3)]
     const test = await mounted(base)
     try {
       test.setSnapshot(parent.sessionId, snapshotOf([

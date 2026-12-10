@@ -41,7 +41,10 @@ export class RemoteMirrorAgent implements MirrorAgent {
     this.scope = createScope(ctx, this)
     this.ctx = this.scope.ctx
     this.options = options
-    this.inbox = createMirrorInbox(runtime.session, () => mirror.queuedInput(runtime.session))
+    this.inbox = createMirrorInbox(
+      () => mirror.pendingQueues(runtime),
+      () => mirror.queuedInput(runtime.session),
+    )
   }
 
   /**
@@ -86,8 +89,15 @@ export class RemoteMirrorAgent implements MirrorAgent {
     return this.#runtime.running ? 'running' : 'idle'
   }
 
+  /**
+   * Cancel the remote turn.
+   *
+   * The queue is deliberately left alone: the remote's own cancel preserves it
+   * (`keepInbox`), so the messages the user typed are still waiting where they will
+   * actually run. Clearing here deleted the only visible copy of input nobody had
+   * sent yet.
+   */
   cancel(): void {
-    this.inbox.clear()
     this.#mirror.cancel(this.#runtime)
   }
 
@@ -105,11 +115,14 @@ export class RemoteMirrorAgent implements MirrorAgent {
     else this.#mirror.prompt(this.#runtime, message, 'queue')
   }
 
+  /**
+   * Queue one message for the remote.
+   *
+   * A running turn does not make this a local append: the remote Agent owns the
+   * queue, and its own `followup` is what puts the message there. Writing a splice
+   * here instead is what left the dock showing input the remote had never received.
+   */
   followup(message: unknown): void {
-    if (this.#runtime.running) {
-      this.inbox.splice('next-turn', this.inbox.nextTurn.length, 0, [message])
-      return
-    }
     this.#mirror.prompt(this.#runtime, message, 'queue')
   }
 
@@ -143,7 +156,9 @@ export class LazyRemoteMirrorAgent implements MirrorAgent {
     this.options = options
     this.scope = createScope(ctx, this)
     this.ctx = this.scope.ctx
-    this.inbox = createMirrorInbox(pending.session, () => mirror.queuedInput(pending.session))
+    // A draft has no remote Session, so there is no pending answer to prefer: the
+    // projection is the only reader, and it is empty until the first prompt lands.
+    this.inbox = createMirrorInbox(() => undefined, () => mirror.queuedInput(pending.session))
     this.#delegate = pending.delegate
   }
 
@@ -173,11 +188,9 @@ export class LazyRemoteMirrorAgent implements MirrorAgent {
   }
 
   cancel(): void {
-    if (this.#delegate !== undefined) {
-      this.#delegate.cancel()
-      return
-    }
-    this.inbox.clear()
+    // A draft has no remote turn to cancel and no local queue to clear: the
+    // queued messages belong to the remote as soon as the first prompt lands.
+    this.#delegate?.cancel()
   }
 
   whenIdle(): Promise<void> {

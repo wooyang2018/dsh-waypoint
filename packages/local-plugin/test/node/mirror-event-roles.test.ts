@@ -79,6 +79,18 @@ describe('mirror event roles', () => {
     assert.equal(isMirrorLocalAppend('plugin:dsh-waypoint/anything'), true)
   })
 
+  it('replays the remote queue history as bookkeeping', () => {
+    // The queue is the remote Agent's inbox, and `agent/inbox/spliced` is its
+    // durable history: the `inbox` projection folds these. Dropping them is what
+    // used to make a mirrored Session's queue a local invention, so this asserts
+    // both halves — replayed, and not a transcript node.
+    assert.equal(eventRole('agent/inbox/spliced'), 'bookkeeping')
+    assert.equal(isMirrorNoise(remoteEvent('agent/inbox/spliced')), false)
+    assert.equal(isClassifiedEventType('agent/inbox/spliced'), true)
+    // Bookkeeping, not "the mirror wrote it": the mirror no longer appends one.
+    assert.equal(isMirrorLocalAppend('agent/inbox/spliced'), false)
+  })
+
   it('drops the remote compaction lock and keeps its summary', () => {
     // The pair is the *remote* transaction; the middle is conversation evidence.
     // Replaying the lock would imply a local one, dropping the summary would lose
@@ -103,7 +115,7 @@ describe('mirror event roles', () => {
     // `MIRROR_LOCAL_APPENDS` gates `#transcriptBeyondRecord`: a node above the
     // recorded floor that the mirror wrote is routine, and reading it as remote
     // content raises `lastSeq` on the normal path, dropping events.
-    for (const type of ['user/message', 'turn/end', 'model/selection', 'request/header', 'agent/inbox/spliced']) {
+    for (const type of ['user/message', 'turn/end', 'model/selection', 'request/header']) {
       assert.equal(MIRROR_LOCAL_APPENDS.has(type), true, `${type} is written locally`)
       assert.equal(isMirrorLocalAppend(type), true)
     }

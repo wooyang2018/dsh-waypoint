@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Changed
+
+- **The queue a mirrored Session shows is the remote Agent's, not a local copy.** Enqueueing, editing,
+  removing and steering a pending message used to be answered by this side: `createMirrorInbox` appended
+  its own `agent/inbox/spliced`, `turn/end` flushed that list to the host, and `updateQueue` edited it in
+  place. The reason recorded for not forwarding the mutation was that "the remote has no such item to
+  find" — which was circular, because the id was minted here only because the queue was kept here. A
+  queue written locally cannot be the queue the remote will run: a restart forgot it while the dock kept
+  showing it, nothing could edit or send it, and two clients disagreed without either being wrong.
+  The host now owns it. `POST /sessions/:id/queue` forwards the mutation to its own
+  `sessionController.updateQueue` (so the item id is one it minted), and `GET /sessions/:id/pending`
+  reports the queue plus a plan selection that is waiting for its next pre-step — that half never reaches
+  the log at all, so no replay could produce it. Both ride new capabilities, `session.queue` and
+  `session.pending`; an agent without them falls back to the replayed projection for reads and refuses
+  the write rather than editing a local copy. `agent/inbox/spliced` is now replayed as bookkeeping
+  instead of dropped, which is what makes that projection the queue's durable history; the
+  `compaction/start`/`compaction/end` pair is still dropped, and for a different reason — it is a lock,
+  not a record, and a mirrored copy would answer `busy` forever. The costs are stated in
+  `docs/internals/sessions.md` rather than glossed: one round trip per enqueue, and the queue is only as
+  fresh as the last poll when the host cannot be reached.
+
 ### Fixed
 
 - **A loopback address in a transcript never published its port.** The interceptor resolved its anchor

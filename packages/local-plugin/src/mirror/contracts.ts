@@ -43,6 +43,7 @@
 import type {
   RemoteGoalRequest,
   RemoteGoalResult,
+  RemoteSessionPending,
   RemoteJobFollowFrame,
   RemoteJobListFrame,
   SubagentResultValue,
@@ -140,8 +141,11 @@ export interface SessionRoutingPort {
   remoteSessionForCommand(localSessionId: string): Promise<string>
   /** The remote composition a mirrored Session's catalogs answer from. */
   catalogAddressFor(localSessionId: string): CatalogAddress | undefined
-  /** Apply one queue mutation to a mirrored Session's inbox. */
-  applyMirrorQueueMutation(runtime: MirrorRuntime, request: MirrorQueueMutationRequest): MirrorQueueMutationValue
+  /** Apply one queue mutation on the host that owns the Session. */
+  applyMirrorQueueMutation(
+    runtime: MirrorRuntime,
+    request: MirrorQueueMutationRequest,
+  ): Promise<MirrorQueueMutationValue>
   /**
    * Remember that a remote absolute path was produced by a host, not found here.
    *
@@ -223,6 +227,15 @@ export interface ForwardingPort {
   forwardGoal(localSessionId: string, request: RemoteGoalRequest): Promise<RemoteGoalResult | undefined>
   /** Save one Team mode selection on the host that owns the Session. */
   forwardTeamMode(localSessionId: string, enabled: boolean): Promise<boolean | undefined>
+  /**
+   * Read one Session's pending input — its queue and a plan selection awaiting the
+   * next pre-step — from the host that owns the Session.
+   *
+   * `undefined` means "read the replayed projections instead": a local Session, or
+   * a host that cannot be asked. Both halves are process state on the owner, so the
+   * local answer is a fallback rather than a second opinion.
+   */
+  forwardPending(localSessionId: string): Promise<RemoteSessionPending | undefined>
   /** Stream the remote host's job roster for one mirrored Session. */
   forwardJobs(localSessionId: string, signal: AbortSignal): AsyncIterable<RemoteJobListFrame> | undefined
   /** Stream one remote job's retained output and settlement. */

@@ -32,6 +32,8 @@ import {
   sessionJobsPath,
   sessionJobFollowPath,
   sessionTeamPath,
+  sessionPendingPath,
+  sessionQueuePath,
   workspaceDeletePath,
   workspaceRenamePath,
   workspaceSessionsPath,
@@ -100,6 +102,9 @@ import type { RemoteFileReferenceRequest, RemoteFileReferenceResult } from './fi
 import type {
   RemoteGoalRequest,
   RemoteGoalResult,
+  RemoteQueueMutationRequest,
+  RemoteQueueMutationResult,
+  RemoteSessionPending,
   RemoteTeamModeRequest,
   RemoteTeamModeResult,
   RemoteWorkingDirectoryRequest,
@@ -157,6 +162,8 @@ import {
   isRemoteFileSearchResult,
   isRemoteFileReferenceResult,
   isRemoteGoalResult,
+  isRemoteQueueMutationResult,
+  isRemoteSessionPending,
   isRemoteTeamModeResult,
   isRemoteWorkingDirectoryResult,
   isRemoteJobListFrame,
@@ -516,6 +523,38 @@ export class RemoteAgentClient {
       method: 'POST',
       body: { enabled } satisfies RemoteTeamModeRequest,
     })
+  }
+
+  /**
+   * Apply one queue mutation on the Session's owning host.
+   *
+   * The item id is that host's own, minted when the message was queued, which is
+   * why the mutation travels: an id invented here would name nothing on the
+   * machine whose queue is being edited.
+   * @param sessionId - remote Session whose queue changes.
+   * @param request - the pending item and the action to apply.
+   * @returns the host's acceptance receipt.
+   */
+  updateQueue(sessionId: string, request: RemoteQueueMutationRequest): Promise<RemoteQueueMutationResult> {
+    return this.#request(sessionQueuePath(sessionId), isRemoteQueueMutationResult, {
+      method: 'POST',
+      body: { itemId: request.itemId, action: request.action } as unknown as Record<string, unknown>,
+    })
+  }
+
+  /**
+   * Read what one Session has accepted but not yet acted on.
+   *
+   * The mirror keeps no queue and no pending plan selection of its own: both are
+   * process state on the host that runs the conversation. This read is how a
+   * queued message reaches this side before any event describes it, and how a
+   * plan change awaiting the next pre-step becomes visible at all — that selection
+   * is not written to the log.
+   * @param sessionId - remote Session whose pending input is wanted.
+   * @returns the queue and the plan state, as the owner reads them now.
+   */
+  pendingState(sessionId: string): Promise<RemoteSessionPending> {
+    return this.#request(sessionPendingPath(sessionId), isRemoteSessionPending, { method: 'GET' })
   }
 
   /**

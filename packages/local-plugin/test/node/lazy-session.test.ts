@@ -223,120 +223,57 @@ describe('lazy remote Session creation', () => {
     }
   })
 
-  it('moves a draft\'s queued message before the runtime becomes visible', async () => {
-    // The window: `#runtimes.set` makes the runtime reachable through
-    // `runtimeForLocalSession`, which is what `session-queue.ts` consults. If the
-    // draft's queue had not moved yet, a delete landed on an empty inbox
-    // (`session/queue-item-not-found`) and the migration that followed put the
-    // message back in time for `turn/end` to send it.
+  it('has no local queue to migrate: a draft asks the host that will own its queue', async () => {
+    // A draft is a local Session with no remote counterpart, so it holds no queue:
+    // anything the user types is the remote's from the moment the first prompt
+    // creates it. This used to be a migration between two local inboxes, and the
+    // window it protected — a delete landing on an inbox the runtime does not read
+    // — cannot exist once there is only one queue, on the host.
     const test = harness()
     try {
       await test.service.start()
       const localWorkspaceId = test.service.localWorkspaceIds()[0]
       assert.ok(localWorkspaceId)
       const blank = await test.service.startBlankSession('host-test', { localWorkspaceId })
-
-      // Give the new remote Session one summarized turn, so materialization has a
-      // prefetch to pause on — that is the first await after the runtime mounts.
-      const hosts = test.hosts as unknown as {
-        createSession: (...args: unknown[]) => Promise<{ sessionId: string }>
-      }
-      const create = hosts.createSession.bind(hosts)
-      hosts.createSession = async (...args) => {
-        const created = await create(...args)
-        test.setSnapshot(created.sessionId, {
-          cursor: 1,
-          live: true,
-          truncated: false,
-          events: [{
-            seq: 0,
-            type: 'workspace/changes',
-            time: Date.parse('2026-11-29T00:00:00.000Z'),
-            data: { turn: 1, changes: [] },
-          }],
-        } as never)
-        return created
-      }
-
-      let prefetchReached = false
-      let release!: () => void
-      const gate = new Promise<void>(resolve => { release = resolve })
-      test.service.setChangesPrefetch(async () => {
-        prefetchReached = true
-        await gate
-      })
-
       const lazy = test.liveAgents.get(blank.localSessionId) as unknown as {
         send(message: unknown): void
-        inbox: { splice(target: 'next-turn' | 'next-step', start: number, deleteCount: number, inserted: unknown[]): unknown[] }
+        inbox: { readonly nextTurn: readonly unknown[]; readonly hasPending: boolean }
       }
-      const queued = { id: 'queued-1', role: 'user', content: [{ type: 'text', text: 'the follow-up' }] }
-      lazy.inbox.splice('next-turn', 0, 0, [queued])
+      assert.equal(lazy.inbox.hasPending, false, 'a draft holds nothing locally')
 
       lazy.send({ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'first' }] })
-      await waitFor(() => prefetchReached)
-
-      const runtime = test.service.runtimeForLocalSession(blank.localSessionId) as unknown as {
-        agent: { inbox: { hasPending: boolean } }
-      }
-      assert.ok(runtime !== undefined, 'the runtime is exposed by this point')
-      assert.doesNotThrow(() => test.service.applyMirrorQueueMutation(runtime as never, {
-        sessionId: blank.localSessionId,
-        itemId: 'queued-1',
-        action: { kind: 'remove' },
-      } as never), 'the delete must reach the inbox that holds the item')
-      assert.equal(runtime.agent.inbox.hasPending, false, 'the queued message is gone')
-
-      release()
-      await waitFor(() => test.prompts.length >= 1)
-      assert.deepEqual(
-        test.prompts.map(prompt => prompt.text),
-        ['first'],
-        'the deleted message must never reach the remote',
-      )
-    } finally {
-      await test.service.dispose()
-      await test.ctx.fiber.dispose()
-    }
-  })
-
-  it('carries a message queued before the first prompt onto the Agent the flush reads', async () => {
-    // A draft and its materialized counterpart are different Agent objects with
-    // separate inboxes over the same Session. The `turn/end` flush reads the
-    // runtime's, so anything queued on the draft has to move with the Session or
-    // the message the user left would never be sent.
-    const test = harness()
-    try {
-      await test.service.start()
-      const localWorkspaceId = test.service.localWorkspaceIds()[0]
-      assert.ok(localWorkspaceId)
-      const blank = await test.service.startBlankSession('host-test', { localWorkspaceId })
-      const lazy = test.liveAgents.get(blank.localSessionId) as unknown as {
-        send(message: unknown, target?: unknown, wakeup?: boolean): void
-        inbox: {
-          splice(target: 'next-turn' | 'next-step', start: number, deleteCount: number, inserted: unknown[]): unknown[]
-        }
-      }
-      const queued = { id: 'queued-1', role: 'user', content: [{ type: 'text', text: 'the follow-up' }] }
-      lazy.inbox.splice('next-turn', 0, 0, [queued])
-      lazy.send({ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'first' }] }, undefined, true)
       for (let attempt = 0; attempt < 100 && test.prompts.length === 0; attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 10))
       }
       assert.equal(test.prompts.length, 1, 'the first prompt materialized the Session')
+
+      const record = Object.values((await test.state()).sessions)
+        .find(candidate => candidate.localSessionId === blank.localSessionId)
+      assert.ok(record !== undefined)
+      // Once materialized the queue is a read of the host's own inbox, so an item
+      // the host holds is what the dock shows — and nothing was migrated to get it.
+      test.setPending(record.remoteSessionId, {
+        queue: {
+          'next-turn': [{ id: 'host-1', role: 'user', content: [{ type: 'text', text: 'queued there' }] }],
+          'next-step': [],
+        },
+        plan: { active: false },
+      })
+      await test.poll(record.remoteSessionId)
       const materialized = test.liveAgents.get(blank.localSessionId) as unknown as {
         inbox: { nextTurn: readonly unknown[] }
       }
       assert.deepEqual(
         materialized.inbox.nextTurn.map(message => (message as { id?: string }).id),
-        ['queued-1'],
-        'the queued message moved to the queue the flush reads',
+        ['host-1'],
+        'the queue is the host\u2019s, read rather than migrated',
       )
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()
     }
   })
+
   it('retries a failed promotion against the same remote Session', async () => {
     const test = harness()
     try {
@@ -723,43 +660,6 @@ describe('blank remote Session deduplication', () => {
     }
   })
 
-  it('carries a message queued before the first prompt onto the Agent the flush reads', async () => {
-    // A draft and its materialized counterpart are different Agent objects with
-    // separate inboxes over the same Session. The `turn/end` flush reads the
-    // runtime's, so anything queued on the draft has to move with the Session or
-    // the message the user left would never be sent.
-    const test = harness()
-    try {
-      await test.service.start()
-      const localWorkspaceId = test.service.localWorkspaceIds()[0]
-      assert.ok(localWorkspaceId)
-      const blank = await test.service.startBlankSession('host-test', { localWorkspaceId })
-      const lazy = test.liveAgents.get(blank.localSessionId) as unknown as {
-        send(message: unknown, target?: unknown, wakeup?: boolean): void
-        inbox: {
-          splice(target: 'next-turn' | 'next-step', start: number, deleteCount: number, inserted: unknown[]): unknown[]
-        }
-      }
-      const queued = { id: 'queued-1', role: 'user', content: [{ type: 'text', text: 'the follow-up' }] }
-      lazy.inbox.splice('next-turn', 0, 0, [queued])
-      lazy.send({ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'first' }] }, undefined, true)
-      for (let attempt = 0; attempt < 100 && test.prompts.length === 0; attempt += 1) {
-        await new Promise(resolve => setTimeout(resolve, 10))
-      }
-      assert.equal(test.prompts.length, 1, 'the first prompt materialized the Session')
-      const materialized = test.liveAgents.get(blank.localSessionId) as unknown as {
-        inbox: { nextTurn: readonly unknown[] }
-      }
-      assert.deepEqual(
-        materialized.inbox.nextTurn.map(message => (message as { id?: string }).id),
-        ['queued-1'],
-        'the queued message moved to the queue the flush reads',
-      )
-    } finally {
-      await test.service.dispose()
-      await test.ctx.fiber.dispose()
-    }
-  })
   it('retries a failed promotion against the same remote Session', async () => {
     const test = harness()
     try {
@@ -1117,43 +1017,6 @@ describe('native draft promotion', () => {
     }
   })
 
-  it('carries a message queued before the first prompt onto the Agent the flush reads', async () => {
-    // A draft and its materialized counterpart are different Agent objects with
-    // separate inboxes over the same Session. The `turn/end` flush reads the
-    // runtime's, so anything queued on the draft has to move with the Session or
-    // the message the user left would never be sent.
-    const test = harness()
-    try {
-      await test.service.start()
-      const localWorkspaceId = test.service.localWorkspaceIds()[0]
-      assert.ok(localWorkspaceId)
-      const blank = await test.service.startBlankSession('host-test', { localWorkspaceId })
-      const lazy = test.liveAgents.get(blank.localSessionId) as unknown as {
-        send(message: unknown, target?: unknown, wakeup?: boolean): void
-        inbox: {
-          splice(target: 'next-turn' | 'next-step', start: number, deleteCount: number, inserted: unknown[]): unknown[]
-        }
-      }
-      const queued = { id: 'queued-1', role: 'user', content: [{ type: 'text', text: 'the follow-up' }] }
-      lazy.inbox.splice('next-turn', 0, 0, [queued])
-      lazy.send({ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'first' }] }, undefined, true)
-      for (let attempt = 0; attempt < 100 && test.prompts.length === 0; attempt += 1) {
-        await new Promise(resolve => setTimeout(resolve, 10))
-      }
-      assert.equal(test.prompts.length, 1, 'the first prompt materialized the Session')
-      const materialized = test.liveAgents.get(blank.localSessionId) as unknown as {
-        inbox: { nextTurn: readonly unknown[] }
-      }
-      assert.deepEqual(
-        materialized.inbox.nextTurn.map(message => (message as { id?: string }).id),
-        ['queued-1'],
-        'the queued message moved to the queue the flush reads',
-      )
-    } finally {
-      await test.service.dispose()
-      await test.ctx.fiber.dispose()
-    }
-  })
   it('retries a failed promotion against the same remote Session', async () => {
     const test = harness()
     try {

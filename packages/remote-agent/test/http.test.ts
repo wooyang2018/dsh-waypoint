@@ -22,6 +22,8 @@ import {
   sessionSubagentStartPath,
   sessionSubagentDisposePath,
   sessionTeamPath,
+  sessionPendingPath,
+  sessionQueuePath,
   sessionUnarchivePath,
   sessionWorkingDirectoryPath,
   RemoteProtocolError,
@@ -890,6 +892,8 @@ describe('every agent route answers its own method', () => {
     'session-working-directory': { path: sessionWorkingDirectoryPath('s1'), method: 'POST' },
     'session-goals': { path: sessionGoalsPath('s1'), method: 'POST' },
     'session-team': { path: sessionTeamPath('s1'), method: 'POST' },
+    'session-pending': { path: sessionPendingPath('s1'), method: 'GET' },
+    'session-queue': { path: sessionQueuePath('s1'), method: 'POST' },
     'session-jobs': { path: `${sessionPath('s1')}/jobs`, method: 'GET' },
     'session-job-follow': { path: `${sessionPath('s1')}/jobs/job-1`, method: 'GET' },
     'workspace-sessions': { path: `${AGENT_ROUTES.workspaces}/w1/sessions`, method: 'GET' },
@@ -967,6 +971,12 @@ describe('every agent route answers its own method', () => {
       disposeSubagent: async () => {},
       goalOperation: async () => ({ kind: 'cleared' }),
       setTeamMode: async () => ({ enabled: true }),
+      pendingState: async () => ({ queue: { 'next-turn': [], 'next-step': [] }, plan: { active: false } }),
+      // A recognition probe, not a behaviour one: any `accepted` receipt proves the
+      // route dispatched. What makes `updateQueue` worth recognizing is that the
+      // real one forwards to the Host's own controller, so a rename there must not
+      // silently leave this route answering `accepted` on its own.
+      updateQueue: accepted,
       archiveSession: accepted,
       unarchiveSession: accepted,
       renameSession: async () => ({ title: 't' }),
