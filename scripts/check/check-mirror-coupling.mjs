@@ -73,6 +73,7 @@ const ACCESSOR_MEMBERS = new Set([
   '#workspaceRows',
   '#hiddenRows',
   '#roster',
+  '#commandRunner',
 ])
 
 /**

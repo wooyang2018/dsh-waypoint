@@ -17,6 +17,7 @@ import type {
   DeleteWorkspaceResult,
   ModelCatalogResult,
   PromptDeliveryMode,
+  RemoteCommandExecuteResult,
   RemoteGoalView,
   RemoteSessionSummary,
   RemoteWorkspace,
@@ -56,6 +57,7 @@ export type HostApiEndpoint =
   | 'host/session/open/claim'
   | 'host/session/goal'
   | 'host/session/prompt'
+  | 'host/session/command'
   | 'host/session/cancel'
   | 'host/web-url'
   | 'host/ports/publish'
@@ -415,6 +417,15 @@ export interface HostApiPayloads {
     model?: string
     reasoningEffort?: string
   }
+  /**
+   * Run one slash command on a mirrored Session, in the process that owns it.
+   *
+   * `/goal` and `/compact` act on the Session log, so executing them here would
+   * write a second copy of a fact the host owns. Exposed for the acceptance
+   * harness, which needs a real command executed against a real host through the
+   * same path the browser's `/` menu uses.
+   */
+  'host/session/command': { localSessionId: string; line: string }
   'host/session/cancel': { hostId: string; sessionId: string }
   'host/web-url': { hostId: string }
   'host/ports/publish': { hostId: string; remotePort: number }
@@ -469,6 +480,7 @@ export interface HostApiValues {
   'host/session/create': HostCreateSessionResult
   'host/session/open/claim': { localSessionId?: string; sourceSessionId?: string; notices?: readonly HostNotice[] }
   'host/session/blank': { localSessionId: string }
+  'host/session/command': RemoteCommandExecuteResult
   /**
    * The host's answer for one mirrored Session's goal.
    *

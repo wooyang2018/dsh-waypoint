@@ -622,6 +622,9 @@ export async function hostApi(page) {
     },
     snapshot: (sessionId, limit) => call('host/session', { hostId, sessionId, ...limit === undefined ? {} : { limit } }),
     prompt: (sessionId, text) => call('host/session/prompt', { hostId, sessionId, text }),
+    // A slash command has to execute where the Session log lives, so it goes
+    // through the mirror's own bridge rather than being forwarded as prompt text.
+    command: (localSessionId, line) => call('host/session/command', { localSessionId, line }),
     mirrorFor: async (localSessionId) => {
       const value = await call('host/session/mirror', { localSessionId })
       return value === null || typeof value !== 'object' ? null : value

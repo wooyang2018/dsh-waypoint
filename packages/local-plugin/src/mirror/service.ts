@@ -45,6 +45,7 @@ import type {
   RemoteAssistantFrame,
   RemoteSessionEvent,
   RemoteSessionSummary,
+  RemoteCommandExecuteResult,
   RemoteGoalRequest,
   RemoteGoalResult,
   RemoteGoalView,
@@ -731,6 +732,15 @@ export class RemoteMirrorService {
    * calls, where a wider interface is a forwarding layer that removes no coupling.
    */
   get #roster(): Pick<RemoteHostsService, 'list' | 'supportsAgent'> { return rosterOf(this.#hosts) }
+
+  /**
+   * The one remote call command execution needs.
+   *
+   * A command runs where its Session log lives, so this is a real remote call and
+   * a wider interface would only forward. Narrowing it to the single method keeps
+   * the `/` bridge's coupling to the roster visible as one line.
+   */
+  get #commandRunner(): Pick<RemoteHostsService, 'executeCommand'> { return this.#hosts }
 
   /**
    * The three tables of the durable record, one accessor each.
@@ -3551,6 +3561,35 @@ export class RemoteMirrorService {
    * @param localSessionId - candidate local Session id.
    * @returns the host plus one addressing mode, or undefined when this is not a mirror.
    */
+  /**
+   * Run one slash command against the Session that owns it.
+   *
+   * `#commandTarget` is the shared half of this and the mirror's own `/` bridge:
+   * the command has to execute in the process holding the Session log, and for a
+   * draft that means materializing the remote Session first.
+   *
+   * @param localSessionId - the mirrored Session the command was typed in.
+   * @param line - the complete command line, leading slash included.
+   * @param signal - caller cancellation, forwarded to the remote handler.
+   * @returns the remote's settled answer.
+   */
+  async executeCommandOnHost(
+    localSessionId: string,
+    line: string,
+    signal?: AbortSignal,
+  ): Promise<RemoteCommandExecuteResult> {
+    const address = this.catalogAddressFor(localSessionId)
+    if (address === undefined) throw new Error('this Session is not a remote mirror')
+    const remoteSessionId = await this.remoteSessionForCommand(localSessionId)
+    return await this.#commandRunner.executeCommand(
+      address.hostId,
+      remoteSessionId,
+      line,
+      signal,
+      this.#config.mirrorCommandTimeoutMs,
+    )
+  }
+
   catalogAddressFor(localSessionId: string): {
     readonly hostId: string
     readonly remoteSessionId?: string

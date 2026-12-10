@@ -312,6 +312,15 @@ const HANDLERS: EndpointHandlers = {
       ...notices.length === 0 ? {} : { notices },
     }
   },
+  /** Run one slash command on a mirrored Session, in the process that owns it. */
+  'host/session/command': async ({ mirrors, payload }) => {
+    if (mirrors === undefined) throw new LocalError('agent/unavailable', 'remote mirror service is unavailable')
+    const body = requireRecord(payload)
+    return await mirrors.executeCommandOnHost(
+      requireStringField(body, 'localSessionId'),
+      requireText(body, 'line'),
+    )
+  },
   /**
    * The owning host's goal for one mirrored Session.
    *

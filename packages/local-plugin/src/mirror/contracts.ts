@@ -41,6 +41,7 @@
  */
 
 import type {
+  RemoteCommandExecuteResult,
   RemoteGoalRequest,
   RemoteGoalResult,
   RemoteGoalView,
@@ -141,6 +142,19 @@ export interface SessionRoutingPort {
   remoteSessionForCommand(localSessionId: string): Promise<string>
   /** The remote composition a mirrored Session's catalogs answer from. */
   catalogAddressFor(localSessionId: string): CatalogAddress | undefined
+  /**
+   * Run one slash command on the Session that owns it.
+   *
+   * The one entry point a test has, and it goes through the same path the browser
+   * does: a command that acts on the Session log belongs to the process holding
+   * that log, so `/goal` cannot be executed locally on a mirror without writing a
+   * second copy of a fact the host owns.
+   */
+  executeCommandOnHost(
+    localSessionId: string,
+    line: string,
+    signal?: AbortSignal,
+  ): Promise<RemoteCommandExecuteResult>
   /** Apply one queue mutation to a mirrored Session's inbox. */
   applyMirrorQueueMutation(runtime: MirrorRuntime, request: MirrorQueueMutationRequest): MirrorQueueMutationValue
   /**

@@ -1,0 +1,67 @@
+{
+  "id": "session-goal-rounds",
+  "title": "A goal's automatic rounds reach the mirrored transcript, so its fold keeps counting instead of freezing",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "host",
+    "model": true,
+    "pluginConfig": { "mirrorSessions": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+    },
+    {
+      "verb": "agent.info",
+      "expect": { "capabilities": { "includes": ["session.goals", "session.command"] } }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-goal" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-goal" },
+      "expect": { "path": "/tmp/dsh-waypoint-goal" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+
+    {
+      "verb": "session.command",
+      "args": { "line": "/goal Reply to every message with the single word: ok. Stop after one round." },
+      "expect": { "kind": "settled", "outcome": "success" }
+    },
+
+    {
+      "verb": "session.await",
+      "args": { "types": ["goal/change"], "timeoutMs": 120000 },
+      "expect": { "found": true }
+    },
+    {
+      "verb": "session.await",
+      "args": { "types": ["user/message", "turn/end"], "timeoutMs": 180000 },
+      "expect": { "found": true }
+    },
+
+    {
+      "verb": "session.snapshot",
+      "args": { "limit": 400 },
+      "expect": {
+        "goalOperation": "create",
+        "eventCount": { "min": 1 }
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": { "limit": 400 },
+      "expect": {
+        "types": { "includes": ["goal/change"] },
+        "goalRoundsStarted": 0
+      }
+    }
+  ]
+}

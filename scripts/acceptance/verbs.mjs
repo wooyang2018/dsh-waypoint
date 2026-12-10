@@ -664,6 +664,37 @@ export const CORE_VERBS = {
         if (!isRecord(source)) return true
         return String(source.kind ?? 'user') === 'user'
       }).length,
+      // The goal facts a scenario can check without folding anything itself.
+      //
+      // `goalRounds` counts the automatic continuation messages, the ones whose
+      // `source.kind` is `goal`. They are the *only* event that advances the goal
+      // fold's round counter, and a replay filter that drops them makes the next
+      // `goal/change` fail its counter check — which the fold then latches for the
+      // life of the log. So the two numbers below are the invariant: a change may
+      // not claim more rounds than the log can show.
+      goalRounds: events.filter(event => {
+        if (!isRecord(event) || String(event.type ?? '') !== 'user/message') return false
+        const source = isRecord(event.data) ? event.data.source : undefined
+        return isRecord(source) && String(source.kind ?? '') === 'goal'
+      }).length,
+      // The last change's own numbers, read in one place: `roundsStarted` is a
+      // number rather than a string, so the generic string reader next to this
+      // would silently answer `null` for it.
+      ...lastGoalChange(events),
+      // The invariant itself, as one boolean a scenario can assert without doing
+      // arithmetic: a `goal/change` may not claim more rounds than the transcript
+      // holds goal-sourced messages for. `true` here means the replay dropped a
+      // round, which is the failure that latches the fold permanently.
+      goalRoundsShort: (() => {
+        const { goalRoundsStarted } = lastGoalChange(events)
+        if (goalRoundsStarted === null) return false
+        const rounds = events.filter(event => {
+          if (!isRecord(event) || String(event.type ?? '') !== 'user/message') return false
+          const source = isRecord(event.data) ? event.data.source : undefined
+          return isRecord(source) && String(source.kind ?? '') === 'goal'
+        }).length
+        return rounds < goalRoundsStarted
+      })(),
     }
   },
 
@@ -934,6 +965,43 @@ export const CORE_VERBS = {
    * somebody's machine. `run.mjs` refuses such a scenario without
    * `--allow-model`.
    */
+  /**
+   * Run one slash command on a mirrored Session, where the Session actually lives.
+   *
+   * `/goal` and `/compact` act on the Session *log*, so the process that holds
+   * that log has to be the one that runs them. This goes through the mirror's own
+   * bridge — the same one the browser's `/` menu uses — rather than forwarding the
+   * line as prompt text, which would ask the remote model to answer a command
+   * instead of executing it.
+   *
+   * `localSessionId` is the id this host created for the mirror, not the remote
+   * one: the bridge is addressed the way the composer addresses it.
+   */
+  'session.command': async context => {
+    const api = requireApi(context)
+    const localSessionId = String(context.args.localSessionId ?? context.scratch.localSessionId ?? '')
+    if (localSessionId === '') {
+      throw new Error('session.command needs args.localSessionId or a preceding session.create')
+    }
+    const line = requireArg(context.args.line, 'args.line')
+    const answered = await api.command(localSessionId, line)
+    const kind = String(answered?.kind ?? '')
+    // `unknown` is a real answer — the remote read the line and found no such
+    // command — so it has to fail here rather than be reported as a refusal. A
+    // command that quietly did nothing is exactly the shape this harness exists
+    // to catch.
+    const settled = kind === 'settled'
+    exact(context.checks, `${context.step}.core.executed`, `the host executed ${line}`,
+      settled, kind === '' ? 'no answer' : kind)
+    const result = isRecord(answered) && isRecord(answered.result) ? answered.result : {}
+    return {
+      kind,
+      commandId: isRecord(answered) && typeof answered.commandId === 'string' ? answered.commandId : '',
+      outcome: String(result.kind ?? ''),
+      text: typeof result.text === 'string' ? result.text : '',
+    }
+  },
+
   'session.prompt': async context => {
     const api = requireApi(context)
     const sessionId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
@@ -1042,6 +1110,33 @@ function isRecord(value) {
  * @param {string} key Field inside `data`.
  * @returns {string | null}
  */
+/**
+ * The fields one scenario asserts about the newest `goal/change`.
+ *
+ * Deliberately the last event rather than a maximum: a goal's phase and counter
+ * only ever move forward within a revision, and reading the tail is what makes
+ * "the mirror agrees with the host" a statement about the end state rather than
+ * about history.
+ *
+ * @param {readonly unknown[]} events the snapshot's events.
+ * @returns {{ goalRoundsStarted: number | null, goalOperation: string, goalPhase: string }}
+ */
+function lastGoalChange(events) {
+  let roundsStarted = null
+  let operation = ''
+  let phase = ''
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== 'goal/change') continue
+    const data = event.data
+    if (!isRecord(data)) continue
+    if (typeof data.operation === 'string') operation = data.operation
+    if (typeof data.roundsStarted === 'number') roundsStarted = data.roundsStarted
+    const goal = data.goal
+    if (isRecord(goal) && typeof goal.phase === 'string') phase = goal.phase
+  }
+  return { goalRoundsStarted: roundsStarted, goalOperation: operation, goalPhase: phase }
+}
+
 function lastEventData(events, type, key) {
   let value = null
   for (const event of events) {

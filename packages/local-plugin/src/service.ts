@@ -1354,6 +1354,29 @@ export class RemoteHostsService {
   }
 
   /**
+   * Run one slash command on the Session that owns it.
+   *
+   * The command executes where its Session log lives: `/goal` appends a
+   * `goal/change`, `/compact` rewrites the log, and a local execution on a mirror
+   * would write a second copy of a fact the host owns.
+   * @param id - host id.
+   * @param sessionId - remote Session the command addresses.
+   * @param line - complete command line, leading slash included.
+   * @param signal - caller cancellation.
+   * @param timeoutMs - per-call bound; a handler may run for minutes.
+   * @returns the remote's settled outcome.
+   */
+  async executeCommand(
+    id: string,
+    sessionId: string,
+    line: string,
+    signal?: AbortSignal,
+    timeoutMs?: number,
+  ): Promise<import('@dsh-waypoint/protocol').RemoteCommandExecuteResult> {
+    return this.#withClient(id, client => client.executeCommand({ sessionId, line }, signal, timeoutMs))
+  }
+
+  /**
    * Save one remote Session tree's Team mode on its owning host.
    * @param id - host id.
    * @param sessionId - remote Session whose tree receives the selection.
