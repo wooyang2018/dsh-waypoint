@@ -1034,6 +1034,30 @@ export const CORE_VERBS = {
    * `localSessionId` is the id this host created for the mirror, not the remote
    * one: the bridge is addressed the way the composer addresses it.
    */
+  /**
+   * Set the approval policy on the host that owns one remote Session.
+   *
+   * `ask` makes the host raise `approval/request` for a tool call that needs one,
+   * which the mirror's approval bridge claims and replays to a card in this page.
+   * A scenario that needs that card cannot wait for the model to volunteer a write:
+   * the model chooses its own tools. It can set the policy, and then the host asks.
+   *
+   * The policy is the *host's* record, so a step that reads it back goes through
+   * `session.snapshot.approvalState` rather than assuming the write landed.
+   */
+  'session.approval': async context => {
+    const api = requireApi(context)
+    const sessionId = remoteSessionIdFor(context)
+    if (sessionId === '') throw new Error('session.approval needs args.sessionId, args.useNew, or a preceding session.create')
+    const policy = String(context.args.policy ?? 'ask')
+    if (policy !== 'ask' && policy !== 'never') {
+      throw new Error('session.approval takes args.policy "ask" or "never"')
+    }
+    await api.call('host/session/approval', { hostId: api.hostId, sessionId, policy })
+    exact(context.checks, `${context.step}.core.accepted`, 'the host accepted the approval policy', true, policy)
+    return { policy, sessionId }
+  },
+
   'session.command': async context => {
     const api = requireApi(context)
     const localSessionId = String(context.args.localSessionId ?? context.scratch.localSessionId ?? '')

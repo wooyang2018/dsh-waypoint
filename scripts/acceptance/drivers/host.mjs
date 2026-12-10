@@ -352,6 +352,13 @@ export async function startHost(options) {
   const dshVersion = dshTargetVersion()
   runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-workspace@${dshVersion}`], home)
   runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-api-terminal-controller@${dshVersion}`], home)
+  // The question card's UI. `@deepseek-ai/dsh-user-questions` is the service the
+  // mirror's question bridge rebuilds the waterfall against, and it is already in
+  // the closure — but nothing *renders* a question unless this client plugin is
+  // composed. Without it a remote `ask_user_question` blocks in `tool/call` with no
+  // card anywhere on the page, which reads as a broken bridge rather than a
+  // profile missing one UI entry.
+  runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-client-ui-user-questions@${dshVersion}`], home)
 
   mkdirSync(join(home, 'profiles', 'web'), { recursive: true })
   writeFileSync(join(home, 'profiles', 'web', 'cordis.patch.yml'), `${patchYaml(sshConfigPath, options.pluginConfig ?? {})}\n`)
