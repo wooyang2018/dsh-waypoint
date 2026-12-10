@@ -802,6 +802,32 @@ describe('forwarded goal request validation', () => {
     }
   })
 
+  it('accepts the goal read, which carries nothing but its operation', () => {
+    // `get` exists so a mirrored Session can ask the process that owns the goal
+    // what it actually holds. A mirror's own fold can freeze — DSH latches the
+    // first event it cannot place — and only this answer can repair it.
+    assert.deepEqual(asGoalRequest({ op: 'get' }), { op: 'get' })
+  })
+
+  it('refuses a goal read that carries a write', () => {
+    // An operation that *looks* like a write would either be forwarded and
+    // refused, or accepted and ignored; either way the caller could not tell that
+    // the thing it asked for never happened. So the shape is checked here rather
+    // than dropped downstream.
+    for (const body of [
+      { op: 'get', objective: 'ship it' },
+      { op: 'get', maxGoalRounds: 4 },
+      { op: 'get', ref: { id: 'goal-1', revision: 1 } },
+      { op: 'get', reason: { code: 'x', message: 'y' } },
+    ]) {
+      assert.throws(
+        () => asGoalRequest(body),
+        (error: any) => error.code === 'request/invalid' && /carries no/u.test(error.message),
+        `get ${JSON.stringify(body)} must be refused`,
+      )
+    }
+  })
+
   it('carries the legal values through unchanged', () => {
     // No artificial upper bound: the goal tool itself only asks for a positive
     // safe integer, and a 100-round budget is a legitimate forward.

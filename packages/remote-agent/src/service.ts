@@ -445,6 +445,11 @@ export class RemoteAgentService {
         ...this.catalog.available ? ['session.catalog' as const] : [],
         ...this.catalog.available ? ['session.command' as const] : [],
         ...this.#goalsService() === undefined ? [] : ['session.goals' as const],
+        // The read half of the same route, advertised separately because it
+        // fails in the opposite direction: a missing write capability falls back
+        // to writing locally, while a missing read has no honest fallback at all
+        // — reconciliation must say it could not reach an authority.
+        ...this.#goalsService() === undefined ? [] : ['session.goal-read' as const],
         ...this.#jobController() === undefined ? [] : ['session.jobs' as const],
         ...this.#teamService() === undefined ? [] : ['session.team' as const],
         ...this.#workingDirectoryService() === undefined ? [] : ['session.working-directory' as const],
@@ -1406,6 +1411,24 @@ export class RemoteAgentService {
         }
       case 'clear':
         return { op: 'clear', cleared: goals.clear(agent, this.#goalRef(request)) }
+      case 'get': {
+        // The one read. It exists for a caller whose own fold may be wrong — a
+        // mirrored Session latches the first goal event it could not place and
+        // stays wrong for the rest of its life — so the answer has to be this
+        // process's own goal service, resolved exactly like the mutations above.
+        if (typeof goals.get !== 'function') {
+          throw new RemoteProtocolError({
+            code: 'internal',
+            message: 'this host\'s goal service exposes no read',
+            details: { sessionId },
+          })
+        }
+        const view = goals.get(agent)
+        // An absent goal is the answer, not a failure: a Session that never had
+        // one, was cleared, or finished and was cleared has nothing to report and
+        // the caller must be able to tell that apart from a transport error.
+        return view === undefined ? { op: 'get' } : { op: 'get', view }
+      }
     }
   }
 

@@ -19,7 +19,22 @@
  * @module @dsh-waypoint/protocol/session-state
  */
 
-/** One durable goal mutation, named the way the remote service names it. */
+/**
+ * One goal operation, named the way the remote service names it.
+ *
+ * Six of these are durable mutations the owning host appends itself. `get` is
+ * the seventh and the only read: it exists because a mirrored copy of the log
+ * can be *wrong* about a goal without knowing it.
+ *
+ * The replay is a strict fold — `@deepseek-ai/dsh-goal` latches the first
+ * invalid event into the projection's `failure` and never folds another one —
+ * so a single event the mirror failed to place freezes this side's banner for
+ * the rest of the Session's life, and every later mutation is refused by the
+ * host as a stale revision. Nothing the client can read says so: the frozen
+ * value is a perfectly valid-looking goal. Reconciling therefore needs the
+ * host's own answer for this exact Session, and `goals.get` in-process cannot
+ * supply it, because that call reads the same frozen projection.
+ */
 export type RemoteGoalOperation =
   | 'create'
   | 'edit'
@@ -28,6 +43,7 @@ export type RemoteGoalOperation =
   | 'complete'
   | 'clear'
   | 'block'
+  | 'get'
 
 /**
  * Compare-and-set identity of one exact goal revision.
@@ -90,6 +106,12 @@ export interface RemoteGoalView extends RemoteGoalRef {
  * only in which fields they need, and the owner's own service is the one that
  * validates them (`create` needs an objective, `pause` needs a ref, and so on).
  * Re-declaring those rules here would let the two drift.
+ *
+ * `get` is the one operation that carries no field at all. It is a read with no
+ * subject beyond the Session in the path, so a body that names an objective or
+ * a ref alongside it is rejected rather than ignored: an operation that *looks*
+ * like a write would be forwarded, refused or accepted, and the caller would
+ * have no way to tell it was never a read.
  */
 export interface RemoteGoalRequest {
   /** Operation to perform on the owning host. */
@@ -98,7 +120,7 @@ export interface RemoteGoalRequest {
   readonly objective?: string
   /** `create`/`edit`: the round cap. */
   readonly maxGoalRounds?: number
-  /** Every operation except `create`: the revision the caller observed. */
+  /** Every operation except `create` and `get`: the revision the caller observed. */
   readonly ref?: RemoteGoalRef
   /** `block`: the policy-owned reason. */
   readonly reason?: RemoteGoalBlockReason
@@ -111,11 +133,16 @@ export interface RemoteGoalRequest {
  * `cleared` is the tombstone `clear` produces. Both are optional because which
  * one is present is decided by `op`, exactly as the remote service's own return
  * types are.
+ *
+ * `get` answers `view` **only when the host currently holds a goal**. A Session
+ * with no goal — never created, cleared, or finished and cleared — answers
+ * `op` alone, because an absent goal is the authoritative answer and inventing
+ * a placeholder would make "no goal" indistinguishable from "the read failed".
  */
 export interface RemoteGoalResult {
   /** The operation this answer belongs to. */
   readonly op: RemoteGoalOperation
-  /** Resulting goal, for every operation except `clear`. */
+  /** Resulting goal, for every operation except `clear`. Absent for a `get` with no current goal. */
   readonly view?: RemoteGoalView
   /** Tombstone produced by `clear`. */
   readonly cleared?: RemoteGoalRef

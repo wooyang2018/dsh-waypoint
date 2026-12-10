@@ -90,6 +90,16 @@ export interface ForwardedGoalService {
   complete(agent: unknown, ref: RemoteGoalRef): RemoteGoalView
   clear(agent: unknown, ref: RemoteGoalRef): RemoteGoalRef
   block(agent: unknown, ref: RemoteGoalRef, reason: RemoteGoalBlockReason): RemoteGoalView
+  /**
+   * The goal this service currently holds for `agent`, or `undefined`.
+   *
+   * The same call a client's activation read already makes on this host, and the
+   * only authority a mirror can reconcile a frozen local fold against. Declared
+   * optional so this route still type-checks against a goal service that predates
+   * it; `goalOperation` answers `internal` rather than guessing when it is
+   * missing.
+   */
+  get?(agent: unknown): RemoteGoalView | undefined
 }
 
 /** The slice of this Host's Team service a forwarded selection calls. */

@@ -13,6 +13,7 @@ import {
   sessionRenamePath,
   sessionUnarchivePath,
   sessionWorkingDirectoryPath,
+  isRemoteGoalResult,
 } from '../src/index.ts'
 import type { AgentCapability } from '../src/index.ts'
 
@@ -250,5 +251,42 @@ describe('RemoteAgentClient.setWorkingDirectory', () => {
     } finally {
       failure = undefined
     }
+  })
+})
+
+/**
+ * The goal read's answer shape.
+ *
+ * `op: 'get'` is the one goal operation whose `view` may be absent: a host with
+ * no current goal answers `{ op: "get" }`, and that absence *is* the answer. The
+ * guard has to accept it, or "there is no goal on the host" would arrive at the
+ * caller as a malformed frame — and the caller would keep the stale value it was
+ * trying to replace, which is the whole point of asking.
+ */
+describe('the forwarded goal answer', () => {
+  it('accepts a read that reports a goal', () => {
+    assert.equal(isRemoteGoalResult({
+      op: 'get',
+      view: {
+        id: 'goal-1',
+        revision: 2,
+        objective: 'ship it',
+        phase: 'active',
+        maxGoalRounds: 8,
+        roundsStarted: 1,
+        createdAt: 1,
+        updatedAt: 2,
+        activation: 'armed',
+      },
+    }), true)
+  })
+
+  it('accepts a read that reports no goal, and nothing else', () => {
+    // The empty answer is legal for `get` alone. A mutating operation without a
+    // view is a broken writer, not an empty result.
+    assert.equal(isRemoteGoalResult({ op: 'get' }), true)
+    assert.equal(isRemoteGoalResult({ op: 'pause' }), false)
+    assert.equal(isRemoteGoalResult({ op: 'get', view: { id: 'goal-1' } }), false)
+    assert.equal(isRemoteGoalResult({ op: 'get', cleared: { id: 'goal-1', revision: 2 } }), false)
   })
 })

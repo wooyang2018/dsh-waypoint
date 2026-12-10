@@ -746,11 +746,20 @@ function isRemoteGoalView(value: unknown): boolean {
  * `view` and `cleared` are validated strictly rather than tolerated as unknown:
  * the local caller uses whichever one its operation documents, and a shape it
  * cannot read is a failure the caller must see instead of an `undefined` goal.
+ *
+ * `get` is the one operation whose `view` may be **absent**: a host with no
+ * current goal answers `{ op: "get" }`, and that absence is the answer. Treating
+ * it as malformed would turn "there is no goal" into a transport failure, and
+ * the caller would keep the stale value it was trying to replace.
  */
 export function isRemoteGoalResult(value: unknown): value is RemoteGoalResult {
   if (!isRecord(value)) return false
   const op = value.op
   if (op === 'clear') return value.view === undefined && isRemoteGoalRef(value.cleared)
+  if (op === 'get') {
+    return value.cleared === undefined
+      && (value.view === undefined || isRemoteGoalView(value.view))
+  }
   if (op !== 'create' && op !== 'edit' && op !== 'pause'
     && op !== 'resume' && op !== 'complete' && op !== 'block') return false
   return isRemoteGoalView(value.view) && value.cleared === undefined

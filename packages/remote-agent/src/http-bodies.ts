@@ -347,6 +347,11 @@ export function asWorkingDirectoryRequest(value: unknown): string {
  * read as a stale revision; a `0` round budget is outside the domain the goal
  * service accepts (`GOAL_INVALID_MAX_ROUNDS`), and a `-1` would quietly mean
  * something the caller never asked for.
+ *
+ * `get` is a read with no subject beyond the Session in the path, so it is
+ * validated as the *absence* of one: a body that names an objective, a ref or a
+ * reason alongside it is rejected here rather than ignored downstream. Ignoring
+ * them would let a caller believe it had asked for a write.
  * @param value - parsed JSON body.
  * @returns the operation plus the fields it carries.
  */
@@ -354,8 +359,19 @@ export function asGoalRequest(value: unknown): RemoteGoalRequest {
   const body = objectBody(value)
   const op = body.op
   if (op !== 'create' && op !== 'edit' && op !== 'pause' && op !== 'resume'
-    && op !== 'complete' && op !== 'clear' && op !== 'block') {
+    && op !== 'complete' && op !== 'clear' && op !== 'block' && op !== 'get') {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'op must name a goal operation' })
+  }
+  if (op === 'get') {
+    for (const field of ['objective', 'maxGoalRounds', 'ref', 'reason'] as const) {
+      if (body[field] !== undefined) {
+        throw new RemoteProtocolError({
+          code: 'request/invalid',
+          message: `get carries no ${field}: it reads the goal the host already holds`,
+        })
+      }
+    }
+    return { op }
   }
   if (op === 'create' || op === 'edit') {
     // `create` requires a non-empty objective; `edit` may omit it, because an

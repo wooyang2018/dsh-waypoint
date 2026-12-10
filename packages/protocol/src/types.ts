@@ -180,6 +180,21 @@ export type AgentCapability =
    */
   | 'session.goals'
   /**
+   * The agent serves `POST /sessions/:id/goals` with `op: "get"`, answering the
+   * goal its own goal service currently holds for the Session.
+   *
+   * Its own capability, not a silent sibling of `session.goals`, because the two
+   * fail in opposite directions. `session.goals` gates a *write*: without it the
+   * pre-fix behaviour is to write locally, which is wrong but is what the
+   * previous release did. A reconciliation *read* has no such fallback — the
+   * whole point of asking the host is that this side's answer is not trusted —
+   * so an agent that predates `get` (its request guard rejects the operation as
+   * `request/invalid`) must make reconciliation say out loud that it could not
+   * reach an authority, rather than quietly re-reading the frozen projection and
+   * reporting everything is fine.
+   */
+  | 'session.goal-read'
+  /**
    * The agent serves `/sessions/:id/jobs`, projecting its own job registry.
    *
    * Separate from `session.goals` because the two fail differently: a roster is a
