@@ -19,6 +19,20 @@
 
 ### Changed
 
+- **Cancelling a mirrored turn writes nothing and stops nothing; the host's own `turn/end` is the end.**
+  `cancel()` used to answer on this side: it appended a synthetic `turn/end` and set the local Agent idle,
+  and the remote's own `turn/end` then had to be filtered out of the replay so the same turn was not
+  closed twice. That made the local log a second writer of the one fact the remote owns — a synthetic
+  event is the same type as a real one, so no later consistency pass can tell it apart — and it needed
+  `closedTurns` to remember which ends it had invented, while the stop button disappeared from a turn the
+  host was still running. `mirror/recovery.ts` and `isClosedTurnEnd` are gone, and `turn/end` leaves
+  `MIRROR_WRITES_TOO` for the same reason `user/message` did: above the recorded floor it is now exactly
+  what it looks like. The backstop `abandonedTurnEnd` protected — a prompt the remote accepted and never
+  started leaving `running` true forever — survives as a *report*: a caught-up cold remote whose
+  projection shows no open turn can no longer be running, so the mirror stops reporting it and stops
+  following. That is reversible and writes nothing. A prompt cancelled while in flight is no longer
+  reported as a failed prompt, and `awaitingTurn` is no longer cleared by a cancel: an end for an older
+  turn arriving afterwards must not be read as the awaited turn's end.
 - **A prompt is recognised by the identity it carries, and the three tiers of resemblance are gone.**
   The mirror appends no prompt of its own, so what remained of the pairing was a guess: `pendingUsers`
   matched the replayed `user/message` by text, then by an attachment signature (`type:mediaType:name`),

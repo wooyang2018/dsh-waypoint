@@ -17,7 +17,6 @@
  */
 
 import type { Session } from '@deepseek-ai/dsh-session'
-import type { AbandonedTurnBoundary } from './recovery.ts'
 import type { MirrorQueues } from './types.ts'
 
 /** The projection keys the mirror reads, spelled as the service spells them. */
@@ -102,13 +101,25 @@ export function inboxState(source: ProjectionSource, session: Session): MirrorQu
 }
 
 /**
+ * What the local `turnBoundary` projection answers, as far as the mirror reads it.
+ *
+ * `openTurnStartSeq` is the seq of the `turn/start` that opened a turn, and is
+ * explicitly `null` once that turn ends — so a caller asking whether a turn is
+ * open reads "no projection" and "says closed" the same way, and neither is ever
+ * a reason to write anything.
+ */
+export interface TurnBoundaryState {
+  readonly openTurnStartSeq?: unknown
+}
+
+/**
  * Whether a turn is open locally, and where it started.
  *
  * @param source - composition holding the projection service.
  * @param session - local Session to inspect.
  * @returns the boundary, or undefined when the projection does not describe one.
  */
-export function turnBoundaryState(source: ProjectionSource, session: Session): AbandonedTurnBoundary | undefined {
+export function turnBoundaryState(source: ProjectionSource, session: Session): TurnBoundaryState | undefined {
   const state = readProjection(source, session, PROJECTION_KEYS.turnBoundary)
   return isRecord(state) ? state : undefined
 }

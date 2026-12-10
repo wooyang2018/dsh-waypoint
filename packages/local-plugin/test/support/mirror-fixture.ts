@@ -565,6 +565,10 @@ export function harness(
   let createSessionGate: Promise<void> | undefined
   /** Called once the fake host is inside a gated `createSession`. */
   let createSessionEntered: (() => void) | undefined
+  /** Hold `promptSession` open so a case can act while a prompt is in flight. */
+  let promptSessionGate: Promise<void> | undefined
+  /** Called once the fake host is inside a gated `promptSession`. */
+  let promptSessionEntered: (() => void) | undefined
   let failPrompt = false
   /**
    * The pending input the fake host reports, keyed by remote Session id.
@@ -1089,6 +1093,8 @@ export function harness(
       content?: readonly PromptContentPart[],
       requestId?: string,
     ): Promise<AcceptedResult> {
+      promptSessionEntered?.()
+      if (promptSessionGate !== undefined) await promptSessionGate
       if (failPrompt) throw new Error('remote prompt failed')
       if (selection !== undefined && rejectSelection !== undefined
         && selection.provider === rejectSelection.provider && selection.model === rejectSelection.model) {
@@ -1307,6 +1313,22 @@ export function harness(
     },
     /** Stop delaying `createSession`. */
     releaseCreateSession() { createSessionGate = undefined; createSessionEntered = undefined },
+    /**
+     * Delay every `promptSession` until the gate resolves.
+     *
+     * The window a cancel needs: the host has been asked for a prompt and has not
+     * answered yet, which is when "was this prompt cancelled?" is still open. No
+     * amount of sleeping makes that ordering certain — the two are independent
+     * chains of microtasks — so the case holds the forward open instead.
+     * @param gate - promise the fake host waits on.
+     * @param entered - called once the host is inside the gated call.
+     */
+    gatePromptSession(gate: Promise<void>, entered: () => void) {
+      promptSessionGate = gate
+      promptSessionEntered = entered
+    },
+    /** Stop delaying `promptSession`. */
+    releasePromptSession() { promptSessionGate = undefined; promptSessionEntered = undefined },
     adoptWorkspace,
     /**
      * Replace the fake remote host/workspace catalog with several of each.

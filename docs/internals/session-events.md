@@ -164,9 +164,9 @@ runtime.record.lastSeq = event.seq + 1
 
 - **冷会话不能跟随。** 远端 `assertCanFollow` 只接受内存中活着的会话（`session/not-live`），所以镜像对已结束的会话只靠轮询追平，追平后就停（`#poll`）。追平后的停止还有一层保险：冷的、完全追平的远端不可能在运行，无论 `turnBoundary` 怎么说。没有这条，"提示被接受但远端从未开始"就会让 `running` 永远为真，镜像永远轮询、之后每条提示都排进收件箱。
 - **冷会话仍然可写。** 跟随需要内存里的日志；往它追加不需要，因为远端会先 resume。镜像转发的每一次写——提示、模型选择、沙箱模式、`/permission <preset>` 这样的命令——因此都能到达一个 Agent 已被卸载的会话，而那正是远端重启之后的常态。这条规则适用于每一条写路径，不只是提示：`/commands/execute` 与 `/sessions/:id/sandbox` 拒绝冷会话的代价是切换权限预设两边都不生效，而症状读作"命令看起来执行了但没有效果"（[pitfalls.md](../contributing/pitfalls.md#冷会话可写不可跟随)）。
-- **远端轮次中途重启会留下一个没有 `turn/end` 的轮次。** `#closeAbandonedTurn`（`packages/local-plugin/src/mirror/service.ts`）从本地 `turnBoundary` 投影合成一个 `aborted/disposed` 的 `turn/end`（`abandonedTurnEnd`，`packages/local-plugin/src/mirror/recovery.ts`）；没有它，镜像会一直以为自己正在运行，之后每条提示都排进收件箱而不再跟随。
+- **远端轮次中途重启会留下一个没有 `turn/end` 的轮次。** 冷会话不可能在运行，而镜像的 `running` 只由重放出来的 `turn/start` / `turn/end` 驱动，所以 `#settleColdRemote` 读本地 `turnBoundary` 投影：投影说没有开着的轮次时，把 `running` 置否并停止跟随；投影说轮次还开着时保持 running，并记下"远端没有活日志"。**两种情况都不写任何事件**——轮次是远端的，一个冷远端的 `turn/end` 早就在这份投影里。
 
-第三条里那个"只有被本地日志真正打开过的轮次才关闭"的判断值得说明，因为它是这段代码最容易放宽的地方。`abandonedTurnEnd` 只在 `boundary.openTurnStartSeq` 是一个数字时才返回结尾——一次提示可能在远端追加 `turn/start` 之前就被接受，那种轮次在本地日志里从未开始过，替它合成一个结尾会让对话显示一个空的、被中止的轮次。所以恢复的边界是"本地看得到的、缺结尾的轮次"，而不是"远端可能开着的一切"。
+这里曾经合成过一个 `aborted/disposed` 的 `turn/end`（`abandonedTurnEnd`，已删除的 `packages/local-plugin/src/mirror/recovery.ts`）。它解决的是真问题——"提示被接受但远端从未开始"会让 `running` 永远为真——但解法是让本地日志成为第二个写入者：合成事件与真实事件同形，`#restoredMapping` 的成对检查认不出它，之后没有任何一致性检查能发现它；而远端真正的 `turn/end` 回来时，还得靠一张 `closedTurns` 表把它滤掉，免得同一轮被关两次。删掉之后，留下的只有"不再报告 running"这个**报告**动作，它是可逆的，也不会在追加式日志里留下一个无法撤回的断言。
 
 轮询的失败处理也遵循同一套"什么算终于"的判断：只有 `session/not-found` 会结束跟随（而且连续两次，因为刚重启的宿主机或与写竞争的日志读会报一次然后恢复），认证与协议失败会退避后重试，因为它们是在宿主机上被修复的（重装、换 token），修好之后镜像必须自己接上。**唯一**该永久放弃的失败是"这个会话在宿主机上不存在了"。同一条失败也遵守"每种失败只报一次"：`runtime.lastError` 记着上一轮的消息，重复的降为 debug——否则一次持续故障会在每个 tick 上写一行 warn，把真正的告警埋掉。
 

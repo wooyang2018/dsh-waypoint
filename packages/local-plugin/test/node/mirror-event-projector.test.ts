@@ -17,7 +17,6 @@ import { describe, it } from 'node:test'
 
 import {
   extendReplayWindow,
-  isClosedTurnEnd,
   markPlaced,
   spanInsideWindow,
   ProjectionTables,
@@ -52,7 +51,6 @@ function runtime(overrides: Partial<MirrorRuntime> = {}): MirrorRuntime {
     waiters: [],
     rejectedSelections: new Set(),
     handlingSelection: false,
-    closedTurns: new Set(),
     ...overrides,
   } as unknown as MirrorRuntime
 }
@@ -137,15 +135,6 @@ describe('projection predicates', () => {
     // A gap must not start claiming the events it skipped over.
     assert.equal(extendReplayWindow(rt, 9), false)
     assert.deepEqual(rt.replayWindow, { first: 3, last: 6 })
-  })
-
-  it('marks a turn/end only for a turn this mirror already closed', () => {
-    const rt = runtime()
-    rt.closedTurns = new Set([4])
-    const end = (turn: number) => ({ seq: 1, type: 'turn/end', data: { turn } }) as never
-    assert.equal(isClosedTurnEnd(rt, end(4)), true)
-    assert.equal(isClosedTurnEnd(rt, end(5)), false)
-    assert.equal(isClosedTurnEnd(rt, { seq: 1, type: 'turn/start', data: { turn: 4 } } as never), false)
   })
 
   it('treats a replacement span outside the restored window as unplaceable', () => {

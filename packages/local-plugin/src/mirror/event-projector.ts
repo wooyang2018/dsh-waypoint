@@ -115,24 +115,6 @@ export function spanInsideWindow(runtime: MirrorRuntime, event: RemoteSessionEve
 }
 
 /**
- * Whether this event is a remote `turn/end` for a turn already closed here.
- *
- * Replaying the remote's own `turn/end` after the mirror closed the turn itself
- * would close it twice, so the caller records the seq as skipped instead.
- *
- * @param runtime - the mirror considering the event.
- * @param event - a remote event.
- * @returns true when the event must not be projected.
- */
-export function isClosedTurnEnd(runtime: MirrorRuntime, event: RemoteSessionEvent): boolean {
-  if (event.type !== 'turn/end' || runtime.closedTurns.size === 0) return false
-  const turn = typeof event.data === 'object' && event.data !== null
-    ? (event.data as { turn?: unknown }).turn
-    : undefined
-  return typeof turn === 'number' && runtime.closedTurns.has(turn)
-}
-
-/**
  * Record where the local log stood once an event was accounted for.
  *
  * `lastSeq` is the remote position; this is the local one that corresponds to it,

@@ -73,7 +73,6 @@ import { ClientClaimState } from './client-claim.ts'
 import {
   adoptSnapshotSequence,
   extendReplayWindow,
-  isClosedTurnEnd,
   markPlaced,
   spanInsideWindow,
 } from './event-projector.ts'
@@ -100,7 +99,6 @@ import { settleAll } from './settle.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
 import { localSeq } from './util.ts'
 import { loadWindows, saveWindows, windowsFile } from './windows-store.ts'
-import { abandonedTurnEnd } from './recovery.ts'
 import { forkRefusalFor, remoteFailureCode } from './refusals.ts'
 import {
   agentPresetState,
@@ -2573,15 +2571,14 @@ export class RemoteMirrorService {
       // "nothing was delivered".
       onAccepted?.()
       if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
-      // Three outcomes, not one. The echo may have consumed this entry while the
-      // send was awaiting its RPC; that is a success whose node is already in the
-      // log, so nothing is appended here. A cancel sets its own marker before it
-      // clears the queue, which is what tells a stopped prompt from a forwarded
-      // one — membership alone cannot, because the echo removes the entry too.
-      if (pending.echoed === true) return
-      if (pending.cancelled === true || !runtime.pendingUsers.includes(pending)) {
-        throw new Error('prompt was cancelled')
-      }
+      // Two outcomes the host's answer leaves open, and neither is a failure.
+      // The echo may have arrived while the RPC was in flight: its node is
+      // already in the log, so there is nothing left to do. A cancel marks its
+      // own entry before it clears the queue, which is what tells a stopped
+      // prompt from a forwarded one — and a prompt the user stopped is not a
+      // failure to report either: the host took the prompt and took the cancel,
+      // and what becomes of that turn is the host's to say.
+      if (pending.echoed === true || pending.cancelled === true) return
       // Nothing is appended here. The host has the prompt, and its own
       // `user/message` is the message: this side renders the replay, so the
       // bubble the user sees is the one the remote actually committed, at the
@@ -2592,9 +2589,18 @@ export class RemoteMirrorService {
       // before its own `turn/start`) was a consequence of that duplication
       // rather than a problem of its own.
     } catch (error) {
-      runtime.lastError = error instanceof Error ? error.message : String(error)
       const index = runtime.pendingUsers.indexOf(pending)
       if (index >= 0) runtime.pendingUsers.splice(index, 1)
+      // A prompt the user stopped is not a failure: the host took the cancel, and
+      // what becomes of the turn is the host's to say. Reporting "prompt failed"
+      // for the message the user just stopped is noise, and stopping here would
+      // be a local copy of a `turn/end` the remote may never write.
+      if (pending.cancelled === true) return
+      runtime.lastError = error instanceof Error ? error.message : String(error)
+      // The host never took the prompt, so nothing is running for it — and the
+      // `running` this method set above was its own optimism, which is the one
+      // thing it may take back. A turn the remote is running is untouched: only
+      // its own `turn/end` stops that.
       this.#setRunning(runtime, false)
       throw error
     } finally {
@@ -3049,50 +3055,33 @@ export class RemoteMirrorService {
   cancel(runtime: MirrorRuntime): void {
     if (this.#detached(runtime)) return
     void this.#hosts.cancelSession(runtime.record.hostId, runtime.record.remoteSessionId).then(() => {
-      runtime.awaitingTurn = null
-      // Drop the optimistic entries the cancel just invalidated. They are the
-      // prompts the remote may or may not have accepted; keeping them would let
-      // one of them pair with the next message another client sends.
+      // Drop the entries the cancel just invalidated. They are the prompts the
+      // remote may or may not have accepted; keeping them would let one of them
+      // pair with the next message another client sends.
       // Marked before the array is cleared: the sender needs to know its own
       // entry was cancelled rather than consumed by a remote echo.
       for (const pending of runtime.pendingUsers) pending.cancelled = true
       runtime.pendingUsers.length = 0
-      // Stop locally first: the user pressed Stop, so the UI must show a turn
-      // that ended. If the remote had already accepted the prompt, its
-      // `user/message` arrives later and is appended as ordinary history —
-      // visible, rather than swallowed by a stale pending entry.
-      this.#closeTurnForCancel(runtime)
-      this.#setRunning(runtime, false)
+      // Nothing is written, and nothing is stopped. The turn belongs to the
+      // remote: its own `turn/end` arrives through the replay and is what stops
+      // the local Agent, so a cancel cannot leave a local log that says "this
+      // turn ended" while the remote's says otherwise — which is exactly what
+      // the synthetic end used to leave behind, and what a later replay of the
+      // remote's real end then had to be filtered against. `awaitingTurn` is
+      // deliberately left alone: it names the turn the forwarded prompt is
+      // waiting for, and an end for an *older* turn arriving after the cancel
+      // must not be read as that turn's end.
+      //
+      // One poll is scheduled so the end arrives promptly even when no stream is
+      // live: a cold Session is only reachable by polling, and the user who just
+      // pressed Stop is the one waiting for the UI to agree with the host.
+      this.#schedule(runtime)
     }).catch(error => {
       runtime.lastError = error instanceof Error ? error.message : String(error)
       this.#log.warn('dsh-waypoint: remote cancel failed: %s', runtime.lastError)
       // Keep the local Agent running so the UI can offer Stop again.
       this.#setRunning(runtime, true)
     })
-  }
-
-  /**
-   * Close the turn a cancel interrupted, so the local projection shows an end.
-   *
-   * A prompt can be accepted before the remote appends `turn/start`, in which
-   * case there is no open turn to close here; the prompt is left to arrive as
-   * ordinary history (see `cancel`).
-   */
-  #closeTurnForCancel(runtime: MirrorRuntime): void {
-    const event = abandonedTurnEnd(turnBoundaryState(this.#projections, runtime.session), runtime.latestTurn)
-    if (event === undefined) return
-    try {
-      runtime.session.append('turn/end', event as never)
-      // Remember it: the remote's own `turn/end` for this turn must not be
-      // replayed on top of the one just written.
-      runtime.closedTurns.add(event.turn)
-    } catch (error) {
-      this.#log.warn(
-        'dsh-waypoint: could not close the cancelled turn of %s: %s',
-        runtime.record.remoteSessionId,
-        String(error),
-      )
-    }
   }
 
   /**
@@ -4645,16 +4634,16 @@ export class RemoteMirrorService {
    * every remote event landed, and it is not injective — several remote events can
    * map to one local seq (injected context that was dropped, or an event that
    * projected nothing) — while a few local events have no remote counterpart at
-   * all (the
-   * question anchor, optimistic queue messages, and the synthetic `turn/end`
-   * `mirror/recovery.ts` writes for a turn the host abandoned).
+   * all (the question anchor, a local `model/selection`, the title this side
+   * pinned so the local title service would stand down).
    *
    * The rule, in order:
    *
    * 1. **Exact** — the requested local seq is where remote events landed: answer
    *    the largest of them, so a point standing for several events includes all.
-   * 2. **Last visible** — the point is local-only (the abandoned-turn case the
-   *    chat's "branch from here" can actually produce): answer the greatest remote
+   * 2. **Last visible** — the point is local-only (a question anchor or a pinned
+   *    title, which is what the chat's "branch from here" can actually produce):
+   *    answer the greatest remote
    *    seq whose position is *below* the request. That is "the last remote event
    *    this projection had shown", and the host supports it: a cut inside an open
    *    turn is closed with synthetic `forked` closers (`buildForkSeed`), which is
@@ -5679,13 +5668,12 @@ export class RemoteMirrorService {
    *
    * `localSeqAtLastSeq` is the local log length at the moment `lastSeq` last
    * advanced, which makes the check cheap: anything appended since then is
-   * either the mirror's own bookkeeping — `model/selection`, a spliced inbox, an
-   * abandoned-turn `turn/end`, the optimistic `user/message` a prompt appends
-   * before the remote echoes it, a plugin record — or evidence that the
-   * transcript already contains mirrored content the record does not account
-   * for. Only the second case means the floor is behind the log, and it is
-   * exactly the one a duplicated replay leaves behind: an assistant message or a
-   * tool call cannot be produced locally.
+   * either the mirror's own bookkeeping — `model/selection`, the anchor, a
+   * pinned title, a plugin record — or evidence that the transcript already
+   * contains mirrored content the record does not account for. Only the second
+   * case means the floor is behind the log, and it is exactly the one a
+   * duplicated replay leaves behind: an assistant message or a tool call cannot
+   * be produced locally.
    *
    * @param record - the persisted mirror record.
    * @param session - its live local Session.
@@ -5882,7 +5870,6 @@ export class RemoteMirrorService {
       skippedRemoteSeqs: new Set(),
       noiseWarned: false,
       changesTurns: new Map(seededChanges),
-      closedTurns: new Set(),
       expiredQuestions: new Set(),
       remoteAnswered: new Set(),
       approvalCalls: new Map(),
@@ -6209,15 +6196,15 @@ export class RemoteMirrorService {
    * Decide what a poll that found no live remote log means for this mirror.
    *
    * A remote with no in-memory log is what a restart leaves behind, and also what a
-   * turn still running there looks like from here — so it can justify a *local* end
-   * only when the local log agrees the turn is over. Otherwise the honest answer is
-   * "not observable from here", which is not "finished" and must not be written as
-   * one.
+   * turn still running there looks like from here — so it can justify stopping the
+   * local Agent only when the mirrored log agrees the turn is over. Otherwise the
+   * honest answer is "not observable from here", which is not "finished".
    *
-   * Closed-but-running is the backstop for a prompt the remote accepted and never
-   * started: without it `running` stays true forever and every later prompt queues
-   * behind a turn nobody is running. Either way a closed turn releases the inbox,
-   * because a queue restored from the log has no `turn/end` of its own.
+   * Nothing is written either way: the turn is the remote's, and a cold remote's
+   * own `turn/end`s are already in this projection. What the decision changes is
+   * what this side *reports* — a closed-but-running mirror is the backstop for a
+   * prompt the remote accepted and never started, without which `running` stays
+   * true forever and every later prompt queues behind a turn nobody is running.
    *
    * @param runtime - the mirror this poll belongs to.
    * @param snapshot - what the poll read; only `live` and `cursor` are consulted.
@@ -6229,7 +6216,6 @@ export class RemoteMirrorService {
     // ends. `!= null` therefore covers both "no projection" and "says closed".
     const turnStillOpen = boundary?.openTurnStartSeq != null
     if (runtime.running && !turnStillOpen) {
-      this.#closeAbandonedTurn(runtime)
       this.#setRunning(runtime, false)
     } else if (turnStillOpen) {
       runtime.lastError = 'remote has no live log for an open turn; waiting for it to come back'
@@ -6348,15 +6334,6 @@ export class RemoteMirrorService {
         this.#adoptSnapshotSequence(runtime, event.seq)
         if (event.seq < runtime.record.lastSeq) continue
       }
-      if (this.#isClosedTurnEnd(runtime, event)) {
-        // This turn was already closed locally; replaying the remote's own
-        // `turn/end` would close it twice.
-        runtime.skippedRemoteSeqs.add(event.seq)
-        runtime.record.lastSeq = event.seq + 1
-        this.#consumed(runtime, event.seq)
-        this.#markPlaced(runtime.record, runtime.session)
-        continue
-      }
       // Where the local log stood before this event. `#appendEvent` appends
       // through the Session, so the delta is exactly "did a node get placed".
       const localBefore = runtime.session.seq
@@ -6465,11 +6442,6 @@ export class RemoteMirrorService {
     this.#consumed(runtime, remoteSeq)
     runtime.record.lastSeq = remoteSeq + 1
     this.#markPlaced(runtime.record, runtime.session)
-  }
-
-  /** Whether this event is a remote `turn/end` for a turn already closed here. */
-  #isClosedTurnEnd(runtime: MirrorRuntime, event: RemoteSessionEvent): boolean {
-    return isClosedTurnEnd(runtime, event)
   }
 
   /**
@@ -6613,29 +6585,6 @@ export class RemoteMirrorService {
         String(error),
       )
     }
-  }
-
-  /**
-   * Close a turn the remote Session opened but never ended, for example when the remote
-   * DSH host restarted mid-step. Without this the mirror keeps reporting `running`, queues
-   * every later prompt in its local inbox, and never follows the remote again.
-   */
-  #closeAbandonedTurn(runtime: MirrorRuntime): void {
-    const event = abandonedTurnEnd(turnBoundaryState(this.#projections, runtime.session), runtime.latestTurn)
-    if (event === undefined) return
-    try {
-      runtime.session.append('turn/end', event as never)
-      // Remember it, so the remote's own `turn/end` for this turn is skipped
-      // instead of closing the same turn twice.
-      runtime.closedTurns.add(event.turn)
-    } catch (error) {
-      this.#log.warn(
-        'dsh-waypoint: could not close the abandoned turn of %s: %s',
-        runtime.record.remoteSessionId,
-        String(error),
-      )
-    }
-    this.#setRunning(runtime, false)
   }
 
   #startStream(runtime: MirrorRuntime): void {

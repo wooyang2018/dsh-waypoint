@@ -250,10 +250,11 @@ describe('mirrored Session refusals', () => {
   it('cuts at the last visible remote event when the boundary is local-only', async () => {
     const f = await mirroredNamespaceFixture()
     try {
-      // A local-only event is what `mirror/recovery.ts` writes for a turn the host
-      // abandoned: the projection has a point the remote log does not. The fork
-      // must include everything the user could see up to it, so it cuts at the
-      // last remote event below — never at a number from the other numbering space.
+      // A local-only event is a point the remote log does not have: the anchor the
+      // mirror writes in place of the remote's `request/header`, or a title this
+      // side pinned. The fork must include everything the user could see up to it,
+      // so it cuts at the last remote event below — never at a number from the
+      // other numbering space.
       const local = f.localSession()
       const localOnly = local.append('todo/write', { todos: [] })
       await f.services.sessionController.fork({ sessionId: f.localSessionId, atSeq: localOnly })

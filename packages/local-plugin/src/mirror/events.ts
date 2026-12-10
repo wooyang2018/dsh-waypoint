@@ -173,21 +173,21 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
 /**
  * Types the mirror also appends itself, so their presence proves nothing.
  *
- * A `turn/end` is written to close a turn the mirror cancelled or abandoned, and
- * `model/selection` records a local choice. Each is a real remote type as well —
- * membership here says "the mirror may have written this", not "the remote did
- * not".
+ * `model/selection` records a local choice and `request/header` is the mirror's
+ * own anchor. Both are real remote types as well — membership here says "the
+ * mirror may have written this", not "the remote did not".
  *
- * `user/message` is deliberately absent. It used to be here for the optimistic
- * copy `#sendPrompt` appended before the host echoed the prompt; that copy is
- * gone, so a `user/message` above the recorded floor is now exactly what it looks
- * like — remote content the record does not account for — and reading it as the
- * mirror's own work would hide the one condition this set exists to detect.
+ * Two types are deliberately absent, and each was here for a local write that no
+ * longer exists: `user/message` for the optimistic copy `#sendPrompt` appended
+ * before the host echoed the prompt, and `turn/end` for the end the mirror wrote
+ * when it cancelled a turn or found one abandoned. Above the recorded floor they
+ * are now exactly what they look like — remote content the record does not
+ * account for — and reading them as the mirror's own work would hide the one
+ * condition this set exists to detect.
  */
 const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
   'model/selection',
   'request/header',
-  'turn/end',
 ])
 
 /**

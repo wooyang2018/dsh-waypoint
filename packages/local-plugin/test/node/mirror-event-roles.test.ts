@@ -185,16 +185,18 @@ describe('mirror event roles', () => {
     // `MIRROR_LOCAL_APPENDS` gates `#transcriptBeyondRecord`: a node above the
     // recorded floor that the mirror wrote is routine, and reading it as remote
     // content raises `lastSeq` on the normal path, dropping events.
-    for (const type of ['turn/end', 'model/selection', 'request/header']) {
+    for (const type of ['model/selection', 'request/header']) {
       assert.equal(MIRROR_LOCAL_APPENDS.has(type), true, `${type} is written locally`)
       assert.equal(isMirrorLocalAppend(type), true)
     }
     // Remote-only content proves the floor is behind, and must stay out.
-    // `user/message` is the one that moved: the optimistic copy it used to be
-    // listed for is gone, so a prompt above the floor is now exactly what it looks
-    // like — content the record does not account for. Keeping it in the set would
-    // make a real replay gap look like the mirror's own bookkeeping.
-    for (const type of ['user/message', 'assistant/message', 'tool/call', 'turn/start', 'goal/change']) {
+    // `user/message` and `turn/end` are the two that moved: each was listed for a
+    // local write that no longer exists — the optimistic prompt copy and the end
+    // the mirror wrote for a cancelled or abandoned turn — so above the floor they
+    // are now exactly what they look like, content the record does not account
+    // for. Keeping them in the set would make a real replay gap look like the
+    // mirror's own bookkeeping.
+    for (const type of ['user/message', 'turn/end', 'assistant/message', 'tool/call', 'turn/start', 'goal/change']) {
       assert.equal(MIRROR_LOCAL_APPENDS.has(type), false, `${type} can only come from the remote`)
       assert.equal(isMirrorLocalAppend(type), false)
     }

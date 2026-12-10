@@ -150,10 +150,10 @@ describe('the change summary is cached before its event is visible', () => {
  * warn.
  *
  * The warn branch is not covered here. Reaching it requires an event that passes
- * the closed-turn and noise exits *and* appends nothing, which means a
- * `user/message` whose reuse branch fires — that needs `pendingUsers` populated,
- * and the fixture exposes no way to seed it. Recorded as a known gap rather than
- * implied by a test that does not exercise it.
+ * the noise exit *and* appends nothing, which means a `user/message` whose
+ * retirement branch fires — that needs `pendingUsers` populated, and the fixture
+ * exposes no way to seed it. Recorded as a known gap rather than implied by a
+ * test that does not exercise it.
  */
 
 /**
@@ -603,8 +603,9 @@ describe('a remote log that moves backwards', () => {
 describe('a prompt the remote accepted but never started', () => {
   it('settles to not-running once the cold session is caught up', async () => {
     // No `turn/start` at all: `turnBoundary` has no open turn, so the old
-    // `#closeAbandonedTurn` returned early and `running` stayed true forever,
-    // queueing every later prompt in the inbox.
+    // The cold-remote decision used to leave `running` true whenever the local
+    // projection had no open turn to close, queueing every later prompt in the
+    // inbox.
     const test = harness()
     test.setRemote([parent])
     test.setSnapshot(parent.sessionId, snapshotOf([], false, 0))

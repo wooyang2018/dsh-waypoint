@@ -307,11 +307,6 @@ export interface MirrorRuntime {
    */
   changesTurns: Map<number, number>
   /**
-   * Turns this mirror closed on its own behalf, so the remote's own `turn/end`
-   * for the same turn is skipped rather than closing it twice.
-   */
-  closedTurns: Set<number>
-  /**
    * Remote question ids the host reported closed while the local card was up.
    *
    * A closed question is answered by nobody: the remote dropped its record, so a
