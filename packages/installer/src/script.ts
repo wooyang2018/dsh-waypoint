@@ -282,6 +282,37 @@ if [ -f "$PROFILE_LOCK" ]; then
   fi
 fi
 
+# \`dsh plugin add\` refuses to start while \`.plugin-manager/run.json\` names a
+# package run it believes is alive, and it decides that with \`kill -0 <pid>\`.
+# That cannot tell a live pnpm from an unrelated process the kernel has since
+# given the same pid, so one killed pnpm poisons every later install for as long
+# as something else happens to hold that number: reproduced on a real host,
+# where the add answered "process 1528515 ... is still running" and never
+# spawned pnpm at all. Judge the record the way this script already judges
+# \`web.pid\` — a pid that is gone, or whose command is no longer node/pnpm,
+# protects nothing.
+RUN_RECORD="$PROFILE_DIR/.plugin-manager/run.json"
+if [ -f "$RUN_RECORD" ]; then
+  RUN_PID="$(tr -cd '0-9' < "$RUN_RECORD" 2>/dev/null | cut -c1-16 || true)"
+  RUN_STALE=0
+  if [ -z "$RUN_PID" ] || ! kill -0 "$RUN_PID" 2>/dev/null; then
+    RUN_STALE=1
+  elif command -v ps >/dev/null 2>&1; then
+    RUN_CMD="$(ps -p "$RUN_PID" -o comm= 2>/dev/null || true)"
+    case "$RUN_CMD" in
+      # An empty answer means \`ps\` could not name it; keep the record rather
+      # than delete the guard of a run that might still be writing.
+      '') RUN_STALE=0 ;;
+      *node*|*pnpm*) RUN_STALE=0 ;;
+      *) RUN_STALE=1 ;;
+    esac
+  fi
+  if [ "$RUN_STALE" -eq 1 ]; then
+    echo "dsh-waypoint: removing $RUN_RECORD, left behind by pid \${RUN_PID:-unknown} which is not a package run"
+    rm -f "$RUN_RECORD"
+  fi
+fi
+
 echo "dsh-waypoint: adding plugin to profile $PROFILE"
 # A pnpm that answered during resolution must still answer here, because the
 # plugin add drives it through PATH. Checking once turns "the install hangs or
