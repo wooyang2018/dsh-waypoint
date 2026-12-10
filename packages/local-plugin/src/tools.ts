@@ -159,7 +159,7 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
   }), { when: whenFor('hosts') })
 
   ctx.tools.register(defineTool({
-    name: 'remote_host_restart',    description: 'Restart the remote DSH service without reinstalling it, preserving installed remote plugins, then reconnect. Requires the installer-owned systemd user unit; use remote_host_provision for nohup installs.',
+    name: 'remote_host_restart',    description: 'Restart the remote DSH service without reinstalling it, preserving installed remote plugins, then reconnect. Works for both systemd and nohup deployments; use remote_host_provision only to change what is installed.',
     parameters: {
       hostId: { type: 'string', required: true, description: 'Registered host id.' },
     },

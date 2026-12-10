@@ -451,7 +451,7 @@ export function certify(facts, state, requirements) {
   }
   if (facts.processes.length === 0) warnings.push('no dsh web process is running; provisioning or a restart is required')
 
-  if (!facts.systemdBus) warnings.push('no systemd --user bus: the deployment is nohup, and "Restart remote DSH" has no path here')
+  if (!facts.systemdBus) warnings.push('no systemd --user bus: the deployment is nohup, so a restart re-runs the nohup launch rather than a unit')
   if (facts.python === '' && requirements.python3 === true) problems.push('python3 is missing; a scenario that needs it cannot run')
   else if (facts.python === '') warnings.push('python3 is missing; scenarios that need it will be skipped')
   if (facts.tmpFreeGb > 0 && facts.tmpFreeGb < 2) warnings.push(`/tmp has ${String(facts.tmpFreeGb)} GB free`)

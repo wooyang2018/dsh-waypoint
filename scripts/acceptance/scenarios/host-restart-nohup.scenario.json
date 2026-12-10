@@ -1,13 +1,15 @@
 {
-  "id": "host-restart-refusal",
-  "title": "Restart remote DSH on a nohup deployment is refused on the card instead of doing nothing",
+  "id": "host-restart-nohup",
+  "title": "Restart remote DSH on a nohup deployment replaces the process instead of refusing",
   "requires": {
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
     "driver": "ui",
+    "fault": true,
     "pluginConfig": {
       "mirrorSessions": false,
-      "reconnect": false
+      "reconnect": true,
+      "provisionRetryLimit": 8
     }
   },
   "steps": [
@@ -16,6 +18,9 @@
     },
     {
       "verb": "agent.state",
+      "args": {
+        "record": true
+      },
       "expect": {
         "present": true,
         "pidAlive": true
@@ -91,29 +96,20 @@
       }
     },
     {
-      "verb": "ui.ensure",
-      "args": {
-        "target": {
-          "selector": ".dshwp-host-detail"
-        },
-        "opener": {
-          "selector": ".dshwp-host-toggle"
-        },
-        "attempts": 5,
-        "timeoutMs": 15000
-      },
-      "expect": {
-        "visible": true
-      }
-    },
-    {
       "verb": "ui.wait",
       "args": {
-        "selector": ".dshwp-host-error",
-        "timeoutMs": 120000
+        "selector": ".dshwp-dot-connected",
+        "timeoutMs": 180000
       },
       "expect": {
         "appeared": true
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "hostCount": 1,
+        "connected": true
       }
     },
     {
@@ -122,70 +118,28 @@
         "role": "alert"
       },
       "expect": {
-        "count": {
-          "min": 1
-        }
-      }
-    },
-    {
-      "verb": "ui.text",
-      "args": {
-        "anyOf": [
-          "远端 Agent 不可用",
-          "Remote agent is unavailable"
-        ],
-        "timeoutMs": 15000,
-        "limit": 12000
-      },
-      "expect": {
-        "contains": true
-      }
-    },
-    {
-      "verb": "ui.screenshot",
-      "args": {
-        "name": "host-restart-refused"
-      }
-    },
-    {
-      "verb": "state.view",
-      "expect": {
-        "hostCount": 1,
-        "connected": false
-      }
-    },
-    {
-      "verb": "ui.click",
-      "args": {
-        "role": "button",
-        "name": [
-          "连接",
-          "Connect"
-        ]
-      }
-    },
-    {
-      "verb": "ui.wait",
-      "args": {
-        "selector": ".dshwp-dot-connected",
-        "timeoutMs": 120000
-      },
-      "expect": {
-        "appeared": true
-      }
-    },
-    {
-      "verb": "state.view",
-      "expect": {
-        "connected": true,
-        "hostCount": 1
+        "count": 0
       }
     },
     {
       "verb": "agent.state",
       "expect": {
         "present": true,
-        "pidAlive": true
+        "pidAlive": true,
+        "pidChanged": true
+      }
+    },
+    {
+      "verb": "agent.health",
+      "expect": {
+        "httpStatus": 200,
+        "ok": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "host-restart-nohup"
       }
     }
   ]

@@ -282,6 +282,13 @@ export const CORE_VERBS = {
       context.remoteHome === undefined ? {} : { remoteHome: context.remoteHome },
     )
     context.state = state
+    // `record`/`compare` are the shape `session.count` already uses, and they are
+    // what makes "the restart replaced the process" observable: the step before a
+    // restart records the pid, the step after it compares. Comparing against a
+    // hard-coded pid would assert about one machine's process, and comparing the
+    // port would not do: a restarted host can be given the same port again.
+    const recordedPid = typeof context.scratch.agentPid === 'number' ? context.scratch.agentPid : undefined
+    if (context.args.record === true) context.scratch.agentPid = state.pid
     exact(
       context.checks,
       `${context.step}.core.present`,
@@ -311,6 +318,7 @@ export const CORE_VERBS = {
       pid: state.pid,
       pidAlive: state.pidAlive,
       startedAt: state.startedAt,
+      ...recordedPid === undefined ? {} : { pidChanged: state.pid !== recordedPid, previousPid: recordedPid },
     }
   },
 
