@@ -50,7 +50,6 @@ export type AgentRoute =
   | { readonly kind: 'session-events'; readonly sessionId: string }
   | { readonly kind: 'session-assistant-events'; readonly sessionId: string }
   | { readonly kind: 'session-model'; readonly sessionId: string }
-  | { readonly kind: 'session-sandbox'; readonly sessionId: string }
   | { readonly kind: 'session-approval'; readonly sessionId: string }
   | { readonly kind: 'session-prompt'; readonly sessionId: string }
   | { readonly kind: 'session-cancel'; readonly sessionId: string }
@@ -144,7 +143,6 @@ export const SESSION_ROUTE_SUFFIXES = {
   events: 'session-events',
   'assistant-events': 'session-assistant-events',
   model: 'session-model',
-  sandbox: 'session-sandbox',
   approval: 'session-approval',
   prompt: 'session-prompt',
   cancel: 'session-cancel',
@@ -174,11 +172,6 @@ export function sessionPath(sessionId: string): string {
 /** Path that accepts a model selection for one session. */
 export function sessionModelPath(sessionId: string): string {
   return sessionSuffixPath(sessionId, 'model')
-}
-
-/** Path that accepts a sandbox mode for one session. */
-export function sessionSandboxModePath(sessionId: string): string {
-  return sessionSuffixPath(sessionId, 'sandbox')
 }
 
 /**

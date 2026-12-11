@@ -134,7 +134,6 @@ async function fixture() {
     async *followApprovals() {},
     async *followSessionEvents() {},
     async *followAssistantFrames() {},
-    async setSandboxMode() {},
     async cancelSession() {},
     async selectModel() {},
     async createSession(_hostId: string, request: { workspaceId?: string; cwd?: string }) {

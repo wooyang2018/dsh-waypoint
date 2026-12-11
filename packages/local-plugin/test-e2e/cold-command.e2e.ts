@@ -2,21 +2,21 @@
  * End-to-end check: a write reaches a remote Session whose Agent was unloaded.
  *
  * A mirrored Session's permission chip submits `/permission <preset>`, which the
- * mirror forwards as `POST /commands/execute`; its sandbox-mode switch forwards
- * `POST /sessions/:id/sandbox`. Both routes used to require a *live* in-memory
- * Session and answer `session/not-live` for a cold one, while every sibling write
- * route (goals, Team mode, rename, a forwarded working directory) resumed the
- * Session first. A cold Session is the ordinary state after a remote restart, and
- * the permission chip reverts on any failure, so the observed symptom was not an
- * error but nothing at all: the local preset stayed put, the remote kept running
- * tools under the old one, and the switch only "worked" after the user opened the
- * remote UI — which resumes the Session — and changed it there.
+ * mirror forwards as `POST /commands/execute`. That route used to require a
+ * *live* in-memory Session and answered `session/not-live` for a cold one, while
+ * every sibling write route (goals, Team mode, rename, a forwarded working
+ * directory) resumed the Session first. A cold Session is the ordinary state
+ * after a remote restart, and the permission chip reverts on any failure, so the
+ * observed symptom was not an error but nothing at all: the local preset stayed
+ * put, the remote kept running tools under the old one, and the switch only
+ * "worked" after the user opened the remote UI — which resumes the Session — and
+ * changed it there.
  *
  * No fixture can fake the interesting half: the Agent has to be *gone* from the
  * remote process while its log survives, which is what a real restart produces.
  * This run therefore provisions a throwaway host (a global npm prefix and a DSH
  * home under `/tmp`, started with `nohup`), creates a Session, restarts that DSH,
- * and then drives both routes against the now-cold Session.
+ * and then drives the route against the now-cold Session.
  *
  * Usage:
  *   node --import tsx packages/local-plugin/test-e2e/cold-command.e2e.ts <ssh-target>
@@ -87,7 +87,7 @@ async function remoteBash(script: string): Promise<string> {
 interface WireEvent {
   readonly seq: number
   readonly type: string
-  readonly data?: { readonly preset?: string; readonly mode?: string }
+  readonly data?: { readonly preset?: string }
 }
 
 /**
@@ -227,8 +227,8 @@ async function main(): Promise<void> {
   const before = await snapshot(coldClient, sessionId)
   check('the Session is cold: its log is there, its Agent is not', before.live === false)
 
-  // 1. The permission chip's own submission. Before the fix this answered
-  //    `session/not-live` and left the remote preset alone.
+  // The permission chip's own submission. Before the fix this answered
+  // `session/not-live` and left the remote preset alone.
   const answered = await coldClient.executeCommand({ sessionId, line: '/permission workspace-write' })
   check('a cold Session accepts a forwarded command', answered.kind === 'settled', answered.kind)
   const afterCommand = await snapshot(coldClient, sessionId)
@@ -237,18 +237,6 @@ async function main(): Promise<void> {
   check('the remote Session records the new permission preset', preset === 'workspace-write', String(preset))
   check('the command lifecycle reached the remote log', afterCommand.events.some(event => event.type === 'command/done'))
   check('the Session is live now that it was resumed', afterCommand.live === true)
-
-  // 2. The sandbox-mode bypass the mirror uses for its own composer. It failed
-  //    silently on a cold Session for the same reason.
-  await restartThrowawayDsh()
-  await service.refresh(added.id)
-  const again = await snapshot(service.agentFor(added.id), sessionId)
-  check('a second restart leaves the Session cold again', again.live === false)
-  await service.agentFor(added.id).setSandboxMode(sessionId, { mode: 'read-only' })
-  const afterSandbox = await snapshot(service.agentFor(added.id), sessionId)
-  const mode = [...afterSandbox.events].reverse()
-    .filter(event => event.type === 'sandbox/mode').at(0)?.data?.mode
-  check('a cold Session accepts a forwarded sandbox mode', mode === 'read-only', String(mode))
 
   assert.equal(failures, 0, `${String(failures)} check(s) failed`)
 }

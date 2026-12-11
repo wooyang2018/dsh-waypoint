@@ -68,10 +68,13 @@ interface FakeSession {
    * Plugin-record append, mirroring the real `Session` contract.
    *
    * `appendPluginRecord` reaches a `#appendRecord` private and therefore requires
-   * a real `Session` instance, which this fake is not. The mirror writes its
-   * log-gap markers through that API, so the fake has to honour the same shape —
-   * otherwise the only way to observe a marker in a test would be to stop
-   * writing one.
+   * a real `Session` instance, which this fake is not. The mirror writes its own
+   * local-only markers through that API and replays remote records through it, so
+   * the fake has to honour the same shape — otherwise the only way to observe a
+   * record in a test would be to stop writing one. A real record commit is the
+   * only writer that sets `ignorable: true`, and a reader (`pluginRecordOf`)
+   * refuses a record without it, so the field is part of the envelope this has to
+   * reproduce rather than an optional extra.
    */
   appendRecord(type: string, data: RecordedEvent['data']): number
   snapshotEvents(): RecordedEvent[]
@@ -102,6 +105,11 @@ function session(id: string, meta: Record<string, unknown>, seed: Snapshot['even
   // what a seeded checkpoint is placed by, and dropping either field here would
   // make the seed path look like it had appended something it actually replaced
   // — or, for `time`, like it had replayed an event the Host never stamped.
+  //
+  // `ignorable` travels too, because it is the envelope field DSH reads a plugin
+  // record by: a seed that dropped it would make the fake reject as ordinary
+  // events what the real `Session` accepts as records, and the seed path's own
+  // record behaviour would be unobservable from a test.
   const events: RecordedEvent[] = seed.map((event, index) => ({
     seq: index,
     type: event.type,
@@ -109,6 +117,7 @@ function session(id: string, meta: Record<string, unknown>, seed: Snapshot['even
     data: event.data,
     ...event.surfaceOp === undefined ? {} : { surfaceOp: event.surfaceOp },
     ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },
+    ...event.ignorable === undefined ? {} : { ignorable: event.ignorable },
   }))
   const record: FakeSession = {
     id,
@@ -144,7 +153,10 @@ function session(id: string, meta: Record<string, unknown>, seed: Snapshot['even
      */
     appendRecord(type, data) {
       const seq = record.seq
-      events.push({ seq, type, time: Date.now(), data })
+      // The marker is the point: `pluginRecordOf` reads a record only from an
+      // event carrying it, so a fake that omitted it would let a broken replay
+      // path pass here and fail in a real profile.
+      events.push({ seq, type, time: Date.now(), data, ignorable: true })
       record.seq += 1
       return seq
     },
@@ -232,6 +244,11 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // code those tests exist to guard.
   'question.follow', 'question.answer',
   'session.catalog', 'session.command', 'session.fork', 'subagent.start', 'subagent.control',
+  // The approval-policy route. A draft's approval choice is handed over at
+  // materialization through this route, and its pre-flight refuses a host that does
+  // not advertise it — a fixture without it would make every draft hand-off fail as
+  // an outdated agent instead of reaching the host.
+  'session.approval',
   // The queue is remote state now, so both halves are part of the shipped set: a
   // fixture that answered `false` would silently exercise the offline fallback
   // instead of the forwarding every queue case is about.
@@ -479,8 +496,6 @@ export function harness(
     })
   }
   const selections: unknown[] = []
-  /** Sandbox modes the mirror pushed to the fake host, in order. */
-  const sandboxModes: Array<{ sessionId: string; mode: unknown }> = []
   const remoteCreates: Array<{ workspaceId?: string; cwd?: string; agentPreset?: string }> = []
   const prompts: Array<{
     sessionId: string
@@ -891,9 +906,6 @@ export function harness(
       }
     },
     async *followAssistantFrames() {},
-    async setSandboxMode(_host: string, sessionId: string, mode: unknown) {
-      sandboxModes.push({ sessionId, mode })
-    },
     /**
      * Report one capability set for every host.
      *
@@ -974,6 +986,9 @@ export function harness(
     /** One approval policy forwarded to the fake host. */
     async setApprovalPolicy(hostId: string, sessionId: string, policy: string): Promise<AcceptedResult> {
       approvalPolicies.push({ hostId, sessionId, policy })
+      // Interleaved with `prompt:` entries like the two above, so a case can prove
+      // a draft's policy lands before the turn that would run under it.
+      order.push(`approval:${sessionId}`)
       return { accepted: true }
     },
     /**
@@ -988,6 +1003,9 @@ export function harness(
       commands.push({ hostId, sessionId, line })
       if (failCommand !== undefined) throw failCommand
       if (unknownCommands.has(line)) return { kind: 'unknown' }
+      // Recorded only once the line is admitted, so the ordering a case reads says
+      // "the host accepted this", not "this side tried it".
+      order.push(`command:${sessionId}:${line}`)
       return { kind: 'settled', commandId: `command-${String(commands.length)}`, result: { kind: 'success' as const } }
     },
     async createSession(_host: string, request: { workspaceId?: string; cwd?: string; agentPreset?: string }) {
@@ -1232,7 +1250,6 @@ export function harness(
     hosts: hostsService,
     liveAgents,
     selections,
-    sandboxModes,
     remoteCreates,
     prompts,
     stateDir,

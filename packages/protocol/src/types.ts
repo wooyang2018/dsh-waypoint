@@ -489,6 +489,19 @@ export interface RemoteSessionEvent {
   }
   /** Earlier surface events cited by this message. */
   readonly sourceEventSeqs?: readonly number[]
+  /**
+   * The Host event's `ignorable` marker, copied for a mirror that replays records.
+   *
+   * DSH sets this on the events a reader may safely skip when it does not
+   * recognize the type — in practice the experimental `plugin:` records, and
+   * `appendPluginRecord` is the only writer that sets it. A mirror that re-appends
+   * such an event with a bare `session.append` produces an envelope without the
+   * marker, which DSH's `pluginRecordOf` then refuses to read as a record: the
+   * conversation looks replayed while every projection folded from those records
+   * stays permanently empty. The marker therefore has to travel, and it is the
+   * only field whose absence changes how the *rest* of the log is interpreted.
+   */
+  readonly ignorable?: true
 }
 
 /** Snapshot returned before a live event stream is opened. */
@@ -827,14 +840,6 @@ export interface SelectModelRequest {
   readonly provider: string
   readonly model: string
   readonly reasoningEffort?: string
-}
-
-/** File-effect policy for a remote session. */
-export type RemoteSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
-
-/** Request to set the sandbox mode for one remote session. */
-export interface SetSandboxModeRequest {
-  readonly mode: RemoteSandboxMode
 }
 
 /** DSH's approval policy for one Session. */

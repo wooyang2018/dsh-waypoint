@@ -59,7 +59,10 @@ function permissionEvents(sessionId: string, test: { sessions: Map<string, { sna
 describe('switching a permission preset on a mirrored Session', () => {
   it('forwards the preset as a command instead of writing the three events here', async () => {
     await withMounted(async test => {
-      assert.equal(await test.service.setPermissionPresetOnHost(test.record.localSessionId, 'workspace-write'), true)
+      assert.equal(
+        await test.service.setPermissionPresetOnHost(test.record.localSessionId, 'workspace-write'),
+        'forwarded',
+      )
 
       assert.deepEqual(test.commands, [{
         hostId: 'host-test',
@@ -115,7 +118,10 @@ describe('switching a permission preset on a mirrored Session', () => {
 
   it('declines a Session that is not a mirror', async () => {
     await withMounted(async test => {
-      assert.equal(await test.service.setPermissionPresetOnHost('session-local', 'workspace-write'), false)
+      assert.equal(
+        await test.service.setPermissionPresetOnHost('session-local', 'workspace-write'),
+        'not-mirror',
+      )
       assert.deepEqual(test.commands, [])
     })
   })
@@ -137,17 +143,32 @@ describe('switching a permission preset on a mirrored Session', () => {
 
   it('never forwards a local sandbox mode on its own any more', async () => {
     // The listener that turned any local `sandbox/mode` append into a remote write
-    // is gone. It was the last remaining "local value pushed over the remote's",
-    // and the case it was written for — a preset switch — now travels as one
-    // command that the host answers with its own events.
+    // is gone, and so is the route it called. It was the last remaining "local
+    // value pushed over the remote's", and the case it was written for — a preset
+    // switch — now travels as one command that the host answers with its own
+    // events. There is no mode write left to record, so the host sees no command
+    // either: appending the event locally is all that can happen, and nothing
+    // follows it.
+    //
+    // What the listener still does — and what this case therefore still guards —
+    // is *stop* at a `sandbox/mode`. The model-selection forwarding below that
+    // guard reads any event carrying `provider` and `model`, so a removed guard
+    // would make a mode event carrying those two fields rewrite the reused
+    // Agent's options. The payload here carries both on purpose.
     await withMounted(async test => {
       const session = test.sessions.get(test.record.localSessionId)
       assert.ok(session !== undefined)
+      const options = () => (test.liveAgents.get(test.record.localSessionId) as unknown as {
+        options: Record<string, unknown>
+      }).options
+      const before = { ...options() }
       ;(session as unknown as { append(type: string, data: unknown): void })
-        .append('sandbox/mode', { mode: 'danger-full-access' })
+        .append('sandbox/mode', { mode: 'danger-full-access', provider: 'not-a-provider', model: 'not-a-model' })
       await new Promise(resolve => { setImmediate(resolve) })
 
-      assert.deepEqual(test.sandboxModes, [], 'a local sandbox event no longer reaches the host')
+      assert.deepEqual(test.commands, [], 'a local sandbox event no longer reaches the host')
+      assert.deepEqual(options(), before,
+        'and its provider/model fields are not read as a model selection')
     })
   })
 })

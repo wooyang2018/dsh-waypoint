@@ -498,7 +498,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 | `command-attachments.e2e.ts` | 字节经真实 loopback 跳、走已发布的命令运行时 |
 | `session-fork.e2e.ts` | 由主机自己的 DSH 在要求的边界切出的 fork，以及 DSH 的拒绝码活着过线 |
 | `subagent-start.e2e.ts` | 一个会话转发的子 agent 在主机上真的存在、落在正确的目录，且 `dispose()` 关掉一个**已完成**的子 agent 是合法的释放 |
-| `cold-command.e2e.ts` | 一个写操作到达「agent 被重启卸载」的会话：在一个真正冷的会话上 `POST /commands/execute` 与 `POST /sessions/:id/sandbox` |
+| `cold-command.e2e.ts` | 一个写操作到达「agent 被重启卸载」的会话：在一个真正冷的会话上 `POST /commands/execute` |
 | `local-terminal-invocation.e2e.mjs` | 本地会话拿到的那个终端，也就是镜像从不碰的那条分支 |
 
 `session-routing` 与 `compaction-card` 不在这一层，因为两者都不需要主机：fixture 已经回答了每一次远端调用。它们住在 `test/node/`，由 `pnpm test` 在三个 CI job 里跑。这个目录只留给**真的**需要一台机器的东西——`pnpm test` 的 glob 不匹配 `*.e2e.ts`，所以留在这里就是永不在 CI 里跑。
@@ -507,7 +507,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 
 ### 冷会话，以及为什么一个写必须能到达它
 
-`packages/local-plugin/test-e2e/cold-command.e2e.ts` 覆盖 fixture 造不出的状态：会话日志在主机上，而它的 Agent 不在内存里。它部署一个一次性 `/tmp` DSH home，创建一个会话，**重启那个实例**（绝不是安装器拥有的生产 unit——脚本写的是 bootstrap 自己的 `nohup` 启动行，而不是调 `RemoteHostsService.restart`），然后驱动镜像权限芯片用的那两条路由：带 `/permission workspace-write` 的 `POST /commands/execute`，以及 `POST /sessions/:id/sandbox`。两条都必须答成功并在远端日志里留下那个开关事件；答 `session/not-live` 会被芯片的客户端吞掉——于是镜像看起来像一个静默什么都不做的开关，而远端保持旧预设。用 `node --import tsx packages/local-plugin/test-e2e/cold-command.e2e.ts <ssh-target>` 跑它。
+`packages/local-plugin/test-e2e/cold-command.e2e.ts` 覆盖 fixture 造不出的状态：会话日志在主机上，而它的 Agent 不在内存里。它部署一个一次性 `/tmp` DSH home，创建一个会话，**重启那个实例**（绝不是安装器拥有的生产 unit——脚本写的是 bootstrap 自己的 `nohup` 启动行，而不是调 `RemoteHostsService.restart`），然后驱动镜像权限芯片用的那条路由：带 `/permission workspace-write` 的 `POST /commands/execute`。它必须答成功并在远端日志里留下新的权限预设与那条 `command/done`；答 `session/not-live` 会被芯片的客户端吞掉——于是镜像看起来像一个静默什么都不做的开关，而远端保持旧预设。用 `node --import tsx packages/local-plugin/test-e2e/cold-command.e2e.ts <ssh-target>` 跑它。
 
 ### 跨边界的会话 fork，端到端
 

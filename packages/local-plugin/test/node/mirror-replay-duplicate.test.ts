@@ -520,23 +520,71 @@ describe('a truncated window that skips ahead of the record', () => {
 })
 
 describe('a local node the mirror did not write', () => {
-  it('is not mistaken for remote content the record has missed', async () => {
+  it('is treated as remote content, which is the direction this check has to take', async () => {
     // `#transcriptBeyondRecord` reads the transcript for evidence that the record
-    // under-reports. The old test was a hand-written pair — a membership set plus
-    // `startsWith('plugin:dsh-waypoint/')` — so a *different* plugin's record in the
-    // same log read as evidence of remote content, and the repair that follows raises
-    // `lastSeq` past events nobody has seen. That is the silent loss the whole check
-    // exists to avoid, caused by the check itself. The role table states the rule once
-    // (`isMirrorLocalAppend` covers the whole `plugin:` class), so this case pins the
-    // consequence rather than the spelling.
+    // under-reports. The rule used to be "the whole `plugin:` prefix is ours", so a
+    // record written under *another* owner's name read as this side's bookkeeping.
+    // That is no longer the rule: a remote host commits records under its own
+    // owners' names, and the mirror replays them, so the prefix cannot say which
+    // side wrote a node — and the one answer that must never be given is "ours"
+    // for a node the host wrote, because that hides the very condition this check
+    // exists to detect.
+    //
+    // So a foreign `plugin:` record above the floor is now read as remote content.
+    // When it really was remote, the floor is behind and the repair is correct; when
+    // another local plugin wrote one into a mirrored Session's log, the cost is a
+    // recorded hole — visible, and a missed detection rather than a silent one. The
+    // opposite mistake raises `lastSeq` over events nobody has seen, which is
+    // unrecoverable.
     const { test, ref, localSessionId } = await mounted()
     let second: ReturnType<Fixture['newService']> | undefined
     try {
       const local = test.sessions.get(localSessionId)
       assert.ok(local !== undefined)
-      // A record another plugin committed, above the position the record accounts for.
-      // It is not this mirror's work, but it is not remote history either.
-      local.append('plugin:some-other-plugin/note', { note: 'written here, not by the host' })
+      // A record another owner committed, above the position the record accounts for.
+      local.append('plugin:some-other-plugin/note', { note: 'written under another name' })
+      await test.service.dispose()
+
+      const path = join(test.stateDir, 'mirrors.json')
+      const state = persistedState(test)
+      for (const entry of Object.values(state.sessions)) {
+        entry.lastSeq = 4
+        entry.localSeqAtLastSeq = 4
+      }
+      writeFileSync(path, JSON.stringify(state))
+
+      second = test.newService()
+      await second.start()
+      const after = typesOf(test, localSessionId)
+
+      assert.equal(
+        after.filter(type => type === 'plugin:dsh-waypoint/log-gap').length,
+        1,
+        'a record this side cannot prove it wrote is remote content the record missed, so the range is marked',
+      )
+      assert.equal(
+        persistedState(test).sessions[ref]?.lastSeq,
+        4,
+        'the floor itself does not move here: the snapshot cursor and lastSeq agree',
+      )
+    } finally {
+      await second?.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('leaves this mirror\'s own record alone', async () => {
+    // The other half of the same rule, and the one that must stay quiet: a
+    // `plugin:dsh-waypoint/` record is written on this side by construction, so a
+    // node above the floor that is ours proves nothing. Reading it as remote content
+    // would raise `lastSeq` over events nobody has seen — the silent loss caused by
+    // the check itself.
+    const { test, ref, localSessionId } = await mounted()
+    let second: ReturnType<Fixture['newService']> | undefined
+    try {
+      const local = test.sessions.get(localSessionId)
+      assert.ok(local !== undefined)
+      local.appendRecord('plugin:dsh-waypoint/routing-miss', { operation: 'files.list', path: '/srv/project', base: '/srv/project' })
       await test.service.dispose()
 
       const path = join(test.stateDir, 'mirrors.json')

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { after, before, describe, it } from 'node:test'
+import { listenReachable } from '../../../scripts/test/listen.ts'
 import {
   AGENT_ROUTES,
   PROTOCOL_VERSION,
@@ -104,7 +105,7 @@ describe('RemoteAgentClient file and terminal calls', () => {
       res.writeHead(404, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ ok: false, protocolVersion: PROTOCOL_VERSION, serverTime: new Date().toISOString(), error: { code: 'route/not-found', message: 'not found', retryable: false } }))
     })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    await listenReachable(server)
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   })
 

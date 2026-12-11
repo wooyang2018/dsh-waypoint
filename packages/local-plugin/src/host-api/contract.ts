@@ -100,6 +100,7 @@ export type HostNotice =
   | RemoteArchiveFailedNotice
   | MirrorPromptFailedNotice
   | MirrorRenameFailedNotice
+  | MirrorPermissionFailedNotice
   | RemoteArchivedNotice
   | MirrorGoalLatchedNotice
 
@@ -183,6 +184,24 @@ export interface MirrorPromptFailedNotice {
  */
 export interface MirrorRenameFailedNotice {
   readonly kind: 'mirrorRenameFailed'
+  readonly localSessionId: string
+  /** Stable localizable reference, rendered by `formatUiText`. */
+  readonly ui: UiText
+}
+
+/**
+ * A permission-preset switch the host would not adopt.
+ *
+ * The picker's `set` applies a preset by appending three durable keys through the
+ * bare log appenders, and on a mirror that produced a permission state the host
+ * never adopted: the picker showed one preset while the host enforced another, and
+ * because `sandbox/mode` is what decides whether a tool may write, the visible lie
+ * had consequences. The switch is therefore forwarded, and a refusal has to reach
+ * the person who clicked — the path is synchronous (`permissionPresets.set`), so a
+ * thrown error has no caller left to land on. This notice is that channel.
+ */
+export interface MirrorPermissionFailedNotice {
+  readonly kind: 'mirrorPermissionFailed'
   readonly localSessionId: string
   /** Stable localizable reference, rendered by `formatUiText`. */
   readonly ui: UiText

@@ -67,7 +67,7 @@ interface EntryHandlers<K extends AgentRoute['kind']> {
  * looks an entry up by `route.kind` while the handler it calls is typed for
  * exactly one kind, and TypeScript cannot connect those two facts on its own.
  * Asserting the kind in one place keeps them connected without a widening cast
- * at each of the 55 call sites.
+ * at each of the 54 call sites.
  *
  * @param route - the decoded route.
  * @param kind - the kind the entry was filed under.

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { RemoteApprovalRequest, RemoteQuestionOutcome, RemoteQuestionRequest, RemoteSessionEvent, RemoteSessionSummary, RemoteWorkspace, SessionSnapshot } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
+import { LocalError } from '../../src/errors.ts'
 import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
 import { installRemoteSessionArchive } from '../../src/remote/archive.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
@@ -175,6 +176,17 @@ export async function removalFixture(
   /** Remote Sessions the plugin unarchived through the host service. */
   const remoteUnarchived: Array<{ hostId: string; sessionId: string }> = []
   /**
+   * Workspace registrations renamed through the host service.
+   *
+   * The rename interposer (`remote/workspace-rename.ts`) is the only caller of
+   * `renameWorkspace` here, so this doubles as the record of what reached the
+   * owning host — and of what did not, which is the assertion the refusal cases
+   * turn on.
+   */
+  const remoteRenamedWorkspaces: Array<{ hostId: string; workspaceId: string; title: string }> = []
+  /** When set, a remote workspace rename fails so the remote-first path is observable. */
+  let failRename: Error | undefined
+  /**
    * The host's own archive set, as the agent reports it beside the list.
    *
    * `session.list` leaves archived Sessions out of `sessions` (the fixture's
@@ -250,7 +262,6 @@ export async function removalFixture(
     followSessionEvents: (_host: string, _id: string, _after: number, signal: AbortSignal) =>
       follow(signal, { type: 'event', event: { seq: 1, type: 'turn/end', data: { turn: 1 } } }),
     followAssistantFrames: (_host: string, _id: string, signal: AbortSignal) => follow(signal),
-    async setSandboxMode() {},
     async cancelSession() { effects.cancellations++ },
     async promptSession() { effects.prompts++ },
     supportsAgent(_hostId: string, capability: string) { return capabilities.has(capability) },
@@ -261,6 +272,38 @@ export async function removalFixture(
     async unarchiveSession(hostId: string, sessionId: string) {
       if (failUnarchive !== undefined) throw failUnarchive
       remoteUnarchived.push({ hostId, sessionId })
+    },
+    /**
+     * Rename one workspace registration, as the host that owns it would.
+     *
+     * The refusals are the two `RemoteHostsService.renameWorkspace` raises before
+     * it ever reaches the wire: a disconnected host and an agent that predates
+     * `workspace.rename`. Both are what the interposer's refusal cases assert on,
+     * so they are produced here rather than faked by the caller.
+     */
+    async renameWorkspace(hostId: string, workspaceId: string, title: string) {
+      if (failRename !== undefined) throw failRename
+      const target = [host, hostB].find(item => item.id === hostId)
+      if (target === undefined) throw new Error(`unknown host ${hostId}`)
+      // `#requireClient` reaches this before the capability guard, so a
+      // disconnected host is the retryable answer even when its agent could rename.
+      if (target.phase !== 'connected') {
+        throw new LocalError('host/not-connected', `host ${hostId} is not connected; connect it first`)
+      }
+      if (!capabilities.has('workspace.rename')) {
+        throw new LocalError('agent/unavailable', 'remote agent does not advertise workspace.rename; reinstall it', {
+          retryable: false,
+          ui: { key: 'error.workspaceRenameUnsupported' },
+        })
+      }
+      const remoteTitle = title.trim()
+      // Replace the registration rather than mutate it: `RemoteWorkspace` is a wire
+      // record whose fields are readonly, and the next `workspaces()` read has to
+      // report the accepted title the way the host's own catalog would.
+      workspaces = workspaces.map(item =>
+        item.workspaceId === workspaceId ? { ...item, title: remoteTitle } : item)
+      remoteRenamedWorkspaces.push({ hostId, workspaceId, title: remoteTitle })
+      return { workspaceId, title: remoteTitle }
     },
   } as unknown as RemoteHostsService
   const config = {
@@ -282,9 +325,13 @@ export async function removalFixture(
   let uninstallArchive = installRemoteSessionArchive(ctx, service)
   return {
     ctx, host, hostB, workspace, stateDir, rows, sessions, agents, registry, effects, warnings, snapshots, answers,
+    hosts,
     archivedSessionIds,
     remoteArchived,
     remoteUnarchived,
+    remoteRenamedWorkspaces,
+    /** Make the next remote workspace rename reject with this error. */
+    setFailRename(error: Error | undefined) { failRename = error },
     /** Advertise exactly these agent capabilities from now on. */
     setCapabilities(next: readonly string[]) {
       capabilities.clear()

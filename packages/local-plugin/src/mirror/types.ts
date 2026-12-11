@@ -6,24 +6,60 @@
  * projection half — reads the runtime they describe. Declaring them in one of the
  * two made the pair a type-only cycle, so any third module that wanted a record's
  * shape had to import it from the largest file in the package. Here they are a
- * leaf: this module imports no sibling, and both halves import it.
+ * leaf in the sense that matters: nothing here is a runtime dependency of the
+ * state machine, and both halves import it.
  *
  * Nothing in here is executable, so moving a declaration between this file and
  * the service cannot change behaviour; it only widens the visibility of shapes
  * that were already reachable through the declarations they appear in.
+ *
+ * The one sibling reference is the pair of Agent classes `PendingBlankSession`
+ * names. It is an `import type`, erased from the build, so it adds no runtime
+ * edge; keeping the record here rather than beside the classes is what lets
+ * `contracts.ts` and the tests name a draft without importing `service.ts`.
  *
  * @module dsh-waypoint/mirror/types
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import type { RemoteAssistantFrame, RemoteSessionPending } from '@dsh-waypoint/protocol'
+import type { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 
 /** One remote model choice, as the mirror forwards it. */
 export interface MirrorModelSelection {
   provider: string
   model: string
   reasoningEffort?: string
+}
+
+/**
+ * What one forwarded choice did with the caller.
+ *
+ * Three answers, not a boolean: a promise that resolves is not the same fact as a
+ * choice the host adopted, and the draft case is a third thing again — the choice
+ * was recorded here and will travel with the first prompt.
+ */
+export type ForwardOutcome = 'forwarded' | 'draft' | 'not-mirror'
+
+/**
+ * The permission choices a draft hands to the host when it materializes.
+ *
+ * `PendingBlankSession` satisfies this as it stands, because a blank draft keeps
+ * both values on its record. The native-draft path assembles one instead: that
+ * Session's own log already carries the events the stock picker appended, and the
+ * draft is archived rather than reused, so the values have to be read out of it —
+ * alongside the id of the *mirror* they are handed to, which is a different
+ * Session from the draft.
+ */
+export interface DraftPermissionHandoff {
+  /** Local Session that is now the mirror the values are forwarded for. */
+  readonly localSessionId: string
+  /** Preset the user picked, as the catalog spelled it. */
+  readonly permissionPreset?: string
+  /** Approval policy the user picked. */
+  readonly approvalPolicy?: 'ask' | 'never'
 }
 
 /** What the mirror remembers about one mirrored Session, across restarts. */
@@ -347,8 +383,6 @@ export interface MirrorRuntime {
    * dock must not show a guess in either direction.
    */
   pending: RemoteSessionPending | undefined
-  /** When `pending` was last refreshed, for the staleness a reader reports. */
-  pendingAt: number | undefined
   /**
    * Set once the remote log is observed moving backwards.
    *
@@ -444,6 +478,77 @@ export interface WorkspaceRecord {
   readonly updatedAt: string
 }
 
+/** A locally-created blank Session whose remote counterpart is created on the first prompt. */
+export interface PendingBlankSession {
+  readonly hostId: string
+  readonly localSessionId: string
+  readonly localWorkspaceId: string
+  readonly remoteWorkspaceId: string
+  readonly remoteRoot: string
+  readonly anchor: string
+  readonly workspace: Workspace
+  readonly session: Session
+  agent: LazyRemoteMirrorAgent
+  remoteSessionId?: string
+  delegate?: RemoteMirrorAgent
+  materializing?: Promise<RemoteMirrorAgent>
+  /**
+   * The permission preset the user picked on the draft.
+   *
+   * A draft has no remote Session to address, and its own log is not a place to
+   * keep the choice: materialization reuses that log as the mirror's transcript,
+   * so a `permission/preset` written here would replay into it as a remote fact
+   * the host never recorded. The record carries the choice instead and
+   * `#materializeBlankOnce` hands it over once, before the first prompt.
+   */
+  permissionPreset?: string
+  /**
+   * The approval policy the user picked on the draft, recorded for the same reason.
+   *
+   * `never` and `ask` are the two the Host's approval surface offers; the host is
+   * told through its own route at materialization rather than through a local
+   * `approval/policy`.
+   */
+  approvalPolicy?: 'ask' | 'never'
+  /**
+   * The model the user picked on the draft, recorded for the same reason.
+   *
+   * Read back by `selectionForBlank` while the Session is still a draft, and
+   * forwarded — before the first prompt, never as a prompt field — once the
+   * remote Session exists.
+   */
+  selection?: MirrorModelSelection
+  /**
+   * The user archived (or disposed) this draft while its first prompt was still
+   * being materialized.
+   *
+   * Set before the entry leaves `#pendingBlanks`, and read after every await in
+   * `#materializeBlankOnce`: the materialization holds this object by reference,
+   * so the marker survives the map removal that `#abandonBlank` performs.
+   */
+  abandoned?: boolean
+}
+
+/** In-flight promotion state for a native draft, retained across a failed retry. */
+export interface PromotionState {
+  readonly hostId: string
+  readonly remoteWorkspaceId: string
+  remoteSessionId?: string
+  mirrorLocalId?: string
+  readonly sentMessageIds: Set<string>
+  /**
+   * The draft was archived (or the plugin released it) while its first prompt
+   * was still being promoted.
+   *
+   * Set by `agent/disposed` and by {@link dispose}, and read after every await in
+   * `#promoteNativeDraft`: the promotion holds this object by reference, so the
+   * marker survives the map removal that both paths perform. Without it the
+   * promotion carried on after the draft was gone and mounted a mirror — and a
+   * remote Session — that nothing could ever show.
+   */
+  abandoned?: boolean
+}
+
 /**
  * The request/answer shapes the mirror's adapters exchange with it.
  *
@@ -457,13 +562,17 @@ export interface WorkspaceRecord {
  *
  * `MirrorClock`, declared above, left the same way and for the same reason: both
  * `attribution.ts` and `client-claim.ts` imported `service.ts` only for it, so that
- * half of the cycle is now closed too. The one edge left — `agents.ts` importing
- * the service class for a constructor parameter — is a real dependency rather than
- * a misplaced declaration, and it is deliberately not chased: `RemoteMirrorAgent`
- * is constructed by the mirror and calls back into it, so the class *is* its
- * collaborator's type. Moving the class to break that edge would move the state
- * machine, which is the thing every earlier attempt at splitting this module failed
- * to do.
+ * half of the cycle is now closed too.
+ *
+ * `PendingBlankSession` and `PromotionState` followed: the service declares them,
+ * but they are records rather than state machine, and a caller that only wants to
+ * know what a draft holds should not have to name the 7 000-line class. The one
+ * edge left — `agents.ts` importing the service class for a constructor parameter —
+ * is a real dependency rather than a misplaced declaration, and it is deliberately
+ * not chased: `RemoteMirrorAgent` is constructed by the mirror and calls back into
+ * it, so the class *is* its collaborator's type. Moving the class to break that
+ * edge would move the state machine, which is the thing every earlier attempt at
+ * splitting this module failed to do.
  */
 
 /** Where one remote change summary lives, as the mirror knows it. */

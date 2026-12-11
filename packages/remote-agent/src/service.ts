@@ -858,22 +858,6 @@ export class RemoteAgentService {
   }
 
   /**
-   * Set the file-effect sandbox mode for one remote session.
-   *
-   * Delegates to {@link setForwardedSandboxMode}, so the cold-Session resume this
-   * needs is shared with the module-level test that proves it.
-   * @param sessionId - remote Session whose mode changes.
-   * @param mode - the sandbox mode to record.
-   */
-  async setSandboxMode(
-    sessionId: string,
-    mode: 'read-only' | 'workspace-write' | 'danger-full-access',
-  ): Promise<AcceptedResult> {
-    await setForwardedSandboxMode(this.ctx, sessionId, mode)
-    return { accepted: true }
-  }
-
-  /**
    * Record one approval policy on the Session that owns it.
    *
    * Delegates to {@link setForwardedApprovalPolicy}, so the cold-Session resume
@@ -2584,52 +2568,13 @@ export async function setForwardedWorkingDirectory(
 }
 
 /**
- * Record one sandbox-mode change on the Session that owns it.
- *
- * The change is a Session-log event like any other whole-value knob, so a cold
- * Session is resumed rather than refused — the same resolution a prompt or a
- * working-directory change uses. Refusing was a silent divergence on the mirror:
- * its composer forwards a mode change through `POST /sessions/:id/sandbox`, and
- * `session/not-live` left the local side showing the new mode (it had already
- * appended its own event) while the remote Session kept running tools under the
- * old one. The mount-time reconciliation failed the same way, so a mirror could
- * not even re-align a mode the two logs disagreed about.
- *
- * Module-level so the resume is exercised without booting Cordis, exactly like
- * {@link setForwardedWorkingDirectory}.
- *
- * @param ctx - host context carrying the controller and the agent registry.
- * @param sessionId - Session whose mode changes.
- * @param mode - the sandbox mode to record.
- * @throws RemoteProtocolError when the Session cannot be resolved.
- */
-export async function setForwardedSandboxMode(
-  ctx: Context,
-  sessionId: string,
-  mode: 'read-only' | 'workspace-write' | 'danger-full-access',
-): Promise<void> {
-  const agent = await resolveLiveAgent(ctx, sessionId) as {
-    readonly session?: { append(type: string, data: unknown): unknown }
-  }
-  const session = agent.session
-  if (session === undefined || typeof session.append !== 'function') {
-    throw new RemoteProtocolError({
-      code: 'session/not-live',
-      message: `session ${sessionId} resolved to an Agent with no Session to record its sandbox mode`,
-      details: { sessionId },
-    })
-  }
-  session.append('sandbox/mode', { mode })
-}
-
-/**
  * Record one approval policy on the Session that owns it.
  *
  * The policy is a Session-log fact (`approval/policy`) the agent loop reads on its
  * next step, and the notice explaining the change is injected into the remote
  * conversation — which is why a mirror that recorded it locally instead would show
  * a policy this host never adopted. A cold Session is resumed rather than refused,
- * exactly like the sandbox mode above.
+ * exactly like a prompt or a working-directory change.
  *
  * Module-level so the resume is exercised without booting Cordis.
  *

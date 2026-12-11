@@ -137,6 +137,7 @@ export function toWireEvent(event: {
   const surface = event as unknown as {
     readonly surfaceOp?: RemoteSessionEvent['surfaceOp']
     readonly sourceEventSeqs?: readonly number[]
+    readonly ignorable?: true
   }
   // The one event whose data is rewritten on the way out; everything else is a
   // field copy, which is why this is a named function instead of an inline IIFE
@@ -149,5 +150,9 @@ export function toWireEvent(event: {
     data: data as RemoteSessionEvent['data'],
     ...surface.surfaceOp === undefined ? {} : { surfaceOp: surface.surfaceOp },
     ...surface.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: surface.sourceEventSeqs },
+    // Copied because the mirror re-appends this event and DSH reads the marker to
+    // decide whether an unrecognized type may be skipped. See
+    // `RemoteSessionEvent.ignorable`.
+    ...surface.ignorable === true ? { ignorable: true as const } : {},
   }
 }

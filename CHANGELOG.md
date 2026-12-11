@@ -19,6 +19,66 @@
 
 ### Changed
 
+- **A draft's permission preset, approval policy and model pick are recorded on the draft, not written into its
+  log.** All three used to be appended to the blank Session's own log, on the argument that no remote Session
+  exists to address yet — which is true, and which answered the wrong question. Materialization *reuses* that
+  log as the mirror's transcript, so each of those nodes survived as a fact the host never wrote, and
+  `#transcriptBeyondRecord` then read it as remote content and raised the replay floor to the snapshot cursor:
+  remote events silently skipped, plus a hole recorded where there was none. The values now live on
+  `PendingBlankSession` and travel with the first prompt — the preset as the host's own `/permission <preset>`
+  command, the policy through `POST /sessions/:id/approval`, the pick through the one operation that owns model
+  choices — before the prompt itself, because a turn started under another preset, policy or model is a
+  silently different conversation. The forwarding methods answer `forwarded | draft | not-mirror` instead of a
+  boolean, which is what exposed a second defect: the approval adapter only handled a rejection, so a draft's
+  policy change resolved `false`, read as success, and went nowhere at all. The cost is visible and accepted —
+  an empty composer shows the deployment default until its Session exists.
+- **Remote `plugin:*` records are replayed instead of discarded, and the mirror's own records are told apart by
+  namespace.** `eventRole` treated the whole `plugin:` prefix as "this side wrote it", which was true when the
+  only records in a mirror's log were this plugin's `log-gap` and `routing-miss` markers. A remote host commits
+  its own (`plugin:worktree/created` among them), so the seed path dropped them as `local-only` while the live
+  path re-appended them through a bare `session.append` — an envelope with no `ignorable` marker, which is what
+  DSH's `pluginRecordOf` requires before it will read a record at all. The two mechanisms differed and the
+  symptom did not: the `worktree` projection stayed empty forever, with nothing reporting it. `plugin:dsh-waypoint/`
+  is now `local-only` and every other `plugin:` type is replayed as remote bookkeeping, `ignorable` travels on the
+  wire (`RemoteSessionEvent.ignorable`, copied by `toWireEvent`) and onto the seed, and the live path commits
+  through `appendPluginRecord` so the marker and the type grammar match what DSH itself would write. Because
+  `MIRROR_LOCAL_APPENDS` now excludes foreign records, a remote one in the transcript is *detected* by
+  `#transcriptBeyondRecord` rather than being mistaken for bookkeeping — the direction that costs a visible
+  warning instead of a silent replay hole.
+- **Renaming a mirrored workspace reaches the host that registers it.** The sidebar's rename resolved to
+  `workspaces.rename`, which for a mirrored row changed only this machine's registry; nothing corrected it later,
+  because `#retitleWorkspace`'s drift check fires on a *remote* title change. `remote/workspace-rename.ts` now
+  interposes `workspaceController.rename`, forwards to `POST /workspaces/:id/rename` for a mirrored workspace and
+  leaves the local title untouched when the host refuses, so a failure names itself instead of diverging.
+- **An Agent-preset switch on a materialized mirror is refused rather than written locally.** `agent-preset/selected`
+  is a Session-log fact and the log belongs to the host; the switch could never take effect there (the preset is
+  fixed at creation) and the local node would outlive the mount as a fabricated fact. The blanket `delegate` was
+  justified by DSH's `agent-preset/locked` refusal, which is decided from this process's view of a Session while a
+  mirror's "has it started" is a replay of the host's — a guard that fires only when the two agree. A draft keeps
+  the stock method, because its preset is consumed by `createSession` and is the one place the choice still means
+  something.
+- **The queue dock reads the host only while it is connected.** `runtime.pending` is the last answer the host gave,
+  and nothing on this side could date it: a queue the host had since drained kept rendering as current input with no
+  sign it was a copy. The stale-copy field `pendingAt` (written, never read) is gone, and the dock falls back to the
+  replayed `inbox` projection when the host is away. A queue *mutation* still forwards and still fails loudly with
+  `host/not-connected` — a write answered against a row this machine merely remembers is the divergence the
+  forwarding exists to remove.
+- **A permission-preset switch the host refuses now says so.** `permissionPresets.set` is synchronous in DSH's
+  contract, so the refusal cannot be thrown at the caller; it stopped at a warning in the log while the picker
+  reverted. It now queues a `mirrorPermissionFailed` notice carrying `{preset}`, which the claim heartbeat delivers
+  to the page's own toast.
+
+### Removed
+
+- **The `/sessions/:id/sandbox` write route, end to end.** A preset switch travels as the host's own
+  `/permission <preset>` command, which left the route with no product caller: `grep -rn setSandboxMode` found only
+  its own implementation, its protocol client method, its remote-agent handler, test doubles and one end-to-end
+  script. Both directions are covered by `pnpm typecheck` (an unused export and an unreferenced `AgentRoute` member
+  stop compiling) and by the route-contract tests — `ROUTE_PROBES` in `packages/remote-agent/test/http.test.ts` is
+  `satisfies Record<AgentRoute['kind'], …>`, and `packages/protocol/test/protocol.test.ts` asserts every
+  `SESSION_ROUTE_SUFFIXES` key has a builder the matcher maps back to its kind. The end-to-end run keeps its
+  remaining half: a cold Session still accepts `/permission <preset>`.
+
 - **Switching a permission preset on a mirrored Session reaches the host that enforces it.** A preset is three
   durable keys — `permission/preset`, `sandbox/mode`, `approval/policy` — and the picker applies all three by
   calling the bare log appenders, which only append. On a mirror that produced a permission state the host
