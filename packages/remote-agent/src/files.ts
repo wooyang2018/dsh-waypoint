@@ -240,10 +240,10 @@ export async function readBytes(path: string, offsetInput?: number, lengthInput?
  *
  * `readdir`'s own `Dirent` already answers "is this a file or a directory", so
  * the type comes from there and only a file needs a `stat` — for its size, which
- * is the one fact the dirent does not carry. The loop used to `stat` every child
- * and then `slice` the result, so a directory with 100 000 entries cost 100 000
- * syscalls to return 2 000 rows; `/files/watch` calls this every heartbeat, which
- * turned one panel open into 100 000 syscalls every two seconds.
+ * is the one fact the dirent does not carry. `stat`-ing every child and then
+ * slicing the result would cost 100 000 syscalls to return 2 000 rows from a
+ * directory with 100 000 entries; `/files/watch` calls this every heartbeat, so
+ * one panel open would cost 100 000 syscalls every two seconds.
  *
  * The cap is applied to the entries that will be returned, so the work is bounded
  * by `MAX_ENTRIES` rather than by the directory's size. `truncated` still reports

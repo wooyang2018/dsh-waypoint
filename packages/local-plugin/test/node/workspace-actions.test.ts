@@ -421,7 +421,7 @@ describe('an agent that cannot serve the mutations', () => {
       await service.start()
       try {
         // An unconnected host reports no capabilities, which is the same answer an
-        // older agent gives: both must refuse rather than write locally.
+        // a host without the capability gives: both must refuse rather than write locally.
         await assert.rejects(service.renameWorkspace('idle-host', 'ws', 'renamed'), (error: unknown) => {
           assert.ok(error instanceof LocalError)
           assert.equal(error.code, 'agent/unavailable')

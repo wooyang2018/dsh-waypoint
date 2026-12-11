@@ -1,15 +1,8 @@
 /**
  * Cancelling a mirrored Session writes nothing and stops nothing.
  *
- * The turn belongs to the remote. A cancel used to answer that on this side: it
- * appended a synthetic `turn/end` and set the local Agent idle, and the remote's
- * own `turn/end` then had to be filtered out of the replay so the same turn was
- * not closed twice. That made the local log a second writer of the one fact the
- * remote owns, with a bookkeeping table (`closedTurns`) to remember which ends it
- * had invented, and a stop button that disappeared while the host was still
- * working.
- *
- * What is left is what the remote says, read from its log:
+ * The turn belongs to the remote, so this side only reports what the remote says,
+ * read from its log:
  *
  * - a cancel marks the forwarded entries and drops them, so a stopped prompt
  *   cannot claim the next message another client sends;

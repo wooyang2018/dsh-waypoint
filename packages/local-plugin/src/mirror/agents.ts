@@ -71,11 +71,11 @@ export class RemoteMirrorAgent implements MirrorAgent {
     /**
      * Hand the choice to the service, which forwards it to the host that owns it.
      *
-     * Nothing is appended here. A local `model/selection` used to be the record a
-     * prompt read on its way out, which made this log a second writer of a fact the
-     * host records itself — and made every later prompt re-impose it. A refusal is
-     * reported rather than thrown: `AgentModel.select` is synchronous in DSH's
-     * contract, so there is no caller left to hand a failure to.
+     * Nothing is appended here. A local `model/selection` would make this log a
+     * second writer of a fact the host records itself, and a prompt reading it on
+     * its way out would re-impose it on every later send. A refusal is reported
+     * rather than thrown: `AgentModel.select` is synchronous in DSH's contract, so
+     * there is no caller left to hand a failure to.
      */
     select: (selection: MirrorModelSelection): void => {
       void this.#mirror.installSelection(this.id, selection).catch(error => {

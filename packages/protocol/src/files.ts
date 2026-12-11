@@ -86,7 +86,7 @@ export interface RemoteFileStat {
    *
    * Optional on purpose. A stat from an agent that predates this field stays
    * readable, and an absent value means "not reported" rather than "file" — the
-   * local adapter supplies that reading, so an older agent reproduces the
+   * local adapter supplies that reading, so an agent without it reproduces the
    * behaviour it had before this field existed instead of failing validation.
    */
   readonly type?: RemotePathKind

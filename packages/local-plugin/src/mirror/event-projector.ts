@@ -21,9 +21,9 @@
  *
  * **What stays in the service, deliberately.** `appendRemoteEvent` mutates a
  * `Session`, `#prefetchChanges` reaches a host, and `#appendEvent` additionally
- * drives the running/turn state machine (`#setRunning`, `#drainInbox`). Those are
- * effects and control flow, not projection bookkeeping. This class answers
- * questions about the tables; the service decides what to do with the answers.
+ * drives the running state machine (`#setRunning`). Those are effects and control
+ * flow, not projection bookkeeping. This class answers questions about the tables;
+ * the service decides what to do with the answers.
  *
  * @module dsh-waypoint/mirror/event-projector
  */

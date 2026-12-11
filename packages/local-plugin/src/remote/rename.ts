@@ -57,7 +57,7 @@ interface SessionControllerLike {
  * A rename would leave the replacement silently inert and bring the reported bug
  * back — a rename that only ever reaches the local log — so the result is
  * reported rather than assumed. It never throws: a Host this module cannot patch
- * keeps renaming locally, which is the pre-fix behaviour.
+ * keeps whatever its own controller does, which is the stock behaviour.
  * @param controller - the live session controller about to be patched.
  * @returns whether `rename` is present and callable.
  */

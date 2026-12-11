@@ -7,13 +7,13 @@
  * card, attachment bytes for the image — *before* they append, because the read
  * that the card performs is synchronous and the image loader does not retry a miss.
  *
- * That await is the whole problem. The two loops used to decide "this seq is
- * unprojected", await the fetches, and then write `lastSeq` — with nothing between
- * them. During the await the other loop could see the same seq as unprojected,
- * project it, and move `lastSeq` past it; the first loop then resumed and wrote its
- * stale value back. Two symptoms, both silent: the same remote event appears twice
- * in the transcript, and `lastSeq` moves backwards so the next pass re-fetches and
- * re-skips the same range.
+ * That await is the whole problem. Two loops deciding "this seq is unprojected",
+ * awaiting the fetches and then writing `lastSeq` would have nothing between those
+ * steps: during the await the other loop can see the same seq as unprojected,
+ * project it, and move `lastSeq` past it, after which the first loop resumes and
+ * writes its stale value back. Two symptoms, both silent: the same remote event
+ * appears twice in the transcript, and `lastSeq` moves backwards so the next pass
+ * re-fetches and re-skips the same range.
  *
  * `#detectDivergence` cannot see it. Its test is `snapshot.cursor < last`, which
  * asks whether the remote log moved backwards; a *local* position written back to a

@@ -481,7 +481,7 @@ export function isSessionStreamFrame(value: unknown): value is SessionStreamFram
 /**
  * Guard for one remote file stat.
  *
- * `type` is optional because an older agent omits it; a value other than the
+ * `type` is optional because an agent may omit it; a value other than the
  * three known kinds is still a malformed envelope, so it is rejected rather than
  * coerced. The local adapter's `?? 'file'` fallback is what covers absence.
  */

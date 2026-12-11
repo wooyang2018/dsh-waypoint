@@ -227,8 +227,8 @@ export async function handleAgentRequest(
  * appeared in, so "which methods answer this route" is a fact beside the handler
  * instead of something a reader reconstructs by scrolling.
  *
- * The stream kinds are entries too. They used to be a run of
- * `if (route.kind === …)` guards before the read switch, which is a third place a
+ * The stream kinds are entries too. Expressing them as a run of
+ * `if (route.kind === …)` guards before the read switch would be a third place a
  * kind could be named and a third place it could be forgotten.
  */
 const AGENT_HANDLERS = {
@@ -695,11 +695,11 @@ function writeStreamEnd(res: ServerResponse, reason: 'error' | 'server-shutdown'
  * replayed by any proxy, and `keepalive: 'event'` for the two streams where a
  * waiting client treats a silent socket as dead.
  *
- * `intervalMs` is **required**, and that is the point of the signature. It used to
- * default to 15 000 here, so five of the seven streams silently ignored
- * `config.heartbeatMs`: an operator lowering it to cross a proxy that reaps idle
- * connections saw the Session log stream follow the setting while the other five
- * kept pinging on the hardcoded value, which reads as "it half works". The union
+ * `intervalMs` is **required**, and that is the point of the signature: a default of
+ * 15 000 here would let five of the seven streams silently ignore
+ * `config.heartbeatMs`, so an operator lowering it to cross a proxy that reaps idle
+ * connections would see the Session log stream follow the setting while the other
+ * five kept pinging on the hardcoded value — which reads as "it half works". The union
  * below turns the omission into a type error — a stream either says how often to
  * ping, or declares `keepalive: 'none'` because it is itself the heartbeat.
  *
@@ -1047,9 +1047,9 @@ async function streamFileWatch(
  * The first frame is pulled **before** the headers are written, like every other
  * frame stream in this file: `attach` refuses an unknown or finished terminal at
  * that first pull, and a response that has already committed to `text/event-stream`
- * cannot report why. It used to write an `event: error` frame instead, which no
- * terminal frame guard accepts — so a host saying `terminal/unavailable` (409, a
- * refusal the caller can act on) reached the local side as `request/invalid`,
+ * cannot report why. An `event: error` frame instead would be refused by every
+ * terminal frame guard — so a host saying `terminal/unavailable` (409, a refusal the
+ * caller can act on) would reach the local side as `request/invalid`,
  * "remote agent sent an unknown terminal frame". Everything after the first frame
  * is a drop, and the closed carrier is the honest report of it.
  *

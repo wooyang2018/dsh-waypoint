@@ -330,7 +330,7 @@ describe('the create-workspace dialog', () => {
   })
 
   it('creates the workspace on the host and reports the promoted Session', async () => {
-    // The legacy path (no slot owner) opens the Session itself, which is the one
+    // The ownerless path (no slot owner) opens the Session itself, which is the one
     // behaviour the cancel suite cannot reach: it stubs `submitWorkspace`.
     const run = flow()
     const handle = openCreateDialog(run)

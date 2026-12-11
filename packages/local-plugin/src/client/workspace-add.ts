@@ -398,8 +398,8 @@ export interface DialogReport {
  * whether this open may still report at all, and a dialog can be dismissed while the
  * host is still answering. A caller that ignores the `false` return reports a second,
  * terminal outcome for an interaction the user already left — which reached the flow
- * owner as a duplicate terminal callback and, on the legacy path, opened a Session
- * nobody asked for.
+ * owner as a duplicate terminal callback and, on the ownerless path, opened a
+ * Session nobody asked for.
  *
  * @param options - the resolved fields plus the controls whose state this owns.
  * @returns nothing; a failure leaves its message on screen and re-enables the button.
@@ -440,7 +440,7 @@ export async function submitWorkspace(options: {
       // `settle()` claims the one outcome this open may report; false means the
       // dialog was already settled — by a cancel, or by a second completion of a
       // request that finished after the user gave up. Reporting anyway is how a
-      // cancelled flow received a second `onCancel` and, on the legacy path,
+      // cancelled flow received a second `onCancel` and, on the ownerless path,
       // opened a Session for a workspace the user had walked away from.
       if (!report.settle()) return
       report.close()
@@ -458,8 +458,8 @@ export async function submitWorkspace(options: {
       // still owns it.
       if (!report.settle()) return
       report.close()
-      // The flow contract ends the interaction here: the slot owner closes its
-      // surface, while the legacy path opens the fresh Session itself.
+      // The flow contract ends the interaction here: a slot owner closes its own
+      // surface, while the ownerless path opens the fresh Session itself.
       if (owner?.onRemoteSettled !== undefined) owner.onRemoteSettled()
       else flow.api.openSession(outcome.localSessionId)
       return

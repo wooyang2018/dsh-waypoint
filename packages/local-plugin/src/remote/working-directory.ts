@@ -91,8 +91,8 @@ interface CachedRemoteCwd {
 /**
  * How long a successful `file.stat` answers the next `ensure`.
  *
- * DSH calls `ensure` before every tool execution, so a run of ten tools used to
- * cost ten round trips on the same tunnel for a fact that cannot change without the
+ * DSH calls `ensure` before every tool execution, so without this cache a run of
+ * ten tools costs ten round trips on the same tunnel for a fact that cannot change without the
  * Session changing directory. The number is deliberately short: `ensure`'s job is to
  * confirm the directory is usable *now*, and the cost of a stale `ok` is one tool
  * failing with the host's own error, which is the same failure it would have got a
@@ -149,7 +149,7 @@ export function installRemoteWorkingDirectory(
    *
    * Both keyed by Session id, so an entry outlives the Session it names unless the
    * restorer clears it. `ensure` is called before every tool execution, and each
-   * call used to cost a `file.stat` on the tunnel — N concurrent tools meant N
+   * uncached call costs a `file.stat` on the tunnel — N concurrent tools would mean N
    * stats on one connection, the same saturation `poll-gate.ts` exists to prevent
    * for polls, and this path is not gated. A short TTL answers the repeated asks
    * without ever letting a moved directory be considered usable for long.

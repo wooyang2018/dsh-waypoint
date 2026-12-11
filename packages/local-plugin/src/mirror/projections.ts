@@ -2,10 +2,9 @@
  * One door to the local `sessionProjections` service, for the keys the mirror reads.
  *
  * `ctx.get('sessionProjections')` is untyped in the pinned DSH release — the
- * service is not declared in any package the plugin depends on — so every reader
- * used to restate the same structural cast and then narrow the answer by hand.
- * Seven of those copies is seven places a release could change the shape and only
- * one would be fixed.
+ * service is not declared in any package the plugin depends on — so a reader that
+ * restates the structural cast and narrows the answer by hand creates one more
+ * place where a release could change the shape and only one of them be fixed.
  *
  * This module keeps the cast in exactly one function and gives each key a guard
  * that decides what a usable answer looks like. A missing service, a missing

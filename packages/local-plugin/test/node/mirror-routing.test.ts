@@ -630,7 +630,7 @@ describe('a local @ reference that cannot be forwarded fails loudly', () => {
       // `agent/unavailable … cannot forward file attachments`, which named neither.
       assert.ok(
         test.warnings.some(line => /file attachment.*predates this route.*reinstall/iu.test(line)),
-        `an older agent is refused rather than sent text: ${test.warnings.join(' | ')}`,
+        `a host without the capability is refused rather than sent text: ${test.warnings.join(' | ')}`,
       )
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
@@ -762,7 +762,7 @@ describe('a path inside the Session workspace belongs to the remote menu', () =>
   it('is not refused when the agent cannot carry attachments', async () => {
     // The capability gate exists to refuse bytes that cannot cross. A menu
     // mention carries no bytes, so it must not trip that refusal — that would
-    // remove the menu's output on an older agent for no reason.
+    // remove the menu's output on a host without that capability for no reason.
     const test = await mounted()
     try {
       // Everything a prompt needs except the attachment capability: the bytes

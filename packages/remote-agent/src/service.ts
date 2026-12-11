@@ -2196,7 +2196,7 @@ function translateRenameError(error: unknown, sessionId: string): unknown {
  * Translate the workspace registry's archive rejections into protocol codes.
  *
  * `workspaceRegistry.archiveSession` refuses for two reasons a caller can act
- * on, and both used to arrive as `internal` with HTTP 409:
+ * on, and neither may arrive as `internal` with HTTP 409:
  *
  * - `WorkspaceUnknownSessionError`: the id is in neither the live set nor
  *   session persistence. That is a permanent miss, and `internal` advertises

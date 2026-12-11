@@ -25,8 +25,8 @@
  * The order is a parameter because the adapters legitimately disagree about which
  * evidence they have: files accept both kinds of provenance and never see a Session,
  * Git puts the Session before provenance, and the working directory never consults
- * provenance. Writing the order down is the point; it used to be implicit in each
- * adapter's branch shape, which is how the three drifted.
+ * provenance. Writing the order down is the point: left implicit in each adapter's
+ * branch shape, the three drift.
  *
  * Provenance is consulted last, so it cannot overrule a claimant or a Session that
  * already answered. When it is consulted on a path that several real workspaces

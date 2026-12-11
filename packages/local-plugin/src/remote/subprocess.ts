@@ -102,8 +102,8 @@ interface RoutedSpec {
  * (`docs/internals/mirror-host-resolution.md`), and `mintedContextForPath` supplies the
  * evidence when the string cannot: the one host that produced this exact path in
  * this process. What remains, if anything, is a genuine tie — refused rather than
- * routed somewhere plausible, because guessing used to send Git to a host with no
- * such directory, which Git reports as `spawn ENOENT`, and the panel then hid the
+ * routed somewhere plausible, because guessing sends Git to a host with no such
+ * directory, which Git reports as `spawn ENOENT`, and the panel then hides the
  * changed-files card. A path no host can be attributed to is served locally and
  * reported through `onUnattributed`; the same absolute string may name a local
  * directory, and refusing would fail that reading.
@@ -314,10 +314,10 @@ function maxBytesOf(mode: unknown): number {
  * payload fills; a read before settlement sees whatever has arrived (nothing), which
  * is what an offset-based reader over an unfinished stream means. The panel always
  * awaits `done` first — but *relying* on that is not the same as it being visible, and
- * the difference is invisible to the caller: an unsettled read used to answer
- * `{ text: '', nextOffset: 0, lossy: false }`, which is byte-for-byte what a command
- * that ran and produced nothing answers. A caller that read too early had no way to
- * tell "no output yet" from "no output".
+ * the difference is invisible to the caller: an unsettled read answering
+ * `{ text: '', nextOffset: 0, lossy: false }` is byte-for-byte what a command that
+ * ran and produced nothing answers. A caller that read too early would have no way
+ * to tell "no output yet" from "no output".
  *
  * `lossy` is that channel, and it is the honest one: the contract already gives it the
  * meaning "this value is not the whole stream", which is exactly what an unsettled

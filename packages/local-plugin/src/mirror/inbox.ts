@@ -11,11 +11,10 @@
  *    and folded by the `inbox` projection — the same fold the dock renders, and
  *    the only answer that survives a restart or a disconnected host.
  *
- * This module used to *write* the queue: every enqueue, edit and removal appended
- * a splice here, so the local log held a queue the remote had never accepted and
- * `updateQueue` could only answer from it. That is gone. The splices this side
- * reads are the remote's, and a mutation travels to the machine that owns the
- * item.
+ * This module does not *write* the queue: a splice appended here would put a queue
+ * in the local log that the remote never accepted, and `updateQueue` could then
+ * answer only from it. The splices this side reads are the remote's, and a
+ * mutation travels to the machine that owns the item.
  *
  * @module dsh-waypoint/mirror/inbox
  */

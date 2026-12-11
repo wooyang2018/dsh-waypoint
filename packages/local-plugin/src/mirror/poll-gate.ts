@@ -36,7 +36,7 @@
  * in a few tens of milliseconds, four lanes drain a queue of dozens of waiting
  * mirrors well inside one `mirrorPollMs` tick, so catching up still feels
  * immediate. It is also small enough that the tunnel is nowhere near its
- * concurrency limit, which is what a per-interval burst of dozens used to be.
+ * concurrency limit, which a per-interval burst of dozens would exceed.
  */
 export const MAX_CONCURRENT_POLLS = 4
 

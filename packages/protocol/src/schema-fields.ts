@@ -148,8 +148,8 @@ export type Shape = Readonly<Record<string, FieldSpec>>
  *
  * Declared once and used twice — as its own table entry and as the element shape of
  * `ListSessionsResult` — because those two statements of the shape are exactly the
- * pair that used to drift: the list guard validated each element with a separate
- * hand-written function, so the entry shape could change in one place only.
+ * pair that would drift if the list guard validated each element with a separate
+ * hand-written function: the entry shape could then change in one place only.
  *
  * Three fields are nullable rather than optional, and the difference matters:
  * `workspaceId: null` says the Session is ungrouped, while an absent one would say

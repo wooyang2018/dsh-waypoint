@@ -105,7 +105,7 @@ function asRemoteResult(answer: HostedGoalRead | null): unknown {
 /**
  * Install the activation routing once per client mount.
  *
- * A Session that is not a mirror, an unreachable Host, and an older agent all
+ * A Session that is not a mirror, an unreachable Host, and a Host without the route all
  * fall back to the stock read — which answers from this process's fold, exactly
  * as before. That fallback is the pre-change behaviour, not a new failure mode:
  * the banner shows Resume for a mirrored goal whose automation is armed

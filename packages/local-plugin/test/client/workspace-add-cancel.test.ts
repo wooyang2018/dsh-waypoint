@@ -10,7 +10,7 @@
  * `report.settle()` is the claim that decides it. `dismiss()` claims the outcome on
  * cancel; every completion branch has to honour a refusal. Two did not: `local-created`
  * and `remote-created` called `settle()` and reported anyway, so a flow owner that had
- * already been told "cancelled" got a second terminal callback, and the legacy path
+ * already been told "cancelled" got a second terminal callback, and the ownerless path
  * called `openSession`, opening a Session in the sidebar for a workspace the user had
  * abandoned.
  *
@@ -133,7 +133,7 @@ describe('a dialog that no longer owns its outcome', () => {
     const opened: string[] = []
     const calls: string[] = []
     // No owner: a slot-owned dialog short-circuits the local branch to
-    // `local-picked`, so only the ownerless (legacy) path creates a local workspace
+    // `local-picked`, so only the ownerless path creates a local workspace
     // here — and that path is the one that calls `openSession`/`startSession`.
     const owner: CreateDialogFlow | undefined = undefined
     const { report, closes } = settledReport()

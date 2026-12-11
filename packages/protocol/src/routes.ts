@@ -131,7 +131,7 @@ export function workspaceDeletePath(workspaceId: string): string {
 /**
  * The suffixes one Session path can carry, and the route kind each means.
  *
- * One table because three spellings used to describe the same route: the builder
+ * One table because three spellings would otherwise describe the same route: the builder
  * wrote `/model`, the matcher compared `parts[1] === 'model'`, and the kind union
  * said `'session-model'`. Adding a route meant editing three places, and missing
  * one produced a route that built correctly and 404'd when called.

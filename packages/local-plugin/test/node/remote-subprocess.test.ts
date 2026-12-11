@@ -331,7 +331,7 @@ describe('remote subprocess routing', () => {
     restore()
   })
 
-  it('keeps an older agent\'s bare exit working, without inventing a timeout', async () => {
+  it('keeps a host without timedOut working, without inventing a timeout', async () => {
     // `timedOut` is optional on the wire. An agent one release behind does not
     // send it, and the local side must behave exactly as it did before the field
     // existed: the outcome is unchanged and stderr stays empty.

@@ -254,9 +254,9 @@ function agentFor(hosts: RemoteHostsService, hostId: string, capability: AgentCa
  * - a target — the call goes to the owning host's agent.
  *
  * The namespace question is `classifyDirectory`'s, like every other adapter
- * (`fs.ts`, `subprocess.ts`, `working-directory.ts`). It used to be decided here
- * by asking `remotePath.isAbsolute(path)` first, which is right on a Windows
- * client and *wrong* on a POSIX one: there the anchor is itself POSIX-absolute, so
+ * (`fs.ts`, `subprocess.ts`, `working-directory.ts`). Deciding it here by asking
+ * `remotePath.isAbsolute(path)` first is right on a Windows client and *wrong* on
+ * a POSIX one: there the anchor is itself POSIX-absolute, so
  * the first branch matched the mirror's own anchor and then failed the containment
  * test against the remote root. It worked only because the anchor happened not to
  * be inside the remote root — a layout, not a rule. Put an anchor under a remote
@@ -337,11 +337,11 @@ function watchFailureIsPermanent(error: unknown): boolean {
 /**
  * Wait one retry interval, giving up the moment the watch is aborted.
  *
- * The retry ladder ends at thirty seconds, and the sleep used to ignore the signal
- * entirely: closing the file tree while a watch was backing off left a timer holding
- * the generator — and the agent client with it — alive for up to half a minute after
- * the consumer had gone. Nothing observed the result, so it was a resource leak
- * rather than a visible bug, which is why it survived: the stream stops producing,
+ * The retry ladder ends at thirty seconds, and the sleep must watch the signal: a
+ * sleep that ignored it would leave a timer holding the generator — and the agent
+ * client with it — alive for up to half a minute after the consumer had gone.
+ * Nothing observes that, so it would be a resource leak rather than a visible bug:
+ * the stream stops producing,
  * the user sees a closed panel, and only the process knows otherwise.
  *
  * The timer is cleared on abort as well as on expiry, so a closed panel releases it
@@ -374,8 +374,8 @@ function sleepAbortable(delay: number, signal: AbortSignal): Promise<boolean> {
  *
  * A failure is reported once and then retried on a doubling delay; an answer a
  * retry cannot change ends the stream instead of being retried forever. Only a
- * stream that actually opened is announced as `ready` — a failed attempt used to
- * be announced that way too, which made a dead watch look idle.
+ * stream that actually opened is announced as `ready`; announcing a failed attempt
+ * that way would make a dead watch look idle.
  * @param client - the host's agent client.
  * @param target - the watched path in both namespaces.
  * @param signal - aborts the watch.

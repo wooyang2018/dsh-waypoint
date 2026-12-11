@@ -179,9 +179,9 @@ function parseSubcommand(args: readonly string[]): {
  * service sends them, so refusing them costs nothing and stops a future caller
  * that copied a shell command from having a surprising effect.
  *
- * `--no-index` used to be refused here too, on the reasoning that it compares
- * paths outside a repository and "no Host service asks for it". The second half
- * was wrong: the Awesome HUD panel counts an untracked file's lines with
+ * `--no-index` must be accepted, not refused on the reasoning that it compares
+ * paths outside a repository and "no Host service asks for it": that second half
+ * is wrong. The Awesome HUD panel counts an untracked file's lines with
  * `git diff --no-index --numstat /dev/null <path>` and adds `--no-index` to its
  * `check-ignore` self-check, and it does so through `ctx.subprocess` — which this
  * plugin routes here for a mirrored workspace. One refusal aborted that panel's

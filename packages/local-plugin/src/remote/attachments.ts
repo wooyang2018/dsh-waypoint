@@ -243,7 +243,7 @@ export async function syncRemoteAttachment(
   }
   // The host also refuses this, before it reads anything. Checking here as well is
   // not redundant: this side decodes the whole payload into one `Buffer` before it
-  // can be published, so a host that answers anyway — an older agent, a proxy that
+  // can be published, so a host that answers anyway — an agent without the route, a proxy that
   // re-frames the response — would still be an allocation this process cannot afford.
   const declared = typeof ref.bytes === 'number' ? ref.bytes : undefined
   if (declared !== undefined && declared > MAX_ATTACHMENT_READ_BYTES) {

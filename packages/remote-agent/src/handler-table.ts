@@ -1,15 +1,14 @@
 /**
  * The route table behind `handleAgentRequest`.
  *
- * The dispatch used to be two `switch`es over `route.kind` inside the request
- * handler, plus a `POST_ONLY_KINDS` set that re-listed which kinds answered a
- * write. Three separate copies had to agree — the `AgentRoute` union, the POST
- * switch and that set — and none of them was derived from the others. Adding a
- * kind therefore compiled everywhere: the path matcher learned the new route,
- * the switch fell through to `default`, and a correctly implemented new route
- * went live as "<kind> does not accept POST". Nothing failed. The log line was
- * the same one a client mistake produces, so the route read as the caller's
- * error rather than as an omission here.
+ * Dispatch spread over the request handler as two `switch`es on `route.kind` plus a
+ * `POST_ONLY_KINDS` set re-listing which kinds answer a write needs three separate
+ * copies to agree — the `AgentRoute` union, the POST switch and that set — and none
+ * of them is derived from the others. Adding a kind then compiles everywhere: the
+ * path matcher learns the new route, the switch falls through to `default`, and a
+ * correctly implemented new route goes live as "<kind> does not accept POST".
+ * Nothing fails. The log line is the same one a client mistake produces, so the
+ * route reads as the caller's error rather than as an omission here.
  *
  * One table keyed by `AgentRoute['kind']` replaces the three. Every route is
  * looked up, so a kind is answered by exactly what its entry says, and the

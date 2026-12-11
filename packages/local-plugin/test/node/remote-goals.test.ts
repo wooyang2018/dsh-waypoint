@@ -105,7 +105,7 @@ describe('mirrored Session goals', () => {
   })
 
   it('refuses for an agent that predates the route, writing nowhere', async () => {
-    // The local write an older agent used to fall back to is the banner-that-never-
+    // The local write a host without the route might tempt one into is the banner-that-never-
     // left this feature exists to remove, so it is not a fallback: the operation did
     // not happen, and it says so with the same code a disconnected host uses.
     const f = await mirroredNamespaceFixture()

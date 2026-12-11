@@ -8,7 +8,7 @@
  * - It doubles as the visibility heartbeat the host needs before it dispatches
  *   a pending approval, and it drains the notices the host queued for the
  *   Session on screen.
- * - It backs off on failure. A disconnected host used to be polled twice a
+ * - It backs off on failure. A disconnected host would otherwise be polled twice a
  *   second forever with the failure swallowed, which is one request per half
  *   second per open page against a machine that cannot answer.
  *
@@ -100,9 +100,9 @@ export function installPromotionPoll(
       //
       // Each carries a localizable reference, never prose, so the wording and its
       // `{param}` placeholders are rendered here. A failed remote archive needs no
-      // branch of its own any more: it used to mean "archived here, live there" and
-      // got a sentence saying so, but the archive now refuses instead, and its
-      // notice says nothing was archived anywhere.
+      // branch of its own: there is no "archived here, live there" state to describe,
+      // because the archive refuses instead and its notice says nothing was archived
+      // anywhere.
       const open = currentSessionId()
       for (const notice of claimed.notices ?? []) {
         if (open === undefined || notice.localSessionId !== open) continue
@@ -118,7 +118,7 @@ export function installPromotionPoll(
         }
       }
     } catch {
-      // Back off instead of retrying at full rate: a disconnected host used to
+      // Back off instead of retrying at full rate: a disconnected host would
       // be polled twice a second forever, with the failure swallowed.
       backoff = Math.min(backoff * 2, MAX_BACKOFF_MS)
     }

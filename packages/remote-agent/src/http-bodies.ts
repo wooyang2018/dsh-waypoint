@@ -377,11 +377,11 @@ export function asGoalRequest(value: unknown): RemoteGoalRequest {
   }
   if (op === 'create' || op === 'edit') {
     // `create` requires a non-empty objective; `edit` may omit it, because an
-    // edit can change only `maxGoalRounds`. The check used to be conditional on
-    // the field being present for both operations, so a `create` with no
-    // objective travelled to the host, the goal service raised its own
-    // `GOAL_*` error, and the HTTP layer flattened that into `internal` — a
-    // client bug reported as a retryable server fault.
+    // edit can change only `maxGoalRounds`. Making the check conditional on the
+    // field being present for both operations would let a `create` with no
+    // objective travel to the host, where the goal service raises its own `GOAL_*`
+    // error and the HTTP layer flattens it into `internal` — a client bug reported
+    // as a retryable server fault.
     if (op === 'create' && (typeof body.objective !== 'string' || body.objective.trim() === '')) {
       throw new RemoteProtocolError({ code: 'request/invalid', message: 'create requires a non-empty objective' })
     }

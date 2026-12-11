@@ -50,7 +50,7 @@ export async function* parseSseStream(
    * Consume one line, returning a message when it completes one.
    *
    * Both the read loop and the trailing partial line go through here: the field
-   * rules used to exist twice, once in the loop's `switch` and once as three
+   * rules would otherwise exist twice, once in the loop's `switch` and once as three
    * `startsWith` calls for the tail, and an edit to one silently left the other
    * behind.
    */

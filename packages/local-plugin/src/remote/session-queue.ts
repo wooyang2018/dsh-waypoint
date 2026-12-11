@@ -8,10 +8,10 @@
  * steer is still allowed, and owns the splice that removes it once delivered. So
  * the call is forwarded, and the queue this side shows is re-read afterwards.
  *
- * This adapter used to answer the call from the mirror's own inbox, on the argument
- * that "the remote has no such item to find". That argument was circular: the
- * remote had no such item only because this side had minted the id and kept the
- * queue. Once the host is the writer, the host can find it.
+ * Answering this call from the mirror's own inbox would rest on the argument that
+ * "the remote has no such item to find", which is circular: the remote has no such
+ * item only because this side minted the id and kept the queue. The host is the
+ * writer, so the host can find it.
  *
  * It is the same mechanism `remote/files.ts` and `remote/terminal-controller.ts`
  * use, and for the same reason: the Gateway resolves a Remote method *per call*

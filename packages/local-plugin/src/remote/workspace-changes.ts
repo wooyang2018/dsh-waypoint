@@ -21,7 +21,7 @@
  * WHY `undefined` AND NOT AN ERROR
  * The stock service answers `undefined` for anything it did not record, and the
  * Host turns that into a 404 that the card reads as "no card". Preserving that
- * shape means a cold cache, an unreachable host, an older agent, or a disposed
+ * shape means a cold cache, an unreachable host, a host without the capability, or a disposed
  * Session all degrade exactly like a local Session whose summary is gone —
  * never as a crash or a stuck spinner.
  *

@@ -102,7 +102,7 @@ describe('installer failure surfacing', () => {
 
   it('keeps the generic message for anything unmapped', () => {
     assert.equal(installerUi(new Error('boom')).key, 'error.agentInstallFailed')
-    // 26 (profile migration) is deliberately generic: the log carries the fix.
+    // 26 is retired, so nothing maps it: the log carries whatever the run said.
     assert.equal(installerUi(installerErrorForExit(26)).key, 'error.agentInstallFailed')
   })
 
@@ -115,8 +115,8 @@ describe('installer failure surfacing', () => {
 describe('permanent install failures', () => {
   it('stops retrying when no retry can change the cause', () => {
     // Re-uploading the agent and re-running the bootstrap cannot install a
-    // Node.js, add npm, or migrate a profile that refuses migration.
-    for (const exit of [21, 22, 23, 26]) {
+    // Node.js or add npm.
+    for (const exit of [21, 22, 23]) {
       assert.equal(isPermanentInstallFailure(installerErrorForExit(exit)), true, `exit ${String(exit)}`)
     }
   })

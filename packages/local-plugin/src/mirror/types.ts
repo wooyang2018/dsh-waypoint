@@ -101,9 +101,9 @@ export type MirrorQueueTarget = 'next-turn' | 'next-step'
  *
  * The mutators exist because DSH's `Agent` contract has them — `agent.cancel`
  * clears the inbox, the queue dock replaces and removes items, the loop splices at
- * a step boundary — and each answers "not here". A queue this side wrote used to
- * be indistinguishable from the remote's, and that is what made an edit land in a
- * list the remote had never heard of.
+ * a step boundary — and each answers "not here". A queue this side wrote would be
+ * indistinguishable from the remote's, and that is what would make an edit land in
+ * a list the remote had never heard of.
  */
 export interface MirrorInbox {
   readonly 'next-turn': readonly unknown[]
@@ -141,12 +141,11 @@ export interface PendingUser {
    * relay from another agent): nothing is waiting for those, and such an entry
    * can only be retired by a cancel or by the send's own failure.
    *
-   * Pairing used to be three tiers of *resemblance* — text, then an attachment
-   * signature, then a looser attachment shape — because a local copy existed and
-   * the echo had to be matched back to it. Each tier was a guess about what the
-   * remote is entitled to change (it re-encodes an image, it sanitizes a name),
-   * and a wrong guess claimed another client's message. An id is not a guess:
-   * either it is this prompt's or it is not.
+   * Pairing by *resemblance* — text, then an attachment signature, then a looser
+   * attachment shape — is what a local copy would force, and each tier would be a
+   * guess about what the remote is entitled to change (it re-encodes an image, it
+   * sanitizes a name); a wrong guess claims another client's message. An id is not a
+   * guess: either it is this prompt's or it is not.
    */
   rpcId?: string
   /**

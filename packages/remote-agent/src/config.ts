@@ -58,10 +58,9 @@ export interface Config {
    * How long a bridged approval waits before answering `unavailable`. `0` — the
    * default — waits indefinitely, matching `dsh-user-approval`.
    *
-   * This used to be a hard-coded ten minutes. That constant borrowed the
-   * `unavailable` outcome, whose meaning in DSH is "no answerer was reachable",
-   * to express "nobody replied yet" — a different fact, and one DSH never
-   * expresses.
+   * It is configurable rather than a constant, and the value must not borrow the
+   * `unavailable` outcome: that means "no answerer was reachable" in DSH, which is
+   * a different fact from "nobody replied yet", and one DSH never expresses.
    */
   readonly approvalTimeoutMs?: number
   /**

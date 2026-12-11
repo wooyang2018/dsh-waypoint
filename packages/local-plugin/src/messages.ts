@@ -129,10 +129,10 @@ export interface UiText {
  *
  * One table, because two paths answer "what does this code say": the host marks a
  * failure with `uiForErrorCode`, and the browser's `localizedError` falls back to
- * it when the host sent no `ui`. The client used to keep its own subset, so codes
- * the subset missed — `port/invalid`, `port/forward-failed`, `mirror/unsupported`
- * — rendered as "operation failed" in the panel while the host could localize
- * them.
+ * it when the host sent no `ui`. A second, client-side subset is what would leave
+ * the codes it missed — `port/invalid`, `port/forward-failed`,
+ * `mirror/unsupported` — rendering as "operation failed" in the panel while the
+ * host could localize them.
  */
 export const ERROR_CODE_KEYS = {
   'request/invalid': 'error.requestInvalid',
@@ -155,8 +155,8 @@ export const ERROR_CODE_KEYS = {
   'directory/unreadable': 'error.directoryUnreadable',
   // Discovery found no readable root config. A code rather than the host's own
   // sentence: the scan runs in the host process and cannot know the user's
-  // locale, and the panel used to render `cannot read <path>: EACCES …` verbatim
-  // into a Chinese Settings page.
+  // locale, and rendering `cannot read <path>: EACCES …` verbatim would leak an
+  // English sentence into a Chinese Settings page.
   'ssh/config-unreadable': 'error.sshConfigUnreadable',
   'port/invalid': 'error.portInvalid',
   'port/forward-failed': 'error.portForwardFailed',

@@ -148,7 +148,7 @@ export type AgentCapability =
    *
    * Advertised separately from `session.unarchive` rather than folded into
    * `session.prompt`: a client must be able to refuse *before* sending, because
-   * an older agent would silently drop the part — the exact failure this
+   * an agent without the field would silently drop the part — the exact failure this
    * capability exists to end. A file's bytes cross the tunnel either way, so a
    * client that cannot see this capability must fail loudly instead.
    */
@@ -287,7 +287,7 @@ export interface HostInfo {
   readonly agentVersion: string
   /** Agent home directory used for state and diagnostics. */
   readonly home: string
-  /** POSIX login shell of the account running the agent; absent on older agents. */
+  /** POSIX login shell of the account running the agent; absent when the host cannot report it. */
   readonly loginShell?: string
   /** ISO-8601 instant at which the agent plugin started. */
   readonly startedAt: string

@@ -226,7 +226,7 @@ describe('mirrored question bridge', () => {
       })
       await new Promise(done => setTimeout(done, 50))
       // With no stream the request never arrives, which is the pre-fix
-      // behaviour every older agent keeps.
+      // behaviour every host without the field keeps.
       assert.equal(entered, 0)
       assert.deepEqual(f.questionOutcomes, [])
     } finally {

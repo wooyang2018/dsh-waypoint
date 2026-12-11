@@ -68,7 +68,7 @@ export class RemoteTerminals {
     }
   }
 
-  /** The remote user's login shell for one Session, falling back to bash for older agents. */
+  /** The remote user's login shell for one Session; bash when the host reports none. */
   shells(sessionId?: string): TerminalShell[] {
     const context = sessionId === undefined ? undefined : this.#context(sessionId)
     const loginShell = context === undefined ? undefined : this.#hosts.hostInfoFor(context.hostId)?.loginShell

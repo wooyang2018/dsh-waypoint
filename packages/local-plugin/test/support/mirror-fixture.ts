@@ -220,7 +220,7 @@ export function provideSessionController(ctx: Context) {
 /**
  * What the fake host advertises unless a case narrows it.
  *
- * Exported so a case can subtract exactly one capability — the "older agent"
+ * Exported so a case can subtract exactly one capability — the "host without
  * shape — instead of restating the list and drifting from this one.
  */
 export const DEFAULT_CAPABILITIES: readonly string[] = [
@@ -239,7 +239,7 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // The host records a prompt's caller-supplied identity as the durable message's
   // `source.rpcId`. A fixture that answered `false` would make every prompt with
   // an id refuse, which is what the capability's own case asserts — a case that
-  // subtracts this one is the "older agent" shape.
+  // subtracts this one is the "host lacking a capability" shape.
   'session.prompt-identity',
 ]
 
@@ -515,7 +515,7 @@ export function harness(
    *
    * Starts at the shipped agent's own set so an ordinary test never trips the
    * negotiation guards by accident; `setCapabilities` narrows it to exercise an
-   * older agent.
+   * a host that does not advertise it.
    */
   let capabilities: string[] = [...DEFAULT_CAPABILITIES]
   /** Durable objects the fake remote can serve for reverse synchronization. */
@@ -1289,7 +1289,7 @@ export function harness(
     /** Report an empty catalog so the prompt path cannot pre-check. */
     disableCatalog() { catalogDisabled = true; catalog = undefined },
     get catalogCalls() { return catalogCalls },
-    /** Narrow what the fake host advertises, to exercise an older agent. */
+    /** Narrow what the fake host advertises, to exercise a host missing a capability. */
     setCapabilities(next: string[]) { capabilities = next },
     foldGoalProjections,
     /**
