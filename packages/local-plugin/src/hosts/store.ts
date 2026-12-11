@@ -47,9 +47,6 @@ export function isHostRecord(value: unknown): value is HostRecord {
     // source, so a hand-edited registry cannot introduce a third state.
     && (record.modelSource === undefined || record.modelSource === null
       || record.modelSource === 'proxy' || record.modelSource === 'direct')
-    // A record written by an older build may still carry a `forwards` array.
-    // Nothing reads it: the published set is memory-only now, so the field is
-    // ignored rather than rejected, and no schema migration is needed.
     && typeof record.autoConnect === 'boolean'
     && typeof record.createdAt === 'string'
     && typeof record.updatedAt === 'string'

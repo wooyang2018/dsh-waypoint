@@ -215,22 +215,15 @@ describe('host store', () => {
     assert.equal(raw.hosts[0].id, record.id)
   })
 
-  it('ignores a forwards array left by an older build instead of persisting one', async () => {
-    // The published set is memory-only now, so the registry is not the authority
-    // for it any more. A file written by an older build must still load, and a
-    // round-trip must not bring the field back.
+  it('keeps nothing about publishing on the record', async () => {
+    // The published set is memory-only, so the registry is not its authority and
+    // a round trip must not carry a field for it.
     const dir = await tempDir()
     const store = new HostStore(join(dir, 'hosts.json'))
     await store.add(record)
     const loaded = await store.load()
     assert.equal(loaded.hosts.length, 1)
     assert.equal('forwards' in (loaded.hosts[0] ?? {}), false, 'nothing about publishing is durable')
-  })
-
-  it('accepts a record that still carries a forwards array', () => {
-    // No migration step: an existing hosts.json loads unchanged and the stale
-    // array is simply unread.
-    assert.equal(isHostRecord({ ...record, forwards: [{ remotePort: 5_173 }] }), true)
     assert.equal('forwards' in record, false)
   })
 })

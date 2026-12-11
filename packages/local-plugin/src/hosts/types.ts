@@ -57,8 +57,8 @@ export interface HostRecord {
   /**
    * Explicit model-credential source for this host.
    *
-   * Absent means "follow the profile default", which keeps records written by
-   * older builds behaving exactly as they did.
+   * Absent means "follow the profile default", so a record that never chose one
+   * behaves as the profile does.
    */
   readonly modelSource?: ModelSource | null
   /**

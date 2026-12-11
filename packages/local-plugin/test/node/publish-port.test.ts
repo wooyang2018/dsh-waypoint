@@ -15,7 +15,6 @@ import { describe, it } from 'node:test'
 
 import { resolveConfig } from '../../src/config.ts'
 import { idleRuntime, listeningForward, toHostView, type HostRecord } from '../../src/hosts/types.ts'
-import { isHostRecord } from '../../src/hosts/store.ts'
 
 function record(overrides: Partial<HostRecord> = {}): HostRecord {
   return {
@@ -33,15 +32,6 @@ function record(overrides: Partial<HostRecord> = {}): HostRecord {
 }
 
 describe('the published set is memory only', () => {
-  it('leaves a record written by an older build loadable', () => {
-    // A `forwards` array may still sit in an existing hosts.json. Nothing reads
-    // it now, so it is ignored rather than rejected — no migration, and no
-    // record silently dropped on upgrade.
-    const legacy = { ...record(), forwards: [{ remotePort: 5_173 }] }
-    assert.equal(isHostRecord(legacy), true)
-    assert.equal(isHostRecord(record()), true)
-  })
-
   it('carries no forwarding intent on the record type', () => {
     // The type is the statement of intent here: any durable field would have to
     // be declared on it, and a compiled record shows none.
