@@ -227,6 +227,69 @@
 
 ### Fixed
 
+- **A queued approval whose host had already answered it reopened a card that could never be accepted.** The
+  approval queue was append-only: it had no `snapshot` frame at the end of its replay, no reconciliation, and no
+  ceiling, where the question bridge has all three. So an approval the remote Web UI answered first — or one the
+  host lost when it restarted — stayed queued, and the next mount flush opened a card whose answer the host
+  rejects as `not pending`. The stream now ends its replay with the ids the host still holds, the bridge keeps
+  only those, and `MAX_PENDING_APPROVALS` bounds what one Session may hold before it mounts. Cards already on
+  screen are untouched: those are closed by the replayed `approval/decided`, which carries the reason a
+  membership check cannot.
+- **A notice about one Session was destroyed while the user was reading another.** `takeNotices()` returned the
+  whole queue and cleared it, and the client then showed only the entries matching the Session on screen. The
+  rest had already been removed, so a "remote archived" or "rename failed" line for conversation B was lost the
+  moment a claim was made from conversation A — before the 60 s TTL or the five-entry cap could mean anything.
+  Delivery is now scoped to the Session the claim names.
+- **Disconnecting a host left it counting down a reconnect that had been cancelled.** `disconnect()` cleared the
+  error but not `retry` or `detail`, and the card renders `retry` first — so a disconnected host kept showing
+  "retrying, attempt N" and then the stage it stopped in. `#scheduleReconnect`'s give-up branch already cleared
+  both together; disconnect now does too.
+- **A failed restart parked the host in `error` instead of retrying.** `provision`, `upgrade` and the
+  model-source switch each schedule a reconnect from their catch; `restart` did not, so a transient failure —
+  an SSH hiccup during the script, a host slow to come back — left the card waiting for a person. That is the
+  one outcome a restart button exists to avoid.
+- **A host whose provisioning is suppressed said only that it had failed.** A permanent installer failure is
+  remembered rather than retried, correctly — but the card showed the original error and nothing else, so a
+  user who had just fixed the host pressed Connect, saw the same sentence, and had no way to learn that the
+  retry had been suppressed rather than failed. `HostRuntime.installBlocked` carries the code and the card
+  explains it, naming the two actions that clear it (a reinstall, or a successful remote Node.js install).
+  Removal drops the record too: the id derives from the SSH destination, so re-adding inherited "do not retry"
+  from a host the user had just changed something about.
+- **Poll congestion on one host delayed mirrors on every other one.** `MAX_CONCURRENT_POLLS` was a single
+  process-wide FIFO, so forty mirrors on a slow host occupied every lane and a healthy host's mirrors waited
+  behind them. The symptom points the wrong way — the *second* host looks slow, and nothing suggests a poll
+  limit — and the obvious fix (raise the number) is the one the limit exists to prevent. Polls now take a lane
+  from their host's gate first (`MAX_CONCURRENT_POLLS_PER_HOST`, 2) and the process gate second (4, unchanged,
+  because the event loop and the hosts' log reads are shared).
+- **An operation nobody classified on a mirrored Session ran on this machine.** The namespace policy table was a
+  transcription of what the adapters do, not an input to them: `policyFor()` had no production caller, and a
+  method no adapter took fell through to the stock local implementation — a write the host never sees, driving
+  local behaviour until somebody notices days later. It is now refused with a named `mirror/unsupported`.
+  Deliberately untouched: a slot an adapter already took, a namespace no adapter has ever classified, and
+  anything not Agent-addressed.
+
+### Changed
+
+- **Six more replaced Host services are shape-checked, and five say why they cannot be.** `installChecked` has
+  compared a method's arity and async-ness since it was written, but only `workspaceFiles` passed a table; every
+  other adapter was name-checked, which is half the contract — a shifted parameter list or a synchronous method
+  made `async` leaves the replacement installed and silently wrong. The shapes come from
+  `scripts/dev/capture-stock-shapes.mjs`, which fetches the pinned release. `fs`, `subprocess` and `sandbox`
+  export an `abstract class`, whose members emit no runtime property at all, and `workingDirectory` and
+  `workspaceChanges` are composed as plain objects: `UNMEASURABLE_STOCK_SHAPES` records that per service, so
+  "no table" does not read as "forgotten".
+- **`mirror/service.ts` gave its record file and its seq decision a single owner each.** `mirrors.json`'s format
+  is `mirror/record-store.ts` now — the class keeps what to persist, not how — and the four copies of "is this
+  event next?" are one `#projectEvent` returning `duplicate` / `past-gap` / `projected` / `skipped`. The
+  coupling check's `#hosts` budget was 34 while the measured value had been 31 since the last narrowing; it is
+  31 now.
+- **`MAX_LISTED_ENTRIES` and `MIN_TOKEN_LENGTH` are declared once.** Both were literals on each side of the wire
+  — the local listing cap and the remote agent's independent `2_000`, the local token check's `< 16` and the
+  agent's named constant — and the local comment claimed "both read this value so the cap cannot drift" while
+  the agent read nothing of the sort. `scripts/check/check-limit-duplication.mjs` keeps them converged, and it
+  compares **names** rather than values: the first version compared values and reported six unrelated
+  coincidences such as `STEADY_MS = 500` against `MAX_DIRECTORY_ENTRIES = 500`.
+
 - **Archiving a mirrored Session reported a missing feature on a host where it worked.** `session-archive`
   and `session-unarchive` addressed "some Session row" —
   `[role="treeitem"]:has(button[aria-label^="会话"])` plus `.first()` — and in a workspace holding more

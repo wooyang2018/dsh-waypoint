@@ -6,15 +6,22 @@
 
 ## 0. 七条意见的处置
 
-| # | 意见 | 处置 | 阶段 |
+七条全部落地。右列是落地的提交在 `arch-review-remediation` 分支上的主题，判据见 §8。
+
+| # | 意见 | 处置 | 状态 |
 |---|---|---|---|
-| 1 | `mirror/service.ts` 太大，耦合靠手写上界守 | 拆两刀 + 上界随瘦身同步下调 | S6 |
-| 2 | 命名空间策略表是「文档 + 告警」，不是运行时判定 | 未分类从 `delegate` 改为 `refuse`；清单改为构建期导出 | S5 |
-| 3 | 契约检查只对一个服务查形状 | 为每个适配器补 `signatures` | S3 |
-| 4 | 审批 / 通知挂在 500ms 心跳上 | 审批队列补对账；通知改为按会话领取 | S4 |
-| 5 | 两条到达路径各自判定 seq | 四份判定收敛成一个 `consume()` | S6 |
-| 6 | `MAX_CONCURRENT_POLLS` 每进程、隧道每主机 | 按主机分道；重复字面量收敛 | S2 |
-| 7 | provision / 装 Node / 重装 / `installBlocked` 状态流转 | 动作 × 状态表 + 四处不一致修正 | S7 |
+| 1 | `mirror/service.ts` 太大，耦合靠手写上界守 | `mirror/record-store.ts` 拿走 `mirrors.json` 的格式；四份 seq 判定收成一个 `#projectEvent`；`#hosts` 上界 34 → 31 | ✅ |
+| 2 | 命名空间策略表是「文档 + 告警」，不是运行时判定 | `installUnclassifiedRefusals` 让未分类操作**拒绝**而不是跑本地；清单仍在 `namespace-policy.ts`，但现在有一条断言它在拒 | ✅ |
+| 3 | 契约检查只对一个服务查形状 | 六张签名表接上；五个不可测的服务记进 `UNMEASURABLE_STOCK_SHAPES` 并说明原因；`patch-contract-coverage.test.ts` 两个方向都断言 | ✅ |
+| 4 | 审批 / 通知挂在 500ms 心跳上 | 审批流补 `snapshot` 帧 + `#reconcile` + 上限；通知按会话领取 | ✅ |
+| 5 | 两条到达路径各自判定 seq | 四份判定收敛成一个 `#projectEvent`，返回四态 | ✅ |
+| 6 | `MAX_CONCURRENT_POLLS` 每进程、隧道每主机 | 按主机分道的 `PollGatePool`；重复字面量上移到 protocol；`check-limit-duplication.mjs` 守它 | ✅ |
+| 7 | provision / 装 Node / 重装 / `installBlocked` 状态流转 | 见 §6 的动作 × 状态表，四处不一致已修 | ✅ |
+
+**两处与初版评审不同，记在这里而不是悄悄改掉**：
+
+- 第 3 条原本以为「为每个适配器补 `signatures`」是纯机械工作。真做的时候发现五个服务的 stock 方法**没有可量的运行时属性**（`abstract` 成员不生成属性；另两个是普通对象组合），所以交付的是「六个可测 + 五个明确不可测 + 一个双方向断言的测试」。见 §3。
+- 第 2 条原本写的是「清单改为构建期从 `typert.local.list()` 导出」。真做的时候判断这条**不该做**：构建期导出会把一份运行时事实固化进构建产物，而 `typert.local.list()` 只有进程起来之后才回答得了。改为「未分类即拒绝」，判据更硬，且不依赖任何构建期快照。
 
 ### 第 4 条的一处更正
 
