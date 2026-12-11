@@ -74,7 +74,7 @@
         "carrier": "desktop",
         "delivered": "external",
         "busySeen": true,
-        "browserLaunched": true
+        "launchedExternalBrowser": true
       }
     },
     {
@@ -90,7 +90,7 @@
         "carrier": "desktop",
         "delivered": "external",
         "busySeen": true,
-        "browserLaunched": true
+        "launchedExternalBrowser": true
       }
     }
   ]
