@@ -13,10 +13,9 @@ import {
   negotiateProtocol,
   parseSseStream,
 } from '../src/index.ts'
-// Routes are imported from their module rather than the package index: the index
-// publishes the builders the contract needs, and this file also exercises the
-// ones it does not (`sessionSandboxModePath`) plus the suffix table, which is an
-// implementation detail.
+// Routes are imported from their module rather than the package index: this file
+// also exercises `SESSION_ROUTE_SUFFIXES` and the matcher, which are
+// implementation details the index does not publish.
 import {
   AGENT_ROUTES,
   SESSION_ROUTE_SUFFIXES,
@@ -32,7 +31,6 @@ import {
   sessionPath,
   sessionPromptPath,
   sessionRenamePath,
-  sessionSandboxModePath,
   sessionSubagentStartPath,
   sessionSubagentPath,
   sessionSubagentDisposePath,
@@ -149,7 +147,6 @@ describe('route table', () => {
       events: id => sessionEventsPath(id),
       'assistant-events': id => sessionAssistantEventsPath(id),
       model: id => sessionModelPath(id),
-      sandbox: id => sessionSandboxModePath(id),
       approval: id => `${sessionPath(id)}/approval`,
       prompt: id => sessionPromptPath(id),
       cancel: id => sessionCancelPath(id),

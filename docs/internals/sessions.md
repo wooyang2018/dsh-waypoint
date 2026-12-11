@@ -169,9 +169,9 @@ session = this.#sessions.create(localId as SessionId, {
 
 种之前有两道过滤器，目的都不是"完整"，而是让本地历史**可渲染**：
 
-- `isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）只丢一种事件：`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`（远端注入的上下文与技能目录）。把远端注入的合成消息重放进本地对话，既污染提示、也可能让镜像卡在超大消息上。这条规则的实现细节值得看一眼：`user/message` 分支是"先是检查点就返回 false，否则 `source.kind !== 'user'` 即丢弃"，因为检查点借用了同一个 `surfaceOp` 形状却不是注入——它共享形状而不共享含义。
+- `isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）只丢**远端注入的上下文**，而判定方式是一份**白名单**：`user/message` 的 `source.kind` 落在 `INJECTED_CONTEXT_SOURCES` 里才丢，或者结构上声明了 `form` 为 `instructions` / `catalog` / `snapshot` 才丢；`source` 缺失、`kind: 'user'`、`kind: 'compact-checkpoint'`、以及这个版本从没见过的 kind 一律保留。把远端注入的合成消息重放进本地对话，既污染提示、也可能让镜像卡在超大消息上，所以这些要丢；但**「不是人写的」不等于「不是对话」**——goal 轮次、`tool-goal`、`agent-message`、`webhook` 这些都有卡片，丢掉它们等于丢一段可见的对话。实现细节值得看一眼：`user/message` 分支先判检查点再判来源，因为检查点借用了同一个 `surfaceOp` 形状却不是注入——它共享形状而不共享含义。
 
-  这个函数曾经叫 `isMirrorNoise`，并且还丢掉一个**类型层面**上的类：先是 `agent/inbox/spliced`，后是压缩括号 `compaction/start`/`end`。两项都已反转为重放，理由各不相同（队列是远端事实、压缩括号是轨迹与统计面板渲染所必需，见 [session-events.md](session-events.md)）。名字随之改掉，是因为剩下的规则只关于一条事件的**来源**，与类型分类无关——留一个叫"噪声"的函数却只判来源，正是下一个读代码的人会把新类型往里加的入口。压缩**不是**噪声：检查点与 `compaction/summary` 正是聊天里命令卡片渲染的来源，两者都保留。
+  这个函数曾经叫 `isMirrorNoise`，规则是「`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 就是注入」，并且还丢过两个**类型层面**的类：先是 `agent/inbox/spliced`，后是压缩括号 `compaction/start`/`end`。三类丢弃后来全都反转为保留——队列行是远端事实、压缩括号是轨迹与统计面板渲染压缩所必需（见 [session-events.md](session-events.md)）——而推翻排除规则本身的，是它把 goal 的轮次事件一起丢了：那是唯一的轮次计数器载体，丢一次就让严格折叠永久锁死（[local-state-ownership.md](local-state-ownership.md#5-一个已实证的案例goal-锁死已修复)）。名字随之改掉，是因为剩下的规则只关于一条事件的**来源**，与类型分类无关——留一个叫"噪声"的函数却只判来源，正是下一个读代码的人会把新类型往里加的入口。
 - `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把替换（replacement）改成追加，只有一个例外。远端替换区间定义在远端 seq 空间里，而镜像可能裁掉了前缀、也可能跳过了事件，逐字重放会让本地表面投影指向一个已不存在的节点，甚至毒化整个表面投影。例外是"本窗口仍持有其区间的压缩检查点"：它被作为 `replace` 放在该区间在本地的交集上（`localSpan`，`packages/local-plugin/src/mirror/events.ts`），这样它才仍是替换而不是一条普通用户气泡。这个判断针对的是 `toSeedEvent` 拿到的**同一张过滤后**的表，所以一个区间只剩下被丢掉的注入上下文的检查点会被丢弃，而不是降级成 `append`——append 进来的检查点不再是替换，客户端的 `compactSource` 就不认识它了，摘要会变成一条普通用户气泡，比只有命令卡片更糟。
 
 当远端日志超过 `mirrorMaxEvents`（默认 2 000）时，快照只保留尾部并带 `truncated=true`，此时由 `seedWindow`（`packages/local-plugin/src/mirror/events.ts`）挑窗口，三种取法：

@@ -99,7 +99,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `route/not-found` | 404 | 未知路径 |
 | `workspace/not-found` | 404 | 该工作区 id 未在主机上注册 |
 | `session/not-found` | 404 | 会话既不在内存里也无法通过持久化解析出来 |
-| `session/not-live` | 409 | 对一个冷会话用了只适用于活会话的路由：`/sessions/:id/events` 与 `/sessions/:id/assistant-events`（跟随需要内存里的日志）。那些会向会话自己的日志追加的写路由——`/commands/execute`、`/sessions/:id/sandbox`、`/sessions/:id/approval`、`/sessions/:id/goals`、`/sessions/:id/team`、`/sessions/:id/queue`、`/sessions/:id/rename`、`/sessions/:id/working-directory`——会先解析会话并在它冷的时候 resume 它，所以它们只有在会话根本无法在这台主机上被拥有时才答这个码。`POST /catalog/commands` 与 `POST /catalog/skills` 则刻意从日志记录下来的 preset 与目录冷答，这正是"会话被 resume 之前菜单就能组合出来"的原因 |
+| `session/not-live` | 409 | 对一个冷会话用了只适用于活会话的路由：`/sessions/:id/events` 与 `/sessions/:id/assistant-events`（跟随需要内存里的日志）。那些会向会话自己的日志追加的写路由——`/commands/execute`、`/sessions/:id/approval`、`/sessions/:id/goals`、`/sessions/:id/team`、`/sessions/:id/queue`、`/sessions/:id/rename`、`/sessions/:id/working-directory`——会先解析会话并在它冷的时候 resume 它，所以它们只有在会话根本无法在这台主机上被拥有时才答这个码。`POST /catalog/commands` 与 `POST /catalog/skills` 则刻意从日志记录下来的 preset 与目录冷答，这正是"会话被 resume 之前菜单就能组合出来"的原因 |
 | `session/agent-busy` | 409 | 一次生成续跑被拒绝：没有失败的轮可续，或收件箱里已有输入、续跑会跳过它。`retryable: true` —— 那一轮结束后同一个调用就会成功。`details: { sessionId }`，消息是主机自己的句子 |
 | `session/queue-item-not-found` | 404 | 队列里没有这个条目：它已经起了一个轮次，或被别人删掉了。`details: { sessionId, itemId }`。这是陈旧 dock 的普通答案，不是故障——浏览器已经按这个码分支 |
 | `session/steer-unavailable` | 409 | 那个轮次不再接受 steer：条目在 `next-step` 里，或 Agent 已经不跑了。渲染与点击之间轮次结束不是用户的错 |
@@ -164,7 +164,6 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `POST` | `/workspaces/:workspaceId/delete` | `{}` | `DeleteWorkspaceResult`：`{ "deleted": true \| false }`；`false` 表示这个 id 早已未知，那是幂等答案而不是未命中 |
 | `POST` | `/sessions` | `{ "workspaceId"?: "…", "cwd"?: "/abs/dir", "agentPreset"?: "…" }` | `CreateSessionResult` |
 | `POST` | `/sessions/:id/model` | `{ "provider": "…", "model": "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }`；主机路由不到时 `session/model-unavailable` |
-| `POST` | `/sessions/:id/sandbox` | `{ "mode": "read-only" \| "workspace-write" \| "danger-full-access" }` | `{ "accepted": true }`；冷会话会被 resume，因为模式是一条会话日志事件 |
 | `POST` | `/sessions/:id/approval` | `{ "policy": "ask" \| "never" }` | `{ "accepted": true }`；冷会话会被 resume，因为策略是一条会话日志事件，agent loop 在下一步读它 |
 | `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: […], "mode"?: "queue" \| "steer", "requestId"?: "…" }` **或** `{ "continuation": true, "requestId"?: "…" }` | `{ "accepted": true }`。续跑不携带文本也不携带内容：它是 DSH 自己的"继续那个没有给出答案就结束了的轮"，没有可续的东西或已有输入排队时主机答 `session/agent-busy`。`requestId` 是**调用方自己的**提示身份，主机把它记成那条消息的 `source.rpcId`（见 §13 的 `session.prompt-identity`）；不带时主机自己铸一个 |
 | `POST` | `/sessions/:id/prompt` | `content` 部件形如 `[{ "type": "text", "text": "…" } \| { "type": "image", "data": "<base64>", "mediaType": "image/png", "name"?: "…" } \| { "type": "file", "data": "<base64>", "name"?: "…" }]` | `{ "accepted": true }` |
@@ -483,7 +482,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - `loopbackOnly` 应保持 true。一个终止认证的反向代理可以成为关掉它的理由；一个直接暴露的公网端口不行。
 - 状态文件以 `0600` 原子写入。
 - 协议从不携带模型凭据。
-- agent 的写面是会话/工作区创建、工作区注册的重命名与移除、提示、取消、归档、取消归档、重命名、goal 与 Team 模式变更、模型与 sandbox 选择、审批答复、转发提示的附件准入，以及终端输入/重命名/关闭。原生界面的文件树、预览、文件监视、工作区搜索与终端由同一套 HTTP 协议经既有 SSH 隧道服务（`/files/*`、`/files/watch`、`/files/search`、`/terminals/*`）；本地插件从不新开单次操作的 SSH 连接。`file.search` 加入能力集也是同理：早于它的 agent 必须被重装，而不是悄悄从错的轴回答面板的搜索。
+- agent 的写面是会话/工作区创建、工作区注册的重命名与移除、提示、取消、归档、取消归档、重命名、goal 与 Team 模式变更、模型选择与权限预设（后者走 `/commands/execute` 转发 `/permission <preset>`）、审批答复、转发提示的附件准入，以及终端输入/重命名/关闭。原生界面的文件树、预览、文件监视、工作区搜索与终端由同一套 HTTP 协议经既有 SSH 隧道服务（`/files/*`、`/files/watch`、`/files/search`、`/terminals/*`）；本地插件从不新开单次操作的 SSH 连接。`file.search` 加入能力集也是同理：早于它的 agent 必须被重装，而不是悄悄从错的轴回答面板的搜索。
 - 增加一个变更动词需要在能力集里声明，并重新审视这条边界。`session.unarchive` 就是这么加的：它作为自己的能力广告，而不是折进 `session.archive`，这样客户端可以在远端归档之前先要求这一对，而 `PROTOCOL_VERSION` 停在 `1`——客户端检查的一项能力才是保护老 agent 的东西，而版本号上升反而会拒绝发往落后一个版本的 agent 的每一次调用。
 
 ### 附件传输：两项能力，各有各的理由
@@ -597,13 +596,13 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 #### 为什么请求侧不这么改
 
-`http-bodies.ts` 里 19 个 `as*` 解析器，只有 2 个是纯字段检查，而那 2 个仍然是**转换**（`objectBody` 之后逐字段构造一个新对象），不是校验。另外 17 个带接口表达不了的规则：`isAbsolute(path)`、不能为空的字符串、只能取三个值之一的模式。
+`http-bodies.ts` 里 26 个 `as*` 解析器，只有 2 个是纯字段检查，而那 2 个仍然是**转换**（`objectBody` 之后逐字段构造一个新对象），不是校验。另外 24 个带接口表达不了的规则：`isAbsolute(path)`、不能为空的字符串、只能取两个值之一的模式。
 
 更关键的是**漂移风险在请求侧本来就不存在**：每个解析器的返回类型**就是** protocol 里的 interface（`asPromptRequest(value): PromptSessionRequest`），所以往接口加一个必填字段，解析器的 `return` 立刻编译不过。响应侧之所以需要字段表，正是因为那边没有这条类型连接——守卫的返回值是 `value is X`，一个布尔，编译器不会去核对它到底检查了哪些字段。
 
 一句话：**同一个问题在请求侧已被类型系统兜住，再加一层表只会多一处要同步的地方。**
 
-`index.ts` exports 243 symbols in total. They split into 120 contract symbols and 123 symbols that no other package consumes, of which 2 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
+`index.ts` exports 241 symbols in total. They split into 120 contract symbols and 121 symbols that no other package consumes, of which 2 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
 
 > **名单的口径，先读这一段。** 18 个分组里逐条列出的名字加起来是 **121** 个，而契约符号只有 **120** 个：`StartSubagentResult` 同时出现在"Sessions and prompts"（23 组里）与"Forwarded subagents"（4 组里），因为它是那两处语义都要用到的那一个名字。每组的小计各自等于它下面列出的名字数——`protocol-surface.test.mjs` 断言的正是这一条——但"18 组之和等于 120"这条更强的断言**没有任何检查在管**，这正是这个重复能长期活下去的原因。下面把重复项显式标出，不再声称每个名字只出现一次。
 
@@ -628,13 +627,13 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - 转发的会话状态与 job 流 (13): `RemoteGoalRequest`, `RemoteGoalResult`, `RemoteGoalView`, `RemoteGoalRef`, `RemoteGoalBlockReason`, `RemoteTeamModeRequest`, `RemoteTeamModeResult`, `RemoteJobListFrame`, `RemoteJobFollowFrame`, `RemoteSessionPending`, `RemoteQueueMutationRequest`, `RemoteQueueMutationResult`, `RemoteQueueTextBlock`
 - 转发的子 agent (4): `StartSubagentResult`（与"会话与提示"组重复，同一名字）, `SubagentObservation`, `SubagentResultValue`, `SubagentStopReason`
 
-**Internal (123 symbols).** 从 `index.ts` 导出但没有任何其他包消费。把它们当私有的：它们不携带跨包保证，`packages/protocol/src` 之外的任何地方都不该开始导入它们，除非先提升到上面的契约里。
+**Internal (121 symbols).** 从 `index.ts` 导出但没有任何其他包消费。把它们当私有的：它们不携带跨包保证，`packages/protocol/src` 之外的任何地方都不该开始导入它们，除非先提升到上面的契约里。
 
-*Used inside `packages/protocol/src` (123).*
+*Used inside `packages/protocol/src` (121).*
 
 - 守卫 (49): `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`, `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isForkSessionResult`, `isHostInfoValue`, `isListSessionsResult`, `isListWorkspacesResult`, `isModelCatalogResult`, `isProtocolSupported`, `isRecord`, `isRemoteApprovalFrame`, `isRemoteAssistantFrame`, `isRemoteChangesDiff`, `isRemoteChangesSummary`, `isRemoteCommandCatalogResult`, `isRemoteCommandExecuteResult`, `isRemoteDirectoryListing`, `isRemoteFileBytes`, `isRemoteFileListing`, `isRemoteFileReferenceResult`, `isRemoteFileSearchResult`, `isRemoteFileStat`, `isRemoteFileText`, `isRemoteFileWatchFrame`, `isRemoteGitResult`, `isRemoteGoalResult`, `isRemoteJobFollowFrame`, `isRemoteJobListFrame`, `isRemoteQuestionFrame`, `isRemoteQueueMutationResult`, `isRemoteSessionPending`, `isRemoteSkillCatalogResult`, `isRemoteTeamModeResult`, `isRemoteTerminalFrame`, `isRemoteTerminalInfo`, `isRemoteTerminalListResult`, `isRemoteWorkingDirectoryResult`, `isRemoteWorkspace`, `isRenameSessionResult`, `isRenameWorkspaceResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`, `isStartSubagentResult`, `isSubagentObservation`, `isWebUrlResult`
 - 路径构造器 (30): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`, `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionForkPath`, `sessionGoalsPath`, `sessionJobFollowPath`, `sessionJobsPath`, `sessionModelPath`, `sessionPath`, `sessionPendingPath`, `sessionPromptPath`, `sessionQueuePath`, `sessionRenamePath`, `sessionSubagentStartPath`, `sessionSubagentPath`, `sessionSubagentDisposePath`, `sessionTeamPath`, `sessionUnarchivePath`, `sessionWorkingDirectoryPath`, `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`, `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
-- 包内使用的类型、常量与函数 (42): `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `httpStatusForCode`, `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`, `PROTOCOL_ERROR_CODES`, `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`, `RemoteAgentClientOptions`, `RemoteCommandInput`, `RemoteDirectoryEntry`, `RemoteFailure`, `RemoteFileSearchEntryType`, `RemoteGoalActivation`, `RemoteGoalOperation`, `RemoteGoalPhase`, `RemoteJobChannel`, `RemoteJobChunk`, `RemoteJobOutput`, `RemoteJobStatus`, `RemoteJobView`, `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionOption`, `RemoteQueueAction`, `RemoteReasoningEffort`, `RemoteSandboxMode`, `RemoteTerminalListResult`, `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`, `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetSandboxModeRequest`, `SetApprovalPolicyRequest`, `SseMessage`, `SubagentPromptPart`, `parseSseStream`
+- 包内使用的类型、常量与函数 (40): `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `httpStatusForCode`, `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`, `PROTOCOL_ERROR_CODES`, `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`, `RemoteAgentClientOptions`, `RemoteCommandInput`, `RemoteDirectoryEntry`, `RemoteFailure`, `RemoteFileSearchEntryType`, `RemoteGoalActivation`, `RemoteGoalOperation`, `RemoteGoalPhase`, `RemoteJobChannel`, `RemoteJobChunk`, `RemoteJobOutput`, `RemoteJobStatus`, `RemoteJobView`, `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionOption`, `RemoteQueueAction`, `RemoteReasoningEffort`, `RemoteTerminalListResult`, `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`, `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetApprovalPolicyRequest`, `SseMessage`, `SubagentPromptPart`, `parseSseStream`
 
 *Referenced nowhere (2).*
 

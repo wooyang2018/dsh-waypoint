@@ -73,7 +73,7 @@
 | `workspace/pinSession`、`workspace/unpinSession` | local-view | 置顶顺序是用户所坐那台机器的侧栏偏好；远端用户保留他们自己的集合 |
 | `workspace/archiveSession`、`workspace/unarchiveSession` | forward | 由 `packages/local-plugin/src/remote/archive.ts` 发往拥有该会话的宿主机，它替换注册表的方法，好让侧栏自己的按钮也走这条路；能归档的宿主机也必须能取消归档，否则镜像永远恢复不了（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `session`（除 `fork`） | delegate | 镜像自己的提示与取消传输。三个成员在这里**不**走转发，而是别处适配：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` **已转发**（`installMirroredModelSelection`，`packages/local-plugin/src/remote/namespaces.ts`，替换实现见 ），本地侧只负责让客户端看到同一个答案；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管，并**转发**到宿主机：队列是远端 Agent 的收件箱，条目 id 也是远端铸的，本地只负责让客户端在同一份数据上操作 |
-| 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 因为草稿用本地选择决定远端会话创建时的预设，而一个已实体化的镜像不会悄悄发散——DSH 自己的注册表在会话开始过一轮之后以 `agent-preset/locked` 拒绝；`dynamicCordisRunner`、`sessionReferenceResolver`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态；`schedule` 因为 `remote.schedule.*` 是一个宿主全局注册表，而不是按会话寻址的状态 |
+| 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 不再整体 `delegate`：`agentPresets/select` 对**已实体化**的镜像是一个具名拒绝（`packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredAgentPreset`），**草稿**仍走原装实现。原先的理由是「DSH 自己的注册表在会话开始过一轮之后以 `agent-preset/locked` 拒绝，所以不会悄悄发散」——那个锁是按**本进程**的看法判定的，而镜像「是否已开始」是远端日志的重放，两者可能不一致：一旦不一致，原装方法就会往远端拥有的日志里写一条 `agent-preset/selected`。只在这些判断恰好一致时才生效的守卫不算守卫，所以改成拒绝并说出事实；`dynamicCordisRunner`、`sessionReferenceResolver`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态；`schedule` 因为 `remote.schedule.*` 是一个宿主全局注册表，而不是按会话寻址的状态 |
 
 ### `selectModel` 为什么必须转发
 
@@ -427,7 +427,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 镜像用 `sessionTitle.rename` 钉住它看到的每一个标题——重放的和服务自己写的兜底值——那是服务自己的"退下"手段：两条路径在用户来源的标题上都会短路（`#pinMirroredTitle`，`packages/local-plugin/src/mirror/service.ts`；seed 一侧由 `#pinSeededTitle` 补）。代价是每次远端标题变化多一条本地 `session/title` 事件，在投影重建时被丢弃。
 
-这个 pin 是「远端是唯一数据源」下唯一的豁免，理由是它没有替代品：DSH 的标题服务只在当前标题是用户来源时收手（`onUserMessage` 与 `ensureFallback` 都是），而 `rename` 是唯一写出那种标题的入口，`refresh`（显式 unpin）在 DSH 里没有任何调用者。删掉 pin 之后，远端还没有标题的镜像会在本机第一条重放的用户消息上得到一条本机兜底标题；注册了 `all-prompts` provider 时，每次提示还会在本机排一次生成，为一段不归本机拥有的对话花一次模型调用。两者都是远端没有对应事件的本地写。
+这个 pin 是「远端是唯一数据源」下**两条**豁免之一（另一条是本地 `request/header` 锚点，理由不同：它没有远端对应物），理由是它没有替代品：DSH 的标题服务只在当前标题是用户来源时收手（`onUserMessage` 与 `ensureFallback` 都是），而 `rename` 是唯一写出那种标题的入口，`refresh`（显式 unpin）在 DSH 里没有任何调用者。删掉 pin 之后，远端还没有标题的镜像会在本机第一条重放的用户消息上得到一条本机兜底标题；注册了 `all-prompts` provider 时，每次提示还会在本机排一次生成，为一段不归本机拥有的对话花一次模型调用。两者都是远端没有对应事件的本地写。
 
 因此这个类型被归进 `MIRROR_WRITES_TOO`（连同 `session/title-llm-request`，即没能 pin 上时 provider 运行在本机留下的请求记录）：`#transcriptBeyondRecord` 读的是「水位线之上有没有本机没写过的节点」，而 pin 正是本机自己追加的。不归类的话，每次挂载的 pin 都会被读成远端内容，把重放地板抬到快照游标——中间到达的远端事件被静默丢弃，还会记下一个并不存在的洞。归类之后代价只剩漏报：一条记录里丢掉的**远端**标题会被重放第二次，而重复的标题折起来还是它自己。
 
@@ -435,11 +435,15 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 ### 缺口三：`sessionController.selectModel` 已转发
 
-原装方法拿**本机**的注册表校验选择，然后写本机的默认模型；客户端的目录合并只在模型选择器这一处掩盖了它。镜像会话把选择发往 `POST /sessions/:id/model`，重放的 `model/selection` 更新这边。它列在这份清单里，因为一个读者可能正是从"表没覆盖的东西"入手。
+原装方法拿**本机**的注册表校验选择，然后写本机的默认模型；客户端的目录合并只在模型选择器这一处掩盖了它。镜像会话把选择发往 `POST /sessions/:id/model`（`#forwardSelection` → `RemoteHostsService.selectModel`），重放的 `model/selection` 更新这边。它列在这份清单里，因为一个读者可能正是从"表没覆盖的东西"入手。
+
+**转发只有一处，而且不再随提示走。** 已物化的镜像由 `installSelection` 转发一次、本地不写；草稿把选择记在自己的日志里，由物化时的 `#applyDraftSelection` 在**第一条提示之前**转发一次。提示体里不带 provider/model：远端自己的 `promptSession` 只要看到这两个字段就会再跑一次它的 `selectModel`，于是每条消息都成了模型选择的第二个写者，值还是这台机器上次重放到的那个——另一台客户端换过模型之后就悄悄回退（这条契约由 `mirror-selection-forward.test.ts` 的 `sends the following prompt with no selection on it` 钉住）。
 
 ### 缺口四：`userApproval.setPolicy` 已转发
 
 它**不**在这里追加 `approval/policy`、也不排队一条用 `agent.inject` 的通知：门面把 `inject` 实现成空操作，那样写只会得到一次成功的写入、一条永远不出现的通知、以及远端继续用它旧的策略。`POST /sessions/:id/approval` 把它记录在 agent loop 读它的地方，而重放的事件把策略与它的通知一起带回来（`installMirroredApprovalPolicy`，`packages/local-plugin/src/remote/namespaces.ts`）。
+
+同一个审计还找到两个与这一条**同形**的表外写入口（原装方法都会写本机日志），所以记在这里而不是单开一条：`permissionPresets.set` 与工作区重命名。前者由 `installMirroredPermissionPreset` 转发成宿主机自己的 `/permission <preset>` 命令——`set` 直接用裸 appender 写 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，因此既绕过 `setPolicy` 的适配器，也要求本地一个键都不能写。后者由 `remote/workspace-rename.ts` 接管，理由与 `session/title` 相同：本地先改名会永久分叉。两者都在**本工作树里**落地，尚未提交。
 
 ### 缺口五：`userQuestions.answer` 对镜像被拒绝
 

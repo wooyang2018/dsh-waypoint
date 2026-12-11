@@ -33,19 +33,25 @@
 | `turn/end`（合成） | 本地取消，或挂载时回收一个远端不再闭合的轮次 | 写者唯一 | 不写，让轮次保持打开直到远端闭合。副作用：取消后 UI 会显示仍在运行，直到远端真的结束。若这条不可接受，它就变成一条需要写明的例外 |
 | `model/selection` | 先本地写再转发（§4.2） | 写者唯一 | **已按公理消掉**：已物化的镜像**不写**这条事件，只由 `installSelection` 转发一次，本地由远端重放读回；往返期间选择器读 `runtime.pendingSelection`。草稿是唯一仍然本地写的地方（它还没有远端会话可写），物化时转发一次后再由重放接替。副作用：一次往返的延迟；失败必须报错，而不是留在本地 |
 | `session/title`（pin） | `titleService.rename` 是唯一会 pin 标题的入口，镜像借它把标题写进日志 | 写者唯一（且伪装成 `source.kind: 'user'`） | **保留，但归类为本机自己的追加。** 重命名本身一律远端先、本地只读重放；pin 不是重命名，它是让本机标题服务对镜像收手的唯一手段——DSH 的 `onUserMessage` 与 `ensureFallback` 只在当前标题是用户来源时收手，而 `rename` 是唯一写出那种标题的入口。删掉它，远端还没有标题的镜像就会在本机得到一条兜底标题，装了 `all-prompts` 时每次提示还会为本机不拥有的对话花一次模型调用。代价是每次挂载或远端标题变化多一条文本恒等于远端当前标题的本地事件；它必须留在 `MIRROR_WRITES_TOO` 里，否则会被 `#transcriptBeyondRecord` 读成远端内容而抬高重放地板 |
-| `request/header`（本地锚点） | 远端工具表在本地没有意义，本地模型不会打那些调用 | **写者唯一，且是唯一有正当理由的例外** | 承认例外并把它关小：只写 `ask_user_question` 一个工具，绝不让它参与任何「远端有什么工具」的推断。当前 `contextBreakdown.toolsTokens` 正被它污染（§3.4） |
+| `request/header`（本地锚点） | 远端工具表在本地没有意义，本地模型不会打那些调用 | **写者唯一；保留的两行之一，理由最强** | 承认例外并把它关小：只写 `ask_user_question` 一个工具，绝不让它参与任何「远端有什么工具」的推断。当前 `contextBreakdown.toolsTokens` 正被它污染（§3.4） |
 | `plugin:dsh-waypoint/log-gap`、`plugin:dsh-waypoint/routing-miss` | 诊断记录，自己的命名空间 | 写者唯一，危害最小 | 可以留，但应移出会话日志另存；留着就要说明「只在本次挂载内可见」 |
 | 挂载时对齐 `sandbox/mode` | 本地投影是用户刚设的值 | 写者唯一（把本地值推成远端值） | **已按公理消掉**：挂载与重挂载都不再推。沙箱模式是远端会话日志里的事实，本地投影只是本机对上次重放结果的折叠；两者不一致时远端那份才是真的，而且可能是另一台客户端刚改的。只为这条推送存在的 `#localSandboxMode`、`latestRemoteSandboxMode`、`sandboxModeState`、`ProjectedSandboxMode` 一并删除 |
 
-八条里只有 `request/header` 能证明自己是必要的。其余七条都能按公理消掉，代价写在「副作用」一列里——那才是这个设计真正要付的成本，而现在的实现把这些成本换成了一个不会自己暴露的混合存储。
+八行里，两行是**刻意保留**的，而且理由不同：`request/header` 是「本地根本没有远端对应物」的那一种——远端那份描述的是它的模型能调什么工具，重放过来只会让本机声称拥有调不到的工具；`session/title` pin 不是重命名，而是让本机标题服务对一段不归本机拥有的对话收手的唯一手段，删掉它，DSH 自己的标题服务会写标题、并在装了 `all-prompts` 时为本机不拥有的对话花一次模型调用（完整论证在 [session-adapters.md](session-adapters.md) §10 缺口二）。
+
+诊断记录那一行（`plugin:dsh-waypoint/*`）不是会话事实：它留在本插件自己的命名空间里，危害最小，代价是「只在本次挂载内可见」（§2.1）。
+
+其余五行没有本地写可留：队列、乐观提示、合成 `turn/end`、挂载时对齐沙箱模式都已消掉，`model/selection` 只剩草稿那一半——草稿还没有远端会话可写。代价写在「副作用」一列里：那才是这个设计真正要付的成本，而现在的实现把它换成了一次往返，而不是一个不会自己暴露的混合存储。
 
 ### 1.2 读者唯一对 goal 那条缺陷的直接结论
 
 这条公理最反直觉的推论，是它推翻了本页初稿给的第一建议。
 
-`goals.get` 在镜像上走 `delegate`、读本地投影，**符合读者唯一**：本地只通过重放来读。goal 锁死的根因不是「读错了地方」，而是**重放丢了一条事件**（§3.2），也就是写侧的问题。所以修法不是再加一个远端读取（那是第二个读者），而是让重放无损——§7 的方向 C。把 `goals.get` 改成转发看起来更干净，实际却违反读者唯一，并且让断连时的横幅行为与联网时不同。
+`goals.get` 在镜像上走 **`delegate`**（`goals/get` 在 `MIRRORED_NAMESPACE_POLICY` 里是 `delegate`，因为折叠出来的 `goal/change` 已经是远端的答案），**符合读者唯一**：本地只通过重放来读。goal 锁死的根因不是「读错了地方」，而是**重放丢了一条事件**（§3.2），也就是写侧的问题。所以修法不是再加一个远端读取（那是第二个读者），而是让重放无损——§7 的第一优先。把 `goals.get` 改成转发看起来更干净，实际却违反读者唯一，并且让断连时的横幅行为与联网时不同。
 
 同理，一个「从主机重新同步 goal」的按钮只有在实现为**重新 seed、再重放一次**时才合法；实现为「问一次远端、把答案盖在本地」就变成第二个读者，正是这条公理排除的东西。
+
+这条规则有一个**写明的例外**，不是偷偷加的：goal 横幅的 `activation` 字段确实走 `host/session/goal` 从主机读（[sessions.md](sessions.md) §6、`mirror-goal-activation.ts`、`#latchedGoal` 旁边那个 `remoteGoal`）。它不违反读者唯一的原因是**没有第二个读者**——`activation` 是进程局部状态，重放里根本不存在，所以本地那份不是「另一份答案」，而是「没有答案」。读到它的也只有一个消费者（横幅的 Resume/Pause），而且读失败时回落到原装读取，不会产生两份互相矛盾的真相。判据因此可以补一句：**加一个远端读取，只有在「重放里根本没有这个事实」并且「它只服务一个消费者」时才合法**；`goals.get` 的两条都不满足——它读的 `phase`/`revision` 就是日志里的事实，而 mutation 也读同一份投影。
 
 ## 2. 状态放在四个地方
 
@@ -64,20 +70,20 @@
 
 ### 2.1 本地 Session 日志
 
-日志里同时住着两类事件，它们的差别是后面所有冲突的根：
+日志里同时住着远端提交的事件和本机自己追加的事件，这个混杂就是后面所有冲突的根。下表按「谁写的」列出每一类，以及重建时它会怎样：
 
 | 事件 | 写入者 | 远端有对应物吗 | 重建后 |
 |---|---|---|---|
 | 远端已提交事件（`remote-surface` 与 `bookkeeping`） | 重放 | 有 | 窗口内的保留 |
-| `agent/inbox/spliced`（队列行） | 每个镜像只写自己的 splice，见 §3.4 | 有（远端 Agent 自己的队列就是它） | 由重放恢复；新增条目要等远端写下一条 splice，或由 pending 读补上 |
-| `model/selection` | `LazyRemoteMirrorAgent.model.select`、`setSelection`（草稿分支） | 草稿有，已物化没有 | 草稿的由物化时的转发接替；已物化的由远端重放恢复 |
+| `agent/inbox/spliced`（队列行） | **重放**（远端写的那些），镜像不写，见 §3.4 | 有（远端 Agent 自己的队列就是它） | 由重放恢复；新增条目要等远端写下一条 splice，或由 pending 读补上 |
+| `model/selection` | `LazyRemoteMirrorAgent.model.select`、`setSelection`（草稿分支） | 草稿没有，已物化有 | 草稿的由物化时的转发接替；已物化的由远端重放恢复 |
 | ~~乐观 `user/message`~~ | 已移除 | — | — |
 | ~~合成 `turn/end`~~ | 已移除（`#closeTurnForCancel` 与 `#closeAbandonedTurn` 都已删除） | — | — |
 | `session/title`（`source.kind: 'user'`） | `#pinMirroredTitle`、`#pinSeededTitle` 经 `SessionTitleService.rename` | **没有**（远端那次重命名从未发生） | 丢失，然后被重新 pin |
 | `request/header`（只含 `ask_user_question` 的锚点） | `localQuestionHeader`（seed 时） | 远端有它自己的，被刻意丢弃 | 每次重建由本地重新造 |
 | `plugin:dsh-waypoint/log-gap` | `#appendPlaceholder` | **没有** | 丢失 |
 | `plugin:dsh-waypoint/routing-miss` | `WorkspaceAttribution` | **没有** | 丢失 |
-| `plugin:*`（远端插件自己写的记录，如 `plugin:worktree/created`） | 远端 | 有 | **两条路都读不回来**（见下） |
+| `plugin:*`（远端插件自己写的记录，如 `plugin:worktree/created`） | 远端 | 有 | 读不回来；传输半条已落地（`ignorable` 开始随事件旅行），重放半条还没有（见下） |
 
 最后一行值得单独一段，因为它的两个失败机制不同、症状却一样。
 
@@ -92,7 +98,9 @@ appendPluginRecord  -> plugin:worktree/created | ignorable = true
 pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 ```
 
-所以远端插件记录**既不活过重建，也在实时路径上折不进任何投影**。用户看到的是 `worktree` 投影永远为空——命令实际在远端跑过、checkout 也建出来了，但「这个会话创建过哪些 worktree」在本机永远是空的，而且不报错。这不是「缓存过期」，是**这条重放路径对这类事件从来没有正确过一次**。
+所以远端插件记录**既不活过重建，也在实时路径上折不进任何投影**。用户看到的是 `worktree` 投影为空——命令实际在远端跑过、checkout 也建出来了，但「这个会话创建过哪些 worktree」在本机是空的，而且不报错。这不是「缓存过期」，是**这条重放路径对这类事件从来没有正确过一次**。
+
+写到这里时，本工作树上只有这条修复的**传输半条**：`RemoteSessionEvent` 新增了 `ignorable?: true`，remote-agent 的 `toWireEvent` 开始把这个标记复制给客户端（否则镜像连「这条记录本来可跳过」都无从知道）。重放半条——`appendRemoteEvent` 在重新追加时保留标记、以及 seed 不再把前缀当 `local-only`——还没有落地，所以上面两段描述的仍是现状。这也是为什么 §7 第一优先那一段把它写成「本分支的下一次改动」，而不是「已完成」。
 
 同一条推论也解释了为什么本插件自己的记录必须用 `appendPluginRecord`：`log-gap` 与 `routing-miss` 都走它，所以它们至少在同一次挂载内可读；只是同样不活过重建。
 
@@ -100,7 +108,7 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 
 | 文件 | 内容 | 谁读它 | 冲突面 |
 |---|---|---|---|
-| `mirrors.json` | `MirrorState`：`sessions`（`MirrorRecord`）、`workspaces`（`WorkspaceRecord`）、`testHidden` | 挂载、同步 pass、路径归属 | `lastSeq` 是重放地板；`remoteArchived` 是远端归档集合的缓存 |
+| `mirrors.json` | `MirrorState`：`version`、`sessions`（`MirrorRecord`）、`workspaces`（`WorkspaceRecord`）、`testHidden` | 挂载、同步 pass、路径归属 | `lastSeq` 是重放地板；`remoteArchived` 是远端归档集合的缓存 |
 | `mirror-windows.json` | `MirrorRecord.replayWindow` 的边车（最多 `MIRROR_REPLAY_WINDOW` 对） | `#restoredMapping` | 只影响 fork 边界与压缩区间；逐对校验，落后只缩小范围 |
 | `hosts.json` | 主机登记与凭据 | 连接层 | 纯本地 |
 | `preferences.json` | Agent 工具开关 | 每个模型步 | 纯本地 |
@@ -109,6 +117,7 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 `MirrorRecord` 的每个字段都值得单独记住，因为它们各是一个「本机对远端的断言」：
 
 - `hostId` / `remoteSessionId` / `localSessionId` / `anchor` —— 身份与落点；
+- `remoteWorkspaceId` —— 把会话放回哪一行；`parentSessionId` 只在镜像一个远端子代理时存在，它让「这个会话是谁的子会话」不必再问远端；
 - `lastSeq` —— **唯一的持久进度声明**，且它和远端日志长度之间没有对账；
 - `localSeqAtLastSeq` —— 用来判断「记录落后于日志」还是「远端日志倒退」，没有它，一次失败的写盘会被读成发散；
 - `remoteArchived` —— 远端归档集合的**缓存**；
@@ -117,20 +126,22 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 
 ### 2.3 运行时表
 
-`MirrorRuntime` 里 30 多个字段全部只活在进程内，丢失即等价于「这个镜像重来一次」。按冲突风险排序：
+`MirrorRuntime` 的 32 个字段全部只活在进程内，丢失即等价于「这个镜像重来一次」。按冲突风险排序：
 
 | 表 | 作用 | 丢失/错位的后果 |
 |---|---|---|
 | `remoteToLocalSeq` + `replayWindow` | 序号对齐 | fork 切错轮次、压缩卡放错位置 |
-| `pendingUsers` | 认出哪条远端回声是刚发出的提示，以区分「已接受」与「被取消」（按 text / signature / shape） | 认错只会让发送方误报一次取消；不影响 transcript，因为本地不再持有那条消息 |
+| `pendingUsers` | 认出哪条远端回声是刚发出的提示，以区分「已接受」与「被取消」（按 `source.rpcId`，见 §4.4） | 认错只会让发送方误报一次取消；不影响 transcript，因为本地不再持有那条消息 |
 | `skippedRemoteSeqs` | 刻意没投影的远端 seq | `sourceEventSeqs` 指向不存在的节点 |
-| `closedTurns` | 本地已闭合的轮次 | 远端 `turn/end` 把同一轮关两次 |
 | `approvalCalls`、`remoteAnswered`、`expiredQuestions` | 审批与提问卡片的 id 关联与去重 | 已答的卡片重开，或重复作答被远端拒绝 |
 | `durableAssistantSteps`、`pendingAssistantEnds`、`assistantAttempt` | 流式输出的去重与收尾 | 同一段输出出现两次，或结束帧指向本地不存在的 seq |
 | `changesTurns` | 本地 seq → 变更卡轮次 | 变更卡空 |
 | `pendingSelection` | 已在飞行中的模型选择（往返期间显示用） | 选择器退回主机已记录的那个模型 |
+| `pending` | 宿主机上一次报的队列（只在已连接时被读，见 §4.7） | 队列回落到重放的 `inbox` 投影 |
 | `diverged` | 远端 seq 倒退 | 终态，只有重挂载能清 |
 | `persistDegraded`、`pollFailures`、`notFoundStreak` | 失败分级 | 影响是否停止跟随，不影响事实 |
+
+`closedTurns` 不在这张表里，因为它已经不存在：取消不再合成 `turn/end`，于是没有「本地关过哪一轮」需要记住（`mirror/recovery.ts` 与 `isClosedTurnEnd` 一并删除）。远端自己的 `turn/end` 就是结束，同一轮被关两次这件事也随之失去了含义。
 
 服务级另有一批表，它们的共同点是**只影响收敛过程**：`#runtimes`、`#registrations`、`#projectionLocks`、`#mirrorsInFlight`、`#pendingBlanks`、`#promotions`、`#retirements`、`#archivedNotices`、`#blankInFlight`、`#attachWarned`、`#polls`、`#internalWorkspaceDeletes`、`#localOnlyArchives`、`#localOnlyUnarchives`、`#syncQueued`、`#windowsDirty`、`#refuseRebuild`。
 
@@ -159,11 +170,17 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 
 ### 3.2 过滤
 
-`isInjectedContext` 现在只丢一类：**`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`**。它曾经叫 `isMirrorNoise`，还丢过 `agent/inbox/spliced` 与压缩括号 `compaction/start`/`end`，两项都已反转为重放——前者是队列的持久历史（见 [sessions.md](sessions.md) §3），后者是轨迹与统计面板渲染压缩所必需（见 [session-events.md](session-events.md)）。
+`isInjectedContext` 是重放上**唯一剩下的**内容相关过滤器，而它现在是一个**白名单**：`user/message` 的 `source.kind` 落在 `INJECTED_CONTEXT_SOURCES` 里才丢，或者结构上声明了 `form` 为 `instructions` / `catalog` / `snapshot` 才丢；`source` 缺失、`kind: 'user'`、`kind: 'compact-checkpoint'`、以及这个版本从没见过的 kind 一律保留。
 
-第二条的意图是「丢弃远端注入的上下文」（`agent-instructions`、`runtime-context`、`skill-catalog`、`time-context`），但实现是「非 user 即噪声」，于是把**不是注入、而是远端事实**的消息一起丢了：`goal` 轮次准入、`tool-goal` 完成通知，以及客户端本来有 trigger 卡片的 `agent-message`、`team-message`、`subagent-settled`、`webhook`、`schedule`、`tool-jobs`。
+它曾经叫 `isMirrorNoise`，规则是「`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 就是注入」；那个名字下还丢过两个**类型层面**的类，`agent/inbox/spliced` 与压缩括号 `compaction/start`/`end`。三类丢弃后来全都反转为保留——队列行是队列的持久历史（见 [sessions.md](sessions.md) §3），压缩括号是轨迹与统计面板渲染压缩所必需（见 [session-events.md](session-events.md)），所以现在的角色表里不再有「丢弃」这个答案（`mirror-event-roles.test.ts` 的 `has no role left for a type the mirror simply drops` 钉住了这一点）。
 
-值得注意的是，**客户端的分类本来就有**：`dsh-client-ui-chat` 用 `KNOWN_FORMS`（`instructions` / `catalog` / `snapshot` / `notice` / `relay` / `recall`）和 `contextProducer(source)` 决定哪些消息折成上下文卡。换句话说，「该不该给人看」是呈现层的事，镜像在传输层替它做了决定。
+不可恢复的那个是 goal 的轮次计数。这条排除规则在写下时与当时存在的每一个生产者都一致，**与以后新增的每一个都相反**，而 goal 正好属于后者：DSH 的续跑为每一轮追加一条 `user/message`，`source` 是 `{ kind: 'goal', goalId, revision, round }`，而**这是唯一携带该计数的事件**。把它丢掉，严格折叠（`@deepseek-ai/dsh-goal`）就在声明 `roundsStarted: 1` 的 `goal complete` 上读到 `0`，抛 `goal complete does not preserve the current counters and timestamps`，并把首错锁进投影的 `failure`。丢掉的那条事件**补不回来**：重放地板已经越过它的 seq，机制上没有任何「重放一次」能把它取回，所以这一类错误的代价是永久性的；而保留一条不必保留的事件的代价只是一张用户能看见的多余卡片。这条链的完整复盘见 §5。
+
+同一份名单还承担「哪些来源是本地视图」的判断：`plan-mode`、`model-selection`、`user-approval` 在 `INJECTED_CONTEXT_SOURCES` 里，因为本侧从投影里写自己那份、或者已经用一张活卡片代替了它，重放一条只会复制 Host 已经跟踪的状态。
+
+白名单的完整性与「新增一个 source kind 不再自动变成新 bug」这两件事由两个测试钉住：`mirror-event-roles.test.ts` 的 `keeps every automatic turn and every injected turn trigger` 逐个断言十一条真实触发来源（`goal`、`tool-goal`、`agent-message`、`team-message`、`subagent-settled`、`subagent-report`、`webhook`、`schedule`、`tool-jobs`、`cordis-host-runner`、`retry`）都**不**被丢，并断言一个不认识的来源也保留；同一条结构性半条由 `keeps injected remote context out but lets a real prompt through` 里那个 `{ kind: 'some-new-producer', form: 'catalog' }` 的用例钉住。
+
+值得注意的是，**客户端的分类本来就有**：`dsh-client-ui-chat` 用 `KNOWN_FORMS`（`instructions` / `catalog` / `snapshot` / `notice` / `relay` / `recall`）和 `contextProducer(source)` 决定哪些消息折成上下文卡。镜像现在只丢那三个「常驻上下文」的 form，其余交给呈现层——这与之前「在传输层替客户端做决定」正好相反。
 
 ### 3.3 改写与一次性
 
@@ -173,13 +190,10 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 
 | 状态 | 重建后 | 后果 |
 |---|---|---|
-| 队列行 | 窗口内重放保留，窗口外靠 `session.pending` 补齐 | 断连时会停在最后一次读到的样子（见 [sessions.md](sessions.md) §3） |
-| 合成 `turn/end` | 消失 | 远端那个未闭合轮次会再被关一次（幂等，但语义上本地从未关过） |
+| 队列行 | 窗口内重放保留，窗口外靠 `session.pending` 补齐 | 断连时回落到重放出来的 `inbox` 投影，也就是停在上一次主机写下的样子（见 [sessions.md](sessions.md) §3） |
 | 标题 pin | 消失后重 pin | 日志里每次重建多一条「用户重命名」 |
 | `plugin:dsh-waypoint/*` 记录 | 消失 | 空洞与归属告警的历史不再可查 |
-| 远端 `plugin:*` 记录（如 `plugin:worktree/created`） | **seed 丢弃，实时路径缺 `ignorable`** | `worktree` 投影永远为空（见 §2.1） |
-| goal 的 `roundsStarted` 推进事件 | 若被 §3.2 丢弃则消失 | 严格折叠在下一个 `goal/change` 上锁死 |
-| `actionCards.queued` | 只按本地 splice 重算（`turn/start` 清 `calls`，`source.kind === 'action-cards'` 的消息清 `pendingStatus`） | `queued` 是纯本地计数，与远端真实排队无关；`calls` 在每轮开始时清空，所以「上一轮没拿到结果的提案」不会留下卡片 |
+| `actionCards.queued` | 只按重放的 splice 重算（`turn/start` 清 `calls`，`source.kind === 'action-cards'` 的消息清 `pendingStatus`） | `queued` 折的是重放的 `agent/inbox/spliced`，因此它就是远端主机写下的排队数；`calls` 在每轮开始时清空，所以「上一轮没拿到结果的提案」不会留下卡片 |
 | 附件字节 | 只预热窗口内的 | 窗口外的图片保持空白卡片 |
 | `request/header` | 由 `localQuestionHeader` 重造，只含 `ask_user_question` | `contextBreakdown.toolsTokens` 描述的是这个假头，不是远端的真实工具集 |
 
@@ -202,7 +216,7 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 
 `REPLAYED_PROJECTIONS` 把 `todos`、`permissions`、`plan`、`agentPreset`、`model` 列为「重放即正确，不要碰」，并有一个测试钉住「不给它们装适配器」。按读者唯一这条公理，这张表是对的：本地不该有第二个读者。它唯一的隐含前提是**重放无损**，而 §3 表明重放有损。所以缺陷不在表里，在重放；任何「给这几个投影补一个远端读取」的修法都是在把前提错误换成公理错误。
 
-goal 不在那张表里（它是命名空间，逐操作转发），却踩在同一个前提上：它的 `goals.get` 走 `delegate`、读本地重放，按公理是对的（§1.2）。它坏在写侧的 §3.2。
+goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其余七个操作转发），但它踩在同一个前提上：`goals.get` 走 `delegate`、读本地重放，按公理是对的（§1.2）。它坏在写侧的 §3.2。
 
 各折叠对「输入不完整」的耐受度差别极大：
 
@@ -214,13 +228,19 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 | `plan` | `plan/mode` | 宽容 |
 | `turnOutline` | `turn/start` 之后第一条 `source.kind === 'user'` 的消息 | 预览空白，不报错 |
 | `actionCards` | `tool/call` + `tool/result` + `agent/inbox/spliced` + `source.kind === 'action-cards'` 的消息 | `queued` 计数与 `pendingStatus` 偏移 |
-| `worktree` | `plugin:worktree/created`（只认 `ignorable: true` 的记录） | 永远为空：重放路径不产生 `ignorable`，seed 路径把插件记录当 `local-only` 丢掉（见 §2.1） |
+| `worktree` | `plugin:worktree/created`（只认 `ignorable: true` 的记录） | 空：传输半条已把 `ignorable` 带到本机，但重放路径还没保留它，seed 路径仍把插件记录当 `local-only` 丢掉（见 §2.1） |
 
-关于 `permissions` 还有一条容易漏的，而且它比「宽容」更严重：门面是用 `ctx.agents.enter(agent)` 注册的，而 `enter` **不**发出 `agent/created`（只有 `register` 会 `announce`）。因此 DSH 里所有「创建时 pin 一次」的逻辑（`permission-presets` 的 `pinInitialPermission`）不会在镜像上运行。按写者唯一，这是**对的**：那一 pin 会往本地日志写伪造的 `permission/preset`，跳过它等于尊重公理。但代价落到了读侧——**一旦窗口里没有 `permission/preset` 与 `approval/policy` 这两条事件，`derive` 会用 `this.ctx.shell.sandboxMode` 和 `this.ctx.approval.config.policy` 兜底，那是本机的部署默认，不是远端那个**。于是同一个镜像在两台客户端上显示不同的权限预设。这是 4.6 的一种：读者唯一，但缺值时的兜底不是「没有」，而是一个属于本机的常量。正确的空态是「远端没说过」，不是「用我这台的默认」。
+关于 `permissions` 还有一条容易漏的，而且它比「宽容」更严重：门面是用 `ctx.agents.enter(agent)` 注册的，而 `enter` **不**发出 `agent/created`（只有 `register` 会 `announce`；`dsh-agent` 的 `enter` 只把条目放进 `store`，`agent/disposed` 也只在 `announced` 之后才发）。因此 DSH 里所有「创建时 pin 一次」的逻辑（`permission-presets` 的 `pinInitialPermission`，挂在 `ctx.on('agent/created', …)` 上）不会在镜像上运行。按写者唯一，这是**对的**：那一 pin 会往本地日志写伪造的 `permission/preset`，跳过它等于尊重公理。
+
+代价落在读侧，而这一半**不在本仓库里**：`dsh-permission-presets` 的 `derive(state)` 是 `state.sandbox ?? this.ctx.shell.sandboxMode`、`state.approval ?? this.ctx.approval.config.policy ?? 'ask'`，于是当窗口里既没有 `permission/preset` 也没有 `approval/policy` 时，兜底的是**这台机器的**部署常量，不是远端的答案。同一个镜像在两台客户端上因此可以显示不同的权限预设。这是 §4.6 的一种：读者唯一，但缺值时的兜底不是「没有」，而是一个属于本机的常量；正确的空态是「远端没说过」。
+
+**上游限制：缺值兜底用的是本机常量。** 上一条的读侧一半无法在这里修好，只能记为限制。`derive` 属于 `@deepseek-ai/dsh-permission-presets`，不在这个仓库里；镜像能做的只有「让窗口里总有那两条事件」（让宿主机写它们），而预热窗口之外的会话、以及一个从未被钉过的冷会话，都可能没有。只要 `derive` 用 `ctx.shell.sandboxMode` 与 `ctx.approval.config.policy` 兜底，缺值的镜像就仍然会显示本机的部署默认。
+
+按本页的判据（§6 第 5 条），这是**已知违规**而不是可接受的设计：它让一个本地常量冒充远端事实。绕过它的唯一形状是在本侧造一个「远端没说过」的空态，而那需要在呈现层直接读投影、不经过 `derive`——那是另一条读路径，也就是 §1 排除的第二个读者。所以它留在这里，等上游把兜底改成可表达「未知」的值。在此之前，「同一个镜像在两台客户端上预设不同」这条现象应当按限制读，不该按 bug 读。
 
 ### 4.2 同一事实双写
 
-「先本地写、再转发」的路径不只一条，失败时的形状却都一样：本地看起来成功了，远端没动，重放回来还会把本地改回去。按写者唯一，这七行里有五行的「顺序」本身就不该存在——状态没有第二份可写的地方。
+「先本地写、再转发」的路径不只一条，失败时的形状却都一样：本地看起来成功了，远端没动，重放回来还会把本地改回去。按写者唯一，这张表里凡是有两处可写的地方，它的「顺序」本身就不该存在——状态没有第二份可写的地方。**现在表里已经没有一行是「本地先」的**，所以这张表存在的意义变成了历史：它点名的七条路径逐条裁决完之后，只剩标题 pin 还是真正的本地写。
 
 | 事实 | 顺序 | 本地写点 |
 |---|---|---|
@@ -229,12 +249,12 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 | 审批策略 | 转发，本地不写 | `installMirroredApprovalPolicy` 直接返回 `undefined` |
 | 重命名 | **远端先**（刻意反向） | 远端成功后由重放的 `session/title` 更新本地 |
 | 归档 / 取消归档 | **远端先**（两个方向都是） | `remote/archive.ts`：远端成功之后才写本地；失败保留行并拒绝 |
-| 队列变更 | 只本地（远端队列不镜像） | `createMirrorInbox` |
+| 队列变更 | **只转发** | 同一条 `createMirrorInbox`：读宿主机，mutator 一律答 `false` / `[]`；编辑/删除/steer 走 `applyMirrorQueueMutation` → `PendingQueueBridge.mutate` → 宿主机自己的 `sessionController.updateQueue` |
 | 标题 pin | 只本地 | `#pinMirroredTitle` |
 
 两条反向顺序各自有明确理由，都写在对应适配器里：归档先藏起一行，而藏起来正是让镜像无法重试的动作，所以它和重命名一样只能远端先；重命名则是没有修复路径（本地写了就永久分叉）。按写者唯一，这两个理由其实指向同一个结论——**「顺序」只是缓解手段，真正的说法是「这件事有没有本地副本」**：重命名没有本地副本，所以它天然合规；归档曾经为了 fail-open 留了一个本地副本，于是它需要一个同步 pass 来对账，而那个 pass 就是 §4.6 意义上的第二个读者。新增一条路径时，正确的问题不是「先写哪边」，而是「为什么需要两个写者」。
 
-模型选择走完这一步之后，这一列里它已经没有本地副本可写了；沙箱模式与权限预设也随着预设切换改走主机命令而清空。**这张表现在没有「本地先」的行了**——剩下的四行要么是纯转发（审批策略、模型选择、权限预设、归档），要么是只本地（队列、标题 pin，各自有写在行里的理由）。
+模型选择走完这一步之后，这一列里它已经没有本地副本可写了；沙箱模式与权限预设也随着预设切换改走主机命令而清空。**这张表现在没有「本地先」的行了。** 数一遍，七行是：三行纯转发（模型选择、审批策略、队列变更——前两者本地不写，队列的写点全在宿主机）、两行刻意远端先（重命名、归档/取消归档）、一行只本地（标题 pin），余下一行是沙箱模式，它是「已按公理消掉」的占位而不是一种现行做法。所以「先写哪边」这个问题在表里已经没有一行还需要答案；这张表现在的用途只有两个：记录这七条路径各自被裁决成了什么，以及给下一个想加第八行的人看前七行的答案。
 
 ### 4.3 本地权威覆盖远端
 
@@ -253,20 +273,20 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 | 会话 | `localSessionId` | `remoteSessionId` | `mirrorFor` / `key(hostId, remoteSessionId)` |
 | 事件 | 本地 seq | 远端 seq | `remoteToLocalSeq` + `replayWindow` |
 | 审批 id | 卡片用 tool call id | 审计用 `approval/asked` 的 id | `approvalCalls` |
-| 提示 | 本机铸的消息 id | 远端回显的 id | `pendingUserIndex` |
+| 提示 | 客户端铸的提交 id | 同一份 id，由远端写进 `source.rpcId` | `messageRpcId`（本地这边只剩 `pendingUsers` 记账） |
 | 路径 | 锚点内路径 | 远端绝对路径 | `classifyDirectory` |
 
 `sandboxPolicy.resolve` 的那 5 秒窗口是一种**时间上的双表示**：它把「会话」映射成「主机」，只在紧邻的同步调用里有效。
 
+「提示」那一行是这一节里唯一被彻底删掉的一处双表示，值得说明它为什么不再算两个拼写。本地不再追加乐观副本，于是**没有第二个 id 需要对齐**：消息在客户端铸 id，`promptSession` 把它作为 `requestId` 转给远端，远端把它记成那条 `user/message` 的 `source.rpcId`，重放回来时还是同一个 id。`messageRpcId` 只是从两个方向读同一个字段，不是转换点；`pendingUsers` 里那个 `rpcId` 只回答「这条回声是不是我刚发的」，回声到达即消。它之前是三层相似度（text / attachment signature / attachment shape），每一层都是对「远端有权改什么」的猜测，而猜错的形态是**认领另一个客户端发的同文本消息**。
+
 ### 4.5 本地身份伪造
 
-三种本地事件在日志里「假装」成别的东西：
+只剩**一种**本地事件在日志里「假装」成别的东西：标题 pin 写成 `source.kind: 'user'`，于是日志里它与一次真实的重命名不可区分。另外两种都已经不存在——乐观 `user/message` 随本地副本一起删除，合成 `turn/end` 随 `closedTurns` 一起删除。
 
-- 乐观 `user/message` 用本机铸的 id，于是 fork、分支、消息反馈这些按 id 引用节点的路径可能对不上远端；
-- 标题 pin 写成 `source.kind: 'user'`，日志里与一次真实重命名不可区分；
-- 合成 `turn/end` 用 `aborted` / `disposed`，与远端真实结束同形。
+伪造本身是必要的（`titleService.rename` 是唯一会 pin 标题的入口，而 DSH 的 `onUserMessage` 与 `ensureFallback` 只在用户来源的标题上收手）。要求是：**伪造的事件必须能在一个地方被识别出来**，否则重建时只能靠「类型分类」猜该不该保留——§3.2 的 bug 正是这个猜法的产物。
 
-伪造本身有时是必要的（`titleService.rename` 是唯一会 pin 标题的入口）。要求是：**伪造的事件必须能在一个地方被识别出来**，否则重建时只能靠「类型分类」猜该不该保留——§3.2 的 bug 正是这个猜法的产物。
+而这一条现在**并没有完全做到**，得直说：pin 的识别方式是 `MIRROR_WRITES_TOO` 里的**类型成员资格**，也就是本页正在批评的那种「按类型猜」。`MIRROR_WRITES_TOO` 里的 `session/title` 与 `session/title-llm-request` 同时是远端也会写的类型，所以 `#transcriptBeyondRecord` 只能说「这条可能是本机写的」——它把两个方向都放过了：漏报一次（远端写的一条被当成镜像自己的追加）是可以接受的代价，而这正是当前实现唯一能给出的答案。真正的形状是让 pin 带上一个只有本机能写的标记（`plugin:` 命名空间，或 `surface` 元数据里的位），那样识别不靠类型；在没有那个标记之前，这张表就是「一处」，但它是「会员名册」而不是「身份证」。
 
 ### 4.6 缓存过期而非错误
 
@@ -280,7 +300,7 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 | `RemoteChangesCache` | `remote/workspace-changes.ts` | 变更卡重新问远端，或短暂显示空卡 | 缩小 | 保留（上限 256 条 LRU）。它缓存的是"远端某轮改了什么"，过期只会少一张卡，不会让一个被拒的操作看起来成功 |
 | `reportedTruncations` | `remote/fs.ts` | 同一个目录的"列表被截断"警告可能重复一次 | 缩小 | **已加上限**（`REPORTED_MISS_LIMIT`，与旁边的 miss 集同款）。之前无上限：面板停在一个持续变化的树上会一条路径一个条目地长下去 |
 | `reportedMisses` / `#routingMisses` | `remote/fs.ts`、`remote/routing` | 同一条路由失败可能重复记一次 debug | 缩小 | 保留，已有上限 |
-| `#mintedPaths` | `MirrorRuntime` | 一次 `@` 引用找不到它刚观察到的远端路径 | 缩小 | 保留，随 runtime 消失 |
+| `#mintedPaths` | `WorkspaceAttribution` | 一次 `@` 引用找不到它刚观察到的远端路径 | 缩小 | 保留，随 runtime 消失 |
 | `mirror-windows.json` | 边车 | 重放窗口变窄，更早的历史要重新 seed | 缩小 | 保留。窗口窄的代价是"多读一次快照"，不是"多出一个假答案" |
 | `MODEL_CATALOG_TTL_MS`（60s） | `service.ts` | 模型目录晚 60 秒才反映远端的 provider 变化 | 缩小 | 保留。Settings 页几秒一刷，而这个目录只在远端凭据变化时才变 |
 | `SSH_SCAN_TTL_MS`（30s） | `service.ts` | SSH 清单晚 30 秒 | 缩小 | 保留，且面板有显式 rescan |
@@ -288,23 +308,60 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 
 **为什么这张表比一眼看上去重要**：每一条"保留"都是一次判断，而判断会被后来的人推翻或误用。写清"为什么是缩小"是唯一让它可复核的方式——一条写不出理由的缓存，按 §7 的第三优先就该删掉。
 
-## 5. 一个已实证的案例：goal 锁死
+### 4.7 修本页主题时定下的两条规则
 
-这条链值得完整走一遍，因为它同时用到 §3.2、§4.1 和 §4.3。
+这两条不是缓存判断，而是「新增本地状态」这道题在本页自己身上给出的两个答案。它们各自拒绝了一种看起来很自然的放法。
+
+**（一）草稿的旋钮记在草稿对象上，不追加进草稿的日志。**
+
+权限预设、审批策略、模型选择在草稿上都没有远端可写——远端会话还没创建。自然的做法是写进草稿自己的日志，因为那是「本机唯一的一份」；但**物化可能复用那份日志**：草稿被归档再恢复时，`#teardownStalled` 会把仍然活在 `#sessions` 里的那个 `Session` 交回给 `#reattachExisting`，而后者只在它上面重放快照后缀，一条既有事件都不会被移除。于是一条本地追加会留在变成镜像的那份日志里，并成为 `#transcriptBeyondRecord` 眼里的「水位线之上、本机没写过的节点」——远端从没写过的 `permission/preset` 或 `model/selection` 被读成远端内容，重放地板被抬到 `snapshot.cursor`，中间到达的远端事件被静默丢弃（`#transcriptBeyondRecord` 的修复分支正是 `record.lastSeq = Math.max(record.lastSeq, snapshot.cursor)`）。pin 被漏在 `MIRROR_WRITES_TOO` 之外时是同一个故障。所以正确的位置是草稿对象本身（`PendingBlankSession` 上的字段），物化时**一次**转发，之后由重放接替。
+
+这条在本工作树里**还没有落地**，而且现状正好是它要禁止的形状，所以必须写清楚：
+
+- **权限预设**：草稿上调用会被适配器答 `false`（`setPermissionPresetOnHost` 对 `remoteSessionId === ''` 直接返回，注释写着「草稿的预设随第一条提示出行」），而适配器拿到 `false` 就回落到原装 `permissionPresets.set` —— 原装 `set` 用裸 appender 往**草稿的日志**里写 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键。物化时那份日志会被 `#reattachExisting` 复用，于是这三个键成了镜像日志的开头，正是本节开头描述的那个故障。也就是说，「随第一条提示出行」这句注释所承诺的转发**并不存在**。
+- **审批策略**：`installMirroredApprovalPolicy` 对草稿会转发，而 `forwardApprovalPolicy` 对 `remoteSessionId === ''` 返回 `false`、不抛错，适配器于是返回 `undefined`。结果既没写本地、也没转发——草稿上的审批选择被**静默丢弃**，既没有故障也没有效果。
+- **模型选择**：唯一做了正确事情的一个——写在草稿日志里，由 `#applyDraftSelection` 在第一条提示**之前**转发一次。这也是它仍需要留在 `MIRROR_WRITES_TOO` 的原因（§2.1）。
+
+所以这条规则现在的用途是**给正在本分支落地的改动定位置**，不是描述现状：草稿的预设与审批策略应当记在 `PendingBlankSession` 的字段上，物化时连同第一条提示一次转发，而不是走进 `permissionPresets.set` 或悄悄消失。写在这页里，是因为这条判断一旦丢了，下一个人会重新把三个键 JSON 进草稿日志——那在三份代码里都看起来更省事。
+
+**（二）队列坞只在已连接时读宿主机，否则回落到重放的 `inbox` 投影。**
+
+`pendingQueues(runtime)` 先看主机相位，不是 `connected` 就答 `undefined`，把读者交给 `queuedInput`。理由是 `runtime.pending` 是「主机上一次的答复」，而这一侧无法判断它有多旧：一台主机已经排空的队列会继续被渲染成当前输入，且没有任何迹象表明那只是一份快照。重放是诚实的回落——它是主机真正写进日志的那一份。代价被接受：一条主机已接受、但还没落进它日志的条目，在连接恢复前不可见。
+
+这条在**本工作树里是真的**：`pendingQueues` 现在以 `#hostPhase(...) !== 'connected'` 开头返回 `undefined`，而 `runtime.pendingAt`——记录「这份副本读到什么时候」的字段——连同 `types.ts` 里的声明一起删掉了。它唯一的下游用途是判断副本有多旧，而现在的规则是「不必判断，干脆不用它」。这是「删掉一个状态」而不是「修好一个状态」，所以它同时也是 §1 的一次应用。
+
+## 5. 一个已实证的案例：goal 锁死（已修复）
+
+这条链值得完整走一遍，因为它的因果形状比结论更有用：**写入侧只错了一处（丢一条事件），读取侧却永久失明。** 它已经修好，修法就是 §3.2 的白名单，所以这一节现在是过去时。
+
+当时的日志是这三条：
 
 1. 远端追加 `goal/change` create（`roundsStarted: 0`）；
 2. 远端追加第 1 轮的 `user/message`，`source` 是 `{ kind: 'goal', goalId, revision, round: 1 }`——**这是唯一能推进 `roundsStarted` 的事件**；
 3. 远端追加 `goal/change` complete（`roundsStarted: 1`）。
 
-镜像在第 2 步把它当噪声丢掉，于是本地折叠看到的是 `0 → 1` 的跳变，`applyGoalChange` 的 `validateSnapshotTransition` 抛错，`applyGoalProjection` 把这个错误锁进 `failure`。此后：
+镜像在第 2 步把它当噪声丢掉，于是本地折叠看到的是 `0 → 1` 的跳变，`applyGoalEvent` 的 `validateSnapshotTransition` 抛 `goal complete does not preserve the current counters and timestamps`，`applyGoalProjection` 把这个错误锁进 `failure`；DSH 的 goal 访问从此拒绝这份投影，而客户端视图仍停在上一个合法值。当时用户能观察到的三件事：
 
-- 横幅停在最后一个合法值（`phase: active`），按钮语义由 `phase` + `activation` 决定，而 `activation` 只能由 `goals.get` 提供——它在 `failure` 非空时直接抛错，所以暂停按钮永远出不来；
-- 横幅上的编辑/清除用本地投影的 revision 转发，远端已经是下一个 revision，于是 `GOAL_STALE_REVISION`；
-- 由于首错锁存，这个会话之后**所有** `goal/change` 本地都不再折叠。
+- 横幅停在最后一个合法值（它看起来完全正常，这正是它难以被发现的原因），而首错锁存意味着这个会话之后**所有** `goal/change` 本地都不再折叠；
+- 横幅上的编辑/清除用本地投影的 revision 转发，远端已经是下一个 revision，于是 `GOAL_STALE_REVISION`。这条与锁存无关，它是**投影落后**的后果：本地停在旧 revision，远端只认新的。
+- 暂停按钮的语义由 `phase` + `activation` 决定，而 `activation` 只存在于跑这段对话的那个进程里：重放的 `goal/change` 一律折成 `disarmed`。所以横幅的 Resume/Pause 必须经 `host/session/goal` 读宿主机的视图；这条读路径与锁存无关，它是另一件事的修复（[sessions.md](sessions.md) §6 的 `remoteGoal`/`installMirrorGoalActivation`）。
 
-远端一切正常，本地永久失明。唯一的出路是重建镜像，而重建会再遇到同一条规则——除非窗口已经不含那条事件。
+远端一切正常，本地永久失明。当时记下的出路是「重建镜像」，而重建会再遇到同一条规则——除非窗口已经不含那条事件。这个「唯一的出路反而不可靠」才是当时最糟的部分。
 
-注意这条链的形态：**写入侧只错了一处（丢一条事件），读取侧却永久失明**，而且失明的方式是首错锁存——一个为「保护」而设的机制，把一次残缺放大成永久残缺。按读者唯一，放大在这条链上是多余的：读者本来只有一个，一次读不全就该在下次读全时恢复，而不是把「我读不懂了」记成终态。
+**是什么关掉了它。** 三步，各自对应本页的一节：
+
+- **写侧**：`isInjectedContext` 从排除规则改成白名单（§3.2），所以那条 goal 轮次现在会被重放，`roundsStarted` 折得出来，`failure` 根本不会被置上。这是修复本身。
+- **读侧**：锁存仍然是锁存——它是 `@deepseek-ai/dsh-goal` 的严格折叠，这个仓库改不了它。能做的是**把它报告出来**：`#latchedGoal` 读投影的 `failure`，`#noticeLatchedGoal` 在挂载与每次 poll 后各查一次，一旦非空就发一条 `mirrorGoalLatched` 通知并置 `runtime.latchedGoalNoticed`，所以一个不变的状况只报一次而不是每个 tick 报一次。
+- **恢复**：不是插件去重建。镜像会话没有持久化日志，所以**重新打开这个会话**就会从主机快照重新 seed，而修正后的过滤器让它这一次折得干净。插件侧没有任何按引用替换会话的动作——`mirror-goal-replay.test.ts` 的 `is reported once and left alone, because reopening the Session is the recovery` 同时断言「报了一次」和「`localSessionId` 没变」。
+
+**剩下的代价，要如实写。** 恢复能成立的前提是**那次重开会重新 seed**，而不是复用还在内存里的那份日志。两种情形因此分开：
+
+- **进程已经重启过**（或本地 Session 已不在 `#sessions` 里）：镜像日志本来就是内存的，重开时 `#ensureMirrorOnce` 手里没有可复用的 Session，于是从远端快照重新种一遍，而修正后的过滤器让这次折叠干净。这是绝大多数情形——用户看到横幅冻结，重启应用是最自然的动作。
+- **同一个进程里**只是归档再恢复：`#teardownStalled` 会把仍然活在 `#sessions` 里的那个 Session 交回给 `#reattachExisting`，后者只在它上面重放快照的**后缀**，既有的事件一条都不会被移除。于是那份旧的 latch 留在投影里，`#noticeLatchedGoal` 会继续报同一个原因，而重开这一次不解决它。
+
+真正无法修复的是第三种：主机自己那份日志缺了那条轮次（不是本侧过滤器丢的，是远端根本没写）。这时重放什么版本都不会折出正确的计数，通知会一直报，而正确的结果是让用户知道「远端那份日志本身不完整」。
+
+这条链的形态值得记住，因为它不是 goal 专有的：**一个为「保护」而设的机制（首错锁存），把一次残缺放大成了永久残缺。** 按读者唯一，放大在这里是多余的——读者本来只有一个，一次读不全就该在下次读全时恢复，而不是把「我读不懂了」记成终态。
 
 ## 6. 新增状态时的判据
 
@@ -316,28 +373,29 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 4. **它有几个拼写？** 两个以上就必须指出唯一的转换点（§4.4）。
 5. **缺值时它是什么？** 空态必须是「远端没说过」，不能是「用我这台的默认」（§4.1 的 `permissions`）。这条最容易被写成兜底，而兜底正是本地冒充远端的入口。
 
-配套的回归检查，按投入从低到高：
+配套的回归检查，按投入从低到高。前两条已经落地，后两条还开着：
 
-- 给 `mirror-event-roles` 的 exhaustiveness 测试补一条：**任何非 `user` 用途的 `user/message` 来源都必须在表里有显式分类**，不允许落进「非 user 即噪声」的兜底；
-- 一条 replay fixture：`goal create → goal 轮次 user/message → goal complete`，断言本地折叠无 `failure`、`roundsStarted` 为 1、横幅跟到 complete；
-- 一条 fixture：把 `plugin:worktree/created` 分别走实时路径与 seed 路径，断言两条路折出来的 `worktree` 投影相同——按现在的代码它们同样为空，所以这条测试同时也钉住了「远端插件记录读不回来」这个已知缺口，修好它时测试会要求一起改；
-- 一条「重建两次结果相同」的性质测试：同一份远端日志跑两次 `#buildSeedWindow` + 折叠，投影必须逐字段相等。
+- **已落地**：`packages/local-plugin/test/node/mirror-event-roles.test.ts` —— `classifies every event type this build knows` 要求 DSH 已知的每个事件类型都在角色表里有答案，`has no role left for a type the mirror simply drops` 要求表里不再有「丢弃」这一档。两条合起来正是原先那条待办：不允许任何来源落进「非 user 即噪声」的兜底。
+- **已落地**：`packages/local-plugin/test/node/mirror-goal-replay.test.ts` —— `folds create, its round and its completion without latching` 断言本地折叠无 `failure`、`roundsStarted` 为 1、横幅跟到 complete；`latches when the round message is missing, which is what the old filter produced` 用同一份日志去掉那条轮次，断言它**仍然**锁死（没有这一半，将来某个「什么都保留」的过滤器会让这个文件继续通过却什么也证明不了）；`is reported once and left alone, because reopening the Session is the recovery` 钉住报告与「不换会话」两件事。
+- **还开着**：一条 fixture，把 `plugin:worktree/created` 分别走实时路径与 seed 路径，断言两条路折出来的 `worktree` 投影相同。按现在的代码它两条路都读不回来（§2.1），所以这条测试同时也钉住那个已知缺口，修好时它要求一起改。
+- **还开着**：一条「重建两次结果相同」的性质测试：同一份远端日志跑两次 `#buildSeedWindow` + 折叠，投影必须逐字段相等。
 
 ## 7. 按公理收敛：改什么，代价是什么
 
 公理不给选项，只给顺序。下面按「违反得最彻底、修起来最便宜」排列；每条都写明按公理修的手法和必须接受的代价，因为代价才是决策依据。
 
-**第一优先：让重放无损（写侧，对应 §3.2 与 §4.1）。**
-`isInjectedContext` 的 `user/message` 规则从「非 user 即噪声」改成**显式列举注入来源**，注入上下文交给客户端隐藏（它本来就会）。这一处同时修好 goal 锁死、trigger 卡片缺失、`turnOutline` 空预览三项，并且让「DSH 新增一个 source kind」不再自动变成新 bug。
-代价：本地日志多出节点。必须复核 `#transcriptBeyondRecord` / `MIRROR_LOCAL_APPENDS` 的判定仍然成立——这是本仓库自己记录过的漂移方向。附带一条：远端 `plugin:*` 记录要在实时路径改用 `appendPluginRecord`，seed 路径停止把整个前缀当 `local-only` 丢掉；两条都修，只修一条会变成「有时能读到、重建后消失」。
+**第一优先：让重放无损（写侧，对应 §3.2 与 §4.1）。白名单那一半已落地；远端 `plugin:*` 那一半是本分支的下一次改动，尚未落地。**
+`isInjectedContext` 的 `user/message` 规则已经从「非 user 即噪声」改成**显式列举注入来源**，注入上下文交给客户端隐藏（它本来就会）。这一处同时修好 goal 锁死、trigger 卡片缺失、`turnOutline` 空预览三项，并且让「DSH 新增一个 source kind」不再自动变成新 bug。代价已经付过：本地日志多出节点，而 `#transcriptBeyondRecord` / `MIRROR_LOCAL_APPENDS` 的判定仍然成立——`MIRROR_WRITES_TOO` 恰好因为这次改动失去了 `user/message` 与 `turn/end`（它们不再有本地写点了），所以那条判定反而是更严格了，方向与本仓库记录过的漂移相反。
+
+剩下的是远端 `plugin:*` 记录那一半：实时路径要在重新追加时带上 `ignorable`（裸 `session.append` 产出的信封没有这个标记，于是 `pluginRecordOf` 拒读），seed 路径要停止把整个前缀当 `local-only` 丢掉。**两条都修，只修一条会变成「有时能读到、重建后消失」**——而按本工作树当时的代码，只有前者的一半落了地（`RemoteSessionEvent` 多了 `ignorable` 字段、remote-agent 的 `toWireEvent` 开始复制它），重放本身还没跟上，所以这一段现在读起来仍是待办而不是现状。
 
 **第二优先：把本地写入移出日志（写侧，对应 §1.1 的表）。**
-队列**不再本地写**，且不是搬进边车，而是改成读远端（`session.pending` / `session.queue`，见 [sessions.md](sessions.md) §3）；乐观气泡**已彻底移除**（`#sendPrompt` 不再追加本地节点）；取消不再合成 `turn/end`；`model/selection` 只转发；重命名一律远端先，缺 `session.rename` 的 agent **拒绝**而不是本地改名；标题 pin 保留为唯一豁免（理由见 §1.1 那一行）。
-代价要正面承认：入队多一次往返，断连时队列停在最后一次读到的样子；乐观气泡同样多一次往返；取消之后 UI 会显示"仍在运行"直到远端真的结束；模型选择多一次往返，失败必须报错而不是静默留在本地——已物化的镜像现在**不写**这条事件，只转发，草稿是唯一仍要本地写的例外。
+队列**不再本地写**，且不是搬进边车，而是改成读远端（`session.pending` / `session.queue`，见 [sessions.md](sessions.md) §3）；乐观气泡**已彻底移除**（`#sendPrompt` 不再追加本地节点）；取消不再合成 `turn/end`；`model/selection` 只转发；重命名一律远端先，缺 `session.rename` 的 agent **拒绝**而不是本地改名；标题 pin 保留为本页 §1.1 两条豁免之一（另一条是 `request/header`，理由见那两行）。
+代价要正面承认：入队多一次往返，断连时队列回落到重放的 `inbox` 投影（即主机写下过的样子，见 §4.7 第二条）；乐观气泡同样多一次往返；取消之后 UI 会显示"仍在运行"直到远端真的结束；模型选择多一次往返，失败必须报错而不是静默留在本地——已物化的镜像现在**不写**这条事件，只转发，草稿是唯一仍要本地写的例外。
 
 **第三优先：删掉读侧的副本（对应 §4.6）。**
-`RemoteChangesCache`、`remoteArchived` 这类缓存，逐个回答「过期会不会放大能力」。§4.6 已经逐个答过一遍并落成表：没有一项被判为"放大到必须删"，`remoteArchived` 收紧成"只在远端报了归档集合时才写"，`reportedTruncations` 补上了缺失的上限。`permissions` 的缺值兜底仍是「远端没说过」的空态，而不是本机默认。
-代价：缺数据时 UI 更空、更慢，但每次显示的都是真的。
+`RemoteChangesCache`、`remoteArchived` 这类缓存，逐个回答「过期会不会放大能力」。§4.6 已经逐个答过一遍并落成表：没有一项被判为"放大到必须删"，`remoteArchived` 收紧成"只在远端报了归档集合时才写"，`reportedTruncations` 补上了缺失的上限。`permissions` 的缺值兜底**不是**「远端没说过」的空态——它是本机的部署默认，而且那一半在 `dsh-permission-presets` 里（§4.1 的「上游限制」），本仓库改不了。
+代价：缺数据时 UI 更空、更慢，但每次显示的都是真的；唯一的例外就是那条上游限制。
 
 **不做的：新增远端读取。**
 把 `goals.get` 改成转发、加一个「从主机重新同步」按钮直接问远端——两者都违反读者唯一（§1.2）。合法的恢复动作只有一个形状：**重新 seed、再重放**。它慢，但它不引入第二个读者，也不需要回答「两份答案不一致时谁对」。
@@ -347,9 +405,11 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 - **本地事实必须有日志之外的容身处**：这就是第一优先之前必须先有的东西，否则搬出去无处可放。
 - **空态必须能表达「远端没说过」**：现在不少投影用「本机默认」替代它，而那是本地冒充远端最隐蔽的一种。
 
-## 8. 与本页相关的一处文档修正
+## 8. 一处已同步改写过的邻页句子
 
-[sessions.md](sessions.md) §5「收件箱与投影的关系」原文写「它活过重启」，同一页 §8 又写「镜像会话不带持久化日志」。两句不能同时为真：队列行是本地 `agent/inbox/spliced`，而镜像日志没有持久句柄，所以队列**活过一次重挂载，不活进程重启**。这页按代码行为记录，`sessions.md` 的那句已同步改写。
+[sessions.md](sessions.md) 曾经在讲队列时写「它活过重启」，而同一页又写「镜像会话不带持久化日志」。两句不能同时为真：本地日志没有持久句柄，所以任何只活在那份日志里的东西都不活进程重启。那句已经改掉了，而这里值得记一笔的是**它现在为什么又不构成矛盾**：队列行不再由镜像写，`agent/inbox/spliced` 是远端自己写的历史（[sessions.md](sessions.md) §3「收件箱：远端唯一的队列」），所以队列在进程重启后仍然存在——不是本地日志记住了它，而是重新挂载时远端快照里就有它。换句话说，**它的持久性来自远端，而不是来自本地那层存储**；本地那份（`runtime.pending` 与 `inbox` 投影）仍然随进程消失，只是消失之后还能再读到。
+
+这也是本页判据的一次正面例子：一个状态之所以能活过重启，是因为它被放在「远端」这一侧，而不是因为本地把它偷偷写进了日志。
 
 ## 9. 相关页
 
