@@ -49,8 +49,6 @@ function runtime(overrides: Partial<MirrorRuntime> = {}): MirrorRuntime {
     notFoundStreak: 0,
     pendingUsers: [],
     waiters: [],
-    rejectedSelections: new Set(),
-    handlingSelection: false,
     ...overrides,
   } as unknown as MirrorRuntime
 }

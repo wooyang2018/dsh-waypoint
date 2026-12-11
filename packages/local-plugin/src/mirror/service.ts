@@ -90,8 +90,6 @@ import { singleFlight } from './inflight.ts'
 import { MAX_CONCURRENT_POLLS, PollGate } from './poll-gate.ts'
 import {
   queueMutationError,
-  rejectSelection,
-  selectionRejected,
 } from './queue-mutations.ts'
 import { QuestionBridge } from './question-bridge.ts'
 import { PendingQueueBridge } from './pending-queue.ts'
@@ -134,7 +132,6 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   isMirrorLocalAppend,
   INJECTED_CONTEXT_SOURCES,
   isInjectedContext,
-  isSelectionRejection,
   isSessionLike,
   isUserPromptMessage,
   key,
@@ -149,7 +146,6 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   promptParts,
   remapRemoteEvent,
   safe,
-  selectionKey,
   toSeedEvent,
   toMirrorSelection,
   unplaceableCheckpoint,
@@ -500,6 +496,46 @@ function remoteArchivedError(): LocalError {
 
 function blankAbandonedError(): Error {
   return new Error('the draft was archived before its first prompt could be sent')
+}
+
+/**
+ * Whether two selections name the same model and effort.
+ *
+ * Spelled out rather than compared field by field at each call site: an effort that
+ * was dropped by one writer and kept by another is the same choice, and comparing
+ * the objects whole would forward it twice.
+ * @param left - first selection, if any.
+ * @param right - second selection.
+ * @returns whether they name the same model and effort.
+ */
+function sameSelection(
+  left: MirrorModelSelection | undefined,
+  right: MirrorModelSelection,
+): boolean {
+  return left !== undefined
+    && left.provider === right.provider
+    && left.model === right.model
+    && left.reasoningEffort === right.reasoningEffort
+}
+
+/**
+ * The refusal for a model pick the host would not adopt.
+ *
+ * A pick is the one thing this side asks the remote to change, so a failure has to
+ * reach the person who chose it. The host's own sentence cannot be rendered (it is
+ * written in whatever language that host runs in), so the browser gets a stable
+ * `ui` key; `retryable` is true because the usual causes — a model not installed on
+ * that host yet, a momentary disconnect — are worth trying again.
+ *
+ * @param cause - whatever the forwarded call rejected with.
+ * @returns the error to throw.
+ */
+function selectionFailed(cause: unknown): LocalError {  const message = cause instanceof Error && cause.message !== '' ? cause.message : 'model selection failed'
+  return new LocalError('agent/error', message, {
+    retryable: true,
+    cause,
+    ui: { key: 'error.modelSelectionFailed' },
+  })
 }
 
 /**
@@ -2267,32 +2303,6 @@ export class RemoteMirrorService {
     return this.#runtimes.has(localSessionId)
   }
 
-  /**
-   * Whether the remote catalog proves this selection is not routable.
-   *
-   * Returns false when the catalog cannot be read, so an unreachable or older
-   * host keeps the previous behaviour instead of silently dropping every
-   * selection.
-   */
-  async #selectionUnavailable(runtime: MirrorRuntime, selection: MirrorModelSelection): Promise<boolean> {
-    const hosts = this.#hosts as unknown as {
-      modelCatalog?: (hostId: string) => Promise<{
-        groups: readonly { id: string; models: readonly { id: string }[] }[]
-      }>
-    }
-    if (hosts.modelCatalog === undefined) return false
-    try {
-      const catalog = await hosts.modelCatalog(runtime.record.hostId)
-      // An empty catalog means "not reported", not "nothing is routable".
-      if (catalog.groups.length === 0) return false
-      const group = catalog.groups.find(entry => entry.id === selection.provider)
-      if (group === undefined) return true
-      return !group.models.some(model => model.id === selection.model)
-    } catch {
-      return false
-    }
-  }
-
   #detached(runtime: MirrorRuntime): boolean {
     return this.#disposed || this.#runtimes.get(runtime.record.localSessionId) !== runtime
       || this.#anchorRemoved(runtime.record.hostId, runtime.record.anchor)
@@ -2553,17 +2563,23 @@ export class RemoteMirrorService {
       runtime.lastError = null
       this.#schedule(runtime)
     }
-    const selection = this.selectionFor(runtime)
-    // The selection returned here already excludes models this mirror learned
-    // the remote cannot serve, so it is the value to forward as-is.
-    if (selection !== undefined) Object.assign(runtime.agent.options, selection)
     try {
       const { text, content } = await this.#promptContent(message, runtime)
       if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
-      // Both attempts carry the same id. The remote treats a repeated request id
-      // as the same request, so the resend below cannot deliver a prompt twice,
-      // and the message it does write is still the one the client is waiting for.
-      await this.#forwardWithSelectionFallback(runtime, text, mode, content, selection, rpcId)
+      // No selection travels with the prompt. The host's own `promptSession`
+      // re-runs its `selectModel` whenever the request names a provider and model,
+      // which made every message a second writer of a choice this machine had only
+      // replayed — so a prompt after another client's pick, or after a restart,
+      // silently put the old model back. The choice is forwarded once, by
+      // `installSelection`, on the operation that exists for it.
+      await this.#hosts.promptSession(
+        runtime.record.hostId,
+        runtime.record.remoteSessionId,
+        text,
+        mode,
+        content,
+        rpcId,
+      )
       // The host has the prompt from here on. What this method can still throw
       // below is about this side's bookkeeping, so a caller must not read it as
       // "nothing was delivered".
@@ -2613,89 +2629,6 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Forward one prompt, giving up a model selection the remote cannot serve.
-   *
-   * Two chances to get this right, and they are different cases rather than a
-   * retry. The first is cheap and covers the common one: if the remote catalog does
-   * not offer the selection, drop it before asking, so a prompt does not cost a
-   * round trip that is certain to fail. The second is the backstop for a catalog
-   * that is stale or was never readable — the remote refuses, and the same prompt
-   * is resent with no selection at all, which leaves the remote on whatever model
-   * it was already running.
-   *
-   * The second path also has to forget the selection in two places, or it comes
-   * back: `rejectSelection` records it so it is not advertised again, and the
-   * Agent's own options are cleared so a later prompt cannot rediscover it through
-   * the options fallback.
-   *
-   * A refusal that is not about the selection is rethrown untouched — a prompt the
-   * host rejected for any other reason must surface as itself, not as a silent
-   * downgrade.
-   *
-   * @param runtime - the mirror the prompt belongs to.
-   * @param text - what to send, after reference resolution.
-   * @param mode - delivery mode for the remote queue.
-   * @param content - forwarded parts, images and files included.
-   * @param selection - the selection to try first, if any.
-   * @param requestId - the caller's identity for this prompt, forwarded on both
-   *   attempts so a resend cannot become a second prompt.
-   */
-  async #forwardWithSelectionFallback(
-    runtime: MirrorRuntime,
-    text: string,
-    mode: PromptDeliveryMode,
-    content: readonly PromptContentPart[],
-    selection: MirrorModelSelection | undefined,
-    requestId: string | undefined,
-  ): Promise<void> {
-    let candidate = selection
-    if (candidate !== undefined && await this.#selectionUnavailable(runtime, candidate)) {
-      rejectSelection(runtime, candidate)
-      this.#log.warn(
-        'dsh-waypoint: remote %s does not offer %s/%s; sending with the remote default model',
-        runtime.record.remoteSessionId,
-        candidate.provider,
-        candidate.model,
-      )
-      candidate = undefined
-    }
-    const forwarded = candidate
-    try {
-      await this.#hosts.promptSession(
-        runtime.record.hostId,
-        runtime.record.remoteSessionId,
-        text,
-        mode,
-        forwarded,
-        content,
-        requestId,
-      )
-    } catch (error) {
-      if (forwarded === undefined || !isSelectionRejection(error)) throw error
-      rejectSelection(runtime, forwarded)
-      this.#log.warn(
-        'dsh-waypoint: remote %s does not offer %s/%s; resending without a model selection',
-        runtime.record.remoteSessionId,
-        forwarded.provider,
-        forwarded.model,
-      )
-      const options = runtime.agent.options as { provider?: string; model?: string; reasoningEffort?: string }
-      delete options.provider
-      delete options.model
-      delete options.reasoningEffort
-      await this.#hosts.promptSession(
-        runtime.record.hostId,
-        runtime.record.remoteSessionId,
-        text,
-        mode,
-        undefined,
-        content,
-        requestId,
-      )
-    }
-  }
-
-  /**
    * Tell the user that one prompt could not be forwarded.
    *
    * Two channels, because they serve different readers. `agent/error` is the
@@ -2713,6 +2646,29 @@ export class RemoteMirrorService {
    * @param runtime - mirror whose prompt failed.
    * @param error - failure as caught.
    */
+  /**
+   * Tell the user that one model pick could not be adopted by the host.
+   *
+   * The path taken by a pick that arrived through the Agent façade, whose
+   * `select` is synchronous and therefore has no caller to throw at. A pick that
+   * came through the Host's `selectModel` or the `host/session/model` route has a
+   * caller and gets the failure thrown instead, with the same `ui` key.
+   *
+   * @param runtime - mirror whose pick failed.
+   * @param error - failure as caught.
+   */
+  reportSelectionFailure(runtime: MirrorRuntime, error: unknown): void {
+    runtime.lastError = error instanceof Error ? error.message : String(error)
+    this.#log.warn('dsh-waypoint: remote model selection failed: %s', runtime.lastError)
+    this.#queueNotice({
+      kind: 'mirrorPromptFailed',
+      localSessionId: runtime.record.localSessionId,
+      ui: error instanceof LocalError && error.ui !== undefined
+        ? error.ui
+        : { key: 'error.modelSelectionFailed' },
+    })
+  }
+
   #reportPromptError(runtime: MirrorRuntime, error: unknown): void {
     runtime.lastError = error instanceof Error ? error.message : String(error)
     this.#log.warn('dsh-waypoint: remote prompt failed: %s', runtime.lastError)
@@ -3248,15 +3204,10 @@ export class RemoteMirrorService {
     if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
     const runtime = this.#runtimes.get(record.localSessionId)
     if (runtime === undefined) throw new Error('remote mirror Agent is unavailable')
-    const selection = this.selectionForBlank(agent.session)
-    if (selection !== undefined) {
-      runtime.session.append('model/selection', {
-        provider: selection.provider,
-        model: selection.model,
-        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort as ReasoningEffort },
-      })
-      Object.assign(runtime.agent.options, selection)
-    }
+    // The remote Session exists now, so the draft's pick can be delivered — before
+    // the prompts below, and only through the operation that owns model choices.
+    // Nothing is written into this log: the host records the choice.
+    await this.#applyDraftSelection(target.hostId, remoteSessionId, agent.session, runtime)
     for (const message of messages) {
       if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
       const id = messageIdentityOf(message)
@@ -3393,7 +3344,48 @@ export class RemoteMirrorService {
     // the first prompt is about to be forwarded, so this is the one moment the
     // name the user typed can still be handed to the Session that will own it.
     await this.#applyDraftTitle(pending.hostId, remoteSessionId, pending.session)
+    await this.#applyDraftSelection(pending.hostId, remoteSessionId, pending.session, runtime)
     return runtime.agent as RemoteMirrorAgent
+  }
+
+  /**
+   * Hand a draft's model pick to the remote Session it just materialized.
+   *
+   * A draft records its pick on its own blank log, because there is no remote
+   * Session to address yet. The remote Session exists now and its first prompt is
+   * about to be forwarded, so this is the one moment the choice can still be
+   * delivered — and it has to land *before* that prompt, or the turn the prompt
+   * starts runs under whatever model the host had.
+   *
+   * Awaiting it is deliberate. The prompt is what the user is waiting for, and a
+   * selection that arrives after it is a silently different turn; a refusal is
+   * therefore raised to the sender rather than swallowed, which is when a prompt
+   * fails with "this model is not available" instead of running on another one.
+   *
+   * Materialization may also route through `#promoteNativeDraft`, whose caller
+   * copies the pick itself; there the runtime's in-flight entry is already set,
+   * and this method's own dedup keeps it to one forward.
+   *
+   * @param hostId - host the Session was created on.
+   * @param remoteSessionId - the Session that now exists remotely.
+   * @param session - the local draft whose log holds the pick.
+   * @param runtime - the mounted mirror.
+   */
+  async #applyDraftSelection(
+    hostId: string,
+    remoteSessionId: string,
+    session: Session,
+    runtime: MirrorRuntime,
+  ): Promise<void> {
+    const selection = this.selectionForBlank(session)
+    if (selection === undefined) return
+    const inFlight = runtime.pendingSelection
+    if (inFlight !== undefined && inFlight.provider === selection.provider
+      && inFlight.model === selection.model && inFlight.reasoningEffort === selection.reasoningEffort) {
+      // Already forwarded (and still unconfirmed) for this exact choice.
+      return
+    }
+    await this.#forwardSelection(hostId, remoteSessionId, selection, runtime)
   }
 
   /**
@@ -3483,18 +3475,6 @@ export class RemoteMirrorService {
       ?? toMirrorSelection(state?.lastUsed)
       ?? latestSelection(session)
       ?? this.#defaultSelection()
-  }
-
-  /**
-   * Drop a rejection record so the picker offers the selection again.
-   *
-   * The record only reflects the remote catalog at the time of the failure, and
-   * it exists to keep the picker honest rather than to gate sending. When the
-   * user picks the model again they assert it should work now (for example
-   * after installing it on the host), so the stale entry must go.
-   */
-  forgetRejectedSelection(runtime: MirrorRuntime, selection: MirrorModelSelection): void {
-    runtime.rejectedSelections.delete(selectionKey(selection))
   }
 
   /**
@@ -3635,13 +3615,16 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Record a model selection on the mirror's own log.
+   * Record a model selection for one mirrored Session.
    *
-   * The record-only half of {@link installSelection}: it writes the mirror's
-   * `model/selection` event, which the existing bridge forwards when nobody else
-   * already has, and which a prompt sent in the same tick reads. A user pick
-   * belongs in `installSelection` instead — this method does not decide whether
-   * the remote needs to be told.
+   * The record-only half of {@link installSelection}, and it records nothing in a
+   * materialized mirror's log: the host owns that event. What it does write is the
+   * blank Session's own `model/selection`, which is the only place a draft has to
+   * keep a pick before the remote Session exists — the lazy agent reads it, and
+   * materialization forwards it.
+   *
+   * @param localSessionId - mirrored Session, draft or materialized.
+   * @param selection - exact provider, model and optional reasoning effort.
    */
   setSelection(localSessionId: string, selection: MirrorModelSelection): void {
     const runtime = this.#runtimes.get(localSessionId)
@@ -3661,44 +3644,54 @@ export class RemoteMirrorService {
       return
     }
     if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
-    this.forgetRejectedSelection(runtime, selection)
-    runtime.session.append('model/selection', {
-      provider: selection.provider,
-      model: selection.model,
-      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort as ReasoningEffort },
-    })
+    // A materialized mirror has no local selection to write. The host records the
+    // choice in its own log and the replayed `model/selection` is what this side
+    // then holds; appending a copy here made this log a second writer of a fact it
+    // does not own, and — because every prompt used to read it — the copy is what
+    // re-imposed a stale model on the remote. The in-flight pick is remembered in
+    // the runtime instead, which the picker reads until the echo arrives.
+    runtime.pendingSelection = { ...selection }
   }
 
   /**
-   * The selection this mirror would forward for one local Session.
+   * The selection this mirror would report for one local Session.
    *
-   * The same question `#sendPrompt` answers, exposed for tests and diagnostics.
-   * It is deliberately separate from the Agent façade: a mirror's Agent reports
-   * no local route at all (see `RemoteMirrorAgent.model`), so the Agent can no
-   * longer be used to observe what a mirror chose.
+   * The model the host last recorded, or the pick still in flight — never a
+   * prompt field. Exposed for tests and diagnostics, and deliberately separate
+   * from the Agent façade: a mirror's Agent reports no local route at all (see
+   * `RemoteMirrorAgent.model`), so the Agent cannot be used to observe what a
+   * mirror chose.
    * @param localSessionId - local mirror Session.
-   * @returns the selection to forward, or undefined when none applies.
+   * @returns the selection the host has or will have, or undefined when none applies.
    */
   forwardedSelection(localSessionId: string): MirrorModelSelection | undefined {
     const runtime = this.#runtimes.get(localSessionId)
     return runtime === undefined ? undefined : this.selectionFor(runtime)
   }
 
+  /**
+   * The model one mirror reports and shows as chosen.
+   *
+   * Read from the host's own record first, then this side's last replay, then the
+   * Agent's options — which is what a re-attached draft Session already holds. An
+   * in-flight pick wins over all three: the user just chose it, and until the echo
+   * lands the newest recorded value is the one it replaced.
+   *
+   * The last rung exists only for a reused draft whose `model/selection` is in its
+   * own log; it is not a fallback for a materialized mirror, whose authoritative
+   * answer is the replayed event.
+   *
+   * @param runtime - the mirror whose choice to read.
+   * @param fallbackToOptions - whether the Agent's options may answer.
+   * @returns the selection, or undefined when nothing names one.
+   */
   selectionFor(runtime: MirrorRuntime, fallbackToOptions = true): MirrorModelSelection | undefined {
+    if (runtime.pendingSelection !== undefined) return { ...runtime.pendingSelection }
     const state = modelSelectionState(this.#projections, runtime.session)
-    const resolve = (): MirrorModelSelection | undefined =>
-      toMirrorSelection(state?.pending)
+    return toMirrorSelection(state?.pending)
       ?? toMirrorSelection(state?.lastUsed)
       ?? latestSelection(runtime.session)
       ?? (fallbackToOptions ? toMirrorSelection(runtime.agent.options) : undefined)
-    const selection = resolve()
-    // A selection the remote already refused is a local preference it cannot
-    // serve; treat it as no selection so prompts fall back to the model the
-    // remote actually runs instead of repeating the rejected request.
-    if (selection !== undefined && selectionRejected(runtime, selection)) {
-      return undefined
-    }
-    return selection
   }
 
   /**
@@ -4369,45 +4362,88 @@ export class RemoteMirrorService {
    * state split is the part that cannot be shared with either caller:
    *
    * - a **draft** has no remote Session yet, so the choice is recorded on the blank
-   *   Session the first prompt materializes (the remote then runs that model);
-   * - a **materialized** mirror records the selection locally *and* forwards it, so a
-   *   prompt sent in the same tick already carries it while the remote's own log
-   *   gains the choice — the local append is what keeps those two from disagreeing
-   *   during the round trip, and `handlingSelection` keeps the local-event listener
-   *   from forwarding the same choice a second time.
+   *   Session, and materialization forwards it once the remote Session exists and
+   *   before its first prompt (the remote then runs that model);
+   * - a **materialized** mirror forwards the choice and nothing else. The host
+   *   records it in its own log, and the replayed `model/selection` is what this
+   *   side then shows.
+   *
+   * This is the *only* path that tells the host about a model choice. Prompts do
+   * not carry one: the remote's `promptSession` re-runs its own `selectModel`
+   * whenever the request names a provider and model, so a prompt-carried selection
+   * made every message re-impose whatever this machine had last replayed — stale
+   * after another client's pick, or after a restart.
    *
    * @param localSessionId - the mirrored Session whose model changes.
    * @param selection - exact provider, model and optional reasoning effort.
    * @returns false when this Session is not a mirror (the caller then delegates).
+   * @throws when the host refuses the pick; nothing is recorded in that case.
    */
   async installSelection(localSessionId: string, selection: MirrorModelSelection): Promise<boolean> {
     const target = this.mirrorFor(localSessionId)
     if (target === undefined) return false
     if (target.remoteSessionId === '') {
+      const pending = this.#pendingBlanks.get(localSessionId)
+      const previous = pending === undefined ? undefined : this.selectionForBlank(pending.session)
+      if (sameSelection(previous, selection)) return true
       this.setSelection(localSessionId, selection)
       return true
     }
     const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
     const runtime = this.#runtimes.get(localSessionId)
+    // A pick the host is already on is not a second round trip. `selectionFor`
+    // answers with the in-flight pick first, so this also collapses a double
+    // click into the single forward the host will see.
+    if (runtime !== undefined && sameSelection(this.selectionFor(runtime), selection)) return true
     if (runtime === undefined) {
-      // A materialized mirror with no mounted runtime cannot update a live façade;
-      // the fresh record is what the next prompt reads, and the remote receives it
-      // with that prompt.
-      this.setSelection(localSessionId, selection)
+      // A materialized mirror with no mounted runtime cannot show the pick; the
+      // remote still records it, and the next mount replays it. Nothing local is
+      // written either way — there is no local copy of this fact.
+      await this.#forwardSelection(hostId, target.remoteSessionId, selection)
       return true
     }
-    runtime.handlingSelection = true
-    try {
-      this.setSelection(localSessionId, selection)
-    } finally {
-      runtime.handlingSelection = false
-    }
-    await this.#hosts.selectModel(hostId, target.remoteSessionId, {
-      provider: selection.provider,
-      model: selection.model,
-      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
-    })
+    await this.#forwardSelection(hostId, target.remoteSessionId, selection, runtime)
     return true
+  }
+
+  /**
+   * Send one model choice to the host that owns it, and remember it in flight.
+   *
+   * The remembered value is not a cache of a remote fact: it is what the picker
+   * shows for the round trip, and it is dropped the moment the host's own
+   * `model/selection` echo lands (`#appendEvent`), because from then on the replayed
+   * event answers the same question with the host's value.
+   *
+   * A refused pick throws with a `ui` key the browser can localize. It must not be
+   * recorded locally: a pick this machine shows and the host never adopted is
+   * exactly the divergence the remote-first rule removes.
+   *
+   * @param hostId - the host owning the Session.
+   * @param remoteSessionId - the Session on that host.
+   * @param selection - the exact choice.
+   * @param runtime - the mounted mirror, when one exists.
+   */
+  async #forwardSelection(
+    hostId: string,
+    remoteSessionId: string,
+    selection: MirrorModelSelection,
+    runtime?: MirrorRuntime,
+  ): Promise<void> {
+    const previous = runtime?.pendingSelection
+    if (runtime !== undefined) runtime.pendingSelection = { ...selection }
+    try {
+      await this.#hosts.selectModel(hostId, remoteSessionId, {
+        provider: selection.provider,
+        model: selection.model,
+        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+      })
+    } catch (error) {
+      // Restore what the picker showed before, so a refused choice does not stay
+      // on screen as if it had been adopted. An in-flight pick is restored too:
+      // the previous entry is the one the host is still on.
+      if (runtime !== undefined) runtime.pendingSelection = previous
+      throw selectionFailed(error)
+    }
   }
 
   /**
@@ -5876,8 +5912,6 @@ export class RemoteMirrorService {
       pending: undefined,
       pendingAt: undefined,
       waiters: [],
-      rejectedSelections: new Set(),
-      handlingSelection: false,
       skippedRemoteSeqs: new Set(),
       noiseWarned: false,
       changesTurns: new Map(seededChanges),
@@ -6724,6 +6758,13 @@ export class RemoteMirrorService {
       runtime.applyingRemote = false
     }
     const after = localSeq(runtime.session)
+    if (event.type === 'model/selection') {
+      // The host's own record of the choice has arrived, so the in-flight value
+      // this side was showing is no longer needed — and keeping it would let a
+      // stale pick outlive the fact that replaced it. The replayed event is the
+      // answer from here on.
+      runtime.pendingSelection = undefined
+    }
     if (event.type === 'workspace/changes') {
       const turn = (event.data as { turn?: unknown } | undefined)?.turn
       const local = mappedSeq ?? (after > before ? after - 1 : undefined)
@@ -6804,17 +6845,20 @@ export class RemoteMirrorService {
       })
       return
     }
+    // A local `model/selection` on a materialized mirror is not forwarded: the
+    // host is the one that records the choice, and `installSelection` already
+    // asked it. Forwarding this append too would send one pick twice — and a
+    // third case would be worse, a node some other writer put in this log
+    // overriding the host's own value.
+    //
+    // What it does still do is keep a *reused draft* honest: a Session that was
+    // materialized with its own `model/selection` in the log carries that node
+    // into the mirror, and the Agent's options are what the selector reads until
+    // the remote's first replay lands.
     const selection = toMirrorSelection(candidate.data)
     if (selection === undefined) return
     delete runtime.agent.options.reasoningEffort
     Object.assign(runtime.agent.options, selection)
-    // The installer already forwarded this exact choice (it records locally first);
-    // forwarding again would send the same selection twice for one pick.
-    if (runtime.handlingSelection) return
-    void this.#hosts.selectModel(runtime.record.hostId, runtime.record.remoteSessionId, selection).catch(error => {
-      runtime.lastError = error instanceof Error ? error.message : String(error)
-      this.#log.warn('dsh-waypoint: remote model selection failed: %s', runtime.lastError)
-    })
   }
 
   /**

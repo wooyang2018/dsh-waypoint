@@ -31,7 +31,7 @@
 | ~~`agent/inbox/spliced`~~ | ~~队列是本地特有数据~~ | **已修** | 这一行原先的判断是错的：队列不是本地特有数据，它是远端 Agent 的收件箱。现在镜像**不再写**这条事件，改为重放远端写的那些，并用 `GET /sessions/:id/pending` 读远端当前的队列；编辑/删除/steer 转发到远端的 `sessionController.updateQueue`。见 [sessions.md](sessions.md) §3 |
 | `user/message`（乐观） | 按下回车立刻见到气泡，不等一次往返 | 写者唯一 | **已按公理消掉**：`#sendPrompt` 不再追加任何本地节点，看到的那个气泡就是重放缓存的远端那条。代价是一次往返的等待，已明确接受。附带收益是三条配对规则（text / attachment signature / attachment shape）连同它们的失效模式一起消失 |
 | `turn/end`（合成） | 本地取消，或挂载时回收一个远端不再闭合的轮次 | 写者唯一 | 不写，让轮次保持打开直到远端闭合。副作用：取消后 UI 会显示仍在运行，直到远端真的结束。若这条不可接受，它就变成一条需要写明的例外 |
-| `model/selection` | 先本地写再转发（§4.2） | 写者唯一 | 只转发，本地由重放读回。副作用：一次往返的延迟；失败必须报错，而不是留在本地 |
+| `model/selection` | 先本地写再转发（§4.2） | 写者唯一 | **已按公理消掉**：已物化的镜像**不写**这条事件，只由 `installSelection` 转发一次，本地由远端重放读回；往返期间选择器读 `runtime.pendingSelection`。草稿是唯一仍然本地写的地方（它还没有远端会话可写），物化时转发一次后再由重放接替。副作用：一次往返的延迟；失败必须报错，而不是留在本地 |
 | `session/title`（pin） | `titleService.rename` 是唯一会 pin 标题的入口，镜像借它把标题写进日志 | 写者唯一（且伪装成 `source.kind: 'user'`） | **保留，但归类为本机自己的追加。** 重命名本身一律远端先、本地只读重放；pin 不是重命名，它是让本机标题服务对镜像收手的唯一手段——DSH 的 `onUserMessage` 与 `ensureFallback` 只在当前标题是用户来源时收手，而 `rename` 是唯一写出那种标题的入口。删掉它，远端还没有标题的镜像就会在本机得到一条兜底标题，装了 `all-prompts` 时每次提示还会为本机不拥有的对话花一次模型调用。代价是每次挂载或远端标题变化多一条文本恒等于远端当前标题的本地事件；它必须留在 `MIRROR_WRITES_TOO` 里，否则会被 `#transcriptBeyondRecord` 读成远端内容而抬高重放地板 |
 | `request/header`（本地锚点） | 远端工具表在本地没有意义，本地模型不会打那些调用 | **写者唯一，且是唯一有正当理由的例外** | 承认例外并把它关小：只写 `ask_user_question` 一个工具，绝不让它参与任何「远端有什么工具」的推断。当前 `contextBreakdown.toolsTokens` 正被它污染（§3.4） |
 | `plugin:dsh-waypoint/log-gap`、`plugin:dsh-waypoint/routing-miss` | 诊断记录，自己的命名空间 | 写者唯一，危害最小 | 可以留，但应移出会话日志另存；留着就要说明「只在本次挂载内可见」 |
@@ -70,7 +70,7 @@
 |---|---|---|---|
 | 远端已提交事件（`remote-surface` 与 `bookkeeping`） | 重放 | 有 | 窗口内的保留 |
 | `agent/inbox/spliced`（队列行） | 每个镜像只写自己的 splice，见 §3.4 | 有（远端 Agent 自己的队列就是它） | 由重放恢复；新增条目要等远端写下一条 splice，或由 pending 读补上 |
-| `model/selection` | `RemoteMirrorAgent.model.select`、`LazyRemoteMirrorAgent.model.select`、`setSelection`、`#promoteNativeDraft` | 有（先本地写，再转发） | 由远端重放恢复 |
+| `model/selection` | `LazyRemoteMirrorAgent.model.select`、`setSelection`（草稿分支） | 草稿有，已物化没有 | 草稿的由物化时的转发接替；已物化的由远端重放恢复 |
 | ~~乐观 `user/message`~~ | 已移除 | — | — |
 | 合成 `turn/end` | `#closeTurnForCancel`、`#closeAbandonedTurn` | **没有** | 丢失；下次挂载再合成一次 |
 | `session/title`（`source.kind: 'user'`） | `#pinMirroredTitle`、`#pinSeededTitle` 经 `SessionTitleService.rename` | **没有**（远端那次重命名从未发生） | 丢失，然后被重新 pin |
@@ -128,7 +128,7 @@ pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
 | `approvalCalls`、`remoteAnswered`、`expiredQuestions` | 审批与提问卡片的 id 关联与去重 | 已答的卡片重开，或重复作答被远端拒绝 |
 | `durableAssistantSteps`、`pendingAssistantEnds`、`assistantAttempt` | 流式输出的去重与收尾 | 同一段输出出现两次，或结束帧指向本地不存在的 seq |
 | `changesTurns` | 本地 seq → 变更卡轮次 | 变更卡空 |
-| `rejectedSelections` | 远端拒绝过的模型（仅显示用） | 选择器又给出不可用模型 |
+| `pendingSelection` | 已在飞行中的模型选择（往返期间显示用） | 选择器退回主机已记录的那个模型 |
 | `diverged` | 远端 seq 倒退 | 终态，只有重挂载能清 |
 | `persistDegraded`、`pollFailures`、`notFoundStreak` | 失败分级 | 影响是否停止跟随，不影响事实 |
 
@@ -224,7 +224,7 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 
 | 事实 | 顺序 | 本地写点 |
 |---|---|---|
-| 模型选择 | 本地先 | `setSelection` → `installSelection` 再转发 |
+| 模型选择 | **只转发** | `installSelection`：已物化的镜像不写本地；草稿写在空白会话自己的日志里，物化时转发一次 |
 | 沙箱模式 | 本地先 | 任意 `sandbox/mode` 追加都会经 `#onLocalSessionEvent` 转发 |
 | 审批策略 | 转发，本地不写 | `installMirroredApprovalPolicy` 直接返回 `undefined` |
 | 重命名 | **远端先**（刻意反向） | 远端成功后由重放的 `session/title` 更新本地 |
@@ -233,6 +233,8 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 | 标题 pin | 只本地 | `#pinMirroredTitle` |
 
 两条反向顺序各自有明确理由，都写在对应适配器里：归档是 fail-open（隐藏一行、可修复），重命名没有修复路径（本地写了就永久分叉）。按写者唯一，这两个理由其实指向同一个结论——**「顺序」只是缓解手段，真正的说法是「这件事有没有本地副本」**：重命名没有本地副本，所以它天然合规；归档为了 fail-open 留了一个本地副本，于是它需要同步 pass 来对账，而那个 pass 就是 §4.6 意义上的第二个读者。新增一条路径时，正确的问题不是「先写哪边」，而是「为什么需要两个写者」。
+
+模型选择走完这一步之后，这一列里它已经没有本地副本可写了；剩下的「本地先」两行（沙箱模式、归档）各自还欠一笔账，理由记在对应行里。
 
 ### 4.3 本地权威覆盖远端
 
@@ -268,7 +270,7 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 
 ### 4.6 缓存过期而非错误
 
-最后一类不会报错，只会给出偏旧或偏小的答案，多数是安全降级：`mirror-windows.json` 落后、`remoteArchived` 落后、`RemoteChangesCache`（上限 256）、`rejectedSelections`（随 runtime 消失）、`#mintedPaths`、`#routingMisses`、可见性与通知 TTL、`CATALOG_TTL_MS`。
+最后一类不会报错，只会给出偏旧或偏小的答案，多数是安全降级：`mirror-windows.json` 落后、`remoteArchived` 落后、`RemoteChangesCache`（上限 256）、`pendingSelection`（随 runtime 消失）、`#mintedPaths`、`#routingMisses`、可见性与通知 TTL、`CATALOG_TTL_MS`。
 
 它们的判据是「过期会不会缩小能力、会不会**扩大**能力」。缩小（少一个可选模型、少一张卡）可以接受；扩大（把远端能接受的操作误判成不能，或反过来）必须修。
 
@@ -317,10 +319,10 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 
 **第二优先：把本地写入移出日志（写侧，对应 §1.1 的表）。**
 队列**不再本地写**，且不是搬进边车，而是改成读远端（`session.pending` / `session.queue`，见 [sessions.md](sessions.md) §3）；乐观气泡**已彻底移除**（`#sendPrompt` 不再追加本地节点）；取消不再合成 `turn/end`；`model/selection` 只转发；重命名一律远端先，缺 `session.rename` 的 agent **拒绝**而不是本地改名；标题 pin 保留为唯一豁免（理由见 §1.1 那一行）。
-代价要正面承认：入队多一次往返，断连时队列停在最后一次读到的样子；乐观气泡同样多一次往返；取消之后 UI 会显示"仍在运行"直到远端真的结束；模型选择多一次往返，失败必须报错而不是静默留在本地。
+代价要正面承认：入队多一次往返，断连时队列停在最后一次读到的样子；乐观气泡同样多一次往返；取消之后 UI 会显示"仍在运行"直到远端真的结束；模型选择多一次往返，失败必须报错而不是静默留在本地——已物化的镜像现在**不写**这条事件，只转发，草稿是唯一仍要本地写的例外。
 
 **第三优先：删掉读侧的副本（对应 §4.6）。**
-`RemoteChangesCache`、`remoteArchived`、`rejectedSelections` 这类缓存，逐个回答「过期会不会放大能力」。放大的一律删掉，缩小的保留并标注为缩小。`permissions` 的缺值兜底改成明确的「远端没说过」空态。
+`RemoteChangesCache`、`remoteArchived` 这类缓存，逐个回答「过期会不会放大能力」。放大的一律删掉，缩小的保留并标注为缩小。`permissions` 的缺值兜底改成明确的「远端没说过」空态。
 代价：缺数据时 UI 更空、更慢，但每次显示的都是真的。
 
 **不做的：新增远端读取。**

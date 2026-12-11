@@ -53,7 +53,7 @@
 | `sessionController.updateQueue` | 编辑、删除、或把待发条目改成 steer，**转发**到宿主机自己的 `sessionController.updateQueue`（`PendingQueueBridge`，`packages/local-plugin/src/mirror/pending-queue.ts`）；成功后重读 pending。条目 id 是远端铸的，所以远端能找到它 |
 | `inbox` | 队列是远端 Agent 的收件箱。本地读两处：宿主机自己的 pending 应答（`GET /sessions/:id/pending`，每次 poll 与每次变更后刷新），回落到会话 `inbox` 投影对重放出来的 `agent/inbox/spliced` 的折叠 |
 | `model.current()` | 故意返回 `undefined`（见 §7） |
-| `model.select()` | 往本地日志追加一条 `model/selection`；事件桥把选择转发到远端 |
+| `model.select()` | 转给 `installSelection`：已物化的镜像只**转发**给主机，草稿才记在自己的日志里（见 [session-adapters.md](session-adapters.md#模型选择只有一条写路径)） |
 
 `inject()` 是空实现：远端上下文注入还不属于镜像协议的一部分。
 
@@ -313,7 +313,7 @@ fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-s
 
 ### 边界翻译只有三种结果
 
-有三个入口，只有聊天的那个会传边界：侧栏会话行菜单（`ForkSessionInjected`、`menu.fork`）和 `session.fork` 快捷键按宿主机认定的"最近完成的轮次"切；聊天轮次页脚的"从此处分支"则传一个本地 `turn/end` 的 seq。那个 seq 在**投影的**编号里是精确的，而宿主机切的是**它自己的**日志：镜像个会丢事件（`request/header` 会被换成本地锚点，注入上下文会被丢弃）也会注入本地事件（提问锚点、`model/selection`、标题 pin），所以两套编号不同，而且差异不是常量偏移。
+有三个入口，只有聊天的那个会传边界：侧栏会话行菜单（`ForkSessionInjected`、`menu.fork`）和 `session.fork` 快捷键按宿主机认定的"最近完成的轮次"切；聊天轮次页脚的"从此处分支"则传一个本地 `turn/end` 的 seq。那个 seq 在**投影的**编号里是精确的，而宿主机切的是**它自己的**日志：镜像个会丢事件（`request/header` 会被换成本地锚点，注入上下文会被丢弃）也会注入本地事件（提问锚点、标题 pin，以及草稿被物化时带进日志的那条 `model/selection`），所以两套编号不同，而且差异不是常量偏移。
 
 `#remoteBoundaryFor`（`packages/local-plugin/src/mirror/service.ts`）经运行时的 `remoteToLocalSeq` 翻译——那张表是权威——答案只有三种，不猜：
 

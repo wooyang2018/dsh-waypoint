@@ -116,7 +116,7 @@ export function apply(ctx: Context): void {
   // only renders while that menu is on its root pane, and a skin that draws its
   // own menu never renders it at all.
   try {
-    installModelCatalogMerge(ctx, api)
+    installModelCatalogMerge(ctx, api, t)
   } catch (error) {
     // A merge failure must not take the rest of the plugin down with it.
     console.warn('dsh-waypoint: model catalog merge unavailable:', error)

@@ -310,8 +310,9 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 - **旧 agent 上的拒绝**（重命名缺 `session.rename`、断连拒绝、已命名草稿不物化）。harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以跑不出缺能力的 agent；`autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、能被改回旧版本的主机。
 - **两个工作区的未发送草稿**互相隔离。试写过，没提交：两次点击之间无法确认驱动真的切到了另一个会话，于是「草稿被共享」与「点击没生效」分不开。这是 agent 缺一个能读当前会话的观测，不是人该去手工验的东西。
 - **重启后创建的原生空白**在第一次提示时被提拔（`startHost.restart()` 已存在，没有场景用它）。agent 写一个新的 `ui` 场景即可。
+- **一次被远端拒绝的模型选择**报在选择器里。选择器自己的瞬时提示由 DSH 渲染，harness 没有能读它的 verb；`host/session/model` 走的是 `api.call`，失败会**抛**出而不是返回一个可断言的字段，而 `run.mjs` 把抛出的步骤当成场景失败——断言"这里应该失败"在今天的驱动里没有写法。要造出一次拒绝还需要一个远端目录里广告了、但它实际装不了的模型。正向的一半（远端确实收下了选择，`session.snapshot` 的 `selectionSeq` 增长）由 `session-model-first-turn` 覆盖，反向的一半留空。
 
-这三条里没有任何一条需要人在中途操作界面——那是上一节独占的、且只有一条。
+这四条里没有任何一条需要人在中途操作界面——那是上一节独占的、且只有一条。
 
 ## 覆盖归属
 

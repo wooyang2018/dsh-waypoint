@@ -93,13 +93,22 @@
 
 1. 用 `promptParts` 拆出文本、图片与文件；两种附件都经本地附件服务读成 base64（`#promptContent`）。
 2. 读出这条提示**已经带着的**身份 `source.rpcId`（`messageRpcId`）。客户端为每次提交铸一个 id，并靠"一条持久消息带着同一个 id 回来"来结算自己的回声气泡、回收它绑定的那次上传——所以这个 id 必须到达写那条消息的进程。
-3. 拿当前 `provider/model` 对远端模型目录核对，不可路由就先把选择丢掉（`#selectionUnavailable`）。
-4. `POST /sessions/:id/prompt`，带 `mode`、`selection`、`content` 与 `requestId`。主机不广告 `session.prompt-identity` 时**拒绝**（`outdatedAgent('prompt identity', …)`）：早于它的 agent 照常收下这条路由、静默忽略那个键、自己铸一个 id，于是客户端永远等不到自己那个 id。
-5. 远端答 `session/model-unavailable` 时，**不带选择重发一次**，并把那个选择记为不可用（`#forwardWithSelectionFallback`，`isSelectionRejection`）。两次尝试带**同一个** `requestId`：主机把重复的 request id 当成同一次请求，这正是重发不会变成第二条提示的原因。
+3. `POST /sessions/:id/prompt`，带 `mode`、`content` 与 `requestId`——**不带** `provider`/`model`。主机不广告 `session.prompt-identity` 时**拒绝**（`outdatedAgent('prompt identity', …)`）：早于它的 agent 照常收下这条路由、静默忽略那个键、自己铸一个 id，于是客户端永远等不到自己那个 id。
+
+这里没有第 4 步：提示**从不携带模型选择**，也不会因为某个选择被拒而重发。远端的 `promptSession` 一看到请求里写了 `provider` 与 `model` 就会自己再跑一次 `selectModel`，所以选择一旦挂在提示上，**每条消息都成了那个选择的第二个写入者**——另一台客户端改过模型、或者这台机器重启过之后，提示会把这里陈旧的那份值重新按回去。模型是会话自己的状态，只有一条路改它：`installSelection`（见下）。
 
 这一侧**不追加任何本地节点**：远端自己的 `user/message` 就是那条消息，重放回来的才是用户看到的那个气泡。
 
-图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts`）。每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
+### 模型选择只有一条写路径
+
+`installSelection`（`packages/local-plugin/src/mirror/service.ts`）是两个入口共用的那个操作：宿主自己的 `sessionController.selectModel`（被 `remote/namespaces.ts` 拦截）与客户端模型目录提交所走的 `host/session/model` 路由。它按状态分两支：
+
+- **草稿**还没有远端会话，所以选择记在空白会话自己的日志里（`model/selection`），**物化时**转发一次，且在第一条提示之前——`#applyDraftSelection` 与「草稿标题」用同一个时机、同一种失败上报。
+- **已物化**的镜像只转发，**不写本地日志**。远端把它记进自己的日志，重放回来的 `model/selection` 就是这一侧此后持有的答案。往返期间选择器显示的是 `runtime.pendingSelection`（飞行中的那一份），回显落地即清空。
+
+被拒的选择**不会**被记下来：主机没采纳的选择，这一侧也不显示成已采纳，失败带着稳定的 `ui` 键 `error.modelSelectionFailed` 回到点它的那个人（目录代理把它渲染成选择器自己的瞬时提示）。这里曾经还有一套"记住被拒过的模型 + 提示失败后去掉选择重发一次"的机制，它随提示不再携带选择一起删掉了——那套机制的每一半都建立在"提示携带选择"这个前提上。
+
+图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts`）。`sandbox/mode` 那条仍然转发；`model/selection` **不再**转发（`installSelection` 已经问过主机，再转发就是一次选择发两次，而且会让某个本地写入者覆盖掉主机自己的值）——它只同步 Agent 的 `options`，那是一个被复用的草稿在被物化时带进日志的那条节点所需要的。每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
 
 ### 配对键是那个 id，不是"看起来像"
 

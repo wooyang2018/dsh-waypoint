@@ -119,7 +119,9 @@ describe('lazy remote Session creation', () => {
       assert.equal(test.remoteCreates[0]?.agentPreset, 'ptc')
       assert.equal(test.prompts.length, 1)
       assert.equal(test.prompts[0]?.text, 'hello')
-      assert.equal(test.prompts[0]?.selection?.model, 'deepseek-reasoner')
+      // The pick is forwarded as its own call once the remote Session exists, not
+      // as a field on the prompt that follows it.
+      assert.deepEqual(test.selections, [{ provider: 'deepseek-official', model: 'deepseek-reasoner' }])
       const state = await test.state()
       const mapped = Object.values(state.sessions).find(session => session.localSessionId === blank.localSessionId)
       assert.ok(mapped)
@@ -1357,8 +1359,6 @@ describe('blank mirror catalog access', () => {
       const blank = await test.service.startBlankSession('host-test', { localWorkspaceId, agentPreset: 'standard' })
 
       // Picking from the remote catalog on the empty composer must not be lost.
-      // `deepseek-reasoner` is one the fixture's remote catalog actually offers:
-      // a pick the remote cannot route is deliberately dropped before sending.
       test.service.setSelection(blank.localSessionId, { provider: 'deepseek-official', model: 'deepseek-reasoner' })
       const lazy = test.liveAgents.get(blank.localSessionId) as unknown as {
         session: unknown
@@ -1368,7 +1368,8 @@ describe('blank mirror catalog access', () => {
       assert.equal(recorded?.model, 'deepseek-reasoner', 'the pick must be readable before sending')
       assert.equal(recorded?.provider, 'deepseek-official')
 
-      // Promotion is what creates the remote Session; the pick has to travel with it.
+      // Promotion is what creates the remote Session; the pick is forwarded then,
+      // as its own operation, and before the prompt that first uses it.
       const sendable = lazy as unknown as {
         send(message: unknown, target?: unknown, wakeup?: boolean): void
       }
@@ -1377,8 +1378,8 @@ describe('blank mirror catalog access', () => {
         await new Promise(resolve => setTimeout(resolve, 10))
       }
       assert.equal(test.prompts.length, 1)
-      assert.equal(test.prompts[0]?.selection?.model, 'deepseek-reasoner')
-      assert.equal(test.prompts[0]?.selection?.provider, 'deepseek-official')
+      assert.deepEqual(test.selections, [{ provider: 'deepseek-official', model: 'deepseek-reasoner' }],
+        'the pick was forwarded as a pick, exactly once')
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()

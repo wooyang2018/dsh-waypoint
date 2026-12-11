@@ -25,30 +25,8 @@ import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
 import type { HostView } from '../../src/hosts/types.ts'
 import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
-import { remoteFailureFor, type RemoteHostsService } from '../../src/service.ts'
+import type { RemoteHostsService } from '../../src/service.ts'
 import { recordArchived, recordUnarchived } from './archive-bookkeeping.ts'
-
-/**
- * Build the failure the mirror actually observes for an unusable selection.
- *
- * `RemoteHostsService.promptSession` normalizes every remote failure through
- * {@link remoteFailureFor}, so the fixture asks that function for the shape
- * rather than restating it: the wrapper's code, its `details.remoteCode` and its
- * retryable flag are what the mirror branches on (`isSelectionRejection`), and a
- * hand-written copy kept the cases green through a change to any of them.
- * @param selection - the model the fake host refuses.
- * @param legacy - report it the way a pre-fix agent did, as a bare `internal`.
- */
-function selectionRejection(selection: { provider: string; model: string }, legacy = false): LocalError {
-  return remoteFailureFor(new RemoteProtocolError({
-    code: legacy ? 'internal' : 'session/model-unavailable',
-    message: legacy
-      ? 'remote agent request failed'
-      : `model ${selection.provider}/${selection.model} is not available on this remote host`,
-    // The legacy agent reported the refusal as a retryable internal fault.
-    retryable: legacy,
-  }))
-}
 
 interface FixtureSelection { provider: string; model: string; reasoningEffort?: string }
 interface FixtureAgent {
@@ -515,7 +493,6 @@ export function harness(
      * prompt with the same text, and only this field says which one happened.
      */
     mode?: 'queue' | 'steer'
-    selection?: { provider: string; model: string }
     /**
      * Ordered content the mirror forwarded.
      *
@@ -533,8 +510,6 @@ export function harness(
      */
     requestId?: string
   }> = []
-  /** Prompts the fixture refused because the selection was "unavailable". */
-  const rejectedPrompts: Array<{ sessionId: string; text: string }> = []
   /**
    * Capabilities the fixture host advertises.
    *
@@ -549,9 +524,8 @@ export function harness(
   const unverifiedRemoteAttachments = new Map<string, Buffer>()
   /** Requests the mirror made to read a remote attachment. */
   const attachmentReads: Array<{ kind: string; ref: Record<string, unknown> }> = []
-  let rejectSelection: { provider: string; model: string } | undefined
-  /** Whether the fixture reports the rejection the way a pre-fix agent did. */
-  let legacyRejection = false
+  /** Refuse every `selectModel` with this failure until it is cleared. */
+  let failSelectModel: Error | undefined
   /** Catalog the fixture advertises; undefined serves a single-provider default. */
   let catalog: {
     default: { provider: string; model: string }
@@ -979,7 +953,13 @@ export function harness(
       cancelled.push(sessionId)
       return { accepted: true }
     },
-    async selectModel(_host: string, _session: string, selection: unknown) { selections.push(selection) },
+    async selectModel(_host: string, sessionId: string, selection: unknown) {
+      if (failSelectModel !== undefined) throw failSelectModel
+      selections.push(selection)
+      // Interleaved with `prompt:` entries so a case can prove a draft's pick
+      // reaches the host *before* the prompt that first uses it.
+      order.push(`selection:${sessionId}`)
+    },
     /** One generation continuation forwarded to the fake host. */
     async promptContinuation(hostId: string, sessionId: string, requestId?: string): Promise<AcceptedResult> {
       continuations.push({ hostId, sessionId, ...requestId === undefined ? {} : { requestId } })
@@ -1115,23 +1095,16 @@ export function harness(
       sessionId: string,
       text: string,
       mode?: unknown,
-      selection?: { provider: string; model: string },
       content?: readonly PromptContentPart[],
       requestId?: string,
     ): Promise<AcceptedResult> {
       promptSessionEntered?.()
       if (promptSessionGate !== undefined) await promptSessionGate
       if (failPrompt) throw new Error('remote prompt failed')
-      if (selection !== undefined && rejectSelection !== undefined
-        && selection.provider === rejectSelection.provider && selection.model === rejectSelection.model) {
-        rejectedPrompts.push({ sessionId, text })
-        throw selectionRejection(selection, legacyRejection)
-      }
       prompts.push({
         sessionId,
         text,
         ...mode === 'queue' || mode === 'steer' ? { mode } : {},
-        ...selection === undefined ? {} : { selection },
         ...content === undefined ? {} : { content },
         ...requestId === undefined ? {} : { requestId },
       })
@@ -1282,8 +1255,8 @@ export function harness(
     setUpdateQueueFailure(value: Error | undefined) { failUpdateQueue = value },
     /** Answer `snapshot` with this failure until it is cleared, as a dead host does. */
     setSnapshotFailure(value: Error | undefined) { failSnapshot = value },
-    setRejectSelection(value: { provider: string; model: string } | undefined) { rejectSelection = value },
-    setLegacyRejection(value: boolean) { legacyRejection = value },
+    /** Refuse `selectModel` with this failure until it is cleared. */
+    setFailSelectModel(value: Error | undefined) { failSelectModel = value },
     setCatalog(value: typeof catalog) { catalog = value; catalogCalls = 0 },
     /** Report an empty catalog so the prompt path cannot pre-check. */
     disableCatalog() { catalogDisabled = true; catalog = undefined },
@@ -1322,7 +1295,6 @@ export function harness(
       localAttachments.set(ref, value)
     },
     attachmentReads,
-    rejectedPrompts,
     setFailEnter(value: boolean) { failEnter = value },
     setHostPhase(value: 'connected' | 'disconnected') { host.phase = value },
     setCreatedPreset(value: string | undefined) { createdPreset = value },

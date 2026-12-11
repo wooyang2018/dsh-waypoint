@@ -272,6 +272,8 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 把四个具名步骤（`#settleColdRemote`、`#forwardWithSelectionFallback`、`#enterAgentScope`、`#mirrorSubagentDag`）搬出来时，被测试覆盖得最厚的那个（`#mirrorSubagentDag`，撤掉会让 48 个用例变红）最好搬；完全没有覆盖的那个（`#settleColdRemote`，整段删掉 2016 个测试全绿）反过来花的时间最久。原以为风险与「块的大小」相关，实际相关的是「有没有网」。
 
+`#forwardWithSelectionFallback` 后来整段删掉了（提示不再携带模型选择），这补上了同一条经验的另一半：**覆盖得薄的地方也可能是"这个前提本身要没了"的地方**。它的用例全都在测「选择被拒之后怎么重发」，于是没有一条会提示"选择本就不该挂在提示上"。
+
 **现在的规则**：动一个方法之前先问「撤掉它有没有用例会红」，而不是先看它多长。
 
 ### 文件里没有任何分节标记

@@ -428,7 +428,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 - 每个写路由都由与读相同的 bearer token 加 loopback 检查认证。
 - `session.create` 加入一个既有工作区或一个显式的远端目录；它绝不创建远端 DSH 工作区 registry 之外的任意本地路径。
-- `session.prompt` 提交文本与可选的模型选择。文件读与终端输入是独立认证的端点；文件面是只读的，而终端面能到达主机 shell。审批走专用的审批流，本地界面的决定被 POST 回这个 agent。一次提示仍可能让远端 DSH agent 在远端 sandbox 与审批策略下用它自己的工具。
+- `session.prompt` 提交文本与内容块，**不携带** `provider`/`model`：模型是会话自己的状态，由 `session.model` 单独写入。带模型字段的提示会被拒（`request/invalid`），因为远端一旦看到它们就会再跑一次选模型，等于让每条消息都重新定一次模型。文件读与终端输入是独立认证的端点；文件面是只读的，而终端面能到达主机 shell。审批走专用的审批流，本地界面的决定被 POST 回这个 agent。一次提示仍可能让远端 DSH agent 在远端 sandbox 与审批策略下用它自己的工具。
 - `session.prompt-identity` 无条件广告，且**不**折进 `session.prompt`：它承诺的是主机把调用方给的 `requestId` 记成那条消息的 `source.rpcId`，而不是自己铸一个。早于它的 agent 照常接受这条路由、也照常忽略这个未知键、于是静默地自己铸 id——而调用方从此再也看不到自己的 id 回来。两种失败完全不同：一种答"这台主机做不到，请重装"，另一种让客户端的回声气泡永远挂在真消息旁边。所以客户端必须能在**发出提示之前**看到这一项，缺它就拒绝（`mirror/unsupported` + `error.agentOutdated`）。镜像转发时两次尝试（选择被拒后的重发）都带同一个 id：主机把重复的 request id 当成同一次请求，这正是重发不会变成第二条提示的原因。
 - bearer token 授予会话写能力、对远端账户能读的任意文件的读访问，以及在远端主机上的一个登录 shell。把它当秘密对待，把 agent 留在 loopback 上。
 - `session.cancel` 只取消一个既存活会话的当前轮。

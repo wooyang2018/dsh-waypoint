@@ -19,6 +19,27 @@
 
 ### Changed
 
+- **A prompt no longer carries a model selection; the choice is forwarded once, by the operation that exists
+  for it.** The remote's `promptSession` re-runs its own `selectModel` whenever a request names a provider and
+  model, so a prompt-carried selection made every single message a second writer of the Session's model. The
+  value it wrote was whatever this machine had last replayed, which is stale after another client picks a
+  model and stale after a restart: a conversation whose model had been changed elsewhere silently went back
+  to the old one on the next message, and nothing on either side reported it. Prompts now travel with text,
+  content, `mode` and `requestId` only, and `provider`/`model`/`reasoningEffort` on a prompt body are refused
+  (`request/invalid`) rather than ignored — a caller that still sends them would otherwise believe the pick
+  had been applied. `RemoteMirrorService.installSelection` is the one path that tells the host about a model
+  change, and a materialized mirror no longer writes a local `model/selection` at all: the host records it
+  and the replayed event is what this side reads back. The picker still shows the choice immediately, out of
+  `pendingSelection`, which is cleared when the host's echo lands. A draft keeps its local `model/selection`
+  — it has no remote Session to address — and materialization forwards it once, before the first prompt.
+- **A refused model pick is reported to the person who made it, in their language.** The failure used to be
+  swallowed by a prompt-path fallback that silently resent the message without the selection, so a model the
+  remote could not serve turned into a turn running under a different model than the one on screen. It now
+  throws with a stable `ui` key (`error.modelSelectionFailed`) that the model directory's commit path renders
+  through the selector's own transient toast; nothing is recorded locally, and the trigger keeps the model it
+  was showing. The machinery the old behaviour needed is gone with it — `#forwardWithSelectionFallback`,
+  `#selectionUnavailable` (the catalog pre-check), `rejectedSelections`, `handlingSelection`, `selectionKey`,
+  `isSelectionRejection`, and the three fixture knobs that drove them.
 - **Mounting a mirrored Session no longer pushes this machine's sandbox mode over the remote's.** On
   every mount and re-attach the mirror compared its local `sandboxMode` projection with the newest
   remote `sandbox/mode` event and, when they differed, wrote the local value to the host. That

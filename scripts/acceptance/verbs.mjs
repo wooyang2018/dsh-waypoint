@@ -996,9 +996,10 @@ export const CORE_VERBS = {
   /**
    * Record a model selection for one mirrored Session.
    *
-   * The selection lives locally and is forwarded on the next prompt, so "accepted"
-   * is the observable here; the forwarded value is what `#sendPrompt` reads. That
-   * second half needs a real turn, which `session-prompt` owns.
+   * The selection is forwarded to the host immediately, so "accepted" means the
+   * remote took it — not that a later prompt will carry it. The remote's own
+   * `model/selection` event is the second half, and `session.snapshot` reports its
+   * seq as `selectionSeq`; a prompt never carries a selection at all.
    */
   'session.model': async context => {
     const api = requireApi(context)

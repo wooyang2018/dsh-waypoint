@@ -1,6 +1,6 @@
 {
   "id": "model-catalog",
-  "title": "A mirrored Session's model menu is the remote host's catalog, and a selection is recorded",
+  "title": "A mirrored Session's model menu is the remote host's catalog, and a pick reaches the host without a prompt",
   "requires": {
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
@@ -35,6 +35,16 @@
     {
       "verb": "session.model",
       "expect": { "accepted": true }
+    },
+    {
+      "verb": "session.await",
+      "args": { "types": ["model/selection"], "timeoutMs": 45000 },
+      "expect": { "found": true }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": { "limit": 200 },
+      "expect": { "selectionSeq": { "min": 1 }, "promptCount": 0 }
     }
   ]
 }

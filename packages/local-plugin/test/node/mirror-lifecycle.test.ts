@@ -17,29 +17,55 @@ async function mounted(children = false) {
   return { ...test, agent: test.liveAgents.get(record.localSessionId)!, record }
 }
 
-function deferred() {
-  let resolve!: () => void
+/**
+ * Wait for asynchronous work a case asserts on.
+ *
+ * `agent.model.select` hands the forward to the service without awaiting it — DSH's
+ * `AgentModel.select` is synchronous — so the observable appears some turns later.
+ * Checking it each turn stops as soon as it holds and fails by name when it never
+ * does, which a fixed sleep cannot do in both directions.
+ * @param done - state to wait for.
+ * @param reason - what the case waited for, named on failure.
+ */
+async function settle(done: () => boolean, reason: string): Promise<void> {
+  const deadline = Date.now() + 2_000
+  while (Date.now() < deadline) {
+    if (done()) return
+    await new Promise(resolve => { setImmediate(resolve) })
+  }
+  assert.fail(`the forward never settled: ${reason}`)
+}
+
+function deferred() {  let resolve!: () => void
   const promise = new Promise<void>(done => { resolve = done })
   return { promise, resolve }
 }
 
 describe('mirror Agent integration', () => {
-  it('records and forwards model choices without importing the unreleased AgentModel class', async () => {
+  it('forwards model choices through the service rather than the local log', async () => {
     const test = await mounted()
     try {
       const choice = { provider: 'fixture', model: 'model', reasoningEffort: 'high' }
       test.agent.model.select(choice)
       choice.model = 'mutated-by-caller'
+      // The pick is forwarded by the operation that owns model choices, so the
+      // assertion has to wait for that round trip rather than for a local append.
+      await settle(() => test.selections.length === 1, 'the first pick is forwarded')
       assert.deepEqual(test.service.forwardedSelection(test.record.localSessionId), {
         provider: 'fixture',
         model: 'model',
         reasoningEffort: 'high',
-      })
+      }, 'the in-flight pick is what the picker shows until the host confirms')
+
+      // The same choice again is not a second round trip.
       test.agent.model.select({ provider: 'fixture', model: 'model', reasoningEffort: 'high' })
-      assert.equal(test.selections.length, 1)
+      assert.equal(test.selections.length, 1, 'a repeated pick is already what the host was told')
+
+      // A different effort is a different choice, so it is forwarded.
       test.agent.model.select({ provider: 'fixture', model: 'model' })
-      assert.equal(test.selections.length, 2)
+      await settle(() => test.selections.length === 2, 'a changed effort is forwarded')
       assert.equal(test.service.forwardedSelection(test.record.localSessionId)?.reasoningEffort, undefined)
+
       // A read is detached: mutating it must not reach the recorded choice.
       const read = test.service.forwardedSelection(test.record.localSessionId)
       assert.ok(read !== undefined)
@@ -50,13 +76,14 @@ describe('mirror Agent integration', () => {
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('persists an explicit choice matching initial options and prefers recorded model state', async () => {
+  it('prefers the host record over the in-flight pick once the echo lands', async () => {
     const test = await mounted()
     try {
       const initial = test.service.forwardedSelection(test.record.localSessionId)
       assert.ok(initial !== undefined)
+      // Re-picking what is already chosen is not a forward at all.
       test.agent.model.select(initial)
-      assert.equal(test.selections.length, 1)
+      assert.equal(test.selections.length, 0, 'the host is already on this selection')
       const recorded = { provider: 'remote-provider', model: 'remote-model' }
       test.ctx.provide('sessionProjections', { stateOf: () => ({ pending: null, lastUsed: recorded }) } as never)
       assert.deepEqual(test.service.forwardedSelection(test.record.localSessionId), recorded)
@@ -65,7 +92,11 @@ describe('mirror Agent integration', () => {
       read.model = 'mutated-read'
       assert.equal(recorded.model, 'remote-model')
       test.agent.model.select(initial)
-      assert.equal(test.selections.length, 2, 'an older log choice must not hide a different recorded model')
+      await settle(() => test.selections.length === 1, 'a choice the host is not on is forwarded')
+      // The host's record still answers while the pick is in flight? No — the
+      // in-flight value wins, because it is the newer intent and the recorded one
+      // is what it replaces.
+      assert.deepEqual(test.service.forwardedSelection(test.record.localSessionId), initial)
       await test.ctx.serial('agent/created' as never, { agent: test.agent } as never)
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })

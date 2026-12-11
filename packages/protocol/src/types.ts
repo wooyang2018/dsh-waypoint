@@ -888,10 +888,6 @@ export interface PromptSessionRequest {
   /** Ordered content; when omitted the agent uses `text` alone. */
   readonly content?: readonly PromptContentPart[]
   readonly mode?: PromptDeliveryMode
-  /** Optional model selection to install on the remote session before prompting. */
-  readonly provider?: string
-  readonly model?: string
-  readonly reasoningEffort?: string
   /**
    * The identity the *caller* gave this prompt, carried to the host that writes
    * the durable message.

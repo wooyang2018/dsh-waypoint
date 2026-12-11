@@ -411,9 +411,6 @@ export interface HostApiPayloads {
     sessionId: string
     text: string
     mode?: PromptDeliveryMode
-    provider?: string
-    model?: string
-    reasoningEffort?: string
   }
   /**
    * Run one slash command on a mirrored Session, in the process that owns it.

@@ -1158,27 +1158,3 @@ export function promptParts(message: unknown): MirrorPromptPart[] {
   }
   return parts
 }
-
-export function selectionKey(selection: MirrorModelSelection): string {
-  return `${selection.provider}/${selection.model}`
-}
-
-/**
- * Recognize the remote's "this host cannot serve that model" rejection.
- *
- * `RemoteHostsService.promptSession` normalizes every remote failure into a
- * `LocalError` whose `details.remoteCode` carries the protocol code, so that is
- * the authoritative signal.
- *
- * Only `session/model-unavailable` qualifies. A generic `internal` code is the
- * remote HTTP layer's catch-all for *any* unexpected throw, so treating it as a
- * model problem would discard the user's selection on an unrelated fault — and
- * resending could deliver the same prompt twice if the remote had already
- * queued it. Older agents collapsed the rejection into `internal`, but this
- * plugin ships its own agent, and that agent translates the code, so no
- * compatibility window remains.
- */
-export function isSelectionRejection(error: unknown): boolean {
-  const candidate = error as { details?: { remoteCode?: unknown } } | null | undefined
-  return candidate?.details?.remoteCode === 'session/model-unavailable'
-}

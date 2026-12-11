@@ -365,17 +365,16 @@ const HANDLERS: EndpointHandlers = {
     if (mode !== undefined && mode !== 'queue' && mode !== 'steer') {
       throw new LocalError('request/invalid', 'mode must be queue or steer')
     }
-    const provider = optionalStringField(body, 'provider')
-    const model = optionalStringField(body, 'model')
-    const reasoningEffort = optionalStringField(body, 'reasoningEffort')
+    // No provider/model here, deliberately. A prompt is a message; the model it
+    // runs under is the Session's own state, changed through `host/session/model`.
+    // The remote's `promptSession` re-runs its `selectModel` for a request that
+    // names one, so accepting these fields would let a message silently put back a
+    // choice this machine had merely replayed.
     return service.promptSession(
       requireStringField(body, 'hostId'),
       requireStringField(body, 'sessionId'),
       requireText(body, 'text'),
       mode,
-      provider === undefined || model === undefined
-        ? undefined
-        : { provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort } },
     )
   },
   'host/session/cancel': ({ service, payload }) => {

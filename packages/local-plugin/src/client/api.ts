@@ -185,7 +185,7 @@ export interface HostsApi {
   /** No caller in the UI; the endpoint itself is covered by the removal tests. */
   readonly createSession: (hostId: string, input: { workspaceId?: string; cwd?: string; agentPreset?: string }) => Promise<HostCreateSessionResult>
   /** No caller: the mirror service and the `remote_session_prompt` tool reach the endpoint by other paths. */
-  readonly prompt: (hostId: string, sessionId: string, text: string, mode?: PromptDeliveryMode, selection?: { provider: string; model: string; reasoningEffort?: string }) => Promise<AcceptedResult>
+  readonly prompt: (hostId: string, sessionId: string, text: string, mode?: PromptDeliveryMode) => Promise<AcceptedResult>
   /** No caller: cancellation is issued by the mirror service, not the Settings page. */
   readonly cancel: (hostId: string, sessionId: string) => Promise<AcceptedResult>
 }
@@ -251,12 +251,11 @@ export function createHostsApi(ctx: Context): HostsApi {
       ...length === undefined ? {} : { length },
     }, signal),
     fileSearch: (sessionId, request, signal) => call('host/files/search', { sessionId, ...request }, signal),
-    prompt: (hostId, sessionId, text, mode, selection) => call('host/session/prompt', {
+    prompt: (hostId, sessionId, text, mode) => call('host/session/prompt', {
       hostId,
       sessionId,
       text,
       ...mode === undefined ? {} : { mode },
-      ...selection === undefined ? {} : selection,
     }),
     cancel: (hostId, sessionId) => call('host/session/cancel', { hostId, sessionId }),
   }
