@@ -306,34 +306,18 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 ### 其它
 
-以下每一项**不是人的待办**，是 agent 还没做成的事——缺的是环境或能力，不是缺一个人去点。写在这里是为了让「没覆盖」有名字，而不是把它们混进上面那份人的清单：
+以下每一项**不是人的待办**，是 agent 还没做成的事——缺的是环境或能力，不是缺一个人去点。写在这里是为了让「没覆盖」有名字，而不是把它们混进上面那份人的清单。
 
-- **审批与提问**到达本地卡片并把决定送回远端。提示词本身能过，但触发一次审批要求远端模型真的调一个写工具，而两台测试主机上这一轮都以 `MISSING_CREDENTIAL` 结束（`llm-deepseek: no api key for provider route "deepseek-official"`）。补它需要一台配好那个 provider 凭据的主机——那台机器由人提供，场景由 agent 写。
+- **审批到达本地卡片并把决定送回远端。** 缺的是一个**产品层**的决定，不是场景：DSH 0.2.2-rc.5 把审批服务注册成 `approval`，而本仓库有九处代码查的是 `userApproval`（`remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具）。后果是 `#canSetApprovalPolicy()` 永远答 false，agent 从不广告 `session.approval`，`installMirroredApprovalPolicy` 拿到 `undefined` 后**静默返回空 disposer**。改名牵动 peer 区间（`>=0.2.2-rc.2 <0.3.0-0`），要先确认 rc.2 叫哪一个，所以需要一次单独的决定。
+
+- **提问到达本地卡片。** 这一条试了八种假设，全部实测推翻：`mirrorSessions: false`（设成 `true` 结果相同）、能力守卫（`question.follow` 在 44 项能力里）、路由路径（`/questions/events` 确实在已部署的包里）、agent 版本（换成 `1.5.1` 后结果相同）、本地流未连（`#syncHost` 是唯一调用者，`syncHostNow` 在镜像关闭时直接抛错——但镜像打开后卡片仍不出现）。**当前状态是可复现的观测，不是结论**：`ask_user_question` 被调用（`tool/call` 有 1 条），`tool/result` 永远是 0，页面无卡片，主机日志无 warning。
+
+- **重启后原生空白在第一次提示时被提拔。** 链路已经全部打通（`blank-promotion` 场景，见场景表），但它在本机报 `environment-invalid`，原因是**另一个真实缺陷**：`#createBlankSession` 在 `#defaultSelection()` 为空时硬编码回退到 `{ provider: 'deepseek-official', model: 'deepseek-flash' }`。一次性 profile 不组合 default-model 服务，而这台主机唯一的凭据是 `tt-switch-…`，于是那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束。写死的回退到一台主机可能不服务的 provider 是产品决定，修法（留空让远端用自己的默认，或从能力清单里挑可用路由）需要单独定。
+
 - **旧 agent 上的拒绝**（重命名缺 `session.rename`、断连拒绝、已命名草稿不物化）。harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以跑不出缺能力的 agent；`autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、能被改回旧版本的主机。
-- **两个工作区的未发送草稿**互相隔离。试写过，没提交：两次点击之间无法确认驱动真的切到了另一个会话，于是「草稿被共享」与「点击没生效」分不开。这是 agent 缺一个能读当前会话的观测，不是人该去手工验的东西。
-- **重启后创建的原生空白**在第一次提示时被提拔（`startHost.restart()` 已存在，没有场景用它）。agent 写一个新的 `ui` 场景即可。
-- **一次被远端拒绝的模型选择**报在选择器里。正向的一半（远端确实收下了选择，`session.snapshot` 的 `selectionSeq` 增长且 `promptCount` 仍为 0）由 `session-model-first-turn` 与 `model-catalog` 覆盖；反向的一半——拒绝之后用户看到一句话、触发器停在原来的模型上——没有路径。试过的每一条，以及各自失败在哪：
 
-  | 尝试 | 结果 |
-  |---|---|
-  | `ui.text` / `ui.attr` 读选择器的瞬时提示 | 读不到。DSH 的 `Toast` 渲染在 composer 卡片的 portal 里，`ui.*` 的 role/selector 只解析主文档；portal 是兄弟节点，按选择器找它就是找不到 |
-  | 断言 `host/session/model` 抛错 | `run.mjs` 把抛出的步骤记为**场景失败**，不是"预期内的拒绝"；今天没有 `expectError` 之类的写法，加一个等于给驱动开一条新语义 |
-  | 让远端目录广告一个它装不了的模型 | 需要一台能改 provider 表的主机，且目录的 `models` 由远端 agent 自己报；场景声明 `autoProvision: false` 时改不了它，声明 `true` 会让远端 `dsh web` 重启一次 |
-  | 断开主机再点选择 | 断连时拒绝发生在 `#requireConnectedHost`，路径与"远端拒绝"不同，证明不了后者 |
+**四条都不是人的待办**：没有一条需要人在中途点界面。前两条卡在产品决定（审批服务名、提问链路），第三条卡在同一个决定加一台能服务该 provider 的主机，第四条卡在一台可以被改回旧版本的主机。
 
-  结论：留在本清单，不进套件。要补它需要一个"预期失败"的断言原语，那是驱动层的新能力，不是场景能绕过去的。
-- **归档失败时那一行留在列表里**。`session-archive` 覆盖成功的那一半（按下快捷键之后远端会话真的从 `session.list` 里消失）；失败的一半要求远端 `archive` 返回错误，同时行仍在。试过的：
-
-  | 尝试 | 结果 |
-  |---|---|
-  | `fault.*` 注入"这条路由失败" | 只有 `fault.restart-remote`，它重启或杀掉远端进程，没有单路由失败的能力 |
-  | 停掉远端再点归档 | 停掉之后同一步之后的所有观测都失去连接，"行仍在"与"页面已经死了"分不开 |
-  | 用 `session.list` 的 `contains: false` 事后确认 | 方向相反：它能证明"发生了"，不能证明"没有发生"。断言一个缺席需要一个在那一刻可读的计数，而 `session.list` 没有 `count` 之外的时间语义 |
-  | `ui.count` 数侧栏行数 | 需要一个稳定选择器；侧栏行按 `treeitem` 的 accessible name 定位，而归档失败时这一行**没有**任何视觉变化，等于断言"没有变化"，会立刻通过——这正是被 §「判定检查」列为假通过的那种写法 |
-
-  结论：留下。补它需要两个新能力：驱动层能"让某条路由失败"，以及一个能在注入时刻证明缺席的读。
-
-这五条里没有任何一条需要人在中途操作界面——那是上一节独占的、且只有一条。
 
 ## 覆盖归属
 
@@ -361,8 +345,8 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 镜像会话里敲 `/` 出现远端命令 | 已覆盖 | `session-slash-menu`：点输入框的 **添加文件或调用指令** 打开 `/` 菜单，断言其中出现 **压缩 compact**、**目标 goal**、**下载日志 export** 三项——这些由远端 Agent 组合，本地菜单没有 |
 | 审批到达本地 UI 且决定回到远端 | **未覆盖，且不是缺场景** | 提示词本身能过（`session-prompt` 绿），但一次需要写文件的轮次在两台测试主机上都以 `MISSING_CREDENTIAL` 结束：`llm-deepseek: no API key for provider route "deepseek-official"`。也就是说，**要触发一次审批，得先让远端模型真的调一个写工具**，而这两台主机的 provider 路由拿不到 key。补它需要一台配好 `deepseek-official` 凭据的主机，不是补一个 verb |
 | 提问到达本地卡片 | **未覆盖，同上** | 同样要模型主动调 `ask_user_question`，卡在同一个凭据上 |
-| 两个工作区的未发送草稿互相隔离 | **未覆盖** | 试写过 `draft-isolation`，但没提交：在两次点击之间无法确定驱动真的切到了另一个会话（截图上两个工作区各有一行，而草稿文本跨切换仍在输入框里）。分不清「草稿被共享」和「点击没切过去」的断言，比没有断言更糟 |
-| 重启后创建的原生空白在第一次提示时被提拔 | **未覆盖** | 需要 `ui` 驱动加 `restart()`；它在 `startHost` 上存在，但没有场景用它 |
+| 两个工作区的未发送草稿互相隔离 | 已覆盖 | `draft-isolation`：往第 0 行输入 `DRAFT-ONLY-IN-A`，切到第 1 行时 `ui.selected` 断言选中确实换了、输入框为空，切回第 0 行时草稿恢复。**「切换发生」由 `aria-selected` 证明**，所以「草稿被共享」与「点击没生效」不再混为一谈——这正是它第一次没被提交的原因 |
+| 重启后创建的原生空白在第一次提示时被提拔 | **有场景，但本机报 `environment-invalid`** | `blank-promotion`：经侧边栏「新建会话」创建空白、断言远端列表不动、重启宿主、从留下的 composer 发第一条提示。链路已全部打通（为此修了四个驱动缺陷，见该 commit），但它撞上 `#createBlankSession` 硬编码回退到 `deepseek-official`，而本机只有 `tt-switch-…` 凭据。场景声明 `requires.needsProvider`，主机不满足时如实报环境无效 |
 
 `workspace-dialog-nohost` 那一行值得读第二遍，因为它是「一行覆盖了一半」的例子：`requires.noHost` 让驱动**一开始就不注册**主机，所以「断开之后」这个运行期状态它到不了。要补那一半，需要一个能在场景中途断开主机的 verb——`fault.restart-remote` 的同类，但作用在连接而不是进程上。
 
