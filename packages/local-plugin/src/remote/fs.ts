@@ -173,7 +173,9 @@ export function installRemoteFileSystem(
    * Remote directories already reported as cut by the agent's entry cap.
    *
    * `FsDirEntry[]` cannot carry the flag, so the warning is the only channel. Once
-   * per path keeps a re-listing panel from repeating the line every refresh.
+   * per path keeps a re-listing panel from repeating the line every refresh, and
+   * the set is capped at {@link REPORTED_MISS_LIMIT} for the same reason the miss
+   * set below is: deduplication needs a bound the panel's lifetime cannot outgrow.
    */
   const reportedTruncations = new Set<string>()
   const noteUnmapped = (
@@ -494,6 +496,14 @@ export function installRemoteFileSystem(
     // re-lists on every refresh.
     if (listing.truncated && !reportedTruncations.has(decoded.remotePath)) {
       reportedTruncations.add(decoded.remotePath)
+      // Bounded for the same reason `reportedMisses` is, and it was not: a panel
+      // left open on a moving directory added one entry per path it ever listed,
+      // for as long as the process ran. The set is for deduplication, not storage,
+      // so a bound the panel's lifetime cannot outgrow is the whole requirement.
+      if (reportedTruncations.size > REPORTED_MISS_LIMIT) {
+        const oldest = reportedTruncations.values().next()
+        if (!oldest.done) reportedTruncations.delete(oldest.value)
+      }
       ctx.logger?.warn(
         'dsh-waypoint: listing %s on %s stopped at %s entries (the remote agent\'s cap); the callers of ctx.fs.listDir cannot tell a cut listing from a complete one',
         decoded.remotePath,

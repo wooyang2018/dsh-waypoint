@@ -913,6 +913,27 @@ describe('prompt body continuations', () => {
     assert.throws(() => asPromptRequest({ text: '   ' }), /non-empty string/u)
     assert.deepEqual(asPromptRequest({ text: 'hello' }), { text: 'hello' })
   })
+
+  it('refuses a prompt that names a model selection', () => {
+    // A prompt is a message; the model it runs under is the Session's own state,
+    // changed through the session-model route. Accepting these on a prompt would
+    // make every message a second writer of that state — which is how a
+    // conversation whose model was changed elsewhere went back to the old one on
+    // its next message. Refused rather than ignored: a caller that still sends
+    // them would otherwise believe the pick had been applied.
+    for (const selection of [
+      { provider: 'deepseek-official' },
+      { model: 'deepseek-reasoner' },
+      { provider: 'deepseek-official', model: 'deepseek-reasoner' },
+      { provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: 'high' },
+    ]) {
+      assert.throws(
+        () => asPromptRequest({ text: 'hello', ...selection }),
+        /carries no model selection/u,
+        `${Object.keys(selection).join('+')} must be refused on a prompt`,
+      )
+    }
+  })
 })
 
 /**

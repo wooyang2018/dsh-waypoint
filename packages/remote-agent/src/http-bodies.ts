@@ -697,9 +697,22 @@ export function asPromptRequest(value: unknown): PromptSessionRequest {
   if ((typeof body.text !== 'string' || body.text.trim() === '') && !hasAttachment) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'text must be a non-empty string or content must include an attachment' })
   }
-  for (const key of ['text', 'provider', 'model', 'reasoningEffort'] as const) {
+  for (const key of ['text'] as const) {
     if (body[key] !== undefined && typeof body[key] !== 'string') {
       throw new RemoteProtocolError({ code: 'request/invalid', message: `${key} must be a string` })
+    }
+  }
+  // A prompt is a message; the model it runs under is the Session's own state,
+  // changed through its own select-model route. These fields used to install a
+  // selection on the way, which made every prompt a second writer of a choice the
+  // Session already held. Refused rather than ignored: a caller that still sends
+  // them would otherwise believe the pick had been applied.
+  for (const key of ['provider', 'model', 'reasoningEffort'] as const) {
+    if (body[key] !== undefined) {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: `a prompt carries no model selection; use the session model route (${key} was sent)`,
+      })
     }
   }
   const parts: PromptContentPart[] = []
@@ -720,9 +733,6 @@ export function asPromptRequest(value: unknown): PromptSessionRequest {
     ...parts.length === 0 ? {} : { content: parts },
     ...body.mode === undefined ? {} : { mode: body.mode },
     ...typeof body.requestId === 'string' ? { requestId: body.requestId } : {},
-    ...typeof body.provider === 'string' ? { provider: body.provider } : {},
-    ...typeof body.model === 'string' ? { model: body.model } : {},
-    ...typeof body.reasoningEffort === 'string' ? { reasoningEffort: body.reasoningEffort } : {},
   }
 }
 

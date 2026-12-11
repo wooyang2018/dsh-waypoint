@@ -291,11 +291,11 @@ type ReconcileResult = 'ready' | 'restarted'
  * Normalize one failure a host call reported into this plugin's taxonomy.
  *
  * A `RemoteProtocolError` crosses the tunnel with the host's own code, so the
- * wrapper keeps it in `details.remoteCode`: that field is the only place the
- * mirror can still see what the host actually said once the failure has been
- * restated as a `LocalError` (`isSelectionRejection` reads exactly it), and the
- * local `code` names this plugin's taxonomy instead of the wire's. Everything
- * else — a dropped tunnel, a timeout — becomes `agent/unavailable`.
+ * wrapper keeps it in `details.remoteCode`: that field is the only place a caller
+ * can still see what the host actually said once the failure has been restated as
+ * a `LocalError`, and the local `code` names this plugin's taxonomy instead of the
+ * wire's. Everything else — a dropped tunnel, a timeout — becomes
+ * `agent/unavailable`.
  *
  * This is the mapping on its own, without the runtime bookkeeping
  * {@link RemoteHostsService} attaches to it, so a caller that has to reproduce
@@ -1285,13 +1285,20 @@ export class RemoteHostsService {
     await this.#withClient(id, async client => { await client.selectModel(sessionId, selection) })
   }
 
-  /** Send a prompt to a remote session. */
+  /**
+   * Send a prompt to a remote session.
+   *
+   * No model selection travels with it. The remote's own `promptSession` re-runs
+   * its `selectModel` whenever a request names a provider and model, so a
+   * selection here would make every prompt a second writer of a choice the host
+   * already records — and `selectModel` is the operation that exists for it.
+   * A prompt is a message; the model it runs under is the Session's own state.
+   */
   async promptSession(
     id: string,
     sessionId: string,
     text: string,
     mode?: PromptDeliveryMode,
-    selection?: { provider: string; model: string; reasoningEffort?: string },
     content?: readonly import('@dsh-waypoint/protocol').PromptContentPart[],
     requestId?: string,
   ): Promise<AcceptedResult> {
@@ -1300,7 +1307,6 @@ export class RemoteHostsService {
         text,
         ...mode === undefined ? {} : { mode },
         ...content === undefined ? {} : { content },
-        ...selection === undefined ? {} : selection,
         ...requestId === undefined ? {} : { requestId },
       })
       return { accepted: true }

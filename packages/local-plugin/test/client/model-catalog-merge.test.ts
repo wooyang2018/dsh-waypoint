@@ -10,6 +10,7 @@ import {
   withRemoteGroups,
   type DirectoryState,
 } from '../../src/client/model-catalog-merge.ts'
+import { RemoteUiError } from '../../src/client/api.ts'
 import type { ModelCatalogResult } from '@dsh-waypoint/protocol'
 
 /**
@@ -19,6 +20,17 @@ import type { ModelCatalogResult } from '@dsh-waypoint/protocol'
  * the state it names is visible.
  */
 const SETTLE_TIMEOUT_MS = 2_000
+
+/**
+ * Translator for this plugin's namespace, as the client installs it.
+ *
+ * A refused pick is rendered here rather than by the host, so the cases need one:
+ * it answers with the key it was asked for, which makes the assertion name the copy
+ * that reached the toast instead of matching prose.
+ * @param key - the copy key the merge asked for.
+ * @returns the key itself.
+ */
+const t = ((key: string): string => key) as unknown as Parameters<typeof installModelCatalogMerge>[2]
 
 /** A catalog shaped like the one native1 reports. */
 function catalog(): ModelCatalogResult {
@@ -197,7 +209,7 @@ describe('installed merge commit path', () => {
    * Returns the *wrapped* resolver so the commit path is what gets called.
    * @param options - `catalogFails` simulates an unreachable remote catalog.
    */
-  function harness(options: { catalogFails?: boolean; catalog?: ModelCatalogResult } = {}) {
+  function harness(options: { catalogFails?: boolean; catalog?: ModelCatalogResult; refusePick?: boolean } = {}) {
     let listener: (() => void) | undefined
     const state = {
       current: null as { provider: string; model: string } | null,
@@ -248,6 +260,13 @@ describe('installed merge commit path', () => {
         return options.catalog ?? catalog()
       },
       setSessionModel: async (input: { provider: string; model: string }) => {
+        if (options.refusePick === true) {
+          // What the route throws when the host will not adopt the model: the
+          // `ui` key is the host's, and the merge is what renders it.
+          throw new RemoteUiError('agent/error', 'remote agent: model not available', {}, {
+            key: 'error.modelSelectionFailed',
+          })
+        }
         sent.push({ provider: input.provider, model: input.model })
         return { accepted: true as const }
       },
@@ -302,7 +321,7 @@ describe('installed merge commit path', () => {
 
   it('forwards a remote pick to the mirror bridge and records it locally', async () => {
     const h = harness()
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
 
     // `directoryFor` installs the wrapper and starts the merge; the merge itself
     // resolves the mirror asynchronously before it publishes.
@@ -334,7 +353,7 @@ describe('installed merge commit path', () => {
     // remote group disappears — and a merge that trusts a cached "already
     // applied" flag never puts it back, leaving the user unable to switch back.
     const h = harness()
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
 
     const wrapped = h.resolver.directoryFor() as unknown as {
       select: (selection: { provider: string; model: string }) => Promise<{ ok: boolean }>
@@ -359,7 +378,7 @@ describe('installed merge commit path', () => {
     const h = harness()
     const pending: Array<(value: ModelCatalogResult) => void> = []
     h.api.modelCatalog = () => new Promise<ModelCatalogResult>(resolve => { pending.push(resolve) })
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
 
     const readWithModel = (model: string): ModelCatalogResult => ({
       ...catalog(),
@@ -389,7 +408,7 @@ describe('installed merge commit path', () => {
 
   it('lists only the remote groups for a mirrored Session', async () => {
     const h = harness()
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
     h.resolver.directoryFor()
     await settle(() => offersRemote(h), 'the remote groups are published')
 
@@ -402,7 +421,7 @@ describe('installed merge commit path', () => {
     // The Host's own default is a local provider, so a mirrored Session would
     // advertise a model it cannot run until the user picks one.
     const h = harness()
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
     h.resolver.directoryFor()
     await settle(() => offersRemote(h), 'the remote groups are published')
 
@@ -420,7 +439,7 @@ describe('installed merge commit path', () => {
       current: { provider: 'tt-switch-local', model: 'deepseek-v4.1-flash' },
       groups: [{ id: 'tt-switch-local', name: 'TT', models: [{ id: 'deepseek-v4.1-flash', name: 'F' }] }],
     })
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
     h.resolver.directoryFor()
     await settle(() => offersRemote(h), 'the remote groups are published')
 
@@ -434,7 +453,7 @@ describe('installed merge commit path', () => {
     // Falling back would hide the failure behind models the remote cannot run:
     // the menu would look healthy and every pick would silently degrade.
     const h = harness({ catalogFails: true })
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
     h.resolver.directoryFor()
     await settle(() => h.store.getSnapshot().groups.length === 0, 'the failed catalog empties the list')
 
@@ -456,7 +475,7 @@ describe('installed merge commit path', () => {
       groups: [{ id: 'tt-switch-local', name: 'TT', models: [{ id: 'deepseek-v4.1-flash', name: 'F' }] }],
       routable: true,
     })
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
     h.resolver.directoryFor()
     await settle(() => h.store.getSnapshot().groups.length === 0, 'the failed catalog empties the list')
 
@@ -467,11 +486,37 @@ describe('installed merge commit path', () => {
     assert.equal(h.store.getSnapshot().routable, null)
   })
 
+  it('reports a refused pick in the user’s language and leaves the trigger alone', async () => {
+    // The pick is the one thing this side asks the remote to change, and the remote
+    // is where it can fail. The selector renders whatever `error` carries, so the
+    // host's own sentence must not reach it: that sentence is written in whatever
+    // language the remote host runs in. What travels instead is the localized copy.
+    const h = harness({ refusePick: true })
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
+    const wrapped = h.resolver.directoryFor() as unknown as {
+      select: (selection: { provider: string; model: string }) => Promise<{
+        ok: boolean
+        error?: { code: string; message: string }
+      }>
+    }
+    await settle(() => offersRemote(h), 'the remote group is published')
+    const before = h.store.getSnapshot().current
+
+    const result = await wrapped.select({ provider: 'remote:deepseek-official', model: 'deepseek-v4-pro' })
+
+    assert.equal(result.ok, false, 'a refused pick must not be reported as accepted')
+    assert.equal(result.error?.message, 'error.modelSelectionFailed',
+      'the caller receives the localized sentence, not the host’s prose')
+    assert.deepEqual(h.sent, [], 'nothing was accepted, so nothing was forwarded')
+    assert.deepEqual(h.store.getSnapshot().current, before,
+      'the trigger keeps the model it was showing')
+  })
+
   it('keeps a remembered remote pick when the catalog has no opinion', async () => {
     // The mirror of the case above: a pick the user made here survives a catalog
     // that cannot answer, because the memory is then the only honest answer.
     const h = harness()
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
     const wrapped = h.resolver.directoryFor() as unknown as {
       select: (selection: { provider: string; model: string }) => Promise<{ ok: boolean }>
     }
@@ -493,7 +538,7 @@ describe('installed merge commit path', () => {
     // The prompt runs on the remote Host, so a local provider is not a real
     // option; accepting it would only move the failure to send time.
     const h = harness()
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
     const wrapped = h.resolver.directoryFor() as unknown as {
       select: (selection: { provider: string; model: string }) => Promise<{ ok: boolean }>
     }
@@ -519,7 +564,7 @@ describe('installed merge commit path', () => {
         default: { provider: 'tt-switch-gone', model: 'deepseek-v4.1-flash' },
       },
     })
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
     h.resolver.directoryFor()
     await settle(() => offersRemote(h), 'the remote groups are published')
 
@@ -542,7 +587,7 @@ describe('installed merge commit path', () => {
         default: { provider: 'tt-switch-gone', model: 'deepseek-v4-pro' },
       },
     })
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
     h.resolver.directoryFor()
     await settle(() => offersRemote(h), 'the remote groups are published')
 
@@ -561,7 +606,7 @@ describe('installed merge commit path', () => {
         default: { provider: 'deepseek-official', model: 'deepseek-removed' },
       },
     })
-    installModelCatalogMerge(h.ctx as never, h.api as never)
+    installModelCatalogMerge(h.ctx as never, h.api as never, t)
     h.resolver.directoryFor()
     await settle(() => offersRemote(h), 'the remote groups are published')
 

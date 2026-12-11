@@ -244,26 +244,21 @@ export interface MirrorRuntime {
   pendingUsers: PendingUser[]
   waiters: Array<() => void>
   /**
-   * Selections this mirror already learned the remote cannot serve, keyed by
-   * `provider/model`.
+   * The model pick this mirror is forwarding but has not seen replayed yet.
    *
-   * This is a **display-only** record: it keeps the model selector from
-   * offering a model the remote just refused. It must never decide whether a
-   * prompt is sent — that is the remote catalog's job (`#selectionUnavailable`)
-   * with the rejection fallback as the backstop. Cache-only by design: it dies
-   * with the runtime, and losing it costs nothing but showing a stale option
-   * again. An explicit choice clears its entry (`forgetRejectedSelection`).
-   */
-  rejectedSelections: Set<string>
-  /**
-   * True while this mirror is installing a selection it will forward itself.
+   * The host owns the choice: it records it as a `model/selection` event in its
+   * own log, and the replay is what makes it this mirror's answer too. Until that
+   * echo arrives, though, the picker has to show the model the user just chose
+   * rather than the one it is replacing, and a second pick of the same model must
+   * not become a second round trip. Both questions are answered by this field
+   * alone, and it is deliberately not a log entry: a local `model/selection` was
+   * the second writer that made every later prompt re-impose a stale choice on
+   * the remote.
    *
-   * A selection is recorded locally first — the log entry is what a prompt sent a
-   * moment later reads — and the service's `#onLocalSessionEvent` forwards every
-   * such append. When the installer is about to forward the same selection itself,
-   * that flag keeps the listener from sending it twice.
+   * Cleared when the replayed echo lands, when the forward fails, and with the
+   * runtime. Losing it costs one round trip, never a wrong transcript.
    */
-  handlingSelection: boolean
+  pendingSelection?: MirrorModelSelection
   /**
    * Remote seqs this mirror deliberately did not project.
    *

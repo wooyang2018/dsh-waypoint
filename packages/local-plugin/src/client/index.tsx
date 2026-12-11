@@ -19,7 +19,7 @@ import { installNativeWorkspaceRouting } from './routing.ts'
 import { installModelCatalogMerge } from './model-catalog-merge.ts'
 import { installLoopbackLinkRouting } from './link-forwarding.ts'
 import { installMirrorCommandRefusals } from './mirror-command-refusals.ts'
-import { installMirrorGoalActivation } from './mirror-goal-activation.ts'
+import { installMirrorGoalActivation, type RemoteGoalsCarrier } from './mirror-goal-activation.ts'
 import { installSessionIdCopy } from './session-id-copy.ts'
 import { NS, en, zh, type LocaleFace } from './locale.ts'
 import { installPromotionPoll } from './promotion-poll.ts'
@@ -90,7 +90,11 @@ export function apply(ctx: Context): void {
   // runs the callback, which is the "no goal banner" behaviour rather than a
   // plugin that does not mount.
   ctx.inject(['remote'], scope => {
-    const scoped = /** @type {{ remote?: { goals?: { get(agent: unknown): Promise<unknown> } } }} */ (scope)
+    // The narrowed shape lives in `mirror-goal-activation.ts`, which owns the only
+    // method this module routes. Restating it here is what drifted before: the
+    // inline literal and that interface described one thing and stopped agreeing
+    // with `ClientRemote`, so the assertion failed to type-check at all.
+    const scoped = scope as unknown as { remote?: RemoteGoalsCarrier }
     ctx.effect(() => {
       const dispose = installMirrorGoalActivation(scoped.remote, api)
       return () => dispose?.()
@@ -116,7 +120,7 @@ export function apply(ctx: Context): void {
   // only renders while that menu is on its root pane, and a skin that draws its
   // own menu never renders it at all.
   try {
-    installModelCatalogMerge(ctx, api)
+    installModelCatalogMerge(ctx, api, t)
   } catch (error) {
     // A merge failure must not take the rest of the plugin down with it.
     console.warn('dsh-waypoint: model catalog merge unavailable:', error)

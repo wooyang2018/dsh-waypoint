@@ -211,8 +211,6 @@ export interface ArchivePort {
   isLocalOnlyUnarchive(localSessionId: string): boolean
   /** Re-mount one mirror after its remote Session was restored. */
   remountMirror(localSessionId: string): Promise<boolean>
-  /** Whether this host can write a title on behalf of a mirrored Session. */
-  canRenameRemote(hostId: string): boolean
   /** Rename the remote Session behind one local mirror. */
   renameRemoteFor(localSessionId: string, title: string): Promise<{ title: string; seq: number }>
 }

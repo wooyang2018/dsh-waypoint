@@ -84,6 +84,11 @@ import { requireApi } from './verb-context.mjs'
  *   Present under `desktop` only. A delivery the shell hands to the OS browser
  *   destroys the window this run drives, so a later step that needs a page asks for
  *   a fresh one rather than failing on a closed target.
+ * @property {(() => Promise<string>) | undefined} [restart] Present under the `web`
+ *   carrier only, because the host process is the driver's own child there. It stops
+ *   that host and starts it again on the same home, resolving with the new address;
+ *   a `desktop` run gets `undefined` and the verb that needs it refuses with the
+ *   reason, since restarting that host means restarting the application.
  * @property {string | undefined} hostLogPath The DSH host's own log, for diagnosing a failure.
  * @property {string} outDir Where a ui verb writes its screenshots.
  * @property {string} [remoteHome] The isolated remote home this run talks to, when
@@ -511,6 +516,7 @@ export const CORE_VERBS = {
       const hosts$ = Array.isArray(state.hosts) ? state.hosts : []
       const host$ = hosts$[0] === undefined ? {} : { ...hosts$[0] }
       const phase$ = String(host$.phase ?? '')
+      /** @type {Record<string, unknown>} */
       const flat = {
         connected: phase$ === 'connected',
         disconnected: phase$ === 'disconnected',
@@ -740,6 +746,16 @@ export const CORE_VERBS = {
       title: lastEventData(events, 'session/title', 'title'),
       model: lastEventData(events, 'model/selection', 'model'),
       selectionSeq: lastEventSeq(events, 'model/selection'),
+      // The permission state, as the host's own log records it.
+      //
+      // A preset switch writes three durable keys, and a scenario has to be able to
+      // see that they arrived: `sandboxMode` is what actually decides whether a tool
+      // may write on the host, and `permissionPreset` is the name a picker shows. Both
+      // are ordinary replayed events, so reading them here is the same replay the
+      // sidebar does — no extra route, no plugin-side state.
+      sandboxMode: lastEventData(events, 'sandbox/mode', 'mode'),
+      permissionPreset: lastEventData(events, 'permission/preset', 'preset'),
+      approvalPolicy: lastEventData(events, 'approval/policy', 'policy'),
       userMessageCount: events.filter(event => isRecord(event) && String(event.type ?? '') === 'user/message').length,
       // The count a multi-turn assertion actually wants.
       //
@@ -1032,9 +1048,10 @@ export const CORE_VERBS = {
   /**
    * Record a model selection for one mirrored Session.
    *
-   * The selection lives locally and is forwarded on the next prompt, so "accepted"
-   * is the observable here; the forwarded value is what `#sendPrompt` reads. That
-   * second half needs a real turn, which `session-prompt` owns.
+   * The selection is forwarded to the host immediately, so "accepted" means the
+   * remote took it — not that a later prompt will carry it. The remote's own
+   * `model/selection` event is the second half, and `session.snapshot` reports its
+   * seq as `selectionSeq`; a prompt never carries a selection at all.
    */
   'session.model': async context => {
     const api = requireApi(context)
@@ -1281,6 +1298,16 @@ function lastGoalChange(events) {
   return { goalRoundsStarted: roundsStarted, goalOperation: operation, goalPhase: phase }
 }
 
+/**
+ * Read one last string field out of a Session log's events.
+ *
+ * Wide on purpose: the harness reads whichever field a scenario names, and the
+ * event shape belongs to the host's contract rather than to this file.
+ * @param {readonly unknown[]} events the Session's events, oldest first.
+ * @param {string} type the event type to match.
+ * @param {string} key the field inside that event's `data`.
+ * @returns the last matching string, or null when none did.
+ */
 function lastEventData(events, type, key) {
   let value = null
   for (const event of events) {

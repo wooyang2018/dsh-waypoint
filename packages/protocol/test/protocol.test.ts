@@ -591,9 +591,6 @@ describe('RemoteAgentClient', () => {
       client => client.promptSession('s1', {
         text: 'hello',
         mode: 'steer',
-        provider: 'deepseek',
-        model: 'reasoner',
-        reasoningEffort: 'high',
         content: [{ type: 'text', text: 'hello' }],
         requestId: 'caller-minted-id',
       }),

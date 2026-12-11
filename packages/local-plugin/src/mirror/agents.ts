@@ -68,19 +68,18 @@ export class RemoteMirrorAgent implements MirrorAgent {
    */
   readonly model = {
     current: (): MirrorModelSelection | undefined => undefined,
-    // Record choices in the mirror log so the existing bridge forwards them to the remote.
+    /**
+     * Hand the choice to the service, which forwards it to the host that owns it.
+     *
+     * Nothing is appended here. A local `model/selection` used to be the record a
+     * prompt read on its way out, which made this log a second writer of a fact the
+     * host records itself — and made every later prompt re-impose it. A refusal is
+     * reported rather than thrown: `AgentModel.select` is synchronous in DSH's
+     * contract, so there is no caller left to hand a failure to.
+     */
     select: (selection: MirrorModelSelection): void => {
-      // An explicit choice supersedes an earlier rejection: the user may have
-      // just installed that model on the remote, so retry the selection once
-      // instead of silently ignoring their intent forever.
-      this.#mirror.forgetRejectedSelection(this.#runtime, selection)
-      const previous = this.#mirror.selectionFor(this.#runtime, false)
-      if (previous?.provider === selection.provider && previous.model === selection.model
-        && previous.reasoningEffort === selection.reasoningEffort) return
-      this.session.append('model/selection', {
-        provider: selection.provider,
-        model: selection.model,
-        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort as ReasoningEffort },
+      void this.#mirror.installSelection(this.id, selection).catch(error => {
+        this.#mirror.reportSelectionFailure(this.#runtime, error)
       })
     },
   }
@@ -175,6 +174,9 @@ export class LazyRemoteMirrorAgent implements MirrorAgent {
       const previous = this.#mirror.selectionForBlank(this.session)
       if (previous?.provider === selection.provider && previous.model === selection.model
         && previous.reasoningEffort === selection.reasoningEffort) return
+      // A draft has no remote Session, so its own log is the only place this can
+      // live until materialization forwards it. That is the one remaining local
+      // `model/selection`, and it is why the type stays in `MIRROR_WRITES_TOO`.
       this.session.append('model/selection', {
         provider: selection.provider,
         model: selection.model,

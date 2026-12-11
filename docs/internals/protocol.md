@@ -428,12 +428,12 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 - 每个写路由都由与读相同的 bearer token 加 loopback 检查认证。
 - `session.create` 加入一个既有工作区或一个显式的远端目录；它绝不创建远端 DSH 工作区 registry 之外的任意本地路径。
-- `session.prompt` 提交文本与可选的模型选择。文件读与终端输入是独立认证的端点；文件面是只读的，而终端面能到达主机 shell。审批走专用的审批流，本地界面的决定被 POST 回这个 agent。一次提示仍可能让远端 DSH agent 在远端 sandbox 与审批策略下用它自己的工具。
+- `session.prompt` 提交文本与内容块，**不携带** `provider`/`model`：模型是会话自己的状态，由 `session.model` 单独写入。带模型字段的提示会被拒（`request/invalid`），因为远端一旦看到它们就会再跑一次选模型，等于让每条消息都重新定一次模型。文件读与终端输入是独立认证的端点；文件面是只读的，而终端面能到达主机 shell。审批走专用的审批流，本地界面的决定被 POST 回这个 agent。一次提示仍可能让远端 DSH agent 在远端 sandbox 与审批策略下用它自己的工具。
 - `session.prompt-identity` 无条件广告，且**不**折进 `session.prompt`：它承诺的是主机把调用方给的 `requestId` 记成那条消息的 `source.rpcId`，而不是自己铸一个。早于它的 agent 照常接受这条路由、也照常忽略这个未知键、于是静默地自己铸 id——而调用方从此再也看不到自己的 id 回来。两种失败完全不同：一种答"这台主机做不到，请重装"，另一种让客户端的回声气泡永远挂在真消息旁边。所以客户端必须能在**发出提示之前**看到这一项，缺它就拒绝（`mirror/unsupported` + `error.agentOutdated`）。镜像转发时两次尝试（选择被拒后的重发）都带同一个 id：主机把重复的 request id 当成同一次请求，这正是重发不会变成第二条提示的原因。
 - bearer token 授予会话写能力、对远端账户能读的任意文件的读访问，以及在远端主机上的一个登录 shell。把它当秘密对待，把 agent 留在 loopback 上。
 - `session.cancel` 只取消一个既存活会话的当前轮。
 - `session.archive` 与 `session.unarchive` 是一对，本地插件只向同时广告两者的主机转发 `session.archive`。已归档会话在恢复之前不跑任何模型步骤，所以没有回头路的远端归档会留下一个看起来可用、却拒绝每次提示的镜像。`session.unarchive` 只把 id 从归档集合里移除——它不授予任何新写面，且对未归档的会话是幂等的。
-- `session.rename` 单独广告而不是成对，因为缺它的 agent 的回退是降级而不是拒绝：本地插件只重命名本地投影。那不是归档陷阱——一个只留在本地的标题不搁浅任何东西，只是在镜像被重建时被忘掉——所以这个动作不需要成对广告。本地插件因此自己单独检查这一项能力再转发。
+- `session.rename` 单独广告而不是成对，因为没有可配对的另一半。它的回退是**拒绝**而不是本地重命名：只写进投影的标题会被下一条重放的 `session/title` 覆盖，所以调用方会被告知"改名成功了"，然后看着它消失。本地插件因此在转发前自己单独检查这一项能力，缺它就以 `mirror/unsupported` + `error.agentOutdated` 拒绝，**两侧都不写**。主机未连接是另一个答案（`host/not-connected`，可重试）：能力查询在主机没有健康文档时同样答"没有"，所以这两条必须分开，否则会让用户去重装一台只是掉线的机器上的 agent。
 - `session.working-directory` 单独广告，它的回退是拒绝而不是本地写：拥有该会话的主机解析路径、校验它、再追加 `working-directory/change`，而一个无法转发它的客户端必须让这次变更失败，而不是在本地提交一次。被提交的变更还会往远端对话里注入一条 `working-directory` 用户提示；镜像按模型上下文把它丢掉（`source.kind !== 'user'` 规则），于是两侧都不显示重复气泡。
 - `session.approval` 只在主机组合出一个带 `setPolicy` 的审批服务时才广告。策略是 agent loop 在下一步读的一条会话日志事实，解释这次变更的提示被注入远端对话——镜像会把它重放出来。一个把策略记在本地镜像里的做法会显示一个这台主机从未采纳的策略，而门面又会吞掉那条提示。
 - `session.fork` 只在主机自己的 controller 有 `fork` 方法时广告，而路由的 `atSeq` 用的是**这台主机**的事件编号。子会话在这里创建——从这份日志切出、用源会话的 preset 组合、挂到源会话的工作区——回复是它的远端 id。持有一份镜像投影的调用方必须先翻译自己的边界再发送；一个对重放做 fork 的调用方会造出一个本机没人能跑的子会话。两种拒绝**不可**互换，因为浏览器按 `SessionForkError.rpcError.code` 分支：`session/migration-required` 会带着把该会话作为动作的"打开源会话，然后 fork"提示，而 `session/fork-unavailable` 只报告缺失的已完成轮。镜像把两者都用结构性的 `isDSHRemoteError` 标记重新抛出，因为 Host Gateway 只为那种形状保留 code。

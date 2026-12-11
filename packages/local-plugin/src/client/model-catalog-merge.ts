@@ -32,7 +32,9 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { HostsApi } from './api.ts'
+import { RemoteUiError, type HostsApi } from './api.ts'
+import { formatUiText } from './errors.ts'
+import type { Translate } from './locale.ts'
 import type { MirrorTarget } from '../host-api/contract.ts'
 import type { ModelCatalogResult, RemoteModel } from '@dsh-waypoint/protocol'
 
@@ -89,7 +91,7 @@ interface Directory {
     subscribe: (listener: () => void) => () => void
   }
   select: (selection: { provider: string; model: string; reasoningEffort?: string }) => Promise<
-    { readonly ok: boolean }
+    { readonly ok: true } | { readonly ok: false; readonly error?: { readonly code: string; readonly message: string } }
   >
 }
 
@@ -358,8 +360,10 @@ function sameGroups(left: readonly ProviderGroup[], right: readonly ProviderGrou
  * and the wrapper survives for the Session's lifetime.
  * @param ctx - client context carrying `modelDirectories` and the session scope.
  * @param api - host API used for the remote catalog and the mirror bridge.
+ * @param t - translator for this plugin's namespace, used to turn a refused pick
+ *   into the sentence the selector's own toast renders.
  */
-export function installModelCatalogMerge(ctx: Context, api: HostsApi): void {
+export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Translate): void {
   ctx.inject(['modelDirectories'], scope => {
     const resolver = (scope as unknown as { modelDirectories?: DirectoryResolver }).modelDirectories
     if (resolver === undefined || typeof resolver.directoryFor !== 'function') return
@@ -519,14 +523,29 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi): void {
             // pick here would install a selection the remote cannot route.
             return { ok: false }
           }
-          await api.setSessionModel({
-            localSessionId: id,
-            // The remote resolves `provider/model` against its own catalog, so it
-            // must receive the id its catalog reported, not the local alias.
-            provider: decodeRemoteProvider(selection.provider),
-            model: selection.model,
-            ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
-          })
+          try {
+            await api.setSessionModel({
+              localSessionId: id,
+              // The remote resolves `provider/model` against its own catalog, so it
+              // must receive the id its catalog reported, not the local alias.
+              provider: decodeRemoteProvider(selection.provider),
+              model: selection.model,
+              ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+            })
+          } catch (error) {
+            // The host refused the pick, so nothing was recorded anywhere: the
+            // trigger never left the model it was showing, and the store is
+            // untouched. What the caller still needs is something to show, and the
+            // host's own sentence cannot be rendered (it is written in whatever
+            // language that host runs in), so the stable key carries the wording.
+            const text = error instanceof RemoteUiError && error.ui !== undefined
+              ? formatUiText(t, error.ui)
+              : t('error.modelSelectionFailed')
+            return {
+              ok: false,
+              error: { code: 'mirror/model-selection-failed', message: text },
+            }
+          }
           // Record the pick in the same shape a local selection takes. The
           // selector derives its trigger label by matching `current` against the
           // offered rows, so forwarding the choice without recording it leaves the
@@ -546,8 +565,9 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi): void {
             current: decided,
             routable: routableOf(decided, snapshot.groups),
           })
-          // Report success so the selector commits its own pending state; the
-          // remote records the choice when the next prompt is sent.
+          // Success means the host has already recorded the choice: the pick was
+          // forwarded by the same operation that stored it, not deferred to a
+          // prompt. The replayed `model/selection` then confirms it.
           return { ok: true }
         },
       }

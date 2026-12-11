@@ -1,6 +1,5 @@
 /**
- * The refusals a mirrored Session's queue answers with, and the model-selection
- * memory that shares this file.
+ * The refusals a mirrored Session's queue answers with.
  *
  * The dock's three actions on an item still waiting to be sent — edit, remove, and
  * steer while a turn runs — are forwarded to the host that owns the queue, so the
@@ -11,22 +10,12 @@
  * What is deliberately *not* here any more is the queue itself. `locateQueuedItem`
  * and `queueRecordError` existed because this side edited the queue and had to find
  * the item and report a splice the log refused; both questions belong to the host.
+ * The model-selection memory that once shared this file is gone for the same
+ * reason: a pick the remote refused is reported, not remembered as an unserved
+ * preference in a set only this machine can see.
  *
  * @module dsh-waypoint/mirror/queue-mutations
  */
-
-import { selectionKey } from './events.ts'
-import type { MirrorModelSelection, MirrorRuntime } from './types.ts'
-
-/** Whether the picker should stop offering a selection the remote refused. */
-export function selectionRejected(runtime: MirrorRuntime, selection: MirrorModelSelection): boolean {
-  return runtime.rejectedSelections.has(selectionKey(selection))
-}
-
-/** Hide a refused selection from the picker; it does not gate sending. */
-export function rejectSelection(runtime: MirrorRuntime, selection: MirrorModelSelection): void {
-  runtime.rejectedSelections.add(selectionKey(selection))
-}
 
 /**
  * Build one queue refusal in the shape the Gateway's `RemoteError` has.

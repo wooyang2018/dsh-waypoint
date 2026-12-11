@@ -93,13 +93,27 @@
 
 1. 用 `promptParts` 拆出文本、图片与文件；两种附件都经本地附件服务读成 base64（`#promptContent`）。
 2. 读出这条提示**已经带着的**身份 `source.rpcId`（`messageRpcId`）。客户端为每次提交铸一个 id，并靠"一条持久消息带着同一个 id 回来"来结算自己的回声气泡、回收它绑定的那次上传——所以这个 id 必须到达写那条消息的进程。
-3. 拿当前 `provider/model` 对远端模型目录核对，不可路由就先把选择丢掉（`#selectionUnavailable`）。
-4. `POST /sessions/:id/prompt`，带 `mode`、`selection`、`content` 与 `requestId`。主机不广告 `session.prompt-identity` 时**拒绝**（`outdatedAgent('prompt identity', …)`）：早于它的 agent 照常收下这条路由、静默忽略那个键、自己铸一个 id，于是客户端永远等不到自己那个 id。
-5. 远端答 `session/model-unavailable` 时，**不带选择重发一次**，并把那个选择记为不可用（`#forwardWithSelectionFallback`，`isSelectionRejection`）。两次尝试带**同一个** `requestId`：主机把重复的 request id 当成同一次请求，这正是重发不会变成第二条提示的原因。
+3. `POST /sessions/:id/prompt`，带 `mode`、`content` 与 `requestId`——**不带** `provider`/`model`。主机不广告 `session.prompt-identity` 时**拒绝**（`outdatedAgent('prompt identity', …)`）：早于它的 agent 照常收下这条路由、静默忽略那个键、自己铸一个 id，于是客户端永远等不到自己那个 id。
+
+这里没有第 4 步：提示**从不携带模型选择**，也不会因为某个选择被拒而重发。远端的 `promptSession` 一看到请求里写了 `provider` 与 `model` 就会自己再跑一次 `selectModel`，所以选择一旦挂在提示上，**每条消息都成了那个选择的第二个写入者**——另一台客户端改过模型、或者这台机器重启过之后，提示会把这里陈旧的那份值重新按回去。模型是会话自己的状态，只有一条路改它：`installSelection`（见下）。
 
 这一侧**不追加任何本地节点**：远端自己的 `user/message` 就是那条消息，重放回来的才是用户看到的那个气泡。
 
-图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts`）。每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
+### 模型选择只有一条写路径
+
+`installSelection`（`packages/local-plugin/src/mirror/service.ts`）是两个入口共用的那个操作：宿主自己的 `sessionController.selectModel`（被 `remote/namespaces.ts` 拦截）与客户端模型目录提交所走的 `host/session/model` 路由。它按状态分两支：
+
+- **草稿**还没有远端会话，所以选择记在空白会话自己的日志里（`model/selection`），**物化时**转发一次，且在第一条提示之前——`#applyDraftSelection` 与「草稿标题」用同一个时机、同一种失败上报。
+- **已物化**的镜像只转发，**不写本地日志**。远端把它记进自己的日志，重放回来的 `model/selection` 就是这一侧此后持有的答案。往返期间选择器显示的是 `runtime.pendingSelection`（飞行中的那一份），回显落地即清空。
+
+被拒的选择**不会**被记下来：主机没采纳的选择，这一侧也不显示成已采纳，失败带着稳定的 `ui` 键 `error.modelSelectionFailed` 回到点它的那个人（目录代理把它渲染成选择器自己的瞬时提示）。这里曾经还有一套"记住被拒过的模型 + 提示失败后去掉选择重发一次"的机制，它随提示不再携带选择一起删掉了——那套机制的每一半都建立在"提示携带选择"这个前提上。
+
+图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts`），而**这三条现在都不再转发**，理由各不相同：
+
+- `sandbox/mode` 那条被整个删掉了。它曾经把任意本地追加推给主机，于是这台机器最后一次重放到的值会盖掉另一台客户端刚切的值。切换本身现在走 `setPermissionPresetOnHost`：预设是 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，而主机的 `/permission <preset>` 命令会一次写完这三个，所以转发的是那行命令，重放把三个事件带回来。
+- `model/selection` 不转发（`installSelection` 已经问过主机，再转发就是一次选择发两次），只同步 Agent 的 `options`——那是一个被复用的草稿在被物化时带进日志的那条节点所需要的。
+
+每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
 
 ### 配对键是那个 id，不是"看起来像"
 
@@ -412,6 +426,10 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 它的 `session/event` 监听器在每一条重放的 `user/message` 上触发；在还没有记录标题时，它把 `session/title` 追加到**这台**机器的日志，而在注册了 provider 时（桌面会组合一个），它会经**重放的**远端路由启动一次生成——一次本地模型调用，产出的是一个描述远端对话的标题。
 
 镜像用 `sessionTitle.rename` 钉住它看到的每一个标题——重放的和服务自己写的兜底值——那是服务自己的"退下"手段：两条路径在用户来源的标题上都会短路（`#pinMirroredTitle`，`packages/local-plugin/src/mirror/service.ts`；seed 一侧由 `#pinSeededTitle` 补）。代价是每次远端标题变化多一条本地 `session/title` 事件，在投影重建时被丢弃。
+
+这个 pin 是「远端是唯一数据源」下唯一的豁免，理由是它没有替代品：DSH 的标题服务只在当前标题是用户来源时收手（`onUserMessage` 与 `ensureFallback` 都是），而 `rename` 是唯一写出那种标题的入口，`refresh`（显式 unpin）在 DSH 里没有任何调用者。删掉 pin 之后，远端还没有标题的镜像会在本机第一条重放的用户消息上得到一条本机兜底标题；注册了 `all-prompts` provider 时，每次提示还会在本机排一次生成，为一段不归本机拥有的对话花一次模型调用。两者都是远端没有对应事件的本地写。
+
+因此这个类型被归进 `MIRROR_WRITES_TOO`（连同 `session/title-llm-request`，即没能 pin 上时 provider 运行在本机留下的请求记录）：`#transcriptBeyondRecord` 读的是「水位线之上有没有本机没写过的节点」，而 pin 正是本机自己追加的。不归类的话，每次挂载的 pin 都会被读成远端内容，把重放地板抬到快照游标——中间到达的远端事件被静默丢弃，还会记下一个并不存在的洞。归类之后代价只剩漏报：一条记录里丢掉的**远端**标题会被重放第二次，而重复的标题折起来还是它自己。
 
 seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题的那个监听器从不会为这次挂载所依据的那个窗口运行。没有它，用户读到的第一条消息仍然会驱动本地标题服务。
 

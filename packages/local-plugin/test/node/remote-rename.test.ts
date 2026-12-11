@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 
 import { installRemoteSessionRename } from '../../src/remote/rename.ts'
 import {
+  DEFAULT_CAPABILITIES,
   harness,
   parent,
   parentSnapshot,
@@ -225,26 +226,95 @@ describe('mirrored Session rename', () => {
     }
   })
 
-  it('keeps the rename local when the agent cannot rename a remote Session', async () => {
+  it('refuses the rename when the agent cannot rename a remote Session', async () => {
     const f = await mounted()
     try {
-      // An agent one feature behind: the pre-fix behaviour is the fallback here,
-      // not a refusal, because a title that stays local strands nothing.
-      f.setCapabilities(['session.snapshot', 'session.follow'])
+      // An agent one feature behind. The name the user typed belongs to the
+      // Session that owns the conversation, and an agent that cannot store it
+      // there cannot be given it any other way: the local copy is the write this
+      // interposer exists to stop, and the next replayed title would overwrite it
+      // anyway, so the only honest answer is that nothing happened.
+      f.setCapabilities(DEFAULT_CAPABILITIES.filter(capability => capability !== 'session.rename'))
 
-      const accepted = await f.controller.rename({ sessionId: f.localId, title: 'Local only' })
+      await assert.rejects(
+        f.controller.rename({ sessionId: f.localId, title: 'Remote only' }),
+        (error: unknown) => {
+          assert.equal((error as { code?: unknown }).code, 'mirror/unsupported')
+          assert.equal((error as { ui?: { key?: unknown } }).ui?.key, 'error.agentOutdated')
+          return true
+        },
+      )
+
+      assert.deepEqual(f.renames, [], 'nothing was asked of the host')
+      assert.equal(f.calls.length, 0, 'the stock method, which writes locally, did not run')
+      assert.deepEqual(titleEvents(f.local), [], 'no title was written on this machine')
+    } finally {
+      f.restore()
+      await f.service.dispose()
+      await f.ctx.fiber.dispose()
+    }
+  })
+
+  it('refuses the rename while the host is disconnected', async () => {
+    const f = await mounted()
+    try {
+      // A capability lookup answers "no" when there is no host info, so a
+      // disconnected host used to take the same local fallback as an old agent
+      // and report neither. The two are different answers: one is retryable and
+      // the other needs a reinstall.
+      f.setHostPhase('disconnected')
+
+      await assert.rejects(
+        f.controller.rename({ sessionId: f.localId, title: 'Offline name' }),
+        (error: unknown) => {
+          assert.equal((error as { code?: unknown }).code, 'host/not-connected')
+          return true
+        },
+      )
 
       assert.deepEqual(f.renames, [])
-      assert.equal(f.calls.length, 1)
-      assert.equal(accepted.title, 'Local only')
-      assert.deepEqual(titleEvents(f.local), ['Local only'])
-      // The degradation is silent to the user, so it has to be visible to
-      // whoever reads the log.
-      assert.equal(
-        f.debugLines.some(line => line.includes('cannot rename a remote Session')),
-        true,
-        'falling back to a local rename must be logged',
-      )
+      assert.equal(f.calls.length, 0)
+      assert.deepEqual(titleEvents(f.local), [])
+    } finally {
+      f.restore()
+      await f.service.dispose()
+      await f.ctx.fiber.dispose()
+    }
+  })
+
+  it('refuses to start a renamed draft when the agent cannot take its title', async () => {
+    const f = await mounted()
+    try {
+      const localWorkspaceId = f.service.localWorkspaceIds()[0]
+      assert.ok(localWorkspaceId !== undefined)
+      const blank = await f.service.startBlankSession('host-test', { localWorkspaceId })
+      const lazy = f.liveAgents.get(blank.localSessionId) as unknown as {
+        send(message: unknown, target?: unknown, wakeup?: boolean): void
+      }
+
+      // A draft has no remote Session, so the rename is local — and it is a
+      // promise that the first prompt keeps by handing the name to the Session it
+      // creates.
+      await f.controller.rename({ sessionId: blank.localSessionId, title: 'Draft name' })
+      f.setCapabilities(DEFAULT_CAPABILITIES.filter(capability => capability !== 'session.rename'))
+      f.service.takeNotices()
+
+      lazy.send({ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'hello' }] }, undefined, true)
+      let notices: ReturnType<typeof f.service.takeNotices> = []
+      await until(() => (notices = f.service.takeNotices()).length > 0, 'the refusal to be reported')
+
+      // Nothing was created. Materializing would have produced a conversation
+      // whose name the host's own titler replaces, which is the loss the
+      // hand-off exists to prevent; refusing first leaves the draft intact.
+      assert.deepEqual(f.remoteCreates, [], 'no remote Session was created')
+      assert.deepEqual(f.prompts, [], 'the prompt was not forwarded')
+      assert.deepEqual(f.renames, [])
+      const blankSession = f.sessions.get(blank.localSessionId)
+      assert.ok(blankSession !== undefined)
+      assert.deepEqual(titleEvents(blankSession), ['Draft name'], 'the draft keeps the name the user typed')
+      const failure = notices.find(notice => notice.kind === 'mirrorPromptFailed')
+      assert.ok(failure !== undefined, 'the refusal reaches the page, not only the log')
+      assert.equal(failure.ui.key, 'error.agentOutdated')
     } finally {
       f.restore()
       await f.service.dispose()
@@ -325,6 +395,15 @@ describe('mirrored Session rename', () => {
         `prompt:${f.prompts[0]?.sessionId}`,
       ])
       assert.equal(blankSession.seq > 0, true, 'the local draft log is unchanged by the forward')
+      // The draft's title is this machine's own write, and the record
+      // materialization creates starts with nothing accounted for. Reading that
+      // title as remote content the record lags behind recorded a hole in a
+      // conversation that has none.
+      assert.equal(
+        blankSession.snapshotEvents().some(event => event.type === 'plugin:dsh-waypoint/log-gap'),
+        false,
+        'the title the draft already held is not remote content the new record has missed',
+      )
     } finally {
       f.restore()
       await f.service.dispose()

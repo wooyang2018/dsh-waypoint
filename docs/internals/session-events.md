@@ -142,6 +142,8 @@ runtime.record.lastSeq = event.seq + 1
 
 这一态的判据值得一提：它比较的是"本地对话里出现了远端内容"与"记录说已经在那个位置"，而不是序号——序号仍然完全一致，落后的只是记录本身。所以它不能靠比较游标发现，必须靠一条水位线。
 
+判据里"远端内容"这个词是字面的：水位线之上、且**镜像自己也可能追加**的类型不算（`isMirrorLocalAppend`，即 `MIRROR_WRITES_TOO` 加上 `local-only` 与整个 `plugin:` 前缀）。这一半和另一半一样容易错，而且错的方向更糟——把本机自己的追加读成远端内容，地板就会被抬到快照游标，中间到达的远端事件被静默丢弃，还记下一个并不存在的洞。标题 pin 正是这样一条：它经本机的 `sessionTitle.rename` 写进日志，远端没有对应事件，所以 `session/title` 与 `session/title-llm-request` 都在这张表里。往另一个方向错只损失一次检测：一条记录里丢掉的远端标题会被重放第二次，而重复的标题折起来还是它自己。
+
 ### 每个洞都落成一条记录
 
 每个洞都被记下来而不是丢掉：本地会话日志里一条 `plugin:dsh-waypoint/log-gap` 记录，携带 `{ reason: 'gap' | 'event-skipped' | 'diverged' | 'record-behind', fromSeq, toSeq }`，由 `#noteGap`（`packages/local-plugin/src/mirror/service.ts`）、`#noteSkipped` 与 `#appendPlaceholder` 写入，后者在测试替身无法接受插件记录时退化成一条警告。一次在一个事件上抛出的投影被记为 `event-skipped` 并带上它的类型，因为"一条静默消失的消息"与"模型从没发过那条消息"是无法区分的。
@@ -163,7 +165,7 @@ runtime.record.lastSeq = event.seq + 1
 ### 三个远端失败场景要分开记
 
 - **冷会话不能跟随。** 远端 `assertCanFollow` 只接受内存中活着的会话（`session/not-live`），所以镜像对已结束的会话只靠轮询追平，追平后就停（`#poll`）。追平后的停止还有一层保险：冷的、完全追平的远端不可能在运行，无论 `turnBoundary` 怎么说。没有这条，"提示被接受但远端从未开始"就会让 `running` 永远为真，镜像永远轮询、之后每条提示都排进收件箱。
-- **冷会话仍然可写。** 跟随需要内存里的日志；往它追加不需要，因为远端会先 resume。镜像转发的每一次写——提示、模型选择、沙箱模式、`/permission <preset>` 这样的命令——因此都能到达一个 Agent 已被卸载的会话，而那正是远端重启之后的常态。这条规则适用于每一条写路径，不只是提示：`/commands/execute` 与 `/sessions/:id/sandbox` 拒绝冷会话的代价是切换权限预设两边都不生效，而症状读作"命令看起来执行了但没有效果"（[pitfalls.md](../contributing/pitfalls.md#冷会话可写不可跟随)）。
+- **冷会话仍然可写。** 跟随需要内存里的日志；往它追加不需要，因为远端会先 resume。镜像转发的每一次写——提示、模型选择（走 `session.model`，不走提示）、权限预设（走 `/permission <preset>` 命令，而不是本地写三个键）——因此都能到达一个 Agent 已被卸载的会话，而那正是远端重启之后的常态。这条规则适用于每一条写路径，不只是提示：`/commands/execute` 与 `/sessions/:id/sandbox` 拒绝冷会话的代价是切换权限预设两边都不生效，而症状读作"命令看起来执行了但没有效果"（[pitfalls.md](../contributing/pitfalls.md#冷会话可写不可跟随)）。
 - **远端轮次中途重启会留下一个没有 `turn/end` 的轮次。** 冷会话不可能在运行，而镜像的 `running` 只由重放出来的 `turn/start` / `turn/end` 驱动，所以 `#settleColdRemote` 读本地 `turnBoundary` 投影：投影说没有开着的轮次时，把 `running` 置否并停止跟随；投影说轮次还开着时保持 running，并记下"远端没有活日志"。**两种情况都不写任何事件**——轮次是远端的，一个冷远端的 `turn/end` 早就在这份投影里。
 
 这里曾经合成过一个 `aborted/disposed` 的 `turn/end`（`abandonedTurnEnd`，已删除的 `packages/local-plugin/src/mirror/recovery.ts`）。它解决的是真问题——"提示被接受但远端从未开始"会让 `running` 永远为真——但解法是让本地日志成为第二个写入者：合成事件与真实事件同形，`#restoredMapping` 的成对检查认不出它，之后没有任何一致性检查能发现它；而远端真正的 `turn/end` 回来时，还得靠一张 `closedTurns` 表把它滤掉，免得同一轮被关两次。删掉之后，留下的只有"不再报告 running"这个**报告**动作，它是可逆的，也不会在追加式日志里留下一个无法撤回的断言。

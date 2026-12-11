@@ -819,6 +819,76 @@ interface UserApprovalLike {
   setPolicy(agent: unknown, policy: 'ask' | 'never'): unknown
 }
 
+/** The permission-preset service slice this adapter replaces. */
+interface PermissionPresetsLike {
+  set(session: unknown, name: string): void
+}
+
+/**
+ * Forward a mirrored Session's permission-preset switch to the host that runs it.
+ *
+ * `set` applies a preset by appending three durable keys through the bare log
+ * appenders — `permission/preset`, `sandbox/mode`, `approval/policy` — none of
+ * which asks anyone. On a mirror that produced a local permission state the host
+ * never adopted: the picker showed one preset while the host enforced another, and
+ * because `sandbox/mode` is what decides whether a tool may write, the visible lie
+ * had consequences. `installMirroredApprovalPolicy` did not save it either: `set`
+ * calls `setApprovalPolicy` directly rather than `approval.setPolicy`, so the
+ * approval half never reached that adapter at all.
+ *
+ * The host owns the switch already — `/permission <preset>` is the command its own
+ * picker submits — so the forward is that line, executed in the process holding
+ * the Session log. A refusal or an unparsed line throws instead of settling.
+ *
+ * A **draft** is declined: it has no remote Session yet, and its preset travels
+ * with the first prompt rather than being refused, so an empty composer can still
+ * pick one.
+ *
+ * @param ctx - host context owning the permission service.
+ * @param mirrors - mirror registry.
+ * @returns a restorer; calling it twice is safe.
+ */
+export function installMirroredPermissionPreset(
+  ctx: Context,
+  mirrors: { setPermissionPresetOnHost(localSessionId: string, name: string): Promise<boolean> },
+): () => void {
+  const presets = ctx.get('permissionPresets') as unknown as PermissionPresetsLike | undefined
+  if (presets === undefined) return () => {}
+  const report = checkPatchContract(presets, ['set'])
+  if (!report.active) {
+    ctx.logger.warn(
+      'dsh-waypoint: permission-preset forwarding is inactive (%s); a mirrored Session records its preset locally',
+      report.missing.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
+  const original = presets.set.bind(presets)
+  return replaceMethods(presets as unknown as object, {
+    set: (session: unknown, name: string) => {
+      const sessionId = sessionIdOf(session)
+      if (sessionId === undefined) return original(session, name)
+      // `installSelection`'s shape one layer up: the service decides whether the
+      // host must hear this, and answers `false` for anything that is not a
+      // materialized mirror — a draft or an ordinary local Session — so the stock
+      // method still owns those.
+      //
+      // `set` is synchronous in DSH's contract, so the forward cannot be awaited
+      // and a failure cannot be thrown at the caller that already returned.
+      // Re-throwing it as an unhandled rejection would kill the process, which is
+      // worse than the divergence; the service has already reported it with a
+      // `ui` key the page renders, and nothing was written locally.
+      void mirrors.setPermissionPresetOnHost(sessionId, name).then(
+        handled => { if (!handled) original(session, name) },
+        (error: unknown) => {
+          ctx.logger.warn('dsh-waypoint: permission preset forward failed: %s', String(error))
+        },
+      )
+      return undefined
+    },
+  })
+}
+
+
 /**
  * Refuse this machine's file manager for a path that belongs to a host.
  *

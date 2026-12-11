@@ -316,14 +316,17 @@ describe('the promotion claim poll', () => {
       session: 'local-a',
       answers: [async () => ({
         notices: [
-          { kind: 'remoteArchiveFailed', localSessionId: 'local-a' },
-          { kind: 'remoteArchiveFailed', localSessionId: 'local-b' },
+          { kind: 'remoteArchiveFailed', localSessionId: 'local-a', ui: { key: 'error.remoteArchiveFailed' } },
+          { kind: 'remoteArchiveFailed', localSessionId: 'local-b', ui: { key: 'error.remoteArchiveFailed' } },
         ],
       })],
     })
     try {
       await test.drain()
-      assert.deepEqual(toastSink, [translate('toast.remoteArchiveFailed')],
+      // Every notice carries its own localized reference now — a failed archive no
+      // longer has a sentence of its own, because it no longer means "hidden here,
+      // live there".
+      assert.deepEqual(toastSink, [translate('error.remoteArchiveFailed')],
         'the notice for the Session on screen is shown, and only that one')
       assert.equal(test.claimed[0], 'local-a', 'the heartbeat names the visible Session')
     } finally { test.dispose() }
@@ -331,7 +334,9 @@ describe('the promotion claim poll', () => {
 
   it('shows nothing when no Session is on screen', async () => {
     const test = rig({
-      answers: [async () => ({ notices: [{ kind: 'remoteArchiveFailed', localSessionId: 'local-a' }] })],
+      answers: [async () => ({
+        notices: [{ kind: 'remoteArchiveFailed', localSessionId: 'local-a', ui: { key: 'error.remoteArchiveFailed' } }],
+      })],
     })
     try {
       await test.drain()

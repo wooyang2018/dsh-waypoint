@@ -25,7 +25,6 @@ export const PROJECTION_KEYS = {
   turnBoundary: 'turnBoundary',
   agentPreset: 'agentPreset',
   modelSelection: 'modelSelection',
-  sandboxMode: 'sandboxMode',
   goal: 'goal',
 } as const
 
@@ -37,9 +36,6 @@ export interface ModelSelectionState {
   readonly pending?: unknown
   readonly lastUsed?: unknown
 }
-
-/** The local `sandboxMode` projection, as far as the mirror reads it. */
-export type ProjectedSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
 
 /**
  * What this module needs from a composition: one service, by name.
@@ -150,20 +146,6 @@ export function agentPresetState(source: ProjectionSource, session: Session): st
 export function modelSelectionState(source: ProjectionSource, session: Session): ModelSelectionState | undefined {
   const state = readProjection(source, session, PROJECTION_KEYS.modelSelection)
   return isRecord(state) ? state : undefined
-}
-
-/**
- * The sandbox mode the Session runs under.
- *
- * @param source - composition holding the projection service.
- * @param session - local Session to inspect.
- * @returns the mode, or undefined when the projection names another one.
- */
-export function sandboxModeState(source: ProjectionSource, session: Session): ProjectedSandboxMode | undefined {
-  const state = readProjection(source, session, PROJECTION_KEYS.sandboxMode)
-  return state === 'read-only' || state === 'workspace-write' || state === 'danger-full-access'
-    ? state
-    : undefined
 }
 
 /** The goal a Session currently holds, as its durable projection folds it. */

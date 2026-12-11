@@ -29,7 +29,6 @@
  * @module dsh-waypoint/client/mirror-goal-activation
  */
 
-import type { Context } from '@deepseek-ai/cordis'
 import type { HostsApi } from './api.ts'
 
 /**
@@ -41,6 +40,18 @@ import type { HostsApi } from './api.ts'
  */
 interface GoalsRemoteLike {
   get(agent: unknown): Promise<unknown>
+}
+
+/**
+ * What a context that declared `remote` hands over to this module.
+ *
+ * Exported so the one place that has to narrow a Cordis scope — `client/index.tsx`
+ * — names this contract instead of restating a literal type. A second copy of the
+ * shape there is exactly what drifted: the inline assertion and this interface
+ * described the same thing and stopped agreeing with `ClientRemote`.
+ */
+export interface RemoteGoalsCarrier {
+  readonly goals?: GoalsRemoteLike
 }
 
 /** One `get` argument, as far as the routing decision needs it. */
@@ -105,7 +116,7 @@ function asRemoteResult(answer: HostedGoalRead | null): unknown {
  * @returns a disposer, or undefined when the composed DSH exposes no goal face.
  */
 export function installMirrorGoalActivation(
-  remote: { goals?: GoalsRemoteLike } | undefined,
+  remote: RemoteGoalsCarrier | undefined,
   api: HostsApi,
 ): (() => void) | undefined {
   // The caller supplies the Remote faces from a context that *declared* `remote`,

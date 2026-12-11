@@ -91,24 +91,14 @@ export function installRemoteSessionRename(ctx: Context, mirrors: ArchivePort & 
       // The local write is correct, and `#materializeBlankOnce` applies the
       // title once the remote Session exists.
       if (target.remoteSessionId === '') return originalRename(request)
-      if (!mirrors.canRenameRemote(target.hostId)) {
-        // An agent that predates the capability keeps the pre-fix behaviour: the
-        // rename stays local. This is deliberately not a refusal — a title that
-        // stays local is a smaller harm than a rename that cannot be performed,
-        // and unlike archive it cannot strand the conversation.
-        ctx.logger.debug(
-          'dsh-waypoint: host %s cannot rename a remote Session; the rename stays local',
-          target.hostId,
-        )
-        return originalRename(request)
-      }
       // Nothing is written locally before this point. The title service refuses
       // an unusable title itself, and letting that refusal happen over the wire
       // would mean paying a round trip to learn what this machine already knows.
       const title = assertForwardableTitle(request.title, localSessionId)
-      // Remote first. A refusal here leaves the old title in both logs, which is
-      // the honest outcome; the replayed `session/title` that follows a success
-      // is what updates the projection, so this call is the only write.
+      // Remote first, and the only write. `renameRemoteFor` refuses when the host
+      // is disconnected or its agent cannot rename a remote Session; both leave
+      // the old title in both logs, which is the honest outcome. The replayed
+      // `session/title` that follows a success is what updates the projection.
       return mirrors.renameRemoteFor(localSessionId, title)
     },
   }, name => {

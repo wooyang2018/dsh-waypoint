@@ -53,7 +53,7 @@
 | `sessionController.updateQueue` | 编辑、删除、或把待发条目改成 steer，**转发**到宿主机自己的 `sessionController.updateQueue`（`PendingQueueBridge`，`packages/local-plugin/src/mirror/pending-queue.ts`）；成功后重读 pending。条目 id 是远端铸的，所以远端能找到它 |
 | `inbox` | 队列是远端 Agent 的收件箱。本地读两处：宿主机自己的 pending 应答（`GET /sessions/:id/pending`，每次 poll 与每次变更后刷新），回落到会话 `inbox` 投影对重放出来的 `agent/inbox/spliced` 的折叠 |
 | `model.current()` | 故意返回 `undefined`（见 §7） |
-| `model.select()` | 往本地日志追加一条 `model/selection`；事件桥把选择转发到远端 |
+| `model.select()` | 转给 `installSelection`：已物化的镜像只**转发**给主机，草稿才记在自己的日志里（见 [session-adapters.md](session-adapters.md#模型选择只有一条写路径)） |
 
 `inject()` 是空实现：远端上下文注入还不属于镜像协议的一部分。
 
@@ -237,7 +237,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 归档一个镜像会话必须打到远端，恢复也必须原路回来。**只装一个方向就是 bug**：DSH 的 `ArchivedSessionGate`（`@deepseek-ai/dsh-api-session-controller` 的 `archived-session-gate.ts`）会拒绝已归档会话的每一个 `agent/pre-step`，直到它被取消归档。所以一个只能归档、不能恢复的插件会留下"能正常打开、能看历史、却静默不说话"的镜像——最糟的结果，因为没有任何东西告诉用户原因。
 
-因此插件只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`canArchiveRemote`，`packages/local-plugin/src/mirror/service.ts`）。落后一个能力的 agent 只归档本地：注意这里不是"两个能力各管一半"——能力检查是**与**关系，因为单向可达这件事本身就不构成可用状态。
+因此插件只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`canArchiveRemote`，`packages/local-plugin/src/mirror/service.ts`）。落后一个能力的 agent **拒绝**归档（`error.remoteArchiveUnsupported`）：注意这里不是"两个能力各管一半"——能力检查是**与**关系，因为单向可达这件事本身就不构成可用状态；而"只归档本地"会把这个拒绝伪装成成功，让这一台机器看不见一个在远端仍然活着的会话。
 
 ### 拦截点在哪一层
 
@@ -252,14 +252,14 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 两条路径的共同点是**不通过就不装**，差别只在失败时有没有一条统一的路由状态可查。`routing` 这条记录有实际用途：`operations.md` 的故障排查里"某个适配没生效"的第一步就是看它是不是 `bypassed`。
 
-### 两个方向的顺序不同
+### 两个方向的顺序不同，但都朝远端看
 
-- **归档**：先写本地，再打远端。DSH 自己也是先归档再停，而且即使远端调用失败，侧栏也必须保持一致。
+- **归档**：**先打远端**，成功之后才写本地。这是刻意反过来的一步，理由是这两半并不独立：把本地那一行藏起来，正是让镜像既无法重试、也从此看不见的动作。先藏再转发，一次失败的远端归档就留下了一个"这里已归档、那边还活着还在跑"的会话——和这一步想消除的分叉一模一样，只是换了个方向。让远端先决定，失败就只是"行还在"，而那是事实。
 - **取消归档**：先打远端，再写本地，最后才是门面的恢复。远端恢复不了就保持本地归档并向用户报错——绝不出现"恢复了但已经死掉"的对话。
 
-这个顺序让两个方向**故意**以相反的方式失败。归档是 **fail-open**：远端归档失败，本地那一行照样被藏起来，同步趟次让它不再回来。取消归档是 **fail-closed**。两个方向之所以能取不同策略，是因为失败后的可见后果不同：fail-open 藏起一行，而"藏起来的镜像自己回来"由同步趟次兜着；fail-closed 会暴露一个活着的行，而那一行背后什么也没有。
+这个顺序让两个方向都以**同一种方式**失败：拒绝，且什么都不改。它取代了原先"归档 fail-open、取消归档 fail-closed"的非对称——那个非对称的前提是归档必须先写本地。现在归档失败时行还在，用户能看见也能再点一次。
 
-因为 fail-open 本来会静默，失败的远端归档会被排成一条 `remoteArchiveFailed` 通知，在下一个 `host/session/open/claim` 心跳上投递（客户端本来就每秒轮询两次），渲染成一条说明后果的 toast（远端会话仍在运行、仍在列表里）。通知只存内存、只投递一次、有上限，所以一串失败不会变成一墙 toast——而且之后没有东西会重试那次归档，这正是必须告诉用户的原因。
+**失败必须说出来，而不是安静地留着那一行。** 侧栏只对"有轮次在跑"这一类拒绝（`workspace/session-active`）渲染确认框，其余一律只 `console.warn`，所以拒绝本身到不了人眼前。因此镜像服务仍然排一条 `remoteArchiveFailed` 通知，在下一个 `host/session/open/claim` 心跳上投递（客户端本来就每秒轮询两次），带着稳定的 `ui` 键渲染成 toast。通知只存内存、只投递一次、有上限，所以一串失败不会变成一墙 toast。
 
 ### 恢复要连 Agent 一起恢复
 
@@ -291,7 +291,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 `installRemoteSessionRename`（`packages/local-plugin/src/remote/rename.ts`）替换活实例上的 `sessionController.rename`，与本节给归档、以及 [files-and-terminals.md](files-and-terminals.md#2-原生文件面板为什么一层拦截就够) 给文件记录的是同一层单层插值。重命名动作解析到那个方法，所以没有客户端适配器能看到它。
 
-**顺序与归档相反，而且是故意的。** 归档先写本地，因为藏起一行是 fail-open——远端调用失败时同步趟次也会拦住已归档的镜像不让它回来。重命名没有这种修复：本地写入正是让侧栏变化的那个动作，先写就会在一次拒绝之后留下两本永远对不上的日志，而本地标题本来就是会丢的那一份。重命名重试便宜、什么也不藏，所以没有理由为了本地一致性牺牲诚实的失败。判据可以概括成一句：**失败之后，哪一侧的状态还能被自动修复，就先写哪一侧**——归档有同步趟次兜底，重命名没有。
+**顺序与归档一致，而且都是远端先。** 归档先调远端，因为藏起那一行正是让镜像无法重试、也无法再被看见的动作——先藏再转发会把一次失败的远端归档变成"这里已归档、那边还活着"。重命名出于更直接的原因也要远端先：本地写入正是让侧栏变化的那个动作，先写就会在一次拒绝之后留下两本永远对不上的日志，而本地标题本来就是会丢的那一份。两者的判据是同一句：**失败之后不要留下一个自称成功、却无人能修的状态**。归档的失败被如实报出来（行还在，可以再点一次），重命名的失败被如实报出来（标题没变）。
 
 因此转发的那次调用就是**唯一**的写入：远端追加 `session/title`，镜像把它重放（它不被 `isInjectedContext` 丢掉，`mirror-lifecycle.test.ts` 钉住了这一点），投影从事件收敛。第二个本地写者会被下一条重放事件覆盖，重命名就静默回滚了。
 
@@ -299,7 +299,9 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 **草稿是例外，而且故意留在本地。** 空白镜像在第一次提示之前没有远端会话，那里没有东西可重命名，本地写入就是对的。`#materializeBlankOnce` 在会话存在之后、第一条提示转发之前把标题交出去一次，用户打的字因此活进对话里。这次交接是尽力而为：一个被拒的标题不该让用户失去那条创建了会话的消息。它也不是静默的——失败会排一条 `mirrorRenameFailed` 通知，因为被拒的重命名丢掉的是**置顶**，而远端自动起标题之后侧栏名字会漂回去。
 
-**没有 `session.rename` 的 agent 只在本地重命名**，并在 debug 级别记录。与归档不同，这个回退不是拒绝：无法恢复的已归档远端跑不了模型步骤，而留在本地的标题只损失名字的持久性——代价落在"标题会漂回去"，不落在"会话不能用"。
+**但"agent 能不能改名"必须在创建远端会话之前问。** 上面那条尽力而为只覆盖**传输**失败：标题已经交给了一个存在的东西，只是它没存下。能力缺失是另一回事——一个没有 `session.rename` 的 agent 接不住这个名字，而此时物化会让用户的第一条消息花在一段名字马上会被宿主机自己的起标题器换掉的对话上，正是远端先的重命名要消灭的那种丢失，只不过这次是用一条消息换来的。所以只要草稿已经被命过名、且远端会话还不存在，`#materializeBlankOnce` 就先拒绝（`mirror/unsupported` + `error.agentOutdated`）：不创建远端会话、不转发提示、草稿与它的名字原样留着，拒绝经 `reportBlankFailure` 到达页面。已经创建出远端会话之后的失败仍然按尽力而为处理并报告，因为那时那个会话已经是这次检查要避免的代价，再拒绝只会把它永远留在"活着但看不见"的状态里。
+
+**没有 `session.rename` 的 agent 拒绝改名，两侧都不写。** 这不是归档那种"无法恢复的远端"陷阱，而是更简单的一件事：留在本地的标题会被下一条重放的 `session/title` 覆盖，所以"改名成功"之后用户会看着名字消失。断连的主机得到的是另一个答案（`host/not-connected`，可重试），因为能力查询在主机没有健康文档时同样答"没有"——让用户去重装一台只是掉线的机器，比拒绝本身更糟。**用户在对话框里看到的是一句英文诊断，而不是本地化文案**：浏览器把 `sessionController.rename` 的失败按 `result.error.message` 原样渲染，不按码查文案（与既有的 `session/title-invalid` 相同），而插值点抛出的 `LocalError` 经 Host Gateway 到达时是 `gateway/internal` 加原始消息（Gateway 只为带结构性 `isDSHRemoteError` 标记的错误保留码）。`error.agentOutdated` 这类 `ui` 键只给本插件自己的通知表面用——草稿物化那条拒绝就走那里。
 
 ### fork：宿主机切自己的分支
 
@@ -311,7 +313,7 @@ fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-s
 
 ### 边界翻译只有三种结果
 
-有三个入口，只有聊天的那个会传边界：侧栏会话行菜单（`ForkSessionInjected`、`menu.fork`）和 `session.fork` 快捷键按宿主机认定的"最近完成的轮次"切；聊天轮次页脚的"从此处分支"则传一个本地 `turn/end` 的 seq。那个 seq 在**投影的**编号里是精确的，而宿主机切的是**它自己的**日志：镜像个会丢事件（`request/header` 会被换成本地锚点，注入上下文会被丢弃）也会注入本地事件（提问锚点、`model/selection`、标题 pin），所以两套编号不同，而且差异不是常量偏移。
+有三个入口，只有聊天的那个会传边界：侧栏会话行菜单（`ForkSessionInjected`、`menu.fork`）和 `session.fork` 快捷键按宿主机认定的"最近完成的轮次"切；聊天轮次页脚的"从此处分支"则传一个本地 `turn/end` 的 seq。那个 seq 在**投影的**编号里是精确的，而宿主机切的是**它自己的**日志：镜像个会丢事件（`request/header` 会被换成本地锚点，注入上下文会被丢弃）也会注入本地事件（提问锚点、标题 pin，以及草稿被物化时带进日志的那条 `model/selection`），所以两套编号不同，而且差异不是常量偏移。
 
 `#remoteBoundaryFor`（`packages/local-plugin/src/mirror/service.ts`）经运行时的 `remoteToLocalSeq` 翻译——那张表是权威——答案只有三种，不猜：
 
@@ -334,12 +336,14 @@ fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-s
 | 动作 | 单元/夹具 | 真主机无页面 | 真主机 + 真浏览器 |
 |---|---|---|---|
 | 归档 / 取消归档 | `test/node/session-archive.test.ts`（15 条：两个方向的顺序、能力门、失败通知、重启后不重建） | — | `session-archive`（按 `Ctrl+Alt+A` 后问**远端**列表）、`session-unarchive` |
-| 重命名 | `test/node/remote-rename.test.ts`（9 条：转发、收敛、被拒时不动本地、草稿标题、空标题拒绝） | — | `session-row-rename`（行菜单改名，断言 `session/title` 事件来自远端日志） |
+| 重命名 | `test/node/remote-rename.test.ts`（11 条：转发、收敛、被拒时不动本地、草稿标题与交接、空标题拒绝、旧 agent 拒绝、断连拒绝、已命名草稿在旧 agent 上不物化、重建后种子标题、不记空洞） | — | `session-row-rename`（行菜单改名，断言 `session/title` 事件来自远端日志） |
 | fork | `test/node/remote-refusals.test.ts`、`mirror-subagent-start.test.ts`（边界翻译与两个拒绝码） | `test-e2e/session-fork.e2e.ts`（默认边界、显式 `atSeq`、两个拒绝码过线） | `session-fork`（`Ctrl+Shift+F`，断言远端恰好新增一个子会话） |
 
 fork 是唯一三层都有的，因为它的失败模式恰好住在三层之间：本地切分对不对只有单测答得出，管道通不通只有 e2e 答得出，而「按了那个快捷键之后用户看到什么」只有验收答得出。另外两个不需要无页面的那一层，因为它们的实际写入就是一次请求，没有中间态可测。
 
 **重命名有一个至今只在单元层的半边**：`session-row-rename` 证明行菜单改名会到达远端日志，而「远端拒绝之后本地标题不动」这条只在 `remote-rename.test.ts` 里。要端到端证明它需要一个会拒绝的远端（例如同时被另一个客户端改名），目前没有稳定构造，所以它是**已知的覆盖缺口**，不是遗漏。
+
+**能力缺失的拒绝没有验收层。** 「旧 agent 拒绝改名」「断连拒绝改名」「已命名草稿在旧 agent 上不物化」这三条同样只在单元层：验收 harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以它跑不出一个缺 `session.rename` 的 agent，而 `autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、可被改回旧版本的主机。
 
 
 ## 9. 相关页

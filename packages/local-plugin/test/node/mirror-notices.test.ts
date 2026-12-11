@@ -114,7 +114,9 @@ describe('clock-driven notice windows', () => {
       await f.service.start()
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
       f.setFailArchive(new Error('remote unreachable'))
-      await f.registry.archiveSession(localId as never, { stopActivity: true })
+      // The archive now refuses instead of hiding the row, so the notice is the
+      // only thing the failure left behind.
+      await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
 
       time.value += 59_999
       assert.equal(f.service.takeNotices().length, 1, 'a poll just inside the TTL still collects it')
@@ -129,7 +131,7 @@ describe('clock-driven notice windows', () => {
       await f.service.start()
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
       f.setFailArchive(new Error('remote unreachable'))
-      await f.registry.archiveSession(localId as never, { stopActivity: true })
+      await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
 
       time.value += 60_000
       assert.deepEqual(f.service.takeNotices(), [], 'an uncollected notice must not outlive its TTL')

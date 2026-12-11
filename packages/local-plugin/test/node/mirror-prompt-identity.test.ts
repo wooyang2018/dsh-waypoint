@@ -127,24 +127,22 @@ describe('a prompt forwarded to the host that owns the log', () => {
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 
-  it('carries one id on both attempts when the remote refuses a model selection', async () => {
-    // The selection fallback resends the prompt. The remote treats a repeated
-    // request id as the same request, so one id across both attempts is what
-    // makes that resend safe — and it is also what keeps the message the client
-    // is waiting for the message it finally gets.
+  it('keeps the caller id when the prompt follows a model pick', async () => {
+    // A prompt and a model pick are two separate forwarded calls now, and only the
+    // prompt carries the identity. The pick must not consume it, and it must not
+    // delay the prompt into a second request: one submission is one message, under
+    // the id the client minted.
     const log: RawEvent[] = [start(0, 1), end(1, 1)]
     const test = await mounted(log)
-    const unavailable = { provider: 'local-only', model: 'not-on-remote' }
-    test.setRejectSelection(unavailable)
-    test.disableCatalog()
     try {
-      test.agent.model.select(unavailable)
-      test.agent.send(submitted('retry me', 'caller-2'))
+      test.agent.model.select({ provider: 'deepseek-official', model: 'deepseek-reasoner' })
+      test.agent.send(submitted('after a pick', 'caller-2'))
       await settle()
 
-      assert.equal(test.rejectedPrompts.length, 1, 'the selection was tried first')
-      assert.equal(test.prompts.length, 1, 'and the resend was delivered')
-      assert.equal(test.prompts[0]?.requestId, 'caller-2', 'the delivered attempt carries the same id')
+      assert.equal(test.prompts.length, 1, 'one submission is one prompt')
+      assert.equal(test.prompts[0]?.requestId, 'caller-2', 'and it carries the caller id')
+      assert.deepEqual(test.selections, [{ provider: 'deepseek-official', model: 'deepseek-reasoner' }],
+        'the pick travelled on its own operation')
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 

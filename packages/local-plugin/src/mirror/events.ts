@@ -177,6 +177,17 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
  * own anchor. Both are real remote types as well — membership here says "the
  * mirror may have written this", not "the remote did not".
  *
+ * `session/title` and `session/title-llm-request` are here for the same reason,
+ * and they are the entries where being wrong costs the most. Pinning is how this
+ * machine's title service is made to stand down, and a pin is a `session/title`
+ * this process appended; when no pin could be made, a provider run on the mirror
+ * logs its request as `session/title-llm-request`. Reading either as remote
+ * content the record does not account for moves the replay floor to the snapshot
+ * cursor, which silently drops every remote event that arrived in between and
+ * records a hole where there is none. The other direction costs a missed
+ * detection only: a *remote* title the record lost would be replayed a second
+ * time, and a repeated title folds to itself.
+ *
  * Two types are deliberately absent, and each was here for a local write that no
  * longer exists: `user/message` for the optimistic copy `#sendPrompt` appended
  * before the host echoed the prompt, and `turn/end` for the end the mirror wrote
@@ -188,6 +199,8 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
 const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
   'model/selection',
   'request/header',
+  'session/title',
+  'session/title-llm-request',
 ])
 
 /**
@@ -987,16 +1000,6 @@ export function latestTitle(session: Session): string | undefined {
   return undefined
 }
 
-export function latestRemoteSandboxMode(events: readonly RemoteSessionEvent[]): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    if (event === undefined || event.type !== 'sandbox/mode') continue
-    const mode = (event.data as { mode?: unknown }).mode
-    if (mode === 'read-only' || mode === 'workspace-write' || mode === 'danger-full-access') return mode
-  }
-  return undefined
-}
-
 /**
  * The `id` of a message, or `undefined` when it has none usable.
  *
@@ -1154,28 +1157,4 @@ export function promptParts(message: unknown): MirrorPromptPart[] {
     parts.push(type === 'image' ? { type: 'image', ...named } : { type: 'file', ...named })
   }
   return parts
-}
-
-export function selectionKey(selection: MirrorModelSelection): string {
-  return `${selection.provider}/${selection.model}`
-}
-
-/**
- * Recognize the remote's "this host cannot serve that model" rejection.
- *
- * `RemoteHostsService.promptSession` normalizes every remote failure into a
- * `LocalError` whose `details.remoteCode` carries the protocol code, so that is
- * the authoritative signal.
- *
- * Only `session/model-unavailable` qualifies. A generic `internal` code is the
- * remote HTTP layer's catch-all for *any* unexpected throw, so treating it as a
- * model problem would discard the user's selection on an unrelated fault — and
- * resending could deliver the same prompt twice if the remote had already
- * queued it. Older agents collapsed the rejection into `internal`, but this
- * plugin ships its own agent, and that agent translates the code, so no
- * compatibility window remains.
- */
-export function isSelectionRejection(error: unknown): boolean {
-  const candidate = error as { details?: { remoteCode?: unknown } } | null | undefined
-  return candidate?.details?.remoteCode === 'session/model-unavailable'
 }

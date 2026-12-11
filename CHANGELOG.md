@@ -19,6 +19,92 @@
 
 ### Changed
 
+- **Switching a permission preset on a mirrored Session reaches the host that enforces it.** A preset is three
+  durable keys — `permission/preset`, `sandbox/mode`, `approval/policy` — and the picker applies all three by
+  calling the bare log appenders, which only append. On a mirror that produced a permission state the host
+  never adopted: the picker showed one preset while the host enforced another, and because `sandbox/mode` is
+  what decides whether a tool may write, the visible lie had consequences. The approval half was no better:
+  `set` calls `setApprovalPolicy` directly rather than `approval.setPolicy`, so the forwarding adapter never
+  saw it. The host already owns the operation — `/permission <preset>` is the command its own picker submits,
+  and a mirrored Session's commands execute in the process holding its log — so the switch forwards that line
+  and the replay brings all three events back. A refusal, an unparsed line and a disconnected host all throw
+  with a `ui` key (`error.mirrorPermissionPresetFailed`), and nothing is written locally. The listener that
+  turned any local `sandbox/mode` append into a remote write is gone with it: it existed to carry this
+  preset's sandbox half, and it was the last place a value this machine had merely replayed could become a
+  write of its own.
+- **`reportedTruncations` is bounded.** The set that keeps a re-listing panel from repeating "this directory
+  was cut" had no cap, while the miss set beside it has had one all along: a panel left open on a moving tree
+  added an entry per path it ever listed, for as long as the process ran. Same `REPORTED_MISS_LIMIT`, same
+  reason — deduplication needs a bound the panel's lifetime cannot outgrow.
+- **Archiving a mirrored Session reaches the remote first, and a failure leaves the row where it is.** The
+  local archive used to be written first and the remote call forwarded afterwards, with a failure swallowed
+  into a toast. The two halves are not independent: hiding the local row is exactly what makes the mirror
+  impossible to retry and impossible to see, so a failed remote call left a conversation that looked archived
+  here and stayed live — possibly still running a turn — on the host, with no way back and a message the user
+  could do nothing with. The remote now decides and the local row follows; a failure keeps the conversation
+  in the list, which is the truth, and refuses rather than returning successfully. The notice stays, because
+  the sidebar renders a refusal only for running work (`workspace/session-active`) and logs every other one:
+  it carries the `error.remoteArchiveFailed` reference, so what a person reads says nothing was archived
+  anywhere instead of the old "archived locally, but the remote archive failed". An agent that advertises
+  `session.archive` without `session.unarchive` is refused the same way (`error.remoteArchiveUnsupported`)
+  rather than archived locally — that was the same divergence spelled as "supported".
+- **A prompt no longer carries a model selection; the choice is forwarded once, by the operation that exists
+  for it.** The remote's `promptSession` re-runs its own `selectModel` whenever a request names a provider and
+  model, so a prompt-carried selection made every single message a second writer of the Session's model. The
+  value it wrote was whatever this machine had last replayed, which is stale after another client picks a
+  model and stale after a restart: a conversation whose model had been changed elsewhere silently went back
+  to the old one on the next message, and nothing on either side reported it. Prompts now travel with text,
+  content, `mode` and `requestId` only, and `provider`/`model`/`reasoningEffort` on a prompt body are refused
+  (`request/invalid`) rather than ignored — a caller that still sends them would otherwise believe the pick
+  had been applied. `RemoteMirrorService.installSelection` is the one path that tells the host about a model
+  change, and a materialized mirror no longer writes a local `model/selection` at all: the host records it
+  and the replayed event is what this side reads back. The picker still shows the choice immediately, out of
+  `pendingSelection`, which is cleared when the host's echo lands. A draft keeps its local `model/selection`
+  — it has no remote Session to address — and materialization forwards it once, before the first prompt.
+- **A refused model pick is reported to the person who made it, in their language.** The failure used to be
+  swallowed by a prompt-path fallback that silently resent the message without the selection, so a model the
+  remote could not serve turned into a turn running under a different model than the one on screen. It now
+  throws with a stable `ui` key (`error.modelSelectionFailed`) that the model directory's commit path renders
+  through the selector's own transient toast; nothing is recorded locally, and the trigger keeps the model it
+  was showing. The machinery the old behaviour needed is gone with it — `#forwardWithSelectionFallback`,
+  `#selectionUnavailable` (the catalog pre-check), `rejectedSelections`, `handlingSelection`, `selectionKey`,
+  `isSelectionRejection`, and the three fixture knobs that drove them.
+- **Mounting a mirrored Session no longer pushes this machine's sandbox mode over the remote's.** On
+  every mount and re-attach the mirror compared its local `sandboxMode` projection with the newest
+  remote `sandbox/mode` event and, when they differed, wrote the local value to the host. That
+  projection is this machine's fold of whatever it last replayed, so the "repair" was a second writer
+  for a fact the remote log already owns: a mode another client had just switched was silently put
+  back the next time this machine opened the Session, and nothing on either side said so. The remote
+  log is now the only writer, and the four symbols that existed only to read the two values apart
+  (`#localSandboxMode`, `latestRemoteSandboxMode`, `sandboxModeState`, `ProjectedSandboxMode`) are
+  gone with it.
+- **A rename an agent cannot store on the host is refused, and nothing is written on either side.**
+  `sessionController.rename` on a mirror used to fall back to the stock method when the agent did not
+  advertise `session.rename`: the sidebar changed, the call reported success, and the next replayed
+  `session/title` overwrote the name — the exact failure this interposer exists to prevent, one layer
+  down. The capability check now lives in `renameRemoteFor`, where the Session is known to be a mirror
+  (the interposer has to let drafts and ordinary local Sessions through, so it cannot refuse without
+  first deciding which kind it holds), and a disconnected host is answered separately (`host/not-connected`,
+  retryable): a capability lookup answers "no" when there is no health document, so the two must not
+  collapse into "reinstall the agent" for a machine that is merely offline. A draft the user named makes
+  the same check *before* the first prompt creates the remote Session — an agent that cannot take the
+  title would otherwise spend the user's first message on a conversation the host's own titler renames
+  on its own schedule — so nothing is created, the prompt is not forwarded, and the draft keeps the name.
+  Once a remote Session exists the hand-off stays best effort and reports what it could not do, because
+  refusing from there on would strand that Session live and invisible.
+- **A title this machine pinned is no longer read as remote content the record lags behind.** Pinning is
+  how the local title service is made to stand down on a mirror, and a pin is a `session/title` this
+  process appended. It was not in `MIRROR_WRITES_TOO`, so `#transcriptBeyondRecord` read the next
+  re-attach's pin above `localSeqAtLastSeq` as remote content the record did not account for, raised the
+  replay floor to the snapshot cursor — silently dropping every remote event that arrived in between —
+  and recorded a `record-behind` gap where there was none. The same hole opened for a draft renamed
+  locally and then materialized, because the record materialization creates starts with nothing
+  accounted for. `session/title` and `session/title-llm-request` join the set; the cost of being wrong
+  the other way is only a missed detection, since a *remote* title the record lost replays a second time
+  and a repeated title folds to itself. The pin stays: DSH's `onUserMessage` and `ensureFallback` stand
+  down only on a user-sourced title, and `rename` is the only entry that writes one, so deleting it would
+  have the local title service write titles and spend model calls for a conversation this machine does
+  not own.
 - **Cancelling a mirrored turn writes nothing and stops nothing; the host's own `turn/end` is the end.**
   `cancel()` used to answer on this side: it appended a synthetic `turn/end` and set the local Agent idle,
   and the remote's own `turn/end` then had to be filtered out of the replay so the same turn was not

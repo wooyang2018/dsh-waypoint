@@ -80,6 +80,9 @@ export const zh = {
   'error.tunnelExited': 'SSH 隧道已退出（code {code}，signal {signal}），正在尝试重连。',
   'error.workspaceRemoved': '这个工作区已在本地删除，请重新添加后再创建会话',
   'error.remoteUnarchiveFailed': '远端会话恢复失败，它仍保持归档状态；请检查远端主机后重试',
+  'error.remoteArchiveFailed': '远端会话没能归档，所以这里也没有归档：会话仍然在列表里。请检查远端连接后重试。',
+  'error.remoteArchiveUnsupported':
+    '这台的远端 agent 不支持归档/恢复会话，所以没有归档它。请更新远端 agent 后重试；本地不会假装归档成功。',
   'error.mirrorAttachmentUnsupported':
     '远端 Agent 版本过旧，无法把附件转发到远端会话；请点击「重装远端 Agent」更新后再发送。',
   'error.mirrorAttachmentServiceUnavailable':
@@ -96,6 +99,10 @@ export const zh = {
   'error.mirrorLocalPathIsDirectory':
     '这个路径在本地是目录（{path}），远端会话无法读取它的内容。请改为指定目录里的具体文件，或放进远端工作区。',
   'error.mirrorPromptFailed': '这条消息没能转发到远端会话，远端没有收到它。请检查远端连接后重试。',
+  'error.mirrorPermissionPresetFailed':
+    '远端没有切换到预设「{preset}」，会话仍在用原来的权限设置。沙箱模式由远端执行，本地不会假装切换成功；请检查远端连接后重试。',
+  'error.modelSelectionFailed':
+    '远端没有采用这次模型选择，会话仍在用原来的模型。可能是该模型还没安装在远端主机上，或连接暂时中断；请稍后重试。',
   'error.mirrorDraftTitleFailed': '这个草稿的标题没能同步到远端，远端会用自己的自动标题覆盖它。会话已经创建，可以稍后重新命名。',
   'error.mirrorUnsupported': '这个操作在镜像会话上不可用：它属于远端进程，本地不会假装成功。',
   'error.mirrorJobKillUnsupported':
@@ -115,7 +122,6 @@ export const zh = {
   'error.internal': '插件内部错误',
   'error.unknown': '操作失败，请查看日志',
   'toast.remoteUnavailable': '远端工作区当前不可用，未创建本地会话。请先恢复远端连接。',
-  'toast.remoteArchiveFailed': '已在本地归档，但远端未能归档',
   'toast.createSessionFailed': '无法在远端工作区创建会话',
   'settings.localTunnel': '本地隧道',
   'settings.groupModels': '远端模型',
@@ -356,6 +362,10 @@ export const en: Record<CopyKey, string> = {
   'error.tunnelExited': 'The SSH tunnel exited (code {code}, signal {signal}); reconnecting.',
   'error.workspaceRemoved': 'This workspace was removed locally. Add it again before creating a session.',
   'error.remoteUnarchiveFailed': 'The remote Session could not be restored, so it stays archived. Check the remote host and retry.',
+  'error.remoteArchiveFailed':
+    'The remote Session could not be archived, so nothing was archived here either: the conversation is still in the list. Check the remote connection and retry.',
+  'error.remoteArchiveUnsupported':
+    'This host’s remote agent cannot archive or restore Sessions, so it was not archived. Update the remote agent and retry; this side will not pretend it succeeded.',
   'error.mirrorAttachmentUnsupported':
     'The remote agent is too old to forward attachments to the remote Session; use "Reinstall remote agent" and send again.',
   'error.mirrorAttachmentServiceUnavailable':
@@ -373,6 +383,10 @@ export const en: Record<CopyKey, string> = {
     'This path is a local directory ({path}), so the remote Session cannot read its contents. Name a file inside it, or place the directory in the remote workspace.',
   'error.mirrorPromptFailed':
     'This message could not be forwarded to the remote Session, so the remote never received it. Check the remote connection and try again.',
+  'error.mirrorPermissionPresetFailed':
+    'The remote did not switch to the "{preset}" preset, so the Session is still on its previous permission settings. The sandbox mode is enforced on the remote, and this side will not pretend the switch happened. Check the remote connection and try again.',
+  'error.modelSelectionFailed':
+    'The remote host did not adopt this model choice, so the Session is still on the previous model. The model may not be installed on that host yet, or the connection dropped; try again shortly.',
   'error.mirrorDraftTitleFailed':
     'The title of this draft did not reach the remote, so the remote will replace it with its own automatic title. The Session exists; rename it again when convenient.',
   'error.mirrorUnsupported':
@@ -395,7 +409,6 @@ export const en: Record<CopyKey, string> = {
   'error.unknown': 'Operation failed; check the logs',
   'toast.remoteUnavailable': 'The remote workspace is unavailable; no local session was created. Restore the remote connection first.',
   'toast.createSessionFailed': 'Could not create a session on the remote workspace',
-  'toast.remoteArchiveFailed': 'Archived locally, but the remote archive failed',
   'settings.localTunnel': 'Local tunnel',
   'settings.groupModels': 'Remote models',
   // Direction is part of the label: "9464 → 37229" alone never said which end

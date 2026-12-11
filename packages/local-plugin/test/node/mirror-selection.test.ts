@@ -61,20 +61,25 @@ describe('installing a model selection', () => {
     }
   })
 
-  it('records and forwards exactly one pick on a materialized mirror', async () => {
+  it('forwards exactly one pick on a materialized mirror, with no local copy', async () => {
     await withMounted(async test => {
       assert.equal(await test.service.installSelection(test.record.localSessionId, SELECTION), true)
-      // The local record is what a prompt sent in the same tick reads...
-      const session = test.sessions.get(test.record.localSessionId)
-      assert.ok(session !== undefined)
-      const recorded = session.snapshotEvents().filter(event => event.type === 'model/selection')
-      assert.equal(recorded.length, 1, 'the pick is recorded for the prompt transport')
-      // ...and the remote hears it once. The local-event bridge forwards appended
-      // `model/selection` events, so a second send here would double it.
+      // The remote hears it once, and it hears it as a pick rather than as a
+      // field on the next prompt: `model/selection` is the host's event to write.
       assert.deepEqual(test.selections, [{
         provider: SELECTION.provider,
         model: SELECTION.model,
       }])
+      const session = test.sessions.get(test.record.localSessionId)
+      assert.ok(session !== undefined)
+      const recorded = session.snapshotEvents().filter(event => event.type === 'model/selection')
+      assert.deepEqual(recorded, [], 'a materialized mirror keeps no local copy of the choice')
+      // The picker still shows it: the in-flight value answers until the host's
+      // own event arrives and clears it.
+      assert.deepEqual(test.service.forwardedSelection(test.record.localSessionId), {
+        provider: SELECTION.provider,
+        model: SELECTION.model,
+      })
     })
   })
 

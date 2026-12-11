@@ -951,16 +951,6 @@ export class RemoteAgentService {
     if (content.length === 0) {
       throw new RemoteProtocolError({ code: 'request/invalid', message: 'prompt content must not be empty' })
     }
-    if (request.provider !== undefined && request.model !== undefined) {
-      // A selection this host cannot serve must surface as a distinct,
-      // actionable failure rather than a generic `internal` error, so the
-      // caller can resend the prompt without the unusable selection.
-      await this.#selectModelOrTranslate(sessionId, {
-        provider: request.provider,
-        model: request.model,
-        ...request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort },
-      })
-    }
     await this.ctx.sessionController.prompt({
       requestId,
       sessionId: sessionId as SessionId,
