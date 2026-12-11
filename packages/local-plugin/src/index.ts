@@ -15,6 +15,7 @@ import { registerHostApi } from './host-api/handler.ts'
 import { RemoteMirrorService } from './mirror/service.ts'
 import { installRemoteSessionArchive, checkArchiveContract } from './remote/archive.ts'
 import { installRemoteSessionRename, checkRenameContract } from './remote/rename.ts'
+import { installRemoteWorkspaceRename, checkWorkspaceRenameContract } from './remote/workspace-rename.ts'
 import { installRemoteWorkspaceFiles } from './remote/files.ts'
 import { installRemoteConfine } from './remote/sandbox.ts'
 import { installRemoteSandboxPolicy } from './remote/sandbox-policy.ts'
@@ -41,6 +42,7 @@ import {
   installMirroredSubagentControl,
   installMirroredTeamMode,
   installMirroredToolResultStream,
+  installMirroredAgentPreset,
   installMirroredUserQuestionAnswer,
   reportUnclassifiedNamespaces,
 } from './remote/namespaces.ts'
@@ -245,6 +247,10 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     ['messageFeedback', installMirroredMessageFeedback, 'feedback refusal'],
     ['sessionFeedback', installMirroredSessionFeedback, 'session feedback refusal'],
     ['sessionToolResults', installMirroredToolResultStream, 'live tool-result refusal'],
+    // A preset is a Session-log fact fixed at creation, so a materialized mirror
+    // refuses the switch instead of appending a node the host never wrote. A draft
+    // keeps the stock method: its preset is consumed by `createSession`.
+    ['agentPresets', installMirroredAgentPreset, 'agent-preset refusal'],
     ['sessionController', installMirroredSessionFork, 'fork forwarding'],
     // A second pass over the same service is deliberate: each installer replaces
     // its own methods, and `replaceMethods` restores exactly what it took, so two
@@ -295,6 +301,24 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
       }
       return installRemoteSessionRename(child, mirrors)
     }, 'dsh-waypoint: remote session rename')
+  })
+
+  // Renaming a mirrored *workspace* must reach the host that registers it. The
+  // sidebar's context menu calls `workspaces.rename`, which resolves to the Host's
+  // `workspaceController.rename`, so the interposer replaces that instance method
+  // for the same reason as the Session pair above. Remote first again, and for the
+  // same reason: the mirror's retitle guard only fires on a title that changed on
+  // the host, so a local-only rename here would never be repaired.
+  ctx.inject(['workspaceController'], child => {
+    child.effect(() => {
+      const controller = child.get('workspaceController')
+      if (controller !== undefined && !checkWorkspaceRenameContract(controller).active) {
+        ctx.logger.warn(
+          'dsh-waypoint: mirrored workspace renaming is inactive; local renames will not reach the remote host',
+        )
+      }
+      return installRemoteWorkspaceRename(child, mirrors, service)
+    }, 'dsh-waypoint: remote workspace rename')
   })
 
   ctx.logger.info(

@@ -32,11 +32,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { LocalError } from '../errors.ts'
 import type { ForwardingPort, PathAttributionPort, SessionLaunchPort, SessionRoutingPort } from '../mirror/contracts.ts'
+import type { ForwardOutcome } from '../mirror/types.ts'
 import { replaceMethods } from './install.ts'
 import { mirrorRefusal, remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './namespace-policy.ts'
 import {
   checkPatchContract,
   checkReplacementShape,
+  REQUIRED_AGENT_PRESET_METHODS,
   REQUIRED_AGENT_TEAM_METHODS,
   REQUIRED_GOAL_METHODS,
   REQUIRED_JOB_CONTROLLER_METHODS,
@@ -682,6 +684,66 @@ export function installMirroredToolResultStream(ctx: Context, mirrors: SessionRo
   })
 }
 
+/** The `agentPresets` service slice this adapter replaces. */
+interface AgentPresetsLike {
+  select(agent: unknown, preset: string): unknown
+}
+
+/**
+ * Refuse an Agent-preset switch on a Session that already exists on its host.
+ *
+ * `agent-preset/selected` is a Session-log fact, and a materialized mirror's log
+ * belongs to the host. The stock method appends it here, where it can neither take
+ * effect remotely (the host fixed the preset when it created the Session) nor
+ * survive honestly on this side (it becomes a node the host never wrote, and
+ * `#transcriptBeyondRecord` then reads it as remote content).
+ *
+ * This used to be listed as a harmless `delegate` on the argument that DSH's own
+ * registry refuses a started Session with `agent-preset/locked`. That check is
+ * decided from *this* process's view of the Session, while a mirror's "has it
+ * started" is a replay of the host's log; a guard that fires only when the two
+ * happen to agree is not a guard. Refusing names the fact instead of moving it.
+ *
+ * A **draft** keeps the stock method. Its preset is chosen before any remote
+ * Session exists, it is carried in the local header, and `createSession` consumes
+ * it — the one place where picking a preset still decides something.
+ *
+ * @param ctx - host context owning the preset registry.
+ * @param mirrors - mirror registry, which decides whether a Session is remote.
+ * @returns a restorer; calling it twice is safe.
+ */
+export function installMirroredAgentPreset(
+  ctx: Context,
+  mirrors: SessionRoutingPort,
+): () => void {
+  const presets = ctx.get('agentPresets') as unknown as AgentPresetsLike | undefined
+  if (presets === undefined) return () => {}
+  const report = checkPatchContract(presets, REQUIRED_AGENT_PRESET_METHODS)
+  if (!report.active) {
+    ctx.logger.warn(
+      'dsh-waypoint: agent-preset refusal is inactive (%s); a mirrored Session records its preset locally',
+      report.missing.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
+  const original = presets.select.bind(presets)
+  return replaceMethods(presets as unknown as object, {
+    select: (agent: unknown, preset: string) => {
+      const sessionId = sessionIdOf(agent)
+      // `mirrorFor` answers a draft too, with an empty remote id — that is the case
+      // that must stay local, so the test is on the remote Session, not on mirroring.
+      const target = sessionId === undefined ? undefined : mirrors.mirrorFor(sessionId)
+      if (target === undefined || target.remoteSessionId === '') return original(agent, preset)
+      throw mirrorRefusal('agentPresets/select', {
+        namespace: 'agentPresets',
+        method: 'select',
+        localSessionId: sessionId,
+        hostId: target.hostId,
+      })
+    },
+  })
+}
+
 /**
  * Forward forking a mirrored Session to the host that owns it.
  *
@@ -778,6 +840,13 @@ export function installMirroredModelSelection(ctx: Context, mirrors: SessionLaun
  * told nothing about the change. Forwarding records it where the agent loop reads
  * it, and the replayed event carries both the policy and its notice back.
  *
+ * Three outcomes, and the middle one was the live bug: `not-mirror` keeps the
+ * stock method, `draft` means the policy was recorded on the draft and will travel
+ * with its first prompt, and `forwarded` means there is nothing left to do. Reading
+ * a draft as "not a mirror" wrote the policy locally for a Session whose remote
+ * side had never heard of it, and the user was shown a state the host would not
+ * enforce.
+ *
  * `setPolicy` is synchronous in DSH, so a failed forward is logged rather than
  * thrown: what matters is that nothing local is written on that path.
  *
@@ -803,12 +872,28 @@ export function installMirroredApprovalPolicy(
   return replaceMethods(approvals as unknown as object, {
     setPolicy: (agent: unknown, policy: 'ask' | 'never') => {
       const sessionId = sessionIdOf(agent)
+      // The stock path is taken *synchronously* for a Session this Host does not
+      // mirror: DSH's own callers read the policy back as soon as `setPolicy`
+      // returns, and the forwarded path answers a promise. A draft is a mirror —
+      // its record names an empty remote id — so it takes the forward below and
+      // the outcome is what says not to write anything here.
       if (sessionId === undefined || mirrors.mirrorFor(sessionId) === undefined) {
         return original(agent, policy)
       }
-      void mirrors.forwardApprovalPolicy(sessionId, policy).catch((error: unknown) => {
-        ctx.logger.warn('dsh-waypoint: approval policy forward failed: %s', String(error))
-      })
+      void mirrors.forwardApprovalPolicy(sessionId, policy).then(
+        outcome => {
+          // `draft`: the policy is recorded on the draft and travels with its
+          // first prompt; `forwarded`: the host owns the record. Neither may fall
+          // through to the stock method, whose append would write a policy into a
+          // log that becomes the mirror's transcript. `not-mirror` means the
+          // record went away while the forward was in flight — the Session is then
+          // an ordinary local one again, and the stock method is its owner.
+          if (outcome === 'not-mirror') original(agent, policy)
+        },
+        (error: unknown) => {
+          ctx.logger.warn('dsh-waypoint: approval policy forward failed: %s', String(error))
+        },
+      )
       return undefined
     },
   })
@@ -840,9 +925,15 @@ interface PermissionPresetsLike {
  * picker submits — so the forward is that line, executed in the process holding
  * the Session log. A refusal or an unparsed line throws instead of settling.
  *
- * A **draft** is declined: it has no remote Session yet, and its preset travels
- * with the first prompt rather than being refused, so an empty composer can still
- * pick one.
+ * A **draft** is a third answer, not a refusal: it has no remote Session yet, so
+ * the choice is recorded on the draft and travels with the first prompt. The three
+ * answers are why this is not a boolean — `not-mirror` keeps the stock method, and
+ * `draft` must not, or the picker appends its three events to a log that becomes
+ * the mirror's transcript.
+ *
+ * `set` is synchronous, so a refusal is handed to `reportPermissionFailure` rather
+ * than thrown: the picker has already returned to whoever clicked it, and a notice
+ * on the claim heartbeat is the only channel left that explains the revert.
  *
  * @param ctx - host context owning the permission service.
  * @param mirrors - mirror registry.
@@ -850,7 +941,10 @@ interface PermissionPresetsLike {
  */
 export function installMirroredPermissionPreset(
   ctx: Context,
-  mirrors: { setPermissionPresetOnHost(localSessionId: string, name: string): Promise<boolean> },
+  mirrors: {
+    setPermissionPresetOnHost(localSessionId: string, name: string): Promise<ForwardOutcome>
+    reportPermissionFailure(localSessionId: string, name: string, error: unknown): void
+  },
 ): () => void {
   const presets = ctx.get('permissionPresets') as unknown as PermissionPresetsLike | undefined
   if (presets === undefined) return () => {}
@@ -868,26 +962,24 @@ export function installMirroredPermissionPreset(
       const sessionId = sessionIdOf(session)
       if (sessionId === undefined) return original(session, name)
       // `installSelection`'s shape one layer up: the service decides whether the
-      // host must hear this, and answers `false` for anything that is not a
-      // materialized mirror — a draft or an ordinary local Session — so the stock
-      // method still owns those.
+      // host must hear this, and answers `not-mirror` for an ordinary local
+      // Session — the one case where the stock method still owns the switch. A
+      // draft answers `draft`, because the choice was recorded and forwarding the
+      // stock append would write it into a log that becomes the mirror.
       //
       // `set` is synchronous in DSH's contract, so the forward cannot be awaited
       // and a failure cannot be thrown at the caller that already returned.
       // Re-throwing it as an unhandled rejection would kill the process, which is
-      // worse than the divergence; the service has already reported it with a
-      // `ui` key the page renders, and nothing was written locally.
+      // worse than the divergence — so the service queues a notice instead, which
+      // the page renders as the explanation for a picker that just reverted.
       void mirrors.setPermissionPresetOnHost(sessionId, name).then(
-        handled => { if (!handled) original(session, name) },
-        (error: unknown) => {
-          ctx.logger.warn('dsh-waypoint: permission preset forward failed: %s', String(error))
-        },
+        outcome => { if (outcome === 'not-mirror') original(session, name) },
+        (error: unknown) => { mirrors.reportPermissionFailure(sessionId, name, error) },
       )
       return undefined
     },
   })
 }
-
 
 /**
  * Refuse this machine's file manager for a path that belongs to a host.

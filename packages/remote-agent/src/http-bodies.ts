@@ -137,17 +137,6 @@ export function asCreateRequest(value: unknown): { workspaceId?: string; cwd?: s
   return result
 }
 
-export function asSandboxModeRequest(value: unknown): 'read-only' | 'workspace-write' | 'danger-full-access' {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
-  }
-  const mode = (value as Record<string, unknown>).mode
-  if (mode !== 'read-only' && mode !== 'workspace-write' && mode !== 'danger-full-access') {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'mode is invalid' })
-  }
-  return mode
-}
-
 /**
  * Read one approval-policy change.
  *

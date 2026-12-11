@@ -70,13 +70,28 @@ describe('mirror event roles', () => {
     }
   })
 
-  it('treats every plugin record as local-only, by prefix', () => {
-    // The remote cannot name one of our records: `plugin:` is this package's own
-    // namespace. The prefix rule is why a new record type needs no table edit.
+  it('separates our plugin namespace from every other plugin record', () => {
+    // The prefix alone used to answer this: `plugin:` was this package's own
+    // namespace, so `local-only` was the whole class. It is not any more — a
+    // remote host commits records under its own owners' names
+    // (`plugin:worktree/created` is one), so the bare prefix says "some plugin
+    // wrote this" and nothing about *which side*. The rule is now the owner:
+    // our namespace is local-only and not remote content; a foreign record is
+    // bookkeeping — replayed like any other remote fact — and is never something
+    // this side wrote.
     assert.equal(eventRole('plugin:dsh-waypoint/log-gap'), 'local-only')
     assert.equal(eventRole('plugin:dsh-waypoint/routing-miss'), 'local-only')
     assert.equal(isClassifiedEventType('plugin:dsh-waypoint/anything'), true)
     assert.equal(isMirrorLocalAppend('plugin:dsh-waypoint/anything'), true)
+
+    // The other half, and the reason the table had to change: a record another
+    // owner wrote is remote content. Reading it as ours would hide exactly the
+    // condition `#transcriptBeyondRecord` exists to detect.
+    for (const type of ['plugin:worktree/created', 'plugin:anything', 'plugin:some-other-plugin/note']) {
+      assert.equal(eventRole(type), 'bookkeeping', `${type} is a remote fact`)
+      assert.equal(isClassifiedEventType(type), true, `${type} needs no table entry`)
+      assert.equal(isMirrorLocalAppend(type), false, `${type} was not written by this side`)
+    }
   })
 
   it('replays the remote queue history as bookkeeping', () => {
@@ -185,21 +200,25 @@ describe('mirror event roles', () => {
     // `MIRROR_LOCAL_APPENDS` gates `#transcriptBeyondRecord`: a node above the
     // recorded floor that the mirror wrote is routine, and reading it as remote
     // content raises `lastSeq` on the normal path, dropping events.
-    for (const type of ['model/selection', 'request/header', 'session/title', 'session/title-llm-request']) {
+    for (const type of ['request/header', 'session/title', 'session/title-llm-request']) {
       assert.equal(MIRROR_LOCAL_APPENDS.has(type), true, `${type} is written locally`)
       assert.equal(isMirrorLocalAppend(type), true)
     }
     // Remote-only content proves the floor is behind, and must stay out.
-    // `user/message` and `turn/end` are the two that moved: each was listed for a
-    // local write that no longer exists — the optimistic prompt copy and the end
-    // the mirror wrote for a cancelled or abandoned turn — so above the floor they
-    // are now exactly what they look like, content the record does not account
-    // for. Keeping them in the set would make a real replay gap look like the
-    // mirror's own bookkeeping. `session/title` is the opposite case and belongs
-    // above for the same reason it is absent here: the host writes titles too, and
-    // the pin this side appends to stand its own title service down has the same
-    // type, so the type alone cannot say which side wrote one.
-    for (const type of ['user/message', 'turn/end', 'assistant/message', 'tool/call', 'turn/start', 'goal/change']) {
+    // `user/message`, `turn/end` and `model/selection` are the three that moved:
+    // each was listed for a local write that no longer exists — the optimistic
+    // prompt copy, the end the mirror wrote for a cancelled or abandoned turn, and
+    // the draft pick the lazy Agent appended to its blank log — so above the floor
+    // they are now exactly what they look like, content the record does not
+    // account for. Keeping them in the set would make a real replay gap look like
+    // the mirror's own bookkeeping. The draft pick lives on
+    // `PendingBlankSession.selection` instead, because materialization reuses that
+    // log as the mirror's transcript. `session/title` is the opposite case and
+    // belongs above for the same reason it is absent here: the host writes titles
+    // too, and the pin this side appends to stand its own title service down has
+    // the same type, so the type alone cannot say which side wrote one.
+    for (const type of ['user/message', 'turn/end', 'model/selection', 'permission/preset',
+      'approval/policy', 'sandbox/mode', 'assistant/message', 'tool/call', 'turn/start', 'goal/change']) {
       assert.equal(MIRROR_LOCAL_APPENDS.has(type), false, `${type} can only come from the remote`)
       assert.equal(isMirrorLocalAppend(type), false)
     }

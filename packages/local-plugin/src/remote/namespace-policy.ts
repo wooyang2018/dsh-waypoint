@@ -62,7 +62,19 @@ export type MirroredPolicy = 'delegate' | 'forward' | 'refuse' | 'local-view'
 export const MIRRORED_NAMESPACE_POLICY = {
   /** Session control is the mirror's own transport; only `fork` differs. */
   session: 'delegate',
-  /** Pinning is this machine's sidebar preference; see the overrides below. */
+  /**
+   * Pinning is this machine's sidebar preference; see the overrides below.
+   *
+   * `workspace/rename` is classified by this same entry, and the entry's type stays
+   * `delegate` on purpose. The rename a user triggers *does* have to reach the host
+   * that registers the mirrored workspace, but it is not forwarded over the wire as
+   * a different operation: the Gateway still dispatches `workspace/rename` to this
+   * Host's own `workspaceController`, and `remote/workspace-rename.ts` replaces that
+   * instance method so the mirrored branch forwards it. That is the
+   * `workspaceFiles`/`fileReferences` shape — `delegate` here, "already adapted by
+   * the installer" for the one operation that differs — rather than a `forward`
+   * entry, which would claim the namespace itself is not served locally.
+   */
   workspace: 'delegate',
   /**
    * Schedule is host-global and deliberately not adapted.
@@ -93,16 +105,6 @@ export const MIRRORED_NAMESPACE_POLICY = {
    * of this design.
    */
   actionCards: 'delegate',
-  /**
-   * Preset selection is a known gap, and a small one.
-   *
-   * On a *draft* mirror it is how the Session's preset is chosen, and the value is
-   * consumed when the remote Session is created — so it must stay local. On a
-   * materialized mirror the remote's preset was fixed at creation, so a local
-   * selection changes this side only; `docs/internals/session-adapters.md` records
-   * that rather than letting it read as forwarded state.
-   */
-  agentPresets: 'delegate',
   /**
    * Command catalog and execution are forwarded, by `remote/catalog.ts`.
    *
@@ -173,6 +175,25 @@ export const MIRRORED_METHOD_POLICY = {
   /** Child-Session control acts on live remote process state. */
   'subagents/prompt': 'refuse',
   'subagents/interruptByUser': 'refuse',
+  /**
+   * A preset switch on a **materialized** mirror is refused, not delegated.
+   *
+   * `agent-preset/selected` is a Session-log fact and the log belongs to the host,
+   * so picking a preset here would append a node the remote never wrote — and,
+   * because the preset is fixed when the remote Session is created, the choice could
+   * never take effect there either. `docs/internals/session-adapters.md` used to
+   * argue that DSH's own registry refuses this with `agent-preset/locked`; it does
+   * not, or not reliably: that refusal is decided from *this* process's view of a
+   * Session, and a mirror's "has it started" is a replay of the host's log, so the
+   * two need not agree. A guard that only usually fires is not a guard.
+   *
+   * A **draft** keeps the stock method: its preset is chosen before any remote
+   * Session exists, it lives in the local header, and it is consumed by
+   * `createSession`, which is the one place it can still mean something. So the
+   * operation is refused rather than the namespace delegated, and the installer
+   * delegates the draft case itself.
+   */
+  'agentPresets/select': 'refuse',
   // `subagents.startActivation` is deliberately absent: it is not a wire
   // endpoint. The Remote face of `subagents` exposes only the two refusals above
   // (`dsh-subagent/lib/typert.host.js`), so a start never arrives through the
@@ -205,6 +226,10 @@ export const MIRRORED_METHOD_POLICY = {
   /** Sidebar ordering on this machine; the remote UI keeps its own. */
   'workspace/pinSession': 'local-view',
   'workspace/unpinSession': 'local-view',
+  // `workspace/rename` is absent on purpose: it resolves to the namespace's
+  // `delegate` above. The mirrored branch is `remote/workspace-rename.ts`, which
+  // patches the controller instance, so the distinction is per workspace rather
+  // than per operation and no endpoint entry could express it.
 } as const satisfies Record<string, MirroredPolicy>
 
 /**
@@ -318,9 +343,15 @@ export const MIRRORED_REFUSALS = {
       + 'an interrupt issued here would land on nothing on that machine',
     ui: 'error.mirrorSubagentControlUnsupported',
   },
+  'agentPresets/select': {
+    reason: 'agent-preset',
+    message: 'the preset of a Session that already exists on the remote host is fixed when that '
+      + 'Session is created, so switching it here would change only this machine; '
+      + 'start a new Session to run under a different preset',
+    ui: 'error.mirrorAgentPresetUnsupported',
+  },
   'messageFeedback/put': {
-    reason: 'message-feedback',
-    message: 'message feedback is written into the Session log, which only the process '
+    reason: 'message-feedback',    message: 'message feedback is written into the Session log, which only the process '
       + 'running the conversation can append to; nothing was recorded',
     ui: 'error.mirrorFeedbackUnsupported',
   },

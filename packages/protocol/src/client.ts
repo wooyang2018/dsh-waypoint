@@ -23,7 +23,6 @@ import {
   sessionModelPath,
   sessionRenamePath,
   sessionWorkingDirectoryPath,
-  sessionSandboxModePath,
   sessionApprovalPath,
   sessionPath,
   sessionPromptPath,
@@ -74,7 +73,6 @@ import type {
   RemoteSessionEvent,
   PromptSessionRequest,
   SelectModelRequest,
-  SetSandboxModeRequest,
   SetApprovalPolicyRequest,
   RemoteWorkspace,
   RenameSessionResult,
@@ -311,14 +309,6 @@ export class RemoteAgentClient {
   /** Select the model and reasoning effort for one remote session. */
   async selectModel(sessionId: string, request: SelectModelRequest): Promise<void> {
     await this.#request(sessionModelPath(sessionId), isAcceptedResult, {
-      method: 'POST',
-      body: request,
-    })
-  }
-
-  /** Set the file-effect sandbox mode for one remote session. */
-  async setSandboxMode(sessionId: string, request: SetSandboxModeRequest): Promise<void> {
-    await this.#request(sessionSandboxModePath(sessionId), isAcceptedResult, {
       method: 'POST',
       body: request,
     })

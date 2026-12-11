@@ -19,8 +19,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { createMirrorInbox } from './inbox.ts'
-import type { PendingBlankSession, ReasoningEffort, RemoteMirrorService } from './service.ts'
-import type { MirrorAgent, MirrorInbox, MirrorModelSelection, MirrorRuntime } from './types.ts'
+import type { RemoteMirrorService } from './service.ts'
+import type { MirrorAgent, MirrorInbox, MirrorModelSelection, MirrorRuntime, PendingBlankSession } from './types.ts'
 
 /** One custom Agent façade backed by the remote agent's session. */
 export class RemoteMirrorAgent implements MirrorAgent {
@@ -169,19 +169,26 @@ export class LazyRemoteMirrorAgent implements MirrorAgent {
    */
   readonly model = {
     current: (): MirrorModelSelection | undefined => undefined,
-    /** The preset is selected by the native blank-session surface, not here. */
+    /**
+     * Record the pick on the draft record, which is where materialization reads it.
+     *
+     * Nothing is appended to this Session's log. Materialization reuses that log as
+     * the mirror's transcript, so a local `model/selection` would replay into it as
+     * a fact the host never recorded — and `#transcriptBeyondRecord` would then
+     * read it as remote content past the record, raising the replay floor past
+     * events nobody has seen. The pick is handed to the host before the first
+     * prompt instead (`#applyDraftSelection`), which is the only place it can be a
+     * remote fact.
+     *
+     * An unchanged pick writes nothing: `selectionForBlank` answers with the
+     * default until the user chooses, and a redundant record would make the
+     * service forward a model the host was already on.
+     */
     select: (selection: MirrorModelSelection): void => {
       const previous = this.#mirror.selectionForBlank(this.session)
       if (previous?.provider === selection.provider && previous.model === selection.model
         && previous.reasoningEffort === selection.reasoningEffort) return
-      // A draft has no remote Session, so its own log is the only place this can
-      // live until materialization forwards it. That is the one remaining local
-      // `model/selection`, and it is why the type stays in `MIRROR_WRITES_TOO`.
-      this.session.append('model/selection', {
-        provider: selection.provider,
-        model: selection.model,
-        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort as ReasoningEffort },
-      })
+      this.#mirror.selectForBlank(String(this.id), selection)
     },
   }
 

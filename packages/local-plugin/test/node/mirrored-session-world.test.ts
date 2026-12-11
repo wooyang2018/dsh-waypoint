@@ -23,17 +23,23 @@ import { LocalError } from '../../src/errors.ts'
 const ANCHOR = 'C:\\Users\\dev\\.dsh\\waypoint\\anchors\\abc'
 const REMOTE_PATH = '/srv/project/src'
 
-/** One mirror registry whose forwarding records what this side asked for. */
-function fakeMirrors(options: { readonly mirror?: boolean } = {}) {
+/**
+ * One mirror registry whose forwarding records what this side asked for.
+ *
+ * `draft: true` models a blank Session: the host cannot be addressed yet, so the
+ * service records the choice locally and answers `'draft'`. The adapter has to
+ * tell that apart from `'not-mirror'` — the second is the only one that may fall
+ * back to the stock method.
+ */
+function fakeMirrors(options: { readonly mirror?: boolean; readonly draft?: boolean } = {}) {
   const modelForwards: Array<{ sessionId: string; selection: Record<string, unknown> }> = []
   const approvalForwards: Array<{ sessionId: string; policy: string }> = []
   const mirrors: any = {
     modelForwards,
     approvalForwards,
     mirrorFor(sessionId: string) {
-      return options.mirror === false || sessionId !== 'mirror-1'
-        ? undefined
-        : { hostId: 'host-1', remoteSessionId: 'remote-1' }
+      if (options.mirror === false || sessionId !== 'mirror-1') return undefined
+      return { hostId: 'host-1', remoteSessionId: options.draft === true ? '' : 'remote-1' }
     },
     installSelection(sessionId: string, selection: Record<string, unknown>) {
       if (this.mirrorFor(sessionId) === undefined) return Promise.resolve(false)
@@ -41,9 +47,10 @@ function fakeMirrors(options: { readonly mirror?: boolean } = {}) {
       return Promise.resolve(true)
     },
     forwardApprovalPolicy(sessionId: string, policy: string) {
-      if (this.mirrorFor(sessionId) === undefined) return Promise.resolve(false)
+      if (this.mirrorFor(sessionId) === undefined) return Promise.resolve('not-mirror')
+      if (this.mirrorFor(sessionId).remoteSessionId === '') return Promise.resolve('draft')
       approvalForwards.push({ sessionId, policy })
-      return Promise.resolve(true)
+      return Promise.resolve('forwarded')
     },
     remoteFileContext(path: string) {
       return path.startsWith(ANCHOR) ? { hostId: 'host-1', remoteRoot: REMOTE_PATH, anchor: ANCHOR } : undefined

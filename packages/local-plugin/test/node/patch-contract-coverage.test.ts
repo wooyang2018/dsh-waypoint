@@ -53,12 +53,14 @@ import {
   installMirroredSubagentControl,
   installMirroredTeamMode,
   installMirroredToolResultStream,
+  installMirroredAgentPreset,
   installMirroredUserQuestionAnswer,
 } from '../../src/remote/namespaces.ts'
 import {
   PATCHED_TERMINAL_METHODS,
 } from '../../src/remote/terminal-controller.ts'
 import {
+  REQUIRED_AGENT_PRESET_METHODS,
   REQUIRED_AGENT_TEAM_METHODS,
   checkPatchContract,
   REQUIRED_COMMAND_METHODS,
@@ -78,6 +80,7 @@ import {
   REQUIRED_TOOL_RESULT_METHODS,
   REQUIRED_WORKING_DIRECTORY_METHODS,
   REQUIRED_WORKSPACE_CHANGES_METHODS,
+  REQUIRED_WORKSPACE_CONTROLLER_RENAME_METHODS,
   REQUIRED_WORKSPACE_FILE_METHODS,
   REQUIRED_WORKSPACE_REGISTRY_METHODS,
 } from '../../src/remote/patch-contract.ts'
@@ -87,6 +90,7 @@ import { installRemoteSessionQueue } from '../../src/remote/session-queue.ts'
 import { installRemoteSubprocess } from '../../src/remote/subprocess.ts'
 import { installRemoteWorkingDirectory } from '../../src/remote/working-directory.ts'
 import { installRemoteWorkspaceChanges } from '../../src/remote/workspace-changes.ts'
+import { installRemoteWorkspaceRename } from '../../src/remote/workspace-rename.ts'
 
 /**
  * A stand-in for a Host service method.
@@ -239,6 +243,18 @@ const CASES: readonly Case[] = [
     methods: REQUIRED_SESSION_CONTROLLER_RENAME_METHODS,
     policy: 'all-or-nothing',
     install: service => installRemoteSessionRename(contextFor('sessionController', service), MIRRORS),
+  },
+  {
+    service: 'workspaceController',
+    methods: REQUIRED_WORKSPACE_CONTROLLER_RENAME_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installRemoteWorkspaceRename(contextFor('workspaceController', service), MIRRORS, HOSTS),
+  },
+  {
+    service: 'agentPresets',
+    methods: REQUIRED_AGENT_PRESET_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredAgentPreset(contextFor('agentPresets', service), MIRRORS),
   },
   {
     service: 'goals',

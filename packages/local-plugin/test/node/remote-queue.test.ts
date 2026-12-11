@@ -4,6 +4,7 @@ import type { RemoteSessionEvent, RemoteSessionPending } from '@dsh-waypoint/pro
 
 import { FakeSessionController, type FakeQueueMessage } from '../support/session-queue-fixture.ts'
 
+import { LocalError } from '../../src/errors.ts'
 import { installRemoteSessionQueue } from '../../src/remote/session-queue.ts'
 import { harness, parent } from '../support/mirror-fixture.ts'
 
@@ -74,6 +75,34 @@ function pendingWith(item: FakeQueueMessage, plan: { active: boolean; pending?: 
 /** Let a fire-and-forget path finish when nothing is expected to arrive. */
 async function settle(): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, 40))
+}
+
+/** The ids the dock would render, in order. */
+function ids(messages: readonly unknown[]): unknown[] {
+  return messages.map(message => (message as { id?: unknown }).id)
+}
+
+/**
+ * Answer the `inbox` projection from a fixed pair of queues.
+ *
+ * A replayed fold reduced to its answer: what these cases are about is which
+ * reader the dock consults, not how DSH derives the queue it replays.
+ * `mirror-queued-input.test.ts` owns the fold itself.
+ *
+ * @param test - fixture whose `sessionProjections` is replaced.
+ * @param nextTurn - the rows the projection reports for the next turn.
+ * @param nextStep - the rows it reports for the next step; empty by default.
+ */
+function provideReplayedQueue(
+  test: ReturnType<typeof harness>,
+  nextTurn: readonly unknown[],
+  nextStep: readonly unknown[] = [],
+): void {
+  test.ctx.provide('sessionProjections', {
+    stateOf: (_session: unknown, key: string) => key === 'inbox'
+      ? { 'next-turn': nextTurn, 'next-step': nextStep }
+      : undefined,
+  } as never)
 }
 
 interface Mounted {
@@ -173,6 +202,32 @@ describe('the queue a mirrored Session shows', () => {
       view.test.setPending(view.remoteSessionId, pendingWith(queuedMessage('ignored-1', 'the host would have said this')))
       await view.poll([...HISTORY, ...OPEN])
       assert.equal(view.agent.inbox.nextTurn.length, 0, 'an unadvertised route is not guessed at')
+    } finally {
+      await view.dispose()
+    }
+  })
+
+  it('shows the replayed queue, not the last pending snapshot, once the host is gone', async () => {
+    // `runtime.pending` is the last answer the host gave, and nothing on this side
+    // can date it: a queue the host has since drained would keep rendering as
+    // current input with no sign it is a copy. The replay is what the host actually
+    // wrote down, so it is the honest answer for a disconnected dock — the cost,
+    // an item accepted but not yet spilled into the host's log, is accepted and
+    // visible as "one fewer row" rather than as a stale row.
+    const view = await mountedRunning()
+    try {
+      const replayed = queuedMessage('replayed-1', 'the host committed this')
+      provideReplayedQueue(view.test, [replayed])
+
+      const stale = queuedMessage('stale-1', 'the host reported this before it dropped')
+      view.test.setPending(view.remoteSessionId, pendingWith(stale))
+      await view.poll([...HISTORY, ...OPEN])
+      assert.deepEqual(ids(view.agent.inbox.nextTurn), ['stale-1'], 'connected: the live answer wins')
+
+      view.test.setHostPhase('disconnected')
+      assert.deepEqual(ids(view.agent.inbox.nextTurn), ['replayed-1'],
+        'disconnected: the undated snapshot is not rendered as current input')
+      assert.equal(view.agent.inbox.hasPending, true)
     } finally {
       await view.dispose()
     }
@@ -395,6 +450,65 @@ describe('a host that cannot edit queues', () => {
   })
 })
 
+describe('a queue mutation while the host is disconnected', () => {
+  it('is attempted and fails loudly rather than answered from the stale copy', async () => {
+    // A mutation is not a read. `pendingQueues` answers `undefined` for a
+    // disconnected host precisely so a snapshot is never rendered as current
+    // input, and the projection fallback is a *read* fallback — the row it shows
+    // is the one the host last committed. The mutation still goes to the owner:
+    // the host is the only place the item exists, so an edit that cannot reach it
+    // has to fail, not succeed against a replayed row that would then disagree
+    // with the machine that will run it.
+    //
+    // The refusal itself comes from the transport, not from the mirror's decision
+    // table: `RemoteHostsService.updateQueue` goes through `#requireClient`, which
+    // throws `host/not-connected` before a request is built. The fake host below
+    // does not model a dropped tunnel, so this case wraps that one seam with the
+    // rule the real service applies — the attempt is recorded on the way in, which
+    // is what the mirror owes regardless of what the transport answers.
+    const view = await mountedRunning()
+    const hosts = view.test.hosts
+    const stockUpdateQueue = hosts.updateQueue.bind(hosts)
+    const attempts: string[] = []
+    hosts.updateQueue = async (hostId, sessionId, request) => {
+      attempts.push(`${hostId}:${sessionId}:${request.action.kind}`)
+      if (view.test.hosts.list().find(host => host.id === hostId)?.phase !== 'connected') {
+        throw new LocalError('host/not-connected', `host ${hostId} is not connected; connect it first`)
+      }
+      return await stockUpdateQueue(hostId, sessionId, request)
+    }
+    try {
+      const replayed = queuedMessage('replayed-row', 'the host committed this')
+      provideReplayedQueue(view.test, [replayed])
+      await view.poll([...HISTORY, ...OPEN])
+      view.test.setHostPhase('disconnected')
+      assert.deepEqual(ids(view.agent.inbox.nextTurn), ['replayed-row'],
+        'the dock still shows the replayed row, which is what the user is clicking on')
+
+      await assert.rejects(
+        view.controller.updateQueue({
+          sessionId: view.sessionId,
+          itemId: 'replayed-row',
+          action: { kind: 'edit', content: [{ type: 'text', text: 'edited here' }] },
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError, 'the dock gets a failure, not an acceptance receipt')
+          assert.equal(error.code, 'host/not-connected',
+            'the refusal names the connection, which is the thing the user can fix')
+          return true
+        },
+        'a disconnected mutation must not be answered locally',
+      )
+      assert.deepEqual(attempts, [`host-test:${parent.sessionId}:edit`],
+        'the owner was addressed, so the failure is the host being gone rather than this side refusing')
+      assert.deepEqual(view.test.queueMutations, [], 'nothing was applied anywhere')
+    } finally {
+      hosts.updateQueue = stockUpdateQueue
+      await view.dispose()
+    }
+  })
+})
+
 describe('a Session that is not mirrored', () => {
   it('runs the stock method instead of the mirror seam', async () => {
     // Identity, not behaviour: the stock implementation is spied on before the
@@ -488,7 +602,6 @@ describe('the plan selection a host reports', () => {
       const runtime = view.test.service.runtimeForLocalSession(view.sessionId)
       assert.ok(runtime !== undefined)
       assert.deepEqual(runtime.pending?.plan, { active: false, pending: true })
-      assert.equal(runtime.pendingAt !== undefined, true, 'the read is stamped, so staleness is answerable')
     } finally {
       await view.dispose()
     }

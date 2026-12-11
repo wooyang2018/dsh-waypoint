@@ -24,9 +24,12 @@ const SURFACE_TYPES = new Set([
  *   its `surfaceOp`, and finding one in the local log is proof of remote content.
  * - `local-only` — a type whose local copy is the authority, so it is not seeded
  *   from a remote snapshot: `request/header`, which the mirror rewrites as its own
- *   anchor, and every `plugin:` record, which the mirror writes.
+ *   anchor, and this plugin's own `plugin:dsh-waypoint/` records, which only this
+ *   side writes.
  * - `bookkeeping` — remote transaction state. Appended, but not a transcript node,
- *   so it is neither surface evidence nor a reason to warn.
+ *   so it is neither surface evidence nor a reason to warn. Every *other* `plugin:`
+ *   record is bookkeeping: it is the remote's record, replayed like any other
+ *   remote fact (see {@link OWN_PLUGIN_RECORD_PREFIX}).
  *
  * The role is a *type-level* answer. One case depends on content and stays in
  * {@link isInjectedContext}: a `user/message` carrying a remote-injected source
@@ -160,8 +163,26 @@ const BOOKKEEPING_TYPES: readonly string[] = [
  */
 const LOCAL_ONLY_TYPES: readonly string[] = ['request/header']
 
-/** Plugin records the mirror writes; the prefix is the whole class. */
+/**
+ * The `plugin:` namespace itself.
+ *
+ * DSH keeps experimental records out of `SessionEventMap` and marks them
+ * `ignorable: true`; the prefix is the whole grammar (`PluginRecordType` in
+ * `@deepseek-ai/dsh-session`), and a remote host's own records live in it too.
+ */
 const PLUGIN_RECORD_PREFIX = 'plugin:'
+
+/**
+ * This plugin's own slice of that namespace, which is the only part this side wrote.
+ *
+ * The mirror writes `log-gap` and `routing-miss` under its own package name, and a
+ * remote host cannot name one of ours. Everything else after `plugin:` belongs to
+ * *another* owner — a remote DSH package, or a different plugin installed there — so
+ * it is remote content and replays. The prefix alone answered the old question ("is
+ * this a plugin record, which only this side writes?"); it cannot answer this one,
+ * because there are now two owners of that namespace.
+ */
+const OWN_PLUGIN_RECORD_PREFIX = 'plugin:dsh-waypoint/'
 
 /** Every type this table names, for the exhaustiveness test. */
 const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
@@ -173,9 +194,10 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
 /**
  * Types the mirror also appends itself, so their presence proves nothing.
  *
- * `model/selection` records a local choice and `request/header` is the mirror's
- * own anchor. Both are real remote types as well — membership here says "the
- * mirror may have written this", not "the remote did not".
+ * `request/header` is the mirror's own anchor: it names the tool list the *remote*
+ * model sees, and no local model runs those calls, so this side writes its own.
+ * It is a real remote type as well — membership here says "the mirror may have
+ * written this", not "the remote did not".
  *
  * `session/title` and `session/title-llm-request` are here for the same reason,
  * and they are the entries where being wrong costs the most. Pinning is how this
@@ -188,16 +210,19 @@ const CLASSIFIED_TYPES: ReadonlySet<string> = new Set<string>([
  * detection only: a *remote* title the record lost would be replayed a second
  * time, and a repeated title folds to itself.
  *
- * Two types are deliberately absent, and each was here for a local write that no
+ * Three types are deliberately absent, and each was here for a local write that no
  * longer exists: `user/message` for the optimistic copy `#sendPrompt` appended
- * before the host echoed the prompt, and `turn/end` for the end the mirror wrote
- * when it cancelled a turn or found one abandoned. Above the recorded floor they
- * are now exactly what they look like — remote content the record does not
- * account for — and reading them as the mirror's own work would hide the one
- * condition this set exists to detect.
+ * before the host echoed the prompt, `turn/end` for the end the mirror wrote
+ * when it cancelled a turn or found one abandoned, and `model/selection` for the
+ * draft pick `LazyRemoteMirrorAgent.model.select` recorded on the blank log.
+ * Above the recorded floor they are now exactly what they look like — remote
+ * content the record does not account for — and reading them as the mirror's own
+ * work would hide the one condition this set exists to detect. The draft pick
+ * lives on `PendingBlankSession.selection` instead, since materialization reuses
+ * that log and a local node would replay into the mirror as a fact the host never
+ * recorded.
  */
 const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
-  'model/selection',
   'request/header',
   'session/title',
   'session/title-llm-request',
@@ -219,8 +244,22 @@ const MIRROR_WRITES_TOO: ReadonlySet<string> = new Set([
  */
 export function eventRole(type: string): EventRole {
   if (SURFACE_TYPES.has(type)) return 'remote-surface'
-  if (LOCAL_ONLY_TYPES.includes(type) || type.startsWith(PLUGIN_RECORD_PREFIX)) return 'local-only'
+  if (LOCAL_ONLY_TYPES.includes(type)) return 'local-only'
+  // Only *our* records are local-only. A `plugin:` record written by another owner
+  // is a remote fact and replays; see {@link OWN_PLUGIN_RECORD_PREFIX} for why the
+  // bare prefix stopped being an answer.
+  if (isOwnPluginRecord(type)) return 'local-only'
   return 'bookkeeping'
+}
+
+/**
+ * Whether a type is one of this plugin's own `plugin:` records.
+ *
+ * @param type - the event type to test.
+ * @returns whether this side is the only writer of that record.
+ */
+export function isOwnPluginRecord(type: string): boolean {
+  return type.startsWith(OWN_PLUGIN_RECORD_PREFIX)
 }
 
 /**
@@ -229,6 +268,9 @@ export function eventRole(type: string): EventRole {
  * The difference between this and an unknown `bookkeeping` is the whole point of
  * the exhaustiveness test: a DSH release that adds an event type must add it here
  * too, or the fallback quietly hides the fact that nobody looked.
+ *
+ * A `plugin:` type needs no table entry either way — the namespace rule decides it,
+ * and that rule covers both owners.
  *
  * @param type - the event type to test.
  * @returns whether the type appears in the role table itself.
@@ -258,17 +300,20 @@ export const MIRROR_LOCAL_APPENDS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Whether the mirror can have appended this type, plugin records included.
+ * Whether the mirror can have appended this type, this plugin's records included.
  *
- * The predicate form of {@link MIRROR_LOCAL_APPENDS}: a `plugin:` record is
- * written on this side by construction (the remote has no way to name one of
- * ours), so it belongs to the same class without being enumerable.
+ * The predicate form of {@link MIRROR_LOCAL_APPENDS}. Only *our* namespace is in
+ * it: `plugin:dsh-waypoint/` records are written on this side by construction, so
+ * they belong to the same class without being enumerable. A foreign `plugin:`
+ * record is not ours — a remote host wrote it, so reading it as this side's own
+ * bookkeeping would hide exactly the condition `#transcriptBeyondRecord` exists to
+ * detect.
  *
  * @param type - the local event type to test.
  * @returns whether the mirror may have written the node itself.
  */
 export function isMirrorLocalAppend(type: string): boolean {
-  return MIRROR_LOCAL_APPENDS.has(type) || eventRole(type) === 'local-only'
+  return MIRROR_LOCAL_APPENDS.has(type) || isOwnPluginRecord(type)
 }
 
 /**
@@ -337,7 +382,8 @@ interface MirrorDegradedEvent {
 
 
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
-import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import type { PluginRecordType, Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { isLocalAbsolutePath } from './anchor-path.ts'
 import type { MirrorAgent, MirrorModelSelection, MirrorRuntime } from './types.ts'
 
@@ -856,10 +902,51 @@ export function appendRemoteEvent(
       ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },
     }
     append(event.type, event.data, opts)
+  } else if (event.ignorable === true) {
+    // A remote plugin record has to arrive as a *record*, not as an ordinary event
+    // carrying a `plugin:` type. `pluginRecordOf` refuses anything without
+    // `ignorable: true`, so a bare `append` produces a log that reads as replayed
+    // while every projection folded from those records stays permanently empty —
+    // the `worktree` projection is one, and nothing reports the difference.
+    commitPluginRecord(session, event.type, event.data)
   } else {
     append(event.type, event.data)
   }
   return undefined
+}
+
+/**
+ * Commit one replayed plugin record through DSH's own record writer.
+ *
+ * `appendPluginRecord` produces the envelope a record has to have: a frozen event
+ * marked `ignorable: true`, its type checked against the `plugin:` grammar. It is
+ * also the only API that does, which is why replaying a remote record through
+ * {@link Session.append} could never work.
+ *
+ * The single cast is the type, and it is unavoidable: the record name is a runtime
+ * string from the remote, and `PluginRecordMap` admits the whole namespace through
+ * the augmentation in `mirror/service.ts`. The payload stays `unknown`, so nothing
+ * about a named record's own shape is loosened for that path.
+ *
+ * It reaches a `Session` private, so a Session that is not a real instance (the
+ * mirror's own test doubles) cannot take it. Falling back to the double's
+ * `appendRecord` keeps the marker observable there; a real Session that fails is
+ * rethrown, because the remote's record passed the same grammar when the host
+ * committed it and a failure here is a real one.
+ *
+ * @param session - the local Session receiving the record.
+ * @param type - the remote record's `plugin:` name.
+ * @param data - the remote record's payload.
+ */
+function commitPluginRecord(session: Session, type: string, data: unknown): void {
+  try {
+    appendPluginRecord(session, type as PluginRecordType, data)
+  } catch (error) {
+    if (isSessionLike(session)) throw error
+    const record = session as unknown as { appendRecord?: (type: string, data: unknown) => number }
+    if (record.appendRecord === undefined) throw error
+    record.appendRecord(type, data)
+  }
 }
 
 
@@ -894,6 +981,14 @@ export function toSeedEvent(
     data: event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data,
     ...surfaceOp === undefined ? {} : { surfaceOp },
     ...sourceEventSeqs === undefined || sourceEventSeqs.length === 0 ? {} : { sourceEventSeqs },
+    // A seeded remote plugin record is still a record, and the envelope field is
+    // what makes it one: a seed is created with the whole log at once, so nothing
+    // here can go through `appendPluginRecord`. DSH's own seed validation accepts
+    // exactly this — `assertSessionEventEnvelope` in `dsh-session`'s `lib/index.js`
+    // lists `ignorable` among the allowed envelope keys and requires it to be
+    // `true` or absent — so carrying it through is what lets a seeded projection
+    // fold (`worktree`, and any other) see a remote record.
+    ...event.ignorable === true ? { ignorable: true as const } : {},
   } as unknown as SessionEvent
 }
 
@@ -996,6 +1091,55 @@ export function latestTitle(session: Session): string | undefined {
     if (event.type !== 'session/title') continue
     const title = event.data?.title
     if (typeof title === 'string' && title !== '') return title
+  }
+  return undefined
+}
+
+/**
+ * The permission preset a Session log was last switched to, if it names one.
+ *
+ * Read only for a *native* draft, whose Session is an ordinary local one at the
+ * time the switch happens: `installMirroredPermissionPreset` answers `not-mirror`
+ * for it, so the stock picker keeps its behaviour and appends
+ * `permission/preset` here. Promotion then hands that value to the remote Session
+ * and archives this log, so nothing local survives to become a mirror fact.
+ *
+ * A blank draft is the other case and never reaches this function: its pick is on
+ * `PendingBlankSession.permissionPreset`, because that log *is* reused as the
+ * mirror's transcript.
+ *
+ * @param session - Session whose log to scan.
+ * @returns the newest preset name, or undefined when the log names none.
+ */
+export function latestPermissionPreset(session: Session): string | undefined {
+  const events = session.snapshotEvents()
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index] as unknown as { type?: string; data?: { preset?: unknown } }
+    if (event.type !== 'permission/preset') continue
+    const preset = event.data?.preset
+    if (typeof preset === 'string' && preset !== '') return preset
+  }
+  return undefined
+}
+
+/**
+ * The approval policy a Session log was last set to, if it names one.
+ *
+ * The companion read to {@link latestPermissionPreset}, and for the same Session:
+ * a native draft's `setPolicy` falls through to the stock implementation, which
+ * appends `approval/policy`, and promotion is the one place that value can still
+ * reach the host.
+ *
+ * @param session - Session whose log to scan.
+ * @returns the newest policy, or undefined when the log names none.
+ */
+export function latestApprovalPolicy(session: Session): 'ask' | 'never' | undefined {
+  const events = session.snapshotEvents()
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index] as unknown as { type?: string; data?: { policy?: unknown } }
+    if (event.type !== 'approval/policy') continue
+    const policy = event.data?.policy
+    if (policy === 'ask' || policy === 'never') return policy
   }
   return undefined
 }

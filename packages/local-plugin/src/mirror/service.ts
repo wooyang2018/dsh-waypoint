@@ -106,13 +106,15 @@ import {
   turnBoundaryState,
   type ProjectionSource,
 } from './projections.ts'
-import type { HostView } from '../hosts/types.ts'
+import type { HostPhase, HostView } from '../hosts/types.ts'
 import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type {
+  ForwardOutcome,
   ForwardedSubagentStart,
   ForwardedSubagentSpec,
   ForwardedSubagentPromptPart,
+  DraftPermissionHandoff,
   MirrorModelSelection,
   MirrorQueueMutationRequest,
   MirrorQueueMutationValue,
@@ -120,7 +122,9 @@ import type {
   MirrorRecord,
   MirrorAgent,
   MirrorRuntime,
+  PendingBlankSession,
   PendingUser,
+  PromotionState,
   RemoteChangeTarget,
   WorkspaceRecord,
 } from './types.ts'
@@ -135,6 +139,8 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   isSessionLike,
   isUserPromptMessage,
   key,
+  latestApprovalPolicy,
+  latestPermissionPreset,
   latestSelection,
   latestTitle,
   localPathReferences,
@@ -392,53 +398,23 @@ declare module '@deepseek-ai/dsh-session' {
      * the Forge panel's changed-files card with no error anywhere.
      */
     'plugin:dsh-waypoint/routing-miss': MirrorRoutingMiss
+    /**
+     * This mirror replays *any* remote plugin record, so the type admits the whole
+     * namespace; the named entries above keep their payload types.
+     *
+     * A remote host commits records under its own owners' names
+     * (`plugin:worktree/created` is one), and their payloads are that owner's
+     * business — this side only has to carry the record through with its envelope
+     * intact. Without this member the map would name two types and refuse every
+     * remote one at the type level, which would push a cast into the call site for
+     * no gain. An index signature merges with the named members, so a wrong payload
+     * for `plugin:dsh-waypoint/log-gap` is still a compile error.
+     */
+    [key: `plugin:${string}`]: unknown
   }
 }
 
-/** In-flight promotion state for a native draft, retained across a failed retry. */
-interface PromotionState {
-  readonly hostId: string
-  readonly remoteWorkspaceId: string
-  remoteSessionId?: string
-  mirrorLocalId?: string
-  readonly sentMessageIds: Set<string>
-  /**
-   * The draft was archived (or the plugin released it) while its first prompt
-   * was still being promoted.
-   *
-   * Set by `agent/disposed` and by {@link dispose}, and read after every await in
-   * `#promoteNativeDraft`: the promotion holds this object by reference, so the
-   * marker survives the map removal that both paths perform. Without it the
-   * promotion carried on after the draft was gone and mounted a mirror — and a
-   * remote Session — that nothing could ever show.
-   */
-  abandoned?: boolean
-}
-
-/** A locally-created blank Session whose remote counterpart is created on the first prompt. */
-export interface PendingBlankSession {
-  readonly hostId: string
-  readonly localSessionId: string
-  readonly localWorkspaceId: string
-  readonly remoteWorkspaceId: string
-  readonly remoteRoot: string
-  readonly anchor: string
-  readonly workspace: Workspace
-  readonly session: Session
-  agent: LazyRemoteMirrorAgent
-  remoteSessionId?: string
-  delegate?: RemoteMirrorAgent
-  materializing?: Promise<RemoteMirrorAgent>
-  /**
-   * The user archived (or disposed) this draft while its first prompt was still
-   * being materialized.
-   *
-   * Set before the entry leaves `#pendingBlanks`, and read after every await in
-   * `#materializeBlankOnce`: the materialization holds this object by reference,
-   * so the marker survives the map removal that `#abandonBlank` performs.
-   */
-  abandoned?: boolean
-}
+/** `PendingBlankSession` and `PromotionState` live in `types.ts`; this file imports them. */
 
 /**
  * The result of translating one projection boundary into the host's numbering.
@@ -519,18 +495,6 @@ function sameSelection(
 }
 
 /**
- * The refusal for a model pick the host would not adopt.
- *
- * A pick is the one thing this side asks the remote to change, so a failure has to
- * reach the person who chose it. The host's own sentence cannot be rendered (it is
- * written in whatever language that host runs in), so the browser gets a stable
- * `ui` key; `retryable` is true because the usual causes — a model not installed on
- * that host yet, a momentary disconnect — are worth trying again.
- *
- * @param cause - whatever the forwarded call rejected with.
- * @returns the error to throw.
- */
-/**
  * The refusal for a permission preset the host would not adopt.
  *
  * A preset switch is three durable keys, so a failure is not cosmetic: the picker
@@ -555,7 +519,20 @@ function permissionPresetFailed(name: string, cause: unknown): LocalError {
   })
 }
 
-function selectionFailed(cause: unknown): LocalError {  const message = cause instanceof Error && cause.message !== '' ? cause.message : 'model selection failed'
+/**
+ * The refusal for a model pick the host would not adopt.
+ *
+ * A pick is the one thing this side asks the remote to change, so a failure has to
+ * reach the person who chose it. The host's own sentence cannot be rendered (it is
+ * written in whatever language that host runs in), so the browser gets a stable
+ * `ui` key; `retryable` is true because the usual causes — a model not installed on
+ * that host yet, a momentary disconnect — are worth trying again.
+ *
+ * @param cause - whatever the forwarded call rejected with.
+ * @returns the error to throw.
+ */
+function selectionFailed(cause: unknown): LocalError {
+  const message = cause instanceof Error && cause.message !== '' ? cause.message : 'model selection failed'
   return new LocalError('agent/error', message, {
     retryable: true,
     cause,
@@ -1893,6 +1870,30 @@ export class RemoteMirrorService {
   }
 
   /**
+   * The remote workspace a *local* workspace id mirrors, with the host that owns it.
+   *
+   * The counterpart to {@link localWorkspaceId}, and the question the Host's own
+   * `workspaceController.rename` asks: every caller of that method — the sidebar,
+   * the Settings context menu, another Client — addresses a workspace by the id in
+   * this machine's registry, because the stock implementation resolves it against
+   * `ctx.workspaceRegistry`. A rename interposer therefore has to walk from the
+   * local row back to the registration that owns the title, not forward from a
+   * remote id nobody on this side passes.
+   * @param localWorkspaceId - a workspace id as this Host's registry knows it.
+   * @returns the owning host and remote registration, or `undefined` when this
+   *   workspace is not a mirror — the answer that leaves the stock method in place.
+   */
+  remoteWorkspaceFor(localWorkspaceId: string): { hostId: string; remoteWorkspaceId: string } | undefined {
+    for (const record of Object.values(this.#workspaceRows)) {
+      if (record.localWorkspaceId !== localWorkspaceId) continue
+      if (record.remoteWorkspaceId === null || record.remoteWorkspaceId === '') continue
+      if (this.#workspaceRemoved(record)) return undefined
+      return { hostId: record.hostId, remoteWorkspaceId: record.remoteWorkspaceId }
+    }
+    return undefined
+  }
+
+  /**
    * How one remote workspace stands against the local mirror.
    *
    * Three states, because they call for three different actions: an `active` row is
@@ -2353,20 +2354,36 @@ export class RemoteMirrorService {
   }
 
   /**
-   * The queue the owning host last reported for one mounted mirror.
+   * The queue the owning host currently reports for one mounted mirror.
    *
    * The live answer, and the one a dock mutation is checked against: the
    * projection is a replay of what the host already wrote, while this is the queue
-   * as the host reads it now. `undefined` — no read yet, a draft, an unreachable
-   * host — leaves the caller on {@link queuedInput}.
+   * as the host reads it now. `undefined` leaves the caller on
+   * {@link queuedInput}, and there are three ways to get there: no read yet, a
+   * draft, and — deliberately — a **disconnected host**.
+   *
+   * That last one is not an oversight. `runtime.pending` is the last answer the
+   * host gave, and nothing on this side can tell how old it is: a queue the host
+   * has since drained would keep being rendered as current input, with no sign
+   * that it is a copy. The replay is the honest fallback instead — it is what the
+   * host actually wrote down, so a disconnected dock shows the queue the host last
+   * committed rather than a snapshot of a read nobody can date. The cost is
+   * accepted: an item the host has accepted but not yet spilled into its log is
+   * invisible until the connection returns.
    *
    * @param runtime - mirror whose pending queue is wanted.
-   * @returns the owner's two queues, or undefined when this side has none.
+   * @returns the owner's two queues, or undefined when this side must fall back.
    */
   pendingQueues(runtime: MirrorRuntime): MirrorQueues | undefined {
+    if (this.#hostPhase(runtime.record.hostId) !== 'connected') return undefined
     const pending = runtime.pending
     if (pending === undefined) return undefined
     return { 'next-turn': pending.queue['next-turn'], 'next-step': pending.queue['next-step'] }
+  }
+
+  /** One host's connection phase, as the registry currently reports it. */
+  #hostPhase(hostId: string): HostPhase | undefined {
+    return this.#roster.list().find(host => host.id === hostId)?.phase
   }
 
   /**
@@ -2409,6 +2426,16 @@ export class RemoteMirrorService {
    * the running turn will not take — because the dock already branches on those
    * codes. A host that cannot be asked is a failure, not a silent local fallback:
    * an edit that lands only here is the divergence this method exists to remove.
+   *
+   * **A mutation is not a read, which is why this path does not consult
+   * {@link pendingQueues}.** A disconnected host makes that read answer `undefined`
+   * so the dock shows the replayed projection instead of an undated snapshot, but
+   * the same disconnect must not turn an edit into a silent success. So the forward
+   * happens either way and fails on the transport — `host/not-connected` from
+   * `RemoteHostsService` — rather than being answered against a row this machine
+   * only remembers. The refresh below is likewise best-effort: when the host is
+   * gone it throws, is logged at debug, and the dock keeps showing the replayed
+   * queue until the connection returns.
    *
    * @param runtime mirror whose queued item is being edited.
    * @param request the item and the requested mutation.
@@ -2463,6 +2490,9 @@ export class RemoteMirrorService {
     // Read the owner's queue before answering: the dock must not show a row the
     // host has already dropped, and a mutation the host accepted but has not yet
     // written into its log would otherwise leave the two disagreeing for a poll.
+    // Best-effort on purpose — a mutation that succeeded and a refresh that could
+    // not be made is still a successful mutation, and `pendingQueues` ignores the
+    // stale snapshot while the host is away.
     await this.#refreshPending(runtime).catch(error => {
       this.#log.debug(
         'dsh-waypoint: could not refresh the pending queue of %s: %s',
@@ -2654,24 +2684,6 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Tell the user that one prompt could not be forwarded.
-   *
-   * Two channels, because they serve different readers. `agent/error` is the
-   * machine-readable notification other Host services consume; it lands on the
-   * client Session's `lastAgentError`, which **no component renders** — so on its
-   * own it is invisible. The queued notice is what the page can actually show:
-   * it rides the existing claim heartbeat to a toast, carrying the localized
-   * reference and its parameters.
-   *
-   * The `ui` reference is taken from the error when it has one, so a specific
-   * cause (a missing path, a directory) reaches the user verbatim. Anything else
-   * — a dropped tunnel, a refused request — falls back to one generic sentence
-   * rather than a raw host message, which `messages.ts` forbids rendering.
-   *
-   * @param runtime - mirror whose prompt failed.
-   * @param error - failure as caught.
-   */
-  /**
    * Tell the user that one model pick could not be adopted by the host.
    *
    * The path taken by a pick that arrived through the Agent façade, whose
@@ -2694,6 +2706,70 @@ export class RemoteMirrorService {
     })
   }
 
+  /**
+   * Tell the user that one permission-preset switch could not be adopted.
+   *
+   * The same channel {@link reportSelectionFailure} uses, and for the same
+   * reason: `permissionPresets.set` is synchronous in DSH's contract, so a refusal
+   * of the forwarded `/permission <preset>` line has no caller left to land on. A
+   * warning in the log is not enough — the picker reverts to the preset the host
+   * still enforces, and without this notice the user sees a switch undo itself with
+   * no explanation anywhere.
+   *
+   * The local Session is addressed by id rather than by runtime because the
+   * refusing call may have no mounted runtime at all: a mirror whose sidebar row
+   * was never opened still has a preset picker, and a notice needs only the id the
+   * claim heartbeat is matched against. The runtime is therefore looked up through
+   * {@link runtimeForLocalSession}, and only its `lastError` is conditional.
+   *
+   * The sentence is always the preset one, unlike {@link reportSelectionFailure},
+   * which prefers an error's own `ui` reference. That asymmetry is deliberate:
+   * there is exactly one cause here that is not already preset-specific — a
+   * disconnected host, which refuses with `error.hostNotConnected` before anything
+   * is forwarded — and that is the case this copy files under "check the
+   * connection and try again". Falling back to the bare connection sentence would
+   * tell the user their host is down without telling them the preset they picked
+   * was never applied, which is the revert they are looking at.
+   *
+   * @param localSessionId - the mirrored Session whose preset switch failed.
+   * @param name - the preset the user picked, for the log and the copy.
+   * @param error - failure as caught.
+   */
+  reportPermissionFailure(localSessionId: string, name: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error)
+    const runtime = this.runtimeForLocalSession(localSessionId)
+    if (runtime !== undefined) runtime.lastError = message
+    this.#log.warn(
+      'dsh-waypoint: remote permission preset switch to "%s" failed for %s: %s',
+      name,
+      localSessionId,
+      message,
+    )
+    this.#queueNotice({
+      kind: 'mirrorPermissionFailed',
+      localSessionId,
+      ui: { key: 'error.mirrorPermissionPresetFailed', params: { preset: name } },
+    })
+  }
+
+  /**
+   * Tell the user that one prompt could not be forwarded.
+   *
+   * Two channels, because they serve different readers. `agent/error` is the
+   * machine-readable notification other Host services consume; it lands on the
+   * client Session's `lastAgentError`, which **no component renders** — so on its
+   * own it is invisible. The queued notice is what the page can actually show:
+   * it rides the existing claim heartbeat to a toast, carrying the localized
+   * reference and its parameters.
+   *
+   * The `ui` reference is taken from the error when it has one, so a specific
+   * cause (a missing path, a directory) reaches the user verbatim. Anything else
+   * — a dropped tunnel, a refused request — falls back to one generic sentence
+   * rather than a raw host message, which `messages.ts` forbids rendering.
+   *
+   * @param runtime - mirror whose prompt failed.
+   * @param error - failure as caught.
+   */
   #reportPromptError(runtime: MirrorRuntime, error: unknown): void {
     runtime.lastError = error instanceof Error ? error.message : String(error)
     this.#log.warn('dsh-waypoint: remote prompt failed: %s', runtime.lastError)
@@ -3231,8 +3307,16 @@ export class RemoteMirrorService {
     if (runtime === undefined) throw new Error('remote mirror Agent is unavailable')
     // The remote Session exists now, so the draft's pick can be delivered — before
     // the prompts below, and only through the operation that owns model choices.
-    // Nothing is written into this log: the host records the choice.
+    // Its pick is in its own log, because a native draft is an ordinary local
+    // Session while the user is choosing (`installSelection` answers `not-mirror`
+    // for it) and that log is archived rather than reused, so nothing local
+    // survives into the mirror. The preset and policy take the same route.
     await this.#applyDraftSelection(target.hostId, remoteSessionId, agent.session, runtime)
+    await this.#applyDraftPermission(target.hostId, remoteSessionId, {
+      localSessionId: record.localSessionId,
+      permissionPreset: latestPermissionPreset(agent.session),
+      approvalPolicy: latestApprovalPolicy(agent.session),
+    })
     for (const message of messages) {
       if (isAbandonedPromotion(promotion)) await this.#stopAbandonedPromotion(promotion)
       const id = messageIdentityOf(message)
@@ -3292,6 +3376,24 @@ export class RemoteMirrorService {
       && latestTitle(pending.session) !== undefined
       && !this.#roster.supportsAgent(pending.hostId, 'session.rename')) {
       throw outdatedAgent('session rename', pending.hostId, pending.localSessionId)
+    }
+    // The same pre-flight, for the two permission choices a draft can hold. Each
+    // is handed over through the route that owns it: a preset as the
+    // `/permission <preset>` command, a policy through the approval route. An
+    // agent missing either cannot apply the choice, and refusing here rather than
+    // after `createSession` is what keeps the failure from leaving a live remote
+    // Session the sidebar can never show — the protocol has no delete-session
+    // route, and the user's first prompt would then have to be refused on top of
+    // it.
+    if (pending.remoteSessionId === undefined
+      && pending.permissionPreset !== undefined
+      && !this.#roster.supportsAgent(pending.hostId, 'session.command')) {
+      throw outdatedAgent('permission preset', pending.hostId, pending.localSessionId)
+    }
+    if (pending.remoteSessionId === undefined
+      && pending.approvalPolicy !== undefined
+      && !this.#roster.supportsAgent(pending.hostId, 'session.approval')) {
+      throw outdatedAgent('approval policy', pending.hostId, pending.localSessionId)
     }
     const requestedPreset = this.#agentPresetFor(pending.session)
     if (pending.remoteSessionId === undefined) {
@@ -3369,15 +3471,61 @@ export class RemoteMirrorService {
     // the first prompt is about to be forwarded, so this is the one moment the
     // name the user typed can still be handed to the Session that will own it.
     await this.#applyDraftTitle(pending.hostId, remoteSessionId, pending.session)
-    await this.#applyDraftSelection(pending.hostId, remoteSessionId, pending.session, runtime)
+    await this.#applyDraftSelection(pending.hostId, remoteSessionId, pending.session, runtime, pending)
+    await this.#applyDraftPermission(pending.hostId, remoteSessionId, pending)
     return runtime.agent as RemoteMirrorAgent
+  }
+
+  /**
+   * Hand a draft's permission preset and approval policy to the remote Session.
+   *
+   * A draft keeps both off its own log, because that log becomes the mirror's
+   * transcript at materialization — a local `permission/preset` or
+   * `approval/policy` would replay into that transcript as a fact the host never
+   * recorded. The remote Session exists now, so this is the one moment they can
+   * still be delivered, and it has to land *before* the first prompt: a turn
+   * started under the wrong sandbox mode is a silently different conversation.
+   *
+   * Preset first, then the policy, each through the forwarded operation the
+   * picker itself uses. Awaiting both is deliberate, and a refusal is raised
+   * rather than logged: the caller is the prompt that has not been sent yet, so
+   * failing here costs a retry, while swallowing it costs a turn nobody asked
+   * for. A draft that was never given either value forwards nothing.
+   *
+   * The two ids are checked against the mirror before anything is forwarded: the
+   * forwarded operations resolve their target from the Session, so a Session that
+   * no longer names this remote Session would address another conversation.
+   *
+   * @param hostId - host the Session was created on.
+   * @param remoteSessionId - the Session that now exists remotely.
+   * @param handoff - the choices and the local Session that now mirrors it.
+   */
+  async #applyDraftPermission(
+    hostId: string,
+    remoteSessionId: string,
+    handoff: DraftPermissionHandoff,
+  ): Promise<void> {
+    const { localSessionId, permissionPreset, approvalPolicy } = handoff
+    if (permissionPreset === undefined && approvalPolicy === undefined) return
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined || target.hostId !== hostId || target.remoteSessionId !== remoteSessionId) {
+      throw new Error(`the draft no longer addresses remote Session ${remoteSessionId}`)
+    }
+    if (permissionPreset !== undefined) {
+      await this.setPermissionPresetOnHost(localSessionId, permissionPreset)
+    }
+    if (approvalPolicy !== undefined) {
+      await this.forwardApprovalPolicy(localSessionId, approvalPolicy)
+    }
   }
 
   /**
    * Hand a draft's model pick to the remote Session it just materialized.
    *
-   * A draft records its pick on its own blank log, because there is no remote
-   * Session to address yet. The remote Session exists now and its first prompt is
+   * A draft keeps its pick on the draft record rather than in its own log, since
+   * there is no remote Session to address yet — and because that log becomes the
+   * mirror's transcript, a local `model/selection` would replay into it as a fact
+   * the host never recorded. The remote Session exists now and its first prompt is
    * about to be forwarded, so this is the one moment the choice can still be
    * delivered — and it has to land *before* that prompt, or the turn the prompt
    * starts runs under whatever model the host had.
@@ -3387,22 +3535,26 @@ export class RemoteMirrorService {
    * therefore raised to the sender rather than swallowed, which is when a prompt
    * fails with "this model is not available" instead of running on another one.
    *
-   * Materialization may also route through `#promoteNativeDraft`, whose caller
-   * copies the pick itself; there the runtime's in-flight entry is already set,
-   * and this method's own dedup keeps it to one forward.
+   * Materialization may also route through `#promoteNativeDraft`, whose Session is
+   * an ordinary local one whose log really does hold the pick; there the runtime's
+   * in-flight entry is already set, and this method's own dedup keeps it to one
+   * forward. That log is archived rather than reused, so its nodes never become
+   * mirror facts.
    *
    * @param hostId - host the Session was created on.
    * @param remoteSessionId - the Session that now exists remotely.
-   * @param session - the local draft whose log holds the pick.
+   * @param session - the local draft.
    * @param runtime - the mounted mirror.
+   * @param pending - the draft record holding the pick, when the Session had one.
    */
   async #applyDraftSelection(
     hostId: string,
     remoteSessionId: string,
     session: Session,
     runtime: MirrorRuntime,
+    pending?: PendingBlankSession,
   ): Promise<void> {
-    const selection = this.selectionForBlank(session)
+    const selection = this.selectionForBlank(session, pending)
     if (selection === undefined) return
     const inFlight = runtime.pendingSelection
     if (inFlight !== undefined && inFlight.provider === selection.provider
@@ -3493,13 +3645,64 @@ export class RemoteMirrorService {
     }
   }
 
-  /** Initial model selection used by a blank Agent before the mirror exists. */
-  selectionForBlank(session: Session): MirrorModelSelection | undefined {
+  /**
+   * The model selection a blank Agent should show before the mirror exists.
+   *
+   * Read order, and each rung is a different fact:
+   *
+   * 1. the pick the draft record holds — the user chose it here and it has not
+   *    been sent anywhere yet;
+   * 2. the `modelSelection` projection, then the newest replayed
+   *    `model/selection` node, which is what a *reused* draft carries: a Session
+   *    materialized once before holds the host's own events, and those are read
+   *    from the log rather than from a record that no longer exists;
+   * 3. the deployment default, which is the last resort.
+   *
+   * Nothing appends `model/selection` locally any more, so rung 2 exists only for
+   * the reuse path.
+   *
+   * `pending` is a parameter because the caller that has already left
+   * `#pendingBlanks` — `#applyDraftSelection` runs after the entry is removed —
+   * still holds the record by reference. A caller that only has the Session gets
+   * the same answer while the entry is there.
+   *
+   * @param session - the Session whose choice is wanted.
+   * @param pending - the draft record, when the caller already holds it.
+   * @returns the selection, or undefined when nothing names one.
+   */
+  selectionForBlank(session: Session, pending?: PendingBlankSession): MirrorModelSelection | undefined {
+    const record = pending ?? this.#pendingBlanks.get(String(session.id))
+    if (record?.selection !== undefined) return { ...record.selection }
     const state = modelSelectionState(this.#projections, session)
     return toMirrorSelection(state?.pending)
       ?? toMirrorSelection(state?.lastUsed)
       ?? latestSelection(session)
       ?? this.#defaultSelection()
+  }
+
+  /**
+   * Record a model pick made on a draft, without writing its log.
+   *
+   * The blank Session's log becomes the mirror's transcript at materialization
+   * (`#materializeBlankOnce` reuses that Session), so a `model/selection` appended
+   * here would replay into the mirror as a fact the host never recorded — and
+   * `#transcriptBeyondRecord` would then read it as remote content past the
+   * record. The choice lives on the draft record instead and is handed to the
+   * host by {@link #applyDraftSelection}.
+   *
+   * @param localSessionId - the draft whose model changes.
+   * @param selection - exact provider, model and optional reasoning effort.
+   * @returns whether a draft record was there to record it on.
+   */
+  selectForBlank(localSessionId: string, selection: MirrorModelSelection): boolean {
+    const pending = this.#pendingBlanks.get(localSessionId)
+    if (pending === undefined) return false
+    pending.selection = {
+      provider: selection.provider,
+      model: selection.model,
+      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+    }
+    return true
   }
 
   /**
@@ -3646,10 +3849,9 @@ export class RemoteMirrorService {
    * Record a model selection for one mirrored Session.
    *
    * The record-only half of {@link installSelection}, and it records nothing in a
-   * materialized mirror's log: the host owns that event. What it does write is the
-   * blank Session's own `model/selection`, which is the only place a draft has to
-   * keep a pick before the remote Session exists — the lazy agent reads it, and
-   * materialization forwards it.
+   * materialized mirror's log: the host owns that event. For a draft it records
+   * the pick on the draft record rather than in the Session log — see
+   * {@link selectForBlank} for why the log cannot hold it.
    *
    * @param localSessionId - mirrored Session, draft or materialized.
    * @param selection - exact provider, model and optional reasoning effort.
@@ -3658,17 +3860,11 @@ export class RemoteMirrorService {
     const runtime = this.#runtimes.get(localSessionId)
     if (runtime === undefined) {
       // A brand-new mirrored conversation has no runtime yet: the remote Session
-      // only comes into existence once the first prompt materializes it. Record
-      // the choice on the blank Session instead, in the same event the lazy agent
-      // reads, so it survives that materialization and the remote runs the model
-      // the user picked while looking at its catalog.
-      const pending = this.#pendingBlanks.get(localSessionId)
-      if (pending === undefined) throw new Error('this Session is not a remote mirror')
-      pending.session.append('model/selection', {
-        provider: selection.provider,
-        model: selection.model,
-        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort as ReasoningEffort },
-      })
+      // only comes into existence once the first prompt materializes it, so the
+      // pick is kept where materialization can find it and hand it over.
+      if (!this.selectForBlank(localSessionId, selection)) {
+        throw new Error('this Session is not a remote mirror')
+      }
       return
     }
     if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
@@ -4389,12 +4585,18 @@ export class RemoteMirrorService {
    * plugin's `host/session/model` route the model directory commits through. Its
    * state split is the part that cannot be shared with either caller:
    *
-   * - a **draft** has no remote Session yet, so the choice is recorded on the blank
-   *   Session, and materialization forwards it once the remote Session exists and
-   *   before its first prompt (the remote then runs that model);
+   * - a **draft** has no remote Session yet, so the choice is recorded on the
+   *   draft record (`PendingBlankSession.selection`), and materialization forwards
+   *   it once the remote Session exists and before its first prompt (the remote
+   *   then runs that model);
    * - a **materialized** mirror forwards the choice and nothing else. The host
    *   records it in its own log, and the replayed `model/selection` is what this
    *   side then shows.
+   *
+   * Neither branch writes this log. A draft's `model/selection` was the last local
+   * writer of a type the mirror replays as a host fact, and — because
+   * materialization reuses that same Session — it survived into the mirror and
+   * made `#transcriptBeyondRecord` read it as remote content past the record.
    *
    * This is the *only* path that tells the host about a model choice. Prompts do
    * not carry one: the remote's `promptSession` re-runs its own `selectModel`
@@ -4412,7 +4614,7 @@ export class RemoteMirrorService {
     if (target === undefined) return false
     if (target.remoteSessionId === '') {
       const pending = this.#pendingBlanks.get(localSessionId)
-      const previous = pending === undefined ? undefined : this.selectionForBlank(pending.session)
+      const previous = pending === undefined ? undefined : this.selectionForBlank(pending.session, pending)
       if (sameSelection(previous, selection)) return true
       this.setSelection(localSessionId, selection)
       return true
@@ -4492,20 +4694,25 @@ export class RemoteMirrorService {
    *
    * @param localSessionId - the mirrored Session whose preset changes.
    * @param name - the preset the user picked, exactly as the catalog spelled it.
-   * @returns false when this Session is not a mirror (the caller keeps the stock
-   *   method), true once the host has settled the switch.
+   * @returns `not-mirror` when this Session is not a mirror (the caller keeps the
+   *   stock method), `draft` when the switch was recorded on the draft and will
+   *   travel with its first prompt, `forwarded` once the host has settled it.
    * @throws when the host refuses, when it does not parse the line, or when it is
    *   not connected; nothing is written locally in any of those cases.
    */
-  async setPermissionPresetOnHost(localSessionId: string, name: string): Promise<boolean> {
+  async setPermissionPresetOnHost(localSessionId: string, name: string): Promise<ForwardOutcome> {
     const target = this.mirrorFor(localSessionId)
-    if (target === undefined) return false
+    if (target === undefined) return 'not-mirror'
     if (target.remoteSessionId === '') {
-      // A draft has no remote Session to switch yet, and no log of its own the
-      // host could adopt. Its preset travels with the first prompt, which
-      // materializes the Session — refusing here would make an empty composer
-      // unable to pick a preset at all.
-      return false
+      // A draft has no remote Session to switch yet, and its own log is not a
+      // place to keep the choice: materialization reuses that log as the mirror's
+      // transcript. Recording it on the record is what lets an empty composer
+      // pick a preset at all — refusing here showed the user nothing while their
+      // pick went nowhere.
+      const pending = this.#pendingBlanks.get(localSessionId)
+      if (pending === undefined) return 'not-mirror'
+      pending.permissionPreset = name
+      return 'draft'
     }
     this.#requireConnectedHost(localSessionId, target.hostId)
     let answer: RemoteCommandExecuteResult
@@ -4520,7 +4727,7 @@ export class RemoteMirrorService {
     if (answer.kind !== 'settled' || answer.result.kind !== 'success') {
       throw permissionPresetFailed(name, undefined)
     }
-    return true
+    return 'forwarded'
   }
 
   /**
@@ -4534,20 +4741,32 @@ export class RemoteMirrorService {
    *
    * @param localSessionId - Session whose policy changes.
    * @param policy - `ask` or `never`.
-   * @returns false when this Session is not a mirror (the caller then delegates).
+   * @returns `not-mirror` when this Session is not a mirror (the caller keeps the
+   *   stock method), `draft` when the policy was recorded on the draft and will
+   *   travel with its first prompt, `forwarded` once the host has recorded it.
+   * @throws when the host refuses or is not connected; nothing is written locally.
    */
   async forwardApprovalPolicy(
     localSessionId: string,
     policy: 'ask' | 'never',
-  ): Promise<boolean> {
+  ): Promise<ForwardOutcome> {
     const target = this.mirrorFor(localSessionId)
-    if (target === undefined || target.remoteSessionId === '') return false
+    if (target === undefined) return 'not-mirror'
+    if (target.remoteSessionId === '') {
+      // Same third answer the preset switch gives, for the same reason: a draft's
+      // policy is recorded here and handed over at materialization, because its
+      // own `approval/policy` would replay into the mirror as a host fact.
+      const pending = this.#pendingBlanks.get(localSessionId)
+      if (pending === undefined) return 'not-mirror'
+      pending.approvalPolicy = policy
+      return 'draft'
+    }
     const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
     if (!this.#hosts.supportsAgent(hostId, 'session.approval')) {
       throw outdatedAgent('approval policy', hostId, localSessionId)
     }
     await this.#hosts.setApprovalPolicy(hostId, target.remoteSessionId, policy)
-    return true
+    return 'forwarded'
   }
 
   /**
@@ -4962,7 +5181,6 @@ export class RemoteMirrorService {
     const pending = await this.forwardPending(runtime.record.localSessionId)
     if (pending === undefined || this.#detached(runtime)) return
     runtime.pending = pending
-    runtime.pendingAt = this.#clock.now()
   }
 
   /**
@@ -5489,6 +5707,14 @@ export class RemoteMirrorService {
     // hand-written exception for the one `local-only` type anybody remembered,
     // which is how this filter drifted from the table in the first place: a second
     // local-only type would have been seeded, both silently.
+    //
+    // `local-only` now also means this plugin's own `plugin:dsh-waypoint/` records,
+    // so the filter drops those and keeps every *remote* `plugin:` record. That is
+    // the whole fix on this side: a remote record is remote content, and dropping it
+    // with the prefix left the projection it feeds permanently empty with nothing
+    // reporting it. `toSeedEvent` carries its `ignorable` marker onto the seed, which
+    // is what makes DSH read the seeded node as a record rather than an unrecognised
+    // required event.
     const seedable = seedEvents.filter(event =>
       !isInjectedContext(event) && eventRole(event.type) !== 'local-only')
     const seedMap = new Map(seedable.map((event, index) => [event.seq, index]))
@@ -5988,7 +6214,6 @@ export class RemoteMirrorService {
       notFoundStreak: 0,
       pendingUsers: [],
       pending: undefined,
-      pendingAt: undefined,
       waiters: [],
       skippedRemoteSeqs: new Set(),
       noiseWarned: false,

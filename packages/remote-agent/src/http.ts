@@ -55,7 +55,6 @@ import {
   asPromptRequest,
   asQuestionAnswer,
   asRenameRequest,
-  asSandboxModeRequest,
   asApprovalPolicyRequest,
   asSearchRequest,
   asSelectModelRequest,
@@ -366,11 +365,6 @@ const AGENT_HANDLERS = {
   'session-model': entry('session-model', {
     POST: async (route, body, { service, res }) => {
       sendJson(res, await service.selectModel(route.sessionId, asSelectModelRequest(body)))
-    },
-  }),
-  'session-sandbox': entry('session-sandbox', {
-    POST: async (route, body, { service, res }) => {
-      sendJson(res, await service.setSandboxMode(route.sessionId, asSandboxModeRequest(body)))
     },
   }),
   'session-approval': entry('session-approval', {

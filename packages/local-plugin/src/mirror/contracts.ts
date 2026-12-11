@@ -51,6 +51,7 @@ import type {
   SubagentResultValue,
 } from '@dsh-waypoint/protocol'
 import type {
+  ForwardOutcome,
   ForwardedSubagentSpec,
   ForwardedSubagentStart,
   MirrorModelSelection,
@@ -242,8 +243,15 @@ export interface ForwardingPort {
   awaitForwardedSubagent(start: ForwardedSubagentStart): Promise<SubagentResultValue>
   /** Cancel one forwarded child on its host and settle the promise its caller holds. */
   stopForwardedSubagent(start: ForwardedSubagentStart): Promise<void>
-  /** Record one approval policy on the host that runs a mirrored Session. */
-  forwardApprovalPolicy(localSessionId: string, policy: 'ask' | 'never'): Promise<boolean>
+  /**
+   * Record one approval policy on the host that runs a mirrored Session.
+   *
+   * Three answers, not a boolean: a draft cannot address a remote Session yet, so
+   * its policy is recorded locally and travels with the first prompt. The adapter
+   * has to tell that apart from "not a mirror at all", which keeps the stock
+   * method.
+   */
+  forwardApprovalPolicy(localSessionId: string, policy: 'ask' | 'never'): Promise<ForwardOutcome>
   /** Whether this Host mirrors the Session, answered synchronously. */
   isMirrored(localSessionId: string): boolean
   /** Perform one goal operation on the host that owns the Session. */
@@ -299,6 +307,15 @@ export interface WorkspaceMirrorPort {
   isTestHidden(remoteWorkspaceId: string, remotePath: string): boolean
   /** Find the local mirror workspace for one remote workspace. */
   localWorkspaceId(hostId: string, remoteWorkspaceId: string): string | undefined
+  /**
+   * The host and remote registration behind one *local* workspace id.
+   *
+   * `undefined` means the id is not a mirror, which is the answer that leaves the
+   * stock implementation in place. The direction is the reverse of
+   * {@link localWorkspaceId} because the Host's `workspaceController.rename` is
+   * addressed the way its own registry is: by the id this machine allocated.
+   */
+  remoteWorkspaceFor(localWorkspaceId: string): { hostId: string; remoteWorkspaceId: string } | undefined
   /** Retire the local mirror of a workspace the host no longer registers. */
   remoteWorkspaceGone(hostId: string, remoteWorkspaceId: string): Promise<void>
   /** Apply a title the host accepted for one workspace rename. */

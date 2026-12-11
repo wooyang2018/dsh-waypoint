@@ -181,6 +181,23 @@ export const REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS = ['updateQueue'] as cons
 export const REQUIRED_SESSION_CONTROLLER_RENAME_METHODS = ['rename'] as const
 
 /**
+ * The `workspaceController` method the workspace-rename interposer replaces.
+ *
+ * `rename` is the sidebar's rename seam for a workspace row: the context menu
+ * calls `workspaces.rename(workspaceId, title)` on the Client face, which resolves
+ * to this Host method, so replacing the instance method is what lets a mirrored
+ * workspace write its title into the registry that owns it. A Host that renames
+ * this method must leave the plugin renaming a mirror locally only, which is the
+ * permanent drift the interposer exists to remove — not a silent half a round
+ * trip.
+ *
+ * Deliberately separate from `REQUIRED_SESSION_CONTROLLER_RENAME_METHODS` even
+ * though the two read alike: they name different services, and folding them would
+ * make one service's method rename disable the other's routing.
+ */
+export const REQUIRED_WORKSPACE_CONTROLLER_RENAME_METHODS = ['rename'] as const
+
+/**
  * The `goals` methods the forwarding adapter replaces.
  *
  * Every method that appends a `goal/change` event is listed, including the pair
@@ -263,6 +280,17 @@ export const REQUIRED_SESSION_FEEDBACK_METHODS = ['record'] as const
  * saying "no more live values", which is exactly the fact.
  */
 export const REQUIRED_TOOL_RESULT_METHODS = ['watch'] as const
+
+/**
+ * The `agentPresets` method a mirrored Session refuses.
+ *
+ * The stock method appends `agent-preset/selected` to whatever log it holds, and a
+ * materialized mirror's log belongs to the host: the choice could never take effect
+ * there (the remote preset is fixed at creation) and the node would outlive this
+ * mount as a fact the host never wrote. A draft is delegated, because its preset is
+ * consumed by `createSession` and never appended on this side.
+ */
+export const REQUIRED_AGENT_PRESET_METHODS = ['select'] as const
 
 /**
  * The `sessionController` method the mirror hands to the owning host.

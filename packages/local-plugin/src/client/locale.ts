@@ -109,6 +109,8 @@ export const zh = {
     '后台任务由运行它的远端进程控制，这个版本还不能从镜像会话终止它；请到远端 DSH 网页里停止该任务。',
   'error.mirrorSubagentControlUnsupported':
     '子会话由远端进程管理，这个版本还不能从镜像会话向它发消息或中断它；请到远端 DSH 网页里操作。',
+  'error.mirrorAgentPresetUnsupported':
+    '远端会话的预设是在创建那一刻定下的，在这里切换只会改动本机；请新建一个会话来换预设。',
   'error.mirrorFeedbackUnsupported':
     '这条消息的评价会写在远端会话日志里，而当前版本还不能把反馈转发过去，所以没有记录；请在远端 DSH 网页里提交评价。',
   'error.mirrorSessionFeedbackUnsupported':
@@ -223,6 +225,7 @@ export const zh = {
   'error.remoteSessionArchived': '远端会话已归档：本地保留历史，但远端会拒绝新消息。请先在远端 DSH 取消归档。',
   'error.workspaceRenameUnsupported': '远端 Agent 版本过旧，无法重命名远端工作区；请点击「重装远端 Agent」更新。',
   'error.workspaceDeleteUnsupported': '远端 Agent 版本过旧，无法删除远端工作区注册；请点击「重装远端 Agent」更新。',
+  'error.workspaceRenameFailed': '无法在远端重命名工作区，本地名称未改动。请确认主机已连接后重试。',
   'phase.idle': '未连接',
   'phase.discovering': '发现中',
   'phase.installing': '安装中',
@@ -395,6 +398,8 @@ export const en: Record<CopyKey, string> = {
     'Background jobs are controlled by the remote process that runs them, and this version cannot stop one from a mirrored Session yet. Stop it in the remote DSH web UI.',
   'error.mirrorSubagentControlUnsupported':
     'Child Sessions are managed by the remote process, and this version cannot message or interrupt one from a mirrored Session yet. Use the remote DSH web UI.',
+  'error.mirrorAgentPresetUnsupported':
+    'A remote Session picks its preset when it is created, so switching it here would change only this machine. Start a new Session to run under a different preset.',
   'error.mirrorFeedbackUnsupported':
     'Feedback on this message is stored in the remote Session log, which this version cannot write to from here, so nothing was recorded. Send the feedback in the remote DSH web UI.',
   'error.mirrorSessionFeedbackUnsupported':
@@ -508,6 +513,7 @@ export const en: Record<CopyKey, string> = {
   'error.remoteSessionArchived': 'The remote session is archived: its history stays here, but the host will reject new messages. Unarchive it in the remote DSH first.',
   'error.workspaceRenameUnsupported': 'The remote agent is too old to rename a remote workspace; use "Reinstall remote agent" to update it.',
   'error.workspaceDeleteUnsupported': 'The remote agent is too old to remove a remote workspace registration; use "Reinstall remote agent" to update it.',
+  'error.workspaceRenameFailed': 'The remote workspace could not be renamed, so the name here is unchanged. Check that the host is connected and try again.',
   'phase.idle': 'Idle',
   'phase.discovering': 'Discovering',
   'phase.installing': 'Installing',
