@@ -115,7 +115,10 @@ describe('clock-driven notice windows', () => {
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
       f.setFailArchive(new Error('remote unreachable'))
       // The archive now refuses instead of hiding the row, so the notice is the
-      // only thing the failure left behind.
+      // only thing the failure left behind. `throws`, not `rejects`: the stock
+      // method is synchronous (one parameter, no `async`), which is the shape
+      // `checkArchiveContract` now requires of this double before it installs the
+      // interposer at all.
       await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
 
       time.value += 59_999

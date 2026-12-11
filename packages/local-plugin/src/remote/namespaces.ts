@@ -1184,3 +1184,125 @@ export function reportUnclassifiedNamespaces(ctx: Context): void {
     )
   }
 }
+
+/**
+ * Refuse an Agent-addressed operation this plugin has not classified.
+ *
+ * The policy table has always been a transcription of what the adapters do, not an
+ * input to it: `policyFor()` had no production caller, and an operation nobody
+ * classified fell through to the stock local implementation. For a mirrored Session
+ * that is the third outcome `namespace-policy.ts` opens with — the write succeeds
+ * here, is never seen by the host, and drives local behaviour in the meantime. The
+ * startup warning named it and changed nothing.
+ *
+ * This installer is the missing half. After every adapter has taken its methods, the
+ * ones still unclaimed on an Agent-addressed namespace are replaced with a named
+ * refusal, so the failure becomes loud, immediate and explainable instead of silent
+ * and later.
+ *
+ * What it deliberately does not touch:
+ *
+ * - **Methods already replaced.** The tables are read from the live prototype, so a
+ *   patched slot is no longer the stock function and is skipped.
+ * - **Namespaces with a policy.** `delegate`, `forward`, `refuse` and `local-view`
+ *   are decisions somebody made; a refusal over them would override a working
+ *   adapter.
+ * - **Namespaces absent from the table entirely.** Those are the ones
+ *   `reportUnclassifiedNamespaces` warns about, and refusing every method of a
+ *   namespace this plugin has never heard of would break surfaces that have nothing
+ *   to do with mirrors. The two are reported by the same startup line, which is what
+ *   keeps "we know about this namespace but not this method" separable from "we have
+ *   never seen this namespace".
+ *
+ * @param ctx - Host context carrying the Typert registry and the services.
+ * @returns a restorer; calling it twice is safe.
+ */
+export function installUnclassifiedRefusals(ctx: Context): () => void {
+  const typert = ctx.get('typert') as unknown as
+    | {
+      local?: {
+        list?: () => readonly {
+          readonly namespace: string
+          readonly method: string
+          readonly scope?: { readonly context: string }
+        }[]
+      }
+    }
+    | undefined
+  const descriptors = typert?.local?.list?.()
+  if (descriptors === undefined) return () => {}
+
+  const restorers: Array<() => void> = []
+  const refused: string[] = []
+  for (const endpoint of uncoveredEndpoints(remoteNamespaceInventory(descriptors, { agentAddressed: true }))) {
+    const [namespace, method] = endpoint.split('/')
+    if (namespace === undefined || method === undefined) continue
+    const service = ctx.get(namespace) as unknown as Record<string, unknown> | undefined
+    if (service === undefined) continue
+    // Read the live slot and compare it with the prototype's. An adapter that took
+    // this method left its own function on the *instance* while the prototype still
+    // holds the stock one, so the two differ — and replacing the adapter's would undo
+    // its work. A method still pointing at its own prototype is one nobody claimed.
+    const current = Reflect.get(service, method)
+    if (typeof current !== 'function') continue
+    if (isUnclassifiedRefusal(current)) continue
+    const prototype = Object.getPrototypeOf(service) as Record<string, unknown> | null
+    const stock = prototype === null ? undefined : Reflect.get(prototype, method)
+    if (typeof stock === 'function' && current !== stock) continue
+    refused.push(endpoint)
+    const refusal = (): never => {
+      throw new LocalError(
+        'mirror/unsupported',
+        `${endpoint}: no mirrored-Session policy; this operation writes state owned by the host that runs the conversation`,
+        {
+          retryable: false,
+          ui: { key: 'error.mirrorUnclassifiedOperation' },
+          details: { operation: endpoint, namespace, method },
+        },
+      )
+    }
+    // Marked so a second install can tell this wrapper from a stock method: the
+    // restorer alone makes a reinstall harmless, but without the mark a second pass
+    // would wrap the wrapper and log the same refusals twice.
+    Object.defineProperty(refusal, UNCLASSIFIED_MARKER, { value: true })
+    restorers.push(replaceMethods(service, { [method]: refusal as unknown }))
+  }
+  if (refused.length > 0) {
+    // One line for the whole set: a reader needs the list, and each entry already
+    // names its namespace, so per-endpoint lines would be the same sentence N times.
+    ctx.logger.warn(
+      'dsh-waypoint: refusing %d unclassified Agent-addressed operation(s) on a mirrored Session: %s',
+      refused.length,
+      refused.join(', '),
+    )
+  }
+  return () => {
+    for (const restore of restorers.splice(0)) restore()
+  }
+}
+
+/**
+ * Marker so a method this installer already refuses is not wrapped twice.
+ *
+ * The restorer makes a second install harmless, but a second install would still
+ * build a second wrapper and log the same refusal again. A symbol rather than a
+ * string property: this is bookkeeping between two calls in one process, not
+ * something a DSH release could collide with.
+ */
+const UNCLASSIFIED_MARKER: unique symbol = Symbol('dsh-waypoint/unclassified-refusal')
+
+/**
+ * Whether a live slot is already this installer's own refusal.
+ *
+ * A type predicate rather than an index read at the call site: a `unique symbol` is
+ * not an index into `Function`, and widening the type there would make every method
+ * look like it might carry arbitrary properties, which is exactly the kind of
+ * looseness this file spends its length avoiding.
+ *
+ * @param value the live method, already known to be a function.
+ * @returns true when this module installed it.
+ */
+function isUnclassifiedRefusal(value: unknown): boolean {
+  if (typeof value !== 'function') return false
+  return Reflect.get(value as object, UNCLASSIFIED_MARKER) === true
+}

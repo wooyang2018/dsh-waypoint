@@ -132,11 +132,20 @@ export const SKILL_CATALOG_METHOD_SIGNATURES: Readonly<Record<string, StockMetho
 /**
  * The `workspaceRegistry` methods the archive interposer replaces.
  *
- * Both synchronous: the sidebar's archive action resolves them without awaiting.
+ * **Both return promises without being declared `async`.** `archiveSession` is
+ * `archiveSession(sessionId, options = {}) { return this.enqueueOperation(…); }` —
+ * a plain method returning a promise, which is why its captured arity is 1 (the
+ * defaulted `options` does not count) and why `returnsPromise` is deliberately
+ * *omitted* rather than set to `false`.
+ *
+ * That omission is the honest answer, not a gap. `checkStockShape` detects a promise
+ * by the `async` keyword, so it cannot see this shape at all, and declaring `false`
+ * would report every DSH release as having broken it. The replacement's own
+ * async-ness is the half that matters here and `archiveShapeMismatches` covers it.
  */
 export const WORKSPACE_REGISTRY_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
-  archiveSession: { arity: 1, returnsPromise: false },
-  unarchiveSession: { arity: 1, returnsPromise: false },
+  archiveSession: { arity: 1 },
+  unarchiveSession: { arity: 1 },
 }
 
 /**

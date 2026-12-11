@@ -31,6 +31,11 @@ describe('archiving a mirror reaches the remote first', () => {
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
       f.setFailArchive(new Error('remote unreachable'))
 
+      // `throws`, not `rejects`: the stock `WorkspaceRegistry.archiveSession` is
+      // synchronous with one parameter, and `checkArchiveContract` compares the live
+      // method against exactly that before installing the interposer. A double
+      // declared `async` would silently skip the interposer, so the double and the
+      // call both keep the stock shape.
       await assert.rejects(
         () => f.registry.archiveSession(localId as never, { stopActivity: true }),
         (error: unknown) => {

@@ -105,6 +105,8 @@ export const zh = {
     '远端没有采用这次模型选择，会话仍在用原来的模型。可能是该模型还没安装在远端主机上，或连接暂时中断；请稍后重试。',
   'error.mirrorDraftTitleFailed': '这个草稿的标题没能同步到远端，远端会用自己的自动标题覆盖它。会话已经创建，可以稍后重新命名。',
   'error.mirrorUnsupported': '这个操作在镜像会话上不可用：它属于远端进程，本地不会假装成功。',
+  'error.mirrorUnclassifiedOperation':
+    '这个操作还没有为镜像会话分类：它的状态属于跑着那段对话的那台机器。请在远端 DSH 的 Web UI 里做，或先升级远端 agent',
   'error.mirrorJobKillUnsupported':
     '后台任务由运行它的远端进程控制，这个版本还不能从镜像会话终止它；请到远端 DSH 网页里停止该任务。',
   'error.mirrorSubagentControlUnsupported':
@@ -395,6 +397,8 @@ export const en: Record<CopyKey, string> = {
     'The title of this draft did not reach the remote, so the remote will replace it with its own automatic title. The Session exists; rename it again when convenient.',
   'error.mirrorUnsupported':
     'This action is not available on a mirrored Session: it belongs to the remote process, and this side will not pretend it succeeded.',
+  'error.mirrorUnclassifiedOperation':
+    'This operation has no mirrored-Session policy yet: its state belongs to the machine running the conversation. Do it in the remote DSH web UI, or update the remote agent first',
   'error.mirrorJobKillUnsupported':
     'Background jobs are controlled by the remote process that runs them, and this version cannot stop one from a mirrored Session yet. Stop it in the remote DSH web UI.',
   'error.mirrorSubagentControlUnsupported':

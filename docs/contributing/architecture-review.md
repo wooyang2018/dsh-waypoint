@@ -110,6 +110,9 @@
 | `fs` / `subprocess` / `sandbox` | **否** | 基类是 `abstract class`；TypeScript 的 `abstract` 成员**不生成运行时属性**，原型上读不到 |
 | `workingDirectory` / `workspaceChanges` | **否** | 由 profile 组合成普通对象，没有类原型 |
 
+还有一处是**判定本身的能力边界**，抓取时才发现：`checkStockShape` 用 `async` 关键字判断"是否返回 promise"，而 `WorkspaceRegistry.archiveSession` 是
+`archiveSession(sessionId, options = {}) { return this.enqueueOperation(…) }`——一个**普通方法返回 promise**。它的 `arity` 是 1（有默认值的 `options` 不计入），而 `async` 关键字判不出来。所以那张表把 `returnsPromise` **省略**而不是写成 `false`：写 `false` 会让每一次 DSH 发布都被判成"形状变了"。这正是"省略表示无法判断"与"写成 false 表示判断过"的区别。
+
 所以 `UNMEASURABLE_STOCK_SHAPES` 是这份清单里**承重的一半**：它让"没有签名表"不等于"忘了写"。启动时它进一条 debug 日志，`patch-contract-coverage.test.ts` 则断言三件事——被测服务覆盖它自己 `REQUIRED_*` 的每个名字、签名表里没有多余条目、每个不可测服务都带一段真实的理由。第二条抓到过一个真错：`sessionController` 的四个适配器各管一个方法，合并成一张表会让队列适配器去校验 `fork`，而 DSH 合法地改动 `fork` 时会误报队列路由失效。
 
 ## 4. 事件投递的两处缺陷（第 4 条）
