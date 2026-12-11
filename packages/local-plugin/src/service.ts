@@ -1845,7 +1845,6 @@ export class RemoteHostsService {
     for (;;) {
       const candidate = await this.#planLocalPort(
         remotePort,
-        undefined,
         port => portIsFree(port),
         allocateLocalPort,
       )
@@ -1947,7 +1946,7 @@ export class RemoteHostsService {
     try {
       value = await client.modelCatalog()
     } catch (error) {
-      // An older agent serves no catalog route; report an empty catalog rather
+      // An agent without the catalog route serves nothing; report an empty catalog rather
       // than failing the whole Settings page.
       const failure = this.#remoteFailure(id, error)
       if (failure.details.remoteCode === 'route/not-found') {

@@ -36,7 +36,6 @@ import { hostServiceFixture } from '../support/host-service-fixture.ts'
  */
 async function deterministicPlanner(
   remotePort: number,
-  requested: number | undefined,
   isFree: (port: number) => Promise<boolean>,
   allocate: () => Promise<number>,
 ): Promise<number> {
@@ -44,7 +43,7 @@ async function deterministicPlanner(
   // passing a seam nobody exercises.
   void isFree
   void allocate
-  return requested ?? remotePort
+  return remotePort
 }
 
 describe('publishing one port twice', () => {
@@ -99,9 +98,8 @@ describe('publishing one port twice', () => {
     // machine ran it.
     let planned: number | undefined
     const fixture = await hostServiceFixture({
-      planLocalPort: async (remotePort, requested) => {
+      planLocalPort: async remotePort => {
         planned = remotePort
-        assert.equal(requested, undefined, 'the shipped path names no explicit local port')
         return 60_001
       },
     })
@@ -199,7 +197,7 @@ describe('publishing one port twice', () => {
     // unbounded loop. The bound is what makes the retry safe to add at all.
     let attempts = 0
     const fixture = await hostServiceFixture({
-      planLocalPort: async (remotePort, _requested, _isFree, _allocate) => (attempts === 0 ? remotePort : 60_000 + attempts),
+      planLocalPort: async (remotePort, _isFree, _allocate) => (attempts === 0 ? remotePort : 60_000 + attempts),
       startForward: async () => {
         attempts += 1
         throw new LocalError('port/forward-failed', 'port forward exited before it was ready (code 255, signal null): Address already in use', {

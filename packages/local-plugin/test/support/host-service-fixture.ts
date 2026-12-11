@@ -105,7 +105,7 @@ export async function hostServiceFixture(overrides: {
    * default stays the shipped one, so the substitution is always visible at the
    * call site.
    */
-  readonly planLocalPort?: (remotePort: number, requested: number | undefined,
+  readonly planLocalPort?: (remotePort: number,
     isFree: (port: number) => Promise<boolean>, allocate: () => Promise<number>) => Promise<number>
 } = {}): Promise<HostServiceFixture> {
   const home = await mkdtemp(join(tmpdir(), 'dshwp-host-service-'))

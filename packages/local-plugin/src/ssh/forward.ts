@@ -180,29 +180,22 @@ export async function portIsFree(port: number): Promise<boolean> {
  * links to `http://localhost:5173/assets/x.js` needs the browser to find that at
  * the same port. The Settings card's hint covers the case where it cannot.
  *
- * An explicitly requested local port that is taken is an error rather than a
- * silent relocation: publishing the page at an address the user did not ask for
- * is worse than telling them the port is busy.
+ * When the remote port is unavailable locally the forward takes an ephemeral
+ * one instead: publishing the page somewhere the user did not ask for is worse
+ * than telling them the port is busy, but nothing asked for a specific local
+ * port in the first place.
  *
  * @param isFree - bind probe, injected for tests.
  * @param allocate - ephemeral-port allocator, injected for tests.
  */
 export async function planLocalPort(
   remotePort: number,
-  requested: number | undefined,
   isFree: (port: number) => Promise<boolean>,
   allocate: () => Promise<number>,
 ): Promise<number> {
-  const preferred = requested ?? remotePort
-  const problem = forwardProblem(remotePort, preferred)
+  const problem = forwardProblem(remotePort, undefined)
   if (problem !== undefined) throw new LocalError('port/invalid', problem, { ui: { key: 'error.portInvalid' } })
-  if (await isFree(preferred)) return preferred
-  if (requested !== undefined) {
-    throw new LocalError('port/invalid', `local port ${String(requested)} is already in use`, {
-      details: { localPort: requested },
-      ui: { key: 'error.portInvalid' },
-    })
-  }
+  if (await isFree(remotePort)) return remotePort
   return await allocate()
 }
 
