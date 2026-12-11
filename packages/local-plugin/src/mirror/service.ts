@@ -151,8 +151,9 @@ import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
   unplaceableCheckpoint,
 } from './events.ts'
 /*
- * Everything these declaration blocks used to hold now lives in `types.ts`, the
- * documented leaf module: the five adapter request shapes (`RemoteChangeTarget`,
+ * These declaration blocks re-export nothing from `types.ts`, the documented leaf
+ * module, because every shape below belongs there by ownership rather than by
+ * convenience: the five adapter request shapes (`RemoteChangeTarget`,
  * `MirrorQueueMutationRequest`, `MirrorQueueMutationValue`, `ForwardedSubagentSpec`,
  * `ForwardedSubagentStart`) and the runtime records. `contracts.ts`,
  * `remote/session-queue.ts` and `remote/workspace-changes.ts` import them from
@@ -971,10 +972,10 @@ export class RemoteMirrorService {
   /**
    * Tail of the reconciliation chain.
    *
-   * Passes are serialized rather than refused. The periodic tick used to drop a
-   * pass that collided with a running one, which was right for a timer and wrong
-   * for a person: a manual sync pressed while the timer was busy would have
-   * answered "done" without running anything.
+   * Passes are serialized rather than refused. Dropping a pass that collides with
+   * a running one would be right for a timer and wrong for a person: a manual sync
+   * pressed while the timer is busy must not answer "done" without running
+   * anything.
    */
   #syncChain: Promise<unknown> = Promise.resolve()
   /** A pass is queued but has not started, so another tick would be redundant. */
@@ -994,10 +995,10 @@ export class RemoteMirrorService {
   /**
    * The ceiling on polls in flight, shared by every mirror in this process.
    *
-   * Every mounted Session owns a timer, and each tick used to open its own
-   * `snapshot` request, so a host with N mirrors saw N reads at the same instant
-   * on one SSH tunnel: the tunnel saturates, single polls time out, the backoff
-   * ladder spreads them out, and the mirror reads as stuck rather than busy.
+   * Every mounted Session owns a timer, so without a gate a host with N mirrors
+   * would open N `snapshot` reads at the same instant on one SSH tunnel: the
+   * tunnel saturates, single polls time out, the backoff ladder spreads them out,
+   * and the mirror reads as stuck rather than busy.
    * {@link PollGate} queues them instead (see `mirror/poll-gate.ts` for why the
    * limit belongs here rather than in the SSH layer).
    */
@@ -2066,10 +2067,11 @@ export class RemoteMirrorService {
    * from the routing predicates — all of them synchronous and all of them expecting
    * an answer, not a side effect.
    *
-   * It used to schedule the retirement itself (`void this.#retireWorkspace(...)`),
-   * which meant a Settings poll could trigger the archive RPCs and a `#save()`
-   * inside the request's microtask. {@link #maybeRetire} is the half that acts, and
-   * only the reconciliation passes call it.
+   * This predicate must stay a pure question: scheduling the retirement here
+   * (`void this.#retireWorkspace(...)`) would let a Settings poll trigger archive
+   * RPCs and a `#saveCritical()` inside the request's microtask.
+   * {@link #maybeRetire} is the half that acts, and only the reconciliation passes
+   * call it.
    *
    * @param record - the workspace record to test.
    * @returns true when the workspace counts as removed.
@@ -2280,9 +2282,8 @@ export class RemoteMirrorService {
     // no local row to put it in, and no path in the app creates one — `host/
     // session/create` with a bare cwd has no UI caller (the model-facing tool
     // creates on the host and never mirrors), and starting a session always names
-    // a workspace. There is deliberately no compatibility path for records that
-    // older builds left behind: a Session without a workspace has no home here,
-    // and the rule has one shape.
+    // a workspace. The rule has one shape, and no allow-on-disk exception beside
+    // it: a Session without a workspace has no home here.
     return undefined
   }
 
@@ -2399,10 +2400,9 @@ export class RemoteMirrorService {
    * touches the list the loop drains. This side forwards and then re-reads, so the
    * dock shows the owner's queue rather than a local edit that happened to succeed.
    *
-   * That is a reversal of what this method used to do, and the argument for the old
-   * shape was circular: it answered here because "the remote has no such item to
-   * find", and the remote had no such item only because the id had been minted
-   * locally. Once the id is the host's, the host can find it.
+   * Answering this call locally is circular reasoning: it would say "the remote has
+   * no such item to find", and the remote would have no such item only because the
+   * id had been minted locally. The id is the host's, so the host can find it.
    *
    * A refusal travels back as the host phrased it — `session/queue-item-not-found`
    * for an item that is no longer pending, `session/steer-unavailable` for a steer
@@ -2730,8 +2730,8 @@ export class RemoteMirrorService {
    *
    * Refusals rather than a silent drop:
    *
-   * - A `file` part on a host without `session.file-attachment` fails here. An
-   *   older agent would `route/not-found` or drop it, and either way the local
+   * - A `file` part on a host without `session.file-attachment` fails here. Asking
+   *   anyway would `route/not-found` or be dropped, and either way the local
    *   transcript would already show the accepted message.
    * - A file whose base64 payload cannot fit the prompt body fails with the
    *   limit named, instead of a generic `request/too-large` from the agent's
@@ -2845,12 +2845,11 @@ export class RemoteMirrorService {
         if (!await this.#isRemoteReference(item.path, runtime)) { reference = item; break }
       }
       if (reference === undefined) return { text, files }
-      // The same refusal every other forwarded route gives an agent that predates
+      // The same refusal every other forwarded route gives a host that cannot serve
       // it: `outdatedAgent` names the operation, the host, and the fix, and it is
-      // what the terminal, fork, goal, team, job and approval paths all raise. This
-      // one used to be a hand-built `agent/unavailable` with its own `ui` key, so a
-      // user comparing two "reinstall the agent" failures saw two different codes
-      // and two different sentences for one deployment fact.
+      // what the terminal, fork, goal, team, job and approval paths all raise. A
+      // hand-built `agent/unavailable` with its own `ui` key would show a user two
+      // different codes and two different sentences for one deployment fact.
       throw outdatedAgent('file attachment', runtime.record.hostId, runtime.record.localSessionId)
     }
     let rewritten = text
@@ -3044,9 +3043,8 @@ export class RemoteMirrorService {
       // Nothing is written, and nothing is stopped. The turn belongs to the
       // remote: its own `turn/end` arrives through the replay and is what stops
       // the local Agent, so a cancel cannot leave a local log that says "this
-      // turn ended" while the remote's says otherwise — which is exactly what
-      // the synthetic end used to leave behind, and what a later replay of the
-      // remote's real end then had to be filtered against. `awaitingTurn` is
+      // turn ended" while the remote's says otherwise — that divergence is the
+      // whole reason nothing is appended here. `awaitingTurn` is
       // deliberately left alone: it names the turn the forwarded prompt is
       // waiting for, and an end for an *older* turn arriving after the cancel
       // must not be read as that turn's end.
@@ -3442,8 +3440,8 @@ export class RemoteMirrorService {
       // with a `user` source, which is what stops its automatic titler from
       // naming the Session after the first message. Losing that is not
       // cosmetic — the sidebar title the user typed will be replaced by the
-      // remote's own, on the remote's schedule — and the failure used to exist
-      // only in a log nobody reads.
+      // remote's own, on the remote's schedule — so the failure is a notice, not
+      // a line in a log nobody reads.
       this.#log.warn(
         'dsh-waypoint: could not apply the draft title to remote Session %s: %s',
         remoteSessionId,
@@ -3674,10 +3672,10 @@ export class RemoteMirrorService {
     if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
     // A materialized mirror has no local selection to write. The host records the
     // choice in its own log and the replayed `model/selection` is what this side
-    // then holds; appending a copy here made this log a second writer of a fact it
-    // does not own, and — because every prompt used to read it — the copy is what
-    // re-imposed a stale model on the remote. The in-flight pick is remembered in
-    // the runtime instead, which the picker reads until the echo arrives.
+    // then holds; appending a copy here would make this log a second writer of a
+    // fact it does not own, and a stale local copy would outlive the point where it
+    // was true. The in-flight pick is remembered in the runtime instead, which the
+    // picker reads until the echo arrives.
     runtime.pendingSelection = { ...selection }
   }
 
@@ -3763,8 +3761,8 @@ export class RemoteMirrorService {
       } catch (error) {
         // One broken workspace must not end the pass. This loop creating or
         // attaching rows can fail on a single entry (a directory that vanished,
-        // a registry write that raced a delete), and letting it escape used to
-        // stop every later workspace *and* every Session of this host from
+        // a registry write that raced a delete), and letting it escape would stop
+        // every later workspace *and* every Session of this host from
         // reconciling — the same trap `#mirrorOne` already guards for Sessions.
         this.#log.warn(
           'dsh-waypoint: could not mirror workspace %s on %s: %s',
@@ -3786,7 +3784,7 @@ export class RemoteMirrorService {
     }
     const all = await this.#hosts.sessions(host.id, undefined, true)
     // An archive set is only present when the agent advertises
-    // `session.archive-list`; an older agent must leave the previous flags alone
+    // `session.archive-list`; a host without it must leave the previous flags alone
     // rather than have every mirror read as "not archived".
     if (all.archivedSessionIds !== undefined) {
       await this.#applyRemoteArchiveSet(host.id, new Set(all.archivedSessionIds))
@@ -3832,11 +3830,11 @@ export class RemoteMirrorService {
    *
    * `#ensureMirror` reads that Session's remote snapshot and mounts a façade, so
    * anything wrong with the *one* Session — an archived remote, an agent error, a
-   * poison event — rejects it. Letting that escape used to reject the whole pass,
-   * and since `sync()` only catches per host, every Session listed after it in
-   * the same catalog silently stopped reconciling: the mirrors the user was about
-   * to open never got their Agent back. Containing the rejection keeps the rest
-   * of the catalog moving and names what was skipped.
+   * poison event — rejects it. Letting that escape would reject the whole pass, and
+   * since `sync()` only catches per host, every Session listed after it in the same
+   * catalog would silently stop reconciling: the mirrors the user was about to open
+   * would never get their Agent back. Containing the rejection keeps the rest of the
+   * catalog moving and names what was skipped.
    * @param host - host whose catalog listed the Session.
    * @param summary - the remote Session to mirror.
    * @param target - workspace and anchor the mirror belongs to.
@@ -4152,9 +4150,10 @@ export class RemoteMirrorService {
    * Both halves are required. Archiving the remote is only safe when the remote
    * can be unarchived again: DSH's `ArchivedSessionGate` rejects every model
    * step of an archived Session, so a remote archived by a plugin that cannot
-   * unarchive it would leave the local mirror restored-but-dead. When the agent
-   * predates either capability the plugin keeps the pre-fix behaviour and
-   * archives locally only.
+   * unarchive it would leave the local mirror restored-but-dead. A host missing
+   * either capability is refused (`error.remoteArchiveUnsupported`) rather than
+   * archived locally only: a row hidden here and live there is the divergence
+   * the remote-first order exists to prevent.
    * @param hostId - host owning the remote Session.
    * @returns true when archive and unarchive can both be forwarded.
    */
@@ -4183,9 +4182,9 @@ export class RemoteMirrorService {
    *   addressable immediately because its mirror exists before this returns.
    * - a throw — disconnected host, an agent that predates the route, a host that
    *   refuses the cut, or a child that could not be mirrored. Nothing is written
-   *   locally in any of those cases, and an older agent is not a delegation case:
-   *   the local fork it would fall back to is exactly the empty child the design
-   *   forbids.
+   *   locally in any of those cases, and a host without `session.fork` is not a
+   *   delegation case: the local fork it would fall back to is exactly the empty
+   *   child the design forbids.
    *
    * `atSeq` needs translating, and that is the subtle half. The client names a
    * boundary in its **projection's** numbering (the chat's "branch from here"
@@ -4516,7 +4515,7 @@ export class RemoteMirrorService {
     }
     // `unknown` is the registry's admission miss: the line did not parse or this
     // host registers no such command. Reading it as success would report a preset
-    // the host never saw, which is the lie the local write used to tell.
+    // the host never saw, which is the divergence this forward exists to remove.
     if (answer.kind !== 'settled' || answer.result.kind !== 'success') {
       throw permissionPresetFailed(name, undefined)
     }
@@ -4665,7 +4664,8 @@ export class RemoteMirrorService {
    * `subagent/unknown-child` is the one answer that is not a transport or host
    * fault: the activation is gone, so the result is unobtainable, which DSH
    * reports as a rejected result rather than a value. Everything else — a
-   * disconnected host, a route an older agent lacks — keeps its own reporting path.
+   * disconnected host, a route the agent does not advertise — keeps its own
+   * reporting path.
    *
    * @param error - whatever the observation call rejected with.
    * @param start - the child this side started.
@@ -4696,9 +4696,11 @@ export class RemoteMirrorService {
    * promises. Any other failure travels: a teardown that did not happen may have
    * left a child running, and hiding that would make it invisible.
    *
-   * An agent that predates `subagent.control` has no activation to close, so the
-   * only stop left is a Session cancel. That is the semantic substitution this seam
-   * exists to remove; it survives for a mixed-version host, and only there.
+   * A host without `subagent.control` has no activation handle to close, so the
+   * only stop it offers is a Session cancel. That is a weaker action: it ends the
+   * child's turn instead of releasing the run and its slot. It stays because a
+   * child left running is worse than a child stopped the long way, and a `dispose`
+   * that throws would leave the caller with no way to stop it at all.
    *
    * @param start - the child this side started.
    */
@@ -4844,9 +4846,9 @@ export class RemoteMirrorService {
    *   view.
    * - a throw — the host is not connected, its agent predates the route, or the
    *   remote refused. Nothing was written locally, and the operation reports
-   *   failure. An older agent is *not* a delegation case: the local write it used
-   *   to fall back to is the banner-that-never-left the design exists to remove,
-   *   so it gets the same answer a disconnected host does.
+   *   failure. A host without `session.goals` is *not* a delegation case: writing
+   *   the goal here would produce the banner-that-never-leaves the design exists to
+   *   remove, so it gets the same answer a disconnected host does.
    *
    * `op: 'get'` (the read) travels the same path on purpose, for the one fact
    * this side genuinely does not have: `activation` lives only in the process
@@ -4874,9 +4876,9 @@ export class RemoteMirrorService {
     }
     const hostId = this.#requireConnectedHost(localSessionId, mirror.hostId)
     if (!this.#hosts.supportsAgent(hostId, 'session.goals')) {
-      // An older agent is not an invitation to write the goal here: the local
-      // banner would be exactly the divergence this method exists to end. The
-      // operation did not happen, and that is what it reports.
+      // A host without the capability is not an invitation to write the goal here:
+      // the local banner would be exactly the divergence this method exists to end.
+      // The operation did not happen, and that is what it reports.
       throw outdatedAgent('goal operation', hostId, localSessionId)
     }
     // A draft has no remote Session until something is sent. Creating it here is
@@ -5484,11 +5486,10 @@ export class RemoteMirrorService {
     //
     // The rule is "this event would be projected", which is the union of two
     // facts: `isInjectedContext` drops a message, and a `local-only` type is
-    // rewritten here rather than replayed. It used to be spelled
-    // `!isInjectedContext(event) && event.type !== 'request/header'` — a
-    // hand-written exception for the one `local-only` type anybody remembered,
-    // which is how this filter drifted from the table in the first place: a second
-    // local-only type would have been seeded, both silently.
+    // rewritten here rather than replayed. Asking `eventRole` rather than naming a
+    // type is what keeps this filter and the classification table from drifting: a
+    // hand-written exception for one remembered type would seed the next
+    // `local-only` type silently.
     const seedable = seedEvents.filter(event =>
       !isInjectedContext(event) && eventRole(event.type) !== 'local-only')
     const seedMap = new Map(seedable.map((event, index) => [event.seq, index]))
@@ -6403,9 +6404,9 @@ export class RemoteMirrorService {
   async #replaySnapshot(runtime: MirrorRuntime, snapshot: SessionSnapshot): Promise<void> {
     if (runtime.diverged !== undefined) return
     // The loop below awaits a summary and attachment fetches per event, which is
-    // the window in which the SSE stream used to project the same seq. The whole
-    // replay runs under the lock; the per-event position check inside is what makes
-    // it correct when the stream got there first.
+    // the window in which the SSE stream can project the same seq. The whole replay
+    // runs under the lock; the per-event position check inside is what makes it
+    // correct when the stream got there first.
     await this.#projectionStep(runtime, () => this.#replaySnapshotLocked(runtime, snapshot))
   }
 
@@ -6444,7 +6445,7 @@ export class RemoteMirrorService {
       if (event.seq !== runtime.record.lastSeq) {
         // A gap is not an error to retry: the snapshot is the authority on the
         // remote log, so adopt its sequence and rebuild the mapping from it.
-        // Throwing here used to make `#poll` replay the same snapshot forever,
+        // Throwing here would make `#poll` replay the same snapshot forever,
         // reporting the same gap on every tick.
         this.#noteGap(runtime, runtime.record.lastSeq, event.seq - 1)
         this.#adoptSnapshotSequence(runtime, event.seq)
@@ -6488,8 +6489,8 @@ export class RemoteMirrorService {
    */
   #adoptSnapshotSequence(runtime: MirrorRuntime, nextSeq: number): void {
     // Read the old position before overwriting it: the log line is the only
-    // record of where the mirror used to be, and printing the new value twice
-    // says nothing.
+    // record of where the mirror stood, and printing the new value twice says
+    // nothing.
     const previous = runtime.record.lastSeq
     adoptSnapshotSequence(runtime, nextSeq)
     this.#markPlaced(runtime.record, runtime.session)
@@ -6507,7 +6508,7 @@ export class RemoteMirrorService {
    *
    * Both arrival paths go through here. The section handed over covers the whole
    * decide → fetch → append → record unit, not just the append: the awaits inside
-   * are exactly where the other loop used to slip in.
+   * are exactly where the other loop can slip in.
    *
    * @param runtime - the mirror whose tables the work moves.
    * @param work - the step; it may await, and must not re-enter this method.
@@ -6574,9 +6575,9 @@ export class RemoteMirrorService {
    * A filtered event is routine and logs at debug — with one exception. A
    * dropped `user/message` is not routine, because the sources it carries are
    * *conversation*: an automatic turn, a relay from another agent, a schedule or
-   * a webhook. The replay filter used to treat every non-human source as noise,
-   * so a goal round vanished here, at debug, and the only visible symptom was a
-   * goal banner that stopped following the host days later. That warning is
+   * a webhook. A filter that treated every non-human source as noise would drop a
+   * goal round here, at debug, and the only visible symptom would be a goal banner
+   * that stopped following the host days later. That warning is
    * repeated once per Session (`noiseWarned`), because a single prompt-shaped
    * source the table forgot would otherwise print on every poll forever.
    *
@@ -6791,10 +6792,10 @@ export class RemoteMirrorService {
           runtime.record.updatedAt = this.#clock.stamp()
         })
         // Advisory, not critical: this write is an optimisation of what the poll
-        // loop makes durable anyway, and letting it throw ended the whole stream.
-        // A full disk used to stop both arrival paths at once — this `await` sat
-        // inside the `try` below, whose `catch` logs and returns — so the mirror
-        // froze on its last event with one warn line and nothing to resume it.
+        // loop makes durable anyway, and letting it throw would end the whole
+        // stream. A full disk would then stop both arrival paths at once — this
+        // `await` sits inside the `try` below, whose `catch` logs and returns — and
+        // the mirror would freeze on its last event with nothing to resume it.
         await this.#saveAdvisory(runtime)
       }
     } catch (error) {
@@ -6914,20 +6915,18 @@ export class RemoteMirrorService {
     }
     if (candidate.type !== 'model/selection' && candidate.type !== 'sandbox/mode') return
     if (runtime.applyingRemote) return
-    // Nothing is forwarded for either knob any more, and the difference matters.
+    // Neither knob is forwarded from here, and the difference matters.
     //
-    // A local `sandbox/mode` used to be pushed to the host here, which made this
-    // listener the last place a value this machine merely replayed could become a
-    // write — a mode another client had just switched was put back the next time
-    // anything appended locally. The switch itself is forwarded now, as the
-    // `/permission <preset>` command the host already owns
-    // (`setPermissionPresetOnHost`), and its answer carries all three events.
+    // A `sandbox/mode` needs nothing at all: the switch itself is forwarded as
+    // the `/permission <preset>` command the host already owns
+    // (`setPermissionPresetOnHost`), its answer carries all three events, and the
+    // projection reads the replayed `sandbox/mode` directly. Forwarding a local
+    // append as well would push a value this machine merely replayed, so a mode
+    // another client had just switched would be put back.
     //
-    // So the only work left is local: a `model/selection` keeps a *reused draft*
-    // honest — a Session materialized with its own node carries it into the
-    // mirror, and the Agent's options are what the selector reads until the
-    // remote's first replay lands. A `sandbox/mode` needs nothing at all, because
-    // the projection reads the replayed event directly.
+    // A `model/selection` keeps a *reused draft* honest — a Session materialized
+    // with its own node carries it into the mirror, and the Agent's options are
+    // what the selector reads until the remote's first replay lands.
     if (candidate.type === 'sandbox/mode') return
     const selection = toMirrorSelection(candidate.data)
     if (selection === undefined) return
@@ -7182,7 +7181,7 @@ export class RemoteMirrorService {
    * Everything after a mount assumes this happened: the changed-files card is
    * rendered from the workspace's grouping, and an unattached Session lands in the
    * synthetic "ungrouped" bucket — the user sees a mirrored conversation in the
-   * wrong place and the log said nothing, because this used to be `logger.debug`.
+   * wrong place, which is why a failure here is a warn rather than a debug line.
    *
    * It stays non-fatal: a workspace whose attach keeps failing still owns a
    * Session worth reading, so throwing here would refuse a mirror the user can see.
@@ -7298,10 +7297,10 @@ export class RemoteMirrorService {
   /**
    * Load the record file, telling "there is none" apart from "there is a bad one".
    *
-   * Both used to be one empty `catch`, and the second is the expensive one: the
-   * state stays empty, so the next sync sees every remote Session as unknown and
-   * creates a *fresh* local Session for each. The old ones are still on disk and no
-   * longer mapped, which the user meets as history that vanished. A missing file
+   * Collapsing both into one empty `catch` is the expensive mistake: the state
+   * stays empty, so the next sync sees every remote Session as unknown and creates
+   * a *fresh* local Session for each. The old ones are still on disk and no longer
+   * mapped, which the user meets as history that vanished. A missing file
    * really is a first run and rebuilding is right; a file this build cannot read is
    * a file to say something about and to stop building mappings on top of.
    *
@@ -7356,14 +7355,8 @@ export class RemoteMirrorService {
       workspaces: parsed.workspaces,
       testHidden: Array.isArray(parsed.testHidden) ? parsed.testHidden : [],
     }
-    // Older test-hiding code removed native rows but retained their ids.
-    // Normalize those plugin-owned deletions before checking for user removal.
-    for (const ref of this.#hiddenRows) {
-      const workspace = this.#workspaceRows[ref]
-      if (workspace !== undefined) workspace.localWorkspaceId = undefined
-    }
-    // The replay tables are no longer written into this file; they come
-    // from their own sidecar. A record that still carries one keeps it.
+    // The replay tables live only in their own sidecar; `#adoptWindows` is what
+    // reads them, and a record never carries one.
     await this.#adoptWindows()
   }
 
@@ -7399,13 +7392,12 @@ export class RemoteMirrorService {
    *
    * The one caller is the live stream, which writes once per remote event. That
    * write is an optimisation — the poll loop writes the same records and is what
-   * makes them durable — but a failure there used to end the whole SSE loop,
-   * because `#writeRecords` (then named `#save`) propagated `ENOSPC` out of
-   * `#followStream`'s `try` and the `catch` only logs before returning. A full disk
-   * therefore stopped both
-   * arrival paths at once and the mirror sat silently on the last event it had,
-   * with one warn line in the log and no recovery: the poll never resumed it
-   * because nothing restarts a finished stream until a later mount.
+   * makes them durable — so a failure here must not end the SSE loop: letting an
+   * `ENOSPC` out of `#writeRecords` would escape `#followStream`'s `try`, whose
+   * `catch` only logs before returning. A full disk would then stop both arrival
+   * paths at once and leave the mirror sitting silently on the last event it had,
+   * with one warn line and no recovery: nothing restarts a finished stream until
+   * a later mount.
    *
    * So a failure here is recorded as {@link MirrorRuntime.persistDegraded} and the
    * stream keeps following. `#poll` reads that flag and refuses to let a

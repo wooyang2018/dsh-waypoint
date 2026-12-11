@@ -240,26 +240,41 @@ export function installRemoteCatalog(
   /**
    * Resolve the address to forward for, or undefined to delegate.
    *
-   * The config toggle and the capability are both checked here rather than at
-   * install time: a host may connect (or upgrade) after this runs, so the answer
-   * has to be read per call. A host without the capability is not an error — it
-   * is an older agent, and its mirror keeps the local answer it had.
+   * The config toggle and the mirror record are what make the answer "delegate":
+   * `mirrorRemoteCatalog: false` asks for local behaviour, and a Session with no
+   * mirror has a local log the stock method is right about. The capability is
+   * checked separately, because a host that lacks it has no honest local answer —
+   * see {@link requireCapability}.
    */
   const addressOf = (sessionId: string, capability: AgentCapability): CatalogAddress | undefined => {
     if (!config.mirrorRemoteCatalog) return undefined
     const address = mirrors.catalogAddressFor(sessionId)
     if (address === undefined) return undefined
-    return hosts.supportsAgent(address.hostId, capability) ? address : undefined
+    requireCapability(address.hostId, capability)
+    return address
+  }
+
+  /**
+   * Refuse a host that does not advertise one capability.
+   *
+   * A mirror whose host cannot answer must fail by name rather than fall back to
+   * this machine's catalog: the local answer describes a registry this machine
+   * owns, and showing it under a remote Session is the divergence the namespace
+   * classification exists to remove. A host with no health document lands here
+   * too, because `supportsAgent` answers false for it — an uncertain host is not
+   * a reason to guess.
+   */
+  const requireCapability = (hostId: string, capability: AgentCapability): void => {
+    if (hosts.supportsAgent(hostId, capability)) return
+    throw new LocalError(
+      'agent/unavailable',
+      `the remote agent on ${hostId} does not advertise ${capability}; reinstall it`,
+      { retryable: false, ui: { key: 'error.agentOutdated' } },
+    )
   }
 
   const agentFor = (hostId: string, capability: AgentCapability): ReturnType<RemoteHostsService['agentFor']> => {
-    if (!hosts.supportsAgent(hostId, capability)) {
-      throw new LocalError(
-        'agent/unavailable',
-        `remote agent does not advertise ${capability}; reinstall it`,
-        { retryable: false, ui: { key: 'error.agentOutdated' } },
-      )
-    }
+    requireCapability(hostId, capability)
     return hosts.agentFor(hostId)
   }
 

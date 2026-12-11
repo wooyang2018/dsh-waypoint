@@ -38,6 +38,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { RemoteFileReferenceCandidate } from '@dsh-waypoint/protocol'
 import type { RemoteHostsService } from '../service.ts'
 import type { SessionRoutingPort } from '../mirror/contracts.ts'
+import { LocalError } from '../errors.ts'
 import { replaceMethods } from './install.ts'
 
 /**
@@ -86,19 +87,20 @@ export function installRemoteFileReferences(
   /**
    * Answer from the remote provider, or hand the call to the stock method.
    *
-   * Four shapes delegate, and each has a reason:
+   * Three shapes delegate, and each has a reason:
    *
    * - no Session id — a caller that did not pass an Agent, whose query the local
    *   provider answers from its own idea of a default directory;
    * - not a mirror — an ordinary local Session, whose files really are here;
    * - a blank mirror — its remote Session does not exist yet, and opening a menu
-   *   must not create one (`remote/catalog.ts` makes the same call);
-   * - an agent without `file.references` — an older agent, which reproduces the
-   *   behaviour it had before this route existed.
+   *   must not create one (`remote/catalog.ts` makes the same call).
    *
-   * A host with no health document also delegates: `supportsAgent` answers false
-   * for it, which is the "host uncertain" case. Guessing there would list one
-   * machine's tree under a path that came from another.
+   * A mirror whose host does not advertise `file.references` is refused instead:
+   * answering from this machine would list local files under a remote path, which
+   * is the divergence this classification exists to remove. A host with no health
+   * document lands on the same refusal, because `supportsAgent` answers false for
+   * it — guessing there would list one machine's tree under a path another
+   * produced.
    */
   const list = async (
     agent: unknown,
@@ -109,7 +111,13 @@ export function installRemoteFileReferences(
     if (sessionId === undefined) return await originalList(agent, query, signal)
     const mirror = mirrors.mirrorFor(sessionId)
     if (mirror === undefined || mirror.remoteSessionId === '') return await originalList(agent, query, signal)
-    if (!hosts.supportsAgent(mirror.hostId, 'file.references')) return await originalList(agent, query, signal)
+    if (!hosts.supportsAgent(mirror.hostId, 'file.references')) {
+      throw new LocalError(
+        'agent/unavailable',
+        `the remote agent on ${mirror.hostId} does not advertise file.references; reinstall it`,
+        { retryable: false, ui: { key: 'error.agentOutdated' } },
+      )
+    }
     try {
       // The query travels exactly as the composer holds it. `answer.candidates`
       // is returned unmapped: the path spelling is the remote's, and that is what

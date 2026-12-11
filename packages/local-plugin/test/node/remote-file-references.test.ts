@@ -19,6 +19,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { installRemoteFileReferences } from '../../src/remote/file-references.ts'
+import { LocalError } from '../../src/errors.ts'
 
 /** Candidates the fake remote provider answers with. */
 const REMOTE_CANDIDATES = [
@@ -162,16 +163,20 @@ describe('remote file references', () => {
     }
   })
 
-  it('delegates when the agent is older than the capability', async () => {
+  it('refuses when the agent is older than the capability', async () => {
     // `supportsAgent` answers false for a host with no health document, so "not
     // connected" and "not capable" are one road here — which is why the same
-    // harness covers both: forwarding anyway would send a query to a machine the
-    // record only half names.
+    // harness covers both. Answering from this machine would list local files
+    // under a path the remote produced, so the menu says which host needs work.
     const h = harness({ capability: 'unknown' })
     try {
-      assert.deepEqual(await h.fileReferences.list(h.agent, 'src', undefined), LOCAL_CANDIDATES)
-      assert.deepEqual(h.forwarded, [], 'an older or unknown agent reproduces the behaviour it had')
-      assert.deepEqual(h.warnings, [], 'a negotiated absence is not a fault')
+      await assert.rejects(
+        h.fileReferences.list(h.agent, 'src', undefined),
+        (error: unknown) => error instanceof LocalError
+          && error.ui?.key === 'error.agentOutdated'
+          && /does not advertise file\.references/u.test(error.message),
+      )
+      assert.deepEqual(h.forwarded, [], 'nothing was sent to a host that cannot answer')
     } finally {
       h.restore()
     }

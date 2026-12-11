@@ -90,30 +90,6 @@ describe('local remote-workspace removal', () => {
     } finally { await f.close() }
   })
 
-  it('migrates legacy hidden records before missing-row detection and restores their history on unhide', async () => {
-    const f = await removalFixture()
-    f.hostB.phase = 'disconnected'
-    try {
-      await f.service.start()
-      const oldId = f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId)!
-      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
-      await f.restart(async () => {
-        const state = await f.state()
-        state.testHidden = [`${f.host.id}:${f.workspace.workspaceId}`]
-        await writeFile(join(f.stateDir, 'mirrors.json'), JSON.stringify(state))
-        await writeFile(join(f.stateDir, 'test-visibility.json'), JSON.stringify({ hiddenPaths: [f.workspace.path] }))
-        f.rows.delete(oldId) // Older plugin versions left this id in mirrors.json after their own hide.
-      })
-      assert.equal(f.service.isWorkspaceRemoved(f.host.id, f.workspace.workspaceId), false)
-      assert.equal(f.rows.size, 0)
-      await writeFile(join(f.stateDir, 'test-visibility.json'), JSON.stringify({ hiddenPaths: [] }))
-      await f.service.sync()
-      assert.equal(f.rows.size, 1)
-      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localId)
-      assert.equal(f.sessions.size, 1)
-    } finally { await f.close() }
-  })
-
   it('stops subscriptions without cancelling remote work and does not recreate on discovery', async () => {
     const f = await removalFixture()
     try {

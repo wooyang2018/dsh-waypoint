@@ -261,11 +261,16 @@ describe('remote command catalog', () => {
     }
   })
 
-  it('delegates when the agent is older than the capability', async () => {
+  it('refuses when the agent is older than the capability', async () => {
     const h = harness({ capability: false })
     try {
-      assert.deepEqual(await h.commands.list(h.agent), LOCAL_DIRECTORY)
+      await assert.rejects(
+        async () => await h.commands.list(h.agent),
+        (error: unknown) => error instanceof LocalError
+          && error.ui?.key === 'error.agentOutdated',
+      )
       assert.equal(h.host.commandRequests.length, 0)
+      assert.deepEqual(h.localListCalls, [], 'a catalog this machine owns is not a substitute')
     } finally {
       h.restore()
     }
@@ -408,11 +413,15 @@ describe('remote command execution', () => {
     }
   })
 
-  it('delegates execution when the agent cannot serve commands', async () => {
+  it('refuses execution when the agent cannot serve commands', async () => {
     const h = harness({ capability: false })
     try {
-      await h.commands.execute(h.agent, '/goal do X', [], new AbortController().signal)
-      assert.deepEqual(h.localExecuteCalls, ['/goal do X'])
+      await assert.rejects(
+        h.commands.execute(h.agent, '/goal do X', [], new AbortController().signal),
+        (error: unknown) => error instanceof LocalError
+          && error.ui?.key === 'error.agentOutdated',
+      )
+      assert.deepEqual(h.localExecuteCalls, [], 'the command did not run anywhere')
       assert.equal(h.host.executions.length, 0)
     } finally {
       h.restore()
