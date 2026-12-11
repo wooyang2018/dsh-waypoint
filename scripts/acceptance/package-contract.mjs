@@ -51,14 +51,22 @@ export function newestPluginTarball() {
 /**
  * The newest modification time under one package's sources.
  *
- * `src`, `scripts/assets` and `package.json` are what a pack turns into the
- * artifact, so the newest of them is the instant the tarball has to postdate.
+ * `src` and `package.json` are what a pack turns into the artifact, so the newest of
+ * them is the instant the tarball has to postdate.
+ *
+ * **Not `assets`.** That directory holds the *output* — `package-agent.mjs` writes the
+ * packed agent tarball there, and it is gitignored for that reason. Counting it made
+ * the check compare an artifact against a newer artifact: `pnpm build` refreshes
+ * `assets/…agent….tgz`, so every plugin tarball packed before that looked stale, and
+ * every `host`/`ui` scenario refused to run with "the newest tarball predates
+ * packages/local-plugin/src" while `src` had not changed for half an hour.
+ *
  * @param {string} pluginDir The plugin package directory.
  * @returns {number} Epoch milliseconds, 0 when the directory does not exist.
  */
 export function newestSourceMtime(pluginDir) {
   /** @type {string[]} */
-  const stack = [join(pluginDir, 'src'), join(pluginDir, 'package.json'), join(pluginDir, 'assets')]
+  const stack = [join(pluginDir, 'src'), join(pluginDir, 'package.json')]
   let newest = 0
   while (stack.length > 0) {
     const path = stack.pop()
