@@ -384,7 +384,16 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 降级怎么做
 
-一个没有 `session.catalog` 的远端 agent 让三个方法全部本地作答——那是旧行为，不是空菜单也不是错误。没有 `session.command` 时执行委托，所以除 `/export` 与 `/feedback` 之外的每条命令都退化成纯文本提示行为；那两个在整个能力门之前就被拒，因为"日志错了"是一条本地事实而不是一次协商。`mirrorRemoteCatalog: false`（`packages/local-plugin/src/config.ts`，默认 `true`）完全关闭转发，例外相同。一次失败的目录读也落回本地而不是把一个发现界面变成错误弹窗——这一点与 §3 里"读操作要拒绝"的规则看似矛盾，但不是：这里的失败是**能力**缺失（旧 agent 没有那条路由），而那里的失败是**状态**不可达。能力缺失有正确的本地答案，状态不可达没有。
+这一段的行为由四个判断决定，它们按顺序发生，每个只回答一个问题，混起来读会得出错误结论。
+
+- **主机没广告 `session.catalog` 或 `session.command` → 拒绝。** `addressOf` 取到地址后调 `requireCapability`，主机没有广告那个能力就抛 `agent/unavailable`，`ui` 键是 `error.agentOutdated`，文案点名主机与那个能力。一个镜像会话的目录只有一个来源，所以本地注册表不能当替身：一份属于这台机器的菜单挂在远端会话下面，正是这套分类要消灭的分歧；主机掉线到没有健康文档时 `supportsAgent` 同样答否，落进同一个拒绝，因为不确定不是猜测的理由。`/export` 与 `/feedback` 不经过这道门——它们在它**之前**就按"日志属于谁"判断：已实体化的镜像拒绝，草稿保持本地。
+- **`mirrorRemoteCatalog: false` → 委托。** `addressOf` 第一步就返回 `undefined`，三个方法走原装实现（`packages/local-plugin/src/config.ts`，默认 `true`）。这是配置意图而不是能力协商：运维人员关掉的是转发本身，所以连拒绝也不该发生。例外与能力门那一类相同：`/export` 与 `/feedback` 在 `addressOf` 之前就判过了，所以关掉开关不会让一个已实体化的镜像重新获得本地执行。
+- **没有镜像记录的会话 → 委托。** `catalogAddressFor` 答 `undefined` 时，这条会话的日志就在这台机器上，原装答案本来就是对的。**草稿不在这里。** 草稿有记录，按预设与远端根转发（`requestFor` 在没有 `remoteSessionId` 时发的就是 `agentPreset` 与 `cwd`），远端用它们解析那个预设的常设组合而不创建任何东西——打开一个 `/` 菜单不该在另一台机器上造出一个会话。
+- **能力在、但读取失败 → 记一条 warn 后落回。** 这条回退只有两条读路径有：`commands.list` 与 `sessionSkillCatalog.list` 各自 `catch` 之后记一条 warn（`remote command catalog unavailable` / `remote skill catalog unavailable`），再调原装方法。`commands.execute` **没有**回退，它的失败原样传播。（远端答"准入未命中"——这条命令不存在，或那一行解析不了——是另一回事：方法返回 `undefined`，浏览器据此退化成纯文本提示。那不是回退到本地实现，而是转达远端的答案。）
+
+读可以降级而写不可以，理由是代价不对称。一次读取失败是一次可重试的故障，不是关于这台主机的结论；而菜单是个发现界面，把它变成弹窗比让用户看到一份可能过期、也可能不完整的菜单更糟——重新打开菜单就会再取一次，用户还能继续操作。执行不能这样：命令已经转发出去，落回本地只会在错误的地方再跑一次，而用户看到的是成功。**一次假装成功的执行不可用，一份可能过期的菜单仍然可用**，所以这里只降级读。
+
+这与 §3 那两条规则同向而不是例外，因为两类失败本来就不是同一件事。§3 说的是远端状态无法到达——旧 agent 没有那条路由，或主机掉线到没有健康文档——两者都是关于这台主机的**结论**，此时本地没有诚实的答案，所以**拒绝**，读操作也照此报告失败而不是答一个空列表。这里降级的那一类不同：能力在、主机在，只是这一次调用失败了，那是一次传输故障，而不是结论。所以被拒绝的恰好是**能力缺失**那一类，被降级的是**调用失败**那一类。
 
 ### 客户端那一半：为什么还要一层拒绝
 
@@ -404,7 +413,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 | 层 | 证明什么 | 在哪 |
 |---|---|---|
-| 单元 | 哪个实现作答（转发 / 委托）、能力门、开关、四种回退、`/export` 与 `/feedback` 的拒绝 | `test/node/remote-catalog.test.ts` |
+| 单元 | 哪个实现作答（转发 / 委托）、能力门、开关、草稿按预设寻址、两条读失败后的 warn 回退、`/export` 与 `/feedback` 的拒绝 | `test/node/remote-catalog.test.ts` |
 | 单元 | 客户端那一层拒绝（三个触发点，各带自己的文案） | `test/client/mirror-command-refusals.test.ts` |
 | 端到端（无页面） | 带附件的命令：字节过真隧道、远端铸自己的收据、三条拒绝路径 | `test-e2e/command-attachments.e2e.ts` |
 | 验收（真主机 + 真浏览器） | 在镜像会话的输入框里敲 `/`，菜单里出现**只有远端才有**的命令 | `session-slash-menu` |
