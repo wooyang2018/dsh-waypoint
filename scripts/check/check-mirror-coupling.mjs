@@ -372,10 +372,6 @@ export function danglingCitations(source = undefined) {
       // `Class#member` names somebody else's member on purpose.
       if (owner !== undefined && owner !== '') continue
       if (!cited.startsWith('#')) continue
-      // A historical note is not a citation: "`#writeRecords` (then named `#save`)"
-      // is telling the reader what it *used* to be, and renaming it would lose the
-      // trail someone following an old log needs.
-      if (/\(then named [^)]*$/u.test(line.slice(0, line.indexOf(match[0]) + match[0].length))) continue
       if (declared.has(cited)) continue
       problems.push(`line ${String(index + 1)}: cites \`${cited}\`, which this class does not declare`)
     }

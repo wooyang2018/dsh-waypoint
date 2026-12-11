@@ -244,9 +244,11 @@ describe('mirror coupling', () => {
     assert.match(/** @type {string} */ (problems[0]), /cites `#gone`/u)
   })
 
-  it('accepts a citation of another class, and of a former name', () => {
-    // `Session#appendRecord` is DSH's, and "then named `#save`" is a historical
-    // note a reader following an old log needs. Neither is a dangling citation.
+  it('accepts a citation of another class, and reports a former name', () => {
+    // `Session#appendRecord` is DSH's, so the owner prefix exempts it. A bare
+    // `#name` the class does not declare is a dangling citation whether or not
+    // the prose says it used to be called that: a comment describing a name
+    // that no longer exists is exactly the rot this check is for.
     const source = [
       'export class RemoteMirrorService {',
       '  #real: number = 0',
@@ -260,7 +262,9 @@ describe('mirror coupling', () => {
       '}',
       '',
     ].join('\n')
-    assert.deepEqual(danglingCitations(source), [], 'neither form is reported')
+    const problems = danglingCitations(source)
+    assert.equal(problems.length, 1, 'only the undeclared bare name is reported')
+    assert.match(/** @type {string} */ (problems[0]), /cites `#old`/u)
   })
 
   it('passes on the real service, so a failure means the class changed', () => {
