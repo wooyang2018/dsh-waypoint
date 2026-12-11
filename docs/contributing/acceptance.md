@@ -239,7 +239,7 @@ verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts
 | 模型菜单里是不是远端模型？ | `[role="menuitemradio"]` 出现且文本含 provider 名 | `ui.wait` + `ui.text` |
 | 终端是不是远端的 shell？ | 面板文本含远端路径，标题含 `Remote · ` | `ui.text` |
 | 重复发布是不是同一个端口？ | `sameAsPrevious`（`forward.publish` 一直在算，只是没人读） | `forward.publish` |
-| 带修饰键的投递有没有被丢掉？ | 渲染进程的 `Page.frameRequestedNavigation` 请示了带 token 的地址，且页面没有跟过去 | `ui.open-web-ui` 的 CDP 观测 |
+| 带修饰键的投递有没有被丢掉？ | 渲染进程的 `Page.frameRequestedNavigation` 请示了带 token 的地址，且页面没有跟过去 | `ui.open-web-ui` 的 CDP 观测（不启动浏览器） |
 
 最后一条值得说清为什么需要新仪器：desktop 外壳拒绝每一个 `window.open`，并在 `will-navigate` 里取消 http(s) 导航，所以这个动作用的是「浏览器进程数变多了」——而 Chrome 会把地址交给已经在跑的实例然后自己退出，于是**第二次投递永远读成 `none`**。实测：一个中止请求的 route 下，`Page.frameRequestedNavigation` 会带着完整地址触发而页面不跟过去，正是同样的取消形状。
 
@@ -464,11 +464,11 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 
 所以这个 verb 断言**每个载体可观测的后果**，而不是「出现了标签页」：`desktop` 要求发出了一次带正确 URL 的导航，`web` 要求一个弹窗且**禁止**导航。两个方向都断言，因为「另一个载体不该被用到」正是缺陷的形状——桌面端在修好之前，那个动作既没弹窗也没导航，只是安静地什么都不做。
 
-导航靠点击前注入的探针观测：客户端调 `location.assign`，探针记下参数并吞掉这次赋值——真的跟过去会把应用换成转发的页面，那是这个 run 唯一不能发生的事。
+**这个 verb 不启动任何浏览器，这是修正而不是简化。** 之前它靠「点击后 OS 浏览器进程数有没有变」来判断投递，于是 `shell.openExternal` 会在操作者自己的机器上打开**他自己已登录的 Chrome**，指向一个 loopback 地址——那个地址随本次运行的隧道拆除而失效，标签页会一直对着死掉的 `127.0.0.1` 重试，花的是操作者的账户。这个计数本身也更弱：Chrome 会把地址交给已在运行的实例然后退出，第二次投递因此被读成 `none`。
 
-**第二只仪器是 CDP，因为它必须。** 上面那套在 `desktop` 上原本只靠「浏览器进程数变了没有」，而那在**第二次**投递上必然读错：Chrome 把地址交给已经在跑的实例然后自己退出，进程数不动，于是成功的投递被读成 `none`。所以这个 verb 现在同时开一个 CDP 会话订阅 `Page.frameRequestedNavigation`——那是渲染进程**请示**导航的事件，发生在主进程 `will-navigate` 取消它之前，正是这个动作产生的时刻。实测（一个中止请求的 route 下）它会带着完整地址触发而页面不跟过去。
+**第二只仪器是 CDP，现在也是唯一的。** 渲染进程的 `Page.frameRequestedNavigation` 在客户端**请示**导航时触发，发生在主进程 `will-navigate` 取消它之前，带着完整地址——这是本进程能看到那个 URL 的最后一刻。`Page.enable` 打开它。所以 `desktop` 那一侧断言两件分开的事：地址被请示过（`core.carrier`），并且应用**没有**跟过去（`core.not-navigated`，页面没关、也没有一次被应用的导航）——后者正是「送到了别的载体上」的反面。
 
-于是 `desktop` 那一侧现在断言两件分开的事：地址被请示过（`core.carrier`），并且应用**没有**跟过去（`core.not-navigated`，页面没关、也没有一次被应用的导航）——后者正是「送到了别的载体上」的反面。第一次投递上 token 仍然读不到（地址随 OS 浏览器离开本进程），那条检查报 `skipped` 而不是 `false`。
+`launchedExternalBrowser` 报告的是这个 verb **要求**了什么（`external` 是外壳的投递归属，由那次被请示的导航作证），而不是它真的起了什么进程。真去开一个外部浏览器是刻意不做的：它花的是操作者的账户，而且那个地址在本次运行结束后就不再可用，任何自动化断言都只能观察到「一个死掉的标签页」。
 
 ### 原生文件选择：不写进代码，人工验收
 
