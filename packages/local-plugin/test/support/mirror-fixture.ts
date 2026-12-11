@@ -574,6 +574,12 @@ export function harness(
   const continuations: Array<{ hostId: string; sessionId: string; requestId?: string }> = []
   /** Approval policies forwarded to the fake host. */
   const approvalPolicies: Array<{ hostId: string; sessionId: string; policy: string }> = []
+  /** Slash commands the mirror forwarded to the fake host, in order. */
+  const commands: Array<{ hostId: string; sessionId: string; line: string }> = []
+  /** Lines the fake registry answers as unparsed, which is not a failure. */
+  const unknownCommands = new Set<string>()
+  /** Refuse every command with this failure until it is cleared. */
+  let failCommand: Error | undefined
   /** Titles this side pinned on the local title service, in order. */
   const pinnedTitles: Array<{ sessionId: string; title: string }> = []
   /** Forks forwarded to the fake host, in order, with the boundary this side chose. */
@@ -970,6 +976,20 @@ export function harness(
       approvalPolicies.push({ hostId, sessionId, policy })
       return { accepted: true }
     },
+    /**
+     * One slash command forwarded to the fake host.
+     *
+     * The permission picker writes through this bridge rather than through its own
+     * knobs, so a case that asserts "the preset reached the host" watches here.
+     * `undefined` for the answer models the registry's admission miss, which the
+     * mirror must treat differently from a settled outcome.
+     */
+    async executeCommand(hostId: string, sessionId: string, line: string): Promise<{ kind: 'settled'; commandId: string; result: { kind: 'success' } } | { kind: 'unknown' }> {
+      commands.push({ hostId, sessionId, line })
+      if (failCommand !== undefined) throw failCommand
+      if (unknownCommands.has(line)) return { kind: 'unknown' }
+      return { kind: 'settled', commandId: `command-${String(commands.length)}`, result: { kind: 'success' as const } }
+    },
     async createSession(_host: string, request: { workspaceId?: string; cwd?: string; agentPreset?: string }) {
       remoteCreates.push(request)
       createSessionEntered?.()
@@ -1226,6 +1246,14 @@ export function harness(
     forks,
     continuations,
     approvalPolicies,
+    commands,
+    /** Answer these command lines as unparsed, as a host without that command would. */
+    setUnknownCommands(lines: readonly string[]) {
+      unknownCommands.clear()
+      for (const line of lines) unknownCommands.add(line)
+    },
+    /** Refuse every forwarded command with this failure until it is cleared. */
+    setFailCommand(value: Error | undefined) { failCommand = value },
     pinnedTitles,
     subagentStarts,
     subagentObservations,

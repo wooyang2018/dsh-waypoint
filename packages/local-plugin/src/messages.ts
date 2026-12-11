@@ -79,6 +79,7 @@ export const UI_TEXT_KEYS = [
   'error.mirrorLocalPathIsDirectory',
   'error.mirrorPromptFailed',
   'error.modelSelectionFailed',
+  'error.mirrorPermissionPresetFailed',
   'error.mirrorDraftTitleFailed',
   'error.mirrorUnsupported',
   'error.mirrorJobKillUnsupported',

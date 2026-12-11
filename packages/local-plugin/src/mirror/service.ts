@@ -530,6 +530,31 @@ function sameSelection(
  * @param cause - whatever the forwarded call rejected with.
  * @returns the error to throw.
  */
+/**
+ * The refusal for a permission preset the host would not adopt.
+ *
+ * A preset switch is three durable keys, so a failure is not cosmetic: the picker
+ * would otherwise settle on a preset while the host keeps enforcing another one,
+ * and the sandbox mode is what decides whether a tool may write. The browser gets
+ * a stable `ui` key rather than the host's sentence, which is written in whatever
+ * language that host runs in.
+ *
+ * @param name - the preset the user picked, for the log and the details.
+ * @param cause - whatever the forwarded call rejected with, when it did.
+ * @returns the error to throw.
+ */
+function permissionPresetFailed(name: string, cause: unknown): LocalError {
+  const message = cause instanceof Error && cause.message !== ''
+    ? `the host did not switch to preset "${name}": ${cause.message}`
+    : `the host did not switch to preset "${name}"`
+  return new LocalError('agent/error', message, {
+    retryable: true,
+    ...cause === undefined ? {} : { cause },
+    ui: { key: 'error.mirrorPermissionPresetFailed', params: { preset: name } },
+    details: { preset: name },
+  })
+}
+
 function selectionFailed(cause: unknown): LocalError {  const message = cause instanceof Error && cause.message !== '' ? cause.message : 'model selection failed'
   return new LocalError('agent/error', message, {
     retryable: true,
@@ -3511,29 +3536,14 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Resolve the remote composition a mirrored Session's catalogs answer from.
-   *
-   * A materialized mirror names its remote Session, and the remote derives the
-   * rest from its own observation — its working directory, its preset, and the
-   * scoped layers that preset mounted. That is the whole point of forwarding:
-   * the local side cannot reproduce those layers, so it must not try to guess
-   * them either.
-   *
-   * A blank mirror names no Session, because none exists until the first prompt.
-   * It answers with the preset the draft will be created with plus the remote
-   * root, which lets the remote resolve that preset's standing composition
-   * *without* creating anything: reading a `/` menu must not make a Session on
-   * the other machine.
-   *
-   * @param localSessionId - candidate local Session id.
-   * @returns the host plus one addressing mode, or undefined when this is not a mirror.
-   */
-  /**
    * Run one slash command against the Session that owns it.
    *
-   * `#commandTarget` is the shared half of this and the mirror's own `/` bridge:
-   * the command has to execute in the process holding the Session log, and for a
-   * draft that means materializing the remote Session first.
+   * This and the mirror's own `/` bridge ask the same question first: which
+   * remote Session answers, and how to address it. The command has to execute in
+   * the process holding the Session log, and for a draft that means materializing
+   * the remote Session first — both are {@link catalogAddressFor} plus
+   * {@link remoteSessionForCommand}, which is why they are shared rather than
+   * restated.
    *
    * @param localSessionId - the mirrored Session the command was typed in.
    * @param line - the complete command line, leading slash included.
@@ -3557,6 +3567,24 @@ export class RemoteMirrorService {
     )
   }
 
+  /**
+   * Resolve the remote composition a mirrored Session's catalogs answer from.
+   *
+   * A materialized mirror names its remote Session, and the remote derives the
+   * rest from its own observation — its working directory, its preset, and the
+   * scoped layers that preset mounted. That is the whole point of forwarding:
+   * the local side cannot reproduce those layers, so it must not try to guess
+   * them either.
+   *
+   * A blank mirror names no Session, because none exists until the first prompt.
+   * It answers with the preset the draft will be created with plus the remote
+   * root, which lets the remote resolve that preset's standing composition
+   * *without* creating anything: reading a `/` menu must not make a Session on
+   * the other machine.
+   *
+   * @param localSessionId - candidate local Session id.
+   * @returns the host plus one addressing mode, or undefined when this is not a mirror.
+   */
   catalogAddressFor(localSessionId: string): {
     readonly hostId: string
     readonly remoteSessionId?: string
@@ -4444,6 +4472,55 @@ export class RemoteMirrorService {
       if (runtime !== undefined) runtime.pendingSelection = previous
       throw selectionFailed(error)
     }
+  }
+
+  /**
+   * Switch one mirrored Session's permission preset on the host that owns it.
+   *
+   * A preset is three facts, not one — `permission/preset`, `sandbox/mode` and
+   * `approval/policy` — and the picker's own `set` writes all three by calling the
+   * bare log appenders. On a mirror that was a local permission state the host
+   * never adopted: the picker showed a preset, the host kept running another, and
+   * the only forwarding that existed was a listener that turned a local
+   * `sandbox/mode` into one remote write, with the other two keys left behind.
+   *
+   * The host already owns the operation. `/permission <preset>` is an ordinary
+   * command registered by the permission service, and a mirrored Session's
+   * commands execute in the process holding its log, so forwarding the line lands
+   * all three events where they belong and the replay brings them back. Nothing is
+   * written here.
+   *
+   * @param localSessionId - the mirrored Session whose preset changes.
+   * @param name - the preset the user picked, exactly as the catalog spelled it.
+   * @returns false when this Session is not a mirror (the caller keeps the stock
+   *   method), true once the host has settled the switch.
+   * @throws when the host refuses, when it does not parse the line, or when it is
+   *   not connected; nothing is written locally in any of those cases.
+   */
+  async setPermissionPresetOnHost(localSessionId: string, name: string): Promise<boolean> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined) return false
+    if (target.remoteSessionId === '') {
+      // A draft has no remote Session to switch yet, and no log of its own the
+      // host could adopt. Its preset travels with the first prompt, which
+      // materializes the Session — refusing here would make an empty composer
+      // unable to pick a preset at all.
+      return false
+    }
+    this.#requireConnectedHost(localSessionId, target.hostId)
+    let answer: RemoteCommandExecuteResult
+    try {
+      answer = await this.executeCommandOnHost(localSessionId, `/permission ${name}`)
+    } catch (error) {
+      throw permissionPresetFailed(name, error)
+    }
+    // `unknown` is the registry's admission miss: the line did not parse or this
+    // host registers no such command. Reading it as success would report a preset
+    // the host never saw, which is the lie the local write used to tell.
+    if (answer.kind !== 'settled' || answer.result.kind !== 'success') {
+      throw permissionPresetFailed(name, undefined)
+    }
+    return true
   }
 
   /**
@@ -6837,25 +6914,21 @@ export class RemoteMirrorService {
     }
     if (candidate.type !== 'model/selection' && candidate.type !== 'sandbox/mode') return
     if (runtime.applyingRemote) return
-    if (candidate.type === 'sandbox/mode') {
-      const mode = (candidate.data as { mode?: unknown }).mode
-      if (mode !== 'read-only' && mode !== 'workspace-write' && mode !== 'danger-full-access') return
-      void this.#hosts.setSandboxMode(runtime.record.hostId, runtime.record.remoteSessionId, mode).catch(error => {
-        runtime.lastError = error instanceof Error ? error.message : String(error)
-        this.#log.warn('dsh-waypoint: remote sandbox mode failed: %s', runtime.lastError)
-      })
-      return
-    }
-    // A local `model/selection` on a materialized mirror is not forwarded: the
-    // host is the one that records the choice, and `installSelection` already
-    // asked it. Forwarding this append too would send one pick twice — and a
-    // third case would be worse, a node some other writer put in this log
-    // overriding the host's own value.
+    // Nothing is forwarded for either knob any more, and the difference matters.
     //
-    // What it does still do is keep a *reused draft* honest: a Session that was
-    // materialized with its own `model/selection` in the log carries that node
-    // into the mirror, and the Agent's options are what the selector reads until
-    // the remote's first replay lands.
+    // A local `sandbox/mode` used to be pushed to the host here, which made this
+    // listener the last place a value this machine merely replayed could become a
+    // write — a mode another client had just switched was put back the next time
+    // anything appended locally. The switch itself is forwarded now, as the
+    // `/permission <preset>` command the host already owns
+    // (`setPermissionPresetOnHost`), and its answer carries all three events.
+    //
+    // So the only work left is local: a `model/selection` keeps a *reused draft*
+    // honest — a Session materialized with its own node carries it into the
+    // mirror, and the Agent's options are what the selector reads until the
+    // remote's first replay lands. A `sandbox/mode` needs nothing at all, because
+    // the projection reads the replayed event directly.
+    if (candidate.type === 'sandbox/mode') return
     const selection = toMirrorSelection(candidate.data)
     if (selection === undefined) return
     delete runtime.agent.options.reasoningEffort

@@ -30,6 +30,7 @@ import { installRemoteSessionQueue } from './remote/session-queue.ts'
 import { RemoteTerminals } from './remote/terminal.ts'
 import {
   installMirroredApprovalPolicy,
+  installMirroredPermissionPreset,
   installMirroredGoals,
   installMirroredJobs,
   installMirroredMessageFeedback,
@@ -251,6 +252,10 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     ['sessionController', installMirroredModelSelection, 'model forwarding'],
     ['sessionController', installMirroredPathOpening, 'native path-opening refusal'],
     ['userApproval', installMirroredApprovalPolicy, 'approval forwarding'],
+    // A preset is three durable keys applied by bare log appenders, so forwarding
+    // the switch as the host's own `/permission <preset>` command is the only way
+    // the host ends up enforcing the preset the picker shows.
+    ['permissionPresets', installMirroredPermissionPreset, 'permission-preset forwarding'],
     ['userQuestions', installMirroredUserQuestionAnswer, 'question-answer refusal'],
   ] as const) {
     ctx.inject([serviceName], child => {

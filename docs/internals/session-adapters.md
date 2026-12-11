@@ -108,7 +108,12 @@
 
 被拒的选择**不会**被记下来：主机没采纳的选择，这一侧也不显示成已采纳，失败带着稳定的 `ui` 键 `error.modelSelectionFailed` 回到点它的那个人（目录代理把它渲染成选择器自己的瞬时提示）。这里曾经还有一套"记住被拒过的模型 + 提示失败后去掉选择重发一次"的机制，它随提示不再携带选择一起删掉了——那套机制的每一半都建立在"提示携带选择"这个前提上。
 
-图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts`）。`sandbox/mode` 那条仍然转发；`model/selection` **不再**转发（`installSelection` 已经问过主机，再转发就是一次选择发两次，而且会让某个本地写入者覆盖掉主机自己的值）——它只同步 Agent 的 `options`，那是一个被复用的草稿在被物化时带进日志的那条节点所需要的。每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
+图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts`），而**这三条现在都不再转发**，理由各不相同：
+
+- `sandbox/mode` 那条被整个删掉了。它曾经把任意本地追加推给主机，于是这台机器最后一次重放到的值会盖掉另一台客户端刚切的值。切换本身现在走 `setPermissionPresetOnHost`：预设是 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，而主机的 `/permission <preset>` 命令会一次写完这三个，所以转发的是那行命令，重放把三个事件带回来。
+- `model/selection` 不转发（`installSelection` 已经问过主机，再转发就是一次选择发两次），只同步 Agent 的 `options`——那是一个被复用的草稿在被物化时带进日志的那条节点所需要的。
+
+每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。
 
 ### 配对键是那个 id，不是"看起来像"
 

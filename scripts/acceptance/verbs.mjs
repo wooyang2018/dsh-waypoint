@@ -84,6 +84,11 @@ import { requireApi } from './verb-context.mjs'
  *   Present under `desktop` only. A delivery the shell hands to the OS browser
  *   destroys the window this run drives, so a later step that needs a page asks for
  *   a fresh one rather than failing on a closed target.
+ * @property {(() => Promise<string>) | undefined} [restart] Present under the `web`
+ *   carrier only, because the host process is the driver's own child there. It stops
+ *   that host and starts it again on the same home, resolving with the new address;
+ *   a `desktop` run gets `undefined` and the verb that needs it refuses with the
+ *   reason, since restarting that host means restarting the application.
  * @property {string | undefined} hostLogPath The DSH host's own log, for diagnosing a failure.
  * @property {string} outDir Where a ui verb writes its screenshots.
  * @property {string} [remoteHome] The isolated remote home this run talks to, when
@@ -511,6 +516,7 @@ export const CORE_VERBS = {
       const hosts$ = Array.isArray(state.hosts) ? state.hosts : []
       const host$ = hosts$[0] === undefined ? {} : { ...hosts$[0] }
       const phase$ = String(host$.phase ?? '')
+      /** @type {Record<string, unknown>} */
       const flat = {
         connected: phase$ === 'connected',
         disconnected: phase$ === 'disconnected',
@@ -1282,6 +1288,16 @@ function lastGoalChange(events) {
   return { goalRoundsStarted: roundsStarted, goalOperation: operation, goalPhase: phase }
 }
 
+/**
+ * Read one last string field out of a Session log's events.
+ *
+ * Wide on purpose: the harness reads whichever field a scenario names, and the
+ * event shape belongs to the host's contract rather than to this file.
+ * @param {readonly unknown[]} events the Session's events, oldest first.
+ * @param {string} type the event type to match.
+ * @param {string} key the field inside that event's `data`.
+ * @returns the last matching string, or null when none did.
+ */
 function lastEventData(events, type, key) {
   let value = null
   for (const event of events) {

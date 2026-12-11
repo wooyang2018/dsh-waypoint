@@ -592,6 +592,10 @@ export async function readState(page) {
  * @property {(workspaceId?: string) => Promise<Record<string, unknown>[]>} sessions
  * @property {(sessionId: string, limit?: number) => Promise<Record<string, unknown>>} snapshot
  * @property {(sessionId: string, text: string) => Promise<Record<string, unknown>>} prompt
+ * @property {(localSessionId: string, line: string) => Promise<Record<string, unknown>>} command
+ *   One slash command through the mirror's own bridge. It is part of this typedef
+ *   because the verbs drive it: a command has to execute where the Session log
+ *   lives, so a "run this line" verb cannot go through `prompt`.
  * @property {(localSessionId: string) => Promise<Record<string, unknown> | null>} mirrorFor
  * @property {(endpoint: string, payload?: Record<string, unknown>) => Promise<Record<string, unknown>>} call
  */
@@ -605,7 +609,10 @@ export async function readState(page) {
  * `''` instead and the verbs that need a host fail with their own message — which
  * names the verb, not the driver.
  *
- * @param {Page} page
+ * @param {Page | (() => Page)} pageOrResolver The page to bind, or a resolver that
+ *   follows a restarted host's replacement page. A facade bound to one page keeps
+ *   calling a closed target, which is why the verbs that restart the host need the
+ *   resolver form.
  * @returns {Promise<HostApi>}
  */
 export async function hostApi(pageOrResolver) {

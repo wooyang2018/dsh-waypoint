@@ -437,6 +437,12 @@ export function outdatedAgent(operation: string, hostId: string, localSessionId?
  * `model/selection`), so the local fold is already the remote's answer. They are
  * listed here — and asserted by the test — so a later change does not "fix" a
  * read that was never broken. See the design's §6.2.
+ *
+ * The read side is what this list is about, and it stays true even for a key whose
+ * *write* path this plugin replaces: `permissions` is folded from three replayed
+ * events, and since the picker's switch is forwarded as the host's own
+ * `/permission <preset>` command, those three are now always the host's. That makes
+ * the fold more correct, not less — there is still nothing to fix on the read.
  */
 export const REPLAYED_PROJECTIONS = [
   'todos',
