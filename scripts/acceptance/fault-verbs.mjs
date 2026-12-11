@@ -80,7 +80,17 @@ function restartRemoteScript(remoteHome) {
     // recorded in docs/contributing/acceptance.md, but baking it into this scenario would
     // make a recovery test that fails one run in three for an unrelated reason.
     'kill -9 "$OLDPID" 2>/dev/null',
-    'sleep 2',
+    // Wait for it to be gone rather than sleeping a fixed two seconds. A stale pid —
+    // another client restarted the host a moment ago — makes the kill land on nothing,
+    // and starting the replacement anyway leaves two processes on one DSH_HOME.
+    'for i in $(seq 1 30); do',
+    '  kill -0 "$OLDPID" 2>/dev/null || break',
+    '  sleep 0.2',
+    'done',
+    'if kill -0 "$OLDPID" 2>/dev/null; then',
+    '  echo "stale=$OLDPID"',
+    '  exit 1',
+    'fi',
     'cd "$HOME" || exit 1',
     'set -a; . "$ENVF"; set +a',
     'rm -f "$ENVF"',
@@ -170,6 +180,16 @@ export const FAULT_VERBS = {
   'fault.restart-remote': async context => {
     const script = restartRemoteScript(context.remoteHome)
     const output = await sshRun(context.destination, script, { timeoutMs: 180_000 })
+    // The script exits non-zero when the old process would not die; reporting the
+    // restart without checking would call that success.
+    const stalePid = field(output, 'stale')
+    exact(
+      context.checks,
+      `${context.step}.core.previous-stopped`,
+      'the process this run replaced actually exited',
+      stalePid === '',
+      stalePid === '' ? 'stopped' : `pid ${stalePid} survived SIGKILL`,
+    )
     const oldPid = Number(field(output, 'oldpid'))
     const oldPort = Number(field(output, 'oldport'))
     const newPid = Number(field(output, 'finalpid'))
