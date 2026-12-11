@@ -72,7 +72,7 @@
 | `agent/inbox/spliced`（队列行） | 每个镜像只写自己的 splice，见 §3.4 | 有（远端 Agent 自己的队列就是它） | 由重放恢复；新增条目要等远端写下一条 splice，或由 pending 读补上 |
 | `model/selection` | `LazyRemoteMirrorAgent.model.select`、`setSelection`（草稿分支） | 草稿有，已物化没有 | 草稿的由物化时的转发接替；已物化的由远端重放恢复 |
 | ~~乐观 `user/message`~~ | 已移除 | — | — |
-| 合成 `turn/end` | `#closeTurnForCancel`、`#closeAbandonedTurn` | **没有** | 丢失；下次挂载再合成一次 |
+| ~~合成 `turn/end`~~ | 已移除（`#closeTurnForCancel` 与 `#closeAbandonedTurn` 都已删除） | — | — |
 | `session/title`（`source.kind: 'user'`） | `#pinMirroredTitle`、`#pinSeededTitle` 经 `SessionTitleService.rename` | **没有**（远端那次重命名从未发生） | 丢失，然后被重新 pin |
 | `request/header`（只含 `ask_user_question` 的锚点） | `localQuestionHeader`（seed 时） | 远端有它自己的，被刻意丢弃 | 每次重建由本地重新造 |
 | `plugin:dsh-waypoint/log-gap` | `#appendPlaceholder` | **没有** | 丢失 |
