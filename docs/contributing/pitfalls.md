@@ -247,6 +247,27 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 **现在的规则**：冲刷在轮次结束的瞬间重读 `inbox.nextTurn[0]`；队列本身从会话的 `inbox` 投影折出，从不来自本进程持有的数组，所以改动必须落在**这个**收件箱里。
 
+### 镜像写队列，是让一个本地发明活成了设计
+
+镜像曾经自己写队列：每次入队、编辑、删除都往本地日志追一条 `agent/inbox/spliced`，`turn/end` 时再把这个本地队列冲刷到远端。理由一整套都自洽——活过重挂载、不撒谎、两处读者一致——而它们全部建立在同一个前提上：队列归本插件所有。
+
+这个前提是错的。队列是远端 Agent 的收件箱，那个进程铸 id、决定 steer 还允不允许、并拥有投递之后删掉条目的那条 splice。镜像一旦自己铸 id，就必须自己回答「远端没有这条」和「远端已经不认这条了」之间的区别，而那是一个只能猜的问题。
+
+**现在的规则**：镜像不写 `agent/inbox/spliced`。它重放远端写的那些，用 `GET /sessions/:id/pending` 读远端**当前**的队列（比投影更新，因为投影只到上一次重放），编辑/删除/steer 转发到远端的 `sessionController.updateQueue`。代价是断连时队列停在最后一次读到的样子。
+
+### 本地合成 `turn/end`，留下一个撤不回的断言
+
+「提示被接受但远端从未开始」会让 `running` 永远为真，于是本地合成一个 `aborted/disposed` 的 `turn/end`（`abandonedTurnEnd`，已删除的 `packages/local-plugin/src/mirror/recovery.ts`）。问题不是它没解决真问题，是解法让本地日志成了第二个写入者：合成事件与真实事件同形，`#restoredMapping` 的成对检查认不出它，之后没有任何一致性检查能发现它。远端真正的 `turn/end` 回来时，还得靠一张 `closedTurns` 表把它滤掉，免得同一轮被关两次。
+
+**现在的规则**：一条都不写。留下的只有「不再报告 running」这个**报告**动作（`#settleColdRemote`）——它是可逆的，也不会在追加式日志里留下一个无法撤回的断言。代价是取消之后 UI 会显示仍在运行，直到远端真的结束。
+
+### 按名字判断「这条事件该不该丢」，会永久冻住严格折叠
+
+过滤器曾经叫 `isMirrorNoise`，按**类型**判断：先丢 `agent/inbox/spliced`，再丢压缩括号 `compaction/start`/`end`，最后是「`user/message` 的来源不是 `user` 就丢掉」。三次都是同一个错误形状：一条规则的清单，写它的时候恰好覆盖了当时存在的每个生产者，而此后新增的每个生产者都与它相反。
+
+最贵的一次代价是 goal：DSH 的 goal 续写追加一条 `source.kind: 'goal'` 的 `user/message`，它是那个 goal 的轮次计数器唯一的载体。丢掉它，严格折叠在看到 `goal complete` 声明 `roundsStarted: 1` 而自己数到 0 时 latch 住 `failure`，此后整个会话的 goal 投影都不再更新——而重放地板已经越过那条事件，一条追加事件撤不回它。
+
+**现在的规则**：`INJECTED_CONTEXT_SOURCES` 显式列举注入来源，**名单外的一律保留**，包括本版本没见过的；再加一条结构性半规则（`ContextForm` 声明为 `instructions`/`catalog`/`snapshot` 的同样丢弃）。不对称是有意的：多保留一个来源的代价是一张能看见的卡片，丢掉一个回合的代价是一条再也不会更新的投影。`agent/inbox/spliced` 与压缩括号都在保留一侧，理由各不相同（队列是远端事实、压缩括号是轨迹与统计面板渲染所必需）。
 ### 附件准入发生在 resume 之前
 
 本地附件在用户选中那一刻就上传到本机的 `fileUploads`，提示引用的是那张收据——而收据过不了隧道。转发字节的那条路曾经先解析 Agent 再上传，于是在一个冷会话上 `ctx.agents.get()` 答 `undefined`，整条提示以 `session/not-live` 被拒绝；文本提示不受影响，因为它们在注入前不需要 Agent，于是「文字能过、文件不能过」读起来像一个附件 bug，实际是解析顺序。

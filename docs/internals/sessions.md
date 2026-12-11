@@ -63,7 +63,7 @@
 
 ### 收件箱：远端唯一的队列
 
-这条曾经是本页篇幅最长、也最错的一节。旧设计让镜像**自己写队列**：每次入队、编辑、删除都往本地日志追一条 `agent/inbox/spliced`，`turn/end` 时再从这个本地队列冲刷到远端。它有一整套自洽的理由（活过重挂载、不撒谎、两处读者一致），而理由全部建立在同一个前提上——队列归本插件所有。
+队列归远端的 Agent 所有，镜像不写它。这条判据要成立，前提是「队列属于谁」回答正确：一旦队列归本插件所有，一整套自洽的理由（活过重挂载、不撒谎、两处读者一致）就会把本地队列论证成设计，而它们全部建立在那个错误前提上。
 
 这个前提是错的，而且错得很隐蔽：`updateQueue` 当时对"为什么不转发"的回答是"远端没有这条 item 可找"。这句话是循环论证——远端没有，是因为 id 是本机铸的；id 是本机铸的，是因为队列在本机。任何一条断开，整条就塌。
 
@@ -78,7 +78,7 @@
 
 `createMirrorInbox`（`packages/local-plugin/src/mirror/inbox.ts`）因此退化成一个**只读视图**：所有 mutator 都答 `false` / 空数组，`clear()` 是空操作。它们存在只是因为 DSH 的 `Agent` 契约要求这几个方法，而每一个都必须拒绝——写下去就是伪造一份远端没收到过的队列。`clear()` 尤其重要：DSH 的 `agent.cancel` 会清空收件箱，而远端自己的 cancel 保留它，本地照做就会删掉"用户已经写好但还没发"的唯一可见副本。
 
-`agent/inbox/spliced` 与 `compaction/start` 都曾经是"镜像丢弃的类型"，现在两者都重放，但理由不同：前者是队列的持久历史，按精确 splice 折叠天然幂等；后者是压缩事务的括号，重放只为让客户端的轨迹与统计折叠能渲染（见 [session-events.md](session-events.md)）。
+`agent/inbox/spliced` 与 `compaction/start` 都在重放一侧，理由不同：前者是队列的持久历史，按精确 splice 折叠天然幂等；后者是压缩事务的括号，重放只为让客户端的轨迹与统计折叠能渲染（见 [session-events.md](session-events.md)）。
 
 代价要如实写下来，因为它就是这条设计的账单：
 
@@ -171,7 +171,7 @@ session = this.#sessions.create(localId as SessionId, {
 
 - `isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）只丢一种事件：`source.kind` 既不是 `user` 也不是 `compact-checkpoint` 的 `user/message`（远端注入的上下文与技能目录）。把远端注入的合成消息重放进本地对话，既污染提示、也可能让镜像卡在超大消息上。这条规则的实现细节值得看一眼：`user/message` 分支是"先是检查点就返回 false，否则 `source.kind !== 'user'` 即丢弃"，因为检查点借用了同一个 `surfaceOp` 形状却不是注入——它共享形状而不共享含义。
 
-  这个函数曾经叫 `isMirrorNoise`，并且还丢掉一个**类型层面**上的类：先是 `agent/inbox/spliced`，后是压缩括号 `compaction/start`/`end`。两项都已反转为重放，理由各不相同（队列是远端事实、压缩括号是轨迹与统计面板渲染所必需，见 [session-events.md](session-events.md)）。名字随之改掉，是因为剩下的规则只关于一条事件的**来源**，与类型分类无关——留一个叫"噪声"的函数却只判来源，正是下一个读代码的人会把新类型往里加的入口。压缩**不是**噪声：检查点与 `compaction/summary` 正是聊天里命令卡片渲染的来源，两者都保留。
+  这个函数按**来源**判定，不按类型分类：`agent/inbox/spliced` 与压缩括号 `compaction/start`/`end` 都在保留一侧，理由各不相同（队列是远端事实、压缩括号是轨迹与统计面板渲染所必需，见 [session-events.md](session-events.md)）。按来源判断是刻意的——一个按类型列举的函数，正是下一个读代码的人会把新类型往里加的入口。压缩**不是**注入上下文：检查点与 `compaction/summary` 正是聊天里命令卡片渲染的来源，两者都保留。
 - `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把替换（replacement）改成追加，只有一个例外。远端替换区间定义在远端 seq 空间里，而镜像可能裁掉了前缀、也可能跳过了事件，逐字重放会让本地表面投影指向一个已不存在的节点，甚至毒化整个表面投影。例外是"本窗口仍持有其区间的压缩检查点"：它被作为 `replace` 放在该区间在本地的交集上（`localSpan`，`packages/local-plugin/src/mirror/events.ts`），这样它才仍是替换而不是一条普通用户气泡。这个判断针对的是 `toSeedEvent` 拿到的**同一张过滤后**的表，所以一个区间只剩下被丢掉的注入上下文的检查点会被丢弃，而不是降级成 `append`——append 进来的检查点不再是替换，客户端的 `compactSource` 就不认识它了，摘要会变成一条普通用户气泡，比只有命令卡片更糟。
 
 当远端日志超过 `mirrorMaxEvents`（默认 2 000）时，快照只保留尾部并带 `truncated=true`，此时由 `seedWindow`（`packages/local-plugin/src/mirror/events.ts`）挑窗口，三种取法：
@@ -186,7 +186,7 @@ session = this.#sessions.create(localId as SessionId, {
 
 窗口的起点还有一层隐含的作用：它不是"镜像记不住更早的东西"，而是"镜像**不承诺**更早的东西"。`lastSeq` 从窗口末尾开始，所以窗口之前的事件永远不会被重放，也就不需要被存储。这条承诺的另一面是：如果某天用户希望在本地看到完整历史，需要的不是放大 `mirrorMaxEvents`，而是一条按需拉取更早页的路由——那是本版本没有的东西。
 
-seed 还会预热附件存储，因为 seed 是**唯一**会看到这些事件的路径：`lastSeq` 一旦越过它们，再也没有东西去取它们的字节。`seedAttachments`（`packages/local-plugin/src/mirror/attachments.ts`，调用点 `packages/local-plugin/src/mirror/service.ts`）在本地会话存在之前，用**实时路径也会用的**那个 `#syncEventAttachments` 走一遍同一个过滤后窗口——这也是它接 host id 而不是接 runtime 的原因：此刻还没有 runtime。共用同一个函数不是洁癖，三条到达路径（实时流、快照重放、seed）如果各写一份，它们迟早会对"这个事件能不能携带附件"给出不同答案，而那类分歧的表现是"图片偶尔永久空白"。没有这一步，重启后打开的镜像会把历史里每张图片都显示成永久空白卡片。
+seed 还会预热附件存储，因为 seed 是**唯一**会看到这些事件的路径：`lastSeq` 一旦越过它们，再也没有东西去取它们的字节。`seedAttachments`（`packages/local-plugin/src/mirror/attachments.ts`，调用点 `packages/local-plugin/src/mirror/service.ts`）在本地会话存在之前，用**实时路径也会用的**那个 `syncEventAttachments` 走一遍同一个过滤后窗口——这也是它接 host id 而不是接 runtime 的原因：此刻还没有 runtime。共用同一个函数不是洁癖，三条到达路径（实时流、快照重放、seed）如果各写一份，它们迟早会对"这个事件能不能携带附件"给出不同答案，而那类分歧的表现是"图片偶尔永久空白"。没有这一步，重启后打开的镜像会把历史里每张图片都显示成永久空白卡片。
 
 seed 还有一个不对称值得记住：它**不产生事件**。`sessions.create` 直接把一组事件交进去，所以任何依赖"看见事件"的机制都不会为这个窗口运行——重放标题的钉住逻辑（[session-adapters.md](session-adapters.md#10-分类表没有覆盖的缺口)）因此需要一个单独的 seed 入口，而附件的预热必须在创建之前手工走一遍。这两处都是同一个原因的两个后果：**seed 是一条绕过事件流的通道，所以绕过它的每一条副作用都要显式补上**。
 

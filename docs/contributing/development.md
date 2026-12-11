@@ -109,7 +109,7 @@ pnpm verify     # build + test
 |---|---|
 | `check-workspace-libs.mjs` | 包的 `lib/` 缺失或比 `src` 旧时失败 |
 | `check-test-projects.mjs` | `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外时失败；一个测试文件都没有时失败；某个工程的 `include` 不再命名它读的那个世界时失败 |
-| `check-docs-links.mjs` | 文档里的相对链接或 `#anchor` 解析不到时失败；任一 README 不再链接 `docs/` 下的某页时失败（规则见[文档门禁](#文档门禁)） |
+| `check-docs-links.mjs` | 文档里的相对链接或 `page.md#anchor` 片段解析不到时失败；任一 README 不再链接 `docs/` 下的某页时失败（规则见[文档门禁](#文档门禁)） |
 | `check-path-decisions.mjs` | 在 `mirror/anchor-path.ts` 之外用裸 `/` 前缀判断来决定路径命名空间时失败（这条许可不再被使用时也失败） |
 | `protocol-surface.mjs` | 重算 `docs/protocol.md` 公布的导出清单（`protocol-surface.test.mjs` 是报警器） |
 
@@ -168,7 +168,7 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 它守三条约束，任一条破了 `pnpm typecheck` 就红：
 
 1. **`docs/` 下每个 `.md` 都必须被 `README.md` 与 `README.zh.md` 同时链接。** 缺一页就是「新页面发出去却没人找得到」，而这正是 `AGENTS.md` 说「`README.md` 列出每一篇文档」的那句断言的机器版本。两个索引文件是 `INDEX_DOCUMENTS` 里的那两个，别只改一边。
-2. **相对链接与 `#anchor` 必须解析。** 目标文件必须存在；带锚点时，锚点按 GitHub 的 slug 规则去对目标文件自己的标题。规则是：小写 → 去掉反引号 → 丢掉所有不是「字母/数字/空格/`_`/`-`」的字符 → 每个空格变一个 `-`。用 `\p{L}` 而不是 ASCII 是刻意的：中文标题要保留。**一个空格变一个连字符，而不是把连续空格压成一个**——标点两边的空格去掉后会留下两个空格，GitHub 的 slugger 在那里就留 `--`。所以带标点的中文标题，别凭直觉拼锚点。
+2. **相对链接与 `page.md#anchor` 片段必须解析。** 目标文件必须存在；带锚点时，锚点按 GitHub 的 slug 规则去对目标文件自己的标题。规则是：小写 → 去掉反引号 → 丢掉所有不是「字母/数字/空格/`_`/`-`」的字符 → 每个空格变一个 `-`。用 `\p{L}` 而不是 ASCII 是刻意的：中文标题要保留。**一个空格变一个连字符，而不是把连续空格压成一个**——标点两边的空格去掉后会留下两个空格，GitHub 的 slugger 在那里就留 `--`。所以带标点的中文标题，别凭直觉拼锚点。
 3. **被链接的 markdown 必须落在扫描范围内**（`docs/` 或 `.github/`，或 `ROOT_DOCUMENTS` 白名单里的根文件）。一个没人扫的 markdown 文件没有锚点表，指向它的锚点无法验证；改写这句限制之前，那种「改了标题、链接静默通过」的漏洞就还在。
 4. **不许用行号指代码。** 完整路径带行号、或只写一个裸行号的两种拼法都算错误：
 

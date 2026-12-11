@@ -29,7 +29,7 @@
 
 ## 3. 只在内存里，一个端口一行
 
-`HostRuntime.forwards`/`HostView.forwards` 是唯一的状态，每个已发布端口一行，带 `listening` 或 `error`。没有持久化的对应物：`HostRecord` 里没有 `forwards` 字段，而一个更老版本写下的注册表照样能加载，因为这个字段现在被忽略而不是被校验（`HOST_STORE_VERSION` 仍是 `1`，`packages/local-plugin/src/hosts/store.ts`）。理由是：点击是端口被发布的唯一途径，所以一次重启没法知道用户还想要其中哪几个——持久化这一组会产出没人要、也没有 UI 能删掉的行。
+`HostRuntime.forwards`/`HostView.forwards` 是唯一的状态，每个已发布端口一行，带 `listening` 或 `error`。没有持久化的对应物：`HostRecord` 上没有这个字段，`isHostRecord` 也不认识它（`HOST_STORE_VERSION` 是 `1`，`packages/local-plugin/src/hosts/store.ts`）。理由是：点击是端口被发布的唯一途径，所以一次重启没法知道用户还想要其中哪几个——持久化这一组会产出没人要、也没有 UI 能删掉的行。
 
 `publishPort`（`packages/local-plugin/src/service.ts`）就是全部接口。四条拒绝发生在任何计划之前，而且是错误而不是行，因为它们没有一条在描述一个端口：`portForwarding: false`、远端端口号超出 1–65535、主机不是 `connected`、主机已经带着 `MAX_FORWARDS` 个子进程。那个决定之后的一切——本地端口被占或被特权保护、`ssh` 拒绝那条 `-L`——都落进那个端口自己的行里。
 
