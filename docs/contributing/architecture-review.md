@@ -96,9 +96,21 @@
 - `checkStockShape` 的实现是对的：比 `Function.length` 与 `async` 关键字。这两个属性从活原型上确实读得到（`ToolsService.prototype` 上 `execute/1a`、`register/1` 这类读数可复现）。
 - 缺的是**数据**：没有为每个服务写 `*_METHOD_SIGNATURES`。
 
-一个必须提前说的约束：`workspaceFiles`/`subprocess`/`terminalController`/`sandbox`/`fs`/`workingDirectory` 这些类**不在本仓库的 `node_modules` 里**（桌面 profile 只装了 `cosmokit`/`schemastery`），所以 arity 不能离线抓。抓取必须在真 DSH 进程里跑一次，产物提交成字面量表——形状与 `WORKSPACE_FILE_METHOD_SIGNATURES` 现在的一致。
+一个必须提前说的约束：这些类**不在本仓库的 `node_modules` 里**（桌面 profile 只装了 `cosmokit`/`schemastery`），所以 arity 不能离线抓。`scripts/dev/capture-stock-shapes.mjs` 因此把固定版本的 peer 包装进一个临时目录再读原型。
 
-抓不到就降级，**不猜 arity**：只对能抓到的服务上签名，其余保持名字检查，并在 `adapting-to-dsh-releases.md` 里写明这个覆盖缺口。
+抓取的结果把可测与不可测分成了两类，而且**不可测的那一类不是"没做"，是"没有可量的东西"**：
+
+| 服务 | 可测？ | 依据 |
+|---|---|---|
+| `workspaceFiles` | 是（4/4/3/3/3，`changes` 同步） | 与既有的 `WORKSPACE_FILE_METHOD_SIGNATURES` 逐字段吻合，这也是这套抓法正确的证据 |
+| `terminalController` | 是（12 个方法） | `TerminalController.prototype` 上有真实方法 |
+| `sessionController` | 是（`updateQueue`/`rename`/`selectModel` 同步，`fork` async） | 同上 |
+| `sessionFileReferences` / `sessionSkillCatalog` | 是 | 同上 |
+| `workspaceRegistry` | 是（两个方法都同步） | 同上 |
+| `fs` / `subprocess` / `sandbox` | **否** | 基类是 `abstract class`；TypeScript 的 `abstract` 成员**不生成运行时属性**，原型上读不到 |
+| `workingDirectory` / `workspaceChanges` | **否** | 由 profile 组合成普通对象，没有类原型 |
+
+所以 `UNMEASURABLE_STOCK_SHAPES` 是这份清单里**承重的一半**：它让"没有签名表"不等于"忘了写"。启动时它进一条 debug 日志，`patch-contract-coverage.test.ts` 则断言三件事——被测服务覆盖它自己 `REQUIRED_*` 的每个名字、签名表里没有多余条目、每个不可测服务都带一段真实的理由。第二条抓到过一个真错：`sessionController` 的四个适配器各管一个方法，合并成一张表会让队列适配器去校验 `fork`，而 DSH 合法地改动 `fork` 时会误报队列路由失效。
 
 ## 4. 事件投递的两处缺陷（第 4 条）
 

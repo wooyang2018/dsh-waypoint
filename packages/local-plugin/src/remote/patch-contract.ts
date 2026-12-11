@@ -55,6 +55,125 @@ export const WORKSPACE_FILE_METHOD_SIGNATURES: Readonly<Record<string, StockMeth
 }
 
 /**
+ * The `terminalController` methods this plugin replaces, with their stock shapes.
+ *
+ * Captured from `TerminalController.prototype` in the pinned release by
+ * `scripts/dev/capture-stock-shapes.mjs`, not written by hand: an arity typed from
+ * memory is a guess, and a wrong guess leaves the adapter unpatched against a DSH
+ * that never changed. `readScreen`, `inspectActivity`, `retain`, `attach`, `rename`
+ * and `environment` are synchronous *by contract* — callers use them without
+ * awaiting — which is the half a name-only check cannot see.
+ */
+export const TERMINAL_CONTROLLER_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  environment: { arity: 2, returnsPromise: false },
+  shells: { arity: 2, returnsPromise: false },
+  list: { arity: 1, returnsPromise: false },
+  create: { arity: 3, returnsPromise: true },
+  openForAgent: { arity: 3, returnsPromise: true },
+  readScreen: { arity: 3, returnsPromise: false },
+  inspectActivity: { arity: 2, returnsPromise: false },
+  watch: { arity: 2, returnsPromise: false },
+  retain: { arity: 3, returnsPromise: false },
+  attach: { arity: 3, returnsPromise: false },
+  rename: { arity: 3, returnsPromise: false },
+  close: { arity: 2, returnsPromise: true },
+}
+
+/**
+ * The `sessionController` methods this plugin replaces, **per adapter**.
+ *
+ * Four adapters each take one method off the same service, and each declares only
+ * its own shape. One combined table was wrong in a way the coverage test caught: it
+ * listed `rename`, `fork` and `selectModel` under `sessionController` while the
+ * queue adapter's `REQUIRED_*` list names only `updateQueue`, so those three were
+ * shape-checked by an adapter that does not patch them — and a DSH release that
+ * legitimately changed `fork` would have reported a failure against queue routing.
+ *
+ * `selectModel`, `rename` and `updateQueue` are the three where a wrong shape is
+ * silent: they are synchronous on the Host, so a replacement declared `async` turns
+ * every rejection into an unhandled one and DSH's fail-loud bootstrap ends the
+ * process. That exact mistake shipped once (`installMirroredGoals`), which is why
+ * the shape is declared rather than trusted.
+ */
+export const SESSION_CONTROLLER_QUEUE_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  updateQueue: { arity: 1, returnsPromise: false },
+}
+
+/** The `rename` method the rename interposer replaces, shape as captured. */
+export const SESSION_CONTROLLER_RENAME_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  rename: { arity: 1, returnsPromise: false },
+}
+
+/** The `fork` method the fork forwarder replaces. */
+export const SESSION_CONTROLLER_FORK_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  fork: { arity: 1, returnsPromise: true },
+}
+
+/** The `selectModel` method the model-selection forwarder replaces. */
+export const SESSION_CONTROLLER_MODEL_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  selectModel: { arity: 1, returnsPromise: false },
+}
+
+/** The `workspaceController.rename` method the workspace-rename interposer replaces. */
+export const WORKSPACE_CONTROLLER_RENAME_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  rename: { arity: 1, returnsPromise: false },
+}
+
+/** The `sessionFileReferences` method the `@` menu replaces. */
+export const FILE_REFERENCE_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  list: { arity: 3, returnsPromise: false },
+}
+
+/** The `sessionSkillCatalog` method the `/` menu replaces. */
+export const SKILL_CATALOG_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  list: { arity: 2, returnsPromise: true },
+}
+
+/**
+ * The `workspaceRegistry` methods the archive interposer replaces.
+ *
+ * Both synchronous: the sidebar's archive action resolves them without awaiting.
+ */
+export const WORKSPACE_REGISTRY_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  archiveSession: { arity: 1, returnsPromise: false },
+  unarchiveSession: { arity: 1, returnsPromise: false },
+}
+
+/**
+ * Services whose stock shape **cannot** be checked, and why.
+ *
+ * This is the honest half of the coverage: `checkStockShape` compares
+ * `Function.length` against a declared number, and for these that number does not
+ * exist. Recording them is what keeps "no signatures" from reading as "nobody got
+ * around to it" — a reader who assumes the check covers every adapter will trust a
+ * guarantee it does not make.
+ *
+ * Every entry is one of two shapes, both verified against the pinned release:
+ *
+ * - **Abstract on the base class.** `fs`, `subprocess` and `sandbox` export an
+ *   abstract service whose methods the concrete profile composes; a TypeScript
+ *   `abstract` member emits no runtime property at all, so reading the prototype
+ *   finds nothing to measure. `dsh-fs`'s `FileSystem.readText` and
+ *   `dsh-subprocess`'s `SubprocessRuntime.spawn` are both declared that way.
+ * - **Defined per deployment.** `workingDirectory` and `workspaceChanges` are
+ *   composed by the profile as plain objects rather than by a class this plugin can
+ *   import, so there is no prototype to read.
+ *
+ * What covers them instead: `REQUIRED_*` still checks the names, the adapters
+ * delegate to the original method with its own `this`, and the suites drive the real
+ * contract through a fixture whose shape is checked against the service interface by
+ * `pnpm typecheck` (`test/support/` is in the Node project). That is weaker than an
+ * arity check and it is stated rather than implied.
+ */
+export const UNMEASURABLE_STOCK_SHAPES: Readonly<Record<string, string>> = {
+  fs: 'FileSystem is abstract; its read methods are implemented by the composed backend',
+  subprocess: 'SubprocessRuntime is abstract; spawn and resolveExecutable are abstract members',
+  sandbox: 'SandboxProvider is abstract; confine is an abstract member',
+  workingDirectory: 'composed as a plain object by the profile, with no class prototype to read',
+  workspaceChanges: 'composed as a plain object by the profile, with no class prototype to read',
+}
+
+/**
  * The `subprocess` methods the Forge panel's Git routing depends on.
  *
  * The panel resolves an executable and then spawns it, so both must exist for
@@ -306,8 +425,17 @@ export const REQUIRED_SESSION_FORK_METHODS = ['fork'] as const
 /** One expected method the service did not offer. */
 export interface MissingPatchMethod {
   readonly method: string
-  /** Why the method could not be replaced. */
-  readonly reason: 'absent' | 'not-callable'
+  /**
+   * Why the method could not be replaced.
+   *
+   * - `absent`: the service does not expose it at all.
+   * - `not-callable`: it is there but is not a function (a getter, a value).
+   * - `shape`: it is present and callable, but its arity or async-ness no longer
+   *   matches what the installer was written against. The replacement would install
+   *   and then be silently wrong, which is the same outcome as absence from the
+   *   caller's side — the reason is separate only so the log names what moved.
+   */
+  readonly reason: 'absent' | 'not-callable' | 'shape'
 }
 
 /** Result of checking one service surface before installing a replacement. */

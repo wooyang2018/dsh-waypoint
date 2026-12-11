@@ -85,11 +85,16 @@ export async function removalFixture(
      * the restart case cannot distinguish "recreated" from "never recreated".
      */
     archivedSessionIds: archivedSessionIds as readonly string[],
-    async archiveSession(id: string, _options?: { stopActivity?: boolean }) {
+    // Synchronous, one parameter — the stock `WorkspaceRegistry` shape, not a
+    // convenience. `checkArchiveContract` compares these against the pinned
+    // release's `Function.length` and `async` keyword before it installs anything,
+    // so a double declared `async` with an extra optional parameter would make every
+    // case in this suite skip the interposer and assert against the fake instead.
+    archiveSession(id: string) {
       effects.archives++
       recordArchived(archivedSessionIds, id)
     },
-    async unarchiveSession(id: string) {
+    unarchiveSession(id: string) {
       effects.unarchives++
       recordUnarchived(archivedSessionIds, id)
     },

@@ -38,6 +38,9 @@ import { mirrorRefusal, remoteNamespaceInventory, unclassifiedNamespaces, uncove
 import {
   checkPatchContract,
   checkReplacementShape,
+  checkStockShape,
+  SESSION_CONTROLLER_FORK_SIGNATURES,
+  SESSION_CONTROLLER_MODEL_SIGNATURES,
   REQUIRED_AGENT_PRESET_METHODS,
   REQUIRED_AGENT_TEAM_METHODS,
   REQUIRED_GOAL_METHODS,
@@ -777,6 +780,17 @@ export function installMirroredSessionFork(ctx: Context, mirrors: ForwardingPort
     )
     return () => {}
   }
+  // `fork` returns a promise, and the replacement must keep that. A release that
+  // made it synchronous would leave this adapter returning a promise where the
+  // caller reads a value, which is silent in every direction.
+  const forkShape = checkStockShape(controller as unknown as object, SESSION_CONTROLLER_FORK_SIGNATURES)
+  if (forkShape.length > 0) {
+    ctx.logger.warn(
+      'dsh-waypoint: fork forwarding is inactive (the stock fork changed shape: %s)',
+      forkShape.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
   const original = controller.fork.bind(controller)
   return replaceMethods(controller as unknown as object, {
     fork: async (request: {
@@ -815,6 +829,17 @@ export function installMirroredModelSelection(ctx: Context, mirrors: SessionLaun
     ctx.logger.warn(
       'dsh-waypoint: model forwarding is inactive (%s); a mirrored Session validates its pick against this Host',
       report.missing.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
+  // The stock method is synchronous, which is why a wrong shape here is the
+  // historical host-crash: an `async` replacement over it turns its throws into
+  // rejections nothing awaits.
+  const modelShape = checkStockShape(controller as unknown as object, SESSION_CONTROLLER_MODEL_SIGNATURES)
+  if (modelShape.length > 0) {
+    ctx.logger.warn(
+      'dsh-waypoint: model forwarding is inactive (the stock selectModel changed shape: %s)',
+      modelShape.map(item => item.method).join(', '),
     )
     return () => {}
   }

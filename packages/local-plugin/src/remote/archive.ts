@@ -34,7 +34,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { LocalError } from '../errors.ts'
 import type { ArchivePort, SessionRoutingPort } from '../mirror/contracts.ts'
-import { checkPatchContract, REQUIRED_WORKSPACE_REGISTRY_METHODS, type PatchContractReport } from './patch-contract.ts'
+import { checkPatchContract, checkReplacementShape, checkStockShape, REQUIRED_WORKSPACE_REGISTRY_METHODS, WORKSPACE_REGISTRY_METHOD_SIGNATURES, type PatchContractReport, type ReplacementShapeMismatch } from './patch-contract.ts'
 
 interface ArchiveOptions {
   readonly stopActivity?: boolean
@@ -56,7 +56,42 @@ interface WorkspaceRegistryLike {
  * @returns whether both methods are present and callable.
  */
 export function checkArchiveContract(registry: object): PatchContractReport {
-  return checkPatchContract(registry, REQUIRED_WORKSPACE_REGISTRY_METHODS)
+  const report = checkPatchContract(registry, REQUIRED_WORKSPACE_REGISTRY_METHODS)
+  if (!report.active) return report
+  // Names are not enough: both stock methods are synchronous, and a release that
+  // made either async would leave the sidebar's `try`/`catch` holding nothing.
+  // `checkStockShape` answers that half, and the empty mismatch list is what lets the
+  // installer go on to assert its own replacement shape below.
+  const moved = checkStockShape(registry, WORKSPACE_REGISTRY_METHOD_SIGNATURES)
+  if (moved.length === 0) return report
+  return {
+    active: false,
+    missing: moved.map(item => ({ method: item.method, reason: 'shape' as const })),
+  }
+}
+
+/**
+ * Whether the archive replacements keep the stock callable shape.
+ *
+ * Both stock methods are **synchronous** and the replacements are `async`, because
+ * answering them needs a round trip. That difference is deliberate and it is also
+ * the exact hazard `checkReplacementShape` exists to report: a caller that relied on
+ * a synchronous `try`/`catch` around `archiveSession` now holds a rejection nothing
+ * awaits, and DSH's fail-loud bootstrap ends the process on an unhandled one. The
+ * asymmetry is allowed here only because the sidebar awaits both — which
+ * `patch-contract.test.ts` pins — and saying so is what keeps a future caller from
+ * assuming otherwise.
+ *
+ * @param registry the live workspace registry about to be patched.
+ * @returns the declarations whose shape differs from the stock method's.
+ */
+export function archiveShapeMismatches(
+  registry: object,
+): readonly ReplacementShapeMismatch[] {
+  return checkReplacementShape(registry, {
+    archiveSession: async () => {},
+    unarchiveSession: async () => {},
+  })
 }
 
 /**

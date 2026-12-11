@@ -83,6 +83,13 @@ import {
   REQUIRED_WORKSPACE_CONTROLLER_RENAME_METHODS,
   REQUIRED_WORKSPACE_FILE_METHODS,
   REQUIRED_WORKSPACE_REGISTRY_METHODS,
+  FILE_REFERENCE_METHOD_SIGNATURES,
+  SESSION_CONTROLLER_QUEUE_SIGNATURES,
+  SKILL_CATALOG_METHOD_SIGNATURES,
+  TERMINAL_CONTROLLER_METHOD_SIGNATURES,
+  UNMEASURABLE_STOCK_SHAPES,
+  WORKSPACE_FILE_METHOD_SIGNATURES,
+  WORKSPACE_REGISTRY_METHOD_SIGNATURES,
 } from '../../src/remote/patch-contract.ts'
 import { installRemoteSessionRename } from '../../src/remote/rename.ts'
 import { installRemoteConfine } from '../../src/remote/sandbox.ts'
@@ -106,11 +113,81 @@ function sentinel(name: string): (...args: unknown[]) => never {
   }
 }
 
-/** A service double exposing exactly `names`, all of them throwing. */
-function serviceDouble(names: readonly string[]): Record<string, unknown> {
+/**
+ * A service double exposing exactly `names`, all of them throwing.
+ *
+ * Shapes come from {@link STOCK_SHAPES_UNDER_TEST} when the service is one the
+ * contract shape-checks, and are zero-arity synchronous otherwise: a service with no
+ * declared shape is only name-checked, so its double's arity is never read.
+ */
+function serviceDouble(names: readonly string[], service?: string): Record<string, unknown> {
+  const declared = service === undefined ? undefined : STOCK_SHAPES_UNDER_TEST[service]
   const bag: Record<string, unknown> = {}
-  for (const name of names) bag[name] = sentinel(name)
+  for (const name of names) {
+    const shape = declared?.[name]
+    bag[name] = shape === undefined ? sentinel(name) : shapedSentinel(name, shape.arity, shape.returnsPromise === true)
+  }
   return bag
+}
+
+/**
+ * A throwing stand-in with a *declared* shape.
+ *
+ * Shape checks read `Function.length` and the `async` keyword off the live service,
+ * so a double made of zero-argument synchronous functions looks like a DSH release
+ * that moved every method at once. That is a real property of the check and it is why
+ * this helper exists: the double has to claim the same arity the contract declares, or
+ * the installer correctly refuses to patch and the case has nothing to assert.
+ *
+ * @param name the method's name, for the error message if anything calls it.
+ * @param arity parameters the stock method declares.
+ * @param returnsPromise whether the stock method is `async`.
+ * @returns a function that throws when invoked, with that shape.
+ */
+function shapedSentinel(name: string, arity: number, returnsPromise: boolean): (...args: unknown[]) => never {
+  const body = (): never => {
+    throw new Error(`install-time call to ${name}: an installer must only capture, never invoke`)
+  }
+  // `Object.defineProperty` rather than a rest parameter: `Function.length` is what
+  // the check reads, and a rest parameter reads as 0.
+  Object.defineProperty(body, 'length', { value: arity })
+  if (!returnsPromise) return body
+  const asyncBody = async (): Promise<never> => body()
+  Object.defineProperty(asyncBody, 'length', { value: arity })
+  return asyncBody as unknown as (...args: unknown[]) => never
+}
+
+
+/**
+ * The stock shapes of every service these cases double.
+ *
+ * Only services whose shape the contract checks need an entry; the rest are
+ * name-checked and their doubles' arity is never read. Keeping one table here rather
+ * than reaching into `patch-contract.ts` is deliberate: these cases assert what the
+ * *installers* do, and importing the declarations would make a wrong declaration
+ * agree with itself.
+ */
+const STOCK_SHAPES_UNDER_TEST: Readonly<Record<string, Readonly<Record<string, { arity: number; returnsPromise?: boolean }>>>> = {
+  workspaceFiles: {
+    read: { arity: 4, returnsPromise: true },
+    readBytes: { arity: 4, returnsPromise: true },
+    stat: { arity: 3, returnsPromise: true },
+    list: { arity: 3, returnsPromise: true },
+    changes: { arity: 3, returnsPromise: false },
+  },
+  sessionFileReferences: { list: { arity: 3, returnsPromise: false } },
+  sessionController: {
+    updateQueue: { arity: 1, returnsPromise: false },
+    rename: { arity: 1, returnsPromise: false },
+    selectModel: { arity: 1, returnsPromise: false },
+    fork: { arity: 1, returnsPromise: true },
+  },
+  workspaceRegistry: {
+    archiveSession: { arity: 1, returnsPromise: false },
+    unarchiveSession: { arity: 1, returnsPromise: false },
+  },
+  workspaceController: { rename: { arity: 1, returnsPromise: false } },
+  sessionSkillCatalog: { list: { arity: 2, returnsPromise: true } },
 }
 
 /** The methods whose identity changed between two snapshots. */
@@ -365,7 +442,7 @@ describe('every REQUIRED_* name is either replaced or declared exempt', () => {
 
     it(`takes every method it declares: ${label}`, () => {
       const names = [...new Set([...testCase.methods, ...(testCase.preset ?? [])])]
-      const service = serviceDouble(names)
+      const service = serviceDouble(names, testCase.service)
       const before = snapshotOf(service, names)
 
       testCase.install(service)
@@ -435,7 +512,7 @@ describe('what a missing method actually does depends on who owns the check', ()
       const missing = testCase.methods.find(name => !kept.has(name))
       assert.ok(missing !== undefined)
       const names = full.filter(name => name !== missing)
-      const service = serviceDouble(names)
+      const service = serviceDouble(names, testCase.service)
       const before = snapshotOf(service, names)
 
       // The caller-side check every adapter relies on: the report must be
@@ -510,5 +587,72 @@ describe('the terminal face is covered by its own list, not by a REQUIRED_* one'
       PATCHED_TERMINAL_METHODS.length,
       'a duplicated name would make the restored-method count meaningless',
     )
+  })
+})
+
+/**
+ * A signature table is a promise about the list beside it, and nothing compared them.
+ *
+ * `checkStockShape` only iterates the keys the table declares, so a method that is
+ * in `REQUIRED_*` but missing from the table is simply never shape-checked — the
+ * service is patched, the check reports `active`, and the one method whose arity
+ * moved is the one nobody looked at. That is the same "silence inside an active
+ * adapter" this file was written for, one layer down.
+ *
+ * The rule is therefore: every required method is either measured or **named as
+ * unmeasurable**, and the two sets are declared here. `UNMEASURABLE_STOCK_SHAPES`
+ * carries the reason per service, so "no table" cannot read as "forgotten".
+ */
+describe('stock shape declarations cover their own required lists', () => {
+  const MEASURED = [
+    { service: 'workspaceFiles', required: REQUIRED_WORKSPACE_FILE_METHODS, table: WORKSPACE_FILE_METHOD_SIGNATURES },
+    { service: 'terminalController', required: PATCHED_TERMINAL_METHODS, table: TERMINAL_CONTROLLER_METHOD_SIGNATURES },
+    { service: 'sessionController (queue)', required: REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, table: SESSION_CONTROLLER_QUEUE_SIGNATURES },
+    { service: 'sessionFileReferences', required: REQUIRED_FILE_REFERENCE_METHODS, table: FILE_REFERENCE_METHOD_SIGNATURES },
+    { service: 'sessionSkillCatalog', required: REQUIRED_SKILL_CATALOG_METHODS, table: SKILL_CATALOG_METHOD_SIGNATURES },
+    { service: 'workspaceRegistry', required: REQUIRED_WORKSPACE_REGISTRY_METHODS, table: WORKSPACE_REGISTRY_METHOD_SIGNATURES },
+  ] as const
+
+  it('declares a shape for every required method it says it measures', () => {
+    for (const entry of MEASURED) {
+      for (const method of entry.required) {
+        assert.notEqual(
+          entry.table[method],
+          undefined,
+          `${entry.service}.${method} is required but has no declared shape; add it or list the service as unmeasurable`,
+        )
+      }
+    }
+  })
+
+  it('declares no shape for a method the list does not require', () => {
+    // A stale entry is worse than a missing one: it shape-checks a method nobody
+    // patches, so a DSH release that legitimately changed it reports a failure
+    // against an adapter that never claimed it.
+    for (const entry of MEASURED) {
+      // Widened deliberately: `entry.required` is a readonly tuple of literals per
+      // entry, so a plain `Set` infers the union of one entry's members and rejects
+      // another entry's method names.
+      const required = new Set<string>(entry.required)
+      for (const method of Object.keys(entry.table)) {
+        assert.ok(
+          required.has(method),
+          `${entry.service}.${method} has a declared shape but is not in its REQUIRED list`,
+        )
+      }
+    }
+  })
+
+  it('names a reason for every service it cannot measure', () => {
+    // The other half of the promise: an adapter with no table has to say why, or a
+    // reader will assume the check covers it.
+    for (const [service, reason] of Object.entries(UNMEASURABLE_STOCK_SHAPES)) {
+      assert.ok(reason.trim().length > 20, `${service} needs a reason, not a placeholder`)
+      assert.equal(
+        MEASURED.some(entry => entry.service === service),
+        false,
+        `${service} cannot be both measured and unmeasurable`,
+      )
+    }
   })
 })
