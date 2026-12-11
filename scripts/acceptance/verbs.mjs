@@ -461,6 +461,36 @@ export const CORE_VERBS = {
    * is the observation, and a scenario that expected it fails on the expectation
    * rather than on the verb.
    */
+  /**
+   * Stop this run's host process and start it again on the same home.
+   *
+   * The driver owns the child, so only it can do this; the verb exists so a
+   * scenario can ask. What a scenario asserts afterwards is not "it restarted" but
+   * the thing a restart is supposed to preserve — a locally-created blank Session
+   * that has never reached the host must still promote on its first prompt.
+   *
+   * `carrier` must be `web`: the desktop carrier's Host is the application's own
+   * child, and restarting that means stopping the application the caller started.
+   */
+  'session.restart-host': async context => {
+    const restart = context.restart
+    if (typeof restart !== 'function') {
+      throw new Error('session.restart-host needs the web carrier (the desktop app owns its own Host)')
+    }
+    const before = String(context.args.beforeUrl ?? context.scratch.hostUrl ?? '')
+    const next = await restart()
+    context.scratch.hostUrl = next
+    const replaced = before === '' || next !== before
+    exact(
+      context.checks,
+      `${context.step}.core.restarted`,
+      'the host came back as a new process',
+      replaced,
+      before === '' ? `now ${next}` : `${before} -> ${next}`,
+    )
+    return { url: next, replaced }
+  },
+
   'state.view': async context => {
     const api = requireApi(context)
     // `args.until` polls until the named observations hold. A step that reads the

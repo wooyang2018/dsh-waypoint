@@ -562,6 +562,9 @@ async function runSteps() {
         // that needs a live page again asks for one instead of asserting on a
         // closed target.
         reattach: target$ !== undefined && 'reattach' in target$ ? target$.reattach : undefined,
+        // Only the web carrier's host is the driver's own child; a desktop run gets
+        // `undefined` and the verb refuses with a message naming the reason.
+        restart: target$ !== undefined && 'restart' in target$ ? target$.restart : undefined,
         hostLogPath: target$?.logPath,
         outDir,
       })
