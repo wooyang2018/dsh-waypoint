@@ -95,6 +95,18 @@ export interface HostServiceFixture {
 export async function hostServiceFixture(overrides: {
   readonly startTunnel?: (options: TunnelOptions) => Promise<Tunnel>
   readonly startForward?: (options: PortForwardOptions) => Promise<PortForwardTunnel>
+  /**
+   * Replace the local-port planner.
+   *
+   * The shipped planner binds the machine's own loopback ports to ask whether one
+   * is free, so a case that asserts on the resulting row is also asserting that
+   * nothing else on the test machine took that port in the meantime. Cases about
+   * publication ordering inject a deterministic planner instead; this fixture's
+   * default stays the shipped one, so the substitution is always visible at the
+   * call site.
+   */
+  readonly planLocalPort?: (remotePort: number, requested: number | undefined,
+    isFree: (port: number) => Promise<boolean>, allocate: () => Promise<number>) => Promise<number>
 } = {}): Promise<HostServiceFixture> {
   const home = await mkdtemp(join(tmpdir(), 'dshwp-host-service-'))
   const config = resolveConfig({
@@ -142,6 +154,7 @@ export async function hostServiceFixture(overrides: {
     resolveModelKey: async () => undefined,
     startTunnel,
     startForward,
+    ...overrides.planLocalPort === undefined ? {} : { planLocalPort: overrides.planLocalPort },
   })
   await service.start()
   const host = await service.add({

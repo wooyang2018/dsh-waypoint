@@ -268,6 +268,18 @@ export interface RemoteHostsServiceOptions {
   /** Start one port forward; defaults to {@link PortForwardTunnel.start}. */
   readonly startForward?: typeof PortForwardTunnel.start
   /**
+   * Choose the local port for one forward; defaults to {@link planLocalPort}.
+   *
+   * The shipped implementation probes the machine's own loopback ports, which
+   * makes "did this publication reach `listening`" depend on what else is bound
+   * on the test machine — a fact that has nothing to do with the ordering these
+   * cases exist to pin. It is also racy by construction: the probe binds and
+   * releases a port, and the child binds it again later, so a concurrent process
+   * can take it in between and turn a `listening` row into an idle one. Tests
+   * that assert on the row inject a planner; the shipped one stays the default.
+   */
+  readonly planLocalPort?: typeof planLocalPort
+  /**
    * How long to keep re-reading the agent state after a restart, in ms.
    *
    * The restart script already waits for the state file the new process writes
@@ -331,6 +343,8 @@ export class RemoteHostsService {
   readonly #provisioner: RemoteProvisioner
   readonly #startTunnel: typeof Tunnel.start
   readonly #startForward: typeof PortForwardTunnel.start
+  /** Chooses one forward's local port; the seam the publication tests inject. */
+  readonly #planLocalPort: typeof planLocalPort
   readonly #resolveModelKey: (() => Promise<string | undefined>) | undefined
   readonly #localDshVersion: string | undefined
   readonly #restartReadyTimeoutMs: number
@@ -411,6 +425,7 @@ export class RemoteHostsService {
     this.#provisioner = options.provisioner ?? new RemoteProvisioner(config, this.#localDshVersion, ctx.logger)
     this.#startTunnel = options.startTunnel ?? Tunnel.start
     this.#startForward = options.startForward ?? PortForwardTunnel.start
+    this.#planLocalPort = options.planLocalPort ?? planLocalPort
     this.#resolveModelKey = options.resolveModelKey
     this.#restartReadyTimeoutMs = options.restartReadyTimeoutMs ?? 90_000
   }
@@ -1708,7 +1723,7 @@ export class RemoteHostsService {
 
     let localPort: number
     try {
-      localPort = await planLocalPort(
+      localPort = await this.#planLocalPort(
         remotePort,
         undefined,
         port => portIsFree(port),
@@ -1716,6 +1731,12 @@ export class RemoteHostsService {
       )
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
+      // A busy port is an ordinary answer, so this is not a warning — but it is
+      // also the only place the planning failure exists at all, and the row it
+      // writes is indistinguishable from one the user could have caused. When a
+      // `listening` row unexpectedly turns out idle, this line is what says
+      // whether the planning step or the child was responsible.
+      this.ctx.logger.debug('dsh-waypoint: port planning for %s failed on %s: %s', remotePort, id, reason)
       this.#setForwardRow(id, idleForward(remotePort, reason))
       return this.#forwardRow(id, remotePort)
     }
@@ -1752,7 +1773,15 @@ export class RemoteHostsService {
       this.#setForwardRow(id, listeningForward(remotePort, bound))
     } catch (error) {
       // A busy or refused local port is an ordinary answer here, not a host
-      // failure: the row carries the reason and the host stays connected.
+      // failure: the row carries the reason and the host stays connected. Logged
+      // for the same reason as the planning failure above — the row cannot say
+      // which of the two steps produced it.
+      this.ctx.logger.debug(
+        'dsh-waypoint: starting the forward for %s on %s failed: %s',
+        remotePort,
+        id,
+        error instanceof Error ? error.message : String(error),
+      )
       this.#setForwardRow(id, idleForward(remotePort, error instanceof Error ? error.message : String(error)))
     }
     return this.#forwardRow(id, remotePort)
