@@ -6710,11 +6710,11 @@ export class RemoteMirrorService {
 
   async #replaySnapshot(runtime: MirrorRuntime, snapshot: SessionSnapshot): Promise<void> {
     if (runtime.diverged !== undefined) return
-    // The loop below awaits a summary and attachment fetches per event, which is
-    // the window in which the SSE stream can project the same seq. The whole replay
-    // runs under the lock; the per-event position check inside is what makes it
-    // correct when the stream got there first.
-    await this.#projectionStep(runtime, () => this.#replaySnapshotLocked(runtime, snapshot))
+    // No lock here: the loop below awaits a summary and attachment fetch per event,
+    // which is the window in which the SSE stream can project the same seq, and
+    // `#projectEvent` is where that window is covered. Taking the lock around this
+    // call instead would deadlock — the lock is per mirror and not re-entrant.
+    await this.#replaySnapshotLocked(runtime, snapshot)
   }
 
   /**
@@ -6748,41 +6748,21 @@ export class RemoteMirrorService {
       this.#adoptSnapshotSequence(runtime, first ?? snapshot.cursor)
     }
     for (const event of snapshot.events) {
-      if (event.seq < runtime.record.lastSeq) continue
-      if (event.seq !== runtime.record.lastSeq) {
-        // A gap is not an error to retry: the snapshot is the authority on the
-        // remote log, so adopt its sequence and rebuild the mapping from it.
-        // Throwing here would make `#poll` replay the same snapshot forever,
-        // reporting the same gap on every tick.
-        this.#noteGap(runtime, runtime.record.lastSeq, event.seq - 1)
-        this.#adoptSnapshotSequence(runtime, event.seq)
-        if (event.seq < runtime.record.lastSeq) continue
-      }
-      // Where the local log stood before this event. `#appendEvent` appends
-      // through the Session, so the delta is exactly "did a node get placed".
-      const localBefore = runtime.session.seq
-      let skipped = false
-      try {
-        // Fetch first, then project: the card's `summary()` read is synchronous,
-        // so the cache has to be warm before any client can see the event. This
-        // is what makes "the summary is already present once the event is
-        // visible" true rather than merely intended.
-        await this.#prefetchChanges(runtime, event)
-        // Same ordering requirement as the summary above, and stricter: the
-        // image loader does not retry a miss, so these bytes have to be in the
-        // local store before any client can observe the message.
-        await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
-        this.#appendEvent(runtime, event)
-      } catch (error) {
-        // One event the local projection rejects must not freeze every event
-        // after it. Skipping keeps the mirror live; the transcript records the
-        // hole so the loss is visible rather than silent.
-        skipped = true
-        this.#noteSkipped(runtime, event, error)
-      }
-      this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
-      if (skipped) this.#skipEvent(runtime, event.seq)
-      else this.#advancePosition(runtime, event)
+      const outcome = await this.#projectEvent(runtime, event)
+      if (outcome !== 'past-gap') continue
+      // A gap is not an error to retry: the snapshot is the authority on the remote
+      // log, so adopt its sequence and rebuild the mapping from it. Throwing here
+      // would make `#poll` replay the same snapshot forever, reporting the same gap
+      // on every tick.
+      //
+      // Read the floor *before* adopting: `#noteGap`'s `from` is where the mirror
+      // actually stood, and adopting first would name the far side of the hole.
+      const hole = { from: runtime.record.lastSeq, to: event.seq - 1 }
+      this.#noteGap(runtime, hole.from, hole.to)
+      this.#adoptSnapshotSequence(runtime, event.seq)
+      // Adopting may have moved the floor past this event (it deletes every mapping
+      // entry at or beyond the hole), so project it only if it is still next.
+      if (event.seq >= runtime.record.lastSeq) await this.#projectEvent(runtime, event)
     }
   }
 
@@ -6821,6 +6801,75 @@ export class RemoteMirrorService {
    * @param work - the step; it may await, and must not re-enter this method.
    * @returns whatever the step returns.
    */
+  /**
+   * Project one remote event, deciding first whether it may be projected at all.
+   *
+   * Both arrival paths — the snapshot replay and the live stream — have to answer the
+   * same question before they append anything: is this event exactly the next one this
+   * mirror is owed, already consumed, or past a hole? The answer comes from one place
+   * because the three outcomes have *different* repairs (`session-events.md` §5): a
+   * duplicate is ignored, a gap is handed to the next snapshot, and only a divergent
+   * tail stops the mirror. Four copies of that comparison had accumulated — two in the
+   * replay path, two in the stream — and a change to one of them would not have failed
+   * anything, because the lock guarantees mutual exclusion, not agreement.
+   *
+   * This runs under the projection lock, and the position is re-read *inside* it: the
+   * other loop may have projected this seq (or a later one) while this one was
+   * awaiting the fetches of an earlier event. That await is the reason the whole
+   * decide → fetch → append → record unit is the critical section rather than just the
+   * append.
+   *
+   * @param runtime the mirror being advanced.
+   * @param event the remote event to consider.
+   * @returns what happened, so a caller can log or stop accordingly. `duplicate` and
+   *   `past-gap` are ordinary: a reconnect replays, and a gap is repaired by the next
+   *   snapshot, not by this call.
+   */
+  async #projectEvent(
+    runtime: MirrorRuntime,
+    event: RemoteSessionEvent,
+  ): Promise<'duplicate' | 'past-gap' | 'projected' | 'skipped'> {
+    return this.#projectionStep(runtime, async () => {
+      // Re-read both guards inside the lock: another pass may have consumed this seq
+      // or advanced the floor past it while this one waited for a lane.
+      if (runtime.stopped || this.#disposed) return 'duplicate' as const
+      if (event.seq < runtime.record.lastSeq) return 'duplicate' as const
+      if (event.seq !== runtime.record.lastSeq) {
+        // A gap is not a failure, and `lastError` is the field that says "the mirror's
+        // last reported failure" — the poll clears it on every successful pass and uses
+        // it to suppress a repeating warning, so writing a gap there made a healthy
+        // mirror look like a failing one and left the string behind for good once the
+        // stream returned. The caller decides what to do about the hole; this answers
+        // only that one is there.
+        return 'past-gap' as const
+      }
+      // Where the local log stood before this event. `#appendEvent` appends through the
+      // Session, so the delta is exactly "did a node get placed".
+      const localBefore = runtime.session.seq
+      let skipped = false
+      try {
+        // Fetch first, then project, on every path: the card's `summary()` read is
+        // synchronous and the image loader does not retry a miss, so the bytes have to
+        // be in the local store before any client can observe the event. The stream
+        // skipped both for a while, which is how a live `read_image` result could end
+        // up permanently blank.
+        await this.#prefetchChanges(runtime, event)
+        await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
+        this.#appendEvent(runtime, event)
+      } catch (error) {
+        // One event the local projection rejects must not freeze every event after it.
+        // Skipping keeps the mirror live; the transcript records the hole so the loss
+        // is visible rather than silent.
+        skipped = true
+        this.#noteSkipped(runtime, event, error)
+      }
+      this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
+      if (skipped) this.#skipEvent(runtime, event.seq)
+      else this.#advancePosition(runtime, event)
+      return skipped ? 'skipped' as const : 'projected' as const
+    })
+  }
+
   async #projectionStep<T>(runtime: MirrorRuntime, work: () => Promise<T>): Promise<T> {
     const key = runtime.record.localSessionId
     let lock = this.#projectionLocks.get(key)
@@ -7041,6 +7090,9 @@ export class RemoteMirrorService {
         if (frame.type === 'end') return
         if (frame.type !== 'event') continue
         const event = frame.event
+        // The outer check is an early exit only: it keeps a replayed suffix from
+        // taking a lane and a lock just to be told it is a duplicate. The decision
+        // itself is `#projectEvent`'s, taken under the lock below.
         if (event.seq < runtime.record.lastSeq) continue
         if (event.seq !== runtime.record.lastSeq) {
           // A gap is not a failure, and `lastError` is the field that says "the
@@ -7058,46 +7110,25 @@ export class RemoteMirrorService {
           )
           return
         }
-        // The whole decide → fetch → append → record unit runs under the
-        // projection lock, and the position is re-read *inside* it: the poll may
-        // have projected this seq (or a later one) while this loop was awaiting
-        // the fetches of an earlier event.
-        await this.#projectionStep(runtime, async () => {
-          if (runtime.stopped || this.#disposed || signal.aborted) return
-          if (event.seq < runtime.record.lastSeq) return
-          if (event.seq !== runtime.record.lastSeq) {
-            // Same reason as the check above the lock: a gap is not a failure, and
-            // `lastError` drives the poll's warning de-duplication and is cleared on
-            // every healthy pass. It is deliberately left alone here.
-            return
-          }
-          // Same ordering as the replay path: a turn that arrives live must get
-          // its card too, and this path previously skipped the fetch entirely.
-          //
-          // One event the projection rejects must not end the whole stream: the
-          // replay path already survives that per event, and a live turn that dies
-          // here would leave every later event unread.
-          const localBefore = runtime.session.seq
-          let skipped = false
-          try {
-            await this.#prefetchChanges(runtime, event)
-            // The replay path has always fetched bytes before projecting; this
-            // path did not, so an attachment that arrived live — a user typing
-            // into the remote Session, or a remote `read_image` result — had its
-            // reference projected against a store that would never be filled:
-            // the stream advances `lastSeq`, so the later snapshot replay skips
-            // the same seq and the image stays blank for good.
-            await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
-            this.#appendEvent(runtime, event)
-          } catch (error) {
-            skipped = true
-            this.#noteSkipped(runtime, event, error)
-          }
-          this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
-          if (skipped) this.#skipEvent(runtime, event.seq)
-          else this.#advancePosition(runtime, event)
+        // The whole decide → fetch → append → record unit runs under the projection
+        // lock inside `#projectEvent`, which re-reads the position after taking it:
+        // the poll may have projected this seq (or a later one) while this loop was
+        // awaiting the fetches of an earlier event.
+        const outcome = await this.#projectEvent(runtime, event)
+        if (outcome === 'past-gap') {
+          // A gap that appeared while this stream was running rather than before it
+          // started: the same handling as the pre-check above, for the same reason.
+          this.#log.warn(
+            'dsh-waypoint: live stream for %s reached seq %s after the mirror advanced past it; handing the gap '
+              + 'to the snapshot replay',
+            runtime.record.remoteSessionId,
+            String(event.seq),
+          )
+          return
+        }
+        if (outcome !== 'duplicate') {
           runtime.record.updatedAt = this.#clock.stamp()
-        })
+        }
         // Advisory, not critical: this write is an optimisation of what the poll
         // loop makes durable anyway, and letting it throw would end the whole
         // stream. A full disk would then stop both arrival paths at once — this

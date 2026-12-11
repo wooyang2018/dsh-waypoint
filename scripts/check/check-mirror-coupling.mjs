@@ -99,10 +99,10 @@ const DIRECT_HOLDERS = /** @type {const} */ ({
   '#ctx': 4,
   '#hosts': 31,
   // `#state` is the file document, and after `mirror/record-store.ts` took the
-  // format its readers are the three table accessors plus `#document` — not the
-  // thirty-eight methods that used to name it. Two is where it lands because the
-  // accessors are `get`/`set` pairs merged by name; the number is kept so a method
-  // that starts naming the whole document again is still a visible diff.
+  // format its readers are the table accessors — not the thirty-eight methods that
+  // used to name it. Two is where it lands because the accessors are `get`/`set`
+  // pairs merged by name; the number is kept so a method that starts naming the
+  // whole document again is still a visible diff.
   '#state': 2,
   '#runtimes': 27,
 })
