@@ -284,8 +284,6 @@
   could only time out where the first had already succeeded — which is exactly what `remoteStart: none`
   did, since that mode starts nothing at all.
 
-### Added
-
 - **A mirrored Session whose goal projection froze now says so, and recovers by being reopened.** The
   strict fold latches its first failure for the life of the log, so no appended event is ever read
   again: the banner keeps showing a valid-looking value while the host has moved on, and only a fold

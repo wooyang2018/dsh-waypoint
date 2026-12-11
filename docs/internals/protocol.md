@@ -166,7 +166,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `POST` | `/sessions/:id/model` | `{ "provider": "…", "model": "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }`；主机路由不到时 `session/model-unavailable` |
 | `POST` | `/sessions/:id/sandbox` | `{ "mode": "read-only" \| "workspace-write" \| "danger-full-access" }` | `{ "accepted": true }`；冷会话会被 resume，因为模式是一条会话日志事件 |
 | `POST` | `/sessions/:id/approval` | `{ "policy": "ask" \| "never" }` | `{ "accepted": true }`；冷会话会被 resume，因为策略是一条会话日志事件，agent loop 在下一步读它 |
-| `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: […], "mode"?: "queue" \| "steer", "provider"?: "…", "model"?: "…", "reasoningEffort"?: "…", "requestId"?: "…" }` **或** `{ "continuation": true, "requestId"?: "…" }` | `{ "accepted": true }`。续跑不携带文本也不携带内容：它是 DSH 自己的"继续那个没有给出答案就结束了的轮"，没有可续的东西或已有输入排队时主机答 `session/agent-busy`。`requestId` 是**调用方自己的**提示身份，主机把它记成那条消息的 `source.rpcId`（见 §13 的 `session.prompt-identity`）；不带时主机自己铸一个 |
+| `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: […], "mode"?: "queue" \| "steer", "requestId"?: "…" }` **或** `{ "continuation": true, "requestId"?: "…" }` | `{ "accepted": true }`。续跑不携带文本也不携带内容：它是 DSH 自己的"继续那个没有给出答案就结束了的轮"，没有可续的东西或已有输入排队时主机答 `session/agent-busy`。`requestId` 是**调用方自己的**提示身份，主机把它记成那条消息的 `source.rpcId`（见 §13 的 `session.prompt-identity`）；不带时主机自己铸一个 |
 | `POST` | `/sessions/:id/prompt` | `content` 部件形如 `[{ "type": "text", "text": "…" } \| { "type": "image", "data": "<base64>", "mediaType": "image/png", "name"?: "…" } \| { "type": "file", "data": "<base64>", "name"?: "…" }]` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/cancel` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/fork` | `{ "atSeq"?: 42, "allowMigration"?: false }` | `ForkSessionResult`：`{ "sessionId": "…" }` —— **远端**子会话，调用方在回答本地 fork 之前先镜像它；主机不肯在那里切时 `session/fork-unavailable` |
@@ -198,7 +198,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `POST` | `/terminals/:id/rename` | `{ "title": "…" }` | `{ "accepted": true }` |
 | `POST` | `/terminals/:id/close` | `{}` | `{ "accepted": true }` |
 
-`workspaceId` 与 `cwd` 互斥。一次提示要么带非空 `text`，要么带至少一个非文本的 `content` 部件——`image` 与 `file` 都算，且在有它们时 `text` 可以为空。可选的 provider/model 选择会在提示提交之前装到远端会话上。 `requestId` 必须是非空字符串：空串或非字符串会被拒绝（`request/invalid`），因为它会被记成 `source.rpcId` 然后什么也匹配不上，读起来就是"主机把这条提示弄丢了"。请求体上限 256 KiB，`session.prompt` 与 `command.execute` 是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，含 base64 附件）；超限返回 `request/too-large`。未知路径返回 JSON 的 `route/not-found` 信封。
+`workspaceId` 与 `cwd` 互斥。一次提示要么带非空 `text`，要么带至少一个非文本的 `content` 部件——`image` 与 `file` 都算，且在有它们时 `text` 可以为空。提示**不携带模型选择**：`provider`/`model`/`reasoningEffort` 一旦出现在这个请求体里就会被拒（`request/invalid`），因为远端一看到它们就会再跑一次选模型，等于让每条消息重新定一次模型。模型是会话自己的状态，只由 `session-model` 路由写入。 `requestId` 必须是非空字符串：空串或非字符串会被拒绝（`request/invalid`），因为它会被记成 `source.rpcId` 然后什么也匹配不上，读起来就是"主机把这条提示弄丢了"。请求体上限 256 KiB，`session.prompt` 与 `command.execute` 是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，含 base64 附件）；超限返回 `request/too-large`。未知路径返回 JSON 的 `route/not-found` 信封。
 
 已知路径上用错方法返回 `405` 加错误码 `request/invalid`。这覆盖"对只接受 POST 的路由发 GET"、"对读路由发 POST"，以及任何不是 `GET` 或 `POST` 的方法。于是客户端可以依赖方法检查，而不必把超时当成一种可能的答案。
 
