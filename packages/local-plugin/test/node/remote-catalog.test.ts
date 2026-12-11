@@ -71,6 +71,8 @@ function harness(options: {
   const localExecuteCalls: string[] = []
   const localSkillCalls: string[] = []
   const emitted: string[] = []
+  /** Every `warn` the adapter emitted, recorded as its argument list. */
+  const warnCalls: unknown[][] = []
 
   const commands = {
     ctx: {},
@@ -98,7 +100,11 @@ function harness(options: {
   const staged = new Map<string, { data: string; name?: string }>()
 
   const ctx = {
-    logger: { debug() {}, warn() {}, info() {} },
+    logger: {
+      debug() {},
+      warn(...args: unknown[]) { warnCalls.push(args) },
+      info() {},
+    },
     get(key: string) {
       if (key === 'commands') return commands
       if (key === 'sessionSkillCatalog') return sessionSkillCatalog
@@ -189,7 +195,7 @@ function harness(options: {
   return {
     ctx, host, config, commands, sessionSkillCatalog, restore,
     restoreCommands, restoreSkills,
-    localListCalls, localExecuteCalls, localSkillCalls, staged, materialized, emitted,
+    localListCalls, localExecuteCalls, localSkillCalls, staged, materialized, emitted, warnCalls,
     agent: { id: 'local-mirror' }, localAgent: { id: 'local-plain' },
   }
 }
@@ -271,6 +277,7 @@ describe('remote command catalog', () => {
       )
       assert.equal(h.host.commandRequests.length, 0)
       assert.deepEqual(h.localListCalls, [], 'a catalog this machine owns is not a substitute')
+      assert.deepEqual(h.warnCalls, [], 'a missing capability is a refusal, not a logged fallback')
     } finally {
       h.restore()
     }
@@ -291,6 +298,12 @@ describe('remote command catalog', () => {
     try {
       assert.deepEqual(await h.commands.list(h.agent), LOCAL_DIRECTORY)
       assert.equal(h.localListCalls.length, 1, 'the failure delegates instead of surfacing')
+      // The fallback is deliberate, so the warning is its only trace: without one an
+      // unreachable host is indistinguishable from a menu that is genuinely empty.
+      assert.equal(h.warnCalls.length, 1, 'the fallback is reported exactly once per call site')
+      const [format, detail] = h.warnCalls[0] as [string, string]
+      assert.match(format, /remote command catalog unavailable/u)
+      assert.match(detail, /unreachable/u, 'the warning says why the host could not answer')
     } finally {
       h.restore()
     }
@@ -423,6 +436,7 @@ describe('remote command execution', () => {
       )
       assert.deepEqual(h.localExecuteCalls, [], 'the command did not run anywhere')
       assert.equal(h.host.executions.length, 0)
+      assert.deepEqual(h.warnCalls, [], 'a missing capability is a refusal, not a logged fallback')
     } finally {
       h.restore()
     }
@@ -632,6 +646,26 @@ describe('remote skill catalog', () => {
       await h.sessionSkillCatalog.list({ sessionId: 'local-plain' })
       assert.deepEqual(h.localSkillCalls, ['local-plain'])
       assert.equal(h.host.skillRequests.length, 0)
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('refuses when the agent cannot serve the skill catalog', async () => {
+    // `addressOf` is shared with the command service, so this path had no case of
+    // its own: dropping the capability check there left the skills menu quietly
+    // answering from the local registry, which looks like an ordinary menu and
+    // contradicts the remote one the Session actually has.
+    const h = harness({ capability: false })
+    try {
+      await assert.rejects(
+        async () => await h.sessionSkillCatalog.list({ sessionId: 'local-mirror' }),
+        (error: unknown) => error instanceof LocalError
+          && error.ui?.key === 'error.agentOutdated',
+      )
+      assert.equal(h.host.skillRequests.length, 0)
+      assert.deepEqual(h.localSkillCalls, [], 'a registry this machine owns is not a substitute')
+      assert.deepEqual(h.warnCalls, [], 'a missing capability is a refusal, not a logged fallback')
     } finally {
       h.restore()
     }
