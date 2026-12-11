@@ -386,7 +386,21 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 |---|---|---|
 | 审批服务名不匹配 | `remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具 —— 共九处查 `userApproval` | DSH 0.2.2-rc.5 只注册 `approval`（在主机上 grep 已安装的包验证过：一个包注册 `approval`，零个注册 `userApproval`）。后果是 `#canSetApprovalPolicy()` 恒 false → agent 不公布 `session.approval` → `installMirroredApprovalPolicy` 静默返回空 disposer |
 | 空白会话的首条提示回退到硬编码 provider | `mirror/service.ts` 的 `#createBlankSession`：`#defaultSelection() ?? { provider: 'deepseek-official', model: 'deepseek-flash' }` | 一次性 profile 不组合 default-model 服务，而这台主机唯一凭据是 `tt-switch-…`。那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束。`blank-promotion` 因此声明 `requires.needsProvider` |
-| 附件提示本地显示成功但远端从未收到 | `mirror/service.ts` 的 `#promoteNativeDraft` → `#sendPrompt` | 截图证明附件 chip 与文案都在本地转写里；远端会话日志**只有 3 个事件**（`permission/preset`、`sandbox/mode`、`approval/policy`），`promptCount: 0`。本地与远端日志**都没有 error/warn**。在 `#sendPrompt` 周围加的探针**一行都没打印**，说明那段代码从未执行 |
+| 附件提示本地显示成功但远端从未收到 | `mirror/service.ts` 的 `LazyRemoteMirrorAgent` 路径：`agents.ts` 的 `#deliver` → `service.ts` 的 `#materializeBlankOnce` | 截图证明附件 chip 与文案都在本地转写里；远端会话日志**只有 3 个事件**（`permission/preset`、`sandbox/mode`、`approval/policy`），`promptCount: 0`。本地与远端日志**都没有 error/warn**。在 `#sendPrompt` 周围加的探针**一行都没打印** |
+
+#### 附件那条缺陷的根因（本轮定位，「探针为什么一行都没打印」的答案）
+
+**走错的分支。** 场景点的是工作区行上的 `+`，它拿到的是一份 `LazyRemoteMirrorAgent` 草稿。而 `agent/pre-step` 上的提拔钩子第一行就写：
+
+```ts
+if (agent instanceof RemoteMirrorAgent || agent instanceof LazyRemoteMirrorAgent) return next()
+```
+
+也就是说 `#promoteNativeDraft` 对草稿**根本不会被调用**——它是「原生会话被拖进镜像工作区」那条路的处理器。草稿的首条提示走的是另一条：`LazyRemoteMirrorAgent.send` → `#deliver` → `service.materializeBlank` → `#materializeBlankOnce`，而后者把消息交给远端镜像的队列，**不经过 `#sendPrompt`**。这解释了上一轮那个「探针一行都没打印」的观测：它不是代码没执行，是那段代码在正确执行中被绕过了。
+
+**为什么远端会话存在但没有提示。** `#materializeBlankOnce` 确实创建了远端会话（`session.awaitNew` 读的就是远端列表，所以它看到了新 id），随后 `#ensureMirror` 装载运行时。远端那 3 个事件正是装载时写下的设置事件；提示应当在 `#mountRuntime` 把草稿队列搬上运行时之后被送出去。
+
+**还没确认的那一步。** 剩下要回答的是「队列搬过去了，为什么没有送出」——`#mountRuntime` 搬队列与 `#deliver` 之间的竞态，还是附件 part 让某一步提前返回。下一轮从这里开始：在 `#materializeBlankOnce` 里 `#mountRuntime` 之后、以及 `#deliver` 的 `delegate.send` 前后各加一行探针，跑 `attachment-roundtrip` 单场景即可判定。
 
 #### 已修好的（本轮）
 
@@ -395,6 +409,8 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | `5affb79` | `newestSourceMtime` 把 `assets/` 当源码，而那是构建产物目录，导致插件 tarball 永远显示过期 |
 | `5cda126` | `fault.restart-remote` 用 `kill -9` 后只 `sleep 2`，不验证旧进程是否真的终止 |
 | `1fd7ca2` | `fault.restart-remote` 启动新进程后**不写 `web.pid`**，于是下一次安装杀掉一个早已不存在的 pid 并启动第二个进程 —— 两个 `dsh web` 共用一个 `DSH_HOME`，后续所有 `ui` 场景报 `environment-invalid` |
+| `131ff05` | `ui.open-web-ui` **真的启动外部浏览器**来证明「交付到了外部载体」。`shell.openExternal` 会在操作者自己已登录的 Chrome 里打开一个验收用的 loopback 地址，那个地址随本次运行结束失效，标签页对着死掉的 `127.0.0.1` 一直重试——花的是操作者的账户，实测一次点击让 Chrome 进程数 52→60。现在只断言渲染进程的 `Page.frameRequestedNavigation`，一次浏览器都不起 |
+| `55b001b` | `permission-preset` 断言了一个不存在的菜单角色（`menuitemradio`，实测为无 role 的普通 `<button>`），并断言 `promptCount: 0`，而同一场景第 7 步就发过一条提示。两条都是断言写错，产品本身是好的 |
 
 #### 重跑时请注意
 
@@ -417,6 +433,19 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 - `settings-workspaces` —— 运行中报 `agent/unavailable`，主机在那一轮变得不可用
 
 后两条在更早的运行里是绿的，中止前的判断是主机状态问题而非断言问题，**但没有单独复验**，交接时请当作待确认。
+
+#### 本轮重跑（`test-results/acceptance/rerun2`，44/44 跑完）
+
+`40/44 pass, 3 fail, 1 environment-invalid`。与上一轮相比的两处变化，都是把「主机状态」和「断言写错」分开的结果：
+
+- `permission-preset` **单独复验后确认不是主机问题**，是两条断言写错，已修（`55b001b`），现在 50/50 通过。
+- `settings-workspaces` 单独看只剩 1 条 `agent/unavailable`，其余 72 条通过——上一轮那 3 条失败确实源自主机在运行中变得不可用。
+- `desktop-carriers` 通过，并且**不再启动外部浏览器**（`131ff05`）。
+
+剩余两项：
+
+- `blank-promotion` —— `environment-invalid`，`needsProvider` 门禁，预期内。
+- `attachment-roundtrip` —— 唯一确认的产品缺陷，根因已定位到走错分支（见上），最后一步待确认。
 
 ## 整个套件
 
