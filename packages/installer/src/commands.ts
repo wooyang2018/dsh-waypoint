@@ -71,10 +71,11 @@ export async function packAgent(): Promise<string> {
  *
  * `plan` is the only way to see that script: `install` refuses to echo it because
  * in direct-key mode it carries the model API key. So the script printed here has to
- * be the one that would run, and the tarball path is where that claim used to break —
- * it was assembled from the configured `dshHome`, while `install` names the location
- * after the remote shell has expanded `~`. Those two strings differ whenever `dshHome`
- * is not already absolute, which is the normal case (`$HOME/.dsh`).
+ * be the one that would run, so the tarball path must be the same one `install`
+ * uses: assembling it from the configured `dshHome` would differ from the location
+ * the remote shell produces after expanding `~`, and those two strings differ
+ * whenever `dshHome` is not already absolute, which is the normal case
+ * (`$HOME/.dsh`).
  *
  * The fix is one probe, not a second convention: ask the host to expand it.
  *
@@ -148,10 +149,10 @@ export async function commandInstall(options: InstallerOptions): Promise<string>
   const target = requireTarget(options)
   const tarball = options.agentTarball ?? await packAgent()
   // The same durable path the Settings card uses. A timestamped scratch name
-  // under /tmp used to be uploaded here instead, and pnpm then recorded that
-  // name in the remote profile's lockfile: once the operating system reclaimed
-  // the file, every later provision failed with ENOENT on a path that could
-  // never come back — including runs of the plugin, which uploads elsewhere.
+  // under /tmp would be recorded by pnpm in the remote profile's lockfile, and
+  // once the operating system reclaimed the file every later provision would fail
+  // with ENOENT on a path that can never come back — including runs of the plugin,
+  // which uploads elsewhere.
   const remoteTarball = await prepareRemoteAgentPackagePath({
     target,
     dshHome: options.dshHome,

@@ -30,8 +30,6 @@ export type InstallerErrorCode =
   | 'install/pnpm-missing'
   /** `npm install @deepseek-ai/dsh` ran but produced no working `dsh`. */
   | 'install/dsh-missing'
-  /** A legacy `dsh-waypoint-agent` profile entry could not be migrated. */
-  | 'install/profile-migrate-failed'
   /**
    * The systemd unit could not be withdrawn, so the nohup fallback was refused.
    *
@@ -108,8 +106,9 @@ export const EXIT = {
    * a message the UI does not currently render differently.
    */
   pnpmMissing: 25,
-  /** The legacy profile entry could not be migrated. */
-  profileMigrateFailed: 26,
+  // 26 is retired: it named the profile migration this installer no longer runs.
+  // The numbers below are left where they are rather than renumbered, because
+  // they appear in the generated shell script and in operator-facing logs.
   /** `npm prefix -g` printed nothing. */
   prefixUnreadable: 27,
   /** The systemd unit could not be withdrawn before the nohup fallback. */
@@ -164,11 +163,6 @@ export const BOOTSTRAP_EXIT_CODES: readonly BootstrapExitCode[] = [
     code: EXIT.pnpmMissing,
     installerCode: 'install/pnpm-missing',
     message: 'installing pnpm into the npm global prefix failed, so dsh was never installed',
-  },
-  {
-    code: EXIT.profileMigrateFailed,
-    installerCode: 'install/profile-migrate-failed',
-    message: 'a legacy dsh-waypoint-agent profile entry could not be migrated',
   },
   {
     code: EXIT.prefixUnreadable,

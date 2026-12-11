@@ -190,66 +190,6 @@ echo "dsh-waypoint: dsh command is $DSH_BIN"
 echo "dsh-waypoint: to run dsh in your own shell: export PATH=\\"$DSH_PREFIX/bin:\\$PATH\\""
 
 PROFILE_DIR="$DSH_HOME/profiles/$PROFILE"
-# Remove a profile entry an earlier remote agent left behind. The backup and the
-# lockfile rename are part of it: pnpm re-resolves from a state that no longer
-# names a package that is not installed. Any failure other than "nothing to
-# migrate" is fatal, because installing beside a stale entry is how two agents
-# end up registered.
-migrate_legacy_profile() {
-LEGACY_CHANGED=0
-if [ -f "$PROFILE_DIR/package.json" ]; then
-  if node - "$PROFILE_DIR/package.json" <<'DSH_WAYPOINT_MIGRATE'
-const fs = require('node:fs')
-const file = process.argv[2]
-const raw = fs.readFileSync(file, 'utf8')
-const data = JSON.parse(raw)
-// Older remote agents were published under the unscoped name and, after that,
-// under a scope belonging to this project's upstream. Both are stale entries
-// this run replaces; the name this installer is about to add is deliberately
-// not in this list, or the cleanup would delete the install it precedes.
-const LEGACY_AGENTS = ['dsh-remote-agent', '@goldenpigeon/dsh-remote-agent', '@dsh-waypoint/dsh-remote-agent']
-let changed = false
-for (const name of LEGACY_AGENTS) {
-  if (data.dependencies !== undefined && Object.hasOwn(data.dependencies, name)) {
-    delete data.dependencies[name]
-    changed = true
-  }
-}
-const bundles = data.dsh?.profile?.bundles
-if (Array.isArray(bundles)) {
-  const next = bundles.filter(name => !LEGACY_AGENTS.includes(name))
-  if (next.length !== bundles.length) {
-    data.dsh.profile.bundles = next
-    changed = true
-  }
-}
-// A sentinel, not 1. Node exits 1 for every uncaught error as well — a malformed
-// manifest, an unreadable file, a failed write — so "nothing to migrate" and
-// "the migration crashed" used to be the same number, and the shell read a
-// corrupt profile as "no legacy entry" and installed beside it.
-if (!changed) process.exit(3)
-fs.writeFileSync(file + '.legacy-backup', raw)
-fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\\n')
-DSH_WAYPOINT_MIGRATE
-  then
-    LEGACY_CHANGED=1
-  else
-    MIGRATE_STATUS=$?
-    if [ "$MIGRATE_STATUS" -ne 3 ]; then
-      echo "dsh-waypoint: could not migrate the legacy remote-agent profile entry" >&2
-      exit ${EXIT.profileMigrateFailed}
-    fi
-  fi
-fi
-if [ "$LEGACY_CHANGED" -eq 1 ]; then
-  if [ -f "$PROFILE_DIR/pnpm-lock.yaml" ]; then
-    mv "$PROFILE_DIR/pnpm-lock.yaml" "$PROFILE_DIR/pnpm-lock.yaml.legacy-backup"
-  fi
-  echo "dsh-waypoint: removed the legacy remote-agent profile entry"
-fi
-}
-
-migrate_legacy_profile
 
 # \`dsh plugin add\` takes a lock beside the profile manifest and waits on it
 # without a bound. A previous run whose pnpm finished but never exited keeps

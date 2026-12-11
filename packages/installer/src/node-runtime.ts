@@ -1,7 +1,7 @@
 /**
  * The remote Node.js version rule, in one place.
  *
- * Three different strings used to encode the same requirement: the bootstrap
+ * Three different strings would encode the same requirement if left unchecked: the bootstrap
  * script's inline `node -e` check, `doctor`'s copy of it, and the localized
  * message in the plugin. Two of those could drift without any test noticing,
  * and an operator would then be told one version while the install enforced

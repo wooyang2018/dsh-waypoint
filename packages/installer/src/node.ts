@@ -190,9 +190,9 @@ has_command() { command -v "$1" >/dev/null 2>&1; }
 
 # \`nvm which 'lts/*'\` is the preferred answer below and is portable; this is the
 # fallback for a host that cannot reach the LTS index but already has the
-# runtime on disk. \`sort -V\` used to sit here, so that fallback — and the probe's
-# nvm version readout — returned nothing on macOS, which README.md lists as a
-# supported remote.
+# runtime on disk. It must not rely on \`sort -V\`: that returns nothing on macOS,
+# which README.md lists as a supported remote, and it would take the probe's nvm
+# version readout down with it.
 ${versionSortSnippet('')}
 
 ${nvmBinsSnippet('')}

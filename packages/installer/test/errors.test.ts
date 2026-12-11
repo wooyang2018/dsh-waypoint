@@ -144,7 +144,6 @@ describe('bootstrap exit codes', () => {
       [25, 'rm -f \\"$DSH_PREFIX/bin/pnpm\\"'],
       [24, 'could not be cleared'],
       [24, 'check that node is on PATH'],
-      [26, 'could not migrate the legacy remote-agent profile entry'],
       [29, 'without progressing'],
       [25, 'is not usable; refusing to run dsh plugin add'],
       [28, 'is still running; refusing to start a second dsh web'],

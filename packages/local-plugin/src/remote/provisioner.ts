@@ -419,7 +419,6 @@ const INSTALLER_CODES: ReadonlySet<string> = new Set<InstallerErrorCode>([
   'install/npm-missing',
   'install/pnpm-missing',
   'install/dsh-missing',
-  'install/profile-migrate-failed',
   'install/prefix-unreadable',
   'install/profile-locked',
   'install/runtime-missing',
@@ -451,7 +450,6 @@ const PERMANENT_INSTALL_CODES: ReadonlySet<InstallerErrorCode> = new Set<Install
   'install/node-missing',
   'install/node-outdated',
   'install/npm-missing',
-  'install/profile-migrate-failed',
   // The unit would not stop, so the fallback refused to create a second
   // `dsh web`. Retrying runs the same commands against the same stuck unit.
   'install/service-still-running',

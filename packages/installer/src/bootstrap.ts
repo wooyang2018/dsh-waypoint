@@ -5,23 +5,22 @@
  * on stdin. Rendering is pure and unit-tested; execution lives in
  * `commands.ts`.
  *
- * This file used to be 837 lines and eight responsibilities: quoting helpers,
- * the systemd unit, five preludes, the base64 overlay, the injection guard, a
- * 280-line template, the start block, and CLI option adaptation. The split is
- * mechanical and the moved text is byte-for-byte what it was — a template string
- * that lost a character would still compile, so nothing about the rearrangement
- * may be trusted to a re-read:
+ * This file holds one responsibility — the option interface every stage reads,
+ * plus the re-exports that keep `./bootstrap.ts` a working import for its
+ * callers. The work itself lives one stage per module, in the order a script is
+ * assembled:
  *
  * - `shell.ts` — `shellLiteral`, `shellPath`.
  * - `unit.ts` — `StartBlockOptions`, `renderSystemdUnit`.
  * - `prelude.ts` — the five preludes spliced into the front of a script.
  * - `script.ts` — `assertConfigSafe`, `renderBootstrapScript`, `renderStartBlock`.
  *
- * What is left here is the option interface every one of those reads and the
- * re-exports that keep `./bootstrap.ts` a working import for its callers.
+ * The rendered text is byte-for-byte significant: a template string that loses a
+ * character still compiles, so no arrangement of this code may be trusted to a
+ * re-read — `scripts/`' own tests compare the generated script.
  *
- * Secret handling, stated exactly, because the previous wording claimed more
- * than this file delivers: the script never contains the agent bearer token,
+ * Secret handling, stated exactly: the script never contains the agent bearer
+ * token,
  * and it contains the model API key **only** in direct-key mode, where it is
  * assigned to `MODEL_API_KEY` so the systemd unit or nohup environment can
  * carry it. In credential-proxy mode that variable is empty and only a
