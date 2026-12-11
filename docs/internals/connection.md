@@ -56,9 +56,9 @@ export async function discoverAgent(target, options): Promise<DiscoveryResult> {
 
 有一处写入是在开始之前就被拒绝、而不是挂住之后才超时的。`dsh plugin add` 会等 `<profile>/package.json.lock`，自己没有任何上限，所以上一次运行只要 pnpm 完了而进程没退出，之后每一次安装都会卡在「安装中」直到十分钟的 bootstrap 超时，而且一句话都不说。脚本因此先读那把锁：为活着的持有者等最多 60 s，然后以 `install/profile-locked`（`exit 29`）失败并点名那个 pid，pid 已经死掉的锁则直接删掉。
 
-失败按可恢复性分流：暂时性的走指数退避重连，而「重试还会得到同样结果」的那些——`install/node-missing`、`install/node-outdated`、`install/npm-missing`、`install/profile-migrate-failed`、`install/service-still-running`——记为永久失败（`PERMANENT_INSTALL_CODES` in `packages/local-plugin/src/remote/provisioner.ts`）。`install/pnpm-missing` 与 `install/dsh-missing` 故意**不在**那张表上：前者通常只是一个已有的 corepack 符号链接，后者通常是网络问题，两者都会自己好转。
+失败按可恢复性分流：暂时性的走指数退避重连，而「重试还会得到同样结果」的那些记为永久失败。**那张表在这里不抄一遍**——它此前抄成五项，其中 `install/profile-migrate-failed` 随 `2e75e7c` 删掉 profile 迁移之后就不存在了，于是这一页在描述一个已不存在的码。名单在 `PERMANENT_INSTALL_CODES`（`packages/local-plugin/src/remote/provisioner.ts`）；要判断某个码在不在里面，`grep` 那个常量。两条**故意不在**表上的仍然值得一提：`install/pnpm-missing` 与 `install/dsh-missing`——前者通常只是一个已有的 corepack 符号链接，后者通常是网络问题，两者都会自己好转。
 
-永久失败是被记住的，不是被重试的：`#resolveAgentEndpoint` 把它存进 `#installBlocked`，之后每次连接都以原始原因快速失败，而不是把它替换成一个超时，只有重装才清掉这条记录（`#installBlocked` in `packages/local-plugin/src/service.ts`）。同一个函数还有一个值得知道的兜底：发现失败但注册表里已经存着端口和 token 时，它记一条 warn 并走缓存端口去连接，而不是把一个失败的 `cat` 当成主机已死。
+永久失败是被记住的，不是被重试的：`#resolveAgentEndpoint` 把它存进 `#installBlocked`，之后每次连接都以原始原因快速失败，而不是把它替换成一个超时（`#installBlocked` in `packages/local-plugin/src/service.ts`）。清掉它的只有两个动作，因为只有这两个能改变那条失败所描述的事实：**重装**（`provision`）与**成功的远端 Node.js 安装**（`installNode` 成功后，那条阻塞描述的旧运行时已经不在了）。**`connect`、`refresh` 与 `restart` 都不清**——所以"修好远端再点重连"不会让这条记录消失，卡片上仍然报原来那条原因。这是刻意的（重连不该假设远端变了），但它意味着排障顺序是「先重装或先装 Node.js」，而不是「先重连」。同一个函数还有一个值得知道的兜底：发现失败但注册表里已经存着端口和 token 时，它记一条 warn 并走缓存端口去连接，而不是把一个失败的 `cat` 当成主机已死。
 
 ## 4. 隧道：两个 -L 与 -R 转发决定流量方向
 
