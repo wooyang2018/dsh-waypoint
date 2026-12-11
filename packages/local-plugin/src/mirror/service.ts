@@ -31,7 +31,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -69,6 +69,7 @@ import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 import { classifyDirectory, remoteRootContains } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
+import { MirrorRecordStore, type MirrorRecordsSnapshot } from './record-store.ts'
 import { ClientClaimState } from './client-claim.ts'
 import {
   adoptSnapshotSequence,
@@ -227,6 +228,31 @@ interface MirrorState {
   workspaces: Record<string, WorkspaceRecord>
   /** Mirror keys hidden by the test-only manifest; used to restore on unhide. */
   testHidden: string[]
+}
+
+/**
+ * Validate one parsed `mirrors.json` into this build's state, or refuse it.
+ *
+ * `undefined` is the refusal, and it is deliberately distinct from "no records":
+ * the store reports a missing file separately, so a returned `undefined` here means
+ * a file *was* present and describes a format this build does not understand. The
+ * caller turns that into `#refuseRebuild`, because rebuilding over such a file
+ * orphans every history still on disk.
+ *
+ * @param raw the parsed JSON document.
+ * @returns the state it describes, or `undefined` for an unreadable version.
+ */
+function parseMirrorState(raw: unknown): Readonly<Record<string, unknown>> | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const parsed = raw as Partial<MirrorState>
+  if (parsed.version !== MIRROR_VERSION || parsed.sessions === undefined || parsed.workspaces === undefined) {
+    return undefined
+  }
+  return {
+    sessions: parsed.sessions,
+    workspaces: parsed.workspaces,
+    testHidden: Array.isArray(parsed.testHidden) ? parsed.testHidden : [],
+  }
 }
 
 /**
@@ -788,6 +814,18 @@ export class RemoteMirrorService {
   get #hiddenRows(): string[] { return this.#state.testHidden }
   /** Replace the hidden list wholesale: hide and unhide are both list rewrites. */
   set #hiddenRows(rows: string[]) { this.#state.testHidden = rows }
+  /**
+   * The whole document, for the two places that hand it to the store.
+   *
+   * An accessor, not a field read at those call sites: `#load` assigns it whole and
+   * `#writeRecords` serialises it whole, and those are the *only* two places allowed
+   * to do that — the file format is `mirror/record-store.ts`'s, and these two are its
+   * callers. Naming it once here is what lets every other member work through
+   * `#sessionRows` / `#workspaceRows` / `#hiddenRows` and keeps `#state` out of the
+   * coupling count instead of pinned at two forever.
+   */
+  get #document(): MirrorState { return this.#state }
+  set #document(next: MirrorState) { this.#state = next }
 
   /**
    * The attachment syncing helpers' view of this composition: a logger and the
@@ -957,7 +995,13 @@ export class RemoteMirrorService {
   #syncChain: Promise<unknown> = Promise.resolve()
   /** A pass is queued but has not started, so another tick would be redundant. */
   #syncQueued = false
-  #saveQueue: Promise<void> = Promise.resolve()
+  /**
+   * The `mirrors.json` file itself: its format, its serialising chain, its temp-write.
+   *
+   * A collaborator rather than six fields on this class. `#state` stays here because
+   * the *content* is a mirror decision; the file is not.
+   */
+  readonly #records$: MirrorRecordStore
   /**
    * The replay-window write in flight, if any.
    *
@@ -1025,6 +1069,13 @@ export class RemoteMirrorService {
     this.#clock = clock
     this.#localFiles = localFiles
     this.#claims = new ClientClaimState({ clock })
+    // The record file's owner. `beforeWrite` is the one thing this class keeps: the
+    // replay tables live on the records, so a save has to snapshot them first, and
+    // that is a mirror decision rather than a file-format one.
+    this.#records$ = new MirrorRecordStore({
+      stateDir: config.stateDir,
+      beforeWrite: () => this.#rememberReplayWindows(),
+    })
     // Every collaborator is built here, from closures over this instance: the
     // constructor stays `(ctx, hosts, config)` plus the two seams that default,
     // so every fixture that calls it keeps working without naming a clock or a
@@ -7566,50 +7617,39 @@ export class RemoteMirrorService {
    * also something to name rather than to paper over.
    */
   async #load(): Promise<void> {
-    const path = join(this.#config.stateDir, 'mirrors.json')
-    let raw: string
-    try {
-      raw = await readFile(path, 'utf8')
-    } catch (error) {
-      const code = (error as { code?: unknown }).code
-      if (code === 'ENOENT') return
-      this.#log.warn(
-        'dsh-waypoint: could not read %s (%s); mirrored Sessions will be re-created rather than resumed, so '
-          + 'their previous local logs stay on disk unmapped',
-        path,
-        String(error),
-      )
+    const loaded = await this.#records$.load(parseMirrorState)
+    if (loaded.failure !== undefined) {
+      // A present file this build cannot read is not "an old cache". Rebuilding over
+      // it loses the mapping the file describes, so say so and stop: the next write
+      // would otherwise replace it with the empty state.
+      //
+      // The two causes get different sentences because they need different actions.
+      // An unparseable file is damage; a readable file from another build is a
+      // version refusal, and describing that as damage sends the reader hunting for
+      // corruption that is not there.
+      if (loaded.kind === 'damaged') {
+        this.#log.warn(
+          'dsh-waypoint: could not read %s (%s); refusing to re-map every mirrored Session over it',
+          this.#records$.recordPath,
+          String(loaded.failure),
+        )
+      } else {
+        this.#log.warn(
+          'dsh-waypoint: %s was written by a build with record version %s and no sessions/workspaces this build '
+            + 'can read; refusing to re-map every mirrored Session over it',
+          this.#records$.recordPath,
+          String(loaded.version),
+        )
+      }
       this.#refuseRebuild = true
       return
     }
-    let parsed: Partial<MirrorState>
-    try {
-      parsed = JSON.parse(raw) as Partial<MirrorState>
-    } catch (error) {
-      this.#log.warn(
-        'dsh-waypoint: %s is not valid JSON (%s); refusing to re-map every mirrored Session over it',
-        path,
-        String(error),
-      )
-      this.#refuseRebuild = true
-      return
-    }
-    if (parsed.version !== MIRROR_VERSION || parsed.sessions === undefined || parsed.workspaces === undefined) {
-      // A version this build does not understand is not "an old cache". Rebuilding
-      // over it loses the mapping the file describes, so say so and stop: the next
-      // write would otherwise replace the file with the empty state.
-      this.#log.warn(
-        `dsh-waypoint: ${path} was written by a build with record version ${String(parsed.version)} and no `
-          + 'sessions/workspaces this build can read; refusing to re-map every mirrored Session over it',
-      )
-      this.#refuseRebuild = true
-      return
-    }
-    this.#state = {
+    if (loaded.records === undefined) return
+    this.#document = {
       version: MIRROR_VERSION,
-      sessions: parsed.sessions,
-      workspaces: parsed.workspaces,
-      testHidden: Array.isArray(parsed.testHidden) ? parsed.testHidden : [],
+      sessions: loaded.records.sessions as MirrorState['sessions'],
+      workspaces: loaded.records.workspaces as MirrorState['workspaces'],
+      testHidden: loaded.records.testHidden as MirrorState['testHidden'],
     }
     // The replay tables live only in their own sidecar; `#adoptWindows` is what
     // reads them, and a record never carries one.
@@ -7698,29 +7738,19 @@ export class RemoteMirrorService {
    * outcome, which is what the critical/advisory split is for.
    */
   async #writeRecords(): Promise<void> {
-    // Refresh the in-memory records first: `#restoredMapping` in THIS process
-    // reads the table off the record, and `#requestWindowsSave` below snapshots
-    // the records into the sidecar.
+    // Refresh the in-memory records first: `#restoredMapping` in THIS process reads
+    // the table off the record, and `#requestWindowsSave` below snapshots the records
+    // into the sidecar.
     this.#rememberReplayWindows()
-    // `replayWindow` is the one part of a record that is not bounded by a few
-    // hundred bytes, and this file is rewritten once per remote event, so
-    // carrying the tables here meant stringifying, temp-writing and renaming a
-    // multi-megabyte document for every event. This replacer is the line that
-    // keeps the record file small: the tables live in `mirror-windows.json`
-    // (windows-store.ts), written through the merged queue below.
-    const snapshot = `${JSON.stringify(this.#state, (key, value) => (key === 'replayWindow' ? undefined : value), 2)}\n`
-    const task = this.#saveQueue.then(async () => {
-      await mkdir(this.#config.stateDir, { recursive: true })
-      const path = join(this.#config.stateDir, 'mirrors.json')
-      const temp = `${path}.${randomUUID()}.tmp`
-      await writeFile(temp, snapshot, { mode: 0o600 })
-      await rename(temp, path)
-    })
-    // The chain has to survive a rejection so the next save still runs; the
-    // caller keeps `task` and sees the failure through it.
-    this.#saveQueue = task.then(() => undefined, () => undefined)
+    // The sidecar request goes out *before* awaiting the record write, in this order
+    // and not the other one. It used to be issued between queueing the record write
+    // and awaiting it, which is what lets the two files be written concurrently; the
+    // first version of this extraction moved it after the `await` and the replay table
+    // then never reached disk for a save that followed a mount, because the request
+    // was issued against a snapshot taken after the caller had already read the file.
+    const written = this.#records$.write(this.#document as unknown as MirrorRecordsSnapshot)
     this.#requestWindowsSave()
-    await task
+    await written
   }
 
   /**
