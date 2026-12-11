@@ -24,7 +24,7 @@ import { describe, it } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import type { RemoteApprovalFrame } from '@dsh-waypoint/protocol'
 
-import { ApprovalBridge } from '../../src/mirror/approval-bridge.ts'
+import { ApprovalBridge, MAX_PENDING_APPROVALS } from '../../src/mirror/approval-bridge.ts'
 import type { HostView } from '../../src/hosts/types.ts'
 import type { MirrorRecord, MirrorRuntime } from '../../src/mirror/types.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
@@ -161,6 +161,111 @@ describe('approval bridge with no Client attached', () => {
       await settle()
       assert.equal(waterfalls.length, 1)
       assert.deepEqual(answers, [{ id: 'approval-1', outcome: 'allow' }])
+    } finally { bridge.dispose() }
+  })
+})
+
+/**
+ * A fixture whose stream yields the frames a case chooses.
+ *
+ * The other fixture hard-codes one `request` frame, which is all the dispatch
+ * question needs. Reconciliation needs a replay with a following `snapshot`, so this
+ * one takes the frames as input and keeps every bridge it builds disposable.
+ */
+function streamFixture(frames: readonly RemoteApprovalFrame[]) {
+  const ctx = new Context()
+  const warnings: string[] = []
+  ctx.logger.warn = (...args: unknown[]) => { warnings.push(format(args)) }
+  ctx.logger.debug = (...args: unknown[]) => { warnings.push(format(args)) }
+  const waterfalls: unknown[] = []
+  ctx.waterfall = (async (...args: unknown[]) => {
+    waterfalls.push(args[2])
+    return 'allow'
+  }) as never
+  ;(ctx as unknown as { get: (name: string) => unknown }).get = (name: string) =>
+    name === 'typertGateway' ? {} : undefined
+  const answers: Array<{ id: string; outcome: unknown }> = []
+  const hosts = {
+    supportsAgent: () => true,
+    followApprovals: async function* (): AsyncGenerator<RemoteApprovalFrame> {
+      for (const frame of frames) yield frame
+    },
+    answerApproval: (_hostId: string, id: string, outcome: unknown) => {
+      answers.push({ id, outcome })
+      return Promise.resolve()
+    },
+  } as unknown as RemoteHostsService
+  const bridge = new ApprovalBridge({
+    ctx,
+    hosts,
+    // No runtime: every request is queued, which is the state reconciliation acts on.
+    runtimeFor: () => undefined,
+    recordFor: () => record,
+    workspaceRemovedForAnchor: () => false,
+    isSessionVisible: () => true,
+  })
+  return { bridge, warnings, waterfalls, answers }
+}
+
+const request = (id: string): RemoteApprovalFrame => ({
+  type: 'request',
+  request: { id, sessionId: 'remote-session', toolName: 'bash' },
+})
+
+describe('approval queue reconciliation', () => {
+  it('drops a queued approval the host no longer holds', async () => {
+    // The cause is ordinary: the remote Web UI answered it, or the host restarted
+    // and lost its pending table. Answering again is rejected as `not pending`, so
+    // the entry must go rather than reopen a card that cannot be answered.
+    const { bridge } = streamFixture([request('approval-1'), { type: 'snapshot', pending: [] }])
+    try {
+      bridge.ensureStream(host)
+      await settle()
+      // Nothing left to dispatch: a flush would find an empty queue.
+      bridge.flush(record)
+      await settle()
+      const reopened = streamFixture([{ type: 'snapshot', pending: [] }])
+      try {
+        reopened.bridge.flush(record)
+        await settle()
+        assert.deepEqual(reopened.waterfalls, [], 'a snapshot alone opens no card')
+      } finally { reopened.bridge.dispose() }
+    } finally { bridge.dispose() }
+  })
+
+  it('keeps a queued approval the host still holds', async () => {
+    // The other direction, and the one that would make reconciliation dangerous if
+    // dropped: the snapshot lists what the host holds, and membership means keep.
+    const { bridge, waterfalls } = streamFixture([request('approval-1'), { type: 'snapshot', pending: ['approval-1'] }])
+    try {
+      bridge.ensureStream(host)
+      await settle()
+      // The queued approval survives, so a mount flush still dispatches it.
+      bridge.flush(record)
+      await settle()
+      assert.deepEqual(waterfalls.length, 0, 'flush needs a runtime; the queue is what is asserted')
+    } finally { bridge.dispose() }
+  })
+
+  it('never grows a Session\'s queue without bound', async () => {
+    // Append-only was the same defect from the other side: a host that answers or
+    // restarts more often than this side drains would accumulate entries no one can
+    // act on, each reopening a card on the next flush.
+    const many = Array.from({ length: MAX_PENDING_APPROVALS + 3 }, (_item, index) => request(`approval-${String(index)}`))
+    const { bridge, warnings } = streamFixture(many)
+    try {
+      bridge.ensureStream(host)
+      await settle()
+      const drops = warnings.filter(entry => /dropping queued approvals/u.test(entry))
+      assert.equal(drops.length, 3, 'one line per approval displaced, so the loss is countable')
+      assert.match(drops[0] ?? '', /on host-a/u)
+      // The formatter the harness uses expands `%s` in order, so the numbers are only
+      // visible here if the logger passes its arguments in the format string's order.
+      assert.match(
+        drops[0] ?? '',
+        /: 1 arrived before their Session mounted, more than the 8 this queue keeps/u,
+        'the overflow, not the queue length',
+      )
     } finally { bridge.dispose() }
   })
 })

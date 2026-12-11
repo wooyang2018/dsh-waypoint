@@ -5418,14 +5418,21 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Consume every notice the client has not seen yet.
+   * Consume the notices pending for one Session.
    *
    * Called by the claim endpoint so delivery needs no extra request. The caller
    * renders each entry with its own locale; this side never sends prose.
-   * @returns notices to show, oldest first.
+   *
+   * Scoped by Session because delivery destroys: a claim from the client showing
+   * conversation A must not take conversation B's notice with it. Doing so was
+   * silent — the client filtered what it could not place on screen, after the queue
+   * had already forgotten it.
+   *
+   * @param localSessionId the Session now on screen, when there is one.
+   * @returns notices to show for it, oldest first.
    */
-  takeNotices(): MirrorNotice[] {
-    return this.#claims.takeNotices()
+  takeNotices(localSessionId?: string): MirrorNotice[] {
+    return this.#claims.takeNotices(localSessionId)
   }
 
   /**

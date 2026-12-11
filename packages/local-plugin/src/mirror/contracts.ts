@@ -370,8 +370,14 @@ export interface SessionLaunchPort {
 export interface ClientClaimPort {
   /** Record the local Session a client currently shows. */
   reportVisibleSession(sessionId: string | undefined): void
-  /** Consume every notice the client has not seen yet. */
-  takeNotices(): HostNotice[]
+  /**
+   * Consume the notices for one Session, leaving the rest queued.
+   *
+   * `undefined` asks for every Session's notices and is for tests only: a client
+   * that drains another Session's entries destroys them, because the returned
+   * entries are removed from the queue.
+   */
+  takeNotices(localSessionId?: string): HostNotice[]
   /** Consume one mirror Session that should be revealed after promotion. */
   takeOpenSession(): { localSessionId?: string; sourceSessionId?: string }
 }

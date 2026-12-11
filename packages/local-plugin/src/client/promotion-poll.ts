@@ -105,6 +105,12 @@ export function installPromotionPoll(
       // anywhere.
       const open = currentSessionId()
       for (const notice of claimed.notices ?? []) {
+        // The host now scopes what it hands out to the Session the claim named, so a
+        // mismatch here can only mean the user navigated between the request and its
+        // answer. Skipping it is still right — showing it would point at the wrong
+        // transcript — but nothing is lost any more: the host kept that notice for
+        // the Session it belongs to, and it will be delivered when that one is
+        // claimed.
         if (open === undefined || notice.localSessionId !== open) continue
         showToast(formatUiText(t, notice.ui))
       }

@@ -19,6 +19,17 @@ import type { MirrorRecord, MirrorRuntime } from './types.ts'
 import type { HostView } from '../hosts/types.ts'
 import type { RemoteHostsService } from '../service.ts'
 
+/**
+ * How many approvals one Session may hold before its Session mounts.
+ *
+ * A pending approval blocks the remote turn that raised it, so more than a handful
+ * waiting at once already means this side is not draining them — and the ones at
+ * the front are the least likely to still matter. Matches the shape
+ * `MAX_PENDING_NOTICES` gives the notice queue rather than a limit derived from
+ * anything: it exists so the queue cannot grow without bound, not to be hit.
+ */
+export const MAX_PENDING_APPROVALS = 8
+
 /** What the bridge reads from the mirror, as closures because it holds no state. */
 export interface ApprovalBridgeDeps {
   readonly ctx: Context
@@ -89,6 +100,13 @@ export class ApprovalBridge {
               )
             })
           }
+          // The replay is over. Anything queued that this host no longer holds is an
+          // approval nothing on that machine can receive an answer for — the remote
+          // UI answered it, or the host restarted and lost its pending table. Left
+          // in place it would reopen a card on the next flush whose answer the host
+          // rejects as `not pending`, and because the queue was append-only it would
+          // do that forever.
+          else if (frame.type === 'snapshot') this.#reconcile(host.id, frame.pending)
         }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -249,12 +267,75 @@ export class ApprovalBridge {
     return open.length === 1 ? open[0]?.[1] : undefined
   }
 
-  /** Hold one approval until its mirror runtime exists and a client shows it. */
+  /**
+   * Hold one approval until its mirror runtime exists and a client shows it.
+   *
+   * Bounded per session. The queue used to be append-only, which is the same
+   * failure `#reconcile` below repairs, arriving from the other side: a host that
+   * answers or restarts more often than this side drains would accumulate entries
+   * no one can act on, and each one reopens a card on the next flush. The cap is
+   * the same shape `MAX_PENDING_NOTICES` gives the notice queue — the newest win,
+   * because an old approval is the one whose remote turn has most likely already
+   * been abandoned.
+   */
   #enqueue(hostId: string, request: RemoteApprovalRequest): void {
     const pendingKey = key(hostId, request.sessionId)
     const queued = this.#pendingApprovals.get(pendingKey)
-    if (queued === undefined) this.#pendingApprovals.set(pendingKey, [request])
-    else if (!queued.some(item => item.id === request.id)) queued.push(request)
+    if (queued === undefined) {
+      this.#pendingApprovals.set(pendingKey, [request])
+      return
+    }
+    if (queued.some(item => item.id === request.id)) return
+    queued.push(request)
+    if (queued.length > MAX_PENDING_APPROVALS) {
+      const dropped = queued.splice(0, queued.length - MAX_PENDING_APPROVALS)
+      this.#ctx.logger.warn(
+        'dsh-waypoint: dropping queued approvals on %s: %s arrived before their Session mounted, more than the %s this queue keeps',
+        hostId,
+        String(dropped.length),
+        String(MAX_PENDING_APPROVALS),
+      )
+    }
+  }
+
+  /**
+   * Drop queued approvals this host no longer holds, after a stream replay.
+   *
+   * The local counterpart of the remote's `snapshot` frame, and the answer to a
+   * state nothing else on this path can express. Two causes produce it and neither
+   * is an error: the remote Web UI answered the approval while this side was
+   * disconnected, or the host restarted and lost its in-memory pending table. In
+   * both cases the host would reject a later answer as `not pending`, so the entry
+   * must go rather than wait for a flush that can only produce a rejected card.
+   *
+   * Only *queued* entries are touched. A card already on screen is closed by
+   * `noteAnswered` from the replayed `approval/decided`, not by this: the two carry
+   * different information, and aborting a card from a membership check would close
+   * it without the explanation the replay provides.
+   *
+   * @param hostId host whose stream just finished its replay.
+   * @param pending approval ids the host still holds.
+   */
+  #reconcile(hostId: string, pending: readonly string[]): void {
+    const held = new Set(pending)
+    let dropped = 0
+    for (const [pendingKey, queued] of [...this.#pendingApprovals]) {
+      const remaining = queued.filter(request => {
+        if (pendingKey !== key(hostId, request.sessionId)) return true
+        if (held.has(request.id)) return true
+        dropped += 1
+        return false
+      })
+      if (remaining.length === queued.length) continue
+      if (remaining.length === 0) this.#pendingApprovals.delete(pendingKey)
+      else this.#pendingApprovals.set(pendingKey, remaining)
+    }
+    if (dropped === 0) return
+    this.#ctx.logger.debug(
+      'dsh-waypoint: %d queued approval(s) on %s were no longer pending after its replay',
+      dropped,
+      hostId,
+    )
   }
 
   /** Hand queued approvals to the local UI once the mirror runtime exists. */
