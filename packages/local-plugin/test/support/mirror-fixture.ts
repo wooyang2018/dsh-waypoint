@@ -342,6 +342,7 @@ const CONNECTED_HOST: Omit<HostView, keyof HostChoice> = {
   retry: null,
   forwards: [],
   node: null,
+  installBlocked: null,
 }
 
 /**

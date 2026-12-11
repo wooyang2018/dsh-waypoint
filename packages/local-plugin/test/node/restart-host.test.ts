@@ -154,3 +154,137 @@ describe('restart remote DSH', () => {
     }
   })
 })
+
+describe('host state after an action fails', () => {
+  it('schedules a reconnect when the restart itself fails', async () => {
+    // `provision`, `upgrade` and the model-source switch all schedule a reconnect
+    // from their catch. A restart that did not meant a transient failure — an SSH
+    // hiccup during the script, a host that was slow to come back — parked the
+    // host in `error` until someone clicked again, which is the outcome a restart
+    // button exists to avoid.
+    const home = await mkdtemp(join(tmpdir(), 'dshwp-restart-'))
+    temporary.push(home)
+    const config = resolveConfig(
+      { stateDir: join(home, 'waypoint'), sshConfigPath: join(home, 'ssh-config'), autoProvision: false, probeTimeoutMs: 1_000, connectTimeoutMs: 1_000 },
+      { DSH_HOME: home },
+    )
+    const provisioner = {
+      restartRemote: async () => {
+        throw new LocalError('agent/unavailable', 'the restart script could not reach the host')
+      },
+      ensureInstalled: async () => {},
+    } as unknown as RemoteProvisioner
+    const service = new RemoteHostsService(fakeContext(), config, {
+      localDshVersion: '0.2.2-rc.5',
+      resolveModelKey: async () => 'sk-local-test',
+      provisioner,
+      restartReadyTimeoutMs: 0,
+    })
+    try {
+      await service.start()
+      const host = await service.add({ sshTarget: 'user@127.0.0.1:1', autoConnect: false })
+      await assert.rejects(service.restart(host.id))
+      const view = service.list().find(candidate => candidate.id === host.id)
+      // `#scheduleReconnect` moves the row to `connecting` and arms the retry; the
+      // failure itself stays readable on `error`/`errorCode` while it counts down,
+      // which is why the assertion is about the retry and not about the phase.
+      assert.equal(view?.phase, 'connecting')
+      assert.notEqual(view?.retry, null, 'a transient restart failure is retried')
+      assert.equal(view?.retry?.attempt, 1)
+      assert.equal(view?.errorCode, 'agent/unavailable', 'and the cause is still on the row')
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('clears the retry countdown and the progress detail on disconnect', async () => {
+    // The card renders `retry` before `detail`, so a disconnected host that kept
+    // either would show a countdown for a reconnect `#clearReconnect` had just
+    // cancelled, and then the stage it was in when it stopped. `#scheduleReconnect`
+    // already clears both together when it gives up; disconnect had the same
+    // requirement and missed it.
+    // A provisioner whose restart *itself* fails, so the row carries the retry
+    // and the stage that disconnect has to clear. `fixture()`'s stub succeeds and
+    // the failure lands in the connect that follows, which is a different path.
+    const home = await mkdtemp(join(tmpdir(), 'dshwp-restart-'))
+    temporary.push(home)
+    const config = resolveConfig(
+      { stateDir: join(home, 'waypoint'), sshConfigPath: join(home, 'ssh-config'), autoProvision: false, probeTimeoutMs: 1_000, connectTimeoutMs: 1_000 },
+      { DSH_HOME: home },
+    )
+    const failing = {
+      restartRemote: async () => {
+        throw new LocalError('agent/unavailable', 'the restart script could not reach the host')
+      },
+      ensureInstalled: async () => {},
+    } as unknown as RemoteProvisioner
+    const service = new RemoteHostsService(fakeContext(), config, {
+      localDshVersion: '0.2.2-rc.5',
+      resolveModelKey: async () => 'sk-local-test',
+      provisioner: failing,
+      restartReadyTimeoutMs: 0,
+    })
+    try {
+      await service.start()
+      const host = await service.add({ sshTarget: 'user@127.0.0.1:1', autoConnect: false })
+      await assert.rejects(service.restart(host.id))
+      const retrying = service.list().find(candidate => candidate.id === host.id)
+      assert.notEqual(retrying?.retry, null, 'a failed restart leaves a scheduled retry')
+      assert.notEqual(retrying?.detail, null, 'and the stage it failed in')
+
+      const disconnected = await service.disconnect(host.id)
+      assert.equal(disconnected.phase, 'disconnected')
+      assert.equal(disconnected.retry, null, 'no countdown for a reconnect that was cancelled')
+      assert.equal(disconnected.detail, null, 'no progress stage for work that is not running')
+      assert.equal(disconnected.error, null)
+    } finally {
+      await service.dispose()
+    }
+  })
+})
+
+describe('the paused-provisioning surface', () => {
+  it('starts with no install-blocked code, so the card has nothing to explain', async () => {
+    // The field exists so the card can say "retrying is suppressed, and by what".
+    // A fresh host must not show that sentence: an absent record and a cleared one
+    // have to look the same, or every host would claim its provisioning is paused.
+    const { service, host } = await fixture()
+    try {
+      const view = service.list().find(candidate => candidate.id === host.id)
+      assert.equal(view?.installBlocked, null)
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('drops the record when the host is removed, so re-adding starts clean', async () => {
+    // The id is derived from the SSH destination, so a re-add of the same target
+    // inherits the record unless removal drops it — and the user who removes a host
+    // is the one who has just changed something about it. A retry budget or a
+    // suppression record that outlived the host would make that fix look ignored.
+    const home = await mkdtemp(join(tmpdir(), 'dshwp-restart-'))
+    temporary.push(home)
+    const config = resolveConfig(
+      { stateDir: join(home, 'waypoint'), sshConfigPath: join(home, 'ssh-config'), autoProvision: false, probeTimeoutMs: 1_000, connectTimeoutMs: 1_000 },
+      { DSH_HOME: home },
+    )
+    const provisioner = { restartRemote: async () => {}, ensureInstalled: async () => {} } as unknown as RemoteProvisioner
+    const service = new RemoteHostsService(fakeContext(), config, {
+      localDshVersion: '0.2.2-rc.5',
+      resolveModelKey: async () => 'sk-local-test',
+      provisioner,
+      restartReadyTimeoutMs: 0,
+    })
+    try {
+      await service.start()
+      const first = await service.add({ sshTarget: 'user@127.0.0.1:1', autoConnect: false })
+      await service.remove(first.id)
+      assert.equal(service.list().some(candidate => candidate.id === first.id), false)
+      const again = await service.add({ sshTarget: 'user@127.0.0.1:1', autoConnect: false })
+      assert.equal(again.id, first.id, 'the id is derived from the destination')
+      assert.equal(again.installBlocked, null, 'a re-added host starts with no suppression')
+    } finally {
+      await service.dispose()
+    }
+  })
+})

@@ -167,6 +167,22 @@ export interface HostRuntime {
    * panel unmounting.
    */
   readonly node: HostNodeReport | null
+  /**
+   * Why automatic provisioning is paused for this host, when it is.
+   *
+   * Set from `#installBlocked`: a permanent installer failure — no Node.js, a unit
+   * that would not stop — is remembered rather than retried, because the same
+   * bootstrap would produce the same answer. Without this field the card showed
+   * only the *original* error, so a user who fixed the host and pressed Connect saw
+   * the same sentence again and concluded the reconnect had not run: the record
+   * suppressing the retry had no surface. The value is the failure code, which the
+   * client localizes; the full message stays in {@link error}.
+   *
+   * Cleared by a reinstall, by a successful remote Node.js install, or by a
+   * successful provision during connect — the three things that can change the
+   * fact it describes.
+   */
+  readonly installBlocked: string | null
 }
 
 /**
@@ -298,6 +314,7 @@ export function idleRuntime(): HostRuntime {
     retry: null,
     forwards: [],
     node: null,
+    installBlocked: null,
   }
 }
 
