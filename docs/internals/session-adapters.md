@@ -110,7 +110,7 @@
 
 图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts`），而**这三条现在都不再转发**，理由各不相同：
 
-- `sandbox/mode` 那条被整个删掉了。它曾经把任意本地追加推给主机，于是这台机器最后一次重放到的值会盖掉另一台客户端刚切的值。切换本身现在走 `setPermissionPresetOnHost`：预设是 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，而主机的 `/permission <preset>` 命令会一次写完这三个，所以转发的是那行命令，重放把三个事件带回来。
+- `sandbox/mode` 不转发。把任意本地追加推给主机会让这台机器最后一次重放到的值盖掉另一台客户端刚切的值。切换本身走 `setPermissionPresetOnHost`：预设是 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，而主机的 `/permission <preset>` 命令会一次写完这三个，所以转发的是那行命令，重放把三个事件带回来。
 - `model/selection` 不转发（`installSelection` 已经问过主机，再转发就是一次选择发两次），只同步 Agent 的 `options`——那是一个被复用的草稿在被物化时带进日志的那条节点所需要的。
 
 每一次那样的远端写都会 resume 另一侧的冷会话——用户做的改动是一条会话日志事实，而日志属于跑这段对话的那个进程（见 [session-events.md](session-events.md#5-上行事件流与序号映射) 里冷会话可写不可跟随的区分）。

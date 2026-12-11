@@ -427,7 +427,7 @@ node scripts/acceptance/suite.mjs --target <host> --only env-certify,session-laz
 node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out test-results/suite
 ```
 
-**手工一条一条跑**是这个套件不再采用的形状：一个被问「这个构建可不可接受？」的 agent，需要的是一条命令、一个退出码、一张表。**场景数写在磁盘上，不写在这句话里**——`ls scripts/acceptance/scenarios/*.json | wc -l` 是唯一权威，`scenarios.lock.json` 锁的项数必须与它相等，`scenarios.test.mjs` 当场比对两者。这句话曾经写死「十六」，在场景增加到十八个之后没人改，于是它成了一句读起来很像事实的错话；从现在起它不再复述这个数字。
+**手工一条一条跑**是这个套件不再采用的形状：一个被问「这个构建可不可接受？」的 agent，需要的是一条命令、一个退出码、一张表。**场景数写在磁盘上，不写在这句话里**——`ls scripts/acceptance/scenarios/*.json | wc -l` 是唯一权威，`scenarios.lock.json` 锁的项数必须与它相等，`scenarios.test.mjs` 当场比对两者。把数字写死在这句话里，它会在场景增加之后变成一句读起来很像事实的错话——所以这句话不复述这个数字。
 
 每个场景仍然跑在**自己的进程、自己的一次性 host home** 里，所以没有场景能依赖另一个的顺序——那正是一个套件开始因为错误的原因通过的方式。套件把 `suite.json` 写在逐场景产物旁并打印一张矩阵；它的退出码是其中最差的判定（`fail` > `environment-invalid` > `inconclusive` > `pass`）。`awaiting-judgement`（4）被折进 3：矩阵已经写明哪些行是开着的，所以套件进程永远不返回 4。一个每一行都是 `skipped` 的套件——整个列表被排除，或不允许花任何一次模型调用——同样返回 3：什么都没被认证，就没有判定可以报成通过。
 

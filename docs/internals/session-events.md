@@ -249,7 +249,7 @@ runtime.record.lastSeq = event.seq + 1
 | `compaction/summary` | 重放，`rawOutput` 缩到它的 `reasoning` 块 | `summary` 本身就是文本：默认后端把 `rawOutput` 投影到它的文本块上。它丢掉的块才是值得转发的，而只有 `reasoning` 有读者——轨迹面板从它画压缩的思考过程。没有 reasoning 存活时，`rawOutput` 与它的 `llmStreamCall` 判别字段一起丢掉，因为一条声称发生过流式调用却没有任何输出的摘要，正是格式校验器拒绝的形状 |
 | 检查点的 `user/message` | 作为替换重放 | 它是真正的表面替换，不是注入。把它当注入丢掉，正是 `runtime-context.ts` 那条 `source.kind !== 'user'` 规则会做的事——而那个模块用**相同**的 `surfaceOp` 形状注入，于是同一条规则会把检查点一起抓走 |
 | 注入的上下文（指令、运行时上下文、技能目录、时钟、提醒、技能正文、`@` 引用、目录变更通知） | 丢弃 | 不变。它们会污染本地提示的来源 |
-| **自动回合与注入触发器**（goal 轮、tool-goal、agent-message、team-message、subagent-settled、webhook、schedule、tool-jobs、cordis-host-runner、retry…） | **重放** | 它们是**对话**，不是上下文。第三条规则曾经写成"来源不是 `user` 就是注入"，它和当时存在的每一个生产者都一致，和此后新增的每一个都相反 |
+| **自动回合与注入触发器**（goal 轮、tool-goal、agent-message、team-message、subagent-settled、webhook、schedule、tool-jobs、cordis-host-runner、retry…） | **重放** | 它们是**对话**，不是上下文。按"来源不是 `user` 就是注入"判断，会和此后新增的每一个生产者相反 |
 
 第三行是这个表格里唯一起草处要小心的形状：`isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）对 `user/message` 先判检查点再判来源，因为**共享形状不等于共享含义**——`runtime-context.ts` 用相同的 `surfaceOp` 形状注入，只看来源会把检查点一起抓走。而某个具体检查点能不能**放置**是另一个问题，由持有序号映射的地方回答（`unplaceableCheckpoint`，`packages/local-plugin/src/mirror/events.ts`）。
 
