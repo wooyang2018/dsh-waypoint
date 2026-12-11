@@ -5066,15 +5066,16 @@ export class RemoteMirrorService {
         localSessionId,
         String(error),
       )
-      // The local archive stands, so the row is hidden and cannot be remounted,
-      // but the remote Session is still live and any running turn was not
-      // stopped. Nothing else will retry this, so the user is told instead of
-      // being left to discover it in the remote UI.
-      this.#queueNotice({ 
+      // Nothing is archived anywhere, so the row stays visible and the caller is
+      // about to refuse. The notice is still queued because the sidebar renders a
+      // refusal only for running work and logs every other one: this is the
+      // channel that actually explains to a person why the row did not go away.
+      this.#queueNotice({
         kind: 'remoteArchiveFailed',
         localSessionId,
         hostId: target.hostId,
         remoteSessionId: target.remoteSessionId,
+        ui: { key: 'error.remoteArchiveFailed' },
       })
       return undefined
     }

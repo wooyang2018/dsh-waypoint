@@ -19,6 +19,18 @@
 
 ### Changed
 
+- **Archiving a mirrored Session reaches the remote first, and a failure leaves the row where it is.** The
+  local archive used to be written first and the remote call forwarded afterwards, with a failure swallowed
+  into a toast. The two halves are not independent: hiding the local row is exactly what makes the mirror
+  impossible to retry and impossible to see, so a failed remote call left a conversation that looked archived
+  here and stayed live — possibly still running a turn — on the host, with no way back and a message the user
+  could do nothing with. The remote now decides and the local row follows; a failure keeps the conversation
+  in the list, which is the truth, and refuses rather than returning successfully. The notice stays, because
+  the sidebar renders a refusal only for running work (`workspace/session-active`) and logs every other one:
+  it carries the `error.remoteArchiveFailed` reference, so what a person reads says nothing was archived
+  anywhere instead of the old "archived locally, but the remote archive failed". An agent that advertises
+  `session.archive` without `session.unarchive` is refused the same way (`error.remoteArchiveUnsupported`)
+  rather than archived locally — that was the same divergence spelled as "supported".
 - **A prompt no longer carries a model selection; the choice is forwarded once, by the operation that exists
   for it.** The remote's `promptSession` re-runs its own `selectModel` whenever a request names a provider and
   model, so a prompt-carried selection made every single message a second writer of the Session's model. The

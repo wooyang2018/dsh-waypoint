@@ -72,20 +72,22 @@ describe('mirrored Session archive round trip', () => {
     } finally { await f.close() }
   })
 
-  it('keeps the archive local when the agent cannot unarchive', async () => {
+  it('refuses, and keeps the row, when the agent cannot unarchive', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     // A remote archived by an agent that cannot restore it would leave a mirror
-    // that runs no model step, so half a round trip is worse than none.
+    // that runs no model step, so half a round trip is worse than none. The refusal
+    // itself is covered by session-archive-remote-first; what this case pins is that
+    // the plugin's own cleanup is not swept up in it.
     f.setCapabilities(['session.archive'])
     try {
       await f.service.start()
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
 
-      await f.registry.archiveSession(localId as never, { stopActivity: true })
+      await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
 
       assert.deepEqual(f.remoteArchived, [], 'archiving remotely requires the matching unarchive')
-      assert.equal(f.archivedSessionIds.includes(localId), true)
+      assert.equal(f.archivedSessionIds.includes(localId), false, 'so the row stays visible')
     } finally { await f.close() }
   })
 
@@ -176,12 +178,12 @@ describe('mirrored Session archive round trip', () => {
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
       f.setFailArchive(new Error('remote unreachable'))
 
-      await f.registry.archiveSession(localId as never, { stopActivity: true })
+      await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
 
-      // The local archive is fail-open by design: the row is hidden either way.
-      assert.equal(f.archivedSessionIds.includes(localId), true, 'the local archive must still stand')
-      // But the user has to learn the remote Session is still live, because
-      // nothing retries it and any running turn was never stopped.
+      // Nothing is archived anywhere, so the row has to stay. The sidebar renders
+      // a refusal only for running work, which is why the notice matters: it is
+      // the one channel that explains why the row did not go away.
+      assert.equal(f.archivedSessionIds.includes(localId), false, 'the row must stay visible')
       const notices = f.service.takeNotices()
       assert.equal(notices.length, 1)
       assert.equal(notices[0]?.kind, 'remoteArchiveFailed')

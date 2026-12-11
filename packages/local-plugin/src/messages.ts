@@ -67,6 +67,8 @@ export const UI_TEXT_KEYS = [
   'error.portForwardFailed',
   'error.workspaceRemoved',
   'error.remoteUnarchiveFailed',
+  'error.remoteArchiveFailed',
+  'error.remoteArchiveUnsupported',
   'error.mirrorAttachmentUnsupported',
   'error.mirrorAttachmentServiceUnavailable',
   'error.mirrorImageMediaTypeMissing',

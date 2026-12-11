@@ -92,25 +92,20 @@ export function installPromotionPoll(
       // dispatches approvals while a client shows the mirrored Session.
       const claimed = await api.claimOpenSession(currentSessionId())
       backoff = STEADY_MS
-      // A failed remote archive is reported here rather than on the action
-      // itself: the host writes the local archive first and the remote call can
-      // take up to the request timeout, so the toast must not block the click.
-      // The heartbeat collects whatever is waiting.
-      //
-      // A notice names the Session it belongs to and is shown only while that
-      // Session is still the one on screen. A prompt failure the user has already
+      // Every notice names the Session it belongs to and is shown only while that
+      // Session is still the one on screen. A failure the user has already
       // navigated away from is not worth interrupting them for, and reporting it
       // against the transcript they are reading now would point at the wrong
       // conversation.
+      //
+      // Each carries a localizable reference, never prose, so the wording and its
+      // `{param}` placeholders are rendered here. A failed remote archive needs no
+      // branch of its own any more: it used to mean "archived here, live there" and
+      // got a sentence saying so, but the archive now refuses instead, and its
+      // notice says nothing was archived anywhere.
       const open = currentSessionId()
       for (const notice of claimed.notices ?? []) {
         if (open === undefined || notice.localSessionId !== open) continue
-        if (notice.kind === 'remoteArchiveFailed') {
-          showToast(t('toast.remoteArchiveFailed'))
-          continue
-        }
-        // The host sends a localizable reference, never prose, so the wording
-        // and its `{param}` placeholders are rendered here.
         showToast(formatUiText(t, notice.ui))
       }
       if (active && claimed.localSessionId !== undefined) {

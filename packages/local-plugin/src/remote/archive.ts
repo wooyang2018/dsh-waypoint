@@ -77,18 +77,58 @@ export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort &
 
   registry.archiveSession = async (sessionId, options) => {
     const id = String(sessionId)
-    // Write the local archive first. DSH's own order is archive-then-stop, and
-    // doing it here means the sidebar is already consistent if the remote call
-    // fails; the mirror service reports that failure without throwing.
+    // The plugin's own cleanup archives (a removed workspace, a pruned subagent,
+    // a test-hidden mirror) must never reach the remote: no option on this call
+    // can express that, so the mirror service marks them instead. They are also the
+    // one case with no user to refuse, so they stay local and silent.
+    if (!mirrors.isLocalOnlyArchive(id)) {
+      const target = mirrors.mirrorFor(id)
+      if (target !== undefined) {
+        if (!mirrors.canArchiveRemote(target.hostId)) {
+          // An agent that cannot restore an archive also cannot have created one
+          // through this plugin. Archiving locally here would hide the row from
+          // this machine while the conversation stayed live on the host — the
+          // divergence this ordering exists to remove — so it is refused with the
+          // reason named.
+          throw new LocalError(
+            'mirror/unsupported',
+            `the remote host cannot archive or restore a Session, so "${id}" was not archived`,
+            {
+              retryable: false,
+              ui: { key: 'error.remoteArchiveUnsupported' },
+              details: { localSessionId: id, hostId: target.hostId },
+            },
+          )
+        }
+        // Remote first, deliberately — the opposite of the Host's own
+        // archive-then-stop order, and the reason is that the two halves are not
+        // independent. Hiding the local row is what makes the mirror unable to
+        // retry or be seen at all, so doing it first turns a failed remote archive
+        // into a conversation that looks archived here and stays live and running
+        // there. Letting the remote decide means a failure leaves the row visible,
+        // which is simply the truth.
+        //
+        // `archiveRemoteFor` never throws: it reports its own failure and answers
+        // `undefined`, so the refusal below is the one place a caller learns of it.
+        const archived = await mirrors.archiveRemoteFor(id)
+        if (archived === undefined) {
+          // Nothing was archived anywhere. Refuse rather than return successfully:
+          // the sidebar would otherwise leave the row in place with no explanation,
+          // and this action's whole result is that row. The notice the mirror
+          // service already queued is what a person can read.
+          throw new LocalError(
+            'agent/error',
+            `the remote Session for "${id}" could not be archived, so it was not archived here either`,
+            {
+              retryable: true,
+              ui: { key: 'error.remoteArchiveFailed' },
+              details: { localSessionId: id },
+            },
+          )
+        }
+      }
+    }
     await originalArchive(sessionId, options)
-    // The plugin's own cleanup archives (a removed workspace, a pruned
-    // subagent, a test-hidden mirror) must never reach the remote: no option on
-    // this call can express that, so the mirror service marks them instead.
-    if (mirrors.isLocalOnlyArchive(id)) return
-    const target = mirrors.mirrorFor(id)
-    if (target === undefined) return
-    if (!mirrors.canArchiveRemote(target.hostId)) return
-    await mirrors.archiveRemoteFor(id)
   }
 
   registry.unarchiveSession = async sessionId => {

@@ -134,12 +134,22 @@ export interface RemoteArchivedNotice {
   readonly ui: UiText
 }
 
-/** The remote half of an archive failed while the local half stood. */
+/**
+ * The remote half of an archive failed, so nothing was archived at all.
+ *
+ * Its own notice rather than a prompt failure: the sidebar renders a refusal only
+ * for running work and logs every other one, so this is what tells a person why the
+ * row is still there. The local row is deliberately kept — that is the whole point
+ * of archiving the remote first — so the notice explains an action, not a broken
+ * conversation.
+ */
 export interface RemoteArchiveFailedNotice {
   readonly kind: 'remoteArchiveFailed'
   readonly localSessionId: string
   readonly hostId: string
   readonly remoteSessionId: string
+  /** Stable localizable reference, rendered by `formatUiText`. */
+  readonly ui: UiText
 }
 
 /**
