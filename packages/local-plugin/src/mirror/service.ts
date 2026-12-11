@@ -87,7 +87,7 @@ import {
 } from './attachments.ts'
 import { WorkspaceAttribution } from './attribution.ts'
 import { singleFlight } from './inflight.ts'
-import { MAX_CONCURRENT_POLLS, PollGate } from './poll-gate.ts'
+import { MAX_CONCURRENT_POLLS, MAX_CONCURRENT_POLLS_PER_HOST, PollGatePool } from './poll-gate.ts'
 import {
   queueMutationError,
 } from './queue-mutations.ts'
@@ -976,10 +976,12 @@ export class RemoteMirrorService {
    * would open N `snapshot` reads at the same instant on one SSH tunnel: the
    * tunnel saturates, single polls time out, the backoff ladder spreads them out,
    * and the mirror reads as stuck rather than busy.
-   * {@link PollGate} queues them instead (see `mirror/poll-gate.ts` for why the
-   * limit belongs here rather than in the SSH layer).
+   * {@link PollGatePool} queues them instead (see `mirror/poll-gate.ts` for why the
+   * limit belongs here rather than in the SSH layer, and for why there are two of
+   * them: a per-host bound so one slow host cannot spend another host's turn, and
+   * a process bound because the event loop is shared).
    */
-  #polls = new PollGate(MAX_CONCURRENT_POLLS)
+  #polls = new PollGatePool(MAX_CONCURRENT_POLLS_PER_HOST, MAX_CONCURRENT_POLLS)
   #timer: NodeJS.Timeout | undefined
   #workspaceOff: Array<() => void> = []
   #internalWorkspaceDeletes = new Set<string>()
@@ -1305,6 +1307,11 @@ export class RemoteMirrorService {
   async #syncAllHosts(): Promise<void> {
     if (this.#disposed) return
     this.#testVisibility = await loadTestVisibility(this.#config.stateDir)
+    // Drop poll gates for hosts this profile no longer has. Keyed off the
+    // registry rather than off a removal event: `remove` is one of several ways a
+    // host goes away, and the pass already has the authoritative list. Doing it
+    // here also means the cost is one set comparison per pass, not a listener.
+    this.#forgetGatesFor(this.#hosts.list().map(host => host.id))
     for (const host of this.#hosts.list()) {
       if (host.phase !== 'connected') continue
       try {
@@ -1314,6 +1321,24 @@ export class RemoteMirrorService {
       }
     }
     await this.#pruneDetachedSessions()
+  }
+
+  /**
+   * Settle and drop the poll gates of hosts that are no longer registered.
+   *
+   * A gate for a removed host holds no work — its mirrors are stopped by then —
+   * but it is still a queue object and an entry in a map that would otherwise only
+   * ever grow. The gate's own `dispose` settles anything still queued as
+   * `undefined`, which is the contract every caller of `run` already handles.
+   *
+   * @param live ids of the hosts this profile still registers.
+   */
+  #forgetGatesFor(live: readonly string[]): void {
+    const keep = new Set(live)
+    for (const hostId of this.#polls.hostIds()) {
+      if (keep.has(hostId)) continue
+      this.#polls.forget(hostId)
+    }
   }
 
   /**
@@ -6383,7 +6408,7 @@ export class RemoteMirrorService {
       // the gate, and an unhandled rejection on it would end the process during
       // a teardown race that is already shutting the mirror down.
       () => {
-        void this.#polls.run(() => this.#poll(runtime)).catch((error: unknown) => {
+        void this.#polls.run(runtime.record.hostId, () => this.#poll(runtime)).catch((error: unknown) => {
           this.#log.warn(
             'dsh-waypoint: mirror poll %s threw: %s',
             runtime.record.remoteSessionId,
@@ -6435,7 +6460,7 @@ export class RemoteMirrorService {
     if (this.#disposed) return false
     // A rejecting `#poll` is already contained there, so nothing needs catching; the
     // `await` is what makes "advance" mean "this tick finished".
-    await this.#polls.run(() => this.#poll(runtime))
+    await this.#polls.run(record.hostId, () => this.#poll(runtime))
     return true
   }
 

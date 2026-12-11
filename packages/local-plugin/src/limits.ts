@@ -37,18 +37,15 @@ export const MAX_FORWARDED_FILE_BYTES = Math.floor(AGENT_PROMPT_BODY_BYTES * 3 /
 export const MAX_FORWARDED_FILE_MB = MAX_FORWARDED_FILE_BYTES / (1024 * 1024)
 
 /**
- * Most direct children one directory listing reports.
+ * Most direct children one directory listing reports — re-exported, not redefined.
  *
- * The remote agent caps its own listing at this number and says so with
- * `RemoteFileListing.truncated`. Two adapters reading it by different rules would
- * disagree: slicing the result to a private 2,000 — silently, with no flag — while
- * `remote/fs.ts`'s `listDir` passed the agent's already-capped entries through and
- * dropped the flag entirely, because `FsDirEntry[]` has no field to carry it. A
- * directory with 2,001 files would then look complete in one panel and short in the
- * other, and neither would tell the user.
+ * The number lives in `@dsh-waypoint/protocol` because both ends read it: the
+ * agent caps its own listing at it and says so with `RemoteFileListing.truncated`,
+ * and the adapter slices to it. It used to be a literal here with a comment
+ * claiming "the remote agent caps its own listing at this number" — while the agent
+ * held its own independent `2_000`, so raising one would have produced a directory
+ * that looked complete in one panel and short in the other.
  *
- * Both read this value so the cap cannot drift, and {@link MAX_LISTED_ENTRIES} is
- * also what the agent advertises: a client that lowers it would report
- * `truncated: false` for a listing the agent had already cut.
+ * Kept as a re-export so the call site and its doc link stay put.
  */
-export const MAX_LISTED_ENTRIES = 2_000
+export { MAX_LISTED_ENTRIES } from '@dsh-waypoint/protocol'

@@ -26,7 +26,9 @@ export {
   AGENT_PROMPT_BODY_BYTES,
   AGENT_TERMINAL_BUFFER_BYTES,
   MAX_ATTACHMENT_READ_BYTES,
+  MAX_LISTED_ENTRIES,
 } from './files.ts'
+export { MIN_TOKEN_LENGTH, isTokenLengthAcceptable } from './discovery.ts'
 export type {
   RemoteFileBytes,
   RemoteFileEntry,

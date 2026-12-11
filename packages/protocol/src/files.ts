@@ -19,6 +19,19 @@
 export const AGENT_PAGE_BYTES = 5_000_000
 
 /**
+ * Most direct children one directory listing reports.
+ *
+ * Both ends read it, for the same reason {@link AGENT_PAGE_BYTES} lives here: the
+ * agent caps its own listing at this number and reports `truncated`, and the local
+ * adapter slices to the same number. Two literals that agreed today would not
+ * agree after one was raised, and the failure that causes is a directory that
+ * looks complete in one panel and short in the other with neither saying so —
+ * `MAX_LISTED_ENTRIES` in the local plugin was exactly that second copy, and its
+ * comment claimed the agent read the same value when the agent did not.
+ */
+export const MAX_LISTED_ENTRIES = 2_000
+
+/**
  * Largest JSON body a `session/prompt` or `command/execute` POST may carry.
  *
  * Both routes can carry base64 attachment bytes inline, so both read this one

@@ -42,6 +42,8 @@ import {
   type ForkSessionRequest,
   type ForkSessionResult,
   isAgentLive,
+  isTokenLengthAcceptable,
+  MIN_TOKEN_LENGTH,
   type HostInfo,
   type ListSessionsResult,
   type ModelCatalogResult,
@@ -598,8 +600,8 @@ export class RemoteHostsService {
     ) !== undefined) {
       throw new LocalError('host/duplicate', `host ${target.canonical} already exists`)
     }
-    if (input.token !== undefined && input.token.trim() !== '' && input.token.trim().length < 16) {
-      throw new LocalError('host/invalid', 'agent token must be at least 16 characters')
+    if (input.token !== undefined && input.token.trim() !== '' && !isTokenLengthAcceptable(input.token)) {
+      throw new LocalError('host/invalid', `agent token must be at least ${String(MIN_TOKEN_LENGTH)} characters`)
     }
     if (input.remoteAgentPort !== undefined
       && (!Number.isInteger(input.remoteAgentPort) || input.remoteAgentPort < 1 || input.remoteAgentPort > 65_535)) {

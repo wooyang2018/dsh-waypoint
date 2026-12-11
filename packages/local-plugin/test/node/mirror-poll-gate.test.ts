@@ -26,7 +26,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { MAX_CONCURRENT_POLLS, PollGate } from '../../src/mirror/poll-gate.ts'
+import { MAX_CONCURRENT_POLLS, MAX_CONCURRENT_POLLS_PER_HOST, PollGate, PollGatePool } from '../../src/mirror/poll-gate.ts'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -196,5 +196,107 @@ describe('PollGate', () => {
   it('refuses a limit that is not a positive integer', () => {
     assert.throws(() => new PollGate(0), RangeError)
     assert.throws(() => new PollGate(1.5), RangeError)
+  })
+})
+
+describe('PollGatePool', () => {
+  it('keeps a busy host from spending a quiet host\'s turn', async () => {
+    // The failure this pins: one per-process FIFO meant forty mirrors on a slow
+    // host sat in front of a mirror on a healthy one, and the healthy host looked
+    // slow too. With a per-host bound the quiet host's first task starts even
+    // while the busy host is saturated.
+    const pool = new PollGatePool(2, 4)
+    const started: string[] = []
+    const busy = Array.from({ length: 4 }, () => deferred<string>())
+    const quiet = deferred<string>()
+
+    for (const [index, item] of busy.entries()) {
+      void pool.run('slow', () => {
+        started.push(`slow#${String(index)}`)
+        return item.promise
+      })
+    }
+    await settle()
+    assert.deepEqual(started, ['slow#0', 'slow#1'], 'one host takes only its own two lanes')
+
+    void pool.run('fast', () => {
+      started.push('fast#0')
+      return quiet.promise
+    })
+    await settle()
+    assert.deepEqual(
+      started,
+      ['slow#0', 'slow#1', 'fast#0'],
+      'the quiet host starts while the slow host still has queued work',
+    )
+    assert.equal(pool.hosts, 2)
+
+    for (const item of busy) item.resolve('slow')
+    quiet.resolve('fast')
+    await settle()
+    assert.equal(pool.running, 0)
+  })
+
+  it('still caps the process across hosts', async () => {
+    // The per-host bound alone would let one host per remote host poll at once,
+    // and the event loop is shared. Four is the process ceiling.
+    const pool = new PollGatePool(2, 4)
+    const started: string[] = []
+    const gates = Array.from({ length: 6 }, () => deferred<string>())
+    for (const [index, item] of gates.entries()) {
+      void pool.run(`host-${String(index)}`, () => {
+        started.push(`h${String(index)}`)
+        return item.promise
+      })
+    }
+    await settle()
+    assert.deepEqual(started, ['h0', 'h1', 'h2', 'h3'], 'six hosts, four process lanes')
+    assert.equal(pool.running, 4)
+    for (const [index, item] of gates.entries()) item.resolve(`h${String(index)}`)
+    await settle()
+    assert.deepEqual(started, ['h0', 'h1', 'h2', 'h3', 'h4', 'h5'])
+    assert.equal(pool.running, 0)
+  })
+
+  it('settles a forgotten host\'s queued work without running it', async () => {
+    const pool = new PollGatePool(1, 4)
+    const first = deferred<string>()
+    const started: string[] = []
+    const running = pool.run('gone', () => {
+      started.push('running')
+      return first.promise
+    })
+    const queuedStart: string[] = []
+    const queued = pool.run('gone', () => {
+      queuedStart.push('queued')
+      return Promise.resolve('queued')
+    })
+    await settle()
+    assert.deepEqual(started, ['running'])
+
+    pool.forget('gone')
+    assert.equal(await queued, undefined, 'a forgotten host never starts its backlog')
+    assert.deepEqual(queuedStart, [])
+    assert.equal(pool.hosts, 0)
+
+    first.resolve('done')
+    assert.equal(await running, 'done', 'the in-flight task is left to finish')
+  })
+
+  it('refuses a per-host limit that is not a positive integer', () => {
+    assert.throws(() => new PollGatePool(0), RangeError)
+    assert.throws(() => new PollGatePool(1.5), RangeError)
+  })
+
+  it('defaults to fewer lanes per host than per process', () => {
+    // The invariant behind the two constants: a host may never claim every process
+    // lane, or one busy host is back to starving the others. Two independent
+    // numbers, one relationship that has to hold for the design to mean anything.
+    assert.ok(
+      MAX_CONCURRENT_POLLS_PER_HOST < MAX_CONCURRENT_POLLS,
+      `per-host ${String(MAX_CONCURRENT_POLLS_PER_HOST)} must stay below the process ceiling ${String(MAX_CONCURRENT_POLLS)}`,
+    )
+    const pool = new PollGatePool()
+    assert.equal(pool.hosts, 0, 'no gate exists until a host polls')
   })
 })

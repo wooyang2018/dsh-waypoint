@@ -6,8 +6,16 @@
 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 
-/** Minimum accepted token length. Generated tokens are 64 hex characters. */
-export const MIN_TOKEN_LENGTH = 16
+import { MIN_TOKEN_LENGTH } from '@dsh-waypoint/protocol'
+
+/**
+ * Minimum accepted token length — re-exported from the protocol, not redefined.
+ *
+ * Both ends enforce it: the agent here, and the local plugin when it registers a
+ * host with a pasted token. Two literals meant raising one left the other
+ * accepting a token the first now rejects.
+ */
+export { MIN_TOKEN_LENGTH }
 
 /** Generate a fresh 256-bit token in hex. */
 export function mintToken(): string {
