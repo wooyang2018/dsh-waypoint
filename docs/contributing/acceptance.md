@@ -355,7 +355,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 镜像会话的模型菜单是远端主机的目录 | 已覆盖 | `model-catalog`、`model-menu` |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
 | 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
-| 输入框里附上的文件到达远端会话 | 已覆盖 | `attachment-roundtrip` |
+| 输入框里附上的文件到达远端会话 | **有场景，但当前稳定失败** | `attachment-roundtrip`：拖入后附件 chip 在本地转写里正常显示，但远端会话日志只有 3 个事件、`promptCount: 0`，本地与远端都没有 error/warn。探针证明 `#promoteNativeDraft` → `#sendPrompt` 那段从未执行。**这是未确认的产品缺陷**，详见「交接」一节 |
 | 已发布的 dev server 端口在这里服务，含 WebSocket | 已覆盖 | `forward-publish` |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
 | 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
@@ -375,6 +375,48 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 - **归档作用于打开着的会话。** `Ctrl+Alt+A` 是会话自己的菜单宣传的快捷键，所以 `session-archive` 打开会话、发那个快捷键、然后问**远端**它是否还列着这个 id。更早的探针点了一行的动作按钮并数行数；侧边栏在两次读之间重渲染了，于是它产出了一个自信的错误答案——修的是断言，不是产品。
 - **附件是拖放进来的。** DOM 里的 `input[type="file"]`（另一个面）与 `+`（`/` 命令菜单）都不产生附件；`ui.drop` 造一个真的 `DataTransfer` 并派发鼠标会派发的那些事件。而这个探针断言的会话是**它自己**造成的，办法是在发送前后 diff 会话列表，因为「工作区里最新的会话」在任何被用过的宿主上都是别人的。
+
+### 交接：这一轮做到哪里，下一轮从哪里开始
+
+**这份不是给人的待办**（那是上一节）。它是给下一个接手验收的人或 agent 的现场记录：哪些是已确认的产品缺陷、哪些是环境问题、以及重跑时要注意什么。
+
+#### 已确认的产品缺陷（需要产品决定，不是补场景）
+
+| 缺陷 | 位置 | 证据 |
+|---|---|---|
+| 审批服务名不匹配 | `remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具 —— 共九处查 `userApproval` | DSH 0.2.2-rc.5 只注册 `approval`（在主机上 grep 已安装的包验证过：一个包注册 `approval`，零个注册 `userApproval`）。后果是 `#canSetApprovalPolicy()` 恒 false → agent 不公布 `session.approval` → `installMirroredApprovalPolicy` 静默返回空 disposer |
+| 空白会话的首条提示回退到硬编码 provider | `mirror/service.ts` 的 `#createBlankSession`：`#defaultSelection() ?? { provider: 'deepseek-official', model: 'deepseek-flash' }` | 一次性 profile 不组合 default-model 服务，而这台主机唯一凭据是 `tt-switch-…`。那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束。`blank-promotion` 因此声明 `requires.needsProvider` |
+| 附件提示本地显示成功但远端从未收到 | `mirror/service.ts` 的 `#promoteNativeDraft` → `#sendPrompt` | 截图证明附件 chip 与文案都在本地转写里；远端会话日志**只有 3 个事件**（`permission/preset`、`sandbox/mode`、`approval/policy`），`promptCount: 0`。本地与远端日志**都没有 error/warn**。在 `#sendPrompt` 周围加的探针**一行都没打印**，说明那段代码从未执行 |
+
+#### 已修好的（本轮）
+
+| 提交 | 问题 |
+|---|---|
+| `5affb79` | `newestSourceMtime` 把 `assets/` 当源码，而那是构建产物目录，导致插件 tarball 永远显示过期 |
+| `5cda126` | `fault.restart-remote` 用 `kill -9` 后只 `sleep 2`，不验证旧进程是否真的终止 |
+| `1fd7ca2` | `fault.restart-remote` 启动新进程后**不写 `web.pid`**，于是下一次安装杀掉一个早已不存在的 pid 并启动第二个进程 —— 两个 `dsh web` 共用一个 `DSH_HOME`，后续所有 `ui` 场景报 `environment-invalid` |
+
+#### 重跑时请注意
+
+- **一个 `dsh web` 一个 home。** 出问题先跑：
+  ```sh
+  ssh <host> 'for p in $(pgrep -f "dsh web"); do echo "$p $(tr "\0" "\n" < /proc/$p/environ | sed -n "s/^DSH_HOME=//p")"; done'
+  ```
+  两个进程共用主 home 时，`env.certify` 会明确报出来。
+- **tarball 必须比 `src` 新。** 跑之前 `pnpm build && node scripts/release/release-plugin.mjs`。`package.fresh-archive` 现在只比较 `src` 与 `package.json`（`assets/` 是产物，已排除）。
+- **远端 agent 要是这个 checkout 的构建。** `agent.json` 的 `agentVersion` 与实际运行进程可能不同：安装器重启后会写新的，但如果别的客户端把 profile 重装回它自己的版本，运行中的进程就是旧的而 `agent.json` 仍写着新的。两边都读一次。
+- **`autoProvision` 要关。** 主机的 `autoProvision: true` 会让别的客户端在重连时把 agent 换回它自己的构建。这份工作里它被重置过至少两次。
+
+#### 最近一次全量（未跑完，被中止）
+
+`test-results/acceptance/m5`，43/44 完成时中止。非通过的四项：
+
+- `attachment-roundtrip` —— 上面那条未确认的缺陷
+- `blank-promotion` —— `environment-invalid`，`needsProvider` 门禁，预期内
+- `permission-preset` —— UI 等待超时（`menuitemradio`）
+- `settings-workspaces` —— 运行中报 `agent/unavailable`，主机在那一轮变得不可用
+
+后两条在更早的运行里是绿的，中止前的判断是主机状态问题而非断言问题，**但没有单独复验**，交接时请当作待确认。
 
 ## 整个套件
 
