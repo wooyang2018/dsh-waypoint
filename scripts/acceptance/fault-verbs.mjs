@@ -96,6 +96,12 @@ function restartRemoteScript(remoteHome) {
     'rm -f "$ENVF"',
     'nohup dsh web --host 127.0.0.1 --port 0 --no-open >> "$WP_HOME/waypoint-agent/web.log" 2>&1 &',
     'NEWPID=$!',
+    // Record the replacement where the installer looks for it. The installer stops a
+    // host by reading `web.pid`, so a restart that leaves the old pid there makes the
+    // *next* install kill a process that is already gone — and start a second one
+    // beside the live agent. Measured: two `dsh web` on one `DSH_HOME`, after which
+    // every `ui` scenario in the suite reported `environment-invalid`.
+    'echo $NEWPID > "$WP_HOME/waypoint-agent/web.pid"',
     'echo "newpid=$NEWPID"',
     'for i in $(seq 1 60); do',
     '  CUR=$(python3 -c "import json;print(json.load(open(\'$AJ\')).get(\'pid\') or 0)" 2>/dev/null)',
