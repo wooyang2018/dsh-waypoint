@@ -461,6 +461,36 @@ export const CORE_VERBS = {
    * is the observation, and a scenario that expected it fails on the expectation
    * rather than on the verb.
    */
+  /**
+   * Stop this run's host process and start it again on the same home.
+   *
+   * The driver owns the child, so only it can do this; the verb exists so a
+   * scenario can ask. What a scenario asserts afterwards is not "it restarted" but
+   * the thing a restart is supposed to preserve — a locally-created blank Session
+   * that has never reached the host must still promote on its first prompt.
+   *
+   * `carrier` must be `web`: the desktop carrier's Host is the application's own
+   * child, and restarting that means stopping the application the caller started.
+   */
+  'session.restart-host': async context => {
+    const restart = context.restart
+    if (typeof restart !== 'function') {
+      throw new Error('session.restart-host needs the web carrier (the desktop app owns its own Host)')
+    }
+    const before = String(context.args.beforeUrl ?? context.scratch.hostUrl ?? '')
+    const next = await restart()
+    context.scratch.hostUrl = next
+    const replaced = before === '' || next !== before
+    exact(
+      context.checks,
+      `${context.step}.core.restarted`,
+      'the host came back as a new process',
+      replaced,
+      before === '' ? `now ${next}` : `${before} -> ${next}`,
+    )
+    return { url: next, replaced }
+  },
+
   'state.view': async context => {
     const api = requireApi(context)
     // `args.until` polls until the named observations hold. A step that reads the
@@ -876,6 +906,12 @@ export const CORE_VERBS = {
       const settled = Object.entries(until).every(([key, value]) => {
         if (key === 'contains') return wantedId !== '' && ids.includes(wantedId) === (value === true)
         if (key === 'count') return ids.length === value
+        // Relative to what this run last recorded: an absolute count would embed the
+        // operator's own Session total, which differs per host and per run.
+        if (key === 'countAboveBaseline') {
+          const recordedCount = Array.isArray(context.scratch.sessionIds) ? context.scratch.sessionIds.length : 0
+          return ids.length >= recordedCount + Number(value)
+        }
         if (key === 'archivedWanted') return wantedId !== '' && archivedNow.includes(wantedId) === (value === true)
         return true
       })
@@ -1035,6 +1071,30 @@ export const CORE_VERBS = {
    * `localSessionId` is the id this host created for the mirror, not the remote
    * one: the bridge is addressed the way the composer addresses it.
    */
+  /**
+   * Set the approval policy on the host that owns one remote Session.
+   *
+   * `ask` makes the host raise `approval/request` for a tool call that needs one,
+   * which the mirror's approval bridge claims and replays to a card in this page.
+   * A scenario that needs that card cannot wait for the model to volunteer a write:
+   * the model chooses its own tools. It can set the policy, and then the host asks.
+   *
+   * The policy is the *host's* record, so a step that reads it back goes through
+   * `session.snapshot.approvalState` rather than assuming the write landed.
+   */
+  'session.approval': async context => {
+    const api = requireApi(context)
+    const sessionId = remoteSessionIdFor(context)
+    if (sessionId === '') throw new Error('session.approval needs args.sessionId, args.useNew, or a preceding session.create')
+    const policy = String(context.args.policy ?? 'ask')
+    if (policy !== 'ask' && policy !== 'never') {
+      throw new Error('session.approval takes args.policy "ask" or "never"')
+    }
+    await api.call('host/session/approval', { hostId: api.hostId, sessionId, policy })
+    exact(context.checks, `${context.step}.core.accepted`, 'the host accepted the approval policy', true, policy)
+    return { policy, sessionId }
+  },
+
   'session.command': async context => {
     const api = requireApi(context)
     const localSessionId = String(context.args.localSessionId ?? context.scratch.localSessionId ?? '')

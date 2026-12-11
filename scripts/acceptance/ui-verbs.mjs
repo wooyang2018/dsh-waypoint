@@ -400,15 +400,45 @@ export const UI_VERBS = {
     const locator = target(context, context.args)
     const state = context.args.state === 'attached' || context.args.state === 'hidden' ? context.args.state : 'visible'
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
-    // A count is a question about the page *now*; the wait is the caller saying
-    // "give the render the same chance it would get from a visual check".
-    if (timeoutMs > 0) await new Promise(done => setTimeout(done, timeoutMs))
-    const count = await locator.count().catch(() => 0)
-    const visible = state === 'visible'
-      ? await locator.evaluateAll(elements => elements.filter(element => element.getBoundingClientRect().width > 0).length).catch(() => 0)
-      : count
-    exact(context.checks, `${context.step}.core.counted`, 'the target list was counted', true, `${String(visible)} ${state}`)
-    return { count: visible, attached: count, state }
+    const until = context.args.until !== undefined && typeof context.args.until === 'object' && context.args.until !== null
+      ? /** @type {{ min?: number, max?: number }} */ (context.args.until)
+      : undefined
+
+    /** Recount what is visible; the two states differ only in that filter. */
+    const measure = async () => {
+      const attached = await locator.count().catch(() => 0)
+      const shown = state === 'visible'
+        ? await locator.evaluateAll(elements => elements.filter(element => element.getBoundingClientRect().width > 0).length).catch(() => 0)
+        : attached
+      return { attached, shown }
+    }
+
+    let count = 0
+    let attached = 0
+    if (until !== undefined) {
+      // Poll until the count satisfies `until`, which is what a scenario asserting a
+      // row count actually means: "by now there are at least two" is a statement
+      // about a render that is still happening, not about this instant.
+      const deadline = Date.now() + Math.max(timeoutMs, 1)
+      for (;;) {
+        const now = await measure()
+        count = now.shown
+        attached = now.attached
+        const ok = (until.min === undefined || count >= until.min)
+          && (until.max === undefined || count <= until.max)
+        if (ok || Date.now() >= deadline) break
+        await new Promise(done => setTimeout(done, 500))
+      }
+    } else {
+      // A count is a question about the page *now*; the wait is the caller saying
+      // "give the render the same chance it would get from a visual check".
+      if (timeoutMs > 0) await new Promise(done => setTimeout(done, timeoutMs))
+      const now = await measure()
+      count = now.shown
+      attached = now.attached
+    }
+    exact(context.checks, `${context.step}.core.counted`, 'the target list was counted', true, `${String(count)} ${state}`)
+    return { count, attached, state }
   },
 
   /**
@@ -498,6 +528,120 @@ export const UI_VERBS = {
    * `title` have no visible text to assert on, and a screenshot of a toggle is
    * exactly the judgement a precise assertion should replace.
    */
+  /**
+   * Click the Session row a scenario created first, second, and so on.
+   *
+   * Rows are addressed by `data-row-key`, the only unambiguous handle: a freshly
+   * mirrored Session has no title of its own, and the default workspace keeps a
+   * blank row rendering the same "new Session" copy. `args.index` selects by
+   * position among the Session rows currently rendered, which is the order the
+   * sidebar shows and therefore the order a person would click.
+   */
+  'ui.sessionRow': async context => {
+    if (context.page === undefined) throw new Error('ui.sessionRow needs the ui driver')
+    const index = typeof context.args.index === 'number' ? context.args.index : 0
+    const rows = context.page.locator('[data-row-key^="session:"]')
+    const total = await rows.count()
+    if (total <= index) {
+      throw new Error(`ui.sessionRow asked for Session row ${String(index)} but the sidebar renders ${String(total)}`)
+    }
+    await rows.nth(index).click({ timeout: 15_000 })
+    const key = await rows.nth(index).getAttribute('data-row-key')
+    exact(context.checks, `${context.step}.core.clicked`, 'the Session row was clicked', true, String(key ?? ''))
+    return { clicked: true, index, key: String(key ?? '') }
+  },
+
+  /**
+   * Read which Session the app has open, and what the composer holds.
+   *
+   * The selection is the app's own answer, not a consequence of a click having
+   * returned: a scenario that reads the composer without this cannot tell "the
+   * draft is not shared" from "the switch never happened".
+   */
+  'ui.selected': async context => {
+    if (context.page === undefined) throw new Error('ui.selected needs the ui driver')
+    const read = await context.page.evaluate(() => {
+      /** @type {any} */
+      const view = globalThis
+      const selected = [...view.document.querySelectorAll('[data-row-key][aria-selected="true"]')]
+        .map(node => String(node.getAttribute('data-row-key') ?? ''))
+      const editor = view.document.querySelector('textarea, [contenteditable="true"]')
+      return {
+        selected,
+        composer: editor === null ? '' : String(editor.innerText ?? editor.value ?? ''),
+      }
+    })
+    exact(
+      context.checks,
+      `${context.step}.core.selected`,
+      'one Session row reports itself selected',
+      read.selected.length === 1,
+      read.selected.join(', ') || 'none',
+    )
+
+    // Which of the rows currently rendered is the selected one. A scenario that
+    // types into row 0, switches to row 1 and reads back needs to say "I am
+    // looking at row 1 now" — otherwise "the draft is gone" also fits "the click
+    // never moved the selection", which is the ambiguity this verb exists to end.
+    const wantIndex = context.args.selectedIndex
+    if (typeof wantIndex === 'number') {
+      const rows = await context.page.locator('[data-row-key^="session:"]').evaluateAll(
+        (nodes) => nodes.map(node => String(node.getAttribute('data-row-key') ?? '')),
+      )
+      const at = rows.indexOf(read.selected[0] ?? '')
+      exact(
+        context.checks,
+        `${context.step}.core.selectedIndex`,
+        `Session row ${String(wantIndex)} is the selected one`,
+        at === wantIndex,
+        at < 0 ? 'the selection is not among the rendered Session rows' : `row ${String(at)}`,
+      )
+    }
+
+    const contains = typeof context.args.composerContains === 'string' ? context.args.composerContains : ''
+    const omits = typeof context.args.composerOmits === 'string' ? context.args.composerOmits : ''
+    if (contains !== '') {
+      exact(
+        context.checks,
+        `${context.step}.core.composerContains`,
+        `the composer holds ${JSON.stringify(contains)}`,
+        read.composer.includes(contains),
+        read.composer === '' ? 'the composer is empty' : JSON.stringify(read.composer.slice(0, 80)),
+      )
+    }
+    if (omits !== '') {
+      exact(
+        context.checks,
+        `${context.step}.core.composerOmits`,
+        `the composer does not hold ${JSON.stringify(omits)}`,
+        !read.composer.includes(omits),
+        read.composer === '' ? 'the composer is empty' : JSON.stringify(read.composer.slice(0, 80)),
+      )
+    }
+
+    // Record the id the page opened. \`startBlankSession\` mints it inside the page and
+    // \`openSession\` consumes it there, so nothing else in the run can name it — and a
+    // scenario that cannot name the Session it created cannot tell a promotion from
+    // an unchanged list.
+    if (context.args.record === true) {
+      const key = String(read.selected[0] ?? '')
+      const id = key.startsWith('session:') ? key.slice('session:'.length) : ''
+      if (id !== '') {
+        context.scratch.openedLocalSessionId = id
+        context.scratch.blankLocalSessionId = id
+      }
+      exact(
+        context.checks,
+        `${context.step}.core.recorded`,
+        'the open Session was recorded',
+        id !== '',
+        id === '' ? 'no Session row is selected' : id,
+      )
+    }
+
+    return { selected: read.selected, selectedKey: read.selected[0] ?? '', composer: read.composer }
+  },
+
   'ui.attr': async context => {
     if (context.page === undefined) throw new Error('ui.attr needs the ui driver')
     const name = String(context.args.attr ?? '')

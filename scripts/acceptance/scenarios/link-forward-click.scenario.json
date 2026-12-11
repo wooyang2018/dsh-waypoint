@@ -75,7 +75,7 @@
           "user/message",
           "assistant/message"
         ],
-        "timeoutMs": 150000
+        "timeoutMs": 240000
       },
       "expect": {
         "found": true

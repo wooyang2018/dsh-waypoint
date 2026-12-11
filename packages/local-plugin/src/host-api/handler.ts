@@ -384,6 +384,21 @@ const HANDLERS: EndpointHandlers = {
       requireStringField(body, 'sessionId'),
     )
   },
+  // The harness sets this to reach the approval bridge at all: whether a model
+  // calls a file-writing tool is its own choice, but whether the *host raises an
+  // approval* is a policy. Without it a scenario can only hope the model asks.
+  'host/session/approval': ({ service, payload }) => {
+    const body = requireRecord(payload)
+    const policy = requireStringField(body, 'policy')
+    if (policy !== 'ask' && policy !== 'never') {
+      throw new LocalError('request/invalid', 'policy must be "ask" or "never"')
+    }
+    return service.setApprovalPolicy(
+      requireStringField(body, 'hostId'),
+      requireStringField(body, 'sessionId'),
+      policy,
+    )
+  },
   'host/web-url': ({ service, payload }) => service.webUrl(requireStringField(payload, 'hostId')),
   'host/ports/publish': async ({ service, payload }) => {
     const body = requireRecord(payload)

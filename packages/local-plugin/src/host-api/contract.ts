@@ -59,6 +59,7 @@ export type HostApiEndpoint =
   | 'host/session/prompt'
   | 'host/session/command'
   | 'host/session/cancel'
+  | 'host/session/approval'
   | 'host/web-url'
   | 'host/ports/publish'
   | 'host/model-catalog'
@@ -432,6 +433,8 @@ export interface HostApiPayloads {
    */
   'host/session/command': { localSessionId: string; line: string }
   'host/session/cancel': { hostId: string; sessionId: string }
+  /** Raise approvals on the host for one Session, so a mirrored card can be exercised. */
+  'host/session/approval': { hostId: string; sessionId: string; policy: 'ask' | 'never' }
   'host/web-url': { hostId: string }
   'host/ports/publish': { hostId: string; remotePort: number }
   'host/model-catalog': { hostId: string }
@@ -498,6 +501,7 @@ export interface HostApiValues {
   'host/session/goal': MirrorGoalAnswer | null
   'host/session/prompt': AcceptedResult
   'host/session/cancel': AcceptedResult
+  'host/session/approval': AcceptedResult
   'host/web-url': WebUrlResult
   'host/ports/publish': PublishPortResult
   'host/model-catalog': ModelCatalogResult

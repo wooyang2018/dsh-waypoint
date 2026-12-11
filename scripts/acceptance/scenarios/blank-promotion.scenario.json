@@ -1,0 +1,199 @@
+{
+  "id": "blank-promotion",
+  "title": "A blank Session created by the sidebar's New session is local, survives a host restart, and promotes on its first prompt",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": {
+      "mirrorSessions": false
+    },
+    "needsProvider": "deepseek-official"
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-blank"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-blank"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-blank"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "args": {
+        "record": true
+      },
+      "expect": {
+        "count": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-blank",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-blank"
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "新建会话",
+          "New chat"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "args": {
+        "compare": true
+      },
+      "expect": {
+        "unchanged": true
+      }
+    },
+    {
+      "verb": "session.restart-host",
+      "expect": {
+        "replaced": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.selected",
+      "args": {
+        "record": true,
+        "composerOmits": "Say the single word"
+      },
+      "expect": {}
+    },
+    {
+      "verb": "ui.type",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "text": "Say the single word: promoted"
+      },
+      "expect": {
+        "typed": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "args": {
+        "compare": true,
+        "until": {
+          "countAboveBaseline": 1
+        },
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "unchanged": false
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "after-promotion"
+      }
+    }
+  ]
+}

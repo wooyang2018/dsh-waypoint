@@ -370,6 +370,10 @@ export async function readAgentState(destination, options = {}) {
  *   states when it needs the machine to itself.
  * @property {'agent' | 'host' | 'ui' | 'desktop'} [driver] Which driver must run the scenario.
  * @property {boolean} [model] The scenario sends a prompt, which spends a real model call.
+ * @property {string} [needsProvider] A provider route the host must be able to serve,
+ *   because the behaviour under test falls back to it. A host without that provider is
+ *   `environment-invalid`, not a failure: the product is doing what it was written to
+ *   do and the machine cannot complete the turn.
  * @property {boolean} [fault] The scenario changes the host on purpose (a restart), so
  *   `run.identity-stable` reports `skipped` instead of failing.
  * @property {boolean} [noHost] Boot the driver's host **without registering the SSH

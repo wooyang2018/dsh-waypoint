@@ -61,9 +61,10 @@
       "verb": "session.await",
       "args": {
         "types": [
-          "user/message"
+          "user/message",
+          "turn/end"
         ],
-        "timeoutMs": 60000
+        "timeoutMs": 180000
       },
       "expect": {
         "found": true
@@ -92,18 +93,15 @@
     {
       "verb": "ui.click",
       "args": {
-        "role": "treeitem",
-        "name": "dsh-waypoint-acceptance"
-      },
-      "expect": {
-        "clicked": true
+        "selector": "[role=\"treeitem\"][aria-expanded=\"false\"]:has-text(\"dsh-waypoint-acceptance\")",
+        "optional": true
       }
     },
     {
       "verb": "ui.wait",
       "args": {
-        "selector": "[role=\"treeitem\"]:has(button[aria-label^=\"会话\"]), [role=\"treeitem\"]:has(button[aria-label^=\"Session\"])",
-        "timeoutMs": 30000
+        "timeoutMs": 30000,
+        "row": "created"
       },
       "expect": {
         "appeared": true
@@ -112,10 +110,16 @@
     {
       "verb": "ui.click",
       "args": {
-        "selector": "[role=\"treeitem\"]:has(button[aria-label^=\"会话\"]), [role=\"treeitem\"]:has(button[aria-label^=\"Session\"])"
+        "row": "created"
       },
       "expect": {
         "clicked": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "row-selected-before-archive"
       }
     },
     {

@@ -31,18 +31,21 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 `acceptance.md` 的判定机制设计得对：没有证据的 `met` 被拒、引用的产物必须存在、失败优先于悬而未决。问题不在机制，在**用法**——六条判定检查里，四条问的是产品已经在发布的事实（那行是不是绿的、菜单里有没有行、终端在不在远端、重复发布是不是同一个端口），而每一条都让整趟运行停在 `awaiting-judgement`，`suite.mjs` 把 4 折进 3，于是**带判定检查的场景永远不可能让套件返回 0**。
 
-**现在的规则**：判定是最后手段，写之前先问「产品把这件事发布成什么可观测的形态」。四条被换成精确断言之后，「全绿」第一次成为一个机器能给出的答案。剩下的一条（原生文件选择）不是判定问题而是**人手问题**，`acceptance.md` 的「需要人手的清单」一节把试过的五条自动化路径和各自的失败方式都写下来了。
+**现在的规则**：判定是最后手段，写之前先问「产品把这件事发布成什么可观测的形态」。四条被换成精确断言之后，「全绿」第一次成为一个机器能给出的答案；余下那条原生文件选择的场景后来被**整个删除**（连同 `gate` / `keep-alive` / `--resume` 重跑步），因为它需要人在中途操作，而那不叫覆盖——见 `acceptance.md` 的「尚未找到自动化路径的其它行为」，那里现在写的是**人工验收步骤**，不是代码。
 
-### 一个 `keep-alive` gate 得先真的活着
+### 需要人中途操作的检查，不要写成场景
 
-`desktop-attachment` 需要在 gate 之后由人在**还开着**的应用窗口里操作，而那条路径三处同时坏，且三处都只在真机上暴露：
+这条是上面那个删除的完整理由，值得单独记。`desktop-attachment` 曾经声明 `"gate": "keep-alive"`：运行停在那一步、把桌面应用留着、由人在系统文件对话框里选一个文件，再 `--resume` 跑 gate 之后的断言。它从未在无人值守的情况下通过过——**每一次套件运行都是 `awaiting-judgement`**，而 `suite.mjs` 折出来的结论永远低于绿。
+
+那条路径本身也是坏的，三处同时，且都只在真机上暴露：
 
 - 子进程的 stdout/stderr 接在本进程持有的 `createWriteStream` 上，`finish()` 的 `process.exit` 之后子进程下一次写入就 EPIPE，应用自己退出；
 - Windows 上子进程没有 `detached`，于是它随父进程一起被杀；
 - `--resume` 里根本没有步循环——gate 之后的步在结构上无法执行，而 `resume.json` 也没记下重新附着所需的 endpoint。
 
-**现在的规则**：一个「把东西留给调用者」的驱动，日志走**文件描述符**（子进程持有自己的副本，父进程退出不影响它），子进程 `detached: true` 且父进程 `unref()`，并且把「怎么回到它」记进产物里。`stopChild` 在 Windows 上用 `taskkill /T` 关整棵树，所以生命周期没变。
+三处都修好、探针证明应用能在父进程退出八秒后仍答 `/json/version` 之后，结论仍然是把这条场景删掉：能力可以修，**「等人」这件事修不掉**。
 
+**现在的规则**：一条需要人在中途操作的检查，**一行代码都不写**——不留场景、不留 `manual` 标记、不留 `gate` 语义。它归入 `acceptance.md` 的「尚未找到自动化路径的其它行为」，写成用户直接操作界面的人工验收步骤。两个 `desktop` 修复作为孤立的好改动留下，理由见 `drivers/desktop.mjs`：shell 把地址交给系统浏览器之后，一次运行要重新附着一个新窗口，两处都需要。
 ### 宿主提供的输入形状让两边都绿
 
 1.4.0 那次发布是这么过去的：`mirror-subagent-start.test.ts` 拿 `test.record.anchor` 断言目录翻译，而它在 Windows 机上形如 `C:\…`、在 CI 上形如 `/tmp/…`，于是本地跑证明的是盘符那一种形状，ubuntu 跑证明的是 POSIX 那一种。两边都绿，而规则只对 POSIX 客户端是坏的，只有 CI 那台机器看得见。
@@ -74,6 +77,26 @@ const event = { …, target: anchor, preventDefault() {…} }
 `test/node/` 与 `test/client/` 是按世界切的类型工程。给 Node 那侧开 `lib: DOM` 能立刻让一个放错目录的文件变绿，同时把这唯一一道「host 代码里不许出现 `document`」的守卫关掉。
 
 **现在的规则**：目录就是归属——Node 工程报了一个 DOM 名字，说明文件放错了目录。`check-test-projects.mjs` 拒绝落在两个目录之外、以及不再命名它所读世界的工程。
+
+### 折叠的工作区分组里没有会话行，而选择器不会告诉你
+
+一个场景只有在会话行**存在于文档里**时才能点它，而侧边栏把会话行渲染在展开的工作区分组内。折叠的分组里一行都没有。症状不是「找不到元素」那么清楚——`data-row-key` 是文档级选择器，所以只要**别的**分组开着，`ui.wait { row: "created" }` 就会成功，随后那次点击落空，`Ctrl+Alt+A` 于是作用在侧边栏当时选中的那个会话上。
+
+这条花了三轮才定位，因为每一步单独看都「成功」：展开报 `clicked: true`、等行报 `appeared: true`、点击报 `clicked: true`、按键后出现「会话已归档」的提示、归档集合也确实从 7 变成 8。**唯一不对的是归档的不是这个场景创建的会话。**
+
+三条一起修才成立：
+
+- **展开按状态寻址**，不按名字：`[role="treeitem"][aria-expanded="false"]:has-text("<本场景自己的路径>")`。用 `:has-text("dsh-waypoint-")` 会匹配主目录里遗留的每一个测试工作区，`.first()` 展开的是「碰巧先渲染的那个」。
+- **`Ctrl+Alt+A` 需要选区先跟上**。DOM 里行的 `aria-selected` 是即时更新的，应用自己的选中状态晚一帧。点击后立刻按键会归档「上一次选中的」，加一步截图（它换一轮帧）就稳定归档目标。探针里显式等 1.2 秒也是同样的效果。
+- **被判归档的会话必须空闲**。一个正在运行的会话按归档不会归档——主机留着它。截图里看得见：转写写着「深度探索中，用时 1 秒…」、按钮是停止而不是发送。原来的 `session.await` 只等 `user/message`，那是主机**接受提示**那一刻写的，比模型答完早一整个轮次；要等 `turn/end`。
+
+### 目标的轮次数字由模型决定，断言只能是方向性的
+
+`session-goal-counts` 与 `session-goal-rounds` 会发 `/goal … Stop after one round.`，然后等 `turn/end`——到那时那一轮**已经跑完**。可第二步的断言是 `goalRounds: 0`、`goalRoundsStarted: 0`、`goalPhase: "active"`，也就是「刚创建、什么都没发生」。
+
+四次运行里 `goalRounds` 是 1, 1, 2, 1。数字会动，因为它数的是**模型自己决定跑了几轮**，而那不是本仓库控制的东西。`goalRoundsStarted` 也不是同一个量：它取自**最后一次** `goal/change`，创建那一刻就是 0，无论之后跑了多少轮——实测 `goalRounds: 2, goalRoundsStarted: 0, phase: "active"`。断言 `goalRoundsStarted >= 1` 是在向主机索要一个它从不声称的字段。
+
+这两个场景要证明的是标题里那句话，而它是**方向性**的：一次 `goal/change` 不得声称超过转写实际持有的 goal 源消息数。那就是 `goalRoundsShort: false`，它在每一次运行里都成立，包括那些因为写死数字而失败的行。于是断言改成 `goalRounds: { min: 1 }`（让不变量非空）+ `goalRoundsShort: false`，pause 那半段接受 `create|complete|pause`——一个自己跑完的目标不能暂停，`/goal pause` 会答「not valid for the current state」。
 
 ## 打包与发布
 
