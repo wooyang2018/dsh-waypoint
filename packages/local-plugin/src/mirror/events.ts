@@ -9,13 +9,13 @@ const SURFACE_TYPES = new Set([
 /**
  * What one event type is *to the mirror*, as three answers at once.
  *
- * The mirror reads a remote log three ways, and each reading used to own its own
- * list of type names: `isInjectedContext` decided what replay drops, `SURFACE_TYPES`
- * decided what is a transcript node, and `MIRROR_LOCAL_APPENDS` (in
- * `mirror/service.ts`) decided what the mirror might itself have written. Three
- * lists of the same vocabulary drift, and the drift is silent in the worst
- * direction: a newly appended local type missing from `MIRROR_LOCAL_APPENDS` reads
- * as remote content that the record does not account for, so
+ * The mirror reads a remote log three ways: `isInjectedContext` decides what replay
+ * drops, `SURFACE_TYPES` decides what is a transcript node, and
+ * `MIRROR_LOCAL_APPENDS` (in `mirror/service.ts`) decides what the mirror might
+ * itself have written. Three separate lists of one vocabulary drift, and the drift
+ * is silent in the worst direction: a newly appended local type missing from
+ * `MIRROR_LOCAL_APPENDS` reads as remote content that the record does not account
+ * for, so
  * `#transcriptBeyondRecord` concludes the replay floor is behind the log and
  * raises `lastSeq` past events nobody has seen.
  *
@@ -115,13 +115,14 @@ const BOOKKEEPING_TYPES: readonly string[] = [
 ]
 
 /*
- * Two types used to be dropped here as "noise", and both decisions were reversed.
+ * `compaction/start` / `compaction/end` are replayed, and the drop filter above
+ * must not reclaim them.
  *
- * `compaction/start` / `compaction/end` are now replayed. They are not
- * surface-eligible (`SURFACE_EVENT_TYPES` in `@deepseek-ai/dsh-session` holds only
- * the message types), so replaying them adds no transcript node and cannot invent
- * a conversation. `start` *is* a lock — DSH scans backwards for an unmatched one
- * and refuses `busy` — but the lock is inert here: the mirror never compacts.
+ * They are not surface-eligible (`SURFACE_EVENT_TYPES` in `@deepseek-ai/dsh-session`
+ * holds only the message types), so replaying them adds no transcript node and
+ * cannot invent a conversation. `start` *is* a lock — DSH scans backwards for an
+ * unmatched one and refuses `busy` — but the lock is inert here: the mirror never
+ * compacts.
  * Automatic compaction rides `agent/pre-step`, which only `dsh-agent-loop`
  * dispatches and this façade is not a loop agent; `/compact` is forwarded through
  * `session.command` rather than run here (it is absent from
@@ -145,9 +146,9 @@ const BOOKKEEPING_TYPES: readonly string[] = [
  * analytics, not a state error, and the alternative is two client panels that
  * silently omit every compaction.
  *
- * `agent/inbox/spliced` used to be here too, for a reason that was simply wrong:
- * it is not a lock and carries no forward-only semantics, so replaying it is
- * idempotent and builds the queue the Session actually holds.
+ * `agent/inbox/spliced` belongs on the replayable side for the same shape of
+ * reason: it is not a lock and carries no forward-only semantics, so replaying it
+ * is idempotent and builds the queue the Session actually holds.
  */
 
 /**
@@ -240,8 +241,8 @@ export function isClassifiedEventType(type: string): boolean {
 /**
  * Types the mirror may have appended itself, as a set for the backward read.
  *
- * The drop-in replacement for the constant that used to live in
- * `mirror/service.ts`: `#transcriptBeyondRecord` asks whether a local node above
+ * Derived here so `mirror/service.ts` does not keep a second copy:
+ * `#transcriptBeyondRecord` asks whether a local node above
  * `localSeqAtLastSeq` could be the mirror's own bookkeeping. Derived rather than
  * written out, so adding a type to the role table cannot leave this set behind.
  *
@@ -691,12 +692,11 @@ export function isNoLocalAnswerer(error: unknown): boolean {
  * transcript's prompts and can stall the mirror on a large synthetic message, so
  * they are dropped.
  *
- * This is the only filter left on replay, and the name says why. It used to be
- * `isMirrorNoise` and also dropped a type-level class — the remote compaction
- * lock — which is now replayed instead; that reversal, and why the lock is inert
- * here, is argued at the top of this module. What remains is genuinely about one
- * event *source*, not about a class of types, so a type-level role cannot answer
- * it and the function reads the payload.
+ * This is the only filter left on replay, and the name says why: it answers about
+ * one event *source*, not about a class of types, so a type-level role cannot
+ * answer it and the function reads the payload. The remote compaction lock is an
+ * example of something a type-level filter would wrongly drop — why it is inert
+ * here is argued at the top of this module.
  *
  * **The injection rule is an allowlist of what is *not* a prompt, never a
  * denylist keyed on "the source is not a human".** Those two readings agree on
@@ -832,13 +832,12 @@ export function appendRemoteEvent(
   // the sender does not conclude from an emptied array that the user cancelled.
   //
   // The match is the id the prompt already carried and the host wrote back as
-  // `source.rpcId`. It used to be resemblance — text, then an attachment
-  // signature, then a looser attachment shape — because a local copy existed and
-  // the echo had to be matched back to it; every tier was a guess about what the
-  // remote may legitimately change, and a wrong guess claimed a message another
-  // client had sent. An id is not a guess: an echo that does not carry this
-  // prompt's id is not this prompt's echo, and it is appended as the history it
-  // is.
+  // `source.rpcId`. Resemblance — text, then an attachment signature, then a looser
+  // attachment shape — is what a local copy would force, and every tier of it would
+  // be a guess about what the remote may legitimately change: a wrong guess claims a
+  // message another client sent. An id is not a guess: an echo that does not carry
+  // this prompt's id is not this prompt's echo, and it is appended as the history
+  // it is.
   if (event.type === 'user/message' && runtime.pendingUsers.length > 0) {
     const rpcId = messageRpcId(event.data)
     if (rpcId !== undefined) {
@@ -901,9 +900,8 @@ export function toSeedEvent(
  * Read the model the remote Session actually used from its own log.
  *
  * The `request/header` event carries an `EpochHeader` under `data.header`:
- * `{ header: { config: { provider, model, reasoningEffort } }, reason }`. An
- * earlier version read `data.config`, which never matched, so every mirror
- * advertised the fallback model no matter what the remote ran.
+ * `{ header: { config: { provider, model, reasoningEffort } }, reason }`, which
+ * is the only shape DSH writes.
  *
  * The newest header wins: a session that switched models mid-flight should show
  * the one in force at the end. `reason` needs no filtering — every variant
@@ -918,10 +916,8 @@ export function modelOptions(events: readonly RemoteSessionEvent[]): MirrorAgent
     if (event?.type !== 'request/header') continue
     const data = event.data as {
       header?: { config?: { provider?: unknown; model?: unknown; reasoningEffort?: unknown } }
-      /** Pre-`header` shape, still accepted so an older log tail is readable. */
-      config?: { provider?: unknown; model?: unknown; reasoningEffort?: unknown }
     }
-    const config = data.header?.config ?? data.config
+    const config = data.header?.config
     if (typeof config?.provider === 'string' && typeof config.model === 'string') {
       return {
         provider: config.provider,
