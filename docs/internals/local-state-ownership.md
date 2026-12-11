@@ -270,9 +270,23 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 
 ### 4.6 缓存过期而非错误
 
-最后一类不会报错，只会给出偏旧或偏小的答案，多数是安全降级：`mirror-windows.json` 落后、`remoteArchived` 落后、`RemoteChangesCache`（上限 256）、`pendingSelection`（随 runtime 消失）、`#mintedPaths`、`#routingMisses`、可见性与通知 TTL、`CATALOG_TTL_MS`。
+最后一类不会报错，只会给出偏旧或偏小的答案。判据只有一条：**过期会不会放大能力**。「放大」指它让远端本来会拒绝的操作看起来可以（或反过来），「缩小」指它只是少给一点东西。放大的一律删掉；缩小的保留，但必须在这里写明为什么是缩小，否则下一个读代码的人无法判断它是否还安全。
 
-它们的判据是「过期会不会缩小能力、会不会**扩大**能力」。缩小（少一个可选模型、少一张卡）可以接受；扩大（把远端能接受的操作误判成不能，或反过来）必须修。
+| 缓存 | 位置 | 过期后的答案 | 放大还是缩小 | 处置 |
+|---|---|---|---|---|
+| `remoteArchived` | `mirrors.json` 的 `MirrorRecord` | 远端已归档的会话被显示成可写，提示在本地放行、到远端才被 `ArchivedSessionGate` 拒 | **放大** | 保留，但收紧到最小：只在 agent 真的报了归档集合（`session.archive-list`）时才写，agent 不报就一个标志都不动。这样"过期"只能是"上一次远端说的"，而不是"本机的猜测" |
+| `permission/preset`、`sandbox/mode`、`approval/policy` | 重放事件（本机不写） | 不适用：没有本地副本 | — | 已按 §4.2 消掉；切换走主机自己的 `/permission <preset>` |
+| `pendingSelection` | `MirrorRuntime` | 选择器退回主机已记录的那个模型 | 缩小 | 保留。只活在一次往返里，回显或失败即清 |
+| `RemoteChangesCache` | `remote/workspace-changes.ts` | 变更卡重新问远端，或短暂显示空卡 | 缩小 | 保留（上限 256 条 LRU）。它缓存的是"远端某轮改了什么"，过期只会少一张卡，不会让一个被拒的操作看起来成功 |
+| `reportedTruncations` | `remote/fs.ts` | 同一个目录的"列表被截断"警告可能重复一次 | 缩小 | **已加上限**（`REPORTED_MISS_LIMIT`，与旁边的 miss 集同款）。之前无上限：面板停在一个持续变化的树上会一条路径一个条目地长下去 |
+| `reportedMisses` / `#routingMisses` | `remote/fs.ts`、`remote/routing` | 同一条路由失败可能重复记一次 debug | 缩小 | 保留，已有上限 |
+| `#mintedPaths` | `MirrorRuntime` | 一次 `@` 引用找不到它刚观察到的远端路径 | 缩小 | 保留，随 runtime 消失 |
+| `mirror-windows.json` | 边车 | 重放窗口变窄，更早的历史要重新 seed | 缩小 | 保留。窗口窄的代价是"多读一次快照"，不是"多出一个假答案" |
+| `MODEL_CATALOG_TTL_MS`（60s） | `service.ts` | 模型目录晚 60 秒才反映远端的 provider 变化 | 缩小 | 保留。Settings 页几秒一刷，而这个目录只在远端凭据变化时才变 |
+| `SSH_SCAN_TTL_MS`（30s） | `service.ts` | SSH 清单晚 30 秒 | 缩小 | 保留，且面板有显式 rescan |
+| 可见性与通知 TTL | `mirror/client-claim.ts` | 一条通知过期未投递就丢 | 缩小 | 保留：丢一条提示，不会让某个操作看起来成功 |
+
+**为什么这张表比一眼看上去重要**：每一条"保留"都是一次判断，而判断会被后来的人推翻或误用。写清"为什么是缩小"是唯一让它可复核的方式——一条写不出理由的缓存，按 §7 的第三优先就该删掉。
 
 ## 5. 一个已实证的案例：goal 锁死
 
@@ -322,7 +336,7 @@ goal 不在那张表里（它是命名空间，逐操作转发），却踩在同
 代价要正面承认：入队多一次往返，断连时队列停在最后一次读到的样子；乐观气泡同样多一次往返；取消之后 UI 会显示"仍在运行"直到远端真的结束；模型选择多一次往返，失败必须报错而不是静默留在本地——已物化的镜像现在**不写**这条事件，只转发，草稿是唯一仍要本地写的例外。
 
 **第三优先：删掉读侧的副本（对应 §4.6）。**
-`RemoteChangesCache`、`remoteArchived` 这类缓存，逐个回答「过期会不会放大能力」。放大的一律删掉，缩小的保留并标注为缩小。`permissions` 的缺值兜底改成明确的「远端没说过」空态。
+`RemoteChangesCache`、`remoteArchived` 这类缓存，逐个回答「过期会不会放大能力」。§4.6 已经逐个答过一遍并落成表：没有一项被判为"放大到必须删"，`remoteArchived` 收紧成"只在远端报了归档集合时才写"，`reportedTruncations` 补上了缺失的上限。`permissions` 的缺值兜底仍是「远端没说过」的空态，而不是本机默认。
 代价：缺数据时 UI 更空、更慢，但每次显示的都是真的。
 
 **不做的：新增远端读取。**

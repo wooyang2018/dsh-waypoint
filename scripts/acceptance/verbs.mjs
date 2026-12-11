@@ -746,6 +746,16 @@ export const CORE_VERBS = {
       title: lastEventData(events, 'session/title', 'title'),
       model: lastEventData(events, 'model/selection', 'model'),
       selectionSeq: lastEventSeq(events, 'model/selection'),
+      // The permission state, as the host's own log records it.
+      //
+      // A preset switch writes three durable keys, and a scenario has to be able to
+      // see that they arrived: `sandboxMode` is what actually decides whether a tool
+      // may write on the host, and `permissionPreset` is the name a picker shows. Both
+      // are ordinary replayed events, so reading them here is the same replay the
+      // sidebar does — no extra route, no plugin-side state.
+      sandboxMode: lastEventData(events, 'sandbox/mode', 'mode'),
+      permissionPreset: lastEventData(events, 'permission/preset', 'preset'),
+      approvalPolicy: lastEventData(events, 'approval/policy', 'policy'),
       userMessageCount: events.filter(event => isRecord(event) && String(event.type ?? '') === 'user/message').length,
       // The count a multi-turn assertion actually wants.
       //

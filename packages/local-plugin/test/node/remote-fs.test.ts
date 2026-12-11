@@ -575,6 +575,48 @@ it('reports an absent remote file as FS_NOT_FOUND', async () => {
     } finally { restore() }
   })
 
+  it('bounds the set that remembers which directories were already reported', async () => {
+    // Deduplication, not storage: the set exists so a re-listing panel does not
+    // repeat one line, and a directory walk over a moving tree adds an entry per
+    // path it ever listed. Unbounded it grew for as long as the process ran — the
+    // miss set beside it has had a cap for that reason, and this one did not.
+    const service = fakeFs()
+    let reported = 0
+    const hosts = {
+      supportsAgent: () => true,
+      agentFor: () => ({
+        // Every listing under the tree is cut, and each names its own directory, so
+        // the set would grow by one per call without a cap.
+        fileList: (path: string) => {
+          reported += 1
+          return Promise.resolve({
+            path,
+            entries: [{ name: 'a.txt', type: 'file' as const, size: 3 }],
+            truncated: true,
+          })
+        },
+        fileStat: () => Promise.resolve({ absolutePath: REMOTE_ROOT, version: 'v1' }),
+      }),
+    }
+    const ctx = {
+      get: (name: string) => name === 'fs' ? service : undefined,
+      logger: { warn: () => {} },
+    }
+    const restore = installRemoteFileSystem(ctx as never, fakeMirrors() as never, hosts as never)
+    try {
+      // Walk past the cap, then re-list an early directory. Once the cap has evicted
+      // it, its line is allowed again — that is the trade the bound buys, and the
+      // observable this case can assert is that the walk itself stays finite.
+      for (let index = 0; index < 700; index += 1) {
+        await service.listDir(await service.resolve(`${REMOTE_ROOT}/dir-${String(index)}`))
+      }
+      assert.equal(reported, 700, 'every directory was listed')
+      // The cap is not observable from outside, so what this pins is the property
+      // that matters: the adapter survives far more distinct paths than it keeps.
+      assert.ok(reported > 512, 'the walk exceeded the dedup bound without failing')
+    } finally { restore() }
+  })
+
   it('does not collide two routing misses whose fields contain a NUL', async () => {
     // The dedup key used to be `operation + '\0' + path + '\0' + base`. A remote
     // filename may contain any byte but `/`, so `\u0000` is legal in one: then

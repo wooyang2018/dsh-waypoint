@@ -1,0 +1,214 @@
+{
+  "id": "permission-preset",
+  "title": "Switching the permission preset in a mirrored Session reaches the host that enforces it",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": {
+      "mirrorSessions": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Reply with the single word: ok"
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "user/message",
+          "turn/end"
+        ],
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-acceptance",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "treeitem",
+        "name": "$target · dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "row": "created",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "button",
+        "name": [
+          "访问模式",
+          "Access mode"
+        ],
+        "match": "contains",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "访问模式",
+          "Access mode"
+        ],
+        "match": "contains"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "menuitemradio",
+        "name": [
+          "工作区内修改",
+          "Workspace Write"
+        ],
+        "match": "contains",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "permission-menu"
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitemradio",
+        "name": [
+          "工作区内修改",
+          "Workspace Write"
+        ],
+        "match": "contains"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "sandbox/mode"
+        ],
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 200,
+        "until": {
+          "sandboxMode": "workspace-write"
+        },
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "sandboxMode": "workspace-write",
+        "permissionPreset": "workspace-write",
+        "promptCount": 0
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "after-permission-switch"
+      }
+    }
+  ]
+}

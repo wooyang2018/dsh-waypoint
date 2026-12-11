@@ -19,6 +19,23 @@
 
 ### Changed
 
+- **Switching a permission preset on a mirrored Session reaches the host that enforces it.** A preset is three
+  durable keys — `permission/preset`, `sandbox/mode`, `approval/policy` — and the picker applies all three by
+  calling the bare log appenders, which only append. On a mirror that produced a permission state the host
+  never adopted: the picker showed one preset while the host enforced another, and because `sandbox/mode` is
+  what decides whether a tool may write, the visible lie had consequences. The approval half was no better:
+  `set` calls `setApprovalPolicy` directly rather than `approval.setPolicy`, so the forwarding adapter never
+  saw it. The host already owns the operation — `/permission <preset>` is the command its own picker submits,
+  and a mirrored Session's commands execute in the process holding its log — so the switch forwards that line
+  and the replay brings all three events back. A refusal, an unparsed line and a disconnected host all throw
+  with a `ui` key (`error.mirrorPermissionPresetFailed`), and nothing is written locally. The listener that
+  turned any local `sandbox/mode` append into a remote write is gone with it: it existed to carry this
+  preset's sandbox half, and it was the last place a value this machine had merely replayed could become a
+  write of its own.
+- **`reportedTruncations` is bounded.** The set that keeps a re-listing panel from repeating "this directory
+  was cut" had no cap, while the miss set beside it has had one all along: a panel left open on a moving tree
+  added an entry per path it ever listed, for as long as the process ran. Same `REPORTED_MISS_LIMIT`, same
+  reason — deduplication needs a bound the panel's lifetime cannot outgrow.
 - **Archiving a mirrored Session reaches the remote first, and a failure leaves the row where it is.** The
   local archive used to be written first and the remote call forwarded afterwards, with a failure swallowed
   into a toast. The two halves are not independent: hiding the local row is exactly what makes the mirror

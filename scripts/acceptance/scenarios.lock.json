@@ -20,6 +20,7 @@
     "model-menu.scenario.json": "b325bc833030c14a0237e4d01efa2de8bbd9a6e64f0a0474bb28408e9a996dc4",
     "new-session-global.scenario.json": "404f48ce3fa478298f0624768efaa2a6865577e85c292fe699722e2ebdf23a1e",
     "new-session-twice.scenario.json": "7cd382872cae0335fee435a7120d2555332e073f9cd26a633cbfd0c60bdd9770",
+    "permission-preset.scenario.json": "8b1f3bfd2eb8eed691004799b9a5e9439fa76af2aa50860ecc16ffd1d1f93eb8",
     "session-archive.scenario.json": "cd747108de4b36697a12f44d6e228227795d7e492b6ba444cdb1d812d246a6ec",
     "session-create.scenario.json": "0a0f53ba44fdc69710d601bb90969edeace10dbed22dc6eb55a82e9536842484",
     "session-fork.scenario.json": "6cd4d4f55bbabcb6ca6486ca68b1b91af7b95a7c3a4bbf68470b5ff99dfbc819",
