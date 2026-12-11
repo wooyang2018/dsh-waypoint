@@ -906,6 +906,12 @@ export const CORE_VERBS = {
       const settled = Object.entries(until).every(([key, value]) => {
         if (key === 'contains') return wantedId !== '' && ids.includes(wantedId) === (value === true)
         if (key === 'count') return ids.length === value
+        // Relative to what this run last recorded: an absolute count would embed the
+        // operator's own Session total, which differs per host and per run.
+        if (key === 'countAboveBaseline') {
+          const recordedCount = Array.isArray(context.scratch.sessionIds) ? context.scratch.sessionIds.length : 0
+          return ids.length >= recordedCount + Number(value)
+        }
         if (key === 'archivedWanted') return wantedId !== '' && archivedNow.includes(wantedId) === (value === true)
         return true
       })

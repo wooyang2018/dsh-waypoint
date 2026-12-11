@@ -619,6 +619,26 @@ export const UI_VERBS = {
       )
     }
 
+    // Record the id the page opened. \`startBlankSession\` mints it inside the page and
+    // \`openSession\` consumes it there, so nothing else in the run can name it — and a
+    // scenario that cannot name the Session it created cannot tell a promotion from
+    // an unchanged list.
+    if (context.args.record === true) {
+      const key = String(read.selected[0] ?? '')
+      const id = key.startsWith('session:') ? key.slice('session:'.length) : ''
+      if (id !== '') {
+        context.scratch.openedLocalSessionId = id
+        context.scratch.blankLocalSessionId = id
+      }
+      exact(
+        context.checks,
+        `${context.step}.core.recorded`,
+        'the open Session was recorded',
+        id !== '',
+        id === '' ? 'no Session row is selected' : id,
+      )
+    }
+
     return { selected: read.selected, selectedKey: read.selected[0] ?? '', composer: read.composer }
   },
 

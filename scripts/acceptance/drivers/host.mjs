@@ -386,7 +386,9 @@ export async function startHost(options) {
   let child = startChild()
   try {
     const url = await waitForUrl(child, logPath)
-    const attached = await connectPage(carrier, { url })
+    // Mutable on purpose: `restart()` replaces this, and every accessor below reads
+    // through it so a caller that restarted does not keep a closed browser handle.
+    let attached = await connectPage(carrier, { url })
     let page = attached.page
     if (options.addHost !== false) await addAndWaitConnected(page, destination)
     return {
@@ -395,7 +397,7 @@ export async function startHost(options) {
       logPath,
       sshConfigPath,
       get page() { return page },
-      browser: attached.browser,
+      get browser() { return attached.browser },
       carrier,
       child,
       /**
@@ -417,8 +419,8 @@ export async function startHost(options) {
         child = startChild()
         const next = await waitForUrl(child, logPath)
         await attached.close()
-        const reattached = await connectPage(carrier, { url: next })
-        page = reattached.page
+        attached = await connectPage(carrier, { url: next })
+        page = attached.page
         return next
       },
       async close() {
@@ -606,16 +608,19 @@ export async function readState(page) {
  * @param {Page} page
  * @returns {Promise<HostApi>}
  */
-export async function hostApi(page) {
-  const state = await readState(page)
+export async function hostApi(pageOrResolver) {
+  // A driver that can restart its host replaces its page, and a facade bound to the
+  // old one keeps calling a closed target. A resolver lets every call follow it.
+  const resolvePage = typeof pageOrResolver === 'function' ? pageOrResolver : () => pageOrResolver
+  const state = await readState(resolvePage())
   const host = state.hosts[0]
   const hostId = host === undefined ? '' : host.id
   /** @param {string} endpoint @param {Record<string, unknown>} [payload] */
-  const call = (endpoint, payload = {}) => apiCall(page, endpoint, payload)
+  const call = (endpoint, payload = {}) => apiCall(resolvePage(), endpoint, payload)
   return {
-    page,
+    get page() { return resolvePage() },
     hostId,
-    state: () => readState(page),
+    state: () => readState(resolvePage()),
     workspaces: async () => {
       const value = await call('host/workspaces', { hostId })
       return Array.isArray(value.workspaces) ? /** @type {Record<string, unknown>[]} */ (value.workspaces) : []

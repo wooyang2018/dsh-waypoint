@@ -32,7 +32,7 @@ import { readManifest, repoRoot } from '../lib/paths.mjs'
 import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, skipped, tally } from './checks.mjs'
 import { hostApi, startHost } from './drivers/host.mjs'
 import { startDesktop } from './drivers/desktop.mjs'
-import { certify, probe, readAgentState } from './env.mjs'
+import { certify, probe, readAgentState, sshRun } from './env.mjs'
 import { archiveIsStale, inspectPluginTarball, newestSourceMtime } from './package-contract.mjs'
 import { validateCitation } from './evidence.mjs'
 import { redact, redactDeep } from './redact.mjs'
@@ -224,6 +224,8 @@ try {
   process.exit(2)
 }
 
+
+
 const requirements = scenario.requires ?? {}
 /**
  * The remote home this run talks to, when the scenario declares an isolated one.
@@ -326,6 +328,23 @@ log(`agent present=${String(state.present)} version=${state.agentVersion} dsh=${
 const environment = certify(facts, state, requirements)
 log(`environment status=${environment.status} problems=${environment.problems.join('; ') || 'none'}`)
 for (const warning of environment.warnings) log(`environment warning: ${warning}`)
+
+// A provider the behaviour under test falls back to when the profile exposes no
+// default selection — see `#createBlankSession`, which falls back to
+// `deepseek-official`. Checked against the host's own credential file rather than
+// assumed, because this fleet serves a `tt-switch` route instead and the turn would
+// fail with no card on either side.
+const needsProvider = typeof requirements.needsProvider === 'string' ? requirements.needsProvider : ''
+if (needsProvider !== '' && environment.status === 'ok') {
+  const refs = await sshRun(target, 'cat ~/.dsh/.credentials.yaml 2>/dev/null || true', { timeoutMs: 20_000 })
+    .catch(() => '')
+  if (!refs.includes(needsProvider)) {
+    environment.status = 'invalid'
+    environment.problems.push(
+      `the host serves no credentials for "${needsProvider}", which this behaviour falls back to`,
+    )
+  }
+}
 
 /** @type {Check[]} */
 const checks = createChecks()
@@ -505,7 +524,9 @@ const host = driver === 'agent'
   : driver === 'desktop'
     ? await startDesktop({ target, pluginConfig: requirements.pluginConfig, addHost })
     : await startHost({ target, pluginConfig: requirements.pluginConfig, addHost })
-const api = host === undefined ? undefined : await hostApi(host.page)
+// A resolver, not the page: `session.restart-host` replaces the driver's page, and
+// a facade holding the old one fails every later call against a closed target.
+const api = host === undefined ? undefined : await hostApi(() => host.page)
 /** @type {Record<string, unknown>} */
 const scratch = {}
 
