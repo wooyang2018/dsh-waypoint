@@ -145,7 +145,7 @@
     {
       "verb": "ui.wait",
       "args": {
-        "role": "menuitemradio",
+        "role": "button",
         "name": [
           "工作区内修改",
           "Workspace Write"
@@ -166,7 +166,7 @@
     {
       "verb": "ui.click",
       "args": {
-        "role": "menuitemradio",
+        "role": "button",
         "name": [
           "工作区内修改",
           "Workspace Write"
@@ -201,7 +201,7 @@
       "expect": {
         "sandboxMode": "workspace-write",
         "permissionPreset": "workspace-write",
-        "promptCount": 0
+        "promptCount": 1
       }
     },
     {
