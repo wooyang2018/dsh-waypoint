@@ -59,6 +59,43 @@ export function isPortNumber(value: unknown): value is number {
 }
 
 /**
+ * What `ssh` says when the local end of `-L` could not be bound.
+ *
+ * Only the two unambiguous "somebody else holds this port" phrasings are listed.
+ * `Could not request local forwarding` is deliberately absent: it also covers a
+ * remote-side refusal and a permissions problem, and retrying either on another
+ * port would hide the cause instead of fixing it.
+ */
+const LOCAL_BIND_REFUSALS = ['Address already in use', 'cannot listen to port'] as const
+
+/**
+ * Whether one ssh stderr says the local bind was refused because the port was taken.
+ *
+ * Matching text is not ideal, but `ssh` is the one that binds this port and it
+ * reports the refusal only in words; there is no exit code or fd to read. Keeping
+ * the phrases here — in the module that builds the argv — means the caller never
+ * has to know them.
+ * @param stderr - the child's captured stderr.
+ * @returns whether the local bind lost a race for the port.
+ */
+export function isLocalBindRefusal(stderr: string): boolean {
+  return LOCAL_BIND_REFUSALS.some(phrase => stderr.includes(phrase))
+}
+
+/**
+ * Whether a failed start was a local port that somebody else took first.
+ *
+ * The caller's question, not the module's: `planLocalPort` cannot answer it,
+ * because it releases the port it probed and `ssh` binds it later. Only the
+ * child's own refusal says the gap was lost.
+ * @param error - whatever {@link PortForwardTunnel.start} rejected with.
+ * @returns whether re-picking the local port can fix it.
+ */
+export function localPortWasTaken(error: unknown): boolean {
+  return error instanceof LocalError && error.details.localPortInUse === true
+}
+
+/**
  * Validate one forward and return the reason it is unusable, if any.
  *
  * Exported so the host API rejects with the same rule the argv builder enforces,
@@ -196,10 +233,24 @@ export class PortForwardTunnel {
       onExit: options.onExit,
       failure: {
         spawnFailed: error => new LocalError('port/forward-failed', `port forward failed to spawn: ${String(error)}`, { cause: error }),
-        exitedBeforeReady: exit => new LocalError('port/forward-failed', [
-          `port forward exited before it was ready (code ${String(exit.code)}, signal ${String(exit.signal)})`,
-          exit.stderr === '' ? '' : `: ${exit.stderr.split('\n')[0]}`,
-        ].join(''), { ui: { key: 'error.portForwardFailed' } }),
+        exitedBeforeReady: exit => {
+          // Mark the one refusal the caller can retry, and only that one: it
+          // releases the port it probed long before `ssh` binds it, so losing the
+          // gap is ordinary and re-picking the local port is a real fix. Every
+          // other failure keeps its unmarked shape, so nothing silently retries a
+          // problem another port cannot solve.
+          const stderr = exit.stderr.split('\n')[0] ?? ''
+          const localPort = options.forwards[0]?.localPort
+          return new LocalError('port/forward-failed', [
+            `port forward exited before it was ready (code ${String(exit.code)}, signal ${String(exit.signal)})`,
+            stderr === '' ? '' : `: ${stderr}`,
+          ].join(''), {
+            ui: { key: 'error.portForwardFailed' },
+            ...isLocalBindRefusal(exit.stderr) && localPort !== undefined
+              ? { details: { localPort, localPortInUse: true } }
+              : {},
+          })
+        },
       },
     })
     const tunnel = new PortForwardTunnel(options, child)

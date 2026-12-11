@@ -104,9 +104,20 @@ import { scanSshConfig } from './ssh/config.ts'
 import { mergeAliasGroups } from './ssh/alias-groups.ts'
 import { discoverAgent } from './ssh/probe.ts'
 import { parseSshTarget, validateHostLabel, type ParsedSshTarget } from './ssh/target.ts'
-import { PortForwardTunnel, MAX_FORWARDS, forwardProblem, planLocalPort, portIsFree } from './ssh/forward.ts'
+import { PortForwardTunnel, MAX_FORWARDS, forwardProblem, localPortWasTaken, planLocalPort, portIsFree } from './ssh/forward.ts'
 import { Tunnel, allocateLocalPort } from './ssh/tunnel.ts'
 import { dshUpdateFor, resolveLocalDshVersion } from './version.ts'
+
+/**
+ * How many times one publication may re-pick a local port it lost to another
+ * process.
+ *
+ * Each round is a lost race against something else on this machine, so a busy
+ * box can lose more than one. The bound is what keeps a hostile one — a process
+ * that binds whatever port is probed — from turning a click into an unbounded
+ * loop; three attempts then the row carries the refusal like any other.
+ */
+const MAX_PORT_ATTEMPTS = 3
 
 function fingerprintKey(value: string): string {
   return createHash('sha256').update(value).digest('hex')
@@ -1721,14 +1732,18 @@ export class RemoteHostsService {
     // keep an error row the next click can never clear.
     await this.#stopForward(id, remotePort)
 
+    // Planning and binding are two steps, and only the second one is atomic. The
+    // planner binds the port to ask whether it is free and then releases it, so
+    // another process can take it before `ssh` binds it for real — and `ssh`'s
+    // `ExitOnForwardFailure=yes` turns that into an immediate exit. That is a
+    // lost race, not a bad port, so the answer is to pick again; without this the
+    // row went `idle` with "Address already in use" and the next click re-planned
+    // the identical port, which is how a busy machine looked like a broken host.
     let localPort: number
+    // Ports already lost to another process during this publication.
+    const taken = new Set<number>()
     try {
-      localPort = await this.#planLocalPort(
-        remotePort,
-        undefined,
-        port => portIsFree(port),
-        allocateLocalPort,
-      )
+      localPort = await this.#pickForwardPort(remotePort, taken)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       // A busy port is an ordinary answer, so this is not a warning — but it is
@@ -1742,49 +1757,100 @@ export class RemoteHostsService {
     }
 
     const record = this.#requireRecord(id)
-    try {
-      // `start` registers its exit callback before it resolves, so an exit in that
-      // window has no table entry to delete yet; it is recorded here and the
-      // registration below writes the row instead.
-      const launched: { tunnel?: PortForwardTunnel; exited?: ForwardExitInfo } = {}
-      const tunnel = await this.#startForward({
-        sshBinary: this.config.sshBinary,
-        target: parseSshTarget(record.sshTarget),
-        forwards: [{ localPort, remotePort }],
-        connectTimeoutMs: this.config.connectTimeoutMs,
-        strictHostKeyChecking: this.config.strictHostKeyChecking,
-        onExit: info => {
-          if (launched.tunnel === undefined) {
-            launched.exited = info
-            return
-          }
-          this.#onForwardExit(id, remotePort, launched.tunnel, info)
-        },
-      })
-      launched.tunnel = tunnel
-      if (launched.exited !== undefined) {
-        this.#setForwardRow(id, idleForward(remotePort, describeForwardExit(launched.exited)))
+    for (;;) {
+      try {
+        // `start` registers its exit callback before it resolves, so an exit in
+        // that window has no table entry to delete yet; it is recorded here and
+        // the registration below writes the row instead.
+        const launched: { tunnel?: PortForwardTunnel; exited?: ForwardExitInfo } = {}
+        const tunnel = await this.#startForward({
+          sshBinary: this.config.sshBinary,
+          target: parseSshTarget(record.sshTarget),
+          forwards: [{ localPort, remotePort }],
+          connectTimeoutMs: this.config.connectTimeoutMs,
+          strictHostKeyChecking: this.config.strictHostKeyChecking,
+          onExit: info => {
+            if (launched.tunnel === undefined) {
+              launched.exited = info
+              return
+            }
+            this.#onForwardExit(id, remotePort, launched.tunnel, info)
+          },
+        })
+        launched.tunnel = tunnel
+        if (launched.exited !== undefined) {
+          this.#setForwardRow(id, idleForward(remotePort, describeForwardExit(launched.exited)))
+          return this.#forwardRow(id, remotePort)
+        }
+        const bound = tunnel.localPorts[0] ?? localPort
+        const map = this.#forwards.get(id) ?? new Map<number, PortForwardTunnel>()
+        map.set(remotePort, tunnel)
+        this.#forwards.set(id, map)
+        this.#setForwardRow(id, listeningForward(remotePort, bound))
         return this.#forwardRow(id, remotePort)
+      } catch (error) {
+        // Only the lost-race refusal is worth another port. Everything else — a
+        // refused key, an unreachable host, a bad argv — says the same thing
+        // whatever port is chosen, and retrying it would multiply a failure the
+        // user has to read.
+        //
+        // `taken.size + 1` counts the attempt that just failed: the bound is on
+        // total tries, not on retries, so three attempts then the refusal stands.
+        if (!localPortWasTaken(error) || taken.size + 1 >= MAX_PORT_ATTEMPTS) {
+          // A busy or refused local port is an ordinary answer here, not a host
+          // failure: the row carries the reason and the host stays connected.
+          // Logged for the same reason as the planning failure above — the row
+          // cannot say which of the two steps produced it.
+          this.ctx.logger.debug(
+            'dsh-waypoint: starting the forward for %s on %s failed: %s',
+            remotePort,
+            id,
+            error instanceof Error ? error.message : String(error),
+          )
+          this.#setForwardRow(id, idleForward(remotePort, error instanceof Error ? error.message : String(error)))
+          return this.#forwardRow(id, remotePort)
+        }
+        taken.add(localPort)
+        this.ctx.logger.debug(
+          'dsh-waypoint: local port %s for %s was taken before ssh could bind it; choosing another',
+          localPort,
+          remotePort,
+        )
+        try {
+          localPort = await this.#pickForwardPort(remotePort, taken)
+        } catch (planError) {
+          const reason = planError instanceof Error ? planError.message : String(planError)
+          this.#setForwardRow(id, idleForward(remotePort, reason))
+          return this.#forwardRow(id, remotePort)
+        }
       }
-      const bound = tunnel.localPorts[0] ?? localPort
-      const map = this.#forwards.get(id) ?? new Map<number, PortForwardTunnel>()
-      map.set(remotePort, tunnel)
-      this.#forwards.set(id, map)
-      this.#setForwardRow(id, listeningForward(remotePort, bound))
-    } catch (error) {
-      // A busy or refused local port is an ordinary answer here, not a host
-      // failure: the row carries the reason and the host stays connected. Logged
-      // for the same reason as the planning failure above — the row cannot say
-      // which of the two steps produced it.
-      this.ctx.logger.debug(
-        'dsh-waypoint: starting the forward for %s on %s failed: %s',
-        remotePort,
-        id,
-        error instanceof Error ? error.message : String(error),
-      )
-      this.#setForwardRow(id, idleForward(remotePort, error instanceof Error ? error.message : String(error)))
     }
-    return this.#forwardRow(id, remotePort)
+  }
+
+  /**
+   * Choose a local port for one forward, never one this publication already lost.
+   *
+   * `planLocalPort` prefers the remote's own number, which is what keeps a dev
+   * server's absolute links working, and falls back to an ephemeral one. Neither
+   * answer is stable: the probe releases the port before `ssh` binds it. So the
+   * preferred candidate is only offered when it is not already known lost, and a
+   * port that just lost the race is asked for again only to be rejected here —
+   * otherwise the retry would walk straight back into the same collision.
+   *
+   * @param remotePort - the remote port being published.
+   * @param taken - local ports this publication already lost.
+   * @returns a local port to try.
+   */
+  async #pickForwardPort(remotePort: number, taken: ReadonlySet<number>): Promise<number> {
+    for (;;) {
+      const candidate = await this.#planLocalPort(
+        remotePort,
+        undefined,
+        port => portIsFree(port),
+        allocateLocalPort,
+      )
+      if (!taken.has(candidate)) return candidate
+    }
   }
 
   /** Current forward state for one host. */

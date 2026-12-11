@@ -18,6 +18,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
+import { LocalError } from '../../src/errors.ts'
+import type { PortForwardTunnel } from '../../src/ssh/forward.ts'
 import { hostServiceFixture } from '../support/host-service-fixture.ts'
 
 /**
@@ -110,6 +112,110 @@ describe('publishing one port twice', () => {
       assert.equal(planned, 5_173, 'the planner saw the remote port')
       assert.equal(row.phase, 'listening')
       assert.equal(row.localPort, 60_001, 'the row carries the port the planner chose')
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('re-picks the local port when another process takes it before ssh binds it', async () => {
+    // The gap between planning and binding is real: the planner binds the port to
+    // ask whether it is free and then releases it, and `ssh -L` binds it later
+    // with `ExitOnForwardFailure=yes`. Losing that race used to leave an `idle` row
+    // saying "Address already in use", and the next click re-planned the identical
+    // port — so a busy machine looked like a broken host and never recovered.
+    const planned: number[] = []
+    const started: number[] = []
+    const fixture = await hostServiceFixture({
+      planLocalPort: async remotePort => {
+        // The preferred number first, then distinct fallbacks, mirroring the
+        // shipped rule without touching this machine's ports.
+        const next = planned.length === 0 ? remotePort : 60_000 + planned.length
+        planned.push(next)
+        return next
+      },
+      startForward: async options => {
+        const localPort = options.forwards[0]!.localPort
+        started.push(localPort)
+        // The first two attempts lose the port to somebody else, as ssh reports it.
+        if (started.length <= 2) {
+          throw new LocalError('port/forward-failed', 'port forward exited before it was ready (code 255, signal null): bind [127.0.0.1]:5173: Address already in use', {
+            details: { localPort, localPortInUse: true },
+            ui: { key: 'error.portForwardFailed' },
+          })
+        }
+        return {
+          localPorts: [localPort],
+          pid: 4_243 + started.length,
+          stderr: '',
+          stop: async () => {},
+        } as unknown as PortForwardTunnel
+      },
+    })
+    try {
+      const { service, hostId } = fixture
+      await service.connect(hostId)
+      const row = await service.publishPort(hostId, 5_173)
+
+      assert.deepEqual(started, [5_173, 60_001, 60_002],
+        'each retry offers a port this publication has not already lost')
+      assert.equal(row.phase, 'listening', 'a lost race ends in a listening row, not a dead one')
+      assert.equal(row.localPort, 60_002, 'the row names the port that actually bound')
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('does not retry a failure another port cannot fix', async () => {
+    // A refused key or an unreachable host says the same thing whatever local
+    // port is chosen. Retrying would multiply one failure the user has to read,
+    // and would turn a real diagnosis into a port problem.
+    let attempts = 0
+    const fixture = await hostServiceFixture({
+      planLocalPort: async remotePort => remotePort,
+      startForward: async () => {
+        attempts += 1
+        throw new LocalError('port/forward-failed', 'port forward exited before it was ready (code 255, signal null): Permission denied (publickey).', {
+          ui: { key: 'error.portForwardFailed' },
+        })
+      },
+    })
+    try {
+      const { service, hostId } = fixture
+      await service.connect(hostId)
+      const row = await service.publishPort(hostId, 5_173)
+
+      assert.equal(attempts, 1, 'an unmarked failure is tried once')
+      // A row that carries a reason reads as `error`, not `idle`: the distinction
+      // is "nothing tried yet" versus "tried and refused".
+      assert.equal(row.phase, 'error')
+      assert.match(row.error ?? '', /Permission denied/u)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('stops after a bounded number of lost races', async () => {
+    // A machine that takes every port it sees must not turn one click into an
+    // unbounded loop. The bound is what makes the retry safe to add at all.
+    let attempts = 0
+    const fixture = await hostServiceFixture({
+      planLocalPort: async (remotePort, _requested, _isFree, _allocate) => (attempts === 0 ? remotePort : 60_000 + attempts),
+      startForward: async () => {
+        attempts += 1
+        throw new LocalError('port/forward-failed', 'port forward exited before it was ready (code 255, signal null): Address already in use', {
+          details: { localPortInUse: true },
+          ui: { key: 'error.portForwardFailed' },
+        })
+      },
+    })
+    try {
+      const { service, hostId } = fixture
+      await service.connect(hostId)
+      const row = await service.publishPort(hostId, 5_173)
+
+      assert.equal(attempts, 3, 'three attempts, then the refusal stands')
+      assert.equal(row.phase, 'error')
+      assert.match(row.error ?? '', /Address already in use/u)
     } finally {
       await fixture.close()
     }
