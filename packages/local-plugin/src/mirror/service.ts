@@ -128,7 +128,7 @@ import type {
   RemoteChangeTarget,
   WorkspaceRecord,
 } from './types.ts'
-import { FALLBACK_MODEL, appendRemoteEvent, seedWindow,
+import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow,
   canonicalPath,
   declaresTimedQuestions,
   isCompactionCheckpoint,
@@ -3195,7 +3195,7 @@ export class RemoteMirrorService {
     } catch (error) {
       this.#log.debug('dsh-waypoint: blank session flush failed: %s', String(error))
     }
-    const options = this.#defaultSelection() ?? { provider: 'deepseek-official', model: 'deepseek-flash' }
+    const options = await this.#blankSelection(host.id)
     const pending = {
       hostId: host.id,
       localSessionId: localId,
@@ -4658,6 +4658,10 @@ export class RemoteMirrorService {
     selection: MirrorModelSelection,
     runtime?: MirrorRuntime,
   ): Promise<void> {
+    // Nothing to forward: neither side named a route, so the host runs its own
+    // default. Sending the placeholder's empty provider would be refused as an
+    // unknown route, and sending an invented one was the defect this replaces.
+    if (selection.unstated === true) return
     const previous = runtime?.pendingSelection
     if (runtime !== undefined) runtime.pendingSelection = { ...selection }
     try {
@@ -7201,6 +7205,50 @@ export class RemoteMirrorService {
   #defaultSelection(): MirrorModelSelection | undefined {
     const defaults = this.#defaultModelService
     return toMirrorSelection(defaults?.currentSelection?.())
+  }
+
+  /**
+   * The model selection a blank draft starts under.
+   *
+   * Two sources, in order, and the order is the point. The local
+   * default-model service answers first because it is what the operator's own
+   * profile is configured to use. It is not always there, though — a profile
+   * that composes no default-model service (a throwaway acceptance home, for
+   * one) leaves this side with no opinion about which route to run.
+   *
+   * The second source is the host's own catalog, whose `default` is the route
+   * *it* would use. Asking was the fix: the previous fallback was a hardcoded
+   * `deepseek-official`, which describes this repository's fleet rather than the
+   * machine the Session runs on. On a host whose only credential is a different
+   * route, the first prompt of every new conversation died with `no API key for
+   * provider route "deepseek-official"` — and because the failure arrives from
+   * the remote agent it read as a host problem, not as an invented default that
+   * was never this machine's to pick.
+   *
+   * The last rung is a placeholder, not a choice. `MirrorAgent.options` is a
+   * mutable object the selector reads until the remote's first replay lands, so
+   * it cannot be undefined; but naming a route neither side offered would be the
+   * same invention in a quieter place. Such a draft therefore starts under an
+   * empty selection: the first prompt carries no model, the host runs its own
+   * default, and the replayed `request/header` replaces this placeholder. What it
+   * must not do is hand the host a provider nobody configured.
+   *
+   * @param hostId - the host the draft will materialize on.
+   * @returns the route to start under; possibly the empty placeholder.
+   */
+  async #blankSelection(hostId: string): Promise<MirrorModelSelection> {
+    const local = this.#defaultSelection()
+    if (local !== undefined) return local
+    try {
+      const catalog = await this.#hosts.modelCatalog(hostId)
+      const fallback = toMirrorSelection(catalog.default)
+      if (fallback !== undefined) return fallback
+    } catch (error) {
+      // An unreachable host, or an agent too old to serve the catalog route.
+      // The draft still has to open, so this is a note rather than a refusal.
+      this.#log.debug('dsh-waypoint: could not read the host model catalog for %s: %s', hostId, String(error))
+    }
+    return UNSTATED_SELECTION
   }
 
   /**

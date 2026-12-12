@@ -368,6 +368,20 @@ export function seedWindow(snapshot: {
 export const FALLBACK_MODEL: MirrorModelSelection = { provider: 'deepseek-official', model: 'deepseek-flash' }
 
 /**
+ * The selection a blank draft starts under when nothing has named a route.
+ *
+ * Distinct from {@link FALLBACK_MODEL}, which asserts `deepseek-official` — a
+ * route only this repository's fleet is guaranteed to have. Sending that to a
+ * host with different credentials fails the first prompt of every new
+ * conversation with `no API key for provider route …`, which reads as a host
+ * problem rather than as a default this machine invented.
+ *
+ * `unstated` is what makes the difference observable: forwarders skip it, so the
+ * host runs its own default and its replayed `request/header` becomes the answer.
+ */
+export const UNSTATED_SELECTION: MirrorModelSelection = { provider: '', model: '', unstated: true }
+
+/**
  * Marker placed on a remote event the mirror could not reproduce faithfully.
  *
  * A remote `surfaceOp: { op: 'replace', startSeq, endSeq }` names a range in the
