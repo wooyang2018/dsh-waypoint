@@ -542,6 +542,16 @@ for (const item of scenario.judged ?? []) judged(checks, item.id, item.assert, i
 try {
   await runSteps()
 } finally {
+  // What the page said about itself, written beside the verdict whether the run
+  // passed or not. A client-side throw happens before any route the driver calls,
+  // so without this the only evidence a scenario failure leaves is what the DOM
+  // ended up looking like — which is exactly how "the attachment is in the
+  // composer, and the prompt never arrived" survived several rounds of looking.
+  if (host !== undefined && Array.isArray(host.consoleMessages) && host.consoleMessages.length > 0) {
+    writeArtifact('browser-console.json', host.consoleMessages)
+    const errors = host.consoleMessages.filter(item => item.kind !== 'console.warning')
+    log(`browser reported ${String(host.consoleMessages.length)} message(s), ${String(errors.length)} of them errors`)
+  }
   await host?.close()
 }
 

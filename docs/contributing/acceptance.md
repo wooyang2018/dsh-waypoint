@@ -450,24 +450,22 @@ canAcceptDrop = !uploadDenied && (subagent === null || continuable)
 
 而 `#deliver` 失败会走 `reportBlankFailure` → `this.#log.warn(...)`。**没有 warn 说明 `#deliver` 没抛错，提示也没被提交** —— 失败发生在客户端提交那一刻之前，不是转发路径。
 
-**根因定位到 DSH 的 `sendSession`，在插件之上。** `dsh-client-ui-conversation/src/client/service.ts` 里那个函数开头就是三处 `throw`：
+**根因定位到「两种物化形态」，不再是附件。** 把 `native3` 上成功与失败两次运行的 `session.snapshot` 并排看，差别不在转发路径，而在**物化走到了哪一步**：
 
-```ts
-const attachments = this.resolveDraftAttachments(attachmentIds)
-if (attachments.length !== attachmentIds.length) throw new Error('… no longer available')
-const uploadFor = (attachment) => {
-  const upload = uploads[attachment.id]
-  if (upload === undefined || upload.status !== 'ready')
-    throw new Error('… one or more files have not finished uploading')
-  return upload
-}
-```
+| 观测 | 通过 | 失败 |
+|---|---|---|
+| `eventCount` | 29 | **3** |
+| `promptCount` | 1 | 0 |
+| `attachmentParts` | 3 | 0 |
+| `model/selection` | 有（`selectionSeq: 3`） | **没有（`-1`）** |
+| `title` | `Attachment probe reply ok` | `null` |
+| `sandboxMode` / `permissionPreset` / `approvalPolicy` | `undefined`（未写） | **`workspace-write` / `workspace-write` / `ask`** |
 
-**这条 throw 的位置决定了一切**：它在浏览器侧、在 `prompt` 传到镜像门面之前。所以插件没收到任何东西——`#deliver` 不跑、`#sendPrompt` 不跑、`reportBlankFailure` 不跑，**两侧都不留一行日志**。更糟的是界面上也没有失败状态：`step14` 读整页文本，`/失败|failed|error|重试/` 一条都不匹配，卡片仍然显示成正常的 `attachment.txt · TXT 82B`。用户看到的是「点了发送，什么都没发生」。
+失败那次停在**物化写下的那 3 个权限事件**上，而 `#materializeBlankOnce` 之后要依次 `await` `#applyDraftTitle` → `#applyDraftSelection` → `#applyDraftPermission`，其中只有最后一个会写那三个键。也就是说**成功路径里提示是从这三步之后发出去的，失败路径里那三步写了权限却没发提示**——而两次运行前 17 步逐项相同。
 
-**为什么这条路径先于镜像而失败**：上传是以**会话 id** 寻址的（`fileUploads.upload(sessionId, …)`），而草稿态的镜像在本地有 Session、远端还没有。这正好是本插件在别处已经处理过的同一个顺序问题——`promptParts`/附件准入那一侧（`session-adapters.md` §5）为冷会话绕开了「先解析 Agent 再上传」。**同一类问题在 DSH 客户端侧没有对应的绕法**，而它表现为一次静默的提交失败。
+**这条差异是这一轮唯一确证的定位**，它把问题从「附件转发」移到了「草稿物化的收尾顺序」。仍未确证的是：那三步之后的 `return runtime.agent` 是否总会被 `#deliver` 用上，以及 `selectionForBlank` 在成功那次返回了选择（`deepseek-flash`）而在失败那次返回 `undefined` 的原因。两者都能由下一次运行直接读出来：给 `#materializeBlankOnce` 的三步与 `#deliver` 各加一条 `#log.warn`（不是 debug），再跑一次本场景。
 
-**所以这条不再记成「插件的附件转发有缺陷」**：转发路径是被单测证明过的（`draft-attachment-forward.test.ts`），拖放也被真机证明能把文件交给输入框（`intake: true`）。缺陷在「带附件的草稿第一次提交」这一步，属于需要在上游确认的行为——**可能是一个真实的产品缺陷，也可能是一个已知的、需要镜像先物化再上传的约束**。区分它需要一次针对 `sendSession` 的检查，而不是再改这个仓库。
+**这轮同时补了一件本该早有的观测**：harness 过去完全不看浏览器控制台，于是 `sendSession` 这类客户端异常在这份产物里是**零证据**。现在 `drivers/page.mjs` 采 `console.error`、`console.warning`、`pageerror`、`requestfailed`（有界 300 条），`run.mjs` 把它们写成 `browser-console.json`。本次运行该文件**为空**——所以 `sendSession` 的 `throw` **没有**发生，我上一轮「它抛错并被静默吞掉」的推断是错的，这一条被自己的新仪器否证了。
 
 **`ui.drop` 的断言曾经帮着掩盖它**，这一轮一起改了：它过去只断言三个 drag 事件被派发，那个值在拖放**被忽略**时同样为真。现在它读附件卡片（见该 verb 的注释：`data-composer-chip` 只由 Lexical 的行内 chip 写，附件卡片是编辑器外的兄弟元素，所以曾经读它是错的——第一次改就踩了这个坑，`intake: false` 撞在一张有明显卡片的截图上，这正是「断言也要用真机验」的又一个例子）。
 

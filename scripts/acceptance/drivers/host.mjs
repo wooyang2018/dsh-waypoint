@@ -308,6 +308,10 @@ export function patchYaml(sshConfigPath, extra) {
  * @property {Page} page Authenticated browser page.
  * @property {'web' | 'desktop'} carrier Which host rendered that page.
  * @property {Browser} browser
+ * @property {{ kind: string, text: string }[]} consoleMessages What the currently
+ *   attached page reported: errors, warnings, page errors and failed requests. A
+ *   client-side throw leaves nothing in the DOM or in either side's log, so a run
+ *   that only reads the DOM reports it as silence.
  * @property {ChildProcess} child
  * @property {() => Promise<string>} restart Stop and start the same home again.
  * @property {() => Promise<void>} close Stop everything and remove the home.
@@ -359,6 +363,14 @@ export async function startHost(options) {
   // card anywhere on the page, which reads as a broken bridge rather than a
   // profile missing one UI entry.
   runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-client-ui-user-questions@${dshVersion}`], home)
+  // The same argument one layer over, and it cost a whole scenario to learn: the
+  // approval *service* (`dsh-user-approval`) is in the closure, and the mirror's
+  // approval bridge claims the waterfall, but nothing draws a card unless this
+  // client plugin is composed. Without it a remote tool call that needs approval
+  // blocks with no card anywhere on the page — which reads as "the bridge is
+  // broken", the same misdiagnosis the line above exists to prevent. A scenario
+  // that waits for a card then fails on a timeout that says nothing about why.
+  runCli(launch, ['plugin', '--profile', 'web', 'add', `@deepseek-ai/dsh-client-ui-approval@${dshVersion}`], home)
 
   mkdirSync(join(home, 'profiles', 'web'), { recursive: true })
   writeFileSync(join(home, 'profiles', 'web', 'cordis.patch.yml'), `${patchYaml(sshConfigPath, options.pluginConfig ?? {})}\n`)
@@ -398,6 +410,14 @@ export async function startHost(options) {
       sshConfigPath,
       get page() { return page },
       get browser() { return attached.browser },
+      /**
+       * What the page reported, so a run can write it beside the verdict.
+       *
+       * A getter rather than a copy: `restart` re-attaches a new page, and the
+       * messages worth having are the ones from the page that failed, which is
+       * whichever `attached` currently holds.
+       */
+      get consoleMessages() { return attached.consoleMessages ?? [] },
       carrier,
       child,
       /**
@@ -543,7 +563,20 @@ export async function apiCall(page, endpoint, payload = {}) {
     }, { endpoint, payload })
   )
   if (answer.ok !== true) {
-    throw new Error(`host API ${endpoint} failed: ${answer.error?.code ?? 'unknown'} ${answer.error?.message ?? ''}`)
+    // The code travels on the error, not only inside its sentence.
+    //
+    // The host API answers `{ ok: false, error: { code, message } }`, and folding
+    // that into a message string threw away the half a scenario can assert against:
+    // a step declaring `expectError: { code }` could only ever match by substring,
+    // so every refusal looked the same and a test of "refused for this reason"
+    // degraded into "refused for some reason". The code is the machine's own answer
+    // and survives a reworded message, which is exactly why `expectError` prefers
+    // it.
+    const failure = /** @type {Error & { code?: string }} */ (new Error(
+      `host API ${endpoint} failed: ${answer.error?.code ?? 'unknown'} ${answer.error?.message ?? ''}`,
+    ))
+    failure.code = answer.error?.code
+    throw failure
   }
   return /** @type {Record<string, unknown>} */ (answer.value ?? {})
 }
