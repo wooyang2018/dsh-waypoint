@@ -756,6 +756,18 @@ export const CORE_VERBS = {
       sandboxMode: lastEventData(events, 'sandbox/mode', 'mode'),
       permissionPreset: lastEventData(events, 'permission/preset', 'preset'),
       approvalPolicy: lastEventData(events, 'approval/policy', 'policy'),
+      // The approval audit pair, counted rather than assumed.
+      //
+      // An approval that reached the card and travelled back leaves two durable
+      // events in the *host's* log: `approval/asked` when the tool call blocked,
+      // and `approval/decided` when the answer landed. Counting them here is what
+      // lets a scenario distinguish the three ways this can look identical from
+      // outside: the model never called a tool that needed approval (0/0), the
+      // card appeared but the decision never returned (1/0), and the round trip
+      // completed (1/1). `session.approval` only proves the policy was recorded —
+      // it cannot see any of those.
+      approvalAsked: events.filter(event => isRecord(event) && String(event.type ?? '') === 'approval/asked').length,
+      approvalDecided: events.filter(event => isRecord(event) && String(event.type ?? '') === 'approval/decided').length,
       userMessageCount: events.filter(event => isRecord(event) && String(event.type ?? '') === 'user/message').length,
       // The count a multi-turn assertion actually wants.
       //
@@ -854,7 +866,21 @@ export const CORE_VERBS = {
     let seen = []
     let found = false
     while (Date.now() < deadline) {
-      const snapshot = await api.snapshot(sessionId, 80)
+      // A 404 here is transient, not a verdict: `host/session` reaches the owning
+      // agent, and an agent that has only just been asked to create a Session can
+      // answer 404 for the snapshot on the first read. Treating that as a thrown
+      // step ended the run at the moment the thing being waited for was about to
+      // appear, and the failure text named the transport rather than the behaviour.
+      // Retried until the deadline instead, so the assertion that finally reports
+      // still says what the log contained.
+      const snapshot = await api.snapshot(sessionId, 80).catch(error => {
+        seen = [`<read failed: ${String(error.message ?? error).slice(0, 120)}>`]
+        return undefined
+      })
+      if (snapshot === undefined) {
+        await new Promise(done => setTimeout(done, 500))
+        continue
+      }
       const events = Array.isArray(snapshot.events) ? snapshot.events : []
       seen = [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
       if (wanted.every(type => seen.includes(type))) {
