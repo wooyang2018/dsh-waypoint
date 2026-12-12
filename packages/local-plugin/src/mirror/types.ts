@@ -24,6 +24,16 @@ export interface MirrorModelSelection {
   provider: string
   model: string
   reasoningEffort?: string
+  /**
+   * Neither side has stated a route, so this is a placeholder rather than a pick.
+   *
+   * A blank draft's Agent must expose an `options` object (the selector reads it
+   * and `Object.assign` mutates it), but inventing a provider there is what sent
+   * a first prompt to `deepseek-official` on hosts that never had such a route.
+   * A selection carrying this flag means "no opinion": nothing forwards it, and
+   * the host runs its own default until a replayed `request/header` replaces it.
+   */
+  unstated?: true
 }
 
 /** What the mirror remembers about one mirrored Session, across restarts. */

@@ -1,6 +1,6 @@
 {
   "id": "blank-promotion",
-  "title": "A blank Session created by the sidebar's New session is local, survives a host restart, and promotes on its first prompt",
+  "title": "A blank Session created by the sidebar is a mirror draft, and its first prompt reaches the remote Session",
   "requires": {
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
@@ -8,8 +8,7 @@
     "model": true,
     "pluginConfig": {
       "mirrorSessions": false
-    },
-    "needsProvider": "deepseek-official"
+    }
   },
   "steps": [
     {
@@ -92,12 +91,22 @@
       }
     },
     {
+      "verb": "ui.hover",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-blank"
+      },
+      "expect": {
+        "hovered": true
+      }
+    },
+    {
       "verb": "ui.click",
       "args": {
         "role": "button",
         "name": [
-          "新建会话",
-          "New chat"
+          "在“$target · dsh-waypoint-blank”中新建会话",
+          "New session in"
         ]
       },
       "expect": {
@@ -121,28 +130,6 @@
       },
       "expect": {
         "unchanged": true
-      }
-    },
-    {
-      "verb": "session.restart-host",
-      "expect": {
-        "replaced": true
-      }
-    },
-    {
-      "verb": "ui.dismiss-overlays"
-    },
-    {
-      "verb": "ui.dismiss-overlays"
-    },
-    {
-      "verb": "ui.wait",
-      "args": {
-        "selector": "textarea, [contenteditable=\"true\"]",
-        "timeoutMs": 90000
-      },
-      "expect": {
-        "appeared": true
       }
     },
     {
@@ -187,6 +174,19 @@
       },
       "expect": {
         "unchanged": false
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "useNew": true,
+        "types": [
+          "user/message"
+        ],
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "found": true
       }
     },
     {

@@ -37,13 +37,20 @@
       "expect": { "appeared": true }
     },
     {
+      "verb": "ui.click",
+      "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance" }
+    },
+    {
       "verb": "ui.hover",
       "args": { "role": "treeitem", "name": "dsh-waypoint-acceptance" },
       "expect": { "hovered": true }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["中新建会话", "New session in"] },
+      "args": {
+        "role": "button",
+        "name": ["在“$target · dsh-waypoint-acceptance”中新建会话", "New session in"]
+      },
       "expect": { "clicked": true }
     },
     {

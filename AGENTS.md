@@ -106,6 +106,25 @@ Hand-placing an agent package on a host is reverted by re-provisioning, so it me
 is not running. `desktop` is that profile; `web` and `headless` are not.
 See [docs/contributing/testing.md](docs/contributing/testing.md#在真实主机上跑) before an end-to-end run.
 
+**An acceptance run must measure one build on both sides of the tunnel.** Before any local
+verification — an acceptance suite, an end-to-end script, a scenario run against a real host —
+confirm the plugin under test and the remote agent are the same build. A host provisioned by an
+earlier run, or reconciled back to another client's bundle, carries an older agent; the run then
+measures a mix, and a protocol drift between the two sides reads as a product defect in whichever
+half happens to report it.
+
+Comparing versions is not enough: `agent.json` records what was *installed*, not what is *running*,
+and other clients rewrite it on reconnect. Compare the deployed package itself —
+`$DSH_HOME/waypoint-agent/agent-package.tgz` on the host against the agent tarball this checkout
+built under `packages/local-plugin/assets/`.
+
+When they differ, **replace the agent with `provisionRemoteAgent`** (`packages/installer`, through
+the plugin's own provisioning path — never by hand, per the rule below). This replacement is
+pre-authorized for local acceptance runs on the operator's own test hosts: do not stop to ask. It
+restarts the remote `dsh web` once, so scenarios that depend on the host staying up must account for
+it, and a dedicated host with `autoProvision` off is still the better shape when the run can afford
+one.
+
 What the profile records is `$DSH_HOME/waypoint-dev/<profile>/dsh-waypoint.tgz`, a copy under that DSH
 home — never the tarball the build produced inside a checkout. pnpm reads the recorded `file:` spec
 whenever it has to materialise the package again (a different or pruned store, a profile copied or
