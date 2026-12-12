@@ -427,6 +427,18 @@ export interface PendingBlankSession {
   readonly session: Session
   agent: LazyRemoteMirrorAgent
   remoteSessionId?: string
+  /**
+   * The route this draft started under, resolved once when the draft was created.
+   *
+   * Kept here rather than re-derived at materialization time, because the two
+   * answers came from different rungs and disagreed. Creation asks
+   * {@link #blankSelection}, which consults the *host's* catalog; materialization
+   * re-derived through `selectionForBlank`, which does not. On a host whose only
+   * credential is not `deepseek-official` that disagreement forwarded a route the
+   * host has never served, `selectModel` never answered, and the draft's first
+   * prompt was swallowed with no error anywhere — the session existed, empty.
+   */
+  selection?: MirrorModelSelection
   delegate?: RemoteMirrorAgent
   materializing?: Promise<RemoteMirrorAgent>
   /**
@@ -3131,6 +3143,7 @@ export class RemoteMirrorService {
       anchor: record.anchor,
       workspace,
       session,
+      selection: options,
     } as PendingBlankSession
     const agent = new LazyRemoteMirrorAgent(this, pending, this.#ctx, options)
     pending.agent = agent
@@ -3369,7 +3382,7 @@ export class RemoteMirrorService {
     // the first prompt is about to be forwarded, so this is the one moment the
     // name the user typed can still be handed to the Session that will own it.
     await this.#applyDraftTitle(pending.hostId, remoteSessionId, pending.session)
-    await this.#applyDraftSelection(pending.hostId, remoteSessionId, pending.session, runtime)
+    await this.#applyDraftSelection(pending.hostId, remoteSessionId, pending.session, runtime, pending.selection)
     return runtime.agent as RemoteMirrorAgent
   }
 
@@ -3401,8 +3414,14 @@ export class RemoteMirrorService {
     remoteSessionId: string,
     session: Session,
     runtime: MirrorRuntime,
+    stored?: MirrorModelSelection,
   ): Promise<void> {
-    const selection = this.selectionForBlank(session)
+    // The route this draft was created under wins. Re-deriving it here answers a
+    // different question — `selectionForBlank` reads only what this profile or the
+    // draft's own log states, while creation also consults the host's catalog —
+    // and the two disagreeing is what sent `deepseek-official` to a host that has
+    // never served it.
+    const selection = stored ?? this.selectionForBlank(session)
     if (selection === undefined) return
     const inFlight = runtime.pendingSelection
     if (inFlight !== undefined && inFlight.provider === selection.provider
@@ -7015,17 +7034,30 @@ export class RemoteMirrorService {
    */
   async #blankSelection(hostId: string): Promise<MirrorModelSelection> {
     const local = this.#defaultSelection()
-    if (local !== undefined) return local
+    let catalogDefault: MirrorModelSelection | undefined
+    let routable: readonly string[] = []
     try {
       const catalog = await this.#hosts.modelCatalog(hostId)
-      const fallback = toMirrorSelection(catalog.default)
-      if (fallback !== undefined) return fallback
+      catalogDefault = toMirrorSelection(catalog.default)
+      routable = catalog.routableProviders
     } catch (error) {
-      // An unreachable host, or an agent too old to serve the catalog route.
-      // The draft still has to open, so this is a note rather than a refusal.
+      // An unreachable host, or an agent too old to serve the catalog route. The
+      // draft still has to open, so this is a note rather than a refusal.
       this.#log.debug('dsh-waypoint: could not read the host model catalog for %s: %s', hostId, String(error))
     }
-    return UNSTATED_SELECTION
+    // The local default is a candidate, not an answer. It names the route *this*
+    // profile would use, and a remote host need not serve it: `deepseek-official`
+    // is this repository's fleet, and a host whose only credential is a
+    // `tt-switch` route has never had it. Handing that to the host is what made
+    // the first prompt of a new conversation die on `selectModel`, which never
+    // answered — the draft's prompt was then swallowed with no error anywhere.
+    //
+    // So a locally-named provider is used only when the host can actually route
+    // it (or when the catalog could not be read, where the local answer is the
+    // only one there is).
+    if (local !== undefined && (routable.length === 0 || routable.includes(local.provider))) return local
+    if (catalogDefault !== undefined) return catalogDefault
+    return local !== undefined ? local : UNSTATED_SELECTION
   }
 
   /**
