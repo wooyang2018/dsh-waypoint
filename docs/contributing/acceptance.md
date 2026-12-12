@@ -375,7 +375,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 镜像会话的模型菜单是远端主机的目录 | 已覆盖 | `model-catalog`、`model-menu` |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
 | 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
-| 输入框里附上的文件到达远端会话 | **有场景，但当前稳定失败** | `attachment-roundtrip`：拖入后附件 chip 在本地转写里正常显示，但远端会话日志只有 3 个事件、`promptCount: 0`，本地与远端都没有 error/warn。探针证明 `#promoteNativeDraft` → `#sendPrompt` 那段从未执行。**这是未确认的产品缺陷**，详见「交接」一节 |
+| 输入框里附上的文件到达远端会话 | **有场景，但当前稳定失败** | `attachment-roundtrip`：拖入后附件 chip 在本地转写里正常显示，但远端会话日志只有 3 个事件、`promptCount: 0`，本地与远端都没有 error/warn。服务侧那一半**已另行证明是对的**（`draft-attachment-forward.test.ts`，见「交接」一节），所以失败在场景或浏览器那一段，不是转发路径 |
 | 已发布的 dev server 端口在这里服务，含 WebSocket | 已覆盖 | `forward-publish` |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
 | 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
@@ -406,7 +406,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 |---|---|---|
 | 审批服务名不匹配 | `remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具 —— 共九处查 `userApproval` | DSH 0.2.2-rc.5 只注册 `approval`（在主机上 grep 已安装的包验证过：一个包注册 `approval`，零个注册 `userApproval`）。后果是 `#canSetApprovalPolicy()` 恒 false → agent 不公布 `session.approval` → `installMirroredApprovalPolicy` 静默返回空 disposer |
 | 空白会话的首条提示回退到硬编码 provider | `mirror/service.ts` 的 `#createBlankSession`：`#defaultSelection() ?? { provider: 'deepseek-official', model: 'deepseek-flash' }` | 一次性 profile 不组合 default-model 服务，而这台主机唯一凭据是 `tt-switch-…`。那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束。`blank-promotion` 因此声明 `requires.needsProvider` |
-| 附件提示本地显示成功但远端从未收到 | `mirror/service.ts` 的 `LazyRemoteMirrorAgent` 路径：`agents.ts` 的 `#deliver` → `service.ts` 的 `#materializeBlankOnce` | 截图证明附件 chip 与文案都在本地转写里；远端会话日志**只有 3 个事件**（`permission/preset`、`sandbox/mode`、`approval/policy`），`promptCount: 0`。本地与远端日志**都没有 error/warn**。在 `#sendPrompt` 周围加的探针**一行都没打印** |
+| 附件提示本地显示成功但远端从未收到 | `mirror/service.ts` 的 `LazyRemoteMirrorAgent` 路径：`agents.ts` 的 `#deliver` → `service.ts` 的 `#materializeBlankOnce` | 截图证明附件 chip 与文案都在本地转写里；远端会话日志**只有 3 个事件**（`permission/preset`、`sandbox/mode`、`approval/policy`），`promptCount: 0`。本地与远端日志**都没有 error/warn**。在 `#sendPrompt` 周围加的探针**一行都没打印**。**服务侧那一半已被单独证伪为缺陷来源**，见下一节 |
 
 #### 附件那条缺陷的根因（本轮定位，「探针为什么一行都没打印」的答案）
 
@@ -416,11 +416,15 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 if (agent instanceof RemoteMirrorAgent || agent instanceof LazyRemoteMirrorAgent) return next()
 ```
 
-也就是说 `#promoteNativeDraft` 对草稿**根本不会被调用**——它是「原生会话被拖进镜像工作区」那条路的处理器。草稿的首条提示走的是另一条：`LazyRemoteMirrorAgent.send` → `#deliver` → `service.materializeBlank` → `#materializeBlankOnce`，而后者把消息交给远端镜像的队列，**不经过 `#sendPrompt`**。这解释了上一轮那个「探针一行都没打印」的观测：它不是代码没执行，是那段代码在正确执行中被绕过了。
+也就是说 `#promoteNativeDraft` 对草稿**根本不会被调用**——它是「原生会话被拖进镜像工作区」那条路的处理器。这解释了上一轮那个「探针一行都没打印」的观测：不是代码没执行，是那段代码在正确执行中被绕过了。
 
-**为什么远端会话存在但没有提示。** `#materializeBlankOnce` 确实创建了远端会话（`session.awaitNew` 读的就是远端列表，所以它看到了新 id），随后 `#ensureMirror` 装载运行时。远端那 3 个事件正是装载时写下的设置事件；提示应当在 `#mountRuntime` 把草稿队列搬上运行时之后被送出去。
+**上一版把根因写在已经删除的代码上。** 这一节曾断言草稿的首条提示「把消息交给远端镜像的队列，**不经过** `#sendPrompt`」，并据此把待查的问题写成「`#mountRuntime` 搬队列与 `#deliver` 之间的竞态」。那个队列搬迁在 `e62dfab`（「让拥有该会话的宿主机拥有它的队列」）里**整段删除了**，而这节写于它之后一天。今天 `LazyRemoteMirrorAgent.send` → `#deliver` → `delegate.send` → `prompt` → `#sendPrompt` 是唯一路径，`#sendPrompt` 在草稿的首条提示上**一定会被调用**——`draft-attachment-forward.test.ts` 直接钉住了这一点。
 
-**还没确认的那一步。** 剩下要回答的是「队列搬过去了，为什么没有送出」——`#mountRuntime` 搬队列与 `#deliver` 之间的竞态，还是附件 part 让某一步提前返回。下一轮从这里开始：在 `#materializeBlankOnce` 里 `#mountRuntime` 之后、以及 `#deliver` 的 `delegate.send` 前后各加一行探针，跑 `attachment-roundtrip` 单场景即可判定。
+**服务侧已证明是对的。** `test/node/draft-attachment-forward.test.ts` 从草稿 `send()` 一条带 `file` 分片的提示，断言到达 `promptSession` 的内容里有那个分片、字节一致、显示名来自暂存引用，且文本分片与它并存。用例本身验过能抓到真缺陷：把 `#promptContent` 里 `forwardFilePart` 那一行改成丢弃，它立刻变红。
+
+**所以剩下的缺口在别处。** 既然服务侧能把附件带过去、而真机上远端仍然 `promptCount: 0`，那么差异只能来自服务侧**以上**的一段：输入框交给 Agent 的消息形状（桌面端的 `@` 引用分支、浏览器端的上传分支），或者场景自己拖放/等待/断言的方式。下一轮从这两处开始，而不是从 `#mountRuntime`——那里已经没有可查的东西了。
+
+判定它属于哪一半，最便宜的一步是在 `attachment-roundtrip` 场景里读 `session.snapshot` 的 `promptCount` **之外**再加一条：直接问本地镜像记录里那条草稿是否物化成功。**物化成功而远端无提示**指向浏览器那一段；**物化就没成功**指向 `#deliver` 之前。两者今天都需要一次真机运行才能分辨。
 
 #### 已修好的（本轮）
 
@@ -447,7 +451,7 @@ if (agent instanceof RemoteMirrorAgent || agent instanceof LazyRemoteMirrorAgent
 
 `test-results/acceptance/m5`，43/44 完成时中止。非通过的四项：
 
-- `attachment-roundtrip` —— 上面那条未确认的缺陷
+- `attachment-roundtrip` —— 上面那条：服务侧已证明能带附件，剩下的缺口在场景或浏览器那一段
 - `blank-promotion` —— `environment-invalid`，`needsProvider` 门禁，预期内
 - `permission-preset` —— UI 等待超时（`menuitemradio`）
 - `settings-workspaces` —— 运行中报 `agent/unavailable`，主机在那一轮变得不可用
@@ -465,7 +469,7 @@ if (agent instanceof RemoteMirrorAgent || agent instanceof LazyRemoteMirrorAgent
 剩余两项：
 
 - `blank-promotion` —— `environment-invalid`，`needsProvider` 门禁，预期内。
-- `attachment-roundtrip` —— 唯一确认的产品缺陷，根因已定位到走错分支（见上），最后一步待确认。
+- `attachment-roundtrip` —— 仍失败，但根因范围已从「转发路径」缩小到「场景或浏览器那一段」（见上）
 
 ## 整个套件
 
