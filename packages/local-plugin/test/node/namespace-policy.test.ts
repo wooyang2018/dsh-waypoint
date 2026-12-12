@@ -175,6 +175,21 @@ describe('mirrored namespace policy', () => {
     }
   })
 
+  it('keeps the counts the documentation states', () => {
+    // `docs/internals/session-adapters.md` names four numbers — the size of each
+    // table, the declared total and the adapted total — and an audit found three of
+    // them wrong because nothing recomputed them. `protocol.md`'s export inventory
+    // is guarded the same way by `protocol-surface.test.mjs`; this is that pattern
+    // applied here, so the page cannot drift again without this failing first.
+    //
+    // A change here means the page's table needs the same change in the same
+    // commit. Do not "fix" this by editing these numbers alone.
+    assert.equal(Object.keys(MIRRORED_NAMESPACE_POLICY).length, 15, 'MIRRORED_NAMESPACE_POLICY entries')
+    assert.equal(Object.keys(MIRRORED_METHOD_POLICY).length, 24, 'MIRRORED_METHOD_POLICY entries')
+    assert.equal(declaredNamespaces().length, 23, 'declared namespaces')
+    assert.equal(adaptedNamespaces().length, 10, 'namespaces adapted per operation')
+  })
+
   it('declares every namespace its endpoint table names', () => {
     for (const endpoint of Object.keys(MIRRORED_METHOD_POLICY)) {
       const namespace = endpoint.split('/')[0]

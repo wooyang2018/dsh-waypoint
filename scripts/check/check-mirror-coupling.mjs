@@ -97,11 +97,15 @@ const ACCESSOR_MEMBERS = new Set([
  */
 const DIRECT_HOLDERS = /** @type {const} */ ({
   '#ctx': 4,
-  // 32, raised from 31 by the merge that landed the blank-draft model selection: the
-  // new `#blankSelection` asks the host for its own catalog `default` when this profile
-  // exposes none. That is a real remote call with no local answer available, so it
-  // belongs in this count rather than pushed behind an accessor that would only rename
-  // the coupling. The raise is one method wide and is the only one this branch makes.
+  // 32, raised from 31 twice, one method each time: `#blankSelection` asks the host
+  // for its own catalog `default` when this profile exposes none, and
+  // `#pruneOrphanedHosts` reads the roster to retire mirrors whose host is gone. Both
+  // are real remote-facing work with no local answer, so they belong in this count
+  // rather than behind an accessor that would only rename the coupling.
+  //
+  // At 32 the budget now equals the reading, which is the point: the next method that
+  // reaches `#hosts` fails here instead of passing quietly. Raise it only with a
+  // reason written down, and remember a budget above the facts cannot fail.
   '#hosts': 32,
   // `#state` is the file document, and after `mirror/record-store.ts` took the
   // format its readers are the table accessors — not the thirty-eight methods that

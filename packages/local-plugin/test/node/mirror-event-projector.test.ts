@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
+  adoptSnapshotSequence,
   extendReplayWindow,
   markPlaced,
   spanInsideWindow,
@@ -153,5 +154,30 @@ describe('projection predicates', () => {
     markPlaced(record, { seq: 12 })
     assert.equal(record.localSeqAtLastSeq, 12)
     assert.equal(record.lastSeq, 40, 'the remote position is not this function\'s business')
+  })
+})
+
+describe('adopting a snapshot sequence', () => {
+  it('drops waiting assistant ends above the new position', () => {
+    // The frame is keyed by the remote seq it waits for, and the loop this sits in
+    // is the one place that says "nothing above this seq was proved here". Leaving
+    // an entry behind lets a later re-adoption of that number emit an `end` for a
+    // turn that already finished — a stale fact, not merely a leaked map entry.
+    const rt = runtime({
+      remoteToLocalSeq: new Map([[3, 10], [7, 11]]),
+      pendingAssistantEnds: new Map([
+        [4, { type: 'end', index: 0 } as never],
+        [9, { type: 'end', index: 1 } as never],
+      ]),
+    })
+    adoptSnapshotSequence(rt, 5)
+    assert.deepEqual([...rt.pendingAssistantEnds.keys()], [4], 'only the entry below the new position survives')
+    assert.deepEqual([...rt.remoteToLocalSeq.keys()], [3], 'the mapping is pruned by the same rule')
+  })
+
+  it('keeps a waiting end that the new position still covers', () => {
+    const rt = runtime({ pendingAssistantEnds: new Map([[2, { type: 'end', index: 0 } as never]]) })
+    adoptSnapshotSequence(rt, 9)
+    assert.equal(rt.pendingAssistantEnds.size, 1)
   })
 })
