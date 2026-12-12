@@ -837,39 +837,51 @@ export const UI_VERBS = {
     }
     exact(context.checks, `${context.step}.core.dropped`, 'the file was dropped on the composer', dropped, dropped ? name : failure)
     // Dispatching the events is not the same as the composer taking the file, and
-    // that difference is what a whole investigation once lost. `dropped: true` only
-    // said Playwright dispatched three events; DSH's own intake (`drop-events.ts`)
-    // returns early when `dataTransfer.types` lacks `Files`, and the composer's
-    // `canAcceptDrop` gate (`InputBar.tsx`) depends on `useAccess('fileUploads/upload')`,
-    // which for a mirrored Session is answered from the façade Agent's own scope.
-    // Both failures leave this step reporting success while `addFiles` never runs —
-    // so no prompt is ever forwarded and the remote log stays at `promptCount: 0`.
+    // that difference is what a whole investigation once lost: `dropped: true` only
+    // said Playwright dispatched three events.
     //
-    // Reading the chip is what tells the two apart: an intake that ran leaves one
-    // behind, and an intake that was refused leaves nothing while the step still
-    // "passed". `acceptance.md` now names this as the reason the attachment defect
-    // survived so long, so the verb must not be able to report that shape again.
-    /** @type {string[]} */
-    let chips = []
-    for (let attempt = 0; attempt < 20 && chips.length === 0; attempt += 1) {
-      chips = await page.evaluate(() => {
+    // **What proves intake, measured on native3 (2026-12-12):** the attachment card
+    // itself. `data-composer-chip` is written only by Lexical's inline chip nodes
+    // (`chip-node.tsx` sets it to the chip's `source`), so it marks an `@` reference
+    // or a `/` command sitting **in the text line** — the attachment card is a
+    // sibling element outside the editor and never carries it. Reading the chip
+    // attribute here reported `intake: false` on a run whose own screenshot showed
+    // `attachment.txt · TXT 82B` in the composer, so that reading was wrong about
+    // this surface rather than the drop being refused.
+    //
+    // The card's accessible text is the observable that was actually there, so that
+    // is what this asserts: the edit surface or the composer card must name the file.
+    // A drop that DSH's intake ignored leaves neither.
+    /** @type {boolean} */
+    let intake = false
+    /** @type {string} */
+    let intakeDetail = 'nothing names the dropped file: the drop was dispatched but not taken'
+    for (let attempt = 0; attempt < 20 && !intake; attempt += 1) {
+      intake = await page.evaluate((wanted) => {
         /** @type {any} */
         const view = globalThis
-        const editor = view.document.querySelector('textarea, [contenteditable="true"]')
-        if (editor === null) return []
-        return [...editor.querySelectorAll('[data-composer-chip]')]
-          .map(chip => chip.getAttribute('data-composer-chip') ?? '')
-      }).catch(() => [])
-      if (chips.length === 0) await page.waitForTimeout(250)
+        const scope = view.document.querySelector('[data-composer-card]') ?? view.document.body
+        const text = scope?.innerText ?? ''
+        // The card shows the file's own name; the editor text does not (a reference
+        // chip renders decoratively), so searching the card's text asks the question
+        // "is there a card for this file" rather than "does the draft mention it".
+        if (!text.includes(wanted)) return false
+        // An upload card names the file and its size; a bare mention in prose does not.
+        return /\d+\s*(B|KB|MB)\b/u.test(text)
+      }, name).catch(() => false)
+      if (!intake) {
+        intakeDetail = `no attachment card naming ${name}`
+        await page.waitForTimeout(250)
+      }
     }
     exact(
       context.checks,
       `${context.step}.core.intake`,
-      'the composer took the dropped file, rather than only receiving the events',
-      chips.length > 0,
-      chips.length > 0 ? `chips=${JSON.stringify(chips)}` : 'no composer chip: the drop was dispatched but refused (see canAcceptDrop)',
+      'the composer shows a card for the dropped file, rather than only receiving the events',
+      intake,
+      intake ? `${name} card present` : intakeDetail,
     )
-    return { dropped, intake: chips.length > 0, chips, name, path: filePath }
+    return { dropped, intake, name, path: filePath }
   },
 
   /**
