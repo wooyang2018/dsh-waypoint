@@ -56,6 +56,6 @@
         modelCredentialRef: DEEPSEEK_API_KEY
 
         # Mirror remote workspaces/sessions into the ordinary local UI.
-        mirrorSessions: true
+        mirrorRemote: true
         mirrorPollMs: 1500
         mirrorMaxEvents: 2000

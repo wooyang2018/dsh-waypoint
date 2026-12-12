@@ -7,7 +7,7 @@
     "driver": "host",
     "model": true,
     "pluginConfig": {
-      "mirrorSessions": false
+      "mirrorRemote": false
     }
   },
   "steps": [

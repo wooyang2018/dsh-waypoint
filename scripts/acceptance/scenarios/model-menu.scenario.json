@@ -6,7 +6,7 @@
     "agent": true,
     "driver": "ui",
     "pluginConfig": {
-      "mirrorSessions": false
+      "mirrorRemote": false
     }
   },
   "steps": [

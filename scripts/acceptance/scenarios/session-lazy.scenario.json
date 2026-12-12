@@ -5,7 +5,7 @@
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
     "driver": "host",
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": { "mirrorRemote": false }
   },
   "steps": [
     { "verb": "env.certify" },

@@ -6,7 +6,7 @@
     "agent": true,
     "driver": "host",
     "model": true,
-    "pluginConfig": { "mirrorSessions": false }
+    "pluginConfig": { "mirrorRemote": false }
   },
   "steps": [
     { "verb": "env.certify" },

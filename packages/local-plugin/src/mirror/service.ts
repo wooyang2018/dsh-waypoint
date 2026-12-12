@@ -1245,7 +1245,7 @@ export class RemoteMirrorService {
     await loaded
     if (this.#disposed) return
     await this.#archiveRemovedSessions()
-    if (!this.#config.mirrorSessions) return
+    if (!this.#config.mirrorRemote) return
     // Catalog reconciliation is much less urgent than event delivery.
     this.#timer = setInterval(() => { void this.sync() }, Math.max(5_000, this.#config.mirrorPollMs * 4))
     await this.sync()
@@ -1341,7 +1341,7 @@ export class RemoteMirrorService {
     if (host.phase !== 'connected') {
       throw hostNotConnectedError()
     }
-    if (!this.#config.mirrorSessions) {
+    if (!this.#config.mirrorRemote) {
       throw new LocalError('request/invalid', 'mirroring is disabled in this profile', {
         retryable: false,
         ui: { key: 'error.mirrorDisabled' },

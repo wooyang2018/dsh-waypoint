@@ -107,7 +107,7 @@ describe('manual reconciliation', () => {
       })
     } finally { await f.close() }
 
-    const off = await removalFixture(undefined, { mirrorSessions: false })
+    const off = await removalFixture(undefined, { mirrorRemote: false })
     off.hostB.phase = 'disconnected'
     try {
       await off.service.start()

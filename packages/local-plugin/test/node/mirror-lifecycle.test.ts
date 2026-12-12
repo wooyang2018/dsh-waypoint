@@ -181,7 +181,7 @@ describe('mirror Agent integration', () => {
     await writeFile(join(test.stateDir, 'mirrors.json'), JSON.stringify({ version: 1, sessions: {
       'host:remote': { hostId: 'host', remoteSessionId: 'remote', localSessionId: 'persisted-mirror' },
     }, workspaces: {}, testHidden: [] }))
-    const starting = apply(test.ctx, { stateDir: test.stateDir, mirrorSessions: false, autoProvision: false, copyModelKey: false })
+    const starting = apply(test.ctx, { stateDir: test.stateDir, mirrorRemote: false, autoProvision: false, copyModelKey: false })
     try {
       await assert.rejects(test.ctx.serial('agent/created' as never, { agent: { id: 'persisted-mirror' } } as never), /remote mirror/i)
       await starting

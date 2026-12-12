@@ -424,7 +424,7 @@ const host = await startHost({
   // accumulating in a throwaway profile; explicit creates still mirror.
   // `--provision` is the only switch that may change the remote: it lets the
   // plugin replace an agent older than the terminal contract this build patches.
-  pluginConfig: { mirrorSessions: false, ...provision ? { autoProvision: true } : {} },
+  pluginConfig: { mirrorRemote: false, ...provision ? { autoProvision: true } : {} },
 })
 try {
   const { page } = host

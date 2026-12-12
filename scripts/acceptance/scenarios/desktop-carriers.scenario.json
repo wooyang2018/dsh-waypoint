@@ -6,7 +6,7 @@
     "driver": "desktop",
     "agent": true,
     "pluginConfig": {
-      "mirrorSessions": false
+      "mirrorRemote": false
     }
   },
   "steps": [

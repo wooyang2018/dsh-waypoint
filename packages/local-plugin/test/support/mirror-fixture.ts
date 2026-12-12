@@ -1227,7 +1227,7 @@ export function harness(
     stateDir,
     mirrorMaxEvents: 2_000,
     mirrorPollMs: 60_000,
-    mirrorSessions: true,
+    mirrorRemote: true,
   } as unknown as ResolvedConfig
 
   // The platform is a seam on the service, so a case can ask for the POSIX arm of

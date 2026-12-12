@@ -109,6 +109,27 @@ describe('config', () => {
     assert.throws(() => resolveConfig({ strictHostKeyChecking: 'bogus' }), /strictHostKeyChecking/)
   })
 
+  it('reads the renamed mirrorRemote key, and still honours the old spelling', () => {
+    // The key was `mirrorSessions` and named only the Session half of what it gates:
+    // it also stops workspace rows, the reconcile timer and manual sync. The rename is
+    // safe only because the old name is read as a fallback — the schema is not
+    // `.strict()`, so dropping it would make a profile that had opted out silently
+    // start mirroring again at the default `true`.
+    assert.equal(resolveConfig({}).mirrorRemote, true, 'the default is on')
+    assert.equal(resolveConfig({ mirrorRemote: false }).mirrorRemote, false)
+    assert.equal(resolveConfig({ mirrorSessions: false }).mirrorRemote, false, 'the old name still turns it off')
+    assert.equal(
+      resolveConfig({ mirrorRemote: true, mirrorSessions: false }).mirrorRemote,
+      true,
+      'when both are set the current name wins',
+    )
+    assert.equal(
+      resolveConfig({ mirrorSessions: true }).mirrorRemote,
+      true,
+      'and the old name still turns it on',
+    )
+  })
+
   it('leaves remoteDshVersion empty for local-runtime provisioning', () => {
     assert.equal(resolveConfig({}).remoteDshVersion, '')
     assert.equal(resolveConfig({ remoteDshVersion: ' 0.2.2-rc.2 ' }).remoteDshVersion, '0.2.2-rc.2')

@@ -7,7 +7,7 @@
     "driver": "ui",
     "model": true,
     "pluginConfig": {
-      "mirrorSessions": false,
+      "mirrorRemote": false,
       "autoProvision": true,
       "remoteDshHome": "/tmp/waypoint-acceptance/dsh-home",
       "remoteGlobalPrefix": "/tmp/waypoint-acceptance/global",

@@ -63,6 +63,17 @@ export { HOST_API_PATH } from './host-api/contract.ts'
 /** Mount the host registry and its extension points. */
 export async function apply(ctx: Context, config: LocalConfig = {}): Promise<void> {
   const resolved = resolveConfig(config)
+  // The rename is a warning rather than a migration: `mirrorSessions` still works, so
+  // a profile that set it keeps behaving as it did, and the message is the only way
+  // its owner learns the name moved. Printed once here — `resolveConfig` has no logger,
+  // and a warning per read would fire on every settings poll.
+  if (config.mirrorSessions !== undefined) {
+    ctx.logger.warn(
+      'dsh-waypoint: the mirrorSessions config key is deprecated; it now covers the whole '
+        + 'remote projection and is spelled mirrorRemote. It still works, and mirrorRemote wins '
+        + 'when both are set.',
+    )
+  }
   /**
    * The client platform every path decision is made for.
    *

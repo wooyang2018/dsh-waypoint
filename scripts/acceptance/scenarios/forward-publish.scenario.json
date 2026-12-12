@@ -7,7 +7,7 @@
     "python3": true,
     "driver": "host",
     "pluginConfig": {
-      "mirrorSessions": false
+      "mirrorRemote": false
     }
   },
   "steps": [

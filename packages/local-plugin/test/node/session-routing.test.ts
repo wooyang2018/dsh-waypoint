@@ -164,7 +164,7 @@ async function fixture() {
     stateDir,
     mirrorMaxEvents: 2_000,
     mirrorPollMs: 60_000,
-    mirrorSessions: true,
+    mirrorRemote: true,
     portForwarding: true,
   } as never
 

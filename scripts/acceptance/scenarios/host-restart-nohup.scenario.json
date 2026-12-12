@@ -7,7 +7,7 @@
     "driver": "ui",
     "fault": true,
     "pluginConfig": {
-      "mirrorSessions": false,
+      "mirrorRemote": false,
       "reconnect": true,
       "provisionRetryLimit": 8
     }

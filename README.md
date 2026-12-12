@@ -331,7 +331,7 @@ The common settings, as a profile override:
     remoteModelBaseUrl: https://api.deepseek.com/anthropic
     credentialProxyUpstream: https://api.deepseek.com/anthropic
 
-    mirrorSessions: true
+    mirrorRemote: true
     mirrorPollMs: 1500
     mirrorMaxEvents: 2000
     mirrorRemoteCatalog: true

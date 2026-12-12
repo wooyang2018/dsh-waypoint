@@ -7,7 +7,7 @@
     "driver": "host",
     "pluginConfig": {
       "reconnect": true,
-      "mirrorSessions": false,
+      "mirrorRemote": false,
       "healthIntervalMs": 3000,
       "provisionRetryLimit": 8
     },

@@ -207,7 +207,7 @@ node scripts/dev/install-local.mjs --profile web
     remoteModelBaseUrl: https://api.deepseek.com/anthropic
     credentialProxyUpstream: https://api.deepseek.com/anthropic
 
-    mirrorSessions: true
+    mirrorRemote: true
     mirrorPollMs: 1500
     mirrorMaxEvents: 2000
     mirrorRemoteCatalog: true

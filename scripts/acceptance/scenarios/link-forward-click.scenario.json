@@ -8,7 +8,7 @@
     "driver": "ui",
     "model": true,
     "pluginConfig": {
-      "mirrorSessions": false
+      "mirrorRemote": false
     }
   },
   "steps": [
