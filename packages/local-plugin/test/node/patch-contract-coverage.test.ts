@@ -397,10 +397,10 @@ const CASES: readonly Case[] = [
     install: service => installMirroredPathOpening(contextFor('sessionController', service), MIRRORS),
   },
   {
-    service: 'userApproval',
+    service: 'approval',
     methods: ['setPolicy'],
     policy: 'all-or-nothing',
-    install: service => installMirroredApprovalPolicy(contextFor('userApproval', service), MIRRORS),
+    install: service => installMirroredApprovalPolicy(contextFor('approval', service), MIRRORS),
   },
   {
     service: 'userQuestions',
@@ -572,6 +572,49 @@ describe('what a missing method actually does depends on who owns the check', ()
       )
     })
   }
+})
+
+describe('a service name this repository has to guess right', () => {
+  // `@deepseek-ai/dsh-user-approval` registers `approval` on the Context, not
+  // `userApproval`. Nothing in the type system connects the package name to the
+  // service name, so the plugin looked up `userApproval`, `ctx.get` answered
+  // `undefined`, and `installMirroredApprovalPolicy` returned an empty disposer:
+  // no patch, no warning, and a Settings card that still said the route was idle
+  // rather than bypassed. Meanwhile the agent's `#canSetApprovalPolicy()` answered
+  // `false` forever, so `session.approval` was never advertised and the mirror
+  // never recorded a policy on the host at all.
+  //
+  // The two cases below are the two directions of that bug. Both must hold: the
+  // first would have failed before the fix, and the second is what keeps a future
+  // rename from reintroducing it silently.
+  const approvalService = () => ({
+    setPolicy: (_agent: unknown, _policy: string) => {},
+  })
+
+  it('installs against the name DSH registers, which is `approval`', () => {
+    const service = approvalService()
+    const before = snapshotOf(service, ['setPolicy'])
+    const restore = installMirroredApprovalPolicy(contextFor('approval', service), MIRRORS)
+    assert.deepEqual(
+      changedSlots(before, service),
+      ['setPolicy'],
+      '`approval` is the live service, so its method must be replaced',
+    )
+    restore()
+  })
+
+  it('finds no service under the package name, which is why that guess is silent', () => {
+    // Documents the failure mode rather than guarding a behaviour: looking up the
+    // package name yields nothing, and "nothing" is what produces the empty
+    // disposer. If this ever starts installing, the two names have converged and
+    // the comment above is stale.
+    const service = approvalService()
+    const before = snapshotOf(service, ['setPolicy'])
+    const restore = installMirroredApprovalPolicy(contextFor('userApproval', service), MIRRORS)
+    assert.deepEqual(changedSlots(before, service), [], 'no service under that name, so nothing is patched')
+    assert.equal(typeof restore, 'function', 'the caller still gets a disposer to call')
+    restore()
+  })
 })
 
 describe('the terminal face is covered by its own list, not by a REQUIRED_* one', () => {
