@@ -584,6 +584,15 @@ export function HostCard({
             : !connected && host.detail !== null && (
               <p className="dshwp-detail">{detailLabel(t, host.detail)}</p>
             )}
+          {host.installBlocked !== null && (
+            // Not `host.error`: the error is the original failure and stays put. This
+            // row is the thing the error cannot say — that retrying is suppressed, and
+            // by what. A user who has just fixed the host presses Connect, sees the
+            // unchanged error, and needs this sentence to learn the difference.
+            <p className="dshwp-detail">
+              {fill(t, 'settings.installBlocked', { code: host.installBlocked })}
+            </p>
+          )}
           {host.error !== null && (
             <p className="dshwp-host-error" role="alert">
               {host.errorUi === null ? t('error.unknown') : formatUiText(t, host.errorUi)}

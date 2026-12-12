@@ -115,7 +115,10 @@ describe('clock-driven notice windows', () => {
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
       f.setFailArchive(new Error('remote unreachable'))
       // The archive now refuses instead of hiding the row, so the notice is the
-      // only thing the failure left behind.
+      // only thing the failure left behind. `throws`, not `rejects`: the stock
+      // method is synchronous (one parameter, no `async`), which is the shape
+      // `checkArchiveContract` now requires of this double before it installs the
+      // interposer at all.
       await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
 
       time.value += 59_999
@@ -135,6 +138,49 @@ describe('clock-driven notice windows', () => {
 
       time.value += 60_000
       assert.deepEqual(f.service.takeNotices(), [], 'an uncollected notice must not outlive its TTL')
+    } finally { await f.close() }
+  })
+})
+
+describe('notice delivery is scoped to one Session', () => {
+  it('keeps another Session\'s notice queued instead of destroying it', async () => {
+    // Delivery destroys: what `takeNotices` returns is removed from the queue. So a
+    // claim made while conversation A is on screen must not take B's notice with it —
+    // that is not a filter, it is a loss, and it happened before the TTL or the cap
+    // could mean anything.
+    const time = { value: 1_000_000 }
+    const f = await removalFixture(undefined, { clock: clockAt(time) })
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      f.setFailArchive(new Error('remote unreachable'))
+      await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
+
+      // The claim names a different Session, so it gets nothing...
+      assert.deepEqual(f.service.takeNotices('local-somewhere-else'), [])
+      // ...and the notice is still there for the Session it belongs to.
+      time.value += 1_000
+      const delivered = f.service.takeNotices(localId)
+      assert.equal(delivered.length, 1, 'the notice survived a claim for another Session')
+      assert.equal(f.service.takeNotices(localId).length, 0, 'and delivery is still once per notice')
+    } finally { await f.close() }
+  })
+
+  it('an unscoped take still drains everything, for callers that show no Session', async () => {
+    // The parameter is optional because the panel may be on no Session at all. That
+    // caller genuinely has nothing to place a notice against, so draining is correct
+    // there — the defect was doing it on behalf of a specific Session.
+    const time = { value: 1_000_000 }
+    const f = await removalFixture(undefined, { clock: clockAt(time) })
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      f.setFailArchive(new Error('remote unreachable'))
+      await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
+      assert.equal(f.service.takeNotices().length, 1)
+      assert.deepEqual(f.service.takeNotices(localId), [])
     } finally { await f.close() }
   })
 })

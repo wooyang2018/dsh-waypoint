@@ -302,11 +302,16 @@ const HANDLERS: EndpointHandlers = {
   },
   'host/session/open/claim': ({ mirrors, payload }) => {
     const body = payload === undefined ? undefined : requireRecord(payload)
-    mirrors?.reportVisibleSession(body === undefined ? undefined : optionalStringField(body, 'visibleSessionId'))
+    const visibleSessionId = body === undefined ? undefined : optionalStringField(body, 'visibleSessionId')
+    mirrors?.reportVisibleSession(visibleSessionId)
     // Notices ride this heartbeat so no extra request is needed to surface a
     // failed remote archive. They are additive: the claim itself still drives
     // navigation exactly as before.
-    const notices = mirrors?.takeNotices() ?? []
+    //
+    // Scoped to the Session the client is showing, because taking a notice is
+    // destroying it: asking for all of them and then filtering client-side lost
+    // every notice that belonged to another conversation.
+    const notices = mirrors?.takeNotices(visibleSessionId) ?? []
     return {
       ...mirrors?.takeOpenSession() ?? {},
       ...notices.length === 0 ? {} : { notices },

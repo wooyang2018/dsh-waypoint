@@ -195,6 +195,9 @@ function isApprovalRequest(value: unknown): value is RemoteApprovalRequest {
 export function isRemoteApprovalFrame(value: unknown): value is RemoteApprovalFrame {
   if (!isRecord(value)) return false
   if (value.type === 'ready') return true
+  if (value.type === 'snapshot') {
+    return Array.isArray(value.pending) && value.pending.every(entry => isString(entry))
+  }
   return value.type === 'request' && isApprovalRequest(value.request)
 }
 

@@ -97,7 +97,17 @@ const ACCESSOR_MEMBERS = new Set([
  */
 const DIRECT_HOLDERS = /** @type {const} */ ({
   '#ctx': 4,
-  '#hosts': 34,
+  // 32, raised from 31 by the merge that landed the blank-draft model selection: the
+  // new `#blankSelection` asks the host for its own catalog `default` when this profile
+  // exposes none. That is a real remote call with no local answer available, so it
+  // belongs in this count rather than pushed behind an accessor that would only rename
+  // the coupling. The raise is one method wide and is the only one this branch makes.
+  '#hosts': 32,
+  // `#state` is the file document, and after `mirror/record-store.ts` took the
+  // format its readers are the table accessors — not the thirty-eight methods that
+  // used to name it. Two is where it lands because the accessors are `get`/`set`
+  // pairs merged by name; the number is kept so a method that starts naming the
+  // whole document again is still a visible diff.
   '#state': 2,
   '#runtimes': 27,
 })

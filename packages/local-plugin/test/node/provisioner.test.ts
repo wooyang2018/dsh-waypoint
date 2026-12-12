@@ -170,6 +170,25 @@ describe('permanent install failures', () => {
     assert.equal(isPermanentInstallFailure(wrappedTransient), false)
   })
 
+  it('sees a permanent code through the structural check the double-load path needs', () => {
+    // `instanceof InstallerError` fails when the installer is loaded twice (source
+    // and built bundle), so `installerCodeOf` falls back to reading the property.
+    // That fallback used to consult a hand-written list of eight codes while the
+    // installer defines ten: `install/service-still-running` is in
+    // `PERMANENT_INSTALL_CODES`, so a double-loaded failure reporting it read as
+    // transient and the bootstrap re-ran forever against a unit that cannot stop.
+    // Built as a plain object for exactly that reason — no prototype link.
+    const doubleLoaded = { installerCode: 'install/service-still-running' }
+    assert.equal(installerCodeOf(doubleLoaded), 'install/service-still-running')
+    assert.equal(isPermanentInstallFailure(doubleLoaded), true)
+
+    // The other code the list missed is not permanent, but it still has to survive
+    // the structural check, or its card falls back to the generic install text.
+    const overlay = { installerCode: 'install/overlay-write-failed' }
+    assert.equal(installerCodeOf(overlay), 'install/overlay-write-failed')
+    assert.equal(isPermanentInstallFailure(overlay), false)
+  })
+
   it('ignores a wrapped code that is not a known installer code', () => {
     const bogus = new LocalError('agent/unavailable', 'boom', {
       details: { installerCode: 'install/not-a-real-code' },

@@ -16,6 +16,7 @@ import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import {
   AGENT_PAGE_BYTES,
+  MAX_LISTED_ENTRIES,
   RemoteProtocolError,
   type RemoteDirectoryListing,
   type RemoteFileBytes,
@@ -28,7 +29,6 @@ import {
 
 const MAX_LINE = 32 * 1024
 const MAX_PAGE = 1024 * 1024
-const MAX_ENTRIES = 2_000
 const MAX_DIRECTORY_ENTRIES = 500
 const WATCH_INTERVAL_MS = 2_000
 
@@ -246,7 +246,7 @@ export async function readBytes(path: string, offsetInput?: number, lengthInput?
  * one panel open would cost 100 000 syscalls every two seconds.
  *
  * The cap is applied to the entries that will be returned, so the work is bounded
- * by `MAX_ENTRIES` rather than by the directory's size. `truncated` still reports
+ * by `MAX_LISTED_ENTRIES` rather than by the directory's size. `truncated` still reports
  * the total, which is what the panel's "showing the first N" needs.
  */
 export async function listFile(path: string): Promise<RemoteFileListing> {
@@ -257,9 +257,9 @@ export async function listFile(path: string): Promise<RemoteFileListing> {
     throw fileError(error, path)
   }
   const sorted = entries.sort((left, right) => left.name.localeCompare(right.name))
-  const truncated = sorted.length > MAX_ENTRIES
+  const truncated = sorted.length > MAX_LISTED_ENTRIES
   const listed: RemoteFileEntry[] = []
-  for (const entry of sorted.slice(0, MAX_ENTRIES)) {
+  for (const entry of sorted.slice(0, MAX_LISTED_ENTRIES)) {
     // A symlink is `other` in DSH's own vocabulary, and following it here would
     // report a target the caller cannot open by that path.
     let type: RemoteFileEntry['type'] = 'other'

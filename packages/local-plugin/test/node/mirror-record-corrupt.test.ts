@@ -62,8 +62,12 @@ describe('a mirror record this build cannot use', () => {
       const second = test.newService()
       await second.start()
       try {
+        // The fixture joins `logger.warn`'s arguments with spaces, so the sentence is
+        // asserted by its parts: the damage, and the cause the store reported. Naming
+        // both is what the case is for — a swallowed failure leaves the state empty and
+        // the next sync re-creates every mirror over the file that describes them.
         assert.ok(
-          test.warnings.some(line => /is not valid JSON/u.test(line)),
+          test.warnings.some(line => /could not read/u.test(line) && /Unexpected end of JSON input/u.test(line)),
           `the damage is named rather than swallowed: ${test.warnings.join(' | ')}`,
         )
         assert.equal(
@@ -84,8 +88,11 @@ describe('a mirror record this build cannot use', () => {
       const second = test.newService()
       await second.start()
       try {
+        // Same shape, and the version has to survive: "does not match this build's
+        // format" is the sentence for damage, and using it here would send a reader
+        // hunting for corruption in a file that is merely newer than this build.
         assert.ok(
-          test.warnings.some(line => /record version 99.*refusing to re-map/u.test(line)),
+          test.warnings.some(line => /record version/u.test(line) && /\b99\b/u.test(line)),
           `an unknown version is named: ${test.warnings.join(' | ')}`,
         )
         // No fresh local Session was minted over the refused record: the count is the

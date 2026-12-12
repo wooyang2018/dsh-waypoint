@@ -332,6 +332,17 @@ export interface RemoteApprovalRequest {
 export type RemoteApprovalFrame =
   | { readonly type: 'ready' }
   | { readonly type: 'request'; readonly request: RemoteApprovalRequest }
+  /**
+   * End of a stream's replay: the approvals this host still holds.
+   *
+   * The counterpart of the question stream's `snapshot`, and it exists for the same
+   * state neither the replay nor the answers can express: after the host restarts,
+   * its pending table is empty, so a reconnecting bridge would keep showing a card
+   * for an approval nothing on that machine can receive an answer for. Without this
+   * frame the local queue is append-only and a stale entry survives every later
+   * replay, reopening a card whose answer the host rejects as `not pending`.
+   */
+  | { readonly type: 'snapshot'; readonly pending: readonly string[] }
 
 /** One selectable answer offered to the user. */
 export interface RemoteQuestionOption {

@@ -54,6 +54,7 @@
 | [测试](contributing/testing.md) | 从隔离沙箱到真实主机运行的每一层验证，以及 CI 的三个 job | 贡献者 |
 | [验收运行](contributing/acceptance.md) | 真实主机上的验收 harness：运行前怎么认证主机，为什么环境故障不能报成产品故障 | 有 SSH 主机的贡献者 |
 | [适配新的 DSH 版本](contributing/adapting-to-dsh-releases.md) | 从一个已测试的 DSH 版本迁到下一个的完整清单 | 维护者 |
+| [架构评审](contributing/architecture-review.md) | 七条结构性结论、每个数值上限的作用域、主机动作与状态表、分阶段整改判据 | 维护者、准备动结构的人 |
 | [踩坑记录与历史决策](contributing/pitfalls.md) | 已经修掉的坑、量过又推翻的结论、被否掉的替代方案，以及明知的未做项 | 动手改机制之前先查一眼的人 |
 | [看似死代码但不能删](contributing/dead-code.md) | 看起来没人引用却必须留下的符号，以及仍覆盖它的检查 | 维护者 |
 

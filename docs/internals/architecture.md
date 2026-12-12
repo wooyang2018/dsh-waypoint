@@ -59,7 +59,9 @@
 
 ## 3. 被替换的 Host 服务
 
-边界不在一个点上。`packages/local-plugin/src/index.ts` 在 **25 个** Host 服务上替换方法，**绝大多数**都过一道契约检查，这样一次重命名某个方法的 DSH 升级会被**报告**出来，而不是安静地什么都不路由（两个例外写在下面）。它们分四组。
+边界不在一个点上。`packages/local-plugin/src/index.ts` 在 **24 个** Host 服务上替换方法，**绝大多数**都过一道契约检查，这样一次重命名某个方法的 DSH 升级会被**报告**出来，而不是安静地什么都不路由（两个例外写在下面）。它们分四组。
+
+那个数字和这份名单**只在这里写一次**，其余页面链接过来——它此前在三处各写一遍（22、23、20 个 `REQUIRED_*`），而三处都不对。要核对时不要相信这份表：`grep -o "ctx.get('[a-zA-Z]*')" packages/local-plugin/src/remote/*.ts | sort -u` 加上 `index.ts` 里那两张表才是答案。
 
 | 组 | Host 服务 | 替换决定了什么 |
 |---|---|---|
@@ -70,18 +72,22 @@
 
 另有 `tools` 上的**注册**（不是替换）：13 个 `remote_*` 模型工具，外加一条 `tools/pre-execute` 守卫，让每个主机写操作先要一次审批（`packages/local-plugin/src/tools.ts`）。
 
-替换可以保留原方法并委派：文件适配器对本地路径转发 `read`/`stat`，终端控制器对本地会话转给原实现。契约名单在 `packages/local-plugin/src/remote/patch-contract.ts`，22 个 `REQUIRED_*` 常量列出每组要求的每个方法，`checkPatchContract()` 拿它和活服务比对。
+替换可以保留原方法并委派：文件适配器对本地路径转发 `read`/`stat`，终端控制器对本地会话转给原实现。契约名单在 `packages/local-plugin/src/remote/patch-contract.ts`，每个 `REQUIRED_*` 常量列出某组适配要求活服务暴露的每个方法，`checkPatchContract()` 拿它和活服务比对。常量的**个数不写在这里**：`grep -c "^export const REQUIRED" packages/local-plugin/src/remote/patch-contract.ts` 是唯一权威，因为每加一个适配器它就会变，而写死的数字不会。
 
-**谁真正调用了 `checkPatchContract`，和名单本身一样重要**：这个模块里只有 22 个常量声明，**文件名里有检查逻辑不等于文件里有调用**。逐个文件数一遍调用点：
+每个适配器是否还按 `signatures` 校验形状，见 `UNMEASURABLE_STOCK_SHAPES`——五个服务的方法没有可量的运行时属性，那一半只有名字检查。
+
+**谁真正调用了 `checkPatchContract`，和名单本身一样重要**：**文件名里有检查逻辑不等于文件里有调用**。逐个文件数一遍调用点：
 
 | 文件 | 文件内调用 `checkPatchContract` 的次数 |
 |---|---|
 | `remote/namespaces.ts` | 12 |
 | `remote/archive.ts` | 1 |
-| `remote/rename.ts` | 1（另有 `remote/workspace-rename.ts` 1 次） |
-| `remote/patch-contract.ts` | 1（函数定义本身） |
-| 其余 20 个 `remote/*.ts`，含 `files.ts`、`catalog.ts`、`file-references.ts`、`workspace-changes.ts`、`subprocess.ts`、`fs.ts`、`sandbox.ts`、`session-queue.ts`、`working-directory.ts`、`terminal-controller.ts` | **0** |
+| `remote/rename.ts` | 1 |
 | `remote/workspace-rename.ts` | 1 |
+| `remote/patch-contract.ts` | 1（函数定义本身） |
+| 其余 `remote/*.ts`，含 `files.ts`、`catalog.ts`、`file-references.ts`、`workspace-changes.ts`、`subprocess.ts`、`fs.ts`、`sandbox.ts`、`session-queue.ts`、`working-directory.ts`、`terminal-controller.ts` | **0** |
+
+（每一行的数字同样会变，`grep -c "checkPatchContract(" packages/local-plugin/src/remote/*.ts` 是核对它的方式。）
 
 没有调用的那些不是没人查，而是**查在了别处**：
 
@@ -171,15 +177,21 @@
 | 枢纽 | 现在 | 允许上限 | 剩下的是谁 |
 |---|---|---|---|
 | `#ctx` | 4 | 4 | `constructor`、`#createBlankSession`、`#mountRuntime`（`createScope(ctx, this)` 需要真实的 composition 对象）、`#forAttachments` |
-| `#hosts` | 31 | 34 | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法。**这是唯一还有余量的一行**——余量是上一轮收窄留下的，不是新额度 |
-| `#state` | 2 | 2 | `#load`（整体赋值）与 `#writeRecords`（整体序列化）——它们拥有文件格式 |
+| `#hosts` | 32 | 32 | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法 |
+| `#state` | 2 | 2 | 表访问器（`#sessionRows`/`#workspaceRows`/`#hiddenRows`/`#document`）——文件格式本身在 `mirror/record-store.ts` |
 | `#runtimes` | 27 | 27 | 下一次要处理的枢纽；把它当出口就是把耦合换个地方 |
 
-四个上限都不是"当前值 + 一点余量"，是固定的上界（`#hosts` 当前读数 31 低于其上限 34，因为收窄后没有把上限一起降下来——`pitfalls.md` 记着把预算当读数会怎么误导人）：`DIRECT_HOLDERS` 里每一行下降时必须在 diff 里说明删掉了什么，上升就是红。这四个值被两次偏小的读数污染过——怎么错的、为什么"没有 problem"永远被偏小满足，记在 [pitfalls.md](../contributing/pitfalls.md#耦合计数连续两次偏小)。
+**上界只在瘦身当次下调，涨也要写明理由，这就是它现在的形状。** `#hosts` 曾经降到 31 而上界还写着 34，于是下一次改动可以悄悄长回去三个而检查仍然通过——"只量不判"的代价不在读数，在于读数和上界之间那段空隙。2026-12 的那次评审把这条空隙收掉了：上界现在是实测值，`mirror/record-store.ts` 抽走文件格式后 `#state` 的读者只剩表访问器。
+
+`#hosts` 随后从 31 涨到 **32**，因为空白草稿的模型选择修复（`#blankSelection`）要问主机它自己的目录 `default`——那是一次没有本地答案的远端调用，属这个计数该管的范围。一次一个方法的上涨，理由写在 `DIRECT_HOLDERS` 的注释里。
+
+`check-mirror-coupling.mjs` 的 `DIRECT_HOLDERS` 是唯一上界来源：这份表只是它的转写，两者不一致时以脚本为准。
+
+四个数字都不是"当前值 + 一点余量"，是固定的上界：`DIRECT_HOLDERS` 里每一行下降时必须在 diff 里说明删掉了什么，上升就是红。这四个值被两次偏小的读数污染过——怎么错的、为什么"没有 problem"永远被偏小满足，记在 [pitfalls.md](../contributing/pitfalls.md#耦合计数连续两次偏小)。
 
 **为什么这些访问器不算进枢纽计数。** 一个方法写 `this.#ctx.get('attachments')` 是耦合：它为了拿一个服务而命名整个 composition，因此永远搬不走。而一个 body 就是这次查询的 getter 之所以存在，正是因为**别的方法不必再命名枢纽**。把两者算成一样，指标就对这次改动完全失明。
 
-**为什么 `#hosts` 只降到 34 就停了。** 够到 `#hosts` 的方法里，绝大多数需要至少一次真实远端调用（`promptSession`、`archiveSession`、`snapshot`……）。给这些套一层更宽的接口只是多一层转发，耦合一点没少。降下来的那部分是只需要 `list`/`supportsAgent` 的方法，这两个问题从本地记录就能答，不碰隧道。
+**为什么 `#hosts` 只降到 31 就停了。** 够到 `#hosts` 的方法里，绝大多数需要至少一次真实远端调用（`promptSession`、`archiveSession`、`snapshot`……）。给这些套一层更宽的接口只是多一层转发，耦合一点没少。降下来的那部分是只需要 `list`/`supportsAgent` 的方法，这两个问题从本地记录就能答，不碰隧道。
 
 改这三个字段之前先读这一节，再读 `check-mirror-coupling.mjs` 里 `DIRECT_HOLDERS`、`ACCESSOR_MEMBERS`、`danglingCitations` 三处的注释——它们分别解释枢纽上界、"访问器不算持有者"，以及为什么注释里引用的成员必须存在。
 
@@ -204,7 +216,7 @@
 
 ### 7.2 导航：七段横幅
 
-这个类有 218 个成员、约 7 800 行，所以它靠七段横幅定位。每段说明它为什么存在、**入口方法**是哪些：
+这个类有 224 个成员、约 7 900 行，所以它靠七段横幅定位。两个数字会随着改动漂移；核对时用 `grep -c` 而不是这句，而 `check-mirror-coupling.mjs` 每次 `pnpm typecheck` 都会打印实测的方法数与字段数。每段说明它为什么存在、**入口方法**是哪些：
 
 1. **Lifecycle** —— `start`、`dispose`、`syncHostNow`
 2. **Path attribution** —— `remoteContextForRemotePath` 等；改动前先读 [mirror-host-resolution.md](mirror-host-resolution.md)

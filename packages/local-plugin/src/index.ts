@@ -22,7 +22,7 @@ import { installRemoteSandboxPolicy } from './remote/sandbox-policy.ts'
 import { installRemoteFileSystem } from './remote/fs.ts'
 import { installRemoteSubprocess } from './remote/subprocess.ts'
 import { installRemoteWorkspaceChanges, prefetchChangesSummary, RemoteChangesCache } from './remote/workspace-changes.ts'
-import { checkPatchContract, checkStockShape, describePatchContract, REQUIRED_COMMAND_METHODS, REQUIRED_FILE_REFERENCE_METHODS, REQUIRED_FS_METHODS, REQUIRED_SANDBOX_METHODS, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, REQUIRED_SKILL_CATALOG_METHODS, REQUIRED_SUBPROCESS_METHODS, REQUIRED_WORKING_DIRECTORY_METHODS, REQUIRED_WORKSPACE_CHANGES_METHODS, WORKSPACE_FILE_METHOD_SIGNATURES, type StockMethodSignature } from './remote/patch-contract.ts'
+import { checkPatchContract, checkStockShape, describePatchContract, REQUIRED_COMMAND_METHODS, REQUIRED_FILE_REFERENCE_METHODS, REQUIRED_FS_METHODS, REQUIRED_SANDBOX_METHODS, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, REQUIRED_SKILL_CATALOG_METHODS, REQUIRED_SUBPROCESS_METHODS, REQUIRED_WORKING_DIRECTORY_METHODS, REQUIRED_WORKSPACE_CHANGES_METHODS, FILE_REFERENCE_METHOD_SIGNATURES, SESSION_CONTROLLER_QUEUE_SIGNATURES, SKILL_CATALOG_METHOD_SIGNATURES, TERMINAL_CONTROLLER_METHOD_SIGNATURES, UNMEASURABLE_STOCK_SHAPES, WORKSPACE_FILE_METHOD_SIGNATURES, type StockMethodSignature } from './remote/patch-contract.ts'
 import { installRemoteTerminalController, PATCHED_TERMINAL_METHODS } from './remote/terminal-controller.ts'
 import { installRemoteCatalog } from './remote/catalog.ts'
 import { installRemoteWorkingDirectory } from './remote/working-directory.ts'
@@ -44,6 +44,7 @@ import {
   installMirroredToolResultStream,
   installMirroredAgentPreset,
   installMirroredUserQuestionAnswer,
+  installUnclassifiedRefusals,
   reportUnclassifiedNamespaces,
 } from './remote/namespaces.ts'
 import { RemoteHostsService, type AdapterRoutingState } from './service.ts'
@@ -171,6 +172,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     label: 'remote file references',
     warning: 'dsh-waypoint: remote file-reference menu is %s; a mirrored Session lists this machine\'s files',
     methods: REQUIRED_FILE_REFERENCE_METHODS,
+    signatures: FILE_REFERENCE_METHOD_SIGNATURES,
   }, child => installRemoteFileReferences(child, mirrors, service))
   // A follow-up queued while a mirrored turn runs waits in the façade's own inbox
   // until `turn/end` flushes it. Editing or deleting it in the composer therefore
@@ -182,12 +184,14 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     label: 'remote queue mutations',
     warning: 'dsh-waypoint: mirrored queue editing is %s; a queued message is handled by the Host command instead of by the mirror',
     methods: REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS,
+    signatures: SESSION_CONTROLLER_QUEUE_SIGNATURES,
   }, child => installRemoteSessionQueue(child, mirrors))
   installChecked(ctx, {
     service: 'terminalController',
     label: 'gateway terminal routing',
     warning: 'dsh-waypoint: gateway terminal routing is %s; a mirrored Session\'s terminals run on this machine',
     methods: PATCHED_TERMINAL_METHODS,
+    signatures: TERMINAL_CONTROLLER_METHOD_SIGNATURES,
   }, child => {
     const controller = child.get('terminalController')
     return controller === undefined ? () => {} : installRemoteTerminalController(child, controller, terminals)
@@ -210,9 +214,13 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // Each service gets its own `inject` because either may mount before or after
   // this plugin does. Each install names exactly one service, so the two can
   // never patch the same method twice and nest their calls.
-  for (const [serviceName, methods, what] of [
-    ['commands', REQUIRED_COMMAND_METHODS, 'command'],
-    ['sessionSkillCatalog', REQUIRED_SKILL_CATALOG_METHODS, 'skill'],
+  for (const [serviceName, methods, what, signatures] of [
+    // `undefined` for `commands`: a command catalog's two methods take a variable
+    // shape across releases (an options bag, a positional line), so it is checked by
+    // name only. Saying which one is unmeasured here is the point — an absent table
+    // is a decision, not an oversight.
+    ['commands', REQUIRED_COMMAND_METHODS, 'command', undefined],
+    ['sessionSkillCatalog', REQUIRED_SKILL_CATALOG_METHODS, 'skill', SKILL_CATALOG_METHOD_SIGNATURES],
   ] as const) {
     ctx.inject([serviceName], child => {
       child.effect(() => {
@@ -223,6 +231,20 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
             what,
             what,
           )
+        }
+        if (target !== undefined && signatures !== undefined) {
+          const moved = checkStockShape(target as unknown as object, signatures)
+          for (const mismatch of moved) {
+            ctx.logger.warn(
+              'dsh-waypoint: remote %s catalog: %s.%s changed shape (expected %s parameters, found %s); leaving it unpatched',
+              what,
+              serviceName,
+              mismatch.method,
+              String(mismatch.expected.arity),
+              String(mismatch.actual.arity),
+            )
+          }
+          if (moved.length > 0) return () => {}
         }
         return installRemoteCatalog(child, mirrors, service, resolved, serviceName)
       }, `dsh-waypoint: remote ${what} catalog`)
@@ -272,6 +294,13 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     reportUnclassifiedNamespaces(ctx)
     return () => {}
   }, 'dsh-waypoint: mirrored namespace classification')
+  // The other half of that classification, and the one that changes a default rather
+  // than reporting it: an operation on a namespace this plugin adapts, which no
+  // adapter took, used to fall through to the stock local implementation — a write
+  // the host never sees, driving local behaviour in the meantime. It is refused
+  // now. Installed after every adapter above, so "unclaimed" means genuinely
+  // unclaimed rather than not-yet-patched.
+  ctx.effect(() => installUnclassifiedRefusals(ctx), 'dsh-waypoint: unclassified refusal')
 
   // Archiving a mirrored Session must reach its remote Session. The interposer
   // replaces the Host registry's own methods, because the sidebar's archive and
@@ -320,6 +349,18 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
       return installRemoteWorkspaceRename(child, mirrors, service)
     }, 'dsh-waypoint: remote workspace rename')
   })
+
+  // What the stock-shape check does *not* cover, said once at startup rather than
+  // left for someone to infer from a missing table. Every entry names a service whose
+  // methods have no runtime property to measure; the reason travels with it.
+  const unmeasurable = Object.entries(UNMEASURABLE_STOCK_SHAPES)
+  if (unmeasurable.length > 0) {
+    ctx.logger.debug(
+      'dsh-waypoint: %d replaced service(s) are name-checked only (no stock arity to compare): %s',
+      unmeasurable.length,
+      unmeasurable.map(([service, reason]) => `${service} — ${reason}`).join('; '),
+    )
+  }
 
   ctx.logger.info(
     'dsh-waypoint: %d host(s), state in %s',

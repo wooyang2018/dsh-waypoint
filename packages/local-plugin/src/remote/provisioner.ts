@@ -11,7 +11,7 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { InstallerError, NodeProvisionError, resolveScpBinary, runRemote, shellLiteral, type InstallerErrorCode } from '@dsh-waypoint/installer'
+import { BOOTSTRAP_EXIT_CODES, InstallerError, NodeProvisionError, resolveScpBinary, runRemote, shellLiteral, type InstallerErrorCode } from '@dsh-waypoint/installer'
 import { provisionRemoteAgent } from '@dsh-waypoint/installer'
 import { restartRemoteAgent } from '@dsh-waypoint/installer'
 import { MINIMUM_NODE_VERSION } from '@dsh-waypoint/installer'
@@ -412,17 +412,19 @@ export function installerCodeOf(error: unknown): InstallerErrorCode | undefined 
   return typeof code === 'string' && INSTALLER_CODES.has(code) ? code as InstallerErrorCode : undefined
 }
 
-/** Every installer code, for the structural check above. */
-const INSTALLER_CODES: ReadonlySet<string> = new Set<InstallerErrorCode>([
-  'install/node-missing',
-  'install/node-outdated',
-  'install/npm-missing',
-  'install/pnpm-missing',
-  'install/dsh-missing',
-  'install/prefix-unreadable',
-  'install/profile-locked',
-  'install/runtime-missing',
-])
+/**
+ * Every installer code, for the structural check above.
+ *
+ * Derived from the installer's own table rather than written out here. The
+ * hand-written list this replaces had eight of the ten codes, and the two it
+ * missed were not inert: `install/service-still-running` is in
+ * `PERMANENT_INSTALL_CODES`, so a double-loaded installer reporting it failed
+ * the structural check, fell through to "transient", and re-ran the whole
+ * bootstrap forever. A copy of a list that lives somewhere else cannot be kept
+ * in step by review alone; this one cannot drift.
+ */
+const INSTALLER_CODES: ReadonlySet<string> =
+  new Set(BOOTSTRAP_EXIT_CODES.map(entry => entry.installerCode))
 
 /**
  * Minimum remote Node.js the bootstrap script accepts.
@@ -540,6 +542,16 @@ export function installerUi(error: unknown): UiText {
       // Only the restart path reports this: it deliberately installs nothing, so
       // the remedy is the reinstall action rather than a retry.
       return { key: 'error.agentRuntimeMissing' }
+    case 'install/service-still-running':
+      // The fallback refused to start a second `dsh web` over a unit it could not
+      // withdraw. Retrying runs the same commands against the same stuck unit, so
+      // the card has to say which unit rather than "check the log".
+      return { key: 'error.agentInstallServiceRunning' }
+    case 'install/overlay-write-failed':
+      // Both scripts stop before the start block here, because the launcher names
+      // the overlay as a required `--patch` file. Nothing was started, so the
+      // remedy is the write failure itself rather than a reinstall.
+      return { key: 'error.agentInstallOverlayFailed' }
     default:
       return { key: 'error.agentInstallFailed' }
   }

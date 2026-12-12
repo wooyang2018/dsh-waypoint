@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { LocalError } from '../../src/errors.ts'
-import { MAX_CONCURRENT_POLLS } from '../../src/mirror/poll-gate.ts'
+import { MAX_CONCURRENT_POLLS_PER_HOST } from '../../src/mirror/poll-gate.ts'
 import { pollDelayMs } from '../../src/mirror/service.ts'
 import { harness, parent, parentSnapshot } from '../support/mirror-fixture.ts'
 
@@ -110,11 +110,16 @@ describe('mirror poll backoff', () => {
 
   it('takes a lane from the same gate the timer uses', async () => {
     // `advance()` runs outside the poll timer, and it used to run outside the gate as
-    // well: the gate bounds how many `snapshot` reads one process has in flight, so a
+    // well: the gate bounds how many `snapshot` reads one host has in flight, so a
     // caller that skipped it made that bound a lie exactly where both paths coexist —
     // a timer tick and an on-demand advance could add a fifth and sixth read to a
     // tunnel the limit exists to protect. The fixture's `poll()` helper is that
     // caller, which is why every mirror suite was exercising the unguarded path.
+    //
+    // The number asserted is the *per-host* ceiling, not the process one: these are
+    // all the same Session, so they all take lanes from one host's gate. Asserting
+    // `MAX_CONCURRENT_POLLS` here would pin the process bound to a single-host probe
+    // and pass only while the per-host bound happened to equal it.
     const test = await mounted()
     const entered: string[] = []
     const releases: Array<() => void> = []
@@ -127,21 +132,21 @@ describe('mirror poll backoff', () => {
       }
 
       const inFlight = Array.from(
-        { length: MAX_CONCURRENT_POLLS + 1 },
+        { length: MAX_CONCURRENT_POLLS_PER_HOST + 1 },
         () => test.service.advance(parent.sessionId),
       )
       await new Promise(resolve => { setImmediate(resolve) })
       assert.equal(
         entered.length,
-        MAX_CONCURRENT_POLLS,
-        `the gate holds the fifth read back, so at most ${String(MAX_CONCURRENT_POLLS)} are open`,
+        MAX_CONCURRENT_POLLS_PER_HOST,
+        `this host's gate holds the extra read back, so at most ${String(MAX_CONCURRENT_POLLS_PER_HOST)} are open`,
       )
 
       releases.shift()?.()
       await new Promise(resolve => { setImmediate(resolve) })
       assert.equal(
         entered.length,
-        MAX_CONCURRENT_POLLS + 1,
+        MAX_CONCURRENT_POLLS_PER_HOST + 1,
         'a freed lane admits the one that was waiting, so no advance was dropped',
       )
 

@@ -90,6 +90,13 @@ export function adoptSnapshotSequence(runtime: MirrorRuntime, nextSeq: number): 
   for (const seq of [...runtime.skippedRemoteSeqs]) {
     if (seq >= nextSeq) runtime.skippedRemoteSeqs.delete(seq)
   }
+  // A waiting end frame is keyed by the same remote seq the table above was just
+  // cleared of, so it describes a node this mirror can no longer prove it placed.
+  // Keeping it would let a re-adopted number emit a stale `end` for a turn that
+  // already finished; dropping it is the same decision the two loops above make.
+  for (const seq of [...runtime.pendingAssistantEnds.keys()]) {
+    if (seq >= nextSeq) runtime.pendingAssistantEnds.delete(seq)
+  }
   runtime.replayWindow = undefined
 }
 

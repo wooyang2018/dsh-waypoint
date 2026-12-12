@@ -56,6 +56,26 @@ const ADD_ICON_SYMBOL_PREFIX = 'dsw-icon-project-add-outline'
 const ADD_SHORTCUT_KEY = /(?:^|\+)O$/iu
 const NATIVE_CLICK_FLAG = 'dshrNativeClick'
 const DIALOG_CLASS = 'dshwp-workspace-add-dialog'
+
+/**
+ * The four dialog classes an acceptance scenario selects, written out in full.
+ *
+ * They are also built below by interpolating `DIALOG_CLASS`, which is why the
+ * scenario guard cannot find them from the code: `\`${DIALOG_CLASS}-button\`` is
+ * not the string `dshwp-workspace-add-dialog-button` to a text search. Naming
+ * them here is what `scripts/acceptance/scenarios.test.mjs` reads, so renaming
+ * `DIALOG_CLASS` fails a test in CI instead of timing out a scenario on a real
+ * host, in a file nobody was editing.
+ *
+ * The rest of the dialog's classes are not listed because no scenario waits on
+ * them; add one here when a scenario starts selecting it.
+ */
+const DIALOG_CLASSES = {
+  button: 'dshwp-workspace-add-dialog-button',
+  primary: 'dshwp-workspace-add-dialog-primary',
+  select: 'dshwp-workspace-add-dialog-select',
+  destinationItem: 'dshwp-workspace-add-dialog-destination-item',
+} as const
 let closeDialog: (() => void) | undefined
 let closeBrowser: (() => void) | undefined
 let closeMenu: (() => void) | undefined
@@ -540,7 +560,7 @@ export function openCreateDialog(
   const locationButton = document.createElement('button')
   locationButton.type = 'button'
   locationButton.id = locationId
-  locationButton.className = `${DIALOG_CLASS}-control ${DIALOG_CLASS}-select`
+  locationButton.className = `${DIALOG_CLASS}-control ${DIALOG_CLASSES.select}`
   locationButton.setAttribute('aria-haspopup', 'listbox')
   const locationIcon = document.createElement('span')
   locationIcon.className = `${DIALOG_CLASS}-control-icon`
@@ -581,11 +601,11 @@ export function openCreateDialog(
   actions.className = `${DIALOG_CLASS}-actions`
   const cancel = document.createElement('button')
   cancel.type = 'button'
-  cancel.className = `${DIALOG_CLASS}-button`
+  cancel.className = DIALOG_CLASSES.button
   cancel.textContent = flow.t('dialog.cancel')
   const create = document.createElement('button')
   create.type = 'button'
-  create.className = `${DIALOG_CLASS}-button ${DIALOG_CLASS}-primary`
+  create.className = `${DIALOG_CLASSES.button} ${DIALOG_CLASSES.primary}`
   create.textContent = flow.t('dialog.create')
   actions.append(cancel, create)
 
@@ -754,7 +774,7 @@ function openDestinationMenu(
   const add = (label: string, destination: Destination): void => {
     const item = document.createElement('button')
     item.type = 'button'
-    item.className = `${DIALOG_CLASS}-destination-item`
+    item.className = DIALOG_CLASSES.destinationItem
     const text = document.createElement('span')
     text.textContent = label
     const check = document.createElement('span')
@@ -785,7 +805,7 @@ function openDestinationMenu(
   menu.append(divider)
   const settings = document.createElement('button')
   settings.type = 'button'
-  settings.className = `${DIALOG_CLASS}-destination-item ${DIALOG_CLASS}-destination-link`
+  settings.className = `${DIALOG_CLASSES.destinationItem} ${DIALOG_CLASS}-destination-link`
   const settingsText = document.createElement('span')
   settingsText.textContent = t(hosts.length === 0 ? 'dialog.connectRemote' : 'dialog.manageRemote')
   const settingsGlyph = document.createElement('span')
@@ -896,11 +916,11 @@ async function openDirectoryBrowser(
   actions.className = `${DIALOG_CLASS}-actions`
   const cancel = document.createElement('button')
   cancel.type = 'button'
-  cancel.className = `${DIALOG_CLASS}-button`
+  cancel.className = DIALOG_CLASSES.button
   cancel.textContent = flow.t('dialog.cancel')
   const use = document.createElement('button')
   use.type = 'button'
-  use.className = `${DIALOG_CLASS}-button ${DIALOG_CLASS}-primary`
+  use.className = `${DIALOG_CLASSES.button} ${DIALOG_CLASSES.primary}`
   use.textContent = flow.t('dialog.useFolder')
   actions.append(cancel, use)
   dialog.append(browserHeader, pathRow, status, list, actions)

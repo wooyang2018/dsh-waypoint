@@ -118,10 +118,30 @@ export class ClientClaimState {
    * not be able to show the same notice twice.
    * @returns the unexpired notices, oldest first.
    */
-  takeNotices(): HostNotice[] {
+  /**
+   * Consume the notices for one Session, leaving the rest queued.
+   *
+   * The queue used to be drained whole, and the client then showed only the entries
+   * whose `localSessionId` matched what was on screen. Together that destroyed every
+   * notice belonging to another Session at the moment it was taken: the user reading
+   * conversation A lost the "remote archived" or "rename failed" line for
+   * conversation B, and neither the 60s TTL nor the five-entry cap ever got a chance
+   * to apply. Delivery is still once — the returned entries are removed — but only
+   * for the Session that asked.
+   *
+   * `undefined` asks for everything, which only tests and a client that shows no
+   * Session at all should do; the panel never does, because a notice it cannot place
+   * on screen is a notice it should not consume.
+   *
+   * @param localSessionId the Session whose notices are being delivered.
+   * @returns the unexpired notices for that Session, oldest first.
+   */
+  takeNotices(localSessionId?: string): HostNotice[] {
     const now = this.#clock.now()
-    const ready = this.#notices.filter(entry => entry.expiresAt > now)
-    this.#notices = []
+    const ready = this.#notices.filter(entry => entry.expiresAt > now
+      && (localSessionId === undefined || entry.localSessionId === localSessionId))
+    const taken = new Set(ready)
+    this.#notices = this.#notices.filter(entry => !taken.has(entry))
     return ready
   }
 

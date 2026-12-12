@@ -259,6 +259,16 @@ export interface MirrorRuntime {
    * the restored end was placed by this process, so it is proved.
    */
   replayWindow?: { readonly first: number; readonly last: number }
+  /**
+   * Assistant end frames waiting for the local seq their remote seq maps to.
+   *
+   * An end frame carries the **remote** seq, and the mapping may not have reached
+   * it yet, so it waits here until `#flushAssistantEnd` can translate it. Bounded
+   * because it can only be emptied from there: a seq the mirror skips never
+   * appears in `remoteToLocalSeq`, so its entry would otherwise live as long as
+   * the mount — and a later re-adoption of that number would emit a stale end for
+   * a turn that already finished.
+   */
   pendingAssistantEnds: Map<number, RemoteAssistantFrame>
   assistantAttempt: { attemptId: string; revision: number; turn: number; step: number; index: number; ended: boolean; settled: boolean; emitted: boolean } | undefined
   durableAssistantSteps: Set<string>

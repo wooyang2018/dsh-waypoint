@@ -74,12 +74,23 @@ function install(services: Record<string, unknown>, installer: (ctx: any, mirror
   return installer(ctx, mirrors)
 }
 
-/** One session controller that records which implementation ran. */
+/**
+ * One session controller that records which implementation ran.
+ *
+ * `selectModel` is **synchronous with one parameter**, which is the stock
+ * `SessionController` shape: `installMirroredModelSelection` now compares the live
+ * method against the pinned shape before it installs anything, so an `async` double
+ * with a different arity would leave the adapter uninstalled and every case here
+ * asserting against the fake instead of against the forwarder.
+ *
+ * The other two stay `async` because nothing shape-checks them — the path-opening
+ * adapter is name-checked only.
+ */
 function fakeController() {
   const calls: string[] = []
   return {
     calls,
-    async selectModel(request: { sessionId: string; provider: string; model: string }) {
+    selectModel(request: { sessionId: string; provider: string; model: string }) {
       calls.push(`select:${request.sessionId}`)
       return { accepted: true }
     },

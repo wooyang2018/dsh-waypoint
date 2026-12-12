@@ -489,5 +489,5 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 - 文件面板与单层拦截、`@` 提供者、终端：[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截)
 - 路径归属规则（`@` 与 `openWorkspacePath` 用的同一套判断）：[mirror-host-resolution.md](mirror-host-resolution.md)
 - 协议权威（catalog / file-references 路由、能力名）：[protocol.md](protocol.md)
-- 被替换的 Host 服务总表（本页每一条适配对应的那 23 个服务）：[architecture.md](architecture.md#3-被替换的-host-服务)
+- 被替换的 Host 服务总表（本页每一条适配对应的服务都列在那一节，数字只在那一节写一次）：[architecture.md](architecture.md#3-被替换的-host-服务)
 - 安装与主机连不上时的排查：[operations.md](../usage/operations.md#12-故障排查)

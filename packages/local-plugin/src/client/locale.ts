@@ -68,6 +68,8 @@ export const zh = {
   'error.agentInstallNoNpm': '远端 Node.js 没有附带 npm。请安装包含 npm 的 Node.js 发行版后重试。',
   'error.agentInstallPrefixUnreadable': 'npm 无法报告全局前缀（npm prefix -g 没有输出）。请修复该账号下的 npm 环境，或在插件配置里直接指定 remoteGlobalPrefix 后重试。',
   'error.agentInstallProfileLocked': '远端 profile 被另一个 dsh plugin 进程锁住（profiles/<profile>/package.json.lock 记录着它的 pid），安装会一直等这把锁。结束那个进程后重试；如果它已经退出，删掉这个锁文件即可。',
+  'error.agentInstallServiceRunning': '远端的旧 systemd 单元停不下来，所以安装器拒绝再起第二个 dsh web（两个进程写同一个 agent.json 比装失败更糟）。先在远端手动停掉那个单元，再重试。',
+  'error.agentInstallOverlayFailed': '写不进远端的 provider overlay 文件，启动器会因此指向一个不存在的 --patch 文件。检查 $DSH_HOME/waypoint-agent 的写权限与磁盘空间，然后重试。',
   'error.agentRuntimeMissing': '远端找不到已安装的 dsh（全局前缀或 profile 被改动过）。重启修不了这种情况：请在主机菜单里重新安装远端 Agent。',
   'error.nodeUnsupported': '这台远端无法自动安装 Node.js：只支持 Linux 与 macOS，且需要 curl、wget 或 git 之一。',
   'error.nodeInstallFailed': '安装 nvm 或 Node.js LTS 失败；请查看远端安装日志后重试。',
@@ -105,6 +107,8 @@ export const zh = {
     '远端没有采用这次模型选择，会话仍在用原来的模型。可能是该模型还没安装在远端主机上，或连接暂时中断；请稍后重试。',
   'error.mirrorDraftTitleFailed': '这个草稿的标题没能同步到远端，远端会用自己的自动标题覆盖它。会话已经创建，可以稍后重新命名。',
   'error.mirrorUnsupported': '这个操作在镜像会话上不可用：它属于远端进程，本地不会假装成功。',
+  'error.mirrorUnclassifiedOperation':
+    '这个操作还没有为镜像会话分类：它的状态属于跑着那段对话的那台机器。请在远端 DSH 的 Web UI 里做，或先升级远端 agent',
   'error.mirrorJobKillUnsupported':
     '后台任务由运行它的远端进程控制，这个版本还不能从镜像会话终止它；请到远端 DSH 网页里停止该任务。',
   'error.mirrorSubagentControlUnsupported':
@@ -135,6 +139,7 @@ export const zh = {
   'settings.dshUpdateAction': '更新远端 DSH',
   'settings.dshUpdating': '更新中…',
   'settings.retry': '自动重试，第 {attempt} 次，约 {seconds} 秒后',
+  'settings.installBlocked': '自动部署已暂停：上次失败是永久性的（{code}）。修好那一项后点「重装远端 Agent」，重连不会解除这条记录',
   'settings.tokenSaved': '凭据已保存',
   'settings.tokenMissing': '凭据缺失',
   'settings.modelSource': '模型来源',
@@ -353,6 +358,8 @@ export const en: Record<CopyKey, string> = {
   'error.agentInstallNoNpm': 'The remote Node.js does not provide npm. Install a Node.js distribution that includes npm and retry.',
   'error.agentInstallPrefixUnreadable': 'npm could not report a global prefix (npm prefix -g printed nothing). Fix the npm environment for that account, or set remoteGlobalPrefix in the plugin config and retry.',
   'error.agentInstallProfileLocked': 'Another dsh plugin process holds the remote profile lock (profiles/<profile>/package.json.lock names its pid), and the install would wait on it forever. End that process and retry; if it has already exited, delete the lock file.',
+  'error.agentInstallServiceRunning': 'The old systemd unit on the remote host would not stop, so the installer refused to start a second dsh web (two processes writing one agent.json is worse than a failed install). Stop that unit on the host, then retry.',
+  'error.agentInstallOverlayFailed': 'The provider overlay file could not be written, which would leave the launcher pointing at a --patch file that does not exist. Check write access and free space under $DSH_HOME/waypoint-agent, then retry.',
   'error.agentRuntimeMissing': 'The installed dsh is missing on the remote host (the global prefix or the profile changed). A restart cannot fix that: reinstall the remote agent from the host menu.',
   'error.nodeUnsupported': 'This remote cannot install Node.js automatically: only Linux and macOS are supported, and it needs curl, wget, or git.',
   'error.nodeInstallFailed': 'Installing nvm or Node.js LTS failed; check the remote install log and retry.',
@@ -394,6 +401,8 @@ export const en: Record<CopyKey, string> = {
     'The title of this draft did not reach the remote, so the remote will replace it with its own automatic title. The Session exists; rename it again when convenient.',
   'error.mirrorUnsupported':
     'This action is not available on a mirrored Session: it belongs to the remote process, and this side will not pretend it succeeded.',
+  'error.mirrorUnclassifiedOperation':
+    'This operation has no mirrored-Session policy yet: its state belongs to the machine running the conversation. Do it in the remote DSH web UI, or update the remote agent first',
   'error.mirrorJobKillUnsupported':
     'Background jobs are controlled by the remote process that runs them, and this version cannot stop one from a mirrored Session yet. Stop it in the remote DSH web UI.',
   'error.mirrorSubagentControlUnsupported':
@@ -424,6 +433,7 @@ export const en: Record<CopyKey, string> = {
   'settings.dshUpdateAction': 'Update remote DSH',
   'settings.dshUpdating': 'Updating…',
   'settings.retry': 'Auto-retry #{attempt} in {seconds}s',
+  'settings.installBlocked': 'Automatic provisioning is paused: the last attempt failed permanently ({code}). Fix that and use Reinstall remote agent — reconnecting does not clear this',
   'settings.tokenSaved': 'Credentials saved',
   'settings.tokenMissing': 'No saved credentials',
   'settings.modelSource': 'Model source',

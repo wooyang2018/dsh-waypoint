@@ -31,7 +31,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -69,6 +69,7 @@ import { outdatedAgent } from '../remote/namespace-policy.ts'
 import { LazyRemoteMirrorAgent, RemoteMirrorAgent } from './agents.ts'
 import { classifyDirectory, remoteRootContains } from './anchor-path.ts'
 import { ApprovalBridge } from './approval-bridge.ts'
+import { MirrorRecordStore, type MirrorRecordsSnapshot } from './record-store.ts'
 import { ClientClaimState } from './client-claim.ts'
 import {
   adoptSnapshotSequence,
@@ -87,7 +88,7 @@ import {
 } from './attachments.ts'
 import { WorkspaceAttribution } from './attribution.ts'
 import { singleFlight } from './inflight.ts'
-import { MAX_CONCURRENT_POLLS, PollGate } from './poll-gate.ts'
+import { MAX_CONCURRENT_POLLS, MAX_CONCURRENT_POLLS_PER_HOST, PollGatePool } from './poll-gate.ts'
 import {
   queueMutationError,
 } from './queue-mutations.ts'
@@ -230,6 +231,31 @@ interface MirrorState {
 }
 
 /**
+ * Validate one parsed `mirrors.json` into this build's state, or refuse it.
+ *
+ * `undefined` is the refusal, and it is deliberately distinct from "no records":
+ * the store reports a missing file separately, so a returned `undefined` here means
+ * a file *was* present and describes a format this build does not understand. The
+ * caller turns that into `#refuseRebuild`, because rebuilding over such a file
+ * orphans every history still on disk.
+ *
+ * @param raw the parsed JSON document.
+ * @returns the state it describes, or `undefined` for an unreadable version.
+ */
+function parseMirrorState(raw: unknown): Readonly<Record<string, unknown>> | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const parsed = raw as Partial<MirrorState>
+  if (parsed.version !== MIRROR_VERSION || parsed.sessions === undefined || parsed.workspaces === undefined) {
+    return undefined
+  }
+  return {
+    sessions: parsed.sessions,
+    workspaces: parsed.workspaces,
+    testHidden: Array.isArray(parsed.testHidden) ? parsed.testHidden : [],
+  }
+}
+
+/**
  * What one reconciliation pass declined to mirror, and why.
  *
  * The periodic pass ignores it; a manual pass hands it to the Settings page so a
@@ -342,6 +368,16 @@ const PLUGIN_RECORD = 'plugin:dsh-waypoint/log-gap' as const
  * a longer provable span and nothing else.
  */
 const MIRROR_REPLAY_WINDOW = 512
+
+/**
+ * How many assistant end frames may wait for a mapping at once.
+ *
+ * A frame is only released once its remote seq reaches `remoteToLocalSeq`, so an
+ * entry whose seq the mirror skips never is. This bound is the backstop for the
+ * cases the explicit drops cannot see; passing it costs the oldest waiting frame
+ * rather than the whole mount.
+ */
+const PENDING_ASSISTANT_ENDS_LIMIT = 64
 
 /**
  * Take the contiguous tail of a replay table, for storage.
@@ -788,6 +824,18 @@ export class RemoteMirrorService {
   get #hiddenRows(): string[] { return this.#state.testHidden }
   /** Replace the hidden list wholesale: hide and unhide are both list rewrites. */
   set #hiddenRows(rows: string[]) { this.#state.testHidden = rows }
+  /**
+   * The whole document, for the two places that hand it to the store.
+   *
+   * An accessor, not a field read at those call sites: `#load` assigns it whole and
+   * `#writeRecords` serialises it whole, and those are the *only* two places allowed
+   * to do that — the file format is `mirror/record-store.ts`'s, and these two are its
+   * callers. Naming it once here is what lets every other member work through
+   * `#sessionRows` / `#workspaceRows` / `#hiddenRows` and keeps `#state` out of the
+   * coupling count instead of pinned at two forever.
+   */
+  get #document(): MirrorState { return this.#state }
+  set #document(next: MirrorState) { this.#state = next }
 
   /**
    * The attachment syncing helpers' view of this composition: a logger and the
@@ -929,6 +977,17 @@ export class RemoteMirrorService {
    * and never remount. The restore awaits the matching entry instead.
    */
   #retirements = new Map<string, Promise<void>>()
+  /**
+   * Whether the host roster has ever held a host this process knows about.
+   *
+   * `#pruneOrphanedHosts` retires every mirror whose host is absent from the
+   * roster, and absence is only evidence once the roster has been read: a store
+   * file whose entries are all malformed loads as an empty list with warnings
+   * rather than throwing, and a pass that ran during that window would retire
+   * every mirror on this machine. One host is proof the registry is populated,
+   * so the prune stays disabled until then.
+   */
+  #rosterPopulated = false
   #promotions = new Map<string, PromotionState>()
   /**
    * When each mirrored Session last showed its "archived on the host" notice.
@@ -957,7 +1016,13 @@ export class RemoteMirrorService {
   #syncChain: Promise<unknown> = Promise.resolve()
   /** A pass is queued but has not started, so another tick would be redundant. */
   #syncQueued = false
-  #saveQueue: Promise<void> = Promise.resolve()
+  /**
+   * The `mirrors.json` file itself: its format, its serialising chain, its temp-write.
+   *
+   * A collaborator rather than six fields on this class. `#state` stays here because
+   * the *content* is a mirror decision; the file is not.
+   */
+  readonly #records$: MirrorRecordStore
   /**
    * The replay-window write in flight, if any.
    *
@@ -976,10 +1041,12 @@ export class RemoteMirrorService {
    * would open N `snapshot` reads at the same instant on one SSH tunnel: the
    * tunnel saturates, single polls time out, the backoff ladder spreads them out,
    * and the mirror reads as stuck rather than busy.
-   * {@link PollGate} queues them instead (see `mirror/poll-gate.ts` for why the
-   * limit belongs here rather than in the SSH layer).
+   * {@link PollGatePool} queues them instead (see `mirror/poll-gate.ts` for why the
+   * limit belongs here rather than in the SSH layer, and for why there are two of
+   * them: a per-host bound so one slow host cannot spend another host's turn, and
+   * a process bound because the event loop is shared).
    */
-  #polls = new PollGate(MAX_CONCURRENT_POLLS)
+  #polls = new PollGatePool(MAX_CONCURRENT_POLLS_PER_HOST, MAX_CONCURRENT_POLLS)
   #timer: NodeJS.Timeout | undefined
   #workspaceOff: Array<() => void> = []
   #internalWorkspaceDeletes = new Set<string>()
@@ -1023,6 +1090,13 @@ export class RemoteMirrorService {
     this.#clock = clock
     this.#localFiles = localFiles
     this.#claims = new ClientClaimState({ clock })
+    // The record file's owner. `beforeWrite` is the one thing this class keeps: the
+    // replay tables live on the records, so a save has to snapshot them first, and
+    // that is a mirror decision rather than a file-format one.
+    this.#records$ = new MirrorRecordStore({
+      stateDir: config.stateDir,
+      beforeWrite: () => this.#rememberReplayWindows(),
+    })
     // Every collaborator is built here, from closures over this instance: the
     // constructor stays `(ctx, hosts, config)` plus the two seams that default,
     // so every fixture that calls it keeps working without naming a clock or a
@@ -1305,6 +1379,11 @@ export class RemoteMirrorService {
   async #syncAllHosts(): Promise<void> {
     if (this.#disposed) return
     this.#testVisibility = await loadTestVisibility(this.#config.stateDir)
+    // Drop poll gates for hosts this profile no longer has. Keyed off the
+    // registry rather than off a removal event: `remove` is one of several ways a
+    // host goes away, and the pass already has the authoritative list. Doing it
+    // here also means the cost is one set comparison per pass, not a listener.
+    this.#forgetGatesFor(this.#hosts.list().map(host => host.id))
     for (const host of this.#hosts.list()) {
       if (host.phase !== 'connected') continue
       try {
@@ -1314,6 +1393,80 @@ export class RemoteMirrorService {
       }
     }
     await this.#pruneDetachedSessions()
+    await this.#pruneOrphanedHosts()
+  }
+
+  /**
+   * Retire the mirrors of hosts the registry no longer holds.
+   *
+   * `HostsService.remove()` drops the record, the runtime and the tunnel; it does
+   * not reach into `mirrors.json`, so every workspace and Session row that named
+   * that host survives it. Those rows are not dead links — `hostIdFor` derives an
+   * id from the canonical destination, so re-adding the same host returns the
+   * same id — but until it comes back the sidebar draws rows whose mirrors cannot
+   * mount, and opening one does nothing at all with no error to explain it.
+   *
+   * Reconciling against the roster heals every cause, not only the visible one: a
+   * crash between the store write and the mirror save leaves the same shape, and
+   * so does a `mirrors.json` edited by hand.
+   *
+   * The record is *retired*, never deleted. `#retireWorkspace` marks it removed,
+   * detaches the anchor, archives the local Sessions and drops the local rows —
+   * exactly what a workspace deleted on the host does — so a later re-add runs
+   * `#restoreWorkspace` and reuses this history instead of duplicating it.
+   */
+  async #pruneOrphanedHosts(): Promise<void> {
+    if (this.#disposed) return
+    const roster = this.#roster.list()
+    if (roster.length > 0) this.#rosterPopulated = true
+    // A roster that has never been populated is not evidence of removal; see
+    // {@link #rosterPopulated}.
+    if (!this.#rosterPopulated) return
+    const known = new Set(roster.map(host => host.id))
+    const orphaned = Object.values(this.#workspaceRows).filter(record =>
+      !known.has(record.hostId) && !this.#workspaceRemoved(record))
+    if (orphaned.length === 0) return
+    for (const record of orphaned) {
+      try {
+        await this.#retireWorkspace(record)
+        // `#retireWorkspace` detaches the anchor and archives the Sessions but
+        // deliberately leaves the local workspace row alone — the two removal
+        // paths differ there — so the row would still be drawn, and opening it
+        // does nothing because the host it names is gone. `remoteWorkspaceGone`
+        // makes the same call for the same reason.
+        await this.#deleteLocalWorkspace(record)
+      } catch (error) {
+        // One host's retirement must not stop the rest: a registry write that
+        // raced a delete would otherwise leave every later orphan in place for
+        // another pass, and this is already a best-effort reconciliation.
+        this.#log.warn('dsh-waypoint: could not retire mirror of removed host %s: %s', record.hostId, String(error))
+      }
+    }
+    this.#log.info(
+      'dsh-waypoint: retired %d mirrored workspace(s) whose host is no longer registered',
+      orphaned.length,
+    )
+    // The archive loop above already filed these Sessions; this is what makes the
+    // retirement durable, and it runs once rather than per workspace.
+    await this.#saveCritical()
+  }
+
+  /**
+   * Settle and drop the poll gates of hosts that are no longer registered.
+   *
+   * A gate for a removed host holds no work — its mirrors are stopped by then —
+   * but it is still a queue object and an entry in a map that would otherwise only
+   * ever grow. The gate's own `dispose` settles anything still queued as
+   * `undefined`, which is the contract every caller of `run` already handles.
+   *
+   * @param live ids of the hosts this profile still registers.
+   */
+  #forgetGatesFor(live: readonly string[]): void {
+    const keep = new Set(live)
+    for (const hostId of this.#polls.hostIds()) {
+      if (keep.has(hostId)) continue
+      this.#polls.forget(hostId)
+    }
   }
 
   /**
@@ -5397,14 +5550,21 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Consume every notice the client has not seen yet.
+   * Consume the notices pending for one Session.
    *
    * Called by the claim endpoint so delivery needs no extra request. The caller
    * renders each entry with its own locale; this side never sends prose.
-   * @returns notices to show, oldest first.
+   *
+   * Scoped by Session because delivery destroys: a claim from the client showing
+   * conversation A must not take conversation B's notice with it. Doing so was
+   * silent — the client filtered what it could not place on screen, after the queue
+   * had already forgotten it.
+   *
+   * @param localSessionId the Session now on screen, when there is one.
+   * @returns notices to show for it, oldest first.
    */
-  takeNotices(): MirrorNotice[] {
-    return this.#claims.takeNotices()
+  takeNotices(localSessionId?: string): MirrorNotice[] {
+    return this.#claims.takeNotices(localSessionId)
   }
 
   /**
@@ -5521,6 +5681,10 @@ export class RemoteMirrorService {
    */
   #haltRuntime(runtime: MirrorRuntime, reportIdle: boolean): void {
     runtime.stopped = true
+    // Nothing will translate these now, and the runtime is about to be dropped:
+    // leaving them behind keeps frames alive past the only code that could send
+    // them.
+    runtime.pendingAssistantEnds.clear()
     if (runtime.timer !== undefined) clearTimeout(runtime.timer)
     runtime.stream?.abort()
     runtime.assistant?.abort()
@@ -6387,7 +6551,7 @@ export class RemoteMirrorService {
       // the gate, and an unhandled rejection on it would end the process during
       // a teardown race that is already shutting the mirror down.
       () => {
-        void this.#polls.run(() => this.#poll(runtime)).catch((error: unknown) => {
+        void this.#polls.run(runtime.record.hostId, () => this.#poll(runtime)).catch((error: unknown) => {
           this.#log.warn(
             'dsh-waypoint: mirror poll %s threw: %s',
             runtime.record.remoteSessionId,
@@ -6439,7 +6603,7 @@ export class RemoteMirrorService {
     if (this.#disposed) return false
     // A rejecting `#poll` is already contained there, so nothing needs catching; the
     // `await` is what makes "advance" mean "this tick finished".
-    await this.#polls.run(() => this.#poll(runtime))
+    await this.#polls.run(record.hostId, () => this.#poll(runtime))
     return true
   }
 
@@ -6631,11 +6795,11 @@ export class RemoteMirrorService {
 
   async #replaySnapshot(runtime: MirrorRuntime, snapshot: SessionSnapshot): Promise<void> {
     if (runtime.diverged !== undefined) return
-    // The loop below awaits a summary and attachment fetches per event, which is
-    // the window in which the SSE stream can project the same seq. The whole replay
-    // runs under the lock; the per-event position check inside is what makes it
-    // correct when the stream got there first.
-    await this.#projectionStep(runtime, () => this.#replaySnapshotLocked(runtime, snapshot))
+    // No lock here: the loop below awaits a summary and attachment fetch per event,
+    // which is the window in which the SSE stream can project the same seq, and
+    // `#projectEvent` is where that window is covered. Taking the lock around this
+    // call instead would deadlock — the lock is per mirror and not re-entrant.
+    await this.#replaySnapshotLocked(runtime, snapshot)
   }
 
   /**
@@ -6669,41 +6833,21 @@ export class RemoteMirrorService {
       this.#adoptSnapshotSequence(runtime, first ?? snapshot.cursor)
     }
     for (const event of snapshot.events) {
-      if (event.seq < runtime.record.lastSeq) continue
-      if (event.seq !== runtime.record.lastSeq) {
-        // A gap is not an error to retry: the snapshot is the authority on the
-        // remote log, so adopt its sequence and rebuild the mapping from it.
-        // Throwing here would make `#poll` replay the same snapshot forever,
-        // reporting the same gap on every tick.
-        this.#noteGap(runtime, runtime.record.lastSeq, event.seq - 1)
-        this.#adoptSnapshotSequence(runtime, event.seq)
-        if (event.seq < runtime.record.lastSeq) continue
-      }
-      // Where the local log stood before this event. `#appendEvent` appends
-      // through the Session, so the delta is exactly "did a node get placed".
-      const localBefore = runtime.session.seq
-      let skipped = false
-      try {
-        // Fetch first, then project: the card's `summary()` read is synchronous,
-        // so the cache has to be warm before any client can see the event. This
-        // is what makes "the summary is already present once the event is
-        // visible" true rather than merely intended.
-        await this.#prefetchChanges(runtime, event)
-        // Same ordering requirement as the summary above, and stricter: the
-        // image loader does not retry a miss, so these bytes have to be in the
-        // local store before any client can observe the message.
-        await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
-        this.#appendEvent(runtime, event)
-      } catch (error) {
-        // One event the local projection rejects must not freeze every event
-        // after it. Skipping keeps the mirror live; the transcript records the
-        // hole so the loss is visible rather than silent.
-        skipped = true
-        this.#noteSkipped(runtime, event, error)
-      }
-      this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
-      if (skipped) this.#skipEvent(runtime, event.seq)
-      else this.#advancePosition(runtime, event)
+      const outcome = await this.#projectEvent(runtime, event)
+      if (outcome !== 'past-gap') continue
+      // A gap is not an error to retry: the snapshot is the authority on the remote
+      // log, so adopt its sequence and rebuild the mapping from it. Throwing here
+      // would make `#poll` replay the same snapshot forever, reporting the same gap
+      // on every tick.
+      //
+      // Read the floor *before* adopting: `#noteGap`'s `from` is where the mirror
+      // actually stood, and adopting first would name the far side of the hole.
+      const hole = { from: runtime.record.lastSeq, to: event.seq - 1 }
+      this.#noteGap(runtime, hole.from, hole.to)
+      this.#adoptSnapshotSequence(runtime, event.seq)
+      // Adopting may have moved the floor past this event (it deletes every mapping
+      // entry at or beyond the hole), so project it only if it is still next.
+      if (event.seq >= runtime.record.lastSeq) await this.#projectEvent(runtime, event)
     }
   }
 
@@ -6742,6 +6886,75 @@ export class RemoteMirrorService {
    * @param work - the step; it may await, and must not re-enter this method.
    * @returns whatever the step returns.
    */
+  /**
+   * Project one remote event, deciding first whether it may be projected at all.
+   *
+   * Both arrival paths — the snapshot replay and the live stream — have to answer the
+   * same question before they append anything: is this event exactly the next one this
+   * mirror is owed, already consumed, or past a hole? The answer comes from one place
+   * because the three outcomes have *different* repairs (`session-events.md` §5): a
+   * duplicate is ignored, a gap is handed to the next snapshot, and only a divergent
+   * tail stops the mirror. Four copies of that comparison had accumulated — two in the
+   * replay path, two in the stream — and a change to one of them would not have failed
+   * anything, because the lock guarantees mutual exclusion, not agreement.
+   *
+   * This runs under the projection lock, and the position is re-read *inside* it: the
+   * other loop may have projected this seq (or a later one) while this one was
+   * awaiting the fetches of an earlier event. That await is the reason the whole
+   * decide → fetch → append → record unit is the critical section rather than just the
+   * append.
+   *
+   * @param runtime the mirror being advanced.
+   * @param event the remote event to consider.
+   * @returns what happened, so a caller can log or stop accordingly. `duplicate` and
+   *   `past-gap` are ordinary: a reconnect replays, and a gap is repaired by the next
+   *   snapshot, not by this call.
+   */
+  async #projectEvent(
+    runtime: MirrorRuntime,
+    event: RemoteSessionEvent,
+  ): Promise<'duplicate' | 'past-gap' | 'projected' | 'skipped'> {
+    return this.#projectionStep(runtime, async () => {
+      // Re-read both guards inside the lock: another pass may have consumed this seq
+      // or advanced the floor past it while this one waited for a lane.
+      if (runtime.stopped || this.#disposed) return 'duplicate' as const
+      if (event.seq < runtime.record.lastSeq) return 'duplicate' as const
+      if (event.seq !== runtime.record.lastSeq) {
+        // A gap is not a failure, and `lastError` is the field that says "the mirror's
+        // last reported failure" — the poll clears it on every successful pass and uses
+        // it to suppress a repeating warning, so writing a gap there made a healthy
+        // mirror look like a failing one and left the string behind for good once the
+        // stream returned. The caller decides what to do about the hole; this answers
+        // only that one is there.
+        return 'past-gap' as const
+      }
+      // Where the local log stood before this event. `#appendEvent` appends through the
+      // Session, so the delta is exactly "did a node get placed".
+      const localBefore = runtime.session.seq
+      let skipped = false
+      try {
+        // Fetch first, then project, on every path: the card's `summary()` read is
+        // synchronous and the image loader does not retry a miss, so the bytes have to
+        // be in the local store before any client can observe the event. The stream
+        // skipped both for a while, which is how a live `read_image` result could end
+        // up permanently blank.
+        await this.#prefetchChanges(runtime, event)
+        await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
+        this.#appendEvent(runtime, event)
+      } catch (error) {
+        // One event the local projection rejects must not freeze every event after it.
+        // Skipping keeps the mirror live; the transcript records the hole so the loss
+        // is visible rather than silent.
+        skipped = true
+        this.#noteSkipped(runtime, event, error)
+      }
+      this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
+      if (skipped) this.#skipEvent(runtime, event.seq)
+      else this.#advancePosition(runtime, event)
+      return skipped ? 'skipped' as const : 'projected' as const
+    })
+  }
+
   async #projectionStep<T>(runtime: MirrorRuntime, work: () => Promise<T>): Promise<T> {
     const key = runtime.record.localSessionId
     let lock = this.#projectionLocks.get(key)
@@ -6784,6 +6997,11 @@ export class RemoteMirrorService {
    */
   #skipEvent(runtime: MirrorRuntime, remoteSeq: number): void {
     runtime.skippedRemoteSeqs.add(remoteSeq)
+    // This seq will never enter `remoteToLocalSeq`, so anything waiting on it can
+    // never be translated. Dropping it here is what keeps the table bounded; the
+    // end frame is lost either way, and the alternative is an entry that outlives
+    // the mount and could fire on a later re-adoption of this number.
+    runtime.pendingAssistantEnds.delete(remoteSeq)
     this.#consumed(runtime, remoteSeq)
     runtime.record.lastSeq = remoteSeq + 1
     this.#markPlaced(runtime.record, runtime.session)
@@ -6962,6 +7180,9 @@ export class RemoteMirrorService {
         if (frame.type === 'end') return
         if (frame.type !== 'event') continue
         const event = frame.event
+        // The outer check is an early exit only: it keeps a replayed suffix from
+        // taking a lane and a lock just to be told it is a duplicate. The decision
+        // itself is `#projectEvent`'s, taken under the lock below.
         if (event.seq < runtime.record.lastSeq) continue
         if (event.seq !== runtime.record.lastSeq) {
           // A gap is not a failure, and `lastError` is the field that says "the
@@ -6979,46 +7200,25 @@ export class RemoteMirrorService {
           )
           return
         }
-        // The whole decide → fetch → append → record unit runs under the
-        // projection lock, and the position is re-read *inside* it: the poll may
-        // have projected this seq (or a later one) while this loop was awaiting
-        // the fetches of an earlier event.
-        await this.#projectionStep(runtime, async () => {
-          if (runtime.stopped || this.#disposed || signal.aborted) return
-          if (event.seq < runtime.record.lastSeq) return
-          if (event.seq !== runtime.record.lastSeq) {
-            // Same reason as the check above the lock: a gap is not a failure, and
-            // `lastError` drives the poll's warning de-duplication and is cleared on
-            // every healthy pass. It is deliberately left alone here.
-            return
-          }
-          // Same ordering as the replay path: a turn that arrives live must get
-          // its card too, and this path previously skipped the fetch entirely.
-          //
-          // One event the projection rejects must not end the whole stream: the
-          // replay path already survives that per event, and a live turn that dies
-          // here would leave every later event unread.
-          const localBefore = runtime.session.seq
-          let skipped = false
-          try {
-            await this.#prefetchChanges(runtime, event)
-            // The replay path has always fetched bytes before projecting; this
-            // path did not, so an attachment that arrived live — a user typing
-            // into the remote Session, or a remote `read_image` result — had its
-            // reference projected against a store that would never be filled:
-            // the stream advances `lastSeq`, so the later snapshot replay skips
-            // the same seq and the image stays blank for good.
-            await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
-            this.#appendEvent(runtime, event)
-          } catch (error) {
-            skipped = true
-            this.#noteSkipped(runtime, event, error)
-          }
-          this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
-          if (skipped) this.#skipEvent(runtime, event.seq)
-          else this.#advancePosition(runtime, event)
+        // The whole decide → fetch → append → record unit runs under the projection
+        // lock inside `#projectEvent`, which re-reads the position after taking it:
+        // the poll may have projected this seq (or a later one) while this loop was
+        // awaiting the fetches of an earlier event.
+        const outcome = await this.#projectEvent(runtime, event)
+        if (outcome === 'past-gap') {
+          // A gap that appeared while this stream was running rather than before it
+          // started: the same handling as the pre-check above, for the same reason.
+          this.#log.warn(
+            'dsh-waypoint: live stream for %s reached seq %s after the mirror advanced past it; handing the gap '
+              + 'to the snapshot replay',
+            runtime.record.remoteSessionId,
+            String(event.seq),
+          )
+          return
+        }
+        if (outcome !== 'duplicate') {
           runtime.record.updatedAt = this.#clock.stamp()
-        })
+        }
         // Advisory, not critical: this write is an optimisation of what the poll
         // loop makes durable anyway, and letting it throw would end the whole
         // stream. A full disk would then stop both arrival paths at once — this
@@ -7409,6 +7609,13 @@ export class RemoteMirrorService {
         }
         const localSeq = runtime.remoteToLocalSeq.get(outcome.seq)
         if (localSeq === undefined) {
+          // Bounded, like `reportedTruncations` in `remote/fs.ts`: the table is
+          // emptied by a mapping that may never arrive, and a stream that keeps
+          // producing ends would otherwise grow it for the life of the mount.
+          if (runtime.pendingAssistantEnds.size >= PENDING_ASSISTANT_ENDS_LIMIT) {
+            const oldest = runtime.pendingAssistantEnds.keys().next()
+            if (!oldest.done) runtime.pendingAssistantEnds.delete(oldest.value)
+          }
           runtime.pendingAssistantEnds.set(outcome.seq, endFrame)
           continue
         }
@@ -7582,50 +7789,39 @@ export class RemoteMirrorService {
    * also something to name rather than to paper over.
    */
   async #load(): Promise<void> {
-    const path = join(this.#config.stateDir, 'mirrors.json')
-    let raw: string
-    try {
-      raw = await readFile(path, 'utf8')
-    } catch (error) {
-      const code = (error as { code?: unknown }).code
-      if (code === 'ENOENT') return
-      this.#log.warn(
-        'dsh-waypoint: could not read %s (%s); mirrored Sessions will be re-created rather than resumed, so '
-          + 'their previous local logs stay on disk unmapped',
-        path,
-        String(error),
-      )
+    const loaded = await this.#records$.load(parseMirrorState)
+    if (loaded.failure !== undefined) {
+      // A present file this build cannot read is not "an old cache". Rebuilding over
+      // it loses the mapping the file describes, so say so and stop: the next write
+      // would otherwise replace it with the empty state.
+      //
+      // The two causes get different sentences because they need different actions.
+      // An unparseable file is damage; a readable file from another build is a
+      // version refusal, and describing that as damage sends the reader hunting for
+      // corruption that is not there.
+      if (loaded.kind === 'damaged') {
+        this.#log.warn(
+          'dsh-waypoint: could not read %s (%s); refusing to re-map every mirrored Session over it',
+          this.#records$.recordPath,
+          String(loaded.failure),
+        )
+      } else {
+        this.#log.warn(
+          'dsh-waypoint: %s was written by a build with record version %s and no sessions/workspaces this build '
+            + 'can read; refusing to re-map every mirrored Session over it',
+          this.#records$.recordPath,
+          String(loaded.version),
+        )
+      }
       this.#refuseRebuild = true
       return
     }
-    let parsed: Partial<MirrorState>
-    try {
-      parsed = JSON.parse(raw) as Partial<MirrorState>
-    } catch (error) {
-      this.#log.warn(
-        'dsh-waypoint: %s is not valid JSON (%s); refusing to re-map every mirrored Session over it',
-        path,
-        String(error),
-      )
-      this.#refuseRebuild = true
-      return
-    }
-    if (parsed.version !== MIRROR_VERSION || parsed.sessions === undefined || parsed.workspaces === undefined) {
-      // A version this build does not understand is not "an old cache". Rebuilding
-      // over it loses the mapping the file describes, so say so and stop: the next
-      // write would otherwise replace the file with the empty state.
-      this.#log.warn(
-        `dsh-waypoint: ${path} was written by a build with record version ${String(parsed.version)} and no `
-          + 'sessions/workspaces this build can read; refusing to re-map every mirrored Session over it',
-      )
-      this.#refuseRebuild = true
-      return
-    }
-    this.#state = {
+    if (loaded.records === undefined) return
+    this.#document = {
       version: MIRROR_VERSION,
-      sessions: parsed.sessions,
-      workspaces: parsed.workspaces,
-      testHidden: Array.isArray(parsed.testHidden) ? parsed.testHidden : [],
+      sessions: loaded.records.sessions as MirrorState['sessions'],
+      workspaces: loaded.records.workspaces as MirrorState['workspaces'],
+      testHidden: loaded.records.testHidden as MirrorState['testHidden'],
     }
     // The replay tables live only in their own sidecar; `#adoptWindows` is what
     // reads them, and a record never carries one.
@@ -7714,29 +7910,19 @@ export class RemoteMirrorService {
    * outcome, which is what the critical/advisory split is for.
    */
   async #writeRecords(): Promise<void> {
-    // Refresh the in-memory records first: `#restoredMapping` in THIS process
-    // reads the table off the record, and `#requestWindowsSave` below snapshots
-    // the records into the sidecar.
+    // Refresh the in-memory records first: `#restoredMapping` in THIS process reads
+    // the table off the record, and `#requestWindowsSave` below snapshots the records
+    // into the sidecar.
     this.#rememberReplayWindows()
-    // `replayWindow` is the one part of a record that is not bounded by a few
-    // hundred bytes, and this file is rewritten once per remote event, so
-    // carrying the tables here meant stringifying, temp-writing and renaming a
-    // multi-megabyte document for every event. This replacer is the line that
-    // keeps the record file small: the tables live in `mirror-windows.json`
-    // (windows-store.ts), written through the merged queue below.
-    const snapshot = `${JSON.stringify(this.#state, (key, value) => (key === 'replayWindow' ? undefined : value), 2)}\n`
-    const task = this.#saveQueue.then(async () => {
-      await mkdir(this.#config.stateDir, { recursive: true })
-      const path = join(this.#config.stateDir, 'mirrors.json')
-      const temp = `${path}.${randomUUID()}.tmp`
-      await writeFile(temp, snapshot, { mode: 0o600 })
-      await rename(temp, path)
-    })
-    // The chain has to survive a rejection so the next save still runs; the
-    // caller keeps `task` and sees the failure through it.
-    this.#saveQueue = task.then(() => undefined, () => undefined)
+    // The sidecar request goes out *before* awaiting the record write, in this order
+    // and not the other one. It used to be issued between queueing the record write
+    // and awaiting it, which is what lets the two files be written concurrently; the
+    // first version of this extraction moved it after the `await` and the replay table
+    // then never reached disk for a save that followed a mount, because the request
+    // was issued against a snapshot taken after the caller had already read the file.
+    const written = this.#records$.write(this.#document as unknown as MirrorRecordsSnapshot)
     this.#requestWindowsSave()
-    await task
+    await written
   }
 
   /**

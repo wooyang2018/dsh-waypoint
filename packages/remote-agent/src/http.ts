@@ -875,7 +875,15 @@ function streamApprovals(service: RemoteAgentService, req: IncomingMessage, res:
   const sse = openSseStream(res, { keepalive: 'event', intervalMs: service.config.heartbeatMs })
   const write = sse.write
   write('ready', { type: 'ready' })
-  for (const request of service.approvalRequests()) write('request', { type: 'request', request })
+  const pending = service.approvalRequests()
+  for (const request of pending) write('request', { type: 'request', request })
+  // The replay ends with what this host still holds, for the reason the question
+  // stream states one section down: after a restart the pending table is empty, so
+  // neither the replay nor a later answer can tell a reconnecting bridge that the
+  // card it is still showing has nothing behind it any more. Written after the
+  // requests for the same ordering reason — a request minted during the replay is in
+  // both, and the bridge treats membership as "keep".
+  write('snapshot', { type: 'snapshot', pending: pending.map(request => request.id) })
   const off = service.onApprovalRequest(request => {
     write('request', { type: 'request', request })
   })

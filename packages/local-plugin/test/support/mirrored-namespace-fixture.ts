@@ -323,7 +323,11 @@ export async function mirroredNamespaceFixture(
   const forkCalls: string[] = []
   const sessionController = {
     calls: forkCalls,
-    fork: (request: { sessionId: string; atSeq?: number; allowMigration?: boolean }) => {
+    // `async` with one parameter, which is the stock `SessionController.fork` shape:
+    // `installMirroredSessionFork` compares the live method against the pinned shape
+    // before installing, so a synchronous double would leave the forwarder out and
+    // every fork case would assert against this fake instead.
+    fork: async (request: { sessionId: string; atSeq?: number; allowMigration?: boolean }) => {
       forkCalls.push('fork')
       return { sessionId: `${request.sessionId}-fork` }
     },

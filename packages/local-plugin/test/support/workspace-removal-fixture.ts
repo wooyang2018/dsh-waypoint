@@ -85,7 +85,12 @@ export async function removalFixture(
      * the restart case cannot distinguish "recreated" from "never recreated".
      */
     archivedSessionIds: archivedSessionIds as readonly string[],
-    async archiveSession(id: string, _options?: { stopActivity?: boolean }) {
+    // Same shape as the stock method: `(sessionId, options = {}) => Promise<void>`.
+    // The default parameter is what makes this report arity 1 — which is the number
+    // `checkStockShape` compares — while still accepting the `{ stopActivity }` the
+    // sidebar passes. A rest parameter or a required second argument would report a
+    // different arity and quietly stop the interposer from installing.
+    async archiveSession(id: string, _options: { stopActivity?: boolean } = {}) {
       effects.archives++
       recordArchived(archivedSessionIds, id)
     },

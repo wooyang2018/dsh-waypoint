@@ -143,10 +143,18 @@ test('every class a scenario selects is still built by the plugin', () => {
   //
   // A class may be spelled as a literal or assembled from a constant, so this
   // looks for the *name* anywhere under `src/client`, not for a quoted literal.
+  //
+  // Comments are removed first, for the same reason `definedClasses` in
+  // `panel-class-coverage.test.ts` removes CSS comments: the modules here name
+  // these classes in prose ("the scenario selects `.dshwp-workspace-state-active`"),
+  // so a rename would otherwise pass on its own obituary. Line comments and block
+  // comments are both stripped; `//` inside a string is rare enough in this
+  // directory that the simpler rule is the honest one.
   const clientDir = resolve(import.meta.dirname, '..', '..', 'packages', 'local-plugin', 'src', 'client')
   const sources = readdirSync(clientDir)
     .filter(entry => entry.endsWith('.ts') || entry.endsWith('.tsx') || entry.endsWith('.css'))
     .map(entry => readFileSync(join(clientDir, entry), 'utf8'))
+    .map(source => source.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/^\s*\/\/.*$/gmu, ''))
     .join('\n')
 
   const missing = [...selectorClasses()]

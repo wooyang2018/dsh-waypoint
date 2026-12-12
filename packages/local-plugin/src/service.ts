@@ -42,6 +42,8 @@ import {
   type ForkSessionRequest,
   type ForkSessionResult,
   isAgentLive,
+  isTokenLengthAcceptable,
+  MIN_TOKEN_LENGTH,
   type HostInfo,
   type ListSessionsResult,
   type ModelCatalogResult,
@@ -417,6 +419,30 @@ export class RemoteHostsService {
    */
   readonly #installBlocked = new Map<string, LocalError>()
   /**
+   * Record, or clear, the permanent install failure that suppresses provisioning.
+   *
+   * The map is the decision ("may this host be retried?"); the runtime field is the
+   * explanation the card can show. They are written together because the failure
+   * this replaces was exactly that pair drifting: the map said "do not retry" while
+   * the card showed only the original error, so a user who had just fixed the host
+   * pressed Connect, saw the same sentence, and had no way to learn that the retry
+   * had been suppressed rather than failed.
+   *
+   * @param id host whose record changes.
+   * @param failure the failure to remember, or `undefined` to clear it.
+   */
+  #setInstallBlocked(id: string, failure: LocalError | undefined): void {
+    if (failure === undefined) {
+      if (!this.#installBlocked.delete(id)) return
+      if (this.#records.has(id)) this.#setRuntime(id, { ...this.#runtimeFor(id), installBlocked: null })
+      return
+    }
+    this.#installBlocked.set(id, failure)
+    if (this.#records.has(id)) {
+      this.#setRuntime(id, { ...this.#runtimeFor(id), installBlocked: failure.code })
+    }
+  }
+  /**
    * Hosts with a Node.js run in flight.
    *
    * The action returns immediately, so without this a second menu click would
@@ -598,8 +624,8 @@ export class RemoteHostsService {
     ) !== undefined) {
       throw new LocalError('host/duplicate', `host ${target.canonical} already exists`)
     }
-    if (input.token !== undefined && input.token.trim() !== '' && input.token.trim().length < 16) {
-      throw new LocalError('host/invalid', 'agent token must be at least 16 characters')
+    if (input.token !== undefined && input.token.trim() !== '' && !isTokenLengthAcceptable(input.token)) {
+      throw new LocalError('host/invalid', `agent token must be at least ${String(MIN_TOKEN_LENGTH)} characters`)
     }
     if (input.remoteAgentPort !== undefined
       && (!Number.isInteger(input.remoteAgentPort) || input.remoteAgentPort < 1 || input.remoteAgentPort > 65_535)) {
@@ -647,6 +673,12 @@ export class RemoteHostsService {
     this.#records.delete(id)
     this.#runtime.delete(id)
     this.#attempts.delete(id)
+    // Drop the suppression record with the host. It is keyed by an id derived from
+    // the SSH destination, so re-adding the same destination would otherwise
+    // inherit "do not retry" from a host the user has just removed and, presumably,
+    // changed something about. `#setInstallBlocked` skips the runtime write once
+    // the record is gone, so this cannot resurrect a row.
+    this.#installBlocked.delete(id)
     this.#manualDisconnect.delete(id)
     this.forgetDiscovery()
   }
@@ -683,6 +715,14 @@ export class RemoteHostsService {
       errorUi: null,
       agentOutdated: false,
       connectedAt: null,
+      // Both of these describe work that was in flight or scheduled. A
+      // disconnected host has neither, and leaving them set is visible: the card
+      // renders `retry` before `detail`, so it would keep counting down a
+      // reconnect that `#clearReconnect` just cancelled, and then report the
+      // stage it was in when it stopped. `#scheduleReconnect`'s give-up branch
+      // already clears both together for the same reason.
+      retry: null,
+      detail: null,
     })
     return this.view(id)
   }
@@ -718,7 +758,7 @@ export class RemoteHostsService {
     // An explicit reinstall is the operator saying "I fixed it". Whatever
     // blocked the last attempt no longer suppresses this run, and the retry
     // budget starts over with it.
-    this.#installBlocked.delete(id)
+    this.#setInstallBlocked(id, undefined)
     this.#attempts.delete(id)
     await this.#stopTransport(id)
     const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
@@ -979,7 +1019,7 @@ export class RemoteHostsService {
     try {
       const result = await installRemoteNode(target, { ...sshOptions, timeoutMs: this.config.provisionTimeoutMs })
       // Whatever blocked provisioning was the old runtime; it is gone now.
-      this.#installBlocked.delete(id)
+      this.#setInstallBlocked(id, undefined)
       this.#attempts.delete(id)
       this.ctx.logger.info('dsh-waypoint: remote Node.js for %s is now %s', id, result.version)
       this.#setRuntime(id, {
@@ -1070,6 +1110,14 @@ export class RemoteHostsService {
       const wrapped = (error as { details?: { installerCode?: unknown } } | null | undefined)?.details?.installerCode
       if ((installerCodeOf(error) ?? wrapped) === 'install/runtime-missing') return this.provision(id)
       const failure = this.#markError(id, error, 'agent/unavailable')
+      // The other three actions that can fail while talking to the host
+      // (`provision`, `upgrade`, `#applyModelEnvironment`) each schedule a
+      // reconnect here. A restart that did not meant a transient failure — an
+      // SSH hiccup during the script, a slow start — left the host parked in
+      // `error` until someone clicked again, which is the one outcome a restart
+      // button exists to avoid. The permanent causes are already excluded above,
+      // and `#scheduleReconnect` refuses when `#installBlocked` is set.
+      this.#scheduleReconnect(id)
       throw failure
     }
 
@@ -2191,7 +2239,7 @@ export class RemoteHostsService {
             ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
             onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
           })
-          this.#installBlocked.delete(id)
+          this.#setInstallBlocked(id, undefined)
           this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'readingState' })
           const discovery = await this.#discover(target)
           remotePort = discovery.state.port
@@ -2200,7 +2248,7 @@ export class RemoteHostsService {
         } catch (provisionError) {
           const provisionFailure = this.#markError(id, provisionError, 'agent/unavailable')
           if (isPermanentInstallFailure(provisionError)) {
-            this.#installBlocked.set(id, provisionFailure)
+            this.#setInstallBlocked(id, provisionFailure)
             this.ctx.logger.warn(
               'dsh-waypoint: %s needs a deliberate fix before provisioning can succeed: %s',
               id,
