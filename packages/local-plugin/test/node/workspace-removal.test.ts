@@ -405,6 +405,76 @@ describe('local remote-workspace removal', () => {
  * inside a GET request's microtask. Reads answer the question; the reconciliation
  * passes (`#syncHost`, `#pruneDetachedSessions`) are what act on it.
  */
+describe('a host removed from the registry', () => {
+  it('retires its mirrors instead of leaving rows nothing can open', async () => {
+    // `HostsService.remove()` drops the record, the runtime and the tunnel; it never
+    // reaches into `mirrors.json`. So the workspace and Session rows this host owned
+    // stayed behind, drawn by the sidebar, and opening one did nothing at all: the
+    // mount looks the host up, finds nothing, and returns false without an error.
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localWorkspaceId = f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId)!
+      const localSessionId = f.service.localSessionId(f.host.id, 'remote-session')!
+      assert.equal(
+        f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path),
+        'active',
+        'the mirror starts out usable',
+      )
+
+      f.setRoster([f.hostB])
+      await f.service.sync()
+
+      assert.equal(
+        f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path),
+        'removed',
+        'the mirror of a removed host is retired, not left active',
+      )
+      assert.equal(
+        f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId),
+        undefined,
+        'and its local row is gone, so the sidebar stops drawing it',
+      )
+      assert.equal(
+        f.archivedSessionIds.includes(localSessionId),
+        true,
+        'the Session is archived rather than deleted: the transcript is still the user\'s',
+      )
+      assert.equal(
+        f.registry.get(localWorkspaceId as never),
+        undefined,
+        'the registry no longer holds the row either',
+      )
+    } finally { await f.close() }
+  })
+
+  it('keeps the record, so re-adding the same destination finds its history', async () => {
+    // `hostIdFor` hashes the canonical destination, so re-adding a host returns the
+    // same id. Deleting the records would make that return a mirror with no history,
+    // which is why a removal retires rather than erases.
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      f.setRoster([f.hostB])
+      await f.service.sync()
+      assert.equal(f.service.isWorkspaceRemoved(f.host.id, f.workspace.workspaceId), true)
+
+      // The record survived, and that is what the explicit re-add matches on. The
+      // event is the production entry point — `HostsService.createWorkspace` fires
+      // it — so driving it is what proves the restore path still finds the row.
+      f.setRoster([f.host, f.hostB])
+      await f.ctx.parallel('dsh-waypoint/workspace-added' as never, f.host.id, f.workspace as never)
+      assert.equal(
+        f.service.isWorkspaceRemoved(f.host.id, f.workspace.workspaceId),
+        false,
+        'the restored host reuses the retirement it left behind',
+      )
+    } finally { await f.close() }
+  })
+})
+
 describe('a removal an offline delete left behind', () => {
   it('is answered by a read, and retired by a sync pass', async () => {
     const f = await removalFixture()

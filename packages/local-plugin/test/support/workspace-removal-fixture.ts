@@ -32,7 +32,7 @@ export interface MutableSnapshot extends Omit<SessionSnapshot, 'events' | 'curso
 
 export async function removalFixture(
   nativeRegistry?: (ctx: Context) => Promise<void>,
-  options: { readonly mirrorSessions?: boolean; readonly clock?: MirrorClock } = {},
+  options: { readonly mirrorRemote?: boolean; readonly clock?: MirrorClock } = {},
 ) {
   const stateDir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-removal-'))
   const ctx = new Context()
@@ -220,8 +220,11 @@ export async function removalFixture(
     if (eventGate !== undefined) { await eventGate; if (event !== undefined) yield event }
     await aborted.promise
   }
+  // Mutable so a case can model a host leaving the registry: `HostsService.remove`
+  // drops it from `list()`, and the mirror is expected to reconcile against that.
+  let roster: Array<typeof host> = [host, hostB]
   const hosts = {
-    list: () => [host, hostB],
+    list: () => roster,
     workspaces: async () => workspaces,
     sessions: async () => ({ sessions: catalog, archivedSessionIds: [...remoteArchivedSessionIds] }),
     snapshot: async (hostId: string, id: string) => {
@@ -315,7 +318,7 @@ export async function removalFixture(
     stateDir,
     mirrorMaxEvents: 2000,
     mirrorPollMs: 500,
-    mirrorSessions: options.mirrorSessions ?? true,
+    mirrorRemote: options.mirrorRemote ?? true,
   } as ResolvedConfig
   let service = new RemoteMirrorService(ctx, hosts, config, options.clock)
   /**
@@ -330,6 +333,8 @@ export async function removalFixture(
   let uninstallArchive = installRemoteSessionArchive(ctx, service)
   return {
     ctx, host, hostB, workspace, stateDir, rows, sessions, agents, registry, effects, warnings, snapshots, answers,
+    /** Replace the host registry's contents, as removing a host does. */
+    setRoster(next: Array<typeof host>) { roster = next },
     hosts,
     archivedSessionIds,
     remoteArchived,
