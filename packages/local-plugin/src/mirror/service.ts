@@ -573,11 +573,41 @@ function permissionPresetFailed(name: string, cause: unknown): LocalError {
  */
 function selectionFailed(cause: unknown): LocalError {
   const message = cause instanceof Error && cause.message !== '' ? cause.message : 'model selection failed'
+  // The wire code travels, for the same reason `refusals.ts` reads it: `agent/error`
+  // is what this side calls *every* remote failure, so without it a host that
+  // declined the model and a host that never answered are one error — and a caller
+  // that wants to say "this model is not available here" has nothing to branch on.
+  const remote = wireCodeOf(cause)
   return new LocalError('agent/error', message, {
     retryable: true,
     cause,
+    ...remote === undefined ? {} : { details: { remoteCode: remote } },
     ui: { key: 'error.modelSelectionFailed' },
   })
+}
+
+/**
+ * The code the *host* answered with, when the cause is a failure that crossed the
+ * tunnel.
+ *
+ * Deliberately narrower than `remoteFailureCode`: that helper falls back to
+ * reading the error's own `code`, which for a locally-raised failure is this
+ * side's taxonomy (`agent/unavailable`, `host/not-connected`). Recording one of
+ * those as `details.remoteCode` would label a local refusal as something a remote
+ * host said, and the reader that trusts this field — "did the host decline, or
+ * did the transport fail?" — would then answer wrongly in the direction that
+ * hides a real outage.
+ *
+ * @param cause - whatever the forwarded call rejected with.
+ * @returns the wire code, or undefined when this failure never carried one.
+ */
+function wireCodeOf(cause: unknown): string | undefined {
+  const details = typeof cause === 'object' && cause !== null
+    ? (cause as { details?: unknown }).details
+    : undefined
+  if (typeof details !== 'object' || details === null) return undefined
+  const remote = (details as { remoteCode?: unknown }).remoteCode
+  return typeof remote === 'string' && remote !== '' && remote !== 'agent/error' ? remote : undefined
 }
 
 /**

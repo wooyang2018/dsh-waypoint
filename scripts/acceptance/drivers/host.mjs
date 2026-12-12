@@ -516,6 +516,42 @@ function tail(path) {
 }
 
 /**
+ * A failure the plugin's own route answered with.
+ *
+ * `apiCall` used to flatten every refusal into one string, which was enough for
+ * a failure and useless for an assertion: "the host declined this pick" is a
+ * fact about *which* refusal it was, and a sentence is not a classification. The
+ * step that asserts a refusal (`expectError` in `run.mjs`) therefore needs the
+ * envelope's own `code` to reach it, and so does the observation it records.
+ *
+ * The message keeps the sentence a reader diagnoses with; `uiKey` travels too,
+ * because that is the key the browser renders and the one a scenario can pin
+ * without depending on a host's language.
+ */
+export class HostApiError extends Error {
+  /**
+   * @param {string} endpoint The endpoint that refused.
+   * @param {{ code?: string, message?: string, details?: unknown, ui?: unknown }} error The envelope's `error`.
+   */
+  constructor(endpoint, error) {
+    super(`host API ${endpoint} failed: ${error.code ?? 'unknown'} ${error.message ?? ''}`.trim())
+    this.name = 'HostApiError'
+    this.endpoint = endpoint
+    this.code = typeof error.code === 'string' ? error.code : ''
+    this.detail = typeof error.message === 'string' ? error.message : ''
+    // Carried, not interpreted: `run.mjs` reads `details.remoteCode` to tell a
+    // host refusal from this side's wrapper, and dropping the envelope's details
+    // here would leave every remote refusal looking like `agent/error`.
+    this.details = error.details !== null && typeof error.details === 'object' ? error.details : {}
+    // `ui.key` rather than `ui`: the rendering contract is the key, and the
+    // placeholders it carries are a parameter map a scenario would have to pin
+    // to the host's own wording.
+    const ui = error.ui !== null && typeof error.ui === 'object' ? /** @type {{ key?: unknown }} */ (error.ui) : {}
+    this.uiKey = typeof ui.key === 'string' ? ui.key : ''
+  }
+}
+
+/**
  * One authenticated request against the plugin's own route.
  *
  * Issued from the page so it carries the session cookie the tokenized URL
@@ -531,7 +567,7 @@ export async function apiCall(page, endpoint, payload = {}) {
   // `evaluate` is typed as returning `unknown`, so the shape is stated by cast
   // rather than by annotation: an annotation would be an assignment target and
   // `unknown` is not assignable to it.
-  const answer = /** @type {{ ok?: boolean, value?: unknown, error?: { code?: string, message?: string } }} */ (
+  const answer = /** @type {{ ok?: boolean, value?: unknown, error?: { code?: string, message?: string, ui?: unknown } }} */ (
     await page.evaluate(async (request) => {
       const response = await fetch('/api/dsh-waypoint', {
         method: 'POST',
@@ -543,7 +579,7 @@ export async function apiCall(page, endpoint, payload = {}) {
     }, { endpoint, payload })
   )
   if (answer.ok !== true) {
-    throw new Error(`host API ${endpoint} failed: ${answer.error?.code ?? 'unknown'} ${answer.error?.message ?? ''}`)
+    throw new HostApiError(endpoint, answer.error ?? {})
   }
   return /** @type {Record<string, unknown>} */ (answer.value ?? {})
 }

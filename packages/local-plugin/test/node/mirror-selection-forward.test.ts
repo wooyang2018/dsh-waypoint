@@ -120,6 +120,11 @@ describe('forwarding a model selection', () => {
           // host message this side cannot translate.
           assert.ok(error instanceof LocalError, 'the refusal reaches the caller as a LocalError')
           assert.equal(error.ui?.key, 'error.modelSelectionFailed')
+          // The wire code has to survive the wrapper that re-raises it. `agent/error`
+          // is what this plugin calls nearly every remote failure, so a caller that
+          // wants "this model is not available here" rather than "something failed"
+          // has only `details.remoteCode` to read.
+          assert.equal(error.details.remoteCode, 'session/model-unavailable')
           return true
         },
         'a refused pick must fail loudly',
@@ -127,6 +132,26 @@ describe('forwarding a model selection', () => {
       assert.deepEqual(test.selections, [], 'the fixture refused it, so it was never accepted')
       assert.deepEqual(localSelections(test.record.localSessionId, test), [],
         'a refused pick must not be recorded either')
+    })
+  })
+
+  it('does not label a local failure with a wire code it never carried', async () => {
+    // The field answers "did the host decline this, or did the transport fail?", and
+    // a local failure labelled with a remote code answers it wrongly in the direction
+    // that hides an outage. `remoteFailureCode` would fall back to the error's own
+    // `code` here, which is this side's taxonomy, so this path reads the wire code
+    // strictly.
+    await withMounted(async test => {
+      test.setFailSelectModel(new LocalError('agent/unavailable', 'the host is not connected'))
+      await assert.rejects(
+        () => test.service.installSelection(test.record.localSessionId, SELECTION),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.details.remoteCode, undefined, 'a local refusal carries no wire code')
+          assert.equal(error.ui?.key, 'error.modelSelectionFailed')
+          return true
+        },
+      )
     })
   })
 

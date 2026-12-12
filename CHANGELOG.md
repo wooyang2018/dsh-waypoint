@@ -4,6 +4,29 @@
 
 ### Added
 
+- **The acceptance harness can assert a refusal, so the half of each rejection path that begins with "the host
+  said no" is testable.** `run.mjs` recorded every thrown step as a scenario failure and then stopped, which is
+  right for a driver defect and wrong for the behaviour: a model the remote will not serve, an archive the host
+  declines, and a rename the far end rejects all *are* the exception. A step may now declare `expectError`
+  with the same comparison dialect `expect` uses, against four flat observations — `code` (this side's
+  taxonomy), `remoteCode` (the code the host put on the wire), `message`, and `uiKey` (the key the browser
+  renders). The block is optional, and the two readings it must not blur are pinned by tests: a step that
+  declares `expectError` and *returns* is a failure, because "it stopped refusing" would otherwise pass by
+  comparing nothing; a step without one still fails and stops the run on a throw. `code` alone is not enough
+  for a refusal that crossed the tunnel — `agent/error` is what the plugin calls nearly every remote failure,
+  and `remoteCode` is what distinguishes a host's refusal from a transport fault — so the observation reports
+  both. `drivers/host.mjs` grew `HostApiError` to carry them: it used to flatten the route's envelope into one
+  string, which was enough to report a failure and useless for asserting which refusal it was.
+
+- **A model the remote cannot serve is refused as that refusal, and the choice is not recorded.** The forward
+  half — the host accepts a pick, `selectionSeq` grows and `promptCount` stays 0 — was covered by
+  `model-catalog` and `session-model-first-turn`; the refused half had no path at all. `model-selection-refused`
+  drives `host/session/model` with a provider this host does not advertise and asserts the refusal down to the
+  wire code (`session/model-unavailable`) and the key the client renders (`error.modelSelectionFailed`), then
+  reads the remote log back to prove nothing was written for it. `selectionFailed` now carries that wire code
+  on `details.remoteCode`, for the reason `refusals.ts` reads it elsewhere: without it a declined model and a
+  dropped connection are the same `agent/error`.
+
 - **`session.prompt-identity`: a prompt keeps the identity its caller gave it, all the way to the host that
   writes the message.** A client mints one id per submission and settles its own pending echo — and retires
   the uploads it bound to that id — when a durable `user/message`, or an inbox row, comes back carrying the
@@ -18,6 +41,20 @@
   would be recorded as `source.rpcId` and then match nothing, which reads as a prompt the host silently lost.
 
 ### Changed
+
+- **A "make one remote route fail" switch is deliberately not built.** The archive-failure half of
+  `session-archive` — the remote declines, and the row stays where the user can see it — is the one gap
+  `expectError` did not close. The mechanism would be easy enough (write a route blacklist beside `agent.json`
+  over the existing SSH channel, have the agent consult it when dispatching), and that is exactly why the
+  decision is recorded instead of left as an obvious follow-up. It would put a diagnostic switch into the
+  production agent — consulted on a hot path, answering "no" on every request of every ordinary run — and, to
+  keep an older agent from reporting a *false pass* (a blacklist written where nobody reads it makes the
+  scenario pass because the archive succeeded), the agent would have to advertise the capability: a name in
+  `hostInfo`, in the protocol table and in the export-inventory gate. The benefit is one scenario whose
+  behaviour `session-archive-remote-first.test.ts` already proves against the real mirror service with only the
+  transport faked, and the part that scenario still could not reach — DSH's toast portal, which `ui.*` does not
+  resolve — is untouched by having the injector at all. See `docs/contributing/acceptance.md` and
+  `docs/contributing/pitfalls.md`, under "被否掉的替代方案".
 
 - **A draft's permission preset, approval policy and model pick are recorded on the draft, not written into its
   log.** All three used to be appended to the blank Session's own log, on the argument that no remote Session

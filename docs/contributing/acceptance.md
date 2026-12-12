@@ -103,6 +103,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `settings-page` | `ui` | 远程开发面板渲染出已连接的主机：主机行数恰好一行、错误元素数为零、`state` 报 `connected`，外加一张截图。**没有判定检查**——原先那条「这行是不是绿的」被换成了三个精确断言，理由见上一节 |
 | `settings-workspaces` | `ui` | 工作区行从设置页管理：在侧边栏移除过的镜像显示 **Removed here** 圆点，并以 **Restore mirror** 作为第一个菜单项；**Sync to this machine** 把它这一趟的报告留在按钮下方；就地输入的重命名到达 host 注册表；**Delete**（含就地确认）移除注册，而侧边栏那次删除是本地决定。状态经 `host/workspaces` 断言，点击经面板 |
 | `model-catalog` | `host` | 镜像会话的模型菜单是**远端**主机的目录，而一次选择被记下却不创建远端会话 |
+| `model-selection-refused` | `host` | 远端**拒绝**一个它服务不了的模型：`host/session/model` 以 `agent/error` / `remoteCode: session/model-unavailable` 抛错、客户端要渲染的 `uiKey` 是 `error.modelSelectionFailed`，而拒绝之后远端日志里**没有** `model/selection`、`promptCount` 仍是 0——被拒绝的选择不被记下。这是驱动层 `expectError` 的第一个用例 |
 | `forward-publish` | `host` | 远端 loopback 上的 dev server 被发布到本机：页面带着完整路径到达、WebSocket upgrade 完成**并且**帧到达、重复发布复用同一个本地端口（`sameAsPrevious`）而不是开第二条隧道 |
 | `host-card-details` | `ui` | 展开主机卡片后读到用户看得见的那几行：**本地隧道**、**模型来源**、**自动部署**，`aria-expanded` 为真，转发端口区为空，且 `state` 报 `fileRouting` 与 `workingDirectoryRouting` 都是 `active` |
 | `host-disconnect` | `ui` | 点 **断开**：`state` 报 `connected: false` / `forwardCount: 0`；再点 **连接**：回到 `connected`，远端 agent 仍活着 |
@@ -206,9 +207,11 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 - `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`python3`、`singleProcess`、`driver`、`model`、`fault`、`noHost`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒。
 - `requires.noHost` 让驱动**不注册**那台 SSH 主机，于是只有「加主机之前」才存在的状态可达：空的发现列表、创建对话框结尾的 **Connect a remote host…**、一个没有任何镜像记录的一次性 home。它是 `requires` 而不是一步，因为驱动要一次性决定，而不是让场景去撤销一次自己没要求的 `host/add`。声明它的场景里 `hostApi.hostId` 是空串而不是抛错，于是需要主机的 verb 以自己的措辞失败，而不是报在驱动上。
 - `requires.pluginConfig.remoteDshHome` 换掉这次运行跟**哪个** agent 说话：`/tmp` 下的一个绝对路径会让插件在那边部署并使用一次性 home，而不是操作者的 `~/.dsh`，认证与每个 `agent.state` 步都读那个 home。当场景需要一个主机上并没有在跑的构建时用它——否则对象就是操作者自己的 agent，而一个往它里面装的场景没法跑两次而不被察觉。那个 home 必须在运行**之前**存在且是当前的（认证发生在驱动启动之前）；场景里的 `autoProvision` 只是不让连接时的对账变成一次安装。
-- `steps` 就是运行：`verb`、可选 `args`、可选 `expect`。
+- `steps` 就是运行：`verb`、可选 `args`、可选 `expect`、可选 `expectError`。
 - `expect` 的键命名一个**观测**并比较它。支持四种比较形式：字面量（或标记）表示相等，`{ min: n }` 表示下界，`{ matches: "…" }` 表示正则，`{ includes: [...] }` 表示包含。有五个标记——`$manifest`、`$build`、`$buildBase`、`$dshTarget`、`$target`——它们在更长的字符串里也会展开，这正是 `^$buildBase` 有用的原因。更丰富的 DSL 被否决了：一个能表达任意逻辑的场景格式是没人读的格式。把 `includes` 放在 `expect` 顶层的旧形式已退役，并会明确失败。
   **没有嵌套对象**：`{ "host": { "connected": true } }` 会以 `unsupported expectation` 失败。需要子字段时让 verb 把它拍平成一个观测（`state.view` 就是为此把主机行摊成 `connected`、`forwardCount`、`modelSource` 等平铺键），而不是让场景去表达一次嵌套比较。
+- `expectError` 把一步的**抛错**当成被测行为，用同一套比较形式去比较四个平铺观测：`code`（本侧分类，例如 plugin 的 `agent/error`）、`remoteCode`（远端放到线上的码，例如 `session/model-unavailable`）、`message`、`uiKey`（浏览器真正渲染的那个 key）。它与 `expect` 互斥——一步要么返回观测、要么抛错，两个都写会被记成场景失败而不是让其中一个悄悄失效。
+  两条假通过被堵在这里：**声明了 `expectError` 却正常返回**的步骤记成失败（否则「它不再拒绝了」这个缺陷会以「什么都没比较」通过），而**没有 `expectError` 的步骤抛错**仍然和从前一样记成场景失败并中止。写在 `code` 上的是本侧分类，光有它分不出「主机拒绝了这个模型」与「传输断了」，所以断言拒绝要连同 `remoteCode` 一起写。
 - `judged`（顶层）声明只有读者能决定的检查。它一直开着，直到一份判定文件回答它，这就是未判定的运行以 3 而非 0 退出的原因。**能写成精确断言就别用 `judged`**，理由见下一节。
 
 verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts/acceptance/verbs.mjs)（环境、agent、`state`、工作区、会话、提示、附件）、`ui-verbs.mjs`（点击、计数、属性、键入、拖放、弹窗、截图）、`forward-verbs.mjs`（已发布端口的检查）与 `fault-verbs.mjs`（故意重启或杀掉远端）。两个注册表抢同一个 verb 名时 `verbs.test.mjs` 会失败。
@@ -336,28 +339,29 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 - **旧 agent 上的拒绝**（重命名缺 `session.rename`、断连拒绝、已命名草稿不物化）。harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以跑不出缺能力的 agent；`autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、能被改回旧版本的主机。
 
-- **一次被远端拒绝的模型选择**报在选择器里。正向的一半（远端确实收下了选择，`session.snapshot` 的 `selectionSeq` 增长且 `promptCount` 仍为 0）由 `session-model-first-turn` 与 `model-catalog` 覆盖；反向的一半——拒绝之后用户看到一句话、触发器停在原来的模型上——没有路径。试过的每一条，以及各自失败在哪：
+- **一次被远端拒绝的模型选择**——已覆盖，见 `model-selection-refused`。正向的一半（远端确实收下了选择，`session.snapshot` 的 `selectionSeq` 增长且 `promptCount` 仍为 0）由 `session-model-first-turn` 与 `model-catalog` 覆盖；反过来的那一半——客户端**真的收到一个它渲染得出的拒绝**——曾经没有路径，而现在由驱动层的 `expectError` 补上。留在这里的是那段历史里仍然成立的部分，以及**没有**被这条能力解决的那一截：
 
   | 尝试 | 结果 |
   |---|---|
-  | `ui.text` / `ui.attr` 读选择器的瞬时提示 | 读不到。DSH 的 `Toast` 渲染在 composer 卡片的 portal 里，`ui.*` 的 role/selector 只解析主文档；portal 是兄弟节点，按选择器找它就是找不到 |
-  | 断言 `host/session/model` 抛错 | `run.mjs` 把抛出的步骤记为**场景失败**，不是"预期内的拒绝"；今天没有 `expectError` 之类的写法，加一个等于给驱动开一条新语义 |
-  | 让远端目录广告一个它装不了的模型 | 需要一台能改 provider 表的主机，且目录的 `models` 由远端 agent 自己报；场景声明 `autoProvision: false` 时改不了它，声明 `true` 会让远端 `dsh web` 重启一次 |
-  | 断开主机再点选择 | 断连时拒绝发生在 `#requireConnectedHost`，路径与"远端拒绝"不同，证明不了后者 |
+  | `ui.text` / `ui.attr` 读选择器的瞬时提示 | 仍然读不到。DSH 的 `Toast` 渲染在 composer 卡片的 portal 里，`ui.*` 的 role/selector 只解析主文档。**这一条没有变**，所以场景断言的是拒绝本身，不是屏幕上那句话 |
+  | 断言 `host/session/model` 抛错 | 原先会被记成场景失败。现在声明 `expectError` 之后，这次抛错就是被测行为：`code`、`remoteCode`、`message` 三个观测连同 `uiKey` 一起被记录 |
+  | 让远端目录广告一个它装不了的模型 | **不需要了**。传一个主机目录里没有的 provider/model 就够了，远端自己的 `sessionController.selectModel` 会以 `session/model-unavailable` 拒绝，而那正是要证明的分支——不必改主机配置，也不必让它重启 |
+  | 断开主机再点选择 | 断连时拒绝发生在 `#requireConnectedHost`，路径与"远端拒绝"不同，证明不了后者；这一条仍然成立，所以场景全程保持连接 |
 
-  结论：留在本清单，不进套件。要补它需要一个"预期失败"的断言原语，那是驱动层的新能力，不是场景能绕过去的。
-- **归档失败时那一行留在列表里**。`session-archive` 覆盖成功的那一半（按下快捷键之后远端会话真的从 `session.list` 里消失）；失败的一半要求远端 `archive` 返回错误，同时行仍在。试过的：
+  仍然**不**进入套件的是「拒绝发生之后，选择器触发器停在原来的模型上」那半句话：它的观测面是渲染后的触发器文本，而 `ui.attr` 读得到触发器、读不到它「没有变」——一个断言「没有变化」的选择器会在第一次运行时立刻通过。**断言缺席需要一个在那一刻可读的计数**，这正是 `ui.count` 存在的原因，而触发器文本没有这样的计数。所以场景证明的是「主机拒绝了，而且这次拒绝带着它自己的码和客户端要渲染的那个 key」，不是「屏幕上写着那句话」。
+- **归档失败时那一行留在列表里**。`session-archive` 覆盖成功的那一半（按下快捷键之后远端会话真的从 `session.list` 里消失）；失败的一半要求远端 `archive` 返回错误，同时行仍在。这一条**评估后决定不做**，理由与试过的路径一起记在这里：
 
   | 尝试 | 结果 |
   |---|---|
-  | `fault.*` 注入"这条路由失败" | 只有 `fault.restart-remote`，它重启或杀掉远端进程，没有单路由失败的能力 |
+  | `fault.*` 注入"这条路由失败" | 今天只有 `fault.restart-remote`，它重启或杀掉远端进程。要注入单条路由的失败，得让 agent 读一个由 SSH 写进去的黑名单文件——**那是一次协议面的改动**（一个只在验收里存在的诊断开关），而 agent 的每一条路由都要为它让路。收益是一个场景，代价是一个永远不会被用户打开、却住在生产代码里的开关 |
+  | 在驱动层拦一条路由 | 拦在**本机**证明不了远端：`archiveRemoteFor` 的失败处理在 plugin 里，把 `/sessions/:id/archive` 在本机伪造失败，测的是这个 handler 而不是「主机拒绝之后行还在」。较低的一层不能用来宣布较高的一层已验证 |
   | 停掉远端再点归档 | 停掉之后同一步之后的所有观测都失去连接，"行仍在"与"页面已经死了"分不开 |
   | 用 `session.list` 的 `contains: false` 事后确认 | 方向相反：它能证明"发生了"，不能证明"没有发生"。断言一个缺席需要一个在那一刻可读的计数，而 `session.list` 没有 `count` 之外的时间语义 |
-  | `ui.count` 数侧栏行数 | 需要一个稳定选择器；侧栏行按 `treeitem` 的 accessible name 定位，而归档失败时这一行**没有**任何视觉变化，等于断言"没有变化"，会立刻通过——这正是被 §「判定检查」列为假通过的那种写法 |
+  | `ui.count` 数侧栏行数 | 需要一个稳定选择器；侧栏行按 `treeitem` 的 accessible name 定位，而归档失败时这一行**没有**任何视觉变化，等于断言"没有变化"，会立刻通过 |
 
-  结论：留下。补它需要两个新能力：驱动层能"让某条路由失败"，以及一个能在注入时刻证明缺席的读。
+  这个行为**今天由单元层覆盖**，而且那一层用的是真实服务、只伪造传输：`session-archive-remote-first.test.ts` 的六条用例驱动真的 `RemoteMirrorService`，断言远端失败时本地行仍在、`archiveSession` 抛错而不是静默成功、以及 `remoteArchiveFailed` 通知带着 `localSessionId` / `remoteSessionId` 被排队。它证明不了的是**浏览器**那一半（通知被渲染成 toast），而那正是上表第三条尝试失败的地方。要补它需要一个「让某条远端路由失败」的注入能力，而按上表第一行的代价核算，那个能力不该加。
 
-**六条都不是人的待办**：没有一条需要人在中途点界面。前两条卡在产品决定（审批服务名、提问链路），第三条卡在同一个决定加一台能服务该 provider 的主机，第四条卡在一台可以被改回旧版本的主机，最后两条卡在驱动层缺两个能力（"预期失败"的断言，以及"让某条路由失败"的注入）。
+**五条都不是人的待办**：没有一条需要人在中途点界面。前两条卡在产品决定（审批服务名、提问链路），第三条卡在同一个决定加一台能服务该 provider 的主机，第四条卡在一台可以被改回旧版本的主机，第五条是**评估后决定不做**的那个能力（一条只存在于验收里的路由失败开关），理由与代价写在该条自己的表里。
 
 
 ## 覆盖归属
@@ -373,8 +377,9 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 远端 DSH 能重启且主机恢复 | 已覆盖 | `host-restart-recovery` |
 | 空白会话是惰性的：第一条提示之前没有远端会话 | 已覆盖 | `session-lazy` |
 | 镜像会话的模型菜单是远端主机的目录 | 已覆盖 | `model-catalog`、`model-menu` |
+| 远端拒绝一个它服务不了的模型，拒绝被记下而不是被吞掉 | 已覆盖（拒绝那半边） | `model-selection-refused`：码与 `uiKey` 都对，且日志里没有 `model/selection`。**「触发器停在原来那个模型上」没有**——见「尚未找到自动化路径的其它行为」 |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
-| 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
+| 归档镜像会话会归档远端那个 | 已覆盖（成功那半边） | `session-archive`；**失败那半边**（远端拒绝时行仍在）由 `session-archive-remote-first.test.ts` 在单元层覆盖，用的是真实服务加伪造传输，浏览器那一半没有——见「尚未找到自动化路径的其它行为」 |
 | 输入框里附上的文件到达远端会话 | **有场景，但当前稳定失败** | `attachment-roundtrip`：拖入后附件 chip 在本地转写里正常显示，但远端会话日志只有 3 个事件、`promptCount: 0`，本地与远端都没有 error/warn。探针证明 `#promoteNativeDraft` → `#sendPrompt` 那段从未执行。**这是未确认的产品缺陷**，详见「交接」一节 |
 | 已发布的 dev server 端口在这里服务，含 WebSocket | 已覆盖 | `forward-publish` |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |

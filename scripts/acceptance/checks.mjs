@@ -252,6 +252,67 @@ export function applyExpect(checks, stepId, observations, expect, markers) {
 }
 
 /**
+ * Shape one thrown error as an observation a scenario can assert on.
+ *
+ * A step that declares `expectError` did not *fail*: the refusal is the
+ * behaviour under test. The facts worth comparing are the classification and
+ * the sentence, so the observation is flat — the same reason `state.view`
+ * flattens a host row rather than making a scenario express a nested
+ * comparison.
+ *
+ * Two codes rather than one, because a refusal that crosses the tunnel is
+ * classified twice and only the second one is evidence about the host:
+ * `code` is this side's own taxonomy (the plugin answers `agent/error` for
+ * nearly every remote failure), while `remoteCode` is the code the remote
+ * agent put on the wire — `session/model-unavailable` is the refusal, and
+ * `agent/error` alone would also match a transport fault. An error carrying
+ * neither answers `''` for both, which is what a scenario asserting
+ * `code: { matches: ".+" }` fails on: an unclassified `TypeError` from a driver
+ * defect is not the refusal anyone declared.
+ *
+ * @param {unknown} error Whatever the verb threw.
+ * @param {(message: string) => string} redact Scrubs the message, because a
+ *   refusal sentence can quote a path or a token.
+ * @returns {{ code: string, remoteCode: string, uiKey: string, message: string, name: string }} The observation.
+ */
+export function thrownError(error, redact) {
+  /** @type {{ code?: unknown, name?: unknown, message?: unknown, details?: unknown, ui?: unknown }} */
+  const shaped = error !== null && typeof error === 'object' ? error : {}
+  const details = shaped.details !== null && typeof shaped.details === 'object'
+    ? /** @type {{ remoteCode?: unknown }} */ (shaped.details)
+    : {}
+  // The message key the browser renders, when the failing layer supplied one. A
+  // host's refusal sentence is written in whatever language that host runs in,
+  // so the client never renders it; asserting the key is asserting the contract
+  // the client actually consumes. Three shapes are read because three layers can
+  // be the one that threw: a `LocalError` carries `ui.key`, the driver's
+  // `HostApiError` carries the envelope's `ui.key` as `uiKey`, and a re-wrapped
+  // failure keeps the original as its `cause`.
+  /** @param {unknown} value @returns {string} */
+  const uiKeyOf = (value) => {
+    if (typeof value !== 'object' || value === null) return ''
+    const shape = /** @type {{ ui?: unknown, uiKey?: unknown }} */ (value)
+    if (typeof shape.uiKey === 'string') return shape.uiKey
+    const ui = shape.ui
+    if (typeof ui !== 'object' || ui === null) return ''
+    const key = /** @type {{ key?: unknown }} */ (ui).key
+    return typeof key === 'string' ? key : ''
+  }
+  const message = error instanceof Error
+    ? error.message
+    : typeof shaped.message === 'string' ? shaped.message : String(error)
+  const uiKey = uiKeyOf(error)
+    || uiKeyOf(error instanceof Error ? error.cause : undefined)
+  return {
+    code: typeof shaped.code === 'string' ? shaped.code : '',
+    remoteCode: typeof details.remoteCode === 'string' ? details.remoteCode : '',
+    uiKey,
+    message: redact(message),
+    name: typeof shaped.name === 'string' ? shaped.name : '',
+  }
+}
+
+/**
  * Merge a model's answers into the judged checks.
  *
  * The two rules that make this safe to accept:
