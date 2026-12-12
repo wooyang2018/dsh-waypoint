@@ -2,6 +2,18 @@
 
 这页写给在这个仓库里验证行为的人，回答一个问题：从最便宜的层到真实主机，每一层能证明什么、不能证明什么。开始任何端到端运行之前，先读[在真实主机上跑](#在真实主机上跑)——那里有三种失败，长得跟本插件的 bug 一模一样。
 
+## 本页怎么用
+
+从最便宜的一层读到最贵的一层。判断「这个行为该在哪一层证明」时，规则是**先用能真正证明它的最高层**，不行才往下走。
+
+| 层次 | 节 | 证明什么 |
+|---|---|---|
+| 单元 / 客户端 | [目录](#目录) · [自动化套件](#自动化套件) | 契约与接线，不需要主机 |
+| 平台缺口 | [这台机器证明不了的东西](#这台机器证明不了的东西) | 你本地绿了但实际没跑的那些用例 |
+| CI | [CI 跑什么](#ci-跑什么) | 三个 job 各守什么，以及 `scripts/` 只在 ubuntu 上有证据 |
+| 真实主机 | [在真实主机上跑](#在真实主机上跑) | 跑之前必须知道的三类失败 |
+| 回归 | [端口转发](#端口转发) · [镜像回归](#镜像回归) · [镜像会话里的压缩](#镜像会话里的压缩) | 几个曾经坏过、现在有专门检查的地方 |
+
 ## 目录
 
 - [测试工作区可见性](#测试工作区可见性)
@@ -70,7 +82,7 @@ node scripts/test/test-sandbox.mjs
 
 新测试的归属由它的 import 决定：如果 Node 工程报了一个 DOM 名字，那就是文件放错了目录，而不是缺一个库。给 Node 工程开 `lib: DOM` 会把这唯一一道「host 代码里不许出现 `document`」的守卫变成绿灯。`test/client/` 只是类型检查上的切分，不是运行时切分：那些测试仍然在 Node 下执行，所以放在那里的测试运行时不能碰 `document`。
 
-`test/support/` 现在共 8 个文件，其中 6 个是 `*-fixture.ts`（`client-bundle-fixture`、`host-service-fixture`、`mirror-fixture`、`mirrored-namespace-fixture`、`session-queue-fixture`、`workspace-removal-fixture`），另外两个是 harness（`question-bridge-harness.ts`）与簿记（`archive-bookkeeping.ts`）。只有 Node 一侧 import 它们，所以它们由 `tsconfig.test.json` 按基础（Node）库检查——一个替身的形状与其服务漂移时，构建就红。
+`test/support/` 现在共 10 个文件，其中 6 个是 `*-fixture.ts`（`client-bundle-fixture`、`host-service-fixture`、`mirror-fixture`、`mirrored-namespace-fixture`、`session-queue-fixture`、`workspace-removal-fixture`），另外四个是两个 host 替身（`host-double.ts`、`client-bundle-guard.ts`）、一个 harness（`question-bridge-harness.ts`）与一份簿记（`archive-bookkeeping.ts`）。只有 Node 一侧 import 它们，所以它们由 `tsconfig.test.json` 按基础（Node）库检查——一个替身的形状与其服务漂移时，构建就红。
 
 `scripts/check/check-test-projects.mjs` 在 `pnpm typecheck` 里失败的情形分两类。
 
@@ -82,9 +94,9 @@ node scripts/test/test-sandbox.mjs
 
 ### 这台机器证明不了的东西
 
-Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 14 条**（`installer` 6 条、`remote-agent` 7 条、`local-plugin` 1 条）。这是宿主的覆盖缺口，不是失败：`verify` 这个 job 在 ubuntu 上跑同一批文件（[CI 跑什么](#ci-跑什么)），所以下面这些在那边、在任何 POSIX 主机上都得到了证明，本地一次绿的 `pnpm test` 对此什么也说明不了。
+Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 19 条**（`installer` 11 条、`remote-agent` 7 条、`local-plugin` 1 条）。这是宿主的覆盖缺口，不是失败：`verify` 这个 job 在 ubuntu 上跑同一批文件（[CI 跑什么](#ci-跑什么)），所以下面这些在那边、在任何 POSIX 主机上都得到了证明，本地一次绿的 `pnpm test` 对此什么也说明不了。
 
-**这个计数随平台与容器权限变，不要当成固定事实。** 两个已知的变数：`remote-agent` 那 7 条里有 1 条的条件是「Windows **或** `process.getuid() === 0`」——root 容器里它同样跳过；`installer` 的 6 条用的是每个文件一个共享的 `const skip`，在 POSIX 上那 6 条全部照跑。改代码之后重算，别照抄这张表。
+**这个计数随平台与容器权限变，不要当成固定事实。** 两个已知的变数：`remote-agent` 那 7 条里有 1 条的条件是「Windows **或** `process.getuid() === 0`」——root 容器里它同样跳过；`installer` 那 11 条里，8 条用每个文件一个共享的 `const skip`，另外 3 条是运行期条件（一个 `bash` 缺失、一个 BSD `readlink` 缺 `-f`、一个 systemd unit 断言），在 POSIX 上全部照跑。改代码之后重算，别照抄这张表。
 
 | 组 | 用例 | 跳过原因 |
 |---|---|---|
@@ -109,7 +121,7 @@ Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 14 �
 
 ### 输入形状由宿主决定的用例
 
-上面那个计数只衡量一种缺口：某个平台根本跑不了的用例。它对「两边都能跑，但输入由宿主提供」的用例一无所知——`mirror-subagent-start.test.ts` 拿 `test.record.anchor` 断言目录翻译，而它在 Windows 机上形如 `C:\\…`、在 CI 上形如 `/tmp/…`，于是本地跑证明的是盘符那一种形状，ubuntu 跑证明的是 POSIX 那一种。两边都绿，而规则只对 POSIX 客户端是坏的，只有 CI 那台机器看得见（1.4.0 那次发布就是这么过去的，复盘见 [pitfalls.md](pitfalls.md#宿主提供的输入形状让两边都绿)）。
+上面那个计数只衡量一种缺口：某个平台根本跑不了的用例。它对「两边都能跑，但输入由宿主提供」的用例一无所知——`mirror-subagent-start.test.ts` 拿 `test.record.anchor` 断言目录翻译，而它在 Windows 机上形如 `C:\…`、在 CI 上形如 `/tmp/…`，于是本地跑证明的是盘符那一种形状，ubuntu 跑证明的是 POSIX 那一种。两边都绿，而规则只对 POSIX 客户端是坏的，只有 CI 那台机器看得见（1.4.0 那次发布就是这么过去的，复盘见 [pitfalls.md](pitfalls.md#宿主提供的输入形状让两边都绿)）。
 
 由此得到的规则：答案取决于平台拼写的决策，把平台当作**参数**传进来，而不是去读 `process.platform`。`mirror-path-decisions.test.ts` 就是这样从 Windows 上证明 POSIX 锚点形状的，`remote-path.test.ts` 与 `remote-agent-adapters.test.ts` 早就对两个路径模块这么做了。
 
@@ -124,7 +136,7 @@ Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 14 �
 
 ### CI 跑什么
 
-两个 job。`verify` 在 ubuntu 上对着 workflow 里 `DSH_TARGET` 指定的版本跑：
+三个 job，各守一个平台角落。`verify` 在 ubuntu 上对着 workflow 里 `DSH_TARGET` 指定的版本跑完整链路：
 
 1. `pnpm install --frozen-lockfile` —— 提交上去的 lockfile 必须能干净安装。新克隆拿到的就是它。
 2. `node scripts/dev/pin-dsh-overrides.mjs "$DSH_TARGET"` —— 把每个已安装的 DSH 包与 peer 重钉到目标版本。脚本通过 `pnpm list` 发现包，所以它需要第 1 步的树。
@@ -138,7 +150,7 @@ Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 14 �
 `packages/installer` 是一个模板字符串生成器：约 500 行 bash 由 TypeScript 字面量拼出来。在 `script-syntax.test.ts` 与 `check-rendered-shell.mjs` 存在之前，**没有任何东西执行或甚至解析过这份产物**——六个测试文件用正则断言渲染出的*文本*，那证明某一行被写出来了，对「这份脚本是不是脚本」什么也没说。两道闸门，刻意分开：
 
 - `bash -n` **阻断**，从 `pretypecheck` 与 `check-rendered-shell.mjs` 两处跑。它解析而不执行，所以能看见模板丢了转义——不配对的 `case`、没闭合的引号、被 TypeScript 插值掉的 `$(…)`。这类错误渲染出来像像样的散文，然后在操作人员等完 SSH 与上传之后在主机上失败。
-- `shellcheck` **只报告**（CI 的独立 step）。它看得见 `bash -n` 看不见的行为类问题，但它不是到处都有，规则也偏主观，所以暂不阻断。`SHELLCHECK_BLOCKING` 就是那个开关，翻它之前要先读过一次真实 runner 上的报告。
+- `shellcheck` **阻断**（`SHELLCHECK_BLOCKING` 是 `true`，CI 的独立 step 与 `pretypecheck` 都跑）。它看得见 `bash -n` 看不见的行为类问题，并且在真实 runner 上读完一次报告之后被翻成了阻断。机器上没有 `shellcheck` 时这一半会跳过而不是变红——所以「报告是空的」和「没有报告」必须能分辨，`check-rendered-shell.mjs` 把这一点单独打印出来。
 
 **`bash -n` 的边界必须记住：它抓不到未闭合的 heredoc，也抓不到任何"问题在行为而非语法"的错误。** 那个在 `set -e` 下因 `&&` 列表返回 1 而中止整个安装脚本的缺陷，语法完全合法。`scripts/check/check-rendered-shell.test.mjs` 里有一条用例专门断言这个边界，免得下一个人把绿灯读成「脚本是对的」。
 
@@ -146,9 +158,11 @@ Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 14 �
 
 7. 把两个 tarball 作为 `dsh-waypoint-<DSH_TARGET>` 制品上传，保留 30 天。
 
-`verify-macos` 覆盖第三个平台，那是维护者的 Windows 机器与 ubuntu job 都没法代表的：`pnpm install --frozen-lockfile`、`pnpm -r build`，然后 `pnpm -F dsh-waypoint test` 与 `pnpm -F dsh-waypoint-agent test`。它不重钉、不上传、不跑密钥扫描——它存在的意义是让某个只在 macOS 上断的东西（一个 `/var` 符号链接、一个 pty 预编译）有一次运行能看见它。
+`verify-macos` 覆盖第三个平台，那是维护者的 Windows 机器与 ubuntu job 都没法代表的：`pnpm install --frozen-lockfile`、`pnpm -r build`，然后 `pnpm -F dsh-waypoint test`、`pnpm -F dsh-waypoint-agent test`，以及 `pnpm -F @dsh-waypoint/installer test`——最后这个包渲出来的 bash 就是产品，一个 GNU-only 的 flag（`sort -V`、`readlink -f`、`base64 -d`）在 ubuntu 上看不见，只在 macOS 上断。它不重钉、不上传、不跑密钥扫描。
 
-两个 job 都不往任何 DSH profile 里装东西，也不调用任何模型 provider。升一次 DSH 版本意味着改 `DSH_TARGET` 并搬动提交的基线（见 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)）。
+`verify-windows` 守第四种分歧：Windows 是本仓库的开发平台，历史里的路径类缺陷都是 Windows/POSIX 之争，而它们的 Windows 分支过去只在维护者机器上跑过。它跑 `pnpm -r build` 加 `pnpm -F dsh-waypoint test` 与 `pnpm -F dsh-waypoint-agent test`。
+
+三个 job 都不往任何 DSH profile 里装东西，也不调用任何模型 provider。只有 `verify` 跑根形式的 `pnpm typecheck` 与 `pnpm test`，所以 `scripts/` 自己的测试与 `pretypecheck` 那一串门禁只在 ubuntu 上有证据。升一次 DSH 版本意味着改 `DSH_TARGET` 并搬动提交的基线（见 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)）。
 
 每个包的 `test` 脚本都带着 `--import ../../scripts/test/keep-alive.mjs`、`--test-force-exit` 与 `--test-timeout=30000`，三者共存是必要的：
 
@@ -287,7 +301,7 @@ pnpm -F dsh-waypoint test        # 它就在 pnpm test 里
 
 **「handler 由单元测试覆盖」是一句字面为真、实际为假的话，骗法值得记下来。** 如果每个用例都**构造**事件并把 anchor 直接放在 `target` 上，真实点击就从不产生那个形状——转写渲染在 shadow root 里，跨过边界的点击在 `document` 级监听器看到时已经被 retarget 成宿主元素，于是 `event.target.closest('a[href]')` 什么也找不到，handler 在第一个守卫处返回，浏览器照着 `target="_blank"` 打开了**原始**远端地址。这种缺陷能活很久，因为在真主机上量到的三条事实它全都解释得了（capture 监听器从未 `preventDefault`、window 级 **bubble** 监听器仍然触发、`host/ports/publish` 一次没被调用），而单元测试里一条都没触发。
 
-所以这一层的说法现在是：handler 由单元测试覆盖，**包括一次 retarget 过的点击**（`a click that crosses a shadow boundary`，没有修复时它失败）；而「浏览器里那一次真实点击」仍由 `link-forward-click` 这个验收场景覆盖——它是唯一会在 shadow root 里真的点一下的地方。
+所以这一层的说法现在是：handler 由单元测试覆盖，**包括一次 retarget 过的点击**（`a click that crosses a shadow boundary`，没有修复时它失败）。**「浏览器里那一次真实点击」没有任何一层覆盖**：`link-forward-click` 只证明锚点的 `href` 与发布出去的端口，它的标题自己写着 *the click itself is not proven*，因为驱动层没有「点一下但不要 `preventDefault`」这种 verb。所以那一半是人工验收步骤，记在 [acceptance.md](acceptance.md#尚未找到自动化路径的其它行为) 里。
 
 ### 真实主机的转发检查（第 5 层）
 

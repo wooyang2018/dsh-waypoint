@@ -2,6 +2,15 @@
 
 这页写给要改 `packages/local-plugin/src/remote/` 下那些适配器的人：一个镜像会话的文件树、`@` 菜单、Git 面板、变更卡片与终端，各自被哪一层拦住，为什么只需要一层，以及为什么"在浏览器里再拦一次"是错的。锚点为什么是空的，在 [workspaces.md](workspaces.md) 里。
 
+## 本页导航
+
+| 你想知道 | 节 |
+|---|---|
+| 文件面板为什么只拦一层就够 | [§1](#1-文件面板与单层拦截) · [§2](#2-原生文件面板为什么一层拦截就够) |
+| Forge 面板与变更卡片的数据从哪来 | [§3](#3-审查数据forge-面板与变更卡片) |
+| 终端怎么到远端 | [§4](#4-终端) |
+| 这一层怎么被验证 | [§5](#5-这一层怎么被验证) |
+
 ## 1. 文件面板与单层拦截
 
 文件操作只在**一处**被拦：Host 侧的服务实例。下面几段说明为什么只需要这一层，以及一条看着合理、实则会把拦截点搬到浏览器里的读法错在哪。
@@ -14,7 +23,7 @@
 
 **路径翻译**由 `resolveRemoteFileTarget` 处理两个命名空间：远端绝对路径优先（这样转写里的链接和工具卡片继续能用），然后是锚点内的相对或绝对路径，最后锚点外的远端绝对路径也仍然放行给 agent（`resolveRemoteFileTarget` in `packages/local-plugin/src/remote/remote-path.ts`）。这条规则正是"Windows 客户端能浏览 Linux 工作区"的原因。只在**本地**语法里才绝对的路径——`C:\…`、`\\server\share\…`——则回答 `undefined`，由适配器已有的"未镜像"分支从原生服务里服务。任何 POSIX 远端根都不可能含有这种路径，转发出去只会指名一个远端没有的文件，所以从本机磁盘读它是唯一能成功的答案。真正剩下的拒绝比那句提示所暗示的要窄：它覆盖**相对**路径逃出锚点这一种，那是"请求形状"规则，不是关于镜像的断言。
 
-只在本机成立的那种情况不是假想，[session-adapters.md §5.1](session-adapters.md#为什么选中的文件不总是附件) 的"为什么选中的文件不总是附件"正是它的来源：桌面端输入框把一个选中的非图片文件变成一个 `@<path>` 引用，所以镜像会话的转写里按设计就带着本机的绝对路径。这些从本机磁盘读，因为任何 POSIX 远端根都装不下一个 `C:\…`。
+只在本机成立的那种情况不是假想，[session-adapters.md §5](session-adapters.md#为什么选中的文件不总是附件) 的"为什么选中的文件不总是附件"正是它的来源：桌面端输入框把一个选中的非图片文件变成一个 `@<path>` 引用，所以镜像会话的转写里按设计就带着本机的绝对路径。这些从本机磁盘读，因为任何 POSIX 远端根都装不下一个 `C:\…`。
 
 **工作目录是同一个问题，问的是另一个服务。** `dsh-working-directory` 用 `working-directory/change` 提交会话的有效目录，镜像像对待任何事件一样重放它，于是镜像会话的投影变成**远端**绝对路径。它的 `ensure()` 随后用 `ctx.fs` 校验那个值——本机磁盘——而 `ensure()` 站在每一个要解析 cwd 的工具、`@` 提及菜单和 `/` 技能列表的路径上，所以它们一起坏了。`installRemoteWorkingDirectory`（`packages/local-plugin/src/remote/working-directory.ts`）的答法是：对着所属主机做一次 `file.stat`，不写任何东西。原生服务会做的那次投影追加，等于给远端已经拥有的事件造第二个写者；它的"恢复"则会把一个健康的远端 cwd 改写成本地默认值。投影还是本地锚点的时候，远端会话的 cwd 只问一次（`session.snapshot`）并按投影缓存，所以热路径仍然是一次调用。
 
@@ -162,8 +171,8 @@ Host 的 `TerminalController` 暴露十二个方法；九个映射到远端 PTY 
 
 | 表面 | 便宜层 | 真主机那一层 |
 |---|---|---|
-| 文件树、预览、搜索 | `test/node/remote-fs.test.ts`、`files*.test.ts`（适配器一层） | `files-panel-remote`：`remote.write` 在远端写一个带唯一标记的文件，然后从右侧边栏的 **Workspace files** 里读回来 |
-| `@` 菜单 | `test/node/remote-file-references.test.ts` | `at-menu-remote`：输入框里敲 `@`，候选里出现只存在于远端 fixture 目录的文件 |
+| 文件树、预览、搜索 | `test/node/remote-fs.test.ts`（适配器一层） | `files-panel-remote`：`remote.write` 在远端写一个带唯一标记的文件，然后从右侧边栏的 **Workspace files** 里读回来 |
+| `@` 菜单 | `test/node/remote-file-references.test.ts`、`test/node/mirror-remote-reference.test.ts` | **没有验收场景**：候选来自远端 fixture 目录这件事只由单元测试证明，还没有一条真主机场景敲 `@` 并读到那棵远端树 |
 | Git / 变更卡片 | 无（适配器不认识的服务调用会抛） | `scripts/e2e-review/`：对着一个有真实 pending 变更的 checkout 驱动 Forge 面板自己的代码。它抓到过两个所有单元测试都放过的缺陷，也**不在** `pnpm test` 里 |
 | 终端 | `test/node/remote-terminal-controller.test.ts` | `terminal-remote`（提示符停在远端路径、标题带 `Remote · `）与 `terminal-input`（键入 `echo WP-$((6*7))` 并读到 `WP-42`） |
 

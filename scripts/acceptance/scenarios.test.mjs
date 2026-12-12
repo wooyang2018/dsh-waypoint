@@ -105,3 +105,58 @@ test('no scenario changed what it asserts without the lock changing too', () => 
     + '`node scripts/acceptance/scenarios.lock.mjs --update`.',
   )
 })
+
+/**
+ * Every `.dshwp-*` class a scenario names, with the scenarios that name it.
+ *
+ * The plugin's own classes are the only ones a selector here may depend on: they
+ * are ours to rename, and renaming one is invisible to every other check. The
+ * `dshwp-` prefix is the marker for "this repository renders it", so `.xterm-*`
+ * and `[role=…]` selectors are somebody else's contract and are not checked.
+ *
+ * @returns {Map<string, string[]>} Class name (without the dot) to scenario names.
+ */
+function selectorClasses() {
+  /** @type {Map<string, string[]>} */
+  const found = new Map()
+  for (const path of scenarioFiles()) {
+    const name = path.split(/[\\/]/u).at(-1) ?? path
+    const text = readFileSync(path, 'utf8')
+    for (const match of text.matchAll(/"(?:selector|that)":\s*"((?:[^"\\]|\\.)*)"/gu)) {
+      for (const [, cls] of (match[1] ?? '').matchAll(/\.([A-Za-z][A-Za-z0-9-]*)/gu)) {
+        if (cls === undefined || !cls.startsWith('dshwp-')) continue
+        const owners = found.get(cls) ?? []
+        if (!owners.includes(name)) owners.push(name)
+        found.set(cls, owners)
+      }
+    }
+  }
+  return found
+}
+
+test('every class a scenario selects is still built by the plugin', () => {
+  // The gap this closes: a scenario waits on `.dshwp-workspace-state-active`, so
+  // the class is an acceptance hook rather than styling. Rename the class or the
+  // string it is built from and nothing in CI notices — the scenario has no host
+  // to run against here, so the failure would surface as a 60-second timeout on
+  // whoever next ran it against a real one, in a file they were not editing.
+  //
+  // A class may be spelled as a literal or assembled from a constant, so this
+  // looks for the *name* anywhere under `src/client`, not for a quoted literal.
+  const clientDir = resolve(import.meta.dirname, '..', '..', 'packages', 'local-plugin', 'src', 'client')
+  const sources = readdirSync(clientDir)
+    .filter(entry => entry.endsWith('.ts') || entry.endsWith('.tsx') || entry.endsWith('.css'))
+    .map(entry => readFileSync(join(clientDir, entry), 'utf8'))
+    .join('\n')
+
+  const missing = [...selectorClasses()]
+    .filter(([cls]) => !sources.includes(cls))
+    .map(([cls, owners]) => `${cls} (${owners.join(', ')})`)
+
+  assert.deepEqual(
+    missing,
+    [],
+    `these scenarios select a class the plugin no longer builds: ${missing.join('; ')}. `
+      + 'Update the scenario (and its lock) or restore the class.',
+  )
+})

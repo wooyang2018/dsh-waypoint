@@ -26,7 +26,7 @@ sequenceDiagram
     S-->>UI: phase=connected
 ```
 
-`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待，而重启按钮在脚本返回后只再探一次状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，只是一个余量，不是第二个等待）。这些数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
+`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待，而重启按钮在脚本返回后还会自己轮询状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，每秒探一次，到点抛 `agent/unavailable`）——这是**真的第二个等待**，所以「脚本的 60 s 加按钮的 90 s」最坏是 150 s。这些数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
 
 ## 2. 发现：只读一个文件
 
@@ -41,11 +41,11 @@ export async function discoverAgent(target, options): Promise<DiscoveryResult> {
 }
 ```
 
-状态文件由远端 agent 自己写：`#bindListener` 从 `ctx.webServer.port` 取真实端口，然后原子地写一个 `0600` 文件（`#bindListener` in `packages/remote-agent/src/service.ts`，`writeState` in `packages/remote-agent/src/state.ts`）。**agent 自己不监听独立的 TCP 端口**；它把路由注册到远端那个 DSH web 服务器上（`registerAgentRoutes` in `packages/remote-agent/src/http.ts`），所以 `agent.json` 里的 `port` 是那个 `dsh web` 的端口。插件侧 `remoteStart: systemd` 的 unit 传 `--port 0`，让操作系统挑端口（`packages/installer/src/options.ts` 的默认值），于是端口每次重启都可能变——这就是状态文件必须记端口、而插件必须每次连接都重新发现的原因。
+状态文件由远端 agent 自己写：`#bindListener` 从 `ctx.webServer.port` 取真实端口，然后原子地写一个 `0600` 文件（`#bindListener` in `packages/remote-agent/src/service.ts`，`writeState` in `packages/remote-agent/src/state.ts`）。**agent 自己不监听独立的 TCP 端口**；它把路由注册到远端那个 DSH web 服务器上（`registerAgentRoutes` in `packages/remote-agent/src/http.ts`），所以 `agent.json` 里的 `port` 是那个 `dsh web` 的端口。插件侧 `remoteStart: systemd` 的 unit 传 `--port 0`，让操作系统挑端口（`packages/local-plugin/src/remote/provisioner.ts` 传 `options.port ?? 0`），于是端口每次重启都可能变——这就是状态文件必须记端口、而插件必须每次连接都重新发现的原因。
 
 ## 3. 装不了就说装不了：bootstrap 边界
 
-`RemoteProvisioner.ensureInstalled` 把打包好的 `dsh-waypoint-agent-<version>.tgz` 传到 `<remoteDshHome>/waypoint-agent/agent-package.tgz`——远端 DSH home 里的固定名字，绝不用 `/tmp` 路径，因为远端 profile 会把那个文件的路径写进它自己的 lockfile，一个临时名字到下一次 `pnpm install` 时早就不存在了——然后把渲染好的 bash 脚本从 stdin 喂进去（`provisionRemoteAgent` in `packages/installer/src/provision.ts`）。脚本做四件事：解析账号的真实 shell 以找到 Node.js、把 `pnpm` 与 `@deepseek-ai/dsh` 装进 npm 全局前缀、用 `dsh plugin --profile web add` 装那个 tarball、最后启动 `dsh web`（`renderBootstrapScript` in `packages/installer/src/bootstrap.ts`）。
+`RemoteProvisioner.ensureInstalled` 把打包好的 `dsh-waypoint-agent-<version>.tgz` 传到 `<remoteDshHome>/waypoint-agent/agent-package.tgz`——远端 DSH home 里的固定名字，绝不用 `/tmp` 路径，因为远端 profile 会把那个文件的路径写进它自己的 lockfile，一个临时名字到下一次 `pnpm install` 时早就不存在了——然后把渲染好的 bash 脚本从 stdin 喂进去（`provisionRemoteAgent` in `packages/installer/src/provision.ts`）。脚本做四件事：解析账号的真实 shell 以找到 Node.js、把 `pnpm` 与 `@deepseek-ai/dsh` 装进 npm 全局前缀、用 `dsh plugin --profile web add` 装那个 tarball、最后启动 `dsh web`（`renderBootstrapScript` in `packages/installer/src/script.ts`）。
 
 `pnpm` 的解析分三步（已存在的真实二进制、已存在的 corepack 符号链接、最后才是安装），这样不会把一个 Node.js 发行版自带的 dispatcher 删掉；`pnpmResolutionPrelude` 里那句注释说清了为什么单看链接存在不算数：npm 把 pnpm 装成指进 `<prefix>/lib/node_modules/pnpm` 的符号链接，而 corepack 的 shim 解析到 Node.js 安装目录里去，两者必须靠 `readlink -f` 的结果区分。
 
@@ -60,7 +60,7 @@ export async function discoverAgent(target, options): Promise<DiscoveryResult> {
 
 永久失败是被记住的，不是被重试的：`#resolveAgentEndpoint` 把它存进 `#installBlocked`，之后每次连接都以原始原因快速失败，而不是把它替换成一个超时，只有重装才清掉这条记录（`#installBlocked` in `packages/local-plugin/src/service.ts`）。同一个函数还有一个值得知道的兜底：发现失败但注册表里已经存着端口和 token 时，它记一条 warn 并走缓存端口去连接，而不是把一个失败的 `cat` 当成主机已死。
 
-## 4. 隧道：两个 -L 与 -R 转发决定流量方向
+## 4. 隧道：一条 -L，代理模式下再加一条 -R
 
 隧道就是一个 `ssh -N` 子进程，绑定在 `127.0.0.1` 上一个临时端口，转发到远端 agent 端口：
 

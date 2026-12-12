@@ -4,6 +4,17 @@
 
 正常路径是：装一次本地插件，加一台 SSH 主机，然后在普通的 DSH 侧栏与对话界面里使用由此产生的远端工作区与会话。远端那一侧由插件自己 provision。
 
+## 本页导航
+
+运维手册。**先跑通，再排障**：§1–§5 是你每天走的路，§9–§13 是偶尔才需要的那几次。
+
+| 阶段 | 节 |
+|---|---|
+| 装起来 | [§1 安装本地插件](#1-安装本地插件) · [§2 加一台主机](#2-加一台主机) · [§3 加一个工作区](#3-加一个工作区本地或远端) |
+| 用起来 | [§4 普通对话界面](#4-使用普通的对话界面) · [§5 预览远端 dev server](#5-预览远端-dev-server) · [§7 模型的凭据落点](#7-模型的凭据落点) · [§8 镜像的原生规则](#8-镜像的原生规则) |
+| 出事了 | [§12 故障排查](#12-故障排查)——按症状查表，日志位置在那一节末尾 |
+| 偶尔才动 | [§6 测试可见性](#6-测试与-ci-的工作区可见性) · [§9 手动安装器](#9-手动安装器仅调试) · [§10 更新](#10-更新) · [§11 清理残留进程](#11-清理残留进程) · [§13 从上游 `dsh-remote` 迁移](#13-从上游-dsh-remote-bundle-迁移过来) |
+
 ## 1. 安装本地插件
 
 先退出 DSH Desktop：运行中的 Host 会持有插件文件，而 pnpm 是靠重命名目录来替换包的。然后跑安装脚本：
@@ -61,7 +72,7 @@ Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本
 | `⋯` → **Update remote DSH** | 只在主机报告的运行时比这份构建更老时出现 |
 | `⋯` → **Install remote Node.js** | 下面讲的可选运行时安装 |
 | `⋯` → **Reinstall remote agent** | 替换 agent（目标版本不同时连运行时一起），并重启 |
-| `⋯` → **Remove host** | 两次点击——**Confirm removal?**——之后 registry 记录、镜像及其绑定都没了 |
+| `⋯` → **Remove host** | 两次点击——**Confirm removal?**——之后主机记录、隧道与运行时都没了。**镜像行是例外**：`HostsService.remove()` 不改 `mirrors.json`，所以那个主机留下的工作区与会话行仍然在侧栏里（点开会因为主机已不存在而什么都不发生）。要清干净，先在设置页对每台工作区点 **Delete**，再移除主机 |
 
 行下面展开的卡片装着带确认的 **Model source** 开关、**Auto-deploy** 开关、DSH 更新行、隧道行、诊断带，以及已发布端口的行。连接正在重试时，行上写 **Connection problem; retrying automatically…** 与 `Auto-retry #N in Ns`。
 
@@ -115,7 +126,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 每行列出远端目录与两个会话计数，并带一个状态点。
 
-计数是图标——`🗨 N` 是镜像在这里的会话，`🗄 M` 是主机归档的——因为"N sessions, M archived"这一个数字会被读成总数而它其实是其中一部分。悬停任一图标，或用屏幕阅读器读该行，可得到完整句子。`N` 只算主机留在**未归档**状态的会话；老到报不出归档数的 agent 干脆不显示第二个图标，而不是声称为零。
+计数是两个小图标——对话气泡（`SessionsIcon`）后面是镜像在这里的会话，归档盒（`ArchivedIcon`）后面是主机归档的——因为"N sessions, M archived"这一个数字会被读成总数而它其实是其中一部分。悬停任一图标，或用屏幕阅读器读该行，可得到完整句子。`N` 只算主机留在**未归档**状态的会话；老到报不出归档数的 agent 干脆不显示第二个图标，而不是声称为零。
 
 点就是该行的镜像状态，它的 `title`/`aria-label` 说出名字：
 
@@ -127,7 +138,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 已连接的 agent 不广告 `workspace.rename` / `workspace.delete` 时，重命名与删除被禁用；重装远端 agent 即可启用。**Restore mirror** 是被移除行的第一条菜单项而不是行上的按钮：它是那一行存在的唯一理由。
 
-**Sync to this machine** 是整台主机一个按钮，在分组头部。它立刻跑一趟并报告做了什么——新工作区与会话，加上跳过了什么（被移除的工作区、本地已归档的会话、被隐藏的工作区）——并把最后一次结果留在自己下面（`Last sync 12:03`，然后是计数）。被跳过的计数才是重点：一趟什么都没加的同步看起来与一趟从没跑过的同步一模一样。
+**Sync to this machine** 是整台主机一个按钮，在分组头部。它立刻跑一趟并报告做了什么——新工作区与会话，加上跳过了什么（被移除的工作区、本地已归档的会话、被隐藏的工作区）——并把最后一次结果留在自己下面，一行里依次是时间与计数（`上次同步 12:03 · 新增 3 个工作区、5 个会话`）。被跳过的计数才是重点：一趟什么都没加的同步看起来与一趟从没跑过的同步一模一样。
 
 ### 在任一侧移除一个注册
 
@@ -154,9 +165,9 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 安装脚本不为终端多加一行 profile：原生 `terminal-controller` 行继续提供该服务，插件按会话替换那个服务上的方法。这是 profile 本地的；`app.asar` 不被触碰。
 
-**Agent tools** 是同一个插件在模型那一侧的形状。**设置 → 远程开发 → Agent tools** 列出 13 个 `remote_*` 工具，每个分组一个开关——hosts（6）、workspaces（2）、sessions（5），默认全开。关掉一个分组就是在该 profile 的下一次模型请求里整个省掉它。每个主机写工具在运行前都要一次审批。开关持久化到 `$DSH_HOME/waypoint/preferences.json`；丢掉那个文件会重新启用全部分组。
+**Agent tools** 是同一个插件在模型那一侧的形状。**设置 → 远程开发 → Agent tools** 列出 13 个 `remote_*` 工具，每个分组一个开关——主机工具（6 个）、工作区工具（2 个）、会话工具（5 个），默认全开。关掉一个分组就是在该 profile 的下一次模型请求里整个省掉它。每个主机写工具在运行前都要一次审批。开关持久化到 `$DSH_HOME/waypoint/preferences.json`；丢掉那个文件会重新启用全部分组。
 
-**这一层今天没有任何验收场景**，所以它是一条**已知的覆盖缺口**而不是"已验证"：`test/node/agent-tools.test.ts` 与 `tool-guards.test.ts` 证明形状与审批守卫，`agent-tools-panel.test.ts` 证明面板把三组工具名点全了，但没有一条真主机场景**让模型真的调用一个工具**。原因是结构性的：验收场景一律走 `/api` 路由，而工具走的是模型的那一次工具调用，要证明它需要一次真实的轮次加一个会选那个工具的提示。写它之前先读 [acceptance.md](../contributing/acceptance.md#尚未找到自动化路径的其它行为)。
+**开关本身有验收场景，模型真的调用工具没有。** `settings-agent-tools` 证明关掉一个分组后状态与文案都对、再打开能复原；**没有**任何真主机场景证明模型会去调其中一个工具——那才是这条已知缺口，而不是"这一层完全没覆盖"：`test/node/agent-tools.test.ts` 与 `tool-guards.test.ts` 证明形状与审批守卫，`agent-tools-panel.test.ts` 证明面板把三组工具名点全了，但没有一条真主机场景**让模型真的调用一个工具**。原因是结构性的：验收场景一律走 `/api` 路由，而工具走的是模型的那一次工具调用，要证明它需要一次真实的轮次加一个会选那个工具的提示。写它之前先读 [acceptance.md](../contributing/acceptance.md#尚未找到自动化路径的其它行为)。
 
 ## 5. 预览远端 dev server
 
@@ -337,7 +348,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 - 远端状态：`$DSH_HOME/waypoint-agent/agent.json`（含令牌；不要粘贴）。
 
 
-## 13. Switching over from the upstream `dsh-remote` bundle
+## 13. 从上游 `dsh-remote` bundle 迁移过来
 
 `dsh-waypoint` 是一个 fork，而改名改掉了 DSH 持久化的每一个身份，所以两者是两套独立安装：移除上游 bundle（`dsh plugin --profile <desktop|web> remove dsh-remote-local-plugin`，否则两边会各注册一个 **Remote development** 段）、搬走主机注册表（DSH 关闭时 `mv "$DSH_HOME/remote" "$DSH_HOME/waypoint"`），并在每台远端主机上停掉旧的 `dsh-remote-agent.service`。[README.md](../../README.md#relationship-to-upstream) 并排列出这些身份，[THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) 给出署名；远端清理遵循 §11 的顺序。
 

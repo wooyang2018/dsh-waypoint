@@ -2,6 +2,19 @@
 
 这页写给要改 adapter 的人：一个镜像会话的每一次写操作该不该打到远端、由谁打、打不到时说什么，以及远端的状态怎么写回本地。
 
+## 本页导航
+
+这页是**一个命名空间一个命名空间地**回答「这个调用该不该到远端去」。按你要改的东西查：
+
+| 层 | 节 | 一句话 |
+|---|---|---|
+| 门面怎么装进去 | [§2](#2-门面注册进-agents-之后的三种结局) | 注册之后有三种结局，只有一种是「什么也不做」 |
+| 分类总表 | [§3](#3-remote-命名空间分类表) | 哪些命名空间转发、哪些拒绝、哪些留本地 |
+| 下行写 | [§4](#4-下行提示模型与取消) · [§5](#5-附件收据不能转发) · [§6](#6--的所有权规则) | 提示与取消、附件为什么不能转发收据、`@` 归谁 |
+| 两个桥 | [§7](#7-审批桥approvalbridge) · [§8](#8-提问桥questionbridge) | 审批与提问各自的认领、重放与拒绝 |
+| 呈现 | [§9](#9-斜杠菜单与命令执行) | `/` 菜单与命令执行由谁回答 |
+| 缺口 | [§10](#10-分类表没有覆盖的缺口) | 分类表**没有**覆盖的那些形状 |
+
 ## 1. 这页回答什么问题
 
 一个镜像会话在本地是"真的"会话——它在 `sessions` 里有记录、在侧栏有一行、在 Agent 注册表里有一个 Agent。这个真实性有两个后果，一个让人安心、一个危险：
@@ -19,7 +32,7 @@
 
 这几条路径有一个共同的判据，先说在前面：**凡是把远端日志当成事实来写的东西，都必须打到远端；凡是在本地读一份投影就能答对的，就不该打过去。** 判据不是"这个调用看起来像读还是像写"，而是"答案的主人是谁"。`goals.get` 是读，但答案的主人已在重放里到达，所以本地答；`job.list` 是读，但名册只存在于宿主机进程，所以必须转发；`job.kill` 是写，而写一个本地不存在的注册表什么也不会发生，所以拒绝。这三个例子说明三档策略的分界不在动词上。
 
-读这一页之前建议先看 [sessions.md](sessions.md#3-门面-agent-remotemirroragent) 的门面 Agent 一节：那里解释了门面为什么存在、它实现了哪些方法，以及它为什么不绑预设。
+读这一页之前建议先看 [sessions.md](sessions.md#3-门面-agentremotemirroragent) 的门面 Agent 一节：那里解释了门面为什么存在、它实现了哪些方法，以及它为什么不绑预设。
 
 ## 2. 门面注册进 agents 之后的三种结局
 
@@ -53,7 +66,9 @@
 
 为什么操作级要有自己的表：`job: 'forward'` 这个命名空间级默认是一个长期邀请。`job` 转发名册、拒绝 `kill`，而一个新增 `job/restart` 的版本不该因为"它的命名空间是 forward"就继承转发。所以被适配的命名空间被**逐个操作**枚举，新出现的东西落到 `uncoveredEndpoints` 而不是落进一个默认值。一个整命名空间只有一种策略的才进 `MIRRORED_NAMESPACE_POLICY`，被转发或被拒绝的命名空间**故意**不出现在那里。
 
-测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前账目：`MIRRORED_NAMESPACE_POLICY` 16 条、`MIRRORED_METHOD_POLICY` 23 条，合并后声明 23 个命名空间，其中 9 个是被逐操作适配的（`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）。
+测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前账目（`node --import tsx` 直接读 `namespace-policy.ts` 的导出得到，没有任何测试钉住这些数字，改代码后请重数）：`MIRRORED_NAMESPACE_POLICY` 15 条、`MIRRORED_METHOD_POLICY` 24 条，合并后声明 23 个命名空间，其中 10 个是被逐操作适配的（`agentPresets`、`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）。
+
+`agentPresets` 在这份清单里最容易被漏掉，因为它只在方法级出现一条（`agentPresets/select: 'refuse'`）；而它的效果正是下面 §3 那句「已实体化的镜像上换 preset 是一个具名拒绝」。
 
 ## 3. Remote 命名空间分类表
 
@@ -72,7 +87,7 @@
 | `session/fork` | forward | `POST /sessions/:id/fork` 让宿主机从**它的**日志里切出子会话，带上源预设与工作区；返回的远端子会话在本地 fork 作答之前就被镜像，而本地 `atSeq` 先被翻译成远端编号（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `workspace/pinSession`、`workspace/unpinSession` | local-view | 置顶顺序是用户所坐那台机器的侧栏偏好；远端用户保留他们自己的集合 |
 | `workspace/archiveSession`、`workspace/unarchiveSession` | forward | 由 `packages/local-plugin/src/remote/archive.ts` 发往拥有该会话的宿主机，它替换注册表的方法，好让侧栏自己的按钮也走这条路；能归档的宿主机也必须能取消归档，否则镜像永远恢复不了（[sessions.md](sessions.md#8-归档重命名与-fork)） |
-| `session`（除 `fork`） | delegate | 镜像自己的提示与取消传输。三个成员在这里**不**走转发，而是别处适配：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` **已转发**（`installMirroredModelSelection`，`packages/local-plugin/src/remote/namespaces.ts`，替换实现见 ），本地侧只负责让客户端看到同一个答案；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管，并**转发**到宿主机：队列是远端 Agent 的收件箱，条目 id 也是远端铸的，本地只负责让客户端在同一份数据上操作 |
+| `session`（除 `fork`） | delegate | 镜像自己的提示与取消传输。三个成员在这里**不**走转发，而是别处适配：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` **已转发**（`installMirroredModelSelection`，`packages/local-plugin/src/remote/namespaces.ts`，它安装的替换最终调到 `service.ts` 的 `#forwardSelection`），本地侧只负责让客户端看到同一个答案；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管，并**转发**到宿主机：队列是远端 Agent 的收件箱，条目 id 也是远端铸的，本地只负责让客户端在同一份数据上操作 |
 | 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 不再整体 `delegate`：`agentPresets/select` 对**已实体化**的镜像是一个具名拒绝（`packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredAgentPreset`），**草稿**仍走原装实现。原先的理由是「DSH 自己的注册表在会话开始过一轮之后以 `agent-preset/locked` 拒绝，所以不会悄悄发散」——那个锁是按**本进程**的看法判定的，而镜像「是否已开始」是远端日志的重放，两者可能不一致：一旦不一致，原装方法就会往远端拥有的日志里写一条 `agent-preset/selected`。只在这些判断恰好一致时才生效的守卫不算守卫，所以改成拒绝并说出事实；`dynamicCordisRunner`、`sessionReferenceResolver`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态；`schedule` 因为 `remote.schedule.*` 是一个宿主全局注册表，而不是按会话寻址的状态 |
 
 ### `selectModel` 为什么必须转发
@@ -302,7 +317,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 **第一条：流的存在本身就是主张。** 在被认领之前，agent 检查是否有任何提问流附着（`hasQuestionSubscriber`，`packages/remote-agent/src/service.ts`）。没有的话它调 `next()`，远端 Web UI 像以前一样作答。审批可以承受"先认领、再解析成 `unavailable`"——那读作一次拒绝——但提问会解析成**模型要据以行动的工具结果**，所以"没人在听"绝不可以变成"用户拒绝了"。
 
-**第二条：委托是第三种结局。** `delegated` 表示没有任何本地镜像能展示这个问题（工作区被移除了，或者没有挂载的会话），所以远端应当落回它自己的 UI。本地侧正是为这种情况发它而不是 `cancelled`，而远端把它直接映射到 `next()`。`QuestionBridge` 在两个地方发它：工作区已被移除（`#dispatch` 里直接 `delegated`），以及**没有任何客户端连着**回答（`#answeringClientAttached()`）。第二种尤其重要：一条被转发的瀑布只由附着的所有者客户端作答，没有的话本地等待永不 settle——任何地方都不出现卡片，远端轮次被停住，那正是 `delegated` 存在要打破的状态。
+**第二条：委托是第三种结局。** `delegated` 表示没有任何本地镜像能展示这个问题（工作区被移除了，或者没有挂载的会话），所以远端应当落回它自己的 UI。本地侧正是为这种情况发它而不是 `cancelled`，而远端把它直接映射到 `next()`。`QuestionBridge` 在两个地方发它：工作区已被移除（`#dispatch` 里直接 `delegated`），以及**没有任何客户端连着**回答（`answeringClientAttached`，`packages/local-plugin/src/mirror/answering-client.ts`）。第二种尤其重要：一条被转发的瀑布只由附着的所有者客户端作答，没有的话本地等待永不 settle——任何地方都不出现卡片，远端轮次被停住，那正是 `delegated` 存在要打破的状态。
 
 **第三条：批次必须完整。** `assertCompleteBatch`（`packages/remote-agent/src/questions.ts`）要求每个问题恰好出现一次，而这只有被问的那一方能检查；gateway 校验了形状，没校验与本调用的对应关系。
 
@@ -351,7 +366,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ## 9. 斜杠菜单与命令执行
 
-镜像会话的 `/` 菜单由**远端** Agent 组合，原因是结构性的。浏览器经 `ctx.remote.commands.list(sessionId)` 与 `ctx.remote.skills.list` 读目录，而两者都解析到**本地** Host 服务、由作用域注册表层支撑（`@deepseek-ai/dsh-scope` 的 `ScopedLayers.merge`）。镜像门面 Agent 不加入任何预设世代（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)），而 Web 表面把 `command-goal`、`command-compact`、`plan-mode` 与 `skill-filesystem` 挡在 host 平面之外，只有预设能挂载它们——所以那些层对一个镜像什么也没有。
+镜像会话的 `/` 菜单由**远端** Agent 组合，原因是结构性的。浏览器经 `ctx.remote.commands.list(sessionId)` 与 `ctx.remote.skills.list` 读目录，而两者都解析到**本地** Host 服务、由作用域注册表层支撑（`@deepseek-ai/dsh-scope` 的 `ScopedLayers.merge`）。镜像门面 Agent 不加入任何预设世代（[sessions.md](sessions.md#3-门面-agentremotemirroragent)），而 Web 表面把 `command-goal`、`command-compact`、`plan-mode` 与 `skill-filesystem` 挡在 host 平面之外，只有预设能挂载它们——所以那些层对一个镜像什么也没有。
 
 那些注册只存在于远端 Agent 的组合里，而那正是 `installRemoteCatalog`（`packages/local-plugin/src/remote/catalog.ts`）转发到的地方。适配器替换三个实例方法，而它能这样做是因为 [files-and-terminals.md](files-and-terminals.md#2-原生文件面板为什么一层拦截就够) 已经说明的理由：Typert Gateway 每次调用都解析一次 Remote 方法，所以服务实例上的一个自有属性会为每个调用者遮蔽原型实现。
 
@@ -452,7 +467,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 它**不**在这里追加 `approval/policy`、也不排队一条用 `agent.inject` 的通知：门面把 `inject` 实现成空操作，那样写只会得到一次成功的写入、一条永远不出现的通知、以及远端继续用它旧的策略。`POST /sessions/:id/approval` 把它记录在 agent loop 读它的地方，而重放的事件把策略与它的通知一起带回来（`installMirroredApprovalPolicy`，`packages/local-plugin/src/remote/namespaces.ts`）。
 
-同一个审计还找到两个与这一条**同形**的表外写入口（原装方法都会写本机日志），所以记在这里而不是单开一条：`permissionPresets.set` 与工作区重命名。前者由 `installMirroredPermissionPreset` 转发成宿主机自己的 `/permission <preset>` 命令——`set` 直接用裸 appender 写 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，因此既绕过 `setPolicy` 的适配器，也要求本地一个键都不能写。后者由 `remote/workspace-rename.ts` 接管，理由与 `session/title` 相同：本地先改名会永久分叉。两者都在**本工作树里**落地，尚未提交。
+同一个审计还找到两个与这一条**同形**的表外写入口（原装方法都会写本机日志），所以记在这里而不是单开一条：`permissionPresets.set` 与工作区重命名。前者由 `installMirroredPermissionPreset` 转发成宿主机自己的 `/permission <preset>` 命令——`set` 直接用裸 appender 写 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，因此既绕过 `setPolicy` 的适配器，也要求本地一个键都不能写。后者由 `remote/workspace-rename.ts` 接管，理由与 `session/title` 相同：本地先改名会永久分叉。两者都已落地（`installMirroredPermissionPreset` 挂在 `packages/local-plugin/src/index.ts` 的安装表里，`workspace-rename.ts` 由 `apply()` 安装）。
 
 ### 缺口五：`userQuestions.answer` 对镜像被拒绝
 
@@ -469,7 +484,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 ## 11. 相关页
 
-- 会话的出生、门面 Agent、归档/重命名/fork：[sessions.md](sessions.md#3-门面-agent-remotemirroragent)
+- 会话的出生、门面 Agent、归档/重命名/fork：[sessions.md](sessions.md#3-门面-agentremotemirroragent)
 - 上行事件流、空洞、序号映射、压缩卡片：[session-events.md](session-events.md)
 - 文件面板与单层拦截、`@` 提供者、终端：[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截)
 - 路径归属规则（`@` 与 `openWorkspacePath` 用的同一套判断）：[mirror-host-resolution.md](mirror-host-resolution.md)

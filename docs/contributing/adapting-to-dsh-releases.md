@@ -58,13 +58,13 @@ done
 
 ## 3. 确认被打补丁的方法清单仍然成立
 
-插入替换的是活着的 Host 服务实例上的方法，所以耦合点是**方法清单**，不是产物形状。`remote/patch-contract.ts` 导出其中的 20 个，`remote/terminal-controller.ts` 拥有 `PATCHED_TERMINAL_METHODS`：
+插入替换的是活着的 Host 服务实例上的方法，所以耦合点是**方法清单**，不是产物形状。`remote/patch-contract.ts` 导出其中的 22 个，`remote/terminal-controller.ts` 拥有 `PATCHED_TERMINAL_METHODS`：
 
 | 组 | 清单 |
 |---|---|
 | 文件、终端、运行时 | `PATCHED_TERMINAL_METHODS`、`REQUIRED_WORKSPACE_FILE_METHODS`、`REQUIRED_SUBPROCESS_METHODS`、`REQUIRED_SANDBOX_METHODS`、`REQUIRED_FS_METHODS`、`REQUIRED_WORKSPACE_CHANGES_METHODS`、`REQUIRED_WORKING_DIRECTORY_METHODS`、`REQUIRED_FILE_REFERENCE_METHODS` |
-| 会话拥有的状态 | `REQUIRED_WORKSPACE_REGISTRY_METHODS`、`REQUIRED_COMMAND_METHODS`、`REQUIRED_SKILL_CATALOG_METHODS`、`REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS`、`REQUIRED_SESSION_CONTROLLER_RENAME_METHODS`、`REQUIRED_SESSION_FORK_METHODS` |
-| 镜像命名空间策略 | `REQUIRED_GOAL_METHODS`、`REQUIRED_AGENT_TEAM_METHODS`、`REQUIRED_JOB_CONTROLLER_METHODS`、`REQUIRED_SUBAGENT_METHODS`、`REQUIRED_MESSAGE_FEEDBACK_METHODS`、`REQUIRED_SESSION_FEEDBACK_METHODS`、`REQUIRED_TOOL_RESULT_METHODS` |
+| 会话拥有的状态 | `REQUIRED_WORKSPACE_REGISTRY_METHODS`、`REQUIRED_COMMAND_METHODS`、`REQUIRED_SKILL_CATALOG_METHODS`、`REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS`、`REQUIRED_SESSION_CONTROLLER_RENAME_METHODS`、`REQUIRED_WORKSPACE_CONTROLLER_RENAME_METHODS`、`REQUIRED_SESSION_FORK_METHODS` |
+| 镜像命名空间策略 | `REQUIRED_GOAL_METHODS`、`REQUIRED_AGENT_TEAM_METHODS`、`REQUIRED_JOB_CONTROLLER_METHODS`、`REQUIRED_SUBAGENT_METHODS`、`REQUIRED_MESSAGE_FEEDBACK_METHODS`、`REQUIRED_SESSION_FEEDBACK_METHODS`、`REQUIRED_TOOL_RESULT_METHODS`、`REQUIRED_AGENT_PRESET_METHODS` |
 
 **它们全都在运行时被强制**，经 `checkPatchContract()`，各自由 `apply()` 里自己的 adapter 调用。少一个方法不会让 Host 崩：adapter 把 `bypassed (<method>: absent)` 报进设置页读的那个状态，或报出一条 `dsh-waypoint: … is bypassed (…)` 的启动警告，那个面继续本地作答——一个说不清的空文件树就变成一个有名有姓的路由问题。`workspaceFiles` 与 `workingDirectory` 驱动 `fileRouting` / `workingDirectoryRouting`；其它每一份清单只记录而不抛，因为那些 adapter 都会降级成「原生方法作答」，日志行是那里唯一的症状。
 
@@ -74,14 +74,14 @@ done
 
 所以一次基线搬迁之后要一趟手工过：文件面板、一个远端终端、Forge 面板，以及在镜像会话上做一次归档/取消归档往返，而不是一次绿的单元套件。真实主机的验收 harness（`scripts/acceptance/`，见 [acceptance.md](acceptance.md)）负责场景覆盖得了的部分，它的迁移表写明它不覆盖什么。
 
-### 3.1 文案补丁：三条字面量必须人工核对
+### 3.1 文案补丁：四条字面量必须人工核对
 
 有一处耦合无法靠方法清单发现：`client/workspace-delete-copy.ts` 会在删除工作区的模态框已经渲染之后，改写它里面的一句话。原因是 DSH 把这句话定义为 `@deepseek-ai/dsh-client-ui-workspace` 的 locale 值 `delete.desc`，而**没有任何受支持的覆盖方式**：
 
 - 该包的 `locale/*.json` 只有 `{"meta":…}`，那句文案在打包后的字典里；
 - `@deepseek-ai/dsh-client-locale/src/client/index.ts` 的 `register()` 在同一 namespace 已有该 locale 时**直接抛错**（`locale namespace "…" already has locale "…"`），它的 disposer 也只删除自己注册的那一份。
 
-所以升级时要人工核对 `DSH_COPY` 里的两段文字（`en.claim` / `zh.claim`）是否仍是 DSH 的真实拼写：
+所以升级时要人工核对 `DSH_COPY` 里的四条字面量——两种语言各一段 `claim` 与一段 `replacement`——是否仍然对得上：
 
 ```
 en: 'Its sessions will appear under Ungrouped.'
@@ -122,7 +122,7 @@ pnpm install --no-frozen-lockfile       # 在 lock 之外解析，和 CI 一样
 | `packages/installer/src/options.ts` → `dshVersion` 默认值**以及** `HELP` | `--dsh-version` 默认成什么 |
 | `packages/local-plugin/src/remote/provisioner.ts` → `FALLBACK_REMOTE_DSH_VERSION` | 只在读不到本地 DSH 版本时用 |
 | `packages/local-plugin/src/remote/namespace-policy.ts` | `HOST_REMOTE_NAMESPACES` 注释里的一句散文式钉版，容易漏，因为它不是常量 |
-| `README.md`、`README.zh.md`、`packages/local-plugin/README.md`、`SECURITY.md`、`CONTRIBUTING.md`、`RELEASING.md`、`docs/operations.md`、`examples/local-plugin.patch.yml` | 支持版本矩阵与带注释的示例 |
+| `README.md`、`README.zh.md`、`packages/local-plugin/README.md`、`SECURITY.md`、`CONTRIBUTING.md`、`RELEASING.md`、`docs/usage/operations.md`、`examples/local-plugin.patch.yml` | 支持版本矩阵与带注释的示例 |
 
 有三个测试断言了版本，必须跟着改：`packages/installer/test/installer.test.ts`（解析出来的默认值）、`packages/local-plugin/test/node/provisioner.test.ts`（`FALLBACK_REMOTE_DSH_VERSION`）、`packages/local-plugin/test/node/peer-range.test.ts`（支持的元组，在次版本线移动时）。`packages/installer/test/errors.test.ts`、`packages/installer/test/progress-needles.test.ts`、`packages/local-plugin/test/node/host-discovery.test.ts`、`packages/local-plugin/test-e2e/remote-forward.e2e.ts` 与 `scripts/acceptance/drivers/host.mjs` 只需要保持一致，不必改数字。
 
@@ -147,13 +147,7 @@ pnpm build && pnpm typecheck && pnpm test && node scripts/release/release-plugin
 - **`pnpm install --lockfile-only` 不会重新解析。** 它报 `Already up to date` 并把旧版本留在 lockfile 里，于是 `--frozen-lockfile` 对着一个陈旧的树通过。删掉 `pnpm-lock.yaml` 重新生成，然后确认 `grep -c '<new-version>' pnpm-lock.yaml` 非零、旧版本为 `0`。
 - **漏掉一个 manifest，lockfile 就会留着旧版本。** 一条残留条目意味着某个 `package.json` 还声明着它：`git grep -n '<old-version>' -- '*package.json'`。
 
-脚本只重写 `overrides`，所以 `minimumReleaseAgeExclude` 会留着旧字符串——两份清单都要扫一遍，并同步 `devDependencies` 里的钉版，它们在安装时会被 override 掉，但会误导下一个读的人。然后 `pnpm install --frozen-lockfile` 和第 5 步的那条链。
-
-## 7. 记下来
-
-把一个版本升级提交进 README 之前，先确认 `releases/tag/dsh-v<version>` 答 `200`——支持表里出现过的那个 404 正是这类查找替换带来的。不要为了适配本身去升插件版本（见 [AGENTS.md](../../AGENTS.md)）。把这个搬迁记在发布说明写的地方：新条目写进 `## Unreleased`，发布时整节改名为 `## <version>`，因为 `release-notes.mjs` 精确匹配那个标题。
-
-这一页只写可执行的动作，不记版本之间的对照数字：CHANGELOG 留着每次发布的摘要。
+脚本只重写 `overrides`，所以 `minimumReleaseAgeExclude` 会留着旧字符串——两份清单都要扫一遍，并同步 `devDependencies` 里的钉版，它们在安装时会被 override 掉，但会误导下一个读的人。然后 `pnpm install --frozen-lockfile` 和 [§5](#5-挪动目标) 的那条链。
 
 ## 7. 重新确认桌面外壳的能力面
 
@@ -180,5 +174,11 @@ pnpm build && pnpm typecheck && pnpm test && node scripts/release/release-plugin
 
 - **一个被拒绝的句柄不等于没有载体。** 桌面端 `window.open` 必然返回 `null`，把返回值当成「能不能打开」的答案会让动作退化成「关掉刚被拒绝的占位窗口」——按钮转了、停了、什么都没发生。这是 v1.4.0 引入「先占后导」后、直到 v1.5.0 之后才被用户发现的缺陷。
 - **测试桩必须能表达两个宿主。** 只测「弹窗没被拦的浏览器」的桩，对桌面端零证据力。`packages/local-plugin/test/support/host-double.ts` 是这条的唯一实现；端到端那一侧是 `scripts/acceptance/drivers/desktop.mjs` 与 `--driver desktop`。
+
+## 8. 记下来
+
+把一个版本升级提交进 README 之前，先确认 `releases/tag/dsh-v<version>` 答 `200`——支持表里出现过的那个 404 正是这类查找替换带来的。不要为了适配本身去升插件版本（见 [AGENTS.md](../../AGENTS.md)）。把这个搬迁记在发布说明写的地方：新条目写进 `## Unreleased`，发布时整节改名为 `## <version>`，因为 `release-notes.mjs` 精确匹配那个标题。
+
+这一页只写可执行的动作，不记版本之间的对照数字：CHANGELOG 留着每次发布的摘要。
 
 相关页：[development.md](development.md)、[testing.md](testing.md)、[acceptance.md](acceptance.md)、[protocol.md](../internals/protocol.md)、[pitfalls.md](pitfalls.md)

@@ -1,6 +1,6 @@
 # `@` 文件引用菜单必须列出远端工程
 
-这页记录的是**取舍**：镜像会话的 `@` 菜单为什么必须由远端作答、为什么新增一条路由而不是复用 `files/search`，以及两处看起来一致、含义却相反的 `@` 拼写靠什么区分。机制在 [files-and-terminals.md](../internals/files-and-terminals.md)，线上形状在 [protocol.md](../internals/protocol.md) 的 `file-references` 路由一节。
+这页记录的是**取舍**：镜像会话的 `@` 菜单为什么必须由远端作答、为什么新增一条路由而不是复用 `files/search`，以及两处看起来一致、含义却相反的 `@` 拼写靠什么区分。机制在 [files-and-terminals.md](../internals/files-and-terminals.md)，线上形状在 [protocol.md](../internals/protocol.md#6-路由) 的路由表里（`POST /file-references`），为什么一个菜单需要远端在 [protocol.md §16](../internals/protocol.md#文件引用为什么一个菜单需要远端以及--的一条规则)。
 
 ## 1. 问题在哪
 
@@ -63,3 +63,5 @@
 - **Windows 客户端无法 `@` 本地 POSIX 路径。** §3 的规则用这一点换来了远端路径的保真；暂存附件能覆盖该场景。反方向的模糊仍在：一个本机文件恰好位于远端工作区同名的绝对路径下时，按归属判据会被当作远端路径转发——会话自己的工作区是更强的归属声明，而另一种选择是把本机字节用远端名字上传。
 - **响应体是 `{ candidates: [...] }` 而不是裸数组**，只为与仓库里其他列表路由（`{ workspaces }`、`{ sessions }`、`{ commands }`）一致；候选项本身原样携带，不做映射。
 - **成功路径永远不列本地文件系统**，所以远端的回答不会把本地路径泄漏进远端会话记录。一次失败的远端查询回落到本地列表是刻意的例外，见 §4。
+
+相关页：[protocol.md](../internals/protocol.md#6-路由)（`/file-references` 的线上契约）、[session-adapters.md §6](../internals/session-adapters.md#6--的所有权规则)（`@` 所有权规则的唯一权威）、[mirror-host-resolution.md](../internals/mirror-host-resolution.md)（同一套归属判断在文件面板一侧的完整规则）、[remote-catalog-bridge.md](remote-catalog-bridge.md)（另一个「菜单必须由远端回答」的取舍）。

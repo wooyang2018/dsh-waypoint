@@ -4,6 +4,14 @@
 
 照着走完，你会得到一条镜像到本地侧边栏的远端会话，外加一组走同一条 SSH 隧道的文件面板与终端。整条路径五个动作：**装插件 → 加主机 → 建工作区 → 发第一条提示 → 看文件与终端**。
 
+| # | 动作 | 做完你应该看到 | 卡住了去哪 |
+|---|---|---|---|
+| 1 | [装插件](#1-装插件) | 设置里多出 **Settings → Remote development** | [operations.md](operations.md) 的故障排查表 |
+| 2 | [加一台主机](#2-加一台主机) | 主机行变成 **Connected**，展开有隧道行 | [operations.md](operations.md) 的故障排查表 |
+| 3 | [建一个工作区](#3-建一个工作区) | 侧栏出现 `<主机> · <标题>` 行，并打开一个镜像会话 | [workspaces.md](../internals/workspaces.md) |
+| 4 | [发第一条提示](#4-发第一条提示) | 远端执行这一轮，本地转录实时跟上 | [model-credentials.md](../internals/model-credentials.md) |
+| 5 | [看文件与终端](#5-看文件与终端) | 文件树是远端那份，终端 `pwd` 落在远端路径 | [files-and-terminals.md](../internals/files-and-terminals.md) |
+
 前提：本机装有官方 DSH 桌面应用，`~/.ssh/config` 里至少有一个能免密登录的远端主机（`ssh <alias> true` 不提示输入密码），该主机是 Linux 或 macOS，且有 Node.js 22.19+。远端缺 Node.js 不是死路：第 2 步里写着卡片上的一键安装动作。
 
 ## 1. 装插件
@@ -16,7 +24,7 @@
 dsh-waypoint
 ```
 
-DSH 会从 npm 装这个 bundle。装完插件页会提示重启，重启后左侧设置里多出 **Settings → Remote development**（设置 → 远程开发）——看到这一项就说明插件在跑了。如果 npm 上 `latest` 还指着旧版本，就写全版本号：`dsh-waypoint@1.5.0`。
+DSH 会从 npm 装这个 bundle。装完插件页会提示重启，重启后左侧设置里多出 **Settings → Remote development**（设置 → 远程开发）——看到这一项就说明插件在跑了。如果 npm 上 `latest` 还指着旧版本，就写全版本号：`dsh-waypoint@1.5.1`。
 
 **从源码装（开发用）。** 克隆仓库后：
 
@@ -33,7 +41,7 @@ node scripts/dev/install-local.mjs
 
 失败了看哪页：
 
-- 脚本报 profile 指向一个不存在的 tarball → 加 `--repair` 重跑（[operations.md](operations.md) §1）。
+- 脚本报 profile 指向一个不存在的 tarball → 加 `--repair` 重跑（[operations.md](operations.md#1-安装本地插件)）。它做的不只是重试：脚本会把 profile 里那条指向缺失 tarball 的**记录丢弃**，再继续。
 - 想知道脚本为什么不让你手动改 `package.json` → [development.md](../contributing/development.md#把本地构建装进-profile)。
 - 装完设置里没有这一项 → 确认插件确实装进了**桌面应用正在加载**的那个 profile。
 
@@ -41,7 +49,7 @@ node scripts/dev/install-local.mjs
 
 打开 **Settings → Remote development**。面板列出它从 `~/.ssh/config` 里读到的别名，每个别名右边一个 **Connect**（连接）按钮；已经注册过的显示 **Added**。
 
-点你要的那台。卡片上的状态会依次经过 **Installing**（安装中）→ **Connecting**（连接中）→ **Connected**（已连接），这一行同时写出模型 key 的来源：**Remote direct**（远端直连）或 **Local proxy**（本地代理）。
+点你要的那台。卡片上的状态会依次经过 **Discovering**（发现中）→ **Installing**（安装中）→ **Connecting**（连接中）→ **Connected**（已连接），这一行同时写出模型 key 的来源：**Remote direct**（远端直连）或 **Local proxy**（本地代理）。
 
 首次连接会慢一些：插件要在远端装好 agent 和 `dsh`、起一个远端 `dsh web`、再打开隧道。几分钟是正常的；卡在 **Installing** 超过这个量级就按下面的表排查。
 
@@ -55,7 +63,7 @@ node scripts/dev/install-local.mjs
 
 失败了看哪页：
 
-- 一直在 **Installing**、或写 **Still waiting for remote DSH Web…** → 远端 `dsh web` 没写出状态文件，看 [operations.md](operations.md) §14 的头两行。
+- 一直在 **Installing**、或写 **Still waiting for remote DSH Web…** → 远端 `dsh web` 没写出状态文件，看 [operations.md](operations.md) 的故障排查表头两行。
 - 报 `profile-locked`、`runtime-missing`、`does not accept POST` → 同一张故障表，各有对应的一键动作。
 - 想弄清连接到底做了什么、失败边界在哪 → [connection.md](../internals/connection.md)。
 - key 的来源选错了、或想知道 key 落在哪台机器上 → [model-credentials.md](../internals/model-credentials.md)。
@@ -92,7 +100,7 @@ node scripts/dev/install-local.mjs
 
 失败了看哪页：
 
-- 提示被拒绝、说远端会话已归档 → 那是远端把它归档了，本侧保留行与历史；在远端 DSH 里取消归档再发，下一轮同步会清掉提示（[operations.md](operations.md) §14）。
+- 提示被拒绝、说远端会话已归档 → 那是远端把它归档了，本侧保留行与历史；在远端 DSH 里取消归档再发，下一轮同步会清掉提示（[operations.md](operations.md) 的故障排查表）。
 - 回复报没有凭据、或 `DeepSeek Messages request failed (404)` → 卡片上的 **Model source** 与 `credentialProxyUpstream` 两个地方，[model-credentials.md](../internals/model-credentials.md) 有取值说明。
 - 附件发不出去 → 通常是远端 agent 太旧；故障表那行写着先点 **Reinstall remote agent**。
 
@@ -103,9 +111,9 @@ node scripts/dev/install-local.mjs
 - 本地会话 → 本机的文件树与本机 PTY；
 - 镜像会话 → 远端工作区的文件树、搜索、Git 与远端 PTY，全部走已有那条 SSH 隧道。
 
-在镜像会话里点文件，看到的是远端那份内容；在它的终端里 `pwd`，落在远端工作区路径上；面板标题会带上 **Remote ·** 前缀。
+在镜像会话里点文件，看到的是远端那份内容；在它的终端里 `pwd`，落在远端工作区路径上。**终端的标题**会带上 **Remote ·** 前缀（文件树面板没有这个前缀，它靠内容本身区分）。
 
-**预览远端 dev server**：远端起一个绑 loopback 的服务（Vite 默认 `localhost:5173`），然后在转录里点 agent 打印出来的那个地址。插件把这个端口发布到本机 loopback，并在对话旁的浏览器标签里打开页面，HMR 一起可用。本机同端口被占时改用临时端口，设置页该行会警告写死端口的绝对 URL 会失效。
+**预览远端 dev server**：远端起一个绑 loopback 的服务（Vite 默认 `localhost:5173`），然后在转录里点 agent 打印出来的那个地址。插件把这个端口发布到本机 loopback，并在对话旁的浏览器标签里打开页面，HMR 一起可用。本机同端口被占时改用临时端口，设置页该行会警告写死端口的绝对 URL 会失效。**这条只对镜像会话生效**：本地会话里的 `localhost` 本来就指向本机，插件不拦它。
 
 失败了看哪页：
 
@@ -117,14 +125,14 @@ node scripts/dev/install-local.mjs
 
 | 现象 | 先翻这页 |
 |---|---|
-| 装不上、连不上、卡片一直在转、报某个 `exit NN` | [operations.md](operations.md) §14 故障排查表 |
+| 装不上、连不上、卡片一直在转、报某个 `exit NN` | [operations.md](operations.md) 的故障排查表 |
 | 连接中发生了什么、重启和重装差在哪 | [connection.md](../internals/connection.md) |
 | 工作区行不在侧边栏、状态点什么意思 | [workspaces.md](../internals/workspaces.md) |
-| 提示被拒、附件发不出、模型菜单不对 | [operations.md](operations.md) §7 与 [model-credentials.md](../internals/model-credentials.md) |
+| 提示被拒、附件发不出、模型菜单不对 | [operations.md](operations.md) 的故障排查表与 [model-credentials.md](../internals/model-credentials.md) |
 | 文件与终端不是远端那份 | [files-and-terminals.md](../internals/files-and-terminals.md) |
 | 端口转发、右侧栏浏览器打不开远端页面 | [port-forwarding.md](../internals/port-forwarding.md) |
-| 想让对话里的模型自己去管主机和会话 | [operations.md](operations.md) §4 的 Agent 工具一段 |
+| 想让对话里的模型自己去管主机和会话 | [operations.md](operations.md) 的 Agent tools 一段 |
 
-正常的日常使用到此为止；下面这些页面向的是要改代码或要排深一层故障的人：机制地图在 [architecture.md](../internals/architecture.md)，验证分层在 [testing.md](../contributing/testing.md)，真实主机上的验收在 [acceptance.md](../contributing/acceptance.md)。
+正常的日常使用到此为止。再往下要改代码或排查更深一层故障时：机制地图见 [architecture.md](../internals/architecture.md)，验证分层见 [testing.md](../contributing/testing.md)，真实主机上的验收见 [acceptance.md](../contributing/acceptance.md)。
 
 相关页：[operations.md](operations.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)、[model-credentials.md](../internals/model-credentials.md)

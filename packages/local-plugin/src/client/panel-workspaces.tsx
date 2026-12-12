@@ -24,6 +24,7 @@ import { fill } from './fill.ts'
 import { HostActionMenu, type MenuAction } from './HostActionMenu.tsx'
 import type { Translate } from './locale.ts'
 import { ArchivedIcon, SessionsIcon } from './panel-icons.tsx'
+import { WORKSPACE_DOT_CLASS, WORKSPACE_ROW_CLASS, WORKSPACE_STATE_CLASS, withClass } from './panel-classes.ts'
 import { showToast } from './toast.ts'
 import { pickRemoteDirectory } from './workspace-add.ts'
 
@@ -502,7 +503,7 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
             return (
             <li
               key={workspace.workspaceId}
-              className={`dshwp-workspace-item dshwp-workspace-${workspace.mirror}`}
+              className={`dshwp-workspace-item ${WORKSPACE_ROW_CLASS[workspace.mirror]}`}
             >
               <div className="dshwp-workspace-main">
                 {editing
@@ -549,19 +550,14 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
                   )}
                 </span>
                 <span
-                  className={`dshwp-workspace-state dshwp-workspace-state-${workspace.mirror} dshwp-workspace-state-dot`}
+                  className={`dshwp-workspace-state ${WORKSPACE_STATE_CLASS[workspace.mirror]} dshwp-workspace-state-dot`}
                   title={stateTitle}
                   aria-label={stateLabel}
                 >
-                  {workspace.mirror === 'active' && (
-                    <span className="dshwp-dot dshwp-workspace-dot-active" aria-hidden="true" />
-                  )}
-                  {workspace.mirror === 'unmirrored' && (
-                    <span className="dshwp-dot dshwp-workspace-dot-unmirrored" aria-hidden="true" />
-                  )}
-                  {workspace.mirror === 'removed' && (
-                    <span className="dshwp-dot dshwp-workspace-dot-removed" aria-hidden="true" />
-                  )}
+                  <span
+                    className={withClass('dshwp-dot', WORKSPACE_DOT_CLASS[workspace.mirror])}
+                    aria-hidden="true"
+                  />
                 </span>
               </div>
               <HostActionMenu

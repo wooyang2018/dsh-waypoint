@@ -1,6 +1,6 @@
 # 镜像会话的远端命令与技能目录
 
-这页记录的是**取舍**：镜像会话的 `/` 菜单为什么必须由远端作答，为什么适配在主机服务实例上而不是加一层客户端代理，以及剩下几处不对称为什么是刻意的。机制本身在 [session-adapters.md](../internals/session-adapters.md)，线上形状在 [protocol.md](../internals/protocol.md) 的 `catalog` 路由一节。
+这页记录的是**取舍**：镜像会话的 `/` 菜单为什么必须由远端作答，为什么适配在主机服务实例上而不是加一层客户端代理，以及剩下几处不对称为什么是刻意的。机制本身在 [session-adapters.md](../internals/session-adapters.md)，线上形状在 [protocol.md](../internals/protocol.md#6-路由) 的路由表里（`POST /catalog/commands`、`POST /catalog/skills`），为什么一个菜单需要远端在 [protocol.md §16](../internals/protocol.md#会话目录为什么一个菜单需要远端)。
 
 ## 1. 问题在哪
 
@@ -23,7 +23,7 @@
 
 **为什么插桩主机服务实例而不是加客户端代理。** Typert 网关按调用解析 Remote 方法（网关 `prepareInvocation` 里的 `Reflect.get(receiver, implementation)`），所以替换实例方法才能改变浏览器观察到的东西；客户端代理观察不到这次解析。这与 `packages/local-plugin/src/remote/files.ts` 已经记录的是同一个范式。
 
-## 3. 两道闸门上的不对称
+## 3. 两道闸门上的不对称，以及由此推出的四条例外
 
 **列出从不物化，执行才物化。** 命令执行必须绑定一个真正的 Agent，因为它要把生命周期事件追加到 `agent.session`，所以执行一侧复用 `materializeBlank`；而列目录只用 `agentPresets.acquireScope()` 产出的作用域 key，不创建任何东西。这个不对称是刻意的：**打开 `/` 菜单不得创建远端会话**，而执行 `/goal …` 与发送第一条消息是同一件事。草稿的地址因此是 `{ agentPreset, cwd }`，已落地会话的地址是 `sessionId`。
 
@@ -67,3 +67,5 @@
 - **菜单通过 `commands/change` 自愈。** 远端不会宣告它在会话中途安装的插件，所以适配器在远端描述符集合变化时发一次 `commands/change`；省掉它的代价仅仅是那一种场景下需要刷新页面。
 - **命令附件与提示词路径共用内联上限。** 流式上传路由是另一项独立工作，超过内联上限的文件继续以既有的 UI 错误失败。
 - **`/export` 与 `/feedback` 的拒绝是终态，不是过渡态。** 两条通道在镜像上的失败方式不同（404 与会话重建即丢），但结论相同：这个会话的日志不在能导出它的那台机器上。
+
+相关页：[protocol.md](../internals/protocol.md#6-路由)（`/catalog/*` 与 `/commands/execute` 的线上契约）、[session-adapters.md §9](../internals/session-adapters.md#9-斜杠菜单与命令执行)（适配器与 `/` 菜单怎么用它）、[remote-file-references.md](remote-file-references.md)（同一套「远端权威」在 `@` 上的另一份取舍）。

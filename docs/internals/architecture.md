@@ -20,6 +20,21 @@
 
 代价也落在同一处：镜像必须自己维护"远端 seq ↔ 本地 seq"的映射，任何一处它接不上的空洞都会让跟随停下。
 
+## 本页导航
+
+这是机制地图的入口页：先看总图与四件事，再按「想改什么」跳出去。
+
+| 你想知道 | 节 |
+|---|---|
+| 一个远端目录怎么变成本地工作区 | 本文开头那张图 + [§1 四件事](#1-四件事) |
+| 哪个包负责什么 | [§2](#2-每个包拥有什么) |
+| 插件替换了 DSH 的哪些服务 | [§3](#3-被替换的-host-服务) |
+| 这套设计的代价与已知限制 | [§4](#4-代价与已知限制) |
+| **我要改 X，该看哪一页** | [§5](#5-想改某处行为看哪里)——这张表是整页的出口 |
+| 三条贯穿全局的取舍 | [§6](#6-三条贯穿全局的取舍) |
+| 最大的那个类怎么读 | [§7](#7-mirrorservicets-的四个枢纽和它们现在的入口) |
+| 这些结论怎么被验证 | [§8](#8-这些结论怎么被验证) |
+
 ## 1. 四件事
 
 | 那件事 | 是什么 | 代码入口 | 细节在哪 |
@@ -27,7 +42,7 @@
 | 主机注册表 | 一份 `hosts.json`，记每个 SSH 目的地、连接阶段、远端事实与 bearer token | `RemoteHostsService`，`packages/local-plugin/src/service.ts` | [connection.md](connection.md) |
 | SSH 隧道 | 一条常驻 `ssh -L`（本地端口 → 远端 `dsh web`），代理模式下再加一条 `ssh -R` | `packages/local-plugin/src/ssh/` | [connection.md](connection.md) |
 | 镜像 | 用远端已提交事件 seed 一个本地 `Session`，再按 `mirrorPollMs` 轮询追加 | `RemoteMirrorService`，`packages/local-plugin/src/mirror/service.ts` | [sessions.md](sessions.md)、[session-events.md](session-events.md) |
-| 门面 Agent | 一个实现 `Agent` 接口的类，让 DSH 把镜像会话当成可寻址的 Agent | `RemoteMirrorAgent`，`packages/local-plugin/src/mirror/agents.ts` | [sessions.md](sessions.md#3-门面-agent-remotemirroragent) |
+| 门面 Agent | 一个实现 `Agent` 接口的类，让 DSH 把镜像会话当成可寻址的 Agent | `RemoteMirrorAgent`，`packages/local-plugin/src/mirror/agents.ts` | [sessions.md](sessions.md#3-门面-agentremotemirroragent) |
 
 `apply` 按依赖顺序挂载这些：先构造 `RemoteHostsService` 与 `RemoteMirrorService`，再 `mirrors.start()` → `service.start()` → `mirrors.sync()`，最后才注册 `/api` 路由、Host 服务替换与模型工具（`packages/local-plugin/src/index.ts` 的 `apply`）。顺序是刻意的：镜像必须在第一次读主机库或第一次 `await` 连接之前就拥有自己的关系表，否则启动时的重放会把远端会话当成本地会话处理。
 
@@ -44,34 +59,36 @@
 
 ## 3. 被替换的 Host 服务
 
-边界不在一个点上。`packages/local-plugin/src/index.ts` 在 **22 个** Host 服务上替换方法，每个都过一道契约检查，这样一次重命名某个方法的 DSH 升级会被**报告**出来，而不是安静地什么都不路由。它们分四组。
+边界不在一个点上。`packages/local-plugin/src/index.ts` 在 **25 个** Host 服务上替换方法，**绝大多数**都过一道契约检查，这样一次重命名某个方法的 DSH 升级会被**报告**出来，而不是安静地什么都不路由（两个例外写在下面）。它们分四组。
 
 | 组 | Host 服务 | 替换决定了什么 |
 |---|---|---|
 | 运行时路由 | `subprocess`、`fs`、`sandbox`、`sandboxPolicy`、`workspaceChanges`、`workingDirectory` | 一次调用在**本机**跑还是在**会话所属主机**跑（[files-and-terminals.md](files-and-terminals.md)） |
 | 文件树与终端 | `workspaceFiles`、`sessionFileReferences`、`terminalController` | 原生文件面板、搜索、`@` 菜单与 PTY 的答案来自哪台机器（[files-and-terminals.md](files-and-terminals.md)） |
-| 会话自有状态 | `sessionController`（队列、重命名、fork、模型选择、路径打开）、`workspaceRegistry`（归档与取消归档）、`commands`、`sessionSkillCatalog` | 把一次写转发给会话的拥有者，而不是本地作答（[session-adapters.md](session-adapters.md)） |
-| 镜像命名空间策略 | `goals`、`agentTeams`、`jobController`、`subagents`、`messageFeedback`、`sessionFeedback`、`sessionToolResults`、`userApproval`、`userQuestions` | 逐命名空间决定转发、拒绝还是留本地（[session-adapters.md](session-adapters.md)） |
+| 会话自有状态 | `sessionController`（队列、重命名、fork、模型选择、路径打开）、`workspaceRegistry`（归档与取消归档）、`workspaceController`（工作区重命名）、`commands`、`sessionSkillCatalog` | 把一次写转发给会话的拥有者，而不是本地作答（[session-adapters.md](session-adapters.md)） |
+| 镜像命名空间策略 | `goals`、`agentTeams`、`jobController`、`subagents`、`messageFeedback`、`sessionFeedback`、`sessionToolResults`、`agentPresets`、`permissionPresets`、`userApproval`、`userQuestions` | 逐命名空间决定转发、拒绝还是留本地（[session-adapters.md](session-adapters.md)） |
 
 另有 `tools` 上的**注册**（不是替换）：13 个 `remote_*` 模型工具，外加一条 `tools/pre-execute` 守卫，让每个主机写操作先要一次审批（`packages/local-plugin/src/tools.ts`）。
 
-替换可以保留原方法并委派：文件适配器对本地路径转发 `read`/`stat`，终端控制器对本地会话转给原实现。契约名单在 `packages/local-plugin/src/remote/patch-contract.ts`，20 个 `REQUIRED_*` 常量列出每组要求的每个方法，`checkPatchContract()` 拿它和活服务比对。
+替换可以保留原方法并委派：文件适配器对本地路径转发 `read`/`stat`，终端控制器对本地会话转给原实现。契约名单在 `packages/local-plugin/src/remote/patch-contract.ts`，22 个 `REQUIRED_*` 常量列出每组要求的每个方法，`checkPatchContract()` 拿它和活服务比对。
 
-**谁真正调用了 `checkPatchContract`，和名单本身一样重要**：这个模块里只有 20 个常量声明，**文件名里有检查逻辑不等于文件里有调用**。逐个文件数一遍调用点：
+**谁真正调用了 `checkPatchContract`，和名单本身一样重要**：这个模块里只有 22 个常量声明，**文件名里有检查逻辑不等于文件里有调用**。逐个文件数一遍调用点：
 
 | 文件 | 文件内调用 `checkPatchContract` 的次数 |
 |---|---|
-| `remote/namespaces.ts` | 11 |
-| `remote/archive.ts` | 2 |
-| `remote/rename.ts` | 2 |
+| `remote/namespaces.ts` | 12 |
+| `remote/archive.ts` | 1 |
+| `remote/rename.ts` | 1（另有 `remote/workspace-rename.ts` 1 次） |
 | `remote/patch-contract.ts` | 1（函数定义本身） |
 | 其余 20 个 `remote/*.ts`，含 `files.ts`、`catalog.ts`、`file-references.ts`、`workspace-changes.ts`、`subprocess.ts`、`fs.ts`、`sandbox.ts`、`session-queue.ts`、`working-directory.ts`、`terminal-controller.ts` | **0** |
+| `remote/workspace-rename.ts` | 1 |
 
 没有调用的那些不是没人查，而是**查在了别处**：
 
 - `files.ts`、`catalog.ts`、`file-references.ts`、`workspace-changes.ts`、`subprocess.ts`、`fs.ts`、`sandbox.ts`、`session-queue.ts`、`working-directory.ts`、`terminal-controller.ts` 全部由 `index.ts` 的 `installChecked` 这一个共享门代劳：它先 `checkPatchContract`、再 `logger.warn`、再安装、并把结果写进 `routing` 汇（`index.ts` 的 `installChecked`）。
 - `catalog.ts` 还多一层显式检查，写在 `index.ts` 的 `ctx.inject(['commands' | 'sessionSkillCatalog'], …)` 块里（`index.ts` 内联的 `!checkPatchContract(target, methods).active`），因为它要在装配期就决定是否打日志。
 - `sandbox-policy.ts` 自己判 `typeof service.resolve !== 'function'`，不走名单。
+- `tools` 只有**注册**，完全没有契约检查——它是本页唯一一个「替换表里有、契约检查里没有」的服务。
 - `archive.ts` 与 `rename.ts` 各自导出一个 `checkArchiveContract` / `checkRenameContract` 薄包装，`index.ts` 在安装前调用它们再告警。
 
 比对结果落地的地方不一样：`workspaceFiles` 与 `workingDirectory` 把结果交给 `routing` 汇，于是设置页上有 `fileRouting` / `workingDirectoryRouting` 两行；`subprocess`、`sandbox`、`fs`、`workspaceChanges` 没有这样的字段，一次重命名只会进启动日志，没有任何设置卡片显示它。[adapting-to-dsh-releases.md](../contributing/adapting-to-dsh-releases.md) 的 §3 是逐条列出这些名单的迁移清单。
@@ -87,8 +104,8 @@
 | `workingDirectory` 的方法被改名会重新拿本地磁盘校验远端 cwd | 对着 `REQUIRED_WORKING_DIRECTORY_METHODS` 检查，报告 `workingDirectoryRouting: 'bypassed'`（[files-and-terminals.md](files-and-terminals.md)） |
 | 比 `type` 字段更老的 agent 无法 stat 远端目录 | 该字段在协议上可选，缺失按 `file` 读，复现旧行为（[files-and-terminals.md](files-and-terminals.md)） |
 | 落在所有镜像工作区之外的远端 cwd 无法从本地菜单到达 | `fs` 适配器只经由工作区根把远端路径归属到主机，拒绝猜一个；agent 自己的工具仍能在那个目录里跑（[mirror-host-resolution.md](mirror-host-resolution.md)） |
-| 镜像会话的子 agent 起在主机上，主机 profile 没组合过的 backend 不可用 | 子会话属于拥有其父会话的进程——目录、seed、工具都是那个世界的——所以 start 转发而不模拟，拒绝时点名 backend（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)）。它**刻意**不映射到另一个 backend：`fork` 读父会话已完成的轮，`spawn` 不读，换一个会报一次看不到对话的交接 |
-| 转发出去的子会话激活握在主机进程里，主机重启就丢 | `result` 与 `dispose` 属于主机运行时返回的对象，无法从 Session id 重建。登记表有界且在内存里，缺失的 receipt 答 `subagent/unknown-child`，镜像把它报成 `subagent/receipt-lost` 而不是编一个结果（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
+| 镜像会话的子 agent 起在主机上，主机 profile 没组合过的 backend 不可用 | 子会话属于拥有其父会话的进程——目录、seed、工具都是那个世界的——所以 start 转发而不模拟，拒绝时点名 backend（[sessions.md](sessions.md#3-门面-agentremotemirroragent)）。它**刻意**不映射到另一个 backend：`fork` 读父会话已完成的轮，`spawn` 不读，换一个会报一次看不到对话的交接 |
+| 转发出去的子会话激活握在主机进程里，主机重启就丢 | `result` 与 `dispose` 属于主机运行时返回的对象，无法从 Session id 重建。登记表有界且在内存里，缺失的 receipt 答 `subagent/unknown-child`，镜像把它报成 `subagent/receipt-lost` 而不是编一个结果（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 | 转发的子 agent 提示只带文本 | 附件走 prompt 路由的暂存步骤，start 路由没有这一步，所以字节被拒绝而不是被悄悄丢掉 |
 | 远端 diff 与部分高级文件操作仍走原生工具结果 | 只拦截 §3 列出的服务；其余仍由本机作答 |
 | 需要 SSH 可达；不做中继或 NAT 穿透 | 目前只有 `ssh -L` / `-R` |
@@ -105,14 +122,14 @@
 | 恰好落在镜像远端工作区里的本地路径被当成远端引用转发 | 归属先于拼写：远端菜单搜的就是那棵树，所以那里的路径算远端的；暂存附件仍可覆盖本地文件（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 落在所有镜像工作区之外的远端 `/cd` 在 POSIX 客户端被当成本地路径 | 没有工作区根认领它，就无法与本地路径区分；与文件菜单同一个边界（[mirror-host-resolution.md](mirror-host-resolution.md)） |
 | 没有 `fileReferences` provider 的远端主机与空项目无法区分 | 这个能力是 agent 构建期的属性，不是运行时探测；可见的是委派式回退与它的告警（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
-| 镜像会话的 goal、Team 模式与 job 名单路由需要较新的远端 agent | 每条路由按 capability 协商（`session.goals`、`session.team`、`session.jobs`）；老 agent 像断连主机一样被拒绝，而不是退回本地写或空名单（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
-| 镜像会话拒绝 `jobs.kill`、子 agent 的 prompt 与 interrupt、消息反馈、会话反馈、实时工具结果 | 每一项都写远端进程拥有的状态：任务控制与子会话控制需要本版本没有的路由，反馈会写进没人对账的日志，实时工具值只存在于跑过那个工具的进程内存里（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
+| 镜像会话的 goal、Team 模式与 job 名单路由需要较新的远端 agent | 每条路由按 capability 协商（`session.goals`、`session.team`、`session.jobs`）；老 agent 像断连主机一样被拒绝，而不是退回本地写或空名单（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
+| 镜像会话拒绝 `jobs.kill`、子 agent 的 prompt 与 interrupt、消息反馈、会话反馈、实时工具结果 | 每一项都写远端进程拥有的状态：任务控制与子会话控制需要本版本没有的路由，反馈会写进没人对账的日志，实时工具值只存在于跑过那个工具的进程内存里（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 | 对镜像会话做 fork 需要较新的远端 agent | `session/fork` 按 capability 协商；老 agent 像断连主机一样被拒绝，而不是把重放切进一个没人能跑的子会话（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | 被拒绝的 fork 显示通用"could not fork"而不是"打开源会话" | 镜像把 DSH 的 `session/fork-unavailable` 与 `session/migration-required` 重新抛成结构性 RemoteError，因为 Gateway 只为那种形状保留 code，侧栏的迁移动作按它分支（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | 镜像会话上 `/export` 被拒绝，页头下载给出远端界面提示 | ZIP 路由读的是**持久化**日志，而 seed 出来的镜像没有，下载会答 `session not found`；导出远端自己的日志需要本版本没有的下载通道（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
-| `schedule` 不镜像，镜像的 job 名单只读 | `remote.schedule.*` 是主机全局登记表而不是会话状态，kill 一个 job 需要拥有 id 映射的路由（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
-| 远端 job 的 `spillPaths` 指的是远端主机上的文件 | 名单帧是远端自己的投影，原样转发；本地读不到那些路径（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
-| 在已物化的镜像会话上选 preset 只作用于本地 | 远端 preset 在它创建时就定下了；草稿上本地选择才是远端创建时用的值，所以这一项按设计留本地（[sessions.md](sessions.md#3-门面-agent-remotemirroragent)） |
+| `schedule` 不镜像，镜像的 job 名单只读 | `remote.schedule.*` 是主机全局登记表而不是会话状态，kill 一个 job 需要拥有 id 映射的路由（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
+| 远端 job 的 `spillPaths` 指的是远端主机上的文件 | 名单帧是远端自己的投影，原样转发；本地读不到那些路径（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
+| 在已物化的镜像会话上选 preset 只作用于本地 | 远端 preset 在它创建时就定下了；草稿上本地选择才是远端创建时用的值，所以这一项按设计留本地（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 
 「评估过、决定不做」的那几项——`mirror/service.ts` 的端口化、三份 `agentFor` 的合并、`remote-agent/service.ts` 的单类拆分、`workspace-add.ts` 的手写 DOM、`attachment.read` 的流式化——连同当时量过的规模与不做的理由，记在 [pitfalls.md](../contributing/pitfalls.md#明知的未做项)。
 
@@ -121,7 +138,7 @@
 | 想改的行为 | 入口 |
 |---|---|
 | 连接阶段、重试、凭据路径 | `packages/local-plugin/src/service.ts`（`#doConnect`、`#modelPathFor`）（[connection.md](connection.md)） |
-| 远端安装与重启 | `packages/installer/src/bootstrap.ts`、`src/provision.ts`、`src/restart.ts`（[connection.md](connection.md)） |
+| 远端安装与重启 | `packages/installer/src/provision.ts`、`src/provision.ts`、`src/restart.ts`（[connection.md](connection.md)） |
 | 工作区与会话的映射和同步 | `packages/local-plugin/src/mirror/service.ts`（`sync`、`#syncHost`、`#ensureMirrorOnce`） |
 | 本地提示 → 远端 | `#sendPrompt` in `packages/local-plugin/src/mirror/service.ts`、`RemoteMirrorAgent` in `packages/local-plugin/src/mirror/agents.ts` |
 | 远端事件 → 本地会话 | `#appendEvent`、`toSeedEvent`、`isInjectedContext`、`seedWindow`（后两者在 `mirror/events.ts`） |
@@ -154,11 +171,11 @@
 | 枢纽 | 现在 | 允许上限 | 剩下的是谁 |
 |---|---|---|---|
 | `#ctx` | 4 | 4 | `constructor`、`#createBlankSession`、`#mountRuntime`（`createScope(ctx, this)` 需要真实的 composition 对象）、`#forAttachments` |
-| `#hosts` | 34 | 34 | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法 |
+| `#hosts` | 31 | 34 | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法。**这是唯一还有余量的一行**——余量是上一轮收窄留下的，不是新额度 |
 | `#state` | 2 | 2 | `#load`（整体赋值）与 `#writeRecords`（整体序列化）——它们拥有文件格式 |
 | `#runtimes` | 27 | 27 | 下一次要处理的枢纽；把它当出口就是把耦合换个地方 |
 
-四个数字都不是"当前值 + 一点余量"，是固定的上界：`DIRECT_HOLDERS` 里每一行下降时必须在 diff 里说明删掉了什么，上升就是红。这四个值被两次偏小的读数污染过——怎么错的、为什么"没有 problem"永远被偏小满足，记在 [pitfalls.md](../contributing/pitfalls.md#耦合计数连续两次偏小)。
+四个上限都不是"当前值 + 一点余量"，是固定的上界（`#hosts` 当前读数 31 低于其上限 34，因为收窄后没有把上限一起降下来——`pitfalls.md` 记着把预算当读数会怎么误导人）：`DIRECT_HOLDERS` 里每一行下降时必须在 diff 里说明删掉了什么，上升就是红。这四个值被两次偏小的读数污染过——怎么错的、为什么"没有 problem"永远被偏小满足，记在 [pitfalls.md](../contributing/pitfalls.md#耦合计数连续两次偏小)。
 
 **为什么这些访问器不算进枢纽计数。** 一个方法写 `this.#ctx.get('attachments')` 是耦合：它为了拿一个服务而命名整个 composition，因此永远搬不走。而一个 body 就是这次查询的 getter 之所以存在，正是因为**别的方法不必再命名枢纽**。把两者算成一样，指标就对这次改动完全失明。
 
@@ -187,7 +204,7 @@
 
 ### 7.2 导航：七段横幅
 
-这个类有 213 个成员、7300 余行，所以它靠七段横幅定位。每段说明它为什么存在、**入口方法**是哪些：
+这个类有 218 个成员、约 7 800 行，所以它靠七段横幅定位。每段说明它为什么存在、**入口方法**是哪些：
 
 1. **Lifecycle** —— `start`、`dispose`、`syncHostNow`
 2. **Path attribution** —— `remoteContextForRemotePath` 等；改动前先读 [mirror-host-resolution.md](mirror-host-resolution.md)

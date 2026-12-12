@@ -2,6 +2,21 @@
 
 这页写给在这个仓库里改代码的人，回答两件事：构建为什么必须排在类型检查前面，以及构建、检查、发布各脚本各自归在哪一格。机制本身在 [architecture.md](../internals/architecture.md)；验证分层在 [testing.md](testing.md)。
 
+## 本页导航
+
+从「我要改一个文件」到「它在 CI 上被证明」之间的全部机械约定。
+
+| 你要做什么 | 这节 |
+|---|---|
+| 先搞清楚目录为什么这样分 | [工作区布局](#工作区布局) → [由此得到的一条规则](#由此得到的一条规则) |
+| 改完代码，想知道什么会自动拦住你 | [自动守卫](#自动守卫) |
+| 跑构建 | [构建](#构建) |
+| 找一个脚本 / 加一个脚本 | [scripts 目录](#scripts-目录) |
+| 改了文档 | [文档门禁](#文档门禁)——四条约束，破一条 `pnpm typecheck` 就红 |
+| 把本地构建装进 profile 试 | [把本地构建装进 profile](#把本地构建装进-profile) |
+| 在这台 Windows 机器上装不上 | [Windows 上的 npm 与 pnpm](#windows-上的-npm-与-pnpm) |
+| 发版前的三态判断 | [发布前的三态查询](#发布前的三态查询) |
+
 ## 工作区布局
 
 这是一个 pnpm workspace。包之间用 `workspace:*` 互相引用，pnpm 把它链接成一条直通源目录的 junction：
@@ -37,6 +52,18 @@ pnpm build          # 重建全部
 pnpm --filter @dsh-waypoint/installer build    # 只重建一个包
 ```
 
+## 什么时候该写一个 check
+
+`scripts/check/` 下每个脚本都是一次事故的纪念碑，而且每次事故带来的修法都是「再写一个检查，塞进 `pretypecheck` 链」。这条链现在已经串了 8 个检查，每加一个的代价不是那 30 行，而是每个贡献者每次 `pnpm typecheck` 都多付一次全树扫描。所以在动手写之前，按这个顺序问：
+
+1. **能不能让编译器说？** 联合类型到某个值的映射，写成 `Record<Union, X>`，加一个取值不写一行就是 `tsc` 报错——比测试更早、更准，而且重命名时测试要人跟着改，类型不用。范本是 `client/panel-host-card.tsx` 的 `PHASE_KEYS` 与 `client/panel-classes.ts`；反例是它之前那套「拼类名 + 用测试证明拼得全」，同一个问题被解决了两次，一次对一次错。
+2. **能不能喂给真正的工具？** `check-rendered-shell.mjs` 把生成出来的 bash 交给 `bash -n` 与 shellcheck，而不是用正则猜它像不像 bash。能执行、能解析的，就别用文本匹配近似它。
+3. **剩下的才写正则式 check。** 文档链接、私有成员引用、`as never`、裸 `/` 前缀——这些东西没有类型系统可依，只能按文本形态判断，那就写。但要知道它必然既漏报又误报，**文件头的例外清单就是它的漏报清单**，写清楚比写全更重要。
+
+一条硬规则：**新 check 的模块注释第一句必须写出它防的是什么事故**，不是「校验 X 是否正确」。链上读代码的人需要先知道它为什么存在。
+
+另一个方向同样成立：**能用类型系统表达的后果，不要退化成测试或一条「请记住」。** [`dead-code.md`](dead-code.md) 把「删除的后果由谁看守」分成机器看守与评审判断两档，第 1 条就是把后者提升成前者的方法。
+
 ## 自动守卫
 
 `pnpm typecheck` 先跑 `scripts/check/check-workspace-libs.mjs`（通过 `pretypecheck` 钩子）。它把每个包已构建的 `main`/`types` 与其 `src` 下最新的文件比时间戳，不合格就带着可执行的提示停下，而不是让那条「旧产物」错误冒出来：
@@ -64,7 +91,7 @@ pnpm verify     # build + test
 
 ## scripts 目录
 
-构建、发布与检查工具。这里全是普通 `.mjs`，这样包的 `build` 脚本不需要 TypeScript loader 也能跑它；`scripts/tsconfig.json` 用 `allowJs` + `checkJs` 把整个目录纳入类型检查——不用改写成 `.ts`，而 `noUnusedLocals` 照样生效。
+构建、发布与检查工具。几乎全是普通 `.mjs`，这样包的 `build` 脚本不需要 TypeScript loader 也能跑它（两个例外是 TypeScript：`scripts/test/listen.ts` 与被它 import 的测试）；`scripts/tsconfig.json` 用 `allowJs` + `checkJs` 把整个目录纳入类型检查——不用改写成 `.ts`，而 `noUnusedLocals` 照样生效。
 
 脚本按**你在什么时候伸手去拿它**分组。做决策的脚本旁边有一个 `*.test.mjs`（`release-preflight`、`dev-version`、`tarball-path`、`env-store`、`package-manager`、`dev-install`、`npm-pack`、`protocol-surface`、`checks`、`evidence`、`redact`、`verbs`、`scenarios`、`test-sandbox`、`install-local`）；只负责把别的脚本串起来的没有，也没有哪个检查强制这条规则。
 
@@ -109,9 +136,13 @@ pnpm verify     # build + test
 |---|---|
 | `check-workspace-libs.mjs` | 包的 `lib/` 缺失或比 `src` 旧时失败 |
 | `check-test-projects.mjs` | `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外时失败；一个测试文件都没有时失败；某个工程的 `include` 不再命名它读的那个世界时失败 |
-| `check-docs-links.mjs` | 文档里的相对链接或 `page.md#anchor` 片段解析不到时失败；任一 README 不再链接 `docs/` 下的某页时失败（规则见[文档门禁](#文档门禁)） |
+| `check-docs-links.mjs` | 文档里的相对链接或 `page.md#anchor` 片段解析不到时失败；任一 README 不再链接 `docs/` 下的某页时失败；用行号指代码时失败（规则见[文档门禁](#文档门禁)） |
 | `check-path-decisions.mjs` | 在 `mirror/anchor-path.ts` 之外用裸 `/` 前缀判断来决定路径命名空间时失败（这条许可不再被使用时也失败） |
-| `protocol-surface.mjs` | 重算 `docs/protocol.md` 公布的导出清单（`protocol-surface.test.mjs` 是报警器） |
+| `check-doc-symbols.mjs` | 文档里 `文件 → 符号` 的引用点名了一个不存在的成员时失败（链接门禁只认 markdown 链接，看不见这种写法） |
+| `check-rendered-shell.mjs` | 渲染出的 bash 过不了 `bash -n` 时失败；装了 shellcheck 时一并报它（规则见[渲染出来的 shell 怎么被校验](testing.md#渲染出来的-shell-怎么被校验)） |
+| `check-type-assertions.mjs` | 生产代码里出现类型断言时失败（写死的类型谎话绕过了检查，`as const` 这类白名单除外） |
+| `check-mirror-coupling.mjs` | 镜像枢纽类的方法数与私有字段持有者超出预算时失败（规则见[踩坑记录](pitfalls.md#结构与度量mirrorservicets)） |
+| `protocol-surface.mjs` | 重算 `docs/internals/protocol.md` 公布的导出清单（`protocol-surface.test.mjs` 是报警器） |
 
 `release/`——制品：
 
@@ -143,7 +174,7 @@ pnpm verify     # build + test
 
 `e2e-review/`——`bundle-adapters.mjs` 从 Forge 源码生成 `adapters/`，`run.mjs` 是你要拷到主机上跑的那个脚本。生成的目录被排除在 `scripts/tsconfig.json` 之外，因为它 import 的文件只存在于那台主机上。
 
-`pnpm test:scripts` 跑 `node --test "scripts/**/*.test.mjs"`。引号是必须的：让 shell 看见星号在 POSIX 上可行，在 `cmd.exe` 下不行——它会把星号原样传过去，所以由 Node 自己展开。
+`pnpm test:scripts` 跑 `node --import tsx --test "scripts/**/*.test.mjs" "scripts/**/*.test.ts"`。引号是必须的：让 shell 看见星号在 POSIX 上可行，在 `cmd.exe` 下不行——它会把星号原样传过去，所以由 Node 自己展开。
 
 删构建产物不总是无害的：一个 git 仍**跟踪**的 `lib/` 文件会以「删除」出现在下一次提交里。所以 `node scripts/build/clean.mjs` 在这种事要发生时会警告，`--keep-tracked` 只删未跟踪的文件，`--dry-run` 打印它打算删什么。
 
@@ -163,9 +194,9 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 
 ## 文档门禁
 
-`scripts/check/check-docs-links.mjs` 同样跑在 `pretypecheck` 里，顺序是 `check-workspace-libs.mjs` → `check-test-projects.mjs` → 它 → `check-path-decisions.mjs` → `tsc -p scripts/tsconfig.json`。它读树、不写盘，退出码就是结论：有问题时逐条打印 `文件:行 → 目标（原因）`，一条问题都没有时打印 `docs links: N documents, M links and anchors resolve`。
+`scripts/check/check-docs-links.mjs` 同样跑在 `pretypecheck` 里。完整的顺序是 `check-workspace-libs.mjs` → `check-test-projects.mjs` → 它 → `check-doc-symbols.mjs` → `check-path-decisions.mjs` → `check-rendered-shell.mjs` → `check-type-assertions.mjs` → `check-mirror-coupling.mjs` → `pnpm typecheck:scripts`；顺序写在 `package.json` 的 `pretypecheck` 里，以那里为准。它读树、不写盘，退出码就是结论：有问题时逐条打印 `文件:行 → 目标（原因）`，一条问题都没有时打印 `docs links: N documents, M links and anchors resolve`。
 
-它守三条约束，任一条破了 `pnpm typecheck` 就红：
+它守四条约束，任一条破了 `pnpm typecheck` 就红：
 
 1. **`docs/` 下每个 `.md` 都必须被 `README.md` 与 `README.zh.md` 同时链接。** 缺一页就是「新页面发出去却没人找得到」，而这正是 `AGENTS.md` 说「`README.md` 列出每一篇文档」的那句断言的机器版本。两个索引文件是 `INDEX_DOCUMENTS` 里的那两个，别只改一边。
 2. **相对链接与 `page.md#anchor` 片段必须解析。** 目标文件必须存在；带锚点时，锚点按 GitHub 的 slug 规则去对目标文件自己的标题。规则是：小写 → 去掉反引号 → 丢掉所有不是「字母/数字/空格/`_`/`-`」的字符 → 每个空格变一个 `-`。用 `\p{L}` 而不是 ASCII 是刻意的：中文标题要保留。**一个空格变一个连字符，而不是把连续空格压成一个**——标点两边的空格去掉后会留下两个空格，GitHub 的 slugger 在那里就留 `--`。所以带标点的中文标题，别凭直觉拼锚点。
@@ -191,9 +222,9 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 ## 把本地构建装进 profile
 
 ```sh
-node scripts/build/package-agent.mjs             # 远端 agent，dsh-waypoint-agent-1.5.0-dev-<stamp>-<rand>.tgz
-node scripts/release/release-plugin.mjs            # dsh-waypoint-1.5.0-dev-<stamp>-<rand>.tgz
-node scripts/release/release-plugin.mjs --release  # dsh-waypoint-1.5.0.tgz，用于发布
+node scripts/build/package-agent.mjs             # 远端 agent，dsh-waypoint-agent-1.5.1-dev-<stamp>-<rand>.tgz
+node scripts/release/release-plugin.mjs            # dsh-waypoint-1.5.1-dev-<stamp>-<rand>.tgz
+node scripts/release/release-plugin.mjs --release  # dsh-waypoint-1.5.1.tgz，用于发布
 node scripts/release/release-plugin.mjs --out /tmp/pack  # 打包到包目录之外
 ```
 

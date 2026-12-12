@@ -1912,7 +1912,7 @@
   card that list omits, marking it gone first so the abort does not report a `cancelled` nobody decided
   on. The frame is additive: an agent that predates it writes none and the mirror keeps its old
   behaviour. A *client* that predates it ends its stream on the unknown frame, which the agent reinstall
-  on connect bounds; [docs/internals/protocol.md](docs/internals/protocol.md#questions) says so plainly.
+  on connect bounds; [docs/internals/protocol.md](docs/internals/protocol.md#71-提问) says so plainly.
 
 - **A path only an `ungrouped` root encloses ran on this machine instead of on the host that owns it.**
   The layered rules named the Session's host for it, and the real-workspace lookup that ran next found

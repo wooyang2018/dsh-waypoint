@@ -18,20 +18,20 @@
 -L 127.0.0.1:<local>:127.0.0.1:<remote>
 ```
 
-这组的上限是 `MAX_FORWARDS = 32`（`packages/local-plugin/src/ssh/forward.ts`），本地一侧永不绑定低于 `MIN_LOCAL_PORT = 1024` 的端口。`publishPort` 总是传一个单元素组，所以实践上一个子进程只带一个端口——而这正是这个功能需要的形状。运行中的 `ssh` 加不进一条 `-L`，所以在一共用的子进程上带一整组，意味着发布第二个端口会重启第一个、并让已经读过它的页面掉线。当发布还是「特意去一趟设置页」时这可以接受；当它是日常使用中的一次点击时就不行了。
+上限是 `MAX_FORWARDS = 32`（`packages/local-plugin/src/ssh/forward.ts`），本地一侧永不绑定低于 `MIN_LOCAL_PORT = 1024` 的端口。**每个远端端口一条自己的转发**：`#forwards` 是 `Map<hostId, Map<remotePort, PortForwardTunnel>>`，所以发布第二个端口不会碰第一个，已经读过它的页面也不会掉线（`#stopForward` 只停本端口）。这条形状是刻意选的——运行中的 `ssh` 加不进一条 `-L`，而共用子进程会让每加一个端口就重启整组。`MAX_FORWARDS` 因此约束的是**每台主机的转发条数**。
 
 两个性质是承重的，而且都不可配置：
 
 - **远端那一头是字面量 `127.0.0.1`。** 一个用户可给的主机名会把这里变成通往远端内网的代理，所以没有任何请求字段、工具参数或配置值能到达那个位置。
 - **本地那端是 `127.0.0.1`，而且 URL 也这么写。** `-L` 只绑一个地址，而 Windows 上 `localhost` 先解析到 `::1`，转发会被拒。`forwardUrl` in `packages/local-plugin/src/hosts/types.ts` 因此拼出 `http://127.0.0.1:<port>/`，客户端从不自己组这个字符串。
 
-它是**与 agent 隧道分开的另一个子进程**（`Tunnel`，见 [connection.md §4](connection.md#4-隧道两个--l-与--r-转发决定流量方向)），这是刻意的：agent 隧道承载镜像跟随的事件流，为了加一条 `-L` 去重启它，会让每一个镜像会话都闪一下。
+它是**与 agent 隧道分开的另一个子进程**（`Tunnel`，见 [connection.md §4](connection.md#4-隧道一条--l代理模式下再加一条--r)），这是刻意的：agent 隧道承载镜像跟随的事件流，为了加一条 `-L` 去重启它，会让每一个镜像会话都闪一下。
 
 ## 3. 只在内存里，一个端口一行
 
 `HostRuntime.forwards`/`HostView.forwards` 是唯一的状态，每个已发布端口一行，带 `listening` 或 `error`。没有持久化的对应物：`HostRecord` 上没有这个字段，`isHostRecord` 也不认识它（`HOST_STORE_VERSION` 是 `1`，`packages/local-plugin/src/hosts/store.ts`）。理由是：点击是端口被发布的唯一途径，所以一次重启没法知道用户还想要其中哪几个——持久化这一组会产出没人要、也没有 UI 能删掉的行。
 
-`publishPort`（`packages/local-plugin/src/service.ts`）就是全部接口。四条拒绝发生在任何计划之前，而且是错误而不是行，因为它们没有一条在描述一个端口：`portForwarding: false`、远端端口号超出 1–65535、主机不是 `connected`、主机已经带着 `MAX_FORWARDS` 个子进程。那个决定之后的一切——本地端口被占或被特权保护、`ssh` 拒绝那条 `-L`——都落进那个端口自己的行里。
+`publishPort`（`packages/local-plugin/src/service.ts`）就是全部接口。三条拒绝发生在任何计划之前，而且是错误而不是行，因为它们没有一条在描述一个端口：`portForwarding: false`、远端端口号超出 1–65535（或低于本地端口的 1 024 下限）、主机不是 `connected`。第四条——每台主机最多 `MAX_FORWARDS` 条转发——在真正建立转发的那一步判（`#publishPortOnce`），因为只有到那里才知道这个端口是否已经有一条转发在跑。那个决定之后的一切——本地端口被占或被特权保护、`ssh` 拒绝那条 `-L`——都落进那个端口自己的行里。
 
 它是**幂等**的：一个子进程还活着的端口原样返回它已有的行，这正是让同一个链接的第二次点击不会重启已经打开的页面正在读的那个子进程的原因。`error` 状态的行被替换而不是保留，好让下一次点击能清掉它。本地端口来自 `planLocalPort`（`packages/local-plugin/src/ssh/forward.ts`），它偏好用远端号、不行再退到临时端口；已经不存在「显式指定本地端口」的路径了，因为唯一的调用方没有办法指定。
 
@@ -47,7 +47,7 @@
 2. 它从一份**缓存**里读当前会话的镜像目标，而这份缓存每秒刷新一次（`REFRESH_MS = 1_000`，`packages/local-plugin/src/client/link-forwarding.ts`），来源是 `host/session/mirror`（对一个普通本地会话答 `null`）。缓存存在是因为 `preventDefault()` 只在事件派发期间有效，而 Host 查找是一次网络往返。缓存**冷**不是丢掉这次点击的理由：处理函数先调 `preventDefault()`、问 Host、然后要么转发、要么把被它压掉的导航重放一遍（`nativeNavigation`）。改成延后决定，会让第一次点击原生导航、只有第二次才转发——正是这个功能要消灭的那种手工重试。缓存也**不是**一次性的：一个会话可以先在本地、再被提升成镜像，所以过期的 `null` 会在下一次轮询被覆写，而不是钉死在页面整个生命期里。
 3. 所有可能以「一个窗口」收场的东西都在**发布端口之前**决定，此时点击还在派发中。处理函数同步读载体——`ctx.sidebarRight` 加 `ctx.sidebarRightTabs.get('browser')`，也就是 `openTab` 会查的那次注册表查找——并问 `forwardNeedsWindow`（`packages/local-plugin/src/client/open-browser.ts`）这次点击是否必须占住一个空白窗口。要求自己一个页签的修饰键必须；任何侧栏不能证明自己会接受这个 URL 的 profile 也必须：完全没有那一栏、Web profile（那里 `ui-sidebar-browser` 是禁用的，所以那一栏存在但没有 `browser` 页签类型），或者一个在有一次打开落地之前读不到的注册表。一旦注册表报出了那种类型，它就**不**必须——这正是稳态里没有「刚建就被关掉的占位页签」的原因。
 4. `publishPort` 于是成了唯一一个 `await`。它之后的交付被限制在三个忽略瞬时激活的动作：`openTab`、在被占窗口上 `location.replace`、以及端口最终没起来时的 `close`。那段代码里没有任何路径调 `window.open`——在 await 之后打开的窗口会被浏览器拒绝，而且不给出页面能观察到的错误，那正是这个设计要消灭的「点了没反应」——而 `openTab` 抛异常时会退回被占的窗口，而不是逃出处理函数。设置里的 **Open remote Web UI** 动作用的是同一个「先占后导」的形状，绕着它自己的 `host/web-url` 往返。
-5. 上面三个动作都失败之后还有一条**只在桌面外壳里**才走的第四种交付：普通导航。这条补充是必须的，因为桌面应用对 `window.open` 的回答永远是 `deny`——`lib/main.js` 里那个主窗口的 `setWindowOpenHandler` 不区分 URL 地返回 `{ action: 'deny' }`，只把 http(s) 地址转手给 `shell.openExternal`。于是「占住一个空白窗口」在应用里**必然**拿到 `null`，只靠这个句柄交付的动作在桌面端等于什么都不做：按钮转一下就恢复，没有标签页，也没有报错。这是 v1.4.0 引入先占后导之后、直到 v1.5.0 仍在的桌面端缺陷。
+5. 上面三个动作都失败之后还有一条**只在桌面外壳里**才走的第四种交付：普通导航。这条补充是必须的，因为桌面应用对 `window.open` 的回答永远是 `deny`——`lib/main.js` 里那个主窗口的 `setWindowOpenHandler` 不区分 URL 地返回 `{ action: 'deny' }`，只把 http(s) 地址转手给 `shell.openExternal`。于是「占住一个空白窗口」在应用里**必然**拿到 `null`，只靠这个句柄交付的动作在桌面端等于什么都不做：按钮转一下就恢复，没有标签页，也没有报错。这是 v1.4.0 引入先占后导之后留下的桌面端缺陷，1.5.0 之后才被发现并修掉；现在的判据是「载体在不在」，不看那个返回值（见 `packages/local-plugin/src/client/open-browser.ts`）。
 
 同一条导航之所以能替代那个句柄，是因为主窗口的 `will-navigate` 会把任何不属于应用自身 origin 的 http(s) 地址拦下并交给 `shell.openExternal`——落点与占住的窗口本该打开的是同一个外部浏览器。它不需要瞬时激活（`location.assign` 就是一次普通导航），所以放在最后、而且只在 `desktopShellPresent()` 为真时才用：在普通浏览器（Web profile）里，同一个调用会把 DSH 页面整个换成转发地址，把应用弄丢。判定条件是「存在真实的 `dshDesktop.browser` 产品桥」，而不是「这个全局对象存在」，因为只有主 frame 才拿到完整桥，Web 侧连 preload 都没有。
 
@@ -72,4 +72,4 @@
 | 没有自动端口发现 | 可移植地枚举监听端口需要一个新 agent 能力和一次重装；一次点击会点名端口 |
 | 只有 TCP，只有远端 loopback | 那是 `-L` 能做的事；UDP 与远端内网代理不在范围内 |
 
-相关页：[files-and-terminals.md](files-and-terminals.md)（为什么文件与终端能靠替换服务做到、这里不能）、[connection.md §4](connection.md#4-隧道两个--l-与--r-转发决定流量方向)（agent 隧道与这条转发的关系）、[operations.md](../usage/operations.md)（运维侧怎么用这个功能）。
+相关页：[files-and-terminals.md](files-and-terminals.md)（为什么文件与终端能靠替换服务做到、这里不能）、[connection.md §4](connection.md#4-隧道一条--l代理模式下再加一条--r)（agent 隧道与这条转发的关系）、[operations.md](../usage/operations.md)（运维侧怎么用这个功能）。

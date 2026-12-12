@@ -2,6 +2,19 @@
 
 这页写给要改镜像读取路径的人：本地镜像怎么从远端把事件拉过来、序号怎么对齐、一个洞为什么必须写下来而不是跳过、序号映射表为什么必须持久化，以及一次 `/compact` 的卡片怎么从重放证据里重建。
 
+## 本页导航
+
+改这条路径之前先建立成本模型，再动状态机。
+
+| 你要做什么 | 节 |
+|---|---|
+| 先看两条流与一个 poll 的分工 | [§2](#2-前置两条流加一个-poll) |
+| 改 token 流 | [§3](#3-token-流要自己的状态机) |
+| 判断一次跟随贵不贵 | [§4](#4-一次跟随的成本) → [§7](#7-数值边界这条路径的成本上限) |
+| 改序号映射 | [§5](#5-上行事件流与序号映射) → [§6](#6-序号映射表要留着不要重建) |
+| 查一次轮询在某个状态下走哪支 | [§8](#8-一次轮询的完整分支) |
+| 改压缩卡片 | [§9](#9-压缩卡片的重建) |
+
 ## 1. 这页回答什么问题
 
 镜像的写方向（提示、审批、命令）在 [session-adapters.md](session-adapters.md)；会话的出生（seed、门面 Agent、归档重命名 fork）在 [sessions.md](sessions.md)。本页只讲**读方向**：远端的事件怎么变成本地可渲染的历史，以及这条路径上四个必须记录的判断：
@@ -35,7 +48,7 @@ token 流看着像"把帧转给 UI"，实际有三条规则，每一条都对应
 
 **同一轮同一不能发两遍。** 每条 `start` 帧带 `turn` 与 `step`，而这个键被记在 `durableAssistantSteps` 里。如果一个步骤已经从日志重放出来了（一次重连就会这样），`start` 只把尝试标为 `settled` 然后跳过——否则用户会看到同一段输出出现两次，一次来自流、一次来自日志。
 
-**结束帧要等本地 seq 就位。** 一次 `committed` 的结局携带一个**远端** seq，而本地序号映射可能还没到那一条——`turn/end` 的追加与流是两条并行的路径。所以映射不到时结束帧进 `pendingAssistantEnds`，等 `#flushAssistantEnd`（ 附近）在映射出现时补发。原样用远端 seq 发出去，客户端会跟随一条本地不存在的事件。
+**结束帧要等本地 seq 就位。** 一次 `committed` 的结局携带一个**远端** seq，而本地序号映射可能还没到那一条——`turn/end` 的追加与流是两条并行的路径。所以映射不到时结束帧进 `pendingAssistantEnds`，等 `#flushAssistantEnd`（`packages/local-plugin/src/mirror/service.ts`）在映射出现时补发。原样用远端 seq 发出去，客户端会跟随一条本地不存在的事件。
 
 这三条规则的共同形状是：**流是增量的、日志是权威的，所以流必须能"等一等"权威**。一条流自己不能决定"这一步已经结束了"，它只能声明一个意图，然后由日志确认。
 
@@ -71,13 +84,13 @@ runtime.record.lastSeq = event.seq + 1
 
 **时间**：每个挂载会话一个 `setTimeout`，每次轮询结束时按 `mirrorPollMs`（默认 1.5 s）重新装填；`pollDelayMs`（`packages/local-plugin/src/mirror/service.ts`）在宿主机持续失败时把它加倍，上限 `POLL_BACKOFF_MAX_MS`（30 s）。它会自己停——一个完全追平的冷会话把 `runtime.stopped` 置位，从此不再被调度——所以侧栏里已经结束的会话在进程运行期间不产生成本。`#schedule` 是唯一装填定时器的地方，而且它复用同一个句柄：每个运行时一个定时器，而不是每个等待理由一个。否则更早的句柄会被遗弃——进程运行时看不见，但 `dispose` 只清最后一个，于是一个遗弃的定时器活得比镜像还久，在工作做完后又把进程撑住一整个轮询间隔。
 
-**并发**：每个定时器回调若各自开一个 `snapshot` 请求，一台主机上的 N 个会话在同一瞬间就是隧道上的 N 次读；这种拥塞随后表现为超时、退避、以及一个"看起来卡住"的镜像——它其实是忙，不是坏。`PollGate`（`packages/local-plugin/src/mirror/poll-gate.ts`）把它们按 FIFO 排在一个进程级上限 `MAX_CONCURRENT_POLLS`（值为 4）之后。这个上限是**每进程**而不是每主机：隧道是按主机的，但事件循环与远端自己的日志读是共享的，而四条车道在一个间隔内就能把几十个的队列排干。`#schedule` 是唯一调用者，所以 `advance()`（`sync()` 与测试用的按需路径）故意跑在队列之外——它已经在等结果了，再排一次队只会把一个已知的等待变成两个。
+**并发**：每个定时器回调若各自开一个 `snapshot` 请求，一台主机上的 N 个会话在同一瞬间就是隧道上的 N 次读；这种拥塞随后表现为超时、退避、以及一个"看起来卡住"的镜像——它其实是忙，不是坏。`PollGate`（`packages/local-plugin/src/mirror/poll-gate.ts`）把它们按 FIFO 排在一个进程级上限 `MAX_CONCURRENT_POLLS`（值为 4）之后。这个上限是**每进程**而不是每主机：隧道是按主机的，但事件循环与远端自己的日志读是共享的，而四条车道在一个间隔内就能把几十个的队列排干。`#schedule` 是定时器的唯一调用者，但**它并不是 `advance()` 的调用者**：`advance()` 按需把某个镜像推进到当下，只有测试会调它（`mirror-fixture.ts` 的 `poll()`，以及各镜像套件里的直接调用）。它**照样经过同一个 `PollGate`**——门回的是「同时最多几个 `snapshot` 在读」，一个绕过它的调用方会让那个上限在恰好吃两条路径的进程里变成一句假话。
 
 `PollGate.dispose()` 的语义也值得记住：一个已经在跑的任务被留着跑完（它持有真实 I/O，结果仍然有用），而一个还在排队的任务永不启动，其 promise settle 为 `undefined`。那个 `undefined` 正是 promise 类型是可选的原因：调用方是 `void` 定时器回调，在拆卸路径上凭空造一个 rejection 会变成未处理的 rejection，而在 `--unhandled-rejections=throw` 下它会在进程本该干净退出时结束它。
 
 **内存**：一次轮询的快照是最多 `mirrorMaxEvents`（默认 2 000）的一页，而重放表——记录里唯一会增长的部分——不存在 `mirrors.json` 里。它写进 `mirror-windows.json` 边车（`packages/local-plugin/src/mirror/windows-store.ts`），每个会话最多 `MIRROR_REPLAY_WINDOW`（512）对。陈旧的边车由构造保证安全：它只会缩小 `#restoredMapping` 能证明的区间，而它证明不了的范围会以"打开会话再试一次"被拒绝，而不是猜一个。`lastSeq` 留在 `mirrors.json` 里，与推进它的那条事件一起写，所以镜像走到哪儿从**不**依赖边车。
 
-为什么映射表必须搬出 `mirrors.json`：那份文件每次远端事件都要重写一次（`#save()` 跑在 `#followStream` 里，而 `lastSeq` 必须与推进它的那条事件一起落盘），把最多 512 对的重放表留在里面，等于把每一次事件都变成一次多 MB 文件的 stringify、临时写和 rename。而在日志所在的那块盘上每秒做几次这件事，正是把"便宜"变成"贵"的方式。
+为什么映射表必须搬出 `mirrors.json`：那份文件每次远端事件都要重写一次（`#saveAdvisory` 跑在 `#followStream` 里，而 `lastSeq` 必须与推进它的那条事件一起落盘），把最多 512 对的重放表留在里面，等于把每一次事件都变成一次多 MB 文件的 stringify、临时写和 rename。而在日志所在的那块盘上每秒做几次这件事，正是把"便宜"变成"贵"的方式。
 
 ## 5. 上行事件流与序号映射
 
@@ -138,11 +151,11 @@ runtime.record.lastSeq = event.seq + 1
 
 ### `localSeqAtLastSeq` 与"记录落后"
 
-`localSeqAtLastSeq` 是这件事的另一半：记录同时存下 `lastSeq` 上一次推进时本地日志有多长，这才让一次挂载能看出对话已经长过了记录。`#save()` 是 fail-soft 的，所以一次丢失的写会让两者落后于一条继续增长的日志；当 `#transcriptBeyondRecord`（`packages/local-plugin/src/mirror/service.ts`）发现超过那条水位线的远端内容时，地板移过它，那段区间被记为洞而不是被重放。
+`localSeqAtLastSeq` 是这件事的另一半：记录同时存下 `lastSeq` 上一次推进时本地日志有多长，这才让一次挂载能看出对话已经长过了记录。`#saveAdvisory` 是 fail-soft 的（写失败只记一次持久化降级、不抛），所以一次丢失的写会让两者落后于一条继续增长的日志；当 `#transcriptBeyondRecord`（`packages/local-plugin/src/mirror/service.ts`）发现超过那条水位线的远端内容时，地板移过它，那段区间被记为洞而不是被重放。
 
 这一态的判据值得一提：它比较的是"本地对话里出现了远端内容"与"记录说已经在那个位置"，而不是序号——序号仍然完全一致，落后的只是记录本身。所以它不能靠比较游标发现，必须靠一条水位线。
 
-判据里"远端内容"这个词是字面的：水位线之上、且**镜像自己也可能追加**的类型不算（`isMirrorLocalAppend`，即 `MIRROR_WRITES_TOO` 加上 `local-only` 与整个 `plugin:` 前缀）。这一半和另一半一样容易错，而且错的方向更糟——把本机自己的追加读成远端内容，地板就会被抬到快照游标，中间到达的远端事件被静默丢弃，还记下一个并不存在的洞。标题 pin 正是这样一条：它经本机的 `sessionTitle.rename` 写进日志，远端没有对应事件，所以 `session/title` 与 `session/title-llm-request` 都在这张表里。往另一个方向错只损失一次检测：一条记录里丢掉的远端标题会被重放第二次，而重复的标题折起来还是它自己。
+判据里"远端内容"这个词是字面的：水位线之上、且**镜像自己也可能追加**的类型不算（`isMirrorLocalAppend`，即 `MIRROR_WRITES_TOO` 加上 `local-only`，再加上 `plugin:dsh-waypoint/` 这一条**本插件自己的**命名空间）。注意这里**不是**整个 `plugin:` 前缀：别的 owner 写的 `plugin:` 记录是远端事实，必须重放，`eventRole` 与 `isOwnPluginRecord` 在这一点上是一致的。这一半和另一半一样容易错，而且错的方向更糟——把本机自己的追加读成远端内容，地板就会被抬到快照游标，中间到达的远端事件被静默丢弃，还记下一个并不存在的洞。标题 pin 正是这样一条：它经本机的 `sessionTitle.rename` 写进日志，远端没有对应事件，所以 `session/title` 与 `session/title-llm-request` 都在这张表里。往另一个方向错只损失一次检测：一条记录里丢掉的远端标题会被重放第二次，而重复的标题折起来还是它自己。
 
 ### 每个洞都落成一条记录
 
@@ -221,7 +234,7 @@ runtime.record.lastSeq = event.seq + 1
 `#poll`（`packages/local-plugin/src/mirror/service.ts`）读起来像一段线性代码，但它对每一个可能的状态都有一条不同的出口，而这些出口正是"镜像什么时候停"的全部定义：
 
 1. **本地会话不见了**（`#sessions.get` 返回 `undefined`）：把运行时标停、中止两条流、返回——这是"这边把它删了"，远端无需知道。
-2. **快照显示发散**：记一条 `diverged` 记录、标停、中止流、`#save()` 之后返回。不重试。
+2. **快照显示发散**：记一条 `diverged` 记录、标停、中止流、`#saveCritical` 之后返回。不重试（`#saveCritical` 与 `#saveAdvisory` 的差别正在这里：前者写不进去就抛，后者吞掉）。
 3. **重放完成**：清掉失败阶梯、`notFoundStreak` 与 `lastError`，然后把 `lastSeq` 与 `remoteArchived` 和这一趟开始时比一次——**只有变了才写 `mirrors.json`**。一个空闲镜像大约每 1.5 秒轮询一次，而几乎每一趟都没有新东西；为那些趟写 `mirrors.json` 会在会话日志所在的那块盘上每秒重写整个目录好几次（临时文件、rename、新的 `updatedAt`）。
 4. **冷且已追平**（`!snapshot.live && lastSeq >= cursor`）：先给一个被放弃的轮次补上结尾，再把 `running` 置假（背板：冷的、追平的远端不可能在运行，无论 `turnBoundary` 怎么说），然后冲刷收件箱。此时若已不在运行，就标停、中止两条流——**这就是"侧栏里那些已结束的会话不花成本"的实现**。
 5. **仍然是活的**：重建两条流（`#startStream` / `#startAssistantStream`），它们各自在 `stopped` 或已存在时不重复启动。
@@ -253,7 +266,7 @@ runtime.record.lastSeq = event.seq + 1
 
 第三行是这个表格里唯一起草处要小心的形状：`isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）对 `user/message` 先判检查点再判来源，因为**共享形状不等于共享含义**——`runtime-context.ts` 用相同的 `surfaceOp` 形状注入，只看来源会把检查点一起抓走。而某个具体检查点能不能**放置**是另一个问题，由持有序号映射的地方回答（`unplaceableCheckpoint`，`packages/local-plugin/src/mirror/events.ts`）。
 
-**第六条规则是这五条里唯一曾把镜像弄坏的那条，代价是永久性的。** DSH 的 goal 续跑会给每一轮追加一条 `user/message`，来源是 `{ kind: 'goal', goalId, revision, round }`——不是人，而且**是**这一轮计数器的唯一载体。把它当注入丢掉，严格折叠（`@deepseek-ai/dsh-goal`）就会在声明 `roundsStarted: 1` 的 `goal complete` 上读到 `0`，抛出 `does not preserve the current counters and timestamps`，然后**latch** 进投影的 `failure`：此后这条会话的每一条 goal 事件都返回同一个状态，横幅停在冻结的相位上，用户在宿主机上的每一次变更都被当成 stale revision 拒绝，而重启不能自愈（同一份日志必然重演同一个错误）。
+**上表最后一条规则是六条里唯一曾把镜像弄坏的那条，代价是永久性的。** DSH 的 goal 续跑会给每一轮追加一条 `user/message`，来源是 `{ kind: 'goal', goalId, revision, round }`——不是人，而且**是**这一轮计数器的唯一载体。把它当注入丢掉，严格折叠（`@deepseek-ai/dsh-goal`）就会在声明 `roundsStarted: 1` 的 `goal complete` 上读到 `0`，抛出 `does not preserve the current counters and timestamps`，然后**latch** 进投影的 `failure`：此后这条会话的每一条 goal 事件都返回同一个状态，横幅停在冻结的相位上，用户在宿主机上的每一次变更都被当成 stale revision 拒绝，而重启不能自愈（同一份日志必然重演同一个错误）。
 
 丢弃是不可逆的——重放水位已经越过那个 seq，机制上没有任何办法把它补回来——所以判据只能倒过来写：**只丢弃本侧会自己重建或无法渲染成回合的东西，其余一律保留，包括这个版本从没见过的来源。** 保留错误来源的代价是一张多余的卡片；丢弃一个回合的代价是一个再也不会更新的投影。
 
@@ -312,8 +325,8 @@ runtime.record.lastSeq = event.seq + 1
 
 ## 10. 相关页
 
-- 会话的出生、门面 Agent、归档/重命名/fork：[sessions.md](sessions.md#3-门面-agent-remotemirroragent)
+- 会话的出生、门面 Agent、归档/重命名/fork：[sessions.md](sessions.md#3-门面-agentremotemirroragent)
 - 下行提示、命名空间分类、审批桥与提问桥、斜杠菜单：[session-adapters.md](session-adapters.md)
-- 协议权威（`session/not-live`、游标规则、数值边界）：[protocol.md](protocol.md#cursor-rules)
+- 协议权威（`session/not-live`、游标规则、数值边界）：[protocol.md](protocol.md#101-游标规则)
 - 代价与已知限制（本页三个"停"的后果在架构页的总表里）：[architecture.md](architecture.md#4-代价与已知限制)
 - 路径归属与锚点（冷会话的 `cwd` 为什么是空的）：[mirror-host-resolution.md](mirror-host-resolution.md)

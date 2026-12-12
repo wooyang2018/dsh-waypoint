@@ -11,6 +11,21 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --scenario env-certif
 node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/acceptance/<run>/judgement.json
 ```
 
+## 本页导航
+
+这页很长（17 节），因为「验收」这件事同时包含了运行器、驱动、场景、判定与人工兜底。按你手上的问题跳：
+
+| 你要做什么 | 从这节开始 |
+|---|---|
+| 第一次跑，先确认这台机器配得上跑验收 | [为什么环境必须先被认证](#为什么环境必须先被认证) → [认证检查什么](#认证检查什么) |
+| 读懂一次运行的输出与退出码 | [退出码](#退出码) |
+| 知道一个场景到底能证明什么 | [驱动](#驱动) → [覆盖归属](#覆盖归属) |
+| 写一个新场景 | [写一个场景](#写一个场景) → [场景锁](#场景锁) |
+| 判断某个行为该不该写成自动判定 | [判定检查，以及它们为什么有界](#判定检查以及它们为什么有界) |
+| 找不到自动化路径，只能人工确认 | [尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为) |
+| 跑整个套件 / 跑桌面载体 | [整个套件](#整个套件) → [桌面载体](#桌面载体) |
+| 这台机器连不上、隧道起不来 | [故障](#故障) → [转发](#转发) |
+
 ## 为什么环境必须先被认证
 
 有三种状态会让每一个结果失去意义，同时看起来像插件的缺陷，而每一种都只记在 [testing.md](testing.md#在真实主机上跑) 里当作一段要人自己记住的散文：
@@ -101,7 +116,6 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-fork` | `ui` | `Ctrl+Shift+F`（web 绑定；桌面载体是 `Ctrl+Alt+F`）从侧边栏 fork 打开着的镜像会话，**远端**目录恰好新增一个种子来自源前缀的子会话，侧边栏显示它那一行。跑在 `/tmp/waypoint-acceptance` 一次性 home 上，因为 fork 路由只存在于本构建的 agent 里；本地的切分、边界翻译与两个拒绝码由 `remote-refusals.test.ts` / `agent.test.ts` 的单元测试钉住，真实主机那一半由 `test-e2e/session-fork.e2e.ts` 钉住 |
 | `attachment-roundtrip` | `ui` | 拖到镜像会话输入框上的文件以文件分片出现在远端日志里——字节过了隧道，而远端引用的收据是它自己的 |
 | `model-menu` | `ui` | 镜像会话输入框里的模型菜单把**远端**主机的模型作为可选行提供，选一个仍然不创建远端会话 |
-| `host-disconnect` | `ui` | 点 **断开** 后 `state` 报 `connected: false` 且转发集合清空；再点 **连接** 回到 `connected`，远端 agent 仍活着 |
 | `host-menu` | `ui` | 卡片 `⋯` 菜单提供 **安装远端 Node.js** 与 **重装远端 Agent**；点 **删除主机** 一次只把条目改成「确认移除？」而主机仍在（两次点击才真的删），Escape 关掉菜单后主机还在 |
 | `host-node-probe` | `ui` | 点 **安装远端 Node.js** 在一台已满足的主机上只探测：卡片写出「已满足要求」，agent pid 不变。这一条会撞上设置页的重挂载缺陷（见下），`ui.ensure` 与 `ui.text` 的 `reopen` 就是为它写的 |
 | `host-restart-nohup` | `ui` | 在 `nohup` 部署（本机宿主没有 `systemd --user` bus）上点 **重启远端 DSH**：卡片的错误行**不**出现，主机回到 `connected`，`agent.json` 的 pid **变了**而健康检查仍然 200——即那个按钮真的重启了这台主机，而不是像从前那样拒绝并让人去重装。它替换了 `host-restart-refusal`，后者记录的正是被修掉的那条行为 |
@@ -109,7 +123,6 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `settings-model-source-arm` | `ui` | 点「本地代理」只**武装**确认条、不重启远端；取消后 `state.modelSource` 不变。确认按钮永不点：应用它会重写远端环境 |
 | `settings-remove-host-refused` | `ui` | 菜单删除经两次点击后主机从 `state` 消失、面板进空态。它在自己的运行里是最后一步，因为它移除了那个一次性 profile 的主机 |
 | `workspace-create-dialog` | `ui` | 侧栏 **+** 打开插件的创建对话框，填名字、选远端设备、填远端路径、点创建，侧栏出现 `<主机> · <标题>` 行且远端注册存在——这是迁移表里「通过真实对话框创建」那一行 |
-| `workspace-dialog-nohost` | `ui` | `requires.noHost`：没有任何已连接主机时 `+` 仍打开对话框，目的地列表以 **Connect a remote host…** 收尾，取消后对话框数为零 |
 | `session-row-rename` | `ui` | 行菜单 **重命名** → 对话框 → 确认，然后断言 `session.snapshot.title` 等于新标题——那个事件只存在于**远端**日志，所以它证明重命名被转发而不是本地写 |
 | `session-unarchive` | `ui` | `Ctrl+Alt+A` 归档后远端列表把它移进归档集合，再从行菜单取消归档把它移回来。每一步都用 `session.list` 的 `until` 等写入落地。**轮次必须已结束**（等 `turn/end`，不只是 `user/message`）：一个正在运行的会话按归档不会归档，主机会留着它 |
 | `session-stop` | `ui` | 发一条长任务 → 点 **停止** → 远端日志出现 `turn/end`、`promptCount` 为 1、错误元素数为 0——即输入框回到空闲而不是卡在 running |
@@ -121,6 +134,13 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `terminal-input` | `ui` | 在远端终端里用 `ui.keyboard` 逐字键入 `echo WP-$((6*7))` 并回车，面板出现 `WP-42`。`terminal-remote` 只证明提示符在远端，这一条证明**按键到达了远端 PTY**——xterm 只转发真实按键，`fill` 永远到不了 |
 | `link-forward-click` | `ui` | 转写里那个远端 loopback 地址被渲染成 `target="_blank"` 的锚点、`href` 精确等于远端地址；同一端口经 `host/ports/publish` 发布后在本机服务 fixture 的内容与深路径。**点击那一半仍未证明**，见下：这一条的标题写明了它只管隧道那一半 |
 
+| `blank-promotion` | `ui` | 侧栏 **New session** 建的空白会话是**本地**的：它扛过一次远端重启，并在第一条提示时被提升成镜像会话。`mirrorSessions: false` 让其余每一行都不进侧栏，`requires.model` 付那次真实调用 |
+| `desktop-carriers` | `desktop` | 桌面外壳把一个外部地址交给系统浏览器，而浏览器载体在那里是 `window.open`——两个宿主的载体面不同，且差异是**单向**的（桌面缺的东西在 Web 上测不出来） |
+| `draft-isolation` | `ui` | 一条没发出去的草稿属于**一个**会话：切走时它被隐藏，切回来时它还在。`requires.model` 因为要先把会话做出来 |
+| `new-session-global` | `ui` | 侧栏**全局** New session 落到镜像工作区上，并且保持远端惰性——远端什么都不建 |
+| `new-session-twice` | `ui` | 在工作区行上连点两次「新建会话」后，主机上仍然什么都没有。这一条的可见面就是**惰性本身**，所以它不需要模型 |
+| `permission-preset` | `ui` | 在镜像会话里换权限预设，变更到达**执行它的那台主机**，而不是只改本地设置 |
+| `session-slash-menu` | `ui` | 镜像会话里的 `/` 菜单是**主机的**目录，不是这台机器的 |
 ## 故障
 
 `host-restart-recovery` 是第一个故意改动主机的场景，并且它明说了这一点：`requires.fault` 让 `run.identity-stable` 报 `skipped` 而不是失败，因为 agent 的 pid **本来就该**变。
@@ -229,9 +249,9 @@ verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts
 
 ### 判定是最后手段，不是省事的写法
 
-一个 `judged` 检查让整趟运行停在 `awaiting-judgement`，而 `suite.mjs` 把 4 折进 3——也就是说**带判定检查的场景永远不可能让套件返回 0**，无论产品多正确。它是为「只有人看得出」留的出口，而「只有人看得出」比直觉上少得多。
+一个 `judged` 检查未被回答时落成 `inconclusive`，整趟运行以 **3** 退出——也就是说**带判定检查的场景永远不可能让套件返回 0**，无论产品多正确。它是为「只有人看得出」留的出口，而「只有人看得出」比直觉上少得多。（`awaiting-judgement` / 退出码 4 现在是一条保留的枚举值：没有任何场景会让一次运行停在它上面，`run.mjs` 自己的注释也这么写。）
 
-原先六条判定检查里，四条被换成了精确断言，因为产品本来就在发布那个事实，只是测试没读它：
+原先的六条判定检查里，五条被换成了精确断言，因为产品本来就在发布那个事实，只是测试没读它：
 
 | 原先的判定问题 | 现在断言什么 | 靠哪个观测 |
 |---|---|---|
@@ -310,7 +330,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 - **审批到达本地卡片并把决定送回远端。** 缺的是一个**产品层**的决定，不是场景：DSH 0.2.2-rc.5 把审批服务注册成 `approval`，而本仓库有九处代码查的是 `userApproval`（`remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具）。后果是 `#canSetApprovalPolicy()` 永远答 false，agent 从不广告 `session.approval`，`installMirroredApprovalPolicy` 拿到 `undefined` 后**静默返回空 disposer**。改名牵动 peer 区间（`>=0.2.2-rc.2 <0.3.0-0`），要先确认 rc.2 叫哪一个，所以需要一次单独的决定。
 
-- **提问到达本地卡片。** 这一条试了八种假设，全部实测推翻：`mirrorSessions: false`（设成 `true` 结果相同）、能力守卫（`question.follow` 在 44 项能力里）、路由路径（`/questions/events` 确实在已部署的包里）、agent 版本（换成 `1.5.1` 后结果相同）、本地流未连（`#syncHost` 是唯一调用者，`syncHostNow` 在镜像关闭时直接抛错——但镜像打开后卡片仍不出现）。**当前状态是可复现的观测，不是结论**：`ask_user_question` 被调用（`tool/call` 有 1 条），`tool/result` 永远是 0，页面无卡片，主机日志无 warning。
+- **提问到达本地卡片。** 这一条试了八种假设，全部实测推翻：`mirrorSessions: false`（设成 `true` 结果相同）、能力守卫（`question.follow` 在 agent 广告的能力清单里）、路由路径（`/questions/events` 确实在已部署的包里）、agent 版本（换成 `1.5.1` 后结果相同）、本地流未连（`#syncHost` 是唯一调用者，`syncHostNow` 在镜像关闭时直接抛错——但镜像打开后卡片仍不出现）。**当前状态是可复现的观测，不是结论**：`ask_user_question` 被调用（`tool/call` 有 1 条），`tool/result` 永远是 0，页面无卡片，主机日志无 warning。
 
 - **重启后原生空白在第一次提示时被提拔。** 链路已经全部打通（`blank-promotion` 场景，见场景表），但它在本机报 `environment-invalid`，原因是**另一个真实缺陷**：`#createBlankSession` 在 `#defaultSelection()` 为空时硬编码回退到 `{ provider: 'deepseek-official', model: 'deepseek-flash' }`。一次性 profile 不组合 default-model 服务，而这台主机唯一的凭据是 `tt-switch-…`，于是那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束。写死的回退到一台主机可能不服务的 provider 是产品决定，修法（留空让远端用自己的默认，或从能力清单里挑可用路由）需要单独定。
 
@@ -456,7 +476,7 @@ node scripts/acceptance/suite.mjs --target <host> --only env-certify,session-laz
 node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out test-results/suite
 ```
 
-**手工一条一条跑**是这个套件不再采用的形状：一个被问「这个构建可不可接受？」的 agent，需要的是一条命令、一个退出码、一张表。**场景数写在磁盘上，不写在这句话里**——`ls scripts/acceptance/scenarios/*.json | wc -l` 是唯一权威，`scenarios.lock.json` 锁的项数必须与它相等，`scenarios.test.mjs` 当场比对两者。把数字写死在这句话里，它会在场景增加之后变成一句读起来很像事实的错话——所以这句话不复述这个数字。
+**手工一条一条跑**是这个套件不再采用的形状：一个被问「这个构建可不可接受？」的 agent，需要的是一条命令、一个退出码、一张表。**场景数写在磁盘上，不写在这句话里**——`ls scripts/acceptance/scenarios/*.json | wc -l` 是唯一权威。`scenarios.lock.json` 为每个场景文件记一个哈希，`scenarios.test.mjs` 用 `scenarioDrift()` 比对三件事：**改过**（哈希变了）、**新增**（lock 里没有）、**删除**（lock 里有而磁盘上没有）。所以加一个场景却忘了 `--update` 会让套件红——但没有任何断言要求「lock 的项数等于磁盘文件数」，那一条是 `scenarioDrift()` 三分法的结果，不是一次独立的计数检查。把数字写死在这句话里，它会在场景增加之后变成一句读起来很像事实的错话——所以这句话不复述这个数字。
 
 每个场景仍然跑在**自己的进程、自己的一次性 host home** 里，所以没有场景能依赖另一个的顺序——那正是一个套件开始因为错误的原因通过的方式。套件把 `suite.json` 写在逐场景产物旁并打印一张矩阵；它的退出码是其中最差的判定（`fail` > `environment-invalid` > `inconclusive` > `pass`）。`awaiting-judgement`（4）被折进 3：矩阵已经写明哪些行是开着的，所以套件进程永远不返回 4。一个每一行都是 `skipped` 的套件——整个列表被排除，或不允许花任何一次模型调用——同样返回 3：什么都没被认证，就没有判定可以报成通过。
 
@@ -511,7 +531,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 - **它不能在 CI 里跑。** 它需要一台可达主机，而一旦场景声明 `requires.model` 还需要一个模型 key；两者本地托管是刻意的，和它替代掉的那个套件一样。
 - **桌面载体是两命令检查，不是场景。** 原生文件对话框没法从这个 harness 驱动（见上），所以选择由人完成。
 - **只有一种故障存在。** `host-restart-recovery` 重启远端 `dsh web`；隧道被丢与端口被占还没有被注入。
-- **八个行为没有场景**，列在上面那张迁移表里。其中两个——连点两次的惰性与断开主机的拒绝——不需要模型，只缺一个人去写。
+- **六项行为没有自动化覆盖**，逐条列在[尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为)，每条都写明了试过哪些路径、各自失败在哪。它们缺的是环境或驱动能力，不是缺一个人去点。
 - **一个没有无障碍名的控件是不可达的。** 每个 `ui` verb 都按 role 加无障碍名解析（CSS 选择器是逃生口），所以一个没打标签的按钮会以「找不到」失败，而不是一次点错。
 - **`session-id-copy` 证明的是那个菜单项，不是它的缺席。** 「不是镜像的那一行不提供这个项」那一半停在接缝上：空白行压根没有右键目标，也没有任何 verb 能造出一个本地工作区、让它的 `+` 产出一个可供右键的普通本地会话。它的 `null`（本地）与空 id（草稿）两个答案归 `test/client/session-id-copy.test.ts` 管。
 - **没有轮次的会话没有行。** 侧边栏只在一个会话的日志里有内容之后才列它，所以任何要右键一个会话的 `ui` 场景都必须先发一条提示并声明 `requires.model`——`session-id-copy` 与 `session-archive` 都付了那次调用。

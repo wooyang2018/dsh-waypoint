@@ -1,10 +1,10 @@
 # 看起来像死代码但不能删的东西
 
-这页写给准备删掉一个「搜不到引用」的符号的人，回答一个问题：这个东西真的没人用吗，如果删错了谁会发现。规则只有一条——**删之前，先在下面找到它那一条，说出仍然覆盖它的那个检查**；一条没有对应检查的删除不叫清理。
+这页写给准备删掉一个「搜不到引用」的符号的人，回答一个问题：这个东西真的没人用吗，如果删错了谁会发现。
 
-说是「检查」其实分两档，页里每条都标了是哪一档，别把后者当前者：**测试看守**（删错了会有一个具名测试变红）与**评审判断**（没有测试能证明「某样东西不存在」或「某个产物怎么来的」，只能由人记住）。标注为评审判断的条目不是欠债，它们只是诚实。
+规则只有一条——**删之前，说得出后果**：哪个测试会变红、哪次 `tsc` 会失败，或者谁在什么情况下会看到什么变化。三样都说不出来，才轮到「它可能是死代码」。下面每一句「仍覆盖它的检查」就是这条规则的三种答法之一；它们出现在这里，是因为每一样都曾经被人当成死代码删过、或差点删掉。
 
-下面每一样都不是引用搜索找得到的，每一样都带着它为什么在那里的记录。
+后果分两档，别把后者当前者：**机器看守**（一个具名测试变红，或一次 `tsc` 失败）与**评审判断**（没有测试能证明「某样东西不存在」或「某个产物怎么来的」，只能由人记住）。标注为评审判断的条目不是欠债，它们只是诚实——但也要尽量少：一个能用类型系统表达的后果不该退化成测试，一个能写成测试的后果不该停在「请记住」。
 
 ## 看起来死但不能删
 
@@ -12,18 +12,26 @@
 
 - **`packages/local-plugin/src/remote/patch-contract.ts` 把每个被打补丁服务的方法名写成字符串字面量。** 所以没有任何引用搜索能把它们和 `remote/*.ts` 里的赋值、或和 Host 自己的声明连起来。这份重复就是重点，而它守的是两件不同的事，别混为一谈：
 
-  1. **活服务面还在不在。** `checkPatchContract()` 只做 `Reflect.get(service, method)`，问的是 Host 某个发布是否改了名。改名的代价是一行 `dsh-waypoint: … is bypassed (…)` 日志，而不是静默的空操作。谁调它分两种：运行时组与文件组由 `index.ts` 的 `installChecked` 代查，`namespaces.ts`、`archive.ts`、`rename.ts` 自己调，catalog 与 file-references 由 `index.ts` 那处循环用 `REQUIRED_COMMAND_METHODS` / `REQUIRED_SKILL_CATALOG_METHODS` 驱动——**它们自己不调**。
-  2. **安装器有没有真的赋值。** 上面那件事它**答不了**：删掉 `files.ts` 里一个 `readBytes` 赋值、把名字留在名单里，活服务照样暴露 `readBytes`，检查照样通过，而那个方法从此静默走本地实现——Settings 卡片还会显示 active。守这件事的是 `test/node/patch-contract-coverage.test.ts`：它用替身跑每个安装器，比对「装完之后哪些方法身份变了」与 `REQUIRED_*`，要求 `替换集 ∪ kept ∪ added === 名单`。`kept` 只用于 `subprocess.resolveExecutable`（要求在场但只换 `spawn`），`added` 只用于 `workspaceFiles.search`（老 Host 没有就新增）。**仍覆盖它的检查**：`test/node/patch-contract-coverage.test.ts`、`test/node/patch-contract-shape.test.ts`（`checkReplacementShape` 的同步/异步形状守卫）、`test/node/remote-terminal-controller.test.ts`（`PATCHED_TERMINAL_METHODS` 对 Host 生成的 typert 面）、`test/node/remote-agent-adapters.test.ts`。
+  1. **活服务面还在不在。** `checkPatchContract()` 只做 `Reflect.get(service, method)`，问的是 Host 某个发布是否改了名。改名的代价是一行 `dsh-waypoint: … is bypassed (…)` 日志，而不是静默的空操作。谁调它——运行时组与文件组由 `index.ts` 的 `installChecked` 代查，其余安装器各自直接调用——**不在这页枚举**：完整名单是 `grep checkPatchContract` 的输出，散文列一遍就会漏（`workspace-rename.ts` 就曾被漏掉）。
+  2. **安装器有没有真的赋值。** 上面那件事它**答不了**：删掉 `files.ts` 里一个 `readBytes` 赋值、把名字留在名单里，活服务照样暴露 `readBytes`，检查照样通过，而那个方法从此静默走本地实现——Settings 卡片还会显示 active。守这件事的是 `test/node/patch-contract-coverage.test.ts`：它用替身跑每个安装器，比对「装完之后哪些方法身份变了」与 `REQUIRED_*`，要求 `替换集 ∪ kept ∪ added === 名单`。`kept` 只用于 `subprocess.resolveExecutable`（要求在场但只换 `spawn`），`added` 只用于 `workspaceFiles.search`（老 Host 没有就新增）。**仍覆盖它的检查**：`test/node/patch-contract-coverage.test.ts`、`test/node/patch-contract-shape.test.ts`（`checkReplacementShape` 的同步/异步形状守卫）、`test/node/remote-terminal-controller.test.ts`（`PATCHED_TERMINAL_METHODS` 对 Host 生成的 typert 面）。
+
+  这两件事为什么只能靠字符串字面量、而不能用宿主导出的类型面去锁：本插件与宿主之间**有一部分接口在类型系统之外**，那是 `dsh-*` 包不导出可 import 的服务类型面造成的架构边界，不是这一页能解决的欠账。
 
 - **浏览器侧刻意没有 `workspaceFiles` 代理。** Host 的 Typert Gateway 每次调用都解析一个 Remote 方法（`prepareInvocation` 里那句 `Reflect.get(receiver, method)`），所以 `remote/files.ts` 里的宿主侧 adapter 已经够得到原生树、文档预览与搜索。客户端代理观察不到那次解析，而且它只能把 base64 字符串递给 `readBytes` 的调用方，而不是契约承诺的 `Uint8Array`。`remote/files.ts` 的头注释写明了这套机制。
 
   这里要说实话：**「不存在代理」这件事本身没有任何测试看守**，也不可能有——删掉的是不存在的东西。真正被断言的是相邻的那一半，即宿主侧 adapter 交出来的是字节而不是线上 base64：`test/node/remote-agent-adapters.test.ts`（`instanceof Uint8Array`）与 `test/node/remote-fs.test.ts`。别把这四个名字都列上：`remote-routing-integration.test.ts` 里的 `readBytes` 只是替身桩，`host-api-root-path.test.ts` 的替身返回字符串 `data: ''`，两者都不证明字节形状。加回一个客户端代理会静默破坏行为而不触发任何测试，所以这一条是**评审判断**，不是检查。
 
-- **`panel.css` 里的 `.dshwp-dot-connected` / `-connecting` / `-installing` / `-discovering` / `-error` / `-idle` 规则是运行时拼出来的**：`` `dshwp-dot-${host.phase}` ``，所以没有任何样式表文本搜索找得到它们。`src/hosts/types.ts` 里那个 phase 联合就是要跟着走的清单：它还包含 `disconnected`，那个**故意**没有规则，回落到基础圆点的中性色（`panel.css` 里那段注释说了原因）。端口转发的 phase 走同一个类，`listening` 在拼类名之前被改写成 `connected`，所以它借用那个颜色而不自己拥有一条规则。
+- **`panel.css` 里的 `.dshwp-dot-connected` / `-connecting` / `-installing` / `-discovering` / `-error` / `-idle` 规则不在任何样式表文本里被「使用」。** 它们对应的类名由 `client/panel-classes.ts` 的 `DOT_CLASS: Record<HostPhase, string | null>` 给出，渲染处只做查表，所以样式表文本搜索找不到使用者这件事依然成立——但在那一页里，**联合类型每个取值有没有类名，已经由 `tsc` 保证**，不再是测试的事。
 
-  **仍覆盖它的检查**：`test/node/panel-class-coverage.test.ts` 把这件事双向锁住——`HOST_PHASES` 每个取值要么有规则、要么在允许清单里（`disconnected`，附理由，且断言它确实没有规则，避免条目变成陈旧的挡箭牌）；`panel.css` 里每条 `.dshwp-dot-*` 规则也必须能被某个联合值拼出来，phase 改名后遗留的孤儿规则会让它变红。它同时覆盖工作区三种状态的 `.dshwp-workspace-dot-*`。解析器先剥掉注释再读选择器，所以注释里提到的类名不会被当成规则。
+  `panel.css` 里剩下的那半边仍然需要测试：**一条规则是否对应一个能被拼出来的值**。这半边是文本，类型系统看不见，所以 `test/node/panel-class-coverage.test.ts` 双向锁住——`panel.css` 里每条 `.dshwp-dot-*` 规则必须出现在某张类名表里，phase 改名后遗留的孤儿规则会让它变红。解析器先剥掉注释再读选择器，所以注释里提到的类名不会被当成规则。
 
-  注意它**不**去渲染面板：`discovery-panel.test.ts` 只断言 `dot-idle` 与 `dot-error`（转发等待 vs 绑定失败），其余四个类在那里没有断言。
+  两个 fall-through 是**代码里的显式决定**，不是测试里的允许清单：`disconnected` 在 `DOT_CLASS` 里映射到 `null`（基础 `.dshwp-dot` 已经是中性色，`panel.css` 里那段注释说了原因），端口转发的 `listening` 直接映射到 `dshwp-dot-connected`（它借用成功色而不自己拥有一条规则）。
+
+  注意它**不**去渲染面板：`discovery-panel.test.ts` 只断言 `dot-idle` 与 `dot-error`（转发等待 vs 绑定失败）。
+
+- **工作区的 `.dshwp-workspace-dot-*` 与 `.dshwp-workspace-state-*` 不是同一件事，别合并理解。** 前者是行内那个彩色小圆点，三个值都在 `WORKSPACE_DOT_CLASS` 里，各有规则。后者是**行自身**的状态类（`WORKSPACE_STATE_CLASS`），`panel.css` 里**故意一条规则都没有**——`settings-workspaces.scenario.json` 用它选择 `.dshwp-workspace-state-active` 与 `.dshwp-workspace-state-removed` 来观察某一行站在镜像的哪一边。它是**验收钩子**，不是死 CSS。
+
+  这类名字最容易被人误删：「没有人引用它」是真的（CSS 里没有规则），「没有人用它」是假的（验收在等它）。现在它们在 `panel-classes.ts` 里，改名会让 `tsc` 失败、也会让 `panel-class-coverage.test.ts` 里那条「必须仍然叫这个名字」的断言变红。
 
 - **`client/locale.ts` 里的 `phase.*` 与 `detail.*` 键经两张字面量映射到达**：`client/panel-host-card.tsx` 里的 `PHASE_KEYS: Record<HostView['phase'], CopyKey>` 与 `DETAIL_KEYS: Record<HostDetail, CopyKey>`，所以一个被改名的 phase 或 detail 会让 `tsc` 失败，不只是让某个测试失败。**仍覆盖它的检查**：`test/client/i18n.test.ts` 还把 `HOST_PHASES` 与 `HOST_DETAILS` 在每个 key 表上跑一遍，正是这一步抓住了「加了一个新取值但没人给它写文案」。
 
@@ -48,7 +56,9 @@
 
 - **`packages/local-plugin/test/types/dsh-user-questions-projection.d.ts` 没有任何 import。** 它唯一的引用是 `tsconfig.test.json` 里的一条 `paths`：把 `@deepseek-ai/dsh-user-questions/src/projection.ts` 映射到这份声明。`test/node/mirror-question-anchor.test.ts` 在运行时要 import 那个深层路径（`tsx` 负责剥类型），而 `tsc` 不能把 `node_modules` 里的源码拉进自己的 program。删掉这个文件，Node 侧的 `tsc -p tsconfig.test.json` 立刻失败。**仍覆盖它的检查**：`tsc -p tsconfig.test.json`，`pnpm typecheck` 的一部分。等 DSH 发布构建好的 `./projection` 之后，这个文件和那条 `paths` 一起删——只删一个会让另一半悬空。
 
-- **`scripts/release/draw-icon.py` 没有被任何东西 import。** 它按手写脚本运行，产出被 git 跟踪的 `packages/local-plugin/icon-180.png`——插件市场的磁贴，市场条目按 URL 引用它、包里也发它。脚本是「这张图怎么来的」的唯一记录，所以改它要重跑，不要直接改 PNG，否则两者漂移后没人说得清哪个是权威。见 `AGENTS.md` 的「Committed assets and the scripts that produce them」。**仍覆盖它的检查**：无。这是一条必须靠人记住的条目，不是测试。
+- **`scripts/release/draw-icon.py` 与 `scripts/release/screenshots.mjs` 没有被任何东西 import。** 两者同构：手写脚本，产出被 git 跟踪的制品，只能靠人跑。`draw-icon.py` 画 `packages/local-plugin/icon-180.png`——插件市场的磁贴，市场条目按 URL 引用它、包里也发它。`screenshots.mjs` 写 `packages/local-plugin/screenshots/` 下 `screenshots.json` 列的那些图，需要真实主机、会让远端 `dsh web` 重启一次，并把 `--target` 的 SSH alias 渲进**已发布**的图里；它还有一条守卫：除非 discovery 只读了本次运行自己的临时 SSH 配置，否则拒绝出图。
+
+  脚本是「这张图怎么来的」的唯一记录，所以改它要重跑，不要直接改产物，否则两者漂移后没人说得清哪个是权威。见 `AGENTS.md` 的「Committed assets and the scripts that produce them」。**仍覆盖它的检查**：无。这两条是必须靠人记住的，不是测试。
 
 - **`@deepseek-ai/dsh-api-terminal-controller` 与 `@deepseek-ai/dsh-user-questions` 是仅有的两条不在 `peerDependenciesMeta.optional` 里的 `@deepseek-ai/dsh-*` peer。** `remote/terminal-controller.ts` import 控制器的类型并给它的服务打补丁，所以一个没有它的 profile 必须响亮地失败，而不是留一个没有终端服务的 Host。`mirror/service.ts` import `user-questions` 的类型（type-only），所以它的缺席弄断的是构建而不是运行时——但它同样是被要求的。**仍覆盖它的检查**：`test/node/peer-partition.test.ts` 把这两条钉成一张声明出来的清单（多一条或换一条都会变红），`test/node/remote-terminal-controller.test.ts` 则依赖控制器在现场。
 
@@ -61,11 +71,12 @@
 
 删一个符号之前，按这个顺序问：
 
-1. 它是不是靠**字符串拼接**到达的？（`` `dshwp-dot-${phase}` ``、`` `phase.${x}` ``、方法名清单）——引用搜索对这种形态天生瞎。
+1. 它是不是靠**字符串拼接**到达的？——引用搜索对这种形态天生瞎。**修法优先是让拼接消失**：一个联合类型到类名/文案的映射写成 `Record<Union, X>`，改名就是编译错误，从此不需要这页记着它。
 2. 它是不是一个**类型/声明**，只在编译期起作用？（`env.d.ts`、`import type {}`）
-3. 它是不是一个**清单**，价值就在于和别处重复？（`patch-contract.ts`）
-4. 上一条都没有，那再说它是死代码。
+3. 它是不是一个**清单**，价值就在于和别处重复？（`patch-contract.ts`、`panel-classes.ts`）
+4. 它是不是被**本仓库之外的东西**使用——验收场景的选择器、发布出去的图、市场条目按 URL 引的图标？这类引用不在 `grep` 的视野里。
+5. 上一条都没有，那再说它是死代码。
 
-三个问题里任何一个答「是」，就回上面找到它那一条，说出覆盖它的检查；说不出来，就不删。
+五个问题里任何一个答「是」，就说得出后果再动手；说不出来，就不删。
 
-相关页：[development.md](development.md)、[testing.md](testing.md)、[architecture.md](../internals/architecture.md)
+相关页：[development.md](development.md)、[testing.md](testing.md)、[acceptance.md](acceptance.md)、[architecture.md](../internals/architecture.md)

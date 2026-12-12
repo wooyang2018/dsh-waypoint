@@ -7,9 +7,13 @@
  * checker only follows links. One audit found nine such citations across
  * `docs/`, all of them written confidently and none of them true any more.
  *
- * The rule is narrow on purpose: only `` `#name` `` — one identifier with one
- * leading `#`, in backticks — is treated as a citation, and it must exist as a
- * declared member somewhere under `packages/*\/src`. Three things that look
+ * The rule is narrow on purpose: only `` `#name` `` or `` `#name()` `` — one
+ * identifier with one leading `#`, optionally with an empty argument list, in
+ * backticks — is treated as a citation, and it must exist as a declared member
+ * somewhere under `packages/*\/src`. The `()` form is included because it was
+ * the hole this check fell through: an audit found three citations of a
+ * `#save()` that no longer existed, and every one of them was written with
+ * parentheses, which the original pattern skipped. Four things that look
  * similar are deliberately not matched:
  *
  * - `Class#member` names somebody else's member; the part before the `#` is
@@ -67,7 +71,8 @@ export function proseOf(markdown) {
 export function citationsIn(markdown) {
   const found = []
   for (const [index, line] of proseOf(markdown).split('\n').entries()) {
-    for (const match of line.matchAll(/`#([A-Za-z][A-Za-z0-9]*)`/gu)) {
+    // `()` is part of the spelling, not part of the name: `#save()` cites `save`.
+    for (const match of line.matchAll(/`#([A-Za-z][A-Za-z0-9]*)(?:\(\))?`/gu)) {
       found.push({ name: /** @type {string} */ (match[1]), line: index + 1 })
     }
   }

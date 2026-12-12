@@ -270,11 +270,11 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 | Agent 状态（远端） | `$DSH_HOME/remote-agent` | `$DSH_HOME/waypoint-agent` |
 
 不会自动迁移任何东西。切换时先移除旧 bundle（`dsh plugin --profile <p> remove dsh-remote-local-plugin`），避免出现两个设置分区，然后按
-[docs/usage/operations.md](docs/usage/operations.md#13-switching-over-from-the-upstream-dsh-remote-bundle) 迁移主机注册表并清理远端旧的 `dsh-remote-agent.service`。
+[docs/usage/operations.md](docs/usage/operations.md#13-从上游-dsh-remote-bundle-迁移过来) 迁移主机注册表并清理远端旧的 `dsh-remote-agent.service`。
 
 ## 文档
 
-`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明、给出三个入口（安装 / 改代码 / 排障），并按读者分成四个目录。下面这份列表逐一列出所有页面。
+`docs/` 下的页面均为中文，[docs/README.md](docs/README.md) 是索引页，每页一句话说明、给出四个入口（安装 / 改代码 / 排障 / 从上游迁移），并按读者分成四个目录。下面这份列表逐一列出所有页面。
 
 **`docs/usage/` 上手与运维**
 

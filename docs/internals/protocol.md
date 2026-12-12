@@ -7,6 +7,20 @@
 - **编码**：JSON 信封；UTF-8
 - **范围**：主机、工作区、会话的投影，一小块会话与工作区的写面，一个只读的远端文件系统（文本按行窗口、二进制按 base64 字节窗口），以及 PTY 终端。文件系统面**按设计**返回文件内容，终端面会把任意命令敲进远端的登录 shell。两者对任何持有 bearer token 的人都可达，所以这个 token 等价于远端主机上的 shell 访问：信任边界是 token 加 loopback 绑定，**不是**命令白名单。
 
+## 本页导航
+
+这页有 18 节，按「先看契约、再按路由查」的顺序排。第一次读建议看 §1–§5（为什么、基址、认证、信封、错误表），之后按需跳到具体路由。
+
+| 部分 | 节 | 回答什么问题 |
+|---|---|---|
+| 契约底座 | [1](#1-为什么要有这个协议) · [2](#2-端点基址) · [3](#3-认证与协商) · [4](#4-信封) · [5](#5-错误表) | 为什么自造协议、连哪儿、怎么认证、帧长什么样、错误码怎么读 |
+| 路由 | [6](#6-路由) | 每一条路由的方法、请求体、响应与拒绝 |
+| 审批与提问 | [7](#7-审批) · [7.1](#71-提问) | 两条上行流：认领、重放、关闭、`snapshot` 收尾 |
+| 投影 | [8](#8-主机身份) · [9](#9-工作区) · [10](#10-会话) | 主机、工作区、会话在线上是什么形状 |
+| 执行 | [11](#11-git-桥) · [12](#12-web-url-与启动令牌) | Git 桥的白名单与能力协商、浏览器认证 URL |
+| 边界 | [13](#13-写面的保证) · [16](#16-安全说明) · [17](#17-数值边界) · [18](#18-包表面契约与内部) | 写面承诺了什么、信任边界在哪、每个数值上限 |
+| 会话状态 | [14](#14-镜像会话状态goalteam-模式job工作目录与待发输入) · [15](#15-工作区注册由拥有者写) | goal/Team/job/工作目录/待发输入由谁写 |
+
 ## 1. 为什么要有这个协议
 
 另一个选项是复用 DSH 的 `/api/remote.mux`，而不是自己造一层小信封。实现选了 agent 自有的 JSON/SSE 协议，因为它的对端是可能跑着不同 DSH 版本的独立进程，而 Typert 描述符是构建期从 Host 的 TypeScript 程序生成的，把那个生成器随第三方包发布比自己维护一份版本化 JSON 契约复杂得多。本地浏览器与 Host 之间的链路仍然走 DSH Connection 的带认证 `/api` 通道。
@@ -154,6 +168,8 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `GET` | `/directories?path=...` | `RemoteDirectoryListing` |
 | `GET` | `/terminals` | `{ terminals: RemoteTerminalInfo[] }` |
 | `GET` | `/terminals/:id/attach` | SSE 的 `event: frame` 终端帧；主机拒绝的 attach（未知、已关闭、未运行）在流打开之前用 JSON 错误信封答 `terminal/unavailable` |
+| `GET` | `/sessions/:id/pending` | `RemoteSessionPending`：队列两档与 plan 的只读投影 |
+| `GET` | `/sessions/:id/subagents/:childId` | `SubagentObservation`：一个转发出去的子 agent 的现状 |
 
 写路由用 `POST` 加 JSON 体：
 
@@ -165,12 +181,11 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `POST` | `/sessions` | `{ "workspaceId"?: "…", "cwd"?: "/abs/dir", "agentPreset"?: "…" }` | `CreateSessionResult` |
 | `POST` | `/sessions/:id/model` | `{ "provider": "…", "model": "…", "reasoningEffort"?: "…" }` | `{ "accepted": true }`；主机路由不到时 `session/model-unavailable` |
 | `POST` | `/sessions/:id/approval` | `{ "policy": "ask" \| "never" }` | `{ "accepted": true }`；冷会话会被 resume，因为策略是一条会话日志事件，agent loop 在下一步读它 |
-| `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: […], "mode"?: "queue" \| "steer", "requestId"?: "…" }` **或** `{ "continuation": true, "requestId"?: "…" }` | `{ "accepted": true }`。续跑不携带文本也不携带内容：它是 DSH 自己的"继续那个没有给出答案就结束了的轮"，没有可续的东西或已有输入排队时主机答 `session/agent-busy`。`requestId` 是**调用方自己的**提示身份，主机把它记成那条消息的 `source.rpcId`（见 §13 的 `session.prompt-identity`）；不带时主机自己铸一个 |
+| `POST` | `/sessions/:id/prompt` | `{ "text": "…", "content"?: […], "mode"?: "queue" \| "steer", "requestId"?: "…" }` **或** `{ "continuation": true, "requestId"?: "…" }` | `{ "accepted": true }`。续跑不携带文本也不携带内容：它是 DSH 自己的"继续那个没有给出答案就结束了的轮"，没有可续的东西或已有输入排队时主机答 `session/agent-busy`。`requestId` 是**调用方自己的**提示身份，主机把它记成那条消息的 `source.rpcId`（见 [§13](#13-写面的保证) 的 `session.prompt-identity`）；不带时主机自己铸一个 |
 | `POST` | `/sessions/:id/prompt` | `content` 部件形如 `[{ "type": "text", "text": "…" } \| { "type": "image", "data": "<base64>", "mediaType": "image/png", "name"?: "…" } \| { "type": "file", "data": "<base64>", "name"?: "…" }]` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/cancel` | `{}` | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/fork` | `{ "atSeq"?: 42, "allowMigration"?: false }` | `ForkSessionResult`：`{ "sessionId": "…" }` —— **远端**子会话，调用方在回答本地 fork 之前先镜像它；主机不肯在那里切时 `session/fork-unavailable` |
 | `POST` | `/sessions/:id/subagents` | `{ "provider": "fork", "label": "…", "prompt": [{ "type": "text", "text": "…" }], "delivery": "parent" \| "caller", "name"?: "agent-1", "cwd"?: "/abs/dir", "agentPreset"?: "…", "maxDepth"?: 2, "outputSchema"?: { … } }` | `StartSubagentResult`：`{ "childId": "…", "name": "…", "messageId"?: "…" }` —— **远端**子会话，调用方在作答之前先镜像它；这台主机没组合该 backend 时 `subagent/unknown-provider`。提示只带文本：附件经 prompt 路由的上传准入到达主机，而这条路由没有暂存步骤 |
-| `GET` | `/sessions/:id/subagents/:childId` | — | `SubagentObservation`：`{ "state": "running" }`、`{ "state": "settled", "result": { "output": [ … ], "stopReason": "completed" \| "aborted" \| "error" \| "max-tokens" \| "refusal", "structured"?: … } }`，或 DSH 丢掉捕获后的 `{ "state": "failed", "message": "…" }`。这个进程不持有 receipt 时 `subagent/unknown-child` |
 | `POST` | `/sessions/:id/subagents/:childId/dispose` | `{}` | `{ "accepted": true }` —— 是拥有它的主机上的 `activation.dispose()`，不是会话取消。幂等；撤销本身失败时 `subagent/refused`，没有 receipt 可关时 `subagent/unknown-child` |
 | `POST` | `/sessions/:id/archive` | `{ "stopActivity"?: true }`（默认 `true`） | `{ "accepted": true }` |
 | `POST` | `/sessions/:id/unarchive` | `{}` | `{ "accepted": true }` |
@@ -178,7 +193,6 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `POST` | `/sessions/:id/working-directory` | `{ "path": "/abs/dir" }` | `RemoteWorkingDirectoryResult`：`{ "cwd": "…" }` —— 主机解析、校验并提交的标准目录 |
 | `POST` | `/sessions/:id/goals` | `{ "op": "create" \| "edit" \| "pause" \| "resume" \| "complete" \| "clear" \| "block" \| "get", "objective"?, "maxGoalRounds"?, "ref"?: { "id", "revision" }, "reason"?: { "code", "message" } }` | `{ "op", "view"?: RemoteGoalView, "cleared"?: RemoteGoalRef }`；goal 服务自己的拒绝（`GOAL_*`）以 `internal` 加它的消息出现 |
 | `POST` | `/sessions/:id/team` | `{ "enabled": true \| false }` | `{ "enabled": … }` |
-| `GET` | `/sessions/:id/pending` | — | `RemoteSessionPending`：`{ "queue": { "next-turn": [ … ], "next-step": [ … ] }, "plan": { "active": false, "pending"?: true } }`。消息是不透明对象（DSH 自己的 `UserMessage`），调用方原样转发 |
 | `POST` | `/sessions/:id/queue` | `{ "itemId": "…", "action": { "kind": "edit", "content": [{ "type": "text", "text": "…" }] } \| { "kind": "remove" } \| { "kind": "steer" } }` | `{ "accepted": true }`；条目已不在队列里是 `session/queue-item-not-found`，跑着的轮次不再收 steer 是 `session/steer-unavailable` |
 | `POST` | `/attachments/read` | `{ "kind": "image", "ref": { "mediaType": "image/png", "bytes": 143563, "width": 870, "height": 627 } }` 或 `{ "kind": "file", "ref": { "name": "report.txt" } }` | `AttachmentReadResult`；缺字段是 `request/invalid`，对象被裁掉是 `attachment/not-found` |
 | `POST` | `/catalog/commands` | `{ "sessionId": "…" }` 或 `{ "agentPreset": "…", "cwd": "/abs/dir" }` | `{ commands: RemoteCommandDescriptor[] }` |
@@ -217,7 +231,7 @@ HTTP 写面能创建会话与工作区、提交提示、取消一轮、重命名
 
 **两侧同时显示不改变这条流的形状。** 宿主机默认（`dualAnswer: both`）会把同一个请求也转给它自己的 Web UI，但那是宿主机进程内的瀑布分发，不经过这条协议：本插件仍然是"认领一个 id、答一个 id"。反方向同理——浏览器先答时，宿主机把决定写进会话日志，镜像靠重放 `approval/decided` / `tool/result` 关掉本地卡片，而不是靠一条新增的下行帧。因此这次改动没有移动 `PROTOCOL_VERSION`。
 
-## Questions
+## 7.1 提问
 
 `GET /questions/events` 是 `ask_user_question` 的对应流：`ready`，然后每个待决提问一帧 `request`，在有跟随者连上时重放。每帧携带远端会话 id、工具调用 id，以及问题本身（id、文本、可选的 detail/header/options/multi-select，以及提问主机的展示 `intent`）。
 
@@ -391,9 +405,9 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 | `/approvals/events`、`/questions/events` | 无 | 每 `heartbeatMs` 一帧 `event: heartbeat`，`data: {}` | `no-cache` |
 | `/files/watch`、`/sessions/:id/jobs`、`/sessions/:id/jobs/:jobId`、`/terminals/:id/attach` | 无 | 每 `heartbeatMs` 一条 `: heartbeat` 注释 | `no-store` |
 
-`heartbeatMs` 默认 15 000，可配（1 000–300 000）。**这张表里的每一个间隔都来自它**：上表中间一行与最后一行的五个流共用同一个配置值，`openSseStream` 的 `intervalMs` 是必填参数（那条流若自带心跳，必须显式声明 `keepalive: 'none'`），所以新增一条流不可能默默沿用某个硬编码值。`retry:` 只在"客户端拥有重连、并且自己就会重连"的地方发送；审批流与提问流不发，因为重连上来的桥必须重放并核对，而不是接着一个游标往下读。**每条路由**的每个响应——不只是流——都带 `cache-control: no-store` 与 `x-content-type-options: nosniff`。
+`heartbeatMs` 默认 15 000，可配（1 000–300 000）。**这张表里的每一个间隔都来自它**：上表中间一行与最后一行的五个流共用同一个配置值，`openSseStream` 的 `intervalMs` 是必填参数（那条流若自带心跳，必须显式声明 `keepalive: 'none'`），所以新增一条流不可能默默沿用某个硬编码值。`retry:` 只在"客户端拥有重连、并且自己就会重连"的地方发送；审批流与提问流不发，因为重连上来的桥必须重放并核对，而不是接着一个游标往下读。**每条路由**的每个响应——不只是流——都带 `x-content-type-options: nosniff`，并且默认带 `cache-control: no-store`。**流是唯一的例外**：`openSseStream` 会用 `cache-control: <cache>, no-transform` 覆写它，`cache` 默认 `no-cache`，所以上表里显式声明 `no-store` 的那几条流最终才带 `no-store`，审批流与提问流带的是 `no-cache`。
 
-### Cursor rules
+### 10.1 游标规则
 
 游标是下一个期望的 `seq`。`EventCursor`（在 `@dsh-waypoint/protocol` 里）给出：
 
@@ -419,7 +433,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 两条路由都需要 `git.exec` / `workspace.changes` 能力。早于它们的 agent 报 `error.agentOutdated`，设置页给出**重新安装**而不是静默降级。
 
-## 12. Web URL
+## 12. Web URL 与启动令牌
 
 `/web-url` 返回远端 DSH origin 上的一个浏览器已认证路径。本地插件把 origin 改写成自己的隧道再打开结果。该路径含一个短时效启动令牌；本地插件从不记录也不存储它。
 

@@ -6,6 +6,20 @@
 
 代码位置按符号命名，不写行号——行号在下次重构就会变成另一段代码。
 
+## 本页导航
+
+这页回答一个问题：**一个影子会话在这台机器上还留了什么，以及那是否允许。** 按你的问题跳：
+
+| 你的问题 | 从这节开始 |
+|---|---|
+| 判据是什么 | [§1 两条公理](#1-两条公理)——读者唯一、写入侧唯一 |
+| 某个状态该放哪 | [§2 状态放在四个地方](#2-状态放在四个地方)——日志、磁盘、内存、纯本地 |
+| 重建会丢什么 | [§3 重建：seed 是一次有损投影](#3-重建seed-是一次有损投影) |
+| 两边为什么不一样 | [§4 六类冲突来源](#4-冲突来源归成六类) |
+| 想看一个真实案例 | [§5 goal 锁死](#5-一个已实证的案例goal-锁死已修复) |
+| 我要新增一个状态 | [§6 新增状态时的判据](#6-新增状态时的判据)——七个问题 |
+| 现在付的代价 | [§7 当前实现](#7-当前实现以及它付的代价) |
+
 ## 1. 两条公理
 
 先固定判据。它比「谁写谁拥有」更严格，因为这个仓库已经在「谁写谁拥有」上失败过：那条判据允许每个写者拥有自己写的东西，于是每一处「这次先本地写一下」都能自证合理，而它们的和正是现在这个混合存储。
@@ -35,11 +49,11 @@
 | `request/header`（本地锚点） | 远端工具表在本地没有意义，本地模型不会打那些调用 | **写者唯一；保留的两行之一，理由最强** | 承认例外并把它关小：只写 `ask_user_question` 一个工具，绝不让它参与任何「远端有什么工具」的推断。当前 `contextBreakdown.toolsTokens` 正被它污染（§3.4） |
 | `plugin:dsh-waypoint/log-gap`、`plugin:dsh-waypoint/routing-miss` | 诊断记录，自己的命名空间 | 写者唯一，危害最小 | 应移出会话日志另存；留着就要说明「只在本次挂载内可见」 |
 
-八行里，两行是**刻意保留**的，而且理由不同：`request/header` 是「本地根本没有远端对应物」的那一种——远端那份描述的是它的模型能调什么工具，重放过来只会让本机声称拥有调不到的工具；`session/title` pin 不是重命名，而是让本机标题服务对一段不归本机拥有的对话收手的唯一手段，删掉它，DSH 自己的标题服务会写标题、并在装了 `all-prompts` 时为本机不拥有的对话花一次模型调用（完整论证在 [session-adapters.md](session-adapters.md) §10 缺口二）。
+上面六行里，两行是**刻意保留**的，而且理由不同：`request/header` 是「本地根本没有远端对应物」的那一种——远端那份描述的是它的模型能调什么工具，重放过来只会让本机声称拥有调不到的工具；`session/title` pin 不是重命名，而是让本机标题服务对一段不归本机拥有的对话收手的唯一手段，删掉它，DSH 自己的标题服务会写标题、并在装了 `all-prompts` 时为本机不拥有的对话花一次模型调用（完整论证在 [session-adapters.md](session-adapters.md) §10 缺口二）。
 
 诊断记录那一行（`plugin:dsh-waypoint/*`）不是会话事实：它留在本插件自己的命名空间里，危害最小，代价是「只在本次挂载内可见」（§2.1）。
 
-其余五行没有本地写可留：队列、乐观提示、合成 `turn/end`、挂载时对齐沙箱模式都已消掉，`model/selection` 只剩草稿那一半——而草稿那一半也不再写日志，改为记在草稿记录上、物化时转发一次（§4.7）。代价写在「副作用」一列里：那才是这个设计真正要付的成本，而现在的实现把它换成了一次往返，而不是一个不会自己暴露的混合存储。
+其余四行没有本地写可留：队列、乐观提示、合成 `turn/end`、挂载时对齐沙箱模式都已消掉，`model/selection` 只剩草稿那一半——而草稿那一半也不再写日志，改为记在草稿记录上、物化时转发一次（§4.7）。代价写在「副作用」一列里：那才是这个设计真正要付的成本，而现在的实现把它换成了一次往返，而不是一个不会自己暴露的混合存储。
 
 队列**不在这张表里**：它归远端 Agent 所有，镜像重放远端写的 `agent/inbox/spliced`，用 `GET /sessions/:id/pending` 读远端当前的队列，编辑/删除/steer 转发到远端的 `sessionController.updateQueue`（见 [sessions.md](sessions.md) §3）。沙箱模式也不在：它是远端日志里的事实，本地投影只是本机对上次重放结果的折叠，切换走 `setPermissionPresetOnHost`。
 
@@ -83,24 +97,18 @@
 | `request/header`（只含 `ask_user_question` 的锚点） | `localQuestionHeader`（seed 时） | 远端有它自己的，被刻意丢弃 | 每次重建由本地重新造 |
 | `plugin:dsh-waypoint/log-gap` | `#appendPlaceholder` | **没有** | 丢失 |
 | `plugin:dsh-waypoint/routing-miss` | `WorkspaceAttribution` | **没有** | 丢失 |
-| `plugin:*`（远端插件自己写的记录，如 `plugin:worktree/created`） | 远端 | 有 | 读不回来；传输半条已落地（`ignorable` 开始随事件旅行），重放半条还没有（见下） |
+| `plugin:*`（远端插件自己写的记录，如 `plugin:worktree/created`） | 远端 | 有 | 读得回来（见下），但只在窗口内——窗口外的历史照例丢掉 |
 
-最后一行值得单独一段，因为它的两个失败机制不同、症状却一样。
+最后一行曾经同时坏在美国两条路径上，而现在两条都修好了——记住修复的形状，因为它决定了什么仍然会丢。
 
-`eventRole` 把 `plugin:` 前缀整体判为 `local-only`，于是 seed 过滤器（`#buildSeedWindow` 里那条 `eventRole(event.type) !== 'local-only'`）把远端插件记录全部丢掉——**重建路径直接丢**。
+**故障的形状**：`eventRole` 曾把 `plugin:` 前缀**整体**判为 `local-only`，于是 seed 过滤器（`#buildSeedWindow` 里那条 `eventRole(event.type) !== 'local-only'`）把远端插件记录全部丢掉，重建路径**直接丢**。实时路径看似保住了，但 `appendRemoteEvent` 当时走的是 `session.append(type, data)`，而 `Session.append` 产出的信封没有 `ignorable: true`；DSH 的 `pluginRecordOf` 明确要求 `event.ignorable === true` 才承认一条记录是插件记录，所以那条记录在实时路径上也折不进任何投影。用户看到的是 `worktree` 投影为空——命令实际在远端跑过、checkout 也建出来了，但「这个会话创建过哪些 worktree」在本机是空的，而且不报错。
 
-实时路径看似保住了：`#appendEvent` 只按 `isInjectedContext` 与 `spanInsideWindow` 过滤，两者对插件记录都返回 false，`appendRemoteEvent` 于是走 `session.append(type, data)`。但这一步**不是** `appendPluginRecord`：`Session.append` 产出的信封没有 `ignorable: true`，而 DSH 的 `pluginRecordOf` 明确要求 `event.ignorable === true` 才承认一条记录是插件记录（`dsh-session` 里只有 `Session#appendRecord` 会写这个标记）。实测结果：
+**现在两条都落在正确的一侧**：
 
-```
-append()            -> plugin:worktree/created | ignorable = (absent)
-pluginRecordOf(...) -> undefined
-appendPluginRecord  -> plugin:worktree/created | ignorable = true
-pluginRecordOf(...) -> { type: 'plugin:worktree/created', … }
-```
+- `eventRole`（`packages/local-plugin/src/mirror/events.ts`）只把**本插件自己的** `plugin:dsh-waypoint/` 判为 `local-only`，别的 owner 写的 `plugin:` 记录落 `bookkeeping` 并重放。seed 过滤器因此保留远端插件记录。
+- `toSeedEvent` 把 `ignorable: true` 带到 seed 上，`appendRemoteEvent` 对带标记的事件走 `commitPluginRecord`，于是 DSH 读得懂它是一条记录。
 
-所以远端插件记录**既不活过重建，也在实时路径上折不进任何投影**。用户看到的是 `worktree` 投影为空——命令实际在远端跑过、checkout 也建出来了，但「这个会话创建过哪些 worktree」在本机是空的，而且不报错。这不是「缓存过期」，是**这条重放路径对这类事件从来没有正确过一次**。
-
-写到这里时，本工作树上只有这条修复的**传输半条**：`RemoteSessionEvent` 新增了 `ignorable?: true`，remote-agent 的 `toWireEvent` 开始把这个标记复制给客户端（否则镜像连「这条记录本来可跳过」都无从知道）。重放半条——`appendRemoteEvent` 在重新追加时保留标记、以及 seed 不再把前缀当 `local-only`——还没有落地，所以上面两段描述的仍是现状。这也是为什么 §7 第一优先那一段把它写成「本分支的下一次改动」，而不是「已完成」。
+**剩下的仍然是窗口**：`mirrorMaxEvents` 之外的历史照例丢掉，所以一条早于窗口的 `plugin:worktree/created` 不会把 worktree 投影补回来。这是窗口本身的性质，不是这类事件的特例。
 
 同一条推论也解释了为什么本插件自己的记录必须用 `appendPluginRecord`：`log-gap` 与 `routing-miss` 都走它，所以它们至少在同一次挂载内可读；只是同样不活过重建。
 
@@ -316,19 +324,19 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 
 权限预设、审批策略、模型选择在草稿上都没有远端可写——远端会话还没创建。自然的做法是写进草稿自己的日志，因为那是「本机唯一的一份」；但**物化可能复用那份日志**：草稿被归档再恢复时，`#teardownStalled` 会把仍然活在 `#sessions` 里的那个 `Session` 交回给 `#reattachExisting`，而后者只在它上面重放快照后缀，一条既有事件都不会被移除。于是一条本地追加会留在变成镜像的那份日志里，并成为 `#transcriptBeyondRecord` 眼里的「水位线之上、本机没写过的节点」——远端从没写过的 `permission/preset` 或 `model/selection` 被读成远端内容，重放地板被抬到 `snapshot.cursor`，中间到达的远端事件被静默丢弃（`#transcriptBeyondRecord` 的修复分支正是 `record.lastSeq = Math.max(record.lastSeq, snapshot.cursor)`）。pin 被漏在 `MIRROR_WRITES_TOO` 之外时是同一个故障。所以正确的位置是草稿对象本身（`PendingBlankSession` 上的字段），物化时**一次**转发，之后由重放接替。
 
-这条在本工作树里**还没有落地**，而且现状正好是它要禁止的形状，所以必须写清楚：
+**三个旋钮现在都记在 `PendingBlankSession` 上，物化时各转发一次。** 它们曾经一个都没有这样做，而三种坏法各不相同——记下来是因为每一种都在代码里看起来更省事：
 
-- **权限预设**：草稿上调用会被适配器答 `false`（`setPermissionPresetOnHost` 对 `remoteSessionId === ''` 直接返回，注释写着「草稿的预设随第一条提示出行」），而适配器拿到 `false` 就回落到原装 `permissionPresets.set` —— 原装 `set` 用裸 appender 往**草稿的日志**里写 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键。物化时那份日志会被 `#reattachExisting` 复用，于是这三个键成了镜像日志的开头，正是本节开头描述的那个故障。也就是说，「随第一条提示出行」这句注释所承诺的转发**并不存在**。
-- **审批策略**：`installMirroredApprovalPolicy` 对草稿会转发，而 `forwardApprovalPolicy` 对 `remoteSessionId === ''` 返回 `false`、不抛错，适配器于是返回 `undefined`。结果既没写本地、也没转发——草稿上的审批选择被**静默丢弃**，既没有故障也没有效果。
-- **模型选择**：唯一做了正确事情的一个——写在草稿日志里，由 `#applyDraftSelection` 在第一条提示**之前**转发一次。这也是它仍需要留在 `MIRROR_WRITES_TOO` 的原因（§2.1）。
+- **权限预设**曾走过最危险的那条：适配器对草稿答 `false`，落到原装 `permissionPresets.set`，后者用裸 appender 往**草稿的日志**里写 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键。物化时那份日志被 `#reattachExisting` 复用，于是这三个键成了镜像日志的开头，正是本节开头描述的那个故障。
+- **审批策略**曾经最安静：`forwardApprovalPolicy` 对草稿返回 `false` 而不抛错，适配器于是返回 `undefined`——既没写本地、也没转发，选择被**静默丢弃**，没有故障也没有效果。
+- **模型选择**曾经是最接近正确的那个，但它写的是草稿日志，所以仍需 `MIRROR_WRITES_TOO` 兜着（§2.1）。
 
-所以这条规则现在的用途是**给正在本分支落地的改动定位置**，不是描述现状：草稿的预设与审批策略应当记在 `PendingBlankSession` 的字段上，物化时连同第一条提示一次转发，而不是走进 `permissionPresets.set` 或悄悄消失。写在这页里，是因为这条判断一旦丢了，下一个人会重新把三个键 JSON 进草稿日志——那在三份代码里都看起来更省事。
+现在 `setPermissionPresetOnHost` 与 `forwardApprovalPolicy` 都把值记在 `PendingBlankSession` 的 `permissionPreset` / `approvalPolicy` 字段上并返回 `'draft'`，`selectForBlank` 记 `selection`；适配器只在 `'not-mirror'` 时回落到原装方法。这条规则值得写在这里，是因为它一旦丢了，下一个人会重新把三个键 JSON 进草稿日志——那在三份代码里都看起来更省事。
 
 **（二）队列坞只在已连接时读宿主机，否则回落到重放的 `inbox` 投影。**
 
 `pendingQueues(runtime)` 先看主机相位，不是 `connected` 就答 `undefined`，把读者交给 `queuedInput`。理由是 `runtime.pending` 是「主机上一次的答复」，而这一侧无法判断它有多旧：一台主机已经排空的队列会继续被渲染成当前输入，且没有任何迹象表明那只是一份快照。重放是诚实的回落——它是主机真正写进日志的那一份。代价被接受：一条主机已接受、但还没落进它日志的条目，在连接恢复前不可见。
 
-这条在**本工作树里是真的**：`pendingQueues` 现在以 `#hostPhase(...) !== 'connected'` 开头返回 `undefined`，而 `runtime.pendingAt`——记录「这份副本读到什么时候」的字段——连同 `types.ts` 里的声明一起删掉了。它唯一的下游用途是判断副本有多旧，而现在的规则是「不必判断，干脆不用它」。这是「删掉一个状态」而不是「修好一个状态」，所以它同时也是 §1 的一次应用。
+现在的实现正是这样：`pendingQueues` 以 `#hostPhase(...) !== 'connected'` 开头返回 `undefined`，而 `runtime.pendingAt`——记录「这份副本读到什么时候」的字段——连同 `types.ts` 里的声明一起删掉了。它唯一的下游用途是判断副本有多旧，而现在的规则是「不必判断，干脆不用它」。这是「删掉一个状态」而不是「修好一个状态」，所以它同时也是 §1 的一次应用。
 
 ## 5. 一个已实证的案例：goal 锁死（已修复）
 
@@ -377,7 +385,7 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 
 - **已落地**：`packages/local-plugin/test/node/mirror-event-roles.test.ts` —— `classifies every event type this build knows` 要求 DSH 已知的每个事件类型都在角色表里有答案，`has no role left for a type the mirror simply drops` 要求表里不再有「丢弃」这一档。两条合起来正是原先那条待办：不允许任何来源落进「非 user 即噪声」的兜底。
 - **已落地**：`packages/local-plugin/test/node/mirror-goal-replay.test.ts` —— `folds create, its round and its completion without latching` 断言本地折叠无 `failure`、`roundsStarted` 为 1、横幅跟到 complete；`latches when the round message is missing, which is what the old filter produced` 用同一份日志去掉那条轮次，断言它**仍然**锁死（没有这一半，将来某个「什么都保留」的过滤器会让这个文件继续通过却什么也证明不了）；`is reported once and left alone, because reopening the Session is the recovery` 钉住报告与「不换会话」两件事。
-- **还开着**：一条 fixture，把 `plugin:worktree/created` 分别走实时路径与 seed 路径，断言两条路折出来的 `worktree` 投影相同。按现在的代码它两条路都读不回来（§2.1），所以这条测试同时也钉住那个已知缺口，修好时它要求一起改。
+- **还开着**：一条 fixture，把 `plugin:worktree/created` 分别走实时路径与 seed 路径，断言两条路折出来的 `worktree` 投影相同。两条路（`commitPluginRecord` 与带上 `ignorable` 的 `toSeedEvent`）现在都已经存在，缺的正是这条把两者钉在一起的测试——没有它，任何一条路径退化都不会被发现。
 - **还开着**：一条「重建两次结果相同」的性质测试：同一份远端日志跑两次 `#buildSeedWindow` + 折叠，投影必须逐字段相等。
 
 ## 7. 当前实现，以及它付的代价

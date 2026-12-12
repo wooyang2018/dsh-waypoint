@@ -9,15 +9,16 @@
 | [`usage/`](usage/getting-started.md) | 装、用、配、安全 | 使用者与运维 |
 | [`internals/`](internals/architecture.md) | 机制：一个远端目录怎么变成本地工作区 | 改代码的人 |
 | [`contributing/`](contributing/development.md) | 构建、测试、验收、适配新 DSH 版本 | 贡献者与维护者 |
-| [`design/`](design/remote-catalog-bridge.md) | 两篇设计取舍记录 | 想知道"为什么不是另一种做法"的人 |
+| [`design/`](design/remote-catalog-bridge.md) | 设计取舍记录（每篇都是别处没有记录的） | 想知道"为什么不是另一种做法"的人 |
 
-## 三个入口
+## 从这里开始
 
 | 你想做什么 | 从这里开始 |
 |---|---|
 | **我要安装并使用** | [快速上手](usage/getting-started.md) → 出问题看 [运维指南](usage/operations.md) 的故障排查表 |
 | **我要改代码** | [远端工作区原理](internals/architecture.md) → 按那张"想改 X 看哪里"表跳到具体机制页 |
-| **我正在排障** | [运维指南](usage/operations.md) → 按症状跳到连接、工作区或会话页 |
+| **我正在排障** | [运维指南](usage/operations.md) 的故障排查表 → 按症状跳到连接、工作区或会话页 |
+| **我要从上游 `dsh-remote` 迁移过来** | [运维指南 §13](usage/operations.md#13-从上游-dsh-remote-bundle-迁移过来) |
 
 ## `usage/` — 上手与运维
 
@@ -41,7 +42,7 @@
 | [文件与终端](internals/files-and-terminals.md) | 文件列表、搜索、Git、`@` 菜单与 PTY 怎么到达远端机器 | 开发者 |
 | [端口转发](internals/port-forwarding.md) | 点一个 loopback 链接怎么打开远端 dev server，以及它做不到什么 | 开发者 |
 | [模型凭据](internals/model-credentials.md) | 模型密钥放在哪台机器上，远端被告知了什么 | 开发者、运维 |
-| [Wire protocol](internals/protocol.md) | 线上契约：端点、信封、错误表、每条路由、数值边界、机器校验的导出清单 | 实现者、审计者 |
+| [远端开发线协议](internals/protocol.md) | 线上契约：端点、信封、错误表、每条路由、数值边界、机器校验的导出清单 | 实现者、审计者 |
 | [镜像路径的主机归属](internals/mirror-host-resolution.md) | 一个远端绝对路径为什么不能反推出主机，歧义为什么被拒绝而不是猜 | 改路径归属的人 |
 | [本地状态的所有权](internals/local-state-ownership.md) | 影子会话自留了哪些状态（日志、磁盘、内存、纯本地）、重建会丢什么、六类冲突来源，以及新增状态时的判据 | 给镜像加状态、或解释“两边为什么不一样”的人 |
 
@@ -50,7 +51,7 @@
 | 页面 | 回答什么问题 | 写给谁 |
 |---|---|---|
 | [开发](contributing/development.md) | 工作区布局、构建脚本、文档门禁、Windows 包管理器 shim | 贡献者 |
-| [测试](contributing/testing.md) | 从隔离沙箱到真实主机运行的每一层验证，以及 CI 的两个 job | 贡献者 |
+| [测试](contributing/testing.md) | 从隔离沙箱到真实主机运行的每一层验证，以及 CI 的三个 job | 贡献者 |
 | [验收运行](contributing/acceptance.md) | 真实主机上的验收 harness：运行前怎么认证主机，为什么环境故障不能报成产品故障 | 有 SSH 主机的贡献者 |
 | [适配新的 DSH 版本](contributing/adapting-to-dsh-releases.md) | 从一个已测试的 DSH 版本迁到下一个的完整清单 | 维护者 |
 | [踩坑记录与历史决策](contributing/pitfalls.md) | 已经修掉的坑、量过又推翻的结论、被否掉的替代方案，以及明知的未做项 | 动手改机制之前先查一眼的人 |
@@ -58,7 +59,7 @@
 
 ## `design/` — 设计取舍
 
-两篇，因为别处没有记录它们的取舍。它们讲**为什么**是这样、以及被否决的方案错在哪；机制本身在 `internals/` 的页面里。
+这些页面存在的原因是别处没有记录它们的取舍。它们讲**为什么**是这样、以及被否决的方案错在哪；机制本身在 `internals/` 的页面里。
 
 - [镜像会话的远端命令与技能目录](design/remote-catalog-bridge.md)
 - [`@` 文件引用](design/remote-file-references.md)

@@ -15,3 +15,5 @@
     questionTimeoutMs: 0
     terminalIdleTimeoutMs: 1800000
     approvalTimeoutMs: 0
+    # Both this machine's UI and the remote Web UI may answer an approval.
+    dualAnswer: both

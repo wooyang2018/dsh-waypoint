@@ -435,7 +435,7 @@ neither reads the other's state:
 
 Nothing is migrated automatically. If you are switching over, remove the old bundle
 (`dsh plugin --profile <p> remove dsh-remote-local-plugin`) so two Settings sections cannot appear,
-then follow [docs/usage/operations.md](docs/usage/operations.md#13-switching-over-from-the-upstream-dsh-remote-bundle)
+then follow [docs/usage/operations.md](docs/usage/operations.md#13-从上游-dsh-remote-bundle-迁移过来)
 for moving the host registry and cleaning up the old `dsh-remote-agent.service` on the remote host.
 
 ## Documentation

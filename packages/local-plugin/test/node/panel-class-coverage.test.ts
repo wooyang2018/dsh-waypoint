@@ -1,31 +1,25 @@
 /**
- * The status dots are coloured by a class name built at run time.
+ * The half of the dot problem that a compiler cannot answer: orphan rules.
  *
- * `panel-host-card.tsx` composes `` `dshwp-dot-${host.phase}` `` and
- * `` `dshwp-dot-${forward.phase === 'listening' ? 'connected' : forward.phase}` ``,
- * so a stylesheet text search for `.dshwp-dot-connected` finds the *rule* and
- * nothing that uses it, and nothing anywhere connects the rule to the union it
- * is meant to cover. Before this file existed the two could drift silently: a
- * phase renamed in `HOST_PHASES` kept its old rule, which then styled nothing,
- * and a new phase simply had no colour at all — both render as a page that looks
- * plausible and one dot that is the wrong shade.
+ * These classes used to be built by interpolation, and the file that used to
+ * live here compared `HOST_PHASES` against `panel.css` in both directions. That
+ * was two checks wearing one name:
  *
- * So the two directions are compared mechanically:
+ * - "every union value has a class" is now `DOT_CLASS`, `FORWARD_DOT_CLASS`,
+ *   `WORKSPACE_DOT_CLASS` and `WORKSPACE_STATE_CLASS` in `panel-classes.ts`. A
+ *   value with no entry is a type error at the call site, which is earlier and
+ *   more precise than a test, and it survives the rename that a test would have
+ *   to be hand-edited for.
+ * - "no rule styles a class nothing produces" is *not* expressible in the type
+ *   system: the stylesheet is text. A phase renamed in `HOST_PHASES` leaves its
+ *   old rule behind, styling nothing, and every reference search still finds
+ *   both ends. That is what this file still does.
  *
- * - every value of `HOST_PHASES` has a rule, or appears in an explicit
- *   allow-list with the reason it falls through to the base colour;
- * - every `.dshwp-dot-*` rule in `panel.css` names a value some union can
- *   actually produce — a rule nobody can reach is dead CSS that no reference
- *   search can find.
- *
- * The allow-list is the part that keeps this honest rather than brittle. Today
- * `disconnected` has no rule on purpose: the base `.dshwp-dot` colour is already
- * the neutral one, and `panel.css` says so in a comment. Listing it here turns an
- * unstated accident into a decision, and a phase added tomorrow without either a
- * rule or an entry fails this test instead of quietly rendering the base colour.
- *
- * The workspace rows use the same pattern (`` `dshwp-workspace-dot-${mirror}` ``,
- * where `mirror` is `MirrorWorkspaceState`), so they are held to it too.
+ * The workspace state class is worth a sentence because it looks like the same
+ * thing and is not. `dshwp-workspace-state-*` carries no styling at all on
+ * purpose — `settings-workspaces.scenario.json` selects it to observe which side
+ * of a mirror a row is on. It is an acceptance hook, not dead CSS, so it is
+ * listed in `panel-classes.ts` and must never be deleted for looking unused.
  *
  * @module test/panel-class-coverage
  */
@@ -34,8 +28,13 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import type { MirrorWorkspaceState } from '../../src/host-api/contract.ts'
-import { HOST_PHASES, type PortForwardRuntime } from '../../src/hosts/types.ts'
+import {
+  DOT_CLASS,
+  FORWARD_DOT_CLASS,
+  WORKSPACE_DOT_CLASS,
+  WORKSPACE_ROW_CLASS,
+  WORKSPACE_STATE_CLASS,
+} from '../../src/client/panel-classes.ts'
 
 const CSS = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'client', 'panel.css'), 'utf8')
 
@@ -43,11 +42,11 @@ const CSS = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'client', 
  * The class names a stylesheet actually *defines*, ignoring prose.
  *
  * A plain `includes('.dshwp-dot-connected')` is the wrong question twice over:
- * the comment above those rules spells out the composed template and mentions
- * the class names, so a rule that was deleted would still "match" its own
- * obituary; and a class named only in a comment styles nothing. This reads the
- * file the way a browser does — comments removed first, then class names taken
- * from the selectors that precede a declaration block.
+ * the comment above those rules mentions the class names, so a rule that was
+ * deleted would still "match" its own obituary; and a class named only in a
+ * comment styles nothing. This reads the file the way a browser does — comments
+ * removed first, then class names taken from the selectors that precede a
+ * declaration block.
  *
  * @param css - the stylesheet source.
  * @returns every `.name` defined by a rule, without the leading dot.
@@ -67,86 +66,37 @@ export function definedClasses(css: string): Set<string> {
   return found
 }
 
-/** A phase that deliberately has no rule of its own, and why. */
-interface Fallback {
-  readonly phase: string
-  readonly why: string
+/**
+ * Every non-null class the panel can build, derived from the tables themselves.
+ *
+ * Reading `panel-classes.ts` rather than restating the union is what keeps this
+ * file from becoming the second place a phase has to be added. `null` is the
+ * declared fall-through: that value builds no class, so it can reach no rule.
+ *
+ * @returns the reachable `.name` values, without the leading dot.
+ */
+function reachableClasses(): Set<string> {
+  const tables: Array<Record<string, string | null>> = [
+    DOT_CLASS,
+    FORWARD_DOT_CLASS,
+    WORKSPACE_DOT_CLASS,
+    WORKSPACE_STATE_CLASS,
+    WORKSPACE_ROW_CLASS,
+  ]
+  const names = new Set<string>()
+  for (const table of tables) {
+    for (const value of Object.values(table)) {
+      if (value !== null) names.add(value)
+    }
+  }
+  return names
 }
 
-/**
- * Phases and forward phases that intentionally fall through to the base colour.
- *
- * Each entry is a claim about the stylesheet, so it is asserted rather than
- * assumed: `disconnected` must have no rule (otherwise the entry is stale and the
- * comment in `panel.css` is lying), and the rest exist to document the fall-through.
- */
-const HOST_FALLBACKS: readonly Fallback[] = [
-  {
-    phase: 'disconnected',
-    why: 'the base `.dshwp-dot` colour is already the neutral one, so it needs no rule',
-  },
-]
-
-/** The forward phases, which are rewritten before the class name is built. */
-const FORWARD_PHASES: readonly PortForwardRuntime['phase'][] = ['idle', 'listening', 'error']
-
-/**
- * The class a forward phase produces.
- *
- * `listening` borrows the connected colour rather than owning a rule, which is
- * why the mapping lives here instead of being implied by the union.
- */
-function forwardClass(phase: PortForwardRuntime['phase']): string {
-  return `dshwp-dot-${phase === 'listening' ? 'connected' : phase}`
-}
-
-describe('panel status classes cover the unions that build them', () => {
-  it('colours every host phase, or records why it falls through', () => {
-    const defined = definedClasses(CSS)
-    const missing = HOST_PHASES.filter(phase => !defined.has(`dshwp-dot-${phase}`))
-    const allowed = new Set(HOST_FALLBACKS.map(fallback => fallback.phase))
-    const unexplained = missing.filter(phase => !allowed.has(phase))
-
-    assert.deepEqual(
-      unexplained,
-      [],
-      `these phases build a class nothing defines: ${unexplained.join(', ')}. `
-        + 'Give each a rule in panel.css, or add it to HOST_FALLBACKS with the reason it '
-        + 'keeps the base colour.',
-    )
-  })
-
-  it('keeps the fall-through list true, so it documents rather than hides', () => {
-    const defined = definedClasses(CSS)
-    for (const { phase, why } of HOST_FALLBACKS) {
-      assert.equal(
-        defined.has(`dshwp-dot-${phase}`),
-        false,
-        `HOST_FALLBACKS says ${phase} has no rule (${why}), but panel.css defines one. `
-          + 'Either delete the rule or drop the entry — a stale entry silently allows the gap '
-          + 'this test exists to catch.',
-      )
-    }
-  })
-
-  it('colours every forward phase, including the one that borrows a name', () => {
-    const defined = definedClasses(CSS)
-    for (const phase of FORWARD_PHASES) {
-      const name = forwardClass(phase)
-      assert.ok(
-        defined.has(name),
-        `a forward in phase ${phase} renders .${name}, which panel.css does not define`,
-      )
-    }
-  })
-
-  it('defines no dot rule that no union can produce', () => {
-    const reachable = new Set<string>([
-      ...HOST_PHASES.map(phase => `dshwp-dot-${phase}`),
-      ...FORWARD_PHASES.map(forwardClass),
-    ])
+describe('panel.css defines no rule for a class nothing produces', () => {
+  it('has no dot rule outside the reachable values', () => {
+    const reachable = reachableClasses()
     const orphans = [...definedClasses(CSS)]
-      .filter(name => name.startsWith('dshwp-dot-'))
+      .filter(name => name.startsWith('dshwp-dot-') || name.startsWith('dshwp-workspace-dot-'))
       .filter(name => !reachable.has(name))
 
     assert.deepEqual(
@@ -157,34 +107,9 @@ describe('panel status classes cover the unions that build them', () => {
     )
   })
 
-  it('colours every workspace mirror state', () => {
-    // The union lives on the wire contract, which is the side that decides the
-    // value; the row composes `dshwp-workspace-dot-${mirror}` from it.
-    const states: readonly MirrorWorkspaceState[] = ['active', 'removed', 'unmirrored']
-    const defined = definedClasses(CSS)
-    for (const state of states) {
-      assert.ok(
-        defined.has(`dshwp-workspace-dot-${state}`),
-        `a ${state} workspace renders .dshwp-workspace-dot-${state}, which panel.css does not define`,
-      )
-    }
-  })
-
-  it('defines no workspace dot rule outside the mirror states', () => {
-    const defined = definedClasses(CSS)
-    const reachable = new Set(['active', 'removed', 'unmirrored'].map(state => `dshwp-workspace-dot-${state}`))
-    const orphans = [...defined]
-      .filter(name => name.startsWith('dshwp-workspace-dot-'))
-      .filter(name => !reachable.has(name))
-
-    assert.deepEqual(orphans, [], `these rules style no reachable mirror state: ${orphans.join(', ')}`)
-  })
-})
-
-describe('the class extractor reads selectors, not prose', () => {
-  it('ignores a class named only in a comment', () => {
-    // The stylesheet's own comment names `dshwp-dot-${phase}` and several class
-    // names; counting those would make a deleted rule look present.
+  it('states no class in a comment that a rule would then appear to define', () => {
+    // The comment above `.dshwp-dot-connected` names the class it colours, so an
+    // extractor that read prose would report a deleted rule as present.
     const css = '/* .dshwp-dot-ghost { background: red } */\n.dshwp-dot-real { background: blue }'
     const defined = definedClasses(css)
     assert.equal(defined.has('dshwp-dot-ghost'), false, 'a commented-out rule defines nothing')
@@ -197,5 +122,19 @@ describe('the class extractor reads selectors, not prose', () => {
     const css = '.a,\n.b,\n.c { color: red }'
     const defined = definedClasses(css)
     for (const name of ['a', 'b', 'c']) assert.ok(defined.has(name), `${name} is part of the group`)
+  })
+})
+
+describe('the acceptance hooks are not mistaken for dead classes', () => {
+  it('still names a workspace state class for every mirror state', () => {
+    // These two are selected by `settings-workspaces.scenario.json`; having no
+    // CSS rule is correct and is exactly why a reference search finds nothing.
+    for (const state of ['active', 'unmirrored', 'removed'] as const) {
+      assert.equal(
+        WORKSPACE_STATE_CLASS[state],
+        `dshwp-workspace-state-${state}`,
+        `${state} must keep the name the acceptance scenario waits on`,
+      )
+    }
   })
 })

@@ -19,6 +19,7 @@ import { fill } from './fill.ts'
 import { HostActionMenu, type MenuAction } from './HostActionMenu.tsx'
 import type { CopyKey, Translate } from './locale.ts'
 import { GlobeIcon, PlugIcon, PowerIcon, RestartIcon } from './panel-icons.tsx'
+import { DOT_CLASS, FORWARD_DOT_CLASS, withClass } from './panel-classes.ts'
 import { ModelSection } from './panel-models.tsx'
 import { WorkspaceSection } from './panel-workspaces.tsx'
 
@@ -219,7 +220,7 @@ function ForwardedRow(props: ForwardedRowProps): JSX.Element | null {
                 means the forward is still waiting for a connection — which is not
                 an error and must not be drawn as one. */}
             <span
-              className={`dshwp-dot dshwp-dot-${forward.phase === 'listening' ? 'connected' : forward.phase}`}
+              className={withClass('dshwp-dot', FORWARD_DOT_CLASS[forward.phase])}
               aria-hidden="true"
             />
             <code className="dshwp-forward-map">
@@ -308,7 +309,7 @@ export function HostCard({
       aria-expanded={expanded}
       onClick={() => { void onToggle(host) }}
     >
-      <span className={`dshwp-dot dshwp-dot-${host.phase}`} aria-hidden="true" />
+      <span className={withClass('dshwp-dot', DOT_CLASS[host.phase])} aria-hidden="true" />
       <div className="dshwp-host-main">
         <div className="dshwp-host-title">
           <strong>{host.label}</strong>

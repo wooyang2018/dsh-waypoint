@@ -58,6 +58,23 @@ describe('citationsIn', () => {
   it('does not read a link fragment as a citation', () => {
     assert.deepEqual(citationsIn('See [the gate](../x.md#文档门禁) for the rule.'), [])
   })
+
+  it('reads a called member, because `()` is the spelling that once hid three dead citations', () => {
+    // Found in an audit: three pages cited `#save()`, a member that had been split
+    // into `#saveCritical` and `#saveAdvisory`. The old pattern required the closing
+    // backtick to follow the identifier, so none of them was ever checked.
+    assert.deepEqual(citationsIn('It runs `#save()` in the stream.'), [{ name: 'save', line: 1 }])
+  })
+
+  it('reports a called member that no longer exists', () => {
+    const problems = docSymbolProblems(
+      '/nonexistent',
+      new Map([['docs/a.md', 'Then `#save()` returns.']]),
+      new Set(['saveAdvisory', 'saveCritical']),
+    )
+    assert.equal(problems.length, 1)
+    assert.match(problems[0] ?? '', /#save\b/u)
+  })
 })
 
 describe('docSymbolProblems', () => {
