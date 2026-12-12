@@ -3416,12 +3416,15 @@ export class RemoteMirrorService {
     runtime: MirrorRuntime,
     stored?: MirrorModelSelection,
   ): Promise<void> {
-    // The route this draft was created under wins. Re-deriving it here answers a
-    // different question — `selectionForBlank` reads only what this profile or the
-    // draft's own log states, while creation also consults the host's catalog —
-    // and the two disagreeing is what sent `deepseek-official` to a host that has
-    // never served it.
-    const selection = stored ?? this.selectionForBlank(session)
+    // What the draft's own log says wins: a user who picked a model while looking
+    // at the blank must keep that pick. The stored selection is the *fallback* for
+    // a draft nobody touched, and it exists because creation and materialization
+    // used to answer that question differently — creation consults the host's
+    // catalog, `selectionForBlank` does not. On a host whose only credential is
+    // not `deepseek-official`, that disagreement forwarded a route the host has
+    // never served, `selectModel` never answered, and the first prompt was
+    // swallowed with no error anywhere.
+    const selection = this.#recordedBlankSelection(session) ?? stored
     if (selection === undefined) return
     const inFlight = runtime.pendingSelection
     if (inFlight !== undefined && inFlight.provider === selection.provider
@@ -3514,11 +3517,27 @@ export class RemoteMirrorService {
 
   /** Initial model selection used by a blank Agent before the mirror exists. */
   selectionForBlank(session: Session): MirrorModelSelection | undefined {
+    return this.#recordedBlankSelection(session) ?? this.#defaultSelection()
+  }
+
+  /**
+   * What this draft's own log says, with no default filled in.
+   *
+   * Split from {@link selectionForBlank} because the two questions differ at
+   * materialization: a draft the user picked a model on must forward *that*, while
+   * a draft nobody touched should forward the route it was created under — which
+   * creation resolved against the host's catalog. Folding the local default in
+   * here would answer `deepseek-official` for the second case and shadow the
+   * stored selection on a host that never served it.
+   *
+   * @param session - the draft's Session.
+   * @returns the recorded choice, or undefined when the log holds none.
+   */
+  #recordedBlankSelection(session: Session): MirrorModelSelection | undefined {
     const state = modelSelectionState(this.#projections, session)
     return toMirrorSelection(state?.pending)
       ?? toMirrorSelection(state?.lastUsed)
       ?? latestSelection(session)
-      ?? this.#defaultSelection()
   }
 
   /**
