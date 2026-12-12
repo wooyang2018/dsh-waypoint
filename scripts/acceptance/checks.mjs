@@ -166,6 +166,40 @@ export function skipped(checks, id, assertion, reason) {
 }
 
 /**
+ * What a step declared with `expectError` has to throw.
+ *
+ * A scenario could only express "this worked": a rejection — a model the host
+ * refuses, an archive it will not take — was recorded by the runner as a failure
+ * and broke the step loop. So the one behaviour those cases exist for was the one
+ * the dialect could not assert, and the half that mattered was left to a reader.
+ *
+ * Two optional halves, because they fail differently. `code` is the machine's own
+ * answer (`LocalError` and protocol errors carry one) and is the half worth
+ * asserting: it survives a reworded message. `message` is a substring, for the
+ * cases where the code is shared and the sentence is what distinguishes them.
+ * `{}` says only "this must throw", which is still a real assertion — a step that
+ * succeeded would then be the failure.
+ *
+ * @param {unknown} error What the step threw.
+ * @param {{ code?: string, message?: string }} expected The scenario's declaration.
+ * @returns {{ ok: boolean, detail: string }} Whether it matches, and what was seen.
+ */
+export function matchesExpectedError(error, expected) {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? String(/** @type {{ code?: unknown }} */ (error).code)
+    : ''
+  const message = error instanceof Error ? error.message : String(error)
+  const seen = `threw ${code === '' ? '' : `${code}: `}${message}`
+  if (expected.code !== undefined && code !== expected.code) {
+    return { ok: false, detail: `${seen} — expected code ${expected.code}` }
+  }
+  if (expected.message !== undefined && !message.includes(expected.message)) {
+    return { ok: false, detail: `${seen} — expected the message to mention ${JSON.stringify(expected.message)}` }
+  }
+  return { ok: true, detail: seen }
+}
+
+/**
  * Compare one observed value against the scenario's expectation.
  *
  * Supported expectation forms, deliberately few:

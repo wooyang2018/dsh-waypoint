@@ -29,7 +29,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
-import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, skipped, tally } from './checks.mjs'
+import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, matchesExpectedError, skipped, tally } from './checks.mjs'
 import { hostApi, startHost } from './drivers/host.mjs'
 import { startDesktop } from './drivers/desktop.mjs'
 import { certify, probe, readAgentState } from './env.mjs'
@@ -70,6 +70,28 @@ const DRIVERS = new Set(['agent', 'host', 'ui', 'desktop'])
  * @property {string} verb Verb name from the registry.
  * @property {Record<string, unknown>} [args] Per-step arguments the verb reads.
  * @property {Record<string, unknown>} [expect] Per-observation expectations.
+ * @property {ExpectedError} [expectError] Treat a throw from this step as the
+ *   expected outcome rather than as a failure.
+ */
+
+/**
+ * A step that is supposed to fail.
+ *
+ * Without this, a scenario could only express "this worked". A rejection — a
+ * model the host refuses, an archive the host will not take — had no shape in the
+ * dialect at all: the runner recorded the throw as a failure and broke out of the
+ * loop, so the one behaviour those cases exist for was the one they could not
+ * assert.
+ *
+ * The declaration is deliberately narrow. `code` matches the error's own `code`
+ * (a `LocalError` or a protocol code), and `message` is a substring of its text.
+ * Both are optional, and an empty `expectError: {}` says only "this step must
+ * throw" — which is still a real assertion, because the step passing would then
+ * be the failure.
+ *
+ * @typedef {object} ExpectedError
+ * @property {string} [code] Exact error code the throw must carry.
+ * @property {string} [message] Substring the thrown message must contain.
  */
 
 /**
@@ -573,6 +595,17 @@ async function runSteps() {
         outDir,
       })
     } catch (error) {
+      // A step that declared `expectError` is asserting the throw, so this branch
+      // records a pass and keeps going: breaking here is what made a rejection
+      // unassertable, which is why the two cases listed in `acceptance.md` could
+      // describe a refusal they had no way to prove.
+      const expected = /** @type {ExpectedError | undefined} */ (step.expectError)
+      if (expected !== undefined && typeof expected === 'object') {
+        const { ok, detail } = matchesExpectedError(error, expected)
+        exact(checks$, `${label}.${step.verb}.expected-error`, `${step.verb} fails the way the scenario expects`, ok, redact(detail))
+        log(`step ${label} threw as expected: ${redact(detail)}`)
+        continue
+      }
       checks$.push({
         id: `${label}.${step.verb}.threw`,
         kind: 'exact',
@@ -585,6 +618,20 @@ async function runSteps() {
     }
     writeArtifact(`${label}-${step.verb.replace(/\./gu, '-')}.json`, observations)
     log(`step ${label} observations=${JSON.stringify(redactDeep(observations)).slice(0, 400)}`)
+    // The other direction of `expectError`: the step declared that it must fail and
+    // did not. Without this the declaration would be satisfied by silence — the run
+    // would be green on the strength of a step that never exercised the refusal, so
+    // a fix that made the operation start succeeding would read as a pass.
+    if (step.expectError !== undefined) {
+      exact(
+        checks$,
+        `${label}.${step.verb}.expected-error`,
+        `${step.verb} fails the way the scenario expects`,
+        false,
+        'the step completed instead of throwing, so the refusal it declares never happened',
+      )
+      log(`step ${label} was expected to fail and did not`)
+    }
     if (step.expect !== undefined) {
       // The verb's own `exact(...)` checks and the scenario's `expect` end up in
       // the same `checks` array, which is why a scenario may assert a fact the verb

@@ -13,7 +13,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { applyExpect, applyJudgement, createChecks, exact, fold, judged, tally } from './checks.mjs'
+import { applyExpect, applyJudgement, createChecks, exact, fold, judged, matchesExpectedError, tally } from './checks.mjs'
 
 /** @type {import('./checks.mjs').Markers} */
 const markers = { manifest: '1.1.4', build: '1.1.4-dev-test', buildBase: '1.1.4', dshTarget: '0.2.2-rc.5', target: 'acceptance-host' }
@@ -137,4 +137,41 @@ test('an unsupported expectation shape cannot pass by falling through', () => {
   applyExpect(checks, 'step2.agent.state', { port: 38775 }, { port: { roughly: 30000 } }, markers)
   assert.equal(checks[0]?.status, 'fail')
   assert.match(String(checks[0]?.detail), /unsupported expectation/u)
+})
+
+test('an expected error is matched on the code it carries', () => {
+  // The half worth asserting. A `LocalError` and a protocol error both carry a
+  // code, and a reworded message is not a behaviour change — unlike a code, which
+  // is what the client branches on.
+  const refused = Object.assign(new Error('the host refused this model'), { code: 'llm/model-unavailable' })
+  assert.equal(matchesExpectedError(refused, { code: 'llm/model-unavailable' }).ok, true)
+  assert.equal(matchesExpectedError(refused, { code: 'session/not-live' }).ok, false)
+  assert.match(matchesExpectedError(refused, { code: 'session/not-live' }).detail, /expected code session\/not-live/u)
+})
+
+test('a declared message is a substring, so wording can grow around it', () => {
+  const refused = Object.assign(new Error('the host refused this model: not installed'), { code: 'llm/model-unavailable' })
+  assert.equal(matchesExpectedError(refused, { message: 'not installed' }).ok, true)
+  assert.equal(matchesExpectedError(refused, { message: 'no such provider' }).ok, false)
+  // Both halves, when the scenario names both.
+  assert.equal(matchesExpectedError(refused, { code: 'llm/model-unavailable', message: 'refused' }).ok, true)
+})
+
+test('an empty declaration asserts only that the step threw', () => {
+  // Legal, and still a real assertion: the step succeeding is the failure. This is
+  // the form a scenario uses when the point is "this is refused", not "refused for
+  // this reason" — and pinning the wording there would make every copy edit a red.
+  assert.equal(matchesExpectedError(new Error('anything'), {}).ok, true)
+  assert.equal(matchesExpectedError('a thrown string', {}).ok, true, 'a non-Error throw still counts as a throw')
+  // A throw with no `code` cannot satisfy a code assertion, rather than passing by
+  // omission — that is the direction this has to fail in.
+  assert.equal(matchesExpectedError(new Error('no code here'), { code: 'anything' }).ok, false)
+})
+
+test('the detail names what was thrown when the expectation does not match', () => {
+  const refused = Object.assign(new Error('nope'), { code: 'request/invalid' })
+  const { detail } = matchesExpectedError(refused, { code: 'mirror/unsupported' })
+  assert.match(detail, /request\/invalid/u, 'the observed code is in the report')
+  assert.match(detail, /nope/u, 'so is the message')
+  assert.match(detail, /mirror\/unsupported/u, 'and the expectation it failed')
 })

@@ -328,7 +328,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 以下每一项**不是人的待办**，是 agent 还没做成的事——缺的是环境或能力，不是缺一个人去点。写在这里是为了让「没覆盖」有名字，而不是把它们混进上面那份人的清单。
 
-- **审批到达本地卡片并把决定送回远端。** 缺的是一个**产品层**的决定，不是场景：DSH 0.2.2-rc.5 把审批服务注册成 `approval`，而本仓库有九处代码查的是 `userApproval`（`remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具）。后果是 `#canSetApprovalPolicy()` 永远答 false，agent 从不广告 `session.approval`，`installMirroredApprovalPolicy` 拿到 `undefined` 后**静默返回空 disposer**。改名牵动 peer 区间（`>=0.2.2-rc.2 <0.3.0-0`），要先确认 rc.2 叫哪一个，所以需要一次单独的决定。
+- **审批到达本地卡片并把决定送回远端。** 缺的是一个**产品层**的决定，不是场景。DSH 0.2.2-rc.5 把审批服务注册成 `approval`（`declare module '@deepseek-ai/cordis' { interface Context { approval: ApprovalService } }`），而本仓库曾有九处代码查 `userApproval`；`ctx.get` 对没注册的名字答 `undefined`，于是 `#canSetApprovalPolicy()` 永远答 false、agent 从不广告 `session.approval`、`installMirroredApprovalPolicy` **静默返回空 disposer**。**已经改完**：服务名统一为 `approval`，两个方向都有断言（`patch-contract-coverage.test.ts` 的「a service name this repository has to guess right」、`agent.test.ts` 的同类用例），各自验过在旧名字下会红。peer 区间不需要动——`0.2.2-rc.2` 与 `0.2.2-rc.5` 两端都只注册 `approval`，所以整个支持范围原本都够不到，这不是一次基线迁移。剩下要做的只是**在真机上跑一遍**，那需要一台配好凭据、能让模型真的调一个写工具的主机。
 
 - **提问到达本地卡片。** 这一条试了八种假设，全部实测推翻：`mirrorRemote: false`（设成 `true` 结果相同）、能力守卫（`question.follow` 在 agent 广告的能力清单里）、路由路径（`/questions/events` 确实在已部署的包里）、agent 版本（换成 `1.5.1` 后结果相同）、本地流未连（`#syncHost` 是唯一调用者，`syncHostNow` 在镜像关闭时直接抛错——但镜像打开后卡片仍不出现）。**当前状态是可复现的观测，不是结论**：`ask_user_question` 被调用（`tool/call` 有 1 条），`tool/result` 永远是 0，页面无卡片，主机日志无 warning。
 
@@ -341,23 +341,25 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
   | 尝试 | 结果 |
   |---|---|
   | `ui.text` / `ui.attr` 读选择器的瞬时提示 | 读不到。DSH 的 `Toast` 渲染在 composer 卡片的 portal 里，`ui.*` 的 role/selector 只解析主文档；portal 是兄弟节点，按选择器找它就是找不到 |
-  | 断言 `host/session/model` 抛错 | `run.mjs` 把抛出的步骤记为**场景失败**，不是"预期内的拒绝"；今天没有 `expectError` 之类的写法，加一个等于给驱动开一条新语义 |
+  | 断言 `host/session/model` 抛错 | **已解决。** `run.mjs` 原来把抛出的步骤一律记为场景失败，所以「预期内的拒绝」没有写法；现在步骤可以声明 `expectError: { code?, message? }`，抛错即通过、抛错内容不符仍失败、**该抛而没有抛也算失败**。`session.model` 接受任意 `provider/model`，所以一条不存在的模型就足以触发远端拒绝，不需要注入故障 |
   | 让远端目录广告一个它装不了的模型 | 需要一台能改 provider 表的主机，且目录的 `models` 由远端 agent 自己报；场景声明 `autoProvision: false` 时改不了它，声明 `true` 会让远端 `dsh web` 重启一次 |
   | 断开主机再点选择 | 断连时拒绝发生在 `#requireConnectedHost`，路径与"远端拒绝"不同，证明不了后者 |
 
-  结论：留在本清单，不进套件。要补它需要一个"预期失败"的断言原语，那是驱动层的新能力，不是场景能绕过去的。
+  结论：**服务层那一半现在可写了**——`session.model` 指一个远端路由不了的 `provider/model`，步骤声明 `expectError: { code: … }`。仍缺的是**最后一步**：拒绝之后用户在**选择器**里看到那句话。那条提示渲染在 portal 中，而 `ui.*` 只解析主文档（上表第一行），所以它要么给 `ui.text` 加一个跨 portal 的读法，要么由 DSH 把提示放进主文档。**触发器停在原模型**这一半反倒是可读的（`ui.text` 读触发器标签不需要 portal），只是它证明的是「没变」——一个在动作从未发生时会立刻通过的断言，所以必须与「拒绝确实发生了」成对使用才有意义，而那一条现在有了。
 - **归档失败时那一行留在列表里**。`session-archive` 覆盖成功的那一半（按下快捷键之后远端会话真的从 `session.list` 里消失）；失败的一半要求远端 `archive` 返回错误，同时行仍在。试过的：
 
   | 尝试 | 结果 |
   |---|---|
-  | `fault.*` 注入"这条路由失败" | 只有 `fault.restart-remote`，它重启或杀掉远端进程，没有单路由失败的能力 |
+  | `fault.*` 注入"这条路由失败" | 只有 `fault.restart-remote`，它重启或杀掉远端进程，没有单路由失败的能力。**评估后决定不做**，理由见下 |
   | 停掉远端再点归档 | 停掉之后同一步之后的所有观测都失去连接，"行仍在"与"页面已经死了"分不开 |
   | 用 `session.list` 的 `contains: false` 事后确认 | 方向相反：它能证明"发生了"，不能证明"没有发生"。断言一个缺席需要一个在那一刻可读的计数，而 `session.list` 没有 `count` 之外的时间语义 |
   | `ui.count` 数侧栏行数 | 需要一个稳定选择器；侧栏行按 `treeitem` 的 accessible name 定位，而归档失败时这一行**没有**任何视觉变化，等于断言"没有变化"，会立刻通过——这正是被 §「判定检查」列为假通过的那种写法 |
 
-  结论：留下。补它需要两个新能力：驱动层能"让某条路由失败"，以及一个能在注入时刻证明缺席的读。
+  结论：留下。补它需要两个新能力：驱动层能"让某条路由失败"，以及一个能在注入时刻证明缺席的读。**第二个才是真正的缺口**——第一个即使做出来，也只是让这一行变得可触发；而"行仍在"在注入那一刻仍然只能靠「没有变化」来断言，那正是上表最后一行认定的假通过。所以按投入顺序，先要有的是一个**能证明缺席的读**（一个带时间语义的行计数），而它不依赖故障注入；在那之前加 `fault.fail-route` 只会把一条假通过变成一条更容易触发的假通过。
 
-**六条都不是人的待办**：没有一条需要人在中途点界面。前两条卡在产品决定（审批服务名、提问链路），第三条卡在同一个决定加一台能服务该 provider 的主机，第四条卡在一台可以被改回旧版本的主机，最后两条卡在驱动层缺两个能力（"预期失败"的断言，以及"让某条路由失败"的注入）。
+  **`fault.fail-route` 为什么判定为不做。** 它要在远端 agent 里开一个"某条路由必定失败"的开关，而那个开关只能从 agent 侧读到：要么加一条诊断路由（协议面新增一条谁都不用的路由），要么让它读一个只有测试会写的文件（一个生产二进制里为测试存在的旁路）。两者都是「为测试改产品」，而它换来的仍然只是上表中一条仍会被判为假通过的断言。`fault.restart-remote` 不同：它做的是一次真实故障（杀掉进程），不是伪造一个响应，所以它不需要产品配合。这条按 [`pitfalls.md`](pitfalls.md#被否掉的替代方案) 的体例记在这里，而不是留在清单里当作待办。
+
+**六条都不是人的待办**：没有一条需要人在中途点界面。第一条（审批）**代码侧已修完**，剩下只在真机上验证；第二条（提问链路）卡在一个可复现但未定论的观测上；第三条卡在同一台能服务该 provider 的主机上；第四条卡在一台可以被改回旧版本的主机；最后两条卡在驱动层：其中一条的"预期失败"原语**已经补上**（`expectError`），另一条的故障注入**评估后不做**，真正缺的是一个能证明缺席的读。
 
 
 ## 覆盖归属
