@@ -6,15 +6,15 @@
 
 ## 0. 七条意见的处置
 
-七条全部落地。右列是落地的提交在 `arch-review-remediation` 分支上的主题，判据见 §8。
+七条都已处置。右列是落地的提交在 `arch-review-remediation` 分支上的主题，判据见 §8。**「处置」不等于「按原计划的形状落地」**——第 5 条就是这种情形，见下。
 
 | # | 意见 | 处置 | 状态 |
 |---|---|---|---|
-| 1 | `mirror/service.ts` 太大，耦合靠手写上界守 | `mirror/record-store.ts` 拿走 `mirrors.json` 的格式；四份 seq 判定收成一个 `#projectEvent`；`#hosts` 上界 34 → 31 | ✅ |
+| 1 | `mirror/service.ts` 太大，耦合靠手写上界守 | `mirror/record-store.ts` 拿走 `mirrors.json` 的格式；四份 seq 判定收成一个 `#projectEvent`；耦合预算随后**整体删除**（理由见 §7） | ✅ |
 | 2 | 命名空间策略表是「文档 + 告警」，不是运行时判定 | `installUnclassifiedRefusals` 让未分类操作**拒绝**而不是跑本地；清单仍在 `namespace-policy.ts`，但现在有一条断言它在拒 | ✅ |
 | 3 | 契约检查只对一个服务查形状 | 六张签名表接上；五个不可测的服务记进 `UNMEASURABLE_STOCK_SHAPES` 并说明原因；`patch-contract-coverage.test.ts` 两个方向都断言 | ✅ |
 | 4 | 审批 / 通知挂在 500ms 心跳上 | 审批流补 `snapshot` 帧 + `#reconcile` + 上限；通知按会话领取 | ✅ |
-| 5 | 两条到达路径各自判定 seq | 四份判定收敛成一个 `#projectEvent`，返回四态 | ✅ |
+| 5 | 两条到达路径各自判定 seq | 四份判定收成一个 `#projectEvent`，返回四态。**计划里的 `ProjectionRunner` 没有落成那个名字**：持有这些表的类是 `ProjectionTables`（`mirror/event-projector.ts`），判定在 `#projectEvent` 里，两条驱动循环只调它。`grep` 计数因此是 **2 而不是 1**——剩下那一处是流循环的提前退出，见 §7.2 | ✅（形状与原计划不同） |
 | 6 | `MAX_CONCURRENT_POLLS` 每进程、隧道每主机 | 按主机分道的 `PollGatePool`；重复字面量上移到 protocol；`check-limit-duplication.mjs` 守它 | ✅ |
 | 7 | provision / 装 Node / 重装 / `installBlocked` 状态流转 | 见 §6 的动作 × 状态表，四处不一致已修 | ✅ |
 
@@ -211,9 +211,16 @@ Durable record 是最干净的一刀。它的依赖我逐个量过：`#config`�
 
 关键事实：**`#state` 在全类里只被 `#load` 与 `#writeRecords` 两个人命名**（`grep` 可验），也就是文件格式的所有者本来就只有它俩。抽出去之后 `#state` 从枢纽表里消失（2 → 0），`#runtimes` 也不再被持久化代码引用。构造入参：`stateDir`、`clock`、以及一个 `readWindows()` 回调（替掉 `#sessionRows`）。
 
-### 7.2 第二刀：`ProjectionRunner`
+**现在核对这条判据**：`grep -n "this\.#state\b" packages/local-plugin/src/mirror/service.ts` 应当只剩表访问器那几行（`#sessionRows` / `#workspaceRows` / `#hiddenRows` / `#document` 的 getter 与 setter），加上字段声明本身。文件格式在 `mirror/record-store.ts` 里。
 
-把第 5 节那四份判定收成一个 `consume(event): 'duplicate' | 'gap' | 'projected' | 'skipped'`，内部包住投影锁。`#poll` 与 `#followStream` 退化成两个驱动循环，只调它。落地后 `grep -c "event.seq < runtime.record.lastSeq"` 应为 1。
+### 7.2 第二刀：判定收成一处（原计划叫 `ProjectionRunner`）
+
+把第 5 节那四份判定收成一个判定，内部包住投影锁。`#poll` 与 `#followStream` 退化成两个驱动循环，只调它。落地后 `grep -c "event.seq < runtime.record.lastSeq"` 应为 1。
+
+**实际落地的形状与这段计划有两处不同，记在这里而不是悄悄改掉：**
+
+- **名字。** 没有 `ProjectionRunner` 这个类。持有这些表的是 `ProjectionTables`（`mirror/event-projector.ts`），判定本身在 `#projectEvent`（`mirror/service.ts`）。计划里那个名字描述的是一个「包住锁的执行器」，而实际需要独立的是**表**——锁与副作用留在 service 里，因为 `appendRemoteEvent` 改一个 `Session`、`#prefetchChanges` 要够到主机、`#appendEvent` 还驱动运行状态机，那些是副作用与控制流而不是投影记账。
+- **计数是 2，不是 1。** 第二处不是漏改的副本，而是 `#followStream` 在一次循环里对「这条已经在锁外被判定为重复」的提前退出（原注释：*The outer check is an early exit only*）。删掉它会让每一次重放都去占一条车道和一把锁，只为被告知自己是重复的——那是拿性能换一句判据的字面真理。判据因此改成它能真正担保的那句话：**决定只有一处（`#projectEvent` 内，锁内重读位置），流上那一处是已注明的提前退出，不参与判定**。改判据的理由写在这里，因为不然下一个人会以为判据被迁就了。
 
 ### 7.3 不做的事
 
@@ -230,7 +237,7 @@ Durable record 是最干净的一刀。它的依赖我逐个量过：`#config`�
 | S3 | 为每个适配器补 `signatures` | 断言"每个 `REQUIRED_*` 都有同名 signatures 条目"；故意改错 arity 时红 |
 | S4 | 审批队列补对账；通知按会话领取 | 两条新单测：远端不再 pending 时队列被关；跨会话通知不丢 |
 | S5 | 未分类命名为拒绝 | 模拟未分类操作得到 `mirror/unsupported` 的单测 |
-| S6 | 两刀 + 枢纽收缩 | `#state` 的读者只剩表访问器；seq 判定点只剩 1 处 |
+| S6 | 两刀 + 枢纽收缩 | `#state` 的读者只剩表访问器；决定只有一处（`#projectEvent` 内），`grep` 计到 2 是因为流上有一处已注明的提前退出，见 §7.2 |
 | S7 | 第 6 节的四处不一致 | `restart` 失败进入重试的用例；断开卡片不显示 retry |
 
 ## 9. 这些结论怎么被验证

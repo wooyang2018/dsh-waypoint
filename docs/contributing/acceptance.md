@@ -207,6 +207,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 - `requires.noHost` 让驱动**不注册**那台 SSH 主机，于是只有「加主机之前」才存在的状态可达：空的发现列表、创建对话框结尾的 **Connect a remote host…**、一个没有任何镜像记录的一次性 home。它是 `requires` 而不是一步，因为驱动要一次性决定，而不是让场景去撤销一次自己没要求的 `host/add`。声明它的场景里 `hostApi.hostId` 是空串而不是抛错，于是需要主机的 verb 以自己的措辞失败，而不是报在驱动上。
 - `requires.pluginConfig.remoteDshHome` 换掉这次运行跟**哪个** agent 说话：`/tmp` 下的一个绝对路径会让插件在那边部署并使用一次性 home，而不是操作者的 `~/.dsh`，认证与每个 `agent.state` 步都读那个 home。当场景需要一个主机上并没有在跑的构建时用它——否则对象就是操作者自己的 agent，而一个往它里面装的场景没法跑两次而不被察觉。那个 home 必须在运行**之前**存在且是当前的（认证发生在驱动启动之前）；场景里的 `autoProvision` 只是不让连接时的对账变成一次安装。
 - `steps` 就是运行：`verb`、可选 `args`、可选 `expect`。
+- `expectError`（在一步上）声明**这一步必须失败**。`{ code: "…" }` 比较错误自己的码，`{ message: "…" }` 是消息子串，`{}` 只要求「抛了」。四个方向都断言：对得上 → 通过；对不上 → 失败；**该抛而没抛 → 失败**；同一段里再写 `expect` → 场景校验直接拒绝（抛出的步骤没有观测可比）。用它来表达一次**被拒绝**的操作——例如 `session.model` 指一个远端路由不了的 `provider/model`。不要用它来表达环境故障：那是 `requires` 或 `environment-invalid` 的事。
 - `expect` 的键命名一个**观测**并比较它。支持四种比较形式：字面量（或标记）表示相等，`{ min: n }` 表示下界，`{ matches: "…" }` 表示正则，`{ includes: [...] }` 表示包含。有五个标记——`$manifest`、`$build`、`$buildBase`、`$dshTarget`、`$target`——它们在更长的字符串里也会展开，这正是 `^$buildBase` 有用的原因。更丰富的 DSL 被否决了：一个能表达任意逻辑的场景格式是没人读的格式。把 `includes` 放在 `expect` 顶层的旧形式已退役，并会明确失败。
   **没有嵌套对象**：`{ "host": { "connected": true } }` 会以 `unsupported expectation` 失败。需要子字段时让 verb 把它拍平成一个观测（`state.view` 就是为此把主机行摊成 `connected`、`forwardCount`、`modelSource` 等平铺键），而不是让场景去表达一次嵌套比较。
 - `judged`（顶层）声明只有读者能决定的检查。它一直开着，直到一份判定文件回答它，这就是未判定的运行以 3 而非 0 退出的原因。**能写成精确断言就别用 `judged`**，理由见下一节。
@@ -332,7 +333,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 - **提问到达本地卡片。** 这一条试了八种假设，全部实测推翻：`mirrorRemote: false`（设成 `true` 结果相同）、能力守卫（`question.follow` 在 agent 广告的能力清单里）、路由路径（`/questions/events` 确实在已部署的包里）、agent 版本（换成 `1.5.1` 后结果相同）、本地流未连（`#syncHost` 是唯一调用者，`syncHostNow` 在镜像关闭时直接抛错——但镜像打开后卡片仍不出现）。**当前状态是可复现的观测，不是结论**：`ask_user_question` 被调用（`tool/call` 有 1 条），`tool/result` 永远是 0，页面无卡片，主机日志无 warning。
 
-- **重启后原生空白在第一次提示时被提拔。** 链路已经全部打通（`blank-promotion` 场景，见场景表），但它在本机报 `environment-invalid`，原因是**另一个真实缺陷**：`#createBlankSession` 在 `#defaultSelection()` 为空时硬编码回退到 `{ provider: 'deepseek-official', model: 'deepseek-flash' }`。一次性 profile 不组合 default-model 服务，而这台主机唯一的凭据是 `tt-switch-…`，于是那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束。写死的回退到一台主机可能不服务的 provider 是产品决定，修法（留空让远端用自己的默认，或从能力清单里挑可用路由）需要单独定。
+- **重启后原生空白在第一次提示时被提拔。** 链路已经全部打通（`blank-promotion` 场景，见场景表），它在本机仍报 `environment-invalid`，但原因**不再是插件缺陷**：场景需要一台能真的答一轮的主机（`requires.needsProvider`），而这次运行的主机唯一凭据是 `tt-switch-…`。当初让它在**每台**主机上都失败的那个缺陷——`#createBlankSession` 在 `#defaultSelection()` 为空时硬编码回退到 `deepseek-official`——已由 `22101a1` 修掉：现在是本机默认、主机目录 `default`、`UNSTATED_SELECTION` 三档，最后一档让远端跑自己的路由。所以这一条现在的状态是「等一台配好凭据的主机」，与第一条（审批）同类。
 
 - **旧 agent 上的拒绝**（重命名缺 `session.rename`、断连拒绝、已命名草稿不物化）。harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以跑不出缺能力的 agent；`autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、能被改回旧版本的主机。
 
@@ -389,7 +390,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 审批到达本地 UI 且决定回到远端 | **未覆盖，且不是缺场景** | 提示词本身能过（`session-prompt` 绿），但一次需要写文件的轮次在两台测试主机上都以 `MISSING_CREDENTIAL` 结束：`llm-deepseek: no API key for provider route "deepseek-official"`。也就是说，**要触发一次审批，得先让远端模型真的调一个写工具**，而这两台主机的 provider 路由拿不到 key。补它需要一台配好 `deepseek-official` 凭据的主机，不是补一个 verb |
 | 提问到达本地卡片 | **未覆盖，同上** | 同样要模型主动调 `ask_user_question`，卡在同一个凭据上 |
 | 两个工作区的未发送草稿互相隔离 | 已覆盖 | `draft-isolation`：往第 0 行输入 `DRAFT-ONLY-IN-A`，切到第 1 行时 `ui.selected` 断言选中确实换了、输入框为空，切回第 0 行时草稿恢复。**「切换发生」由 `aria-selected` 证明**，所以「草稿被共享」与「点击没生效」不再混为一谈——这正是它第一次没被提交的原因 |
-| 重启后创建的原生空白在第一次提示时被提拔 | **有场景，但本机报 `environment-invalid`** | `blank-promotion`：经侧边栏「新建会话」创建空白、断言远端列表不动、重启宿主、从留下的 composer 发第一条提示。链路已全部打通（为此修了四个驱动缺陷，见该 commit），但它撞上 `#createBlankSession` 硬编码回退到 `deepseek-official`，而本机只有 `tt-switch-…` 凭据。场景声明 `requires.needsProvider`，主机不满足时如实报环境无效 |
+| 重启后创建的原生空白在第一次提示时被提拔 | **有场景，但本机报 `environment-invalid`** | `blank-promotion`：经侧边栏「新建会话」创建空白、断言远端列表不动、重启宿主、从留下的 composer 发第一条提示。链路已全部打通（为此修了四个驱动缺陷，见该 commit）。如今它只缺一台能真的答一轮的主机：当初那条硬编码 `deepseek-official` 的回退已由 `22101a1` 修掉（见下一节），本机 `environment-invalid` 的原因是 `requires.needsProvider` 不满足，不是插件在编一个 provider |
 
 `workspace-dialog-nohost` 那一行值得读第二遍，因为它是「一行覆盖了一半」的例子：`requires.noHost` 让驱动**一开始就不注册**主机，所以「断开之后」这个运行期状态它到不了。要补那一半，需要一个能在场景中途断开主机的 verb——`fault.restart-remote` 的同类，但作用在连接而不是进程上。
 
@@ -404,10 +405,12 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 #### 已确认的产品缺陷（需要产品决定，不是补场景）
 
+前三条是这一轮整理时的状态。第一条**已在代码侧修掉**，留在表里是为了记住它长什么样，而不是因为它还开着；第二条同理；第三条仍开，但根因范围已缩小。
+
 | 缺陷 | 位置 | 证据 |
 |---|---|---|
-| 审批服务名不匹配 | `remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具 —— 共九处查 `userApproval` | DSH 0.2.2-rc.5 只注册 `approval`（在主机上 grep 已安装的包验证过：一个包注册 `approval`，零个注册 `userApproval`）。后果是 `#canSetApprovalPolicy()` 恒 false → agent 不公布 `session.approval` → `installMirroredApprovalPolicy` 静默返回空 disposer |
-| 空白会话的首条提示回退到硬编码 provider | `mirror/service.ts` 的 `#createBlankSession`：`#defaultSelection() ?? { provider: 'deepseek-official', model: 'deepseek-flash' }` | 一次性 profile 不组合 default-model 服务，而这台主机唯一凭据是 `tt-switch-…`。那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束。`blank-promotion` 因此声明 `requires.needsProvider` |
+| 审批服务名不匹配 | **已修**：九处 `userApproval` 全部改为 `approval`（`remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具） | DSH 注册的是 `approval`（在 `app.asar` 里解出 `dsh-user-approval/src/index.ts`：`interface Context { approval: ApprovalService }`；npm 上 `0.2.2-rc.2` 与 `rc.5` 两端都只注册它，零个 `userApproval`）。原来的后果是 `#canSetApprovalPolicy()` 恒 false → agent 不公布 `session.approval` → `installMirroredApprovalPolicy` 静默返回空 disposer。两个方向都有断言，且都验过在旧名字下会红 |
+| 空白会话的首条提示回退到硬编码 provider | **已修**（`22101a1`）：`#blankSelection` 现在是三档——本机 default-model 服务、**主机的**目录 `default`、最后 `UNSTATED_SELECTION`（一个不转发任何东西的占位，让远端跑自己的默认） | 当初一次一次性 profile 不组合 default-model 服务，而这台主机唯一凭据是 `tt-switch-…`，那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束。现在 `blank-promotion` 仍声明 `requires.needsProvider`，但原因是它需要一台**能真的答一轮**的主机，而不是插件在编一个 provider |
 | 附件提示本地显示成功但远端从未收到 | `mirror/service.ts` 的 `LazyRemoteMirrorAgent` 路径：`agents.ts` 的 `#deliver` → `service.ts` 的 `#materializeBlankOnce` | 截图证明附件 chip 与文案都在本地转写里；远端会话日志**只有 3 个事件**（`permission/preset`、`sandbox/mode`、`approval/policy`），`promptCount: 0`。本地与远端日志**都没有 error/warn**。在 `#sendPrompt` 周围加的探针**一行都没打印**。**服务侧那一半已被单独证伪为缺陷来源**，见下一节 |
 
 #### 附件那条缺陷的根因（本轮定位，「探针为什么一行都没打印」的答案）
@@ -537,7 +540,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 - **它不能在 CI 里跑。** 它需要一台可达主机，而一旦场景声明 `requires.model` 还需要一个模型 key；两者本地托管是刻意的，和它替代掉的那个套件一样。
 - **桌面载体是两命令检查，不是场景。** 原生文件对话框没法从这个 harness 驱动（见上），所以选择由人完成。
 - **只有一种故障存在。** `host-restart-recovery` 重启远端 `dsh web`；隧道被丢与端口被占还没有被注入。
-- **六项行为没有自动化覆盖**，逐条列在[尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为)，每条都写明了试过哪些路径、各自失败在哪。它们缺的是环境或驱动能力，不是缺一个人去点。
+- **有一批行为没有自动化覆盖**，逐条列在[尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为)，每条都写明了试过哪些路径、各自失败在哪。**项数不写在这里**（数那一节的列表是唯一权威）——它们缺的是环境或驱动能力，不是缺一个人去点，而其中一条的理由这一轮变了（见该节：`expectError` 已补上，故障注入评估后不做）。
 - **一个没有无障碍名的控件是不可达的。** 每个 `ui` verb 都按 role 加无障碍名解析（CSS 选择器是逃生口），所以一个没打标签的按钮会以「找不到」失败，而不是一次点错。
 - **`session-id-copy` 证明的是那个菜单项，不是它的缺席。** 「不是镜像的那一行不提供这个项」那一半停在接缝上：空白行压根没有右键目标，也没有任何 verb 能造出一个本地工作区、让它的 `+` 产出一个可供右键的普通本地会话。它的 `null`（本地）与空 id（草稿）两个答案归 `test/client/session-id-copy.test.ts` 管。
 - **没有轮次的会话没有行。** 侧边栏只在一个会话的日志里有内容之后才列它，所以任何要右键一个会话的 `ui` 场景都必须先发一条提示并声明 `requires.model`——`session-id-copy` 与 `session-archive` 都付了那次调用。

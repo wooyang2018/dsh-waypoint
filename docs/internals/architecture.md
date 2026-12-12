@@ -68,7 +68,7 @@
 | 运行时路由 | `subprocess`、`fs`、`sandbox`、`sandboxPolicy`、`workspaceChanges`、`workingDirectory` | 一次调用在**本机**跑还是在**会话所属主机**跑（[files-and-terminals.md](files-and-terminals.md)） |
 | 文件树与终端 | `workspaceFiles`、`sessionFileReferences`、`terminalController` | 原生文件面板、搜索、`@` 菜单与 PTY 的答案来自哪台机器（[files-and-terminals.md](files-and-terminals.md)） |
 | 会话自有状态 | `sessionController`（队列、重命名、fork、模型选择、路径打开）、`workspaceRegistry`（归档与取消归档）、`workspaceController`（工作区重命名）、`commands`、`sessionSkillCatalog` | 把一次写转发给会话的拥有者，而不是本地作答（[session-adapters.md](session-adapters.md)） |
-| 镜像命名空间策略 | `goals`、`agentTeams`、`jobController`、`subagents`、`messageFeedback`、`sessionFeedback`、`sessionToolResults`、`agentPresets`、`permissionPresets`、`userApproval`、`userQuestions` | 逐命名空间决定转发、拒绝还是留本地（[session-adapters.md](session-adapters.md)） |
+| 镜像命名空间策略 | `goals`、`agentTeams`、`jobController`、`subagents`、`messageFeedback`、`sessionFeedback`、`sessionToolResults`、`agentPresets`、`permissionPresets`、`approval`、`userQuestions` | 逐命名空间决定转发、拒绝还是留本地（[session-adapters.md](session-adapters.md)）。`approval` 是 `dsh-user-approval` 注册服务时用的名字，与包名不同 |
 
 另有 `tools` 上的**注册**（不是替换）：13 个 `remote_*` 模型工具，外加一条 `tools/pre-execute` 守卫，让每个主机写操作先要一次审批（`packages/local-plugin/src/tools.ts`）。
 
@@ -138,6 +138,14 @@
 | 在已物化的镜像会话上选 preset 只作用于本地 | 远端 preset 在它创建时就定下了；草稿上本地选择才是远端创建时用的值，所以这一项按设计留本地（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 
 「评估过、决定不做」的那几项——`mirror/service.ts` 的端口化、三份 `agentFor` 的合并、`remote-agent/service.ts` 的单类拆分、`workspace-add.ts` 的手写 DOM、`attachment.read` 的流式化——连同当时量过的规模与不做的理由，记在 [pitfalls.md](../contributing/pitfalls.md#明知的未做项)。
+
+**这张表有多少行不写在这里**，因为行数会随每一次得到结论的代价变化，而写死一个数会让它安静地过期。要核对时数一遍（33 行限制是写这段话时的读数）：
+
+```sh
+sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.md | grep '^| ' | grep -v '^| 限制 ' | wc -l
+```
+
+`grep '^| '` 会连表头一起数进来，所以后面那个 `grep -v` 是必需的——少了它得到的是 34，而那个数没有意义（它把两列表头当成了一条限制）。
 
 ## 5. 想改某处行为看哪里
 

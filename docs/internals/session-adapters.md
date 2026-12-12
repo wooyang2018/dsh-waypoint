@@ -439,7 +439,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 这张表分类的是 **Remote 命名空间**：一个镜像会话经 Host 的 Typert Gateway 能到达什么。那不是一个镜像触碰的全部表面。门面 Agent 活在**这个**进程里，所以任何接受 `Agent` 或 `Session` 并往里写东西的服务都能被**进程内**调用，根本不经过 Gateway——而一张线上名字的表既不能路由那些调用、也不能证明它们被路由了。
 
-一次 2026-12 的审计（由 `subagents.startActivation` 那个缺陷驱动，见 [pitfalls.md](../contributing/pitfalls.md#子会话曾在本地创建)）找出了下面六个表面。前四个由 `packages/local-plugin/src/remote/namespaces.ts` 里的适配器与镜像关闭；后两个是被记录下来的决定。
+一次 2026-12 的审计（由 `subagents.startActivation` 那个缺陷驱动，见 [pitfalls.md](../contributing/pitfalls.md#子会话曾在本地创建)）找出了下面六个表面（`grep -c '^### 缺口' docs/internals/session-adapters.md` 是这项的唯一权威，下文不写死数字）。前四个由 `packages/local-plugin/src/remote/namespaces.ts` 里的适配器与镜像关闭；后两个是被记录下来的决定。
 
 ### 缺口一：生成续写能到达宿主机
 
@@ -463,7 +463,9 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 **转发只有一处，而且不再随提示走。** 已物化的镜像由 `installSelection` 转发一次、本地不写；草稿把选择记在自己的日志里，由物化时的 `#applyDraftSelection` 在**第一条提示之前**转发一次。提示体里不带 provider/model：远端自己的 `promptSession` 只要看到这两个字段就会再跑一次它的 `selectModel`，于是每条消息都成了模型选择的第二个写者，值还是这台机器上次重放到的那个——另一台客户端换过模型之后就悄悄回退（这条契约由 `mirror-selection-forward.test.ts` 的 `sends the following prompt with no selection on it` 钉住）。
 
-### 缺口四：`userApproval.setPolicy` 已转发
+### 缺口四：`approval.setPolicy` 已转发
+
+服务名是 **`approval`**，不是 `userApproval`：`@deepseek-ai/dsh-user-approval` 这个包在 Context 上注册的是能力名（`declare module '@deepseek-ai/cordis' { interface Context { approval: ApprovalService } }`），而包名与它不同。这个区别在整条链上都是静默的：`ctx.get('userApproval')` 答 `undefined`，`#canSetApprovalPolicy()` 因此恒答 false、agent 从不广告 `session.approval`，而 `installMirroredApprovalPolicy` 把 `undefined` 读成「这台主机没有组合审批服务」，返回一个空 disposer——不报错、不告警、Settings 卡片也不会说它被绕过了。`patch-contract-coverage.test.ts` 的「a service name this repository has to guess right」把两个方向都钉住了。
 
 它**不**在这里追加 `approval/policy`、也不排队一条用 `agent.inject` 的通知：门面把 `inject` 实现成空操作，那样写只会得到一次成功的写入、一条永远不出现的通知、以及远端继续用它旧的策略。`POST /sessions/:id/approval` 把它记录在 agent loop 读它的地方，而重放的事件把策略与它的通知一起带回来（`installMirroredApprovalPolicy`，`packages/local-plugin/src/remote/namespaces.ts`）。
 
