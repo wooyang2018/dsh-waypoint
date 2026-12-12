@@ -397,6 +397,7 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 | 未做项 | 实测规模 | 为什么不做 |
 |---|---|---|
+| `mirrorSessions` 的**粒度** | 一个键，两个使用者（`start()` 的总开关与 `syncHostNow()` 的拒绝） | 名字已改成 `mirrorRemote`（旧名保留为弃用别名），因为它管的是**整套远端投影**：关掉它，工作区行、定时对账与手动同步一起停。但**「只要工作区行、不要会话」仍然做不到**，那需要把 `#syncHost` 里会话镜像那半单独门控，属于新功能而非改名。改名时的坑值得记着：`Config` 是 `z.object` 且没有 `.strict()`，未知键会被静默丢弃，所以旧名必须**继续出现在 schema 里**并在 `resolveConfig` 里作为回退读入——否则一个设了 `false` 的 profile 会在升级后安静地恢复成默认 `true` |
 | `mirror/service.ts` 的读者/写入者端口化 | `service.ts` 与 `{agents, client-claim, attribution}` 之间还留着一圈 **type-only** 环 | 拆它需要给这个类一个结构化端口，那是对公开面的改动，而不只是搬类型。类的剩余边是 `agents.ts` 为构造参数引用它——那是真依赖，不是错放的声明 |
 | 三份 `agentFor` 复制（`remote/fs.ts`、`remote/files.ts`、`remote/working-directory.ts`） | 三处各一份同名 helper | 它们已经都走 `outdatedAgent` 报同一种拒绝，差异只在参数；合并需要先决定这三条路由该不该共用一个能力检查，那是行为问题不是整洁问题 |
 | `remote-agent/service.ts` 的单类拆分 | 该文件仍是一个大类 + HTTP 层 | HTTP 侧已经改成 `Record<kind, …>` + `satisfies`（54 个 kind 全量回归），剩下的类是状态机本身，与 `mirror/service.ts` 同性质——按 [architecture.md](../internals/architecture.md#73-这个文件值得哪种改动) 的标准，它没有可搬的独立状态 |

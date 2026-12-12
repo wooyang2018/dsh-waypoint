@@ -112,7 +112,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-lazy` | `host` | 对一个镜像工作区打开空白会话只在本地创建会话、远端什么都不建，而镜像查询已经把它归属到它的主机——这正是「第一条消息还不存在时 dev server 链接就能转发」的原因 |
 | `terminal-remote` | `ui` | 在镜像会话里打开的终端是**远端**主机上的 shell：面板标题是 `Remote ·`，提示符停在远端工作区路径上 |
 | `session-archive` | `ui` | 对一个**已展开工作区里、轮次已结束的**镜像会话按 `Ctrl+Alt+A`，把它从**远端**列表移到归档集合，也就是 [sessions.md](../internals/sessions.md#8-归档重命名与-fork) §8 那条「本地到远端」的归档承诺。行按 `row: "created"`（`data-row-key`）定位，展开按 `aria-expanded="false"` 命中本场景自己的路径——两处都曾是「随便第一行」，在会话多于一个的工作区里会归档别人的会话 |
-| `session-id-copy` | `ui` | 镜像会话的行菜单在 DSH 自己的 **Copy Session ID** 旁提供 **Copy remote Session ID**，两个不是同一个 id：新项把 host 的 `session.create` id 放进剪贴板，原生项放本地镜像的。`mirrorSessions: false` 让其它每一行都不进侧边栏，而一次提示才让这个会话有行——日志里没有轮的会话不列，所以这个场景声明 `requires.model` |
+| `session-id-copy` | `ui` | 镜像会话的行菜单在 DSH 自己的 **Copy Session ID** 旁提供 **Copy remote Session ID**，两个不是同一个 id：新项把 host 的 `session.create` id 放进剪贴板，原生项放本地镜像的。`mirrorRemote: false` 让其它每一行都不进侧边栏，而一次提示才让这个会话有行——日志里没有轮的会话不列，所以这个场景声明 `requires.model` |
 | `session-fork` | `ui` | `Ctrl+Shift+F`（web 绑定；桌面载体是 `Ctrl+Alt+F`）从侧边栏 fork 打开着的镜像会话，**远端**目录恰好新增一个种子来自源前缀的子会话，侧边栏显示它那一行。跑在 `/tmp/waypoint-acceptance` 一次性 home 上，因为 fork 路由只存在于本构建的 agent 里；本地的切分、边界翻译与两个拒绝码由 `remote-refusals.test.ts` / `agent.test.ts` 的单元测试钉住，真实主机那一半由 `test-e2e/session-fork.e2e.ts` 钉住 |
 | `attachment-roundtrip` | `ui` | 拖到镜像会话输入框上的文件以文件分片出现在远端日志里——字节过了隧道，而远端引用的收据是它自己的 |
 | `model-menu` | `ui` | 镜像会话输入框里的模型菜单把**远端**主机的模型作为可选行提供，选一个仍然不创建远端会话 |
@@ -134,7 +134,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `terminal-input` | `ui` | 在远端终端里用 `ui.keyboard` 逐字键入 `echo WP-$((6*7))` 并回车，面板出现 `WP-42`。`terminal-remote` 只证明提示符在远端，这一条证明**按键到达了远端 PTY**——xterm 只转发真实按键，`fill` 永远到不了 |
 | `link-forward-click` | `ui` | 转写里那个远端 loopback 地址被渲染成 `target="_blank"` 的锚点、`href` 精确等于远端地址；同一端口经 `host/ports/publish` 发布后在本机服务 fixture 的内容与深路径。**点击那一半仍未证明**，见下：这一条的标题写明了它只管隧道那一半 |
 
-| `blank-promotion` | `ui` | 侧栏 **New session** 建的空白会话是**本地**的：它扛过一次远端重启，并在第一条提示时被提升成镜像会话。`mirrorSessions: false` 让其余每一行都不进侧栏，`requires.model` 付那次真实调用 |
+| `blank-promotion` | `ui` | 侧栏 **New session** 建的空白会话是**本地**的：它扛过一次远端重启，并在第一条提示时被提升成镜像会话。`mirrorRemote: false` 让其余每一行都不进侧栏，`requires.model` 付那次真实调用 |
 | `desktop-carriers` | `desktop` | 桌面外壳把一个外部地址交给系统浏览器，而浏览器载体在那里是 `window.open`——两个宿主的载体面不同，且差异是**单向**的（桌面缺的东西在 Web 上测不出来） |
 | `draft-isolation` | `ui` | 一条没发出去的草稿属于**一个**会话：切走时它被隐藏，切回来时它还在。`requires.model` 因为要先把会话做出来 |
 | `new-session-global` | `ui` | 侧栏**全局** New session 落到镜像工作区上，并且保持远端惰性——远端什么都不建 |
@@ -330,7 +330,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 - **审批到达本地卡片并把决定送回远端。** 缺的是一个**产品层**的决定，不是场景：DSH 0.2.2-rc.5 把审批服务注册成 `approval`，而本仓库有九处代码查的是 `userApproval`（`remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具）。后果是 `#canSetApprovalPolicy()` 永远答 false，agent 从不广告 `session.approval`，`installMirroredApprovalPolicy` 拿到 `undefined` 后**静默返回空 disposer**。改名牵动 peer 区间（`>=0.2.2-rc.2 <0.3.0-0`），要先确认 rc.2 叫哪一个，所以需要一次单独的决定。
 
-- **提问到达本地卡片。** 这一条试了八种假设，全部实测推翻：`mirrorSessions: false`（设成 `true` 结果相同）、能力守卫（`question.follow` 在 agent 广告的能力清单里）、路由路径（`/questions/events` 确实在已部署的包里）、agent 版本（换成 `1.5.1` 后结果相同）、本地流未连（`#syncHost` 是唯一调用者，`syncHostNow` 在镜像关闭时直接抛错——但镜像打开后卡片仍不出现）。**当前状态是可复现的观测，不是结论**：`ask_user_question` 被调用（`tool/call` 有 1 条），`tool/result` 永远是 0，页面无卡片，主机日志无 warning。
+- **提问到达本地卡片。** 这一条试了八种假设，全部实测推翻：`mirrorRemote: false`（设成 `true` 结果相同）、能力守卫（`question.follow` 在 agent 广告的能力清单里）、路由路径（`/questions/events` 确实在已部署的包里）、agent 版本（换成 `1.5.1` 后结果相同）、本地流未连（`#syncHost` 是唯一调用者，`syncHostNow` 在镜像关闭时直接抛错——但镜像打开后卡片仍不出现）。**当前状态是可复现的观测，不是结论**：`ask_user_question` 被调用（`tool/call` 有 1 条），`tool/result` 永远是 0，页面无卡片，主机日志无 warning。
 
 - **重启后原生空白在第一次提示时被提拔。** 链路已经全部打通（`blank-promotion` 场景，见场景表），但它在本机报 `environment-invalid`，原因是**另一个真实缺陷**：`#createBlankSession` 在 `#defaultSelection()` 为空时硬编码回退到 `{ provider: 'deepseek-official', model: 'deepseek-flash' }`。一次性 profile 不组合 default-model 服务，而这台主机唯一的凭据是 `tt-switch-…`，于是那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束。写死的回退到一台主机可能不服务的 provider 是产品决定，修法（留空让远端用自己的默认，或从能力清单里挑可用路由）需要单独定。
 

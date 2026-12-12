@@ -68,6 +68,41 @@
   reverted. It now queues a `mirrorPermissionFailed` notice carrying `{preset}`, which the claim heartbeat delivers
   to the page's own toast.
 
+### Fixed
+
+- **A host's mirrors survive its removal, and a prompt's end frame can arrive late.** `HostsService.remove()`
+  dropped the record, the runtime and the tunnel, and stopped there: `mirrors.json` still named the host, so the
+  sidebar kept drawing workspace and Session rows that nothing could open — mounting one looked the host up, found
+  nothing, and returned `false` with no error. The registry is now reconciled every pass, the way poll gates
+  already were: a mirror whose host is absent is retired through the same path a workspace deleted on the host
+  takes, keeping the record so that re-adding the same destination — `hostIdFor` is a hash of it — restores the
+  history instead of rebuilding it. An empty roster is treated as "not read yet" rather than "every host left",
+  because `HostStore.load` skips malformed entries instead of throwing.
+- **A waiting assistant end frame outlived the mapping it was waiting for.** `pendingAssistantEnds` was emptied
+  only by `#flushAssistantEnd`, which returns early when the seq has no mapping — so an entry whose seq the mirror
+  skipped stayed for the life of the mount, and a later re-adoption of that number could emit an `end` for a turn
+  that had already finished. Adoption now drops the entries above the new position alongside the mapping it
+  already pruned, a skipped seq drops its own entry, and the table is bounded.
+- **`writeStreamEnd` wrote a position it had just argued against.** The outer request handler closes a stream that
+  failed after its headers went out, and it passed `0` — which under the documented contract means "replay the
+  whole log" — one line below a comment explaining why `0` is a fabricated position. The third argument is now
+  `number | null`: that caller passes `null`, and a client reads it as "re-read the snapshot".
+- **Two installer codes were missing from the structural check, one of them permanently.** `installerCodeOf` falls
+  back to reading `installerCode` off the error when the installer is loaded twice, and that fallback consulted a
+  hand-written list of eight codes while the installer defines ten. `install/service-still-running` is in
+  `PERMANENT_INSTALL_CODES`, so a double-loaded failure reporting it read as transient and re-ran the whole
+  bootstrap forever. The list is now derived from `BOOTSTRAP_EXIT_CODES`, and both codes have card text.
+
+### Changed
+
+- **`mirrorSessions` is now `mirrorRemote`, because it never only covered Sessions.** Turning it off also
+  stops the reconcile timer and `syncHostNow()`, so workspace rows disappear too — the name promised a
+  Session-only switch that the code never had. The old spelling still works and logs one deprecation warning;
+  `mirrorRemote` wins when both are set. It has to keep working rather than be dropped: this schema is not
+  `.strict()`, so an unknown key is silently discarded, and a profile that had opted out would come back
+  mirroring at the default `true` with nothing said. What the rename does **not** add is "workspaces but not
+  Sessions" — that needs the Session half of `#syncHost` gated separately, which is a feature, not a name.
+
 ### Removed
 
 - **The `/sessions/:id/sandbox` write route, end to end.** A preset switch travels as the host's own

@@ -72,7 +72,7 @@ Node.js 是通过账户自己的 shell 解析的，不是裸 SSH 命令。版本
 | `⋯` → **Update remote DSH** | 只在主机报告的运行时比这份构建更老时出现 |
 | `⋯` → **Install remote Node.js** | 下面讲的可选运行时安装 |
 | `⋯` → **Reinstall remote agent** | 替换 agent（目标版本不同时连运行时一起），并重启 |
-| `⋯` → **Remove host** | 两次点击——**Confirm removal?**——之后主机记录、隧道与运行时都没了。**镜像行是例外**：`HostsService.remove()` 不改 `mirrors.json`，所以那个主机留下的工作区与会话行仍然在侧栏里（点开会因为主机已不存在而什么都不发生）。要清干净，先在设置页对每台工作区点 **Delete**，再移除主机 |
+| `⋯` → **Remove host** | 两次点击——**Confirm removal?**——之后主机记录、隧道与运行时都没了。**镜像行也会在下一趟同步里退役**：插件按主机表对账，凡是被删主机留下的工作区与会话镜像都会被标成已移除、会话归档、本地行移出侧栏，但**记录保留**——因为主机 id 是目的地的稳定哈希，重新添加同一台主机时这些历史会被复用而不是重建 |
 
 行下面展开的卡片装着带确认的 **Model source** 开关、**Auto-deploy** 开关、DSH 更新行、隧道行、诊断带，以及已发布端口的行。连接正在重试时，行上写 **Connection problem; retrying automatically…** 与 `Auto-retry #N in Ns`。
 

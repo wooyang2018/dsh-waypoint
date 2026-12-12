@@ -66,7 +66,7 @@
 
 为什么操作级要有自己的表：`job: 'forward'` 这个命名空间级默认是一个长期邀请。`job` 转发名册、拒绝 `kill`，而一个新增 `job/restart` 的版本不该因为"它的命名空间是 forward"就继承转发。所以被适配的命名空间被**逐个操作**枚举，新出现的东西落到 `uncoveredEndpoints` 而不是落进一个默认值。一个整命名空间只有一种策略的才进 `MIRRORED_NAMESPACE_POLICY`，被转发或被拒绝的命名空间**故意**不出现在那里。
 
-测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前账目（`node --import tsx` 直接读 `namespace-policy.ts` 的导出得到，没有任何测试钉住这些数字，改代码后请重数）：`MIRRORED_NAMESPACE_POLICY` 15 条、`MIRRORED_METHOD_POLICY` 24 条，合并后声明 23 个命名空间，其中 10 个是被逐操作适配的（`agentPresets`、`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）。
+测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前账目（由 `namespace-policy.test.ts` 的 `keeps the counts the documentation states` 钉住，改数字时那条测试会先红）：`MIRRORED_NAMESPACE_POLICY` 15 条、`MIRRORED_METHOD_POLICY` 24 条，合并后声明 23 个命名空间，其中 10 个是被逐操作适配的（`agentPresets`、`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）。
 
 `agentPresets` 在这份清单里最容易被漏掉，因为它只在方法级出现一条（`agentPresets/select: 'refuse'`）；而它的效果正是下面 §3 那句「已实体化的镜像上换 preset 是一个具名拒绝」。
 

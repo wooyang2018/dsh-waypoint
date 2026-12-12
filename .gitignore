@@ -36,3 +36,8 @@ scripts/e2e-review/adapters/
 # they are useful: the findings they record belong in the documents and tests that
 # carry them, not in a second copy that ages badly.
 reports/
+
+# Architecture-diagram tool output from a review pass. Same reason as `reports/`:
+# its manifests record this machine's absolute checkout path, the profile it ran
+# from and the browser it drove, so it is not publishable.
+.archify/
