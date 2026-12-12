@@ -378,7 +378,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 镜像会话的模型菜单是远端主机的目录 | 已覆盖 | `model-catalog`、`model-menu` |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
 | 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
-| 输入框里附上的文件到达远端会话 | **有场景，但当前稳定失败** | `attachment-roundtrip`：拖入后附件 chip 在本地转写里正常显示，但远端会话日志只有 3 个事件、`promptCount: 0`，本地与远端都没有 error/warn。服务侧那一半**已另行证明是对的**（`draft-attachment-forward.test.ts`，见「交接」一节），所以失败在场景或浏览器那一段，不是转发路径 |
+| 输入框里附上的文件到达远端会话 | **有场景，当前稳定失败；断言这一轮被修准确了** | `attachment-roundtrip`：拖入后附件 chip 在本地转写里正常显示，但远端会话日志只有 3 个事件、`promptCount: 0`，本地与远端都没有 error/warn。服务侧那一半**已另行证明是对的**（`draft-attachment-forward.test.ts`）。`ui.drop` 过去只断言「三个 drag 事件被派发」，那个断言在拖放被输入框**拒绝**时同样为真——现在它读一次 `data-composer-chip`，把「派发了」与「收下了」分开（`intake`）。这条链的其余部分见「交接」一节 |
 | 已发布的 dev server 端口在这里服务，含 WebSocket | 已覆盖 | `forward-publish` |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
 | 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
@@ -427,9 +427,40 @@ if (agent instanceof RemoteMirrorAgent || agent instanceof LazyRemoteMirrorAgent
 
 **服务侧已证明是对的。** `test/node/draft-attachment-forward.test.ts` 从草稿 `send()` 一条带 `file` 分片的提示，断言到达 `promptSession` 的内容里有那个分片、字节一致、显示名来自暂存引用，且文本分片与它并存。用例本身验过能抓到真缺陷：把 `#promptContent` 里 `forwardFilePart` 那一行改成丢弃，它立刻变红。
 
-**所以剩下的缺口在别处。** 既然服务侧能把附件带过去、而真机上远端仍然 `promptCount: 0`，那么差异只能来自服务侧**以上**的一段：输入框交给 Agent 的消息形状（桌面端的 `@` 引用分支、浏览器端的上传分支），或者场景自己拖放/等待/断言的方式。下一轮从这两处开始，而不是从 `#mountRuntime`——那里已经没有可查的东西了。
+**所以剩下的缺口在别处，而且不在本仓库里。** 这一轮没有停在本侧读代码，而是把 DSH 客户端自己的 `app.asar` 解出来读了那条 drop 路径。下面是确证的调用链，每一环都在 DSH 的源码里：
 
-判定它属于哪一半，最便宜的一步是在 `attachment-roundtrip` 场景里读 `session.snapshot` 的 `promptCount` **之外**再加一条：直接问本地镜像记录里那条草稿是否物化成功。**物化成功而远端无提示**指向浏览器那一段；**物化就没成功**指向 `#deliver` 之前。两者今天都需要一次真机运行才能分辨。
+```
+ui.drop 造 DataTransfer + File，派发 dragenter/dragover/drop
+  → dsh-client-ui-attachment/src/client/drop-events.ts  fileTransfer()
+      门：dataTransfer.types 必须含 'Files'（否则 return null，事件被完全忽略）
+  → ComposerAttachmentsProps.onAddFiles
+  → dsh-client-ui-conversation/src/client/apply.ts       addFiles()
+      → uploads.push(file)  —— 浏览器分支，稍后走 uploadStream 换收据
+  → 提交时变成 { type: 'file', attachment: { attachmentId, name, bytes } }
+```
+
+**最后那个形状值得记一笔**，因为它和本仓库某一处是同一个类型：`FileBlock` 的 `attachment` 是 `FileAttachmentRef`，而 `receiptId` 只出现在 `SubmitAttachment`（**命令**那条路）与本地上传的返回里。所以 `promptParts` 读 `part.attachment` 是对的，我那个单测的形状也照着它写——但它证明的是「我复制的接口自洽」，不是「真实输入长这样」。这一步仍然只有单测的证据。
+
+**真正卡住的是 `canAcceptDrop`。** `dsh-client-ui-conversation/src/client/skeleton/InputBar.tsx` 里写死了：
+
+```ts
+canAcceptDrop = !uploadDenied && (subagent === null || continuable)
+  && !locked && !machineBusy && addFiles !== undefined
+```
+
+而 `uploadDenied = useAccess('fileUploads/upload') === false`。也就是说：**这个输入框接受不接受一次文件拖放，由 DSH 的一张 access 快照决定，而那张快照是镜像门面 Agent 在自己进程里被问出来的。** 本仓库的 `src/client/` 里对 `fileUploads` 的 access **一个字都没写**（`grep -rn fileUploads packages/local-plugin/src/remote/namespaces.ts` 为空，客户端也没有对应的 access 贡献）。
+
+这条链解释了全部三个观测，而且不需要假设任何一处新缺陷：
+
+- drop 的 `dispatchEvent` 成功 → `ui.drop` 报 `dropped: true`（它只断言事件派发成功，不断言被接受）；
+- `fileTransfer()` 若因 `types` 不含 `'Files'` 而返回 `null`，或 `canAcceptDrop` 为 false 让 `addFiles` 早退 → **`#deliver` 从不运行**，所以 `#sendPrompt` 周围的探针一行都没打印；
+- 远端会话被创建（`session.awaitNew` 看得见）而 `promptCount: 0`，因为提示从未被提交。
+
+**所以下一轮的第一件事不是加观测，是补一条观测：`ui.drop` 必须断言「输入框真的收下了这个文件」，而不是只断言事件派发成功。** 现在它不管 drop 被接受还是被忽略都会报 `dropped: true`，这正是这一整轮把根因丢掉的地方——一个恒真的断言让失败从"没工作"变成了"看起来工作了但远端没有",两者在产物里长得一样。
+
+具体做法：`ui.drop` 之后立刻读 `data-composer-chip`（`ui.composer` 已经在读这个标记），没有 chip 就是被拒；再读一次 `useAccess('fileUploads/upload')` 的结果，把"被拒"与"被拒且原因为上传权限"分开。这两条都不需要新能力，也都能在现有场景里跑。
+
+**仍然没有确证的**：`useAccess('fileUploads/upload')` 对一个镜像门面 Agent 到底答 `undefined`（缺信息，按 `=== false` 的写法等于放行）还是 `false`（明确拒绝）。DSH 的 access 快照由 `dsh-api-remotes` 从 Agent 的作用域推导，而镜像门面不进任何预设世代——这两件事撞在一起会不会让那个键缺席，只能由一次真机运行回答。下文那条 `attachment-roundtrip` 场景就是它的验证器。
 
 #### 已修好的（本轮）
 
