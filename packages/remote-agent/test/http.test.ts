@@ -36,7 +36,7 @@ import {
 } from '@dsh-waypoint/protocol'
 import type { AgentRoute } from '@dsh-waypoint/protocol'
 import { asGoalRequest } from '../src/http-bodies.ts'
-import { handleAgentRequest } from '../src/http.ts'
+import { handleAgentRequest, writeStreamEnd } from '../src/http.ts'
 import type { RemoteAgentService } from '../src/service.ts'
 import { RemoteTerminalManager } from '../src/terminal.ts'
 import { spawnPty } from '../src/pty.ts'
@@ -1060,6 +1060,26 @@ describe('every agent route answers its own method', () => {
     } finally {
       await new Promise<void>(resolve => failing.close(() => resolve()))
     }
+  })
+
+  it('closes a failing stream without inventing a position, when it cannot state one', async () => {
+    // `writeStreamEnd` refuses to fabricate a cursor, so its signature no longer
+    // has a `number`-only third argument: the outer handler passes `null` because
+    // it knows only where the stream was opened. This pins the frame shape a client
+    // must handle — `cursor: null` means "re-read the snapshot", never "start at 0",
+    // which on a Session at seq 900 would replay the whole log.
+    const frames: string[] = []
+    // Exercise the writer directly with the value the outer handler passes. The
+    // response is a recorder, so this asserts the bytes rather than a behaviour
+    // that would need a socket to fail at exactly the right moment.
+    const recorded = {
+      writableEnded: false,
+      write(chunk: string) { frames.push(chunk); return true },
+    } as unknown as Parameters<typeof writeStreamEnd>[0]
+    writeStreamEnd(recorded, 'error', null)
+    const payload = frames.join('')
+    assert.match(payload, /"cursor":null/u, 'an unstateable position is null')
+    assert.doesNotMatch(payload, /"cursor":0/u, 'zero would claim the stream reached the start')
   })
 
   it('probes one request per kind and never sees 405', async () => {

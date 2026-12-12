@@ -195,12 +195,12 @@ export async function handleAgentRequest(
   } catch (error) {
     if (res.headersSent) {
       // Reached when a stream handler let an error escape instead of closing its
-      // own response — every stream that tracks a position does, so the cursor
-      // this outer layer knows is the one the stream was opened at. Sending `0`
-      // here would be a fabricated position; `cursor` is required on this call
-      // for exactly that reason, so a stream that cannot say where it is has to
-      // close itself rather than arrive here.
-      writeStreamEnd(res, 'error', 0)
+      // own response. This layer knows the position the stream was *opened* at and
+      // nothing about how far it got, so any number it wrote here would be
+      // fabricated — and `0` is the worst fabrication, because it tells a client
+      // implementing the documented contract to replay the whole log. `null` is
+      // the honest answer: the client must re-read the snapshot.
+      writeStreamEnd(res, 'error', null)
       ctx.logger.warn('dsh-waypoint-agent: request %s failed after headers: %s', requestId, String(error))
       return
     }
@@ -575,11 +575,17 @@ async function streamSession(
   // real position, but a throw from `followSession` never says where it got to,
   // so what this file knows is the position the last frame carried — which is
   // what "next expected sequence number" means to the client.
-  let position = cursor
+  let position: number = cursor
   try {
     for await (const frame of service.followSession(hostId, sessionId, cursor, controller.signal)) {
       if (res.writableEnded) break
-      if (frame.type === 'event' || frame.type === 'heartbeat' || frame.type === 'end') position = frame.cursor
+      // A frame's own `cursor` is `null` only for an `end` this layer wrote when it
+      // could not state a position; one arriving from the stream still says where it
+      // was opened, so `position` keeps the last number a frame carried.
+      const carried = frame.type === 'event' || frame.type === 'heartbeat' || frame.type === 'end'
+        ? frame.cursor
+        : undefined
+      if (carried !== undefined && carried !== null) position = carried
       sse.write(frame.type, frame)
       if (frame.type === 'end') break
     }
@@ -662,11 +668,21 @@ function sendFailure(res: ServerResponse, error: RemoteProtocolError): void {
  * A stream whose frames carry no sequence of their own passes the position it
  * was opened at, which is the honest answer: nothing has advanced.
  *
+ * `null` is for the caller that genuinely cannot say — the outer request handler
+ * closing a stream that threw after its headers were sent. It is a distinct
+ * answer rather than `0`, because `0` is a claim ("start over") and this caller
+ * has no claim to make; a client that sees `null` re-reads the snapshot.
+ *
  * @param res - the response, headers already sent.
  * @param reason - why the stream is ending.
- * @param cursor - next sequence number the client should expect.
+ * @param cursor - next sequence number the client should expect, or `null` when
+ *   this layer does not know where the stream got to.
  */
-function writeStreamEnd(res: ServerResponse, reason: 'error' | 'server-shutdown', cursor: number): void {
+export function writeStreamEnd(
+  res: ServerResponse,
+  reason: 'error' | 'server-shutdown',
+  cursor: number | null,
+): void {
   if (res.writableEnded) return
   try {
     res.write(`event: end\ndata: ${JSON.stringify({ type: 'end', cursor, reason })}\n\n`)

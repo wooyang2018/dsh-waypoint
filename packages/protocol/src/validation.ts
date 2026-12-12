@@ -475,7 +475,12 @@ export function isSessionStreamFrame(value: unknown): value is SessionStreamFram
     // `reason` is a four-literal union on the type; any string is accepted here so
     // a newer host's end reason reaches the UI as text instead of failing the
     // stream it is trying to close.
-    return typeof value.cursor === 'number' && isString(value.reason)
+    //
+    // `cursor` accepts `null` for the one caller that cannot state a position —
+    // the outer handler closing a stream that threw after its headers went out.
+    // Reading `null` as `0` is what makes a client replay a log it already has.
+    const cursor = value.cursor
+    return (typeof cursor === 'number' || cursor === null) && isString(value.reason)
   }
   return false
 }

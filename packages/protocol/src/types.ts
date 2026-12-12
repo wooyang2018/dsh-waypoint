@@ -557,7 +557,17 @@ export type SessionStreamFrame =
   }
   | {
     readonly type: 'end'
-    readonly cursor: number
+    /**
+     * Next sequence number the client should expect, or `null` when this stream
+     * cannot say where it stands.
+     *
+     * `null` is not "closed at zero": the outer request handler closes a stream
+     * that failed after its headers were sent, and at that point the position it
+     * knows belongs to whatever the stream was opened at — not to what the stream
+     * reached. A client must treat `null` as "re-read the snapshot" rather than
+     * as a cursor of 0, which on a Session at seq 900 would replay the whole log.
+     */
+    readonly cursor: number | null
     readonly reason: SessionStreamEndReason
   }
 
