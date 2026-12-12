@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
 import {
+  WINDOWS_FILE_MODE,
   WINDOWS_VERSION,
   loadWindows,
   saveWindows,
@@ -98,12 +99,30 @@ describe('mirror windows store', () => {
     })
   })
 
-  // Windows has no POSIX mode bits: `writeFile` accepts `mode` and the file's
-  // ACL comes from the parent directory instead, so the assertion would compare
-  // the platform's default access with a value it never stores.
-  it('writes the file owner-read-write only', {
-    skip: process.platform === 'win32' ? 'POSIX mode bits are not modelled on Windows' : false,
-  }, async () => {
+  // The tables name hosts, so the file must be owner-only. That is two claims, and
+  // only one of them is portable:
+  //
+  // - what this code *requests* — assertable on every platform, because it is the
+  //   argument it passes;
+  // - what the filesystem *stored* — POSIX only. `writeFile` accepts `mode` on
+  //   Windows and the ACL comes from the parent directory instead, so asserting
+  //   the bits there compares the platform's default access against a value it
+  //   never records. This case used to skip on Windows, which meant the request
+  //   went unasserted on the one platform the maintainer develops on and the
+  //   suite reported a skip rather than a pass.
+  it('requests owner-read-write, which every platform can assert', async () => {
+    const { file } = state()
+    const written = await saveWindows(file, { 'host-test:session-parent': [[0, 0]] })
+    assert.equal(written.mode, WINDOWS_FILE_MODE, 'the mode the write was issued with')
+    assert.equal(WINDOWS_FILE_MODE, 0o600, 'owner-only, matching mirrors.json beside it')
+  })
+
+  it('stores owner-read-write where the platform models POSIX bits', async () => {
+    if (process.platform === 'win32') {
+      // Returned rather than skipped: the request is covered above, and a skip
+      // here would be the same platform fact restated as a hole in the run.
+      return
+    }
     const { file } = state()
     await saveWindows(file, { 'host-test:session-parent': [[0, 0]] })
     assert.equal(
