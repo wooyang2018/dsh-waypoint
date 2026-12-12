@@ -94,7 +94,9 @@ node scripts/test/test-sandbox.mjs
 
 ### 这台机器证明不了的东西
 
-Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 19 条**（`installer` 11 条、`remote-agent` 7 条、`local-plugin` 1 条）。这是宿主的覆盖缺口，不是失败：`verify` 这个 job 在 ubuntu 上跑同一批文件（[CI 跑什么](#ci-跑什么)），所以下面这些在那边、在任何 POSIX 主机上都得到了证明，本地一次绿的 `pnpm test` 对此什么也说明不了。
+Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 18 条**（`installer` 11 条、`remote-agent` 7 条、`local-plugin` 0 条）。这是宿主的覆盖缺口，不是失败：`verify` 这个 job 在 ubuntu 上跑同一批文件（[CI 跑什么](#ci-跑什么)），所以下面这些在那边、在任何 POSIX 主机上都得到了证明，本地一次绿的 `pnpm test` 对此什么也说明不了。
+
+`local-plugin` 那一栏是 0 而不是 1，因为唯一那条跳过被换掉了：它断言 `saveWindows` 写出的文件 mode 是 `0o600`，而在 Windows 上 `writeFile` 接受 `mode` 却不记录它，于是断言比的是平台的默认访问控制。现在 `WINDOWS_FILE_MODE` 是具名常量、`saveWindows` 连同写入返回它，每个平台断言**请求**、只有 POSIX 额外断言**实际落盘的位**——所以那一份缺口是被「断言得更准」消掉的，不是被跳过豁免掉的。
 
 **这个计数随平台与容器权限变，不要当成固定事实。** 两个已知的变数：`remote-agent` 那 7 条里有 1 条的条件是「Windows **或** `process.getuid() === 0`」——root 容器里它同样跳过；`installer` 那 11 条里，8 条用每个文件一个共享的 `const skip`，另外 3 条是运行期条件（一个 `bash` 缺失、一个 BSD `readlink` 缺 `-f`、一个 systemd unit 断言），在 POSIX 上全部照跑。改代码之后重算，别照抄这张表。
 
