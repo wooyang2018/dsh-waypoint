@@ -73,12 +73,15 @@ function restartRemoteScript(remoteHome) {
     'echo "oldport=$OLDPORT"',
     'ENVF=$(mktemp /tmp/wp-fault-env-XXXXXX)',
     'tr "\\0" "\\n" < "/proc/$OLDPID/environ" 2>/dev/null | grep -E "^[A-Za-z_][A-Za-z0-9_]*=" > "$ENVF"',
-    // SIGKILL, deliberately. A graceful stop lets the dying process rewrite
-    // `agent.json` on its way out — with `port: null`, because it no longer
-    // holds a listener — and the plugin then spends every reconnect attempt
-    // discovering a state file that describes nothing. That race is real and is
-    // recorded in docs/contributing/acceptance.md, but baking it into this scenario would
-    // make a recovery test that fails one run in three for an unrelated reason.
+    // SIGKILL, deliberately — but no longer to dodge a product bug. A graceful
+    // stop makes the dying process rewrite `agent.json` with `port: null` on its
+    // way out, and that state used to be read as "this host was never
+    // provisioned", so every reconnect attempt ran a full `npm install`. That is
+    // fixed (`agent/stopped` is its own fact now, and recovery restarts instead of
+    // reinstalling), and `fault.stop-remote-gracefully` is the scenario that
+    // exercises it. This verb still hard-kills because it is the fault that proves
+    // *rediscovery*: a clean stop, by contrast, leaves a note the plugin is
+    // expected to act on rather than rediscover past.
     'kill -9 "$OLDPID" 2>/dev/null',
     // Wait for it to be gone rather than sleeping a fixed two seconds. A stale pid —
     // another client restarted the host a moment ago — makes the kill land on nothing,
@@ -131,13 +134,191 @@ function restartRemoteScript(remoteHome) {
   ].join('\n')
 }
 
+/**
+ * The shell that stops the remote agent the way a service manager would.
+ *
+ * `SIGTERM`, then wait for the process to go, then report what the exit note
+ * says. The point of sending a signal that lets the process finish is that the
+ * agent writes `port: null` and `stoppedAt` on the way out — the state that used
+ * to be misread as "never provisioned here", and the reason a recovery test was
+ * written to hard-kill instead. Whatever this script observes is what the plugin
+ * will have to discover on its next attempt.
+ *
+ * @param {string} [remoteHome] The home the run declared.
+ * @returns {string} The shell body.
+ */
+function stopRemoteGracefullyScript(remoteHome) {
+  const home = remoteHomeExpression(remoteHome)
+  return [
+    'set +e',
+    `WP_HOME="${home}"`,
+    'AJ="$WP_HOME/waypoint-agent/agent.json"',
+    // `python3 - "$AJ"` with a heredoc on stdin: the path arrives as `argv[1]`, so
+    // no shell quoting of a JSON path is involved and there is no `-c` string for
+    // escapes to go wrong in. `readAgentState` already reads the same file this way.
+    'OLDPID=$(python3 - "$AJ" <<"PY"',
+    'import json, sys',
+    'try:',
+    '    d = json.load(open(sys.argv[1]))',
+    'except Exception:',
+    '    d = {}',
+    'print(d.get("pid") or 0)',
+    'PY',
+    ')',
+    'echo "oldpid=$OLDPID"',
+    'if [ -z "$OLDPID" ] || [ "$OLDPID" = "0" ] || ! kill -0 "$OLDPID" 2>/dev/null; then',
+    '  echo "nostart=1"',
+    '  exit 0',
+    'fi',
+    // SIGTERM, so the agent runs its own shutdown path. That path is the subject
+    // of this scenario: it is what writes the exit note.
+    'kill -TERM "$OLDPID" 2>/dev/null',
+    'for i in $(seq 1 150); do',
+    '  kill -0 "$OLDPID" 2>/dev/null || break',
+    '  sleep 0.2',
+    'done',
+    'if kill -0 "$OLDPID" 2>/dev/null; then echo "survived=$OLDPID"; exit 1; fi',
+    // The note, exactly as the plugin will read it. `json.dumps` renders a null
+    // port as the literal `null`, which is what the assertion compares against.
+    'python3 - "$AJ" <<"PY"',
+    'import json, sys',
+    'd = json.load(open(sys.argv[1]))',
+    'print("notePort=%s" % json.dumps(d.get("port")))',
+    'print("stoppedAt=%s" % (d.get("stoppedAt") or ""))',
+    'print("notePid=%s" % (d.get("pid") or 0))',
+    'print("noteVersion=%s" % (d.get("agentVersion") or ""))',
+    'PY',
+  ].join('\n')
+}
+
+/**
+ * Whether the host's own agent answers `GET /health` right now.
+ *
+ * The check is deliberately made **on the host**, not through the plugin: the
+ * question is whether the remote process is alive, and asking this process's
+ * mirror of it is what turned a dead host into a `connected` row. A failure here
+ * is `false` rather than an exception — during a restart window the honest answer
+ * is "not yet", and the caller polls.
+ *
+ * @param {VerbContext} context The step being run.
+ * @returns {Promise<boolean>} true when the agent answered a healthy payload.
+ */
+async function remoteAgentAnswers(context) {
+  const script = [
+    'set +e',
+    // A run that declared no `remoteDshHome` still has one: the deployment's own
+    // default. Skipping the check in that case made every scenario without an
+    // explicit home compare nothing — which is exactly the shape of the false pass
+    // this helper exists to stop.
+    `AJ="${remoteHomeExpression(context.remoteHome)}/waypoint-agent/agent.json"`,
+    'if [ ! -f "$AJ" ]; then echo "no=missing"; exit 0; fi',
+    'python3 - "$AJ" <<"PY"',
+    'import json, sys, urllib.request',
+    'try:',
+    '    state = json.load(open(sys.argv[1]))',
+    'except Exception:',
+    '    print("no=unreadable")',
+    '    raise SystemExit(0)',
+    'port, token = state.get("port"), state.get("token")',
+    'if state.get("stoppedAt") or not isinstance(port, int) or not isinstance(token, str):',
+    '    print("no=stopped")',
+    '    raise SystemExit(0)',
+    // A short timeout: this runs inside a poll loop, and a hung request would
+    // spend the whole budget on one sample.
+    'request = urllib.request.Request("http://127.0.0.1:%d/dsh-waypoint-agent/api/v1/health" % port)',
+    'request.add_header("authorization", "Bearer " + token)',
+    'try:',
+    '    with urllib.request.urlopen(request, timeout=5) as answer:',
+    '        body = json.loads(answer.read().decode())',
+    '    print("ok=1" if body.get("ok") is True else "no=unhealthy")',
+    'except Exception as error:',
+    '    print("no=%s" % error)',
+    'PY',
+  ].join('\n')
+  try {
+    const output = await sshRun(context.destination, script, { timeoutMs: 30_000 })
+    return field(output, 'ok') === '1'
+  } catch {
+    // An SSH failure is "not answering", which is what the caller is polling for.
+    return false
+  }
+}
+
 /** @type {Record<string, (context: VerbContext) => Promise<Record<string, unknown>>>} */
 export const FAULT_VERBS = {
+
+  /**
+   * Stop the remote agent the way a service manager would, and report its note.
+   *
+   * This is the fault `fault.restart-remote` deliberately avoids, and the reason
+   * it does has changed: the note a graceful stop leaves used to send every
+   * reconnect attempt into a full reinstall, so a recovery test that used it would
+   * have measured the wrong bug. That is fixed — `agent/stopped` is its own fact
+   * and recovery restarts the host instead of reinstalling it — so the note is now
+   * the thing worth testing.
+   *
+   * The verb stops the process and leaves it stopped. Recovery is the plugin's
+   * job: with `autoProvision` on it sees `agent/stopped` and starts the remote,
+   * which is what `host-restart-graceful` waits for.
+   */
+  'fault.stop-remote-gracefully': async context => {
+    const output = await sshRun(context.destination, stopRemoteGracefullyScript(context.remoteHome), { timeoutMs: 120_000 })
+    const noStart = field(output, 'nostart') === '1'
+    const survived = field(output, 'survived')
+    const stopped = field(output, 'stoppedAt')
+    const notePort = field(output, 'notePort')
+    exact(
+      context.checks,
+      `${context.step}.core.stopped`,
+      'the remote DSH stopped after SIGTERM',
+      noStart || survived === '',
+      noStart ? 'nothing was running to stop' : survived === '' ? 'stopped' : `pid ${survived} ignored SIGTERM`,
+    )
+    if (noStart) {
+      // Nothing to stop means the fault never happened, and a scenario waiting for
+      // a recovery from it would pass on a host that never went down.
+      exact(context.checks, `${context.step}.core.ran`, 'there was an agent to stop', false, 'no live pid in agent.json')
+      return { stopped: false, portCleared: false }
+    }
+    // The two facts that make the note a note: the listener is disowned, and the
+    // exit is dated. The plugin's discovery reads exactly these.
+    exact(
+      context.checks,
+      `${context.step}.core.note`,
+      'the exit note records stoppedAt and a null port',
+      stopped !== '' && notePort === 'null',
+      `port=${notePort} stoppedAt=${stopped === '' ? '<none>' : stopped}`,
+    )
+    return {
+      stopped: true,
+      stoppedAtWritten: stopped !== '',
+      portCleared: notePort === 'null',
+      previousPid: Number(field(output, 'oldpid')),
+      previousVersion: field(output, 'noteVersion'),
+    }
+  },
+
   /**
    * Poll the plugin's own state until the host reports connected.
    *
    * Used before a fault (to prove the starting state) and after it (to prove the
    * recovery), so a scenario cannot pass by never having been connected at all.
+   *
+   * The phase alone is not enough, and believing it was a false pass this verb
+   * produced on a real host: after `fault.stop-remote-gracefully` the card still
+   * said `connected` for a moment — the plugin had not yet noticed the process
+   * was gone — so the call returned in **8 ms** while `agent.json` recorded a
+   * dead pid and no listener. A recovery test that reads only the cached phase
+   * measures the cache, not the recovery.
+   *
+   * So a pass now needs all three:
+   *
+   * - the phase is `connected`;
+   * - the plugin holds a local tunnel port, which it drops the moment a check
+   *   fails (`#onTunnelExit`, `#healthCheck`);
+   * - when the run has a remote home, the agent answers `/health` on the host
+   *   itself. That last one is what makes the assertion about the remote rather
+   *   than about this process's opinion of it.
    */
   'host.wait-connected': async context => {
     const api = requireApi(context)
@@ -146,16 +327,17 @@ export const FAULT_VERBS = {
     /** @type {string[]} */
     const phases = []
     let connected = false
-    /** @type {string} */
-    let lastDetail = ''
     while (Date.now() < deadline) {
       const state = await api.state()
       const host = state.hosts[0]
       const phase = host?.phase ?? 'absent'
-      const detail = host?.detail === undefined ? '' : JSON.stringify(host.detail).slice(0, 120)
-      if (phases.at(-1) !== phase || (detail !== '' && detail !== lastDetail)) phases.push(detail === '' ? phase : `${phase}:${detail}`)
-      lastDetail = detail
-      if (phase === 'connected') {
+      const localPort = typeof host?.localPort === 'number' ? host.localPort : 0
+      // A phase is a claim; the tunnel port is the resource behind it. Both have
+      // to hold before the loop believes the host is reachable.
+      const reachable = phase === 'connected' && localPort > 0
+      const label = `${phase}:${localPort > 0 ? String(localPort) : 'no-tunnel'}`
+      if (phases.at(-1) !== label) phases.push(label)
+      if (reachable && await remoteAgentAnswers(context)) {
         connected = true
         break
       }
@@ -211,7 +393,9 @@ export const FAULT_VERBS = {
       duplicates === 0,
       duplicates === 0
         ? 'one process'
-        : `${String(duplicates)} extra process(es): another client is managing this host (close it, or set autoConnect:false for this host, before a fault scenario)`,
+        : `${String(duplicates)} extra process(es): another DSH client is managing this host. Close that client for the run `
+          + '(its autoProvision re-installs the agent), or hand-maintain this host. The agent itself now refuses to start '
+          + 'beside a live one, so a second process here means it was started before that guard could see it.',
     )
     // `restarted` is this verb's name for the fact; `pidChanged` is the name the
     // restart-recovery scenario asserts. They are one value on purpose: renaming

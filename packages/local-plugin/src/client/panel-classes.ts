@@ -34,6 +34,10 @@ export const DOT_CLASS: Record<HostPhase, string | null> = {
   // colour the base `.dshwp-dot` rule already sets, so it needs no class of its
   // own and the markup does not spell `dshwp-dot` twice.
   disconnected: null,
+  // Borrows the neutral colour for the same reason as `disconnected`: a host
+  // between attempts is not a failure, and painting it red would say a person
+  // must act when nothing is wrong that a reboot would not fix.
+  waiting: null,
   error: 'dshwp-dot-error',
 }
 

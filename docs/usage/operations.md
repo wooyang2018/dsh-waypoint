@@ -292,7 +292,9 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 
    那个文件指名这次安装启动的进程。用 `pkill -f "dsh web"` 则匹配机器上每一个 DSH host——其他账户、其他 profile，以及你本想留着的那个。
 
-3. 要料到被停的进程写下了自己的墓志铭。每个 `dsh web` 退出时都会往共享的 `agent.json` 写 `{"port": null, "stoppedAt": …}`，所以一次清理之后那个文件可能把一个仍在跑的主机描述成已停，而下一次发现会报 *"remote agent is installed but its DSH web listener is not running"*。删掉该文件让下一次连接重新 provision——这是受支持的补救——或者在幸存进程健康时，用它自己会写的内容重写 `port`、`pid`、`startedAt` 并去掉 `stoppedAt`。那条记录是插件读的元数据；被写坏的记录会把一个能用的 agent 变成插件认为已宕机的主机。
+3. 要料到被停的进程写下了自己的墓志铭。每个 `dsh web` 退出时都会往共享的 `agent.json` 写 `{"port": null, "stoppedAt": …}`，所以一次清理之后那个文件可能把一个仍在跑的主机描述成已停。
+
+   这份注记现在有名字：插件把它读成 `agent/stopped`（不是「这台主机没装过」），连接会去**重启**远端而不是重装。所以「主机还在、只是没人听过它说话」这件事会自愈；真正把主机变成插件认为已宕机的是**第二条进程**——它重写那个文件时把幸存者的端口换成自己的。删掉该文件让下一次连接重新 provision 仍是受支持的补救，或者在幸存进程健康时，用它自己会写的内容重写 `port`、`pid`、`startedAt` 并去掉 `stoppedAt`。
 
 4. 继续之前核实一个 home 一个进程：
 
@@ -328,11 +330,11 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | `dsh-waypoint: question stream <host> failed: …` | 那台主机的 agent 服务不了提问桥——通常是更老的 agent，或一条能到主机但到不了它 agent 的隧道 | 重连那台主机：连接流程会替换版本不同的 agent。这条日志每个不同的失败只记一次，并且只在流已送出过一帧之后才会再记，所以在 `warn` 级别上重复出现意味着失败本身变了 |
 | 重启后已归档的镜像又回来了 | 远端 agent 早于 `session.unarchive`，插件只归档了本地 | 重装远端 agent 让归档这一对被广告；镜像此后保持归档 |
 | 睡眠之后隧道断了 | SSH 重置 | 插件自己会重连；或者点 **Connect** |
-| 远端重启之后卡片停止重连 | 重连受 `provisionRetryLimit`（默认 3，1 s / 2 s / 4 s）约束，而一个远端 `dsh web` 写状态文件可能比这更久 | 点 **Connect**，或在一台你预期会重启的主机上提高 `provisionRetryLimit` |
+| 远端重启之后卡片停在**等待主机** | `reconnectWindowMs`（默认 120 s）就是为一次重启设的窗口；超出它的宕机不是重启，而是一台没在回来的机器 | 插件仍在低频探测（`maxReconnectDelayMs`，默认 30 s），主机一回来就自动接上；要更长的容忍就调大 `reconnectWindowMs`（`0` = 永不放弃）。卡在 **等待主机** 不等于失败，点 **Connect** 也仍然立即尝试 |
 | 安装失败并点名 npm 全局前缀 | npm 为该账户写不了 `<prefix>/lib/node_modules` 或 `<prefix>/bin`，或 `npm prefix -g` 什么都没打印 | 把 `remoteGlobalPrefix` 设成你拥有的目录（例如 `~/npm-global`）再试。这里刻意没有回退的安装位置。`doctor` 区分那两个写入目标 |
 | 操作者自己的 shell 里找不到 `dsh` | 全局前缀不在那个 shell 的 `PATH` 上 | 自己把安装日志打印的 `export PATH=…` 那行加进该 shell 的启动文件；安装器从不编辑它们 |
 | 切 Node.js 版本后远端 DSH 停止启动 | nvm/Volta 挪了全局前缀，单元里烘死的 `dsh` 路径没了 | 点 **Reinstall remote agent**；`doctor` 显示 `global_dsh` 与 `login_path_has_dsh` |
-| agent 端口乱跳 / 主机反复重连 | 两个 `dsh web` 进程写同一个 `agent.json` | 每个 `DSH_HOME` 只留一个；`doctor` 报 `dsh_web_processes`。先停监督单元再 kill 任何东西，然后清状态——§11 有那个不会把主机卡住的顺序 |
+| agent 端口乱跳 / 主机反复重连 | 两个 `dsh web` 进程写同一个 `agent.json` | 每个 `DSH_HOME` 只留一个；`doctor` 报 `dsh_web_processes`。现在**第二个进程会拒绝启动**：agent 启动时会看 `agent.json` 里的 pid，存活且仍是 `node`/`dsh` 就以具名错误退出，并把原因写进 `web.log`。所以再看到两个进程，说明第二次启动发生在那个文件被写坏之后——先停监督单元再 kill 任何东西，然后清状态；§11 有那个不会把主机卡住的顺序 |
 | 被代理的主机上模型菜单一个本地 provider 都不给 | 发布的 overlay 没有生效 | 把 `modelRouteIds` 与 `$DSH_HOME/waypoint-agent/model-routes.json` 对比；被拒的 `--patch` 会在那里露出。重装远端 agent |
 | 日志写着 `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | 一条 Git 命令被指向某条镜像记录覆盖的路径，但本进程里没有任何东西能说出它的主机 | 该命令于是跑在这台机器上，所以变更卡片可能是空的，或命令以 "cannot change to …" 失败。把那个目录作为工作区打开一次（表里随即点名它的主机）再试；告警按路径记录。见 [mirror-host-resolution.md](../internals/mirror-host-resolution.md) |
 

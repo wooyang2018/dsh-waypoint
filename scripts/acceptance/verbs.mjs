@@ -293,7 +293,16 @@ export const CORE_VERBS = {
     // hard-coded pid would assert about one machine's process, and comparing the
     // port would not do: a restarted host can be given the same port again.
     const recordedPid = typeof context.scratch.agentPid === 'number' ? context.scratch.agentPid : undefined
-    if (context.args.record === true) context.scratch.agentPid = state.pid
+    // The build the agent reported before the fault. A recovery that reinstalls
+    // answers with this build again (the plugin ships one tarball), but an
+    // *upgrade* answers with a different one, and a fault scenario that changed the
+    // build measured a reinstall rather than a recovery. Recording it is what lets
+    // a later step tell the two apart.
+    const recordedVersion = typeof context.scratch.agentVersion === 'string' ? context.scratch.agentVersion : undefined
+    if (context.args.record === true) {
+      context.scratch.agentPid = state.pid
+      context.scratch.agentVersion = state.agentVersion
+    }
     exact(
       context.checks,
       `${context.step}.core.present`,
@@ -324,6 +333,7 @@ export const CORE_VERBS = {
       pidAlive: state.pidAlive,
       startedAt: state.startedAt,
       ...recordedPid === undefined ? {} : { pidChanged: state.pid !== recordedPid, previousPid: recordedPid },
+      ...recordedVersion === undefined ? {} : { agentVersionUnchanged: state.agentVersion === recordedVersion },
     }
   },
 

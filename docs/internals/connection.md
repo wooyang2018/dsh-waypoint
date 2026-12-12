@@ -26,7 +26,7 @@ sequenceDiagram
     S-->>UI: phase=connected
 ```
 
-`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待，而重启按钮在脚本返回后还会自己轮询状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，每秒探一次，到点抛 `agent/unavailable`）——这是**真的第二个等待**，所以「脚本的 60 s 加按钮的 90 s」最坏是 150 s。这些数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
+`#waitForAgent` 的截止时间是 120 s（`packages/local-plugin/src/remote/provisioner.ts`）——它是这一步「等远端自己写出证据」的上限，而不是整次部署的上限：外层脚本本身还有一个十分钟的天花板（`provisionTimeoutMs` 默认 600 000 ms，`packages/local-plugin/src/config.ts`），重启脚本里另有一个 60 s 的等待，而重启按钮在脚本返回后还会自己轮询状态文件（`restartReadyTimeoutMs`，默认 90 000 ms，每秒探一次，到点抛 `agent/stopped`）——这是**真的第二个等待**，所以「脚本的 60 s 加按钮的 90 s」最坏是 150 s。这些数字量级不同、失效方式也不同，混起来看会把「agent 慢」和「bootstrap 卡住」当成同一件事。
 
 ## 2. 发现：只读一个文件
 
@@ -35,11 +35,22 @@ sequenceDiagram
 ```ts
 export async function discoverAgent(target, options): Promise<DiscoveryResult> {
   // ...
-  if (!isAgentDiscoveryState(parsed)) throw new LocalError('agent/unavailable', 'remote agent state file has an unexpected shape', ...)
-  if (!isAgentLive(parsed)) throw new LocalError('agent/unavailable',
+  if (!isAgentDiscoveryState(parsed)) throw new LocalError('agent/state-unreadable', 'remote agent state file has an unexpected shape', ...)
+  if (!isAgentLive(parsed)) throw new LocalError('agent/stopped',
     'remote agent is installed but its DSH web listener is not running; start `dsh web` on the remote host', ...)
 }
 ```
+
+**四个失败是四件事，所以是四个码。** 这里曾经全部抛 `agent/unavailable`，而连接路径按码分支：`autoProvision` 打开且码是 `agent/unavailable` 就去跑完整的 `ensureInstalled`。于是**一次优雅停机**——`systemctl restart`，或主机重启——走的正是这条路：将死的进程在退出路上写下 `port: null` 和 `stoppedAt`（`withStopped` in `packages/remote-agent/src/state.ts`），发现过程如实报告「装了但没在听」，却被当成「这台主机没装过」，换来一次几分钟的 `npm install` 加一次远端重启。那条路径现在按**事实**分：
+
+| 事实 | 码 | `#resolveAgentEndpoint` 的动作 |
+|---|---|---|
+| 状态文件不存在 | `agent/unavailable` | 真的没装：`ensureInstalled`（受 `#installBlocked` 约束） |
+| 装了，`port: null` / `stoppedAt` | `agent/stopped` | **重启**远端（`restartRemote`），不装；`autoProvision: false` 的主机连这个写都不做，只报错重连 |
+| JSON 读不动、形状不对 | `agent/state-unreadable` | 撕裂读，交给下一次探测；不装 |
+| SSH 本身失败 | `ssh/probe-failed` | 有缓存端口就用缓存端口，否则报错重连 |
+
+这个分类是 `host-restart-graceful` 覆盖的：同一个恢复走 `SIGTERM` 那条路，断言进程换了而构建没换（`pidChanged` 且 `agentVersionUnchanged`），所以它证明的是重启而不是重装。
 
 状态文件由远端 agent 自己写：`#bindListener` 从 `ctx.webServer.port` 取真实端口，然后原子地写一个 `0600` 文件（`#bindListener` in `packages/remote-agent/src/service.ts`，`writeState` in `packages/remote-agent/src/state.ts`）。**agent 自己不监听独立的 TCP 端口**；它把路由注册到远端那个 DSH web 服务器上（`registerAgentRoutes` in `packages/remote-agent/src/http.ts`），所以 `agent.json` 里的 `port` 是那个 `dsh web` 的端口。插件侧 `remoteStart: systemd` 的 unit 传 `--port 0`，让操作系统挑端口（`packages/local-plugin/src/remote/provisioner.ts` 传 `options.port ?? 0`），于是端口每次重启都可能变——这就是状态文件必须记端口、而插件必须每次连接都重新发现的原因。
 
@@ -96,7 +107,11 @@ return [
 
 **自己退出的隧道**是最常见的故障：SSH 子进程死了，或者远端 `dsh web` 没了。`#onTunnelExit` 清掉 client 和隧道、停掉每一个已发布的端口（给一个已经断开的主机留一条转发，会让本地端口一直被占、页面一直打不开）、把 `phase` 设成 `'error'` 并带上 `ssh/tunnel-failed`，然后安排重连。
 
-**重连本身是有界的。** 延迟是 `min(1000 · 2^(n-1), maxReconnectDelayMs)`，指数部分封顶在 10 次以免溢出（默认上限 30 s），连接成功时计数清零，`provisionRetryLimit` 次（默认 3）之后循环停下、卡片等人介入，而不是永远在倒数（`#scheduleReconnect` in `packages/local-plugin/src/service.ts`）。`reconnect` 为 false、用户手工断开、主机被永久安装失败挡住，这三种情况直接跳过。卡片上那行「retrying, attempt N, in about M seconds」来自同一条记录。
+**重连本身是有界的，而界是时间不是次数。** 规则在 `decideReconnect`（`packages/local-plugin/src/reconnect-policy.ts`），是纯函数，用例在 `reconnect-policy.test.ts`：延迟仍是 `min(1000 · 2^(n-1), maxReconnectDelayMs)`（指数封顶 10 次以免溢出，默认上限 30 s），但停止的条件是**一段故障**持续超过 `reconnectWindowMs`（默认 120 s）。计时的起点是这段故障的**第一次失败**，不是上次健康——所以一台抖动一下午、一次都没连上的主机是**一段**故障，几次小抖动不会累加成一次放弃。`provisionRetryLimit` 保留为可选次数上限（默认 0 = 不设），只能让预算更短。
+
+为什么改了单位：次数表达不了「够不够一次重启」。3 次加 1 s / 2 s / 4 s 退避是约七秒，而一台冷启动的远端 `dsh web` 要十秒左右——预算在它等的那个进程绑上端口之前就打完了。这个数字是从真机上量出来的，`host-restart-recovery` 当时靠把 `provisionRetryLimit` 调到 8 绕过去。
+
+窗口用尽**不等于放弃**：主机进 `waiting`，并挂一个按 `maxReconnectDelayMs` 触发的低频探测，只跑 discovery，不安装、不计预算；主机回来就自动 `connect`。这条探测是「放弃」和「再也不注意主机回来」之间的差别，而只有前者是有意的。`reconnect` 为 false、用户手工断开、主机被永久安装失败挡住，这三种情况仍然直接跳过。
 
 三条降级边界值得单独记住：
 

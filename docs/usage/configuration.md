@@ -73,11 +73,18 @@
 | `connectTimeoutMs` | `15000`（1 000–120 000） | 一次连接的总体超时 | 同上；比 `probeTimeoutMs` 更该调的那个 |
 | `healthIntervalMs` | `15000`（2 000–600 000） | 健康检查间隔 | 想更快发现断连；或反过来，减轻对主机的打扰 |
 | `reconnect` | `true` | 传输失败后是否自动重连 | 只在确实要手动掌控连接时关掉。关掉后隧道一断就停在断开态 |
-| `maxReconnectDelayMs` | `30000`（1 000–600 000） | 重连退避的上限 | 主机启动很慢时调大，减少无效尝试 |
-| `provisionRetryLimit` | `3`（1–50） | **自动重连**的尝试次数上限，超过就停在错误态等人。它不限制重装：重装是你手点的动作，永远会发生 | 一台你预期会频繁重启的主机（见下） |
+| `maxReconnectDelayMs` | `30000`（1 000–600 000） | 重连退避的上限；窗口用尽后的低频探测也用它当间隔 | 主机启动很慢时调大，减少无效尝试 |
+| `reconnectWindowMs` | `120000`（0–3 600 000） | **一段故障**允许持续多久之后停止自动重连。从第一次失败开始计时，不是从上次健康开始——所以几次小抖动不会累加成一次放弃。`0` = 永不放弃 | 一台你预期会重启、但重启要一两分钟的主机 |
+| `provisionRetryLimit` | `0`（0–50） | 可选的**次数**上限，`0` = 不设。它只能让预算更短，不会更长 | 只在从旧版本沿用「试 N 次就停」时设置 |
 | `strictHostKeyChecking` | `accept-new` | `yes` / `no` / `ask` / `accept-new` | 见 [security.md](security.md) §4：严格校验用 `yes` 加准备好的 `known_hosts` |
 
-`provisionRetryLimit` 是最常被误解的一个。它限的是**自动**尝试，不是手动尝试：次数用尽后卡片停在错误态并**停止重试**，因为一个无上限的退避会让永久性失败永远看起来像瞬时失败。此时点 **Connect** 或 **Reinstall remote agent** 仍然立即尝试。默认值 3 配 1 s / 2 s / 4 s 退避对多数主机够用；一台远端 `dsh web` 冷启动需要 30 s 以上的主机则应上调。
+`reconnectWindowMs` 是最常被误解的一个，而且它取代了一个被误解更久的键。预算量的是**一段故障**的长度，因为那才是运维知道的事：「这台机器重启要一分钟」是一句关于时钟的话，而一分钟里能塞几次尝试取决于每次尝试本身多慢。旧的 `provisionRetryLimit: 3` 配 1 s / 2 s / 4 s 退避只有约七秒，比一次冷启动 `dsh web` 还短——于是从重启里回来的会在它等的那个进程绑上端口之前就放弃。
+
+窗口用尽**不等于放弃**：主机进 `waiting`（不是 `error`），插件此后只按 `maxReconnectDelayMs` 低频探测一次 discovery，主机一回来就自动接上。点 **Connect** 仍然立即尝试。
+
+`provisionRetryLimit` 保留为可选上限，默认 `0` = 不设。它只能让预算更短，不会更长；两个边界同时生效时以先到为准。
+
+顺带一个旧键的行为已经变好：`agent.json` 写着 `port: null` / `stoppedAt`（一次优雅停机，或 `systemctl restart` 的半路）现在是独立的事实 `agent/stopped`，连接会去**重启**远端，而不是像从前那样把它当成「这台主机没装过」而跑一次完整的 `npm install`。
 
 `strictHostKeyChecking: ask` 在这个插件里是**不推荐**的：连接在后台起，没有人会看到那个提示，于是它表现为挂住而不是询问。
 
@@ -195,7 +202,7 @@
 
 | 场景 | 键 | 备注 |
 |---|---|---|
-| 一台主机反复断连 | `provisionRetryLimit`、`maxReconnectDelayMs` | 见 §2.2 |
+| 一台主机反复断连 | `reconnectWindowMs`、`maxReconnectDelayMs` | 见 §2.2 |
 | 想在镜像里看得更远 | `mirrorMaxEvents` | 上限 10 000；更早的历史只能去远端看 |
 | 镜像更新太慢 | `mirrorPollMs` | 对账频率跟着变（`max(5s, ×4)`） |
 | 镜像更新太费 | `mirrorPollMs`（上调） | 一场很长的对话会让轮询次数线性增长 |

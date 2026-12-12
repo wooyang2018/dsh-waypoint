@@ -20,6 +20,29 @@ export type LocalErrorCode =
   | 'ssh/probe-failed'
   | 'ssh/tunnel-failed'
   | 'agent/unavailable'
+  /**
+   * The agent is installed but holds no live listener.
+   *
+   * Its own code because the remedy is its own: the process that answers
+   * `agent.json` wrote `port: null` and `stoppedAt` on its way out, so this host
+   * needs *starting*, not installing. Folding it into `agent/unavailable` made
+   * every graceful shutdown — an operator's `systemctl restart`, a host reboot —
+   * look like "never provisioned here", and the auto-provision branch answered
+   * that with a full `npm install` plus a restart, on a host whose only problem
+   * was that nothing was listening. That is also why the acceptance fault
+   * scenario kills with SIGKILL: a graceful stop went through this confusion and
+   * measured a different bug than the one it meant to test.
+   */
+  | 'agent/stopped'
+  /**
+   * The state file exists but cannot be read as a state.
+   *
+   * Usually a torn read of a file being rewritten, occasionally an agent too old
+   * to have written every field. Distinct from `agent/unavailable` because
+   * nothing is missing from the host: the next probe normally answers, so this
+   * must not trigger a reinstall.
+   */
+  | 'agent/state-unreadable'
   | 'agent/error'
   /**
    * A Remote operation a mirrored Session cannot answer honestly.
@@ -75,7 +98,12 @@ export class LocalError extends Error {
     this.name = 'LocalError'
     this.code = code
     this.details = options.details ?? {}
-    this.retryable = options.retryable ?? (code === 'agent/unavailable' || code === 'internal')
+    this.retryable = options.retryable ?? (
+      code === 'agent/unavailable'
+      || code === 'agent/stopped'
+      || code === 'agent/state-unreadable'
+      || code === 'internal'
+    )
     this.ui = options.ui
   }
 }

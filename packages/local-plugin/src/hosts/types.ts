@@ -34,6 +34,17 @@ export const HOST_PHASES = [
   'connecting',
   'connected',
   'disconnected',
+  /**
+   * Automatic reconnects stopped, and something is still watching.
+   *
+   * Its own phase rather than `error`, because the two need different words: an
+   * error is a host that failed and needs a person, while this is a host that
+   * may well come back on its own — the window ran out, so the plugin stopped
+   * spending attempts on it but never stopped looking. Leaving it as `error`
+   * also made a card that was merely between attempts indistinguishable from a
+   * rejected credential.
+   */
+  'waiting',
   'error',
 ] as const
 

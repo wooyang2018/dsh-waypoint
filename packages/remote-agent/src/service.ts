@@ -31,6 +31,7 @@
  */
 
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -132,6 +133,7 @@ import {
   type WorkspaceLike,
 } from './projection.ts'
 import {
+  describeLiveSquatter,
   openState,
   withListener,
   withStopped,
@@ -152,6 +154,35 @@ const COLD_SCAN_PAGE = 500
 
 /** Safety ceiling while scanning a cold log without event-count metadata. */
 const COLD_SCAN_LIMIT = 100_000
+
+/**
+ * Whether a pid is running, and what the kernel says it is.
+ *
+ * `/proc/<pid>/comm` rather than `ps`: it needs no binary on the host and cannot
+ * be missing in a minimal container, which is exactly where a second `dsh web`
+ * most often gets started by hand. A host without a readable `/proc` (a
+ * non-Linux remote) answers `command: ''`, which the caller treats as "cannot
+ * judge" rather than as evidence either way.
+ *
+ * @param pid - the pid a state file names.
+ * @returns liveness, and the command name when the kernel could supply one.
+ */
+function inspectProcess(pid: number): { readonly alive: boolean, readonly command: string } {
+  try {
+    // `process.kill(pid, 0)` is the portable liveness test: signal 0 performs the
+    // permission and existence checks without delivering anything.
+    process.kill(pid, 0)
+  } catch (error) {
+    // EPERM means it exists and belongs to somebody else, which still counts as
+    // alive: another account's `dsh web` on this DSH_HOME is the collision too.
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') return { alive: false, command: '' }
+  }
+  try {
+    return { alive: true, command: readFileSync(`/proc/${String(pid)}/comm`, 'utf8').trim() }
+  } catch {
+    return { alive: true, command: '' }
+  }
+}
 
 interface PendingApproval {
   readonly request: RemoteApprovalRequest
@@ -319,6 +350,21 @@ export class RemoteAgentService {
       agentVersion: AGENT_VERSION,
       dshVersion,
     })
+    // Refuse to be the second process on this DSH_HOME. Two `dsh web` sharing one
+    // `agent.json` overwrite each other's port, and discovery then reports a
+    // listener whose owner has already exited — the failure that made this
+    // repository's first acceptance host look like it was dropping at random.
+    // The local plugin cannot see the collision from its side, and the first
+    // process is not the one that broke it, so this startup is the only place
+    // that can say no.
+    //
+    // A state file whose owner has died, or whose pid the kernel has recycled,
+    // describes nobody: refusing there would wedge a host over a stale record.
+    const squatter = describeLiveSquatter(opened.state, inspectProcess)
+    if (squatter !== undefined) {
+      ctx.logger.error('dsh-waypoint-agent: refusing to start — %s', squatter)
+      throw new Error(`dsh-waypoint-agent: ${squatter}`)
+    }
     const service = new RemoteAgentService(ctx, resolved, opened.state, opened.token, dshVersion)
     service.#bindApprovals()
     service.#bindQuestions()
