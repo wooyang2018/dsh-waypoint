@@ -471,7 +471,7 @@ type ForkBoundary =
  *
  * Deliberately not a `LocalError`: nobody is waiting for that prompt any more,
  * and the lazy Agent suppresses the failure notice on this path, so the error is
- * only a control-flow signal for `#deliverQueued`.
+ * only a control-flow signal for the queue's drain loop.
  * @returns the marker error.
  */
 /**
@@ -6181,7 +6181,7 @@ export class RemoteMirrorService {
    * Whether the transcript holds remote events from beyond `lastSeq`.
    *
    * The mirror's Session log is memory-only, so `mirrors.json` is the only
-   * durable statement about where the mirror had got to — and `#save()` is
+   * durable statement about where the mirror had got to — and `#saveCritical()` is
    * fail-soft, so it can lag the runtime. When it does, replaying from
    * `lastSeq` appends events the transcript already holds.
    *
@@ -6338,7 +6338,7 @@ export class RemoteMirrorService {
     seededChanges: ReadonlyMap<number, number> = new Map(),
   ): Promise<void> {
     // Reconcile the persisted mapping against the local log before anything
-    // replays. `lastSeq` is written with `#save()`, while the events are
+    // replays. `lastSeq` is written with `#saveCritical()`, while the events are
     // persisted by DSH itself, so an unclean shutdown can leave the two out of
     // step: replaying from a stale `lastSeq` then duplicates history, and
     // trusting a mapping whose nodes are gone points at nothing.

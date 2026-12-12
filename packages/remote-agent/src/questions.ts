@@ -352,7 +352,7 @@ export class QuestionBridge {
         if (timer !== undefined) clearTimeout(timer)
         request.signal?.removeEventListener('abort', onAbort)
         // `keep` is only ever set on the expiry paths. It leaves the record for
-        // `#recordQuestionExpiry` below, which deletes it and publishes the
+        // `#recordExpiry` below, which deletes it and publishes the
         // tombstone in one step, so a reader never sees neither a pending
         // question nor a reason.
         if (!keep) this.#pending.delete(id)

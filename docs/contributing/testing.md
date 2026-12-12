@@ -142,15 +142,15 @@ Windows 开发机上跑这套件时会跳过**一批**用例：**当前是 19 �
 2. `node scripts/dev/pin-dsh-overrides.mjs "$DSH_TARGET"` —— 把每个已安装的 DSH 包与 peer 重钉到目标版本。脚本通过 `pnpm list` 发现包，所以它需要第 1 步的树。
 3. `pnpm install --no-frozen-lockfile` —— 解析重钉后的树；刻意在 lockfile 之外。
 4. 断言解析出来的 `@deepseek-ai/dsh-session` 版本等于 `DSH_TARGET`，免得一个静默失败的 override 让整个 job 在错误的树上通过。
-5. `pnpm -r build`，然后跑**根**的 `pnpm typecheck` 与 `pnpm test`。根形式不是 `pnpm -r`：`-r` 跳过根包，而 `scripts/` 的 `checkJs` 与 `scripts/**/*.test.mjs` 就在根包里（`pretypecheck` 还会跑 workspace-lib、测试工程、文档链接、路径决策与渲染出的 shell 这五个检查）。然后是渲染脚本的 shellcheck 报告、密钥扫描与可安装 bundle。
+5. `pnpm -r build`，然后跑**根**的 `pnpm typecheck` 与 `pnpm test`。根形式不是 `pnpm -r`：`-r` 跳过根包，而 `scripts/` 的 `checkJs` 与 `scripts/**/*.test.mjs` 就在根包里（`pretypecheck` 还跑 workspace-lib、测试工程、文档链接、文档符号、路径决策、类型断言与上限重复这几道门禁）。然后是渲染脚本的 shellcheck 报告、密钥扫描与可安装 bundle。
 6. `node scripts/check/check-rendered-shell.mjs` 之前会先 `apt-get install shellcheck`：不依赖 runner 预装，因为一个在工具缺失时悄悄变空的报告，正是这个仓库反复被咬的那类绿灯。
 
 #### 渲染出来的 shell 怎么被校验
 
 `packages/installer` 是一个模板字符串生成器：约 500 行 bash 由 TypeScript 字面量拼出来。在 `script-syntax.test.ts` 与 `check-rendered-shell.mjs` 存在之前，**没有任何东西执行或甚至解析过这份产物**——六个测试文件用正则断言渲染出的*文本*，那证明某一行被写出来了，对「这份脚本是不是脚本」什么也没说。两道闸门，刻意分开：
 
-- `bash -n` **阻断**，从 `pretypecheck` 与 `check-rendered-shell.mjs` 两处跑。它解析而不执行，所以能看见模板丢了转义——不配对的 `case`、没闭合的引号、被 TypeScript 插值掉的 `$(…)`。这类错误渲染出来像像样的散文，然后在操作人员等完 SSH 与上传之后在主机上失败。
-- `shellcheck` **阻断**（`SHELLCHECK_BLOCKING` 是 `true`，CI 的独立 step 与 `pretypecheck` 都跑）。它看得见 `bash -n` 看不见的行为类问题，并且在真实 runner 上读完一次报告之后被翻成了阻断。机器上没有 `shellcheck` 时这一半会跳过而不是变红——所以「报告是空的」和「没有报告」必须能分辨，`check-rendered-shell.mjs` 把这一点单独打印出来。
+- `bash -n` **阻断**，从 `check-rendered-shell.mjs` 跑——它由 `pnpm test` 驱动，不再挂在 `pretypecheck` 上（那个链要的是每次提交都便宜的检查，而这一项要 spawn 解析器，实测 3 秒，占了整条链的四分之三）。它解析而不执行，所以能看见模板丢了转义——不配对的 `case`、没闭合的引号、被 TypeScript 插值掉的 `$(…)`。这类错误渲染出来像像样的散文，然后在操作人员等完 SSH 与上传之后在主机上失败。
+- `shellcheck` **阻断**（`SHELLCHECK_BLOCKING` 是 `true`；CI 有独立 step 装好工具再跑它，本地有工具时 `pnpm test` 一并报）。它看得见 `bash -n` 看不见的行为类问题，并且在真实 runner 上读完一次报告之后被翻成了阻断。机器上没有 `shellcheck` 时这一半会跳过而不是变红——所以「报告是空的」和「没有报告」必须能分辨，`check-rendered-shell.mjs` 把这一点单独打印出来。
 
 **`bash -n` 的边界必须记住：它抓不到未闭合的 heredoc，也抓不到任何"问题在行为而非语法"的错误。** 那个在 `set -e` 下因 `&&` 列表返回 1 而中止整个安装脚本的缺陷，语法完全合法。`scripts/check/check-rendered-shell.test.mjs` 里有一条用例专门断言这个边界，免得下一个人把绿灯读成「脚本是对的」。
 

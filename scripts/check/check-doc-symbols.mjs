@@ -71,9 +71,72 @@ export function proseOf(markdown) {
 export function citationsIn(markdown) {
   const found = []
   for (const [index, line] of proseOf(markdown).split('\n').entries()) {
+    // A double-backtick span is how Markdown writes `` `#member` `` — prose
+    // *about* the spelling rather than a citation of a member. Reading it as a
+    // citation reported `#member` itself as undeclared, which is the one name
+    // that can never exist; the sentence documenting this very rule tripped it.
+    const prose = line.replace(/``[\s\S]*?``/gu, '')
     // `()` is part of the spelling, not part of the name: `#save()` cites `save`.
-    for (const match of line.matchAll(/`#([A-Za-z][A-Za-z0-9]*)(?:\(\))?`/gu)) {
+    for (const match of prose.matchAll(/`#([A-Za-z][A-Za-z0-9]*)(?:\(\))?`/gu)) {
       found.push({ name: /** @type {string} */ (match[1]), line: index + 1 })
+    }
+  }
+  return found
+}
+
+/**
+ * Comment citations that name something which is not a private member.
+ *
+ * A backticked `#word` is ambiguous in prose: it is usually a member, but a URL
+ * fragment or a CSS id is spelled the same way. Only a human can tell, so the
+ * few that are not members are listed here with the reason — the alternative is
+ * a regex clever enough to be wrong in both directions.
+ *
+ * Each entry is `<repo-relative path>:<line>` at the time it was added. A line
+ * number that drifts off the sentence makes the entry stale rather than harmless:
+ * the citation it was excusing comes back as a failure, which is the direction
+ * this should fail in.
+ */
+const NOT_A_MEMBER = new Map([
+  [
+    'packages/local-plugin/src/client/loopback-url.ts:14',
+    'names an in-page URL fragment (`page.html#section`), which is not a member',
+  ],
+])
+
+/**
+ * Every `` `#member` `` citation in the comment lines of one TypeScript source.
+ *
+ * The same rule the documents are held to, applied one layer in: a comment that
+ * names a member sends the reader looking for it, and a comment is not compiled,
+ * so a rename leaves the sentence pointing at nothing. This was `danglingCitations`
+ * in `check-mirror-coupling.mjs` until that file's budget was deleted for being
+ * unmeasurable — the citation half was the one part of it that could be checked.
+ *
+ * Only comment lines are read. Code legitimately mentions members of other
+ * objects, and `#private` cannot be spelled in a string anyway, so restricting to
+ * comments is what keeps a legitimate mention out of the report.
+ *
+ * @param {string} source TypeScript source text.
+ * @returns {Array<{ name: string, line: number }>} Citations, 1-based line numbers.
+ */
+export function commentCitationsOf(source) {
+  /** @type {Array<{ name: string, line: number }>} */
+  const found = []
+  for (const [index, line] of source.replace(/\r\n/gu, '\n').split('\n').entries()) {
+    // A comment line only: `*` (block body), `//`, or the block opener.
+    if (!/^\s*(?:\/\/|\/\*|\*)/u.test(line)) continue
+    // A double-backtick span quotes the spelling instead of citing a member —
+    // see `citationsIn`. Without this, a comment naming the form `markdown` uses
+    // to write it reports the form itself as undeclared.
+    const prose = line.replace(/``[\s\S]*?``/gu, '')
+    for (const match of prose.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)?(#?[A-Za-z][A-Za-z0-9]*)(?:\(\))?`/gu)) {
+      // `Class#member` names somebody else's member on purpose.
+      const owner = match[1]
+      if (owner !== undefined) continue
+      const cited = /** @type {string} */ (match[2])
+      if (!cited.startsWith('#')) continue
+      found.push({ name: cited.slice(1), line: index + 1 })
     }
   }
   return found
@@ -90,14 +153,20 @@ export function citationsIn(markdown) {
 export const HISTORY_PAGE = 'docs/contributing/pitfalls.md'
 
 /**
- * Resolve every citation in `docs/` against the members the packages declare.
+ * Resolve every citation in `docs/` — and in comment lines under `packages/*\/src` —
+ * against the members the packages declare.
+ *
+ * One `declared` set feeds both halves, which is the point of scanning them here
+ * rather than in two scripts: a rename has to be caught in the same run whether it
+ * left the stale name in a document or in a comment beside the code.
  *
  * @param {string} [root] Repository root, for a test to drive.
  * @param {ReadonlyMap<string, string>} [documents] Document text by path, for a test.
  * @param {ReadonlySet<string>} [declared] Declared members, for a test.
+ * @param {ReadonlyMap<string, string>} [sources] Source text by path, for a test.
  * @returns {string[]} One message per unresolvable citation.
  */
-export function docSymbolProblems(root = repoRoot, documents = undefined, declared = undefined) {
+export function docSymbolProblems(root = repoRoot, documents = undefined, declared = undefined, sources = undefined) {
   const members = declared ?? declaredMembersOf(root)
   const texts = documents ?? documentsOf(root)
   const problems = []
@@ -108,7 +177,28 @@ export function docSymbolProblems(root = repoRoot, documents = undefined, declar
       problems.push(`${file}:${String(citation.line)}: cites \`#${citation.name}\`, which no package declares`)
     }
   }
+  const code = sources ?? sourcesWithPaths(root)
+  for (const [file, text] of code) {
+    for (const citation of commentCitationsOf(text)) {
+      if (members.has(citation.name)) continue
+      if (NOT_A_MEMBER.has(`${file}:${String(citation.line)}`)) continue
+      problems.push(`${file}:${String(citation.line)}: cites \`#${citation.name}\`, which no package declares`)
+    }
+  }
   return problems
+}
+
+/**
+ * Every `.ts` under `packages/*\/src`, keyed by its repo-relative slash path.
+ * @param {string} root Repository root.
+ * @returns {Map<string, string>} Source text by path.
+ */
+function sourcesWithPaths(root) {
+  const texts = new Map()
+  for (const [path, text] of sourcesUnder(join(root, 'packages'))) {
+    texts.set(relative(root, path).split(sep).join('/'), text)
+  }
+  return texts
 }
 
 /**
@@ -178,10 +268,13 @@ function sourcesUnder(directory) {
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const problems = docSymbolProblems()
   if (problems.length > 0) {
-    console.error(`docs/ has ${String(problems.length)} citation(s) of a member no package declares:`)
+    console.error(`docs/ and package sources have ${String(problems.length)} citation(s) of a member no package declares:`)
     for (const problem of problems) console.error(`  ${problem}`)
     process.exitCode = 1
   } else {
-    process.stdout.write(`doc symbols: ${String(documentsOf(repoRoot).size)} documents cite declared members only\n`)
+    process.stdout.write(
+      `doc symbols: ${String(documentsOf(repoRoot).size)} documents and `
+        + `${String(sourcesWithPaths(repoRoot).size)} sources cite declared members only\n`,
+    )
   }
 }

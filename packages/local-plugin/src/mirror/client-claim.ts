@@ -11,10 +11,10 @@
  *
  * What deliberately did **not** move with them:
  *
- * - The *effects* of a visible-Session report. `#flushApprovalBatches`,
- *   `#remountOnVisible` and the archived-notice warning all act on other
- *   subsystems, so they stay in the service. This class answers "is it visible",
- *   not "what happens because it is".
+ * - The *effects* of a visible-Session report. Publishing the approvals a newly
+ *   visible Session holds, `#remountOnVisible`, and the archived-notice warning
+ *   all act on other subsystems, so they stay in the service. This class answers
+ *   "is it visible", not "what happens because it is".
  * - `#lastVisibleReported`, the switch marker. It only gates those effects, so it
  *   belongs beside the code that performs them.
  *

@@ -221,7 +221,7 @@ Durable record 是最干净的一刀。它的依赖我逐个量过：`#config`�
 
 ## 8. 阶段与判据
 
-每阶段结束时 `pnpm build && pnpm typecheck && pnpm test` 全绿，且 `check-mirror-coupling.mjs` 的上界**只降不升**。
+每阶段结束时 `pnpm build && pnpm typecheck && pnpm test` 全绿。枢纽的收缩用阶段判据里那句话核对（例如 S6 的「`#state` 的读者只剩表访问器」），不再有一套自动预算——它已按 [pitfalls.md](pitfalls.md#计量类预算全部拆除) 的理由删除。
 
 | 阶段 | 内容 | 判据 |
 |---|---|---|
@@ -230,7 +230,7 @@ Durable record 是最干净的一刀。它的依赖我逐个量过：`#config`�
 | S3 | 为每个适配器补 `signatures` | 断言"每个 `REQUIRED_*` 都有同名 signatures 条目"；故意改错 arity 时红 |
 | S4 | 审批队列补对账；通知按会话领取 | 两条新单测：远端不再 pending 时队列被关；跨会话通知不丢 |
 | S5 | 未分类命名为拒绝 | 模拟未分类操作得到 `mirror/unsupported` 的单测 |
-| S6 | 两刀 + 上界同步下调 | `#state` 从 `DIRECT_HOLDERS` 消失；seq 判定点只剩 1 处 |
+| S6 | 两刀 + 枢纽收缩 | `#state` 的读者只剩表访问器；seq 判定点只剩 1 处 |
 | S7 | 第 6 节的四处不一致 | `restart` 失败进入重试的用例；断开卡片不显示 retry |
 
 ## 9. 这些结论怎么被验证

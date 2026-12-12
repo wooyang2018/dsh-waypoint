@@ -54,7 +54,7 @@ pnpm --filter @dsh-waypoint/installer build    # 只重建一个包
 
 ## 什么时候该写一个 check
 
-`scripts/check/` 下每个脚本都是一次事故的纪念碑，而且每次事故带来的修法都是「再写一个检查，塞进 `pretypecheck` 链」。这条链现在已经串了 8 个检查，每加一个的代价不是那 30 行，而是每个贡献者每次 `pnpm typecheck` 都多付一次全树扫描。所以在动手写之前，按这个顺序问：
+`scripts/check/` 下每个脚本都是一次事故的纪念碑，而且每次事故带来的修法都是「再写一个检查，塞进 `pretypecheck` 链」。这条链现在串着 7 个检查，每加一个的代价不是那 30 行，而是每个贡献者每次 `pnpm typecheck` 都多付一次全树扫描——另外还有一个（`check-rendered-shell.mjs`）因为要 spawn 解析器而被移到了 `pnpm test`。所以在动手写之前，按这个顺序问：
 
 1. **能不能让编译器说？** 联合类型到某个值的映射，写成 `Record<Union, X>`，加一个取值不写一行就是 `tsc` 报错——比测试更早、更准，而且重命名时测试要人跟着改，类型不用。范本是 `client/panel-host-card.tsx` 的 `PHASE_KEYS` 与 `client/panel-classes.ts`；反例是它之前那套「拼类名 + 用测试证明拼得全」，同一个问题被解决了两次，一次对一次错。
 2. **能不能喂给真正的工具？** `check-rendered-shell.mjs` 把生成出来的 bash 交给 `bash -n` 与 shellcheck，而不是用正则猜它像不像 bash。能执行、能解析的，就别用文本匹配近似它。
@@ -138,10 +138,9 @@ pnpm verify     # build + test
 | `check-test-projects.mjs` | `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外时失败；一个测试文件都没有时失败；某个工程的 `include` 不再命名它读的那个世界时失败 |
 | `check-docs-links.mjs` | 文档里的相对链接或 `page.md#anchor` 片段解析不到时失败；任一 README 不再链接 `docs/` 下的某页时失败；用行号指代码时失败（规则见[文档门禁](#文档门禁)） |
 | `check-path-decisions.mjs` | 在 `mirror/anchor-path.ts` 之外用裸 `/` 前缀判断来决定路径命名空间时失败（这条许可不再被使用时也失败） |
-| `check-doc-symbols.mjs` | 文档里 `文件 → 符号` 的引用点名了一个不存在的成员时失败（链接门禁只认 markdown 链接，看不见这种写法） |
-| `check-rendered-shell.mjs` | 渲染出的 bash 过不了 `bash -n` 时失败；装了 shellcheck 时一并报它（规则见[渲染出来的 shell 怎么被校验](testing.md#渲染出来的-shell-怎么被校验)） |
+| `check-doc-symbols.mjs` | 文档**与源码注释**里 `` `#member` `` 形式的引用点名了一个不存在的成员时失败（链接门禁只认 markdown 链接，看不见这种写法；两处共用同一份成员集合） |
+| `check-rendered-shell.mjs` | **跑在 `pnpm test`，不在 `pretypecheck`**：渲染出的 bash 过不了 `bash -n` 时失败；装了 shellcheck 时一并报它（规则见[渲染出来的 shell 怎么被校验](testing.md#渲染出来的-shell-怎么被校验)） |
 | `check-type-assertions.mjs` | 生产代码里出现类型断言时失败（写死的类型谎话绕过了检查，`as const` 这类白名单除外） |
-| `check-mirror-coupling.mjs` | 镜像枢纽类的方法数与私有字段持有者超出预算时失败（规则见[踩坑记录](pitfalls.md#结构与度量mirrorservicets)） |
 | `protocol-surface.mjs` | 重算 `docs/internals/protocol.md` 公布的导出清单（`protocol-surface.test.mjs` 是报警器） |
 
 `release/`——制品：
@@ -194,7 +193,7 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 
 ## 文档门禁
 
-`scripts/check/check-docs-links.mjs` 同样跑在 `pretypecheck` 里。完整的顺序是 `check-workspace-libs.mjs` → `check-test-projects.mjs` → 它 → `check-doc-symbols.mjs` → `check-path-decisions.mjs` → `check-rendered-shell.mjs` → `check-type-assertions.mjs` → `check-mirror-coupling.mjs` → `pnpm typecheck:scripts`；顺序写在 `package.json` 的 `pretypecheck` 里，以那里为准。它读树、不写盘，退出码就是结论：有问题时逐条打印 `文件:行 → 目标（原因）`，一条问题都没有时打印 `docs links: N documents, M links and anchors resolve`。
+`scripts/check/check-docs-links.mjs` 同样跑在 `pretypecheck` 里。完整的顺序是 `check-workspace-libs.mjs` → `check-test-projects.mjs` → 它 → `check-doc-symbols.mjs` → `check-path-decisions.mjs` → `check-type-assertions.mjs` → `check-limit-duplication.mjs` → `pnpm typecheck:scripts`；顺序写在 `package.json` 的 `pretypecheck` 里，以那里为准。它读树、不写盘，退出码就是结论：有问题时逐条打印 `文件:行 → 目标（原因）`，一条问题都没有时打印 `docs links: N documents, M links and anchors resolve`。
 
 它守四条约束，任一条破了 `pnpm typecheck` 就红：
 

@@ -1,14 +1,24 @@
 /**
  * The rendered-shell gate must fail on the mistakes it exists for.
  *
- * `check-rendered-shell.mjs` runs from `pretypecheck`. Two things about it are worth pinning here:
+ * `check-rendered-shell.mjs` runs from `pnpm test`, not from `pretypecheck`. It
+ * was in that chain until the cost was measured: it spawns `bash -n` (and
+ * shellcheck when present) over every generated installer script, which is 3s of
+ * a 4s chain while the other seven checks share about 1s between them. Moving it
+ * here loses nothing — `pnpm test` is a required step in CI and locally — and it
+ * is the honest place for it anyway: rendering a script and asking a parser to read
+ * it is a test of generated output, not a type-level precondition.
+ *
+ * Two things about it are worth pinning here:
  *
  * - Its blocking half is `bash -n`, and the reason it exists is a template string that lost an
  *   escape. A false negative is invisible — the gate goes green and the broken script reaches a
  *   host — so the corruption case below is asserted to be *caught*, not merely to run.
  * - Its reporting half is shellcheck, which is absent on many machines including the maintainer's
  *   Windows checkout. An absent tool must leave the blocking half intact rather than take the whole
- *   gate down or, worse, report success on nothing.
+ *   gate down or, worse, report success on nothing. So the checkout assertion below is on
+ *   `problems` (the `bash -n` half) and never on `shellcheck`, which is empty when the tool is
+ *   missing — CI's own `Rendered shell (shellcheck)` step installs it and is where that half gates.
  */
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -37,8 +47,10 @@ function has(program, args) {
 
 describe('rendered shell gate', () => {
   it('parses every produced script in this checkout', async () => {
-    // The build has to exist: the check imports the installer's own entry point,
-    // which is what CI runs. `pretypecheck` guarantees it there.
+    // The build has to exist: the check imports the installer's own entry point.
+    // This case carries the gate now that it left `pretypecheck` — it is the only
+    // thing that runs on a developer machine, where `pnpm typecheck` no longer
+    // reaches this file at all.
     const { problems } = await renderedShellProblems()
     assert.deepEqual(problems, [], 'the committed generators must produce parseable bash')
   })

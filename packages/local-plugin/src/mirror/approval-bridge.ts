@@ -149,7 +149,7 @@ export class ApprovalBridge {
     // attached it is never settled by either side. The local wait then parks the
     // remote tool call for as long as it lives, and the user sees nothing anywhere.
     // Holding it in the queue instead lets a Client that opens later still answer it
-    // — `#flush` re-dispatches on the next mount — which is the difference between
+    // — `#dispatch` runs again on the next mount — which is the difference between
     // "blocked until you open the app" and "blocked forever".
     if (!answeringClientAttached(this.#ctx)) {
       this.#ctx.logger.warn(
@@ -160,7 +160,7 @@ export class ApprovalBridge {
       this.#enqueue(hostId, request)
       return
     }
-    // The Session's visibility is not a gate, for the reason `#dispatchQuestion`
+    // The Session's visibility is not a gate, for the reason `mirror/question-queue.ts`
     // spells out: a pending approval belongs to its Session, so it is published
     // against that Session and the Session list reports it as `等待审批`. Holding
     // it back until the user happened to open the Session left the remote tool

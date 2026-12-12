@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { citationsIn, declaredMembers, docSymbolProblems, proseOf } from './check-doc-symbols.mjs'
+import {
+  citationsIn,
+  commentCitationsOf,
+  declaredMembers,
+  docSymbolProblems,
+  proseOf,
+} from './check-doc-symbols.mjs'
 
 describe('declaredMembers', () => {
   it('reads every private declaration shape', () => {
@@ -106,5 +112,101 @@ describe('docSymbolProblems', () => {
       new Set(),
     )
     assert.deepEqual(problems, [])
+  })
+})
+
+describe('commentCitationsOf', () => {
+  it('reads citations from comment lines only', () => {
+    const source = [
+      '// A `#declared` one, and a `#gone` one.',
+      ' * Block body cites `#alsoGone`.',
+      'const code = "`#inAString`"',
+      'void this.#used()',
+    ].join('\n')
+    assert.deepEqual(
+      commentCitationsOf(source).map(citation => citation.name),
+      ['declared', 'gone', 'alsoGone'],
+    )
+  })
+
+  it('skips `Class#member`, which names somebody else', () => {
+    // The part before the `#` is outside this check's vocabulary, so a comment
+    // about a DSH member is not this repository's promise to keep.
+    assert.deepEqual(commentCitationsOf('// See `RemoteMirrorService#save` for this.'), [])
+  })
+
+  it('accepts the `()` spelling, since that is how a call is written', () => {
+    assert.deepEqual(
+      commentCitationsOf('// `#save()` wrote it.'),
+      [{ name: 'save', line: 1 }],
+    )
+  })
+})
+
+describe('prose about the spelling is not a citation', () => {
+  it('ignores a double-backtick span', () => {
+    // Markdown writes a literal backtick by doubling the fence, so a sentence
+    // documenting this rule names the form rather than citing a member. Reading
+    // it as a citation reported `#member` — the one name that never exists.
+    const markdown = 'Only `` `#member` `` in backticks is a citation.'
+    assert.deepEqual(citationsIn(markdown), [])
+  })
+
+  it('still reads a real citation on a line that also quotes the form', () => {
+    const markdown = 'The form `` `#x` `` is a citation, and so is `#real`.'
+    assert.deepEqual(citationsIn(markdown).map(citation => citation.name), ['real'])
+  })
+
+  it('ignores a double-backtick span in a source comment too', () => {
+    const source = '// Only `` `#member` `` is a citation, unlike `#real`.'
+    assert.deepEqual(
+      commentCitationsOf(source).map(citation => citation.name),
+      ['real'],
+    )
+  })
+})
+
+describe('sources are held to the same vocabulary as documents', () => {
+  it('reports a comment citing a member nothing declares', () => {
+    const problems = docSymbolProblems(
+      '/nonexistent',
+      new Map(),
+      new Set(['present']),
+      new Map([['packages/a/src/x.ts', ['// cites `#gone` here.', ''].join('\n')]]),
+    )
+    assert.equal(problems.length, 1)
+    assert.match(String(problems[0]), /packages\/a\/src\/x\.ts:1: cites `#gone`/u)
+  })
+
+  it('does not report a source whose citations all resolve', () => {
+    const problems = docSymbolProblems(
+      '/nonexistent',
+      new Map(),
+      new Set(['present']),
+      new Map([['packages/a/src/x.ts', ['// cites `#present` here.', ''].join('\n')]]),
+    )
+    assert.deepEqual(problems, [])
+  })
+
+  it('reaches a citation outside a class body', () => {
+    // The reason this moved here: the old implementation sliced the class body,
+    // so a stale reference in a module-level comment above it was invisible. That
+    // is where seven of the nine real ones were found.
+    const source = [
+      '/**',
+      ' * The marker error is only a signal for `#gone`.',
+      ' */',
+      'export class Thing {',
+      '  #present = 1',
+      '}',
+      ''].join('\n')
+    const problems = docSymbolProblems(
+      '/nonexistent',
+      new Map(),
+      new Set(['present']),
+      new Map([['packages/a/src/x.ts', source]]),
+    )
+    assert.equal(problems.length, 1)
+    assert.match(String(problems[0]), /cites `#gone`/u)
   })
 })

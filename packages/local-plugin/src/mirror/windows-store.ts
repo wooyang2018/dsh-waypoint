@@ -1,7 +1,7 @@
 /**
  * The replay-window sidecar.
  *
- * `mirrors.json` is rewritten once per remote event: `#save()` runs inside
+ * `mirrors.json` is rewritten once per remote event: `RemoteMirrorService#saveCritical()` runs inside
  * `#followStream`, and `lastSeq` has to reach disk with the event that advanced
  * it. The replay table (`MirrorRecord.replayWindow`) is the only unbounded part
  * of that document — up to `MIRROR_REPLAY_WINDOW` pairs per Session — so keeping
@@ -18,7 +18,7 @@
  * `mirrors.json`, written per event, so where the mirror has got to is exactly
  * as durable as it was.
  *
- * Written by `#save()` through `#requestWindowsSave`, read by `#load()` for the
+ * Written by `#saveCritical()` through `#requestWindowsSave`, read by `#load()` for the
  * records that carry no table of their own (a table found in `mirrors.json`
  * wins, so a file written before this split keeps working). The keys are
  * `key(hostId, remoteSessionId)` from `util.ts` — the same key

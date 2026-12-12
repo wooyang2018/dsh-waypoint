@@ -32,7 +32,7 @@
 | 这套设计的代价与已知限制 | [§4](#4-代价与已知限制) |
 | **我要改 X，该看哪一页** | [§5](#5-想改某处行为看哪里)——这张表是整页的出口 |
 | 三条贯穿全局的取舍 | [§6](#6-三条贯穿全局的取舍) |
-| 最大的那个类怎么读 | [§7](#7-mirrorservicets-的四个枢纽和它们现在的入口) |
+| 最大的那个类怎么读 | [§7](#7-mirrorservicets-的四个枢纽) |
 | 这些结论怎么被验证 | [§8](#8-这些结论怎么被验证) |
 
 ## 1. 四件事
@@ -170,32 +170,24 @@
 
 **三、为什么写操作能转发的转发、不能转发的明确拒绝，中间没有"先写本地"。** 归档、重命名、fork、goal、Team 模式、权限预设、模型选择每一项都写远端进程拥有的状态，而远端会把这些追加进它自己的会话日志——镜像随后把那次追加当成普通事件重放回来。如果本地先写一遍，就会出现两个写者写同一个事实，且远端那一份迟一步到达并覆盖掉本地的，用户看到的是自己的操作被撤销。所以这些适配器的规则统一为：能转发就转发，不能转发就**让这次操作失败并说明原因**，而不是写一个本地暂时正确的副本。归档这一对能力缺一个时也不例外——从前它"整体留给本地"，那让这一台机器看不见一个远端仍活着的会话，现在它拒绝。
 
-## 7. `mirror/service.ts` 的四个枢纽，和它们现在的入口
+## 7. `mirror/service.ts` 的四个枢纽
 
-`scripts/check/check-mirror-coupling.mjs` 从 `pretypecheck` 跑，**只钉枢纽**。当前：
+这个类绕不开四个私有字段，值得知道它们各自为什么存在——不是因为有一个检查在数它们（**那个检查已经删除了**，理由见 [pitfalls.md](../contributing/pitfalls.md#计量类预算全部拆除)），而是因为你要改动这个类时，这四个字段决定了哪些方法搬得走。
 
-| 枢纽 | 现在 | 允许上限 | 剩下的是谁 |
-|---|---|---|---|
-| `#ctx` | 4 | 4 | `constructor`、`#createBlankSession`、`#mountRuntime`（`createScope(ctx, this)` 需要真实的 composition 对象）、`#forAttachments` |
-| `#hosts` | 32 | 32 | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法 |
-| `#state` | 2 | 2 | 表访问器（`#sessionRows`/`#workspaceRows`/`#hiddenRows`/`#document`）——文件格式本身在 `mirror/record-store.ts` |
-| `#runtimes` | 27 | 27 | 下一次要处理的枢纽；把它当出口就是把耦合换个地方 |
+| 枢纽 | 剩下的是谁 |
+|---|---|
+| `#ctx` | `constructor`、`#createBlankSession`、`#mountRuntime`（`createScope(ctx, this)` 需要真实的 composition 对象）、`#forAttachments` |
+| `#hosts` | 需要 `promptSession`/`createSession`/`forkSession`/`snapshot` 等真实远端调用的方法——这类没有本地答案 |
+| `#state` | 表访问器（`#sessionRows`/`#workspaceRows`/`#hiddenRows`/`#document`）；文件格式本身在 `mirror/record-store.ts` |
+| `#runtimes` | 下一次要处理的枢纽；把它当出口就是把耦合换个地方 |
 
-**上界只在瘦身当次下调，涨也要写明理由，这就是它现在的形状。** `#hosts` 曾经降到 31 而上界还写着 34，于是下一次改动可以悄悄长回去三个而检查仍然通过——"只量不判"的代价不在读数，在于读数和上界之间那段空隙。2026-12 的那次评审把这条空隙收掉了：上界现在是实测值，`mirror/record-store.ts` 抽走文件格式后 `#state` 的读者只剩表访问器。
+**为什么这些访问器不算耦合。** 一个方法写 `this.#ctx.get('attachments')` 是耦合：它为了拿一个服务而命名整个 composition，因此永远搬不走。而一个 body 就是这次查询的 getter 之所以存在，正是因为**别的方法不必再命名枢纽**。若把两者算成一样，任何缩小耦合的改动都会被指标判为无效——这正是那个预算最终被删掉的原因之一。
 
-`#hosts` 随后从 31 涨到 **32**，因为空白草稿的模型选择修复（`#blankSelection`）要问主机它自己的目录 `default`——那是一次没有本地答案的远端调用，属这个计数该管的范围。一次一个方法的上涨，理由写在 `DIRECT_HOLDERS` 的注释里。
+**为什么 `#hosts` 降不下去。** 够到 `#hosts` 的方法里，绝大多数需要至少一次真实远端调用（`promptSession`、`archiveSession`、`snapshot`……）。给这些套一层更宽的接口只是多一层转发，耦合一点没少。降下来的那部分是只需要 `list`/`supportsAgent` 的方法，这两个问题从本地记录就能答，不碰隧道。
 
-`check-mirror-coupling.mjs` 的 `DIRECT_HOLDERS` 是唯一上界来源：这份表只是它的转写，两者不一致时以脚本为准。
+**这个类的形状现在由什么约束。** 不靠度量，靠三样东西：文件里的七段分节横幅（见下）、`mirror/` 下各模块的职责说明，以及**判断一次拆分是否值得看「搬走的东西有没有自己的状态机和测试」**——`approval-bridge.ts`、`question-bridge.ts`、`attribution.ts` 都能独立读懂、独立测试，按名字拆的那七次里成功的就是它们。
 
-四个数字都不是"当前值 + 一点余量"，是固定的上界：`DIRECT_HOLDERS` 里每一行下降时必须在 diff 里说明删掉了什么，上升就是红。这四个值被两次偏小的读数污染过——怎么错的、为什么"没有 problem"永远被偏小满足，记在 [pitfalls.md](../contributing/pitfalls.md#耦合计数连续两次偏小)。
-
-**为什么这些访问器不算进枢纽计数。** 一个方法写 `this.#ctx.get('attachments')` 是耦合：它为了拿一个服务而命名整个 composition，因此永远搬不走。而一个 body 就是这次查询的 getter 之所以存在，正是因为**别的方法不必再命名枢纽**。把两者算成一样，指标就对这次改动完全失明。
-
-**为什么 `#hosts` 只降到 31 就停了。** 够到 `#hosts` 的方法里，绝大多数需要至少一次真实远端调用（`promptSession`、`archiveSession`、`snapshot`……）。给这些套一层更宽的接口只是多一层转发，耦合一点没少。降下来的那部分是只需要 `list`/`supportsAgent` 的方法，这两个问题从本地记录就能答，不碰隧道。
-
-改这三个字段之前先读这一节，再读 `check-mirror-coupling.mjs` 里 `DIRECT_HOLDERS`、`ACCESSOR_MEMBERS`、`danglingCitations` 三处的注释——它们分别解释枢纽上界、"访问器不算持有者"，以及为什么注释里引用的成员必须存在。
-
-**行数类预算已经拆除。** 现在只剩枢纽上界这一种度量，而且只量不安判：数字照常打印给下一个决定做什么的人看，不参与判定。拆掉那三个行数预算的理由记在 [pitfalls.md](../contributing/pitfalls.md#行数类预算已经拆除)。
+注释里引用的成员必须真实存在，这件事仍有机器看守：`` `#member` `` 形式的引用由 `scripts/check/check-doc-symbols.mjs` 校验，与 `docs/` 里的引用共用同一份成员集合。
 
 ### 7.1 长方法：它们是决策序列，不是状态大户
 
@@ -216,7 +208,7 @@
 
 ### 7.2 导航：七段横幅
 
-这个类有 224 个成员、约 7 900 行，所以它靠七段横幅定位。两个数字会随着改动漂移；核对时用 `grep -c` 而不是这句，而 `check-mirror-coupling.mjs` 每次 `pnpm typecheck` 都会打印实测的方法数与字段数。每段说明它为什么存在、**入口方法**是哪些：
+这个类有 224 个成员、约 7 900 行，所以它靠七段横幅定位。两个数字会随着改动漂移，核对时用 `grep -c` 而不是这句——曾经有一个检查每次 `pnpm typecheck` 都打印实测值，但那个检查已经删除了（[pitfalls.md](../contributing/pitfalls.md#计量类预算全部拆除)）。每段说明它为什么存在、**入口方法**是哪些：
 
 1. **Lifecycle** —— `start`、`dispose`、`syncHostNow`
 2. **Path attribution** —— `remoteContextForRemotePath` 等；改动前先读 [mirror-host-resolution.md](mirror-host-resolution.md)
