@@ -24,8 +24,11 @@
  * The longest methods (`#mountRuntime`, `#sendPrompt`, `#poll`, `#syncHost`) are
  * long because they are decision sequences, not because they read a lot of state:
  * each names at most three private fields but calls six to twelve named steps.
- * When adding to one, add a step rather than an inline branch — that is what the
- * per-method budget in `scripts/check/check-mirror-coupling.mjs` enforces.
+ * When adding to one, add a step rather than an inline branch: the length is a
+ * surrogate for "a decision sequence rendered as inline branches", which is the
+ * thing to avoid. No check measures it — the budgets that tried to were deleted
+ * for reasoning about TypeScript with a regex (see
+ * `docs/contributing/pitfalls.md`, "计量类预算全部拆除").
  *
  * @module dsh-waypoint/mirror
  */

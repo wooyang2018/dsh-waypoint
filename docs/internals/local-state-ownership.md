@@ -381,11 +381,11 @@ goal 不在那张表里（它是一个命名空间，其中 `get` 委托、其�
 4. **它有几个拼写？** 两个以上就必须指出唯一的转换点（§4.4）。
 5. **缺值时它是什么？** 空态必须是「远端没说过」，不能是「用我这台的默认」（§4.1 的 `permissions`）。这条最容易被写成兜底，而兜底正是本地冒充远端的入口。
 
-配套的回归检查，按投入从低到高。前两条已经落地，后两条还开着：
+配套的回归检查，按投入从低到高。前三条已经落地，最后一条还开着：
 
 - **已落地**：`packages/local-plugin/test/node/mirror-event-roles.test.ts` —— `classifies every event type this build knows` 要求 DSH 已知的每个事件类型都在角色表里有答案，`has no role left for a type the mirror simply drops` 要求表里不再有「丢弃」这一档。两条合起来正是原先那条待办：不允许任何来源落进「非 user 即噪声」的兜底。
 - **已落地**：`packages/local-plugin/test/node/mirror-goal-replay.test.ts` —— `folds create, its round and its completion without latching` 断言本地折叠无 `failure`、`roundsStarted` 为 1、横幅跟到 complete；`latches when the round message is missing, which is what the old filter produced` 用同一份日志去掉那条轮次，断言它**仍然**锁死（没有这一半，将来某个「什么都保留」的过滤器会让这个文件继续通过却什么也证明不了）；`is reported once and left alone, because reopening the Session is the recovery` 钉住报告与「不换会话」两件事。
-- **还开着**：一条 fixture，把 `plugin:worktree/created` 分别走实时路径与 seed 路径，断言两条路折出来的 `worktree` 投影相同。两条路（`commitPluginRecord` 与带上 `ignorable` 的 `toSeedEvent`）现在都已经存在，缺的正是这条把两者钉在一起的测试——没有它，任何一条路径退化都不会被发现。
+- **已落地**：`packages/local-plugin/test/node/mirror-plugin-records.test.ts` —— `the two replay paths` 一组把同一个 `plugin:worktree/created` 分别走实时流与快照 seed，再断言两边折出的记录逐字段相同、且都等于 DSH 自己的读者（`pluginRecordOf`）认得的那一条。两条路（`commitPluginRecord` 与带上 `ignorable` 的 `toSeedEvent`）任一退化都会让它变红。
 - **还开着**：一条「重建两次结果相同」的性质测试：同一份远端日志跑两次 `#buildSeedWindow` + 折叠，投影必须逐字段相等。
 
 ## 7. 当前实现，以及它付的代价

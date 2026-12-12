@@ -10,8 +10,10 @@
  * It is a collaborator rather than two methods on the service for the reason the
  * approval and question bridges are: the service is the largest module in the
  * package, and a queue that reads a host and translates its refusals is a
- * self-contained job with nothing of the state machine in it. `coupling` in
- * `scripts/check/check-mirror-coupling.mjs` measures that directly.
+ * self-contained job with nothing of the state machine in it. That — "it has its
+ * own state machine and can be tested on its own" — is the test for whether a
+ * split is worth making; no check counts coupling, because the four that tried
+ * were deleted (see `docs/contributing/pitfalls.md`, "计量类预算全部拆除").
  *
  * @module dsh-waypoint/mirror/pending-queue
  */
