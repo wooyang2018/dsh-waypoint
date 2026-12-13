@@ -27,13 +27,15 @@
  *   `model`: plain SSH and authenticated HTTP;
  * - `ui-verbs.mjs` — `ui.*`, which needs a Chromium page;
  * - `forward-verbs.mjs` — `forward.*` plus the fixture server it opens;
- * - `fault-verbs.mjs` — `fault.*` and `host.wait-connected`, which kill and
- *   restart processes.
+ * - `fault-verbs.mjs` — `fault.*` and `host.*`, which kill and restart processes or
+ *   take the connection down and bring it back.
  *
  * The two prefix exceptions are deliberate: `remote.*` stays here because it is
- * a plain host action, and `host.wait-connected` lives with the fault that makes
- * waiting necessary. {@link VERBS} asserts that no two registries claim the same
- * key, so a duplicate fails at import instead of silently overriding.
+ * a plain host action, and `host.*` lives with the faults — `host.wait-connected`
+ * because the wait is only necessary after one, and `host.disconnect` /
+ * `host.connect` because they take a working host down on purpose. {@link VERBS}
+ * asserts that no two registries claim the same key, so a duplicate fails at
+ * import instead of silently overriding.
  *
  * @module scripts/acceptance/verbs
  */
@@ -1302,13 +1304,15 @@ assertNoVerbCollisions([CORE_VERBS, UI_VERBS, FORWARD_VERBS, FAULT_VERBS], VERBS
 /**
  * Which registry owns which verb prefixes.
  *
- * Prefixes mostly follow the file, but three verbs are filed by what they *need*
+ * Prefixes mostly follow the file, but some verbs are filed by what they *need*
  * rather than by their name: `remote.serve-fixture` / `remote.stop-fixture` belong
  * with `forward.*` because they open a server behind the forwarded port,
- * `host.wait-connected` only makes sense after a fault, and `remote.mkdir` is a
- * plain host action in the core file. Listing the prefixes per file turns that from
- * folklore into an assertion (`verbs.test.mjs`): a verb whose prefix is not in its
- * file's list fails, so moving one to the wrong registry is caught.
+ * `remote.mkdir` is a plain host action in the core file, and the whole `host.*`
+ * family lives with `fault.*` because those verbs take a working host down or
+ * restart it — waiting for `connected` is only a question after one of them.
+ * Listing the prefixes per file turns that from folklore into an assertion
+ * (`verbs.test.mjs`): a verb whose prefix is not in its file's list fails, so
+ * moving one to the wrong registry is caught.
  *
  * `state` is here for the same reason as `remote.mkdir`: it reads the plugin's own
  * document over the same authenticated route as everything else on this side, and

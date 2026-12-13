@@ -17,6 +17,14 @@
  *   (`pid` alive, port positive, health answering), not merely that *something*
  *   changed.
  *
+ * The third rule is about what a fault is *not*: it has to be something that can
+ * really happen to the host, not a failure manufactured inside the product for the
+ * test's benefit. A restart killed from outside and a connection the user dropped
+ * are both real; "make this route fail" is not, and `fault.fail-route` was
+ * rejected on exactly that ground (`docs/contributing/pitfalls.md`). What replaced
+ * it is `host.disconnect` / `host.connect`: the same refusals a user meets when
+ * their host is down, produced by taking it down.
+ *
  * @module scripts/acceptance/fault-verbs
  */
 import { readFileSync } from 'node:fs'
@@ -270,6 +278,60 @@ async function remoteAgentAnswers(context) {
   }
 }
 
+/**
+ * Poll until the plugin says the host is reachable, and report how it got there.
+ *
+ * Three facts have to hold, and each stands for a different false pass:
+ *
+ * - the phase is `connected`;
+ * - the plugin holds a local tunnel port, which it drops the moment a check
+ *   fails (`#onTunnelExit`, `#healthCheck`);
+ * - when the run has a remote home, the agent answers `/health` on the host
+ *   itself. That last one is what makes the assertion about the remote rather
+ *   than about this process's opinion of it.
+ *
+ * The phase alone is not enough, and believing it was a false pass the verb once
+ * produced on a real host: after `fault.stop-remote-gracefully` the card still said
+ * `connected` for a moment — the plugin had not yet noticed the process was gone —
+ * so the call returned in **8 ms** while `agent.json` recorded a dead pid and no
+ * listener. A recovery test that reads only the cached phase measures the cache.
+ *
+ * Shared rather than written twice because `host.connect` has to answer the same
+ * question as `host.wait-connected`: two definitions of "connected" would drift,
+ * and the one a scenario asserted against would not be the one the plugin meant.
+ *
+ * @param {VerbContext} context The step being run.
+ * @param {number} timeoutMs How long to wait.
+ * @returns {Promise<{ connected: boolean, phases: string[], logTail: string, waitedMs: number }>}
+ */
+async function awaitConnected(context, timeoutMs) {
+  const api = requireApi(context)
+  const deadline = Date.now() + timeoutMs
+  /** @type {string[]} */
+  const phases = []
+  let connected = false
+  while (Date.now() < deadline) {
+    const state = await api.state()
+    const host = state.hosts[0]
+    const phase = host?.phase ?? 'absent'
+    const localPort = typeof host?.localPort === 'number' ? host.localPort : 0
+    // A phase is a claim; the tunnel port is the resource behind it. Both have
+    // to hold before the loop believes the host is reachable.
+    const reachable = phase === 'connected' && localPort > 0
+    const label = `${phase}:${localPort > 0 ? String(localPort) : 'no-tunnel'}`
+    if (phases.at(-1) !== label) phases.push(label)
+    if (reachable && await remoteAgentAnswers(context)) {
+      connected = true
+      break
+    }
+    await new Promise(done => setTimeout(done, 500))
+  }
+  // A failed recovery is worth the host's own words: the phase alone says
+  // "error", and the log line is what makes it a finding instead of a mystery.
+  const logTail = connected || context.hostLogPath === undefined ? '' : readTail(context.hostLogPath)
+  return { connected, phases, logTail, waitedMs: timeoutMs - Math.max(0, deadline - Date.now()) }
+}
+
 /** @type {Record<string, (context: VerbContext) => Promise<Record<string, unknown>>>} */
 export const FAULT_VERBS = {
 
@@ -336,49 +398,12 @@ export const FAULT_VERBS = {
    *
    * Used before a fault (to prove the starting state) and after it (to prove the
    * recovery), so a scenario cannot pass by never having been connected at all.
-   *
-   * The phase alone is not enough, and believing it was a false pass this verb
-   * produced on a real host: after `fault.stop-remote-gracefully` the card still
-   * said `connected` for a moment — the plugin had not yet noticed the process
-   * was gone — so the call returned in **8 ms** while `agent.json` recorded a
-   * dead pid and no listener. A recovery test that reads only the cached phase
-   * measures the cache, not the recovery.
-   *
-   * So a pass now needs all three:
-   *
-   * - the phase is `connected`;
-   * - the plugin holds a local tunnel port, which it drops the moment a check
-   *   fails (`#onTunnelExit`, `#healthCheck`);
-   * - when the run has a remote home, the agent answers `/health` on the host
-   *   itself. That last one is what makes the assertion about the remote rather
-   *   than about this process's opinion of it.
+   * What "connected" means in three facts, and why the phase alone is not it, is
+   * written on {@link awaitConnected}, which this shares with `host.connect`.
    */
   'host.wait-connected': async context => {
-    const api = requireApi(context)
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 60_000
-    const deadline = Date.now() + timeoutMs
-    /** @type {string[]} */
-    const phases = []
-    let connected = false
-    while (Date.now() < deadline) {
-      const state = await api.state()
-      const host = state.hosts[0]
-      const phase = host?.phase ?? 'absent'
-      const localPort = typeof host?.localPort === 'number' ? host.localPort : 0
-      // A phase is a claim; the tunnel port is the resource behind it. Both have
-      // to hold before the loop believes the host is reachable.
-      const reachable = phase === 'connected' && localPort > 0
-      const label = `${phase}:${localPort > 0 ? String(localPort) : 'no-tunnel'}`
-      if (phases.at(-1) !== label) phases.push(label)
-      if (reachable && await remoteAgentAnswers(context)) {
-        connected = true
-        break
-      }
-      await new Promise(done => setTimeout(done, 500))
-    }
-    // A failed recovery is worth the host's own words: the phase alone says
-    // "error", and the log line is what makes it a finding instead of a mystery.
-    const logTail = connected || context.hostLogPath === undefined ? '' : readTail(context.hostLogPath)
+    const { connected, phases, logTail, waitedMs } = await awaitConnected(context, timeoutMs)
     exact(
       context.checks,
       `${context.step}.core.connected`,
@@ -386,7 +411,85 @@ export const FAULT_VERBS = {
       connected,
       connected ? 'connected' : `${phases.join(' -> ')}${logTail === '' ? '' : ` | log: ${logTail}`}`,
     )
-    return { connected, phases, logTail, waitedMs: timeoutMs - Math.max(0, deadline - Date.now()) }
+    return { connected, phases, logTail, waitedMs }
+  },
+
+  /**
+   * Disconnect the one registered host, and prove it stayed disconnected.
+   *
+   * A real reachability path, not a fabricated fault. Every forwarded operation
+   * checks the connection first (`#requireClient` / `#requireConnectedHost`) and
+   * answers with a `LocalError` carrying a `ui` key, so a scenario can drive the
+   * *refusal* a user would see by putting the host down — which is what
+   * `fault.fail-route` was asked for and what it would have had to fake. The rest of
+   * the rejection is the plugin's own: the archive interposer has to tell
+   * "not connected" apart from "agent too old" and say so, and the mirror service
+   * has to queue the notice a person can read. See `ArchiveSupport` in
+   * `packages/local-plugin/src/mirror/contracts.ts`.
+   *
+   * The wait is not decoration. `#scheduleReconnect` runs on its own timer, so a step
+   * that disconnects and returns immediately would race a reconnect and then assert
+   * against a live host, reading as "the refusal never happened".
+   *
+   * `phase === 'disconnected'` alone would be enough to describe the plugin's
+   * opinion; the forward count is the resource behind it, and it is also the contract
+   * `host-disconnect` asserts from the card. Checking both is what keeps this verb
+   * from declaring a host down while its forwards still hold local ports.
+   */
+  'host.disconnect': async context => {
+    const api = requireApi(context)
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 60_000
+    await api.call('host/disconnect', { hostId: api.hostId })
+    const deadline = Date.now() + timeoutMs
+    let phase = ''
+    let forwards = 0
+    while (Date.now() < deadline) {
+      const state = await api.state()
+      const host = Array.isArray(state.hosts) ? state.hosts[0] : undefined
+      phase = String(host?.phase ?? '')
+      forwards = Array.isArray(host?.forwards) ? host.forwards.length : 0
+      if (phase === 'disconnected' && forwards === 0) break
+      await new Promise(done => setTimeout(done, 250))
+    }
+    const disconnected = phase === 'disconnected'
+    exact(
+      context.checks,
+      `${context.step}.core.disconnected`,
+      'the host reports disconnected, so the next step acts on a closed connection',
+      disconnected,
+      disconnected ? 'disconnected' : `phase stayed ${phase === '' ? 'unknown' : phase}`,
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.forwards-dropped`,
+      'the disconnect dropped every forwarded port',
+      forwards === 0,
+      forwards === 0 ? 'none left' : `${String(forwards)} still listed`,
+    )
+    return { disconnected, phase, forwardCount: forwards }
+  },
+
+  /**
+   * Connect the host again and wait for the same three facts a recovery waits for.
+   *
+   * Paired with {@link host.disconnect}: a scenario that closes the connection must
+   * leave it usable, or every later scenario against that host inherits the damage —
+   * and a host left `disconnected` is invisible in the next run's `host.add`, which
+   * reuses the record rather than re-adding it.
+   */
+  'host.connect': async context => {
+    const api = requireApi(context)
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 120_000
+    await api.call('host/connect', { hostId: api.hostId })
+    const { connected, phases, logTail } = await awaitConnected(context, timeoutMs)
+    exact(
+      context.checks,
+      `${context.step}.core.connected`,
+      'the host reconnected, so the run leaves it as it found it',
+      connected,
+      connected ? 'connected' : `${phases.join(' -> ')}${logTail === '' ? '' : ` | log: ${logTail}`}`,
+    )
+    return { connected, phases }
   },
 
   /**

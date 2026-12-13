@@ -313,15 +313,30 @@ export const UI_VERBS = {
       // the step read as "the sentence is not on screen" when it was.
       //
       // Reading the non-body roots first puts the transient, user-facing part of the
-      // page where the limit cannot eat it. `textContent` rather than `innerText`
-      // because a portal root may be positioned over the page and `innerText`
-      // collapses what it considers not rendered.
+      // page where the limit cannot eat it.
+      //
+      // Two details are load-bearing, and both were measured on a real page:
+      //
+      // - **only rendered containers count.** `<head>` is a sibling of `<body>` too,
+      //   and it sorts first, so "non-body children of `documentElement`" collected
+      //   the stylesheet and every inline boot script ahead of the toast. A real run
+      //   read `:root{color-scheme:light}body{...}` where the sentence should have
+      //   been, and the limit truncated the rest. Script, style, link, meta, title and
+      //   noscript roots are therefore skipped by tag, not by heuristics about their
+      //   text.
+      // - **`innerText`, not `textContent`.** The question this option answers is "is
+      //   the sentence on screen", so a portal that is mounted but not rendered (a
+      //   toast that already faded, a dialog behind the composer) must not satisfy it.
+      //   `textContent` is non-empty for both.
       const portals = await page.evaluate(() => {
         /** @type {any} */
         const view = globalThis
-        const roots = [...view.document.documentElement.children].filter(node => node.tagName !== 'BODY')
+        const roots = [...view.document.documentElement.children].filter(node =>
+          node.tagName !== 'BODY' && node.tagName !== 'HEAD' && node.tagName !== 'SCRIPT'
+          && node.tagName !== 'STYLE' && node.tagName !== 'LINK' && node.tagName !== 'META'
+          && node.tagName !== 'TITLE' && node.tagName !== 'NOSCRIPT')
         return roots
-          .map(node => (node.innerText ?? node.textContent ?? '').trim())
+          .map(node => (node.innerText ?? '').trim())
           .filter(text => text !== '')
           .join('\n')
       }).catch(() => '')

@@ -1,0 +1,232 @@
+{
+  "id": "session-archive-refused",
+  "title": "An archive the host cannot reach is refused out loud, and the row stays usable",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": {
+      "mirrorRemote": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-archive-refused"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-archive-refused"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-archive-refused"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Archive refusal baseline: reply with the single word ok"
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "user/message",
+          "turn/end"
+        ],
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "args": {
+        "record": true
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-archive-refused",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[role=\"treeitem\"][aria-expanded=\"false\"]:has-text(\"dsh-waypoint-archive-refused\")",
+        "optional": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "row": "created",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "row": "created",
+        "state": "attached"
+      },
+      "expect": {
+        "count": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "host.disconnect",
+      "expect": {
+        "disconnected": true,
+        "forwardCount": 0
+      }
+    },
+    {
+      "verb": "ui.press",
+      "args": {
+        "key": "Control+Alt+A"
+      },
+      "expect": {
+        "pressed": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "anyOf": [
+          "远端会话没能归档",
+          "could not be archived",
+          "nothing was archived here"
+        ],
+        "includePortals": true,
+        "timeoutMs": 20000,
+        "limit": 20000
+      },
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "row": "created",
+        "state": "attached",
+        "stableFor": 3000
+      },
+      "expect": {
+        "count": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "host.connect",
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "expect": {
+        "contains": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.press",
+      "args": {
+        "key": "Control+Alt+A"
+      },
+      "expect": {
+        "pressed": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "args": {
+        "until": {
+          "contains": false
+        },
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "contains": false
+      }
+    }
+  ]
+}
