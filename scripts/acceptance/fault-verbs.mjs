@@ -336,6 +336,7 @@ async function awaitConnected(context, timeoutMs) {
 export const FAULT_VERBS = {
 
 
+
   /**
    * Stop the remote agent the way a service manager would, and report its note.
    *
