@@ -93,6 +93,21 @@ interface Directory {
   select: (selection: { provider: string; model: string; reasoningEffort?: string }) => Promise<
     { readonly ok: true } | { readonly ok: false; readonly error?: { readonly code: string; readonly message: string } }
   >
+  /**
+   * Everything else the Host's directory object carries.
+   *
+   * The real object is a `ModelDirectory` class with `load()`, `dispose()` and
+   * whatever DSH adds next — and this module hands callers a *replacement* object,
+   * so every member it does not name disappears. That is not hypothetical: a
+   * published build reached `TypeError: directory.load is not a function` and the
+   * model menu never opened, because the one method the picker calls to populate
+   * itself was the one the wrapper had dropped.
+   *
+   * So the wrapper is built by copying the original and overriding two members, and
+   * this index signature is what keeps that honest in the type system: a caller may
+   * reach any member, and the proxy must answer them all.
+   */
+  readonly [member: string]: unknown
 }
 
 /** The slice of the root resolver this module wraps. */
@@ -508,7 +523,27 @@ export function installModelCatalogMerge(ctx: Context, api: HostsApi, t: Transla
       // it is decoded and sent through `host/session/model` — the same operation the
       // Host's own `selectModel` reaches, which decides record-versus-forward.
       const select = directory.select.bind(directory)
+      // Start from the Host's own object so every member this module does not replace
+      // keeps working — `load()` above all. Building a literal with two keys silently
+      // disconnected the picker from its loader, and the symptom was an empty menu
+      // rather than an error anyone could trace back to this file.
+      //
+      // Class members live on the prototype, so `Object.entries` would find only the
+      // instance fields and miss `load()` — the very method this fixes. Walking the
+      // prototype chain is what enumerates them. Methods are bound on the way across:
+      // a plain copy would run `proxy.load()` with `this === proxy`, a bare object with
+      // no internal state, and throw somewhere far less legible than the missing
+      // method did.
+      const base: Record<string, unknown> = {}
+      for (let proto: object | null = directory; proto !== null && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+        for (const member of Object.getOwnPropertyNames(proto)) {
+          if (member === 'constructor' || member in base) continue
+          const value = (directory as unknown as Record<string, unknown>)[member]
+          base[member] = typeof value === 'function' ? value.bind(directory) : value
+        }
+      }
       const proxy: Directory = {
+        ...base,
         store: directory.store,
         select: async selection => {
           if (!isRemoteProvider(selection.provider)) {
