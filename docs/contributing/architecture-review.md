@@ -14,7 +14,7 @@
 | 2 | 命名空间策略表是「文档 + 告警」，不是运行时判定 | `installUnclassifiedRefusals` 让未分类操作**拒绝**而不是跑本地；清单仍在 `namespace-policy.ts`，但现在有一条断言它在拒 | ✅ |
 | 3 | 契约检查只对一个服务查形状 | 六张签名表接上；五个不可测的服务记进 `UNMEASURABLE_STOCK_SHAPES` 并说明原因；`patch-contract-coverage.test.ts` 两个方向都断言 | ✅ |
 | 4 | 审批 / 通知挂在 500ms 心跳上 | 审批流补 `snapshot` 帧 + `#reconcile` + 上限；通知按会话领取 | ✅ |
-| 5 | 两条到达路径各自判定 seq | 四份判定收成一个 `#projectEvent`，返回四态。**计划里的 `ProjectionRunner` 没有落成那个名字**：持有这些表的类是 `ProjectionTables`（`mirror/event-projector.ts`），判定在 `#projectEvent` 里，两条驱动循环只调它。`grep` 计数因此是 **2 而不是 1**——剩下那一处是流循环的提前退出，见 §7.2 | ✅（形状与原计划不同） |
+| 5 | 两条到达路径各自判定 seq | 四份判定收成一个 `#projectEvent`，返回四态。**计划里的 `ProjectionRunner` 没有落成那个名字**：表是 `MirrorRuntime` 的字段，判定在 `#projectEvent` 里，两条驱动循环只调它；`mirror/event-projector.ts` 只留纯谓词与两次无副作用的表移动。`grep` 计数因此是 **2 而不是 1**——剩下那一处是流循环的提前退出，见 §7.2 | ✅（形状与原计划不同） |
 | 6 | `MAX_CONCURRENT_POLLS` 每进程、隧道每主机 | 按主机分道的 `PollGatePool`；重复字面量上移到 protocol；`check-limit-duplication.mjs` 守它 | ✅ |
 | 7 | provision / 装 Node / 重装 / `installBlocked` 状态流转 | 见 §6 的动作 × 状态表，四处不一致已修 | ✅ |
 
@@ -219,7 +219,7 @@ Durable record 是最干净的一刀。它的依赖我逐个量过：`#config`�
 
 **实际落地的形状与这段计划有两处不同，记在这里而不是悄悄改掉：**
 
-- **名字。** 没有 `ProjectionRunner` 这个类。持有这些表的是 `ProjectionTables`（`mirror/event-projector.ts`），判定本身在 `#projectEvent`（`mirror/service.ts`）。计划里那个名字描述的是一个「包住锁的执行器」，而实际需要独立的是**表**——锁与副作用留在 service 里，因为 `appendRemoteEvent` 改一个 `Session`、`#prefetchChanges` 要够到主机、`#appendEvent` 还驱动运行状态机，那些是副作用与控制流而不是投影记账。
+- **名字。** 没有 `ProjectionRunner` 这个类。表是 `MirrorRuntime` 的字段，判定本身在 `#projectEvent`（`mirror/service.ts`）。计划里那个名字描述的是一个「包住锁的执行器」，而实际需要独立的是**互斥**——`ProjectionLock` 提供它，锁与副作用留在 service 里，因为 `appendRemoteEvent` 改一个 `Session`、`#prefetchChanges` 要够到主机、`#appendEvent` 还驱动运行状态机，那些是副作用与控制流而不是投影记账。（这段当初还写过一个 `ProjectionTables` 类来「拥有」表，它从未被生产代码调用——service 另有一份实现，且两者对映射表的写入责任不同。该类已在结构优化中删除，见 `dead-code.md`。）
 - **计数是 2，不是 1。** 第二处不是漏改的副本，而是 `#followStream` 在一次循环里对「这条已经在锁外被判定为重复」的提前退出（原注释：*The outer check is an early exit only*）。删掉它会让每一次重放都去占一条车道和一把锁，只为被告知自己是重复的——那是拿性能换一句判据的字面真理。判据因此改成它能真正担保的那句话：**决定只有一处（`#projectEvent` 内，锁内重读位置），流上那一处是已注明的提前退出，不参与判定**。改判据的理由写在这里，因为不然下一个人会以为判据被迁就了。
 
 ### 7.3 不做的事
