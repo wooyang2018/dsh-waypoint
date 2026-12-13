@@ -256,6 +256,21 @@ export const CORE_VERBS = {
       processes <= 1,
       `${String(processes)} process(es)`,
     )
+    // The deployed agent package, reported here as the fact the whole run leans
+    // on: a run whose agent is a different build is measuring two products.
+    // `run.mjs` refuses such an environment before any step runs, so this check
+    // documents the comparison rather than making it — a scenario that reaches
+    // here has already passed the gate.
+    const wanted = context.requirements.agentVersion
+    if (wanted !== undefined) {
+      exact(
+        context.checks,
+        `${context.step}.core.agent-build`,
+        'the host carries the agent build this checkout packed',
+        facts.agentPackageVersion !== '' && facts.agentPackageVersion === wanted,
+        `${facts.agentPackageVersion || '<none>'} vs ${wanted}`,
+      )
+    }
     return {
       user: facts.user,
       os: facts.os,
@@ -266,6 +281,7 @@ export const CORE_VERBS = {
       python: facts.python,
       profileClean: facts.deepseekModules === 0 && !facts.npmLockfile,
       processCount: processes,
+      agentPackageVersion: facts.agentPackageVersion,
       systemdBus: facts.systemdBus,
       tmpFreeGb: facts.tmpFreeGb,
     }

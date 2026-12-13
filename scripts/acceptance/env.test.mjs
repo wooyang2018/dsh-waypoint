@@ -41,6 +41,8 @@ function facts(overrides = {}) {
     deepseekModules: 0,
     npmLockfile: false,
     pnpmLockfile: true,
+    agentPackage: true,
+    agentPackageVersion: '1.1.4-dev-20261212-030045-b1n4',
     systemdBus: false,
     tmpFreeGb: 44,
     homeFreeGb: 49,
@@ -155,4 +157,94 @@ test('a host with no dsh web process is a warning, not a refusal: provisioning c
   const result = certify(facts({ processes: [] }), state({ present: false }), { agent: false })
   assert.equal(result.status, 'ok')
   assert.match(result.warnings.join(' '), /no dsh web process/u)
+})
+
+test('a host carrying another build of the agent is refused', () => {
+  // The failure this gate exists for is silent, not red: the plugin under test
+  // comes from this checkout while the agent on the host is whatever another DSH
+  // client last pushed, so a protocol drift between the two halves reads as a
+  // product defect in whichever half reports it.
+  const result = certify(
+    facts({ agentPackageVersion: '1.5.1-dev-20261211-085058-tbox' }),
+    state(),
+    { agent: true, agentVersion: '1.5.1-dev-20261212-031039-1b00' },
+  )
+  assert.equal(result.status, 'invalid')
+  assert.match(result.problems.join(' '), /carries agent 1\.5\.1-dev-20261211/u)
+})
+
+test('a checkout with no packed agent cannot certify a host against itself', () => {
+  // An empty comparison would read as "matches" — the same shape of mistake as
+  // skipping the check entirely, which is what made this rule advisory.
+  const result = certify(facts(), state(), { agent: true, agentVersion: '' })
+  assert.equal(result.status, 'invalid')
+  assert.match(result.problems.join(' '), /no plugin archive/u)
+})
+
+test('a host that never received an agent package is refused before the run', () => {
+  const result = certify(
+    facts({ agentPackage: false, agentPackageVersion: '' }),
+    state(),
+    { agent: true, agentVersion: '1.5.1' },
+  )
+  assert.equal(result.status, 'invalid')
+  assert.match(result.problems.join(' '), /never provisioned there/u)
+})
+
+test('an unreadable agent package is refused instead of compared', () => {
+  const result = certify(
+    facts({ agentPackage: true, agentPackageVersion: '' }),
+    state(),
+    { agent: true, agentVersion: '1.5.1' },
+  )
+  assert.equal(result.status, 'invalid')
+  assert.match(result.problems.join(' '), /could not read the version/u)
+})
+
+test('agent.json naming another build than the deployed package is only a warning', () => {
+  // The state file is written by whichever process started, so it can still name
+  // a build the package on disk no longer is — that is the "desktop overwrote
+  // it" fingerprint. The package decides, so this must not block a run whose
+  // agent is in fact the right one.
+  const result = certify(
+    facts({ agentPackageVersion: '1.5.1' }),
+    state({ agentVersion: '1.4.0' }),
+    { agent: true, agentVersion: '1.5.1' },
+  )
+  assert.equal(result.status, 'ok')
+  assert.match(result.warnings.join(' '), /agent\.json records 1\.4\.0/u)
+})
+
+test('the agent build is not compared unless a scenario asks for it', () => {
+  // Scenarios that measure the provisioning path itself, and older runs whose
+  // artifacts are folded again, must not start failing on a fact they never
+  // declared — the rule everywhere else in `certify`.
+  const result = certify(facts({ agentPackage: false, agentPackageVersion: '' }), state(), { agent: true })
+  assert.equal(result.status, 'ok')
+})
+
+test('a stale agent is a warning, not a refusal, when the run provisions on connect', () => {
+  // `autoProvision: true` is the one shape where the stale package is not what
+  // the run measures: the driver reconciles the agent to this build on connect,
+  // which is exactly the path `AGENTS.md` pre-authorizes for acceptance runs.
+  // Refusing here would make the only self-healing shape unusable.
+  const result = certify(
+    facts({ agentPackageVersion: '1.5.1-dev-20261211-085058-tbox' }),
+    state(),
+    { agent: true, agentVersion: '1.5.1-dev-20261212-031039-1b00', pluginConfig: { autoProvision: true } },
+  )
+  assert.equal(result.status, 'ok')
+  assert.match(result.warnings.join(' '), /replaced on connect/u)
+})
+
+test('the harness default still refuses a stale agent', () => {
+  // Stated as its own case because it is the opposite of the one above and the
+  // two are one config key apart: with `autoProvision: false` nothing in the run
+  // installs anything, so a stale agent stays stale for all of it.
+  const result = certify(
+    facts({ agentPackageVersion: '1.5.1-dev-20261211-085058-tbox' }),
+    state(),
+    { agent: true, agentVersion: '1.5.1-dev-20261212-031039-1b00', pluginConfig: { autoProvision: false } },
+  )
+  assert.equal(result.status, 'invalid')
 })

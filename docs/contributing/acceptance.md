@@ -64,8 +64,17 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | 每个 `DSH_HOME` 至多一个 `dsh web` | 两个会互相覆盖同一个 `agent.json` |
 | 当场景声明 `requires.singleProcess` 时，**整台主机**上至多一个 `dsh web` | 另一个 `DSH_HOME` 里的第二个进程通常就是操作者自己的 agent，所以按 home 判是默认；而一个会重启远端、或在一个客户端管着另一个 home 时读某个 home 的场景，分不清是谁答的 |
 | 当场景声明 `requires.agent` 时，`agent.json` 存在且它的 `pid` 活着 | 陈旧的状态文件是上一条的残渣。`port > 0` 由 `agent.state` verb 检查，不由认证检查 |
+| 主机上的 `waypoint-agent/agent-package.tgz` 就是这次要装的插件归档里带的 agent | 一次运行测量的是一个构建。插件来自 checkout，agent 却是另一个 DSH 客户端最后推上去的那份时，两半之间的协议漂移会在报告它的那一半读成产品缺陷——而它看起来完全正常 |
 
 报告但不阻塞的：缺 `systemd --user` bus（部署是 `nohup`）、缺 `python3`（除非场景声明需要）、`/tmp` 空间偏低，以及——只要进程列表是空的——压根没有 `dsh web` 在跑。
+
+最后一行有四件事要说清，因为这正是它比看上去更值得标准化成一道门：
+
+- **判的是包，不是 `agent.json`。** 状态文件记的是「装的时候是什么」，另一个客户端重连会把它改写；磁盘上那个 tarball 才是它对账时推的构建。所以两处都读，但只有包作准——`agent.json` 与它对不上只报 warning（那正是 testing.md 里「桌面应用覆盖了你正在测的 agent」的指纹）。
+- **期望值取自这次要装的**插件**归档，不是 `assets/` 目录。** 驱动装的是最新的 `packages/local-plugin/*.tgz`，插件推给主机的是**那个归档里**的 agent（`package/assets/dsh-waypoint-agent-*.tgz` 那个条目），版本从条目名读——名字就是记录，`package-agent.mjs` 在写文件前已经把 manifest 与 `AGENT_VERSION` 都对过一遍。`assets/` 不是权威：`pnpm build` 会刷新它，而只有 `release-plugin.mjs` 才把插件重新打一遍，所以「重 build 但没重打包」的 checkout 带的是**上一份** agent——拿 `assets/` 去比，恰好会把这种构建判成干净的。
+- **期望值由 `run.mjs` 补上，不写进 44 个场景文件。** `requires.agentVersion` 由运行器填入，理由和 `env-certify` 存在一样：一个环境事实属于这次运行，而不属于碰巧注意到它的那个场景。场景自己写 `agentVersion` 仍然优先（钉一个旧构建是它唯一合法的用法，且会以 `scenarios.lock.json` 的 diff 出现在评审里），写 `false` 则是给「测部署本身」的场景留的退出。
+- **`pluginConfig.autoProvision: true` 是唯一的例外，而且不是图方便。** 那种运行按设计会在连接时把 agent 对账成这个构建，所以旧包不是它将测量的事实，而是它将替换的事实，于是报 warning。其余形状一律拒绝——包括 harness 默认的 `autoProvision: false`：那里这一趟什么都不装，旧 agent 会旧到底。
+- **产物里找得到它。** 每次运行的 verdict 都带一条 `package.agent-build` 检查（宿主版本对 checkout 版本），跟 `package.clean-archive` / `package.fresh-archive` 并列；checkout 没跑过 `pnpm build` 时它是 `skipped` 而不是 `pass`，因为「没有产物」不是「产物一致」。同一条比较在 `env-certify` 里还有一份 `env.certify` 步的 `core.agent-build`，所以那台主机能不能用，一次 `--scenario env-certify` 就答完了。
 
 ## 驱动
 
@@ -90,13 +99,17 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 `scripts/acceptance/drivers/host.mjs` 是 `host`/`ui` 的启动路径：一个一次性 `DSH_HOME`、刚打好的插件、临时 SSH 配置里的一个 `Host` 块（这样一张主机截图不会带上操作者全部别名），以及 `autoProvision: false` / `copyModelKey: false`，远端因此从不被碰。
 
-**agent 不是被部署的，所以它必须是当前的。** 一个走能力门控控件的场景（`settings-workspaces` 重命名并移除远端工作区）需要一台用同一份 checkout 构建的远端 agent；换一个旧的，那些菜单项按设计是禁用的，场景会在点击处失败。与其假设，`settings-workspaces` 通过 `agent.info` 断言它用到的那几项能力，于是旧 agent 会以那条检查失败，而不是一个莫名其妙的点击超时。它刻意**不**设 `autoProvision: true`：当另一个 DSH 客户端管着同一台主机时，那个客户端重连会把 agent 对账回自己的 bundle，重启远端 `dsh web` 并在场景中途把这次运行的隧道丢掉。事先部署那台主机（被支持的入口是 `node scripts/dev/install-local.mjs`，绝不是手工放一个包——见 [testing.md](testing.md#在真实主机上跑)），或者在运行期间让另一个客户端保持断开。
+**agent 不是被部署的，所以它必须是当前的。** 一个走能力门控控件的场景（`settings-workspaces` 重命名并移除远端工作区）需要一台用同一份 checkout 构建的远端 agent；换一个旧的，那些菜单项按设计是禁用的，场景会在点击处失败。与其假设，`settings-workspaces` 通过 `agent.info` 断言它用到的那几项能力，于是旧 agent 会以那条检查失败，而不是一个莫名其妙的点击超时。
+
+版本这一半现在是**认证的一部分**，不再只靠这句话：`certify()` 比对主机上 `$DSH_HOME/waypoint-agent/agent-package.tgz` 的版本与这次要装的插件归档里带的那份 agent，不一致就报 `environment-invalid`（[认证检查什么](#认证检查什么)）。所以一个旧 agent 首先是一台配不上跑验收的主机，而不是一个失败的点击——两者要分开报，正是整页的前提。
+
+它刻意**不**设 `autoProvision: true`：当另一个 DSH 客户端管着同一台主机时，那个客户端重连会把 agent 对账回自己的 bundle，重启远端 `dsh web` 并在场景中途把这次运行的隧道丢掉。事先部署那台主机（被支持的入口是 `node scripts/dev/install-local.mjs`，绝不是手工放一个包——见 [testing.md](testing.md#在真实主机上跑)），或者在运行期间让另一个客户端保持断开。声明 `autoProvision: true` 的场景走的是同一次对账：它按设计会把 agent 换成这个构建，所以那里旧包只报 warning。
 
 ## 已有的场景
 
 | 场景 | 驱动 | 证明什么 |
 |---|---|---|
-| `env-certify` | `agent` | 这台主机到底能不能用：SSH、工具链、pnpm 管的 profile、一个 `dsh web`、活着的 agent 状态、能力清单 |
+| `env-certify` | `agent` | 这台主机到底能不能用：SSH、工具链、pnpm 管的 profile、一个 `dsh web`、活着的 agent 状态、**agent 包是不是这个构建**、能力清单 |
 | `session-create` | `host` | 远端工作区与会话被创建，插件把会话投影到本地，镜像查询与远端返回的 id 一致 |
 | `session-prompt` | `host` | 一次被接受的提示到达远端日志。`requires.model`，所以它在主机上花掉一次真实模型调用，没有 `--allow-model` 就被拒 |
 | `workspace-remove` | `ui` | 通过侧边栏自己的菜单移除一个镜像工作区，会丢掉本地镜像而远端工作区留着，也就是 README 说的那条契约 |
@@ -169,9 +182,10 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 - **用无障碍名，不是文本。** 这些按钮带 `aria-label` 而几乎没有文本，所以 `hasText` 过滤器匹配不到任何东西；管用的是 `getByRole(role, { name })`。
 - **遮罩会叠。** 一张欢迎卡片压在一个预览提示上，关掉一个另一个还在盖着页面。所以 `ui.dismiss-overlays` 循环到某一趟什么都没关为止。
 
-每次运行都以三个场景不写的检查收尾：
+每次运行都以四个场景不写的检查收尾：
 
 - **`package.clean-archive`** —— 打好的插件里没有嵌套的 `node_modules/`，也不夹带一个 terminal-controller fork。这是被删掉的 `install.spec.ts` 钉住的打包性质，搬到了每次运行本来就在测量的地方：制品。它不需要主机，所以连 `agent` 驱动的运行也会跑它。
+- **`package.agent-build`** —— 主机上的 agent 包就是这次要装的插件归档里带的那份。它是[认证](#认证检查什么)那道门的记录副本：被拒绝的运行根本走不到这里，反过来一条 `pass` 的 verdict 因此能自己回答「这次测的是同一个构建吗」，而不必回去翻 `env.json`。读不出归档里的 agent（没有插件 tarball，或打补丁时漏了 `release-plugin.mjs`）时它是 `skipped`——「没有产物」不是「产物一致」。
 - **`run.identity-stable`** —— 远端 agent 还是这次运行测量的那个构建。一次连接可能重装一个版本不同的 agent，而桌面应用每次连接都推自己的 bundle，所以 pid 变了意味着下一次运行会测到别的东西。声明了 `requires.fault` 的场景把它报成 `skipped`：pid 本来就该变。
 - **`run.process-hygiene`** —— 这次运行没在主机上多留一个 `dsh web`。两个进程共用一个 `DSH_HOME` 会互相覆盖 `agent.json`，这个 harness 碰到的第一台主机就是这样记下了一个死 pid。
 
@@ -203,7 +217,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 }
 ```
 
-- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`python3`、`singleProcess`、`driver`、`model`、`fault`、`noHost`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒。
+- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`python3`、`singleProcess`、`driver`、`model`、`fault`、`noHost`、`agentVersion`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒。`agentVersion` 通常**不写**：`run.mjs` 从最新打出的 agent 填它，理由见[认证检查什么](#认证检查什么)最后一条。
 - `requires.noHost` 让驱动**不注册**那台 SSH 主机，于是只有「加主机之前」才存在的状态可达：空的发现列表、创建对话框结尾的 **Connect a remote host…**、一个没有任何镜像记录的一次性 home。它是 `requires` 而不是一步，因为驱动要一次性决定，而不是让场景去撤销一次自己没要求的 `host/add`。声明它的场景里 `hostApi.hostId` 是空串而不是抛错，于是需要主机的 verb 以自己的措辞失败，而不是报在驱动上。
 - `requires.pluginConfig.remoteDshHome` 换掉这次运行跟**哪个** agent 说话：`/tmp` 下的一个绝对路径会让插件在那边部署并使用一次性 home，而不是操作者的 `~/.dsh`，认证与每个 `agent.state` 步都读那个 home。当场景需要一个主机上并没有在跑的构建时用它——否则对象就是操作者自己的 agent，而一个往它里面装的场景没法跑两次而不被察觉。那个 home 必须在运行**之前**存在且是当前的（认证发生在驱动启动之前）；场景里的 `autoProvision` 只是不让连接时的对账变成一次安装。
 - `steps` 就是运行：`verb`、可选 `args`、可选 `expect`。

@@ -22,6 +22,48 @@ import { repoRoot } from '../lib/paths.mjs'
 const PLUGIN_DIR = join(repoRoot, 'packages', 'local-plugin')
 
 /**
+ * What the packed agent's file name says its version is.
+ *
+ * The name is the record, exactly as it is for the plugin tarball above and for
+ * `bundledAgentVersion` in `packages/local-plugin/src/remote/provisioner.ts`:
+ * `scripts/build/package-agent.mjs` verifies the packed manifest and the packed
+ * `AGENT_VERSION` against the version it is about to name the file, and only then
+ * replaces `assets/`. Reading the name keeps this check independent of whether an
+ * inner `tar` can be spawned, which is a different failure from a wrong build.
+ *
+ * @param {string} path A file name or an archive entry.
+ * @returns {string} The version, or `''` when the name is not an agent tarball.
+ */
+export function agentTarballVersion(path) {
+  return /dsh-waypoint-agent-(.+)\.tgz$/u.exec(path)?.[1] ?? ''
+}
+
+/**
+ * The agent version a packed plugin carries, from the entry name inside it.
+ *
+ * This, not `assets/`, is what a run measures: the driver installs the plugin
+ * tarball and the plugin pushes the agent that tarball bundles. The two are not
+ * the same file — `pnpm build` refills `assets/`, and only
+ * `release-plugin.mjs` packs a plugin around it — so a checkout that rebuilt
+ * without repacking ships the *previous* agent, and every `assets/`-based
+ * comparison would call that build clean. The archive's own entry list answers
+ * without unpacking anything, and `tar -tzf` is already how this module reads
+ * the plugin's contents.
+ *
+ * @param {string} tarball The packed plugin under test.
+ * @returns {{ ok: boolean, version: string, error?: string }} The bundled agent version.
+ */
+export function bundledAgentIn(tarball) {
+  const listed = listEntries(tarball)
+  if (!listed.ok) return { ok: false, version: '', error: listed.error }
+  const entry = listed.entries.find(path => /\/assets\/dsh-waypoint-agent-[^/]+\.tgz$/u.test(path))
+  if (entry === undefined) return { ok: false, version: '', error: 'the plugin archive carries no agent tarball' }
+  const version = agentTarballVersion(entry)
+  if (version === '') return { ok: false, version: '', error: `unreadable agent entry ${entry}` }
+  return { ok: true, version }
+}
+
+/**
  * What the artifact contains that it should not.
  *
  * @typedef {object} PackageInspection
@@ -115,7 +157,14 @@ function listEntries(tarball) {
   const result = spawnSync('tar', ['-tzf', tarball], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
   if (result.error !== undefined && result.error !== null) return { ok: false, error: String(result.error.message) }
   if (result.status !== 0) return { ok: false, error: `tar exited ${String(result.status)}: ${String(result.stderr ?? '').slice(0, 200)}` }
-  return { ok: true, entries: String(result.stdout ?? '').split('\n').filter(line => line !== '') }
+  // `tar.exe` on Windows ends every line with CRLF, and an entry that keeps its
+  // `\r` is a different string: `…agent-1.5.1.tgz\r` matches no `$`-anchored
+  // pattern, which read as "the archive carries no agent tarball" on a Windows
+  // checkout and would have refused every run there.
+  return {
+    ok: true,
+    entries: String(result.stdout ?? '').split('\n').map(line => line.replace(/\r$/u, '')).filter(line => line !== ''),
+  }
 }
 
 /**

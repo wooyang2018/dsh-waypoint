@@ -113,13 +113,23 @@ earlier run, or reconciled back to another client's bundle, carries an older age
 measures a mix, and a protocol drift between the two sides reads as a product defect in whichever
 half happens to report it.
 
-Comparing versions is not enough: `agent.json` records what was *installed*, not what is *running*,
-and other clients rewrite it on reconnect. Compare the deployed package itself —
-`$DSH_HOME/waypoint-agent/agent-package.tgz` on the host against the agent tarball this checkout
-built under `packages/local-plugin/assets/`.
+This is enforced, not remembered: `certify()` in `scripts/acceptance/env.mjs` compares the version of
+`$DSH_HOME/waypoint-agent/agent-package.tgz` on the host against the agent the **plugin archive** this
+run installs carries (`package/assets/dsh-waypoint-agent-*.tgz` inside the newest
+`packages/local-plugin/*.tgz`), and refuses the run as `environment-invalid` when they differ. The
+plugin archive, not `packages/local-plugin/assets/`, is the authority: `pnpm build` refills `assets/`
+and only `release-plugin.mjs` packs a plugin around it, so a checkout that rebuilt without repacking
+ships the *previous* agent — and comparing against `assets/` would call exactly that build clean.
 
-When they differ, **replace the agent with `provisionRemoteAgent`** (`packages/installer`, through
-the plugin's own provisioning path — never by hand, per the rule below). This replacement is
+Comparing versions of the *agent* is not enough otherwise: `agent.json` records what was *installed*,
+not what is *running*, and other clients rewrite it on reconnect — so the deployed package is what
+decides, and a state file naming something else is reported as a warning beside it.
+
+The one exception is `pluginConfig.autoProvision: true`, where the run reconciles the agent to this
+build on connect anyway; there a stale package is a warning rather than a refusal.
+
+When the gate refuses a host, **replace the agent with `provisionRemoteAgent`** (`packages/installer`,
+through the plugin's own provisioning path — never by hand, per the rule below). This replacement is
 pre-authorized for local acceptance runs on the operator's own test hosts: do not stop to ask. It
 restarts the remote `dsh web` once, so scenarios that depend on the host staying up must account for
 it, and a dedicated host with `autoProvision` off is still the better shape when the run can afford

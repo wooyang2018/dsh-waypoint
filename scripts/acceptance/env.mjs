@@ -148,6 +148,9 @@ export async function sshRun(destination, script, options = {}) {
  * @property {number} deepseekModules Packages in the profile's `@deepseek-ai` scope.
  * @property {boolean} npmLockfile A `package-lock.json` in the profile (npm damage).
  * @property {boolean} pnpmLockfile
+ * @property {boolean} agentPackage `waypoint-agent/agent-package.tgz` is on the host.
+ * @property {string} agentPackageVersion The build that package carries, from its
+ *   manifest. Empty when the file is absent or could not be read.
  * @property {boolean} systemdBus A `systemd --user` bus is reachable for this account.
  * @property {number} tmpFreeGb
  * @property {number} homeFreeGb
@@ -228,6 +231,16 @@ function probeScript(profile, remoteHome) {
     `say deepseekModules "$(ls -1 "$WP_HOME/profiles/${safeProfile(profile)}/node_modules/@deepseek-ai" 2>/dev/null | wc -l | tr -d " ")"`,
     `say npmLockfile "$(test -e "$WP_HOME/profiles/${safeProfile(profile)}/package-lock.json" && echo yes || echo no)"`,
     `say pnpmLockfile "$(test -e "$WP_HOME/profiles/${safeProfile(profile)}/pnpm-lock.yaml" && echo yes || echo no)"`,
+    // The deployed agent package, not `agent.json`: the state file records what
+    // was *installed at the time*, and another DSH client rewrites it on every
+    // reconnect, while the tarball on disk is the build that client pushes. This
+    // is the fact AGENTS.md asks an operator to compare by hand before an
+    // end-to-end run; certifying it here is what makes it a gate instead of a
+    // habit. `tar` is the same binary the installer unpacked with, so a host
+    // that can provision can answer this; an unreadable archive answers '' and
+    // is reported as "could not read" rather than as a mismatch.
+    `say agentPackage "$(test -f "$WP_HOME/waypoint-agent/agent-package.tgz" && echo yes || echo no)"`,
+    `say agentPackageVersion "$(tar -xzOf "$WP_HOME/waypoint-agent/agent-package.tgz" package/package.json 2>/dev/null | awk -F'"' '/"version"/{print $4; exit}')"`,
     // A unit file on disk proves nothing: without a user bus, `systemctl --user`
     // cannot run, and the deployment is really nohup.
     'say systemdBus "$(test -d /run/user/$(id -u) && echo yes || echo no)"',
@@ -285,6 +298,8 @@ export async function probe(destination, options = {}) {
     deepseekModules: Number(facts.deepseekmodules ?? '0'),
     npmLockfile: facts.npmlockfile === 'yes',
     pnpmLockfile: facts.pnpmlockfile === 'yes',
+    agentPackage: facts.agentpackage === 'yes',
+    agentPackageVersion: facts.agentpackageversion ?? '',
     systemdBus: facts.systemdbus === 'yes',
     tmpFreeGb: Number(facts.tmpfreegb ?? '0'),
     homeFreeGb: Number(facts.homefreegb ?? '0'),
@@ -376,6 +391,11 @@ export async function readAgentState(destination, options = {}) {
  *   destination** on it, so the states that only exist before a host is added can be
  *   reached. Screenshots of a first use are one example; another is the refusal an
  *   action owes when there is nothing to act on.
+ * @property {string | false} [agentVersion] The exact `dsh-waypoint-agent` build the
+ *   host must carry, so the run measures one build on both sides of the tunnel.
+ *   `run.mjs` fills it from the agent bundled in the plugin archive this run
+ *   installs; a scenario names it only to pin an older one, and `false` opts out
+ *   for a run that measures provisioning itself.
  * @property {Record<string, unknown>} [pluginConfig] Plugin settings the scenario needs.
  */
 
@@ -455,6 +475,52 @@ export function certify(facts, state, requirements) {
   if (facts.python === '' && requirements.python3 === true) problems.push('python3 is missing; a scenario that needs it cannot run')
   else if (facts.python === '') warnings.push('python3 is missing; scenarios that need it will be skipped')
   if (facts.tmpFreeGb > 0 && facts.tmpFreeGb < 2) warnings.push(`/tmp has ${String(facts.tmpFreeGb)} GB free`)
+
+  // One build on both sides of the tunnel. `docs/contributing/testing.md` asks
+  // for this by hand and `AGENTS.md` repeats it as a rule; it was the one
+  // precondition of an acceptance run that nothing enforced. The failure it
+  // prevents is silent rather than red: a scenario then measures the plugin from
+  // this checkout against an agent another client pushed, and a protocol drift
+  // between the two halves reads as a product defect in whichever half reports it.
+  //
+  // The comparison is the version, and only when a requirement names one. A
+  // checkout with no packed plugin archive cannot be certified against anything,
+  // so it refuses rather than passing on an empty comparison.
+  //
+  // `pluginConfig.autoProvision: true` is the exception, and it is not one of
+  // convenience: the driver then reconciles the agent to this build on connect,
+  // so a stale package is not a fact the run will measure — it is a fact the run
+  // is about to replace. Every other shape gets the refusal, including the
+  // harness default (`autoProvision: false`), where nothing in the run installs
+  // anything and a stale agent therefore stays stale for all of it.
+  if (requirements.agentVersion !== undefined) {
+    const replaces = requirements.pluginConfig?.autoProvision === true
+    /** @param {string} message */
+    const find = message => {
+      if (replaces) warnings.push(`${message} (replaced on connect: the run provisions with autoProvision)`)
+      else problems.push(message)
+    }
+    if (requirements.agentVersion === '') {
+      find('this checkout has no plugin archive to read an agent build from: run `pnpm build` and `node scripts/release/release-plugin.mjs`')
+    } else if (!facts.agentPackage) {
+      find('the host holds no waypoint-agent/agent-package.tgz: the agent was never provisioned there')
+    } else if (facts.agentPackageVersion === '') {
+      find('could not read the version of the host\'s waypoint-agent/agent-package.tgz')
+    } else if (facts.agentPackageVersion !== requirements.agentVersion) {
+      find(
+        `the host carries agent ${facts.agentPackageVersion}, the plugin archive this run installs carries ${requirements.agentVersion}`
+        + ' (re-provision through the plugin before the run measures a mixed build)',
+      )
+    }
+    // `agent.json` is written by whichever process started, so it can still name a
+    // build the package on disk no longer is — that is the "desktop overwrote it"
+    // fingerprint in testing.md, and only the package decides.
+    if (state.present && state.agentVersion !== '' && state.agentVersion !== facts.agentPackageVersion) {
+      warnings.push(
+        `agent.json records ${state.agentVersion} but the deployed package is ${facts.agentPackageVersion || '<unreadable>'}`,
+      )
+    }
+  }
 
   if (requirements.agent === true) {
     if (!state.present) problems.push('the remote agent state file is absent: the host has never been provisioned')

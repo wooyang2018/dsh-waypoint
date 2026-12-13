@@ -33,7 +33,7 @@ import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, 
 import { hostApi, startHost } from './drivers/host.mjs'
 import { startDesktop } from './drivers/desktop.mjs'
 import { certify, probe, readAgentState } from './env.mjs'
-import { archiveIsStale, inspectPluginTarball, newestSourceMtime } from './package-contract.mjs'
+import { archiveIsStale, bundledAgentIn, inspectPluginTarball, newestSourceMtime } from './package-contract.mjs'
 import { validateCitation } from './evidence.mjs'
 import { redact, redactDeep } from './redact.mjs'
 import { VERBS } from './verbs.mjs'
@@ -92,7 +92,7 @@ const DRIVERS = new Set(['agent', 'host', 'ui', 'desktop'])
  * @property {'pass' | 'fail' | 'inconclusive' | 'environment-invalid' | 'awaiting-judgement'} verdict
  * @property {{ total: number, pass: number, fail: number, inconclusive: number, skipped: number }} tally
  * @property {Check[]} checks
- * @property {{ manifest: string, dshTarget: string, agent?: { agentVersion: string, dshVersion: string, pid: number } }} identity
+ * @property {{ manifest: string, dshTarget: string, agentTarget?: string, agent?: { agentVersion: string, dshVersion: string, pid: number } }} identity
  * @property {{ status: string, problems: string[], warnings: string[] }} environment
  * @property {string[]} evidence
  */
@@ -270,6 +270,31 @@ const buildVersion = tarball.tarball === undefined
 const buildBase = buildVersion.replace(/-dev-.*$/u, '')
 const markers = { manifest: String(manifest.version), build: buildVersion, buildBase, dshTarget, target }
 
+// One build on both sides of the tunnel, enforced instead of remembered.
+//
+// `AGENTS.md` states the rule and `docs/contributing/testing.md` explains what it
+// costs to break: the run measures this checkout's plugin against whatever agent
+// another client last pushed, and a protocol drift between the halves then reads
+// as a product defect in whichever half happens to report it. Nothing checked it,
+// so it held only as long as an operator read the page before every run.
+//
+// The expected build comes from the **plugin archive**, not from `assets/`: the
+// driver installs `tarball`, and the plugin pushes the agent that archive carries.
+// `pnpm build` refills `assets/` and only `release-plugin.mjs` packs a plugin
+// around it, so a checkout that rebuilt without repacking carries the previous
+// agent — and an `assets/`-based comparison would call exactly that build clean.
+const bundledAgent = tarball.tarball === undefined
+  ? { ok: false, version: '', error: 'no plugin tarball to read' }
+  : bundledAgentIn(tarball.tarball)
+// A scenario may pin an older build, which is the one thing a scenario may
+// legitimately want, and it stays a reviewable diff against `scenarios.lock.json`.
+// `false` opts out for a scenario that measures the provisioning path itself.
+const declaredAgent = 'agentVersion' in requirements ? requirements.agentVersion : undefined
+const agentVersion = declaredAgent ?? (bundledAgent.ok ? bundledAgent.version : '')
+if (agentVersion !== false) requirements.agentVersion = agentVersion
+else delete requirements.agentVersion
+const agentTarget = agentVersion === false ? '<opted out>' : String(agentVersion)
+
 const outDir = resolve(stringArg(args, 'out', join(repoRoot, 'test-results', 'acceptance', runId)))
 mkdirSync(outDir, { recursive: true })
 const logPath = join(outDir, 'run.log')
@@ -296,7 +321,7 @@ function writeArtifact(name, value) {
 }
 
 log(`scenario=${scenarioId} driver=${driver} target=${target} profile=${profile}`)
-log(`identity manifest=${markers.manifest} dshTarget=${markers.dshTarget}`)
+log(`identity manifest=${markers.manifest} dshTarget=${markers.dshTarget} agent=${agentTarget}`)
 
 /** @type {EnvFacts} */
 let facts
@@ -311,7 +336,7 @@ try {
     verdict: 'environment-invalid',
     tally: { total: 0, pass: 0, fail: 0, inconclusive: 0, skipped: 0 },
     checks: [],
-    identity: markers,
+    identity: { ...markers, agentTarget },
     environment: { status: 'invalid', problems: [`ssh probe failed: ${String(error)}`], warnings: [] },
     evidence: [logPath],
   })
@@ -342,6 +367,25 @@ if (tarball.inspected) {
   exact(checks, 'package.clean-archive', 'the packed plugin carries no nested node_modules and no bundled fork', tarball.problems.length === 0, tarball.problems.join('; ') || `${String(tarball.entries)} entries`)
 } else {
   skipped(checks, 'package.clean-archive', 'the packed plugin carries no nested node_modules and no bundled fork', 'no plugin tarball was present to inspect')
+}
+
+// The agent side of the same pair. `certify()` is what refuses a host carrying a
+// different build; this records the comparison in every verdict, so a run that
+// passed can be read back and answered for, and a checkout with no packed plugin
+// says so instead of comparing nothing. It is a `skipped` check rather than a
+// pass in that case: "no artifact" is not "the artifact matches".
+if (agentVersion === false) {
+  skipped(checks, 'package.agent-build', 'the host carries the agent build the plugin archive installs', 'the scenario declares agentVersion: false')
+} else if (!bundledAgent.ok) {
+  skipped(checks, 'package.agent-build', 'the host carries the agent build the plugin archive installs', `${bundledAgent.error ?? 'no packed agent'}: run \`pnpm build\` and \`node scripts/release/release-plugin.mjs\``)
+} else {
+  exact(
+    checks,
+    'package.agent-build',
+    'the host carries the agent build the plugin archive installs',
+    facts.agentPackageVersion === bundledAgent.version,
+    `${facts.agentPackageVersion || '<none>'} vs ${bundledAgent.version}`,
+  )
 }
 
 // The artifact has to be *this checkout's* build. The driver installs the newest
@@ -476,7 +520,7 @@ function finish(verdict, extra = {}) {
     verdict,
     tally: tally(checks),
     checks,
-    identity: { ...markers, agent: { agentVersion: state.agentVersion, dshVersion: state.dshVersion, pid: state.pid } },
+    identity: { ...markers, agentTarget, agent: { agentVersion: state.agentVersion, dshVersion: state.dshVersion, pid: state.pid } },
     environment,
     evidence: [logPath, join(outDir, 'env.json'), join(outDir, 'agent-state.json')],
   }

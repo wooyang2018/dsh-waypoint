@@ -4,6 +4,27 @@
 
 ### Added
 
+- **An acceptance run now refuses a host whose remote agent is not the build this checkout packed.** The rule
+  was written down twice — in `AGENTS.md` and in `docs/contributing/testing.md`'s "the desktop app overwrites
+  the agent you are testing" — and enforced by nothing, so it held exactly as long as the operator reread the
+  page before every run. What it costs when it slips is a run that measures this checkout's plugin against an
+  agent another DSH client pushed, where a protocol drift between the two halves reads as a product defect in
+  whichever half reports it. `certify()` now reads the version of
+  `$DSH_HOME/waypoint-agent/agent-package.tgz` on the host and compares it with the agent the plugin archive
+  this run installs carries — the `package/assets/dsh-waypoint-agent-*.tgz` entry inside the newest
+  `packages/local-plugin/*.tgz`, not the `packages/local-plugin/assets/` directory beside it. The archive is
+  the authority because `pnpm build` refills `assets/` while only `release-plugin.mjs` packs a plugin around
+  it, so a checkout that rebuilt without repacking ships the previous agent, and comparing against `assets/`
+  would call exactly that build clean. A mismatch is `environment-invalid` before any step runs. The
+  comparison is the *package*, not `agent.json`: the state file records what was installed and other clients
+  rewrite it on reconnect, so a state file naming something else is a warning beside the package's verdict.
+  The requirement is filled by `run.mjs` rather than written into 44 scenario files — a scenario may pin an
+  older build, or opt out with `false`, and either shows up as a `scenarios.lock.json` diff. A checkout with no
+  packed plugin cannot be compared against anything, so it refuses instead of passing on an empty comparison,
+  and a scenario declaring `pluginConfig.autoProvision: true` downgrades a stale package to a warning: that
+  run reconciles the agent to this build on connect anyway. Every verdict also carries the comparison as a
+  `package.agent-build` check, so a passing run can answer "same build?" without reopening `env.json`.
+
 - **`session.prompt-identity`: a prompt keeps the identity its caller gave it, all the way to the host that
   writes the message.** A client mints one id per submission and settles its own pending echo — and retires
   the uploads it bound to that id — when a durable `user/message`, or an inbox row, comes back carrying the

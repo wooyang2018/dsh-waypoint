@@ -220,6 +220,8 @@ ls ~/.dsh/profiles/web/package-lock.json            # npm profile 会留下这�
 - **暂存在 `$DSH_HOME/waypoint-agent/agent-package.tgz` 的 tarball 不再带你的版本。** CLI 与主机卡片都往那一个固定路径上传——远端 profile 的 `pnpm-lock.yaml` 为它留着一条 `file:` spec——所以没有一堆越来越多的名字可以数。它的 mtime 每次部署都会动，而 `tar -xzOf "$DSH_HOME/waypoint-agent/agent-package.tgz" package/package.json` 打印暂存在那里的那个构建的版本：不是你的版本，说明桌面端已经覆盖过它了。
 - **`agent.json` 的 `agentVersion` 回到旧值**，而 `dshVersion` 仍然正确；`node_modules/dsh-waypoint-agent/lib/index.js` 的大小是旧构建的。
 
+这两个指纹现在的第一个是**机器判定**的：`scripts/acceptance/env.mjs` 的 `certify()` 读那个固定路径上的 tarball 版本，和这次要装的插件归档里带的那份 agent 比，不一致就把整次运行报成 `environment-invalid`，而不是让它跑完再把这个错误算成插件的缺陷。所以「先确认两端是同一个构建」不再是一条要人记住的规矩（[acceptance.md](acceptance.md#认证检查什么)），验收运行自己会拦住它；`agent.json` 与磁盘上的包对不上时，它只报 warning——写状态的是当时启动的那个进程，只有包能作准。
+
 一台已连接主机的 profile 依赖固定路径上的那个打包资产（`$DSH_HOME/waypoint-agent/agent-package.tgz`），插件每次重连都会重新部署这个文件并重装 profile。这个推送就是一次普通的 tarball 安装，所以远端没有任何地方记录「这是一个测试构建」。唯一还会冒出 `/tmp` 上传路径的地方，是更早的构建部署出来的 profile，它把它记进了 `pnpm-lock.yaml`；那是陈旧记录而不是这次覆盖的迹象，[development.md](development.md#装好的-tarball-必须活得比-checkout-久) 有一次性的清理办法。
 
 ### 真正要紧的那个 profile 是 `desktop`

@@ -9,12 +9,13 @@
  * @module scripts/acceptance/package-contract.test
  */
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { archiveIsStale, newestSourceMtime } from './package-contract.mjs'
+import { agentTarballVersion, archiveIsStale, bundledAgentIn, newestSourceMtime } from './package-contract.mjs'
 
 /** One throwaway package directory with a source file and a tarball. */
 function fixture() {
@@ -64,4 +65,73 @@ test('an archive packed after the last source edit is fresh', () => {
 test('no artifact is not a stale artifact', () => {
   assert.equal(archiveIsStale(undefined, Date.now()), false)
   assert.equal(archiveIsStale(join(tmpdir(), 'missing-tarball.tgz'), Date.now()), false)
+})
+
+/**
+ * A plugin tarball carrying one agent tarball at the path the plugin ships.
+ *
+ * The inner file only has to be an archive `tar -tzf` can list, because the
+ * version comes from the entry name — the same record `package-agent.mjs` writes
+ * after verifying the archive's manifest and bundled `AGENT_VERSION`.
+ *
+ * @param {string} dir Scratch directory.
+ * @param {string} agentVersion Version to name the bundled agent.
+ * @returns {string} Path of the packed plugin.
+ */
+function pluginTarball(dir, agentVersion) {
+  const inner = join(dir, 'inner')
+  mkdirSync(join(inner, 'package'), { recursive: true })
+  writeFileSync(join(inner, 'package', 'package.json'), '{"name":"dsh-waypoint-agent"}\n')
+  const agentTgz = join(dir, `dsh-waypoint-agent-${agentVersion}.tgz`)
+  execFileSync('tar', ['-czf', agentTgz, '-C', inner, 'package'])
+
+  const outer = join(dir, 'outer')
+  mkdirSync(join(outer, 'package', 'assets'), { recursive: true })
+  writeFileSync(join(outer, 'package', 'package.json'), '{"name":"dsh-waypoint"}\n')
+  execFileSync('cp', [agentTgz, join(outer, 'package', 'assets')])
+  const plugin = join(dir, 'dsh-waypoint-1.5.1.tgz')
+  execFileSync('tar', ['-czf', plugin, '-C', outer, 'package'])
+  return plugin
+}
+
+test('the bundled agent build is read from the plugin archive, not from assets', () => {
+  // The two disagree exactly when a checkout rebuilt without repacking the
+  // plugin: `pnpm build` refills `assets/`, and only `release-plugin.mjs` packs a
+  // plugin around it. Comparing against `assets/` would then call the stale
+  // archive clean while the run measures the agent inside that archive.
+  const dir = mkdtempSync(join(tmpdir(), 'dshwp-agent-in-'))
+  try {
+    const plugin = pluginTarball(dir, '1.5.1-dev-20261211-085058-tbox')
+    writeFileSync(join(dir, 'assets-newer.tgz'), '')
+    const found = bundledAgentIn(plugin)
+    assert.equal(found.ok, true)
+    assert.equal(found.version, '1.5.1-dev-20261211-085058-tbox')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a plugin archive with no agent tarball reports why instead of a version', () => {
+  // "Could not look" must not read as "matches", which is the whole reason the
+  // result carries `ok` rather than an empty string a caller might compare.
+  const dir = mkdtempSync(join(tmpdir(), 'dshwp-agent-in-'))
+  try {
+    const source = join(dir, 'pkg')
+    mkdirSync(join(source, 'package'), { recursive: true })
+    writeFileSync(join(source, 'package', 'package.json'), '{"name":"dsh-waypoint"}\n')
+    const plugin = join(dir, 'plugin.tgz')
+    execFileSync('tar', ['-czf', plugin, '-C', source, 'package'])
+    const found = bundledAgentIn(plugin)
+    assert.equal(found.ok, false)
+    assert.match(String(found.error), /carries no agent tarball/u)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('an agent version comes out of the file name and nothing else', () => {
+  // The name is the record: `package-agent.mjs` verifies the packed manifest and
+  // the packed `AGENT_VERSION` against it before the file is written.
+  assert.equal(agentTarballVersion('package/assets/dsh-waypoint-agent-1.5.1.tgz'), '1.5.1')
+  assert.equal(agentTarballVersion('dsh-waypoint-1.5.1.tgz'), '')
 })

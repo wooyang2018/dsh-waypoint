@@ -51,9 +51,10 @@ test('the collision check names the key it would lose', () => {
  * One `env.certify` run over a host description, returning its checks.
  *
  * @param {Array<{ pid: string, home: string, cwd: string }>} processes
+ * @param {import('./env.mjs').Requirements} [requirements]
  * @returns {Promise<import('./checks.mjs').Check[]>}
  */
-async function certifyWith(processes) {
+async function certifyWith(processes, requirements = {}) {
   /** @type {import('./checks.mjs').Check[]} */
   const checks = []
   const certify = CORE_VERBS['env.certify']
@@ -64,7 +65,7 @@ async function certifyWith(processes) {
     checks,
     args: {},
     scratch: {},
-    requirements: {},
+    requirements,
     outDir: '.',
     api: undefined,
     page: undefined,
@@ -87,6 +88,8 @@ async function certifyWith(processes) {
       deepseekModules: 0,
       npmLockfile: false,
       pnpmLockfile: true,
+      agentPackage: true,
+      agentPackageVersion: '1.5.1',
       systemdBus: true,
       tmpFreeGb: 10,
       homeFreeGb: 20,
@@ -112,4 +115,21 @@ test('certification counts dsh web processes per DSH_HOME, not host-wide', async
     { pid: '4', home: '/tmp/waypoint-acceptance/dsh-home', cwd: '/tmp' },
   ])
   assert.equal(fail.find(check => check.id === 'step1.core.process-hygiene')?.status, 'fail')
+})
+
+test('the certified build of the agent is reported as its own check', async () => {
+  const checks = await certifyWith(
+    [{ pid: '1', home: '/home/user00/.dsh', cwd: '/home/user00' }],
+    { agentVersion: '1.5.1' },
+  )
+  const build = checks.find(check => check.id === 'step1.core.agent-build')
+  assert.equal(build?.status, 'pass')
+  assert.match(String(build?.detail), /1\.5\.1/u)
+})
+
+test('a scenario that compares no agent build gets no check for it', async () => {
+  // The gate is `requires.agentVersion`; without it the verb must not invent a
+  // failure about a fact the scenario never declared.
+  const checks = await certifyWith([{ pid: '1', home: '/home/user00/.dsh', cwd: '/home/user00' }])
+  assert.equal(checks.find(check => check.id === 'step1.core.agent-build'), undefined)
 })
