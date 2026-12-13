@@ -172,7 +172,7 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 | 13 | **待办·大，但一半是决定** Windows 远端不是 OS 约束，是 bash 渲染 + `uname` 闸 + `StartMode` 三处我们的决定 | 每个字节级脚本断言都要第二份渲染器 |
 | 14 | **待办·中，一半在仓库外** 预编译平台集在 `@lydell/node-pty`；「加载不了就整台主机没终端」是 `probePty()` 的全有全无分支 | 可选：`util-linux script` 兜底，或明说降级的 pipe 模式 |
 | 15 | **仓库外（表述已改）** 页面自己写出的 origin 是字节事实 | `planLocalPort` 已优先沿用远端号，只在本地被占时才换号 |
-| 16 | **仓库外** `X-Frame-Options` 由浏览器执行 | 剥离响应头 = 插件 MITM 且仍失混合内容与 framebusting；正确解法早已存在：`ForwardDelivery` 的载体回退 |
+| 16 | **不做** 浏览器策略，且不做响应头剥离代理 | 剥离响应头 = 插件 MITM 且仍失混合内容与 framebusting；正确解法早已存在：`ForwardDelivery` 的载体回退 |
 | 17 | **已修** 发布意图记进 `HostRecord.publishedPorts`，卡片读行时惰性重建（一次两条）；新增 `host/ports/unpublish` 与卡片上的「取消发布」 | `service.ts` 的 `#rememberPublishedPort`/`#restoreForwards`/`unpublishPort`；`mirror-published-ports.test.ts` 四例 |
 | 18 | **不做** 通用链接化已被 `pitfalls.md` 否掉；窄版（只为 `127.0.0.1:port` 加链接）收益不抵重渲染与选中/复制的破坏 | — |
 | 19 | **仓库外** 老 agent 的能力集；`autoProvision` 默认会重装自愈 | 拒绝是正确行为 |
@@ -185,7 +185,7 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 | 26 | **仓库外** 能力协商；`autoProvision` 自愈 | — |
 | 27 | **待办·分档** `jobs.kill` 小且高频（先上，作 `session.job-kill`）；子 agent prompt/interrupt 需活子会话（有）；反馈与实时工具结果各需自己的有界流 | 分开上能力，旧 agent 逐项降级 |
 | 28 | **仓库外** `session.fork` 按能力协商 | — |
-| 29 | **仓库外** 两个可操作 code 已由 `mirror/refusals.ts` 保留，残余是 DSH 自己的文案表 | — |
+| 29 | **不做** 两个可操作 code 已由 `mirror/refusals.ts` 保留；残余是 DSH 自己的文案表，仓库外的部分是它，仓库内的部分不值一个补丁 | — |
 | 30 | **仓库外** `sessionLogDownload` 不在依赖里（运行时注册），`ui.*` 只解析主文档 | — |
 | 31 | **待办·中** 只读：`remote.schedule.list`（host 级）+ 设置页一段 | 第一个非按会话寻址的镜像面，需要 UI 归属 |
 | 32 | **已修正为协议注解** `spillPaths` 无任何本地消费点，它不是功能缺陷 | 见上表 |

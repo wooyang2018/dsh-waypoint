@@ -79,9 +79,9 @@ export interface HostsApi {
   /**
    * Publish a remote loopback port on this machine's loopback.
    *
-   * Called by the click interceptor (`link-forwarding.ts`) and by nothing else:
-   * the published set is memory-only, so there is no list or remove verb to
-   * pair with it. Idempotent for a port that is already listening.
+   * Called by the click interceptor (`link-forwarding.ts`) and by the card's
+   * lazy restore. Idempotent for a port that is already listening; a port that
+   * starts listening is recorded on the host, so a reconnect rebuilds it.
    */
   readonly publishPort: (hostId: string, remotePort: number) => Promise<PublishPortResult>
   /** Stop publishing one port, and stop a reconnect from rebuilding it. */

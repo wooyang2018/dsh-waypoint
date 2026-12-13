@@ -103,10 +103,12 @@ export interface HostRecord {
 /**
  * One remote loopback port published on local loopback.
  *
- * This is runtime state, not a request: the published set is memory-only and is
- * rebuilt by the click that needs it (see `RemoteHostsService.publishPort`).
- * Nothing about it is durable, which is why the host record carries no
- * counterpart of this type.
+ * This is the *runtime* half: a row describes a live `ssh` child, so nothing
+ * here is durable. What the user asked for is the record's `publishedPorts`,
+ * which is what lets a reconnect rebuild these rows (see
+ * `RemoteHostsService.publishPort`). Two types rather than one because a port
+ * can be recorded and not bound — the row is what the card shows, the record is
+ * what it plans from.
  */
 export interface PortForwardRuntime {
   readonly remotePort: number

@@ -2338,9 +2338,11 @@ export class RemoteHostsService {
       // A connected host is in step with this build; a later local update must
       // be able to reconcile it again.
       this.#agentReconciled.delete(id)
-      // Published ports are re-created by the next click, not restored here:
-      // the set is memory-only, and a reconnect cannot know which of them a
-      // user still wants.
+      // Published ports are not restored here. Their intent is durable
+      // (`publishedPorts` on the record), but the rebuild is lazy: it happens
+      // when the card reads `forwards()`, because restoring on connect would
+      // spawn one `ssh` child per recorded port on every reconnect, including
+      // the reconnects provisioning triggers.
       return this.view(id)
     } catch (error) {
       await tunnel?.stop()

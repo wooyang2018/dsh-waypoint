@@ -27,11 +27,21 @@
 
 它是**与 agent 隧道分开的另一个子进程**（`Tunnel`，见 [connection.md §4](connection.md#4-隧道一条--l代理模式下再加一条--r)），这是刻意的：agent 隧道承载镜像跟随的事件流，为了加一条 `-L` 去重启它，会让每一个镜像会话都闪一下。
 
-## 3. 只在内存里，一个端口一行
+## 3. 一行一个端口，意图持久、隧道不持久
 
-`HostRuntime.forwards`/`HostView.forwards` 是唯一的状态，每个已发布端口一行，带 `listening` 或 `error`。没有持久化的对应物：`HostRecord` 上没有这个字段，`isHostRecord` 也不认识它（`HOST_STORE_VERSION` 是 `1`，`packages/local-plugin/src/hosts/store.ts`）。理由是：点击是端口被发布的唯一途径，所以一次重启没法知道用户还想要其中哪几个——持久化这一组会产出没人要、也没有 UI 能删掉的行。
+`HostRuntime.forwards`/`HostView.forwards` 是**运行时**的一半：每个已发布端口一行，带 `listening` 或 `error`，描述的是一个活着的 `ssh` 子进程，所以它一分一秒都留不下来。
 
-`publishPort`（`packages/local-plugin/src/service.ts`）就是全部接口。三条拒绝发生在任何计划之前，而且是错误而不是行，因为它们没有一条在描述一个端口：`portForwarding: false`、远端端口号超出 1–65535（或低于本地端口的 1 024 下限）、主机不是 `connected`。第四条——每台主机最多 `MAX_FORWARDS` 条转发——在真正建立转发的那一步判（`#publishPortOnce`），因为只有到那里才知道这个端口是否已经有一条转发在跑。那个决定之后的一切——本地端口被占或被特权保护、`ssh` 拒绝那条 `-L`——都落进那个端口自己的行里。
+**存下来的是意图。** `HostRecord.publishedPorts` 记着「用户发布过哪些远端端口」，`isHostRecord` 逐项校验（每项必须是 1–65535 的整数）。这一条曾经反着写：那时的理由是「点击是端口被发布的唯一途径，所以一次重启没法知道用户还想要其中哪几个——持久化这一组会产出没人要、也没有 UI 能删掉的行」。前半句是真的，后半句是**当时没有建那半个 UI**，而不是建不了；代价是每次重连都丢掉全部发布行，而 `autoProvision` 在多数连接上都会重连。
+
+现在两半都有：
+
+- 一条 `listening` 的转发被记进 `publishedPorts`；一条失败的**不**记，否则一个本地端口被占就会变成每次重连都重建的永久行。
+- 重建是**惰性**的，发生在卡片读 `forwards()` 的那一刻（`#restoreForwards`，一次两条）。不在 `#doConnect` 里做：一台记了三十个端口的主机若在连接时全部拉起，会在每次重连——包括 provision 触发的那几次——生出三十个 `ssh` 子进程。
+- `host/ports/unpublish` 与卡片上的**取消发布**移除一个端口，同时把它从记录里删掉。这不是配套功能而是前提：一条重建出来、用户却删不掉的端口会变成永久的幽灵行，记录还会在每次重启后重新造出它。
+
+`publishedPorts` 是**可选**字段，不是一次 schema 升级：`HostStore` 对 `HOST_STORE_VERSION` 不符是直接拒绝的，所以一个必填新字段会让每一份既有的 `hosts.json` 整个加载不了，而不是仅仅缺一个值。
+
+`publishPort`（`packages/local-plugin/src/service.ts`）仍然是全部接口。三条拒绝发生在任何计划之前，而且是错误而不是行，因为它们没有一条在描述一个端口：`portForwarding: false`、远端端口号超出 1–65535（或低于本地端口的 1 024 下限）、主机不是 `connected`。第四条——每台主机最多 `MAX_FORWARDS` 条转发——在真正建立转发的那一步判（`#publishPortOnce`），因为只有到那里才知道这个端口是否已经有一条转发在跑。那个决定之后的一切——本地端口被占或被特权保护、`ssh` 拒绝那条 `-L`——都落进那个端口自己的行里。
 
 它是**幂等**的：一个子进程还活着的端口原样返回它已有的行，这正是让同一个链接的第二次点击不会重启已经打开的页面正在读的那个子进程的原因。`error` 状态的行被替换而不是保留，好让下一次点击能清掉它。本地端口来自 `planLocalPort`（`packages/local-plugin/src/ssh/forward.ts`），它偏好用远端号、不行再退到临时端口；已经不存在「显式指定本地端口」的路径了，因为唯一的调用方没有办法指定。
 
@@ -39,9 +49,10 @@
 
 ## 4. 什么东西到达浏览器
 
-`host/ports/publish`（`packages/local-plugin/src/host-api/handler.ts`）回一行 `forward`，所以一次点击不用再问第二个问题就知道绑定的端口。没有 list 或 remove 这样的动词：已发布的那一组只在内存里，由需要它的那次点击重建。
+`host/ports/publish`（`packages/local-plugin/src/host-api/handler.ts`）回一行 `forward`，所以一次点击不用再问第二个问题就知道绑定的端口。移除是 `host/ports/unpublish`，回主机视图——卡片拿它刷新整行列表，而不是自己删掉一格。
 
 点击路径住在 `packages/local-plugin/src/client/link-forwarding.ts`：
+
 
 1. 一个捕获阶段的 `document` 点击监听器找 `a[href]`，问 `parseLoopbackUrl`（`packages/local-plugin/src/client/loopback-url.ts`）这个地址是不是一个 loopback dev server。**这一步必须跨 shadow 边界找 anchor**：转写渲染在 shadow root 里，跨过边界的点击在 `document` 级监听器看到时已经被 retarget 成宿主元素，所以 `event.target.closest('a[href]')` 什么也找不到——处理函数在第一个守卫处返回，浏览器照着 `target="_blank"` 打开**原始**远端地址，也就是 `http://127.0.0.1:<remotePort>/`，在这台机器上什么都没有。修法是读 `event.composedPath()`（`anchorFrom`）；`closest()` 保留为「事件没有路径」时的回退，那是单元测试构造事件的形状。这个缺陷的特征值得记住：产品上完全静默，而三条可观测的事实在真主机上同时出现——capture 监听器从未 `preventDefault`、window 级 **bubble** 监听器仍然触发、`host/ports/publish` 一次没被调用。
 2. 它从一份**缓存**里读当前会话的镜像目标，而这份缓存每秒刷新一次（`REFRESH_MS = 1_000`，`packages/local-plugin/src/client/link-forwarding.ts`），来源是 `host/session/mirror`（对一个普通本地会话答 `null`）。缓存存在是因为 `preventDefault()` 只在事件派发期间有效，而 Host 查找是一次网络往返。缓存**冷**不是丢掉这次点击的理由：处理函数先调 `preventDefault()`、问 Host、然后要么转发、要么把被它压掉的导航重放一遍（`nativeNavigation`）。改成延后决定，会让第一次点击原生导航、只有第二次才转发——正是这个功能要消灭的那种手工重试。缓存也**不是**一次性的：一个会话可以先在本地、再被提升成镜像，所以过期的 `null` 会在下一次轮询被覆写，而不是钉死在页面整个生命期里。
