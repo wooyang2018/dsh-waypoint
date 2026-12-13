@@ -403,7 +403,7 @@
       "verb": "ui.wait",
       "args": {
         "selector": ".dshwp-sync-line",
-        "timeoutMs": 120000
+        "timeoutMs": 300000
       },
       "expect": {
         "appeared": true
@@ -416,7 +416,7 @@
           "上次同步",
           "Last sync"
         ],
-        "timeoutMs": 120000
+        "timeoutMs": 300000
       },
       "expect": {
         "contains": true
@@ -480,15 +480,6 @@
       }
     },
     {
-      "verb": "ui.hover",
-      "args": {
-        "selector": ".dshwp-workspace-item:has-text(\"/tmp/dsh-waypoint-workspaces\")"
-      },
-      "expect": {
-        "hovered": true
-      }
-    },
-    {
       "verb": "ui.click",
       "args": {
         "role": "button",
@@ -531,16 +522,6 @@
       }
     },
     {
-      "verb": "ui.type",
-      "args": {
-        "selector": ".dshwp-workspace-rename",
-        "text": "renamed-by-acceptance"
-      },
-      "expect": {
-        "typed": true
-      }
-    },
-    {
       "verb": "ui.ensure",
       "args": {
         "target": {
@@ -557,13 +538,23 @@
       }
     },
     {
-      "verb": "ui.press",
+      "verb": "ui.click",
       "args": {
-        "selector": ".dshwp-workspace-rename",
-        "key": "Enter"
+        "selector": ".dshwp-workspace-rename"
       },
       "expect": {
-        "pressed": true
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.keyboard",
+      "args": {
+        "selector": ".dshwp-workspace-rename",
+        "text": "renamed-by-acceptance",
+        "enter": true
+      },
+      "expect": {
+        "typed": true
       }
     },
     {

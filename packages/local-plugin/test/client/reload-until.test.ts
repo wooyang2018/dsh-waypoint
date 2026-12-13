@@ -138,7 +138,7 @@ describe('a predicate that can be satisfied by a missing row', () => {
   type Row = { readonly id: string, readonly path: string, readonly mirror: string }
   const byId = (current: readonly Row[], id: string) => current.find(row => row.id === id)?.mirror !== 'removed'
   const byPath = (current: readonly Row[], path: string) =>
-    !current.some(row => row.path === path && row.mirror === 'removed')
+    current.some(row => row.path === path && row.mirror !== 'removed')
 
   it('lets the by-id form settle while the row for that path is still removed', async () => {
     // The host minted a new id; the row the caller remembers is gone from the list.
@@ -151,6 +151,15 @@ describe('a predicate that can be satisfied by a missing row', () => {
     const list: readonly Row[] = [{ id: 'new-id', path: '/tmp/project', mirror: 'removed' }]
     const settled = await reloadUntil(async () => list, value => byPath(value, '/tmp/project'), { deadlineMs: 0, intervalMs: 1 })
     assert.equal(settled, false, 'the row is still there and still removed, whatever id it has now')
+  })
+
+  it('refuses to settle on a list where the path is momentarily absent', async () => {
+    // The restore re-creates the row under a new id, so a read taken mid-flight can
+    // contain no row for the path at all. "No removed row for this path" is satisfied
+    // by that snapshot and stops the wait there; the row then stays grey on screen
+    // while the route answers `active` for the same path.
+    const settled = await reloadUntil(async () => [] as readonly Row[], value => byPath(value, '/tmp/project'), { deadlineMs: 0, intervalMs: 1 })
+    assert.equal(settled, false, 'an absent row is not a restored one')
   })
 
   it('settles once the row for that path is no longer removed', async () => {

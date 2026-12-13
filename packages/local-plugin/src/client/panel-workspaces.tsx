@@ -323,12 +323,19 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
       // `host/workspaces` reported `active` for the same path. A predicate that can
       // be satisfied by the absence of a row is not a predicate about that row.
       //
-      // A row that is gone altogether (the user removed it during the wait) has no
-      // answer for this path, and `some` answers false for it — which is why the
-      // check asks whether *some* row for the path is still removed, rather than
-      // whether the one row we remember is not.
+      // Requiring the row, rather than requiring the absence of a removed one, is the
+      // other half of the same lesson. The weaker form is satisfied by a list in which
+      // the path is absent — and that snapshot really occurs mid-restore, because the
+      // row is being re-created under its new id. Landing on it settled the wait,
+      // `setRows` kept it, and the row stayed grey on screen while the same route
+      // answered `active` a moment later. So the wait now asks for the thing it is
+      // waiting for: a row for this path that is no longer removed.
+      //
+      // A row the user removed again during the wait has no answer here, and the wait
+      // then reports "not caught up" rather than claiming a restore that is not on
+      // screen.
       const caughtUp = await reloadUntil(
-        current => !current.some(row => row.path === workspace.path && row.mirror === 'removed'))
+        current => current.some(row => row.path === workspace.path && row.mirror !== 'removed'))
       await onHostChanged()
       // A registration that landed but whose row has not flipped yet is not a
       // failure, and it is not the plain success message either: the row on screen

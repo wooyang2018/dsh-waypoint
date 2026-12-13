@@ -43,7 +43,7 @@
     "settings-model-source-arm.scenario.json": "43987f2fa2b9e1cd8f3dce682a8c4c22534a7038b51c08a7792dc97b1144a976",
     "settings-page.scenario.json": "fbc5f37c33647d2ed659e3492103205034eedfd5697e23febae4c3b63c8beb66",
     "settings-remove-host-refused.scenario.json": "29308eca8558ffd64bbe7931999cfe038c2d270e28ce33dd6601427b74c32116",
-    "settings-workspaces.scenario.json": "0269be6296974c508077a36341fc012ef4eb13609d151ebacec2c78e19d2524b",
+    "settings-workspaces.scenario.json": "c07e52aae6669c3e0904558a02bf687fcfd2140192c6bb4d905066cef011d7d8",
     "terminal-input.scenario.json": "adb9b366c66f44eee63f5c98486e1fe3e5817664fc19d4c149361aeb88e45433",
     "terminal-remote.scenario.json": "e3fe70253aeacfe64c265ec5cbe2f85054781750f0235b0a21930c08b5be0fe3",
     "workspace-create-dialog.scenario.json": "58e630053827cc5e084a482bf95f27646586bef7bccf23a4995d093627108e40",
