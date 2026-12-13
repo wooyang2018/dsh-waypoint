@@ -258,8 +258,8 @@ either; both are described in [docs/contributing/testing.md](docs/contributing/t
 The repository pins one tested DSH release; nothing upgrades automatically. The full checklist —
 verifying the npm release is complete, confirming the terminal Remote face still exposes only the
 methods `PATCHED_TERMINAL_METHODS` names (a count is a fact that drifts, so the list is the authority),
-the five places an exact version is written, what each compatibility failure means, and the
-baseline-move traps — lives in
+moving the version (run `node scripts/check/check-dsh-version.mjs` in place of reading a list of
+places), what each compatibility failure means, and the baseline-move traps — lives in
 [docs/contributing/adapting-to-dsh-releases.md](docs/contributing/adapting-to-dsh-releases.md).
 
 Two things are easy to get wrong and worth stating here:

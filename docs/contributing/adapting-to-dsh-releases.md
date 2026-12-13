@@ -114,15 +114,27 @@ node scripts/dev/pin-dsh-overrides.mjs <new-version>
 pnpm install --no-frozen-lockfile       # 在 lock 之外解析，和 CI 一样
 ```
 
-然后 `git checkout pnpm-workspace.yaml pnpm-lock.yaml`。这就是 CI 每次做的事，所以在一个没提交的目标上绿的 CI 就是继续下去的信号。有五个地方写着精确版本：
+然后 `git checkout pnpm-workspace.yaml pnpm-lock.yaml`。这就是 CI 每次做的事，所以在一个没提交的目标上绿的 CI 就是继续下去的信号。
 
-| 位置 | 是什么 |
-|---|---|
-| `.github/workflows/ci.yml` → `env.DSH_TARGET` | 唯一一个 CI 侧开关；制品名跟着它走 |
-| `packages/installer/src/options.ts` → `dshVersion` 默认值**以及** `HELP` | `--dsh-version` 默认成什么 |
-| `packages/local-plugin/src/remote/provisioner.ts` → `FALLBACK_REMOTE_DSH_VERSION` | 只在读不到本地 DSH 版本时用 |
-| `packages/local-plugin/src/remote/namespace-policy.ts` | `HOST_REMOTE_NAMESPACES` 注释里的一句散文式钉版，容易漏，因为它不是常量 |
-| `README.md`、`README.zh.md`、`packages/local-plugin/README.md`、`SECURITY.md`、`CONTRIBUTING.md`、`RELEASING.md`、`docs/usage/operations.md`、`examples/local-plugin.patch.yml` | 支持版本矩阵与带注释的示例 |
+**然后挪版本：跑这道门禁，不要靠读清单。**
+
+```sh
+node scripts/check/check-dsh-version.mjs
+```
+
+它把 `.github/workflows/ci.yml` 的 `env.DSH_TARGET` 当成唯一权威，逐个核对每个必须跟着它走的落点，失败时点名文件、行号、当前值与应有的值。它会进 `pretypecheck`，所以 `pnpm typecheck` 就会跑到。
+
+| 类别 | 落点 | 判定 |
+|---|---|---|
+| 字面钉 | `installer/src/options.ts` 的默认值**与** `HELP`、`provisioner.ts` 的 `FALLBACK_REMOTE_DSH_VERSION`、`namespace-policy.ts` 里那句散文式钉版、`scripts/dev/capture-stock-shapes.mjs` 的 `DEFAULT_VERSION`、`scripts/test/provision-host-agent.mjs` 的默认值 | 必须**精确等于** |
+| 支持矩阵与示例 | `README.md`、`README.zh.md`、`packages/local-plugin/README.md`、`SECURITY.md`、`CONTRIBUTING.md`、`RELEASING.md`、`examples/local-plugin.patch.yml` | 每一处**形状**（徽章标签、徽章链接的 tag、`remoteDshVersion` 示例）都必须等于，不是"文件里出现过就行" |
+| 声明不扫 | `CHANGELOG.md`、`pitfalls.md`、`open-items.md`、`architecture.md`、`session-adapters.md`、本页 §4 的范围表、`peer-range.test.ts` 的 `VERSIONS`、`acceptance/env.test.mjs` | 豁免，理由写在 `EXEMPT` 里 |
+
+第三类为什么豁免：它们记的是**在某个发布上量到的事实**（改了就成篡改历史），或者按已发布运行时逐条钉住判定（`peer-range.test.ts` 的表必须留着 0.2.2 的条目，它断言的是范围而不是基线）。所以门禁是**显式站点表**，不是"grep 旧版本号"——后者会永久红，一周内就会被关掉。
+
+两种结构性失败同样是**硬失败**，别嫌它吵：站点文件不存在（清单与磁盘漂移），或某个站点的正则匹配不到（那一行被重写，于是这个钉**静默地不再被检查**）。后者正是这道门禁存在的理由：0.3.0-rc.1 那次搬迁，支持矩阵、一个脚本的 `DEFAULT_VERSION`、以及清单本身全都还写着 0.2.2-rc.5，每一处都是靠人眼读散文发现的。
+
+> `docs/usage/operations.md` 曾被列在这份清单里，但它其实没有字面版本钉，已从站点表移除。
 
 有三个测试断言了版本，必须跟着改：`packages/installer/test/installer.test.ts`（解析出来的默认值）、`packages/local-plugin/test/node/provisioner.test.ts`（`FALLBACK_REMOTE_DSH_VERSION`）、`packages/local-plugin/test/node/peer-range.test.ts`（支持的元组，在次版本线移动时）。`packages/installer/test/errors.test.ts`、`packages/installer/test/progress-needles.test.ts`、`packages/local-plugin/test/node/host-discovery.test.ts`、`packages/local-plugin/test-e2e/remote-forward.e2e.ts` 与 `scripts/acceptance/drivers/host.mjs` 只需要保持一致，不必改数字。
 
