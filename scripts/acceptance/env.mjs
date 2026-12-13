@@ -461,6 +461,14 @@ export function certify(facts, state, requirements) {
   // remote, or reads `agent.json` from one home while another client is managing
   // it, cannot tell which process answered. `requires.singleProcess` is how it
   // says so; without the requirement the fact is not checked at all.
+  //
+  // The restart scenarios declare it, and a throwaway `remoteDshHome` does not
+  // remove the reason: `fault.restart-remote` and `fault.stop-remote-gracefully`
+  // kill a process and wait for a replacement, which cannot be measured while
+  // another client is restarting something on the same machine — and every
+  // reachable test host runs a production `~/.dsh` managed by one. Moving to a
+  // throwaway home took the operator's agent out of the blast radius; it did not
+  // take the ambiguity out of "who restarted what".
   if (requirements.singleProcess === true && facts.processes.length > 1) {
     problems.push(
       `${String(facts.processes.length)} dsh web processes are running; this scenario declares `
