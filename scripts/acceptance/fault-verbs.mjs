@@ -118,12 +118,18 @@ function restartRemoteScript(remoteHome) {
     'print(\'finalport=%s\' % (d.get(\'port\') or 0))',
     'print(\'version=%s\' % d.get(\'agentVersion\'))',
     '" 2>/dev/null',
-    // Give another DSH client time to react. A desktop app with
-    // `autoProvision: true` sees the host die and starts its own `dsh web`,
-    // which is the two-processes-one-agent.json condition — observed for real
-    // while this verb was being written. Reporting it is the whole point:
-    // silently continuing would corrupt the state file the next read depends on.
-    'sleep 12',
+    // Look once for a second `dsh web` on this DSH_HOME, and report it if one is
+    // there. This used to sleep twelve seconds first, to give another DSH client
+    // time to notice the host had died and start its own — which it does, and
+    // which was observed for real while this verb was written.
+    //
+    // That wait is no longer the defence it was. The agent now refuses to start
+    // beside a live one (`describeLiveSquatter`), so a second process cannot
+    // appear while the replacement holds the home; what can still happen is a
+    // client that started one *before* the guard existed, or one whose own start
+    // raced the kill. Three seconds is enough to catch that shape, and this check
+    // is now the observer rather than the mechanism.
+    'sleep 3',
     'DUP=0',
     'for q in $(pgrep -f "dsh web"); do',
     '  [ "$q" = "$NEWPID" ] && continue',

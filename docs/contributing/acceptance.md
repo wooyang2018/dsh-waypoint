@@ -157,7 +157,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 这一节现在只剩验收层自己的规则：
 
 - **故障场景必须声明 `requires.fault`**，否则收尾的 `run.identity-stable` 会把它自己的重启判成失败。
-- **它需要一台没有别的东西在管的主机。** 另一个开着 `autoProvision` 的客户端会跟故障抢同一台主机，把 agent 重装成它自己的构建——那是 `certify` 的 `agentVersion` 门禁要拦的，不是这个场景能等的。写这个 verb 的时候它真发生过，所以 `fault.restart-remote` 重启后等十二秒并数进程；现在那个计数是第二道保险，第一道在 agent 自己的启动检查里。
+- **它需要一台没有别的东西在管的主机。** 另一个开着 `autoProvision` 的客户端会跟故障抢同一台主机，把 agent 重装成它自己的构建——那是 `certify` 的 `agentVersion` 门禁要拦的，不是这个场景能等的。写这个 verb 的时候它真发生过，所以 `fault.restart-remote` 重启后会数一次本 home 上的进程。那个计数现在是**观察者**而不是机制：agent 自己启动时会拒绝当第二个（`describeLiveSquatter`），等待因此从十二秒缩到三秒。
 - **所以两个重启场景用自己的一次性远端 home**（`remoteDshHome` 指到 `/tmp`，`agent: false` 让第一次 `host.wait-connected` 去部署）。每台可达测试主机上的生产 `~/.dsh` 都由一个桌面客户端管着，它在故障杀掉 agent 之后立刻按自己的 bundle 重连——故障场景在那上面测不了重启。**给故障场景挑一台专用主机，或者像这两个场景这样自带 home；不要靠生产 home。**
 
 ## 转发
