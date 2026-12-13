@@ -240,7 +240,7 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 
 ### 7.2 导航：七段横幅
 
-这个类有 224 个成员、约 7 900 行，所以它靠七段横幅定位。两个数字会随着改动漂移，核对时用 `grep -c` 而不是这句——曾经有一个检查每次 `pnpm typecheck` 都打印实测值，但那个检查已经删除了（[pitfalls.md](../contributing/pitfalls.md#计量类预算全部拆除)）。每段说明它为什么存在、**入口方法**是哪些：
+这个类有 227 个成员、8 110 行，所以它靠七段横幅定位。两个数字会随着改动漂移，核对时用 `grep -c` 而不是这句——曾经有一个检查每次 `pnpm typecheck` 都打印实测值，但那个检查已经删除了（[pitfalls.md](../contributing/pitfalls.md#计量类预算全部拆除)）。每段说明它为什么存在、**入口方法**是哪些：
 
 1. **Lifecycle** —— `start`、`dispose`、`syncHostNow`
 2. **Path attribution** —— `remoteContextForRemotePath` 等；改动前先读 [mirror-host-resolution.md](mirror-host-resolution.md)
