@@ -76,6 +76,17 @@ export type Field =
    */
   | { readonly kind: 'literal', readonly value: string }
   /**
+   * A closed set of string values, at least one of which must be present.
+   *
+   * Closed for the same reason `literal` is: a value this client has never seen
+   * must not pass as "some other member of the family". The family form exists
+   * because DSH's own vocabulary grew — `SessionOrigin` is `'subagent' | 'side' |
+   * 'rewind'`, and a guard that knew only `'subagent'` rejected every session list
+   * containing a side conversation. Enumerating the members keeps the check closed
+   * while letting the client follow the release it supports.
+   */
+  | { readonly kind: 'oneOf', readonly values: readonly string[] }
+  /**
    * The boolean `true`, and nothing else.
    *
    * Distinct from `boolean()` because a guard that accepts `false` where the caller
@@ -118,6 +129,13 @@ export const nullableNumber = (): FieldSpec => ({ check: { kind: 'nullableNumber
  * @returns the spec.
  */
 export const literal = (value: string): FieldSpec => ({ check: { kind: 'literal', value } })
+/**
+ * A string drawn from a closed set.
+ *
+ * @param values - the only accepted values; must not be empty.
+ * @returns the spec.
+ */
+export const oneOf = (...values: readonly string[]): FieldSpec => ({ check: { kind: 'oneOf', values } })
 /** The boolean `true`, and nothing else. */
 export const literalTrue = (): FieldSpec => ({ check: { kind: 'literalTrue' } })
 
@@ -153,8 +171,10 @@ export type Shape = Readonly<Record<string, FieldSpec>>
  *
  * Three fields are nullable rather than optional, and the difference matters:
  * `workspaceId: null` says the Session is ungrouped, while an absent one would say
- * the host did not report it. `origin` is a closed literal for the same reason — a
- * value this client has never seen must not pass as "some other origin".
+ * the host did not report it. `origin` is a closed set for the same reason — a
+ * value this client has never seen must not pass as "some other origin" — and it
+ * enumerates DSH's three members rather than the one this plugin acts on, so a
+ * session list holding a side conversation or a rewind child is still readable.
  */
 export const REMOTE_SESSION_SUMMARY = {
   sessionId: string(),
@@ -163,7 +183,7 @@ export const REMOTE_SESSION_SUMMARY = {
   createdAt: isoString(),
   live: boolean(),
   eventCount: nullableNumber(),
-  origin: optional(literal('subagent')),
+  origin: optional(oneOf('subagent', 'side', 'rewind')),
   parentSession: optional(string()),
 } as const satisfies Shape
 

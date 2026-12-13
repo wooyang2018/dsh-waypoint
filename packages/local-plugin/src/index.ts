@@ -179,7 +179,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // directory, so the adapter asks the owning host for its own provider's answer
   // instead. A composition without the service is skipped entirely.
   installChecked(ctx, {
-    service: 'sessionFileReferences',
+    service: 'fileReferences',
     label: 'remote file references',
     warning: 'dsh-waypoint: remote file-reference menu is %s; a mirrored Session lists this machine\'s files',
     methods: REQUIRED_FILE_REFERENCE_METHODS,
