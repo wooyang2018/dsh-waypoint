@@ -447,9 +447,45 @@ export const UI_VERBS = {
       return { attached, shown }
     }
 
+    // `stableFor` answers the opposite question from `until`: not "has it arrived"
+    // but "did it stay". A row that is supposed to be *unchanged* by an action has
+    // no visual delta to observe, so asserting it once is the false pass this
+    // repository has already been bitten by — the check passes simply because it ran
+    // before anything happened, or after the page had already settled into either
+    // outcome. Requiring the same measurement across a window is what turns "I did
+    // not see a change" into "there was nothing to see for this long".
+    //
+    // It is still not proof on its own: a page that never reacted at all also stays
+    // stable. So a scenario pairs it with a positive fact about the same moment —
+    // "the archive was attempted and refused" — and only the pair means anything.
+    const stableFor = typeof context.args.stableFor === 'number' && context.args.stableFor > 0
+      ? context.args.stableFor
+      : 0
     let count = 0
     let attached = 0
-    if (until !== undefined) {
+    let samples = 0
+    if (stableFor > 0) {
+      const deadline = Date.now() + stableFor
+      /** @type {number | undefined} */
+      let first
+      for (;;) {
+        const now = await measure()
+        count = now.shown
+        attached = now.attached
+        samples += 1
+        if (first === undefined) first = count
+        const held = count === first
+        if (!held || Date.now() >= deadline) break
+        await new Promise(done => setTimeout(done, 500))
+      }
+      exact(
+        context.checks,
+        `${context.step}.core.stable`,
+        `the count held at ${String(first)} for ${String(stableFor)}ms`,
+        count === first,
+        `${String(samples)} sample(s), started ${String(first)}, ended ${String(count)}`,
+      )
+    } else if (until !== undefined) {
       // Poll until the count satisfies `until`, which is what a scenario asserting a
       // row count actually means: "by now there are at least two" is a statement
       // about a render that is still happening, not about this instant.
