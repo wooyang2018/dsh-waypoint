@@ -192,11 +192,17 @@ const SSH_SCAN_TTL_MS = 30_000
  * true of the instant and false of the situation — on a host that had been up for
  * hours, a scenario in the middle of a run would fail with "connect it first".
  *
- * Three seconds covers the first scheduled attempt plus its SSH handshake, and it
- * is bounded on purpose: a read that waits longer than a person's patience is
- * indistinguishable from a hang, and the honest answer after that is the error.
+ * Sized from what one attempt actually costs, not from a guess. The first scheduled
+ * delay is 1 s (`decideReconnect` starts the backoff at 1 000 ms), and the attempt
+ * after it is an SSH handshake bounded by `connectTimeoutMs` — 15 s by default — plus
+ * the agent health probe. A 3 s window was tried first and failed on a real host for
+ * exactly that reason: the wait expired while the reconnect it was waiting for was
+ * still handshaking.
+ *
+ * Bounded on purpose all the same: a read that blocks past a person's patience is
+ * indistinguishable from a hang, and past this window the honest answer is the error.
  */
-const RECONNECT_GRACE_MS = 3_000
+const RECONNECT_GRACE_MS = 20_000
 
 /** How often a waiting read re-checks for the client while that window runs. */
 const RECONNECT_POLL_MS = 100
