@@ -34,8 +34,10 @@ import { field, requireApi } from './verb-context.mjs'
  *
  * One socket because binding two servers to one port is impossible, and the point
  * of a forward is that it carries raw TCP — whatever protocol the dev server
- * speaks. Python's standard library is enough, which is where this scenario's
- * `python3` requirement comes from; the remote terminal no longer needs one.
+ * speaks. Python's standard library is enough. That does *not* make `python3` a
+ * per-scenario requirement: no scenario declares one, because `certify()` already
+ * refuses any host without the interpreter — the harness itself reads `agent.json`,
+ * calls the agent's routes and restarts the host through it.
  */
 const FIXTURE = [
   'import socket, sys, threading',

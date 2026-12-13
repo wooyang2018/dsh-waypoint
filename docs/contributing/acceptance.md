@@ -251,6 +251,14 @@ verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts
 
 一次运行把产物写进 `test-results/acceptance/<run>/`：`env.json`（认证过的事实）、`agent-state.json`、每一步一个 `stepN-<verb>.json`、`verdict.json` 与 `checks.json`，以及驱动暂存任何东西用的 `scratch.json`。`--out` 换目录；`--json` 把判定文档打到 stdout。
 
+### 写 `ui` 场景时最容易读错的三件事
+
+每一件当初都表现为「控件不存在」，而不是一个 UI 细节。**这三条是驱动契约，不是产品缺陷**——产品不知道测试怎么点它，所以它们住在 `scripts/acceptance/ui-verbs.mjs` 和这一节，只有这两个地方：
+
+- **侧边栏控件是悬停才出现的。** 一行的动作按钮只在悬停那一行时存在，所以一个不带 `ui.hover` 的点击什么也找不到。
+- **用无障碍名，不是文本。** 这些按钮带 `aria-label` 而几乎没有文本，所以 `hasText` 过滤器匹配不到任何东西；管用的是 `getByRole(role, { name })`。
+- **遮罩会叠，而且每个 profile 都是新的。** 一张欢迎卡片压在一个预览提示上，关掉一个另一个还在盖着页面。所以 `ui.dismiss-overlays` 循环到某一趟什么都没关为止；又因为每个 profile 都是全新的 `DSH_HOME`，这些首次运行界面**每一次**都在，于是 `scenarios.test.mjs` 拒绝一个把别的 `ui.*` 步写在它前面的场景——这条规则是可执行的门禁，不是一条要记住的规矩。
+
 ## 判定检查，以及它们为什么有界
 
 模型可以回答一个判定检查，而答案集合是封闭的：`met`、`not met`、`cannot tell`。三条规则让它不至于变成一个坏产品上的绿套件：
@@ -626,6 +634,7 @@ node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out t
 - **`package.fresh-archive`** —— 那个 tarball 比本 checkout 新。驱动装的是 `packages/local-plugin` 里最新的 tarball，所以跳过 `pnpm build` 的运行测的是一个更旧的插件；不检查这一条，一个已删掉的功能还能「通过」。
 - **`package.agent-build`** —— 主机上的 `waypoint-agent/agent-package.tgz` 就是本 checkout 打出来的那个构建。`agent.json` 记的是「装过什么」而不是「正在跑什么」，另一个客户端重连时会改写它；只有部署的那个包说了算。这一项与 `certify` 里的 `agentVersion` 门禁是一件事的两端：门禁拒绝不匹配的环境，这一项把结论写进每一份 verdict。checkout 没跑过 `pnpm build` 时它是 `skipped` 而不是 `pass`，因为「没有产物」不是「产物一致」。同一条比较在 `env-certify` 里还有一份 `env.certify` 步的 `core.agent-build`，所以那台主机能不能用，一次 `--scenario env-certify` 就答完了。
 - **`run.identity-stable`** —— 远端 agent 还是这次运行测量的那个构建。一次连接可能重装一个版本不同的 agent，而桌面应用每次连接都推自己的 bundle，所以 pid 变了意味着下一次运行会测到别的东西。声明了 `requires.fault` 的场景把它报成 `skipped`：pid 本来就该变。
+  **但故障有两种，只有一种要声明 `requires.fault`。** 重启或停掉远端进程会改变 agent 的 pid，那是 `host-restart-*` 与 `session-fork`；而 `host.disconnect` / `host.connect` 只动**本机这次运行自己的隧道**，远端进程与它的状态文件都不变，这一条于是仍然有效——`session-archive-refused` 就靠它证明断连那次归档确实没打到远端。给断连场景也挂上 `requires.fault`，等于关掉了这一条在它失败时最该抓的那个东西。
 - **`run.process-hygiene`** —— 这次运行没在**它自己的** `DSH_HOME` 上多留一个 `dsh web`。声明了 `remoteDshHome` 的场景按那个 home 计数（首次部署从一个进程变成两个是该有的，不是泄漏）；没声明的仍按主机总数前后比较。这条现在是**兜底**，不是唯一防线：agent 自己启动时会读 `agent.json` 里的 pid，存活且仍是 `node`/`dsh` 就以具名错误拒绝启动（`describeLiveSquatter` in `packages/remote-agent/src/state.ts`）。所以走到这一步还能在同一 home 上数出第二个，说明它是在那道闸看见之前起的——或者闸被绕过了。
 
 ### 运行时留下的东西
