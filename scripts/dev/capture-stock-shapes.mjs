@@ -30,7 +30,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /** The DSH release whose shapes are being captured; keep in step with `.github/workflows/ci.yml`. */
-const DEFAULT_VERSION = '0.2.2-rc.5'
+const DEFAULT_VERSION = '0.3.0-rc.1'
 
 /**
  * The services this plugin replaces methods on, and the module that exports each.
