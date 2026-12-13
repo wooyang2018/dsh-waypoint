@@ -147,7 +147,7 @@ import { raceLocalAndRemote, remoteUiAttached } from './fanout.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { RemoteTerminalManager, resolveLoginShell } from './terminal.ts'
-import { probePty, spawnPty } from './pty.ts'
+import { probePty, ptyProbe, spawnPty } from './pty.ts'
 import { RemoteCatalogService } from './catalog.ts'
 
 /** One page size used when a backend cannot report its event count. */
@@ -498,7 +498,14 @@ export class RemoteAgentService {
         'git.exec',
         'workspace.changes',
         'llm.catalog',
-        'terminal',
+        // Advertised only when this host can actually allocate a PTY. The route
+        // exists either way, and `spawnPty` refuses with a named
+        // `terminal/error` when the binding is missing — but a capability is a
+        // promise the *client* reads before it draws anything, so advertising it
+        // on a host with no prebuilt `@lydell/node-pty` turns a disabled button
+        // into a mysterious one. `probePty` is what decides, and it is the same
+        // call the start-up warning already makes.
+        ...ptyProbe.current().available ? ['terminal' as const] : [],
         ...this.#fileUploadsService() === undefined ? [] : ['session.file-attachment' as const],
         ...this.#attachmentStore() === undefined ? [] : ['attachment.read' as const],
         // Execution is advertised separately from the catalog because a client

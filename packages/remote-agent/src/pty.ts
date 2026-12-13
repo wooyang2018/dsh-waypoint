@@ -61,6 +61,22 @@ export function probePty(): { readonly available: boolean; readonly reason?: str
 }
 
 /**
+ * The probe `hostInfo` reads when it decides whether to advertise `terminal`.
+ *
+ * A module-level binding rather than a direct call, because the answer is a fact
+ * about *this machine's* prebuilt binary and a test cannot install one that is
+ * missing. Overriding it is the only way to assert the branch that matters: a
+ * host without a PTY must not advertise a terminal, or the client draws a button
+ * that fails when pressed.
+ *
+ * Not an exported setter on purpose — a setter would invite production code to
+ * change it at runtime. Tests assign to this object's property through the
+ * module namespace, which is the same seam every other module-level seam here
+ * uses.
+ */
+export const ptyProbe: { current: typeof probePty } = { current: probePty }
+
+/**
  * Allocate one PTY running `shell -l` in `cwd`.
  *
  * @param request - shell, directory and initial size.
@@ -111,4 +127,3 @@ function unavailableMessage(reason: string | undefined): string {
   const detail = reason === undefined ? '' : ` (${reason})`
   return `remote terminal is unavailable on ${platform}: the bundled ${PACKAGE} prebuild could not be loaded${detail}; reinstall the remote agent`
 }
-
