@@ -110,7 +110,13 @@ interface SubagentRuntimeLike {
 interface SubagentActivationSpecLike {
   readonly provider: string
   readonly label: string
-  readonly prompt: readonly { readonly type: string; readonly text?: string }[]
+  readonly prompt: readonly {
+    readonly type: string
+    readonly text?: string
+    /** The staged attachment a non-text block names, forwarded as bytes. */
+    readonly attachment?: unknown
+    readonly name?: string
+  }[]
   readonly delivery: 'parent' | 'caller'
   readonly name?: string
   readonly cwd?: string
@@ -536,7 +542,14 @@ export function installMirroredSubagentControl(
       const forwarded = await mirrors.forwardSubagentStart(String(parentSessionId), {
         provider: spec.provider,
         label: spec.label,
-        prompt: spec.prompt.map(part => ({ type: part.type, text: part.text })),
+        prompt: spec.prompt.map(part => ({
+          type: part.type,
+          ...part.type === 'text' ? { text: part.text } : {},
+          // A non-text block is an attachment: the mirror reads its reference out
+          // of the local store rather than anything DSH put on the wire, so the
+          // reference itself is what has to reach the forwarder.
+          ...part.type !== 'text' ? { attachment: part.attachment, name: part.name } : {},
+        })),
         delivery: spec.delivery,
         ...spec.name === undefined ? {} : { name: spec.name },
         ...spec.cwd === undefined ? {} : { cwd: spec.cwd },

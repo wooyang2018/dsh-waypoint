@@ -112,7 +112,7 @@
 | 落在所有镜像工作区之外的远端 cwd 无法从本地菜单到达 | `fs` 适配器只经由工作区根把远端路径归属到主机，拒绝猜一个；agent 自己的工具仍能在那个目录里跑（[mirror-host-resolution.md](mirror-host-resolution.md)） |
 | 镜像会话的子 agent 起在主机上，主机 profile 没组合过的 backend 不可用 | 子会话属于拥有其父会话的进程——目录、seed、工具都是那个世界的——所以 start 转发而不模拟，拒绝时点名 backend（[sessions.md](sessions.md#3-门面-agentremotemirroragent)）。它**刻意**不映射到另一个 backend：`fork` 读父会话已完成的轮，`spawn` 不读，换一个会报一次看不到对话的交接 |
 | 转发出去的子会话激活握在主机进程里，主机重启就丢 | `result` 与 `dispose` 属于主机运行时返回的对象，无法从 Session id 重建。登记表有界且在内存里，缺失的 receipt 答 `subagent/unknown-child`，镜像把它报成 `subagent/receipt-lost` 而不是编一个结果（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
-| 转发的子 agent 提示只带文本 | 附件走 prompt 路由的暂存步骤，start 路由没有这一步，所以字节被拒绝而不是被悄悄丢掉 |
+| 转发的子 agent 起始提示不带图像 | `file` 部件已经转发（与 prompt 路由同一次 `fileUploads.uploadStream` 准入，主机把字节存成自己的引用）；`image` 仍被拒绝，因为它的内容块引用的是 `admitPromptContent` 铸造的**归一化**引用，而不是这次共用的准入 |
 | 未被 §3 列出的服务仍由本机作答 | 只拦截那张表里的服务。`tools` 只有注册、没有替换；`ctx.fs` **刻意只改读方法**（写仍落在本机那一侧，见 `packages/local-plugin/src/remote/fs.ts` 的 `replaceMethods`），因为写远端文件得走远端的路径校验，而那不是一次 `fs` 调用能表达的。**远端 diff 已经在表内**：改动卡片与 diff 走 `workspaceChanges` 的 `summary`/`diff` 转发到主机（`REQUIRED_WORKSPACE_CHANGES_METHODS`） |
 | 需要 SSH 可达；不做中继或 NAT 穿透 | 目前只有 `ssh -L` / `-R` |
 | 不支持 Windows 远端 | bootstrap 是 POSIX bash，Node.js 也按 Linux/macOS 处理 |
@@ -166,7 +166,7 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 | 7 | **已修** `fs` 的 `order` 补 `session` + `lastResolvedSession()` | `remote/fs.ts`；`remote-fs.test.ts` 两例，撤掉即红 |
 | 8 | **不做** 远端 profile 由我们写，但为每个 subagent backend 预组合会破坏远端启动 | 与 `reconcileModelEnvironment` 同一类风险 |
 | 9 | **仓库外** `result`/`dispose` 是重启后已销毁的活对象 | 近似折叠是**另一个事实**，代码明说不编 |
-| 10 | **待办·中** 子 agent 提示加图像/文件 part，复用 prompt 路由的 `#admitForwardedFile` | `startActivation` 多一条准入路径 + 自己的字节上限 |
+| 10 | **已修（一半）** 子 agent 的起始提示带 `file` part，复用 prompt 路由的 `fileUploads.uploadStream` 准入；本机读本地存储、按 `MAX_FORWARDED_FILE_BYTES` 限长，主机把字节存成自己铸的引用 | `subagentPromptParts`（本地）、`#admitForwardedFileReference` 与 `#stageForwardedFile`（主机）、`subagent.files` 能力；`mirror-subagent-attachments.test.ts` 四例 + `subagent-attachments.test.ts` 四例，撤掉任一端的准入即红。`image` part 仍拒绝：它要 `admitPromptContent` 铸造的归一化引用，不是这次共用的准入 |
 | 11 | **不做** `ctx.fs` 只改读是有意的 | 写远端要冲突规则；与第 3 条绑一起才有意义 |
 | 12 | **仓库外（表述已改）** 自建中继要本仓库发不出去的基础设施；**跳板机是支持的**——`sshBaseArgs` 只注入 `-o`、目标是别名，用户 ssh config 的 `ProxyJump` 会被尊重 | 见上表修订后的措辞 |
 | 13 | **待办·大，但一半是决定** Windows 远端不是 OS 约束，是 bash 渲染 + `uname` 闸 + `StartMode` 三处我们的决定 | 每个字节级脚本断言都要第二份渲染器 |
