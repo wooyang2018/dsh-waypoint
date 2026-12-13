@@ -368,4 +368,4 @@ fork 是唯一三层都有的，因为它的失败模式恰好住在三层之间
 - Remote 命名空间分类、下行提示、审批桥与提问桥、斜杠菜单：[session-adapters.md](session-adapters.md)
 - 协议权威（端点、信封、错误表）：[protocol.md](protocol.md)
 - 锚点与工作区三态（镜像会话的 `cwd` 从哪来）：[workspaces.md](workspaces.md)
-- 想改某处行为先看哪里：[architecture.md](architecture.md#5-想改某处行为看哪里)
+- 想改某处行为先看哪里：[architecture.md](architecture.md#7-想改某处行为看哪里)
