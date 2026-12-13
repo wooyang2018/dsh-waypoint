@@ -293,7 +293,41 @@ export const UI_VERBS = {
     // has already established it, and repeating that guard inside a polling closure
     // is a check the type checker cannot carry across the boundary.
     const page = context.page
-    let text = (await page.innerText('body')).slice(0, limit)
+    // A toast renders into a portal: DSH mounts it as a sibling of `body`, so
+    // `innerText('body')` cannot see the sentence a refused action produced. That is
+    // why "the model pick was refused" had no assertion path for the wording at all.
+    //
+    // Portal text goes FIRST, and that order is the reason this option exists. Simply
+    // appending it to the body text does not work: a composer page's body carries
+    // several kilobytes of script and inline state before any visible copy, so the
+    // limit truncated the appended sentence away and the step read as "the sentence is
+    // not on screen" about a sentence that was.
+    //
+    // `<head>` is a sibling of `body` too and sorts first, so the renderable containers
+    // are the only ones worth reading — otherwise the collected text was the stylesheet
+    // and the boot script.
+    //
+    // Opt-in rather than always-on: a portal-hosted overlay can also carry text an
+    // ordinary step must not match (a settings dialog left open behind the composer),
+    // and silently widening every `contains` is how an assertion starts passing for the
+    // wrong reason.
+    const includePortals = context.args.includePortals === true
+    const readText = async () => {
+      if (!includePortals) return (await page.innerText('body').catch(() => '')).slice(0, limit)
+      const portals = await page.evaluate(() => {
+        /** @type {any} */
+        const view = globalThis
+        const skip = new Set(['BODY', 'HEAD', 'SCRIPT', 'STYLE', 'LINK', 'META', 'TITLE', 'NOSCRIPT'])
+        const roots = [...view.document.documentElement.children].filter(node => !skip.has(node.tagName))
+        return roots
+          .map(node => (node.innerText ?? '').trim())
+          .filter(text => text !== '')
+          .join('\n')
+      }).catch(() => '')
+      const body = await page.innerText('body').catch(() => '')
+      return `${portals}\n${body}`.slice(0, limit)
+    }
+    let text = await readText()
     const found = () => wanted.some(entry => text.includes(entry))
     // `args.reopen` re-opens a container during the wait.
     //
@@ -310,7 +344,7 @@ export const UI_VERBS = {
     let reopened = 0
     /** @returns {Promise<void>} */
     const poll = async () => {
-      text = (await page.innerText('body')).slice(0, limit)
+      text = await readText()
       if (reopen === undefined || found()) return
       const opener = target(context, reopen)
       // `isVisible` on a detached node resolves false rather than throwing, which is
@@ -412,9 +446,43 @@ export const UI_VERBS = {
       return { attached, shown }
     }
 
+    // `stableFor` answers the opposite question from `until`: not "has it arrived"
+    // but "did it stay". A row that is supposed to be *unchanged* by an action has no
+    // visual delta to observe, so asserting it once is the false pass this repository
+    // has already been bitten by — the check passes whether the page never reacted or
+    // simply had not reacted *yet*. Requiring the same measurement across a window
+    // turns "I did not see a change" into "there was nothing to see for this long".
+    //
+    // It is still not proof on its own: a page that never reacted at all is equally
+    // stable. So a scenario pairs it with a positive fact about the same moment — "the
+    // archive was attempted and refused" — and only the pair means anything.
+    const stableFor = typeof context.args.stableFor === 'number' && context.args.stableFor > 0
+      ? context.args.stableFor
+      : 0
     let count = 0
     let attached = 0
-    if (until !== undefined) {
+    let samples = 0
+    if (stableFor > 0) {
+      const deadline = Date.now() + stableFor
+      /** @type {number | undefined} */
+      let first
+      for (;;) {
+        const now = await measure()
+        count = now.shown
+        attached = now.attached
+        samples += 1
+        if (first === undefined) first = count
+        if (count !== first || Date.now() >= deadline) break
+        await new Promise(done => setTimeout(done, 500))
+      }
+      exact(
+        context.checks,
+        `${context.step}.core.stable`,
+        `the count held at ${String(first)} for ${String(stableFor)}ms`,
+        count === first,
+        `${String(samples)} sample(s), started ${String(first)}, ended ${String(count)}`,
+      )
+    } else if (until !== undefined) {
       // Poll until the count satisfies `until`, which is what a scenario asserting a
       // row count actually means: "by now there are at least two" is a statement
       // about a render that is still happening, not about this instant.

@@ -644,7 +644,11 @@ describe('the directory object handed back to the picker', () => {
     }
 
     const directory = new HostDirectory()
-    const resolver = { directoryFor: () => directory as never }
+    // Declared with its real return type here, unlike the shared fixture: this case
+    // exists to inspect what the installer wrapped, and `never` would erase it.
+    const resolver: { directoryFor: (sessionId: string) => HostDirectory } = {
+      directoryFor: () => directory,
+    }
     const ctx = {
       inject(_keys: string[], callback: (scope: unknown) => void) {
         callback({ modelDirectories: resolver })
@@ -657,10 +661,11 @@ describe('the directory object handed back to the picker', () => {
     }
     installModelCatalogMerge(ctx as never, api as never, t)
 
-    const wrapped = resolver.directoryFor('session-1') as unknown as {
-      load?: () => Promise<unknown>
-      select?: unknown
-    }
+    // What the installer hands back is a *replacement*, so read it from the resolver
+    // rather than assuming it is the class instance that went in.
+    const wrapped = /** @type {{ load?: () => Promise<unknown>, select?: unknown }} */ (
+      /** @type {unknown} */ (resolver.directoryFor('session-1'))
+    )
     assert.equal(typeof wrapped.load, 'function', 'the loader survived the wrap')
     assert.equal(typeof wrapped.select, 'function', 'and so did the pick, which is overridden')
     await wrapped.load?.()

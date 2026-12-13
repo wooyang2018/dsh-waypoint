@@ -258,6 +258,127 @@ async function remoteAgentAnswers(context) {
 export const FAULT_VERBS = {
 
   /**
+   * Disconnect the one registered host, and prove it stayed off the connection.
+   *
+   * A real reachability path, not a fabricated fault: every forwarded operation checks
+   * the connection first (`#requireClient` / `#requireConnectedHost`) and answers with
+   * a `LocalError` carrying a `ui` key. So a scenario can drive the *refusal* a user
+   * would see without pretending the host misbehaved — which is what "inject a failing
+   * route" was asked for, and never needed.
+   *
+   * The wait is not decoration. Reconnects run on their own timer, so a step that
+   * disconnects and returns immediately would race one and then assert against a live
+   * host, reading as "the refusal never happened".
+   */
+  'host.disconnect': async context => {
+    const api = requireApi(context)
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 60_000
+    await api.call('host/disconnect', { hostId: api.hostId })
+    const deadline = Date.now() + timeoutMs
+    let phase = ''
+    while (Date.now() < deadline) {
+      const state = await api.state()
+      const host = Array.isArray(state.hosts) ? state.hosts[0] : undefined
+      phase = String(host?.phase ?? '')
+      if (phase === 'disconnected') break
+      await new Promise(done => setTimeout(done, 250))
+    }
+    // A host the plugin is reconnecting leaves `disconnected` for `error` while its
+    // attempt fails — and both mean the same thing here: the next step acts on a closed
+    // connection. Requiring the exact word would fail this step on the reconnect timer
+    // rather than on what it asserts.
+    const disconnected = phase !== '' && phase !== 'connected'
+    exact(
+      context.checks,
+      `${context.step}.core.disconnected`,
+      'the host is off the connection, so the next step acts on a closed one',
+      disconnected,
+      disconnected ? phase : `phase stayed ${phase === '' ? 'unknown' : phase}`,
+    )
+    return { disconnected, phase }
+  },
+
+  /**
+   * Reconnect the host and wait for the plugin to say so.
+   *
+   * Paired with `host.disconnect`: a scenario that closes the connection must leave it
+   * usable, or every later scenario against this host inherits the damage.
+   */
+  'host.connect': async context => {
+    const api = requireApi(context)
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 120_000
+    await api.call('host/connect', { hostId: api.hostId })
+    const deadline = Date.now() + timeoutMs
+    let phase = ''
+    while (Date.now() < deadline) {
+      const state = await api.state()
+      const host = Array.isArray(state.hosts) ? state.hosts[0] : undefined
+      phase = String(host?.phase ?? '')
+      if (phase === 'connected') break
+      await new Promise(done => setTimeout(done, 250))
+    }
+    const connected = phase === 'connected'
+    exact(
+      context.checks,
+      `${context.step}.core.connected`,
+      'the host reconnected, so the run leaves it as it found it',
+      connected,
+      connected ? 'connected' : `phase stayed ${phase === '' ? 'unknown' : phase}`,
+    )
+    return { connected, phase }
+  },
+
+  /**
+   * Read the notices the plugin queued for the page, without going through the page.
+   *
+   * `host/session/open/claim` is the channel the sidebar itself polls, so a notice read
+   * here is one a user would see — and unlike a toast it survives long enough to assert
+   * on. That matters for refusals DSH renders as nothing at all: an archive whose remote
+   * half failed keeps its row and produces no visible error in the sidebar, which is
+   * exactly why the mirror queues `remoteArchiveFailed` instead of relying on a banner.
+   *
+   * Kinds are reported sorted, so a scenario asserts membership rather than ordering —
+   * the queue is drained by whoever polls first, and this verb is one more poller.
+   */
+  'host.notices': async context => {
+    const api = requireApi(context)
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    /** @type {string[]} */
+    const wanted = Array.isArray(context.args.kinds)
+      ? context.args.kinds.map(String)
+      : typeof context.args.kinds === 'string' ? [context.args.kinds] : []
+    const deadline = Date.now() + timeoutMs
+    /** @type {{ kind: string, localSessionId?: string }[]} */
+    let notices = []
+    for (;;) {
+      const claimed = await api.call('host/session/open/claim', {
+        visibleSessionId: context.scratch.localSessionId,
+      })
+      notices = Array.isArray(claimed?.notices)
+        ? claimed.notices.map(item => /** @type {{ kind: string, localSessionId?: string }} */ (item))
+        : []
+      const present = wanted.length === 0
+        ? notices.length > 0
+        : wanted.some(want => notices.some(item => item.kind === want))
+      if (present || Date.now() >= deadline) break
+      await new Promise(done => setTimeout(done, 500))
+    }
+    const kinds = notices.map(item => String(item.kind)).sort()
+    const found = wanted.length === 0
+      ? kinds.length > 0
+      : wanted.some(want => kinds.includes(want))
+    exact(
+      context.checks,
+      `${context.step}.core.notices`,
+      wanted.length === 0 ? 'the plugin queued a notice' : `the plugin queued ${wanted.join(' or ')}`,
+      found,
+      kinds.length === 0 ? 'no notices were queued' : `saw ${kinds.join(', ')}`,
+    )
+    return { notices: kinds, found }
+  },
+
+
+  /**
    * Stop the remote agent the way a service manager would, and report its note.
    *
    * This is the fault `fault.restart-remote` deliberately avoids, and the reason

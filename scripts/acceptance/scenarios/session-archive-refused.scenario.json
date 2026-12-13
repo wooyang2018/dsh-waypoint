@@ -1,0 +1,155 @@
+{
+  "id": "session-archive-refused",
+  "title": "An archive attempted while the host is off the connection leaves the row in the sidebar and says why",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": {
+      "mirrorRemote": false,
+      "autoProvision": true
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-archive-refused"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-archive-refused"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-archive-refused"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Archive refusal baseline: reply with the single word ok"
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "user/message",
+          "turn/end"
+        ],
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "args": {
+        "record": true
+      },
+      "expect": {}
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[role=\"treeitem\"][aria-expanded=\"false\"]:has-text(\"dsh-waypoint-archive-refused\")",
+        "optional": true
+      },
+      "expect": {}
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "timeoutMs": 60000,
+        "row": "created"
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "row": "created",
+        "state": "attached"
+      },
+      "expect": {
+        "count": 1
+      }
+    },
+    {
+      "verb": "host.disconnect"
+    },
+    {
+      "verb": "ui.press",
+      "args": {
+        "key": "Control+Alt+A"
+      },
+      "expect": {
+        "pressed": true
+      }
+    },
+    {
+      "verb": "mirror.lookup",
+      "args": {},
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "ui.count",
+      "args": {
+        "row": "created",
+        "state": "attached",
+        "stableFor": 3000
+      },
+      "expect": {
+        "count": 1
+      }
+    },
+    {
+      "verb": "host.connect"
+    }
+  ]
+}
