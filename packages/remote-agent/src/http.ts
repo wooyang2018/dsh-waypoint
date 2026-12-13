@@ -592,7 +592,10 @@ async function streamSession(
   // what "next expected sequence number" means to the client.
   let position: number = cursor
   try {
-    for await (const frame of service.followSession(hostId, sessionId, cursor, controller.signal)) {
+    // Resolved (and, for a cold Session, resumed) before the first frame: the
+    // stream cannot exist until there is a log to follow.
+    const frames = await service.followSession(hostId, sessionId, cursor, controller.signal)
+    for await (const frame of frames) {
       if (res.writableEnded) break
       // A frame's own `cursor` is `null` only for an `end` this layer wrote when it
       // could not state a position; one arriving from the stream still says where it

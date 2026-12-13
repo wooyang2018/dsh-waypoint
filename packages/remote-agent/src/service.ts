@@ -1911,9 +1911,25 @@ export class RemoteAgentService {
 
   /**
    * Validate a follow request before the HTTP layer commits SSE headers.
+   *
+   * A cold Session — one this process has not resumed since it started, which is
+   * the normal state of every Session after a remote `dsh web` restart — is
+   * *resumed here* rather than refused. The refusal was written when resume was
+   * believed to be the caller's problem ("resume is a Phase 2 capability"), and
+   * the cost was that an already-mirrored Session could never be followed again:
+   * its history stayed readable, so the mirror polled it forever, and the one
+   * thing a user does with an old Session — open it and watch it work — was the
+   * one thing unavailable.
+   *
+   * `resolveAgent` is the resume: it loads the Agent that owns the log, and once
+   * it exists `ctx.sessions` answers. Resolving is not free (it replays a log), so
+   * the *caller* decides when to ask — the local side only opens a stream for a
+   * Session a client reported visible. This method does not try to guess.
+   *
    * @returns the live session to follow.
+   * @throws `session/not-live` when the Session exists neither live nor resumable.
    */
-  assertCanFollow(sessionId: string, cursor: number): Session {
+  async assertCanFollow(sessionId: string, cursor: number): Promise<Session> {
     if (!Number.isSafeInteger(cursor) || cursor < 0) {
       throw new RemoteProtocolError({
         code: 'request/invalid',
@@ -1921,11 +1937,18 @@ export class RemoteAgentService {
         details: { cursor },
       })
     }
-    const live = this.ctx.sessions.get(sessionId as SessionId)
+    let live = this.ctx.sessions.get(sessionId as SessionId)
+    if (live === undefined) {
+      // Resume, then look again. A failure here is not fatal on its own: the
+      // Session may simply not exist on this host, and that answer belongs to the
+      // `not-live` branch below so the client reads one sentence, not two.
+      await resolveLiveAgent(this.ctx, sessionId).catch(() => undefined)
+      live = this.ctx.sessions.get(sessionId as SessionId)
+    }
     if (live === undefined) {
       throw new RemoteProtocolError({
         code: 'session/not-live',
-        message: `session ${sessionId} is not live on this host; resume is a Phase 2 capability`,
+        message: `session ${sessionId} is not live on this host and could not be resumed`,
         details: { sessionId },
       })
     }
@@ -1988,14 +2011,20 @@ export class RemoteAgentService {
     }
   }
 
-  /** Follow one live session; call {@link assertCanFollow} first. */
-  followSession(
+  /**
+   * Follow one session, resuming it first when this process has not loaded it.
+   *
+   * Asynchronous because resuming is: a cold Session has to be read off disk
+   * before there is a log to follow. The stream itself is unchanged once the
+   * Session exists.
+   */
+  async followSession(
     hostId: string,
     sessionId: string,
     cursor: number,
     signal: AbortSignal,
-  ): AsyncIterable<SessionStreamFrame> {
-    const live = this.assertCanFollow(sessionId, cursor)
+  ): Promise<AsyncIterable<SessionStreamFrame>> {
+    const live = await this.assertCanFollow(sessionId, cursor)
     return followLiveSession(this.ctx, live, cursor, {
       hostId,
       heartbeatMs: this.config.heartbeatMs,

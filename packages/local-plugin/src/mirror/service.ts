@@ -2173,7 +2173,21 @@ export class RemoteMirrorService {
   #remountOnVisible(sessionId: string): void {
     if (this.#lastVisibleReported === sessionId) return
     this.#lastVisibleReported = sessionId
-    if (this.#runtimes.has(sessionId) || this.#attribution.recordForSession(sessionId) === undefined) return
+    if (this.#attribution.recordForSession(sessionId) === undefined) return
+    const mounted = this.#runtimes.get(sessionId)
+    if (mounted !== undefined) {
+      // Mounted but possibly cold: the host may have restarted since this mirror
+      // was built, and a cold Session answers `session/not-live` to a follow until
+      // something resumes it. *This* report is that something — the user just
+      // opened the Session — and doing it here rather than at mount is what keeps
+      // a sidebar of forty rows from resuming forty Agents.
+      //
+      // `#startStream` is idempotent for a live Session and cheap (no host call)
+      // when a stream already exists, so the common case of opening a hot Session
+      // costs nothing beyond this check.
+      if (!mounted.stopped) this.#startStream(mounted)
+      return
+    }
     void this.remountMirror(sessionId).catch(() => {
       // remountMirror logs and never rejects; this keeps a heartbeat from ever
       // becoming an unhandled rejection if that contract changes.

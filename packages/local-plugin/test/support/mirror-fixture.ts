@@ -816,6 +816,8 @@ export function harness(
   const snapshots = new Map<string, Snapshot>()
   /** Events pushed to a live follower, keyed by remote Session id. */
   const liveEvents = new Map<string, RemoteSessionEvent[]>()
+  /** One entry per stream this fake host was asked to open, per remote Session. */
+  const streamOpens: string[] = []
   /** Pending wake-ups for `followSessionEvents` generators, per remote Session. */
   const liveWaiters = new Map<string, Set<() => void>>()
   /**
@@ -890,6 +892,7 @@ export function harness(
     },
     async answerQuestion(): Promise<AcceptedResult> { return { accepted: true } },
     async *followSessionEvents(_hostId: string, sessionId: string, cursor: number, signal: AbortSignal) {
+      streamOpens.push(sessionId)
       // The live path is not the replay path: `#followStream` projects events
       // above `cursor` and advances `lastSeq` itself, so anything it skips is
       // skipped for good. A generator that ended immediately, as this one used
@@ -1322,6 +1325,7 @@ export function harness(
     /** Refuse every forwarded command with this failure until it is cleared. */
     setFailCommand(value: Error | undefined) { failCommand = value },
     pinnedTitles,
+    streamOpens,
     subagentStarts,
     subagentObservations,
     subagentDisposals,
