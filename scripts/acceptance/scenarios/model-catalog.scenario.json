@@ -2,49 +2,90 @@
   "id": "model-catalog",
   "title": "A mirrored Session's model menu is the remote host's catalog, and a pick reaches the host without a prompt",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "host",
-    "pluginConfig": { "mirrorRemote": false }
+    "pluginConfig": {
+      "mirrorRemote": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
     },
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
-      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+      "args": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-acceptance"
+      }
     },
-    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
     {
       "verb": "model.catalog",
       "expect": {
-        "modelCount": { "min": 1 },
+        "modelCount": {
+          "min": 1
+        },
         "failureCount": 0,
         "defaultRoutable": true
       }
     },
     {
       "verb": "session.model",
-      "expect": { "accepted": true }
+      "expect": {
+        "accepted": true
+      }
     },
     {
       "verb": "session.await",
-      "args": { "types": ["model/selection"], "timeoutMs": 45000 },
-      "expect": { "found": true }
+      "args": {
+        "types": [
+          "model/selection"
+        ],
+        "timeoutMs": 45000
+      },
+      "expect": {
+        "found": true
+      }
     },
     {
       "verb": "session.snapshot",
-      "args": { "limit": 200 },
-      "expect": { "selectionSeq": { "min": 1 }, "promptCount": 0 }
+      "args": {
+        "limit": 200
+      },
+      "expect": {
+        "selectionSeq": {
+          "min": 1
+        },
+        "promptCount": 0
+      }
     }
   ]
 }

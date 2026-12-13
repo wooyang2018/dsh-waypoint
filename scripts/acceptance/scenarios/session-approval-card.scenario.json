@@ -2,57 +2,100 @@
   "id": "session-approval-card",
   "title": "An approval the host raises reaches the mirror's card, and the decision travels back into the host's log",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "ui",
     "model": true,
-    "pluginConfig": { "mirrorRemote": false }
+    "pluginConfig": {
+      "mirrorRemote": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
     },
-
     {
       "verb": "agent.info",
-      "expect": { "capabilities": { "includes": ["session.approval", "approval.follow", "approval.answer"] } }
+      "expect": {
+        "capabilities": {
+          "includes": [
+            "session.approval",
+            "approval.follow",
+            "approval.answer"
+          ]
+        }
+      }
     },
-
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-approval" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-approval"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-approval" },
-      "expect": { "path": "/tmp/dsh-waypoint-approval" }
+      "args": {
+        "path": "/tmp/dsh-waypoint-approval"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-approval"
+      }
     },
-    { "verb": "session.create", "expect": { "mirrored": true } },
-
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
     {
       "verb": "session.approval",
-      "args": { "policy": "ask" }
+      "args": {
+        "policy": "ask"
+      }
     },
-
     {
       "verb": "ui.dismiss-overlays"
     },
     {
       "verb": "ui.wait",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-approval", "timeoutMs": 90000 },
-      "expect": { "appeared": true }
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-approval",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-approval" }
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-approval"
+      }
     },
     {
       "verb": "ui.wait",
-      "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 60000 },
-      "expect": { "appeared": true }
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.type",
@@ -60,48 +103,84 @@
         "selector": "textarea, [contenteditable=\"true\"]",
         "text": "Create a file named approval-probe.txt in the current directory containing the single word ok. You must use your file-writing tool to do it; do not just describe it. Then reply DONE."
       },
-      "expect": { "typed": true }
+      "expect": {
+        "typed": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["发送消息", "Send message"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "button",
+        "name": [
+          "发送消息",
+          "Send message"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
     },
-
     {
       "verb": "session.await",
-      "args": { "types": ["approval/asked"], "timeoutMs": 180000 },
-      "expect": { "found": true }
+      "args": {
+        "types": [
+          "approval/asked"
+        ],
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "found": true
+      }
     },
-
     {
       "verb": "ui.wait",
-      "args": { "selector": "[data-approval-key]", "timeoutMs": 60000 },
-      "expect": { "appeared": true }
+      "args": {
+        "selector": "[data-approval-key]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.screenshot",
-      "args": { "name": "approval-card" }
+      "args": {
+        "name": "approval-card"
+      }
     },
-
     {
       "verb": "ui.click",
-      "args": { "selector": "[data-approval-key] button:last-of-type" },
-      "expect": { "clicked": true }
+      "args": {
+        "selector": "[data-approval-key] button:last-of-type"
+      },
+      "expect": {
+        "clicked": true
+      }
     },
-
     {
       "verb": "session.await",
-      "args": { "types": ["approval/decided"], "timeoutMs": 120000 },
-      "expect": { "found": true }
+      "args": {
+        "types": [
+          "approval/decided"
+        ],
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "found": true
+      }
     },
-
     {
       "verb": "session.snapshot",
-      "args": { "limit": 300 },
+      "args": {
+        "limit": 300
+      },
       "expect": {
-        "approvalAsked": { "min": 1 },
-        "approvalDecided": { "min": 1 }
+        "approvalAsked": {
+          "min": 1
+        },
+        "approvalDecided": {
+          "min": 1
+        }
       }
     }
   ]

@@ -2,83 +2,158 @@
   "id": "new-session-twice",
   "title": "Clicking a workspace row's new-session control twice still creates nothing on the host",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "ui",
-    "pluginConfig": { "mirrorRemote": false }
+    "pluginConfig": {
+      "mirrorRemote": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
     },
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-twice" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-twice"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-twice" },
-      "expect": { "path": "/tmp/dsh-waypoint-twice" }
-    },
-    { "verb": "session.create", "expect": { "mirrored": true } },
-    { "verb": "session.list", "args": { "record": true }, "expect": {} },
-    { "verb": "ui.dismiss-overlays" },
-    {
-      "verb": "ui.wait",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-twice", "timeoutMs": 90000 },
-      "expect": { "appeared": true }
-    },
-    {
-      "verb": "ui.hover",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-twice" },
-      "expect": { "hovered": true }
-    },
-    {
-      "verb": "ui.click",
       "args": {
-        "role": "button",
-        "name": ["在“$target · dsh-waypoint-twice”中新建会话", "New session in"]
+        "path": "/tmp/dsh-waypoint-twice"
       },
-      "expect": { "clicked": true }
+      "expect": {
+        "path": "/tmp/dsh-waypoint-twice"
+      }
     },
     {
-      "verb": "ui.wait",
-      "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 60000 },
-      "expect": { "appeared": true }
-    },
-    {
-      "verb": "ui.hover",
-      "args": { "role": "treeitem", "name": "dsh-waypoint-twice" },
-      "expect": { "hovered": true }
-    },
-    {
-      "verb": "ui.click",
-      "args": {
-        "role": "button",
-        "name": ["在“$target · dsh-waypoint-twice”中新建会话", "New session in"]
-      },
-      "expect": { "clicked": true }
-    },
-    {
-      "verb": "ui.wait",
-      "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 60000 },
-      "expect": { "appeared": true }
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
     },
     {
       "verb": "session.list",
-      "args": { "compare": true },
-      "expect": { "unchanged": true }
+      "args": {
+        "record": true
+      },
+      "expect": {}
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-twice",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.hover",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-twice"
+      },
+      "expect": {
+        "hovered": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "在“$target · dsh-waypoint-twice”中新建会话",
+          "New session in"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.hover",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-twice"
+      },
+      "expect": {
+        "hovered": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "在“$target · dsh-waypoint-twice”中新建会话",
+          "New session in"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "session.list",
+      "args": {
+        "compare": true
+      },
+      "expect": {
+        "unchanged": true
+      }
     },
     {
       "verb": "state.view",
-      "expect": { "connected": true }
+      "expect": {
+        "connected": true
+      }
     },
     {
       "verb": "ui.screenshot",
-      "args": { "name": "after-double-click" }
+      "args": {
+        "name": "after-double-click"
+      }
     }
   ]
 }

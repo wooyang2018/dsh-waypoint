@@ -2,36 +2,75 @@
   "id": "harness-smoke",
   "title": "The harness verbs this repository added answer on a real host",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "ui",
-    "pluginConfig": { "mirrorRemote": false }
+    "pluginConfig": {
+      "mirrorRemote": false
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
-    { "verb": "agent.state", "expect": { "present": true, "pidAlive": true } },
-    { "verb": "ui.dismiss-overlays" },
     {
-      "verb": "ui.click",
-      "args": { "role": "button", "name": ["账号菜单", "Account menu"] }
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
     },
     {
       "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["设置", "Settings"] }
+      "args": {
+        "role": "button",
+        "name": [
+          "账号菜单",
+          "Account menu"
+        ]
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["远程开发", "Remote development"] }
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "设置",
+          "Settings"
+        ]
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "远程开发",
+          "Remote development"
+        ]
+      }
     },
     {
       "verb": "ui.wait",
-      "args": { "selector": ".dshwp-dot-connected", "timeoutMs": 60000 },
-      "expect": { "appeared": true }
+      "args": {
+        "selector": ".dshwp-dot-connected",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.count",
-      "args": { "selector": ".dshwp-host-row" },
-      "expect": { "count": 1 }
+      "args": {
+        "selector": ".dshwp-host-row"
+      },
+      "expect": {
+        "count": 1
+      }
     },
     {
       "verb": "state.view",
@@ -44,21 +83,34 @@
     },
     {
       "verb": "ui.attr",
-      "args": { "selector": ".dshwp-host-toggle", "attr": "aria-expanded" },
-      "expect": { "value": "false" }
+      "args": {
+        "selector": ".dshwp-host-toggle",
+        "attr": "aria-expanded"
+      },
+      "expect": {
+        "value": "false"
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "selector": ".dshwp-host-toggle" }
+      "args": {
+        "selector": ".dshwp-host-toggle"
+      }
     },
     {
       "verb": "ui.count",
-      "args": { "selector": ".dshwp-host-detail" },
-      "expect": { "count": 1 }
+      "args": {
+        "selector": ".dshwp-host-detail"
+      },
+      "expect": {
+        "count": 1
+      }
     },
     {
       "verb": "ui.screenshot",
-      "args": { "name": "harness-smoke-card" }
+      "args": {
+        "name": "harness-smoke-card"
+      }
     }
   ]
 }

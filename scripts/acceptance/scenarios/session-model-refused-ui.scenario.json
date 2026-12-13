@@ -2,41 +2,85 @@
   "id": "session-model-refused-ui",
   "title": "The model picker opens on a mirrored Session, which the directory wrapper used to prevent",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "ui",
     "model": true,
-    "pluginConfig": { "mirrorRemote": false, "autoProvision": true }
+    "pluginConfig": {
+      "mirrorRemote": false,
+      "autoProvision": true
+    }
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
-      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
     },
     {
       "verb": "remote.mkdir",
-      "args": { "path": "/tmp/dsh-waypoint-model-refused" },
-      "expect": { "exists": true }
+      "args": {
+        "path": "/tmp/dsh-waypoint-model-refused"
+      },
+      "expect": {
+        "exists": true
+      }
     },
     {
       "verb": "workspace.create",
-      "args": { "path": "/tmp/dsh-waypoint-model-refused" },
-      "expect": { "path": "/tmp/dsh-waypoint-model-refused" }
+      "args": {
+        "path": "/tmp/dsh-waypoint-model-refused"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-model-refused"
+      }
     },
-    { "verb": "session.create", "expect": { "mirrored": true } },
-    { "verb": "model.catalog", "expect": { "modelCount": { "min": 1 } } },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "model.catalog",
+      "expect": {
+        "modelCount": {
+          "min": 1
+        }
+      }
+    },
     {
       "verb": "session.prompt",
-      "args": { "text": "Model picker baseline: reply with the single word ok" },
-      "expect": { "accepted": true }
+      "args": {
+        "text": "Model picker baseline: reply with the single word ok"
+      },
+      "expect": {
+        "accepted": true
+      }
     },
     {
       "verb": "session.await",
-      "args": { "types": ["turn/end"], "timeoutMs": 180000 },
-      "expect": { "found": true }
+      "args": {
+        "types": [
+          "turn/end"
+        ],
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "found": true
+      }
     },
-    { "verb": "ui.dismiss-overlays" },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
     {
       "verb": "ui.click",
       "args": {
@@ -47,42 +91,84 @@
     },
     {
       "verb": "ui.wait",
-      "args": { "timeoutMs": 60000, "row": "created" },
-      "expect": { "appeared": true }
+      "args": {
+        "timeoutMs": 60000,
+        "row": "created"
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "row": "created" },
-      "expect": { "clicked": true }
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.wait",
-      "args": { "selector": "textarea, [contenteditable=\"true\"]", "timeoutMs": 30000 },
-      "expect": { "appeared": true }
+      "args": {
+        "selector": "textarea, [contenteditable=\"true\"]",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "button", "name": ["选择模型", "Select model"] },
-      "expect": { "clicked": true }
+      "args": {
+        "role": "button",
+        "name": [
+          "选择模型",
+          "Select model"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "role": "menuitem", "name": ["模型", "Model"], "optional": true },
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "模型",
+          "Model"
+        ],
+        "optional": true
+      },
       "expect": {}
     },
     {
       "verb": "ui.wait",
-      "args": { "selector": "[role=\"menuitemradio\"]", "timeoutMs": 30000 },
-      "expect": { "appeared": true }
+      "args": {
+        "selector": "[role=\"menuitemradio\"]",
+        "timeoutMs": 30000
+      },
+      "expect": {
+        "appeared": true
+      }
     },
     {
       "verb": "ui.click",
-      "args": { "selector": "[role=\"menuitemradio\"]" },
-      "expect": { "clicked": true }
+      "args": {
+        "selector": "[role=\"menuitemradio\"]"
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.text",
-      "args": { "contains": "选择模型", "timeoutMs": 10000, "limit": 8000 },
+      "args": {
+        "contains": "选择模型",
+        "timeoutMs": 10000,
+        "limit": 8000
+      },
       "expect": {}
     }
   ]

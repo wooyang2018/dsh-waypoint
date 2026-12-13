@@ -2,24 +2,34 @@
   "id": "env-certify",
   "title": "A real SSH host is certifiable for acceptance runs",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true
   },
   "steps": [
-    { "verb": "env.certify" },
+    {
+      "verb": "env.certify"
+    },
     {
       "verb": "agent.state",
       "expect": {
         "present": true,
         "pidAlive": true,
-        "port": { "min": 1 },
-        "agentVersion": { "matches": "^$buildBase" },
+        "port": {
+          "min": 1
+        },
+        "agentVersion": {
+          "matches": "^$buildBase"
+        },
         "dshVersion": "$dshTarget"
       }
     },
     {
       "verb": "agent.health",
-      "expect": { "httpStatus": 200, "ok": true, "protocolVersion": 1 }
+      "expect": {
+        "httpStatus": 200,
+        "ok": true,
+        "protocolVersion": 1
+      }
     },
     {
       "verb": "agent.info",
@@ -27,7 +37,9 @@
         "httpStatus": 200,
         "ok": true,
         "protocolVersion": 1,
-        "agentVersion": { "matches": "^$buildBase" },
+        "agentVersion": {
+          "matches": "^$buildBase"
+        },
         "capabilities": {
           "includes": [
             "host.info",
