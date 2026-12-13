@@ -132,6 +132,23 @@ export type RemoteCommandExecuteResult =
     readonly commandId: string
     readonly result: RemoteCommandOutcome
   }
+  /**
+   * The line was sent and the wait for its outcome hit its bound first.
+   *
+   * A handler may legitimately run for minutes — `/compact` performs a
+   * summarization call — and `mirrorCommandTimeoutMs` bounds how long the
+   * *composer* waits, not how long the handler may take. So reaching that bound
+   * says nothing about whether the command worked: the host is still running it,
+   * and its `command/run` / `command/done` pair is in the Session log for the
+   * mirror to replay.
+   *
+   * No `commandId`: DSH mints it inside the registry's own execution, so the id is
+   * not observable from here before settlement. The replay is keyed by Session.
+   *
+   * The distinction this preserves is the one a bare timeout erased — a *slow*
+   * command eventually produces `command/done`, a *stuck* one never does.
+   */
+  | { readonly kind: 'running' }
   | { readonly kind: 'unknown' }
 
 /** One command handler's settled result, as the remote normalized it. */

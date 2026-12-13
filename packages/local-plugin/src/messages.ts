@@ -65,6 +65,7 @@ export const UI_TEXT_KEYS = [
   'error.agentStateUnreadable',
   'error.modelKeyMissing',
   'error.agentOutdated',
+  'error.mirrorCommandStillRunning',
   'error.remoteTerminalUnavailable',
   'error.mirrorDisabled',
   'error.remoteSessionArchived',

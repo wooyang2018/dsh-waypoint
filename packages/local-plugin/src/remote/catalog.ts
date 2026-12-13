@@ -410,6 +410,13 @@ export function installRemoteCatalog(
         // its own composer notice, and treating it as a failure here would
         // instead throw away a draft the user can still fix.
         if (answered.kind === 'unknown') return undefined
+        // `running`: the line reached the host and is still working. This Host's
+        // command outcome is `success | error` with no in-progress state, so
+        // there is no shape to translate it into — and `undefined` would be read
+        // as "it did not run", the one reading that loses work. The mirror already
+        // reported the fact through the notice channel, so this call declines to
+        // add a second, wrong answer.
+        if (answered.kind === 'running') return undefined
         return {
           commandId: answered.commandId,
           result: {

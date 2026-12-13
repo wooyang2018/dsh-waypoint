@@ -878,6 +878,28 @@ function rosterOf(hosts: RemoteHostsService): Pick<RemoteHostsService, 'list' | 
 }
 
 /** Mirror remote sessions into local Sessions and custom Agents. */
+/**
+ * Whether a failed command round trip ran out of *waiting* rather than failed.
+ *
+ * The per-call bound aborts the fetch, and the abort reason travels up through
+ * `RemoteHostsService#remoteFailure` into a `LocalError` whose message carries it.
+ * Matching that sentence is unpleasant, but the alternatives are worse: the error
+ * class is shared with every other host failure, and the code is `agent/error`,
+ * which a genuine remote fault also uses. The sentence is written by this
+ * repository's own client, so it is a constant this codebase owns.
+ *
+ * @param error - whatever the round trip rejected with.
+ * @returns whether the wait, not the command, hit its limit.
+ */
+function isRequestTimeoutFailure(error: unknown): boolean {
+  let current: unknown = error
+  for (let depth = 0; depth < 4 && current !== undefined && current !== null; depth += 1) {
+    if (current instanceof Error && /request timed out after \d+ms/u.test(current.message)) return true
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
+}
+
 export class RemoteMirrorService {
   get #sessions(): Context['sessions'] {
     const value = this.#ctx.get('sessions')
@@ -3073,6 +3095,30 @@ export class RemoteMirrorService {
   }
 
   /**
+   * Tell the user a forwarded command is still running after its wait expired.
+   *
+   * The same channel a failed preset switch uses, and for the same reason: the
+   * composer's call has already returned by the time this is known, so there is no
+   * caller left to land a sentence on. Silence here is the reading that costs the
+   * most — the user saw their command "time out" and assumes it failed, while the
+   * host is still working and will append `command/done` shortly.
+   *
+   * @param localSessionId - the mirrored Session the line was sent for.
+   * @param line - the command line, so the notice can name it.
+   */
+  #reportCommandStillRunning(localSessionId: string, line: string): void {
+    const name = line.trim().split(/\s+/u)[0] ?? line.trim()
+    this.#queueNotice({
+      kind: 'mirrorPromptFailed',
+      localSessionId,
+      ui: {
+        key: 'error.mirrorCommandStillRunning',
+        params: { command: name, seconds: String(Math.round(this.#config.mirrorCommandTimeoutMs / 1_000)) },
+      },
+    })
+  }
+
+  /**
    * Tell the user that one permission-preset switch could not be adopted.
    *
    * The same channel {@link reportSelectionFailure} uses, and for the same
@@ -4190,19 +4236,29 @@ export class RemoteMirrorService {
     const address = this.catalogAddressFor(localSessionId)
     if (address === undefined) throw new Error('this Session is not a remote mirror')
     const remoteSessionId = await this.remoteSessionForCommand(localSessionId)
-    return await this.#commandRunner.executeCommand(
-      address.hostId,
-      remoteSessionId,
-      line,
-      signal,
-      this.#config.mirrorCommandTimeoutMs,
-    )
+    try {
+      return await this.#commandRunner.executeCommand(
+        address.hostId,
+        remoteSessionId,
+        line,
+        signal,
+        this.#config.mirrorCommandTimeoutMs,
+      )
+    } catch (error) {
+      // The per-call bound limits *waiting*, not running. Reaching it while the
+      // host is still working used to surface as a failure and told the user their
+      // command had died, while the host's `command/done` was still coming and
+      // nothing later corrected that reading. `running` is what the wire has for
+      // it, and the notice is where the user hears it.
+      if (signal?.aborted === true || !isRequestTimeoutFailure(error)) throw error
+      this.#reportCommandStillRunning(localSessionId, line)
+      return { kind: 'running' }
+    }
   }
 
   /**
    * Resolve the remote composition a mirrored Session's catalogs answer from.
    *
-   * A materialized mirror names its remote Session, and the remote derives the
    * rest from its own observation — its working directory, its preset, and the
    * scoped layers that preset mounted. That is the whole point of forwarding:
    * the local side cannot reproduce those layers, so it must not try to guess
