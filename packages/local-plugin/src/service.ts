@@ -3097,7 +3097,7 @@ export class RemoteHostsService {
     // an answer: a user-disconnected host stays down until they say otherwise, and a
     // host with no reconnect scheduled has nothing coming.
     const now = this.#runtimeFor(id)
-    const waiting = isAwaitingReconnect(now.phase, now.detail)
+    const waiting = isAwaitingReconnect(now.phase, now.retry)
     if (waiting) {
       const deadline = Date.now() + RECONNECT_GRACE_MS
       while (Date.now() < deadline) {
@@ -3167,7 +3167,19 @@ export class RemoteHostsService {
       // Keep the last progress code so the failure still says which stage failed.
       detail: this.#runtimeFor(id).detail,
       dshUpdate: null,
-      retry: null,
+      // `retry` is deliberately *not* cleared here.
+      //
+      // It was, and that produced a phase nothing could leave: `#markError` set
+      // `error` with `retry: null`, then `#scheduleReconnect` returned early because
+      // an attempt was already scheduled (`#reconnectTimers`), so nothing ever wrote
+      // a retry back. Every reader then saw "error, no reconnect coming" while a
+      // reconnect was in fact coming, and answered `host/not-connected` for the whole
+      // window — seen on a real host whose agent kept the same pid and merely moved
+      // its listening port, where a 30 s poll produced 726 refusals and no attempt.
+      //
+      // The field has one writer now: `#scheduleReconnect`, which sets it for an
+      // attempt and clears it when the budget is spent.
+      retry: this.#runtimeFor(id).retry,
     })
     return failure
   }

@@ -303,8 +303,22 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   async function restore(workspace: HostWorkspace): Promise<void> {
     await action(`restore:${workspace.workspaceId}`, async () => {
       await api.createWorkspace(host.id, { path: workspace.path })
+      // Match on the *path*, not the id the row carried a moment ago.
+      //
+      // Re-registering a directory makes the host mint a new workspace id — the
+      // directory was never removed, only its registration. Looking the row up by
+      // the old id therefore finds nothing, `?.mirror` is `undefined`, and
+      // `undefined !== 'removed'` reads as "already caught up": the wait returned on
+      // its first attempt, the list was never re-read, and the row stayed grey while
+      // `host/workspaces` reported `active` for the same path. A predicate that can
+      // be satisfied by the absence of a row is not a predicate about that row.
+      //
+      // A row that is gone altogether (the user removed it during the wait) has no
+      // answer for this path, and `some` answers false for it — which is why the
+      // check asks whether *some* row for the path is still removed, rather than
+      // whether the one row we remember is not.
       const caughtUp = await reloadUntil(
-        current => current.find(row => row.workspaceId === workspace.workspaceId)?.mirror !== 'removed')
+        current => !current.some(row => row.path === workspace.path && row.mirror === 'removed'))
       await onHostChanged()
       // A registration that landed but whose row has not flipped yet is not a
       // failure, and it is not the plain success message either: the row on screen

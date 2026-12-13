@@ -86,27 +86,28 @@ describe('reconnect policy', () => {
 })
 
 describe('isAwaitingReconnect', () => {
-  it('waits while a tunnel exit has an attempt scheduled', () => {
-    // The tunnel-exit record is `phase: 'error'` carrying `detail: 'reconnecting'`.
-    // Answering `host/not-connected` there is the defect: a host up for hours reported
-    // as gone in the middle of a run, with the reconnect already in flight.
-    assert.equal(isAwaitingReconnect('error', 'reconnecting'), true)
-    assert.equal(isAwaitingReconnect('connecting', 'reconnecting'), true)
+  const scheduled = { attempt: 1, delayMs: 1_000 }
+
+  it('waits whenever a reconnect is scheduled, whatever the phase says', () => {
+    // The tunnel exit records `error` + `reconnecting`; a failed health check records
+    // `error` + whatever stage it was in (`checkingAgent`). Both schedule a retry, and
+    // both were answered `host/not-connected` before this asked about `retry` instead
+    // of about a detail string.
+    assert.equal(isAwaitingReconnect('error', scheduled), true, 'a scheduled retry is the whole answer')
+    assert.equal(isAwaitingReconnect('connected', null), true, 'a live host needs no wait')
+  })
+
+  it('waits while an attempt is in progress even before one is scheduled', () => {
     assert.equal(isAwaitingReconnect('connecting', null), true)
+    assert.equal(isAwaitingReconnect('installing', null), true)
   })
 
   it('does not wait when nothing is coming', () => {
-    // `disconnected` is a person's decision: waiting would answer it slowly instead of
-    // honestly. `idle` never started, and a bare `error` has no attempt behind it.
+    // `disconnected` is a person's decision: waiting answers it slowly instead of
+    // honestly. `idle` never started, and `error` without a retry means the window is
+    // spent or the failure is permanent.
     assert.equal(isAwaitingReconnect('disconnected', null), false)
     assert.equal(isAwaitingReconnect('idle', null), false)
     assert.equal(isAwaitingReconnect('error', null), false)
-    assert.equal(isAwaitingReconnect('error', 'preparing'), false)
-  })
-
-  it('treats a connected host as ready rather than as something to wait for', () => {
-    // Callers use this to decide whether to enter the wait at all; answering true for
-    // a live host is what lets one predicate cover both branches.
-    assert.equal(isAwaitingReconnect('connected', null), true)
   })
 })

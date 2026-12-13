@@ -124,3 +124,38 @@ describe('reloadUntil', () => {
     assert.equal(reads, 1)
   })
 })
+
+describe('a predicate that can be satisfied by a missing row', () => {
+  /**
+   * The shape `Restore mirror` had: look the row up by the id it carried, then ask
+   * whether that row is not removed.
+   *
+   * Re-registering a directory mints a new workspace id, so the lookup misses,
+   * `?.mirror` is `undefined`, and `undefined !== 'removed'` answers "caught up" on
+   * the very first attempt — the list is never re-read and the row stays grey while
+   * the host already reports `active` for that path.
+   */
+  type Row = { readonly id: string, readonly path: string, readonly mirror: string }
+  const byId = (current: readonly Row[], id: string) => current.find(row => row.id === id)?.mirror !== 'removed'
+  const byPath = (current: readonly Row[], path: string) =>
+    !current.some(row => row.path === path && row.mirror === 'removed')
+
+  it('lets the by-id form settle while the row for that path is still removed', async () => {
+    // The host minted a new id; the row the caller remembers is gone from the list.
+    const list: readonly Row[] = [{ id: 'new-id', path: '/tmp/project', mirror: 'removed' }]
+    const settled = await reloadUntil(async () => list, value => byId(value, 'old-id'), { deadlineMs: 0, intervalMs: 1 })
+    assert.equal(settled, true, 'the absence of the old id is what the old predicate counted as success')
+  })
+
+  it('refuses to settle while a row for that path is still removed', async () => {
+    const list: readonly Row[] = [{ id: 'new-id', path: '/tmp/project', mirror: 'removed' }]
+    const settled = await reloadUntil(async () => list, value => byPath(value, '/tmp/project'), { deadlineMs: 0, intervalMs: 1 })
+    assert.equal(settled, false, 'the row is still there and still removed, whatever id it has now')
+  })
+
+  it('settles once the row for that path is no longer removed', async () => {
+    const list: readonly Row[] = [{ id: 'new-id', path: '/tmp/project', mirror: 'active' }]
+    const settled = await reloadUntil(async () => list, value => byPath(value, '/tmp/project'), { deadlineMs: 0, intervalMs: 1 })
+    assert.equal(settled, true)
+  })
+})

@@ -71,22 +71,32 @@ export function decideReconnect(input: ReconnectPolicyInput): ReconnectDecision 
  * instant, already scheduled. On a long acceptance scenario that surfaced as step N
  * failing with "connect it first" and step N+1 passing untouched.
  *
- * The distinction this draws is whether something is *coming*:
+ * The test is `retry`, not a phase or a detail string. `retry` is exactly "an
+ * automatic reconnect is scheduled" — set by `#scheduleReconnect`, cleared when one
+ * runs or when the window is spent — so it answers the only question a waiting
+ * caller has. Earlier attempts keyed off `detail === 'reconnecting'`, which is the
+ * tunnel-exit marker alone: a *failed health check* also lands in `error` with a
+ * reconnect scheduled, and it keeps whatever progress detail it had
+ * (`checkingAgent`, say), so the read answered "not connected" for a host that was
+ * about to be retried within a second.
  *
- * - `connecting` (including the `reconnecting` detail a tunnel exit records) means an
- *   attempt is under way or scheduled, so waiting is waiting for a fact;
- * - `disconnected` (the user asked for it), `idle` (nothing was ever started), and a
- *   terminal `error` mean nothing is coming, so waiting would only delay the same
- *   answer — and for `disconnected` it would contradict a person's decision.
+ * What must not wait is anything a person decided or nothing will change:
+ *
+ * - `disconnected` — the user asked for it; waiting would answer their decision
+ *   slowly instead of honestly;
+ * - `idle` — nothing was ever started;
+ * - `error` with no `retry` — the window is spent or the failure is permanent, so
+ *   there is no attempt coming.
  *
  * @param phase - the host's lifecycle phase.
- * @param detail - why the phase is what it is; `reconnecting` is the tunnel-exit marker.
+ * @param retry - the scheduled reconnect, when there is one.
  * @returns whether a caller may wait for a client to appear.
  */
-export function isAwaitingReconnect(phase: string, detail: string | null | undefined): boolean {
+export function isAwaitingReconnect(phase: string, retry: unknown): boolean {
   if (phase === 'connected') return true
-  if (phase === 'connecting') return true
-  // Belt and braces: a host parked in `error` by the tunnel exit carries the marker,
-  // and that record is what schedules the attempt. A bare `error` has no attempt.
-  return detail === 'reconnecting'
+  if (phase === 'disconnected' || phase === 'idle') return false
+  // `connecting` and `installing` are attempts in progress even before `retry` is
+  // set, and any other phase is worth waiting on only when one is scheduled.
+  if (phase === 'connecting' || phase === 'installing') return true
+  return retry !== null && retry !== undefined
 }
