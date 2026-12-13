@@ -19,6 +19,7 @@ import type { HostView } from '../hosts/types.ts'
 import type { HostWorkspace } from '../host-api/contract.ts'
 import type { HostsApi } from './api.ts'
 import { copyText } from './clipboard.ts'
+import { reloadUntil as waitForReload } from './reload-until.ts'
 import { localizedError } from './errors.ts'
 import { fill } from './fill.ts'
 import { HostActionMenu, type MenuAction } from './HostActionMenu.tsx'
@@ -140,17 +141,26 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   /**
    * Re-read the list until the host's answer has caught up with the action.
    *
-   * The mirror side reconciles after the fact: a restore reuses an idempotent
-   * registration and returns before the local projection flips, so the first listing
-   * can still describe the state the button just left. Bounded on purpose: four
-   * tries, then whatever the host says is what is shown.
+   * The waiting rule itself lives in `reload-until.ts`, where it can be tested
+   * without a DOM; this is only the panel's binding of it to `load`. It used to be
+   * an inline four-attempt loop whose total window (~1.6 s) was shorter than the
+   * reconcile pass it waited for, so a restore reported success while the row above
+   * it still read `removed`.
+   *
+   * @param settled - predicate the listing must satisfy.
+   * @returns whether the listing caught up before the deadline.
    */
-  async function reloadUntil(settled: (current: readonly HostWorkspace[]) => boolean): Promise<void> {
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+  async function reloadUntil(settled: (current: readonly HostWorkspace[]) => boolean): Promise<boolean> {
+    // `load()` answers `undefined` when the read failed rather than throwing, so the
+    // adapter turns that into the failure the waiting rule understands instead of
+    // handing it a list to test. Without this a failed read would reach `settled`
+    // as `undefined` and either throw inside it or be read as "not caught up" by
+    // accident rather than by intent.
+    return await waitForReload(async () => {
       const current = await load()
-      if (current === undefined || settled(current)) return
-      await new Promise<void>(resolve => { window.setTimeout(resolve, 400) })
-    }
+      if (current === undefined) throw new Error('the workspace list could not be read')
+      return current
+    }, settled)
   }
 
   /**
@@ -280,9 +290,12 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
       // The row has to be gone from the list that renders next: a host that keeps
       // answering with the registration it just dropped would read as a failed
       // delete.
-      await reloadUntil(current => !current.some(row => row.workspaceId === workspace.workspaceId))
+      const caughtUp = await reloadUntil(current => !current.some(row => row.workspaceId === workspace.workspaceId))
       await onHostChanged()
-      showToast(t('toast.workspaceDeleted'))
+      // The delete itself succeeded either way; saying so is what the message is
+      // for. Saying nothing extra would leave a row that still shows the workspace
+      // with no explanation of why.
+      showToast(caughtUp ? t('toast.workspaceDeleted') : t('toast.workspaceDeletedStale'))
     })
   }
 
@@ -290,9 +303,13 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   async function restore(workspace: HostWorkspace): Promise<void> {
     await action(`restore:${workspace.workspaceId}`, async () => {
       await api.createWorkspace(host.id, { path: workspace.path })
-      await reloadUntil(current => current.find(row => row.workspaceId === workspace.workspaceId)?.mirror !== 'removed')
+      const caughtUp = await reloadUntil(
+        current => current.find(row => row.workspaceId === workspace.workspaceId)?.mirror !== 'removed')
       await onHostChanged()
-      showToast(t('toast.workspaceRestored'))
+      // A registration that landed but whose row has not flipped yet is not a
+      // failure, and it is not the plain success message either: the row on screen
+      // still says "removed", and the message is the only thing that can explain why.
+      showToast(caughtUp ? t('toast.workspaceRestored') : t('toast.workspaceRestoredStale'))
     })
   }
 
