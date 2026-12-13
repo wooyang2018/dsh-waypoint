@@ -335,6 +335,7 @@ async function awaitConnected(context, timeoutMs) {
 /** @type {Record<string, (context: VerbContext) => Promise<Record<string, unknown>>>} */
 export const FAULT_VERBS = {
 
+
   /**
    * Stop the remote agent the way a service manager would, and report its note.
    *
