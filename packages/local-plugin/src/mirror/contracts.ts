@@ -281,6 +281,14 @@ export interface ForwardingPort {
   forwardPending(localSessionId: string): Promise<RemoteSessionPending | undefined>
   /** Stream the remote host's job roster for one mirrored Session. */
   forwardJobs(localSessionId: string, signal: AbortSignal): AsyncIterable<RemoteJobListFrame> | undefined
+  /**
+   * Stop one job in the host that owns it.
+   *
+   * Answers whether the host took the request rather than a boolean "was it
+   * running": only the registry knows that, and the roster it already published is
+   * how the caller learns the job ended.
+   */
+  forwardJobKill(localSessionId: string, jobId: string): Promise<'forwarded' | 'not-mirror'>
   /** Stream one remote job's retained output and settlement. */
   forwardJobOutput(
     localSessionId: string,

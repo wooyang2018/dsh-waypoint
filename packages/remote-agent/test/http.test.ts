@@ -904,6 +904,7 @@ describe('every agent route answers its own method', () => {
     'session-model': { path: sessionModelPath('s1'), method: 'POST' },
     'session-approval': { path: `${sessionPath('s1')}/approval`, method: 'POST' },
     'session-preset': { path: `${sessionPath('s1')}/preset`, method: 'POST' },
+    'session-job-kill': { path: `${sessionPath('s1')}/jobs/${'bash-1'}/kill`, method: 'POST' },
     'session-prompt': { path: sessionPromptPath('s1'), method: 'POST' },
     'session-cancel': { path: sessionCancelPath('s1'), method: 'POST' },
     'session-fork': { path: sessionForkPath('s1'), method: 'POST' },

@@ -5530,6 +5530,33 @@ export class RemoteMirrorService {
    * @param signal - consumer cancellation.
    * @returns the remote frames, or undefined for a Session that is not mirrored.
    */
+  /**
+   * Stop one job in the host that owns it.
+   *
+   * A job id names a child the *remote* process started: its registry is the only
+   * thing that can signal it, and its `spillPaths` name files on that disk. The
+   * mirror used to refuse this outright, which told the user "this cannot be
+   * stopped" about a job that the host could stop perfectly well.
+   *
+   * @param localSessionId - mirrored Session the job belongs to.
+   * @param jobId - id in the owning host's registry.
+   * @returns `not-mirror` when this Session is not mirrored (the stock method then
+   *   owns it), `forwarded` once the host took the request.
+   * @throws when the host is not connected, or predates the route.
+   */
+  async forwardJobKill(localSessionId: string, jobId: string): Promise<'forwarded' | 'not-mirror'> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined) return 'not-mirror'
+    // A draft has no remote Session and therefore no remote job roster.
+    if (target.remoteSessionId === '') return 'not-mirror'
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'session.job-kill')) {
+      throw outdatedAgent('job kill', hostId, localSessionId)
+    }
+    await this.#hosts.killJob(hostId, target.remoteSessionId, jobId)
+    return 'forwarded'
+  }
+
   forwardJobOutput(
     localSessionId: string,
     jobId: string,

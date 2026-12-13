@@ -441,13 +441,15 @@ export function installMirroredJobs(ctx: Context, mirrors: ForwardingPort & Sess
       ? original.follow(request, signal)
       : mirrors.forwardJobOutput(String(request.sessionId), String(request.jobId), request.from, signal)
         ?? original.follow(request, signal),
-    kill: (request: { readonly sessionId: string; readonly jobId: string }) => {
-      if (mirrors.mirrorFor(String(request.sessionId)) === undefined) return original.kill(request)
-      throw mirrorRefusal('job/kill', {
-        namespace: 'job',
-        method: 'kill',
-        localSessionId: String(request.sessionId),
-      })
+    kill: async (request: { readonly sessionId: string; readonly jobId: string }) => {
+      // A job id names a child the *remote* process started, so only that
+      // registry can signal it. This used to refuse, which read to the user as
+      // "this job cannot be stopped" about one the host could stop perfectly
+      // well; the host now answers, including when its own roster has no killable
+      // child — that refusal is its `request/invalid`, not a local guess.
+      const answer = await mirrors.forwardJobKill(String(request.sessionId), String(request.jobId))
+      if (answer === 'not-mirror') return await original.kill(request)
+      return undefined
     },
   })
 }

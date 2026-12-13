@@ -506,6 +506,10 @@ export class RemoteAgentService {
         // — reconciliation must say it could not reach an authority.
         ...this.#goalsService() === undefined ? [] : ['session.goal-read' as const],
         ...this.#jobController() === undefined ? [] : ['session.jobs' as const],
+        // Separate from `session.jobs`: `list`/`follow` need only the roster, while
+        // a kill needs the method that owns the child. A host whose controller has
+        // a roster but no `kill` must not advertise stopping jobs it cannot stop.
+        ...typeof this.#jobController()?.kill === 'function' ? ['session.job-kill' as const] : [],
         ...this.#teamService() === undefined ? [] : ['session.team' as const],
         ...this.#workingDirectoryService() === undefined ? [] : ['session.working-directory' as const],
         // Conditional: the queue is this host's inbox, and editing it needs the
@@ -1627,6 +1631,32 @@ export class RemoteAgentService {
       })
     }
     return controller.list({ sessionId }, signal) as AsyncIterable<RemoteJobListFrame>
+  }
+
+  /**
+   * Stop one job in this host's registry.
+   *
+   * Forwarded to the owner rather than rebuilt: the id names a child *that*
+   * process started, and the registry that can signal it lives there. A host
+   * whose controller has no `kill` refuses with the same shape its roster refusal
+   * uses, so the caller reads "this host cannot do it" rather than a generic
+   * failure.
+   *
+   * @param sessionId - Session the job belongs to.
+   * @param jobId - id in this host's registry.
+   * @returns the accepted receipt once the registry took the request.
+   */
+  async killJob(sessionId: string, jobId: string): Promise<AcceptedResult> {
+    const controller = this.#jobController()
+    if (controller === undefined || typeof controller.kill !== 'function') {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'this host composes no job controller with kill',
+        details: { sessionId, jobId },
+      })
+    }
+    await controller.kill({ sessionId, jobId })
+    return { accepted: true }
   }
 
   /**

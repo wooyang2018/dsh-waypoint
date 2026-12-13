@@ -336,6 +336,11 @@ const AGENT_HANDLERS = {
       await streamJobOutput(ctx, service, req, res, route.sessionId, route.jobId, parseOffsetQuery(url.searchParams.get('from')))
     },
   }),
+  'session-job-kill': entry('session-job-kill', {
+    POST: async (route, _body, { service, res }) => {
+      sendJson(res, await service.killJob(route.sessionId, route.jobId))
+    },
+  }),
   'session-events': entry('session-events', {
     GET: async (route, { ctx, hostId, req, res, service, url }) => {
       let cursor: number

@@ -129,7 +129,7 @@
 | 落在所有镜像工作区之外的远端 `/cd` 在 POSIX 客户端被当成本地路径 | 没有工作区根认领它，就无法与本地路径区分；与文件菜单同一个边界（[mirror-host-resolution.md](mirror-host-resolution.md)） |
 | 远端缺 `fileReferences` provider 时 `@` 菜单是**具名拒绝**，不是本机列表 | 远端对这种组合答 `request/invalid`；适配器据那句固定文案把它与『读失败』分开，给 `agent/unavailable` + 『重装 agent』的文案——一个永远不会服务这个菜单的组合，值得说的是原因而不是一个别的列表（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 镜像会话的 goal、Team 模式与 job 名单路由需要较新的远端 agent | 每条路由按 capability 协商（`session.goals`、`session.team`、`session.jobs`）；老 agent 像断连主机一样被拒绝，而不是退回本地写或空名单（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
-| 镜像会话拒绝 `jobs.kill`、子 agent 的 prompt 与 interrupt、消息反馈、会话反馈、实时工具结果 | 每一项都写远端进程拥有的状态：任务控制与子会话控制需要本版本没有的路由，反馈会写进没人对账的日志，实时工具值只存在于跑过那个工具的进程内存里（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
+| 镜像会话拒绝子 agent 的 prompt 与 interrupt、消息反馈、会话反馈、实时工具结果（`jobs.kill` 已转发） | 每一项都写远端进程拥有的状态，且各有不同的理由：子会话控制与实时工具值只存在于跑过那个工具的进程内存里，反馈会写进没人对账的日志。`jobs.kill` 曾经也在这里，但那条理由是「本版本没有相应路由」——那只是没做，已经补上（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 | 对镜像会话做 fork 需要较新的远端 agent | `session/fork` 按 capability 协商；老 agent 像断连主机一样被拒绝，而不是把重放切进一个没人能跑的子会话（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | 被拒绝的 fork 显示通用"could not fork"而不是"打开源会话" | 镜像把 DSH 的 `session/fork-unavailable` 与 `session/migration-required` 重新抛成结构性 RemoteError，因为 Gateway 只为那种形状保留 code，侧栏的迁移动作按它分支（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | 镜像会话上 `/export` 被拒绝，页头下载给出远端界面提示 | ZIP 路由读的是**持久化**日志，而 seed 出来的镜像没有，下载会答 `session not found`；导出远端自己的日志需要本版本没有的下载通道（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
@@ -183,7 +183,7 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 | 24 | **已修（随 7）** `fs` 与 `subprocess` 都已传会话证据；`working-directory` 用快照兜底 | 残余：POSIX 上本机同名文件仍按本机优先，这是有意的 |
 | 25 | **已修** 远端答「没有 provider」→ 具名拒绝 `agent/unavailable` +「重装 agent」 | 同第 22 条的落点 |
 | 26 | **仓库外** 能力协商；`autoProvision` 自愈 | — |
-| 27 | **待办·分档** `jobs.kill` 小且高频（先上，作 `session.job-kill`）；子 agent prompt/interrupt 需活子会话（有）；反馈与实时工具结果各需自己的有界流 | 分开上能力，旧 agent 逐项降级 |
+| 27 | **部分已修** `jobs.kill` 已转发作 `session.job-kill`（远端注册表自己停，本机从不发信号）；剩余三项各自待办 | 子 agent prompt/interrupt 需活子会话（有，缺路由）；反馈会与镜像重放争第二个写者；实时工具结果需要自己的有界流与合并，否则会压满唯一那条隧道 |
 | 28 | **仓库外** `session.fork` 按能力协商 | — |
 | 29 | **不做** 两个可操作 code 已由 `mirror/refusals.ts` 保留；残余是 DSH 自己的文案表，仓库外的部分是它，仓库内的部分不值一个补丁 | — |
 | 30 | **仓库外** `sessionLogDownload` 不在依赖里（运行时注册），`ui.*` 只解析主文档 | — |

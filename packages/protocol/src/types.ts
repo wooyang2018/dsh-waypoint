@@ -282,6 +282,17 @@ export type AgentCapability =
    * already started") behind "this mirror does not support it".
    */
   | 'session.preset'
+  /**
+   * The agent serves `/sessions/:id/jobs/:jobId/kill`, stopping one background job
+   * on the host that owns it.
+   *
+   * A job lives in the remote process's registry: its id names a child that
+   * process started, and `spillPaths` name files on that disk. Nothing local can
+   * stop it, so a mirror either forwards the kill or refuses it — and refusing was
+   * wrong once the host had a route, because "this job cannot be stopped" is what
+   * the user reads.
+   */
+  | 'session.job-kill'
 
 /** Identity and environment of the remote DSH host serving the agent API. */
 export interface HostInfo {

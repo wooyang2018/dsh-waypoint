@@ -171,7 +171,7 @@ export const MIRRORED_METHOD_POLICY = {
   'job/list': 'forward',
   'job/follow': 'forward',
   /** …and stopping a job needs that registry, not a local cancel. */
-  'job/kill': 'refuse',
+  'job/kill': 'forward',
   /** Child-Session control acts on live remote process state. */
   'subagents/prompt': 'refuse',
   'subagents/interruptByUser': 'refuse',
@@ -328,12 +328,6 @@ export interface MirrorRefusal {
  * check each one against {@link policyFor} without a second classification.
  */
 export const MIRRORED_REFUSALS = {
-  'job/kill': {
-    reason: 'job-control',
-    message: 'this background job belongs to the process running the remote Session, '
-      + 'and mirrored task control is not forwarded yet; stop it in the remote DSH web UI',
-    ui: 'error.mirrorJobKillUnsupported',
-  },
   'subagents/prompt': {
     reason: 'subagent-control',
     message: 'the child Session is controlled by the process running the remote Session; '

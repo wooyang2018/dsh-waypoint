@@ -1735,6 +1735,26 @@ export class RemoteHostsService {
     }
   }
 
+  /**
+   * Stop one job in a remote host's registry.
+   *
+   * The id names a child that host started, so there is nothing here to signal:
+   * the request is forwarded and the registry answers. A host that composes a job
+   * roster but no `kill` answers `request/invalid`, which surfaces as itself
+   * rather than as "the job is gone".
+   *
+   * @param id - host id.
+   * @param sessionId - remote Session the job belongs to.
+   * @param jobId - id in that host's registry.
+   * @returns the accepted receipt.
+   */
+  async killJob(id: string, sessionId: string, jobId: string): Promise<AcceptedResult> {
+    return this.#withClient(id, async client => {
+      await client.killJob(sessionId, jobId)
+      return { accepted: true }
+    })
+  }
+
   /** Archive a remote Session whose local mirror was never materialized. */
   async archiveSession(id: string, sessionId: string): Promise<void> {
     await this.#withClient(id, async client => { await client.archiveSession(sessionId) })

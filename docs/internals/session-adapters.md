@@ -80,7 +80,7 @@
 | `goals` | forward | `POST /sessions/:id/goals` 在拥有该会话的宿主机上执行，追加 `goal/change`；重放更新本地横幅。`goals.get` 保持投影读，`goals.remoteExportCreate`（`create` 的线上孪生）像其他变更一样转发。调用**形状**也是契约的一部分：原装方法是同步的，所以本机拥有的会话原样答回 `GoalView`（或同步抛 `GoalError`），只有镜像会话返回 promise。那个 promise 在它被创建的地方处理，所以一次拒绝会被记录、并且仍然到达 Gateway——绝不成为未处理的 rejection，因为 DSH 对它的回答是 `process.exit(1)` |
 | `goals`（`op: "get"`） | forward | 同一路由的读那一半，能力是 `session.goal-read`，只为一件事存在：宿主进程内的 `activation`。它**不**替换 `goals.get`——进程内的 `get` 必须保持同步（`dsh-tool-goal` 的 completion authority、`/goal` 命令、以及 round driver 的 `drivable()` 都同步调用它），而且必须继续答**本进程折叠出来的** `activation`，否则这条镜像会被自己的 round driver 当成可驱动的，于是两个驱动器同时跑。浏览器侧走 `host/session/goal` 读宿主的真实值（`client/mirror-goal-activation.ts`）；那条路由**只读**——goal 的状态永远来自本地重放，从这条路由取就成了第二个读者。折叠一旦 latch 只报一次 toast，不做自动重建：镜像会话不带持久化日志，重开会话就是从远端快照重新 seed，那正是修复需要做的全部 |
 | `job` | forward | `GET /sessions/:id/jobs` 流式返回宿主机自己的名册（`list`），`GET /sessions/:id/jobs/:jobId` 返回它的输出（`follow`） |
-| `job/kill` | refuse | 停一个作业需要拥有它的那个注册表；携带的 id 是远端的，而本版本没有用于任务控制的远端 id 路由 |
+| `job/kill` | forward | 停一个作业需要拥有它的那个注册表，而它现在有一条 `POST /sessions/:id/jobs/:jobId/kill`（`session.job-kill`）。本机**从不**发信号：那个 id 在这台机器上可能指向无关进程 |
 | `agentTeams` | forward | `POST /sessions/:id/team` 在宿主机上追加 `team/mode` |
 | `subagents/prompt`、`subagents/interruptByUser` | refuse | 子会话控制作用于活的远端进程状态；本地提示会往这个进程的收件箱里塞一段远端驱动的对话 |
 | 反馈类：`messageFeedback/put`、`messageFeedback/delete`、`sessionFeedback/record` | refuse | 反馈是写入会话日志，而日志的主人是另一台机器。本地记录会存在于任何地方之外。读（`messageFeedback/list`）是 `delegate`：那是"宿主机已经写下的东西"的读，本地答案是重放状态，凭空造一个更糟 |

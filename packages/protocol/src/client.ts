@@ -31,6 +31,7 @@ import {
   sessionGoalsPath,
   sessionJobsPath,
   sessionJobFollowPath,
+  sessionJobKillPath,
   sessionTeamPath,
   sessionPendingPath,
   sessionQueuePath,
@@ -638,6 +639,21 @@ export class RemoteAgentClient {
     )) {
       yield frame
     }
+  }
+
+  /**
+   * Stop one job in the remote registry.
+   *
+   * The id names a child the remote process started, so there is nothing this
+   * side can signal: the request is forwarded and the registry answers. A host
+   * that composes a roster but no kill refuses with `request/invalid`, which the
+   * caller translates rather than guessing from the roster it already has.
+   * @param sessionId - remote Session the job belongs to.
+   * @param jobId - remote registry id.
+   * @returns the accepted receipt.
+   */
+  async killJob(sessionId: string, jobId: string): Promise<AcceptedResult> {
+    return await this.#request(sessionJobKillPath(sessionId, jobId), isAcceptedResult, { method: 'POST' })
   }
 
   /**
