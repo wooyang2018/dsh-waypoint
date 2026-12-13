@@ -6195,10 +6195,14 @@ export class RemoteMirrorService {
       reuse = await this.#teardownStalled(existing)
     }
 
-    const snapshot = await this.#hosts.snapshot(host.id, remote.sessionId, this.#config.mirrorMaxEvents)
     const anchor = target.anchor
     await mkdir(anchor, { recursive: true })
     if (this.#anchorRemoved(host.id, anchor) || this.#disposed) return undefined
+    const snapshot = await this.#deepenSeedWindow(
+      host.id,
+      remote.sessionId,
+      await this.#hosts.snapshot(host.id, remote.sessionId, this.#config.mirrorMaxEvents),
+    )
     const built = this.#buildSeedWindow(snapshot, parentLocalId, remote.sessionId)
     if (built === undefined) return undefined
     // The recording `#appendEvent` makes, for the window that never reaches it: a
@@ -6287,6 +6291,58 @@ export class RemoteMirrorService {
    * @param remoteSessionId - the remote Session, for diagnostics only.
    * @returns the window and its tables, or undefined when the child cannot be seeded.
    */
+  /**
+   * Widen a truncated snapshot toward the configured window, page by page.
+   *
+   * A snapshot is bounded by one reply, so a Session longer than that bound comes
+   * back marked `truncated` and the mirror silently kept only the newest part of
+   * it. `mirrorMaxEvents` says how much history this side wants, and the paged read
+   * is what makes that a setting rather than a coincidence of reply size.
+   *
+   * The rule `seedWindow` enforces — a seed starts on a complete turn — is
+   * untouched: pages are read backwards and the *window* still decides its own
+   * boundary, so widening it can only move that boundary earlier, never into the
+   * middle of a turn.
+   *
+   * A host too old for the page route answers `agent/unavailable`; the truncated
+   * snapshot is then used as it is, which is exactly the behaviour before this
+   * method existed.
+   *
+   * @param hostId - host the Session lives on.
+   * @param remoteSessionId - remote Session being seeded.
+   * @param snapshot - the newest page, already fetched.
+   * @returns a snapshot at least as wide as the first one.
+   */
+  async #deepenSeedWindow(
+    hostId: string,
+    remoteSessionId: string,
+    snapshot: SessionSnapshot,
+  ): Promise<SessionSnapshot> {
+    const wanted = this.#config.mirrorMaxEvents
+    if (!snapshot.truncated || snapshot.events.length >= wanted) return snapshot
+    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return snapshot
+    let events = [...snapshot.events]
+    let oldest = events[0]?.seq ?? 0
+    // Bounded by `wanted` rather than by a page count: the loop stops when the
+    // window is deep enough, when the log runs out, or when a page adds nothing —
+    // the last of which is what keeps a host with an incomplete log from spinning.
+    while (events.length < wanted && oldest > 0) {
+      const count = Math.min(wanted - events.length, wanted)
+      let page
+      try {
+        page = await this.#hosts.eventPage(hostId, remoteSessionId, Math.max(oldest - count, 0), count)
+      } catch {
+        break
+      }
+      if (page.events.length === 0) break
+      const first = page.events[0]?.seq ?? oldest
+      if (first >= oldest) break
+      events = [...page.events, ...events]
+      oldest = first
+    }
+    return { ...snapshot, events, truncated: oldest > 0 }
+  }
+
   #buildSeedWindow(
     snapshot: SessionSnapshot,
     parentLocalId: string | undefined,

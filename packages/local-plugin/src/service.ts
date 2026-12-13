@@ -59,6 +59,7 @@ import {
   type RemoteQueueMutationResult,
   type RemoteSessionPending,
   type SessionSnapshot,
+  type RemoteSessionEventPage,
   type SessionStreamFrame,
   type StartSubagentRequest,
   type StartSubagentResult,
@@ -1351,6 +1352,24 @@ export class RemoteHostsService {
   async snapshot(id: string, sessionId: string, limit?: number): Promise<SessionSnapshot> {
     return this.#withClient(id, client => client.snapshotSession(sessionId, limit === undefined ? {} : { limit }))
   }
+
+  /**
+   * Read one explicit page of a remote Session's durable log.
+   *
+   * Exists beside {@link snapshot} because the two answer different questions: a
+   * snapshot is the newest window, and this reaches wherever the caller names. The
+   * mirror needs the second to widen a truncated seed toward `mirrorMaxEvents`.
+   *
+   * @param id - host id.
+   * @param sessionId - remote Session whose log is read.
+   * @param from - first sequence number to include.
+   * @param count - maximum events for this page.
+   * @returns the page and where the next one starts.
+   */
+  async eventPage(id: string, sessionId: string, from: number, count: number): Promise<RemoteSessionEventPage> {
+    return this.#withClient(id, async client => await client.sessionEventPage(sessionId, from, count))
+  }
+
 
   /** Follow dense remote Assistant frames for one live Session. */
   async *followAssistantFrames(

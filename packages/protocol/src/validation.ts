@@ -31,6 +31,7 @@ import type {
   ForkSessionResult,
   HostInfo,
   ListSessionsResult,
+  RemoteSessionEventPage,
   ListWorkspacesResult,
   ModelCatalogResult,
   RemoteApprovalFrame,
@@ -298,6 +299,23 @@ export const isListSessionsResult = guardFromShape(SHAPES.ListSessionsResult) as
 ) => value is ListSessionsResult
 
 /** Guard for `session.snapshot`. */
+/**
+ * Whether a value is one page of a Session's durable log.
+ *
+ * Hand-written rather than table-driven: `events` is an array of the same wire
+ * event shape `isSessionSnapshot` already validates, and a table entry cannot
+ * express "every element holds".
+ *
+ * @param value - candidate from the wire.
+ * @returns whether it is a `RemoteSessionEventPage`.
+ */
+export function isRemoteSessionEventPage(value: unknown): value is RemoteSessionEventPage {
+  if (!isRecord(value)) return false
+  return Array.isArray(value.events)
+    && typeof value.nextSeq === 'number'
+    && typeof value.more === 'boolean'
+}
+
 export function isSessionSnapshot(value: unknown): value is SessionSnapshot {
   if (!isRecord(value)) return false
   return isString(value.hostId)

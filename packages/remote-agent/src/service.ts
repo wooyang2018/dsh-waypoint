@@ -106,6 +106,7 @@ import {
   type RemoteWorkingDirectoryResult,
   type RemoteJobFollowFrame,
   type RemoteJobListFrame,
+  type RemoteSessionEventPage,
 } from '@dsh-waypoint/protocol'
 import { isLoopbackAddress } from './auth.ts'
 import { SubagentReceipts, type ForwardedSubagentActivation } from './subagent-receipts.ts'
@@ -453,6 +454,9 @@ export class RemoteAgentService {
         'workspace.delete',
         'session.list',
         'session.snapshot',
+        // Reading an explicit page beside the newest snapshot: the snapshot is
+        // bounded by one reply, so a deeper client window needs pages.
+        'session.event-page',
         'session.follow',
         'session.create',
         // Conditional like the four session-scoped writers: the route exists in
@@ -1820,12 +1824,24 @@ export class RemoteAgentService {
   // Snapshots and event streams
   // --------------------------------------------------------------------------
 
-  /** Read the newest page of one session's event log. */
+  /**
+   * Read the newest page of one session's event log.
+   *
+   * `limit` is how much *history* the caller wants, and this method honours it up
+   * to `maxSnapshotEvents`. That ceiling is a bound on one reply rather than on
+   * what a caller may ask for: a caller that wants more than one page's worth is
+   * asking for a deeper window, not for an oversized body. The bound on the body
+   * is what `maxSnapshotEvents` protects — a request cannot make this host
+   * serialise an unbounded reply — so a larger ask is served by paging the
+   * durable log instead of by silently truncating to the ceiling.
+   */
   async snapshotSession(hostId: string, sessionId: string, limit?: number): Promise<SessionSnapshot> {
-    const bounded = Math.min(
-      Math.max(limit ?? this.config.defaultSnapshotEvents, 1),
-      this.config.maxSnapshotEvents,
-    )
+    const wanted = Math.max(limit ?? this.config.defaultSnapshotEvents, 1)
+    const pageSize = this.config.maxSnapshotEvents
+    // A reply never exceeds one page, however much was asked for. Both branches
+    // below read at most `pageSize` events, so the body stays bounded whatever
+    // `wanted` says — and a caller that needs more asks again from the cursor.
+    const bounded = Math.min(wanted, pageSize)
     const workspaceId = findWorkspaceId(
       this.ctx.workspaceRegistry.list().map(toWorkspaceLike),
       sessionId,
@@ -1907,6 +1923,53 @@ export class RemoteAgentService {
     } finally {
       await handle.close()
     }
+  }
+
+  /**
+
+  /**
+   * Read one explicit page of a Session's durable log.
+   *
+   * The live stream follows from a position and the snapshot answers "newest", so
+   * neither can reach further back than the newest window. This reads the persisted
+   * log between two positions and answers immediately, which is what a deeper seed
+   * window and a compaction span that fell outside the window both need.
+   *
+   * Paging is bounded by `maxSnapshotEvents` per call for the same reason a
+   * snapshot is: the reply is one JSON body, and no request may make this host
+   * serialise an unbounded one. A caller that wants more asks again from `nextSeq`.
+   *
+   * @param sessionId - Session whose log is read.
+   * @param from - first sequence number to include.
+   * @param count - maximum events for this page.
+   * @returns the events, where the next page starts, and whether more remain.
+   * @throws `session/not-found` when this host has no durable log for the id.
+   */
+  async sessionEventPage(sessionId: string, from: number, count: number): Promise<RemoteSessionEventPage> {
+    const bounded = Math.min(Math.max(count, 1), this.config.maxSnapshotEvents)
+    const snapshot = await this.ctx.sessionPersistence.stat(sessionId as SessionId)
+    if (snapshot === undefined) {
+      throw new RemoteProtocolError({
+        code: 'session/not-found',
+        message: `session ${sessionId} has no durable log on this host`,
+        details: { sessionId },
+      })
+    }
+    const handle = await this.ctx.sessionPersistence.open(sessionId as SessionId, 'read')
+    try {
+      const page = await handle.read(Math.max(from, 0), bounded)
+      const events = page.events.map(toWireEvent)
+      const nextSeq = events.length === 0 ? Math.max(from, 0) : events[events.length - 1]!.seq + 1
+      const total = snapshot.eventCount
+      return {
+        events,
+        nextSeq,
+        more: total !== undefined && nextSeq < total,
+      }
+    } finally {
+      await handle.close()
+    }
+
   }
 
   /**

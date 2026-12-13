@@ -295,6 +295,16 @@ export type AgentCapability =
    */
   | 'session.preset'
   /**
+   * The agent serves `/sessions/:id/event-page`, reading an explicit page of a
+   * Session's durable log by position.
+   *
+   * Separate from session.snapshot because the two answer different questions: a
+   * snapshot is the newest window and is bounded by one reply, while a page reaches
+   * wherever the caller names. A mirror widens a truncated seed with it, and
+   * re-places a compaction span that fell outside the window.
+   */
+  | 'session.event-page'
+  /**
    * The agent serves `/sessions/:id/jobs/:jobId/kill`, stopping one background job
    * on the host that owns it.
    *
@@ -1032,6 +1042,24 @@ export interface SessionSnapshotOptions {
 }
 
 /**
+ * One explicit page of a Session's durable log.
+ *
+ * The live stream and the snapshot both answer "what is recent". Neither can reach
+ * further back than the newest window, because the stream follows from a position
+ * and the snapshot is bounded by one reply. A deeper seed and a compaction span
+ * that fell outside the window both need "give me what is between these two
+ * positions", which is what this page is.
+ */
+export interface RemoteSessionEventPage {
+  /** Events in this page, in remote sequence order. */
+  readonly events: readonly RemoteSessionEvent[]
+  /** The sequence number the next page starts at. */
+  readonly nextSeq: number
+  /** Whether the log continues past this page. */
+  readonly more: boolean
+}
+
+/**
  * Request one durable attachment's bytes by reference.
  *
  * The reference travels as JSON because it is what the remote Session log
@@ -1077,4 +1105,3 @@ export interface RemoteAssistantFrame {
     | { readonly kind: 'committed'; readonly eventType: string; readonly seq: number }
     | { readonly kind: 'abandoned' }
 }
-

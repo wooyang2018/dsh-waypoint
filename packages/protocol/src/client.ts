@@ -19,6 +19,7 @@ import {
   sessionSubagentPath,
   sessionSubagentDisposePath,
   sessionArchivePath,
+  sessionEventPagePath,
   sessionEventsPath,
   sessionModelPath,
   sessionRenamePath,
@@ -74,6 +75,7 @@ import type {
   ListSessionsResult,
   ModelCatalogResult,
   RemoteSessionEvent,
+  RemoteSessionEventPage,
   PromptSessionRequest,
   SelectModelRequest,
   SetApprovalPolicyRequest,
@@ -147,6 +149,7 @@ import {
   isRenameWorkspaceResult,
   isRecord,
   isRemoteWorkspace,
+  isRemoteSessionEventPage,
   isSessionSnapshot,
   isSessionStreamFrame,
   isModelCatalogResult,
@@ -277,6 +280,22 @@ export class RemoteAgentClient {
   snapshotSession(sessionId: string, options: SessionSnapshotOptions = {}): Promise<SessionSnapshot> {
     const suffix = options.limit === undefined ? '' : `?limit=${encodeURIComponent(String(options.limit))}`
     return this.#request(`${sessionPath(sessionId)}${suffix}`, isSessionSnapshot)
+  }
+
+  /**
+   * Read one explicit page of a Session's durable log.
+   *
+   * Unlike {@link snapshotSession}, this reaches wherever the caller names rather
+   * than only the newest window, which is what a deeper seed and a compaction span
+   * that fell outside the window need.
+   *
+   * @param sessionId - Session whose log is read.
+   * @param from - first sequence number to include.
+   * @param count - maximum events for this page.
+   * @returns the page, where the next one starts, and whether more remain.
+   */
+  sessionEventPage(sessionId: string, from: number, count: number): Promise<RemoteSessionEventPage> {
+    return this.#request(sessionEventPagePath(sessionId, from, count), isRemoteSessionEventPage)
   }
 
   /** Register a remote workspace over the agent API. */
