@@ -3649,16 +3649,40 @@ export class RemoteMirrorService {
       throw blankAbandonedError()
     }
     this.#pendingBlanks.delete(pending.localSessionId)
-    // The draft's queue was moved onto this runtime by `#mountRuntime`, before
-    // `#runtimes.set` exposed it — see the comment there for why the order matters.
-    // The draft may have been renamed before the remote Session existed, which
-    // the interposer correctly wrote locally. The remote Session exists now and
-    // the first prompt is about to be forwarded, so this is the one moment the
-    // name the user typed can still be handed to the Session that will own it.
+    // The draft may have been renamed before the remote Session existed, which the
+    // interposer correctly wrote locally. The remote Session exists now and the
+    // first prompt is about to be forwarded, so this is the one moment the name
+    // the user typed can still be handed to the Session that will own it.
+    //
+    // These three are awaited in order and each is a remote round trip, so the
+    // prompt behind this materialization waits for all of them. A failure here is
+    // reported — `#deliver` turns it into `reportBlankFailure` — but the *sequence*
+    // is what explains a first prompt that never arrives: the three setting events
+    // are already in the remote log, so the log then looks like a Session that
+    // started and was abandoned. Each step is therefore named on the way through.
+    await this.#noteDraftHandoff(pending.localSessionId, 'title')
     await this.#applyDraftTitle(pending.hostId, remoteSessionId, pending.session)
+    await this.#noteDraftHandoff(pending.localSessionId, 'selection')
     await this.#applyDraftSelection(pending.hostId, remoteSessionId, pending.session, runtime, pending.selection)
+    await this.#noteDraftHandoff(pending.localSessionId, 'permission')
     await this.#applyDraftPermission(pending.hostId, remoteSessionId, pending)
     return runtime.agent as RemoteMirrorAgent
+  }
+
+  /**
+   * Record that one step of a draft's hand-off finished.
+   *
+   * Debug rather than warn on purpose: a successful materialization is the common
+   * case and must stay quiet, while the value of these lines is in what they say
+   * about the run that *stopped* between two of them. A reader diagnosing a first
+   * prompt that never arrived turns debug on and sees which step it reached; the
+   * failure itself is already reported by `reportBlankFailure`.
+   *
+   * @param localSessionId - the draft being materialized.
+   * @param step - the hand-off step that just completed.
+   */
+  #noteDraftHandoff(localSessionId: string, step: string): void {
+    this.#log.debug('dsh-waypoint: draft %s finished handing over its %s', localSessionId, step)
   }
 
   /**

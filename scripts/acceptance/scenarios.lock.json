@@ -1,7 +1,7 @@
 {
   "note": "Hashes of scripts/acceptance/scenarios. A change here means a scenario changed what it asserts; review it with the scenario.",
   "files": {
-    "attachment-roundtrip.scenario.json": "32df1938f353cef053a003bafa666d4236920f7584ffd5b534ddc4253fac21c2",
+    "attachment-roundtrip.scenario.json": "6b7bb207e930639e0fd5e2047a29392f0b8c51f134f8e492765253f8b2ad9bf2",
     "blank-promotion.scenario.json": "c390a8f042aabd492bfe694b38460c684bcc555826c210b390a2438103ec91ae",
     "desktop-carriers.scenario.json": "4bcfd92dee223a2a23906274fc33f55aa33b360febda5367bf0de84870109a95",
     "draft-isolation.scenario.json": "268354f125360a85c19017707a107fc16463b45e56f3a8172efcddf6be48e4f4",
@@ -23,6 +23,7 @@
     "new-session-global.scenario.json": "70ee74ec0a571b961f2e6f56c0244add8f50713c8c93c3e97edbe436c3520811",
     "new-session-twice.scenario.json": "db546e9b9aeba19a5b83e68616eb15ea5e98a0d2384342a77bdd7c411d9e2b54",
     "permission-preset.scenario.json": "d90f49be085a82dc70fbab14d92bb531011a18eac2b3a32673a0490d388d327b",
+    "session-approval-card.scenario.json": "e0ed7b446fb303b331e5a1dacf2fd61c5fd7b8bef1e1852a7f483c1248925285",
     "session-archive.scenario.json": "93cbfa226f3ed11786c0dc5d792f4ae295c50d46f0a9a3903d5e06f3052329d8",
     "session-create.scenario.json": "7e4a575660e5f5b7214dfe211d3a9eb8bd6614c36d6e742bb2ce4e396c739594",
     "session-fork.scenario.json": "82865e3ab5f251b4fcd4c35e7233150231fa98d3964beefbbe99657a6d6e118d",

@@ -159,6 +159,9 @@ function installPlugin(home, pluginSpec) {
  * @property {Page} page The application window.
  * @property {Browser} browser
  * @property {'desktop'} carrier
+ * @property {{ kind: string, text: string }[]} consoleMessages What the window
+ *   reported: errors, warnings, page errors and failed requests. The same shape the
+ *   `web` carrier exposes, so a run can write it without knowing which host it drove.
  * @property {ChildProcess} child The process this driver started.
  * @property {() => Promise<Page>} reattach Attach a fresh window after the one this
  *   run was driving was replaced by a delivery the shell handed to the OS browser.
@@ -400,6 +403,9 @@ export async function startDesktop(options) {
       async reattach() { return await attach() },
       browser: attached.browser,
       carrier: 'desktop',
+      // A getter for the same reason `page` is one: `reattach` swaps the window, and
+      // the messages worth keeping come from whichever window is current.
+      get consoleMessages() { return attached.consoleMessages ?? [] },
       child,
       async close() {
         await attached.close().catch(() => {})

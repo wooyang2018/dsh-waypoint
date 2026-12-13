@@ -64,7 +64,7 @@
         "selector": "textarea, [contenteditable=\"true\"]",
         "path": "scripts/acceptance/fixtures/attachment.txt"
       },
-      "expect": { "dropped": true }
+      "expect": { "dropped": true, "intake": true }
     },
     {
       "verb": "ui.text",

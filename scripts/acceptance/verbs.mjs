@@ -832,6 +832,18 @@ export const CORE_VERBS = {
       sandboxMode: lastEventData(events, 'sandbox/mode', 'mode'),
       permissionPreset: lastEventData(events, 'permission/preset', 'preset'),
       approvalPolicy: lastEventData(events, 'approval/policy', 'policy'),
+      // The approval audit pair, counted rather than assumed.
+      //
+      // An approval that reached the card and travelled back leaves two durable
+      // events in the *host's* log: `approval/asked` when the tool call blocked,
+      // and `approval/decided` when the answer landed. Counting them here is what
+      // lets a scenario distinguish the three ways this can look identical from
+      // outside: the model never called a tool that needed approval (0/0), the
+      // card appeared but the decision never returned (1/0), and the round trip
+      // completed (1/1). `session.approval` only proves the policy was recorded —
+      // it cannot see any of those.
+      approvalAsked: events.filter(event => isRecord(event) && String(event.type ?? '') === 'approval/asked').length,
+      approvalDecided: events.filter(event => isRecord(event) && String(event.type ?? '') === 'approval/decided').length,
       userMessageCount: events.filter(event => isRecord(event) && String(event.type ?? '') === 'user/message').length,
       // The count a multi-turn assertion actually wants.
       //

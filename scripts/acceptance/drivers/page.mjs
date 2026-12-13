@@ -42,9 +42,56 @@ import { findChromium } from './host.mjs'
  * @property {Browser} browser The Playwright handle, for `close`.
  * @property {CarrierKind} carrier Which host rendered it.
  * @property {string} url What the page was opened at (blank for desktop).
+ * @property {{ kind: string, text: string }[]} consoleMessages What the page
+ *   reported about itself: `console.error`, `console.warning`, `pageerror` and
+ *   `requestfailed`, in arrival order. Bounded by the driver. A client-side throw
+ *   leaves no trace in the DOM and no line in either side's log, so this is the
+ *   only place a rejected submit shows up.
  * @property {() => Promise<void>} close Detach. For a desktop carrier this
  *   leaves the application running: the driver that started it owns its life.
  */
+
+/**
+ * Collect what a page says about itself.
+ *
+ * The harness read only the DOM, so a client-side exception was invisible: the
+ * attachment defect turned out to be a `throw` inside DSH's own `sendSession`,
+ * raised before any request left the browser and logged nowhere the runner
+ * looked. Both sides were then reported as silent, which was true of the two logs
+ * being read and false of the run.
+ *
+ * One implementation for both carriers, because the two hosts fail differently and
+ * a second copy would drift into reporting only one of them.
+ *
+ * @param {Page} page - page to watch.
+ * @returns {{ kind: string, text: string }[]} The collected messages, live.
+ */
+function collectPageMessages(page) {
+  /** @type {{ kind: string, text: string }[]} */
+  const messages = []
+  // Bounded: a busy page can log thousands of lines, and an unbounded array turns a
+  // diagnostic into a memory leak across a long scenario.
+  const LIMIT = 300
+  /** @param {string} kind @param {string} text */
+  const record = (kind, text) => {
+    if (messages.length >= LIMIT) return
+    messages.push({ kind, text: text.slice(0, 600) })
+  }
+  page.on('console', message => {
+    // `error`/`warning` only: a scenario does not care about the page's debug
+    // chatter, and these two are the levels a failure hides in.
+    const type = message.type()
+    if (type !== 'error' && type !== 'warning') return
+    record(`console.${type}`, message.text())
+  })
+  page.on('pageerror', error => record('pageerror', String(error?.stack ?? error)))
+  // A request that never completes is how a rejected upload looks from here; the
+  // response status alone would not say the browser gave up on it.
+  page.on('requestfailed', request => {
+    record('requestfailed', `${request.method()} ${request.url()} — ${request.failure()?.errorText ?? 'unknown'}`)
+  })
+  return messages
+}
 
 /**
  * Attach a page to a host that is already up.
@@ -67,6 +114,7 @@ export async function connectPage(carrier, options = {}) {
       browser: app.browser,
       carrier,
       url: app.url,
+      consoleMessages: collectPageMessages(app.page),
       // `close` on a CDP connection detaches from the app; it does not quit it.
       close: app.close,
     }
@@ -82,12 +130,14 @@ export async function connectPage(carrier, options = {}) {
   const context = await browser.newContext()
   await context.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {})
   const page = await context.newPage()
+  const consoleMessages = collectPageMessages(page)
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   return {
     page,
     browser,
     carrier,
     url,
+    consoleMessages,
     close: async () => { await browser.close().catch(() => {}) },
   }
 }

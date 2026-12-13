@@ -836,7 +836,52 @@ export const UI_VERBS = {
       await page.waitForTimeout(250)
     }
     exact(context.checks, `${context.step}.core.dropped`, 'the file was dropped on the composer', dropped, dropped ? name : failure)
-    return { dropped, name, path: filePath }
+    // Dispatching the events is not the same as the composer taking the file, and
+    // that difference is what a whole investigation once lost: `dropped: true` only
+    // said Playwright dispatched three events.
+    //
+    // **What proves intake, measured on native3 (2026-12-12):** the attachment card
+    // itself. `data-composer-chip` is written only by Lexical's inline chip nodes
+    // (`chip-node.tsx` sets it to the chip's `source`), so it marks an `@` reference
+    // or a `/` command sitting **in the text line** — the attachment card is a
+    // sibling element outside the editor and never carries it. Reading the chip
+    // attribute here reported `intake: false` on a run whose own screenshot showed
+    // `attachment.txt · TXT 82B` in the composer, so that reading was wrong about
+    // this surface rather than the drop being refused.
+    //
+    // The card's accessible text is the observable that was actually there, so that
+    // is what this asserts: the edit surface or the composer card must name the file.
+    // A drop that DSH's intake ignored leaves neither.
+    /** @type {boolean} */
+    let intake = false
+    /** @type {string} */
+    let intakeDetail = 'nothing names the dropped file: the drop was dispatched but not taken'
+    for (let attempt = 0; attempt < 20 && !intake; attempt += 1) {
+      intake = await page.evaluate((wanted) => {
+        /** @type {any} */
+        const view = globalThis
+        const scope = view.document.querySelector('[data-composer-card]') ?? view.document.body
+        const text = scope?.innerText ?? ''
+        // The card shows the file's own name; the editor text does not (a reference
+        // chip renders decoratively), so searching the card's text asks the question
+        // "is there a card for this file" rather than "does the draft mention it".
+        if (!text.includes(wanted)) return false
+        // An upload card names the file and its size; a bare mention in prose does not.
+        return /\d+\s*(B|KB|MB)\b/u.test(text)
+      }, name).catch(() => false)
+      if (!intake) {
+        intakeDetail = `no attachment card naming ${name}`
+        await page.waitForTimeout(250)
+      }
+    }
+    exact(
+      context.checks,
+      `${context.step}.core.intake`,
+      'the composer shows a card for the dropped file, rather than only receiving the events',
+      intake,
+      intake ? `${name} card present` : intakeDetail,
+    )
+    return { dropped, intake, name, path: filePath }
   },
 
   /**

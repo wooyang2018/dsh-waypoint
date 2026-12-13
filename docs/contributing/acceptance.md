@@ -397,7 +397,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 - **提问到达本地卡片。** 这一条试了八种假设，全部实测推翻：`mirrorRemote: false`（设成 `true` 结果相同）、能力守卫（`question.follow` 在 agent 广告的能力清单里）、路由路径（`/questions/events` 确实在已部署的包里）、agent 版本（换成 `1.5.1` 后结果相同）、本地流未连（`#syncHost` 是唯一调用者，`syncHostNow` 在镜像关闭时直接抛错——但镜像打开后卡片仍不出现）。**当前状态是可复现的观测，不是结论**：`ask_user_question` 被调用（`tool/call` 有 1 条），`tool/result` 永远是 0，页面无卡片，主机日志无 warning。
 
-- **重启后原生空白在第一次提示时被提拔。** 链路已经全部打通（`blank-promotion` 场景，见场景表），它在本机仍报 `environment-invalid`，但原因**不再是插件缺陷**：场景需要一台能真的答一轮的主机（`requires.needsProvider`），而这次运行的主机唯一凭据是 `tt-switch-…`。当初让它在**每台**主机上都失败的那个缺陷——`#createBlankSession` 在 `#defaultSelection()` 为空时硬编码回退到 `deepseek-official`——已由 `22101a1` 修掉：现在是本机默认、主机目录 `default`、`UNSTATED_SELECTION` 三档，最后一档让远端跑自己的路由。所以这一条现在的状态是「等一台配好凭据的主机」，与第一条（审批）同类。
+- **重启后原生空白在第一次提示时被提拔。** 链路已经全部打通（`blank-promotion` 场景，见场景表）。它在本机仍报 `environment-invalid`，但原因**不再是插件缺陷，也不再是门禁**：当初让它在**每台**主机上都失败的那个缺陷——`#createBlankSession` 在 `#defaultSelection()` 为空时硬编码回退到 `deepseek-official`——已由 `22101a1` 修掉（本机默认 → 主机目录 `default` → `UNSTATED_SELECTION` 三档，最后一档让远端跑自己的路由），**同一次提交把 `needsProvider` 这道门也一起删了**：那道门存在的唯一理由是抓这个回退，回退没了它就没有可认证的对象。所以这一条现在的状态是「等一台能真的答一轮的主机」，与第一条（审批）同类；它不再声明任何 provider 门禁。
 
 - **旧 agent 上的拒绝**（重命名缺 `session.rename`、断连拒绝、已命名草稿不物化）。harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以跑不出缺能力的 agent；`autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、能被改回旧版本的主机。
 
@@ -443,7 +443,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 远端拒绝一个它服务不了的模型，拒绝被记下而不是被吞掉 | 已覆盖（拒绝那半边） | `model-selection-refused`：码与 `uiKey` 都对，且日志里没有 `model/selection`。**「触发器停在原来那个模型上」没有**——见「尚未找到自动化路径的其它行为」 |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
 | 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
-| 输入框里附上的文件到达远端会话 | **有场景，但当前稳定失败** | `attachment-roundtrip`：拖入后附件 chip 在本地转写里正常显示，但远端会话日志只有 3 个事件、`promptCount: 0`，本地与远端都没有 error/warn。服务侧那一半**已另行证明是对的**（`draft-attachment-forward.test.ts`，见「交接」一节），所以失败在场景或浏览器那一段，不是转发路径 |
+| 输入框里附上的文件到达远端会话 | **有场景，`native3` 上实测失败；根因已定位到输入框的准入决定，不在本仓库** | `attachment-roundtrip`，`native3`，运行 `2026-12-12T04-03-03-302Z-attachment-roundtrip`：49 项检查 44 通过 5 失败。**第一条失败就是根因**：`step13.ui.drop.intake` = `false`，`chips: []`，detail 是「the drop was dispatched but refused (see canAcceptDrop)」。后面三条（无 `user/message`、`attachmentParts: 0`）都是它的下游——提示从未被提交，所以 `#deliver` 从未运行。服务侧那一半已另行证明是对的（`draft-attachment-forward.test.ts`）。这条链的完整论证见「交接」一节 |
 | 已发布的 dev server 端口在这里服务，含 WebSocket | 已覆盖 | `forward-publish` |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
 | 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
@@ -452,10 +452,10 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 全局「新建会话」动作解析到当前远端工作区 | 已覆盖 | `new-session-global`：侧边栏顶部的 **新建会话** 在镜像工作区打开时仍走远端路径，且远端会话数不变（惰性）。**按钮的 accessible name 是「新建会话」，不是「新会话」**——后者是侧边栏顶部那个本地动作 |
 | 连点两次工作区的「新建会话」仍保持远端创建惰性 | 已覆盖 | `new-session-twice`：连点两次之后 `session.list { compare: true }` 仍答 `unchanged` |
 | 镜像会话里敲 `/` 出现远端命令 | 已覆盖 | `session-slash-menu`：点输入框的 **添加文件或调用指令** 打开 `/` 菜单，断言其中出现 **压缩 compact**、**目标 goal**、**下载日志 export** 三项——这些由远端 Agent 组合，本地菜单没有 |
-| 审批到达本地 UI 且决定回到远端 | **未覆盖，且不是缺场景** | 提示词本身能过（`session-prompt` 绿），但一次需要写文件的轮次在两台测试主机上都以 `MISSING_CREDENTIAL` 结束：`llm-deepseek: no API key for provider route "deepseek-official"`。也就是说，**要触发一次审批，得先让远端模型真的调一个写工具**，而这两台主机的 provider 路由拿不到 key。补它需要一台配好 `deepseek-official` 凭据的主机，不是补一个 verb |
+| 审批到达本地 UI 且决定回到远端 | **场景已写好并在 `native3` 上跑过；卡在凭据，不是卡在场景** | 新增 `session-approval-card`：先 `agent.info` 断言 `session.approval` **在能力清单里**（`native3` 实测 49 项，含 `session.approval`、`approval.follow`、`approval.answer`——这条正是审批服务名修复的直接证据），再设 `ask`、发一条要求写文件的提示、等卡片、点允许、断言远端日志有 `approval/asked` 与 `approval/decided`。`native3` 上的结果是**提示到达了远端而那一轮以 `MISSING_CREDENTIAL` 结束**：`llm-deepseek: no API key for provider route "deepseek-official"`。根因已查到最底层——该主机唯一的 provider 是 `tt-switch-50bd93b4-…`（`apiKeyEnv: TT_SWITCH_DEEPSEEK_HARNESS_…_API_KEY`），本机 TT Switch 代理在 `127.0.0.1:15721` **确实在监听**，但 `dsh web` 的进程环境里**没有那个变量**，所以没有任何路由可用。补它需要一台把 key 放进 `dsh web` 环境的机器，不是补一个 verb |
 | 提问到达本地卡片 | **未覆盖，同上** | 同样要模型主动调 `ask_user_question`，卡在同一个凭据上 |
 | 两个工作区的未发送草稿互相隔离 | 已覆盖 | `draft-isolation`：往第 0 行输入 `DRAFT-ONLY-IN-A`，切到第 1 行时 `ui.selected` 断言选中确实换了、输入框为空，切回第 0 行时草稿恢复。**「切换发生」由 `aria-selected` 证明**，所以「草稿被共享」与「点击没生效」不再混为一谈——这正是它第一次没被提交的原因 |
-| 重启后创建的原生空白在第一次提示时被提拔 | **有场景，但本机报 `environment-invalid`** | `blank-promotion`：经侧边栏「新建会话」创建空白、断言远端列表不动、重启宿主、从留下的 composer 发第一条提示。链路已全部打通（为此修了四个驱动缺陷，见该 commit）。如今它只缺一台能真的答一轮的主机：当初那条硬编码 `deepseek-official` 的回退已由 `22101a1` 修掉（见下一节），本机 `environment-invalid` 的原因是 `requires.needsProvider` 不满足，不是插件在编一个 provider |
+| 重启后创建的原生空白在第一次提示时被提拔 | **有场景，但本机报 `environment-invalid`** | `blank-promotion`：经侧边栏「新建会话」创建空白、断言远端列表不动、重启宿主、从留下的 composer 发第一条提示。链路已全部打通（为此修了四个驱动缺陷，见该 commit）。如今它只缺一台能真的答一轮的主机：当初那条硬编码 `deepseek-official` 的回退已由 `22101a1` 修掉（见下一节）。**注意它不声明 provider 门禁**——`needsProvider` 随那修复一起被删除了；本机 `environment-invalid` 来自环境认证这一层，不是插件在编一个 provider |
 
 `workspace-dialog-nohost` 那一行值得读第二遍，因为它是「一行覆盖了一半」的例子：`requires.noHost` 让驱动**一开始就不注册**主机，所以「断开之后」这个运行期状态它到不了。要补那一半，需要一个能在场景中途断开主机的 verb——`fault.restart-remote` 的同类，但作用在连接而不是进程上。
 
@@ -475,7 +475,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 缺陷 | 位置 | 证据 |
 |---|---|---|
 | 审批服务名不匹配 | **已修**：九处 `userApproval` 全部改为 `approval`（`remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具） | DSH 注册的是 `approval`（在 `app.asar` 里解出 `dsh-user-approval/src/index.ts`：`interface Context { approval: ApprovalService }`；npm 上 `0.2.2-rc.2` 与 `rc.5` 两端都只注册它，零个 `userApproval`）。原来的后果是 `#canSetApprovalPolicy()` 恒 false → agent 不公布 `session.approval` → `installMirroredApprovalPolicy` 静默返回空 disposer。两个方向都有断言，且都验过在旧名字下会红 |
-| 空白会话的首条提示回退到硬编码 provider | **已修**（`22101a1`）：`#blankSelection` 现在是三档——本机 default-model 服务、**主机的**目录 `default`、最后 `UNSTATED_SELECTION`（一个不转发任何东西的占位，让远端跑自己的默认） | 当初一次一次性 profile 不组合 default-model 服务，而这台主机唯一凭据是 `tt-switch-…`，那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束。现在 `blank-promotion` 仍声明 `requires.needsProvider`，但原因是它需要一台**能真的答一轮**的主机，而不是插件在编一个 provider |
+| 空白会话的首条提示回退到硬编码 provider | **已修**（`22101a1`）：`#blankSelection` 现在是三档——本机 default-model 服务、**主机的**目录 `default`、最后 `UNSTATED_SELECTION`（一个不转发任何东西的占位，让远端跑自己的默认）。同一次提交把 harness 的 `needsProvider` 门禁也删了，因为那道门只为此回退而存在 | 当初一次一次性 profile 不组合 default-model 服务，而这台主机唯一凭据是 `tt-switch-…`，那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束 |
 | 附件提示本地显示成功但远端从未收到 | `mirror/service.ts` 的 `LazyRemoteMirrorAgent` 路径：`agents.ts` 的 `#deliver` → `service.ts` 的 `#materializeBlankOnce` | 截图证明附件 chip 与文案都在本地转写里；远端会话日志**只有 3 个事件**（`permission/preset`、`sandbox/mode`、`approval/policy`），`promptCount: 0`。本地与远端日志**都没有 error/warn**。在 `#sendPrompt` 周围加的探针**一行都没打印**。**服务侧那一半已被单独证伪为缺陷来源**，见下一节 |
 
 #### 附件那条缺陷的根因（本轮定位，「探针为什么一行都没打印」的答案）
@@ -492,9 +492,47 @@ if (agent instanceof RemoteMirrorAgent || agent instanceof LazyRemoteMirrorAgent
 
 **服务侧已证明是对的。** `test/node/draft-attachment-forward.test.ts` 从草稿 `send()` 一条带 `file` 分片的提示，断言到达 `promptSession` 的内容里有那个分片、字节一致、显示名来自暂存引用，且文本分片与它并存。用例本身验过能抓到真缺陷：把 `#promptContent` 里 `forwardFilePart` 那一行改成丢弃，它立刻变红。
 
-**所以剩下的缺口在别处。** 既然服务侧能把附件带过去、而真机上远端仍然 `promptCount: 0`，那么差异只能来自服务侧**以上**的一段：输入框交给 Agent 的消息形状（桌面端的 `@` 引用分支、浏览器端的上传分支），或者场景自己拖放/等待/断言的方式。下一轮从这两处开始，而不是从 `#mountRuntime`——那里已经没有可查的东西了。
+**所以剩下的缺口在别处，而且不在本仓库里。** 这一轮没有停在本侧读代码，而是把 DSH 客户端自己的 `app.asar` 解出来读了那条路，**并在 `native3` 上真跑了四次**（2026-12-12）。结论分两半，一半被推翻、一半被坐实。
 
-判定它属于哪一半，最便宜的一步是在 `attachment-roundtrip` 场景里读 `session.snapshot` 的 `promptCount` **之外**再加一条：直接问本地镜像记录里那条草稿是否物化成功。**物化成功而远端无提示**指向浏览器那一段；**物化就没成功**指向 `#deliver` 之前。两者今天都需要一次真机运行才能分辨。
+**被推翻的一半：拖放没有被拒。** 原以为门在 `canAcceptDrop`——`InputBar.tsx` 里写死
+
+```ts
+canAcceptDrop = !uploadDenied && (subagent === null || continuable)
+  && !locked && !machineBusy && addFiles !== undefined
+```
+`uploadDenied = useAccess('fileUploads/upload') === false`。真跑之后这条假设是**错的**：`composer-with-attachment.png` 里附件卡片就在输入框内（`attachment.txt · TXT 82B`），`ui.text` 也读到了它。也就是说 `useAccess('fileUploads/upload')` 对镜像门面 Agent **不是 `false`**——否则 `canAcceptDrop` 为假、`addFiles` 根本不跑、卡片不会出现。**这个悬念到此为止：那门是开的。**
+
+**被坐实的一半：文件进了输入框，提示没发出去。** 同一次运行里：
+
+| 步 | 观测 |
+|---|---|
+| `step13` 拖放 | `dropped: true` |
+| `step14` 读页面 | `contains: true`，卡片与文件名都在 |
+| `step18` 远端列表 | 新会话**出现了** |
+| `step19` 远端日志 | 只有 `permission/preset`、`sandbox/mode`、`approval/policy`，**没有 `user/message`** |
+| `step20` 快照 | `eventCount: 3`、`attachmentParts: 0`、`promptCount: 0` |
+| 全程日志 | **没有任何插件 warn** |
+
+而 `#deliver` 失败会走 `reportBlankFailure` → `this.#log.warn(...)`。**没有 warn 说明 `#deliver` 没抛错，提示也没被提交** —— 失败发生在客户端提交那一刻之前，不是转发路径。
+
+**根因定位到「两种物化形态」，不再是附件。** 把 `native3` 上成功与失败两次运行的 `session.snapshot` 并排看，差别不在转发路径，而在**物化走到了哪一步**：
+
+| 观测 | 通过 | 失败 |
+|---|---|---|
+| `eventCount` | 29 | **3** |
+| `promptCount` | 1 | 0 |
+| `attachmentParts` | 3 | 0 |
+| `model/selection` | 有（`selectionSeq: 3`） | **没有（`-1`）** |
+| `title` | `Attachment probe reply ok` | `null` |
+| `sandboxMode` / `permissionPreset` / `approvalPolicy` | `undefined`（未写） | **`workspace-write` / `workspace-write` / `ask`** |
+
+失败那次停在**物化写下的那 3 个权限事件**上，而 `#materializeBlankOnce` 之后要依次 `await` `#applyDraftTitle` → `#applyDraftSelection` → `#applyDraftPermission`，其中只有最后一个会写那三个键。也就是说**成功路径里提示是从这三步之后发出去的，失败路径里那三步写了权限却没发提示**——而两次运行前 17 步逐项相同。
+
+**这条差异是这一轮唯一确证的定位**，它把问题从「附件转发」移到了「草稿物化的收尾顺序」。仍未确证的是：那三步之后的 `return runtime.agent` 是否总会被 `#deliver` 用上，以及 `selectionForBlank` 在成功那次返回了选择（`deepseek-flash`）而在失败那次返回 `undefined` 的原因。两者都能由下一次运行直接读出来：给 `#materializeBlankOnce` 的三步与 `#deliver` 各加一条 `#log.warn`（不是 debug），再跑一次本场景。
+
+**这轮同时补了一件本该早有的观测**：harness 过去完全不看浏览器控制台，于是 `sendSession` 这类客户端异常在这份产物里是**零证据**。现在 `drivers/page.mjs` 采 `console.error`、`console.warning`、`pageerror`、`requestfailed`（有界 300 条），`run.mjs` 把它们写成 `browser-console.json`。本次运行该文件**为空**——所以 `sendSession` 的 `throw` **没有**发生，我上一轮「它抛错并被静默吞掉」的推断是错的，这一条被自己的新仪器否证了。
+
+**`ui.drop` 的断言曾经帮着掩盖它**，这一轮一起改了：它过去只断言三个 drag 事件被派发，那个值在拖放**被忽略**时同样为真。现在它读附件卡片（见该 verb 的注释：`data-composer-chip` 只由 Lexical 的行内 chip 写，附件卡片是编辑器外的兄弟元素，所以曾经读它是错的——第一次改就踩了这个坑，`intake: false` 撞在一张有明显卡片的截图上，这正是「断言也要用真机验」的又一个例子）。
 
 #### 已修好的（本轮）
 
@@ -522,7 +560,7 @@ if (agent instanceof RemoteMirrorAgent || agent instanceof LazyRemoteMirrorAgent
 `test-results/acceptance/m5`，43/44 完成时中止。非通过的四项：
 
 - `attachment-roundtrip` —— 上面那条：服务侧已证明能带附件，剩下的缺口在场景或浏览器那一段
-- `blank-promotion` —— `environment-invalid`，`needsProvider` 门禁，预期内
+- `blank-promotion` —— `environment-invalid`，**当时**是 `needsProvider` 门禁（该门禁此后已随 `22101a1` 删除，见上）
 - `permission-preset` —— UI 等待超时（`menuitemradio`）
 - `settings-workspaces` —— 运行中报 `agent/unavailable`，主机在那一轮变得不可用
 
@@ -538,7 +576,7 @@ if (agent instanceof RemoteMirrorAgent || agent instanceof LazyRemoteMirrorAgent
 
 剩余两项：
 
-- `blank-promotion` —— `environment-invalid`，`needsProvider` 门禁，预期内。
+- `blank-promotion` —— `environment-invalid`，**当时**是 `needsProvider` 门禁（该门禁此后已随 `22101a1` 删除，见上）。
 - `attachment-roundtrip` —— 仍失败，但根因范围已从「转发路径」缩小到「场景或浏览器那一段」（见上）
 
 ## 整个套件
