@@ -212,6 +212,15 @@ declare module '@deepseek-ai/cordis' {
   interface Events {
     /** Explicit workspace add, after the remote registration succeeded. @mode parallel */
     'dsh-waypoint/workspace-added'(hostId: string, workspace: RemoteWorkspace): Promise<void>
+    /**
+     * An Agent-tools switch was saved and applied.
+     *
+     * On DSH 0.2 the tool registry re-read a `when` predicate per model step, so a
+     * switch needed no announcement. 0.3 registers definitions and nothing else, so the
+     * tool family listens here and withdraws or restores its registrations.
+     * @mode sync
+     */
+    'dsh-waypoint/agent-tools-changed'(): void
   }
 }
 
@@ -587,6 +596,9 @@ export class RemoteHostsService {
     if (!changed) return { ...next }
     await this.#preferences.save(next)
     this.#agentTools = next
+    // Announce after the value is durable, so a listener that reads
+    // `agentToolsEnabled()` sees what was just saved rather than the previous value.
+    this.ctx.emit('dsh-waypoint/agent-tools-changed')
     return { ...next }
   }
 

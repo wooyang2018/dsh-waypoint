@@ -757,6 +757,16 @@ export const UI_VERBS = {
     if (context.args.selector !== undefined || context.args.role !== undefined) {
       await target(context, context.args).click({ timeout: 15_000 }).catch(() => {})
     }
+    // Replacing what is already in the field is what a person does, and it is the only
+    // way to reach a value a prefilled input cannot otherwise be given. The rename field
+    // opens holding the current title so an edit starts from it; typing appends, which
+    // produced `title + new name` and read as a broken rename. `ui.type` fills and so
+    // would replace, but it sets the value in one shot and this field's Enter handler
+    // reads React state, so a fill that lands before the state catches up submits the
+    // previous value — which is why this verb types instead.
+    if (context.args.clear === true) {
+      await context.page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A').catch(() => {})
+    }
     /** @type {string} */
     let failure = ''
     const typed = await context.page.keyboard.type(text, { delay: 30 }).then(() => true).catch(error => {

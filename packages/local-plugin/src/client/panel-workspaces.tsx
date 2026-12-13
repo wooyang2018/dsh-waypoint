@@ -280,7 +280,13 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
       await api.renameWorkspace(host.id, workspace.workspaceId, title)
       setRenaming(null)
       setRenameDraft('')
-      await load()
+      // The re-read is not what the user asked for, so it does not hold the busy slot.
+      //
+      // `action()` clears that slot in its `finally`, which meant a slow `load()` kept
+      // every row action disabled for as long as it ran — measured as a delete menu
+      // item that stayed `disabled` for the whole 30 s a click waits. The rename had
+      // already succeeded; the panel was only catching up.
+      void load()
       showToast(t('toast.workspaceRenamed'))
     })
   }

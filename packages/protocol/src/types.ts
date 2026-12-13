@@ -515,8 +515,16 @@ export interface RemoteSessionSummary {
   readonly live: boolean
   /** Persisted logical event count when cheaply available. */
   readonly eventCount: number | null
-  /** DSH session origin; subagent sessions are not user workspaces. */
-  readonly origin?: 'subagent'
+  /**
+   * DSH session origin; a session that is not a person's own work.
+   *
+   * DSH widened this from `'subagent'` to `'subagent' | 'side' | 'rewind'`. The value
+   * is carried through unchanged: the plugin's own decisions are about whether a
+   * session belongs to a workspace, not about which non-user kind it is, so the union
+   * is kept whole here and enumerated rather than flattened to `string` — a value DSH
+   * adds later should break this build, not pass through unnoticed.
+   */
+  readonly origin?: 'subagent' | 'side' | 'rewind'
   /** Parent session for a subagent session. */
   readonly parentSession?: string
 }

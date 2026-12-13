@@ -36,13 +36,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions/types'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-session-controller/types'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord, Session as SessionImpl } from '@deepseek-ai/dsh-session-store'
+import type { Session, SessionEvent, SessionHeaderMeta, SessionId } from '@deepseek-ai/dsh-session'
 import type { Workspace, WorkspaceId, WorkspaceDomainState } from '@deepseek-ai/dsh-workspace'
 import type {
   RemoteAssistantFrame,
@@ -851,6 +851,45 @@ export class RemoteMirrorService {
     return value
   }
 
+  /**
+   * Create a local Session and publish it to the store.
+   *
+   * DSH 0.3 removed `SessionStore.create`; building one is now three explicit steps,
+   * and each of them exists for a reason worth keeping in view:
+   *
+   * 1. `sessionData.create(id, meta)` builds the current-format header and writes the
+   *    stored record. It is the same call that used to happen inside the store, now
+   *    reachable without one.
+   * 2. `Session.fromData(data, { mode })` replays the data through the surface and
+   *    appends the marker `mode` requires — `create` for new data, `restore` for
+   *    opened stored data. Getting this wrong silently produces a log that reads as a
+   *    restore of something that never existed.
+   * 3. `sessions.enter(session)` installs the publication hooks and makes it live. It
+   *    returns the detach disposer, which the caller owns.
+   *
+   * @param id - identity of the new Session.
+   * @param meta - storage metadata the header is built from.
+   * @param seed - replay events for a mirrored Session, contiguous from seq 0.
+   * @returns the live Session and the disposer that detaches it.
+   */
+  async #createSession(
+    id: SessionId,
+    meta: SessionHeaderMeta,
+    seed?: readonly SessionEvent[],
+  ): Promise<{ session: Session; detach: () => void }> {
+    const data = await this.#sessionData.create(id, meta, {
+      ...seed === undefined || seed.length === 0 ? {} : { seed },
+    })
+    const session = SessionImpl.fromData(data, { mode: 'create' })
+    return { session, detach: this.#sessions.enter(session) }
+  }
+
+  get #sessionData(): Context['sessionData'] {
+    const value = this.#ctx.get('sessionData')
+    if (value === undefined) throw new Error('dsh-waypoint: sessionData service is unavailable')
+    return value
+  }
+
   get #workspaceRegistry(): Context['workspaceRegistry'] {
     const value = this.#ctx.get('workspaceRegistry')
     if (value === undefined) throw new Error('dsh-waypoint: workspaceRegistry service is unavailable')
@@ -997,7 +1036,7 @@ export class RemoteMirrorService {
    */
   readonly #events: {
     on: Context['on']
-    rootOn: Context['root']['on']
+    rootOn: Context['on']
     emit: (name: string, payload: unknown) => void
   }
   /** Wall clock; injectable so cooldowns and TTLs are testable without waiting. */
@@ -1192,7 +1231,11 @@ export class RemoteMirrorService {
     this.#log = ctx.logger
     this.#events = {
       on: ((...args: Parameters<Context['on']>) => ctx.on(...args)) as Context['on'],
-      rootOn: ((...args: Parameters<Context['root']['on']>) => ctx.root.on(...args)) as Context['root']['on'],
+      // `ctx.root` became a symbol-keyed property: `ctx[Context.root]` is the root
+      // context, and it is shared by every child. The symbol is a class static, so the
+      // access has to go through `Context.root` rather than a string name.
+      rootOn: ((...args: Parameters<Context['on']>) =>
+        ctx[Context.root].on(...args)) as Context['on'],
       emit: (name, payload) => {
         const emit = ctx.emit as unknown as (this: Context, name: string, payload: unknown) => void
         emit.call(ctx, name, payload)
@@ -3469,11 +3512,9 @@ export class RemoteMirrorService {
     await mkdir(record.anchor, { recursive: true })
     const localId = `session-${randomUUID()}`
     const preset = requestedPreset ?? this.#defaultAgentPreset()
-    const session = this.#sessions.create(localId as SessionId, {
-      meta: {
-        cwd: record.anchor,
-        ...preset === undefined ? {} : { agentPreset: preset },
-      },
+    const { session } = await this.#createSession(localId as SessionId, {
+      cwd: record.anchor,
+      ...preset === undefined ? {} : { agentPreset: preset },
     })
     await this.#attach(workspace, session.id)
     try {
@@ -6320,16 +6361,16 @@ export class RemoteMirrorService {
       // carries no remote seq, which is why it is not in `seqMap`.
       if (questionAnchor !== undefined) seed.unshift(questionAnchor)
       const remoteCreatedAt = Date.parse(remote.createdAt)
-      session = this.#sessions.create(localId as SessionId, {
-        ...seed.length === 0 ? {} : { seed },
-        meta: {
-          cwd: anchor,
-          ...Number.isFinite(remoteCreatedAt) ? { createdAt: remoteCreatedAt } : {},
-          ...parentLocalId === undefined
-            ? {}
-            : { origin: 'subagent' as const, parentSession: parentLocalId as SessionId },
-        },
-      })
+      // A mirrored Session keeps the remote's creation instant so the two logs sort the
+      // same way, and a subagent mirror keeps its parent. The seed is the folded remote
+      // history; see {@link #createSession} for why this is three steps now.
+      session = (await this.#createSession(localId as SessionId, {
+        cwd: anchor,
+        createdAt: Number.isFinite(remoteCreatedAt) ? remoteCreatedAt : Date.now(),
+        ...parentLocalId === undefined
+          ? {}
+          : { origin: 'subagent' as const, parentSession: parentLocalId as SessionId },
+      }, seed)).session
     } catch (error) {
       this.#log.warn('dsh-waypoint: could not seed mirror for %s: %s', remote.sessionId, String(error))
       return undefined

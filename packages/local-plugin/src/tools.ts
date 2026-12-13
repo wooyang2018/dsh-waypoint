@@ -9,7 +9,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { defineTool, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
+import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@dsh-waypoint/protocol'
 import type { AgentToolGroup } from './agent-tools.ts'
 import type { RemoteHostsService } from './service.ts'
@@ -80,14 +80,24 @@ export function installRemoteToolGuards(ctx: Context): void {
 /** Register the remote-development tool family. */
 export function registerRemoteTools(ctx: Context, service: RemoteHostsService): void {
   /**
-   * One registration condition per group, re-read on every model step.
+   * Collect a tool under the group whose switch governs it.
    *
-   * The Settings card flips these when the user wants a quieter context; a
-   * `false` condition removes the schema from the request entirely instead of
-   * leaving a tool the executor must reject.
+   * DSH 0.2 accepted a `when` predicate beside the tool and re-read it on every model
+   * step, which made "switched off" mean "the schema is not in the request at all"
+   * rather than "the executor rejects it". 0.3's `register` takes the definition and
+   * nothing else, so the same outcome now needs the registration itself to be the
+   * switch: a disabled group's tools are unregistered, and enabling it registers them
+   * again from the definitions kept here.
+   *
+   * Keeping the definitions rather than rebuilding them matters — `defineTool`
+   * validates and freezes them, and re-creating a definition on every toggle would
+   * silently accept a shape the first call would have rejected.
    */
-  const whenFor = (group: AgentToolGroup) => (): boolean => service.agentToolsEnabled(group)
-  ctx.tools.register(defineTool({
+  const tools: { name: string; group: AgentToolGroup; definition: ToolDefinition }[] = []
+  const collect = (definition: ToolDefinition, group: AgentToolGroup): void => {
+    tools.push({ name: definition.name, group, definition })
+  }
+  collect(defineTool({
     name: 'remote_hosts_list',
     description: 'List configured remote development hosts, their SSH destinations, connection phases, and remote host facts. Use this before connecting or listing remote workspaces.',
     parameters: {},
@@ -99,9 +109,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       const state = service.state()
       return { protocolVersion: state.protocolVersion, hosts: state.hosts.map(toJsonObject) }
     },
-  }), { when: whenFor('hosts') })
+  }), 'hosts')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_host_add',
     description: 'Register an SSH host for remote development. The local plugin discovers the remote agent over SSH and opens a loopback SSH tunnel. The token is optional when discovery succeeds; never paste a token into chat unless you control it.',
     parameters: {
@@ -119,9 +129,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { host: toJsonObject(await service.add({ ...args, autoConnect: args.autoConnect ?? false })) }
     },
-  }), { when: whenFor('hosts') })
+  }), 'hosts')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_host_connect',
     description: 'Connect, reconnect, or refresh one registered remote host. Waits for SSH discovery, the tunnel, and the remote agent health check to settle.',
     parameters: {
@@ -131,9 +141,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { host: toJsonObject(await service.connect(args.hostId)) }
     },
-  }), { when: whenFor('hosts') })
+  }), 'hosts')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_host_provision',
     description: 'Force a fresh remote installation/restart of dsh-waypoint-agent and dsh web, then reconnect. Use this to repair a broken host or update an old agent.',
     parameters: {
@@ -143,9 +153,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { host: toJsonObject(await service.provision(args.hostId)) }
     },
-  }), { when: whenFor('hosts') })
+  }), 'hosts')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_host_auto_provision',
     description: 'Turn automatic install/update of a remote host on or off. Set it to false to hand-maintain that host: the plugin then only reads it, so edits made to its DSH installation (agent presets, patch files) are no longer replaced on the next connect. Disabling installs nothing; enabling re-checks on the next connect.',
     parameters: {
@@ -156,9 +166,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { host: toJsonObject(await service.setAutoProvision(args.hostId, args.enabled)) }
     },
-  }), { when: whenFor('hosts') })
+  }), 'hosts')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_host_restart',    description: 'Restart the remote DSH service without reinstalling it, preserving installed remote plugins, then reconnect. Works for both systemd and nohup deployments; use remote_host_provision only to change what is installed.',
     parameters: {
       hostId: { type: 'string', required: true, description: 'Registered host id.' },
@@ -167,9 +177,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { host: toJsonObject(await service.restart(args.hostId)) }
     },
-  }), { when: whenFor('hosts') })
+  }), 'hosts')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_workspaces_list',
     description: 'List workspaces registered on a connected remote DSH host. Use the returned workspaceId with remote_sessions_list.',
     parameters: {
@@ -181,9 +191,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { workspaces: (await service.workspaces(args.hostId)).map(toJsonObject) }
     },
-  }), { when: whenFor('workspaces') })
+  }), 'workspaces')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_workspace_add',
     description: 'Register an existing remote directory as a workspace on a connected remote DSH host. Then create a session in it with remote_session_create.',
     parameters: {
@@ -200,9 +210,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
         ...args.title === undefined ? {} : { title: args.title },
       })) }
     },
-  }), { when: whenFor('workspaces') })
+  }), 'workspaces')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_sessions_list',
     description: 'List sessions on a connected remote DSH host, optionally scoped to one workspace. Includes live/persisted state and event counts when available.',
     parameters: {
@@ -216,9 +226,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
       const { sessions } = await service.sessions(args.hostId, args.workspaceId)
       return { sessions: sessions.map(toJsonObject) }
     },
-  }), { when: whenFor('sessions') })
+  }), 'sessions')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_session_snapshot',
     description: 'Read the newest page of one remote session event log. This is a read-only projection; no tool executes on the remote host.',
     parameters: {
@@ -232,9 +242,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return { snapshot: toJsonObject(await service.snapshot(args.hostId, args.sessionId, args.limit)) }
     },
-  }), { when: whenFor('sessions') })
+  }), 'sessions')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_session_create',
     description: 'Create a session on a connected remote DSH host, either in an existing workspace or an explicit remote directory. It runs over the tunnel on the already-connected host, so it uses no new credentials and needs no approval.',
     parameters: {
@@ -254,9 +264,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
         ...args.agentPreset === undefined ? {} : { agentPreset: args.agentPreset },
       })
     },
-  }), { when: whenFor('sessions') })
+  }), 'sessions')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_session_prompt',
     description: 'Send a user prompt to a remote DSH session. The remote model runs on the remote host; the local model key can be proxied through the local credential proxy. It reuses the connected host, so it needs no approval.',
     parameters: {
@@ -271,9 +281,9 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return service.promptSession(args.hostId, args.sessionId, args.text, args.mode)
     },
-  }), { when: whenFor('sessions') })
+  }), 'sessions')
 
-  ctx.tools.register(defineTool({
+  collect(defineTool({
     name: 'remote_session_cancel',
     description: 'Cancel the active turn of a remote DSH session.',
     parameters: {
@@ -286,5 +296,25 @@ export function registerRemoteTools(ctx: Context, service: RemoteHostsService): 
     async execute(args) {
       return service.cancelSession(args.hostId, args.sessionId)
     },
-  }), { when: whenFor('sessions') })
+  }), 'sessions')
+
+  // Apply the switches now and again whenever one changes: the registrations are the
+  // only way a definition reaches the model, so this is what "the Settings card turns a
+  // group off" means on 0.3.
+  const disposers = new Map<string, () => void>()
+  const apply = (): void => {
+    for (const { name, group, definition } of tools) {
+      const wanted = service.agentToolsEnabled(group)
+      const registered = disposers.get(name)
+      if (wanted && registered === undefined) disposers.set(name, ctx.tools.register(definition))
+      if (!wanted && registered !== undefined) {
+        registered()
+        disposers.delete(name)
+      }
+    }
+  }
+  apply()
+  // The effect cordis owns removes every registration when this plugin unloads; the
+  // listener is registered through `ctx.on` so it dies with the same scope.
+  ctx.on('dsh-waypoint/agent-tools-changed', () => { apply() })
 }

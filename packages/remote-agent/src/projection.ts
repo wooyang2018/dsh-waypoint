@@ -36,7 +36,15 @@ export interface SessionHeaderLike {
   readonly id: string
   readonly createdAt: number
   readonly cwd?: string
-  readonly origin?: 'subagent'
+  /**
+   * What produced this session, when it was not a person.
+   *
+   * DSH widened this from `'subagent'` to `'subagent' | 'side' | 'rewind'`, and this
+   * mirror only needs to *carry* the value through — nothing here branches on it. It
+   * is spelled as a union rather than `string` so a future value DSH adds fails the
+   * build here instead of being silently narrowed downstream.
+   */
+  readonly origin?: 'subagent' | 'side' | 'rewind'
   readonly parentSession?: string
 }
 

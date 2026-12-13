@@ -248,6 +248,14 @@ async function openRemoteAgentTerminal(
     mark: () => { throw remoteScreenUnavailable(info.id) },
     inspectForeground: () => Promise.resolve(undefined),
     signal: () => Promise.reject(remoteScreenUnavailable(info.id)),
+    // Hand the terminal over without ending it.
+    //
+    // DSH added `release()` for the case where a person takes a terminal an Agent
+    // was using: the Agent drops its handle and the process keeps running. Nothing
+    // is closed here for the same reason `close` is a separate call — the distant
+    // PTY outliving this side is the whole point, and closing it would kill a
+    // process the person is now driving.
+    release: () => {},
     close: () => terminals.close(id),
   }
 }

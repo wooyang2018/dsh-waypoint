@@ -17,7 +17,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { anchorContains, isRemoteAbsolute, remoteRootContains } from './anchor-path.ts'
 import { canonicalPath, isSessionLike } from './events.ts'

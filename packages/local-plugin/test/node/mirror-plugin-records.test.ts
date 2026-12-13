@@ -24,7 +24,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import { checkSessionLog, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { PluginRecord, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
@@ -147,19 +148,25 @@ describe('a remote plugin record replayed from a snapshot', () => {
       await test.ctx.fiber.dispose()
     }
   })
-  it('produces a seed event the real Session constructor accepts', async () => {
+  it('produces a seed event the real Session log validation accepts', async () => {
     // The seed never passes through `appendPluginRecord` — a Session created from a
     // whole log has no record commit in it — so the envelope field alone has to
     // satisfy DSH. `assertSessionEventEnvelope` in `dsh-session` lists `ignorable`
-    // among the allowed keys and requires it to be `true` or absent; this asserts
-    // the consequence with the constructor that runs that check.
+    // among the allowed keys and requires it to be `true` or absent.
+    //
+    // This used to build a `Session` through the constructor. DSH 0.3 removed both
+    // `Session.create` and the store's `create`, and constructing one now needs the
+    // `sessionData` service to have written a header to storage first — a dependency
+    // this fixture has no reason to carry. `checkSessionLog` is the function that
+    // change made public, and it runs exactly the seed invariants the construction
+    // path enforces, so the assertion keeps its subject without the scaffolding.
     const seed = toSeedEvent(
       { seq: 7, time: REMOTE_EVENT_TIME, type: REMOTE_RECORD_TYPE, data: REMOTE_RECORD_DATA as never, ignorable: true },
       0,
       new Map([[7, 0]]),
     )
-    const restored = Session.create('probe-seed' as SessionId, [seed])
-    const [only] = restored.snapshotEvents()
+    const checked = checkSessionLog('probe-seed' as SessionId, undefined, [seed], SessionLogOffset(0), 'snapshot')
+    const [only] = checked.events
     assert.ok(only !== undefined)
     assert.equal(only.type, REMOTE_RECORD_TYPE)
     assert.equal((only as { ignorable?: unknown }).ignorable, true)

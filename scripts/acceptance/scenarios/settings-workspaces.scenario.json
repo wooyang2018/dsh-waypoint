@@ -551,7 +551,8 @@
       "args": {
         "selector": ".dshwp-workspace-rename",
         "text": "renamed-by-acceptance",
-        "enter": true
+        "enter": true,
+        "clear": true
       },
       "expect": {
         "typed": true
