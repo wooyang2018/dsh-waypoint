@@ -41,7 +41,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions/types'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-session-controller/types'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { Workspace, WorkspaceId, WorkspaceDomainState } from '@deepseek-ai/dsh-workspace'
 import type {
@@ -851,6 +851,35 @@ export class RemoteMirrorService {
     return value
   }
 
+  /**
+   * Construct one store-owned but unentered Session from fresh data.
+   *
+   * DSH `0.3.0-rc.1` split `SessionStore.create` in two: `sessionData.create`
+   * owns the storage handle and its seed, and `sessions.prepare` builds a
+   * store-owned Session over data no other Session was built from. The mirror
+   * therefore creates the data, then prepares and enters it, which is the same
+   * sequence DSH's own `createAgent` follows.
+   *
+   * Entering is left to the caller: the mirror yields the detach disposer inside
+   * its own effect and announces afterwards, so a throwing `session/created`
+   * listener rolls the attach back instead of leaking it.
+   *
+   * @param id - identity of the new local Session.
+   * @param meta - header metadata, including the mirror anchor and origin.
+   * @param seed - replay events staged into the log before it is entered.
+   * @returns the unentered, read-only-until-announced Session.
+   */
+  async #newSession(
+    id: SessionId,
+    meta: { readonly cwd?: string; readonly createdAt?: number; readonly origin?: 'subagent'; readonly parentSession?: SessionId; readonly agentPreset?: string },
+    seed: readonly SessionEvent[] = [],
+  ): Promise<Session> {
+    const data = this.#ctx.get('sessionData')
+    if (data === undefined) throw new Error('dsh-waypoint: sessionData service is unavailable')
+    const handle = await data.create(id, meta, seed.length === 0 ? {} : { seed })
+    return this.#sessions.prepare(handle, { mode: 'create' })
+  }
+
   get #workspaceRegistry(): Context['workspaceRegistry'] {
     const value = this.#ctx.get('workspaceRegistry')
     if (value === undefined) throw new Error('dsh-waypoint: workspaceRegistry service is unavailable')
@@ -997,7 +1026,15 @@ export class RemoteMirrorService {
    */
   readonly #events: {
     on: Context['on']
-    rootOn: Context['root']['on']
+    /**
+     * Subscribe on the application's root context rather than this plugin's fiber.
+     *
+     * Cordis 4.2 removed the `ctx.root` accessor; the same effect is
+     * `ctx.on(name, listener, { global: true })`, which receives the event
+     * regardless of context filter checks. One name rather than a different
+     * method, so the call sites below read the same.
+     */
+    rootOn: Context['on']
     emit: (name: string, payload: unknown) => void
   }
   /** Wall clock; injectable so cooldowns and TTLs are testable without waiting. */
@@ -1192,7 +1229,16 @@ export class RemoteMirrorService {
     this.#log = ctx.logger
     this.#events = {
       on: ((...args: Parameters<Context['on']>) => ctx.on(...args)) as Context['on'],
-      rootOn: ((...args: Parameters<Context['root']['on']>) => ctx.root.on(...args)) as Context['root']['on'],
+      rootOn: ((...args: Parameters<Context['on']>) => {
+        // `global: true` is what `ctx.root.on(...)` used to mean: the listener
+        // receives the event regardless of context filter checks. Reaching the
+        // root context itself was never the point — the filter is.
+        const [name, listener, options] = args as [never, never, Record<string, unknown> | boolean | undefined]
+        const merged = typeof options === 'object' && options !== null
+          ? { ...options, global: true }
+          : { global: true }
+        return ctx.on(name, listener, merged as never)
+      }) as Context['on'],
       emit: (name, payload) => {
         const emit = ctx.emit as unknown as (this: Context, name: string, payload: unknown) => void
         emit.call(ctx, name, payload)
@@ -3469,11 +3515,9 @@ export class RemoteMirrorService {
     await mkdir(record.anchor, { recursive: true })
     const localId = `session-${randomUUID()}`
     const preset = requestedPreset ?? this.#defaultAgentPreset()
-    const session = this.#sessions.create(localId as SessionId, {
-      meta: {
-        cwd: record.anchor,
-        ...preset === undefined ? {} : { agentPreset: preset },
-      },
+    const session = await this.#newSession(localId as SessionId, {
+      cwd: record.anchor,
+      ...preset === undefined ? {} : { agentPreset: preset },
     })
     await this.#attach(workspace, session.id)
     try {
@@ -6320,16 +6364,13 @@ export class RemoteMirrorService {
       // carries no remote seq, which is why it is not in `seqMap`.
       if (questionAnchor !== undefined) seed.unshift(questionAnchor)
       const remoteCreatedAt = Date.parse(remote.createdAt)
-      session = this.#sessions.create(localId as SessionId, {
-        ...seed.length === 0 ? {} : { seed },
-        meta: {
-          cwd: anchor,
-          ...Number.isFinite(remoteCreatedAt) ? { createdAt: remoteCreatedAt } : {},
-          ...parentLocalId === undefined
-            ? {}
-            : { origin: 'subagent' as const, parentSession: parentLocalId as SessionId },
-        },
-      })
+      session = await this.#newSession(localId as SessionId, {
+        cwd: anchor,
+        ...Number.isFinite(remoteCreatedAt) ? { createdAt: remoteCreatedAt } : {},
+        ...parentLocalId === undefined
+          ? {}
+          : { origin: 'subagent' as const, parentSession: parentLocalId as SessionId },
+      }, seed)
     } catch (error) {
       this.#log.warn('dsh-waypoint: could not seed mirror for %s: %s', remote.sessionId, String(error))
       return undefined

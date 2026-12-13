@@ -24,6 +24,7 @@ import type {
   TerminalCreateRequest,
   TerminalEnvironment,
   TerminalFrame,
+  TerminalHandBackOutcome,
   TerminalInput,
   TerminalRetentionFrame,
   TerminalScreenPage,
@@ -86,6 +87,7 @@ export function installRemoteTerminalController(
     openForAgent: controller.openForAgent,
     readScreen: controller.readScreen,
     inspectActivity: controller.inspectActivity,
+    handBack: controller.handBack,
   }
   const isMirror = (agent: Agent): boolean => terminals.isMirrored(String(agent.id))
   const isMirrorSession = (sessionId: SessionId): boolean => terminals.isMirrored(String(sessionId))
@@ -137,6 +139,16 @@ export function installRemoteTerminalController(
     },
     rename: function (this: TerminalController, agent: Agent, id: WebTerminalId, title: string): void | Promise<void> {
       return isMirror(agent) ? terminals.rename(String(id), title) : delegate(this, original.rename, [agent, id, title])
+    },
+    handBack: function (this: TerminalController, agent: Agent, id: WebTerminalId, confirmed: boolean): Promise<TerminalHandBackOutcome> {
+      if (!isMirror(agent)) return delegate(this, original.handBack, [agent, id, confirmed])
+      // Whether the remote shell still owns the foreground is observed on the host
+      // that owns the PTY, so the confirmation check cannot run here. `unavailable`
+      // is the contract's own word for "this terminal cannot be handed back", and
+      // it is the conservative answer: `returned` would tell the composer the Agent
+      // controls input when nothing on the remote confirmed it, and
+      // `needs-confirmation` would promise a retry that can never succeed.
+      return Promise.resolve('unavailable' satisfies TerminalHandBackOutcome)
     },
     close: function (this: TerminalController, agent: Agent, id: WebTerminalId): Promise<void> {
       return isMirror(agent) ? terminals.close(String(id)) : delegate(this, original.close, [agent, id])
@@ -191,6 +203,7 @@ export const PATCHED_TERMINAL_METHODS = [
   'retain',
   'attach',
   'rename',
+  'handBack',
   'close',
 ] as const
 
@@ -231,6 +244,19 @@ async function openRemoteAgentTerminal(
   // The Host numbers every input frame; the remote PTY ignores the number today
   // but the shape is shared, so writes are counted here rather than sent as 0.
   let sequence = 0
+  /**
+   * Set once the Agent gives the terminal up.
+   *
+   * `release` means "stop using this terminal, the person owns it now" and is the
+   * only member here with no remote effect: the process keeps running on the host,
+   * and closing it would be the opposite of what was asked. Recording it makes the
+   * later calls on this handle refuse, which is what the stock handle does — an
+   * Agent that released a terminal must not keep writing into it.
+   */
+  let released = false
+  const requireAgent = (): void => {
+    if (released) throw Object.assign(new Error('the Agent released this terminal'), { code: 'terminal/unavailable' })
+  }
   return {
     id: info.id,
     // A remote PTY has no local pid; -1 is the conventional "no process here"
@@ -240,6 +266,7 @@ async function openRemoteAgentTerminal(
     revision: 0,
     changed: () => Promise.resolve(0),
     write: async (data: string) => {
+      requireAgent()
       sequence += 1
       await terminals.input(id, { type: 'write', sequence, data })
     },
@@ -248,7 +275,13 @@ async function openRemoteAgentTerminal(
     mark: () => { throw remoteScreenUnavailable(info.id) },
     inspectForeground: () => Promise.resolve(undefined),
     signal: () => Promise.reject(remoteScreenUnavailable(info.id)),
-    close: () => terminals.close(id),
+    close: async () => {
+      requireAgent()
+      await terminals.close(id)
+    },
+    // Deliberately no remote call: releasing hands control to the person and
+    // leaves the PTY running on the host that owns it.
+    release: () => { released = true },
   }
 }
 

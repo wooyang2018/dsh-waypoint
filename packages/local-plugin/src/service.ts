@@ -403,6 +403,8 @@ export class RemoteHostsService {
   #workingDirectoryRouting: AdapterRoutingState = { status: 'bypassed' }
   /** Which remote-tool groups the model may see, loaded at start and saved from Settings. */
   #agentTools: AgentToolSettings = { ...AGENT_TOOL_SETTINGS_DEFAULT }
+  /** Called after a switch is saved, so the registration site can re-restrict its scope. */
+  #agentToolSwitchesListener: (() => void) | undefined
   readonly #records = new Map<string, HostRecord>()
   readonly #runtime = new Map<string, HostRuntime>()
   readonly #tunnels = new Map<string, Tunnel>()
@@ -561,6 +563,19 @@ export class RemoteHostsService {
   }
 
   /**
+   * Register the notification hook for Agent tool switches.
+   *
+   * The switches take effect by re-restricting the tool scope, and only the
+   * registration site can do that, so the service publishes a change here rather
+   * than owning the mechanism. `undefined` clears it on unload.
+   *
+   * @param listener - called after a switch is persisted and applied, or nothing.
+   */
+  setAgentToolSwitchesListener(listener: (() => void) | undefined): void {
+    this.#agentToolSwitchesListener = listener
+  }
+
+  /**
    * Persist and apply Agent tools switches.
    *
    * Saves before publishing the new value: a failure leaves the running state
@@ -587,6 +602,13 @@ export class RemoteHostsService {
     if (!changed) return { ...next }
     await this.#preferences.save(next)
     this.#agentTools = next
+    // A listener failure must not turn a saved switch into a reported failure: the
+    // file is already the truth, and the next reload applies it.
+    try {
+      this.#agentToolSwitchesListener?.()
+    } catch (error) {
+      this.ctx.logger.warn('dsh-waypoint: applying Agent tool switches failed: %s', String(error))
+    }
     return { ...next }
   }
 

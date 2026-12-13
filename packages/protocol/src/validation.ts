@@ -169,6 +169,8 @@ function fieldHolds(check: Field, value: unknown): boolean {
       return value === null || (typeof value === 'number' && Number.isFinite(value))
     case 'literal':
       return value === check.value
+    case 'oneOf':
+      return isString(value) && check.values.includes(value)
     case 'literalTrue':
       return value === true
     case 'objectArray': {

@@ -515,8 +515,16 @@ export interface RemoteSessionSummary {
   readonly live: boolean
   /** Persisted logical event count when cheaply available. */
   readonly eventCount: number | null
-  /** DSH session origin; subagent sessions are not user workspaces. */
-  readonly origin?: 'subagent'
+  /**
+   * DSH session origin.
+   *
+   * `subagent` children are not user workspaces and are mirrored under their
+   * parent; `side` and `rewind` are ordinary top-level Sessions that carry an
+   * origin for presentation, so they are mirrored like any other. Enumerating the
+   * members rather than accepting `string` keeps a value this client has never
+   * seen from passing as an origin it does not act on.
+   */
+  readonly origin?: 'subagent' | 'side' | 'rewind'
   /** Parent session for a subagent session. */
   readonly parentSession?: string
 }

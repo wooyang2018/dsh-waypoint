@@ -2,11 +2,11 @@
  * Remote-backed `@` file-reference menu for mirrored Sessions.
  *
  * The browser's `@` source calls `ctx.remote.fileReferences.list(agent, query)`,
- * which the Typert Gateway resolves against the Host's `sessionFileReferences`
- * service. That service forwards to the composed `fileReferences` provider —
- * `dsh-file-reference-local` on the Web surface — and that provider walks the
- * *local* directory tree with `node:fs`. A mirrored Session's committed directory
- * is the **remote** absolute path (the mirror replays the remote's own
+ * which the Typert Gateway resolves against the Host's `fileReferences` service —
+ * the implementation named `remoteList`. That method forwards to the composed
+ * provider — `dsh-file-reference-local` on the Web surface — and that provider
+ * walks the *local* directory tree with `node:fs`. A mirrored Session's committed
+ * directory is the **remote** absolute path (the mirror replays the remote's own
  * `working-directory/change`), so the local walk either finds nothing or, where
  * the same spelling happens to exist here, lists this machine's files under a
  * path that only means something on the other host.
@@ -19,10 +19,13 @@
  *
  * WHY AN INSTANCE PATCH IS ENOUGH (and a client-side proxy is not): the Gateway
  * resolves a Remote method per call — `Reflect.get(callReceiver, implementation)`
- * in `prepareInvocation` — and the receiver is the service instance. `list` is
- * installed here as an own property, so the replacement shadows the prototype
- * implementation for the browser's generated Remote and for any in-process
- * caller alike. `remote/files.ts` documents the same mechanism.
+ * in `prepareInvocation` — and the receiver is the service instance. The name to
+ * patch is therefore the *implementation*, not the wire name: `fileReferences/list`
+ * is `@Remote('list') remoteList(…)`, so the Gateway reads `remoteList` off the
+ * instance. Patching `list` instead would leave the browser's path stock — the
+ * base class's `remoteList` does call `this.list`, but only after the Gateway has
+ * already resolved and invoked an unpatched `remoteList`. `remote/files.ts`
+ * documents the same mechanism.
  *
  * WHY A FAILURE IS REFUSED RATHER THAN ANSWERED EMPTY, AND WHY IT NO LONGER
  * DELEGATES: a menu is an assertion about what exists. An empty list would mean
@@ -48,11 +51,15 @@ import { LocalError } from '../errors.ts'
 import { replaceMethods } from './install.ts'
 
 /**
- * The slice of the Host's `sessionFileReferences` service this adapter replaces.
+ * The slice of the Host's `fileReferences` service this adapter replaces.
  *
  * Declared structurally, like every other adapter in this directory: this is an
  * instance patch, so the plugin compiles without the owning package's nominal
  * types and the check in `patch-contract.ts` is what keeps the name honest.
+ *
+ * The method is `remoteList`, the name the Typert Gateway resolves
+ * `fileReferences/list` to — not the `list` the base class forwards to. See the
+ * module comment for why patching `list` would not reach the browser.
  *
  * The return type is the wire candidate rather than `unknown` because the two are
  * field-for-field the same shape — `{ path, kind }` — which is what the design
@@ -60,11 +67,11 @@ import { replaceMethods } from './install.ts'
  * classification survive untouched.
  */
 interface FileReferencesLike {
-  list(agent: unknown, query: string, signal: AbortSignal): Promise<readonly RemoteFileReferenceCandidate[]>
+  remoteList(agent: unknown, query: string, signal: AbortSignal): Promise<readonly RemoteFileReferenceCandidate[]>
 }
 
 /**
- * Install the remote reference adapter over the host's `sessionFileReferences`.
+ * Install the remote reference adapter over the host's `fileReferences` service.
  *
  * @param ctx - Host context owning the service.
  * @param mirrors - mirror registry, which decides whether a Session is remote and
@@ -85,10 +92,10 @@ export function installRemoteFileReferences(
   },
   hosts: RemoteHostsService,
 ): () => void {
-  const service = ctx.get('sessionFileReferences') as unknown as FileReferencesLike | undefined
+  const service = ctx.get('fileReferences') as unknown as FileReferencesLike | undefined
   if (service === undefined) return () => {}
 
-  const originalList = service.list.bind(service)
+  const originalList = service.remoteList.bind(service)
 
   /**
    * Answer from the remote provider, or hand the call to the stock method.
@@ -108,7 +115,7 @@ export function installRemoteFileReferences(
    * it — guessing there would list one machine's tree under a path another
    * produced.
    */
-  const list = async (
+  const remoteList = async (
     agent: unknown,
     query: string,
     signal: AbortSignal,
@@ -183,7 +190,7 @@ export function installRemoteFileReferences(
     }
   }
 
-  return replaceMethods(service as unknown as object, { list })
+  return replaceMethods(service as unknown as object, { remoteList })
 }
 
 /**

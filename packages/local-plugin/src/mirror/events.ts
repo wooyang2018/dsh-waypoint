@@ -397,7 +397,7 @@ interface MirrorDegradedEvent {
 
 
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { PluginRecordType, Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { isLocalAbsolutePath } from './anchor-path.ts'
 import type { MirrorAgent, MirrorModelSelection, MirrorRuntime } from './types.ts'

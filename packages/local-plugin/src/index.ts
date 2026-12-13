@@ -179,7 +179,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // directory, so the adapter asks the owning host for its own provider's answer
   // instead. A composition without the service is skipped entirely.
   installChecked(ctx, {
-    service: 'sessionFileReferences',
+    service: 'fileReferences',
     label: 'remote file references',
     warning: 'dsh-waypoint: remote file-reference menu is %s; a mirrored Session lists this machine\'s files',
     methods: REQUIRED_FILE_REFERENCE_METHODS,
@@ -264,7 +264,15 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
 
   installRemoteToolGuards(ctx)
   ctx.inject(['tools'], child => {
-    registerRemoteTools(child, service)
+    // DSH `0.3.0-rc.1` removed the per-registration step-time condition these
+    // switches used to ride, so visibility is re-applied on demand instead of
+    // being read by the tool registry on each model step.
+    const tools = registerRemoteTools(child, service)
+    service.setAgentToolSwitchesListener(() => { tools.apply() })
+    child.effect(() => () => {
+      service.setAgentToolSwitchesListener(undefined)
+      tools.dispose()
+    }, 'dsh-waypoint: Agent tools')
   })
 
   // A mirrored Session's façade is registered in this Host's `agents` registry, so
