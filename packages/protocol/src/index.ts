@@ -51,6 +51,7 @@ export type {
   RemoteTerminalListResult,
   RemoteTerminalShell,
 } from './terminal.ts'
+export { AGENT_TERMINAL_MAX_COLS, AGENT_TERMINAL_MAX_ROWS } from './terminal.ts'
 
 export type {
   RemoteFileReferenceCandidate,

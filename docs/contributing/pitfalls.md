@@ -455,7 +455,7 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 这一节原本在 [architecture.md](../internals/architecture.md) 的 §4.1。它是「评估过、决定不做」的记录，与上面那些被否掉的方案同类，所以并到这里。**「没做」和「做不动」是两件事**，而两者在代码里长得一样——区分它们靠的是当时量过的数字，数字不写下来就会丢。
 
-**这张表有多少行不写在这里**（写这段话时是 6 行）：行数会随每一次「评估过」变化，而写死的数会在下次加一行时安静地过期。核对方法是数这张表本身的行。
+**这张表有多少行不写在这里**（写这段话时是 7 行）：行数会随每一次「评估过」变化，而写死的数会在下次加一行时安静地过期。核对方法是数这张表本身的行。
 
 | 未做项 | 实测规模 | 为什么不做 |
 |---|---|---|
@@ -464,6 +464,7 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 | 三份 `agentFor` 复制（`remote/fs.ts`、`remote/files.ts`、`remote/working-directory.ts`） | 三处各一份同名 helper，调用点 6 / 6 / 3 | **它们并没有都走 `outdatedAgent`**，这条曾经写反过：三份各自抛自己那一层的错——`FsError('FS_IO_ERROR')`、`LocalError('agent/unavailable')`、`RemoteWorkingDirectoryError('WORKING_DIRECTORY_UNAVAILABLE')`，三个不同 code、三个不同类层级；`files.ts` 那份连 `hostId` 都不进消息。所以能合的不是这三份 helper，而是三份共用的那一个文案函数，因为**抛什么是各适配器的返回契约**，不是风格。合并前要先决定这三条路由该不该共用一个能力检查，那是行为问题不是整洁问题 |
 | `remote-agent/service.ts` 的单类拆分 | 2730 行、71 个方法（48 public / 23 private），**零行 HTTP** | 这条的实测规模曾经写错过：HTTP 侧早已独立成 `http.ts`（1158 行，`Record<kind, …>` + `satisfies` 覆盖 54 个 kind），所以那个文件里没有一行分发器；六个有独立状态的东西（`fanout`、`state`、`queue`、`pty`、`terminal`、`stream`）也已经搬走。剩下的是状态机本身，与 `mirror/service.ts` 同性质——按 [architecture.md](../internals/architecture.md#73-这个文件值得哪种改动) 的标准，它没有可搬的独立状态 |
 | `workspace-add.ts` 的手写 DOM → React | **1221 行 / 55 处 `document.*`**，另有 74 处元素方法调用与 67 处属性写入；39 个用例中**只有 7 个**直接断言 DOM 结构 | 这是一个独立项目，不是待办。改成 React 会把 `test/client/fake-dom.ts` 那套替身整套换掉，做之前要先回答「值不值得」，而不是顺手排进某个批次。两处旧数字（1195 行、17 个用例）都过期了：行数是文件增长，而 17 当年数是**那个测试文件**的用例数，不是断言 DOM 结构的用例数 |
+| `remote-agent` 三处 SSE 缓冲上限 `2_048` 合并成一个常量 | `AsyncQueue` 构造器的默认参数、`followLiveSession` 与 `followAssistantFrames` 各自传值 | 三个值相同不是一条规则：它们分别是「任意流的默认容量」与两条具体流的容量，改一条流只该动那一条。`check-limit-duplication.mjs` 只比较**两侧同名**的 `const`，这三个都在 agent 一侧且不进它的视野，所以没有检查会因为这次合并而变绿——合并唯一的收益是少两个字面量，代价是把局部改动放大成全局改动 |
 | `attachment.read` 的流式化 | 已有 **32 MiB 上限**止血（`MAX_ATTACHMENT_READ_BYTES`，两侧各拒绝一次），但整份缓冲仍在内存里：读满 → `Buffer.concat` → `toString('base64')` ≈ 32 MiB + 43 MiB | 上限让最坏情况有界；流式化是一次协议改动，收益在极端场景。**可复用的先例已经存在**——文件侧的分页读（`AGENT_PAGE_BYTES = 5_000_000`）与 SSE 分帧，所以「一次协议改动」比当年估的略轻，但今天没有超过 32 MiB 的附件需求，仍然不做 |
 
 相关页：[dead-code.md](dead-code.md)（看起来没人引用却必须留下的符号）、[testing.md](testing.md)（每一层验证怎么跑）、[development.md](development.md)（构建、打包与文档门禁）。
