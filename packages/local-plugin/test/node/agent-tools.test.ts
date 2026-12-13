@@ -81,6 +81,7 @@ describe('Agent tools groups', () => {
     // watching which names are live rather than by calling a predicate.
     const live = new Set<string>()
     const ctx = {
+      logger: { warn() {}, info() {}, error() {}, debug() {} },
       tools: {
         register(definition: { name: string }) {
           live.add(definition.name)
@@ -124,6 +125,10 @@ describe('Agent tools groups', () => {
         assert.equal(live.has(name), true, `${name} comes back with ${group}`)
       }
     }
+
+    // Every group is back on, and `live` already proves it: the registrations were
+    // restored, not replaced by an allow-everything restriction.
+    assert.deepEqual([...live].sort(), [...AGENT_TOOL_NAMES].sort())
   })
 })
 
