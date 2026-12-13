@@ -3083,7 +3083,9 @@ export class RemoteMirrorService {
    * Session's own mirrored workspace came from the remote menu and is left as
    * text ({@link #isRemoteMenuPath}). Everything outside it keeps the local
    * treatment, with the namespace question itself answered by
-   * {@link classifyDirectory} ({@link #isRemoteReference}).
+   * {@link classifyDirectory} ({@link #isRemoteReference}). Ownership is read as
+   * provenance first and containment second, because the menu offers paths from
+   * outside every workspace too — see {@link #isRemoteMenuPath}.
    *
    * @param text - one text content part.
    * @param runtime - mirror forwarding the prompt.
@@ -3182,11 +3184,26 @@ export class RemoteMirrorService {
    * from the anchor, so the Session's own root is consulted directly. Without
    * this, a POSIX client refuses a mention its own menu just produced.
    *
+   * PROVENANCE OUTRANKS CONTAINMENT. Both arms above are containment tests, and
+   * the remote `@` menu exists partly to offer paths *outside* every mirrored
+   * root — a file the user can see on the host but not through any mounted
+   * workspace. Containment cannot answer for those: "no root contains it" is
+   * equally true of such an offer and of a mistyped local path. `mintedHostForPath`
+   * answers the more direct question — did our own menu produce this string — and
+   * a string a host produced belongs to that host whatever it resolves to. That is
+   * also why it is `mintedHostForPath` and not `mintedContextForPath`: the latter
+   * adds a workspace-containment check, which is the very test that cannot decide
+   * this.
+   *
    * @param path - the reference's absolute path, quotes already removed.
    * @param runtime - mirror forwarding the prompt.
    * @returns whether the path belongs to the Session's remote workspace.
    */
   #isRemoteMenuPath(path: string, runtime: MirrorRuntime): boolean {
+    // Checked first, because it is the only arm that can speak for an offer from
+    // outside every root, and because it costs a map lookup rather than a walk of
+    // the workspace table.
+    if (this.mintedHostForPath(path) !== undefined) return true
     if (this.remoteContextForRemotePath(path, runtime.record.hostId) !== undefined) return true
     const own = this.remoteFileContext(runtime.record.anchor)
     if (own === undefined) return false
@@ -3198,35 +3215,37 @@ export class RemoteMirrorService {
   /**
    * Whether an `@` path travels as text because it names a file on the host.
    *
-   * Ownership answers first: the remote `@` menu is the only producer of a path
-   * inside the Session's mirrored workspace, so such a path is the host's by
-   * construction. What ownership cannot settle is a POSIX-absolute path outside
-   * it — on a Windows client that spelling cannot be local, so it is the host's;
-   * on a POSIX client it could be either, and a file this machine can open is the
-   * one the user meant, which is why that case keeps the local reading. That is
-   * the same question {@link classifyDirectory} answers, asked once instead of
-   * re-derived here.
+   * Ownership answers first, and it now includes provenance: the remote `@` menu
+   * is the only producer of a path inside the Session's mirrored workspace, so
+   * such a path is the host's by construction — and a path the menu produced
+   * from *outside* that workspace is the host's for the same reason, which is
+   * why {@link #isRemoteMenuPath} asks who minted the string before it asks what
+   * contains it. What ownership still cannot settle is a POSIX-absolute path
+   * outside every root that nothing recorded — on a Windows client that spelling
+   * cannot be local, so it is the host's; on a POSIX client it could be either,
+   * and a file this machine can open is the one the user meant, which is why
+   * that case keeps the local reading. That is the same question
+   * {@link classifyDirectory} answers, asked once instead of re-derived here.
    *
    * @param path - the reference's absolute path, quotes already removed.
    * @param runtime - mirror forwarding the prompt.
    * @returns whether the path belongs to the host and must not be read here.
    */
   async #isRemoteReference(path: string, runtime: MirrorRuntime): Promise<boolean> {
-    if (this.#isRemoteMenuPath(path, runtime)) return true
-    // A path the remote `@` menu handed out is the host's by construction, even
-    // when it falls outside the mirrored workspace — which is the case the menu
-    // exists for. Provenance, not this machine's disk, is what says so: asking
-    // "does it exist here" cannot tell a mistyped local path from a menu offer,
-    // because both are absent from this disk and spelled identically.
+    // Provenance is asked inside `#isRemoteMenuPath` now, and it must stay there:
+    // that method is the one that speaks for a menu offer from outside every
+    // mirrored root, and a caller that only asks ownership would otherwise read
+    // such an offer off this disk. Keeping the check here as well would let the
+    // two lists drift again, which is how the paths below came to be classified
+    // by this machine's contents in the first place.
     //
-    // Without this, two callers asking different questions got the same answer.
     // `@/var/folders/…/absent.md` (mistyped, want a refusal) and
     // `@/srv/remote-only/notes.md` (offered by the menu, want a forward) are the
     // same shape and neither exists here, so the disk could only ever satisfy
     // one of them. On Windows `classified.localPossible` was false for both, so
     // the disagreement never surfaced — the suites that encode it passed against
     // the wrong branch. It surfaced on POSIX CI, where both reach the read.
-    if (this.mintedHostForPath(path) !== undefined) return true
+    if (this.#isRemoteMenuPath(path, runtime)) return true
     const classified = classifyDirectory(path, this.#platform, this)
     if (classified.kind !== 'remote') return false
     // `localPossible` is a statement about *spelling*, not about this machine's
