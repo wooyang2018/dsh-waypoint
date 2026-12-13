@@ -8,8 +8,7 @@
     "fault": true,
     "pluginConfig": {
       "mirrorRemote": false,
-      "reconnect": true,
-      "provisionRetryLimit": 8
+      "reconnect": true
     }
   },
   "steps": [
