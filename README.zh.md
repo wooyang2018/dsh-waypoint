@@ -235,7 +235,7 @@ node scripts/dev/install-local.mjs --profile web
 | 刚切完**模型来源**模型调用就失败 | 切换会重启远端 DSH，等**已连接**。代理返回 404 表示 `credentialProxyUpstream` 必须是 `https://api.deepseek.com/anthropic` |
 | 原生会话没有回复 | 看主机行的**本地代理 / 远端直连 / 远端默认**状态；配置远端凭据，或切换到本地代理 |
 | 远端终端打开的是本地 shell | 本地会话本该如此；远端会话用 `Remote · <目录>` 终端。若**镜像**会话拿到本地 shell，说明连上的是不支持终端契约的旧 agent——重装它 |
-| 远端重启后主机不再重连 | 自动重连受 `provisionRetryLimit`（默认 3）限制。点**连接**，或对预期会重启的主机调高上限 |
+| 远端重启后主机不再重连 | 一段故障持续超过 `reconnectWindowMs`（默认两分钟，按一次重启加冷启动来定）后自动重连停止。此时卡片显示**等待主机**，低频探测仍在盯着它，主机回来自动接上；点**连接**则立刻再试一次，重启更慢的主机把 `reconnectWindowMs` 调大（`0` = 永不放弃） |
 | 侧边栏里没有远端工作区 | **设置 → 远程开发**里看该行状态：**本地已移除** → `⋯` → **恢复镜像**；**待同步** → **同步到本地** |
 | 远端 agent 端口乱跳或主机反复断开 | 有两个 `dsh web` 在写同一个 `agent.json`。每个 `DSH_HOME` 只跑一个；`doctor` 报告 `dsh_web_processes`。清理顺序见 [docs/usage/operations.md](docs/usage/operations.md)，按它做不会把主机卡住 |
 | 装完后自己的 shell 里找不到 `dsh` | 安装日志打印了要加进 shell 启动文件的 `export PATH=…`。安装器不会自己改那些文件 |

@@ -765,12 +765,27 @@ if (requirements.fault === true) {
   }
 }
 const afterFacts = await probe(target, { profile, remoteHome })
+// One process per `DSH_HOME`, counted against the process that home actually has
+// now. The old rule compared the host's *total* before and after, which was wrong
+// in the one case a scenario provisions for the first time: a throwaway home that
+// starts with no agent legitimately gains one process, and that was reported as
+// this run having leaked a second `dsh web`.
+//
+// What the check is for is the collision — two processes on one home — so it
+// counts the run's own home when it declared one, and the host total otherwise.
+/** @param {string} home @returns {number} */
+const homeCount = home => afterFacts.processes.filter(process => process.home === home).length
+const hygieneDetail = remoteHome === ''
+  ? `${String(facts.processes.length)} -> ${String(afterFacts.processes.length)}`
+  : `${String(homeCount(remoteHome))} process(es) on ${remoteHome}`
 exact(
   checks,
   'run.process-hygiene',
   'the run left no extra dsh web process on the host',
-  afterFacts.processes.length <= facts.processes.length,
-  `${String(facts.processes.length)} -> ${String(afterFacts.processes.length)}`,
+  remoteHome === ''
+    ? afterFacts.processes.length <= facts.processes.length
+    : homeCount(remoteHome) <= 1,
+  hygieneDetail,
 )
 
 // Judged checks the scenario declares. They stay open until a judgement file

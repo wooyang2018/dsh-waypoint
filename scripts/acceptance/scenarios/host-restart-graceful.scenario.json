@@ -3,19 +3,33 @@
   "title": "A graceful stop is recovered by starting the agent, not by reinstalling it",
   "requires": {
     "dshVersion": "0.2.2-rc.5",
-    "agent": true,
+    "agent": false,
     "driver": "host",
     "singleProcess": true,
     "pluginConfig": {
       "reconnect": true,
       "mirrorRemote": false,
-      "healthIntervalMs": 3000
+      "healthIntervalMs": 3000,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-restart/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-restart/global",
+      "remoteStart": "nohup",
+      "copyModelKey": true
     },
     "fault": true
   },
   "steps": [
     {
       "verb": "env.certify"
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 600000
+      },
+      "expect": {
+        "connected": true
+      }
     },
     {
       "verb": "agent.state",
@@ -31,19 +45,9 @@
       }
     },
     {
-      "verb": "host.wait-connected",
-      "args": {
-        "timeoutMs": 60000
-      },
-      "expect": {
-        "connected": true
-      }
-    },
-    {
       "verb": "fault.stop-remote-gracefully",
       "expect": {
-        "stopped": true,
-        "portCleared": true
+        "stopped": true
       }
     },
     {

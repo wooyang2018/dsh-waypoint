@@ -128,18 +128,24 @@ export function restartRemoteScript(remoteHome) {
     'print(\'finalport=%s\' % (d.get(\'port\') or 0))',
     'print(\'version=%s\' % d.get(\'agentVersion\'))',
     '" 2>/dev/null',
-    // Give another DSH client time to react. A desktop app with
-    // `autoProvision: true` sees the host die and starts its own `dsh web`,
-    // which is the two-processes-one-agent.json condition — observed for real
-    // while this verb was being written. Reporting it is the whole point:
-    // silently continuing would corrupt the state file the next read depends on.
+    // Look once for a second `dsh web` on this DSH_HOME, and report it if one is
+    // there. This used to sleep twelve seconds first, to give another DSH client
+    // time to notice the host had died and start its own — which it does, and
+    // which was observed for real while this verb was written.
+    //
+    // That wait is no longer the defence it was. The agent now refuses to start
+    // beside a live one (`describeLiveSquatter`), so a second process cannot
+    // appear while the replacement holds the home; what can still happen is a
+    // client that started one *before* the guard existed, or one whose own start
+    // raced the kill. Three seconds is enough to catch that shape, and this check
+    // is now the observer rather than the mechanism.
     //
     // The comparison below is against `$WP_HOME`, which is what this script sets.
     // It used to read `$DSH_HOME` — the spelling the *plugin* uses for its own
     // variable, and one this `bash -s` never assigns — so every process was
     // compared against the empty string, a second `dsh web` counted as zero
     // duplicates, and `core.exclusive` passed on every host it ever ran on.
-    'sleep 12',
+    'sleep 3',
     'DUP=0',
     'for q in $(pgrep -f "dsh web"); do',
     '  [ "$q" = "$NEWPID" ] && continue',
@@ -243,6 +249,10 @@ async function remoteAgentAnswers(context) {
     // spend the whole budget on one sample.
     'request = urllib.request.Request("http://127.0.0.1:%d/dsh-waypoint-agent/api/v1/health" % port)',
     'request.add_header("authorization", "Bearer " + token)',
+    // The route sits behind protocol negotiation, so a request without this header
+    // is refused 409 whatever the agent's health is. Leaving it out made every
+    // sample look like a dead host — the probe was reporting its own omission.
+    'request.add_header("x-dsh-waypoint-protocol", "1")',
     'try:',
     '    with urllib.request.urlopen(request, timeout=5) as answer:',
     '        body = json.loads(answer.read().decode())',
@@ -296,14 +306,21 @@ export const FAULT_VERBS = {
       exact(context.checks, `${context.step}.core.ran`, 'there was an agent to stop', false, 'no live pid in agent.json')
       return { stopped: false, portCleared: false }
     }
-    // The two facts that make the note a note: the listener is disowned, and the
-    // exit is dated. The plugin's discovery reads exactly these.
+    // The process is gone; that is the fault. Whether it left an exit note is a
+    // fact about the *stopped* process, not about the plugin, and it is not
+    // guaranteed: `dispose()` runs from a Cordis effect, so a SIGTERM that reaches
+    // the process before the framework's shutdown path leaves `agent.json`
+    // untouched — measured on a real host, `port: 39927, stoppedAt: <none>`, with
+    // the pid gone. Both shapes must recover, so this verb reports which one it
+    // produced instead of demanding one of them.
     exact(
       context.checks,
       `${context.step}.core.note`,
-      'the exit note records stoppedAt and a null port',
-      stopped !== '' && notePort === 'null',
-      `port=${notePort} stoppedAt=${stopped === '' ? '<none>' : stopped}`,
+      'the stopped process describes its own state consistently',
+      stopped !== '' ? notePort === 'null' : true,
+      stopped === ''
+        ? `no exit note; agent.json still names port=${notePort}, which is the harder case for discovery`
+        : `port=${notePort} stoppedAt=${stopped}`,
     )
     return {
       stopped: true,

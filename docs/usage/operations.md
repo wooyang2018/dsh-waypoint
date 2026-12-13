@@ -102,7 +102,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 ### Provision 停下来的时候
 
-永久性原因会停掉自动重试。没有 Node.js、版本过老、没有 npm、拒绝迁移的 profile，或一个停不下来的 systemd 单元，都会被记成 blocked：重连不会重新上传 agent、也不会重跑 bootstrap，卡片停在错误态，重试行消失。瞬时失败继续重试，受 `provisionRetryLimit`（默认 3，退避 1 s / 2 s / 4 s）约束。两种情况下，**Reinstall remote agent** 都清掉阻断并跑一次完整尝试。
+永久性原因会停掉自动重试。没有 Node.js、版本过老、没有 npm、拒绝迁移的 profile，或一个停不下来的 systemd 单元，都会被记成 blocked：重连不会重新上传 agent、也不会重跑 bootstrap，卡片停在错误态，重试行消失。瞬时失败继续重试，受 `reconnectWindowMs`（默认 120 s，退避 1 s / 2 s / 4 s 起、封顶 `maxReconnectDelayMs`）约束；窗口用尽后卡片进**等待主机**并保留一个低频探测，不是彻底不管。两种情况下，**Reinstall remote agent** 都清掉阻断并跑一次完整尝试。
 
 卡片显示 **Installing → Connecting → Connected**。失败就修 SSH，然后点 **Reinstall remote agent**。
 
