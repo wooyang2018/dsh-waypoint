@@ -14,7 +14,7 @@
  * @module dsh-waypoint/ssh/child-process
  */
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { connect } from 'node:net'
 import type { CommandInvocation } from './command.ts'
 
@@ -157,6 +157,26 @@ export class SshChild {
     if (this.#stopping) return
     this.#stopping = true
     if (this.#exited) return
+    // Windows does not have SIGTERM. Node maps `kill('SIGTERM')` to
+    // `TerminateProcess`, which fails outright for a process this library did not
+    // create in a signal-capable way — and a failed kill is reported as `false`,
+    // not thrown, so the escalation below never runs and the `ssh -N` child
+    // survives its host. Those leftovers then hold their remote forwards open;
+    // measured on this checkout, fifteen tunnels accumulated across two days of
+    // acceptance runs, each one still holding a port on the far side.
+    //
+    // `taskkill /T /F` is the same tool `drivers/host.mjs` uses to stop the
+    // Electron launcher for the same reason. `/T` also takes the children ssh
+    // may have started.
+    if (process.platform === 'win32' && this.#child.pid !== undefined) {
+      try {
+        execFileSync('taskkill', ['/pid', String(this.#child.pid), '/T', '/F'], { stdio: 'ignore' })
+      } catch {
+        // Already gone, or not ours any more; the wait below settles it either way.
+      }
+      await waitForExit(this.#child, TERM_GRACE_MS)
+      return
+    }
     this.#child.kill('SIGTERM')
     const exited = await waitForExit(this.#child, TERM_GRACE_MS)
     if (!exited) {

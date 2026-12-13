@@ -3,8 +3,7 @@
   "title": "A real SSH host is certifiable for acceptance runs",
   "requires": {
     "dshVersion": "0.2.2-rc.5",
-    "agent": true,
-    "python3": false
+    "agent": true
   },
   "steps": [
     { "verb": "env.certify" },

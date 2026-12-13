@@ -3361,6 +3361,7 @@ export class RemoteMirrorService {
       anchor: record.anchor,
       workspace,
       session,
+      selection: options,
     } as PendingBlankSession
     const agent = new LazyRemoteMirrorAgent(this, pending, this.#ctx, options)
     pending.agent = agent
@@ -3625,7 +3626,7 @@ export class RemoteMirrorService {
     // the first prompt is about to be forwarded, so this is the one moment the
     // name the user typed can still be handed to the Session that will own it.
     await this.#applyDraftTitle(pending.hostId, remoteSessionId, pending.session)
-    await this.#applyDraftSelection(pending.hostId, remoteSessionId, pending.session, runtime, pending)
+    await this.#applyDraftSelection(pending.hostId, remoteSessionId, pending.session, runtime, pending.selection)
     await this.#applyDraftPermission(pending.hostId, remoteSessionId, pending)
     return runtime.agent as RemoteMirrorAgent
   }
@@ -3706,9 +3707,18 @@ export class RemoteMirrorService {
     remoteSessionId: string,
     session: Session,
     runtime: MirrorRuntime,
+    stored?: MirrorModelSelection,
     pending?: PendingBlankSession,
   ): Promise<void> {
-    const selection = this.selectionForBlank(session, pending)
+    // Two answers to "which route does this draft run under", and only one of them
+    // is safe here. A pick the user made on the draft must win; failing that, the
+    // route creation resolved — which consults the *host's* catalog — must win over
+    // re-deriving one locally. `selectionForBlank` falls back to this deployment's
+    // default, and on a host whose only credential is a route this profile never
+    // names, that fallback sent `deepseek-official` somewhere it has never been
+    // served: `selectModel` never answered, materialization never returned, and the
+    // first prompt was swallowed with no error on either side.
+    const selection = this.selectionForBlank(session, pending) ?? stored
     if (selection === undefined) return
     const inFlight = runtime.pendingSelection
     if (inFlight !== undefined && inFlight.provider === selection.provider
@@ -3831,7 +3841,6 @@ export class RemoteMirrorService {
     return toMirrorSelection(state?.pending)
       ?? toMirrorSelection(state?.lastUsed)
       ?? latestSelection(session)
-      ?? this.#defaultSelection()
   }
 
   /**
@@ -7441,17 +7450,30 @@ export class RemoteMirrorService {
    */
   async #blankSelection(hostId: string): Promise<MirrorModelSelection> {
     const local = this.#defaultSelection()
-    if (local !== undefined) return local
+    let catalogDefault: MirrorModelSelection | undefined
+    let routable: readonly string[] = []
     try {
       const catalog = await this.#hosts.modelCatalog(hostId)
-      const fallback = toMirrorSelection(catalog.default)
-      if (fallback !== undefined) return fallback
+      catalogDefault = toMirrorSelection(catalog.default)
+      routable = catalog.routableProviders
     } catch (error) {
-      // An unreachable host, or an agent too old to serve the catalog route.
-      // The draft still has to open, so this is a note rather than a refusal.
+      // An unreachable host, or an agent too old to serve the catalog route. The
+      // draft still has to open, so this is a note rather than a refusal.
       this.#log.debug('dsh-waypoint: could not read the host model catalog for %s: %s', hostId, String(error))
     }
-    return UNSTATED_SELECTION
+    // The local default is a candidate, not an answer. It names the route *this*
+    // profile would use, and a remote host need not serve it: `deepseek-official`
+    // is this repository's fleet, and a host whose only credential is a
+    // `tt-switch` route has never had it. Handing that to the host is what made
+    // the first prompt of a new conversation die on `selectModel`, which never
+    // answered — the draft's prompt was then swallowed with no error anywhere.
+    //
+    // So a locally-named provider is used only when the host can actually route
+    // it (or when the catalog could not be read, where the local answer is the
+    // only one there is).
+    if (local !== undefined && (routable.length === 0 || routable.includes(local.provider))) return local
+    if (catalogDefault !== undefined) return catalogDefault
+    return local !== undefined ? local : UNSTATED_SELECTION
   }
 
   /**

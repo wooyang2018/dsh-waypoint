@@ -55,11 +55,15 @@ function readTail(path) {
  * function hides the four lines that read the answers. The comments inside are
  * part of the script (they explain SIGKILL and the duplicate-process wait).
  *
+ * Exported because the duplicate-process scan can only be checked without a host
+ * by reading the script it generates — and that scan compared against a variable
+ * this script never sets for as long as it existed, passing every run.
+ *
  * @param {string} [remoteHome] The home the run declared; the state file it reads
  *   and the log it appends to both live under it.
  * @returns {string} The shell body.
  */
-function restartRemoteScript(remoteHome) {
+export function restartRemoteScript(remoteHome) {
   // A hardcoded `$HOME/.dsh` killed and restarted the *operator's* agent while a
   // scenario with its own throwaway home watched a process it had not touched.
   const home = remoteHomeExpression(remoteHome)
@@ -123,12 +127,18 @@ function restartRemoteScript(remoteHome) {
     // which is the two-processes-one-agent.json condition — observed for real
     // while this verb was being written. Reporting it is the whole point:
     // silently continuing would corrupt the state file the next read depends on.
+    //
+    // The comparison below is against `$WP_HOME`, which is what this script sets.
+    // It used to read `$DSH_HOME` — the spelling the *plugin* uses for its own
+    // variable, and one this `bash -s` never assigns — so every process was
+    // compared against the empty string, a second `dsh web` counted as zero
+    // duplicates, and `core.exclusive` passed on every host it ever ran on.
     'sleep 12',
     'DUP=0',
     'for q in $(pgrep -f "dsh web"); do',
     '  [ "$q" = "$NEWPID" ] && continue',
     '  QH=$(tr "\\0" "\\n" < "/proc/$q/environ" 2>/dev/null | grep "^DSH_HOME=" | head -1 | cut -d= -f2-)',
-    '  [ "$QH" = "$DSH_HOME" ] && DUP=$((DUP+1))',
+    '  [ "$QH" = "$WP_HOME" ] && DUP=$((DUP+1))',
     'done',
     'echo "duplicates=$DUP"',
   ].join('\n')

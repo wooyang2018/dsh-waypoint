@@ -378,8 +378,6 @@ export async function readAgentState(destination, options = {}) {
  * @typedef {object} Requirements
  * @property {string} [dshVersion] Exact DSH version the build targets.
  * @property {boolean} [agent] The remote agent must be installed and live.
- * @property {boolean} [python3] The scenario needs a Python interpreter on the host
- *   (the launch/fixture scripts, not the terminal).
  * @property {boolean} [singleProcess] At most one `dsh web` **on the host**. The
  *   per-`DSH_HOME` rule is always enforced; this is the stricter fact a scenario
  *   states when it needs the machine to itself.
@@ -472,8 +470,17 @@ export function certify(facts, state, requirements) {
   if (facts.processes.length === 0) warnings.push('no dsh web process is running; provisioning or a restart is required')
 
   if (!facts.systemdBus) warnings.push('no systemd --user bus: the deployment is nohup, so a restart re-runs the nohup launch rather than a unit')
-  if (facts.python === '' && requirements.python3 === true) problems.push('python3 is missing; a scenario that needs it cannot run')
-  else if (facts.python === '') warnings.push('python3 is missing; scenarios that need it will be skipped')
+  // Not a per-scenario requirement: the harness itself cannot answer without it.
+  // `readAgentState` parses `agent.json` with a `python3` heredoc, `agentRoute`
+  // speaks the agent's own HTTP through one, and `fault.restart-remote` reads and
+  // kills the host's pid through one — and `run.mjs` calls `readAgentState`
+  // *before* this function runs. Without `python3` the read yields an empty pid,
+  // which surfaces as "agent.json records pid 0, which is not running": a
+  // confident diagnosis of a defect that is not there, on every scenario that
+  // declares `requires.agent`.
+  if (facts.python === '') {
+    problems.push('python3 is missing on the host; the harness reads agent.json, calls the agent routes and restarts the host through it')
+  }
   if (facts.tmpFreeGb > 0 && facts.tmpFreeGb < 2) warnings.push(`/tmp has ${String(facts.tmpFreeGb)} GB free`)
 
   // One build on both sides of the tunnel. `docs/contributing/testing.md` asks

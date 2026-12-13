@@ -390,8 +390,15 @@ describe('mirrored Session rename', () => {
         sessionId: f.prompts[0]?.sessionId,
         title: 'Draft name',
       }])
+      // Title first, then the model selection, then the prompt: materialization
+      // applies both facts the draft recorded before it hands the message over, or
+      // the turn runs under whatever the host had. The selection is here because a
+      // draft now carries the route it was created under — creation resolves it
+      // against the host's catalog, so forwarding it is what keeps the first turn
+      // off a provider that host may not serve.
       assert.deepEqual(f.order, [
         `rename:${f.prompts[0]?.sessionId}`,
+        `selection:${f.prompts[0]?.sessionId}`,
         `prompt:${f.prompts[0]?.sessionId}`,
       ])
       assert.equal(blankSession.seq > 0, true, 'the local draft log is unchanged by the forward')

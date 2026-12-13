@@ -5,11 +5,11 @@
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
     "driver": "ui",
+    "singleProcess": true,
     "fault": true,
     "pluginConfig": {
       "mirrorRemote": false,
-      "reconnect": true,
-      "provisionRetryLimit": 8
+      "reconnect": true
     }
   },
   "steps": [

@@ -141,6 +141,15 @@
       "expect": {}
     },
     {
+      "verb": "mirror.lookup",
+      "args": {
+        "blank": true
+      },
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
       "verb": "ui.type",
       "args": {
         "selector": "textarea, [contenteditable=\"true\"]",

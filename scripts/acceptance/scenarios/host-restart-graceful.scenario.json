@@ -5,6 +5,7 @@
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
     "driver": "host",
+    "singleProcess": true,
     "pluginConfig": {
       "reconnect": true,
       "mirrorRemote": false,

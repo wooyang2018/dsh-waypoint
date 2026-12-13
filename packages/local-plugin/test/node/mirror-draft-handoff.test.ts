@@ -187,10 +187,14 @@ describe('what a draft decides before its first prompt', () => {
       }], 'the host is asked to switch, once, on the Session it just created')
       // Order is the point: a switch applied after the prompt has no effect on the
       // turn that prompt starts, which is the whole reason a draft keeps it.
-      assert.deepEqual(test.order.filter(entry => entry.includes(remoteSessionId)), [
-        `command:${remoteSessionId}:/permission workspace-write`,
-        `prompt:${remoteSessionId}`,
-      ])
+      // Filtered the same way as the policy case above: the draft's own route is
+      // forwarded here too, and enumerating every entry tested which forwards
+      // happen to exist rather than whether the switch lands first.
+      assert.deepEqual(
+        test.order.filter(entry => entry.includes(remoteSessionId))
+          .filter(entry => entry.startsWith('command:') || entry.startsWith('prompt:')),
+        [`command:${remoteSessionId}:/permission workspace-write`, `prompt:${remoteSessionId}`],
+      )
       // The log the mirror now reuses still holds nothing this side wrote.
       assert.deepEqual(choiceEvents(test, draft.localSessionId), [],
         'no locally appended permission event may survive into the mirror log')
@@ -216,10 +220,17 @@ describe('what a draft decides before its first prompt', () => {
         sessionId: remoteSessionId,
         policy: 'never',
       }], 'the host records the policy on the Session it created')
-      assert.deepEqual(test.order.filter(entry => entry.endsWith(`:${remoteSessionId}`)), [
-        `approval:${remoteSessionId}`,
-        `prompt:${remoteSessionId}`,
-      ], 'the policy lands before the turn that would run under it')
+      // Only the relative order of these two is the contract. A draft also carries
+      // the route it was created under, and that is forwarded here as well — the
+      // assertion used to enumerate every entry and broke the moment a second
+      // legitimate forward appeared, which said nothing about the policy landing
+      // first. Filtering to the two entries the claim is about keeps it a claim.
+      const order = test.order.filter(entry => entry.endsWith(`:${remoteSessionId}`))
+      assert.deepEqual(
+        order.filter(entry => entry.startsWith('approval:') || entry.startsWith('prompt:')),
+        [`approval:${remoteSessionId}`, `prompt:${remoteSessionId}`],
+        'the policy lands before the turn that would run under it',
+      )
       assert.deepEqual(choiceEvents(test, draft.localSessionId), [],
         'the mirror log carries no `approval/policy` this side appended')
     } finally {

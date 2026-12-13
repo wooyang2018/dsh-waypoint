@@ -4,7 +4,6 @@
   "requires": {
     "dshVersion": "0.2.2-rc.5",
     "agent": true,
-    "python3": true,
     "driver": "host",
     "pluginConfig": {
       "mirrorRemote": false

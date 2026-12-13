@@ -66,7 +66,9 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | 当场景声明 `requires.agent` 时，`agent.json` 存在且它的 `pid` 活着 | 陈旧的状态文件是上一条的残渣。`port > 0` 由 `agent.state` verb 检查，不由认证检查 |
 | 主机上的 `waypoint-agent/agent-package.tgz` 就是这次要装的插件归档里带的 agent | 一次运行测量的是一个构建。插件来自 checkout，agent 却是另一个 DSH 客户端最后推上去的那份时，两半之间的协议漂移会在报告它的那一半读成产品缺陷——而它看起来完全正常 |
 
-报告但不阻塞的：缺 `systemd --user` bus（部署是 `nohup`）、缺 `python3`（除非场景声明需要）、`/tmp` 空间偏低，以及——只要进程列表是空的——压根没有 `dsh web` 在跑。
+报告但不阻塞的：缺 `systemd --user` bus（部署是 `nohup`）、`/tmp` 空间偏低，以及——只要进程列表是空的——压根没有 `dsh web` 在跑。
+
+`python3` **不在**上面这张表里，但它同样是阻塞的，而且不随场景声明变化：harness 自己要用它读 `agent.json`、调 agent 的路由、重启主机，而 `run.mjs` 在 `certify()` 之前就已经调用 `readAgentState`。所以缺它时读到的是空 pid，`requires.agent` 会把那句报成「agent.json records pid 0, which is not running」——一个不存在的缺陷的确定诊断。这就是它没有 `requires.python3` 这个开关的原因：它不是场景的需要，是这个 harness 的需要。
 
 最后一行有四件事要说清，因为这正是它比看上去更值得标准化成一道门：
 
@@ -182,7 +184,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 这三条各自的产品保障都在代码里，所以它们不是在测一个没有被设计的行为：端口选择优先用远端同号、撞号才换临时端口（`planLocalPort` in `packages/local-plugin/src/ssh/forward.ts`），撞号重试与规划重试都封顶在 `MAX_PORT_ATTEMPTS = 3` 且只对「本地端口被别人抢了」重试（`#publishPortOnce` in `packages/local-plugin/src/service.ts`）；幂等有两道——已 `listening` 且子进程还在就直接返回，并发发布再套一层 `singleFlight`（`publishPort` in 同一文件）；WebSocket 那一半没有产品代码可加，转发是裸 TCP，`ssh -L` 不解析 HTTP，帧能否到达完全由隧道决定。
 
-远端一侧是一个单 socket 的 Python fixture（`remote.serve-fixture`），因为两个服务器绑一个端口不可能，而转发的要义正是它承载 dev server 所说的一切协议。它需要 `python3`——这个场景声明了，终端那个场景没有声明——并且场景结束前它被停掉，好让下一次运行不继承一个被占的端口。
+远端一侧是一个单 socket 的 Python fixture（`remote.serve-fixture`），因为两个服务器绑一个端口不可能，而转发的要义正是它承载 dev server 所说的一切协议。它结束前会把 fixture 停掉，好让下一次运行不继承一个被占的端口。（`python3` 在这台主机上本来就是认证的硬条件，见[认证检查什么](#认证检查什么)，所以这个 fixture 不额外声明它。）
 
 三件是 `ui` 驱动吃了亏才学会的，记在这里，因为每一件当时都表现为「控件不存在」而不是一个 UI 细节。**这三条是驱动契约，不是产品缺陷**——产品不知道测试怎么点它，所以它们住在 `scripts/acceptance/ui-verbs.mjs` 和这一页，只有这两个地方：
 
@@ -208,7 +210,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 {
   "id": "env-certify",
   "title": "A real SSH host is certifiable for acceptance runs",
-  "requires": { "dshVersion": "0.2.2-rc.5", "agent": true, "python3": false },
+  "requires": { "dshVersion": "0.2.2-rc.5", "agent": true },
   "steps": [
     { "verb": "env.certify" },
     {

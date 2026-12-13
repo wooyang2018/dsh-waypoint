@@ -146,11 +146,22 @@ test('a state file naming a dead pid is refused', () => {
   assert.match(result.problems.join(' '), /is not running/u)
 })
 
-test('missing python3 only blocks a scenario that declares it', () => {
-  assert.equal(certify(facts({ python: '' }), state(), { agent: true, python3: true }).status, 'invalid')
-  const optional = certify(facts({ python: '' }), state(), { agent: true, python3: false })
-  assert.equal(optional.status, 'ok')
-  assert.match(optional.warnings.join(' '), /scenarios that need it will be skipped/u)
+test('missing python3 refuses the host, whatever the scenario declares', () => {
+  // The harness reads `agent.json`, calls the agent's own routes and restarts the
+  // host through `python3` heredocs, and `run.mjs` calls `readAgentState` before
+  // `certify()` ever runs. So this is not a per-scenario requirement: without the
+  // interpreter the read yields an empty pid, which `requires.agent` reports as
+  // "agent.json records pid 0, which is not running" — a confident diagnosis of a
+  // defect that is not there.
+  const withoutInterpreter = facts({ python: '' })
+  for (const requirements of [{ agent: true }, { agent: true, python3: false }, {}]) {
+    const result = certify(withoutInterpreter, state(), requirements)
+    assert.equal(result.status, 'invalid', `python3 must block ${JSON.stringify(requirements)}`)
+    assert.match(result.problems.join(' '), /python3 is missing on the host/u)
+    // The message must name the real cause. Reading it as an agent problem is
+    // what made this expensive: the run failed on `pid 0` instead.
+    assert.doesNotMatch(result.problems.join(' '), /pid/u)
+  }
 })
 
 test('a host with no dsh web process is a warning, not a refusal: provisioning can start it', () => {
