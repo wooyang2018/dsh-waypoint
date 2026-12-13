@@ -122,6 +122,63 @@ test('every verb the registry implements is reachable from a scenario written in
   }
 })
 
+/**
+ * Scenarios whose first `ui.*` step is not `ui.dismiss-overlays`.
+ *
+ * Every profile is a fresh `DSH_HOME`, so the first-run surfaces are on screen on
+ * **every** run: a welcome card, a preview notice, and sometimes a "get started"
+ * panel. They intercept pointer events, so a step written before the dismissal
+ * finds nothing behind them and reports it as "the control does not exist" — a
+ * symptom that reads as a product defect rather than as an ordering mistake.
+ *
+ * Keyed on the presence of a `ui.*` step rather than on `requires.driver`: the
+ * scenario that drives the page is what is at risk, and reading the requirement
+ * would let a scenario with `ui` steps and no declared driver slip through.
+ *
+ * @param {readonly { name: string, steps: readonly { verb?: unknown }[] }[]} scenarios
+ * @returns {{ name: string, first: string }[]} One entry per violating scenario.
+ */
+function overlayFirstViolations(scenarios) {
+  /** @type {{ name: string, first: string }[]} */
+  const found = []
+  for (const { name, steps } of scenarios) {
+    const first = steps.find(step => typeof step.verb === 'string' && step.verb.startsWith('ui.'))
+    if (first === undefined || first.verb === 'ui.dismiss-overlays') continue
+    found.push({ name, first: String(first.verb) })
+  }
+  return found
+}
+
+test('a scenario that drives the page dismisses the first-run overlays first', () => {
+  // The rule used to live only in prose, in two places on the acceptance page and
+  // nowhere a run could see it. It is the same shape as the lock: a fact that is
+  // cheap to state and expensive to remember, so it belongs in a check CI runs.
+  const scenarios = scenarioFiles().map((path) => {
+    /** @type {{ steps?: { verb?: unknown }[] }} */
+    const scenario = JSON.parse(readFileSync(path, 'utf8'))
+    return { name: path.split(/[\\/]/u).at(-1) ?? path, steps: scenario.steps ?? [] }
+  })
+  assert.deepEqual(
+    overlayFirstViolations(scenarios).map(entry => `${entry.name} starts with ${entry.first}`),
+    [],
+    'a scenario that drives the page must dismiss the first-run overlays before any '
+    + 'other ui step, or the step behind them fails as "the control does not exist"',
+  )
+})
+
+test('the overlay-first check names the scenario that clicks before dismissing', () => {
+  // A gate whose own failure path was never exercised is indistinguishable from one
+  // that always passes — the same reason `assertNoVerbCollisions` is proven with a
+  // synthetic collision. Both directions are here: a scenario that clicks first is
+  // reported, and one that dismisses first (or never drives the page) is not.
+  const violations = overlayFirstViolations([
+    { name: 'clicks-first', steps: [{ verb: 'ui.click' }, { verb: 'ui.dismiss-overlays' }] },
+    { name: 'dismisses-first', steps: [{ verb: 'ui.dismiss-overlays' }, { verb: 'ui.click' }] },
+    { name: 'never-drives-the-page', steps: [{ verb: 'env.certify' }, { verb: 'agent.state' }] },
+  ])
+  assert.deepEqual(violations, [{ name: 'clicks-first', first: 'ui.click' }])
+})
+
 test('no scenario changed what it asserts without the lock changing too', () => {
   // The cheapest way to turn a red run green is to edit the expectation, and an
   // agent asked to make a suite pass will find it. A hash per file turns that
