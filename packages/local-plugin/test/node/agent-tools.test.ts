@@ -67,40 +67,61 @@ describe('Agent tools groups', () => {
     assert.deepEqual({ ...AGENT_TOOL_SETTINGS_DEFAULT }, { hosts: true, workspaces: true, sessions: true })
   })
 
-  it('registers every tool with a condition that follows its group switch', async () => {
-    const captured: { name: string; when?: () => boolean | Promise<boolean> }[] = []
+  it('registers every tool, and hides a switched-off group by re-restricting the scope', async () => {
+    // DSH `0.3.0-rc.1` removed the per-registration step-time condition
+    // (`register(definition, { when })`) these switches used to ride, so the case
+    // asserts the replacement mechanism instead: every tool is registered
+    // unconditionally, and a switched-off group becomes a `restrict({ deny })` on
+    // the calling scope, re-applied through `apply()` whenever a switch changes.
+    const registered: string[] = []
+    const restrictions: { deny?: readonly string[] }[] = []
+    const disposers: (() => void)[] = []
+    let lifted = 0
     const ctx = {
+      logger: { warn() {}, info() {}, error() {}, debug() {} },
       tools: {
-        register(definition: { name: string }, options?: { when?: () => boolean | Promise<boolean> }) {
-          captured.push({ name: definition.name, when: options?.when })
-          return () => {}
+        register(definition: { name: string }) {
+          registered.push(definition.name)
+          const dispose = () => {}
+          disposers.push(dispose)
+          return dispose
+        },
+        restrict(filter: { deny?: readonly string[] }) {
+          restrictions.push(filter)
+          return () => { lifted += 1 }
         },
       },
     }
     const settings: Record<AgentToolGroup, boolean> = { hosts: true, workspaces: true, sessions: true }
-    registerRemoteTools(ctx as never, {
+    const handle = registerRemoteTools(ctx as never, {
       agentToolsEnabled: (group: AgentToolGroup) => settings[group],
     } as never)
 
-    assert.equal(captured.length, 13)
-    assert.deepEqual(captured.map(tool => tool.name).sort(), [...AGENT_TOOL_NAMES].sort())
-    for (const tool of captured) {
-      assert.equal(typeof tool.when, 'function', `${tool.name} has no activation condition`)
-      assert.equal(await tool.when!(), true, `${tool.name} must start enabled`)
-    }
+    assert.equal(registered.length, 13)
+    assert.deepEqual([...registered].sort(), [...AGENT_TOOL_NAMES].sort())
+    // Everything on is the *absence* of a restriction: `restrict` refuses an empty
+    // filter, and the unfiltered view is what "all groups on" already means.
+    assert.deepEqual(restrictions, [], 'no group is switched off, so nothing is denied yet')
 
-    const byName = (name: string) => captured.find(tool => tool.name === name)!
     for (const group of AGENT_TOOL_GROUP_ORDER) {
       settings[group] = false
-      for (const name of AGENT_TOOL_GROUPS[group]) {
-        assert.equal(await byName(name).when!(), false, `${name} must follow ${group}`)
-      }
-      // A neighbour in another group keeps its own answer.
+      handle.apply()
+      const latest = restrictions.at(-1)
+      assert.ok(latest?.deny !== undefined, `${group} must deny its own tools`)
+      assert.deepEqual([...latest.deny], [...AGENT_TOOL_GROUPS[group]], `${group} denies exactly its group`)
+      // A neighbour in another group is not named by this group's restriction.
       const other = AGENT_TOOL_GROUP_ORDER.find(candidate => candidate !== group)!
-      const neighbour = AGENT_TOOL_GROUPS[other][0]!
-      assert.equal(await byName(neighbour).when!(), true, `${neighbour} must not follow ${group}`)
+      for (const name of AGENT_TOOL_GROUPS[other]) {
+        assert.ok(!latest.deny.includes(name), `${name} must not be denied by ${group}`)
+      }
       settings[group] = true
+      handle.apply()
     }
+
+    // Back to everything on, the last apply must have lifted its restriction
+    // rather than installing an allow-everything one.
+    assert.ok(lifted > 0, 'a restriction is disposed when the switches no longer need it')
+    handle.dispose()
   })
 })
 
