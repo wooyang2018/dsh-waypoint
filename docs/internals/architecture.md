@@ -147,6 +147,30 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 
 `grep '^| '` 会连表头一起数进来，所以后面那个 `grep -v` 是必需的——少了它得到的是 34，而那个数没有意义（它把两列表头当成了一条限制）。
 
+### 4.1 这 33 条里，哪些是墙，哪些只是我们还没做
+
+上表把两类东西写在了同一个形状里：**约束**（本仓库改不动）与**决定**（我们选了不做）。读者从「已知限制」这四个字里分不出它们，而它们的后续动作完全不同——前者只能写文档，后者是一张待办。一次 2026-12 的复核按「能不能靠改代码消掉」重判了一遍，判据只有一条：约束是否落在本仓库之外。
+
+**为什么「需要一条协议」不构成理由。** 这条隧道两端都是本仓库的代码（`packages/protocol` 的路由表、`packages/remote-agent`、`packages/local-plugin`），`provisionRemoteAgent` 成对部署它们，每条路由都过 `AgentCapability` 协商。所以「加一条路由」等于「加一条我们自己的路由」，旧 agent 按能力降级；把它当成不可逾越的边界，是把第三方 API 的规则套在了自己的线上。上一轮复核正是这么错的，结论因此从「33 条无一能改」更正为下面三档。
+
+| 档 | 含义 | 行 |
+|---|---|---|
+| **结构性的** | 缺的东西在仓库之外：第三方包的方法名、浏览器强制的策略、重启后已销毁的活对象、本仓库发不出去的基础设施 | 4、5、9、12、19、26、28（以及 16 的 iframe 一半） |
+| **我们还没做** | 两端都在我们手里，改得动；成本从「一个参数」到「一条新路由 + 一个适配器」不等 | 1、2、6、7、10、11、13、14、17、18、20、21、22、23、24、25、27、30、31、32、33（**7 的 `fs` 一半已在本轮修好**） |
+| **陈述已过期** | 表里那句话不再描述代码 | 已在上一轮改正（见 §4 表内的修订） |
+
+三条判得最不费劲、也最该先做的：
+
+- **7 与 24 是同一个漏传的证据。** 路径归属的第三层（「会话自己主机上的任何路径」）早就实现了（`mirror/path-owner.ts` 的 `session` 分支、`AttributionReader.remoteContextForSessionPath`），`remote/subprocess.ts`（`order: ['claims','session','provenance']` 配 `lastResolvedSession()`）与 `remote/working-directory.ts`（`order: ['claims','session']` 配 `session.id`，注释里写着「这就是 `remote/fs.ts` 用的规则」）都在用，**只有 `remote/fs.ts` 的 `order` 里没有 `session`**；`#isRemoteMenuPath` 同样绕过了它。**已按此修好 `fs` 那一半并补了两条用例**（一条证明会话证据能把工作区之外的路径归到它自己的主机，一条证明没有证据时同一拼写仍读作本地），撤掉那两行会红。
+  - 但有一半改不动，必须说清：DSH 的 `fs.resolve(path, opts: { cwd?, signal? })` **签名里没有会话**。所以 `fs` 只能靠 `lastResolvedSession()`（一个带 TTL 的「最近解析过的会话」）间接拿到，那是可用的近似而不是精确答案；`working-directory` 与 `subprocess` 手里有真会话，那边才是精确的。把这条写成「一行参数」会高估它。
+  - 第 24 条仍有工作：`#isRemoteMenuPath` 走自己的 `remoteContextForRemotePath` 判断，要改成同一条 `attributeRemotePath` 调用才能真正共用这份证据。
+- **17 的「内存里」是决定，不是天条。** `#doConnect` 的注释自己写着「集合只在内存里，而重连不知道用户还要哪些」——后半句是 UX 缺口，不是技术缺口。把要发布的远端端口记进 `HostRecord`（`modelSource`、`autoProvision` 都是这么加的）、升 `HOST_STORE_VERSION`、在 `#doConnect` 之后惰性重建，就能让端口活过重连。**必须同时给一个「取消发布」入口**，否则正是那段注释担心的幽灵行。
+- **33 与它的邻居形状一致。** 远端 agent 本来就能 `ctx.get('agentPresets')`（`remote-agent/src/catalog.ts` 用它列 `/` 菜单），只是从没通过路由提供 `select`；而 `setForwardedApprovalPolicy` 已经把「拿会话的活 agent、调它的服务」这条路走通了。一条 `POST /sessions/:id/preset` + 一个适配器 + 一个 `session.preset` 能力，就能把「具名拒绝」变成转发。表里那句理由（「改了也只作用于这台机器」）反对的是**本地写**，不是转发——这是两个决定。
+
+还有两条要纠正旧措辞，而不是新加待办：**13（Windows 远端）不是 OS 约束**，是 `renderBootstrapScript` 选 bash、`node.ts` 用 `uname` 挡、`StartMode` 只有 `systemd|nohup|none` 三个我们自己的决定；**14（node-pty）**只有一半在外面（`@lydell/node-pty` 的预编译平台集），而「绑定加载不了就整台主机没有终端」是 `remote-agent/src/pty.ts` 里 `probePty()` 的全有全无分支，我们自己的。
+
+这张表**不排期**：它只回答「这道墙是不是真的」。真要做时，行号就是入口。
+
 ## 5. 想改某处行为看哪里
 
 | 想改的行为 | 入口 |

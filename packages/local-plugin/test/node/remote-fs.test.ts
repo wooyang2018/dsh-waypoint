@@ -141,6 +141,95 @@ function install(service: any, hosts: any, mirrors: any = fakeMirrors()) {
   return installRemoteFileSystem(ctx, mirrors, hosts as any)
 }
 
+/**
+ * A host whose only claim is the Session that just resolved a path through it.
+ *
+ * `remoteContextForSessionPath` is the layer that answers "the Session is on this
+ * host, so the path is in that host's world even though no mirrored *workspace*
+ * covers it" — the shape of a remote `/cd` to a directory outside every
+ * checkout, which is exactly what the file panel and Git need to keep working.
+ * The adapter has to pass the evidence; without it this host answers nothing and
+ * the path reads as unattributable.
+ */
+function hostWithOnlySessionEvidence(
+  // No default: `hostWithOnlySessionEvidence(undefined, false)` has to mean
+  // "no Session can vouch for this path", and a defaulted parameter would
+  // silently turn that back into the attributed case.
+  resolved: string | undefined,
+  enclosed = true,
+) {
+  return {
+    lastResolvedSession(): string | undefined { return resolved },
+    remoteFileContext() { return undefined },
+    // No workspace root encloses the path — that is what makes the Session the
+    // only layer that can answer. `enclosed` is separate because "no workspace
+    // covers this" and "some mirror encloses this" are different facts: the
+    // contrast case below needs the second to be false too, or the adapter
+    // records a routing miss for a path it never treated as remote.
+    ownsMirroredRemotePath(path: string) { return enclosed && path.startsWith('/data/') },
+    remotePathClaimants() { return [] },
+    remoteContextForRemotePath() { return undefined },
+    mintedContextForPath() { return undefined },
+    // The real service answers only for the Session it was handed: no Session,
+    // no host. That is why the contrast case below can reach "local".
+    hostForRemotePathOnBehalfOf(path: string, sessionId?: string) {
+      // `resolved === undefined` means nothing can vouch for the Session, so this
+      // host answers nothing — the same thing the real service does when the
+      // evidence has aged out.
+      if (resolved === undefined || sessionId !== resolved) return undefined
+      return path.startsWith('/data/') ? 'host-9' : undefined
+    },
+    remoteContextForSessionPath(sessionId: string, path: string) {
+      if (resolved === undefined || sessionId !== resolved || !path.startsWith('/data/')) return undefined
+      return { hostId: 'host-9', remoteRoot: '/data', anchor: '/local/host-9' }
+    },
+    noteMintedRemotePath() {},
+  }
+}
+
+describe('a remote path only a Session can attribute', () => {
+  it('is routed to the Session\'s own host instead of reading as local', async () => {
+    // The evidence order is the point: `claims` finds nothing (no workspace root
+    // encloses `/data/shared`), so the answer can only come from the Session.
+    const service = fakeFs()
+    const hosts = fakeHosts()
+    const restore = install(service, hosts, hostWithOnlySessionEvidence('session-1') as never)
+    try {
+      const target: any = await service.resolve('/data/shared/notes.txt', { cwd: '/data/shared' })
+      // `processPath` is what proves the target is the host's: the adapter
+      // answers the remote spelling for a target it encoded, and the stock
+      // resolver never saw the path.
+      assert.equal(service.processPath(target), '/data/shared/notes.txt')
+      assert.equal(service.calls.some((call: string) => call.startsWith('resolve:')), false,
+        'the local resolver must not run for a path the Session attributed')
+    } finally {
+      restore()
+    }
+  })
+
+  it('still reads a path this machine cannot attribute as local', async () => {
+    // The contrast that keeps the rule honest: with no Session evidence, the same
+    // spelling is a local path and the stock resolver owns it.
+    const service = fakeFs()
+    const hosts = fakeHosts()
+    // A Session whose evidence has aged out, and no base either: the same spelling
+    // then has to read as local, which is the boundary the rule draws. A `cwd`
+    // would reopen it through `provenance` — a caller that resolved the path
+    // against a workspace root is evidence in its own right — so this case passes
+    // none, which is the only shape where nothing in the repo claims the path.
+    const mirrors = hostWithOnlySessionEvidence(undefined, false)
+    const restore = install(service, hosts, mirrors as never)
+    try {
+      await service.resolve('/data/shared/notes.txt')
+      assert.deepEqual(hosts.calls, [], 'no host was contacted')
+      assert.equal(service.calls.some((call: string) => call.startsWith('resolve:')), true,
+        'the local resolver answered')
+    } finally {
+      restore()
+    }
+  })
+})
+
 describe('remote filesystem routing', () => {
   it('resolves an anchor path to a remote target', async () => {
     const service = fakeFs()
