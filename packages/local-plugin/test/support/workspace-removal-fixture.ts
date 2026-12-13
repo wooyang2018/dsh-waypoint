@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
+import type { SessionEvent, SessionHeaderMeta, SessionId } from '@deepseek-ai/dsh-session'
 import type { RemoteApprovalRequest, RemoteQuestionOutcome, RemoteQuestionRequest, RemoteSessionEvent, RemoteSessionSummary, RemoteWorkspace, SessionSnapshot } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
@@ -378,7 +379,28 @@ export async function removalFixture(
     mirrorPollMs: 500,
     mirrorRemote: options.mirrorRemote ?? true,
   } as ResolvedConfig
-  let service = new RemoteMirrorService(ctx, hosts, config, options.clock)
+  /**
+    * Build a local Session over this fixture's store.
+    *
+    * The real chain is `sessionData.create` + `Session.fromData` + `sessions.enter`,
+    * which needs services a double does not carry; the mirror takes a factory so the
+    * double can end in the store's own `create`.
+    */
+  const sessionFactory = {
+    async create(id: SessionId, meta: SessionHeaderMeta, seed?: readonly SessionEvent[]) {
+      // Reuse the store's own construction so the double keeps one create path; the
+      // mirror only needs the Session it returns. The seed arrives as a real
+      // `SessionEvent[]` and this store seeds from the wire shape, so the two
+      // vocabularies meet here and the cast stays on one line.
+      const created = makeSession(id, {
+        ...seed === undefined ? {} : { seed: seed as unknown as SessionSnapshot['events'] },
+        meta: meta as unknown as Record<string, unknown>,      })
+      sessions.set(id, created)
+      return { session: created as never, detach: () => { sessions.delete(id) } }
+    },
+  }
+
+  let service = new RemoteMirrorService(ctx, hosts, config, options.clock, undefined, sessionFactory)
   /**
    * Install the real archive interposer over the fake registry.
    *
@@ -467,7 +489,7 @@ export async function removalFixture(
     async restart(beforeStart?: () => Promise<void>) {
       await service.dispose()
       await beforeStart?.()
-      service = new RemoteMirrorService(ctx, hosts, config, options.clock)
+      service = new RemoteMirrorService(ctx, hosts, config, options.clock, undefined, sessionFactory)
       uninstallArchive()
       uninstallArchive = installRemoteSessionArchive(ctx, service)
       await service.start()

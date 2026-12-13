@@ -697,6 +697,40 @@ export interface MirrorLocalFiles {
 export const SYSTEM_LOCAL_FILES: MirrorLocalFiles = { stat, readFile }
 
 /**
+ * How the mirror builds one local Session, and what a double has to answer.
+ *
+ * DSH 0.3 removed `SessionStore.create`: building a Session is now
+ * `ctx.sessionData.create` (header and stored record), then `Session.fromData`
+ * (surface replay and the marker `mode` requires), then `sessions.enter`
+ * (publication). That chain reaches two Host services and a concrete class, none of
+ * which a double can satisfy — its store holds fake Session records, not `Session`
+ * objects — so the seam lives here, the way {@link MirrorLocalFiles} carries the
+ * filesystem: one structural interface, a real default, and an injected double.
+ */
+export interface MirrorSessionFactory {
+  /**
+   * Create one local Session and publish it.
+   *
+   * The Session type is erased to `unknown` in the returned pair on purpose. A real
+   * implementation returns a `Session`, and every production call site narrows it back
+   * immediately; a double returns its own record, which cannot be structurally
+   * reconciled with `Session` (the store interface is a `Service` over real instances).
+   * Typing it as `Session` here pushed a cast into each fixture instead — the same
+   * widening, but repeated and silent.
+   *
+   * @param id - identity of the new Session.
+   * @param meta - storage metadata the header is built from.
+   * @param seed - replay events for a mirrored Session, contiguous from seq 0.
+   * @returns the live Session and the disposer that detaches it.
+   */
+  readonly create: (
+    id: SessionId,
+    meta: SessionHeaderMeta,
+    seed?: readonly SessionEvent[],
+  ) => Promise<{ session: unknown; detach: () => void }>
+}
+
+/**
  * Translate one activation prompt into the parts this route forwards.
  *
  * Text travels as text. A staged `file` is read out of the *local* attachment
@@ -877,6 +911,10 @@ export class RemoteMirrorService {
     meta: SessionHeaderMeta,
     seed?: readonly SessionEvent[],
   ): Promise<{ session: Session; detach: () => void }> {
+    if (this.#sessionFactory !== undefined) {
+      const created = await this.#sessionFactory.create(id, meta, seed)
+      return { session: created.session as Session, detach: created.detach }
+    }
     const data = await this.#sessionData.create(id, meta, {
       ...seed === undefined || seed.length === 0 ? {} : { seed },
     })
@@ -1053,6 +1091,8 @@ export class RemoteMirrorService {
   readonly #platform: NodeJS.Platform
   /** This machine's filesystem, for the `@` references that mean a local file. */
   readonly #localFiles: MirrorLocalFiles
+  /** Injected Session constructor; absent means the real DSH chain. */
+  readonly #sessionFactory: MirrorSessionFactory | undefined
   #state: MirrorState = { version: MIRROR_VERSION, sessions: {}, workspaces: {}, testHidden: [] }
   #testVisibility: TestVisibility = { hiddenPaths: [], hiddenWorkspaceIds: [] }
   #runtimes = new Map<string, MirrorRuntime>()
@@ -1225,6 +1265,7 @@ export class RemoteMirrorService {
     config: ResolvedConfig,
     clock: MirrorClock = SYSTEM_CLOCK,
     localFiles: MirrorLocalFiles = SYSTEM_LOCAL_FILES,
+    sessionFactory?: MirrorSessionFactory,
     platform: NodeJS.Platform = process.platform,
   ) {
     this.#ctx = ctx
@@ -1246,6 +1287,7 @@ export class RemoteMirrorService {
     this.#config = config
     this.#clock = clock
     this.#localFiles = localFiles
+    this.#sessionFactory = sessionFactory
     this.#claims = new ClientClaimState({ clock })
     // The record file's owner. `beforeWrite` is the one thing this class keeps: the
     // replay tables live on the records, so a save has to snapshot them first, and

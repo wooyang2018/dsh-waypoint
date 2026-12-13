@@ -439,3 +439,45 @@ describe('an agent that cannot serve the mutations', () => {
     }
   })
 })
+
+describe('restoring a registration the host re-created at the same path', () => {
+  /**
+   * The shape `Restore mirror` produces on a real host.
+   *
+   * The button registers the directory again through `workspaceController`, and the
+   * host mints a *new* workspace id for the same path — the directory was never
+   * removed, only its registration. `mirrorState` matches a removed row by id **or**
+   * by path, so the row must go back to active even though the id it is asked about
+   * has never been seen here.
+   *
+   * This is the case a real `settings-workspaces` run failed on, and the existing
+   * coverage missed it: `add()` above always re-sends the same id, which is the
+   * easier half.
+   */
+  it('goes back to active when the explicit add carries a new id for the same path', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId)!
+      await f.registry.delete(localId)
+      assert.equal(f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path), 'removed')
+
+      // What the host answers after re-registering the same directory.
+      const replacement = { ...f.workspace, workspaceId: 'replacement-at-the-same-path' }
+      await f.add(f.host.id, replacement)
+
+      assert.equal(
+        f.service.mirrorState(f.host.id, replacement.workspaceId, replacement.path),
+        'active',
+        'a re-registered directory must not stay removed because its id changed',
+      )
+      // The old key must not linger as a second row for one directory.
+      assert.equal(
+        f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path),
+        'active',
+        'and the path still answers for the old id, since the mirror is one directory',
+      )
+    } finally { await f.close() }
+  })
+})

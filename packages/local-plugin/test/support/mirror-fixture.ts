@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import type { SessionStore } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeaderMeta, SessionId, SessionStore } from '@deepseek-ai/dsh-session'
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import type {
   AcceptedResult,
@@ -1264,8 +1264,29 @@ export function harness(
   // time. A case that flips the platform afterwards keeps the platform it started
   // with — the seam is a constructor argument, not a runtime switch.
   let platform: NodeJS.Platform = initialPlatform ?? process.platform
-  const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, platform)
-  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, platform)
+  /**
+   * Build a local Session the way the real chain does, over this fixture's store.
+   *
+   * DSH 0.3's `ctx.sessionData.create` + `Session.fromData` + `sessions.enter`
+   * need two Host services and a concrete class the double cannot satisfy, so the
+   * mirror takes a factory and the double supplies one that ends in the store's own
+   * `create` — the same call that already forwards `session/event` to the mirror.
+   */
+  const sessionFactory = {
+    async create(id: SessionId, meta: SessionHeaderMeta, seed?: readonly SessionEvent[]) {
+      // The mirror hands a real `SessionEvent[]` (the folded remote log); this store
+      // seeds from the wire shape instead. Both name the same fields, so the boundary
+      // is where the two vocabularies meet and the cast is confined to this one line
+      // rather than spreading through the double.
+      const created = store.create(id, {
+        ...seed === undefined ? {} : { seed: seed as unknown as Snapshot['events'] },
+        meta: meta as unknown as Record<string, unknown>,      })
+      return { session: created, detach: () => { sessions.delete(id) } }
+    },
+  }
+
+  const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform)
+  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform)
 
   return {
     service,
