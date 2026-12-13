@@ -598,7 +598,10 @@ try {
   // so without this the only evidence a scenario failure leaves is what the DOM
   // ended up looking like — which is exactly how "the attachment is in the
   // composer, and the prompt never arrived" survived several rounds of looking.
-  if (host !== undefined && Array.isArray(host.consoleMessages) && host.consoleMessages.length > 0) {
+  // Written whenever a page existed, including when it reported nothing: an absent
+  // file cannot be told apart from a run that never collected any, and "the page was
+  // silent" is a finding worth being able to read rather than infer.
+  if (host !== undefined && Array.isArray(host.consoleMessages)) {
     writeArtifact('browser-console.json', host.consoleMessages)
     const errors = host.consoleMessages.filter(item => item.kind !== 'console.warning')
     log(`browser reported ${String(host.consoleMessages.length)} message(s), ${String(errors.length)} of them errors`)
