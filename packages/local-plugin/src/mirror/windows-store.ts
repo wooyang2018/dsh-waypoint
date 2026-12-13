@@ -84,24 +84,40 @@ export async function loadWindows(file: string): Promise<StoredWindows | undefin
 }
 
 /**
+ * The mode a new sidecar is created with.
+ *
+ * Exported so a test can assert the *request*, not the result: the tables name
+ * hosts, so the file must be owner-only, and `0o600` matches `mirrors.json` beside
+ * it. On Windows `mode` is accepted and ignored — the ACL comes from the parent
+ * directory — so asserting the file's bits there asserts the platform, not this
+ * code. Naming the value is what makes it assertable everywhere: a case can
+ * compare the request against this constant without depending on the filesystem
+ * modelling POSIX bits at all.
+ */
+export const WINDOWS_FILE_MODE = 0o600
+
+/**
  * Write the replay tables, replacing the file atomically.
  *
  * The temp file plus rename is what keeps a concurrent reader (the next start,
- * after an unclean shutdown) from parsing half a document; `0o600` matches
- * `mirrors.json`, which describes the same hosts.
+ * after an unclean shutdown) from parsing half a document, and
+ * {@link WINDOWS_FILE_MODE} keeps the result owner-only.
  *
  * @param file - path from {@link windowsFile}.
  * @param windows - tables by mirror key; the caller's snapshot, not a live map.
+ * @returns the mode the write was issued with, so a caller can assert the request
+ *   on a platform whose filesystem does not report it back.
  */
 export async function saveWindows(
   file: string,
   windows: Record<string, ReadonlyArray<readonly [number, number]>>,
-): Promise<void> {
+): Promise<{ mode: number }> {
   await mkdir(dirname(file), { recursive: true })
   const text = `${JSON.stringify({ version: WINDOWS_VERSION, windows }, null, 2)}\n`
   const temp = `${file}.${randomUUID()}.tmp`
-  await writeFile(temp, text, { mode: 0o600 })
+  await writeFile(temp, text, { mode: WINDOWS_FILE_MODE })
   await rename(temp, file)
+  return { mode: WINDOWS_FILE_MODE }
 }
 
 /** Whether a parsed JSON value is a plain object. */

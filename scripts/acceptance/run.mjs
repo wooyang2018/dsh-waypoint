@@ -699,6 +699,7 @@ async function runSteps() {
         false,
         'the step completed, so there was no refusal to compare with expectError',
       )
+      log(`step ${label} was expected to refuse and did not`)
     }
     if (step.expect !== undefined) {
       // The verb's own `exact(...)` checks and the scenario's `expect` end up in

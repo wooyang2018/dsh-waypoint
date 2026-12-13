@@ -68,7 +68,7 @@
 | 运行时路由 | `subprocess`、`fs`、`sandbox`、`sandboxPolicy`、`workspaceChanges`、`workingDirectory` | 一次调用在**本机**跑还是在**会话所属主机**跑（[files-and-terminals.md](files-and-terminals.md)） |
 | 文件树与终端 | `workspaceFiles`、`sessionFileReferences`、`terminalController` | 原生文件面板、搜索、`@` 菜单与 PTY 的答案来自哪台机器（[files-and-terminals.md](files-and-terminals.md)） |
 | 会话自有状态 | `sessionController`（队列、重命名、fork、模型选择、路径打开）、`workspaceRegistry`（归档与取消归档）、`workspaceController`（工作区重命名）、`commands`、`sessionSkillCatalog` | 把一次写转发给会话的拥有者，而不是本地作答（[session-adapters.md](session-adapters.md)） |
-| 镜像命名空间策略 | `goals`、`agentTeams`、`jobController`、`subagents`、`messageFeedback`、`sessionFeedback`、`sessionToolResults`、`agentPresets`、`permissionPresets`、`userApproval`、`userQuestions` | 逐命名空间决定转发、拒绝还是留本地（[session-adapters.md](session-adapters.md)） |
+| 镜像命名空间策略 | `goals`、`agentTeams`、`jobController`、`subagents`、`messageFeedback`、`sessionFeedback`、`sessionToolResults`、`agentPresets`、`permissionPresets`、`approval`、`userQuestions` | 逐命名空间决定转发、拒绝还是留本地（[session-adapters.md](session-adapters.md)）。`approval` 是 `dsh-user-approval` 注册服务时用的名字，与包名不同 |
 
 另有 `tools` 上的**注册**（不是替换）：13 个 `remote_*` 模型工具，外加一条 `tools/pre-execute` 守卫，让每个主机写操作先要一次审批（`packages/local-plugin/src/tools.ts`）。
 
@@ -106,14 +106,14 @@
 | 超过 `mirrorMaxEvents` 的远端会话只镜像尾部 | 快照的语义是"最新一页"，更早的历史留在远端界面（[sessions.md](sessions.md)） |
 | 冷会话没有事件流，只能轮询 | 跟随需要内存里的日志，所以远端答 `session/not-live`；写不受影响，因为追加进会话的路由会先 resume（[session-events.md](session-events.md#5-上行事件流与序号映射)） |
 | 锚点目录是空的，本地读 `fs` 看不到任何东西 | 远端内容从不落到本地磁盘 |
-| `workspaceFiles` 的方法被改名会安静地关掉文件路由 | 安装步骤检查活服务并报告 `fileRouting: 'bypassed'`（[files-and-terminals.md](files-and-terminals.md)） |
+| `workspaceFiles` 的方法被改名会关掉文件路由，但**不是安静的** | 安装步骤先 `checkPatchContract`，不通过就告警并把 `fileRouting: 'bypassed'` 写进 routing 汇，设置卡片上会显示这一行（[files-and-terminals.md](files-and-terminals.md)） |
 | `workingDirectory` 的方法被改名会重新拿本地磁盘校验远端 cwd | 对着 `REQUIRED_WORKING_DIRECTORY_METHODS` 检查，报告 `workingDirectoryRouting: 'bypassed'`（[files-and-terminals.md](files-and-terminals.md)） |
-| 比 `type` 字段更老的 agent 无法 stat 远端目录 | 该字段在协议上可选，缺失按 `file` 读，复现旧行为（[files-and-terminals.md](files-and-terminals.md)） |
+| 比 `type` 字段更老的 agent 把远端目录报成普通文件 | 该字段在协议上可选，缺它时本地适配器答 `result.type ?? 'file'`——**不是报错，而是目录看起来像文件**。今天的 agent 已经对目录答 `directory`（`fileStat` 专门为此不再抛错），所以这一条只对旧 agent 成立 |
 | 落在所有镜像工作区之外的远端 cwd 无法从本地菜单到达 | `fs` 适配器只经由工作区根把远端路径归属到主机，拒绝猜一个；agent 自己的工具仍能在那个目录里跑（[mirror-host-resolution.md](mirror-host-resolution.md)） |
 | 镜像会话的子 agent 起在主机上，主机 profile 没组合过的 backend 不可用 | 子会话属于拥有其父会话的进程——目录、seed、工具都是那个世界的——所以 start 转发而不模拟，拒绝时点名 backend（[sessions.md](sessions.md#3-门面-agentremotemirroragent)）。它**刻意**不映射到另一个 backend：`fork` 读父会话已完成的轮，`spawn` 不读，换一个会报一次看不到对话的交接 |
 | 转发出去的子会话激活握在主机进程里，主机重启就丢 | `result` 与 `dispose` 属于主机运行时返回的对象，无法从 Session id 重建。登记表有界且在内存里，缺失的 receipt 答 `subagent/unknown-child`，镜像把它报成 `subagent/receipt-lost` 而不是编一个结果（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 | 转发的子 agent 提示只带文本 | 附件走 prompt 路由的暂存步骤，start 路由没有这一步，所以字节被拒绝而不是被悄悄丢掉 |
-| 远端 diff 与部分高级文件操作仍走原生工具结果 | 只拦截 §3 列出的服务；其余仍由本机作答 |
+| 未被 §3 列出的服务仍由本机作答 | 只拦截那张表里的服务。`tools` 只有注册、没有替换；`ctx.fs` **刻意只改读方法**（写仍落在本机那一侧，见 `packages/local-plugin/src/remote/fs.ts` 的 `replaceMethods`），因为写远端文件得走远端的路径校验，而那不是一次 `fs` 调用能表达的。**远端 diff 已经在表内**：改动卡片与 diff 走 `workspaceChanges` 的 `summary`/`diff` 转发到主机（`REQUIRED_WORKSPACE_CHANGES_METHODS`） |
 | 需要 SSH 可达；不做中继或 NAT 穿透 | 目前只有 `ssh -L` / `-R` |
 | 不支持 Windows 远端 | bootstrap 是 POSIX bash，Node.js 也按 Linux/macOS 处理 |
 | 远端终端需要一个有 `node-pty` 预编译的 OS | PTY 由 `@lydell/node-pty` 在 agent 进程里 fork，平台包里带二进制；没有解释器也没有 helper 进程 |
@@ -121,13 +121,13 @@
 | 端口转发可用，但页面仍拒绝在侧栏渲染 | 原生浏览器的 iframe 策略（`X-Frame-Options`、混合内容）不因一次转发而改变（[port-forwarding.md](port-forwarding.md)） |
 | 已发布的端口在重启或重连后消失 | 集合只在内存里；下一次点击会重新发布（[port-forwarding.md](port-forwarding.md)） |
 | 纯文本里的无 scheme 地址点不动 | 拦截器只读 `a[href]`，改写转写文本去补链接的方案被否掉（[port-forwarding.md](port-forwarding.md)） |
-| 远端 agent 早于 `session.catalog` 时镜像的 `/` 菜单为空 | 目录按 capability 协商，老 agent 保留本地答案而不是给一个空菜单（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
+| 远端 agent 早于 `session.catalog` 时镜像的 `/` 菜单是**具名拒绝**，不是空菜单 | 目录按 capability 协商，缺它时 `requireCapability` 抛 `agent/unavailable` 并指向"重装 agent"，绝不回落到本机 catalog——本机那份描述的是这台机器的登记表，把它显示在远端会话下正是这套分类要消除的分歧（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
 | 转发命令的结果可能晚于它自己的请求超时 | handler 合法地可以跑几分钟；结算仍从镜像日志回来（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
 | 压缩过的镜像只剩命令行，没有压缩卡片 | 只在窗口丢掉 checkpoint 的 span 或 agent 更老时发生：`isInjectedContext` 之外的事件都重放，包括压缩括号，放不下的卡片退化成命令行（[session-events.md](session-events.md#9-压缩卡片的重建)） |
 | 远端读失败时镜像的 `@` 菜单退回本机文件 | 空菜单会断言远端项目没有文件，所以只记日志并保留本地答案（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 恰好落在镜像远端工作区里的本地路径被当成远端引用转发 | 归属先于拼写：远端菜单搜的就是那棵树，所以那里的路径算远端的；暂存附件仍可覆盖本地文件（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 落在所有镜像工作区之外的远端 `/cd` 在 POSIX 客户端被当成本地路径 | 没有工作区根认领它，就无法与本地路径区分；与文件菜单同一个边界（[mirror-host-resolution.md](mirror-host-resolution.md)） |
-| 没有 `fileReferences` provider 的远端主机与空项目无法区分 | 这个能力是 agent 构建期的属性，不是运行时探测；可见的是委派式回退与它的告警（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
+| 远端缺 `fileReferences` provider 时镜像的 `@` 菜单退回本机文件 | 远端对"没有 provider"答的是 `request/invalid`（不是空列表），而本地适配器把**任何**失败折成本机列表并记一条点名主机的 warn——于是"远端没 provider"与"远端项目是空的"在菜单上看起来一样（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 镜像会话的 goal、Team 模式与 job 名单路由需要较新的远端 agent | 每条路由按 capability 协商（`session.goals`、`session.team`、`session.jobs`）；老 agent 像断连主机一样被拒绝，而不是退回本地写或空名单（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 | 镜像会话拒绝 `jobs.kill`、子 agent 的 prompt 与 interrupt、消息反馈、会话反馈、实时工具结果 | 每一项都写远端进程拥有的状态：任务控制与子会话控制需要本版本没有的路由，反馈会写进没人对账的日志，实时工具值只存在于跑过那个工具的进程内存里（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 | 对镜像会话做 fork 需要较新的远端 agent | `session/fork` 按 capability 协商；老 agent 像断连主机一样被拒绝，而不是把重放切进一个没人能跑的子会话（[sessions.md](sessions.md#8-归档重命名与-fork)） |
@@ -135,9 +135,17 @@
 | 镜像会话上 `/export` 被拒绝，页头下载给出远端界面提示 | ZIP 路由读的是**持久化**日志，而 seed 出来的镜像没有，下载会答 `session not found`；导出远端自己的日志需要本版本没有的下载通道（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
 | `schedule` 不镜像，镜像的 job 名单只读 | `remote.schedule.*` 是主机全局登记表而不是会话状态，kill 一个 job 需要拥有 id 映射的路由（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 | 远端 job 的 `spillPaths` 指的是远端主机上的文件 | 名单帧是远端自己的投影，原样转发；本地读不到那些路径（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
-| 在已物化的镜像会话上选 preset 只作用于本地 | 远端 preset 在它创建时就定下了；草稿上本地选择才是远端创建时用的值，所以这一项按设计留本地（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
+| 在已物化的镜像会话上选 preset 是**具名拒绝**；草稿仍走本地 | 远端 preset 在会话创建时就定下了，本地写只会往远端日志里塞一条它没写过的节点。分类表里这一条是 `refuse` 而不是 `delegate`，只有 `remoteSessionId` 为空的草稿保留原装方法（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 
 「评估过、决定不做」的那几项——`mirror/service.ts` 的端口化、三份 `agentFor` 的合并、`remote-agent/service.ts` 的单类拆分、`workspace-add.ts` 的手写 DOM、`attachment.read` 的流式化——连同当时量过的规模与不做的理由，记在 [pitfalls.md](../contributing/pitfalls.md#明知的未做项)。
+
+**这张表有多少行不写在这里**，因为行数会随每一次得到结论的代价变化，而写死一个数会让它安静地过期。要核对时数一遍（33 行限制是写这段话时的读数）：
+
+```sh
+sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.md | grep '^| ' | grep -v '^| 限制 ' | wc -l
+```
+
+`grep '^| '` 会连表头一起数进来，所以后面那个 `grep -v` 是必需的——少了它得到的是 34，而那个数没有意义（它把两列表头当成了一条限制）。
 
 ## 5. 想改某处行为看哪里
 

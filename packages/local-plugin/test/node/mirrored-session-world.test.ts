@@ -135,7 +135,7 @@ describe('approval policy on a mirrored Session', () => {
       setPolicy(_agent: unknown, _policy: string) { this.calls.push('local') },
     }
     const mirrors = fakeMirrors()
-    install({ userApproval: approvals }, installMirroredApprovalPolicy, mirrors)
+    install({ approval: approvals }, installMirroredApprovalPolicy, mirrors)
     approvals.setPolicy({ id: 'mirror-1', session: {} }, 'never')
     assert.deepEqual(mirrors.approvalForwards, [{ sessionId: 'mirror-1', policy: 'never' }])
     assert.deepEqual(approvals.calls, [], 'no local `approval/policy` event is written')
@@ -147,7 +147,7 @@ describe('approval policy on a mirrored Session', () => {
       setPolicy(_agent: unknown, _policy: string) { this.calls.push('local') },
     }
     const mirrors = fakeMirrors()
-    install({ userApproval: approvals }, installMirroredApprovalPolicy, mirrors)
+    install({ approval: approvals }, installMirroredApprovalPolicy, mirrors)
     approvals.setPolicy({ id: 'local-1', session: {} }, 'ask')
     assert.deepEqual(mirrors.approvalForwards, [])
     assert.deepEqual(approvals.calls, ['local'])

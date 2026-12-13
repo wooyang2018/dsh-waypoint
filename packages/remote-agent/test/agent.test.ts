@@ -785,7 +785,7 @@ function approvalHost(options: { readonly withoutService?: boolean } = {}) {
     ['sessionController', { resolveAgent: async () => ({ agent: { id: 'agent-remote' } }) }],
   ])
   if (options.withoutService !== true) {
-    services.set('userApproval', {
+    services.set('approval', {
       setPolicy(agent: { id?: unknown }, policy: string) {
         policies.push({ agentId: String(agent.id), policy })
       },
@@ -810,6 +810,33 @@ describe('forwarded approval policy', () => {
       return true
     })
     assert.deepEqual(host.policies, [])
+  })
+
+  it('looks the service up as `approval`, which is the name DSH registers it under', async () => {
+    // The package is `@deepseek-ai/dsh-user-approval`, and the service it registers
+    // is `approval`. Looking up the package name answers `undefined`, which reads
+    // here as "this host composes no approval service" — so a rename would turn
+    // every forwarded policy into a refusal that blames the host's composition.
+    // Asserted by asking a context that knows only the registered name.
+    const seen: string[] = []
+    const policies: Array<{ agentId: string; policy: string }> = []
+    const ctx = {
+      get: (name: string) => {
+        seen.push(name)
+        if (name === 'sessionController') return { resolveAgent: async () => ({ agent: { id: 'agent-remote' } }) }
+        if (name === 'approval') {
+          return {
+            setPolicy(agent: { id?: unknown }, policy: string) {
+              policies.push({ agentId: String(agent.id), policy })
+            },
+          }
+        }
+        return undefined
+      },
+    } as unknown as Context
+    await setForwardedApprovalPolicy(ctx, 'session-remote', 'never')
+    assert.deepEqual(policies, [{ agentId: 'agent-remote', policy: 'never' }])
+    assert.equal(seen.includes('approval'), true, 'the registered name is what was asked for')
   })
 })
 

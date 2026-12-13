@@ -58,7 +58,7 @@ for (const path of scenarioFiles()) {
   const name = path.split(/[\\/]/u).at(-1) ?? path
 
   test(`${name} is a scenario the runner can execute`, () => {
-    /** @type {{ id?: unknown, title?: unknown, steps?: { verb?: unknown }[], judged?: unknown }} */
+    /** @type {{ id?: unknown, title?: unknown, steps?: { verb?: unknown, expect?: unknown, expectError?: unknown }[], judged?: unknown }} */
     let scenario = {}
     assert.doesNotThrow(() => { scenario = JSON.parse(readFileSync(path, 'utf8')) }, `${name} is not valid JSON`)
 
@@ -70,6 +70,41 @@ for (const path of scenarioFiles()) {
 
     for (const step of steps) {
       assert.ok(typeof step.verb === 'string' && step.verb in VERBS, `unknown verb ${JSON.stringify(step.verb)} (known: ${Object.keys(VERBS).join(', ')})`)
+      // `expectError` means "this step must throw". An empty object is legal — the
+      // throw itself is the assertion — but a misspelt key would otherwise be an
+      // expectation nobody reads, and the step would pass on *any* error at all.
+      if (step.expectError !== undefined) {
+        assert.equal(typeof step.expectError, 'object', `${step.verb}: expectError must be an object`)
+        assert.notEqual(step.expectError, null, `${step.verb}: expectError must not be null`)
+        // Narrowed once, so the loop below reads a record rather than `unknown`.
+        const declared = /** @type {Record<string, unknown>} */ (step.expectError)
+        // The four observations `thrownError` produces, and nothing else. A misspelt
+        // key is an expectation nobody reads — `applyExpect` would simply not find
+        // that observation and the step would pass on any error at all, which is the
+        // opposite of declaring which refusal was expected.
+        const OBSERVATIONS = ['code', 'remoteCode', 'uiKey', 'message']
+        for (const [key, value] of Object.entries(declared)) {
+          assert.ok(
+            OBSERVATIONS.includes(key),
+            `${step.verb}: expectError.${key} is not a recognised field (${OBSERVATIONS.join(', ')})`,
+          )
+          // A value is either a literal or one of the same comparison forms
+          // `expect` accepts (`{ matches: … }` and friends), so only the literal
+          // case is type-checked here.
+          assert.ok(
+            typeof value === 'string' || (typeof value === 'object' && value !== null),
+            `${step.verb}: expectError.${key} must be a string or a comparison object`,
+          )
+        }
+        // A step asserting a throw and asserting observations at once is ambiguous:
+        // there are no observations when the verb throws, so `expect` could only
+        // ever fail. Refused here rather than read as "both".
+        assert.equal(
+          step.expect,
+          undefined,
+          `${step.verb}: expectError and expect cannot both appear — a throwing step observes nothing`,
+        )
+      }
     }
 
     const used = markers([steps, scenario.judged ?? []])

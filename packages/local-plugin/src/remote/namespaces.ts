@@ -883,7 +883,11 @@ export function installMirroredApprovalPolicy(
   ctx: Context,
   mirrors: ForwardingPort & SessionRoutingPort,
 ): () => void {
-  const approvals = ctx.get('userApproval') as unknown as UserApprovalLike | undefined
+  // The capability's name, not the package's: `dsh-user-approval` registers
+  // `approval` on the Context. Looking up `userApproval` answers `undefined`, which
+  // this function reads as "no approval service composed" and returns an empty
+  // disposer for — so the adapter installs nothing and says nothing.
+  const approvals = ctx.get('approval') as unknown as UserApprovalLike | undefined
   if (approvals === undefined) return () => {}
   const report = checkPatchContract(approvals, ['setPolicy'])
   if (!report.active) {

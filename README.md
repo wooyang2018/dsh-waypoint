@@ -350,9 +350,10 @@ install proxy bypass list, `mirrorLocalProviders`/`mirrorProviderIds`, and the r
   with `prepend` so mirrored approvals still reach the native local UI; use the host card's
   **Open remote Web UI** action when you need the remote browser (for example to install remote
   plugins).
-- The local workspace anchor is a metadata handle. File listing, preview, and terminal are routed to
-  the remote workspace; remote diffs and some advanced file actions still use the native session's
-  own tool results.
+- The local workspace anchor is a metadata handle. File listing, preview, terminal and the
+  changed-files card (including per-file diffs) are routed to the remote workspace. Some advanced file
+  actions still use the native session's own tool results, and this plugin never writes through
+  `ctx.fs`: writes land on the machine that made the call.
 - A DSH release that renames a method the file adapter replaces turns that routing off; Settings →
   Remote development then reports `fileRouting` / `workingDirectoryRouting` as bypassed instead of
   showing an unexplained empty tree.

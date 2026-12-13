@@ -553,7 +553,13 @@ export class RemoteAgentService {
    * composition without one must not invite a change the mirror would then trust.
    */
   #canSetApprovalPolicy(): boolean {
-    const approvals = this.ctx.get('userApproval') as { setPolicy?: unknown } | undefined
+    // `approval`, not `userApproval`: the package is `@deepseek-ai/dsh-user-approval`,
+    // but the service it registers on the Context is named for the capability
+    // (`declare module '@deepseek-ai/cordis' { interface Context { approval: ApprovalService } }`).
+    // The package name is the thing this one is easiest to guess wrong from, and a
+    // wrong guess here is silent: `ctx.get` answers `undefined`, this returns false
+    // forever, and the capability simply stops being advertised.
+    const approvals = this.ctx.get('approval') as { setPolicy?: unknown } | undefined
     return typeof approvals?.setPolicy === 'function'
   }
 
@@ -2635,7 +2641,7 @@ export async function setForwardedApprovalPolicy(
   sessionId: string,
   policy: RemoteApprovalPolicy,
 ): Promise<void> {
-  const approvals = ctx.get('userApproval') as
+  const approvals = ctx.get('approval') as
     | { setPolicy(agent: unknown, policy: RemoteApprovalPolicy): void }
     | undefined
   if (approvals === undefined || typeof approvals.setPolicy !== 'function') {

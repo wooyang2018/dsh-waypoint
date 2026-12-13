@@ -664,6 +664,31 @@ describe('a record that lags its own transcript', () => {
   })
 })
 
+describe('the title a seed was built from', () => {
+  it('is pinned at mount, because a seed announces no events of its own', async () => {
+    // The replayed-title pin cannot cover this one: a seed hands DSH a batch of
+    // events and emits nothing, so the `session/event` listener that pins every
+    // replayed title never runs for the window this mount was built from. Without
+    // `#pinSeededTitle` the first user message the user reads drives this
+    // machine's own title service again, which is a local write for a
+    // conversation the host owns. The two pins are separate entries and this case
+    // is the one that fails if only the seeded one is removed.
+    const { test, localSessionId } = await mounted([...HISTORY, automaticTitle(4, 'Seeded title')])
+    try {
+      // A seed writes the title into the local log directly, so the observable
+      // fact is the pin's own append: a user-sourced `session/title` carrying the
+      // title the seed used.
+      assert.deepEqual(test.pinnedTitles, [{
+        sessionId: localSessionId,
+        title: 'Seeded title',
+      }], 'the mount pinned the title it was seeded with')
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
+
 describe('a title this machine pinned', () => {
   it('is not read as remote content the record lags behind', async () => {
     // Pinning is a local append. The only way to make this machine's title

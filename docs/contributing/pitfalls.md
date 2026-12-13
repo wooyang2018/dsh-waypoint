@@ -414,30 +414,27 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 响应侧的守卫由 `schema-fields.ts` 的字段表生成，因为那边没有类型连接（守卫的返回值是一个布尔 `value is X`）。请求侧不这么做：`as*` 解析器的返回类型**就是** protocol 里的 interface，往接口加一个必填字段，解析器立刻编译不过。同一个问题在请求侧已被类型系统兜住，再加一层表只会多一处要同步的地方。
 
-### 为了让一条验收场景能写，给 agent 加一个「路由失败」开关
+### 为测试加一条「让这条路由失败」的注入
 
-`acceptance.md` 里「归档失败时那一行留在列表里」曾经缺两个驱动能力，一个「预期失败」的断言原语，一个「让某条远端路由失败」的注入。第一个加了，代价很小：`expectError` 只是承认一步的抛错本身就是被测行为，`run.mjs` 的语义因此多一条分支，而没有任何生产代码为它让路。第二个**没有加**，理由值得留在这里，因为下一个读那条缺口的人会重新想到它。
+`acceptance.md` 的归档失败那一条卡了很久，缺的能力被写成「驱动层能让某条路由失败」。实现它需要在远端 agent 里开一个开关，而那个开关只有两种读法：**加一条诊断路由**（协议面新增一条谁也不用的路由，永久占一个名字与一份校验），或**读一个只有测试会写的文件**（生产二进制里为测试存在的旁路，且它自己的存在就是一条「有人能关掉它」的线索）。两者都是为测试改产品。
 
-做法本身很直接：`fault.*` 走已有的 `sshRun`，在远端 home 写一个路由黑名单文件，agent 侧在派发时读它。省下这一条场景的代价是——**一个只为验收存在的诊断开关住进了生产 agent，而 agent 的每一条路由都要为它让路**。它还有两个具体的坑：
+代价不止于此，而这一半更容易被忽略：**它换来的仍然是一条假通过。** 那条断言要证明的是「归档失败时那一行仍在列表里」，而侧栏行在失败时没有任何视觉变化，所以「仍在」只能靠「没有变化」来读——`acceptance.md` 已把这种写法列为假通过。注入只让这条假通过更容易触发，不会让它变成证明。
 
-- **老 agent 上它必须报 `environment-invalid` 而不是假通过。** 一个写进去却没人读的黑名单文件会让场景「注入成功、行为没变」，于是它以「归档失败、行仍在」通过——而它证明的其实是「归档成功了」。要防住这一点，agent 必须**广告**这个能力，那个能力名就成了协议面的一部分：它进 `hostInfo` 的能力清单，进 `docs/internals/protocol.md` 的表，也进 `protocol-surface.mjs` 的导出清单门禁。
-- **它的读取位置在一个热路径上。** 每条路由都要问一次「这条路由在黑名单里吗」，而答案是「不」——那个文件在正常运行时根本不存在。
-
-收益那一侧只有一个场景，而这个行为**今天已经由单元层覆盖**，而且那一层用的是真实服务、只伪造传输（`session-archive-remote-first.test.ts`，六条用例）。它证明不了的是浏览器把通知渲染成 toast 的那一半，而那一半的观测面是 DSH 的 toast portal——`ui.*` 解析不到它（见 `acceptance.md` 里那条模型选择的表第一行）。也就是说：即使把注入能力建起来，这个场景**仍然**断言不了那个 toast，它只能证明「主机拒绝之后本地行还在」，而那正是单元层已经证明的那句话。
-
-**现在的规则**：一个只为验收存在的开关，如果它的收益是一个**已经被更低一层证明**的行为，就不进生产代码。`acceptance.md` 里那条因此写成「评估后决定不做」，与这一节其它条目同一体例。
+**现在的判据**：先要有的是**能证明缺席的读**（一个带时间语义的行计数），它不依赖任何注入；在那之前加注入是把一条假通过变成一条更容易触发的假通过。`fault.restart-remote` 之所以不在这条里，是因为它做的是**一次真实故障**（杀掉进程再让它起来），不是伪造一个响应——真实故障不需要产品为了让测试能造它而多出一条路。
 
 ## 明知的未做项
 
 这一节原本在 [architecture.md](../internals/architecture.md) 的 §4.1。它是「评估过、决定不做」的记录，与上面那些被否掉的方案同类，所以并到这里。**「没做」和「做不动」是两件事**，而两者在代码里长得一样——区分它们靠的是当时量过的数字，数字不写下来就会丢。
 
+**这张表有多少行不写在这里**（写这段话时是 6 行）：行数会随每一次「评估过」变化，而写死的数会在下次加一行时安静地过期。核对方法是数这张表本身的行。
+
 | 未做项 | 实测规模 | 为什么不做 |
 |---|---|---|
 | `mirrorSessions` 的**粒度** | 一个键，两个使用者（`start()` 的总开关与 `syncHostNow()` 的拒绝） | 名字已改成 `mirrorRemote`（旧名保留为弃用别名），因为它管的是**整套远端投影**：关掉它，工作区行、定时对账与手动同步一起停。但**「只要工作区行、不要会话」仍然做不到**，那需要把 `#syncHost` 里会话镜像那半单独门控，属于新功能而非改名。改名时的坑值得记着：`Config` 是 `z.object` 且没有 `.strict()`，未知键会被静默丢弃，所以旧名必须**继续出现在 schema 里**并在 `resolveConfig` 里作为回退读入——否则一个设了 `false` 的 profile 会在升级后安静地恢复成默认 `true` |
-| `mirror/service.ts` 的读者/写入者端口化 | `service.ts` 与 `{agents, client-claim, attribution}` 之间还留着一圈 **type-only** 环 | 拆它需要给这个类一个结构化端口，那是对公开面的改动，而不只是搬类型。类的剩余边是 `agents.ts` 为构造参数引用它——那是真依赖，不是错放的声明 |
-| 三份 `agentFor` 复制（`remote/fs.ts`、`remote/files.ts`、`remote/working-directory.ts`） | 三处各一份同名 helper | 它们已经都走 `outdatedAgent` 报同一种拒绝，差异只在参数；合并需要先决定这三条路由该不该共用一个能力检查，那是行为问题不是整洁问题 |
-| `remote-agent/service.ts` 的单类拆分 | 该文件仍是一个大类 + HTTP 层 | HTTP 侧已经改成 `Record<kind, …>` + `satisfies`（54 个 kind 全量回归），剩下的类是状态机本身，与 `mirror/service.ts` 同性质——按 [architecture.md](../internals/architecture.md#73-这个文件值得哪种改动) 的标准，它没有可搬的独立状态 |
-| `workspace-add.ts` 的手写 DOM → React | **1195 行 / 55 处手写 DOM 调用**，且 **17 个用例断言的是 DOM 结构** | 这是一个独立项目，不是待办。改成 React 会换掉那 17 个用例，做之前要先回答「值不值得」，而不是顺手排进某个批次 |
-| `attachment.read` 的流式化 | 已有 **32 MiB 上限**止血 | 上限让最坏情况有界；流式化是一次协议改动，收益在极端场景 |
+| `mirror/service.ts` 的读者/写入者端口化 | 只剩 **一条** type-only 边：`import type { RemoteMirrorService } from './service.ts'`（`mirror/agents.ts`，构造参数用）。`client-claim.ts` 与 `attribution.ts` 已经改成从 `types.ts` 取 `MirrorClock`，不再指回 `service.ts` | 两条理由中的一条已经不成立，另一条仍然成立。**不成立的那条**是「那是对公开面的改动」：`contracts.ts` 里的端口不在包入口里（入口只导出 `Config`、`LocalConfig`、`RemoteHostsService`、`HOST_API_PATH`、`apply`），所以端口化不是公开面变更。**成立的那条**是代价与收益：类型边在运行时被擦除，零成本；而拆成结构化端口要多维护一个有 10 个成员的第二份声明，且 `SessionLaunchPort` 也已经带着 `installSelection` |
+| 三份 `agentFor` 复制（`remote/fs.ts`、`remote/files.ts`、`remote/working-directory.ts`） | 三处各一份同名 helper，调用点 6 / 6 / 3 | **它们并没有都走 `outdatedAgent`**，这条曾经写反过：三份各自抛自己那一层的错——`FsError('FS_IO_ERROR')`、`LocalError('agent/unavailable')`、`RemoteWorkingDirectoryError('WORKING_DIRECTORY_UNAVAILABLE')`，三个不同 code、三个不同类层级；`files.ts` 那份连 `hostId` 都不进消息。所以能合的不是这三份 helper，而是三份共用的那一个文案函数，因为**抛什么是各适配器的返回契约**，不是风格。合并前要先决定这三条路由该不该共用一个能力检查，那是行为问题不是整洁问题 |
+| `remote-agent/service.ts` 的单类拆分 | 2730 行、71 个方法（48 public / 23 private），**零行 HTTP** | 这条的实测规模曾经写错过：HTTP 侧早已独立成 `http.ts`（1158 行，`Record<kind, …>` + `satisfies` 覆盖 54 个 kind），所以那个文件里没有一行分发器；六个有独立状态的东西（`fanout`、`state`、`queue`、`pty`、`terminal`、`stream`）也已经搬走。剩下的是状态机本身，与 `mirror/service.ts` 同性质——按 [architecture.md](../internals/architecture.md#73-这个文件值得哪种改动) 的标准，它没有可搬的独立状态 |
+| `workspace-add.ts` 的手写 DOM → React | **1221 行 / 55 处 `document.*`**，另有 74 处元素方法调用与 67 处属性写入；39 个用例中**只有 7 个**直接断言 DOM 结构 | 这是一个独立项目，不是待办。改成 React 会把 `test/client/fake-dom.ts` 那套替身整套换掉，做之前要先回答「值不值得」，而不是顺手排进某个批次。两处旧数字（1195 行、17 个用例）都过期了：行数是文件增长，而 17 当年数是**那个测试文件**的用例数，不是断言 DOM 结构的用例数 |
+| `attachment.read` 的流式化 | 已有 **32 MiB 上限**止血（`MAX_ATTACHMENT_READ_BYTES`，两侧各拒绝一次），但整份缓冲仍在内存里：读满 → `Buffer.concat` → `toString('base64')` ≈ 32 MiB + 43 MiB | 上限让最坏情况有界；流式化是一次协议改动，收益在极端场景。**可复用的先例已经存在**——文件侧的分页读（`AGENT_PAGE_BYTES = 5_000_000`）与 SSE 分帧，所以「一次协议改动」比当年估的略轻，但今天没有超过 32 MiB 的附件需求，仍然不做 |
 
 相关页：[dead-code.md](dead-code.md)（看起来没人引用却必须留下的符号）、[testing.md](testing.md)（每一层验证怎么跑）、[development.md](development.md)（构建、打包与文档门禁）。

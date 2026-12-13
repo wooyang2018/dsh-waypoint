@@ -290,7 +290,9 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
     // adapters on one service never clobber each other.
     ['sessionController', installMirroredModelSelection, 'model forwarding'],
     ['sessionController', installMirroredPathOpening, 'native path-opening refusal'],
-    ['userApproval', installMirroredApprovalPolicy, 'approval forwarding'],
+    // `approval` is the name `dsh-user-approval` registers the capability under —
+    // the package name and the service name differ, and a wrong guess is silent.
+    ['approval', installMirroredApprovalPolicy, 'approval forwarding'],
     // A preset is three durable keys applied by bare log appenders, so forwarding
     // the switch as the host's own `/permission <preset>` command is the only way
     // the host ends up enforcing the preset the picker shows.

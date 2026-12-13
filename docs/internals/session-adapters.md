@@ -14,6 +14,7 @@
 | 两个桥 | [§7](#7-审批桥approvalbridge) · [§8](#8-提问桥questionbridge) | 审批与提问各自的认领、重放与拒绝 |
 | 呈现 | [§9](#9-斜杠菜单与命令执行) | `/` 菜单与命令执行由谁回答 |
 | 缺口 | [§10](#10-分类表没有覆盖的缺口) | 分类表**没有**覆盖的那些形状 |
+| 缺口各自由谁证明 | [§11](#11-这六条各自由哪一层证明) | 每一条的单元层与用户可见层，以及变异实验的结论 |
 
 ## 1. 这页回答什么问题
 
@@ -439,7 +440,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 这张表分类的是 **Remote 命名空间**：一个镜像会话经 Host 的 Typert Gateway 能到达什么。那不是一个镜像触碰的全部表面。门面 Agent 活在**这个**进程里，所以任何接受 `Agent` 或 `Session` 并往里写东西的服务都能被**进程内**调用，根本不经过 Gateway——而一张线上名字的表既不能路由那些调用、也不能证明它们被路由了。
 
-一次 2026-12 的审计（由 `subagents.startActivation` 那个缺陷驱动，见 [pitfalls.md](../contributing/pitfalls.md#子会话曾在本地创建)）找出了下面六个表面。前四个由 `packages/local-plugin/src/remote/namespaces.ts` 里的适配器与镜像关闭；后两个是被记录下来的决定。
+一次 2026-12 的审计（由 `subagents.startActivation` 那个缺陷驱动，见 [pitfalls.md](../contributing/pitfalls.md#子会话曾在本地创建)）找出了下面六个表面（`grep -c '^### 缺口' docs/internals/session-adapters.md` 是这项的唯一权威，下文不写死数字）。前四个由 `packages/local-plugin/src/remote/namespaces.ts` 里的适配器与镜像关闭；后两个是被记录下来的决定。
 
 ### 缺口一：生成续写能到达宿主机
 
@@ -463,7 +464,9 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 **转发只有一处，而且不再随提示走。** 已物化的镜像由 `installSelection` 转发一次、本地不写；草稿把选择记在自己的日志里，由物化时的 `#applyDraftSelection` 在**第一条提示之前**转发一次。提示体里不带 provider/model：远端自己的 `promptSession` 只要看到这两个字段就会再跑一次它的 `selectModel`，于是每条消息都成了模型选择的第二个写者，值还是这台机器上次重放到的那个——另一台客户端换过模型之后就悄悄回退（这条契约由 `mirror-selection-forward.test.ts` 的 `sends the following prompt with no selection on it` 钉住）。
 
-### 缺口四：`userApproval.setPolicy` 已转发
+### 缺口四：`approval.setPolicy` 已转发
+
+服务名是 **`approval`**，不是 `userApproval`：`@deepseek-ai/dsh-user-approval` 这个包在 Context 上注册的是能力名（`declare module '@deepseek-ai/cordis' { interface Context { approval: ApprovalService } }`），而包名与它不同。这个区别在整条链上都是静默的：`ctx.get('userApproval')` 答 `undefined`，`#canSetApprovalPolicy()` 因此恒答 false、agent 从不广告 `session.approval`，而 `installMirroredApprovalPolicy` 把 `undefined` 读成「这台主机没有组合审批服务」，返回一个空 disposer——不报错、不告警、Settings 卡片也不会说它被绕过了。`patch-contract-coverage.test.ts` 的「a service name this repository has to guess right」把两个方向都钉住了。
 
 它**不**在这里追加 `approval/policy`、也不排队一条用 `agent.inject` 的通知：门面把 `inject` 实现成空操作，那样写只会得到一次成功的写入、一条永远不出现的通知、以及远端继续用它旧的策略。`POST /sessions/:id/approval` 把它记录在 agent loop 读它的地方，而重放的事件把策略与它的通知一起带回来（`installMirroredApprovalPolicy`，`packages/local-plugin/src/remote/namespaces.ts`）。
 
@@ -482,7 +485,27 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 - **`workspaceChanges` 的轮次记录器仍在重放的轮次上运行。** 它自己订阅 `session/event` 且没有公开的接缝；它对远端 cwd 的 `realpath` 每轮失败一次并被记录。什么也没写错，所以这是被接受的噪声而不是缺陷——把它列在这里是因为"被接受的噪声"与"缺口"容易被读成同一件事，而它们需要不同的后续动作：前者不需要改，后者需要。
 - **客户端上，新建工作区入口通过 DSH 的目录流插槽生效。** 侧栏标题、空状态选择器以及每一处 `workspace.picker` 都渲染占据 `sidebar.workspaces.directoryFlow`、`conversation.hero.workspace.directoryFlow` 与 `workspace.picker.directoryFlow` 的东西，所以占据它们就覆盖了每种语言里的每个入口点；匹配按钮的**翻译后标签**只认识 DSH 八种 locale 里的两种，所以它不是主路径。点击监听器为一个插槽覆盖不了的情况留着——一个别的插件已经占了那个 rank 的组合，于是屏幕上的触发器是别人画的——它先匹配 `aria-keyshortcuts`、再匹配 `project-add` 图标、最后才是翻译后的标签；标签层会记一条 warn，因为走到它意味着两个结构性信号里有一个动了。这一条不在 Gateway 上（它完全是浏览器侧），所以任何关于 Remote 命名空间的表都不该有它。
 
-## 11. 相关页
+## 11. 这六条各自由哪一层证明
+
+上面每一条都写清了「代码在哪」，但**「代码在哪」不是「它被证明过」**。这一节把这六条按层对账，判据是「删掉那段实现，哪个文件变红」——一次 2026-12 的变异实验逐条做过，结论写在最后一列。单元层证明的是**服务层的决策**（转发还是拒绝、写到哪一侧），不是用户看得见的那一半；两者分开列，因为 [acceptance.md](../contributing/acceptance.md) 已经因为把前者当成后者付过一次代价。
+
+| 缺口 | 单元层（`test/node/`） | 这一层证明什么 | 用户可见的那一半 |
+|---|---|---|---|
+| 一 续写 | `mirror-continuation.test.ts` 的 `forwards an empty prompt as a continuation instead of dropping it` | 空内容数组被转成 `continuation: true` 而不是当普通提示发出去 | **未覆盖**：镜像会话里按「继续」真的让远端续上，需要一次真主机轮次 |
+| 二 标题 | `mirror-continuation.test.ts` 的 `pins the title a replayed title event carries`；`mirror-replay-duplicate.test.ts` 的 `is pinned at mount, because a seed announces no events of its own` | 两条入口各自钉住标题：重放一侧由监听器，seed 一侧由 `#pinSeededTitle`（seed 不产生事件，所以前者的监听器对它从不运行） | 未覆盖，且难覆盖：能被看见的是「标题没被本机兜底值改写」，而这正是**没有发生**的事，断言缺席是 `acceptance.md` 列为假通过的写法 |
+| 三 模型选择 | `mirrored-session-world.test.ts` 的 `forwards the pick instead of validating it against this Host`；`mirror-selection-forward.test.ts`（4 例）；`mirror-selection.test.ts`（3 例） | 选择被转发、本地不写、提示体里不再重复携带 provider/model | **部分覆盖**：正向由 `session-model-first-turn` 与 `model-catalog`；反向（被远端拒绝后选择器上有一句话）仍无路径，见 `acceptance.md` |
+| 四 审批策略 | `mirrored-session-world.test.ts` 的 `forwards the policy so the host records it and injects its own notice`；`patch-contract-coverage.test.ts` 的 `installs against the name DSH registers, which is \`approval\`` | 策略被发往宿主机且本地一个 key 都不写；服务名按 DSH 注册的 `approval` 查 | **未覆盖**：审批卡片到达本地并把决定送回远端，缺一台配好凭据、能让模型真调一个写工具的主机（`acceptance.md`） |
+| 五 本地作答 | `mirrored-session-world.test.ts` 的 `refuses, because the bridge that forwarded the question holds the wait` | 镜像会话的 `answer` 被拒成 `mirror/unsupported`，而不是把作答 JSON 当文本提示 steer 进去 | **未覆盖**：提问到达本地卡片，卡在与第四条同一个凭据上（`acceptance.md`） |
+| 六 路径打开 | `mirrored-session-world.test.ts` 的四例（拒绝并点名主机、拒绝镜像锚点下的路径、本地路径照旧、远端路径不给应用） | 宿主路径被拒且**不**交给本机打开器；`workspacePathApplications` 答空 | **未覆盖**：桌面里对一条远端路径点「打开」时，用户看到的是点名宿主机的那句话。没有任何场景点过它 |
+
+变异实验的做法与结论，四条值得记：
+
+- **删掉实现，看谁红。** 一、三、四、五、六各自把那段转发或拒绝换成直通，跑对应的测试文件；每一条都至少红一例，所以这些不是「跑过了」，而是「测到了」。
+- **两条入口要分开测。** 缺口二最初只有重放一侧的用例；把 `#pinSeededTitle` 单独删掉时，红的却是**另一个**文件里一条看起来无关的用例（它把 pin 当作前置条件断言）。那证明的是「pin 存在」，不是「seed 这条路被覆盖」。补上 `is pinned at mount…` 之后，只删 seed 那一处会让它自己红。
+- **替身的形状要跟真服务一致。** 缺口三的 `selectModel` 在替身上必须写成**同步、一个参数**，那是 DSH 的 `SessionController` 形状；写成 `async` 会让适配器的形状检查判定「未安装」，于是每个用例断言的其实是替身。
+- **拒绝类断言必须断言「没有发生」。** 缺口五与缺口六的用例同时断言"拒绝"与"本地那条路径一次也没被调用"——只断言抛错的话，一个先写本地再抛错的实现同样能通过。
+
+## 12. 相关页
 
 - 会话的出生、门面 Agent、归档/重命名/fork：[sessions.md](sessions.md#3-门面-agentremotemirroragent)
 - 上行事件流、空洞、序号映射、压缩卡片：[session-events.md](session-events.md)
