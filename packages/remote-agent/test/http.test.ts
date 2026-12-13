@@ -297,7 +297,12 @@ describe('agent HTTP file and terminal surface', () => {
     assert.equal(response.status, 405)
   })
 
-  it('refuses a subagent prompt carrying bytes this route cannot stage', async () => {
+  it('refuses a file part whose bytes are not a decodable payload', async () => {
+    // A start *does* admit a file now — the child's first content block cites the
+    // content-addressed reference the upload stored. What is still malformed is a
+    // `file` part with no usable bytes, and it must fail before the host is asked
+    // to start anything: a child seeded with an empty attachment is worse than a
+    // refusal, because nothing later reports it.
     const before = subagentStarts.length
     const response = await fetch(`${baseUrl}${sessionSubagentStartPath('s1')}`, {
       method: 'POST',
@@ -309,12 +314,10 @@ describe('agent HTTP file and terminal surface', () => {
       body: JSON.stringify({
         provider: 'fork',
         label: 'Handoff',
-        prompt: [{ type: 'file', data: 'AAAA' }],
+        prompt: [{ type: 'file' }],
         delivery: 'caller',
       }),
     })
-    // A subagent start has no upload admission step, so a file part would be
-    // dropped silently — framing this as a malformed body keeps it loud.
     assert.equal(response.status, 400)
     assert.equal((await response.json() as { error?: { code?: string } }).error?.code, 'request/invalid')
     assert.equal(subagentStarts.length, before, 'nothing reached the host')
@@ -903,8 +906,8 @@ describe('every agent route answers its own method', () => {
     'session-assistant-events': { path: `${sessionPath('s1')}/assistant-events`, method: 'GET' },
     'session-model': { path: sessionModelPath('s1'), method: 'POST' },
     'session-approval': { path: `${sessionPath('s1')}/approval`, method: 'POST' },
-    'session-preset': { path: `\/preset`, method: 'POST' },
-    'session-event-page': { path: `\/event-page?from=0&count=1`, method: 'GET' },
+    'session-preset': { path: `${sessionPath('s1')}/preset`, method: 'POST' },
+    'session-event-page': { path: `${sessionPath('s1')}/event-page?from=0&count=1`, method: 'GET' },
     'session-job-kill': { path: `${sessionPath('s1')}/jobs/${'bash-1'}/kill`, method: 'POST' },
     'session-prompt': { path: sessionPromptPath('s1'), method: 'POST' },
     'session-cancel': { path: sessionCancelPath('s1'), method: 'POST' },

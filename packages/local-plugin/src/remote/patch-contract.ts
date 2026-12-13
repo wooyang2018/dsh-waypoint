@@ -75,6 +75,13 @@ export const TERMINAL_CONTROLLER_METHOD_SIGNATURES: Readonly<Record<string, Stoc
   watch: { arity: 2, returnsPromise: false },
   retain: { arity: 3, returnsPromise: false },
   attach: { arity: 3, returnsPromise: false },
+  /**
+   * Added in DSH 0.3: a terminal attached through a mirror can be handed back to
+   * the remote's own UI, and this plugin has to forward that rather than answer
+   * locally — closing a terminal the mirror only borrowed would otherwise tell the
+   * host nothing.
+   */
+  handBack: { arity: 1, returnsPromise: true },
   rename: { arity: 3, returnsPromise: false },
   close: { arity: 2, returnsPromise: true },
 }

@@ -45,6 +45,54 @@ function has(program, args) {
   return probe.status === 0
 }
 
+/**
+ * Whether a shellcheck on this host can read a script this host can name.
+ *
+ * The same reason `usableBash` exists: `has('shellcheck', ['--version'])` is true
+ * on Windows, but the tool then cannot open `C:\…` and reports nothing, which
+ * reads as "the script was clean".
+ *
+ * The probe asks for a finding it must produce (`SC2034` on an unused
+ * assignment), so a shellcheck that runs but analyses nothing is caught too.
+ *
+ * @returns {boolean} true only when a host-named script was actually analysed.
+ */
+function usableShellcheck() {
+  if (!has('shellcheck', ['--version'])) return false
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-shellcheck-probe-'))
+  try {
+    const file = join(directory, 'probe.sh')
+    writeFileSync(file, '#!/usr/bin/env bash\nNEVER_READ=1\necho hello\n', 'utf8')
+    const probe = spawnSync('shellcheck', ['--shell=bash', '--format=gcc', file], { encoding: 'utf8' })
+    return (probe.stdout ?? '').includes('SC2034')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Whether a bash on this host can parse a script this host can name.
+ *
+ * Same question `check-rendered-shell.mjs` asks before it parses anything, and for
+ * the same reason: on Windows a Git Bash answers `-c` but reads `C:\…` as a bash
+ * path and exits 127 on every file the temp directory holds. A case that guarded
+ * on `has('bash')` therefore ran and failed there, blaming bash for a path it was
+ * never given correctly.
+ *
+ * @returns {boolean} true only when a host-named script actually parsed.
+ */
+function usableBash() {
+  if (!has('bash', ['-c', 'exit 0'])) return false
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-bash-probe-'))
+  try {
+    const file = join(directory, 'probe.sh')
+    writeFileSync(file, 'echo ok\n', 'utf8')
+    return spawnSync('bash', ['-n', file], { stdio: 'ignore' }).status === 0
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
 describe('rendered shell gate', () => {
   it('parses every produced script in this checkout', async () => {
     // The build has to exist: the check imports the installer's own entry point.
@@ -103,8 +151,12 @@ describe('rendered shell gate', () => {
     // End to end through the real tools: an unused variable is SC2034, the class
     // that was hiding sixteen genuine orphans in the rendered scripts. Without
     // the tool there is nothing to prove, so say so instead of passing.
-    if (!has('shellcheck', ['--version'])) {
-      context.skip('no shellcheck on this host')
+    if (!usableShellcheck()) {
+      // `has('shellcheck')` answered yes on Windows while every script it was
+      // handed lived at a `C:\…` path it could not open, so the case failed with
+      // an empty finding list — a path-translation mismatch wearing the costume of
+      // a missed SC2034.
+      context.skip('no shellcheck on this host that can read a host-named script')
       return
     }
     const { shellcheck } = await renderedShellProblems({
@@ -115,8 +167,8 @@ describe('rendered shell gate', () => {
   })
 
   it('catches a template that lost an escape', (context) => {
-    if (!has('bash', ['-c', 'exit 0'])) {
-      context.skip('no bash on this host')
+    if (!usableBash()) {
+      context.skip('no bash on this host that can parse a host-named script')
       return
     }
     const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-shell-gate-'))
@@ -134,10 +186,13 @@ describe('rendered shell gate', () => {
     }
   })
 
-  it('states the limit of what bash -n proves', () => {
+  it('states the limit of what bash -n proves', (context) => {
     // An unterminated heredoc parses. This assertion is documentation: it stops the
     // next reader from believing a green gate means the script is correct.
-    if (!has('bash', ['-c', 'exit 0'])) return
+    if (!usableBash()) {
+      context.skip('no bash on this host that can parse a host-named script')
+      return
+    }
     const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-shell-limit-'))
     try {
       const heredoc = join(directory, 'heredoc.sh')

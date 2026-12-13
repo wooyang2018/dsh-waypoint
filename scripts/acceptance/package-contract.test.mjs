@@ -10,7 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -88,7 +88,10 @@ function pluginTarball(dir, agentVersion) {
   const outer = join(dir, 'outer')
   mkdirSync(join(outer, 'package', 'assets'), { recursive: true })
   writeFileSync(join(outer, 'package', 'package.json'), '{"name":"dsh-waypoint"}\n')
-  execFileSync('cp', [agentTgz, join(outer, 'package', 'assets')])
+  // `copyFileSync` rather than `cp`: this is a file copy, and reaching for the
+  // shell utility made a pure data arrangement depend on a POSIX userland. `tar`
+  // stays external because the case is about reading a real archive.
+  copyFileSync(agentTgz, join(outer, 'package', 'assets', `dsh-waypoint-agent-${agentVersion}.tgz`))
   const plugin = join(dir, 'dsh-waypoint-1.5.1.tgz')
   execFileSync('tar', ['-czf', plugin, '-C', outer, 'package'])
   return plugin

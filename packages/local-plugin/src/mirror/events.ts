@@ -42,6 +42,16 @@ export type EventRole = 'remote-surface' | 'local-only' | 'bookkeeping'
 
 /** Types that are remote transaction bookkeeping rather than conversation. */
 const BOOKKEEPING_TYPES: readonly string[] = [
+  /**
+   * A decision recorded against an action card, added in DSH 0.3.
+   *
+   * Bookkeeping rather than a transcript node for the same reason
+   * `approval/decided` is: the card itself is rendered from the tool call that
+   * produced it, and this event records which way the person settled it. Dropping
+   * it would leave a reopened mirror showing a card still awaiting an answer that
+   * the host already has; rendering it would draw a second copy.
+   */
+  'action-cards/decision',
   'agent-preset/selected',
   /**
    * The queue's own durable history, replayed rather than dropped.
@@ -114,6 +124,16 @@ const BOOKKEEPING_TYPES: readonly string[] = [
   'turn/start',
   'web/deepseek-search-llm-request',
   'working-directory/change',
+  /**
+   * A workspace root change, added in DSH 0.3.
+   *
+   * Bookkeeping beside `working-directory/change` and for the same reason: it is
+   * remote fact the panel reads, not a transcript node. The difference is what it
+   * names — the workspace's own root rather than the Session's `cwd` — and the
+   * mirror's attribution reads both, so dropping it would leave a reopened mirror
+   * attributing files to the previous root.
+   */
+  'workspace-root/change',
   'workspace/changes',
 ]
 
