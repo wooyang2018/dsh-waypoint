@@ -1,0 +1,277 @@
+/**
+ * File bytes crossing the subagent start route, on the host that admits them.
+ *
+ * A start used to be text-only because this route had no staging step: the
+ * prompt route's upload admission was the only way bytes could enter this
+ * host's attachment store, and `startActivation` did not go through it. So a
+ * caller's file was refused rather than dropped — honest, but it meant a
+ * forwarded subagent could be handed a document only by describing it.
+ *
+ * What this route needs is *not* the receipt the prompt route cites. A child's
+ * first message is a durable `ContentBlock`, and a `file` block names a
+ * content-addressed attachment; a receipt is wire-level authority that
+ * `sessionController.prompt` resolves. So the admission here answers with the
+ * stored reference, and these cases pin that difference: the bytes are admitted
+ * exactly as a prompt's are, and what reaches DSH is a reference, never base64.
+ *
+ * Driven through the real HTTP handler and the real `RemoteAgentService`, with
+ * only `fileUploads` and `subagents` supplied by hand. A test that stubbed
+ * `startForwardedSubagent` would pass with the route still refusing bytes.
+ *
+ * @module test/subagent-attachments
+ */
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, it } from 'node:test'
+
+import { AGENT_PROMPT_BODY_BYTES, PROTOCOL_VERSION } from '@dsh-waypoint/protocol'
+
+import { handleAgentRequest } from '../src/http.ts'
+import { RemoteAgentService } from '../src/service.ts'
+import { listenReachable } from '../../../scripts/test/listen.ts'
+
+const tempDirs: string[] = []
+
+after(async () => {
+  await Promise.all(tempDirs.map(dir => rm(dir, { recursive: true, force: true })))
+})
+
+/**
+ * The minimum Host a forwarded start needs, with recording stubs.
+ *
+ * `staged` stands in for `fileUploads`'s per-Agent staging table and `stored`
+ * for the content-addressed object it wrote: the two are different things and
+ * the route must hand DSH the second. `startActivation` records the prompt it
+ * was given so a case can prove a *reference* reached it.
+ */
+function host() {
+  const starts: Array<{ readonly prompt: readonly Record<string, unknown>[] }> = []
+  const uploadedFiles: Array<{ readonly data: string; readonly name?: string }> = []
+  const staged = new Map<string, unknown>()
+  let receiptSeq = 0
+
+  const parentAgent = { id: 'agent-remote', session: { id: 'session-remote' } }
+
+  const fileUploads = {
+    async uploadStream(request: {
+      readonly sessionId: string
+      readonly data: AsyncIterable<Uint8Array>
+      readonly name?: string
+    }) {
+      const chunks: Uint8Array[] = []
+      for await (const chunk of request.data) chunks.push(chunk)
+      const bytes = Buffer.concat(chunks.map(chunk => Buffer.from(chunk)))
+      uploadedFiles.push({
+        data: bytes.toString('base64'),
+        ...request.name === undefined ? {} : { name: request.name },
+      })
+      receiptSeq += 1
+      const receiptId = `receipt-${String(receiptSeq)}`
+      // A content-addressed reference, as the real store answers: the id is the
+      // digest of exactly these bytes, which is what makes it durable enough for
+      // a ContentBlock and portable enough to need no mapping table.
+      const file = {
+        attachmentId: `sha256:${String(receiptSeq).repeat(64).slice(0, 64)}`,
+        name: request.name ?? 'file',
+        bytes: bytes.byteLength,
+      }
+      staged.set(receiptId, { type: 'file', attachment: file })
+      return { receiptId, file }
+    },
+  }
+
+  const subagents = {
+    getProvider: () => ({ name: 'fork' }),
+    async startActivation(spec: { readonly prompt: readonly Record<string, unknown>[] }) {
+      starts.push({ prompt: spec.prompt })
+      return {
+        childId: 'session-child',
+        name: 'agent-1',
+        messageId: 'message-1',
+        result: Promise.resolve({ output: [], stopReason: 'completed' }),
+        dispose: async () => {},
+      }
+    },
+  }
+
+  const session = { id: 'session-remote', append() {}, header: { cwd: '/srv' } }
+  const webServer = { port: 0, getOrigin: () => 'http://127.0.0.1:0' }
+  // `resolveLiveAgent` looks the parent up through `ctx.get('sessionController')`,
+  // so this double has to be reachable both as a property and through `get` —
+  // exactly as the real composition exposes it. Keying `agents` by the *Agent* id
+  // would let the text path pass while the resolve path stayed untested.
+  const agents = { get: (id: string) => id === session.id ? parentAgent : undefined }
+  const sessionController = {
+    async resolveAgent() {
+      return { agent: parentAgent }
+    },
+  }
+  const ctx = {
+    fileUploads,
+    subagents,
+    sessions: { get: (id: string) => id === session.id ? session : undefined },
+    agents,
+    sessionController,
+    workspaceRegistry: { list: () => [] },
+    logger: { info() {}, warn() {}, debug() {} },
+    effect(fn: () => unknown) {
+      const dispose = fn()
+      return () => { if (typeof dispose === 'function') (dispose as () => void)() }
+    },
+    on() { return () => {} },
+    off() {},
+    get(key: string) {
+      if (key === 'webServer') return webServer
+      if (key === 'fileUploads') return fileUploads
+      if (key === 'subagents') return subagents
+      if (key === 'agents') return agents
+      if (key === 'sessionController') return sessionController
+      return undefined
+    },
+    webServer,
+  }
+
+  return { ctx, starts, uploadedFiles, staged }
+}
+
+async function agentFor(h: ReturnType<typeof host>): Promise<RemoteAgentService> {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-subagent-files-'))
+  tempDirs.push(dir)
+  return await RemoteAgentService.create(h.ctx as never, { stateFile: join(dir, 'agent.json') })
+}
+
+/** One served handler on loopback, so the request parser is under test too. */
+async function serve(service: RemoteAgentService, ctx: unknown) {
+  const server = createServer((req, res) => {
+    void handleAgentRequest(ctx as never, service, req, res).catch((error: unknown) => {
+      res.statusCode = 500
+      res.end(String(error))
+    })
+  })
+  const port = await listenReachable(server)
+  return {
+    base: `http://127.0.0.1:${String(port)}`,
+    stop: async () => { await new Promise<void>((resolve, reject) => {
+      server.close(error => { error === undefined ? resolve() : reject(error) })
+    }) },
+  }
+}
+
+async function startSubagent(base: string, token: string, body: unknown): Promise<Response> {
+  return fetch(`${base}/dsh-waypoint-agent/api/v1/sessions/session-remote/subagents`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+      'x-dsh-waypoint-protocol': String(PROTOCOL_VERSION),
+    },
+    body: JSON.stringify(body),
+  })
+}
+
+/** Shorthand for one start request whose only prompt content is `prompt`. */
+function request(prompt: unknown[]): unknown {
+  return { provider: 'fork', label: 'Handoff document', prompt, delivery: 'caller' }
+}
+
+describe('forwarding a file into a subagent start', () => {
+  it('admits the bytes and hands the child a durable reference, not base64', async () => {
+    const h = host()
+    const service = await agentFor(h)
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      // Comfortably over the 256 KiB default POST cap, so this also proves the
+      // route reads the same ceiling the prompt route does.
+      const bytes = Buffer.alloc(1024 * 1024, 7)
+      const response = await startSubagent(base, service.token, request([
+        { type: 'text', text: 'read the attachment' },
+        { type: 'file', data: bytes.toString('base64'), name: 'spec.txt' },
+      ]))
+      assert.equal(
+        response.status,
+        200,
+        `expected 200, got ${String(response.status)}: ${await response.clone().text()}`,
+      )
+
+      assert.equal(h.uploadedFiles.length, 1, 'the bytes must be admitted through the upload service')
+      assert.equal(h.uploadedFiles[0]?.data, bytes.toString('base64'), 'the exact bytes travel')
+      assert.equal(h.uploadedFiles[0]?.name, 'spec.txt')
+
+      const prompt = h.starts[0]?.prompt ?? []
+      assert.deepEqual(prompt.map(block => block.type), ['text', 'file'], 'the child gets both blocks')
+      const file = prompt.find(block => block.type === 'file')
+      assert.ok(file !== undefined)
+      // A `file` ContentBlock names a stored object. The receipt is wire-level
+      // authority the prompt route resolves; a child message must not carry one.
+      assert.equal(file.receiptId, undefined, 'the receipt is not part of the durable message')
+      const attachment = file.attachment as { attachmentId?: unknown; name?: unknown; bytes?: unknown }
+      assert.equal(typeof attachment?.attachmentId, 'string')
+      assert.equal(attachment.name, 'spec.txt')
+      assert.equal(attachment.bytes, bytes.byteLength)
+      // And the receipt really was minted, so the two consumers of one admission
+      // are both satisfied rather than one replacing the other.
+      assert.equal(h.staged.size, 1)
+    } finally {
+      await stop()
+    }
+  })
+
+  it('keeps a text-only start working exactly as before', async () => {
+    const h = host()
+    const service = await agentFor(h)
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      const response = await startSubagent(base, service.token, request([
+        { type: 'text', text: 'write the handoff document' },
+      ]))
+      assert.equal(
+        response.status,
+        200,
+        `expected 200, got ${String(response.status)}: ${await response.clone().text()}`,
+      )
+      assert.deepEqual(h.uploadedFiles, [], 'no file means no admission round trip')
+      assert.deepEqual(h.starts[0]?.prompt, [{ type: 'text', text: 'write the handoff document' }])
+    } finally {
+      await stop()
+    }
+  })
+
+  it('refuses an oversized file with the same ceiling the prompt route enforces', async () => {
+    const h = host()
+    const service = await agentFor(h)
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      const huge = Buffer.alloc(AGENT_PROMPT_BODY_BYTES + 1024, 1).toString('base64')
+      const response = await startSubagent(base, service.token, request([
+        { type: 'text', text: 'read the attachment' },
+        { type: 'file', data: huge, name: 'huge.bin' },
+      ]))
+      assert.equal(response.status, 413, 'the prompt ceiling, not a literal of this route')
+      const body = await response.json() as { error?: { code?: string; message?: string } }
+      assert.equal(body.error?.code, 'request/too-large')
+      // The sentence names the ceiling, and naming it is what makes this case
+      // measure the route's limit rather than merely "some body was too big":
+      // the 256 KiB default would also answer 413, but it would say "256 KiB",
+      // and a file the prompt route still forwards would be refused here.
+      assert.match(
+        String(body.error?.message),
+        new RegExp(`${String(Math.round(AGENT_PROMPT_BODY_BYTES / 1024))} KiB`, 'u'),
+        'the refusal must name the prompt body cap this route reads',
+      )
+      assert.deepEqual(h.uploadedFiles, [], 'nothing is admitted for a refused body')
+      assert.deepEqual(h.starts, [])
+    } finally {
+      await stop()
+    }
+  })
+
+  it('advertises the capability only when this host can stage a file', async () => {
+    const h = host()
+    const service = await agentFor(h)
+    assert.ok(service.hostInfo('h').capabilities.includes('subagent.files'))
+    assert.ok(service.hostInfo('h').capabilities.includes('subagent.start'))
+  })
+})

@@ -34,6 +34,7 @@ import type {
   RemoteTerminalCreateRequest,
   RemoteTerminalInput,
   StartSubagentRequest,
+  SubagentPromptPart,
 } from '@dsh-waypoint/protocol'
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import type { RemoteAgentService } from './service.ts'
@@ -241,10 +242,13 @@ const SUBAGENT_PROVIDER = /^[a-z][a-z0-9-]*$/u
 /**
  * Read one subagent start request.
  *
- * The prompt is text only on purpose: an attachment reaches this host through
- * the prompt route's upload admission, which stages the bytes under the
- * receiving Agent. A start has no staging step of its own, so accepting bytes
- * here would either drop them or open a second path into the attachment store.
+ * A prompt is text, or a file's bytes. The file case exists because the service
+ * now admits those bytes through the same `fileUploads.uploadStream` call the
+ * prompt route makes, and answers DSH with the durable reference that admission
+ * stored rather than the receipt `sessionController.prompt` would resolve — a
+ * child's first message is a `ContentBlock`, not a wire prompt. An `image` part
+ * stays refused: it needs the *normalized* reference `admitPromptContent`
+ * mints, which is a different admission call and not part of this route.
  *
  * The provider name is not checked against this host's registry here — the
  * service answers `subagent/unknown-provider` with the name it was given, which
@@ -270,22 +274,36 @@ export function asSubagentStartRequest(value: unknown): StartSubagentRequest {
   if (!Array.isArray(body.prompt) || body.prompt.length === 0) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'prompt must be a non-empty array' })
   }
-  const prompt: { type: 'text'; text: string }[] = []
+  const prompt: SubagentPromptPart[] = []
   for (const part of body.prompt) {
     if (typeof part !== 'object' || part === null || Array.isArray(part)) {
       throw new RemoteProtocolError({ code: 'request/invalid', message: 'prompt parts must be objects' })
     }
     const record = part as Record<string, unknown>
+    if (record.type === 'file') {
+      if (typeof record.data !== 'string') {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'file part is invalid' })
+      }
+      prompt.push({
+        type: 'file',
+        data: record.data,
+        ...typeof record.name === 'string' ? { name: record.name } : {},
+      })
+      continue
+    }
     if (record.type !== 'text' || typeof record.text !== 'string') {
       throw new RemoteProtocolError({
         code: 'request/invalid',
-        message: 'subagent prompts carry text parts only',
+        message: 'subagent prompts carry text and file parts only',
       })
     }
     prompt.push({ type: 'text', text: record.text })
   }
-  if (prompt.every(part => part.text.trim() === '')) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'prompt must carry visible text' })
+  // A file alone is a prompt: it carries something for the child to read, which
+  // is the whole reason a start may carry one.
+  const carriesContent = prompt.some(part => part.type === 'file' || part.text.trim() !== '')
+  if (!carriesContent) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'prompt must carry visible text or a file' })
   }
   const name = body.name
   if (name !== undefined && (typeof name !== 'string' || !SUBAGENT_NAME.test(name) || name === 'lead')) {

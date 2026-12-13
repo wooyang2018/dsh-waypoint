@@ -734,7 +734,12 @@ describe('subagent start body', () => {
     })
   })
 
-  it('refuses an attachment, which this route cannot stage', () => {
+  it('refuses an image, whose admission this route does not share', () => {
+    // A file part is accepted (see `subagent-attachments.test.ts`); an image is
+    // not. Its content block cites a normalized reference minted by
+    // `admitPromptContent` — a different call than the `uploadStream` this route
+    // shares with the prompt path — so accepting the bytes here would hand DSH
+    // something it cannot render.
     assert.throws(() => asSubagentStartRequest({
       provider: 'fork',
       label: 'Handoff',
@@ -743,9 +748,24 @@ describe('subagent start body', () => {
     }), (error: unknown) => {
       assert.ok(error instanceof RemoteProtocolError)
       assert.equal(error.code, 'request/invalid')
-      assert.match(error.message, /text parts only/u)
+      assert.match(error.message, /text and file parts only/u)
       return true
     })
+  })
+
+  it('accepts a file part and forwards its bytes and name', () => {
+    assert.deepEqual(asSubagentStartRequest({
+      provider: 'fork',
+      label: 'Handoff',
+      prompt: [
+        { type: 'text', text: 'read it' },
+        { type: 'file', data: 'QUJD', name: 'notes.txt' },
+      ],
+      delivery: 'caller',
+    }).prompt, [
+      { type: 'text', text: 'read it' },
+      { type: 'file', data: 'QUJD', name: 'notes.txt' },
+    ])
   })
 
   it('refuses a prompt with no visible text', () => {

@@ -41,18 +41,26 @@ export interface ForwardedFileUploads {
    * through the controller's registered resolver. The `upload(agent, …)` form
    * below requires a caller who already holds a live Agent, which is exactly
    * what a mirrored prompt does not have on a Session nobody has opened yet.
+   *
+   * `file` is the content-addressed reference the upload stored, and it is
+   * optional here for a reason worth stating: the receipt is what the prompt
+   * route cites, while a subagent's first message is a `ContentBlock` and can
+   * only name the *reference*. The real service answers both, but this field is
+   * declared optional so a host whose `fileUploads` predates it is refused with
+   * a named error by the one caller that needs it, instead of typing `undefined`
+   * as a reference and having DSH append a message with no attachment.
    */
   uploadStream(request: {
     readonly sessionId: never
     readonly data: AsyncIterable<Uint8Array>
     readonly signal?: AbortSignal
     readonly name?: string
-  }): Promise<{ readonly receiptId: unknown }>
+  }): Promise<{ readonly receiptId: unknown; readonly file?: unknown }>
   upload(
     agent: never,
     request: { readonly data: string; readonly name?: string },
     signal: AbortSignal,
-  ): Promise<{ readonly receiptId: unknown }>
+  ): Promise<{ readonly receiptId: unknown; readonly file?: unknown }>
 }
 
 /**

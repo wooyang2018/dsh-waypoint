@@ -147,7 +147,7 @@ import { raceLocalAndRemote, remoteUiAttached } from './fanout.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { RemoteTerminalManager, resolveLoginShell } from './terminal.ts'
-import { probePty, spawnPty } from './pty.ts'
+import { probePty, ptyProbe, spawnPty } from './pty.ts'
 import { RemoteCatalogService } from './catalog.ts'
 
 /** One page size used when a backend cannot report its event count. */
@@ -464,6 +464,13 @@ export class RemoteAgentService {
         // child is started by this profile's own `subagents` service, so a host
         // that composes none must not invite a start the mirror would trust.
         ...this.#canStartSubagent() ? ['subagent.start' as const, 'subagent.control' as const] : [],
+        // Separate from `subagent.start` because it is a separate fact: a start
+        // still works without it and only a file in that start does not. A client
+        // that cannot see it must refuse the file before sending, exactly as
+        // `session.file-attachment` makes the prompt route refuse one.
+        ...this.#canStartSubagent() && this.#fileUploadsService() !== undefined
+          ? ['subagent.files' as const]
+          : [],
         ...this.#canSetApprovalPolicy() ? ['session.approval' as const] : [],
         'session.prompt',
         // Unconditional: the route is always here, and so is the field this
@@ -491,7 +498,14 @@ export class RemoteAgentService {
         'git.exec',
         'workspace.changes',
         'llm.catalog',
-        'terminal',
+        // Advertised only when this host can actually allocate a PTY. The route
+        // exists either way, and `spawnPty` refuses with a named
+        // `terminal/error` when the binding is missing — but a capability is a
+        // promise the *client* reads before it draws anything, so advertising it
+        // on a host with no prebuilt `@lydell/node-pty` turns a disabled button
+        // into a mysterious one. `probePty` is what decides, and it is the same
+        // call the start-up warning already makes.
+        ...ptyProbe.current().available ? ['terminal' as const] : [],
         ...this.#fileUploadsService() === undefined ? [] : ['session.file-attachment' as const],
         ...this.#attachmentStore() === undefined ? [] : ['attachment.read' as const],
         // Execution is advertised separately from the catalog because a client
@@ -779,7 +793,13 @@ export class RemoteAgentService {
    * @returns the child's Session id and the name DSH assigned it.
    */
   startSubagent(sessionId: string, request: StartSubagentRequest): Promise<StartSubagentResult> {
-    return startForwardedSubagent(this.ctx, sessionId, request, this.#subagentReceipts)
+    return startForwardedSubagent(
+      this.ctx,
+      sessionId,
+      request,
+      this.#subagentReceipts,
+      (session, data, name) => this.#admitForwardedFileReference(session, data, name),
+    )
   }
 
   /**
@@ -1039,6 +1059,60 @@ export class RemoteAgentService {
    * @returns the receipt prompt admission resolves.
    */
   async #admitForwardedFile(sessionId: string, data: string, name: string | undefined): Promise<string> {
+    const stored = await this.#stageForwardedFile(sessionId, data, name)
+    return String(stored.receiptId)
+  }
+
+  /**
+   * Admit one forwarded file and answer the *durable reference*, not the receipt.
+   *
+   * The same admission as {@link RemoteAgentService.#admitForwardedFile} — one
+   * `fileUploads.uploadStream` call, one staging table, one place where a cold
+   * Session is resumed — but the second answer that call returns. The two
+   * consumers are genuinely different: a prompt part is wire-level and cites a
+   * receipt `sessionController.prompt` resolves, while a subagent's first message
+   * is a `ContentBlock` and can only name the content-addressed object. A file
+   * block carrying a receipt would be a message DSH stores with an attachment
+   * nothing can read.
+   *
+   * @param sessionId - Session the forwarded start targets.
+   * @param data - canonical base64 of the exact file bytes.
+   * @param name - optional display name.
+   * @returns the stored reference, which the child's message cites.
+   */
+  async #admitForwardedFileReference(sessionId: string, data: string, name: string | undefined): Promise<unknown> {
+    const stored = await this.#stageForwardedFile(sessionId, data, name)
+    if (stored.file === undefined) {
+      // A `fileUploads` that answers only a receipt cannot serve this route. Said
+      // as a capability-shaped refusal rather than a broken reference: the bytes
+      // were stored, and what this host lacks is the half a child message needs.
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'this host stages forwarded files without reporting the stored attachment, so a subagent prompt cannot cite one',
+      })
+    }
+    return stored.file
+  }
+
+  /**
+   * One forwarded file's promotion into this host's attachment store.
+   *
+   * Shared by {@link RemoteAgentService.#admitForwardedFile} and
+   * {@link RemoteAgentService.#admitForwardedFileReference}, which differ only in
+   * which half of the answer they need — so the resolution order, the refusal
+   * translation and the staging call exist once.
+   *
+   * @param sessionId - Session the forwarded request targets.
+   * @param data - canonical base64 of the exact file bytes.
+   * @param name - optional display name.
+   * @returns what the upload service answered: the receipt and, when it reports
+   *   one, the durable reference.
+   */
+  async #stageForwardedFile(
+    sessionId: string,
+    data: string,
+    name: string | undefined,
+  ): Promise<{ readonly receiptId: unknown; readonly file?: unknown }> {
     const uploads = this.#fileUploadsService()
     if (uploads === undefined) {
       throw new RemoteProtocolError({
@@ -1047,12 +1121,11 @@ export class RemoteAgentService {
       })
     }
     try {
-      const stored = await uploads.uploadStream({
+      return await uploads.uploadStream({
         sessionId: sessionId as never,
         data: singleChunk(Buffer.from(data, 'base64')),
         ...name === undefined ? {} : { name },
       })
-      return String(stored.receiptId)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       throw new RemoteProtocolError({ code: 'request/invalid', message: `attachment was refused: ${message}` })
@@ -2378,7 +2451,7 @@ interface ForwardedSubagentRuntime {
   startActivation(spec: {
     readonly provider: string
     readonly label: string
-    readonly prompt: readonly { readonly type: 'text'; readonly text: string }[]
+    readonly prompt: readonly { readonly type: string; readonly [key: string]: unknown }[]
     readonly delivery: 'parent' | 'caller'
     readonly parent: unknown
     readonly signal: AbortSignal
@@ -2389,6 +2462,13 @@ interface ForwardedSubagentRuntime {
     readonly outputSchema?: unknown
   }): Promise<ForwardedSubagentActivation>
 }
+
+/** Admits one forwarded file for a start and answers the reference it stored. */
+export type AdmitForwardedFileReference = (
+  sessionId: string,
+  data: string,
+  name: string | undefined,
+) => Promise<unknown>
 
 /**
  * Start one subagent under a Session on this host.
@@ -2404,15 +2484,22 @@ interface ForwardedSubagentRuntime {
  * @param request - backend, first prompt and the optional task options.
  * @param receipts - registry the returned activation is kept in, so its result and
  *   its `dispose` stay reachable after this request answers.
+ * @param admitFile - admits one forwarded file's bytes on this host and answers
+ *   the reference the child's message cites. Injected rather than read from `ctx`
+ *   because the admission lives on {@link RemoteAgentService}, which owns the
+ *   `fileUploads` lookup and the refusal translation; a caller without one may
+ *   only send text, which is what the module-level tests exercise.
  * @returns the child's Session id, the name DSH assigned it, and its first message.
  * @throws RemoteProtocolError for an incapable host, an unknown backend, a
- *   refused start, or a parent that cannot be resolved.
+ *   refused start, a parent that cannot be resolved, or a file this host will not
+ *   admit.
  */
 export async function startForwardedSubagent(
   ctx: Context,
   sessionId: string,
   request: StartSubagentRequest,
   receipts: SubagentReceipts,
+  admitFile?: AdmitForwardedFileReference,
 ): Promise<StartSubagentResult> {
   const subagents = ctx.get('subagents') as ForwardedSubagentRuntime | undefined
   if (subagents === undefined || typeof subagents.startActivation !== 'function') {
@@ -2428,13 +2515,32 @@ export async function startForwardedSubagent(
   if (typeof subagents.getProvider === 'function' && subagents.getProvider(request.provider) === undefined) {
     throw unknownSubagentProvider(request.provider, sessionId)
   }
+  // Nothing is admitted before the start is known to be possible: an unknown
+  // backend used to leave the bytes stored under a child that never existed.
+  // Text is passed through as it arrived; a file is admitted here, after the
+  // backend check and before the parent is resolved, because admission is the
+  // step that may resume a cold parent.
+  const prompt = await Promise.all(request.prompt.map(async (part) => {
+    if (part.type === 'text') return { type: 'text' as const, text: part.text }
+    if (admitFile === undefined) {
+      throw new RemoteProtocolError({
+        code: 'subagent/unsupported',
+        message: 'this host cannot admit a forwarded file for a subagent prompt',
+        details: { sessionId },
+      })
+    }
+    return {
+      type: 'file' as const,
+      attachment: await admitFile(sessionId, part.data, part.name),
+    }
+  }))
   const parent = await resolveLiveAgent(ctx, sessionId)
   let activation: ForwardedSubagentActivation
   try {
     activation = await subagents.startActivation({
       provider: request.provider,
       label: request.label,
-      prompt: request.prompt.map(part => ({ type: 'text' as const, text: part.text })),
+      prompt,
       delivery: request.delivery,
       parent,
       // Publication happens inside this call, and the child is closed later through

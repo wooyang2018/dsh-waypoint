@@ -99,7 +99,7 @@ import { QuestionBridge } from './question-bridge.ts'
 import { PendingQueueBridge } from './pending-queue.ts'
 import { settleAll } from './settle.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
-import { localSeq } from './util.ts'
+import { localSeq, readAllBytes } from './util.ts'
 import { loadWindows, saveWindows, windowsFile } from './windows-store.ts'
 import { forkRefusalFor, remoteFailureCode } from './refusals.ts'
 import {
@@ -135,6 +135,7 @@ import type {
   WorkspaceRecord,
 } from './types.ts'
 import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow,
+  attachmentIdentity,
   canonicalPath,
   declaresTimedQuestions,
   isCompactionCheckpoint,
@@ -696,26 +697,104 @@ export interface MirrorLocalFiles {
 export const SYSTEM_LOCAL_FILES: MirrorLocalFiles = { stat, readFile }
 
 /**
- * The text half of one activation prompt, or a refusal.
+ * Translate one activation prompt into the parts this route forwards.
  *
- * A mirrored child runs on the host, and a host prompt carries attachments
- * through an upload admission step this route does not have. Refusing here is
- * better than letting DSH drop the bytes: the caller still knows what it sent,
- * and the message says which kind of prompt is unsupported.
+ * Text travels as text. A staged `file` is read out of the *local* attachment
+ * store and forwarded as bytes, because a receipt is per-Host authority and
+ * cannot cross the tunnel — the host admits the bytes into its own store and
+ * cites its own reference (see `PromptFilePart` and `#admitForwardedFileReference`
+ * on the agent). That is the same admission the prompt route performs, which is
+ * why this route no longer has to refuse a file outright.
+ *
+ * Two refusals, both before anything crosses:
+ *
+ * - A host without `subagent.files` has the start route and not the admission
+ *   inside it. Sending the bytes anyway would have that host refuse a start it
+ *   otherwise serves, which reads as a broken plugin rather than as an agent one
+ *   release behind — so the capability is what this checks, and the refusal is
+ *   the same `outdatedAgent` every other forwarded route raises.
+ * - A file over the forward limit fails here with the limit named. The number is
+ *   `MAX_FORWARDED_FILE_BYTES`, derived from the agent's own body cap, so raising
+ *   the cap moves both ends together.
+ *
+ * An `image` part is still refused, and says so by name: an image's content
+ * block cites a *normalized* reference, which is a different admission call than
+ * the one this route shares, and pretending otherwise would store bytes nothing
+ * could render.
+ *
+ * @param prompt - the activation spec's prompt, as DSH handed it over.
+ * @param hostId - host the start is going to, for the capability check.
+ * @param hosts - host registry, for the capability check.
+ * @param store - local attachment store the staged bytes are read from.
+ * @param localSessionId - the mirrored parent, for the refusal's details.
+ * @returns the wire parts, in the order DSH produced them.
+ * @throws LocalError for an image, an unforwardable file, or an incapable host.
  */
-function subagentPromptParts(
+async function subagentPromptParts(
   prompt: readonly ForwardedSubagentPromptPart[],
-): readonly StartSubagentRequest['prompt'][number][] {
+  hostId: string,
+  hosts: Pick<RemoteHostsService, 'supportsAgent'>,
+  store: AttachmentStore | undefined,
+  localSessionId: string,
+): Promise<readonly StartSubagentRequest['prompt'][number][]> {
   const parts: StartSubagentRequest['prompt'][number][] = []
+  /** Object ids already forwarded, so one file is never carried twice. */
+  const forwarded = new Set<string>()
   for (const part of prompt) {
-    if (part.type !== 'text' || typeof part.text !== 'string') {
+    if (part.type === 'text') {
+      if (typeof part.text !== 'string') continue
+      parts.push({ type: 'text', text: part.text })
+      continue
+    }
+    if (part.type !== 'file') {
       throw new LocalError(
         'mirror/unsupported',
-        'subagent start: a mirrored Session can forward a text prompt only; attachments have no admission path on the host',
+        `subagent start: a mirrored Session can forward text and file parts; a ${part.type} part has no admission path on the host`,
         { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
       )
     }
-    parts.push({ type: 'text', text: part.text })
+    if (store === undefined) {
+      // The bytes cannot become bytes on this machine at all, and the generic
+      // "the start failed" sentence would send the user looking at the host.
+      throw new LocalError('mirror/attachments-unavailable', 'this installation composes no attachment service', {
+        retryable: false,
+        ui: { key: 'error.mirrorAttachmentServiceUnavailable' },
+      })
+    }
+    if (!hosts.supportsAgent(hostId, 'subagent.files')) {
+      throw outdatedAgent('subagent start', hostId, localSessionId)
+    }
+    const attachment = part.attachment
+    if (attachment === undefined) {
+      throw new LocalError('request/invalid', 'subagent start: a file part carries no attachment', {
+        retryable: false,
+        ui: { key: 'error.mirrorAttachmentNotStaged' },
+      })
+    }
+    // The same identity rule the prompt path uses: one file, one copy.
+    const identity = attachmentIdentity(attachment)
+    if (identity !== undefined && forwarded.has(identity)) continue
+    if (identity !== undefined) forwarded.add(identity)
+    const data = await readAllBytes(
+      store.readFileStream(attachment),
+      MAX_FORWARDED_FILE_BYTES,
+      () => new LocalError(
+        'request/invalid',
+        `attachment exceeds the ${String(MAX_FORWARDED_FILE_MB)} MB forward limit`,
+        {
+          retryable: false,
+          ui: { key: 'error.mirrorAttachmentTooLarge', params: { limit: MAX_FORWARDED_FILE_MB } },
+        },
+      ),
+    )
+    const name = typeof part.name === 'string'
+      ? part.name
+      : (attachment as { name?: unknown }).name
+    parts.push({
+      type: 'file',
+      data: data.toString('base64'),
+      ...typeof name === 'string' ? { name } : {},
+    })
   }
   return parts
 }
@@ -4798,7 +4877,13 @@ export class RemoteMirrorService {
     const request: StartSubagentRequest = {
       provider: spec.provider,
       label: spec.label,
-      prompt: subagentPromptParts(spec.prompt),
+      prompt: await subagentPromptParts(
+        spec.prompt,
+        hostId,
+        this.#hosts,
+        this.#attachmentStore,
+        localSessionId,
+      ),
       delivery: spec.delivery,
       ...spec.name === undefined ? {} : { name: spec.name },
       ...directory === undefined ? {} : { cwd: directory },

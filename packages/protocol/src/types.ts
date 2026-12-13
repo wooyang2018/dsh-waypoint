@@ -79,6 +79,18 @@ export type AgentCapability =
    * Advertised with `subagent.start`: both need the same runtime.
    */
   | 'subagent.control'
+  /**
+   * The agent's `POST /sessions/:id/subagents` admits `file` prompt parts.
+   *
+   * Its own name rather than part of `subagent.start`, because the two answer
+   * different questions. An agent one release behind has the start route and
+   * refuses the bytes inside it, and it advertises `subagent.start` either way —
+   * so a client that could not see this one would send a start whose file the
+   * host rejects, after the local transcript had already accepted the child.
+   * Seeing it is what lets the client refuse the file *before* sending, which is
+   * the same pre-flight `session.file-attachment` exists for on the prompt route.
+   */
+  | 'subagent.files'
   | 'session.prompt'
   /**
    * The agent records a prompt's caller-supplied `requestId` as the durable
@@ -784,17 +796,23 @@ export interface ForkSessionResult {
 }
 
 /**
- * One text block of a subagent's first prompt.
+ * One block of a subagent's first prompt: text, or a file's bytes.
  *
- * Text only, unlike {@link PromptContentPart}: an attachment reaches a host
- * through the prompt route's upload admission, which stages the bytes under the
- * receiving Agent. A subagent start has no such staging step, so accepting bytes
- * here would either drop them or invent a second path into the attachment store.
+ * A file part carries the payload {@link PromptFilePart} carries — canonical
+ * base64 and an optional display name — for the reason stated there: a receipt
+ * is authority one Host minted against the exact `Session` it staged the upload
+ * for, so it cannot cross machines, and the remote re-stages these bytes and
+ * cites what its own admission stored.
+ *
+ * This route refused bytes outright until the start route grew that admission
+ * step. It has one now, shared with the prompt route, which is why a `file` part
+ * survives here instead of being turned away. An image does not: its content
+ * block needs a *normalized* reference, which is a different admission call than
+ * the one this route shares, and it is not part of this change.
  */
-export interface SubagentPromptPart {
-  readonly type: 'text'
-  readonly text: string
-}
+export type SubagentPromptPart =
+  | { readonly type: 'text'; readonly text: string }
+  | PromptFilePart
 
 /**
  * Request to start one subagent under a remote Session.

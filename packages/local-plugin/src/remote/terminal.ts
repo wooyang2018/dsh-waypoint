@@ -183,6 +183,22 @@ export class RemoteTerminals {
 
   #client(hostId: string): RemoteAgentClient {
     if (!this.#hosts.supportsAgent(hostId, 'terminal')) {
+      // Two causes, and they need different sentences. An agent older than the
+      // terminal contract is the reinstall case. But the same capability is also
+      // withheld by a *current* agent whose host has no prebuilt
+      // `@lydell/node-pty` for its platform — there the reinstall advice is a
+      // dead end, so the refusal names the platform instead. `hostInfo` is what
+      // tells them apart: a host that answers `host.info` is at least as new as
+      // this client, so a missing `terminal` on it is the PTY's absence.
+      const knowsCapabilities = this.#hosts.supportsAgent(hostId, 'host.info')
+      if (knowsCapabilities) {
+        throw new LocalError(
+          'agent/unavailable',
+          `the remote host ${hostId} has no prebuilt node-pty for its platform, so it serves no terminal; `
+            + 'install a build for that OS/arch or use a shell there directly',
+          { retryable: false, ui: { key: 'error.remoteTerminalUnavailable' } },
+        )
+      }
       throw new LocalError(
         'agent/unavailable',
         'remote agent does not advertise terminal; reinstall it',
