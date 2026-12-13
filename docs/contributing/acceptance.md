@@ -425,7 +425,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
 **这条判定为不可闭合，不再是待办。** 触发一次「选择器里的拒绝」需要同时满足两件互斥的事：菜单里**列出**那一行，而远端在选中时**拒绝**它。前者要求该 `provider/model` 出现在主机自己的 `llm.listProviders()` 结果里（`#modelRouteIds` → `routableProviders` → 菜单的 `groups`），后者只在它**不在**同一份列表里时才触发（`isModelUnavailableError` 匹配的正是 `session/model-unavailable`，而那条错误由「请求的 provider/model 不在本主机目录里」产生）。两者不可能由同一份目录同时成立。要造出这种状态只能让主机**报告一个它随后拒绝的模型**，也就是篡改那台主机的 provider 表——那已经不是测这个仓库，而是在测一个坏掉的主机。
 
-   `ui.text` 的 `includePortals` 仍然保留并已在机制层验证过（见上表第一行），因为它解决的是「portal 里的句子读不到」这个真实缺陷；只是**没有一个合法场景会用到它**。留在这段里是为了让下一个人先看到这条互斥性，而不是重新试一遍从路由到 UI 的接法。
+   `ui.text` 的 `includePortals` 仍然保留并已在机制层验证过（见上表第一行），因为它解决的是「portal 里的句子读不到」这个真实缺陷；只是**没有一个合法场景会用到它**。留在这段里是为了让下一个人先看到这条互斥性，而不是重新试一遍从路由到 UI 的接法。机制层那一条是 [`ui-verbs.test.mjs`](../../scripts/acceptance/ui-verbs.test.mjs)：它用一个**真实 Chrome**页面（`findChromium()` 起的那一个，不是 DOM 替身）把三件事钉住——portal 里的句子在不开选项时**读不到**、开了之后**读得到且排在 `limit` 之前**（把实现改回「追加到 body 之后」，这条会红）、以及 portal 不会漏进一次没要求它的读。本机没有 Chrome/Edge 时它以**可见的 skip** 说明原因，而不是假装通过——`launch()` 的两个失败分支各有一条用例覆盖，因为一个从没被执行过的 skip 与一个假的通过没有区别。
 
 - **归档失败时那一行留在列表里**——**判定为不可达，不再是待办**。`session-archive` 覆盖成功的那一半（按下快捷键之后远端会话真的从 `session.list` 里消失）。失败的一半要求远端 `archive` 返回错误而连接仍然活着，而这条路径在实现上走不到：
 
