@@ -77,7 +77,7 @@ import { ModelCredentialProxy, type CredentialProxyAddress, type ProxyRoute } fr
 import { readLocalModelConfig } from './model/collect.ts'
 import { defaultSelectionFor, mirroredRouteIds, projectProviders, renderModelOverlay, type MirroredProvider } from './model/providers.ts'
 import { LocalError, asLocalError } from './errors.ts'
-import { decideReconnect } from './reconnect-policy.ts'
+import { decideReconnect, isAwaitingReconnect } from './reconnect-policy.ts'
 import { hostIdFor } from './hosts/id.ts'
 import { singleFlight } from './mirror/inflight.ts'
 import { HostStore, duplicateHostProblem } from './hosts/store.ts'
@@ -182,6 +182,30 @@ const MODEL_CATALOG_TTL_MS = 60_000
  * deliberate act, and the panel offers an explicit rescan.
  */
 const SSH_SCAN_TTL_MS = 30_000
+
+/**
+ * How long a read may wait for a reconnect the plugin has already scheduled.
+ *
+ * A tunnel exit records `phase: 'error'` with `detail: 'reconnecting'` and
+ * schedules a reconnect immediately, so the host is on its way back rather than
+ * gone. Reading during that second used to answer `host/not-connected`, which is
+ * true of the instant and false of the situation — on a host that had been up for
+ * hours, a scenario in the middle of a run would fail with "connect it first".
+ *
+ * Sized from what one attempt actually costs, not from a guess. The first scheduled
+ * delay is 1 s (`decideReconnect` starts the backoff at 1 000 ms), and the attempt
+ * after it is an SSH handshake bounded by `connectTimeoutMs` — 15 s by default — plus
+ * the agent health probe. A 3 s window was tried first and failed on a real host for
+ * exactly that reason: the wait expired while the reconnect it was waiting for was
+ * still handshaking.
+ *
+ * Bounded on purpose all the same: a read that blocks past a person's patience is
+ * indistinguishable from a hang, and past this window the honest answer is the error.
+ */
+const RECONNECT_GRACE_MS = 20_000
+
+/** How often a waiting read re-checks for the client while that window runs. */
+const RECONNECT_POLL_MS = 100
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
@@ -1217,7 +1241,7 @@ export class RemoteHostsService {
 
   /** List remote workspaces. */
   async workspaces(id: string): Promise<readonly RemoteWorkspace[]> {
-    const client = this.#requireClient(id)
+    const client = await this.#requireClientSoon(id)
     try {
       const workspaces = await client.listWorkspaces()
       this.#setRuntime(id, { workspaceCount: workspaces.length, error: null, errorCode: null, errorUi: null })
@@ -1233,7 +1257,7 @@ export class RemoteHostsService {
     workspaceId?: string,
     includeSubagents = false,
   ): Promise<ListSessionsResult> {
-    const client = this.#requireClient(id)
+    const client = await this.#requireClientSoon(id)
     try {
       const result = await client.listSessions(workspaceId)
       return {
@@ -1301,7 +1325,7 @@ export class RemoteHostsService {
     cursor: number,
     signal: AbortSignal,
   ): AsyncGenerator<SessionStreamFrame> {
-    const client = this.#requireClient(id)
+    const client = await this.#requireClientSoon(id)
     try {
       yield* client.followSession(sessionId, cursor, signal)
     } catch (error) {
@@ -1321,7 +1345,7 @@ export class RemoteHostsService {
     sessionId: string,
     signal: AbortSignal,
   ): AsyncGenerator<RemoteAssistantFrame> {
-    const client = this.#requireClient(id)
+    const client = await this.#requireClientSoon(id)
     try {
       yield* client.followAssistantFrames(sessionId, signal)
     } catch (error) {
@@ -1471,7 +1495,7 @@ export class RemoteHostsService {
 
   /** Follow remote approval questions for one host. */
   async *followApprovals(id: string, signal: AbortSignal): AsyncGenerator<RemoteApprovalFrame> {
-    const client = this.#requireClient(id)
+    const client = await this.#requireClientSoon(id)
     try {
       yield* client.followApprovals(signal)
     } catch (error) {
@@ -1486,7 +1510,7 @@ export class RemoteHostsService {
 
   /** Follow remote `ask_user_question` requests for one host. */
   async *followQuestions(id: string, signal: AbortSignal): AsyncGenerator<RemoteQuestionFrame> {
-    const client = this.#requireClient(id)
+    const client = await this.#requireClientSoon(id)
     try {
       yield* client.followQuestions(signal)
     } catch (error) {
@@ -1662,7 +1686,7 @@ export class RemoteHostsService {
    * @param signal - consumer cancellation.
    */
   async *followJobs(id: string, sessionId: string, signal: AbortSignal): AsyncGenerator<RemoteJobListFrame> {
-    const client = this.#requireClient(id)
+    const client = await this.#requireClientSoon(id)
     try {
       yield* client.followJobs(sessionId, signal)
     } catch (error) {
@@ -1685,7 +1709,7 @@ export class RemoteHostsService {
     from: number | undefined,
     signal: AbortSignal,
   ): AsyncGenerator<RemoteJobFollowFrame> {
-    const client = this.#requireClient(id)
+    const client = await this.#requireClientSoon(id)
     try {
       yield* client.followJobOutput(sessionId, jobId, from, signal)
     } catch (error) {
@@ -1730,7 +1754,7 @@ export class RemoteHostsService {
 
   /** Resolve the remote Web UI behind this host's tunnel. */
   async webUrl(id: string): Promise<{ url: string }> {
-    const client = this.#requireClient(id)
+    const client = await this.#requireClientSoon(id)
     const connected = this.#connected(id)
     if (connected === undefined) throw new LocalError('host/not-connected', `host ${id} is not connected`)
     let path: WebUrlResult
@@ -2007,7 +2031,7 @@ export class RemoteHostsService {
    * each poll, while still noticing a remote that gained or lost a provider.
    */
   async modelCatalog(id: string): Promise<ModelCatalogResult> {
-    const client = this.#requireClient(id)
+    const client = await this.#requireClientSoon(id)
     const cached = this.#catalogs.get(id)
     if (cached !== undefined && Date.now() - cached.at < MODEL_CATALOG_TTL_MS) return cached.value
     let value: ModelCatalogResult
@@ -3043,6 +3067,46 @@ export class RemoteHostsService {
       throw new LocalError('host/not-connected', `host ${id} is not connected; connect it first`)
     }
     return client
+  }
+
+  /**
+   * The live client for one host, brief-waiting out a reconnect.
+   *
+   * A tunnel that exits does not mean the host is gone: `#onTunnelExit` records
+   * `phase: 'error'` with `detail: 'reconnecting'` and immediately schedules the
+   * reconnect, so for the next second or two the host is *on its way back*. The old
+   * form of this check reported `host/not-connected` at that instant, which is how a
+   * fourteen-minute-stable host produced `host is not connected; connect it first`
+   * in the middle of a scenario — the statement was true of the millisecond and false
+   * of the situation.
+   *
+   * Waiting rather than connecting: `refresh()` already reconnects on demand, and two
+   * readers doing that at once would race the reconnect the exit already scheduled.
+   * This only stops reporting a verdict before the scheduled attempt has had a chance.
+   *
+   * @param id - host whose client is wanted.
+   * @returns the client, once the scheduled reconnect lands.
+   * @throws LocalError `host/not-connected` when it does not land in time, or when
+   *   the phase is one this waits no part of: `idle`, a terminal `error` with no
+   *   reconnect scheduled, `disconnected` by the user.
+   */
+  async #requireClientSoon(id: string): Promise<RemoteAgentClient> {
+    const immediate = this.#clients.get(id)
+    if (immediate !== undefined && this.#runtime.get(id)?.phase === 'connected') return immediate
+    // Only a host that is *between attempts* is worth waiting for. Everything else is
+    // an answer: a user-disconnected host stays down until they say otherwise, and a
+    // host with no reconnect scheduled has nothing coming.
+    const now = this.#runtimeFor(id)
+    const waiting = isAwaitingReconnect(now.phase, now.detail)
+    if (waiting) {
+      const deadline = Date.now() + RECONNECT_GRACE_MS
+      while (Date.now() < deadline) {
+        await new Promise<void>(resolve => { setTimeout(resolve, RECONNECT_POLL_MS) })
+        const client = this.#clients.get(id)
+        if (client !== undefined && this.#runtime.get(id)?.phase === 'connected') return client
+      }
+    }
+    throw new LocalError('host/not-connected', `host ${id} is not connected; connect it first`)
   }
 
   #runtimeFor(id: string): HostRuntime {

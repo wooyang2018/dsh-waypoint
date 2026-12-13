@@ -12,7 +12,7 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { decideReconnect } from '../../src/reconnect-policy.ts'
+import { decideReconnect, isAwaitingReconnect } from '../../src/reconnect-policy.ts'
 
 /** The shipped defaults, restated so a change to either one fails here. */
 const DEFAULTS = { windowMs: 120_000, maxDelayMs: 30_000 } as const
@@ -82,5 +82,31 @@ describe('reconnect policy', () => {
     // worse than one that gave up. The ceiling clamps it long before that.
     const decision = decideReconnect({ ...DEFAULTS, windowMs: 0, now: 0, since: 0, attempt: 900 })
     assert.equal(decision.kind === 'retry' ? decision.delayMs : Infinity, 30_000)
+  })
+})
+
+describe('isAwaitingReconnect', () => {
+  it('waits while a tunnel exit has an attempt scheduled', () => {
+    // The tunnel-exit record is `phase: 'error'` carrying `detail: 'reconnecting'`.
+    // Answering `host/not-connected` there is the defect: a host up for hours reported
+    // as gone in the middle of a run, with the reconnect already in flight.
+    assert.equal(isAwaitingReconnect('error', 'reconnecting'), true)
+    assert.equal(isAwaitingReconnect('connecting', 'reconnecting'), true)
+    assert.equal(isAwaitingReconnect('connecting', null), true)
+  })
+
+  it('does not wait when nothing is coming', () => {
+    // `disconnected` is a person's decision: waiting would answer it slowly instead of
+    // honestly. `idle` never started, and a bare `error` has no attempt behind it.
+    assert.equal(isAwaitingReconnect('disconnected', null), false)
+    assert.equal(isAwaitingReconnect('idle', null), false)
+    assert.equal(isAwaitingReconnect('error', null), false)
+    assert.equal(isAwaitingReconnect('error', 'preparing'), false)
+  })
+
+  it('treats a connected host as ready rather than as something to wait for', () => {
+    // Callers use this to decide whether to enter the wait at all; answering true for
+    // a live host is what lets one predicate cover both branches.
+    assert.equal(isAwaitingReconnect('connected', null), true)
   })
 })

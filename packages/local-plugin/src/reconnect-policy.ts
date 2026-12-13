@@ -61,3 +61,32 @@ export function decideReconnect(input: ReconnectPolicyInput): ReconnectDecision 
   const delayMs = Math.min(1_000 * 2 ** Math.min(attempt - 1, 10), input.maxDelayMs)
   return { kind: 'retry', attempt, delayMs }
 }
+
+/**
+ * Whether a caller should wait for a reconnect instead of reporting the host gone.
+ *
+ * A read that lands while the tunnel is being replaced used to answer
+ * `host/not-connected`, which is accurate about that millisecond and wrong about the
+ * situation: the host had been serving for hours and a reconnect was, at that
+ * instant, already scheduled. On a long acceptance scenario that surfaced as step N
+ * failing with "connect it first" and step N+1 passing untouched.
+ *
+ * The distinction this draws is whether something is *coming*:
+ *
+ * - `connecting` (including the `reconnecting` detail a tunnel exit records) means an
+ *   attempt is under way or scheduled, so waiting is waiting for a fact;
+ * - `disconnected` (the user asked for it), `idle` (nothing was ever started), and a
+ *   terminal `error` mean nothing is coming, so waiting would only delay the same
+ *   answer — and for `disconnected` it would contradict a person's decision.
+ *
+ * @param phase - the host's lifecycle phase.
+ * @param detail - why the phase is what it is; `reconnecting` is the tunnel-exit marker.
+ * @returns whether a caller may wait for a client to appear.
+ */
+export function isAwaitingReconnect(phase: string, detail: string | null | undefined): boolean {
+  if (phase === 'connected') return true
+  if (phase === 'connecting') return true
+  // Belt and braces: a host parked in `error` by the tunnel exit carries the marker,
+  // and that record is what schedules the attempt. A bare `error` has no attempt.
+  return detail === 'reconnecting'
+}
