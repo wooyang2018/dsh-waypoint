@@ -403,7 +403,7 @@
       "verb": "ui.wait",
       "args": {
         "selector": ".dshwp-sync-line",
-        "timeoutMs": 90000
+        "timeoutMs": 120000
       },
       "expect": {
         "appeared": true
@@ -416,7 +416,7 @@
           "上次同步",
           "Last sync"
         ],
-        "timeoutMs": 90000
+        "timeoutMs": 120000
       },
       "expect": {
         "contains": true

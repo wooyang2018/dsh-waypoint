@@ -231,14 +231,24 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
   async function syncWorkspaces(): Promise<void> {
     await action(`sync:${host.id}`, async () => {
       const result = await api.syncHost(host.id)
-      await Promise.all([load(), onHostChanged()])
-      // The toast lasts a few seconds; the line under the button keeps the answer on
-      // screen, because "did that do anything" is asked minutes later.
+      // The report is recorded before the page refreshes, not after it.
+      //
+      // It used to sit behind `await Promise.all([load(), onHostChanged()])`, so the
+      // line under the button appeared only once both had settled. `onHostChanged`
+      // re-reads the whole panel state, and on a host with fourteen workspaces that
+      // read is the slow half: measured on a real run, the sync itself had finished —
+      // its toast was on screen — while the line was still absent 90 s later, and the
+      // scenario read that absence as "the sync never ran".
+      //
+      // The toast lasts a few seconds; the line keeps the answer on screen, because
+      // "did that do anything" is asked minutes later. Putting it behind the refresh
+      // made the durable answer the slow one.
       setSync({
         at: Date.now(),
         addedWorkspaces: result.addedWorkspaces,
         addedSessions: result.addedSessions,
       })
+      await Promise.all([load(), onHostChanged()])
       const skipped = result.skipped
       const parts = [
         fill(t, 'toast.synced', {
