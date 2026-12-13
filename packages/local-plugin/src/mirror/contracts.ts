@@ -52,6 +52,7 @@ import type {
 } from '@dsh-waypoint/protocol'
 import type {
   ForwardOutcome,
+  ForwardedPreset,
   ForwardedSubagentSpec,
   ForwardedSubagentStart,
   MirrorModelSelection,
@@ -252,6 +253,17 @@ export interface ForwardingPort {
    * method.
    */
   forwardApprovalPolicy(localSessionId: string, policy: 'ask' | 'never'): Promise<ForwardOutcome>
+  /**
+   * Switch one mirrored Session's agent preset on the host that owns it.
+   *
+   * `not-mirror` keeps the stock method (a local Session, whose preset this
+   * machine owns). Two more answers are needed because the host decides, not this
+   * side: `{kind: 'switched'}` carries the id the host committed, and
+   * `{kind: 'refused'}` carries the host's own reason — DSH refuses a switch on a
+   * Session that has already started, and that sentence belongs to the remote
+   * registry that decided it, not to a local guess about a replayed log.
+   */
+  forwardPreset(localSessionId: string, preset: string): Promise<ForwardedPreset>
   /** Whether this Host mirrors the Session, answered synchronously. */
   isMirrored(localSessionId: string): boolean
   /** Perform one goal operation on the host that owns the Session. */

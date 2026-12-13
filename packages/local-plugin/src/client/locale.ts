@@ -115,8 +115,10 @@ export const zh = {
     '后台任务由运行它的远端进程控制，这个版本还不能从镜像会话终止它；请到远端 DSH 网页里停止该任务。',
   'error.mirrorSubagentControlUnsupported':
     '子会话由远端进程管理，这个版本还不能从镜像会话向它发消息或中断它；请到远端 DSH 网页里操作。',
+  'error.mirrorAgentPresetRefused':
+    '远端拒绝了这次预设切换：{reason}',
   'error.mirrorAgentPresetUnsupported':
-    '远端会话的预设是在创建那一刻定下的，在这里切换只会改动本机；请新建一个会话来换预设。',
+    '远端会话的预设由宿主管理，请新建一个会话来换预设。',
   'error.mirrorFeedbackUnsupported':
     '这条消息的评价会写在远端会话日志里，而当前版本还不能把反馈转发过去，所以没有记录；请在远端 DSH 网页里提交评价。',
   'error.mirrorSessionFeedbackUnsupported':
@@ -417,8 +419,10 @@ export const en: Record<CopyKey, string> = {
     'Background jobs are controlled by the remote process that runs them, and this version cannot stop one from a mirrored Session yet. Stop it in the remote DSH web UI.',
   'error.mirrorSubagentControlUnsupported':
     'Child Sessions are managed by the remote process, and this version cannot message or interrupt one from a mirrored Session yet. Use the remote DSH web UI.',
+  'error.mirrorAgentPresetRefused':
+    'The host refused this preset switch: {reason}',
   'error.mirrorAgentPresetUnsupported':
-    'A remote Session picks its preset when it is created, so switching it here would change only this machine. Start a new Session to run under a different preset.',
+    'A remote Session\'s preset belongs to the host. Start a new Session to run under a different preset.',
   'error.mirrorFeedbackUnsupported':
     'Feedback on this message is stored in the remote Session log, which this version cannot write to from here, so nothing was recorded. Send the feedback in the remote DSH web UI.',
   'error.mirrorSessionFeedbackUnsupported':

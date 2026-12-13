@@ -114,6 +114,7 @@ export type {
   AgentCapability,
   ApiEnvelope,
   ApiFailure,
+  AcceptedPreset,
   AcceptedResult,
   ApiSuccess,
   CreateSessionRequest,
@@ -231,6 +232,7 @@ export { parseSseStream } from './sse.ts'
 export type { SseMessage } from './sse.ts'
 
 export {
+  isAcceptedPreset,
   isAcceptedResult,
   isApiFailure,
   isCreateSessionResult,

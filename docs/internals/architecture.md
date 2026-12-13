@@ -135,7 +135,7 @@
 | 镜像会话上 `/export` 被拒绝，页头下载给出远端界面提示 | ZIP 路由读的是**持久化**日志，而 seed 出来的镜像没有，下载会答 `session not found`；导出远端自己的日志需要本版本没有的下载通道（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
 | `schedule` 不镜像，镜像的 job 名单只读 | `remote.schedule.*` 是主机全局登记表而不是会话状态，kill 一个 job 需要拥有 id 映射的路由（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 | 远端 job 的 `spillPaths` 指的是远端主机上的文件 | 名单帧是远端自己的投影，原样转发；本地读不到那些路径（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
-| 在已物化的镜像会话上选 preset 是**具名拒绝**；草稿仍走本地 | 远端 preset 在会话创建时就定下了，本地写只会往远端日志里塞一条它没写过的节点。分类表里这一条是 `refuse` 而不是 `delegate`，只有 `remoteSessionId` 为空的草稿保留原装方法（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
+| 在已物化的镜像会话上选 preset 被**转发**给宿主，宿主的拒绝原样回到界面 | `agent-preset/selected` 是宿主日志的事实，远端注册表会重组 Agent 并追加它；会话已开始过一轮时它答 `agent-preset/locked`，那句话就是用户要读的答案。本地不写任何节点；草稿仍走原装方法，由 `createSession` 消费（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 
 「评估过、决定不做」的那几项——`mirror/service.ts` 的端口化、三份 `agentFor` 的合并、`remote-agent/service.ts` 的单类拆分、`workspace-add.ts` 的手写 DOM、`attachment.read` 的流式化——连同当时量过的规模与不做的理由，记在 [pitfalls.md](../contributing/pitfalls.md#明知的未做项)。
 
@@ -189,7 +189,7 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 | 30 | **仓库外** `sessionLogDownload` 不在依赖里（运行时注册），`ui.*` 只解析主文档 | — |
 | 31 | **待办·中** 只读：`remote.schedule.list`（host 级）+ 设置页一段 | 第一个非按会话寻址的镜像面，需要 UI 归属 |
 | 32 | **已修正为协议注解** `spillPaths` 无任何本地消费点，它不是功能缺陷 | 见上表 |
-| 33 | **待办·中** `POST /sessions/:id/preset` + `session.preset` 能力，把具名拒绝改成转发 | 远端是否允许物化后换 preset 由 DSH 决定，需真机验证 |
+| 33 | **已修** `POST /sessions/:id/preset` + `session.preset` 能力；本地不再替宿主判断，拒绝原样带回 | `remote-agent` 的 `selectForwardedPreset`、`mirror/service.ts` 的 `forwardPreset`、`namespaces.ts` 的适配器；`mirror-agent-preset.test.ts` 五例，撤掉转发即红 |
 
 **第 7 与第 24 条为什么能一条改掉一整类**：路径归属的第三层（「会话自己主机上的任何路径」）早就实现了（`mirror/path-owner.ts` 的 `session` 分支、`remoteContextForSessionPath`），`remote/subprocess.ts` 与 `remote/working-directory.ts` 都在用，**只有 `remote/fs.ts` 的 `order` 里没有 `session`**。DSH 的 `fs.resolve(path, opts: { cwd?, signal? })` 签名里没有会话，所以 `fs` 只能靠带 TTL 的 `lastResolvedSession()` 间接拿到——这是可用的近似而不是精确答案，把它写成「一行参数」会高估它。
 

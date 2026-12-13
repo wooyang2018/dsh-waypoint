@@ -693,23 +693,29 @@ interface AgentPresetsLike {
 }
 
 /**
- * Refuse an Agent-preset switch on a Session that already exists on its host.
+ * Forward an Agent-preset switch on a Session that exists on its host.
  *
  * `agent-preset/selected` is a Session-log fact, and a materialized mirror's log
- * belongs to the host. The stock method appends it here, where it can neither take
- * effect remotely (the host fixed the preset when it created the Session) nor
- * survive honestly on this side (it becomes a node the host never wrote, and
- * `#transcriptBeyondRecord` then reads it as remote content).
+ * belongs to the host. The stock method appends it *here*, which is two mistakes
+ * at once: the host never wrote that node, and `#transcriptBeyondRecord` then
+ * reads it as remote content the record lags behind.
  *
- * This used to be listed as a harmless `delegate` on the argument that DSH's own
- * registry refuses a started Session with `agent-preset/locked`. That check is
- * decided from *this* process's view of the Session, while a mirror's "has it
- * started" is a replay of the host's log; a guard that fires only when the two
- * happen to agree is not a guard. Refusing names the fact instead of moving it.
+ * This adapter used to refuse instead, on the argument that a mirrored Session's
+ * preset was fixed at creation so switching it could only ever be a local lie.
+ * That argument was wrong in one direction and lazy in the other: the host's own
+ * registry *does* switch a preset (`select` recomposes the Agent and appends the
+ * node), and when it declines it does so with a reason worth showing — a Session
+ * that has already run a turn answers `agent-preset/locked`, which is the
+ * sentence the user needs. Refusing here replaced that sentence with "this mirror
+ * does not support it", which is both less true and less useful.
+ *
+ * The one thing this side must not do is decide *for* the host. `forwardPreset`
+ * therefore forwards and carries the host's refusal back, rather than deciding
+ * from this machine's replay whether a switch is legal.
  *
  * A **draft** keeps the stock method. Its preset is chosen before any remote
  * Session exists, it is carried in the local header, and `createSession` consumes
- * it — the one place where picking a preset still decides something.
+ * it — the one place where picking a preset still decides something locally.
  *
  * @param ctx - host context owning the preset registry.
  * @param mirrors - mirror registry, which decides whether a Session is remote.
@@ -717,7 +723,7 @@ interface AgentPresetsLike {
  */
 export function installMirroredAgentPreset(
   ctx: Context,
-  mirrors: SessionRoutingPort,
+  mirrors: SessionRoutingPort & Pick<ForwardingPort, 'forwardPreset'>,
 ): () => void {
   const presets = ctx.get('agentPresets') as unknown as AgentPresetsLike | undefined
   if (presets === undefined) return () => {}
@@ -731,17 +737,27 @@ export function installMirroredAgentPreset(
   }
   const original = presets.select.bind(presets)
   return replaceMethods(presets as unknown as object, {
-    select: (agent: unknown, preset: string) => {
+    select: async (agent: unknown, preset: string) => {
       const sessionId = sessionIdOf(agent)
-      // `mirrorFor` answers a draft too, with an empty remote id — that is the case
-      // that must stay local, so the test is on the remote Session, not on mirroring.
-      const target = sessionId === undefined ? undefined : mirrors.mirrorFor(sessionId)
-      if (target === undefined || target.remoteSessionId === '') return original(agent, preset)
-      throw mirrorRefusal('agentPresets/select', {
-        namespace: 'agentPresets',
-        method: 'select',
-        localSessionId: sessionId,
-        hostId: target.hostId,
+      if (sessionId === undefined) return await original(agent, preset)
+      const answer = await mirrors.forwardPreset(sessionId, preset)
+      if (answer.kind === 'switched') {
+        // The host owns the node and will replay it; this side writes nothing, for
+        // the same reason a rename does not: a local copy would be a second writer
+        // of a fact another process already recorded.
+        return answer.preset
+      }
+      // `not-mirror` covers both an ordinary local Session and a draft, and the
+      // stock method is correct for each — a draft's preset is consumed by
+      // `createSession`, which is the one place it still decides something.
+      if (answer.kind === 'not-mirror') return await original(agent, preset)
+      // The host refused. Its sentence says why (usually "this Session has already
+      // started"), so it travels out as itself instead of being turned into a
+      // generic mirror refusal that would hide the real reason.
+      throw new LocalError('mirror/unsupported', answer.message, {
+        retryable: false,
+        ui: { key: 'error.mirrorAgentPresetRefused' },
+        details: { hostId: answer.hostId, preset },
       })
     },
   })

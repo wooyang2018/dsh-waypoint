@@ -231,6 +231,16 @@ export const SHAPES = {
   AcceptedResult: {
     accepted: literalTrue(),
   },
+  /**
+   * `session.preset`: the preset id the *host's* registry committed.
+   *
+   * A non-empty string rather than "whatever came back": the caller shows this
+   * value as the Session's preset, so an empty id would render as "no preset" for
+   * a switch that succeeded.
+   */
+  AcceptedPreset: {
+    preset: string(),
+  },
   /** `workspace.delete`: whether the host removed the registration. */
   DeleteWorkspaceResult: {
     deleted: boolean(),

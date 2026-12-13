@@ -56,6 +56,7 @@ import {
   asQuestionAnswer,
   asRenameRequest,
   asApprovalPolicyRequest,
+  asPresetRequest,
   asSearchRequest,
   asSelectModelRequest,
   asSubagentStartRequest,
@@ -370,6 +371,11 @@ const AGENT_HANDLERS = {
   'session-approval': entry('session-approval', {
     POST: async (route, body, { service, res }) => {
       sendJson(res, await service.setApprovalPolicy(route.sessionId, asApprovalPolicyRequest(body)))
+    },
+  }),
+  'session-preset': entry('session-preset', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.selectPreset(route.sessionId, asPresetRequest(body)))
     },
   }),
   'session-prompt': entry('session-prompt', {

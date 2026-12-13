@@ -115,6 +115,7 @@ import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-a
 import type { RemoteHostsService } from '../service.ts'
 import type {
   ForwardOutcome,
+  ForwardedPreset,
   ForwardedSubagentStart,
   ForwardedSubagentSpec,
   ForwardedSubagentPromptPart,
@@ -5004,6 +5005,48 @@ export class RemoteMirrorService {
     }
     await this.#hosts.setApprovalPolicy(hostId, target.remoteSessionId, policy)
     return 'forwarded'
+  }
+
+  /**
+   * Switch one mirrored Session's agent preset on the host that owns it.
+   *
+   * The host's registry is the only authority here, and it is the only thing that
+   * can answer "is this switch still allowed": DSH refuses one on a Session that
+   * has already run a turn, decided from that host's own committed log. A local
+   * guess would read this machine's replay instead and the two need not agree —
+   * an earlier version of the adapter therefore refused every switch outright,
+   * which hid the real reason behind "this mirror does not support it".
+   *
+   * A draft keeps the stock method: its preset lives in the local header and is
+   * consumed by `createSession`, which is the one place it can still mean
+   * something.
+   *
+   * @param localSessionId - the mirrored Session whose preset is changing.
+   * @param preset - preset id the host advertises.
+   * @returns `not-mirror` for a Session this side does not mirror, `switched`
+   *   with the id the host committed, or `refused` with the host's own sentence.
+   * @throws when the host is not connected, or predates the route.
+   */
+  async forwardPreset(localSessionId: string, preset: string): Promise<ForwardedPreset> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined) return { kind: 'not-mirror' }
+    // A draft has no remote Session, so there is nothing to switch: its preset is
+    // chosen before any exists and travels with the creation request.
+    if (target.remoteSessionId === '') return { kind: 'not-mirror' }
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'session.preset')) {
+      throw outdatedAgent('agent preset', hostId, localSessionId)
+    }
+    try {
+      const receipt = await this.#hosts.selectPreset(hostId, target.remoteSessionId, preset)
+      return { kind: 'switched', preset: receipt.preset }
+    } catch (error) {
+      // The host's refusal is an answer, not a local failure. "This Session has
+      // already started" is exactly what the user needs to read, so it is carried
+      // out rather than turned into a generic mirror error.
+      const message = error instanceof Error ? error.message : String(error)
+      return { kind: 'refused', message, hostId }
+    }
   }
 
   /**

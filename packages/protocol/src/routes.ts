@@ -51,6 +51,7 @@ export type AgentRoute =
   | { readonly kind: 'session-assistant-events'; readonly sessionId: string }
   | { readonly kind: 'session-model'; readonly sessionId: string }
   | { readonly kind: 'session-approval'; readonly sessionId: string }
+  | { readonly kind: 'session-preset'; readonly sessionId: string }
   | { readonly kind: 'session-prompt'; readonly sessionId: string }
   | { readonly kind: 'session-cancel'; readonly sessionId: string }
   | { readonly kind: 'session-fork'; readonly sessionId: string }
@@ -144,6 +145,7 @@ export const SESSION_ROUTE_SUFFIXES = {
   'assistant-events': 'session-assistant-events',
   model: 'session-model',
   approval: 'session-approval',
+  preset: 'session-preset',
   prompt: 'session-prompt',
   cancel: 'session-cancel',
   fork: 'session-fork',
@@ -185,6 +187,16 @@ export function sessionModelPath(sessionId: string): string {
  */
 export function sessionApprovalPath(sessionId: string): string {
   return sessionSuffixPath(sessionId, 'approval')
+}
+
+/**
+ * `/sessions/:id/preset` — switch one Session's agent preset on the host that owns it.
+ *
+ * @param sessionId - remote Session whose preset is changing.
+ * @returns the absolute agent route.
+ */
+export function sessionPresetPath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'preset')
 }
 
 /** Path that accepts a prompt for one session. */

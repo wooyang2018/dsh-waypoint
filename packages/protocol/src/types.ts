@@ -270,6 +270,18 @@ export type AgentCapability =
    * agent that predates the route refuses it.
    */
   | 'session.approval'
+  /**
+   * The agent serves `/sessions/:id/preset`, switching the agent preset of the
+   * Session that owns it.
+   *
+   * A preset is a Session-log fact (`agent-preset/selected`) that the host's own
+   * registry appends when it recomposes the Agent, and DSH itself refuses a switch
+   * on a Session that has already started (`agent-preset/locked`). Forwarding is
+   * therefore the only honest route: a local write would append a node the host
+   * never wrote, and a local refusal would hide the real reason ("this Session has
+   * already started") behind "this mirror does not support it".
+   */
+  | 'session.preset'
 
 /** Identity and environment of the remote DSH host serving the agent API. */
 export interface HostInfo {
@@ -944,6 +956,18 @@ export interface PromptSessionRequest {
 /** Accepted prompt/cancel receipt. */
 export interface AcceptedResult {
   readonly accepted: true
+}
+
+/**
+ * Receipt for an agent-preset switch the host committed.
+ *
+ * Carries the id the *host's* registry resolved rather than the one the caller
+ * asked for, for the same reason a rename receipt carries the remote's title:
+ * the host may normalize or resolve an alias, and echoing the request would show
+ * the caller a value no log contains.
+ */
+export interface AcceptedPreset {
+  readonly preset: string
 }
 
 /**

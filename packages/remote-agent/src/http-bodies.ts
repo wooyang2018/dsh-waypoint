@@ -156,6 +156,25 @@ export function asApprovalPolicyRequest(value: unknown): RemoteApprovalPolicy {
 }
 
 /**
+ * Read one agent-preset switch.
+ *
+ * The id is opaque here: this route does not own the preset roster, so "no such
+ * preset" has to be the registry's answer rather than a body-validation failure.
+ * Only the shape is checked, and only hard enough to keep an empty string from
+ * reaching `select` as if it named something.
+ */
+export function asPresetRequest(value: unknown): string {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const preset = (value as Record<string, unknown>).preset
+  if (typeof preset !== 'string' || preset.trim() === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'preset must be a non-empty string' })
+  }
+  return preset
+}
+
+/**
  * Validate one rename request.
  *
  * Shared by the session and workspace rename routes because the framing rule is

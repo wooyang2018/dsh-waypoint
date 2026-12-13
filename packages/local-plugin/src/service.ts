@@ -29,6 +29,7 @@ import {
   PROTOCOL_VERSION,
   RemoteAgentClient,
   RemoteProtocolError,
+  type AcceptedPreset,
   type AcceptedResult,
   type ApprovalOutcome,
   type RemoteApprovalFrame,
@@ -1468,6 +1469,23 @@ export class RemoteHostsService {
       await client.setApprovalPolicy(sessionId, { policy })
       return { accepted: true }
     })
+  }
+
+  /**
+   * Switch one remote Session's agent preset on the host that owns it.
+   *
+   * The host's own registry is the only writer of `agent-preset/selected`, and it
+   * is the only thing that can say whether the switch is allowed: DSH refuses a
+   * preset change on a Session that has already started, and that refusal has to
+   * reach the user as itself rather than as "this mirror does not support it".
+   *
+   * @param id - host id.
+   * @param sessionId - remote Session whose preset is changing.
+   * @param preset - preset id the host advertises.
+   * @returns the id the host committed.
+   */
+  async selectPreset(id: string, sessionId: string, preset: string): Promise<AcceptedPreset> {
+    return this.#withClient(id, async client => await client.selectPreset(sessionId, preset))
   }
 
   /** Cancel a remote session's active turn. */
