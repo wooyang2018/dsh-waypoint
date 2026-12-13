@@ -96,6 +96,10 @@ const CLIENT_PROTOCOL_HEADER = HEADER_PROTOCOL_VERSION
 const POST_BODY_LIMITS: Partial<Record<AgentRoute['kind'], number>> = {
   'session-prompt': AGENT_PROMPT_BODY_BYTES,
   'command-execute': AGENT_PROMPT_BODY_BYTES,
+  // A start carries a file's bytes for the same reason a prompt does, so it
+  // reads the same ceiling rather than the 256 KiB default — which would refuse
+  // a file the prompt route still sends, at a size that names no user file.
+  'session-subagents': AGENT_PROMPT_BODY_BYTES,
 }
 
 /** The one sentence every wrong-method request gets. */

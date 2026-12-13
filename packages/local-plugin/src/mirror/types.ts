@@ -689,8 +689,22 @@ export interface ForwardedSubagentPromptPart {
   readonly type: string
   readonly text?: string
   /**
-   * Whatever else a content block carries (an attachment's bytes and media type,
-   * for instance). Only text is forwardable, so the rest is read but never sent.
+   * The staged attachment a `file` part names, as the local store keys it.
+   *
+   * Named here rather than left to the index signature because it is the one
+   * non-text field this route now *reads*: a `file` part's bytes live in the
+   * local attachment store behind this reference, and forwarding them is what
+   * replaced this route's old text-only refusal. An `image` part carries one too
+   * and is still refused by name — its content block needs a normalized
+   * reference this route does not mint.
+   */
+  readonly attachment?: unknown
+  /** Optional display name a part carries beside its attachment. */
+  readonly name?: string
+  /**
+   * Whatever else a content block carries (a media type, for instance). Only a
+   * `file`'s attachment and a text part's `text` are forwarded; the rest is read
+   * but never sent.
    */
   readonly [key: string]: unknown
 }

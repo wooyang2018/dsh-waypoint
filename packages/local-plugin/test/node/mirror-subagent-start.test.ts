@@ -161,8 +161,12 @@ describe('a mirrored Session starting a subagent', () => {
     })
   })
 
-  it('refuses a prompt carrying bytes this route cannot stage', async () => {
+  it('refuses an image, whose content block this route cannot mint', async () => {
     await withMounted(async test => {
+      // A file part is forwarded now; an image is not, and the two are not the
+      // same gap. An image block cites a *normalized* reference, which is a
+      // different admission call than the one this route shares with the prompt
+      // path, so the refusal names the kind rather than the route.
       await assert.rejects(
         test.service.forwardSubagentStart(test.record.localSessionId, {
           ...SPEC,
@@ -171,7 +175,7 @@ describe('a mirrored Session starting a subagent', () => {
         (error: unknown) => {
           assert.ok(error instanceof LocalError)
           assert.equal(error.code, 'mirror/unsupported')
-          assert.match(error.message, /text prompt only/u)
+          assert.match(error.message, /a image part|an image part/u)
           return true
         },
       )

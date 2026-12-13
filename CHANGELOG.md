@@ -20,6 +20,19 @@
   notice the host came back". `waiting` is its own phase rather than `error` because nothing is wrong that a
   person must fix — and because a host parked in the previous `connecting` claimed an attempt no timer was
   making.
+- **A forwarded subagent start can carry a file.** `SubagentPromptPart` was text-only, and the start route
+  refused bytes with `mirror/unsupported` — honest, but a wall: a delegation that had to hand over a document
+  could only describe it. The blocking assumption was that a receipt is the only way bytes reach a host's
+  attachment store, and a receipt cannot cross machines. That was the wrong half of the answer. A start's prompt
+  becomes a child's first `ContentBlock`, and a `file` block cites the *content-addressed reference* admission
+  stored — not the wire-level receipt `sessionController.prompt` resolves. So the remote now admits the bytes
+  through the same `fileUploads.uploadStream` call the prompt route makes and hands DSH the reference, while the
+  prompt route keeps the receipt. The local side reads the staged file out of its own store and enforces
+  `MAX_FORWARDED_FILE_BYTES` before anything crosses. Gated by a new `subagent.files` capability rather than
+  folded into `subagent.start`: an agent one release behind has the route and rejects the bytes inside it while
+  still advertising `subagent.start`, so only a separate name lets a client refuse the file before sending. An
+  `image` part is still refused — its block needs the *normalized* reference `admitPromptContent` mints, which is
+  a different admission call.
 - **`host-restart-graceful`: the acceptance scenario for the bug the fault harness used to dodge.** `SIGTERM`
   makes a dying agent rewrite `agent.json` with `port: null` and a `stoppedAt`, and that state was read as "this
   host was never provisioned", so recovery ran a full `npm install` against a host whose only problem was that

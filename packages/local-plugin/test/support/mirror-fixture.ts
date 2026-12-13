@@ -244,6 +244,11 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // code those tests exist to guard.
   'question.follow', 'question.answer',
   'session.catalog', 'session.command', 'session.fork', 'subagent.start', 'subagent.control',
+  // The start route admits a forwarded file's bytes. A fixture without it would
+  // make every start carrying a file answer "the host predates this route"
+  // instead of reaching the fake admission — and a case that subtracts exactly
+  // this one is the mixed-version host the capability exists to describe.
+  'subagent.files',
   // The approval-policy route. A draft's approval choice is handed over at
   // materialization through this route, and its pre-flight refuses a host that does
   // not advertise it — a fixture without it would make every draft hand-off fail as
