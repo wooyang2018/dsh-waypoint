@@ -22,12 +22,9 @@ import { realpath } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { userInfo } from 'node:os'
 import { basename, isAbsolute, resolve, sep } from 'node:path'
-import { AGENT_TERMINAL_BUFFER_BYTES, RemoteProtocolError, type RemoteTerminalCreateRequest, type RemoteTerminalFrame, type RemoteTerminalInfo, type RemoteTerminalInput } from '@dsh-waypoint/protocol'
+import { AGENT_TERMINAL_BUFFER_BYTES, AGENT_TERMINAL_MAX_COLS, AGENT_TERMINAL_MAX_ROWS, RemoteProtocolError, type RemoteTerminalCreateRequest, type RemoteTerminalFrame, type RemoteTerminalInfo, type RemoteTerminalInput } from '@dsh-waypoint/protocol'
 import { AsyncQueue } from './queue.ts'
 import type { PtyProcess } from './pty.ts'
-
-const MAX_COLS = 240
-const MAX_ROWS = 80
 
 /**
  * Frames one attachment may buffer before the stream fails.
@@ -316,8 +313,8 @@ export class RemoteTerminalManager {
       this.#log(`terminal ${id} replaced after exit`)
     }
     const cwd = resolve(request.cwd)
-    const cols = clamp(request.cols ?? 80, 1, MAX_COLS)
-    const rows = clamp(request.rows ?? 24, 1, MAX_ROWS)
+    const cols = clamp(request.cols ?? 80, 1, AGENT_TERMINAL_MAX_COLS)
+    const rows = clamp(request.rows ?? 24, 1, AGENT_TERMINAL_MAX_ROWS)
     await this.#admitCwd(cwd)
     let shell: string
     try {
@@ -395,8 +392,8 @@ export class RemoteTerminalManager {
       if (input.type === 'write') {
         record.pty.write(input.data)
       } else {
-        const cols = clamp(input.cols, 1, MAX_COLS)
-        const rows = clamp(input.rows, 1, MAX_ROWS)
+        const cols = clamp(input.cols, 1, AGENT_TERMINAL_MAX_COLS)
+        const rows = clamp(input.rows, 1, AGENT_TERMINAL_MAX_ROWS)
         record.info = { ...record.info, cols, rows }
         record.pty.resize(cols, rows)
       }

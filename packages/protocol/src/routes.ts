@@ -403,133 +403,154 @@ const SESSION_PREFIX = `${AGENT_API_PREFIX}/sessions/`
 const WORKSPACE_PREFIX = `${AGENT_API_PREFIX}/workspaces/`
 
 /**
+ * Every fixed-path route, keyed by the path it answers.
+ *
+ * The key type is the union of `AGENT_ROUTES`' own values rather than `string`,
+ * which is what makes this table total: adding a constant there and forgetting it
+ * here is a missing property `tsc` names, not a route that builds and then 404s.
+ * That was the failure the twenty-six `case` labels this replaced invited — they
+ * restated the same list beside it with no link to it, so the two could disagree
+ * silently and only a request could tell.
+ *
+ * The parameterised paths (`terminals/:id`, `sessions/:id/...`, `workspaces/:id/...`)
+ * are not here: they are matched by prefix below, because no finite table can hold
+ * a path with a runtime identifier in it.
+ */
+const STATIC_ROUTES = {
+  [AGENT_ROUTES.health]: { kind: 'health' },
+  [AGENT_ROUTES.host]: { kind: 'host' },
+  [AGENT_ROUTES.workspaces]: { kind: 'workspaces' },
+  [AGENT_ROUTES.sessions]: { kind: 'sessions' },
+  [AGENT_ROUTES.webUrl]: { kind: 'web-url' },
+  [AGENT_ROUTES.approvalEvents]: { kind: 'approval-events' },
+  [AGENT_ROUTES.approvalAnswer]: { kind: 'approval-answer' },
+  [AGENT_ROUTES.questionEvents]: { kind: 'question-events' },
+  [AGENT_ROUTES.questionAnswer]: { kind: 'question-answer' },
+  [AGENT_ROUTES.fileStat]: { kind: 'file-stat' },
+  [AGENT_ROUTES.fileList]: { kind: 'file-list' },
+  [AGENT_ROUTES.fileRead]: { kind: 'file-read' },
+  [AGENT_ROUTES.fileBytes]: { kind: 'file-bytes' },
+  [AGENT_ROUTES.fileWatch]: { kind: 'file-watch' },
+  [AGENT_ROUTES.fileSearch]: { kind: 'file-search' },
+  [AGENT_ROUTES.fileReferences]: { kind: 'file-references' },
+  [AGENT_ROUTES.directories]: { kind: 'directory-list' },
+  [AGENT_ROUTES.gitExec]: { kind: 'git-exec' },
+  [AGENT_ROUTES.changesSummary]: { kind: 'changes-summary' },
+  [AGENT_ROUTES.changesDiff]: { kind: 'changes-diff' },
+  [AGENT_ROUTES.modelCatalog]: { kind: 'model-catalog' },
+  [AGENT_ROUTES.attachmentRead]: { kind: 'attachment-read' },
+  [AGENT_ROUTES.catalogCommands]: { kind: 'catalog-commands' },
+  [AGENT_ROUTES.catalogSkills]: { kind: 'catalog-skills' },
+  [AGENT_ROUTES.commandExecute]: { kind: 'command-execute' },
+  [AGENT_ROUTES.terminals]: { kind: 'terminals' },
+} as const satisfies Record<(typeof AGENT_ROUTES)[keyof typeof AGENT_ROUTES], AgentRoute>
+
+/**
  * Match a pathname (without query string) against the agent route table.
  * Returns undefined for unknown paths so the caller can answer 404.
  */
 export function matchAgentRoute(pathname: string): AgentRoute | undefined {
-  switch (pathname) {
-    case AGENT_ROUTES.health:
-      return { kind: 'health' }
-    case AGENT_ROUTES.host:
-      return { kind: 'host' }
-    case AGENT_ROUTES.workspaces:
-      return { kind: 'workspaces' }
-    case AGENT_ROUTES.sessions:
-      return { kind: 'sessions' }
-    case AGENT_ROUTES.webUrl:
-      return { kind: 'web-url' }
-    case AGENT_ROUTES.approvalEvents:
-      return { kind: 'approval-events' }
-    case AGENT_ROUTES.approvalAnswer:
-      return { kind: 'approval-answer' }
-    case AGENT_ROUTES.questionEvents:
-      return { kind: 'question-events' }
-    case AGENT_ROUTES.questionAnswer:
-      return { kind: 'question-answer' }
-    case AGENT_ROUTES.fileStat:
-      return { kind: 'file-stat' }
-    case AGENT_ROUTES.fileList:
-      return { kind: 'file-list' }
-    case AGENT_ROUTES.fileRead:
-      return { kind: 'file-read' }
-    case AGENT_ROUTES.fileBytes:
-      return { kind: 'file-bytes' }
-    case AGENT_ROUTES.fileWatch:
-      return { kind: 'file-watch' }
-    case AGENT_ROUTES.fileSearch:
-      return { kind: 'file-search' }
-    case AGENT_ROUTES.fileReferences:
-      return { kind: 'file-references' }
-    case AGENT_ROUTES.directories:
-      return { kind: 'directory-list' }
-    case AGENT_ROUTES.gitExec:
-      return { kind: 'git-exec' }
-    case AGENT_ROUTES.changesSummary:
-      return { kind: 'changes-summary' }
-    case AGENT_ROUTES.changesDiff:
-      return { kind: 'changes-diff' }
-    case AGENT_ROUTES.modelCatalog:
-      return { kind: 'model-catalog' }
-    case AGENT_ROUTES.attachmentRead:
-      return { kind: 'attachment-read' }
-    case AGENT_ROUTES.catalogCommands:
-      return { kind: 'catalog-commands' }
-    case AGENT_ROUTES.catalogSkills:
-      return { kind: 'catalog-skills' }
-    case AGENT_ROUTES.commandExecute:
-      return { kind: 'command-execute' }
-    case AGENT_ROUTES.terminals:
-      return { kind: 'terminals' }
-  }
+  const fixed = (STATIC_ROUTES as Record<string, AgentRoute | undefined>)[pathname]
+  if (fixed !== undefined) return fixed
+  if (pathname.startsWith(`${AGENT_ROUTES.terminals}/`)) return matchTerminalRoute(pathname)
+  if (pathname.startsWith(SESSION_PREFIX)) return matchSessionRoute(pathname)
+  if (pathname.startsWith(WORKSPACE_PREFIX)) return matchWorkspaceRoute(pathname)
+  return undefined
+}
 
-  if (pathname.startsWith(`${AGENT_ROUTES.terminals}/`)) {
-    const rest = pathname.slice(`${AGENT_ROUTES.terminals}/`.length)
-    const parts = rest.split('/')
-    if (parts.length === 2) {
-      const terminalId = segment(parts[0] ?? '')
-      if (terminalId === undefined) return undefined
-      if (parts[1] === 'attach') return { kind: 'terminal-attach', terminalId }
-      if (parts[1] === 'input') return { kind: 'terminal-input', terminalId }
-      if (parts[1] === 'rename') return { kind: 'terminal-rename', terminalId }
-      if (parts[1] === 'close') return { kind: 'terminal-close', terminalId }
-    }
-    return undefined
-  }
+/**
+ * `/terminals/:id/<verb>` — one terminal and the operation addressed at it.
+ *
+ * Split out of {@link matchAgentRoute} so that function reads as "a fixed path, a
+ * Terminal family, a Session family, a Workspace family, or nothing". Each family
+ * carries its own segment rules, and inlining three of them made one function of
+ * seventy-five lines whose branching was four unrelated grammars added together.
+ *
+ * @param pathname - a path already known to start with the terminals route.
+ * @returns the decoded route, or undefined when the tail is not one of the verbs.
+ */
+function matchTerminalRoute(pathname: string): AgentRoute | undefined {
+  const rest = pathname.slice(`${AGENT_ROUTES.terminals}/`.length)
+  const parts = rest.split('/')
+  if (parts.length !== 2) return undefined
+  const terminalId = segment(parts[0] ?? '')
+  if (terminalId === undefined) return undefined
+  if (parts[1] === 'attach') return { kind: 'terminal-attach', terminalId }
+  if (parts[1] === 'input') return { kind: 'terminal-input', terminalId }
+  if (parts[1] === 'rename') return { kind: 'terminal-rename', terminalId }
+  if (parts[1] === 'close') return { kind: 'terminal-close', terminalId }
+  return undefined
+}
 
-  if (pathname.startsWith(SESSION_PREFIX)) {
-    const rest = pathname.slice(SESSION_PREFIX.length)
-    const parts = rest.split('/')
-    if (parts.length === 1) {
-      const sessionId = segment(parts[0] ?? '')
-      return sessionId === undefined ? undefined : { kind: 'session', sessionId }
-    }
-    if (parts.length === 2) {
-      const sessionId = segment(parts[0] ?? '')
-      if (sessionId === undefined) return undefined
-      // Every Session sub-resource is one table entry. The cast is the price of a
-      // computed kind: each `AgentRoute` variant pairs its literal with its own
-      // payload, which a value read from a table cannot prove here.
-      const kind = (SESSION_ROUTE_SUFFIXES as Record<string, AgentRoute['kind'] | undefined>)[parts[1] ?? '']
-      if (kind !== undefined) return { kind, sessionId } as AgentRoute
-    }
-    // `/sessions/:id/jobs/:jobId` — one job's observation stream. The job id is
-    // an opaque registry id (`bash-1a2b…`), so it is decoded like every other
-    // segment and never becomes a path.
-    if (parts.length === 3 && parts[1] === 'jobs') {
-      const sessionId = segment(parts[0] ?? '')
-      const jobId = segment(parts[2] ?? '')
-      if (sessionId === undefined || jobId === undefined) return undefined
-      return { kind: 'session-job-follow', sessionId, jobId }
-    }
-    // `/sessions/:id/subagents/:childId` — one forwarded child's activation, and
-    // `/…/dispose` its close. Addressed under the parent because that is who owns
-    // the activation; the child id is a Session id and is decoded like one.
-    if (parts.length === 3 && parts[1] === 'subagents') {
-      const sessionId = segment(parts[0] ?? '')
-      const childId = segment(parts[2] ?? '')
-      if (sessionId === undefined || childId === undefined) return undefined
-      return { kind: 'session-subagent', sessionId, childId }
-    }
-    if (parts.length === 4 && parts[1] === 'subagents' && parts[3] === 'dispose') {
-      const sessionId = segment(parts[0] ?? '')
-      const childId = segment(parts[2] ?? '')
-      if (sessionId === undefined || childId === undefined) return undefined
-      return { kind: 'session-subagent-dispose', sessionId, childId }
-    }
-    return undefined
+/**
+ * `/sessions/:id[/<suffix>]` — a Session itself, its sub-resources, a job's output
+ * stream, and a forwarded subagent addressed under its parent.
+ *
+ * The sub-resource kinds come from {@link SESSION_ROUTE_SUFFIXES} rather than from
+ * a chain of comparisons, so adding one is a table entry. The three multi-segment
+ * shapes stay explicit because their depth and their second segment are part of
+ * the route, not a lookup.
+ *
+ * @param pathname - a path already known to start with the sessions route.
+ * @returns the decoded route, or undefined when the tail matches no shape.
+ */
+function matchSessionRoute(pathname: string): AgentRoute | undefined {
+  const rest = pathname.slice(SESSION_PREFIX.length)
+  const parts = rest.split('/')
+  if (parts.length === 1) {
+    const sessionId = segment(parts[0] ?? '')
+    return sessionId === undefined ? undefined : { kind: 'session', sessionId }
   }
-
-  if (pathname.startsWith(WORKSPACE_PREFIX)) {
-    const rest = pathname.slice(WORKSPACE_PREFIX.length)
-    const parts = rest.split('/')
-    if (parts.length !== 2) return undefined
-    const workspaceId = segment(parts[0] ?? '')
-    if (workspaceId === undefined) return undefined
-    if (parts[1] === 'sessions') return { kind: 'workspace-sessions', workspaceId }
-    if (parts[1] === 'rename') return { kind: 'workspace-rename', workspaceId }
-    if (parts[1] === 'delete') return { kind: 'workspace-delete', workspaceId }
-    return undefined
+  if (parts.length === 2) {
+    const sessionId = segment(parts[0] ?? '')
+    if (sessionId === undefined) return undefined
+    // Every Session sub-resource is one table entry. The cast is the price of a
+    // computed kind: each `AgentRoute` variant pairs its literal with its own
+    // payload, which a value read from a table cannot prove here.
+    const kind = (SESSION_ROUTE_SUFFIXES as Record<string, AgentRoute['kind'] | undefined>)[parts[1] ?? '']
+    if (kind !== undefined) return { kind, sessionId } as AgentRoute
   }
+  // `/sessions/:id/jobs/:jobId` — one job's observation stream. The job id is
+  // an opaque registry id (`bash-1a2b…`), so it is decoded like every other
+  // segment and never becomes a path.
+  if (parts.length === 3 && parts[1] === 'jobs') {
+    const sessionId = segment(parts[0] ?? '')
+    const jobId = segment(parts[2] ?? '')
+    if (sessionId === undefined || jobId === undefined) return undefined
+    return { kind: 'session-job-follow', sessionId, jobId }
+  }
+  // `/sessions/:id/subagents/:childId` — one forwarded child's activation, and
+  // `/…/dispose` its close. Addressed under the parent because that is who owns
+  // the activation; the child id is a Session id and is decoded like one.
+  if (parts.length === 3 && parts[1] === 'subagents') {
+    const sessionId = segment(parts[0] ?? '')
+    const childId = segment(parts[2] ?? '')
+    if (sessionId === undefined || childId === undefined) return undefined
+    return { kind: 'session-subagent', sessionId, childId }
+  }
+  if (parts.length === 4 && parts[1] === 'subagents' && parts[3] === 'dispose') {
+    const sessionId = segment(parts[0] ?? '')
+    const childId = segment(parts[2] ?? '')
+    if (sessionId === undefined || childId === undefined) return undefined
+    return { kind: 'session-subagent-dispose', sessionId, childId }
+  }
+  return undefined
+}
 
+/**
+ * `/workspaces/:id/<verb>` — one workspace and the operation addressed at it.
+ *
+ * @param pathname - a path already known to start with the workspaces route.
+ * @returns the decoded route, or undefined when the tail is not one of the verbs.
+ */
+function matchWorkspaceRoute(pathname: string): AgentRoute | undefined {
+  const rest = pathname.slice(WORKSPACE_PREFIX.length)
+  const parts = rest.split('/')
+  if (parts.length !== 2) return undefined
+  const workspaceId = segment(parts[0] ?? '')
+  if (workspaceId === undefined) return undefined
+  if (parts[1] === 'sessions') return { kind: 'workspace-sessions', workspaceId }
+  if (parts[1] === 'rename') return { kind: 'workspace-rename', workspaceId }
+  if (parts[1] === 'delete') return { kind: 'workspace-delete', workspaceId }
   return undefined
 }

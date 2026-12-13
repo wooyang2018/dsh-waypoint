@@ -20,7 +20,6 @@ import {
   extendReplayWindow,
   markPlaced,
   spanInsideWindow,
-  ProjectionTables,
 } from '../../src/mirror/event-projector.ts'
 import { ProjectionLock } from '../../src/mirror/projection-lock.ts'
 import type { MirrorRuntime } from '../../src/mirror/types.ts'
@@ -80,48 +79,6 @@ describe('ProjectionLock', () => {
   it('returns what the step returned', async () => {
     const lock = new ProjectionLock()
     assert.equal(await lock.run(async () => 42), 42)
-  })
-})
-
-describe('ProjectionTables', () => {
-  it('advance moves the mapping, the range and the position together', () => {
-    const tables = new ProjectionTables()
-    const rt = runtime({ session: { seq: 7, snapshotEvents: () => [] } as never })
-    rt.replayWindow = { first: 0, last: 0 }
-
-    tables.advance(rt, 1, 7, true)
-
-    assert.equal(rt.remoteToLocalSeq.get(1), 7, 'the mapping entry is recorded')
-    assert.deepEqual(rt.replayWindow, { first: 0, last: 1 }, 'a contiguous step extends the proved range')
-    assert.equal((rt.record as { lastSeq: number }).lastSeq, 2, 'the position moves past the event')
-    assert.equal((rt.record as { localSeqAtLastSeq?: number }).localSeqAtLastSeq, 7)
-  })
-
-  it('advance does not invent a mapping entry the caller did not claim', () => {
-    // An event that produced no node — filtered as noise — still advances the
-    // position, but must not claim a node it never placed.
-    const tables = new ProjectionTables()
-    const rt = runtime()
-    tables.advance(rt, 3, undefined, false)
-    assert.equal(rt.remoteToLocalSeq.size, 0)
-    assert.equal((rt.record as { lastSeq: number }).lastSeq, 4)
-  })
-
-  it('adopt drops what the gap invalidated and resets the proved range', () => {
-    const tables = new ProjectionTables()
-    const rt = runtime()
-    rt.remoteToLocalSeq.set(1, 10)
-    rt.remoteToLocalSeq.set(5, 20)
-    rt.skippedRemoteSeqs.add(1)
-    rt.replayWindow = { first: 1, last: 5 }
-
-    tables.adopt(rt, 5)
-
-    assert.deepEqual([...rt.remoteToLocalSeq.keys()], [1], 'entries at or past the gap are dropped')
-    // Only seqs at or past the gap are dropped; seq 1 is below it and stays.
-    assert.deepEqual([...rt.skippedRemoteSeqs], [1], 'skip entries below the gap survive')
-    assert.equal(rt.replayWindow, undefined, 'nothing above the gap was proved by this mount')
-    assert.equal((rt.record as { lastSeq: number }).lastSeq, 5)
   })
 })
 

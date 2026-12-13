@@ -1,29 +1,28 @@
 /**
- * The tables that describe where a mirror has got to, and the rules for moving them.
+ * The rules for moving a mirror's position and the range that position is proved over.
  *
  * A mirrored Session has two logs: the remote one that is authoritative, and the
- * local projection the sidebar renders. Everything that keeps them paired lives
- * here — the remote→local sequence table, the verified range that table covers,
- * the seqs deliberately not projected, and the per-turn record of where a changed-
- * files announcement landed.
+ * local projection the sidebar renders. Everything that keeps them paired lives on
+ * the runtime — the remote→local sequence table, the verified range that table
+ * covers, the seqs deliberately not projected, and the per-turn record of where a
+ * changed-files announcement landed.
  *
- * **Why this is a class at all.** These tables were previously four fields on
- * `RemoteMirrorService`, moved by five private methods scattered across 6 700
- * lines, and driven from two independent async loops (`#replaySnapshot` under the
- * poll timer, `#followStream` under the SSE stream). Nothing in that arrangement
- * could express "these two must not run at once", which is why they did run at
- * once: the poll path awaits a change-summary fetch and an attachment fetch
- * *between* deciding an event was unprojected and writing `lastSeq`, and the
- * stream path could project the same event during that window. The result was a
- * duplicate projected message and a `lastSeq` written back to a smaller value.
- * The fix is not a flag on the service; it is that the tables have one owner and
- * that owner is the only thing that can move them.
+ * **Where the moving happens.** Two independent async loops drive these tables
+ * (`#replaySnapshot` under the poll timer, `#followStream` under the SSE stream).
+ * The poll path awaits a change-summary fetch and an attachment fetch *between*
+ * deciding an event was unprojected and writing `lastSeq`, and the stream path
+ * could project the same event during that window — a duplicate projected message
+ * and a `lastSeq` written back to a smaller value. The guard is mutual exclusion,
+ * not ownership: `ProjectionLock` (see {@link ProjectionLock}) makes one projection
+ * step run at a time, and `#projectEvent` re-reads the position inside it.
  *
  * **What stays in the service, deliberately.** `appendRemoteEvent` mutates a
  * `Session`, `#prefetchChanges` reaches a host, and `#appendEvent` additionally
  * drives the running state machine (`#setRunning`). Those are effects and control
- * flow, not projection bookkeeping. This class answers questions about the tables;
- * the service decides what to do with the answers.
+ * flow, not projection bookkeeping, so the position advances in the service
+ * (`#advancePosition`, `#skipEvent`, `#adoptSnapshotSequence`) after those effects
+ * land. This module supplies the pure predicates and the two table moves that have
+ * no such dependency.
  *
  * @module dsh-waypoint/mirror/event-projector
  */
@@ -133,73 +132,4 @@ export function spanInsideWindow(runtime: MirrorRuntime, event: RemoteSessionEve
  */
 export function markPlaced(record: { localSeqAtLastSeq?: number }, session: { readonly seq: number }): void {
   record.localSeqAtLastSeq = session.seq
-}
-
-/**
- * The three tables, owned by one object so they move together.
- *
- * Every mutating method here is called inside the projection lock (see
- * {@link ProjectionLock}); none of them awaits. That is the invariant the race in
- * P0-1 was missing: a reader may assume the tables are consistent between two
- * consecutive `await`s only because no other writer exists.
- */
-export class ProjectionTables {
-  /**
-   * Move the position forward by exactly one event.
-   *
-   * The single place `lastSeq` advances for a projected event, and the reason the
-   * two arrival paths cannot disagree: each one calls this, and only after it has
-   * finished awaiting the fetches the projection needs.
-   *
-   * @param runtime - mirror that consumed the event.
-   * @param remoteSeq - the event's remote seq.
-   * @param localSeq - the local seq it landed on, when it produced a node.
-   * @param mapped - whether a mapping entry should be recorded for it.
-   */
-  advance(
-    runtime: MirrorRuntime,
-    remoteSeq: number,
-    localSeq: number | undefined,
-    mapped: boolean,
-  ): void {
-    if (mapped && localSeq !== undefined) {
-      runtime.remoteToLocalSeq.set(remoteSeq, localSeq)
-    }
-    extendReplayWindow(runtime, remoteSeq)
-    markPlaced(runtime.record, runtime.session)
-    runtime.record.lastSeq = remoteSeq + 1
-  }
-
-  /**
-   * Record a seq the mirror deliberately did not project.
-   *
-   * Two things land here: an event whose local append threw (a poison event must
-   * not freeze every later one), and a remote `turn/end` for a turn this mirror
-   * already closed itself. Both are consumed when remapping `sourceEventSeqs`, so
-   * an event citing a skipped seq degrades instead of pointing at a node that never
-   * existed.
-   *
-   * @param runtime - mirror that skipped it.
-   * @param remoteSeq - the event's remote seq.
-   * @param advance - whether the position should move past it.
-   */
-  skip(runtime: MirrorRuntime, remoteSeq: number, advance: boolean): void {
-    runtime.skippedRemoteSeqs.add(remoteSeq)
-    if (!advance) return
-    extendReplayWindow(runtime, remoteSeq)
-    markPlaced(runtime.record, runtime.session)
-    runtime.record.lastSeq = remoteSeq + 1
-  }
-
-  /**
-   * Adopt the snapshot's position after a gap.
-   *
-   * @param runtime - mirror being realigned.
-   * @param nextSeq - the snapshot's cursor.
-   */
-  adopt(runtime: MirrorRuntime, nextSeq: number): void {
-    adoptSnapshotSequence(runtime, nextSeq)
-    markPlaced(runtime.record, runtime.session)
-    runtime.record.lastSeq = nextSeq
-  }
 }

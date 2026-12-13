@@ -66,6 +66,7 @@
 
 - **`lib/` 下的构建产物**永远可以删（`node scripts/build/clean.mjs`），但注意一个 git 仍**跟踪**的 `lib/` 文件会以「删除」出现在下一次提交里——`--keep-tracked` 只删未跟踪的，`--dry-run` 打印计划。
 - **`scripts/` 里某个构建脚本 `external` 清单中的 `@deepseek-ai/*` 或 `react/*` 条目**可以删，前提是你先确认它不是 import。`build/build-client.mjs` 每个模块族只留一个通配，而不是逐个列出 bundle 从不 require 的包。
+- **`mirror/event-projector.ts` 里的 `ProjectionTables` 类已删除（曾是一个「从未接入」的重复实现）。** 它记录了本页值得留下的一课：它自称是「`lastSeq` 唯一前进的地方」，而生产侧对它**零引用**（全 `src` 内唯一出现是它自己的声明），service 另有 `#advancePosition`/`#skipEvent`/`#adoptSnapshotSequence` 三份实现，且**责任不同**——类在自己内部写 `remoteToLocalSeq`，service 则在 `#appendEvent` 里写，位置推进在追加之后。所以它不是「看起来死但不能删」：本页「怎么判断」那五个问题全部答「否」，它是真死代码。容易被误判成「不能删」的原因有两个，都值得记住：**三份机制文档把它写成了承重结构**（`session-events.md`、`architecture-review.md` 的两处），而**它的三个单测全绿**——测试证明的是一个不运行的类能正确移动表，而不是这套机制正确。真正看住这套机制的是 `test/node/mirror-projection-lock.test.ts`：它从事件计数与持久化位置断言，从不经过这个类。删它时唯一的机器后果是 `tsc` 因唯一引用消失而失败，这也正是它当初能一直留着的原因——没人删，也就没人发现没人用。
 
 ## 怎么判断
 

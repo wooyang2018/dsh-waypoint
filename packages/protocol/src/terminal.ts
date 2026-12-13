@@ -79,3 +79,22 @@ export type RemoteTerminalFrame = {
 export interface RemoteTerminalListResult {
   readonly terminals: readonly RemoteTerminalInfo[]
 }
+
+/**
+ * Largest terminal width, in columns, either end will honour.
+ *
+ * Both sides clamp to it: the agent on create and on resize, and the adapter when
+ * it reports a mirrored terminal's `environment()`. It lives here because those are
+ * one rule, not two numbers that happen to be equal — raising it on one side alone
+ * leaves a terminal that the agent quietly narrows after the UI has already laid
+ * out for the wider screen.
+ */
+export const AGENT_TERMINAL_MAX_COLS = 240
+
+/**
+ * Largest terminal height, in rows.
+ *
+ * The pair to {@link AGENT_TERMINAL_MAX_COLS}, with the same rule and the same
+ * reason for living here.
+ */
+export const AGENT_TERMINAL_MAX_ROWS = 80

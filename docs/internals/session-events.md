@@ -135,7 +135,7 @@ runtime.record.lastSeq = event.seq + 1
 
 两条路径都以为自己在推进，实际结果是同一条事件被投影两次、`lastSeq` 被写回更小的值，于是下一轮把已经读过的区间再读一遍。`#detectDivergence` 看不见这一类：它的判据是 `snapshot.cursor < last`，问的是**远端**日志有没有倒退，而这里是**本地**位置被写小了。
 
-修法不是加一个标志位，而是让这些表只有一个所有者。`packages/local-plugin/src/mirror/event-projector.ts` 拥有四样东西——远端↔本地序号表、它覆盖的已验证范围、被有意跳过的序号、每次变更公告落在哪个本地序号——`ProjectionTables` 是唯一能移动它们的地方。`packages/local-plugin/src/mirror/projection-lock.ts` 则保证同一时刻只有一个投影步骤在跑。
+修法不是加一个标志位，而是让"决定"只有一处、并给整段投影互斥。这些表本身是 `MirrorRuntime` 的字段——远端↔本地序号表、它覆盖的已验证范围、被有意跳过的序号、每次变更公告落在哪个本地序号——移动它们的是 `mirror/service.ts` 的 `#projectEvent`、`#advancePosition`、`#skipEvent` 与 `#adoptSnapshotSequence`；`packages/local-plugin/src/mirror/event-projector.ts` 只提供纯谓词与不需要副作用的两次表移动（`extendReplayWindow`、`adoptSnapshotSequence`、`spanInsideWindow`、`markPlaced`）。`packages/local-plugin/src/mirror/projection-lock.ts` 保证同一时刻只有一个投影步骤在跑。
 
 **锁的单位是"决定 → 取数 → 追加 → 记账"这一整段，不是一条事件。** 只锁追加是没用的：漏洞在 await 里。
 
