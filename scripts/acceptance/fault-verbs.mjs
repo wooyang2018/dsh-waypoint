@@ -394,6 +394,51 @@ export const FAULT_VERBS = {
   },
 
   /**
+   * Read what the mirror queued for the open Session.
+   *
+   * A refusal that DSH renders as nothing at all still leaves a notice behind: the
+   * plugin queues it through `host/session/open/claim`, the same channel the sidebar
+   * polls. That makes it the assertion surface for a refusal whose visible half is a
+   * toast that has already faded — and unlike a toast it survives long enough to read.
+   */
+  'host.notices': async context => {
+    const api = requireApi(context)
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    /** @type {string[]} */
+    const wanted = Array.isArray(context.args.kinds)
+      ? context.args.kinds.map(String)
+      : typeof context.args.kinds === 'string' ? [context.args.kinds] : []
+    const deadline = Date.now() + timeoutMs
+    /** @type {{ kind: string, localSessionId?: string }[]} */
+    let notices = []
+    for (;;) {
+      const claimed = await api.call('host/session/open/claim', {
+        visibleSessionId: context.scratch.localSessionId,
+      })
+      notices = Array.isArray(claimed?.notices)
+        ? claimed.notices.map(item => /** @type {{ kind: string, localSessionId?: string }} */ (item))
+        : []
+      const present = wanted.length === 0
+        ? notices.length > 0
+        : wanted.some(want => notices.some(item => item.kind === want))
+      if (present || Date.now() >= deadline) break
+      await new Promise(done => setTimeout(done, 500))
+    }
+    const kinds = notices.map(item => String(item.kind)).sort()
+    const found = wanted.length === 0
+      ? kinds.length > 0
+      : wanted.some(want => kinds.includes(want))
+    exact(
+      context.checks,
+      `${context.step}.core.notices`,
+      wanted.length === 0 ? 'the plugin queued a notice' : `the plugin queued ${wanted.join(' or ')}`,
+      found,
+      kinds.length === 0 ? 'no notices were queued' : `saw ${kinds.join(', ')}`,
+    )
+    return { notices: kinds, found }
+  },
+
+  /**
    * Poll the plugin's own state until the host reports connected.
    *
    * Used before a fault (to prove the starting state) and after it (to prove the
