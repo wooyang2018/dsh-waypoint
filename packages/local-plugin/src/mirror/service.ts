@@ -3655,34 +3655,44 @@ export class RemoteMirrorService {
     // the user typed can still be handed to the Session that will own it.
     //
     // These three are awaited in order and each is a remote round trip, so the
-    // prompt behind this materialization waits for all of them. A failure here is
-    // reported — `#deliver` turns it into `reportBlankFailure` — but the *sequence*
-    // is what explains a first prompt that never arrives: the three setting events
-    // are already in the remote log, so the log then looks like a Session that
-    // started and was abandoned. Each step is therefore named on the way through.
-    await this.#noteDraftHandoff(pending.localSessionId, 'title')
-    await this.#applyDraftTitle(pending.hostId, remoteSessionId, pending.session)
-    await this.#noteDraftHandoff(pending.localSessionId, 'selection')
-    await this.#applyDraftSelection(pending.hostId, remoteSessionId, pending.session, runtime, pending.selection)
-    await this.#noteDraftHandoff(pending.localSessionId, 'permission')
-    await this.#applyDraftPermission(pending.hostId, remoteSessionId, pending)
+    // prompt behind this materialization waits for all of them. A refusal here is
+    // what a first prompt that never arrives looks like from the remote side: the
+    // three setting events are already in the log, so it reads as a Session that
+    // started and was abandoned. The step is named when one fails, because "the
+    // hand-over failed" without saying which of the three is what made that defect
+    // take several rounds to locate.
+    await this.#handOverDraftStep('title', pending, () =>
+      this.#applyDraftTitle(pending.hostId, remoteSessionId, pending.session))
+    await this.#handOverDraftStep('selection', pending, () =>
+      this.#applyDraftSelection(pending.hostId, remoteSessionId, pending.session, runtime, pending.selection))
+    await this.#handOverDraftStep('permission', pending, () =>
+      this.#applyDraftPermission(pending.hostId, remoteSessionId, pending))
     return runtime.agent as RemoteMirrorAgent
   }
 
   /**
-   * Record that one step of a draft's hand-off finished.
+   * Run one step of a draft's hand-over, naming it if it fails.
    *
-   * Debug rather than warn on purpose: a successful materialization is the common
-   * case and must stay quiet, while the value of these lines is in what they say
-   * about the run that *stopped* between two of them. A reader diagnosing a first
-   * prompt that never arrived turns debug on and sees which step it reached; the
-   * failure itself is already reported by `reportBlankFailure`.
+   * Only the failure is logged. A successful materialization is the common case and
+   * must stay quiet, and `reportBlankFailure` already carries the cause — what it
+   * could not say is *which* of the three steps raised, and that omission is what
+   * let "the first prompt vanished" survive several rounds of investigation.
    *
-   * @param localSessionId - the draft being materialized.
-   * @param step - the hand-off step that just completed.
+   * @param step - the hand-over step being attempted.
+   * @param pending - the draft being materialized, for the log line.
+   * @param run - the step itself.
    */
-  #noteDraftHandoff(localSessionId: string, step: string): void {
-    this.#log.debug('dsh-waypoint: draft %s finished handing over its %s', localSessionId, step)
+  async #handOverDraftStep(
+    step: string,
+    pending: PendingBlankSession,
+    run: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await run()
+    } catch (error) {
+      this.#log.warn('dsh-waypoint: draft %s failed while handing over its %s: %s', pending.localSessionId, step, String(error))
+      throw error
+    }
   }
 
   /**
