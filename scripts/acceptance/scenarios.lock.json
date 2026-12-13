@@ -33,6 +33,7 @@
     "session-id-copy.scenario.json": "17bbee1b7123ea91a5e3585a781faccd3272b359fe39f6bb47b00adf376a986a",
     "session-lazy.scenario.json": "424cd0324a3d973e63e9c7169183848748ebcc80af47a5065f7c63608bae78ef",
     "session-model-first-turn.scenario.json": "eebadc8889cf0fd60ee948ed538a98b488d31f62792893220c4a7fc5a88dd5b3",
+    "session-model-refused-ui.scenario.json": "409eae57041a259f01a6ec1c62cc861dd2d3ed1fe9c09c857494c55f94cc40ae",
     "session-multiturn.scenario.json": "f2e02bf67783cddb927b6e069d649d1076129c80bbf5b87ae23518743a0fa84a",
     "session-prompt.scenario.json": "c3420aabfcd620ef8efe86d5118edc58fb8b733b63b5a6748e24267db72af6db",
     "session-row-rename.scenario.json": "728f1811adae6e934cd63c10c64585225094f5657737c56c3ad54524e7d1393d",
