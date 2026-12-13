@@ -218,7 +218,7 @@ const MIRRORS = {
   ownsMirroredRemotePath: () => false,
   changesEvent: () => undefined,
   mirrorFor: () => undefined,
-  canArchiveRemote: () => false,
+  archiveSupport: () => 'unsupported',
   sessionFor: () => undefined,
 } as never
 

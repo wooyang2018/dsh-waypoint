@@ -197,11 +197,41 @@ describe('mirrored Session archive round trip', () => {
   it('queues no notice when the remote archive succeeds', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
-    try {
-      await f.service.start()
+    try {      await f.service.start()
       const localId = f.service.localSessionId(f.host.id, 'remote-session')!
       await f.registry.archiveSession(localId as never, { stopActivity: true })
       assert.deepEqual(f.service.takeNotices(), [])
+    } finally { await f.close() }
+  })
+
+  it('leaves the mirror mounted when the remote archive failed, so the retry can work', async () => {
+    // The refusal tells the user to check the connection and try again, so the row
+    // it leaves behind has to be the conversation it was. Detaching the mirror
+    // before the host was asked did the opposite: a mirrored Session carries no
+    // persisted log, so the façade Agent this plugin registers is the only thing
+    // `agents.resume()` can find — and the row that stayed in the list answered
+    // `resume failed … SessionPersistenceNotFoundError` when clicked.
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      // A client reported it visible, which is the only trigger that mounts a mirror
+      // outside a sync pass.
+      f.service.reportVisibleSession(localId)
+      const deadline = Date.now() + 2_000
+      while (f.agents.size === 0 && Date.now() < deadline) {
+        await new Promise<void>(done => setTimeout(done, 5))
+      }
+      assert.equal(f.agents.has(localId), true, 'the fixture must have a mounted mirror first')
+
+      f.setCapabilities(['session.archive', 'session.unarchive'])
+      f.host.phase = 'disconnected'
+      await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
+
+      assert.equal(f.agents.has(localId), true, 'a failed archive must not take the façade away')
+      assert.notEqual(f.service.runtimeForLocalSession(localId), undefined)
+      assert.equal(f.archivedSessionIds.includes(localId), false)
     } finally { await f.close() }
   })
 

@@ -112,6 +112,7 @@ import {
 } from './projections.ts'
 import type { HostPhase, HostView } from '../hosts/types.ts'
 import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
+import type { ArchiveSupport } from './contracts.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type {
   ForwardOutcome,
@@ -4575,21 +4576,42 @@ export class RemoteMirrorService {
   }
 
   /**
-   * Whether this host can complete a whole archive round trip.
+   * What this host can do about an archive, as one answer with three cases.
    *
-   * Both halves are required. Archiving the remote is only safe when the remote
-   * can be unarchived again: DSH's `ArchivedSessionGate` rejects every model
+   * Both capability halves are required. Archiving the remote is only safe when the
+   * remote can be unarchived again: DSH's `ArchivedSessionGate` rejects every model
    * step of an archived Session, so a remote archived by a plugin that cannot
    * unarchive it would leave the local mirror restored-but-dead. A host missing
-   * either capability is refused (`error.remoteArchiveUnsupported`) rather than
-   * archived locally only: a row hidden here and live there is the divergence
-   * the remote-first order exists to prevent.
+   * either capability is `unsupported`, and the caller refuses with the fact named
+   * rather than archiving locally only: a row hidden here and live there is the
+   * divergence the remote-first order exists to prevent.
+   *
+   * `not-connected` is deliberately **not** folded into `unsupported`, which is what
+   * this used to do by answering a bare boolean. `supportsAgent` reads the runtime's
+   * cached health document, and a disconnect clears it, so a host that is merely down
+   * looked exactly like an agent that predates the archive pair. Two user-visible
+   * consequences came from that confusion, both measured on a real host:
+   *
+   * - archiving a mirror on a disconnected host was refused with
+   *   `error.remoteArchiveUnsupported` ("update the remote agent"), and no notice was
+   *   queued — so the row did not move and nothing explained why;
+   * - unarchiving one was *forwarded past*: the interposer read "this agent cannot
+   *   restore" and unarchived the local Session alone, which is precisely the
+   *   restored-but-dead mirror {@link installRemoteSessionArchive} exists to prevent.
+   *
+   * The distinction is the point: `not-connected` is retryable and the user fixes it
+   * by reconnecting, `unsupported` needs a reinstall. Collapsing them again would
+   * bring both defects back.
    * @param hostId - host owning the remote Session.
-   * @returns true when archive and unarchive can both be forwarded.
+   * @returns `ok` when both halves can be forwarded, `not-connected` when the host
+   *   is not connected right now, `unsupported` when its agent cannot archive.
    */
-  canArchiveRemote(hostId: string): boolean {
+  archiveSupport(hostId: string): ArchiveSupport {
+    if (this.#roster.list().find(host => host.id === hostId)?.phase !== 'connected') return 'not-connected'
     return this.#roster.supportsAgent(hostId, 'session.archive')
       && this.#roster.supportsAgent(hostId, 'session.unarchive')
+      ? 'ok'
+      : 'unsupported'
   }
 
   /**
@@ -5565,10 +5587,12 @@ export class RemoteMirrorService {
   /**
    * Archive the remote Session behind one local mirror, and stop its mirror.
    *
-   * Called by the host-side archive interposer after the local archive has
-   * already been written, so the sidebar is consistent even if the remote call
-   * fails. A failure is reported, never thrown: the local archive stands, and
-   * the sync pass keeps an archived mirror from being recreated.
+   * Called by the host-side archive interposer **before** anything is written
+   * locally, so a failure here leaves the row where the user can retry it. A
+   * failure is reported, never thrown: the interposer reads `undefined` as "nothing
+   * was archived anywhere" and refuses with the reason named, while the notice
+   * queued here is what a person can actually read — the sidebar logs a refusal it
+   * does not render.
    * @param localSessionId - the local mirror Session a user archived.
    * @returns the remote Session id that was archived, when one was.
    */
@@ -5590,10 +5614,15 @@ export class RemoteMirrorService {
       this.#abandonBlank(localSessionId)
       return undefined
     }
-    this.#stopRuntime(localSessionId)
     try {
+      // Remote first, and the local mirror is detached only once the host agreed.
+      // Detaching first was the ordering this file's header removed: a failed
+      // archive then left a Session that was still in the list with no façade Agent
+      // behind it, so clicking it answered `resume failed … SessionPersistenceNotFound`
+      // and the retry the refusal asks for was against a conversation that could no
+      // longer open. The refusal is only honest if the row it leaves behind still
+      // works.
       await this.#hosts.archiveSession(target.hostId, target.remoteSessionId)
-      return target.remoteSessionId
     } catch (error) {
       this.#log.warn(
         'dsh-waypoint: could not archive remote Session %s for local %s: %s',
@@ -5614,6 +5643,8 @@ export class RemoteMirrorService {
       })
       return undefined
     }
+    this.#stopRuntime(localSessionId)
+    return target.remoteSessionId
   }
 
   /**

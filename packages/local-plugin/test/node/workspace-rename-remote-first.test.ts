@@ -190,11 +190,16 @@ describe('mirrored workspace rename', () => {
         (error: unknown) => {
           // `RemoteHostsService.renameWorkspace` reaches `#requireClient` before the
           // capability guard, so a disconnected host is the retryable answer and the
-          // old agent is the reinstall one. The two are not interchangeable.
+          // old agent is the reinstall one. The two are not interchangeable — and
+          // telling them apart is why the interposer asks `hostInfoFor` before
+          // `supportsAgent`: a disconnect clears the health document the capability
+          // list lives in, so the capability question alone answered "reinstall the
+          // agent" for a host whose only problem was a closed tunnel.
           assert.equal((error as { code?: unknown }).code, 'mirror/unsupported')
           assert.equal((error as { ui?: { key?: unknown } }).ui?.key, 'error.workspaceRenameFailed')
           return true
         },
+        'an unreachable host is not an outdated agent',
       )
 
       assert.deepEqual(f.remoteRenamedWorkspaces, [], 'nothing reached a disconnected host')

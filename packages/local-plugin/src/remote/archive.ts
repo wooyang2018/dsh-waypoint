@@ -119,7 +119,8 @@ export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort &
     if (!mirrors.isLocalOnlyArchive(id)) {
       const target = mirrors.mirrorFor(id)
       if (target !== undefined) {
-        if (!mirrors.canArchiveRemote(target.hostId)) {
+        const support = mirrors.archiveSupport(target.hostId)
+        if (support === 'unsupported') {
           // An agent that cannot restore an archive also cannot have created one
           // through this plugin. Archiving locally here would hide the row from
           // this machine while the conversation stayed live on the host — the
@@ -135,6 +136,13 @@ export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort &
             },
           )
         }
+        // `not-connected` deliberately falls through to the forward instead of
+        // being refused here. A disconnected host is a state the user fixes by
+        // reconnecting, and the refusal that reaches them has to say so — the one
+        // below carries `error.remoteArchiveFailed` ("check the remote connection
+        // and retry") and the mirror queues the matching notice. Refusing it here
+        // as `mirror/unsupported` told them to update an agent that was fine, and
+        // queued nothing at all, so the row simply did not move.
         // Remote first, deliberately — the opposite of the Host's own
         // archive-then-stop order, and the reason is that the two halves are not
         // independent. Hiding the local row is what makes the mirror unable to
@@ -177,11 +185,25 @@ export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort &
       await originalUnarchive(sessionId)
       return
     }
-    if (!mirrors.canArchiveRemote(target.hostId)) {
+    const support = mirrors.archiveSupport(target.hostId)
+    if (support === 'unsupported') {
       // An agent that cannot unarchive also cannot have archived this Session
       // through this plugin, so restoring locally is the whole job.
       await originalUnarchive(sessionId)
       return
+    }
+    if (support === 'not-connected') {
+      // Fail closed, and say which failure it is. A host that is merely down can
+      // still be holding the archive, so restoring locally would produce a row that
+      // opens and then silently rejects every prompt — the restored-but-dead mirror
+      // this module's header forbids. The old boolean answered `false` here for a
+      // disconnect as well, and that path unarchived locally: the divergence,
+      // reached by the one case that had nothing to do with capabilities.
+      throw new LocalError(
+        'host/not-connected',
+        `the remote Session for "${id}" could not be restored: its host is not connected, so it stays archived here`,
+        { retryable: true, ui: { key: 'error.remoteUnarchiveFailed' }, details: { localSessionId: id, hostId: target.hostId } },
+      )
     }
     try {
       await mirrors.unarchiveRemoteFor(id)

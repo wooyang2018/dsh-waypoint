@@ -194,18 +194,34 @@ export interface SessionRoutingPort {
 }
 
 /**
+ * What a host can do about an archive, in the three cases a caller must tell apart.
+ *
+ * `not-connected` is not a shade of `unsupported`: one is a state the user fixes by
+ * reconnecting and the other needs a reinstall, and a caller that receives only a
+ * boolean has to guess which — wrongly, because the capability answer is read off a
+ * health document that a disconnect clears. See
+ * `RemoteMirrorService.archiveSupport`.
+ */
+export type ArchiveSupport = 'ok' | 'not-connected' | 'unsupported'
+
+/**
  * Archive and rename, as the host-side interposers need them.
  *
- * The `can*` predicates are capability checks on the host, and the `isLocalOnly*`
- * pair keeps the plugin's own bookkeeping from waking the remote.
+ * The `archiveSupport` question is asked before anything is written, and the
+ * `isLocalOnly*` pair keeps the plugin's own bookkeeping from waking the remote.
  */
 export interface ArchivePort {
   /** Archive the remote Session behind one local mirror, and stop its mirror. */
   archiveRemoteFor(localSessionId: string): Promise<string | undefined>
   /** Unarchive the remote Session behind one local mirror. */
   unarchiveRemoteFor(localSessionId: string): Promise<void>
-  /** Whether this host can archive on behalf of a mirrored Session. */
-  canArchiveRemote(hostId: string): boolean
+  /**
+   * Whether this host can archive on behalf of a mirrored Session, and if not, why.
+   *
+   * A disconnected host answers `not-connected`, an agent missing either half of
+   * the capability pair answers `unsupported`.
+   */
+  archiveSupport(hostId: string): ArchiveSupport
   /** Whether an archive of this Session in flight is the plugin's own bookkeeping. */
   isLocalOnlyArchive(localSessionId: string): boolean
   /** Whether an unarchive of this Session in flight is the plugin's own bookkeeping. */

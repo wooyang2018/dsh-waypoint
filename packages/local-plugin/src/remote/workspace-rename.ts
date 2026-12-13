@@ -85,14 +85,18 @@ interface WorkspaceControllerLike {
  * The host operations a forwarded workspace rename needs.
  *
  * Narrow on purpose: `RemoteHostsService` is 60-odd members, and this adapter asks
- * two questions of it. `renameWorkspace` is the remote-first write (it refuses when
- * the host is disconnected or its agent predates `workspace.rename`), and
- * `supportsAgent` distinguishes "the agent is too old" from "the host said no" so
- * each failure carries the message the user can act on.
+ * three questions of it. `renameWorkspace` is the remote-first write (it refuses
+ * when the host is disconnected or its agent predates `workspace.rename`),
+ * `supportsAgent` distinguishes "the agent is too old" from "the host said no", and
+ * `hostInfoFor` answers whether the host is reachable at all — because
+ * `supportsAgent` reads the cached health document, which a disconnect clears, so it
+ * answers `false` for a host that is merely down. Asking it alone is what routed a
+ * disconnected rename into "reinstall the agent".
  */
 interface WorkspaceRenameHosts {
   renameWorkspace(hostId: string, remoteWorkspaceId: string, title: string): Promise<{ readonly title: string }>
   supportsAgent(hostId: string, capability: 'workspace.rename'): boolean
+  hostInfoFor(hostId: string): unknown
 }
 
 /**
@@ -143,7 +147,14 @@ export function installRemoteWorkspaceRename(
       // service's own refusal is `agent/unavailable` and already carries
       // `error.workspaceRenameUnsupported`, and rethrowing it unchanged keeps that
       // key rather than flattening every failure into the general one.
-      if (!hosts.supportsAgent(target.hostId, 'workspace.rename')) {
+      // Only claim "the agent is too old" when the host is actually there to ask.
+      // `supportsAgent` reads a health document that a disconnect clears, so it
+      // answered `false` for an unreachable host too — and the user was told to
+      // reinstall an agent whose only problem was a closed tunnel. Without a health
+      // document there is nothing to do but try: `renameWorkspace` then refuses with
+      // `host/not-connected`, and the catch below keeps that answer distinct.
+      if (hosts.hostInfoFor(target.hostId) !== undefined
+        && !hosts.supportsAgent(target.hostId, 'workspace.rename')) {
         throw unsupportedError(target.hostId, localWorkspaceId)
       }
       let accepted: { readonly title: string }
@@ -217,7 +228,9 @@ function unsupportedError(hostId: string, workspaceId: string): Error {
  *
  * Not wrapped in a compatibility fallback: an agent that cannot rename, a host that
  * is disconnected and a registry that rejected the title all end here, and the
- * local title is left as it was. The code is deliberately the taxonomy's generic
+ * local title is left as it was. What keeps the *codes* apart is upstream: an
+ * unreachable host never reaches the capability refusal, so the sentence a user
+ * reads is "could not be renamed on <host>" rather than "reinstall the agent". The code is deliberately the taxonomy's generic
  * mirrored-operation one — the same choice `outdatedAgent` makes — so a client that
  * loses the specific `ui` key still renders "not available for a mirrored Session"
  * rather than "operation failed".

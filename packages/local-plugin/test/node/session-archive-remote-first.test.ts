@@ -151,4 +151,94 @@ describe('archiving a mirror reaches the remote first', () => {
       assert.deepEqual(f.archivedSessionIds, ['session-native'])
     } finally { await f.close() }
   })
+
+  /**
+   * A disconnected host is not an old agent, and it used to be answered as one.
+   *
+   * `canArchiveRemote` read the runtime's cached health document, which a disconnect
+   * clears, so "I cannot reach this host" and "this agent cannot archive" were the
+   * same `false`. The refusal below is the shape that produced: the row did not move,
+   * the sentence told the user to update an agent that was fine, and no notice was
+   * queued — so the sidebar, which renders a refusal only for running work, said
+   * nothing at all. `archiveSupport` keeps the two apart.
+   */
+  it('refuses on a disconnected host with the retryable reason, not the reinstall one', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      // The capability pair is advertised: the host can archive, it is simply down.
+      // This is what separates the two refusals.
+      f.setCapabilities(['session.archive', 'session.unarchive'])
+      f.host.phase = 'disconnected'
+
+      await assert.rejects(
+        () => f.registry.archiveSession(localId as never, { stopActivity: true }),
+        (error: unknown) => {
+          assert.ok(error instanceof Error)
+          // `error.remoteArchiveFailed` is the sentence that says "check the remote
+          // connection and retry"; `error.remoteArchiveUnsupported` says "reinstall
+          // the agent", which is the wrong job for a host that is merely down.
+          assert.match(error.message, /could not be archived/u)
+          return true
+        },
+      )
+
+      assert.equal(f.archivedSessionIds.includes(localId), false, 'the row stays where it can be retried')
+      assert.deepEqual(f.remoteArchived, [], 'and nothing reached a host that is not connected')
+    } finally { await f.close() }
+  })
+
+  it('queues the notice a disconnected archive produces, so a person can read why', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      f.setCapabilities(['session.archive', 'session.unarchive'])
+      f.host.phase = 'disconnected'
+
+      await assert.rejects(() => f.registry.archiveSession(localId as never, { stopActivity: true }))
+
+      const notices = f.service.takeNotices()
+      assert.equal(notices.length, 1, 'a refusal the sidebar does not render has to reach the toast channel')
+      assert.equal(notices[0]?.kind, 'remoteArchiveFailed')
+      assert.equal(notices[0]?.localSessionId, localId)
+    } finally { await f.close() }
+  })
+
+  /**
+   * The other direction, where the old boolean was worse than cosmetic.
+   *
+   * A disconnected host answered `canArchiveRemote: false`, and the unarchive path
+   * read that as "this agent cannot restore" and unarchived the local Session alone.
+   * The remote was still archived and still refuses every model step, so the row came
+   * back visible and dead — the divergence the whole module exists to remove. It has
+   * to fail closed instead.
+   */
+  it('keeps a disconnected host’s Session archived rather than restoring it locally', async () => {
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')!
+      await f.registry.archiveSession(localId as never, { stopActivity: true })
+      f.remoteUnarchived.length = 0
+      f.setCapabilities(['session.archive', 'session.unarchive'])
+      f.host.phase = 'disconnected'
+
+      await assert.rejects(
+        () => f.registry.unarchiveSession(localId as never),
+        (error: unknown) => {
+          assert.ok(error instanceof Error)
+          assert.match(error.message, /not connected|could not be restored/u)
+          return true
+        },
+      )
+
+      assert.equal(f.archivedSessionIds.includes(localId), true, 'the local Session stays archived')
+      assert.deepEqual(f.remoteUnarchived, [], 'and the unreachable remote was not asked to restore it')
+    } finally { await f.close() }
+  })
 })

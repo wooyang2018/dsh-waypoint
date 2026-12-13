@@ -223,6 +223,23 @@ export async function removalFixture(
   // Mutable so a case can model a host leaving the registry: `HostsService.remove`
   // drops it from `list()`, and the mirror is expected to reconcile against that.
   let roster: Array<typeof host> = [host, hostB]
+  /**
+   * The host an archive call is about to reach, or the failure `#withClient` raises.
+   *
+   * Both phases live on the mutable `host` / `hostB` objects, so a case that sets
+   * `f.host.phase = 'disconnected'` is modelling the product's own state rather than
+   * a fake's opinion of it.
+   * @param hostId - which host the call names.
+   * @returns the host record, when it is connected.
+   */
+  function archiveTarget(hostId: string) {
+    const target = [host, hostB].find(item => item.id === hostId)
+    if (target === undefined) throw new Error(`unknown host ${hostId}`)
+    if (target.phase !== 'connected') {
+      throw new LocalError('host/not-connected', `host ${hostId} is not connected; connect it first`)
+    }
+    return target
+  }
   const hosts = {
     list: () => roster,
     workspaces: async () => workspaces,
@@ -272,12 +289,53 @@ export async function removalFixture(
     followAssistantFrames: (_host: string, _id: string, signal: AbortSignal) => follow(signal),
     async cancelSession() { effects.cancellations++ },
     async promptSession() { effects.prompts++ },
-    supportsAgent(_hostId: string, capability: string) { return capabilities.has(capability) },
+    /**
+     * The capability question, answered the way the product answers it.
+     *
+     * `RemoteHostsService.supportsAgent` reads `hostInfoFor(id)?.capabilities`, and a
+     * disconnected host has no health document — which is why the old boolean
+     * predicate could not tell "down" from "too old". The fake has to reproduce that
+     * or the distinction under test cannot be reproduced: a case that disconnects the
+     * host and still sees a capability list is testing a host the product cannot
+     * produce.
+     */
+    supportsAgent(hostId: string, capability: string) {
+      const owner = [host, hostB].find(item => item.id === hostId)
+      if (owner === undefined || owner.phase !== 'connected') return false
+      return capabilities.has(capability)
+    },
+    /**
+     * The health document, or `undefined` for a host that is not there to ask.
+     *
+     * Paired with `supportsAgent` above for the same reason the product pairs them:
+     * the capability list lives in this document, so a host with no document answers
+     * "no capability" whatever it advertises. Adapters that must not confuse the two
+     * read this one first — `remote/workspace-rename.ts` does — and a fake that
+     * handed back a document for a disconnected host would make that check pass
+     * against a host the product cannot produce.
+     */
+    hostInfoFor(hostId: string) {
+      const owner = [host, hostB].find(item => item.id === hostId)
+      if (owner === undefined || owner.phase !== 'connected') return undefined
+      return { agentVersion: '1.5.1', capabilities: [...capabilities] }
+    },
+    /**
+     * The host's own archive calls, refusing a host that is not connected.
+     *
+     * `RemoteHostsService.archiveSession` goes through `#withClient`, so a
+     * disconnected host answers `host/not-connected` before any capability is
+     * looked at. The fake has to do the same: without it, a case that disconnects
+     * the host would watch the archive "succeed" over a tunnel the product does not
+     * have, and the refusal the interposer is supposed to forward would never
+     * happen.
+     */
     async archiveSession(hostId: string, sessionId: string) {
+      archiveTarget(hostId)
       if (failArchive !== undefined) throw failArchive
       remoteArchived.push({ hostId, sessionId })
     },
     async unarchiveSession(hostId: string, sessionId: string) {
+      archiveTarget(hostId)
       if (failUnarchive !== undefined) throw failUnarchive
       remoteUnarchived.push({ hostId, sessionId })
     },
