@@ -443,8 +443,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 远端拒绝一个它服务不了的模型，拒绝被记下而不是被吞掉 | 已覆盖（拒绝那半边） | `model-selection-refused`：码与 `uiKey` 都对，且日志里没有 `model/selection`。**「触发器停在原来那个模型上」没有**——见「尚未找到自动化路径的其它行为」 |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
 | 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
-| 输入框里附上的文件到达远端会话 | **有场景；`native3` 上仍失败，而两次被推翻的假设都记在「交接」一节** | `attachment-roundtrip`。这一条的历史比结论值得读：它先在 `native3` 上通过过（`final3-native3`，46/46，`attachmentParts: 3`），后又失败（`2026-12-12T04-03-03-302Z`，49 项 44 通过），而被当成根因的两条假设**都被后一轮证伪**——先是「`canAcceptDrop` 拒了拖放」，接着是「`ui.drop` 的 `intake: false` 说明输入框没收下文件」。后者错在**观测**上：`data-composer-chip` 只由 Lexical 的行内 chip 写，附件卡片是编辑器外的兄弟元素，所以那次运行一边报 `intake: false`、一边在截图里显示着 `attachment.txt · TXT 82B`。`ui.drop` 现在读的是卡片自己的文本，服务侧那一半由 `draft-attachment-forward.test.ts` 单独钉住。**当前失败的真实原因仍未确证**，条末列出的那三步（title → selection → permission）是下一轮的起点 |
-| 已发布的 dev server 端口在这里服务，含 WebSocket | 已覆盖 | `forward-publish` |
+| 输入框里附上的文件到达远端会话 | **已覆盖，`native3` 上实测通过** | `attachment-roundtrip`：`promptCount: 1`、`eventCount: 17`、`attachmentParts: 3`，`session.await` 等到了 `user/message`。修复前同一场景停在 `eventCount: 3`、`attachmentParts: 0`——两处代码都以为对方已经定下了草稿的模型路由，于是回落到本机默认并被主机拒绝。修复是 `e533ea5`，在 `native3` 上验证过（`attachment-roundtrip` 与 `blank-promotion` 都通过），单测是 `the selection a draft was opened under`。**被推翻的两条假设**与被自己仪器否证的那一条记在「交接」一节 |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
 | 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
 | 选中的模型确实随第一条提示被转发 | 已覆盖 | `session-model-first-turn`（非空 `model/selection` + `promptCount` 递增） |
@@ -515,22 +514,40 @@ canAcceptDrop = !uploadDenied && (subagent === null || continuable)
 
 而 `#deliver` 失败会走 `reportBlankFailure` → `this.#log.warn(...)`。**没有 warn 说明 `#deliver` 没抛错，提示也没被提交** —— 失败发生在客户端提交那一刻之前，不是转发路径。
 
-**根因定位到「两种物化形态」，不再是附件。** 把 `native3` 上成功与失败两次运行的 `session.snapshot` 并排看，差别不在转发路径，而在**物化走到了哪一步**：
+**已修复。根因是「草稿打开时用的模型选择」与「物化时转发的选择」不是同一个。** 这一条跑了五轮才落地，中途我说过两个错结论（`sendSession` 抛错、`canAcceptDrop` 为假），三次都被下一次实测推翻——过程记在下面，因为那两次错法的形状比结论更有用。
 
-| 观测 | 通过 | 失败 |
+**真正的机制。** `#createBlankSession` 调 `#blankSelection(host.id)` 拿一个选择，把结果交给 `LazyRemoteMirrorAgent` 的 `options`，**却没有写进 `PendingBlankSession.selection`**。于是物化时 `selectionForBlank` 读到 `undefined`，回落到 `this.#defaultSelection()`——**这台机器**的默认模型。把它转发给主机，主机答：
+
+```
+LocalError: remote agent: model deepseek-official/deepseek-flash is not available on this remote host
+```
+
+这条拒绝发生在 `#applyDraftSelection` 里，而它排在 `#applyDraftPermission` **之前**，所以整条物化在这里中断：远端已有三个权限事件（那是 `#mountRuntime` 写的），提示从未被转发。而 `#deliver` 的 rejection 走 `#reportBlank` → `reportBlankFailure`，那条 warn 在默认日志级别下不可见——**两侧都没有可读的证据**，这就是它活过几轮的原因。
+
+**两处修复**（`packages/local-plugin/src/mirror/service.ts`）：
+
+1. `#createBlankSession` 把 `#blankSelection` 的结果记进 `pending.selection`（`UNSTATED_SELECTION` 除外——它是「不转发」的占位，存下来会发一对空的 provider/model）。
+2. `#blankSelection` 的**顺序反了**，一并调整：现在先问主机自己的目录，本机默认只作为兜底。这个值不是显示用的默认值，而是一个**要发给主机、由主机校验**的选择，所以主机才是唯一权威。先问本机等于让一台机器替另一台决定它能跑什么。
+
+**判据**（`native3`，2026-12-13）：
+
+| | 修复前 | 修复后 |
 |---|---|---|
-| `eventCount` | 29 | **3** |
-| `promptCount` | 1 | 0 |
-| `attachmentParts` | 3 | 0 |
-| `model/selection` | 有（`selectionSeq: 3`） | **没有（`-1`）** |
-| `title` | `Attachment probe reply ok` | `null` |
-| `sandboxMode` / `permissionPreset` / `approvalPolicy` | `undefined`（未写） | **`workspace-write` / `workspace-write` / `ask`** |
+| `promptCount` | 0 | **1** |
+| `eventCount` | 3 | **17** |
+| `attachmentParts` | 0 | **3** |
+| `session.await` 等到 `user/message` | 否 | **是** |
 
-失败那次停在**物化写下的那 3 个权限事件**上，而 `#materializeBlankOnce` 之后要依次 `await` `#applyDraftTitle` → `#applyDraftSelection` → `#applyDraftPermission`，其中只有最后一个会写那三个键。也就是说**成功路径里提示是从这三步之后发出去的，失败路径里那三步写了权限却没发提示**——而两次运行前 17 步逐项相同。
+单测两层：`lazy-session.test.ts` 的 `the selection a draft was opened under` 断言草稿带的是**主机报的**路由（验过把修复撤掉时变红）；`mirror-draft-handoff.test.ts` 与 `remote-rename.test.ts` 的顺序断言各多了一句 `selection:`——选择现在排在 preset/approval/prompt 之前，因为它必须在提示之前落地，和那两个的理由相同。
 
-**这条差异是这一轮唯一确证的定位**，它把问题从「附件转发」移到了「草稿物化的收尾顺序」。仍未确证的是：那三步之后的 `return runtime.agent` 是否总会被 `#deliver` 用上，以及 `selectionForBlank` 在成功那次返回了选择（`deepseek-flash`）而在失败那次返回 `undefined` 的原因。两者都能由下一次运行直接读出来：给 `#materializeBlankOnce` 的三步与 `#deliver` 各加一条 `#log.warn`（不是 debug），再跑一次本场景。
+**两个错结论值得留着，因为它们的形状会重演：**
 
-**这轮同时补了一件本该早有的观测**：harness 过去完全不看浏览器控制台，于是 `sendSession` 这类客户端异常在这份产物里是**零证据**。现在 `drivers/page.mjs` 采 `console.error`、`console.warning`、`pageerror`、`requestfailed`（有界 300 条），`run.mjs` 把它们写成 `browser-console.json`。本次运行该文件**为空**——所以 `sendSession` 的 `throw` **没有**发生，我上一轮「它抛错并被静默吞掉」的推断是错的，这一条被自己的新仪器否证了。
+- **「`sendSession` 抛错并被静默吞掉」** —— 我在 DSH 的客户端源码里读到一处 `throw`，就把它当成了根因。**被自己新增的浏览器控制台采集当场否证**（`browser-console.json` 为空）。教训是：读到一个能解释症状的代码分支，不等于它被执行了。
+- **「`canAcceptDrop` 是假」** —— 我一路追到 `useAccess('fileUploads/upload')`，推断它拒绝拖放。真机截图显示附件卡片就在输入框里，**门是开的**。同一类错误：把「一条能解释症状的路径」当成了「唯一路径」。
+
+还有一条方法论上的：前两次诊断运行实际装的是**昨天打的 tarball**——我跑了 `pnpm build` 却没重跑 `release-plugin.mjs`，于是探针一行都没出现而我以为是「路径没走到」。现在每次真机运行前都确认 tarball 的 mtime 晚于源码。
+
+**这轮同时补了一件本该早有的观测**：harness 过去完全不看浏览器控制台，于是客户端异常在这份产物里是**零证据**。现在 `drivers/page.mjs` 采 `console.error`、`console.warning`、`pageerror`、`requestfailed`（有界 300 条），`run.mjs` 把它们写成 `browser-console.json`。
 
 **`ui.drop` 的断言曾经帮着掩盖它**，这一轮一起改了：它过去只断言三个 drag 事件被派发，那个值在拖放**被忽略**时同样为真。现在它读附件卡片（见该 verb 的注释：`data-composer-chip` 只由 Lexical 的行内 chip 写，附件卡片是编辑器外的兄弟元素，所以曾经读它是错的——第一次改就踩了这个坑，`intake: false` 撞在一张有明显卡片的截图上，这正是「断言也要用真机验」的又一个例子）。
 
@@ -559,7 +576,7 @@ canAcceptDrop = !uploadDenied && (subagent === null || continuable)
 
 `test-results/acceptance/m5`，43/44 完成时中止。非通过的四项：
 
-- `attachment-roundtrip` —— 上面那条：服务侧已证明能带附件，剩下的缺口在场景或浏览器那一段
+- `attachment-roundtrip` —— 当时只能记成「缺口在场景或浏览器那一段」；**此后已定位并修复**（根因是草稿模型选择未随记录交出去，见「交接」一节），本轮 `native3` 上通过
 - `blank-promotion` —— `environment-invalid`，**当时**是 `needsProvider` 门禁（该门禁此后已随 `22101a1` 删除，见上）
 - `permission-preset` —— UI 等待超时（`menuitemradio`）
 - `settings-workspaces` —— 运行中报 `agent/unavailable`，主机在那一轮变得不可用
@@ -577,7 +594,7 @@ canAcceptDrop = !uploadDenied && (subagent === null || continuable)
 剩余两项：
 
 - `blank-promotion` —— `environment-invalid`，**当时**是 `needsProvider` 门禁（该门禁此后已随 `22101a1` 删除，见上）。
-- `attachment-roundtrip` —— 仍失败，但根因范围已从「转发路径」缩小到「场景或浏览器那一段」（见上）
+- `attachment-roundtrip` —— 当时仍失败；**此后已修复并通过**（见「交接」一节）
 
 ## 整个套件
 

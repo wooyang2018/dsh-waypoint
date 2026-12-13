@@ -1386,3 +1386,53 @@ describe('blank mirror catalog access', () => {
     }
   })
 })
+
+describe('the selection a draft was opened under', () => {
+  it('is the one materialization hands over, not this machine\'s default', async () => {
+    // The first prompt of a draft used to die on hosts whose only route is not the
+    // local default: `#blankSelection` correctly asks the host what *it* would use,
+    // but that answer only reached the Agent, never the draft record. The record was
+    // therefore empty, `selectionForBlank` fell through to `#defaultSelection()`, and
+    // that local default is a route only this machine can serve — so forwarding it
+    // produced "model ... is not available on this remote host" and no prompt was
+    // sent, while the page showed a message that had never left.
+    const test = harness()
+    try {
+      await test.service.start()
+      // A catalog whose default belongs to the host; nothing on this machine owes it.
+      test.setCatalog({
+        default: { provider: 'host-only', model: 'host-native-1' },
+        routableProviders: ['host-only'],
+        groups: [{ id: 'host-only', name: 'Host only', models: [{ id: 'host-native-1', name: 'Host native' }] }],
+        failures: [],
+      })
+      const localWorkspaceId = test.service.localWorkspaceIds()[0]
+      assert.ok(localWorkspaceId)
+      const blank = await test.service.startBlankSession('host-test', { localWorkspaceId })
+      const lazy = test.liveAgents.get(blank.localSessionId) as unknown as {
+        session: unknown
+        send(message: unknown, target?: unknown, wakeup?: boolean): void
+      }
+      assert.ok(lazy !== undefined)
+
+      // No pick was ever made on this draft: whatever is recorded came from the host.
+      const recorded = test.service.selectionForBlank(lazy.session as never)
+      assert.equal(recorded?.provider, 'host-only', 'the draft carries the route the host reported')
+      assert.equal(recorded?.model, 'host-native-1')
+
+      lazy.send({ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'hi' }] }, undefined, true)
+      for (let attempt = 0; attempt < 100 && test.prompts.length === 0; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      assert.equal(test.prompts.length, 1, 'the first prompt was forwarded')
+      assert.deepEqual(
+        test.selections,
+        [{ provider: 'host-only', model: 'host-native-1' }],
+        'the handover forwarded the host\'s own route rather than a local guess',
+      )
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
+    }
+  })
+})
