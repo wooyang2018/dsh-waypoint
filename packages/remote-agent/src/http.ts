@@ -113,10 +113,31 @@ function methodNotAllowed(kind: AgentRoute['kind'], method: string): RemoteProto
 
 /** Register the agent prefix route and return its disposer. */
 export function registerAgentRoutes(ctx: Context, service: RemoteAgentService): () => void {
+  /**
+   * `auth` is spread in rather than written in the literal.
+   *
+   * DSH 0.3 put an authorization gate in front of every route: a route that declares
+   * no `auth` is `'required'`, and `'required'` needs an admission from the
+   * `webserver/authorize` waterfall, which nothing supplies for this prefix. The
+   * result is a plain-text `401 unauthorized` written before the handler runs — so
+   * the agent's own bearer-token check never sees the request, and every connect
+   * fails at the health call with no diagnostic beyond "the agent is unreachable".
+   *
+   * `'anonymous'` at this layer is correct rather than a loosening: this route
+   * authenticates the caller itself (`parseBearer` + `tokensEqual` in
+   * {@link handleAgentRequest}) against a per-host secret, and it refuses a
+   * non-loopback peer before either. The Host's session cookie is a different
+   * credential for a different audience, and the tunnel carries no cookie.
+   *
+   * The spread keeps the 0.2.2 build working: that version's `WebRoute` has no `auth`
+   * and its `register` ignores unknown fields, but its type would reject the literal.
+   */
+  const auth = { auth: 'anonymous' as const }
   return ctx.webServer.register({
     kind: 'prefix',
     path: AGENT_API_PREFIX,
     handler: (req, res) => handleAgentRequest(ctx, service, req, res),
+    ...auth,
   })
 }
 

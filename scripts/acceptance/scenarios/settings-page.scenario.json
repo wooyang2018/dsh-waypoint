@@ -2,7 +2,7 @@
   "id": "settings-page",
   "title": "The Remote development panel shows the connected host, judged by a reader",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {

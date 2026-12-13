@@ -2,7 +2,7 @@
   "id": "files-panel-remote",
   "title": "The mirrored Session's Workspace files panel lists a file that exists only on the host, and opens it",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "ui",
     "model": true,

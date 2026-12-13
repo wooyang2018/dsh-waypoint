@@ -730,7 +730,15 @@ export async function addAndWaitConnected(page, target) {
     const state = await readState(page)
     const host = state.hosts[0]
     if (host !== undefined && host.phase === 'connected') return
-    last = state.hosts.map((/** @type {HostRow} */ row) => `${row.id}:${row.phase}`).join(', ') || 'no host rows'
+    // `detail` is what a failed phase was for. Reporting the phase alone turns every
+    // failure into "it said error", which is the one fact the reader already had — the
+    // entry is documented as "why a phase is what it is; present on failures".
+    last = state.hosts.map((/** @type {HostRow} */ row) => {
+      const detail = row.detail === undefined || row.detail === ''
+        ? ''
+        : ` (${typeof row.detail === 'string' ? row.detail : JSON.stringify(row.detail)})`
+      return `${row.id}:${row.phase}${detail}`
+    }).join(', ') || 'no host rows'
     await new Promise(done => setTimeout(done, 500))
   }
   throw new Error(`host ${target} did not reach "connected" within ${String(CONNECT_TIMEOUT_MS)}ms (last: ${last})`)

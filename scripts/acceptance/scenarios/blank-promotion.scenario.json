@@ -2,7 +2,7 @@
   "id": "blank-promotion",
   "title": "A blank Session created by the sidebar is a mirror draft, and its first prompt reaches the remote Session",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "ui",
     "model": true,

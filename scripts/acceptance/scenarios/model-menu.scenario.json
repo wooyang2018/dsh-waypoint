@@ -2,7 +2,7 @@
   "id": "model-menu",
   "title": "A mirrored Session's composer menu offers the remote host's models, and choosing one stays lazy",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {

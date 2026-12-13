@@ -2,7 +2,7 @@
   "id": "terminal-remote",
   "title": "A terminal opened in a mirrored Session is a shell on the remote host",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "ui",
     "model": true,

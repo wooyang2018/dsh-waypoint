@@ -2,7 +2,7 @@
   "id": "session-unarchive",
   "title": "Archiving then unarchiving a mirrored Session moves it out of and back into the host's list",
   "requires": {
-    "dshVersion": "0.2.2-rc.5",
+    "dshVersion": "0.3.0-rc.1",
     "agent": true,
     "driver": "ui",
     "model": true,
