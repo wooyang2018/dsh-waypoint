@@ -104,8 +104,13 @@ describe('config', () => {
     assert.equal(config.credentialProxy, false)
     assert.equal(config.copyModelKey, true)
     assert.equal(config.remoteModelBaseUrl, 'https://api.deepseek.com/anthropic')
-    // An uncapped retry budget is what made a permanent failure look transient.
-    assert.equal(config.provisionRetryLimit, 3)
+    // The budget is a duration, because that is the fact an operator knows. It
+    // used to be an attempt count whose default (three tries, ~7 s of backoff)
+    // was shorter than one cold `dsh web` start, so a host coming back from a
+    // reboot gave up before the process it was waiting for had bound a port.
+    assert.equal(config.reconnectWindowMs, 120_000)
+    // The attempt cap is off by default and can only shorten the window.
+    assert.equal(config.provisionRetryLimit, 0)
     assert.throws(() => resolveConfig({ strictHostKeyChecking: 'bogus' }), /strictHostKeyChecking/)
   })
 

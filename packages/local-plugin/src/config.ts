@@ -27,9 +27,27 @@ export interface Config {
   readonly reconnect?: boolean
   readonly maxReconnectDelayMs?: number
   /**
-   * Automatic reconnect attempts allowed before a host is left in the error
-   * state. An uncapped backoff keeps a permanent failure looking like a
-   * transient one forever.
+   * How long one fault segment may last before automatic reconnects stop.
+   *
+   * The unit is time, not attempts, because time is the fact an operator knows:
+   * "this host reboots in about a minute" is a sentence about a clock, and the
+   * number of tries that fits in a minute depends on how long each try takes.
+   * Counting attempts made the default budget (three tries, ~7 s of backoff)
+   * shorter than a single cold `dsh web` start, so a host coming back from a
+   * reboot gave up before the process it was waiting for had finished booting.
+   *
+   * The clock starts when the host is first seen unreachable — not when the
+   * connection was last healthy — so several small flaps do not accumulate into
+   * one abandonment. `0` retries forever.
+   */
+  readonly reconnectWindowMs?: number
+  /**
+   * Additional cap on automatic reconnect attempts, counted per fault segment.
+   *
+   * `0` (the default) means {@link reconnectWindowMs} alone decides, which is the
+   * intended way to bound recovery. A positive value keeps the older
+   * attempt-counting behaviour for a profile that relied on it; it can only make
+   * the budget smaller, never larger.
    */
   readonly provisionRetryLimit?: number
   /** `yes`, `no`, `ask`, or `accept-new`. */
@@ -135,7 +153,12 @@ export const CONFIG_DEFAULTS = {
   healthIntervalMs: 15_000,
   reconnect: true,
   maxReconnectDelayMs: 30_000,
-  provisionRetryLimit: 3,
+  // Two minutes covers a reboot plus a cold `dsh web` start on a slow host, which
+  // is the case the attempt-counting default failed: it gave up after ~7 s.
+  reconnectWindowMs: 120_000,
+  // Off by default. Attempt counting cannot express "long enough for a reboot",
+  // and a second bound only ever shortens the window above.
+  provisionRetryLimit: 0,
   strictHostKeyChecking: 'accept-new',
   autoProvision: true,
   remoteDshHome: '~/.dsh',
@@ -171,7 +194,8 @@ export const Config: z<Config> = z.object({
   healthIntervalMs: z.number().min(2_000).max(600_000).default(CONFIG_DEFAULTS.healthIntervalMs),
   reconnect: z.boolean().default(CONFIG_DEFAULTS.reconnect),
   maxReconnectDelayMs: z.number().min(1_000).max(600_000).default(CONFIG_DEFAULTS.maxReconnectDelayMs),
-  provisionRetryLimit: z.number().min(1).max(50).default(CONFIG_DEFAULTS.provisionRetryLimit),
+  reconnectWindowMs: z.number().min(0).max(3_600_000).default(CONFIG_DEFAULTS.reconnectWindowMs),
+  provisionRetryLimit: z.number().min(0).max(50).default(CONFIG_DEFAULTS.provisionRetryLimit),
   strictHostKeyChecking: z.string().default(CONFIG_DEFAULTS.strictHostKeyChecking),
   autoProvision: z.boolean().default(CONFIG_DEFAULTS.autoProvision),
   remoteDshHome: z.string().default(CONFIG_DEFAULTS.remoteDshHome),
@@ -220,6 +244,7 @@ export interface ResolvedConfig {
   readonly healthIntervalMs: number
   readonly reconnect: boolean
   readonly maxReconnectDelayMs: number
+  readonly reconnectWindowMs: number
   readonly provisionRetryLimit: number
   readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
   readonly autoProvision: boolean
@@ -321,6 +346,7 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
     healthIntervalMs: config.healthIntervalMs ?? CONFIG_DEFAULTS.healthIntervalMs,
     reconnect: config.reconnect ?? CONFIG_DEFAULTS.reconnect,
     maxReconnectDelayMs: config.maxReconnectDelayMs ?? CONFIG_DEFAULTS.maxReconnectDelayMs,
+    reconnectWindowMs: config.reconnectWindowMs ?? CONFIG_DEFAULTS.reconnectWindowMs,
     provisionRetryLimit: config.provisionRetryLimit ?? CONFIG_DEFAULTS.provisionRetryLimit,
     strictHostKeyChecking: strict,
     autoProvision: config.autoProvision ?? CONFIG_DEFAULTS.autoProvision,

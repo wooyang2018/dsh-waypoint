@@ -148,3 +148,46 @@ export function withListener(
 export function withStopped(state: AgentState, now = new Date().toISOString()): AgentState {
   return { ...state, port: null, url: null, updatedAt: now, stoppedAt: now }
 }
+
+/**
+ * Why another `dsh web` on this `DSH_HOME` must not start.
+ *
+ * Two processes share one `agent.json`, and each rewrite clobbers the other: the
+ * survivor's port gets replaced by a dead one, discovery then reports a listener
+ * nobody holds, and the host looks like it is failing at random. The local plugin
+ * cannot prevent this from its side — it never learns about the second process
+ * until the file is already wrong — so the process that would be second is the
+ * only place the rule can be enforced.
+ *
+ * The judgement is deliberately narrow. A `pid` that is gone, or one the kernel
+ * has recycled onto something else, means the file describes nobody, and refusing
+ * to start would wedge a host over a stale record nobody is maintaining. Only a
+ * *live* process that still looks like `dsh` counts as a witness, which is the
+ * same test the installer applies to `web.pid`.
+ *
+ * @param state - the parsed state file this process is about to claim.
+ * @param probe - process inspection, injected so the rule is testable without
+ *   starting two real servers: `{ alive, command }` for a pid.
+ * @returns the refusal, or undefined when starting is safe.
+ */
+export function describeLiveSquatter(
+  state: AgentState,
+  probe: (pid: number) => { readonly alive: boolean, readonly command: string },
+): string | undefined {
+  // This process, or one already recorded as stopped, describes no squatter: the
+  // first is us, and the second exited normally and left its note.
+  if (state.pid === process.pid) return undefined
+  if (state.stoppedAt !== undefined) return undefined
+  const { alive, command } = probe(state.pid)
+  if (!alive) return undefined
+  // An unreadable command line keeps the record: `ps` is not guaranteed in a
+  // minimal container, and refusing or proceeding on an unnameable pid both
+  // guess. Starting is the reversible guess — two processes can be cleaned up,
+  // while a host that will not boot needs a person.
+  if (command === '') return undefined
+  // Anything that is not node/dsh is a recycled pid, not a squatter: killing or
+  // refusing because a number now belongs to `nginx` turns a guard into a hazard
+  // on a shared host.
+  if (!/(^|\/)(node|dsh)(\s|$)|dsh-waypoint/u.test(command)) return undefined
+  return `another DSH web is already running for this DSH_HOME: pid ${String(state.pid)} (${command})`
+}

@@ -122,6 +122,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `harness-smoke` | `ui` | 这一轮新增的 verb 在真主机上答得出来：`state.view`、`ui.count`、`ui.attr` 各自给出卡片与对话框需要的观测 |
 | `workspace-dialog-nohost` | `ui` | `requires.noHost`：没有已连接主机时侧栏 `+` 仍打开创建对话框，目的地列表以 **Connect a remote host…** 收尾，取消后对话框数为零 |
 | `host-restart-recovery` | `host` | 远端 `dsh web` 在一个已连接主机底下被杀掉并重启；插件重新发现新端口并回到 `connected` |
+| `host-restart-graceful` | `host` | 同一个恢复走**优雅停机**这条路：`SIGTERM` 让 agent 写下 `port: null` / `stoppedAt` 的退出注记，插件把它读成 `agent/stopped` 并**重启**远端，而不是当成没装过而重装。`agentVersionUnchanged` 与 `pidChanged` 一起断言：进程换了、构建没换 |
 | `session-lazy` | `host` | 对一个镜像工作区打开空白会话只在本地创建会话、远端什么都不建，而镜像查询已经把它归属到它的主机——这正是「第一条消息还不存在时 dev server 链接就能转发」的原因 |
 | `terminal-remote` | `ui` | 在镜像会话里打开的终端是**远端**主机上的 shell：面板标题是 `Remote ·`，提示符停在远端工作区路径上 |
 | `session-archive` | `ui` | 对一个**已展开工作区里、轮次已结束的**镜像会话按 `Ctrl+Alt+A`，把它从**远端**列表移到归档集合，也就是 [sessions.md](../internals/sessions.md#8-归档重命名与-fork) §8 那条「本地到远端」的归档承诺。行按 `row: "created"`（`data-row-key`）定位，展开按 `aria-expanded="false"` 命中本场景自己的路径——两处都曾是「随便第一行」，在会话多于一个的工作区里会归档别人的会话 |
@@ -160,11 +161,16 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 重启会保留它继承的环境（`/proc/<pid>/environ`，含模型 key）并把它重放进新进程。一次丢掉了它的重启会让远端答不出提示，之后每个场景都会因为一个那个故障从未造成的原因失败。
 
-这个场景找到的三件事都记在这里，因为没有一件从代码里看得出来：
+这个场景最初撞出三件事，而**它们现在都在代码里**，因为三件都属于产品行为而不是验收方法——把一个产品缺陷写成验收页上的特例，代价是下一次没人知道那张页才算数：
 
-- **恢复是有界的，而默认边界比一次重启更短。** 重连预算是 `provisionRetryLimit` 次尝试加 1 s / 2 s / 4 s 退避——大约七秒——而一个远端 `dsh web` 要十秒左右才写出它的状态文件。所以一次比预算更慢的重启以 `error` 加 `retry: null` 收场，永远不自己恢复。这是被记录下来的行为（「`provisionRetryLimit` 次之后主机停下等人」），不是逻辑错误；而且它是确定性地复现的：杀掉 agent 十秒后再起，主机在整整 60 s 观察窗里都是 `error`，而同一次重启在 `provisionRetryLimit: 8` 下第 4 次尝试、约 20 s 时重连成功。所以这个场景设了一个重启尺寸的预算；一台你预期会重启的主机也该这么设。
-- **一次优雅停机会毒化接下来的连接尝试。** `SIGTERM` 让将死的进程在退出路上重写 `agent.json`——带 `port: null`，因为它已经不持有监听者了。发现过程随后读到一个什么都没描述的状态文件。这正是一条恢复测试不该走的路，所以这个场景刻意硬杀，好让恢复测试不去测量另一个 bug。
-- **另一个 DSH 客户端会跟这个故障打架。** 一个开着 `autoProvision: true` 的桌面应用会看到主机死了并起它**自己的** `dsh web`，也就是这个 harness 存在要防的「两个进程一个 `agent.json`」。写这个 verb 的时候它真发生了。所以这个 verb 重启之后等十二秒，如果出现共享那个 `DSH_HOME` 的第二个进程就带着那句解释失败。故障场景需要一台没有别的东西在管的主机——关掉另一个客户端，或给那台主机设 `autoConnect: false`。
+- **重连预算以时间计，不以次数计。** `reconnectWindowMs`（默认 120 000 ms）量的是**一段故障**从第一次失败起持续多久；`provisionRetryLimit` 现在是可选的次数上限（默认 0 = 不设）。规则连同它的理由在 `packages/local-plugin/src/reconnect-policy.ts`，用例在 `reconnect-policy.test.ts`。旧规则是 3 次尝试加 1 s / 2 s / 4 s 退避（约七秒），比一次冷启动 `dsh web` 还短，所以从重启里回来的主机会在它等的那个进程绑上端口之前就放弃。
+- **「已安装但没在跑」是单独的事实。** `discoverAgent` 现在分开抛 `agent/unavailable`（没装）、`agent/stopped`（装了，`agent.json` 写着 `port: null` / `stoppedAt`）和 `agent/state-unreadable`（撕裂读）；连接路径按**事实**分支，只有「没装」才走重装，`agent/stopped` 走重启。这条修的是 `SIGTERM` 之后一次完整 `npm install` 的误触发——那个本场景当初靠刻意 `SIGKILL` 绕开的 bug。
+- **窗口用尽不等于放弃。** 预算用完时主机进 `waiting`（不是 `error`），并挂一个低频探测（`maxReconnectDelayMs`，默认 30 s）只问 discovery 一次；主机回来就自动接上。同时**第二个 `dsh web` 起不来了**：`packages/remote-agent/src/state.ts` 的 `describeLiveSquatter` 在启动时发现同一 `DSH_HOME` 上已有活着的 `dsh`/`node` 就以具名原因拒绝启动。
+
+这一节现在只剩验收层自己的规则：
+
+- **故障场景必须声明 `requires.fault`**，否则收尾的 `run.identity-stable` 会把它自己的重启判成失败。
+- **它需要一台没有别的东西在管的主机。** 另一个开着 `autoProvision` 的客户端会跟故障抢同一台主机，把 agent 重装成它自己的构建——那是 `requires.singleProcess` 与 `certify` 的 `agentVersion` 门禁要拦的，不是这个场景能等的。写这个 verb 的时候它真发生过，所以 `fault.restart-remote` 重启后等十二秒并数进程；现在那个计数是第二道保险，第一道在 agent 自己的启动检查里。
 
 ## 转发
 
@@ -174,22 +180,25 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 - **WebSocket upgrade 完成且帧到达**——单一个 `101` 只证明握手过了，帧才证明 socket 之后没被终止或改写，而那是 HMR 客户端体验到的「页面加载了但永远不更新」；
 - **重复发布是幂等的**——同一个本地端口回来，于是一次落了两次的点击不会漏掉一个 `ssh` 子进程。
 
+这三条各自的产品保障都在代码里，所以它们不是在测一个没有被设计的行为：端口选择优先用远端同号、撞号才换临时端口（`planLocalPort` in `packages/local-plugin/src/ssh/forward.ts`），撞号重试与规划重试都封顶在 `MAX_PORT_ATTEMPTS = 3` 且只对「本地端口被别人抢了」重试（`#publishPortOnce` in `packages/local-plugin/src/service.ts`）；幂等有两道——已 `listening` 且子进程还在就直接返回，并发发布再套一层 `singleFlight`（`publishPort` in 同一文件）；WebSocket 那一半没有产品代码可加，转发是裸 TCP，`ssh -L` 不解析 HTTP，帧能否到达完全由隧道决定。
+
 远端一侧是一个单 socket 的 Python fixture（`remote.serve-fixture`），因为两个服务器绑一个端口不可能，而转发的要义正是它承载 dev server 所说的一切协议。它需要 `python3`——这个场景声明了，终端那个场景没有声明——并且场景结束前它被停掉，好让下一次运行不继承一个被占的端口。
 
-三件是 `ui` 驱动吃了亏才学会的，记在这里，因为每一件当时都表现为「控件不存在」而不是一个 UI 细节：
+三件是 `ui` 驱动吃了亏才学会的，记在这里，因为每一件当时都表现为「控件不存在」而不是一个 UI 细节。**这三条是驱动契约，不是产品缺陷**——产品不知道测试怎么点它，所以它们住在 `scripts/acceptance/ui-verbs.mjs` 和这一页，只有这两个地方：
 
 - **侧边栏控件是悬停才出现的。** 一行的动作按钮只在悬停那一行时存在，所以一个不带 `ui.hover` 的点击什么也找不到。
 - **用无障碍名，不是文本。** 这些按钮带 `aria-label` 而几乎没有文本，所以 `hasText` 过滤器匹配不到任何东西；管用的是 `getByRole(role, { name })`。
 - **遮罩会叠。** 一张欢迎卡片压在一个预览提示上，关掉一个另一个还在盖着页面。所以 `ui.dismiss-overlays` 循环到某一趟什么都没关为止。
 
-每次运行都以四个场景不写的检查收尾：
+每次运行都以**五项场景不写**的检查收尾。它们不属于任何一个场景，所以连 `agent` 驱动的运行也会跑前两项（它们不需要主机）：
 
-- **`package.clean-archive`** —— 打好的插件里没有嵌套的 `node_modules/`，也不夹带一个 terminal-controller fork。这是被删掉的 `install.spec.ts` 钉住的打包性质，搬到了每次运行本来就在测量的地方：制品。它不需要主机，所以连 `agent` 驱动的运行也会跑它。
-- **`package.agent-build`** —— 主机上的 agent 包就是这次要装的插件归档里带的那份。它是[认证](#认证检查什么)那道门的记录副本：被拒绝的运行根本走不到这里，反过来一条 `pass` 的 verdict 因此能自己回答「这次测的是同一个构建吗」，而不必回去翻 `env.json`。读不出归档里的 agent（没有插件 tarball，或打补丁时漏了 `release-plugin.mjs`）时它是 `skipped`——「没有产物」不是「产物一致」。
+- **`package.clean-archive`** —— 打好的插件里没有嵌套的 `node_modules/`，也不夹带一个 terminal-controller fork。这是被删掉的 `install.spec.ts` 钉住的打包性质，搬到了每次运行本来就在测量的地方：制品。
+- **`package.fresh-archive`** —— 那个 tarball 比本 checkout 新。驱动装的是 `packages/local-plugin` 里最新的 tarball，所以跳过 `pnpm build` 的运行测的是一个更旧的插件；不检查这一条，一个已删掉的功能还能「通过」。
+- **`package.agent-build`** —— 主机上的 `waypoint-agent/agent-package.tgz` 就是本 checkout 打出来的那个构建。`agent.json` 记的是「装过什么」而不是「正在跑什么」，另一个客户端重连时会改写它；只有部署的那个包说了算。这一项与 `certify` 里的 `agentVersion` 门禁是一件事的两端：门禁拒绝不匹配的环境，这一项把结论写进每一份 verdict。
 - **`run.identity-stable`** —— 远端 agent 还是这次运行测量的那个构建。一次连接可能重装一个版本不同的 agent，而桌面应用每次连接都推自己的 bundle，所以 pid 变了意味着下一次运行会测到别的东西。声明了 `requires.fault` 的场景把它报成 `skipped`：pid 本来就该变。
-- **`run.process-hygiene`** —— 这次运行没在主机上多留一个 `dsh web`。两个进程共用一个 `DSH_HOME` 会互相覆盖 `agent.json`，这个 harness 碰到的第一台主机就是这样记下了一个死 pid。
+- **`run.process-hygiene`** —— 这次运行没在主机上多留一个 `dsh web`。这条现在是**兜底**，不是唯一防线：agent 自己启动时会读 `agent.json` 里的 pid，存活且仍是 `node`/`dsh` 就以具名错误拒绝启动（`describeLiveSquatter` in `packages/remote-agent/src/state.ts`）。所以走到这一步还能数出第二个，说明它是在那道闸看见之前起的——或者闸被绕过了。
 
-场景在 `/tmp` 下创建它们的远端工作区，已存在时就复用，所以反复运行不会堆注册条目：多数是 `/tmp/dsh-waypoint-acceptance`，`settings-workspaces` 是 `/tmp/dsh-waypoint-workspaces`。会话不被删除：运行报告它们的 id，而不是删掉自己没创建的数据。
+场景的远端工作区都在 `/tmp` 下，`workspace.create` 先按路径查已有注册、命中就复用，所以反复运行不会堆注册条目。**没有一个权威的路径清单可以抄**：每个场景自己声明它的路径，所以问「用的是哪个路径」时，`grep -rh '"/tmp/' scripts/acceptance/scenarios/` 才是答案，而这一页列一份名单只会再次过时。会话不被删除：运行报告它们的 id，而不是删掉自己没创建的数据。
 
 ## 写一个场景
 
@@ -544,7 +553,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 
 - **它不能在 CI 里跑。** 它需要一台可达主机，而一旦场景声明 `requires.model` 还需要一个模型 key；两者本地托管是刻意的，和它替代掉的那个套件一样。
 - **桌面载体是两命令检查，不是场景。** 原生文件对话框没法从这个 harness 驱动（见上），所以选择由人完成。
-- **只有一种故障存在。** `host-restart-recovery` 重启远端 `dsh web`；隧道被丢与端口被占还没有被注入。
+- **故障只有两种入口，都很窄。** `fault.restart-remote` 硬杀后自己拉起（测 rediscovery），`fault.stop-remote-gracefully` 只停不拉（测「已安装但没在跑」的恢复）。隧道被丢与端口被占还没有被注入。
 - **六项行为没有自动化覆盖**，逐条列在[尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为)，每条都写明了试过哪些路径、各自失败在哪。它们缺的是环境或驱动能力，不是缺一个人去点。
 - **一个没有无障碍名的控件是不可达的。** 每个 `ui` verb 都按 role 加无障碍名解析（CSS 选择器是逃生口），所以一个没打标签的按钮会以「找不到」失败，而不是一次点错。
 - **`session-id-copy` 证明的是那个菜单项，不是它的缺席。** 「不是镜像的那一行不提供这个项」那一半停在接缝上：空白行压根没有右键目标，也没有任何 verb 能造出一个本地工作区、让它的 `+` 产出一个可供右键的普通本地会话。它的 `null`（本地）与空 id（草稿）两个答案归 `test/client/session-id-copy.test.ts` 管。

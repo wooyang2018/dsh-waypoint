@@ -4,6 +4,45 @@
 
 ### Added
 
+- **`reconnectWindowMs`: the reconnect budget is a duration, not a count.** `provisionRetryLimit` measured the
+  wrong thing — three tries at 1 s / 2 s / 4 s is about seven seconds of backoff, which is shorter than one cold
+  `dsh web` start on every host this plugin has been measured against, so a host coming back from a reboot gave
+  up while the process it was waiting for was still binding a port. The window (default 120 000 ms, `0` = never
+  give up) is measured from the **first failure of one fault segment**, not from the last healthy moment, so a
+  host that flaps all afternoon without one successful connection is one outage rather than several. The attempt
+  cap survives as an opt-in that can only shorten the window and is off by default. The rule lives in
+  `packages/local-plugin/src/reconnect-policy.ts` as a pure function with the cases that were wrong written down
+  beside it. Requires no scenario special case: `host-restart-recovery` no longer has to set
+  `provisionRetryLimit: 8` to survive its own restart.
+- **A spent window leaves a watcher, not a dead end.** When the budget runs out the host moves to a new
+  `waiting` phase and a low-frequency probe keeps asking SSH whether discovery now describes a live listener. It
+  never provisions and never spends budget; it is the difference between "gave up automatically" and "will never
+  notice the host came back". `waiting` is its own phase rather than `error` because nothing is wrong that a
+  person must fix — and because a host parked in the previous `connecting` claimed an attempt no timer was
+  making.
+- **`host-restart-graceful`: the acceptance scenario for the bug the fault harness used to dodge.** `SIGTERM`
+  makes a dying agent rewrite `agent.json` with `port: null` and a `stoppedAt`, and that state was read as "this
+  host was never provisioned", so recovery ran a full `npm install` against a host whose only problem was that
+  nothing was listening. `fault.restart-remote` hard-killed precisely to avoid measuring it. The graceful path
+  now has its own verb (`fault.stop-remote-gracefully`) and scenario, and asserts `pidChanged` together with
+  `agentVersionUnchanged`: the process was restarted, not reinstalled.
+
+### Changed
+
+- **Discovery distinguishes four facts instead of one.** `discoverAgent` reported every failure as
+  `agent/unavailable`, which the connect path reads as "never provisioned here"; `#resolveAgentEndpoint` now
+  branches on the fact. `agent/stopped` (installed, `port: null` / `stoppedAt`) is answered by restarting the
+  remote, `agent/state-unreadable` (torn read) by letting the next probe answer, and only
+  `agent/unavailable` (no state file at all) installs. `autoProvision: false` still means this plugin performs
+  none of those writes.
+- **A second `dsh web` on one `DSH_HOME` is refused at startup.** Two processes share `agent.json` and overwrite
+  each other's port, so discovery reports a listener whose owner has exited — the failure that made this
+  repository's first acceptance host look like it was dropping at random, and one the local plugin cannot
+  prevent because it never learns about the second process until the file is already wrong. The agent now reads
+  the recorded pid, checks that it is alive and still looks like `node`/`dsh`, and refuses to start with a
+  message naming it (`describeLiveSquatter` in `packages/remote-agent/src/state.ts`). A dead pid, a recycled
+  one, or an unreadable `/proc` does not block a start: a host wedged over a stale record is worse than two
+  processes a person can clean up.
 - **An acceptance run now refuses a host whose remote agent is not the build this checkout packed.** The rule
   was written down twice — in `AGENTS.md` and in `docs/contributing/testing.md`'s "the desktop app overwrites
   the agent you are testing" — and enforced by nothing, so it held exactly as long as the operator reread the
@@ -24,7 +63,6 @@
   and a scenario declaring `pluginConfig.autoProvision: true` downgrades a stale package to a warning: that
   run reconciles the agent to this build on connect anyway. Every verdict also carries the comparison as a
   `package.agent-build` check, so a passing run can answer "same build?" without reopening `env.json`.
-
 - **`session.prompt-identity`: a prompt keeps the identity its caller gave it, all the way to the host that
   writes the message.** A client mints one id per submission and settles its own pending echo — and retires
   the uploads it bound to that id — when a durable `user/message`, or an inbox row, comes back carrying the

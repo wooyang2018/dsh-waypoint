@@ -38,6 +38,7 @@ const PHASE_KEYS: Record<HostView['phase'], CopyKey> = {
   connecting: 'phase.connecting',
   connected: 'phase.connected',
   disconnected: 'phase.disconnected',
+  waiting: 'phase.waiting',
   error: 'phase.error',
 }
 
@@ -94,6 +95,7 @@ const DETAIL_KEYS: Record<HostDetail, CopyKey> = {
   reconcilingModel: 'detail.reconcilingModel',
   retrying: 'detail.retrying',
   reconnecting: 'detail.reconnecting',
+  waiting: 'detail.waiting',
 }
 
 function detailLabel(t: Translate, detail: HostDetail): string {

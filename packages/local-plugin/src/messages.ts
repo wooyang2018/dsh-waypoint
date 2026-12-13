@@ -19,6 +19,13 @@ export const HOST_DETAILS = [
   'autoProvisioning',
   'retrying',
   'reconnecting',
+  /**
+   * Automatic reconnects stopped after the window, and a slow probe is still
+   * watching. The card needs this to say "nothing is retrying, but the host is
+   * not being abandoned either" — without it the row fell through to no progress
+   * text at all and read as a host nobody was looking at.
+   */
+  'waiting',
   'preparing',
   'proxyPreparing',
   'proxy',
@@ -54,6 +61,8 @@ export const UI_TEXT_KEYS = [
   'error.sshProbeFailed',
   'error.sshTunnelFailed',
   'error.agentUnavailable',
+  'error.agentStopped',
+  'error.agentStateUnreadable',
   'error.modelKeyMissing',
   'error.agentOutdated',
   'error.mirrorDisabled',
@@ -149,6 +158,8 @@ export const ERROR_CODE_KEYS = {
   'ssh/probe-failed': 'error.sshProbeFailed',
   'ssh/tunnel-failed': 'error.sshTunnelFailed',
   'agent/unavailable': 'error.agentUnavailable',
+  'agent/stopped': 'error.agentStopped',
+  'agent/state-unreadable': 'error.agentStateUnreadable',
   'agent/error': 'error.agentError',
   // The specific key is preferred by the throwing site; this is the fallback
   // for a caller that only has the code, and it still says the operation is

@@ -13,6 +13,7 @@ import { sshBaseArgs } from '@dsh-waypoint/installer'
 import {
   isAgentDiscoveryState,
   isAgentLive,
+  isAgentReachable,
   type AgentDiscoveryState,
 } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
@@ -58,6 +59,36 @@ export function discoveryCommand(remoteStateFile: string): string {
 }
 
 /**
+ * The same read, plus the one fact the file cannot state about itself.
+ *
+ * A process killed by a signal gets no turn to rewrite `agent.json`, so the file
+ * keeps a port and a pid that are both gone. `isAgentLive` can only check the
+ * document's shape, so a caller that trusted it spent a reconnect budget dialing
+ * a dead port — measured on a real host, where SIGKILLing `dsh web` left
+ * `port: 40023, pid: 749387` and no process at all.
+ *
+ * The liveness test runs **on the host**, because that is where the pid lives:
+ * `kill -0` succeeds for an owned process and fails for a pid that is gone. The
+ * answer is emitted as a separate `ALIVE=` line so the state document itself stays
+ * byte-for-byte what the agent wrote.
+ *
+ * @param remoteStateFile - the state path from plugin config.
+ * @returns a script that prints `ALIVE=0|1` and then the document, or nothing.
+ */
+export function discoveryWithLivenessCommand(remoteStateFile: string): string {
+  const read = discoveryCommand(remoteStateFile)
+  // `python3` is not guaranteed on every host, so the liveness line is best-effort
+  // shell: `sed` pulls the pid out of the document this command already read.
+  return [
+    'DOC="$(' + read + ')"',
+    'if [ -z "$DOC" ]; then exit 0; fi',
+    'PID=$(printf "%s" "$DOC" | sed -n \'s/.*"pid": *\\([0-9][0-9]*\\).*/\\1/p\' | head -1)',
+    'if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then echo "ALIVE=1"; else echo "ALIVE=0"; fi',
+    'printf "%s" "$DOC"',
+  ].join('\n')
+}
+
+/**
  * SSH argv shared by discovery and tunnel startup.
  *
  * Forwarded from `@dsh-waypoint/installer` rather than repeated here: the two
@@ -71,13 +102,25 @@ export function baseSshArgs(target: ParsedSshTarget, options: {
   return sshBaseArgs(target, options)
 }
 
-/** Discover one host's running agent. */
+/**
+ * Discover one host's running agent.
+ *
+ * The four ways this fails are four different problems with four different
+ * remedies, and the code each one throws is what lets a caller tell them apart.
+ * They used to share `agent/unavailable`, which the connect path reads as "this
+ * host was never provisioned here" and answers by reinstalling — so a graceful
+ * `systemctl restart` (which leaves `port: null` and a `stoppedAt` behind) ran a
+ * full `npm install` against a host whose only problem was that nothing was
+ * listening. See {@link LocalErrorCode}.
+ */
 export async function discoverAgent(
   target: ParsedSshTarget,
   options: AgentProbeOptions,
 ): Promise<DiscoveryResult> {
   const started = Date.now()
-  const command = discoveryCommand(options.remoteStateFile)
+  // The liveness line is the host's own answer, not an inference from the file:
+  // a signalled process leaves a document that still names a port and a pid.
+  const command = discoveryWithLivenessCommand(options.remoteStateFile)
   let stdout: string
   let stderr: string
   try {
@@ -108,7 +151,14 @@ export async function discoverAgent(
     })
   }
 
-  if (stdout.trim() === '') {
+  // The script prints `ALIVE=0|1` and then the document. Splitting here keeps the
+  // JSON parseable and gives the liveness answer a name of its own instead of
+  // smuggling it into the state file's shape.
+  const aliveLine = /^ALIVE=([01])$/mu.exec(stdout)
+  const pidAlive = aliveLine?.[1] === '1'
+  const document = stdout.split('\n').filter(line => !line.startsWith('ALIVE=')).join('\n')
+
+  if (document.trim() === '') {
     const hint = stderr.trim() === '' ? '' : ` (${stderr.trim().split('\n')[0]})`
     throw new LocalError(
       'agent/unavailable',
@@ -119,23 +169,39 @@ export async function discoverAgent(
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(stdout)
+    parsed = JSON.parse(document)
   } catch (error) {
-    throw new LocalError('agent/unavailable', 'remote agent state file is not valid JSON', {
-      details: { host: target.canonical },
+    // A torn read of a file another process is rewriting lands here. Nothing is
+    // missing from the host, so this must not invite a reinstall.
+    throw new LocalError('agent/state-unreadable', 'remote agent state file is not valid JSON', {
+      details: { host: target.canonical, remoteStateFile: options.remoteStateFile },
       cause: error,
     })
   }
   if (!isAgentDiscoveryState(parsed)) {
-    throw new LocalError('agent/unavailable', 'remote agent state file has an unexpected shape', {
-      details: { host: target.canonical },
+    throw new LocalError('agent/state-unreadable', 'remote agent state file has an unexpected shape', {
+      details: { host: target.canonical, remoteStateFile: options.remoteStateFile },
     })
   }
-  if (!isAgentLive(parsed)) {
+  // Two independent facts, and both must hold. `isAgentLive` reads the document;
+  // `pidAlive` is the host saying the process it names still exists. A signalled
+  // process leaves the first true and the second false — the case that used to
+  // spend a whole reconnect budget dialing a port nobody listens on.
+  if (!isAgentReachable(parsed, pidAlive)) {
     throw new LocalError(
-      'agent/unavailable',
-      'remote agent is installed but its DSH web listener is not running; start `dsh web` on the remote host',
-      { details: { host: target.canonical }, retryable: true },
+      'agent/stopped',
+      isAgentLive(parsed)
+        ? 'remote agent state file names a process that is no longer running; start `dsh web` on the remote host'
+        : 'remote agent is installed but its DSH web listener is not running; start `dsh web` on the remote host',
+      {
+        details: {
+          host: target.canonical,
+          remoteStateFile: options.remoteStateFile,
+          pid: parsed.pid,
+          pidAlive,
+          ...parsed.stoppedAt === undefined ? {} : { stoppedAt: parsed.stoppedAt },
+        },
+      },
     )
   }
   return { state: parsed, latencyMs: Date.now() - started }

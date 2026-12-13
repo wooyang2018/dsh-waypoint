@@ -77,6 +77,7 @@ import { ModelCredentialProxy, type CredentialProxyAddress, type ProxyRoute } fr
 import { readLocalModelConfig } from './model/collect.ts'
 import { defaultSelectionFor, mirroredRouteIds, projectProviders, renderModelOverlay, type MirroredProvider } from './model/providers.ts'
 import { LocalError, asLocalError } from './errors.ts'
+import { decideReconnect } from './reconnect-policy.ts'
 import { hostIdFor } from './hosts/id.ts'
 import { singleFlight } from './mirror/inflight.ts'
 import { HostStore, duplicateHostProblem } from './hosts/store.ts'
@@ -410,6 +411,31 @@ export class RemoteHostsService {
   readonly #healthInFlight = new Set<string>()
   readonly #attempts = new Map<string, number>()
   /**
+   * When each host's current fault segment began.
+   *
+   * The reconnect budget is a duration, and this is the clock it measures: the
+   * first moment the host was seen unreachable, not the last moment it was
+   * healthy. That distinction is the whole reason the budget changed unit. A
+   * host that flaps for a week without a single successful connection is *one*
+   * segment, so several small outages cannot accumulate into an abandonment —
+   * which is what counting attempts did, and it made a host that never quite
+   * came back give up after a handful of tries spread over a slow afternoon.
+   *
+   * Cleared by a successful connect, a manual disconnect, and a reinstall, the
+   * same three events that reset {@link #attempts}.
+   */
+  readonly #faultSince = new Map<string, number>()
+  /**
+   * Slow probes for hosts whose reconnect window is spent.
+   *
+   * Separate from `#reconnectTimers` because the two mean different things: a
+   * reconnect *attempt* spends budget and shows a countdown, while this only asks
+   * SSH whether the state file now describes a live listener. Without it, "gave
+   * up" and "will never notice the host coming back" were the same state, and the
+   * only recovery was a person clicking Connect.
+   */
+  readonly #probeTimers = new Map<string, NodeJS.Timeout>()
+  /**
    * Hosts whose provisioning failed for a reason a retry cannot change.
    *
    * Retrying is for transient trouble; a host with no Node.js stays without one
@@ -673,6 +699,7 @@ export class RemoteHostsService {
     this.#records.delete(id)
     this.#runtime.delete(id)
     this.#attempts.delete(id)
+    this.#clearProbe(id)
     // Drop the suppression record with the host. It is keyed by an id derived from
     // the SSH destination, so re-adding the same destination would otherwise
     // inherit "do not retry" from a host the user has just removed and, presumably,
@@ -704,6 +731,7 @@ export class RemoteHostsService {
     this.#clearReconnect(id)
     await this.#stopTransport(id)
     this.#attempts.delete(id)
+    this.#clearProbe(id)
     this.#setRuntime(id, {
       phase: 'disconnected',
       localPort: null,
@@ -760,6 +788,7 @@ export class RemoteHostsService {
     // budget starts over with it.
     this.#setInstallBlocked(id, undefined)
     this.#attempts.delete(id)
+    this.#clearProbe(id)
     await this.#stopTransport(id)
     const { proxy, proxyToken, direct } = await this.#modelPathFor(record)
     this.#setRuntime(id, {
@@ -1021,6 +1050,7 @@ export class RemoteHostsService {
       // Whatever blocked provisioning was the old runtime; it is gone now.
       this.#setInstallBlocked(id, undefined)
       this.#attempts.delete(id)
+      this.#clearProbe(id)
       this.ctx.logger.info('dsh-waypoint: remote Node.js for %s is now %s', id, result.version)
       this.#setRuntime(id, {
         ...this.#runtimeFor(id),
@@ -1148,7 +1178,10 @@ export class RemoteHostsService {
       await new Promise(resolve => setTimeout(resolve, 1_000))
     } while (true)
     const failure = new LocalError(
-      'agent/unavailable',
+      // Not `agent/unavailable`: the restart script ran, so the agent is installed
+      // and the runtime is there — it simply did not come back listening in time.
+      // Reporting it as "unavailable" is what told the connect path to install.
+      'agent/stopped',
       `the remote DSH did not become ready within ${String(this.#restartReadyTimeoutMs)}ms of a restart`,
       {
         details: {
@@ -1159,7 +1192,8 @@ export class RemoteHostsService {
         ui: { key: 'error.dshRestartTimeout' },
       },
     )
-    throw this.#markError(id, failure, 'agent/unavailable')
+    this.#scheduleReconnect(id)
+    throw this.#markError(id, failure, 'agent/stopped')
   }
 
   /**
@@ -2065,6 +2099,7 @@ export class RemoteHostsService {
     this.#disposed = true
     for (const id of [...this.#healthTimers.keys()]) this.#clearHealth(id)
     for (const id of [...this.#reconnectTimers.keys()]) this.#clearReconnect(id)
+    for (const id of [...this.#probeTimers.keys()]) this.#clearProbe(id)
     await Promise.all([...this.#tunnels.keys()].map(id => this.#stopTransport(id)))
     // A forward whose host was already dropped from #tunnels would otherwise
     // keep a local port bound after shutdown.
@@ -2151,6 +2186,10 @@ export class RemoteHostsService {
       this.#setConnected(id, health)
       this.#startHealthTimer(id)
       this.#attempts.delete(id)
+      // The host just proved it is reachable and listening: this fault segment is
+      // over, so the next one starts its own clock instead of inheriting this
+      // one's spent budget. The slow probe and the segment timer both go.
+      this.#clearProbe(id)
       // A connected host is in step with this build; a later local update must
       // be able to reconcile it again.
       this.#agentReconciled.delete(id)
@@ -2211,6 +2250,13 @@ export class RemoteHostsService {
       await this.#saveRecord(id, { remoteAgentPort: remotePort, token })
     } catch (error) {
       const failure = asLocalError(error, 'ssh/probe-failed')
+      // Branch on the fact, not on the code alone: only "this host has no agent"
+      // is answered by installing one. `agent/stopped` means the agent is there
+      // and nothing is listening — a restart, not an install — and
+      // `agent/state-unreadable` means the file is mid-rewrite, which the next
+      // probe normally clears. Folding those into `agent/unavailable` is what made
+      // a graceful `systemctl restart` run a full `npm install` against a healthy
+      // host.
       if (this.#autoProvisionFor(record) && failure.code === 'agent/unavailable') {
         // A previous attempt proved this host cannot be provisioned as it
         // stands. Re-uploading the agent and re-running the whole bootstrap
@@ -2258,6 +2304,42 @@ export class RemoteHostsService {
           }
           this.#scheduleReconnect(id)
           throw provisionFailure
+        }
+      } else if (failure.code === 'agent/stopped') {
+        // Installed, not listening. A cold `dsh web` start is what the state file
+        // is waiting for, so spend the attempt on starting it rather than on a
+        // reinstall. `autoProvision: false` means the operator maintains this host
+        // by hand, so even this write is theirs to make.
+        if (!this.#autoProvisionFor(record)) {
+          const marked = this.#markError(id, failure, 'agent/stopped')
+          this.#scheduleReconnect(id)
+          throw marked
+        }
+        this.ctx.logger.info('dsh-waypoint: %s has an agent but no listener; starting it', id)
+        this.#setRuntime(id, {
+          ...this.#runtimeFor(id),
+          phase: 'connecting',
+          error: null,
+          errorCode: null,
+          retry: null,
+          detail: 'restarting',
+        })
+        try {
+          await this.#provisioner.restartRemote(target, {
+            ...await this.#modelProvisionOptions(id, proxy, proxyToken, direct),
+            onProgress: detail => this.#setRuntime(id, { ...this.#runtimeFor(id), detail }),
+          })
+          this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'readingState' })
+          const discovery = await this.#discover(target)
+          remotePort = discovery.state.port
+          token = discovery.state.token
+          await this.#saveRecord(id, { remoteAgentPort: remotePort, token })
+        } catch (restartError) {
+          // A restart that could not run is not a permanent install failure: the
+          // runtime is there, so the attempt is worth repeating on the backoff.
+          const restartFailure = this.#markError(id, restartError, 'agent/stopped')
+          this.#scheduleReconnect(id)
+          throw restartFailure
         }
       } else if (token !== null && remotePort !== null) {
         this.ctx.logger.warn(
@@ -2790,27 +2872,50 @@ export class RemoteHostsService {
     if (this.#reconnectTimers.has(id)) return
     if (!this.#records.has(id)) return
     if (this.#installBlocked.has(id)) return
-    const attempt = (this.#attempts.get(id) ?? 0) + 1
-    // An uncapped backoff is indistinguishable from a stuck card: the countdown
-    // keeps restarting while the cause never changes. A finite budget turns
-    // that into a card that stops and waits for a person.
-    if (attempt > this.config.provisionRetryLimit) {
-      this.#attempts.set(id, attempt)
+    const now = Date.now()
+    // The clock starts at the first failure of this segment, not at its latest
+    // one: a host that has been unreachable for an hour has not spent an hour of
+    // budget once, it has spent one budget.
+    const since = this.#faultSince.get(id) ?? now
+    this.#faultSince.set(id, since)
+    const decision = decideReconnect({
+      now,
+      since,
+      attempt: this.#attempts.get(id) ?? 0,
+      windowMs: this.config.reconnectWindowMs,
+      attemptLimit: this.config.provisionRetryLimit,
+      maxDelayMs: this.config.maxReconnectDelayMs,
+    })
+    if (decision.kind === 'waiting') {
+      this.#attempts.set(id, decision.attempt)
       this.ctx.logger.warn(
-        'dsh-waypoint: giving up automatic reconnects for %s after %d attempts; reinstall or reconnect it manually',
+        'dsh-waypoint: giving up automatic reconnects for %s after %d attempt(s) in %dms; '
+        + 'still probing slowly, and Connect retries at once',
         id,
-        this.config.provisionRetryLimit,
+        decision.attempt,
+        decision.spentMs,
       )
-      this.#setRuntime(id, { ...this.#runtimeFor(id), retry: null, detail: null })
+      // `waiting`, not `error`: nothing is wrong that a person must fix, and the
+      // slow probe below will reconnect on its own. Leaving this as the previous
+      // `connecting` was worse in both directions — the card claimed an attempt
+      // that no timer was making, and a host parked here was counted as not
+      // failed by every caller that tests the phase.
+      this.#setRuntime(id, {
+        ...this.#runtimeFor(id),
+        phase: 'waiting',
+        retry: null,
+        detail: 'waiting',
+      })
+      this.#scheduleSlowProbe(id)
       return
     }
+    const { attempt, delayMs } = decision
     this.#attempts.set(id, attempt)
-    const delay = Math.min(1_000 * 2 ** Math.min(attempt - 1, 10), this.config.maxReconnectDelayMs)
-    this.ctx.logger.info('dsh-waypoint: reconnecting %s in %dms (attempt %d)', id, delay, attempt)
+    this.ctx.logger.info('dsh-waypoint: reconnecting %s in %dms (attempt %d)', id, delayMs, attempt)
     this.#setRuntime(id, {
       ...this.#runtimeFor(id),
       phase: 'connecting',
-      retry: { attempt, delayMs: delay, at: Date.now() + delay },
+      retry: { attempt, delayMs, at: Date.now() + delayMs },
       detail: 'retrying',
     })
     const timer = setTimeout(() => {
@@ -2818,15 +2923,86 @@ export class RemoteHostsService {
       void this.connect(id).catch(error => {
         this.ctx.logger.warn('dsh-waypoint: reconnect %s failed: %s', id, String(error))
       })
-    }, delay)
+    }, delayMs)
     timer.unref?.()
     this.#reconnectTimers.set(id, timer)
+  }
+
+  /**
+   * Watch a host the reconnect window has given up on.
+   *
+   * The probe answers only one question — does discovery now describe a live
+   * listener — and it deliberately does not provision, retry on a backoff, or
+   * touch the budget. That separation is the point: an unattended install against
+   * a host that keeps failing is what the window exists to prevent, while asking
+   * `cat agent.json` once a minute costs nothing and is the difference between a
+   * host that heals itself and one that waits for a person.
+   *
+   * The interval is `maxReconnectDelayMs` (30 s by default). One probe in flight
+   * at a time; a probe that finds the host still down reschedules itself.
+   */
+  #scheduleSlowProbe(id: string): void {
+    if (this.#disposed || !this.config.reconnect || this.#manualDisconnect.has(id)) return
+    if (this.#probeTimers.has(id)) return
+    if (!this.#records.has(id)) return
+    if (this.#installBlocked.has(id)) return
+    const delay = Math.max(1_000, this.config.maxReconnectDelayMs)
+    const timer = setTimeout(() => {
+      this.#probeTimers.delete(id)
+      void this.#runSlowProbe(id)
+    }, delay)
+    timer.unref?.()
+    this.#probeTimers.set(id, timer)
+  }
+
+  async #runSlowProbe(id: string): Promise<void> {
+    if (this.#disposed || this.#manualDisconnect.has(id)) return
+    const record = this.#records.get(id)
+    if (record === undefined) return
+    let live = false
+    try {
+      const discovery = await this.#discover(parseSshTarget(record.sshTarget))
+      live = isAgentLive(discovery.state)
+    } catch {
+      // A host still down answers this the same way it answered the attempt that
+      // spent the window; the probe's job is to notice the change, not to report
+      // the reason it has not changed.
+      live = false
+    }
+    if (this.#disposed || this.#manualDisconnect.has(id)) return
+    if (!live) {
+      this.#scheduleSlowProbe(id)
+      return
+    }
+    // The host is back. A full connect from here re-runs discovery, the tunnel,
+    // and the model reconciliation, which is exactly what a reconnect attempt
+    // would have done — it is simply not counted against a window that has
+    // already been judged, because the segment is over.
+    this.ctx.logger.info('dsh-waypoint: %s answered a slow probe; reconnecting', id)
+    this.#attempts.delete(id)
+    this.#faultSince.delete(id)
+    this.#setRuntime(id, { ...this.#runtimeFor(id), phase: 'connecting', detail: 'reconnecting', retry: null })
+    void this.connect(id).catch(error => {
+      this.ctx.logger.warn('dsh-waypoint: reconnect %s failed after a slow probe: %s', id, String(error))
+      // `connect` schedules its own retry on failure, and that scheduler starts a
+      // fresh window because the maps were cleared above. That is intended: the
+      // host proved it could come back, so a second disappearance is a new fault
+      // segment, not the tail of the old one.
+    })
   }
 
   #clearReconnect(id: string): void {
     const timer = this.#reconnectTimers.get(id)
     if (timer !== undefined) clearTimeout(timer)
     this.#reconnectTimers.delete(id)
+  }
+
+  /** Stop the slow probe and forget the fault segment. */
+  #clearProbe(id: string): void {
+    const timer = this.#probeTimers.get(id)
+    if (timer !== undefined) clearTimeout(timer)
+    this.#probeTimers.delete(id)
+    this.#faultSince.delete(id)
   }
 
   #clearHealth(id: string): void {
