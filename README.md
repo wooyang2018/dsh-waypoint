@@ -501,6 +501,9 @@ look.
 - [Pitfalls and historical decisions](docs/contributing/pitfalls.md) — the bugs that were fixed, the numbers that
   were measured and overturned, the alternatives that were rejected, and what is knowingly not built. Read it
   before changing a mechanism: the thing you are about to try may already have been tried
+- [Open items](docs/contributing/open-items.md) — what is still not done, what each item turns on, and the
+  assertion that closes it. Separate from the internals pages on purpose: a limitation is permanent, a decision is
+  argued once, and these rows get claimed and closed
 - [Dead-looking code that must stay](docs/contributing/dead-code.md) — the things that look like dead code but must
   not be deleted, and the check that still covers each one
 - [Design records](docs/design/remote-catalog-bridge.md) — **`docs/design/`**, the two pages kept
