@@ -145,6 +145,55 @@ function safeRemotePath(path) {
 }
 
 /**
+ * Poll a remote read until it settles, tolerating a request that fails in flight.
+ *
+ * `timeoutMs` on the polling verbs means "how long may this take", not "how long
+ * until the first error ends it" — and the difference is what made three verbs
+ * flaky. Each pass is an SSH round trip, so one can fail for reasons that say
+ * nothing about the fact being asserted: a health check landing in the same tick,
+ * a tunnel that has not finished reconnecting, a host momentarily reporting
+ * `agent/unavailable`. Treating the first such failure as the answer turned a
+ * transient into a verdict, and did so inconsistently — `settings-workspaces`
+ * failed three steps in a row on some runs and passed the same steps on others,
+ * depending only on which poll collided with the noise.
+ *
+ * A read that never succeeds is still a failure, and reports the error it saw
+ * rather than a bare timeout: "the host is not connected" is the useful sentence,
+ * and a scenario that hides it behind `timed out after 30000ms` sends the next
+ * reader to the wrong place.
+ *
+ * @template T
+ * @param {(deadline: number) => Promise<T>} read - one attempt, which may throw.
+ * @param {{ settled?: (value: T) => boolean, timeoutMs: number, intervalMs?: number }} options
+ *   `settled` decides when to stop; without it the first successful read wins.
+ * @returns {Promise<{ value: T | undefined, lastError: unknown }>} The last value
+ *   that was read (successfully or not) and any error that ended the wait.
+ */
+async function pollRemote(read, options) {
+  const deadline = Date.now() + options.timeoutMs
+  const intervalMs = options.intervalMs ?? 250
+  let value
+  let lastError
+  let successes = 0
+  for (;;) {
+    try {
+      const attempt = await read(deadline)
+      value = attempt
+      lastError = undefined
+      successes += 1
+      if (options.settled === undefined || options.settled(attempt)) return { value, lastError }
+    } catch (error) {
+      // Only remembered. The next pass may well answer, and a poll whose whole
+      // purpose is to wait for an async operation must not be ended by the state
+      // it is waiting through.
+      lastError = error
+    }
+    if (Date.now() >= deadline) return { value, lastError: successes === 0 ? (lastError ?? new Error('no read completed before the deadline')) : lastError }
+    await new Promise(done => setTimeout(done, intervalMs))
+  }
+}
+
+/**
  * Ask the agent's own routes for its identity.
  *
  * One SSH round trip runs both requests, and the bearer token never leaves the
@@ -420,12 +469,13 @@ export const CORE_VERBS = {
     }
     /** @type {(state: Record<string, unknown>) => boolean} */
     const settled = state => Object.entries(until).every(([key, value]) => state[key] === value)
-    let state = await read()
-    const deadline = Date.now() + timeoutMs
-    while (!settled(state) && Date.now() < deadline) {
-      await new Promise(done => setTimeout(done, 250))
-      state = await read()
+    const polled = await pollRemote(read, { settled, timeoutMs })
+    if (polled.value === undefined) {
+      // No read ever succeeded: the host is unreachable, and that is what the
+      // failure should say. A bare timeout would hide it.
+      throw polled.lastError instanceof Error ? polled.lastError : new Error(String(polled.lastError))
     }
+    const state = polled.value
     exact(context.checks, `${context.step}.core.settled`, 'the workspace reached the expected state', settled(state), JSON.stringify(state))
     return state
   },
@@ -849,20 +899,25 @@ export const CORE_VERBS = {
     if (sessionId === '') throw new Error('session.await needs args.sessionId, args.useNew, or a preceding session.create')
     const wanted = Array.isArray(context.args.types) ? context.args.types.map(String) : []
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 60_000
-    const deadline = Date.now() + timeoutMs
     /** @type {string[]} */
     let seen = []
-    let found = false
-    while (Date.now() < deadline) {
+    const polled = await pollRemote(async () => {
       const snapshot = await api.snapshot(sessionId, 80)
       const events = Array.isArray(snapshot.events) ? snapshot.events : []
-      seen = [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
-      if (wanted.every(type => seen.includes(type))) {
-        found = true
-        break
-      }
-      await new Promise(done => setTimeout(done, 500))
+      return [...new Set(events.map(event => (isRecord(event) ? String(event.type ?? '') : '')))]
+    }, {
+      settled: types => wanted.every(type => types.includes(type)),
+      timeoutMs,
+      intervalMs: 500,
+    })
+    // A read that answered at least once tells us what the log holds even when the
+    // wait expired, which is the more useful failure. Only a wait that never got an
+    // answer at all rethrows the transport error.
+    if (polled.value === undefined && polled.lastError !== undefined) {
+      throw polled.lastError instanceof Error ? polled.lastError : new Error(String(polled.lastError))
     }
+    seen = polled.value ?? []
+    const found = wanted.every(type => seen.includes(type))
     exact(
       context.checks,
       `${context.step}.core.appeared`,
@@ -897,44 +952,50 @@ export const CORE_VERBS = {
       ? /** @type {Record<string, unknown>} */ (context.args.until)
       : {}
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
-    const deadline = Date.now() + timeoutMs
-    /** @type {Record<string, unknown>[]} */
-    let rows = []
-    /** @type {string[]} */
-    let ids = []
-    /** @type {string[]} */
-    let archivedNow = []
-    for (;;) {
-      // One call answers both lists, so the settlement below can compare the
-      // archive set and the visible set from the *same* read. Reading them
-      // separately let a step settle on `contains: false` while the archive set
-      // still said the Session was unarchived — the transient where the host has
-      // dropped it from the list but not yet marked it archived.
+    const wantedId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
+    // One call answers both lists, so the settlement below compares the archive set
+    // and the visible set from the *same* read. Reading them separately let a step
+    // settle on `contains: false` while the archive set still said the Session was
+    // unarchived — the transient where the host has dropped it from the list but not
+    // yet marked it archived.
+    const read = async () => {
       const raw = await api.call('host/sessions', {
         hostId: api.hostId,
         ...workspaceId === undefined ? {} : { workspaceId },
       })
-      const listed = Array.isArray(raw.sessions) ? /** @type {Record<string, unknown>[]} */ (raw.sessions) : []
-      rows = listed
-      ids = rows.map(row => String(row.sessionId ?? ''))
-      archivedNow = Array.isArray(raw.archivedSessionIds) ? raw.archivedSessionIds.map(String) : []
-      const wantedId = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
-      const settled = Object.entries(until).every(([key, value]) => {
-        if (key === 'contains') return wantedId !== '' && ids.includes(wantedId) === (value === true)
-        if (key === 'count') return ids.length === value
+      return {
+        rows: Array.isArray(raw.sessions) ? /** @type {Record<string, unknown>[]} */ (raw.sessions) : [],
+        archived: Array.isArray(raw.archivedSessionIds) ? raw.archivedSessionIds.map(String) : [],
+      }
+    }
+    const settled = (/** @type {{ rows: Record<string, unknown>[], archived: string[] }} */ read_) => {
+      const listed = read_.rows.map(row => String(row.sessionId ?? ''))
+      return Object.entries(until).every(([key, value]) => {
+        if (key === 'contains') return wantedId !== '' && listed.includes(wantedId) === (value === true)
+        if (key === 'count') return listed.length === value
         // Relative to what this run last recorded: an absolute count would embed the
         // operator's own Session total, which differs per host and per run.
         if (key === 'countAboveBaseline') {
           const recordedCount = Array.isArray(context.scratch.sessionIds) ? context.scratch.sessionIds.length : 0
-          return ids.length >= recordedCount + Number(value)
+          return listed.length >= recordedCount + Number(value)
         }
-        if (key === 'archivedWanted') return wantedId !== '' && archivedNow.includes(wantedId) === (value === true)
+        if (key === 'archivedWanted') return wantedId !== '' && read_.archived.includes(wantedId) === (value === true)
         return true
       })
-      if (settled || Date.now() >= deadline) break
-      await new Promise(done => setTimeout(done, 500))
     }
-    const wanted = String(context.args.sessionId ?? context.scratch.remoteSessionId ?? '')
+    const polled = await pollRemote(read, { settled, timeoutMs, intervalMs: 500 })
+    // A listing that answered at least once is the answer, even when the wait
+    // expired: the counts below describe what the host actually holds. Only a wait
+    // that never got an answer rethrows, because then there is nothing to report.
+    if (polled.value === undefined) {
+      throw polled.lastError instanceof Error ? polled.lastError : new Error(String(polled.lastError ?? 'the session listing never answered'))
+    }
+    /** @type {Record<string, unknown>[]} */
+    let rows = polled.value.rows
+    /** @type {string[]} */
+    let ids = rows.map(row => String(row.sessionId ?? ''))
+    /** @type {string[]} */
+    let archivedNow = polled.value.archived
     exact(context.checks, `${context.step}.core.listed`, 'the session listing returned', true, `${String(ids.length)} session(s)`)
     // `record` / `compare` are how a scenario states "this step added nothing"
     // without the runner having to remember values between steps.
@@ -961,10 +1022,10 @@ export const CORE_VERBS = {
       ids,
       archived,
       archivedCount: archived.length,
-      ...wanted === '' ? {} : {
-        sessionId: wanted,
-        contains: ids.includes(wanted),
-        archivedWanted: archived.includes(wanted),
+      ...wantedId === '' ? {} : {
+        sessionId: wantedId,
+        contains: ids.includes(wantedId),
+        archivedWanted: archived.includes(wantedId),
       },
       ...context.args.compare === true && recorded !== undefined ? { unchanged: recorded === ids.length, baseline: recorded } : {},
       ...recordedIds === undefined ? {} : { newCount: newIds.length, newIds },
