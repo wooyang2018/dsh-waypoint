@@ -29,7 +29,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
-import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, skipped, tally } from './checks.mjs'
+import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, skipped, tally, thrownError } from './checks.mjs'
 import { hostApi, startHost } from './drivers/host.mjs'
 import { startDesktop } from './drivers/desktop.mjs'
 import { certify, probe, readAgentState } from './env.mjs'
@@ -70,6 +70,35 @@ const DRIVERS = new Set(['agent', 'host', 'ui', 'desktop'])
  * @property {string} verb Verb name from the registry.
  * @property {Record<string, unknown>} [args] Per-step arguments the verb reads.
  * @property {Record<string, unknown>} [expect] Per-observation expectations.
+ * @property {ExpectError} [expectError] Expectations about the error this step
+ *   is expected to throw. Mutually exclusive with `expect`: a step either
+ *   returns observations or throws, so declaring both would leave one of them
+ *   with nothing to compare against.
+ */
+
+/**
+ * The observations `expectError` compares, in the same dialect `expect` uses.
+ *
+ * The refusals this harness has to prove are the product's *rejections* — a
+ * model the host will not serve, an archive the host declines — and there is no
+ * observation for "it said no" other than the exception. Reading the refusal as
+ * the ordinary `fail` a throw used to produce made those behaviours unwritable:
+ * the only way to assert one was to let a red check mean success.
+ *
+ * The block is optional on purpose, and it is the only thing that changes a
+ * throw from a failure into a subject. Every other step keeps the old reading,
+ * so silence still cannot pass a run.
+ *
+ * @typedef {object} ExpectError
+ * @property {string | Record<string, unknown>} [code] This side's classification,
+ *   e.g. the plugin's `agent/error`.
+ * @property {string | Record<string, unknown>} [remoteCode] The code the remote
+ *   agent put on the wire, e.g. `session/model-unavailable`. It is the only part
+ *   that is evidence about the *host*: `agent/error` covers every remote failure
+ *   this side re-raises, transport faults included.
+ * @property {string | Record<string, unknown>} [uiKey] The message key the
+ *   browser renders, e.g. `error.modelSelectionFailed`.
+ * @property {string | Record<string, unknown>} [message] The refusal sentence.
  */
 
 /**
@@ -585,6 +614,20 @@ async function runSteps() {
       process.stderr.write(`run.mjs: unknown verb ${JSON.stringify(step.verb)} in ${scenarioId}\n`)
       process.exit(2)
     }
+    // Both blocks on one step is a scenario mistake, not a combination: a step
+    // either returns observations or throws, so the second block could never be
+    // compared against anything. Reading the surviving one as the whole step is
+    // how an assertion quietly stops being asserted.
+    if (step.expect !== undefined && step.expectError !== undefined) {
+      checks$.push({
+        id: `${label}.${step.verb}.expect-shape`,
+        kind: 'exact',
+        assert: 'a step declares at most one of expect and expectError',
+        status: 'fail',
+        detail: 'both are present; remove the one that cannot apply',
+      })
+      break
+    }
     /** @type {Record<string, unknown>} */
     let observations
     try {
@@ -617,6 +660,22 @@ async function runSteps() {
         outDir,
       })
     } catch (error) {
+      // A step that declares `expectError` is asserting a *refusal*: the throw is
+      // the behaviour under test, so it is folded through the same expectation
+      // machinery the success path uses instead of becoming a failure. Every
+      // other step keeps the old reading — an uncaught throw is a scenario
+      // failure, which is what stops a driver defect from reading as a pass.
+      //
+      // The step does not stop the loop either way: a scenario asserting a
+      // refusal needs to inspect the state the refusal left behind (the picker
+      // still on the old model), and `break` would make that unwritable.
+      if (step.expectError !== undefined) {
+        observations = thrownError(error, redact)
+        writeArtifact(`${label}-${step.verb.replace(/\./gu, '-')}.json`, observations)
+        log(`step ${label} refused as expected=${JSON.stringify(observations).slice(0, 400)}`)
+        applyExpect(checks$, `${label}.${step.verb}`, observations, step.expectError, markers)
+        continue
+      }
       checks$.push({
         id: `${label}.${step.verb}.threw`,
         kind: 'exact',
@@ -629,6 +688,18 @@ async function runSteps() {
     }
     writeArtifact(`${label}-${step.verb.replace(/\./gu, '-')}.json`, observations)
     log(`step ${label} observations=${JSON.stringify(redactDeep(observations)).slice(0, 400)}`)
+    // The step was expected to refuse and did not. Without this the block would
+    // simply never be compared against anything, and a scenario whose product
+    // defect is "it stopped refusing" would pass by doing nothing.
+    if (step.expectError !== undefined) {
+      exact(
+        checks$,
+        `${label}.${step.verb}.refused`,
+        'the step refused as the scenario declares',
+        false,
+        'the step completed, so there was no refusal to compare with expectError',
+      )
+    }
     if (step.expect !== undefined) {
       // The verb's own `exact(...)` checks and the scenario's `expect` end up in
       // the same `checks` array, which is why a scenario may assert a fact the verb

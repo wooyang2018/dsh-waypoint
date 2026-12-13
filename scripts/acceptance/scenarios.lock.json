@@ -19,6 +19,7 @@
     "link-forward-click.scenario.json": "c87e8c1ac9b6941bca4f2dca9e06a1c895e8e9be0ea661a72bdc849676c4d7b6",
     "model-catalog.scenario.json": "faf41e5f9654afaa3fa0477a4b496a28d1cc876f8fce061d9b6a1baf060aa41d",
     "model-menu.scenario.json": "50ca1c4c2ed2bc5ba640cdbc46f9499f9fa097152bddbc565172bb560ac06a14",
+    "model-selection-refused.scenario.json": "9785082a3b94e8896422767e842047c8b247a74c30ac174113983bc8d3246823",
     "new-session-global.scenario.json": "70ee74ec0a571b961f2e6f56c0244add8f50713c8c93c3e97edbe436c3520811",
     "new-session-twice.scenario.json": "db546e9b9aeba19a5b83e68616eb15ea5e98a0d2384342a77bdd7c411d9e2b54",
     "permission-preset.scenario.json": "d90f49be085a82dc70fbab14d92bb531011a18eac2b3a32673a0490d388d327b",

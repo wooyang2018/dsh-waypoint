@@ -1,0 +1,51 @@
+{
+  "id": "model-selection-refused",
+  "title": "A model the remote host will not serve is refused as that refusal, and nothing is recorded for it",
+  "requires": {
+    "dshVersion": "0.2.2-rc.5",
+    "agent": true,
+    "driver": "host",
+    "pluginConfig": { "mirrorRemote": false }
+  },
+  "steps": [
+    { "verb": "env.certify" },
+    {
+      "verb": "agent.state",
+      "expect": { "present": true, "pidAlive": true, "agentVersion": { "matches": "^$buildBase" } }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "exists": true }
+    },
+    {
+      "verb": "workspace.create",
+      "args": { "path": "/tmp/dsh-waypoint-acceptance" },
+      "expect": { "path": "/tmp/dsh-waypoint-acceptance" }
+    },
+    { "verb": "session.create", "expect": { "mirrored": true } },
+    {
+      "verb": "model.catalog",
+      "expect": { "modelCount": { "min": 1 }, "failureCount": 0 }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": { "limit": 200 },
+      "expect": { "selectionSeq": -1 }
+    },
+    {
+      "verb": "session.model",
+      "args": { "provider": "acceptance-no-such-provider", "model": "acceptance-no-such-model" },
+      "expectError": {
+        "code": "agent/error",
+        "remoteCode": "session/model-unavailable",
+        "message": { "matches": "is not available on this remote host" }
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": { "limit": 200 },
+      "expect": { "selectionSeq": -1, "promptCount": 0 }
+    }
+  ]
+}
