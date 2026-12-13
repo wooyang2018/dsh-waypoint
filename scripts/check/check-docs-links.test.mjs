@@ -256,8 +256,13 @@ describe('line-number citations', () => {
    * @returns {Record<string, string>} The whole tree.
    */
   const withPage = pages => ({
-    'README.md': '- [Guide](docs/guide.md)\n',
-    'README.zh.md': '- [指南](docs/guide.md)\n',
+    // Every index names every scanned page, and `docs/README.md` is a scanned page
+    // as well as an index — so the two root files have to link to it too.
+    'README.md': '- [Docs](docs/README.md)\n- [Guide](docs/guide.md)\n',
+    'README.zh.md': '- [文档](docs/README.md)\n- [指南](docs/guide.md)\n',
+    // `docs/README.md` is an index too, so a fixture that omits it is not a
+    // repository this gate accepts — the page it links must be the one under test.
+    'docs/README.md': '- [Guide](guide.md)\n',
     'docs/guide.md': '# Guide\n\nProse.\n',
     ...pages,
   })
@@ -323,7 +328,7 @@ describe('line-number citations', () => {
 })
 
 describe('this repository', () => {
-  it('has no broken reference, and both READMEs name every page', () => {
+  it('has no broken reference, and every index names every page', () => {
     const { files, problems } = checkDocumentation()
     assert.deepEqual(problems.map(describeProblem), [])
     assert.ok(files >= 20, `expected the whole documentation set, saw ${String(files)} files`)

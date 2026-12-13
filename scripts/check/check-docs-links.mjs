@@ -38,8 +38,25 @@ const ROOT_DOCUMENTS = [
  */
 const SCANNED_DIRECTORIES = ['docs', '.github']
 
-/** The two files that must name every document under `docs/`. */
-const INDEX_DOCUMENTS = ['README.md', 'README.zh.md']
+/**
+ * The files that must name every document under `docs/`.
+ *
+ * `docs/README.md` is here because it is the index an agent actually reads while
+ * working in this repository, and it was the one nobody checked: `open-items.md`
+ * went unlisted for a long time and the gate stayed green, because the two root
+ * READMEs carried it. Naming a page in the shopfront and forgetting the directory's
+ * own index is exactly the half that a reader inside `docs/` trips over.
+ */
+const INDEX_DOCUMENTS = ['README.md', 'README.zh.md', 'docs/README.md']
+
+/**
+ * The index that is optional in a fixture.
+ *
+ * A test builds a three-file repository to exercise one rule; requiring it to also
+ * carry a full `docs/` index would fail every such fixture for a reason that is not
+ * the rule under test. In this repository the file exists, so the check applies.
+ */
+const INDEX_SELF_INDEX = 'docs/README.md'
 
 /** A line that opens or closes a fenced block. */
 const FENCE = /^\s*(?:```|~~~)/u
@@ -345,12 +362,20 @@ export function checkDocumentation(options = {}) {
   }
 
   // `AGENTS.md` states that the README lists every document; this is what proves it, in both
-  // languages, because the Chinese page carries the same list.
+  // languages, because the Chinese page carries the same list — and in `docs/README.md`,
+  // which is the index a reader inside `docs/` follows. Every index must name every scanned
+  // page; an index is not required to link to itself.
+  //
+  // `docs/README.md` is checked only when it exists: a fixture that builds a three-file
+  // repository is not one of those, and demanding an index there would say a test's
+  // miniature repository is invalid rather than what the test is about.
   const docs = markdownUnder(join(root, 'docs')).map(file => resolve(file))
   for (const name of INDEX_DOCUMENTS) {
     const file = join(root, name)
     if (!existsSync(file)) {
-      problems.push({ file: name, line: 1, target: name, reason: 'the index page is missing' })
+      if (name !== INDEX_SELF_INDEX) {
+        problems.push({ file: name, line: 1, target: name, reason: 'the index page is missing' })
+      }
       continue
     }
     /** @type {Set<string>} */
@@ -360,6 +385,7 @@ export function checkDocumentation(options = {}) {
       linked.add(resolveReference(file, target).resolved)
     }
     for (const document of docs) {
+      if (document === resolve(file)) continue
       if (linked.has(document)) continue
       problems.push({
         file: name,

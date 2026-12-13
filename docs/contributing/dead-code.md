@@ -17,6 +17,8 @@
 
   这两件事为什么只能靠字符串字面量、而不能用宿主导出的类型面去锁：本插件与宿主之间**有一部分接口在类型系统之外**，那是 `dsh-*` 包不导出可 import 的服务类型面造成的架构边界，不是这一页能解决的欠账。
 
+  同一份契约里还有一处**看起来像漏写、其实是没有东西可量**的清单：`UNMEASURABLE_STOCK_SHAPES`（`patch-contract.ts`）。它记着那些无法为方法写签名表的服务，每一个都带一段真实理由——`fs` / `subprocess` / `sandbox` 的基类是 `abstract class`，而 TypeScript 的 `abstract` 成员**不生成运行时属性**，原型上读不到 arity；`workingDirectory` / `workspaceChanges` 由 profile 组合成普通对象，没有类原型。还有一处是判定本身的边界：`checkStockShape` 用 `async` 关键字判断「是否返回 promise」，而 `WorkspaceRegistry.archiveSession` 是普通方法返回 promise，所以那张表把 `returnsPromise` **省略**而不是写成 `false`——写 `false` 会让每一次 DSH 发布都被判成形状变了。**「省略」表示无法判断，「false」表示判断过**，这个区别就是这份清单存在的理由。
+
 - **浏览器侧刻意没有 `workspaceFiles` 代理。** Host 的 Typert Gateway 每次调用都解析一个 Remote 方法（`prepareInvocation` 里那句 `Reflect.get(receiver, method)`），所以 `remote/files.ts` 里的宿主侧 adapter 已经够得到原生树、文档预览与搜索。客户端代理观察不到那次解析，而且它只能把 base64 字符串递给 `readBytes` 的调用方，而不是契约承诺的 `Uint8Array`。`remote/files.ts` 的头注释写明了这套机制。
 
   这里要说实话：**「不存在代理」这件事本身没有任何测试看守**，也不可能有——删掉的是不存在的东西。真正被断言的是相邻的那一半，即宿主侧 adapter 交出来的是字节而不是线上 base64：`test/node/remote-agent-adapters.test.ts`（`instanceof Uint8Array`）与 `test/node/remote-fs.test.ts`。别把这四个名字都列上：`remote-routing-integration.test.ts` 里的 `readBytes` 只是替身桩，`host-api-root-path.test.ts` 的替身返回字符串 `data: ''`，两者都不证明字节形状。加回一个客户端代理会静默破坏行为而不触发任何测试，所以这一条是**评审判断**，不是检查。
@@ -66,7 +68,7 @@
 
 - **`lib/` 下的构建产物**永远可以删（`node scripts/build/clean.mjs`），但注意一个 git 仍**跟踪**的 `lib/` 文件会以「删除」出现在下一次提交里——`--keep-tracked` 只删未跟踪的，`--dry-run` 打印计划。
 - **`scripts/` 里某个构建脚本 `external` 清单中的 `@deepseek-ai/*` 或 `react/*` 条目**可以删，前提是你先确认它不是 import。`build/build-client.mjs` 每个模块族只留一个通配，而不是逐个列出 bundle 从不 require 的包。
-- **`mirror/event-projector.ts` 里的 `ProjectionTables` 类已删除（曾是一个「从未接入」的重复实现）。** 它记录了本页值得留下的一课：它自称是「`lastSeq` 唯一前进的地方」，而生产侧对它**零引用**（全 `src` 内唯一出现是它自己的声明），service 另有 `#advancePosition`/`#skipEvent`/`#adoptSnapshotSequence` 三份实现，且**责任不同**——类在自己内部写 `remoteToLocalSeq`，service 则在 `#appendEvent` 里写，位置推进在追加之后。所以它不是「看起来死但不能删」：本页「怎么判断」那五个问题全部答「否」，它是真死代码。容易被误判成「不能删」的原因有两个，都值得记住：**三份机制文档把它写成了承重结构**（`session-events.md`、`architecture-review.md` 的两处），而**它的三个单测全绿**——测试证明的是一个不运行的类能正确移动表，而不是这套机制正确。真正看住这套机制的是 `test/node/mirror-projection-lock.test.ts`：它从事件计数与持久化位置断言，从不经过这个类。删它时唯一的机器后果是 `tsc` 因唯一引用消失而失败，这也正是它当初能一直留着的原因——没人删，也就没人发现没人用。
+- **`mirror/event-projector.ts` 里的 `ProjectionTables` 类已删除（曾是一个「从未接入」的重复实现）。** 它记录了本页值得留下的一课：它自称是「`lastSeq` 唯一前进的地方」，而生产侧对它**零引用**（全 `src` 内唯一出现是它自己的声明），service 另有 `#advancePosition`/`#skipEvent`/`#adoptSnapshotSequence` 三份实现，且**责任不同**——类在自己内部写 `remoteToLocalSeq`，service 则在 `#appendEvent` 里写，位置推进在追加之后。所以它不是「看起来死但不能删」：本页「怎么判断」那五个问题全部答「否」，它是真死代码。容易被误判成「不能删」的原因有两个，都值得记住：**三份机制文档把它写成了承重结构**（`session-events.md` 里两处，以及一份后来被删掉的评审归档），而**它的三个单测全绿**——测试证明的是一个不运行的类能正确移动表，而不是这套机制正确。真正看住这套机制的是 `test/node/mirror-projection-lock.test.ts`：它从事件计数与持久化位置断言，从不经过这个类。删它时唯一的机器后果是 `tsc` 因唯一引用消失而失败，这也正是它当初能一直留着的原因——没人删，也就没人发现没人用。
 
 ## 怎么判断
 
