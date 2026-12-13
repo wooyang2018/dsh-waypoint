@@ -6195,14 +6195,19 @@ export class RemoteMirrorService {
       reuse = await this.#teardownStalled(existing)
     }
 
-    const anchor = target.anchor
-    await mkdir(anchor, { recursive: true })
-    if (this.#anchorRemoved(host.id, anchor) || this.#disposed) return undefined
+    // Read *before* the anchor exists, as this did before pages were added. The
+    // order is load-bearing: a local removal that lands while the snapshot is in
+    // flight is what the `#anchorRemoved` check below is for, and creating the
+    // anchor first would make that check answer about a directory this call had
+    // just made.
     const snapshot = await this.#deepenSeedWindow(
       host.id,
       remote.sessionId,
       await this.#hosts.snapshot(host.id, remote.sessionId, this.#config.mirrorMaxEvents),
     )
+    const anchor = target.anchor
+    await mkdir(anchor, { recursive: true })
+    if (this.#anchorRemoved(host.id, anchor) || this.#disposed) return undefined
     const built = this.#buildSeedWindow(snapshot, parentLocalId, remote.sessionId)
     if (built === undefined) return undefined
     // The recording `#appendEvent` makes, for the window that never reaches it: a

@@ -41,6 +41,12 @@ function fakeContext(warnings: string[] = []) {
       error() {},
       debug() {},
     },
+    /**
+     * `setAgentTools` announces the change after saving it, so the tool registry
+     * can add or remove a group's definitions. The event carries no payload — a
+     * listener re-reads `agentToolsEnabled` — so a no-op emit is the whole double.
+     */
+    emit() {},
   } as never
 }
 
@@ -67,39 +73,56 @@ describe('Agent tools groups', () => {
     assert.deepEqual({ ...AGENT_TOOL_SETTINGS_DEFAULT }, { hosts: true, workspaces: true, sessions: true })
   })
 
-  it('registers every tool with a condition that follows its group switch', async () => {
-    const captured: { name: string; when?: () => boolean | Promise<boolean> }[] = []
+  it('registers every tool, then adds and removes each group on its switch', () => {
+    // DSH 0.3 has no per-definition `when` predicate: a tool reaches the model by
+    // being registered and stops reaching it by being disposed. That changed what
+    // "the Settings card turns a group off" means — it is a registration call now,
+    // not a condition evaluated later — so this case follows the switch by
+    // watching which names are live rather than by calling a predicate.
+    const live = new Set<string>()
     const ctx = {
       tools: {
-        register(definition: { name: string }, options?: { when?: () => boolean | Promise<boolean> }) {
-          captured.push({ name: definition.name, when: options?.when })
-          return () => {}
+        register(definition: { name: string }) {
+          live.add(definition.name)
+          return () => { live.delete(definition.name) }
         },
       },
+      /**
+       * The registration function re-applies itself when the settings switch
+       * changes, and it subscribes through `ctx.on` so the listener dies with the
+       * plugin's own scope. A double without it threw before registering anything,
+       * which the case below then reported as "none of the tools were captured".
+       */
+      on(_event: string, listener: () => void) {
+        reapply = listener
+        return () => { reapply = undefined }
+      },
     }
+    let reapply: (() => void) | undefined
     const settings: Record<AgentToolGroup, boolean> = { hosts: true, workspaces: true, sessions: true }
     registerRemoteTools(ctx as never, {
       agentToolsEnabled: (group: AgentToolGroup) => settings[group],
     } as never)
 
-    assert.equal(captured.length, 13)
-    assert.deepEqual(captured.map(tool => tool.name).sort(), [...AGENT_TOOL_NAMES].sort())
-    for (const tool of captured) {
-      assert.equal(typeof tool.when, 'function', `${tool.name} has no activation condition`)
-      assert.equal(await tool.when!(), true, `${tool.name} must start enabled`)
-    }
+    assert.deepEqual([...live].sort(), [...AGENT_TOOL_NAMES].sort(), 'every tool starts registered')
+    assert.ok(reapply !== undefined, 'the switch change must be observable')
 
-    const byName = (name: string) => captured.find(tool => tool.name === name)!
     for (const group of AGENT_TOOL_GROUP_ORDER) {
       settings[group] = false
+      reapply()
       for (const name of AGENT_TOOL_GROUPS[group]) {
-        assert.equal(await byName(name).when!(), false, `${name} must follow ${group}`)
+        assert.equal(live.has(name), false, `${name} must follow ${group}`)
       }
-      // A neighbour in another group keeps its own answer.
+      // A neighbour in another group stays registered.
       const other = AGENT_TOOL_GROUP_ORDER.find(candidate => candidate !== group)!
       const neighbour = AGENT_TOOL_GROUPS[other][0]!
-      assert.equal(await byName(neighbour).when!(), true, `${neighbour} must not follow ${group}`)
+      assert.equal(live.has(neighbour), true, `${neighbour} must not follow ${group}`)
+
       settings[group] = true
+      reapply()
+      for (const name of AGENT_TOOL_GROUPS[group]) {
+        assert.equal(live.has(name), true, `${name} comes back with ${group}`)
+      }
     }
   })
 })

@@ -168,7 +168,28 @@ async function fixture() {
     portForwarding: true,
   } as never
 
-  const mirrors = new RemoteMirrorService(ctx, hosts, config)
+  /**
+   * A factory that ends in this fixture's own `sessions.create`.
+   *
+   * DSH 0.3 moved durable Session creation onto `sessionData.create`, and the
+   * mirror calls that whenever no factory was injected. Providing the real service
+   * here would mean reproducing `Session.fromData`'s whole expected shape, so the
+   * fixture takes the seam the mirror already offers and hands back the store's own
+   * Session — the same object `ctx.get('sessions')` answers with, which is what the
+   * cases below then look up.
+   */
+  const sessionFactory = {
+    async create(id: string, meta: Record<string, unknown>, seed?: readonly unknown[]) {
+      const record = (ctx.get('sessions') as unknown as {
+        create(id: string, options: { seed?: readonly unknown[]; meta?: unknown }): unknown
+      }).create(id, { ...seed === undefined ? {} : { seed }, meta })
+      return { session: record, detach: () => { created.delete(id) } }
+    },
+  }
+
+  const mirrors = new RemoteMirrorService(
+    ctx, hosts, config, undefined, undefined, sessionFactory as never,
+  )
   disposers.push(() => mirrors.dispose())
   // The plugin calls this once at startup; `startBlankSession` reads the
   // workspace mapping it writes, so a test that skips it sees "mirrored
