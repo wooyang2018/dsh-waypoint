@@ -50,6 +50,8 @@
 
 `mirrors.json` 与 `mirror-windows.json` 的分工就是从这个表来的：`lastSeq` 必须与推进它的那条事件一起落盘，所以它在主文件里；而重放表是唯一会增长的字段，把它搬出去才让"每条事件一次整文件重写"不再昂贵。
 
+**上面这张表只是本地状态的一部分。** 影子会话在这台机器上还留着更多东西——日志、磁盘、内存、以及**有意只属于本机**的那一类——而「哪些该随远端重建、哪些不该」是一条会反复被问到的判据（它和「这个值为什么和远端不一样」是同一个问题）。完整的盘点、两条公理、六类冲突来源，以及新增状态时该问什么，在 [local-state-ownership.md](local-state-ownership.md)；**给镜像加任何本地状态之前读那一页**，因为加错一个字段不会报错，只会在某次重建之后安静地消失。
+
 门面的注册点同样值得记住：`ctx.agents.enter(agent)`（`packages/local-plugin/src/mirror/service.ts`）把它登记进本机 Agent 注册表，于是会话控制器、侧栏、输入框都把它当普通 Agent 用。这条注册有个容易忽略的后果——**本机每一个以 `Agent` 为接收者的 Remote 服务都会接受它**：`agents.get(id) === agent` 为真，各家服务自己的 `assertLive` 式守卫因此通过，服务随后为一段跑在别处的对话读写**这台机器**的状态。这条推论引出的三分类与拦截在 [session-adapters.md](session-adapters.md#2-门面注册进-agents-之后的三种结局)。
 
 ## 3. 门面 Agent——RemoteMirrorAgent
