@@ -239,7 +239,8 @@ export function installRemoteFileSystem(
     // about the string even though it is not a minted path.
     const produced = base !== undefined && wrapsRemoteRoot(base.remoteRoot, path) ? base : undefined
     const outcome = attributeRemotePath(path, mirroredPathWorld(mirrors), {
-      order: ['claims', 'provenance'],
+      order: ['claims', 'session', 'provenance'],
+      sessionId: mirrors.lastResolvedSession?.(),
       base: produced,
     })
     if (outcome.kind === 'owned') return outcome.workspace
