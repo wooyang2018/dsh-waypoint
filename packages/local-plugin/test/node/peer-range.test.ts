@@ -7,26 +7,29 @@
  *     >=0.2.2-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0
  *
  * DSH evaluates it with `semver.satisfies(runtime, range, { includePrerelease: true })`,
- * so every `0.2.x` prerelease inside the bounds passes. npm and pnpm use semver's
- * defaults, where a prerelease of `X.Y.Z` is admitted only when a comparator sits
- * on the same `X.Y.Z` tuple and carries a prerelease tag — so with this range npm
- * admits `0.2.2-rc.*` and rejects `0.2.3-alpha.*`.
+ * so every `0.2.x` and `0.3.x` prerelease inside the bounds passes. npm and pnpm use
+ * semver's defaults, where a prerelease of `X.Y.Z` is admitted only when a comparator
+ * sits on the same `X.Y.Z` tuple and carries a prerelease tag — so with this range npm
+ * admits `0.2.2-rc.*` and `0.3.0-rc.*`, and rejects `0.2.3-alpha.*`.
  *
  * That divergence is deliberate and bounded, not an oversight:
  *
- * - The supported-and-tested line is `0.2.2`; `0.2.3-alpha.*` is a different DSH
- *   line whose own packages disagree about `@deepseek-ai/cordis` (`~4.1.0` vs
- *   `~4.2.0-alpha.1`). Widening the range to admit `0.2.3-alpha.*` makes npm pull
- *   that line in as optional peers and fail to resolve it, which breaks installs
- *   on `0.2.2` that work today. A measured regression is worse than the gap.
+ * - The **supported-and-tested** line is `0.3.0-rc.1`: it is what CI's `DSH_TARGET`
+ *   builds against and what README documents. The `0.2.2` arm stays because it still
+ *   installs and runs — keeping it costs nothing and a user mid-upgrade is not stranded
+ *   — but it is no longer what the baseline moves with.
+ * - `0.2.3-alpha.*` is a line whose own packages disagree about `@deepseek-ai/cordis`
+ *   (`~4.1.0` vs `~4.2.0-alpha.1`). Admitting it makes npm pull that line in as
+ *   optional peers and fail to resolve it, which breaks installs that work today. A
+ *   measured regression is worse than the gap.
  * - DSH itself only ever reads the range for runtimes it is *running*, and a
  *   running `0.2.3-alpha.2` harness passes DSH's own check, so a user on that
  *   runtime is refused by npm's resolver, not by the plugin's compatibility gate.
  *
  * This test therefore pins the shape and both readings, so neither can drift
- * silently. If the `0.2.3` line ever becomes self-consistent and tested, widen
- * the range to enumerate the new tuple *and* update `VERSIONS` here in the same
- * commit — see docs/contributing/adapting-to-dsh-releases.md.
+ * silently. Moving the tested line again means adding a range arm *and* updating
+ * `VERSIONS` here in the same commit — see
+ * docs/contributing/adapting-to-dsh-releases.md.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -215,11 +218,12 @@ describe('DSH dependency range', () => {
     assert.throws(() => parseRange('^0.2.2'), /unsupported comparator/u)
   })
 
-  it('keeps the tested line installable', () => {
-    // The 0.2.2 line is what README documents and what CI runs; both evaluators
-    // must accept it, or the plugin cannot be installed where it is supported.
+  it('keeps every supported line installable', () => {
+    // Both arms must install: the 0.3.0 line is what README documents and what CI
+    // runs, and the 0.2.2 arm is kept so a user mid-upgrade is not stranded. Either
+    // one failing here means the plugin cannot be installed where it claims support.
     const range = PLUGIN.engines.dsh
-    for (const version of ['0.2.2-rc.2', '0.2.2-rc.5', '0.2.2']) {
+    for (const version of ['0.2.2-rc.2', '0.2.2-rc.5', '0.2.2', '0.3.0-rc.1', '0.3.0']) {
       assert.equal(satisfies(version, range, false), true, `npm must install on ${version}`)
     }
   })

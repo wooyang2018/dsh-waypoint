@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
 
 ### Added
 
@@ -174,6 +174,26 @@
 
 ### Fixed
 
+- **The plugin now supports DSH `0.3.0-rc.1`, and four of the surfaces it patches moved under it.** The
+  baseline moves with three coupled peers at once — every `@deepseek-ai/dsh-*` package to `0.3.0-rc.1`,
+  `cordis` to `4.2.0` and `schemastery` to `3.20.0` — because the new line peers `~4.2.0` and `~3.20.0`:
+  moving the DSH packages alone leaves the lockfile resolving a cordis the release does not support.
+  Each break below is quiet rather than loud, which is why they are one entry.
+  The `@` menu's provider renamed its service from `sessionFileReferences` to `fileReferences` **and** its
+  Remote implementation from `list` to `remoteList`. The Gateway resolves that *implementation* name off
+  the instance, so patching `list` installs an adapter nothing calls, and the browser keeps reading the
+  stock method that walks this machine's tree under a remote path. `terminalController` gained
+  `handBack`; unpatched, a mirrored Session's hand-back runs against a PTY this machine does not have.
+  `SessionOrigin` grew `side` and `rewind`, and the protocol's `origin` guard admitted only `subagent` —
+  so one side conversation anywhere in a host's list failed the whole `session.list` answer, not just that
+  row. The guard stays closed (an unknown value is still refused) through a new `oneOf` field kind.
+  The Agent-tools group switches rode `register(definition, { when })`, which this release removed; they
+  now re-restrict the calling scope on change, which is what `restrict({ deny })` is for.
+  Also in step: `fork` stopped being `async` while still returning a promise (a declared
+  `returnsPromise: true` reported a shape mismatch on every start and left mirror forking disabled),
+  `SessionStore.create` split into `sessionData.create` plus `sessions.prepare`, `appendPluginRecord`
+  moved to `dsh-session-store`, cordis removed `ctx.root` in favour of `{ global: true }`, and
+  `AgentTerminal` requires `release()`.
 - **A disconnected host is not an outdated agent, and the archive path said it was.** `canArchiveRemote` read
   the runtime's cached health document, which a disconnect clears, so "cannot reach this host" and "this agent
   cannot archive" were the same `false`. Two consequences, both reading as nothing happening: archiving a mirror
