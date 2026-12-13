@@ -644,7 +644,11 @@ describe('the directory object handed back to the picker', () => {
     }
 
     const directory = new HostDirectory()
-    const resolver = { directoryFor: () => directory as never }
+    // Declared with its real return type, unlike the shared fixture: this case exists to
+    // inspect what the installer wrapped, and `never` would erase it.
+    const resolver: { directoryFor: (sessionId: string) => HostDirectory } = {
+      directoryFor: () => directory,
+    }
     const ctx = {
       inject(_keys: string[], callback: (scope: unknown) => void) {
         callback({ modelDirectories: resolver })
