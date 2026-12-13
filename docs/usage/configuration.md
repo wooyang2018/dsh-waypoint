@@ -75,14 +75,13 @@
 | `reconnect` | `true` | 传输失败后是否自动重连 | 只在确实要手动掌控连接时关掉。关掉后隧道一断就停在断开态 |
 | `maxReconnectDelayMs` | `30000`（1 000–600 000） | 重连退避的上限；窗口用尽后的低频探测也用它当间隔 | 主机启动很慢时调大，减少无效尝试 |
 | `reconnectWindowMs` | `120000`（0–3 600 000） | **一段故障**允许持续多久之后停止自动重连。从第一次失败开始计时，不是从上次健康开始——所以几次小抖动不会累加成一次放弃。`0` = 永不放弃 | 一台你预期会重启、但重启要一两分钟的主机 |
-| `provisionRetryLimit` | `0`（0–50） | 可选的**次数**上限，`0` = 不设。它只能让预算更短，不会更长 | 只在从旧版本沿用「试 N 次就停」时设置 |
 | `strictHostKeyChecking` | `accept-new` | `yes` / `no` / `ask` / `accept-new` | 见 [security.md](security.md) §4：严格校验用 `yes` 加准备好的 `known_hosts` |
 
 `reconnectWindowMs` 是最常被误解的一个，而且它取代了一个被误解更久的键。预算量的是**一段故障**的长度，因为那才是运维知道的事：「这台机器重启要一分钟」是一句关于时钟的话，而一分钟里能塞几次尝试取决于每次尝试本身多慢。旧的 `provisionRetryLimit: 3` 配 1 s / 2 s / 4 s 退避只有约七秒，比一次冷启动 `dsh web` 还短——于是从重启里回来的会在它等的那个进程绑上端口之前就放弃。
 
 窗口用尽**不等于放弃**：主机进 `waiting`（不是 `error`），插件此后只按 `maxReconnectDelayMs` 低频探测一次 discovery，主机一回来就自动接上。点 **Connect** 仍然立即尝试。
 
-`provisionRetryLimit` 保留为可选上限，默认 `0` = 不设。它只能让预算更短，不会更长；两个边界同时生效时以先到为准。
+`provisionRetryLimit` 已经**整个删掉**了，不是默认设成 0。它在 1.x 的旧 profile 里可能还写着，会被 schema 忽略：一个次数上限表达不了「够不够一次重启」，留着只会让人以为它还在起作用。
 
 顺带一个旧键的行为已经变好：`agent.json` 写着 `port: null` / `stoppedAt`（一次优雅停机，或 `systemctl restart` 的半路）现在是独立的事实 `agent/stopped`，连接会去**重启**远端，而不是像从前那样把它当成「这台主机没装过」而跑一次完整的 `npm install`。
 

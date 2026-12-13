@@ -163,6 +163,26 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 **现在的规则**：`#resolveAgentEndpoint` 记一条 warn 并走缓存端口去连接；只有「重试还会得到同样结果」的安装失败才被记成永久失败（`PERMANENT_INSTALL_CODES`），之后每次连接都以原始原因快速失败。
 
+### 状态文件的形状不证明监听者还活着
+
+`isAgentLive` 只读文档：`port !== null` 且没有 `stoppedAt`，就回答「有监听者」。这个判断在一台真实主机上把整个重连预算花在了一个死端口上——`agent.json` 记着 `port: 40023, pid: 749387`，而那个 pid 早已不存在、机器上没有任何 `dsh web`。被信号杀死的进程没有机会回头改写自己的状态文件，所以文件会**永久**描述一个已经不存在的监听者。
+
+**为什么当初看着对**：`withStopped` 确实会写 `port: null` + `stoppedAt`，那是正常退出的样子。于是「有注记 = 已停」被当成完整判据，而它只覆盖了进程能自己走完关闭路径的那一半。
+
+**被推翻的第二条假设**（同一次排查）：优雅停机**必然**留下那条注记。也不是。`dispose()` 挂在 Cordis 的 effect 上，`SIGTERM` 未必走到它——实测 `port: 39927, stoppedAt: <none>`，进程照死不误。所以停机有两种形态，两种都必须能恢复。
+
+**现在的规则**：形状与存活分开。`isAgentLive` 保持只读文档（它判断不了别的），`isAgentReachable(state, alive)` 要求**主机自己**用 `kill -0` 回答 pid 还在不在，探针把答案作为 `ALIVE=` 行带回。两者都为真才算活着，否则报 `agent/stopped`——那是「装了但没在跑」，走重启而不是重装。
+
+**谁在守**：`test/node/agent-probe-codes.test.ts` 钉住两个谓词的差别；`host-restart-graceful` 在真机上跑**没有注记**的那一种形态，并断言 `pidChanged` 且 `agentVersionUnchanged`（换了进程、没换构建）。
+
+### 另一个 DSH 客户端会在故障场景里抢同一台主机
+
+不是代码缺陷，是这类测试的固有性质，但踩了两次：故障杀掉 agent 之后，一台开着 `autoProvision` 的桌面客户端会立刻按**它自己的** bundle 重连，把主机拉起来又改回去。于是一次「重启恢复了没有」的测量，量到的是客户端的行为。`native3` 的生产 `~/.dsh` 就是这样，换一台主机也没用——每台可达测试主机都跑着生产 home。
+
+**现在的规则**：重启类场景自带一次性远端 home（`remoteDshHome` 指向 `/tmp`，`agent: false` 让第一次 `host.wait-connected` 去部署），不要靠生产 home；agent 自己也拒绝在同一 `DSH_HOME` 上当第二个进程（`describeLiveSquatter`），所以「两个进程一个 `agent.json`」现在起不来，而不是事后数出来。
+
+**留给验收层的一课**：这类冲突不会表现为一条清楚的错误，而是表现为**假绿或假红**——`host.wait-connected` 曾在停机后 8 ms 就报 `connected`，因为它信了缓存的相位。所以那个 verb 现在要三样：相位是 `connected`、本地隧道端口在、以及主机上的 `/health` 真的答 200。
+
 ## 读取方向：远端事件到本地会话
 
 ### 按位置重建序号映射

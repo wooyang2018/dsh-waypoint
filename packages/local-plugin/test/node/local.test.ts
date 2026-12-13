@@ -109,8 +109,10 @@ describe('config', () => {
     // was shorter than one cold `dsh web` start, so a host coming back from a
     // reboot gave up before the process it was waiting for had bound a port.
     assert.equal(config.reconnectWindowMs, 120_000)
-    // The attempt cap is off by default and can only shorten the window.
-    assert.equal(config.provisionRetryLimit, 0)
+    // `provisionRetryLimit` was removed rather than defaulted off: a count cannot
+    // express "long enough for a reboot", and keeping a dead key invited profiles
+    // to keep setting it. `resolveConfig` no longer carries the field.
+    assert.equal('provisionRetryLimit' in config, false)
     assert.throws(() => resolveConfig({ strictHostKeyChecking: 'bogus' }), /strictHostKeyChecking/)
   })
 

@@ -41,15 +41,6 @@ export interface Config {
    * one abandonment. `0` retries forever.
    */
   readonly reconnectWindowMs?: number
-  /**
-   * Additional cap on automatic reconnect attempts, counted per fault segment.
-   *
-   * `0` (the default) means {@link reconnectWindowMs} alone decides, which is the
-   * intended way to bound recovery. A positive value keeps the older
-   * attempt-counting behaviour for a profile that relied on it; it can only make
-   * the budget smaller, never larger.
-   */
-  readonly provisionRetryLimit?: number
   /** `yes`, `no`, `ask`, or `accept-new`. */
   readonly strictHostKeyChecking?: string
   /** Provision DSH + dsh-waypoint-agent when discovery finds no agent. */
@@ -156,9 +147,6 @@ export const CONFIG_DEFAULTS = {
   // Two minutes covers a reboot plus a cold `dsh web` start on a slow host, which
   // is the case the attempt-counting default failed: it gave up after ~7 s.
   reconnectWindowMs: 120_000,
-  // Off by default. Attempt counting cannot express "long enough for a reboot",
-  // and a second bound only ever shortens the window above.
-  provisionRetryLimit: 0,
   strictHostKeyChecking: 'accept-new',
   autoProvision: true,
   remoteDshHome: '~/.dsh',
@@ -195,7 +183,6 @@ export const Config: z<Config> = z.object({
   reconnect: z.boolean().default(CONFIG_DEFAULTS.reconnect),
   maxReconnectDelayMs: z.number().min(1_000).max(600_000).default(CONFIG_DEFAULTS.maxReconnectDelayMs),
   reconnectWindowMs: z.number().min(0).max(3_600_000).default(CONFIG_DEFAULTS.reconnectWindowMs),
-  provisionRetryLimit: z.number().min(0).max(50).default(CONFIG_DEFAULTS.provisionRetryLimit),
   strictHostKeyChecking: z.string().default(CONFIG_DEFAULTS.strictHostKeyChecking),
   autoProvision: z.boolean().default(CONFIG_DEFAULTS.autoProvision),
   remoteDshHome: z.string().default(CONFIG_DEFAULTS.remoteDshHome),
@@ -245,7 +232,6 @@ export interface ResolvedConfig {
   readonly reconnect: boolean
   readonly maxReconnectDelayMs: number
   readonly reconnectWindowMs: number
-  readonly provisionRetryLimit: number
   readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
   readonly autoProvision: boolean
   readonly remoteDshHome: string
@@ -347,7 +333,6 @@ export function resolveConfig(config: Config = {}, env: NodeJS.ProcessEnv = proc
     reconnect: config.reconnect ?? CONFIG_DEFAULTS.reconnect,
     maxReconnectDelayMs: config.maxReconnectDelayMs ?? CONFIG_DEFAULTS.maxReconnectDelayMs,
     reconnectWindowMs: config.reconnectWindowMs ?? CONFIG_DEFAULTS.reconnectWindowMs,
-    provisionRetryLimit: config.provisionRetryLimit ?? CONFIG_DEFAULTS.provisionRetryLimit,
     strictHostKeyChecking: strict,
     autoProvision: config.autoProvision ?? CONFIG_DEFAULTS.autoProvision,
     remoteDshHome,
