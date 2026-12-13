@@ -63,6 +63,24 @@ const event = { …, target: anchor, preventDefault() {…} }
 三处都修好、探针证明应用能在父进程退出八秒后仍答 `/json/version` 之后，结论仍然是把这条场景删掉：能力可以修，**「等人」这件事修不掉**。
 
 **现在的规则**：一条需要人在中途操作的检查，**一行代码都不写**——不留场景、不留 `manual` 标记、不留 `gate` 语义。它归入 `acceptance.md` 的「尚未找到自动化路径的其它行为」，写成用户直接操作界面的人工验收步骤。两个 `desktop` 修复作为孤立的好改动留下，理由见 `drivers/desktop.mjs`：shell 把地址交给系统浏览器之后，一次运行要重新附着一个新窗口，两处都需要。
+
+### 一条写了两遍而没人执行的规矩
+
+「一次验收运行必须在隧道两端测量同一个构建」写在 `AGENTS.md` 与 `testing.md` 里，而**没有任何东西执行它**，所以它成立的时长恰好等于操作者下一次重读那一页之前。它的失败是静默的而不是红的：插件来自本 checkout，agent 却是另一个 DSH 客户端最后推上去的那份，于是两半之间的协议漂移在报告它的那一半读成产品缺陷——而那个运行看起来完全正常。
+
+**根因**：它当时是一条**偏好**，不是一条**判据**。「先确认两端是同一个构建」没有说清比较哪两个文件，所以谁也写不出代码；而最容易想到的那个文件（`agent.json`）恰好是错的。
+
+**四处容易实现反的选择**，每一处都是这条门禁今天取的那个形状：
+
+- **判包，不判 `agent.json`。** 状态文件记的是「装的时候是什么」，另一个客户端重连会把它改写；磁盘上那个 tarball 才是它对账时推的构建。两处都读，但只有包作准，状态文件对不上只报 warning——那正是 `testing.md` 的「桌面应用覆盖了你正在测的 agent」指纹。
+- **期望值取自插件归档，不是 `assets/` 目录。** 驱动装的是最新的 `packages/local-plugin/*.tgz`，插件推给主机的是**那个归档里**的 agent 条目，版本从条目名读。`assets/` 会随 `pnpm build` 刷新，而只有 `release-plugin.mjs` 才把插件重新打一遍，所以「重 build 但没重打包」的 checkout 带的是上一份 agent——拿 `assets/` 去比，恰好会把这种构建判成干净的。
+- **由运行器填，不写进场景文件。** 一个环境事实属于**这次运行**，而不属于碰巧注意到它的那个场景；写进每个场景，等于让同一个常量在几十个文件里各自漂移。场景自己写仍然优先（钉一个旧构建是它唯一合法的用法，且会以 `scenarios.lock.json` 的 diff 进评审），写 `false` 是「测部署本身」的退出。
+- **`autoProvision: true` 降级为 warning，而其余形状一律拒绝。** 那种运行按设计会在连接时把 agent 对账成这个构建，所以旧包不是它将测量的事实，而是它将替换的事实；保留拒绝会让唯一能自愈的形状变得不可用。harness 默认的 `autoProvision: false` 不在此列：那里这一趟什么都不装，旧 agent 会旧到底。
+
+**现在守在哪**：`certify()`（`scripts/acceptance/env.mjs`）在**任何步骤跑之前**拒绝不匹配的主机，`bundledAgentIn`（`scripts/acceptance/package-contract.mjs`）负责从归档条目读出期望值；`run.mjs` 把它填进 `requires.agentVersion`，并在每份 verdict 里留下 `package.agent-build`（checkout 没有产物时是 `skipped` 而不是 `pass`——「没有产物」不是「产物一致」），`env-certify` 场景另有一份 `env.certify` 步的 `core.agent-build`。
+
+**谁在守**：`scripts/acceptance/env.test.mjs` 逐个形状钉住（包不同 → 拒绝；没有归档 → 拒绝而不是空比较；从未装过 → 拒绝；归档读不出 → 拒绝而不是比较；`agent.json` 不同 → 只 warning；`autoProvision: true` → warning；默认值仍然拒绝；场景没声明就完全不比），`package-contract.test.mjs` 钉住「归档优先于 `assets/`」与「名字就是版本记录」，`scenarios.test.mjs` 钉住任何场景改动都会出现在锁的 diff 里。
+
 ### 宿主提供的输入形状让两边都绿
 
 1.4.0 那次发布是这么过去的：`mirror-subagent-start.test.ts` 拿 `test.record.anchor` 断言目录翻译，而它在 Windows 机上形如 `C:\…`、在 CI 上形如 `/tmp/…`，于是本地跑证明的是盘符那一种形状，ubuntu 跑证明的是 POSIX 那一种。两边都绿，而规则只对 POSIX 客户端是坏的，只有 CI 那台机器看得见。
