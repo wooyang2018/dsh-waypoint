@@ -227,6 +227,10 @@ async function remoteAgentAnswers(context) {
     // spend the whole budget on one sample.
     'request = urllib.request.Request("http://127.0.0.1:%d/dsh-waypoint-agent/api/v1/health" % port)',
     'request.add_header("authorization", "Bearer " + token)',
+    // The route sits behind protocol negotiation, so a request without this header
+    // is refused 409 whatever the agent's health is. Leaving it out made every
+    // sample look like a dead host — the probe was reporting its own omission.
+    'request.add_header("x-dsh-waypoint-protocol", "1")',
     'try:',
     '    with urllib.request.urlopen(request, timeout=5) as answer:',
     '        body = json.loads(answer.read().decode())',
@@ -280,14 +284,21 @@ export const FAULT_VERBS = {
       exact(context.checks, `${context.step}.core.ran`, 'there was an agent to stop', false, 'no live pid in agent.json')
       return { stopped: false, portCleared: false }
     }
-    // The two facts that make the note a note: the listener is disowned, and the
-    // exit is dated. The plugin's discovery reads exactly these.
+    // The process is gone; that is the fault. Whether it left an exit note is a
+    // fact about the *stopped* process, not about the plugin, and it is not
+    // guaranteed: `dispose()` runs from a Cordis effect, so a SIGTERM that reaches
+    // the process before the framework's shutdown path leaves `agent.json`
+    // untouched — measured on a real host, `port: 39927, stoppedAt: <none>`, with
+    // the pid gone. Both shapes must recover, so this verb reports which one it
+    // produced instead of demanding one of them.
     exact(
       context.checks,
       `${context.step}.core.note`,
-      'the exit note records stoppedAt and a null port',
-      stopped !== '' && notePort === 'null',
-      `port=${notePort} stoppedAt=${stopped === '' ? '<none>' : stopped}`,
+      'the stopped process describes its own state consistently',
+      stopped !== '' ? notePort === 'null' : true,
+      stopped === ''
+        ? `no exit note; agent.json still names port=${notePort}, which is the harder case for discovery`
+        : `port=${notePort} stoppedAt=${stopped}`,
     )
     return {
       stopped: true,

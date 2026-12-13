@@ -3,18 +3,32 @@
   "title": "A remote DSH that restarts under a connected host is rediscovered and reconnected",
   "requires": {
     "dshVersion": "0.2.2-rc.5",
-    "agent": true,
+    "agent": false,
     "driver": "host",
     "pluginConfig": {
       "reconnect": true,
       "mirrorRemote": false,
-      "healthIntervalMs": 3000
+      "healthIntervalMs": 3000,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-restart/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-restart/global",
+      "remoteStart": "nohup",
+      "copyModelKey": true
     },
     "fault": true
   },
   "steps": [
     {
       "verb": "env.certify"
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 600000
+      },
+      "expect": {
+        "connected": true
+      }
     },
     {
       "verb": "agent.state",
@@ -24,15 +38,6 @@
         "agentVersion": {
           "matches": "^$buildBase"
         }
-      }
-    },
-    {
-      "verb": "host.wait-connected",
-      "args": {
-        "timeoutMs": 60000
-      },
-      "expect": {
-        "connected": true
       }
     },
     {
