@@ -47,6 +47,12 @@ export function isHostRecord(value: unknown): value is HostRecord {
     // source, so a hand-edited registry cannot introduce a third state.
     && (record.modelSource === undefined || record.modelSource === null
       || record.modelSource === 'proxy' || record.modelSource === 'direct')
+    // Port history is a preference and is validated as one: every entry has to be
+    // a real TCP port, or a hand-edited registry could ask for a tunnel to
+    // nowhere on every reconnect.
+    && (record.publishedPorts === undefined || record.publishedPorts === null
+      || (Array.isArray(record.publishedPorts)
+        && record.publishedPorts.every(port => typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65_535)))
     && typeof record.autoConnect === 'boolean'
     && typeof record.createdAt === 'string'
     && typeof record.updatedAt === 'string'

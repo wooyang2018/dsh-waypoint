@@ -81,6 +81,20 @@ export interface HostRecord {
    * replaced without warning. While it is off the plugin only reads that host.
    */
   readonly autoProvision?: boolean | null
+  /**
+   * Remote ports this host's card published, so a reconnect can bring them back.
+   *
+   * The live tunnels are memory-only by nature — a port is bound by an `ssh`
+   * child and nothing survives that child exiting — but *which ports the user
+   * asked for* is a preference, not runtime state. Keeping it here is what makes
+   * a reconnect after a restart or an agent reconcile rebuild them instead of
+   * silently dropping every row. Absent means "none recorded", which is also what
+   * an older registry file carries.
+   *
+   * Republishing is deliberately lazy (see `#restoreForwards`): a host with
+   * dozens of ports must not spawn dozens of children the moment it connects.
+   */
+  readonly publishedPorts?: readonly number[]
   readonly autoConnect: boolean
   readonly createdAt: string
   readonly updatedAt: string
@@ -228,6 +242,14 @@ export interface HostView extends HostRuntime {
    * without knowing the fallback rule.
    */
   readonly autoProvision: boolean
+  /**
+   * Remote ports this host should be publishing, restored after a reconnect.
+   *
+   * A view of the *record*, not of the live tunnels — the runtime rows are
+   * `forwards` — so the card can tell a port it is about to rebuild from one it
+   * has already built. Absent for a host that never published anything.
+   */
+  readonly publishedPorts?: readonly number[]
 }
 
 /** Input accepted by `host/add`. */
@@ -358,6 +380,7 @@ export function toHostView(
     hasToken: record.token !== null,
     modelSource: record.modelSource ?? defaultSource,
     autoProvision: record.autoProvision ?? defaultAutoProvision,
+    ...record.publishedPorts === undefined ? {} : { publishedPorts: record.publishedPorts },
   }
 }
 

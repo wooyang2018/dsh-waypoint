@@ -1808,12 +1808,119 @@ export class RemoteHostsService {
     const existing = this.#runtimeFor(id).forwards.find(forward => forward.remotePort === remotePort)
     if (existing?.phase === 'listening' && children?.has(remotePort) === true) return existing
 
-    return singleFlight(this.#publishInFlight, `${id}\u0000${String(remotePort)}`, () => this.#publishPortOnce(id, remotePort))
+    const forward = await singleFlight(
+      this.#publishInFlight,
+      `${id}\u0000${String(remotePort)}`,
+      () => this.#publishPortOnce(id, remotePort),
+    )
+    // Recorded only once the tunnel is actually listening: a port whose forward
+    // failed is not something to rebuild on the next connect, and remembering it
+    // would turn one busy local port into a row that reappears forever.
+    if (forward.phase === 'listening') await this.#rememberPublishedPort(id, remotePort)
+    return forward
+  }
+
+  /**
+   * Stop publishing one port and forget that the user ever asked for it.
+   *
+   * Publishing is recorded on the host record so a reconnect can bring the
+   * tunnels back (`#restoreForwards`). That makes removal a first-class action:
+   * without it, every restored port would be one the user could never get rid
+   * of, and the record would keep re-creating it after each restart.
+   *
+   * @param id - host id.
+   * @param remotePort - the remote port to stop publishing.
+   * @returns the host view, with the row's foregrounds as they now stand.
+   */
+  async unpublishPort(id: string, remotePort: number): Promise<HostView> {
+    this.#assertAlive()
+    this.#requireRecord(id)
+    await this.#stopForward(id, remotePort)
+    await this.#forgetPublishedPort(id, remotePort)
+    this.#setForwardRow(id, idleForward(remotePort))
+    // The row stays visible as `idle` so the card can show the port's history;
+    // what changes is that a reconnect will no longer rebuild it.
+    this.#setRuntime(id, {
+      ...this.#runtimeFor(id),
+      forwards: this.#runtimeFor(id).forwards.filter(forward => forward.remotePort !== remotePort),
+    })
+    return this.view(id)
+  }
+
+  /**
+   * Remember that this host's card published one port.
+   *
+   * Idempotent, and written through the same queue as every other record change:
+   * a restart between two publications must not lose either, and the intent list
+   * is the only thing that survives the tunnel children.
+   *
+   * @param id - host id.
+   * @param remotePort - the remote port the user published.
+   */
+  async #rememberPublishedPort(id: string, remotePort: number): Promise<void> {
+    const record = this.#requireRecord(id)
+    const current = record.publishedPorts ?? []
+    if (current.includes(remotePort)) return
+    await this.#saveRecord(id, {
+      publishedPorts: [...current, remotePort].sort((left, right) => left - right),
+    })
+  }
+
+  /**
+   * Drop one port from the host's recorded intent list.
+   *
+   * @param id - host id.
+   * @param remotePort - the remote port the user stopped publishing.
+   */
+  async #forgetPublishedPort(id: string, remotePort: number): Promise<void> {
+    const record = this.#requireRecord(id)
+    const current = record.publishedPorts ?? []
+    if (!current.includes(remotePort)) return
+    await this.#saveRecord(id, { publishedPorts: current.filter(port => port !== remotePort) })
+  }
+
+  /**
+   * Rebuild the tunnels a previous session published, one at a time.
+   *
+   * Deliberately **not** done during `#doConnect`: a host with thirty recorded
+   * ports would spawn thirty `ssh` children the moment it connected, on every
+   * reconnect, including reconnects during provisioning. The ports are restored
+   * when their rows become visible instead — the same lazy shape the card already
+   * uses for everything else it shows.
+   *
+   * A failure is per-port and non-fatal: the row carries the reason and the host
+   * stays connected, exactly as a manual publish does.
+   *
+   * @param id - host id.
+   * @param limit - how many to rebuild in this pass.
+   * @returns how many were attempted.
+   */
+  async #restoreForwards(id: string, limit = 2): Promise<number> {
+    if (!this.config.portForwarding) return 0
+    const record = this.#records.get(id)
+    const wanted = record?.publishedPorts ?? []
+    if (wanted.length === 0) return 0
+    const live = this.#forwards.get(id)
+    const missing = wanted.filter(port => live?.has(port) !== true).slice(0, limit)
+    for (const remotePort of missing) {
+      try {
+        await this.publishPort(id, remotePort)
+      } catch (error) {
+        // `publishPort` already writes the row; this is only about not aborting
+        // the rest of the batch because one port's local number is busy.
+        this.ctx.logger.debug(
+          'dsh-waypoint: could not restore the published port %s on %s: %s',
+          String(remotePort),
+          id,
+          error instanceof Error ? error.message : String(error),
+        )
+      }
+    }
+    return missing.length
   }
 
   /** The body of one publication, run once per (host, port) while it is unsettled. */
-  async #publishPortOnce(id: string, remotePort: number): Promise<PortForwardRuntime> {
-    const children = this.#forwards.get(id)
+  async #publishPortOnce(id: string, remotePort: number): Promise<PortForwardRuntime> {    const children = this.#forwards.get(id)
     const live = children?.size ?? 0
     if (!children?.has(remotePort) && live >= MAX_FORWARDS) {
       throw new LocalError('port/invalid', `at most ${String(MAX_FORWARDS)} ports can be published per host`, {
@@ -1944,9 +2051,23 @@ export class RemoteHostsService {
     }
   }
 
-  /** Current forward state for one host. */
+  /**
+   * Current forward state for one host.
+   *
+   * Reading is also where a reconnect's recorded ports come back: the card asks
+   * this once when it renders, which is exactly "the user is looking at them".
+   * Restoring on connect instead would spawn one `ssh` child per recorded port on
+   * every reconnect, including the ones provisioning triggers.
+   *
+   * The rebuild is fire-and-forget by design — this method is synchronous and the
+   * card renders whatever rows exist now — and the next read shows the result.
+   *
+   * @param id - host id.
+   * @returns the host's forward rows.
+   */
   forwards(id: string): readonly PortForwardRuntime[] {
     this.#requireRecord(id)
+    if (this.#connected(id) !== undefined) void this.#restoreForwards(id)
     return this.#runtimeFor(id).forwards
   }
 

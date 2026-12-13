@@ -411,6 +411,11 @@ const HANDLERS: EndpointHandlers = {
     const forward = await service.publishPort(hostId, requireNumberField(body, 'remotePort'))
     return { forward }
   },
+  'host/ports/unpublish': async ({ service, payload }) => {
+    const body = requireRecord(payload)
+    const hostId = requireStringField(body, 'hostId')
+    return await service.unpublishPort(hostId, requireNumberField(body, 'remotePort'))
+  },
   'host/model-catalog': ({ service, payload }) => service.modelCatalog(requireStringField(payload, 'hostId')),
   'host/model-source': ({ service, payload }) => {
     const body = requireRecord(payload)
