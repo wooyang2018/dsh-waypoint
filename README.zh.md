@@ -307,6 +307,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [适配新的 DSH 版本](docs/contributing/adapting-to-dsh-releases.md)
 - [架构评审](docs/contributing/architecture-review.md)——2026-12 一次结构性评审的七条结论、每个数值上限的作用域、主机动作与状态表，以及哪一阶段修哪一条
 - [踩坑记录与历史决策](docs/contributing/pitfalls.md)——已经修掉的坑、量过又推翻的结论、被否掉的替代方案，以及明知的未做项；动某处机制之前先查一眼
+- [待办](docs/contributing/open-items.md)——还没做的事、各自卡在谁、以及关闭它的那条断言；它与机制页分开是刻意的：限制是永久的、决定只用论证一次，而这些行会被认领、会被删掉
 - [看似死代码但不能删](docs/contributing/dead-code.md)——看起来是死代码却不能删的条目，以及仍覆盖每一条的检查
 - [设计记录](docs/design/remote-catalog-bridge.md)——**`docs/design/`** 只保留两篇「别处没有记录其取舍」的设计文档：[镜像会话的远端命令与技能目录](docs/design/remote-catalog-bridge.md)与 [`@` 文件引用](docs/design/remote-file-references.md)
 - [发版](RELEASING.md)

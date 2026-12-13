@@ -29,11 +29,12 @@
 | 一个远端目录怎么变成本地工作区 | 本文开头那张图 + [§1 四件事](#1-四件事) |
 | 哪个包负责什么 | [§2](#2-每个包拥有什么) |
 | 插件替换了 DSH 的哪些服务 | [§3](#3-被替换的-host-服务) |
-| 这套设计的代价与已知限制 | [§4](#4-代价与已知限制) |
-| **我要改 X，该看哪一页** | [§5](#5-想改某处行为看哪里)——这张表是整页的出口 |
-| 三条贯穿全局的取舍 | [§6](#6-三条贯穿全局的取舍) |
-| 最大的那个类怎么读 | [§7](#7-mirrorservicets-的四个枢纽) |
-| 这些结论怎么被验证 | [§8](#8-这些结论怎么被验证) |
+| 哪些限制是墙、哪些是我们选的 | [§4](#4-被架构决定的边界) · [§5](#5-刻意不做的决定) |
+| 还有什么没做，谁在等什么 | [open-items.md](../contributing/open-items.md) |
+| **我要改 X，该看哪一页** | [§7](#7-想改某处行为看哪里)——这张表是整页的出口 |
+| 三条贯穿全局的取舍 | [§8](#8-三条贯穿全局的取舍) |
+| 最大的那个类怎么读 | [§9](#9-mirrorservicets-的四个枢纽) |
+| 这些结论怎么被验证 | [§10](#10-这些结论怎么被验证) |
 
 ## 1. 四件事
 
@@ -99,105 +100,51 @@
 
 比对结果落地的地方不一样：`workspaceFiles` 与 `workingDirectory` 把结果交给 `routing` 汇，于是设置页上有 `fileRouting` / `workingDirectoryRouting` 两行；`subprocess`、`sandbox`、`fs`、`workspaceChanges` 没有这样的字段，一次重命名只会进启动日志，没有任何设置卡片显示它。[adapting-to-dsh-releases.md](../contributing/adapting-to-dsh-releases.md) 的 §3 是逐条列出这些名单的迁移清单。
 
-## 4. 代价与已知限制
+## 4. 被架构决定的边界
 
-| 限制 | 直接原因 |
+这一节只收**约束**：缺的东西落在本仓库之外，写多少代码都消不掉，但 DSH 一改就会自然消失。它们与「我们决定不做」的区别是后续动作完全不同——前者只能写下来，后者是一张待办；那一类在 [open-items.md](../contributing/open-items.md) 里。
+
+判据只有一条：**约束是否落在本仓库之外**。这条隧道两端都是本仓库的代码（`packages/protocol` 的路由表、`packages/remote-agent`、`packages/local-plugin`），`provisionRemoteAgent` 成对部署它们，每条路由都过 `AgentCapability` 协商——所以「需要一条路由」不是边界，是待办。上一轮复核曾把这两者混为一谈，结论写成「33 条无一能改」，那一次错在把第三方 API 的规则套在了自己的线上。
+
+**但「路由在我们手里」不等于「消费方在我们手里」。** 有几条卡在 DSH 客户端或运行时才注册的服务上，这些才是真的仓库外。
+
+| 边界 | 外部约束是什么 |
 |---|---|
-| 超过 `mirrorMaxEvents` 的远端会话只镜像尾部 | 快照的语义是"最新一页"，更早的历史留在远端界面（[sessions.md](sessions.md)） |
-| 冷会话没有事件流，只能轮询 | 跟随需要内存里的日志，所以远端答 `session/not-live`；写不受影响，因为追加进会话的路由会先 resume（[session-events.md](session-events.md#5-上行事件流与序号映射)） |
-| 锚点目录是空的，本地读 `fs` 看不到任何东西 | 远端内容从不落到本地磁盘 |
-| `workspaceFiles` 的方法被改名会关掉文件路由，但**不是安静的** | 安装步骤先 `checkPatchContract`，不通过就告警并把 `fileRouting: 'bypassed'` 写进 routing 汇，设置卡片上会显示这一行（[files-and-terminals.md](files-and-terminals.md)） |
-| `workingDirectory` 的方法被改名会重新拿本地磁盘校验远端 cwd | 对着 `REQUIRED_WORKING_DIRECTORY_METHODS` 检查，报告 `workingDirectoryRouting: 'bypassed'`（[files-and-terminals.md](files-and-terminals.md)） |
-| 比 `type` 字段更老的 agent 把远端目录报成普通文件 | 该字段在协议上可选，缺它时本地适配器答 `result.type ?? 'file'`——**不是报错，而是目录看起来像文件**。今天的 agent 已经对目录答 `directory`（`fileStat` 专门为此不再抛错），所以这一条只对旧 agent 成立 |
-| 落在所有镜像工作区之外的远端 cwd 无法从本地菜单到达 | `fs` 适配器只经由工作区根把远端路径归属到主机，拒绝猜一个；agent 自己的工具仍能在那个目录里跑（[mirror-host-resolution.md](mirror-host-resolution.md)） |
-| 镜像会话的子 agent 起在主机上，主机 profile 没组合过的 backend 不可用 | 子会话属于拥有其父会话的进程——目录、seed、工具都是那个世界的——所以 start 转发而不模拟，拒绝时点名 backend（[sessions.md](sessions.md#3-门面-agentremotemirroragent)）。它**刻意**不映射到另一个 backend：`fork` 读父会话已完成的轮，`spawn` 不读，换一个会报一次看不到对话的交接 |
-| 转发出去的子会话激活握在主机进程里，主机重启就丢 | `result` 与 `dispose` 属于主机运行时返回的对象，无法从 Session id 重建。登记表有界且在内存里，缺失的 receipt 答 `subagent/unknown-child`，镜像把它报成 `subagent/receipt-lost` 而不是编一个结果（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
-| 转发的子 agent 提示只带文本 | 附件走 prompt 路由的暂存步骤，start 路由没有这一步，所以字节被拒绝而不是被悄悄丢掉 |
-| 未被 §3 列出的服务仍由本机作答 | 只拦截那张表里的服务。`tools` 只有注册、没有替换；`ctx.fs` **刻意只改读方法**（写仍落在本机那一侧，见 `packages/local-plugin/src/remote/fs.ts` 的 `replaceMethods`），因为写远端文件得走远端的路径校验，而那不是一次 `fs` 调用能表达的。**远端 diff 已经在表内**：改动卡片与 diff 走 `workspaceChanges` 的 `summary`/`diff` 转发到主机（`REQUIRED_WORKSPACE_CHANGES_METHODS`） |
-| 需要 SSH 可达；不做中继或 NAT 穿透 | 目前只有 `ssh -L` / `-R` |
-| 不支持 Windows 远端 | bootstrap 是 POSIX bash，Node.js 也按 Linux/macOS 处理 |
-| 远端终端需要一个有 `node-pty` 预编译的 OS | PTY 由 `@lydell/node-pty` 在 agent 进程里 fork，平台包里带二进制；没有解释器也没有 helper 进程 |
-| 转发到不同本地端口会打断 dev server 的绝对 URL | 页面会写出自己的 origin；对应的行会告警，修法是相对 URL 或 `base`（[port-forwarding.md](port-forwarding.md)） |
-| 端口转发可用，但页面仍拒绝在侧栏渲染 | 原生浏览器的 iframe 策略（`X-Frame-Options`、混合内容）不因一次转发而改变（[port-forwarding.md](port-forwarding.md)） |
-| 已发布的端口在重启或重连后消失 | 集合只在内存里；下一次点击会重新发布（[port-forwarding.md](port-forwarding.md)） |
-| 纯文本里的无 scheme 地址点不动 | 拦截器只读 `a[href]`，改写转写文本去补链接的方案被否掉（[port-forwarding.md](port-forwarding.md)） |
-| 远端 agent 早于 `session.catalog` 时镜像的 `/` 菜单是**具名拒绝**，不是空菜单 | 目录按 capability 协商，缺它时 `requireCapability` 抛 `agent/unavailable` 并指向"重装 agent"，绝不回落到本机 catalog——本机那份描述的是这台机器的登记表，把它显示在远端会话下正是这套分类要消除的分歧（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
-| 转发命令的结果可能晚于它自己的请求超时 | handler 合法地可以跑几分钟；结算仍从镜像日志回来（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
-| 压缩过的镜像只剩命令行，没有压缩卡片 | 只在窗口丢掉 checkpoint 的 span 或 agent 更老时发生：`isInjectedContext` 之外的事件都重放，包括压缩括号，放不下的卡片退化成命令行（[session-events.md](session-events.md#9-压缩卡片的重建)） |
-| 远端读失败时镜像的 `@` 菜单退回本机文件 | 空菜单会断言远端项目没有文件，所以只记日志并保留本地答案（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
-| 恰好落在镜像远端工作区里的本地路径被当成远端引用转发 | 归属先于拼写：远端菜单搜的就是那棵树，所以那里的路径算远端的；暂存附件仍可覆盖本地文件（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
-| 落在所有镜像工作区之外的远端 `/cd` 在 POSIX 客户端被当成本地路径 | 没有工作区根认领它，就无法与本地路径区分；与文件菜单同一个边界（[mirror-host-resolution.md](mirror-host-resolution.md)） |
-| 远端缺 `fileReferences` provider 时 `@` 菜单是**具名拒绝**，不是本机列表 | 远端对这种组合答 `request/invalid`；适配器据那句固定文案把它与『读失败』分开，给 `agent/unavailable` + 『重装 agent』的文案——一个永远不会服务这个菜单的组合，值得说的是原因而不是一个别的列表（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
-| 镜像会话的 goal、Team 模式与 job 名单路由需要较新的远端 agent | 每条路由按 capability 协商（`session.goals`、`session.team`、`session.jobs`）；老 agent 像断连主机一样被拒绝，而不是退回本地写或空名单（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
-| 镜像会话拒绝子 agent 的 prompt 与 interrupt、消息反馈、会话反馈、实时工具结果（`jobs.kill` 已转发） | 每一项都写远端进程拥有的状态，且各有不同的理由：子会话控制与实时工具值只存在于跑过那个工具的进程内存里，反馈会写进没人对账的日志。`jobs.kill` 曾经也在这里，但那条理由是「本版本没有相应路由」——那只是没做，已经补上（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
-| 对镜像会话做 fork 需要较新的远端 agent | `session/fork` 按 capability 协商；老 agent 像断连主机一样被拒绝，而不是把重放切进一个没人能跑的子会话（[sessions.md](sessions.md#8-归档重命名与-fork)） |
-| 被拒绝的 fork 显示通用"could not fork"而不是"打开源会话" | 镜像把 DSH 的 `session/fork-unavailable` 与 `session/migration-required` 重新抛成结构性 RemoteError，因为 Gateway 只为那种形状保留 code，侧栏的迁移动作按它分支（[sessions.md](sessions.md#8-归档重命名与-fork)） |
-| 镜像会话上 `/export` 被拒绝，页头下载给出远端界面提示 | ZIP 路由读的是**持久化**日志，而 seed 出来的镜像没有，下载会答 `session not found`；导出远端自己的日志需要本版本没有的下载通道（[session-adapters.md](session-adapters.md#9-斜杠菜单与命令执行)） |
-| `schedule` 不镜像，镜像的 job 名单只读 | `remote.schedule.*` 是主机全局登记表而不是会话状态，kill 一个 job 需要拥有 id 映射的路由（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
-| 远端 job 的 `spillPaths` 指的是远端主机上的文件 | 名单帧是远端自己的投影，原样转发；本地读不到那些路径（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
-| 在已物化的镜像会话上选 preset 被**转发**给宿主，宿主的拒绝原样回到界面 | `agent-preset/selected` 是宿主日志的事实，远端注册表会重组 Agent 并追加它；会话已开始过一轮时它答 `agent-preset/locked`，那句话就是用户要读的答案。本地不写任何节点；草稿仍走原装方法，由 `createSession` 消费（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
+| `workspaceFiles` 的方法被改名会关掉文件路由，但**不是安静的** | 方法名在 `@deepseek-ai/*` 的 `WorkspaceFiles.prototype` 上。本仓库能做的只有检测，而它已经做到：`checkPatchContract` 不通过就告警并把 `fileRouting: 'bypassed'` 写进 routing 汇，设置卡片上显示这一行（[files-and-terminals.md](files-and-terminals.md)） |
+| `workingDirectory` 的方法被改名会重新拿本地磁盘校验远端 cwd | 同上，`REQUIRED_WORKING_DIRECTORY_METHODS` 对活服务比对，结果进 `workingDirectoryRouting: 'bypassed'` |
+| 转发出去的子会话激活握在主机进程里，主机重启就丢 | `result` 是 DSH 在拆卸时算出的契约值，`dispose` 关闭一个活对象。重启之后那个对象不存在，**没有任何路由能把它载过来**（`remote-agent/src/service.ts` 的 `subagent-receipts.ts` 因此答 `subagent/unknown-child`）。从重放的子日志折叠出一个近似值是**另一个事实**，代码明说不编 |
+| 需要 SSH 可达；不做中继或 NAT 穿透 | 自建中继需要本仓库发不出去的基础设施。**跳板机是支持的**：`sshBaseArgs` 只注入 `-o` 选项且目标是别名，所以操作者 ssh config 里的 `ProxyJump` 会被尊重，发现流程还会给它打标（`sshBaseArgs` in `packages/installer/src/ssh.ts`） |
+| 转发到不同本地端口会打断 dev server 的绝对 URL | 页面自己写出的 origin 是远端字节事实，本仓库改不了它。`planLocalPort` 已经优先沿用远端号，**只在那个号在本机被占用时**才换号；不匹配的那一行会告警并给出相对路径/base 的修法（[port-forwarding.md](port-forwarding.md)） |
+| 纯文本里的无 scheme 地址点不动 | 拦截器只读 `a[href]`（`client/link-forwarding.ts`），而「改写转写文本去补链接」被 `pitfalls.md` 否掉了；窄版（只给 `127.0.0.1:port` 加链接）要先与渲染器的重渲染、选中与复制打一场没有赢面的仗 |
+| 远端 agent 早于 `session.catalog` 时 `/` 菜单是**具名拒绝** | 老二进制的 capability 集合。`autoProvision` 默认会重装自愈 |
+| 镜像会话的 goal、Team 模式与 job 名单路由需要较新的远端 agent | 同上 |
+| 对镜像会话做 fork 需要较新的远端 agent | `session/fork` 只在远端能 fork 时被广告 |
+| 镜像会话上 `/export` 被拒绝，页头下载给出远端界面提示 | 卡在 DSH 客户端：`sessionLogDownload` 在已安装依赖里**根本不存在**（运行时才注册），而 `ui.*` 只解析主文档。路由在我们手里，消费方不在 |
+| `schedule` 不镜像 | **改判为仓库外**：安装的 DSH 0.2.2-rc.5 未注册任何 `schedule` 服务——把 `node_modules` 里所有 `super(ctx, "…")` 枚举一遍，没有 schedule。远端没有可读的注册表，`remote.schedule.*` 是浏览器侧的名字。DSH 提供该服务并出现在 `remoteNamespaceInventory` 之前，这里没有可做的事 |
 
-「评估过、决定不做」的那几项——`mirror/service.ts` 的端口化、三份 `agentFor` 的合并、`remote-agent/service.ts` 的单类拆分、`workspace-add.ts` 的手写 DOM、`attachment.read` 的流式化——连同当时量过的规模与不做的理由，记在 [pitfalls.md](../contributing/pitfalls.md#明知的未做项)。
-
-**这张表有多少行不写在这里**，因为行数会随每一次得到结论的代价变化，而写死一个数会让它安静地过期——这一页已经因此错过一次：`5e54560` 修掉一行之后，说明句里那个读数还停在旧值上。要核对时数一遍：
+**这张表有几行，数一遍即可**，不写死数字：行数会随每一次得到结论的边界变化，而写死的数会在下次加一行时安静地过期。
 
 ```sh
-sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.md | grep '^| ' | grep -v '^| 限制 ' | wc -l
+sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architecture.md | grep '^| ' | grep -v '^| 边界 ' | wc -l
 ```
 
-`grep '^| '` 会连表头一起数进来，所以后面那个 `grep -v` 是必需的——少了它，你数出的行里会多出两列表头，而那个数没有意义（它把表头当成了一条限制）。
+`grep '^| '` 会连表头一起数进来，所以后面那个 `grep -v` 是必需的——少了它，数出的行里会多出表头，而那个数没有意义。
 
-### 4.1 这 33 条各自的处置
+## 5. 刻意不做的决定
 
-上表把两类东西写在了同一个形状里：**约束**（本仓库改不动）与**决定**（我们选了不做）。读者从「已知限制」四个字里分不出它们，而后续动作完全不同——前者只能写文档，后者是一张待办。下表给每一条一个处置，行号是上表从上往下数的第几行（表头不算）。
+这一节收**决定**：本仓库改得动，但我们评估后选了不做。每一行都带着当时的理由，因为「不做」与「做不动」在代码里长得一样，区分它们靠的是写下来的判断；没有理由的不做，下一个读者只能重新推一遍。
 
-**为什么「需要一条协议」不构成理由。** 这条隧道两端都是本仓库的代码（`packages/protocol` 的路由表、`packages/remote-agent`、`packages/local-plugin`），`provisionRemoteAgent` 成对部署它们，每条路由都过 `AgentCapability` 协商。所以「加一条路由」等于「加一条我们自己的路由」，旧 agent 按能力降级。把它当成不可逾越的边界，是把第三方 API 的规则套在了自己的线上——上一轮复核正是这么错的。
+| 决定 | 为什么不做 |
+|---|---|
+| 物化镜像（读穿缓存到锚点，`file.watch` 失效） | 那是一个独立项目，不是待办：同一份字节会出现两个写者，而且 `remote/` 下所有适配器都要从「路由」变成「缓存」。把它写成「迟早要做」会让人以为它只差一次重构 |
+| 为每个 subagent backend 预组合远端 profile | 远端 profile 确实由我们写（`packages/installer` 的 overlay），但把每个 backend 都塞进去会让远端启动变成一个兼容矩阵；猜错一次就是远端 `dsh web` 起不来，而那正是 `reconcileModelEnvironment` 已经在防的一类故障 |
+| `ctx.fs` 的写方法也转发到远端 | 写远端文件要一次远端路径校验加一条冲突规则（远端版本 vs 本地编辑），而锚点目录在本机是空的——一个在锚点上打开编辑器的人会把文件写进一个假目录。它与上一条绑在一起才有意义 |
+| 用响应头剥离代理让页面能在侧栏渲染 | 那等于让插件替远端站点关掉它自己选的保护（`X-Frame-Options`），同时仍然过不了混合内容与 framebusting，还把用户 dev 流量变成插件 MITM。真正的解法早已存在并且更便宜：`ForwardDelivery` 的载体回退（sidebar → window → 系统浏览器） |
+| 为 `jobs.kill` 之外的拒绝补本地替代实现 | 剩余三项各自的理由不同：子会话的 prompt/interrupt 要活子会话（远端有，缺路由，属于待办）；反馈会与镜像重放争第二个写者；实时工具结果只存在于跑过那个工具的进程内存里 |
+| 给 fork 拒绝的两个残余情形补动作 | 两个可操作 code（`session/fork-unavailable`、`session/migration-required`）已由 `mirror/refusals.ts` 保留，侧栏按它们分支。残余的是 DSH 自己的文案表——仓库外那半改不动，仓库内那半不值一个补丁 |
 
-**但「路由在我们手里」不等于「消费方在我们手里」。** 有几条卡在 DSH 客户端或运行时才注册的服务上（第 30 行的 `sessionLogDownload` 在已安装依赖里根本不存在），这些如实归为「仓库外」，而不是继续乐观。
 
-| # | 处置 | 落点与代价 |
-|---|---|---|
-| 1 | **待办·中** 加一条分页读：`GET /sessions/:id/events?from=&count=`，`sessionPersistence.open().read` 已在用 | 挂载成本随历史增长；`seedWindow` 的「切在轮次边界」必须保留 |
-| 2 | **待办·中** `assertCanFollow` 先 `resolveLiveSession`（复用 `resolveAgent` 的 resume）再跟随；本地按**需**开流 | 必须按需，否则 40 行侧栏 = 40 个 agent |
-| 3 | **不做** 物化镜像（读穿缓存）是一个独立项目 | 同一份字节两个写者；所有 `remote/` 适配器变缓存 |
-| 4 | **仓库外** 方法名在 `@deepseek-ai/*` 包里 | 检测已可观测（`fileRouting: 'bypassed'`） |
-| 5 | **仓库外** 同上 | `workingDirectoryRouting: 'bypassed'` |
-| 6 | **已修** 缺 `type` 时先 `file.list` 探测：列得出是目录，列不出退回 `file` | `remote/fs.ts` 的 `probeDirectory`；`remote-fs.test.ts` 两例，撤掉即红 |
-| 7 | **已修** `fs` 的 `order` 补 `session` + `lastResolvedSession()` | `remote/fs.ts`；`remote-fs.test.ts` 两例，撤掉即红 |
-| 8 | **不做** 远端 profile 由我们写，但为每个 subagent backend 预组合会破坏远端启动 | 与 `reconcileModelEnvironment` 同一类风险 |
-| 9 | **仓库外** `result`/`dispose` 是重启后已销毁的活对象 | 近似折叠是**另一个事实**，代码明说不编 |
-| 10 | **待办·中** 子 agent 提示加图像/文件 part，复用 prompt 路由的 `#admitForwardedFile` | `startActivation` 多一条准入路径 + 自己的字节上限 |
-| 11 | **不做** `ctx.fs` 只改读是有意的 | 写远端要冲突规则；与第 3 条绑一起才有意义 |
-| 12 | **仓库外（表述已改）** 自建中继要本仓库发不出去的基础设施；**跳板机是支持的**——`sshBaseArgs` 只注入 `-o`、目标是别名，用户 ssh config 的 `ProxyJump` 会被尊重 | 见上表修订后的措辞 |
-| 13 | **待办·大，但一半是决定** Windows 远端不是 OS 约束，是 bash 渲染 + `uname` 闸 + `StartMode` 三处我们的决定 | 每个字节级脚本断言都要第二份渲染器 |
-| 14 | **待办·中，一半在仓库外** 预编译平台集在 `@lydell/node-pty`；「加载不了就整台主机没终端」是 `probePty()` 的全有全无分支 | 可选：`util-linux script` 兜底，或明说降级的 pipe 模式 |
-| 15 | **仓库外（表述已改）** 页面自己写出的 origin 是字节事实 | `planLocalPort` 已优先沿用远端号，只在本地被占时才换号 |
-| 16 | **不做** 浏览器策略，且不做响应头剥离代理 | 剥离响应头 = 插件 MITM 且仍失混合内容与 framebusting；正确解法早已存在：`ForwardDelivery` 的载体回退 |
-| 17 | **已修** 发布意图记进 `HostRecord.publishedPorts`，卡片读行时惰性重建（一次两条）；新增 `host/ports/unpublish` 与卡片上的「取消发布」 | `service.ts` 的 `#rememberPublishedPort`/`#restoreForwards`/`unpublishPort`；`mirror-published-ports.test.ts` 四例 |
-| 18 | **不做** 通用链接化已被 `pitfalls.md` 否掉；窄版（只为 `127.0.0.1:port` 加链接）收益不抵重渲染与选中/复制的破坏 | — |
-| 19 | **仓库外** 老 agent 的能力集；`autoProvision` 默认会重装自愈 | 拒绝是正确行为 |
-| 20 | **待办·中** 命令「准入即答 + 结果走重放事件」，不再阻塞到 handler 结算 | 每个命令表面换形状；超时不再抛也会掩盖真卡死 |
-| 21 | **待办·中** 与第 1 条共用分页读：checkpoint 的 span 落空时按区间补取 | seed 多一次往返；本地表面出现窗口本不打算显示的历史 |
-| 22 | **已修** 远端读失败不再退回本机列表，答 `agent/error` 并点名主机；远端答「空」仍是空列表 | `remote/file-references.ts`；`remote-file-references.test.ts` 两例，撤掉即红 |
-| 23 | **待办·小** `#isRemoteMenuPath` 前加一道 `mintedHostForPath` 判别 | 与第 27 行的反向情形互换，并让菜单来源变成可见结果的依赖 |
-| 24 | **已修（随 7）** `fs` 与 `subprocess` 都已传会话证据；`working-directory` 用快照兜底 | 残余：POSIX 上本机同名文件仍按本机优先，这是有意的 |
-| 25 | **已修** 远端答「没有 provider」→ 具名拒绝 `agent/unavailable` +「重装 agent」 | 同第 22 条的落点 |
-| 26 | **仓库外** 能力协商；`autoProvision` 自愈 | — |
-| 27 | **部分已修** `jobs.kill` 已转发作 `session.job-kill`（远端注册表自己停，本机从不发信号）；剩余三项各自待办 | 子 agent prompt/interrupt 需活子会话（有，缺路由）；反馈会与镜像重放争第二个写者；实时工具结果需要自己的有界流与合并，否则会压满唯一那条隧道 |
-| 28 | **仓库外** `session.fork` 按能力协商 | — |
-| 29 | **不做** 两个可操作 code 已由 `mirror/refusals.ts` 保留；残余是 DSH 自己的文案表，仓库外的部分是它，仓库内的部分不值一个补丁 | — |
-| 30 | **仓库外** `sessionLogDownload` 不在依赖里（运行时注册），`ui.*` 只解析主文档 | — |
-| 31 | **待办·中** 只读：`remote.schedule.list`（host 级）+ 设置页一段 | 第一个非按会话寻址的镜像面，需要 UI 归属 |
-| 32 | **已修正为协议注解** `spillPaths` 无任何本地消费点，它不是功能缺陷 | 见上表 |
-| 33 | **已修** `POST /sessions/:id/preset` + `session.preset` 能力；本地不再替宿主判断，拒绝原样带回 | `remote-agent` 的 `selectForwardedPreset`、`mirror/service.ts` 的 `forwardPreset`、`namespaces.ts` 的适配器；`mirror-agent-preset.test.ts` 五例，撤掉转发即红 |
-
-**第 7 与第 24 条为什么能一条改掉一整类**：路径归属的第三层（「会话自己主机上的任何路径」）早就实现了（`mirror/path-owner.ts` 的 `session` 分支、`remoteContextForSessionPath`），`remote/subprocess.ts` 与 `remote/working-directory.ts` 都在用，**只有 `remote/fs.ts` 的 `order` 里没有 `session`**。DSH 的 `fs.resolve(path, opts: { cwd?, signal? })` 签名里没有会话，所以 `fs` 只能靠带 TTL 的 `lastResolvedSession()` 间接拿到——这是可用的近似而不是精确答案，把它写成「一行参数」会高估它。
-
-**第 17 条为什么必须同时给「取消发布」**：`#doConnect` 的旧注释自己写着「重连不知道用户还要哪些」。把意图记下来回答了那个问题，但一条重建出来、用户却删不掉的端口会变成永久的幽灵行，记录还会在每次重启后重新造出它。所以移除入口与持久化是同一件事的两半。
-
-**这张表回答「这道墙是不是真的」，不排期。** 真要做时，行号就是入口；四组「已修」由 `test/node/` 的用例守着，撤掉代码即红。
-
-## 5. 想改某处行为看哪里
+## 7. 想改某处行为看哪里
 
 | 想改的行为 | 入口 |
 |---|---|
@@ -218,7 +165,7 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 | 设置页行为 | `src/client/RemoteDevelopmentPanel.tsx` + `src/host-api/handler.ts` |
 | 启动时的默认值 | `packages/local-plugin/src/config.ts` 的 `CONFIG_DEFAULTS`（[configuration.md](../usage/configuration.md)） |
 
-## 6. 三条贯穿全局的取舍
+## 8. 三条贯穿全局的取舍
 
 上表逐条列了限制，但只有三条取舍真正决定了这套结构长什么样。读代码时如果某处看起来"绕"，八成是这三条之一在起作用。
 
@@ -228,7 +175,7 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 
 **三、为什么写操作能转发的转发、不能转发的明确拒绝，中间没有"先写本地"。** 归档、重命名、fork、goal、Team 模式、权限预设、模型选择每一项都写远端进程拥有的状态，而远端会把这些追加进它自己的会话日志——镜像随后把那次追加当成普通事件重放回来。如果本地先写一遍，就会出现两个写者写同一个事实，且远端那一份迟一步到达并覆盖掉本地的，用户看到的是自己的操作被撤销。所以这些适配器的规则统一为：能转发就转发，不能转发就**让这次操作失败并说明原因**，而不是写一个本地暂时正确的副本。归档这一对能力缺一个时也不例外——从前它"整体留给本地"，那让这一台机器看不见一个远端仍活着的会话，现在它拒绝。
 
-## 7. `mirror/service.ts` 的四个枢纽
+## 9. `mirror/service.ts` 的四个枢纽
 
 这个类绕不开四个私有字段，值得知道它们各自为什么存在——不是因为有一个检查在数它们（**那个检查已经删除了**，理由见 [pitfalls.md](../contributing/pitfalls.md#计量类预算全部拆除)），而是因为你要改动这个类时，这四个字段决定了哪些方法搬得走。
 
@@ -247,7 +194,7 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 
 注释里引用的成员必须真实存在，这件事仍有机器看守：`` `#member` `` 形式的引用由 `scripts/check/check-doc-symbols.mjs` 校验，与 `docs/` 里的引用共用同一份成员集合。
 
-### 7.1 长方法：它们是决策序列，不是状态大户
+### 9.1 长方法：它们是决策序列，不是状态大户
 
 `service.ts` 里最长的四个方法之所以长，原因不是它们抓住的状态多：
 
@@ -264,7 +211,7 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 
 **这条路的代价要说明白。** 净增的部分全是散文——签名、文档注释、空行。读者付一次散文的钱，之后每次读到的是更短的方法。拆与不拆的判据（以及"有没有网"比"块有多大"更决定风险）记在 [pitfalls.md](../contributing/pitfalls.md#风险与块的大小无关)。
 
-### 7.2 导航：七段横幅
+### 9.2 导航：七段横幅
 
 这个类有 227 个成员、8 110 行，所以它靠七段横幅定位。两个数字会随着改动漂移，核对时用 `grep -c` 而不是这句——曾经有一个检查每次 `pnpm typecheck` 都打印实测值，但那个检查已经删除了（[pitfalls.md](../contributing/pitfalls.md#计量类预算全部拆除)）。每段说明它为什么存在、**入口方法**是哪些：
 
@@ -278,13 +225,13 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 
 模块注释指向横幅而不是重复那份清单，所以两者不会漂移。这在代码上是纯加法：没有成员移动、没有行为改变、没有引入新抽象。
 
-### 7.3 这个文件值得哪种改动
+### 9.3 这个文件值得哪种改动
 
 **值得**：① 把有独立状态机的东西整个搬走（`approval-bridge`、`question-bridge`、`attribution`）；② 把同一个决策的多份副本收成一处（选型收窄 4→1、事件分类 4 表→1 表、**镜像停止 8 处→1 处**）；③ 让被引用的成员名真的存在、给文件加导航。
 
 **不值得**：为了行数拆分；为了"更整齐"重构那些共享 24 个可变字段的核心方法。后者已经量过：`MirrorRuntime` 的字段做连通分量后是一个 24 字段的整体，删掉任意单个方法都切不开它——那是设计的结果，不是整理不够。这两个结论来自 30 次重构的实际效果，过程记在 [pitfalls.md](../contributing/pitfalls.md#结构与度量mirrorservicets)。
 
-## 8. 这些结论怎么被验证
+## 10. 这些结论怎么被验证
 
 两层自动化覆盖远端面，哪一层都不是可省的：这里一条没有测试或场景覆盖的断言，是从代码读出来的，不是观察到的。
 
