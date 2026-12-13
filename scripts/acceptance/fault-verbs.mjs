@@ -76,6 +76,12 @@ export function restartRemoteScript(remoteHome) {
     'echo "oldpid=$OLDPID"',
     'echo "oldport=$OLDPORT"',
     'ENVF=$(mktemp /tmp/wp-fault-env-XXXXXX)',
+    // The replacement inherits the dead process's environment rather than being
+    // built from scratch, and that is not a nicety: `DEEPSEEK_API_KEY` lives there
+    // on a `nohup` deployment (there is no unit file to hold it), so a restart that
+    // dropped it would leave the host unable to answer a prompt — and every later
+    // scenario would fail for a reason this fault never caused, while the failure
+    // looked like the fault's own.
     'tr "\\0" "\\n" < "/proc/$OLDPID/environ" 2>/dev/null | grep -E "^[A-Za-z_][A-Za-z0-9_]*=" > "$ENVF"',
     // SIGKILL, deliberately — but no longer to dodge a product bug. A graceful
     // stop makes the dying process rewrite `agent.json` with `port: null` on its

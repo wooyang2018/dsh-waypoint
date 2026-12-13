@@ -115,6 +115,16 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 这两个场景要证明的是标题里那句话，而它是**方向性**的：一次 `goal/change` 不得声称超过转写实际持有的 goal 源消息数。那就是 `goalRoundsShort: false`，它在每一次运行里都成立，包括那些因为写死数字而失败的行。于是断言改成 `goalRounds: { min: 1 }`（让不变量非空）+ `goalRoundsShort: false`，pause 那半段接受 `create|complete|pause`——一个自己跑完的目标不能暂停，`/goal pause` 会答「not valid for the current state」。
 
+### 一个断言写对了样子，却比不出东西
+
+`fault.restart-remote` 结束前会数一遍主机上的 `dsh web` 进程，看有没有**别人**在同一个 `DSH_HOME` 上又起了一个，`core.exclusive` 就把那个数断言成 0。这条检查的意义写得很清楚（另一个开着 `autoProvision` 的客户端看见主机死了会起它自己的），文档也专门讲了一段，审计时读起来毫无问题。
+
+它从没失败过，因为比较写错了对象：它把每个进程的 `DSH_HOME` 和一个叫 `$DSH_HOME` 的变量比，而那段 `bash -s` 只设置了 `WP_HOME`。变量名眼熟——插件自己就用 `DSH_HOME`——所以写的时候看不出问题；运行时另一边是空字符串，**每个**进程都和它不相等，于是重复数恒为 0，任何主机上都报「独占」。
+
+**现在的规则**：这类"只能通过它自己的产物才能验证"的检查，在不进真主机的层上钉住它**生成的文本**，而不是钉住它的语义。`scripts/acceptance/fault-verbs.test.mjs` 就是为此存在的：它 import `restartRemoteScript()`、断言比较的是 `$WP_HOME`、且 `$DSH_HOME` 不再出现在那条比较里。这是唯一不需要两台互相配合的客户端就能防住它的形状——一个语义级测试无论如何写都得先有两台真主机，而它会在那之前一直绿。
+
+**同一类错误的第二种形状**：检查本身对，但**读它的人**不存在。`forward.publish` 一直在算 `sameAsPrevious`，场景却没人断言它，于是"重复发布幂等"这条性质在文档里成立、在 verdict 里不存在。判据是一样的：主张要能在某一条 check 里被指出来，否则它只是散文。
+
 ## 打包与发布
 
 ### 装好的 tarball 必须活得比 checkout 久

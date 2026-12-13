@@ -13,7 +13,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 ## 本页导航
 
-这页很长（17 节），因为「验收」这件事同时包含了运行器、驱动、场景、判定与人工兜底。按你手上的问题跳：
+这页很长（15 节），因为「验收」这件事同时包含了运行器、驱动、场景、判定与人工兜底。按你手上的问题跳：
 
 | 你要做什么 | 从这节开始 |
 |---|---|
@@ -24,7 +24,6 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | 判断某个行为该不该写成自动判定 | [判定检查，以及它们为什么有界](#判定检查以及它们为什么有界) |
 | 找不到自动化路径，只能人工确认 | [尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为) |
 | 跑整个套件 / 跑桌面载体 | [整个套件](#整个套件) → [桌面载体](#桌面载体) |
-| 这台机器连不上、隧道起不来 | [故障](#故障) → [转发](#转发) |
 
 ## 为什么环境必须先被认证
 
@@ -119,7 +118,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `settings-workspaces` | `ui` | 工作区行从设置页管理：在侧边栏移除过的镜像显示 **Removed here** 圆点，并以 **Restore mirror** 作为第一个菜单项；**Sync to this machine** 把它这一趟的报告留在按钮下方；就地输入的重命名到达 host 注册表；**Delete**（含就地确认）移除注册，而侧边栏那次删除是本地决定。状态经 `host/workspaces` 断言，点击经面板 |
 | `model-catalog` | `host` | 镜像会话的模型菜单是**远端**主机的目录，而一次选择被记下却不创建远端会话 |
 | `model-selection-refused` | `host` | 远端**拒绝**一个它服务不了的模型：`host/session/model` 以 `agent/error` / `remoteCode: session/model-unavailable` 抛错、客户端要渲染的 `uiKey` 是 `error.modelSelectionFailed`，而拒绝之后远端日志里**没有** `model/selection`、`promptCount` 仍是 0——被拒绝的选择不被记下。这是驱动层 `expectError` 的第一个用例 |
-| `forward-publish` | `host` | 远端 loopback 上的 dev server 被发布到本机：页面带着完整路径到达、WebSocket upgrade 完成**并且**帧到达、重复发布复用同一个本地端口（`sameAsPrevious`）而不是开第二条隧道 |
+| `forward-publish` | `host` | 远端 loopback 上的 dev server 被发布到本机：页面带着完整路径到达、WebSocket upgrade 完成**并且**帧到达、重复发布复用同一个本地端口（`sameAsPrevious`）而不是开第二条隧道。三条分开断言是因为它们分开失败：深路径说明请求没被改写；**帧**而不仅是 `101` 说明 socket 在握手之后没被终止或改写（那是 HMR 客户端体验到的「页面加载了但永远不更新」）；幂等说明一次落了两次的点击不会留下第二个 `ssh` 子进程。这是唯一一个负载造不了假的场景，所以它驱动真实的 `ssh -L`；远端那侧是一个单 socket 的 Python fixture（`remote.serve-fixture`），因为两个服务器绑一个端口不可能，而转发的要义正是它承载 dev server 所说的一切协议 |
 | `host-card-details` | `ui` | 展开主机卡片后读到用户看得见的那几行：**本地隧道**、**模型来源**、**自动部署**，`aria-expanded` 为真，转发端口区为空，且 `state` 报 `fileRouting` 与 `workingDirectoryRouting` 都是 `active` |
 | `host-disconnect` | `ui` | 点 **断开**：`state` 报 `connected: false` / `forwardCount: 0`；再点 **连接**：回到 `connected`，远端 agent 仍活着 |
 | `harness-smoke` | `ui` | 这一轮新增的 verb 在真主机上答得出来：`state.view`、`ui.count`、`ui.attr` 各自给出卡片与对话框需要的观测 |
@@ -150,7 +149,6 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `files-panel-remote` | `ui` | `remote.write` 在远端写一个带唯一标记的文件，右侧边栏的 **Workspace files** 列出它、打开后读到那个标记——面板读的是远端磁盘，不是本地空锚点 |
 | `terminal-input` | `ui` | 在远端终端里用 `ui.keyboard` 逐字键入 `echo WP-$((6*7))` 并回车，面板出现 `WP-42`。`terminal-remote` 只证明提示符在远端，这一条证明**按键到达了远端 PTY**——xterm 只转发真实按键，`fill` 永远到不了 |
 | `link-forward-click` | `ui` | 转写里那个远端 loopback 地址被渲染成 `target="_blank"` 的锚点、`href` 精确等于远端地址；同一端口经 `host/ports/publish` 发布后在本机服务 fixture 的内容与深路径。**点击那一半仍未证明**，见下：这一条的标题写明了它只管隧道那一半 |
-
 | `blank-promotion` | `ui` | 侧栏 **New session** 建的空白会话是**本地**的：它扛过一次远端重启，并在第一条提示时被提升成镜像会话。`mirrorRemote: false` 让其余每一行都不进侧栏，`requires.model` 付那次真实调用 |
 | `desktop-carriers` | `desktop` | 桌面外壳把一个外部地址交给系统浏览器，而浏览器载体在那里是 `window.open`——两个宿主的载体面不同，且差异是**单向**的（桌面缺的东西在 Web 上测不出来） |
 | `draft-isolation` | `ui` | 一条没发出去的草稿属于**一个**会话：切走时它被隐藏，切回来时它还在。`requires.model` 因为要先把会话做出来 |
@@ -158,37 +156,6 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `new-session-twice` | `ui` | 在工作区行上连点两次「新建会话」后，主机上仍然什么都没有。这一条的可见面就是**惰性本身**，所以它不需要模型 |
 | `permission-preset` | `ui` | 在镜像会话里换权限预设，变更到达**执行它的那台主机**，而不是只改本地设置 |
 | `session-slash-menu` | `ui` | 镜像会话里的 `/` 菜单是**主机的**目录，不是这台机器的 |
-## 故障
-
-`host-restart-recovery` 是第一个故意改动主机的场景，并且它明说了这一点：`requires.fault` 让收尾的 `run.identity-stable` 报 `skipped` 而不是失败，因为 agent 的 pid **本来就该**变——所有故障场景都要声明它，否则那次重启会被判成自己的失败。
-
-重启会保留它继承的环境（`/proc/<pid>/environ`，含模型 key）并把它重放进新进程。一次丢掉了它的重启会让远端答不出提示，之后每个场景都会因为一个那个故障从未造成的原因失败。
-
-这个场景最初撞出三件事，而**它们现在都在代码里**，因为三件都属于产品行为而不是验收方法——把一个产品缺陷写成验收页上的特例，代价是下一次没人知道那张页才算数：
-
-- **重连预算以时间计，不以次数计。** `reconnectWindowMs`（默认 120 000 ms）量的是**一段故障**从第一次失败起持续多久；`provisionRetryLimit` 现在是可选的次数上限（默认 0 = 不设）。规则连同它的理由在 `packages/local-plugin/src/reconnect-policy.ts`，用例在 `reconnect-policy.test.ts`。旧规则是 3 次尝试加 1 s / 2 s / 4 s 退避（约七秒），比一次冷启动 `dsh web` 还短，所以从重启里回来的主机会在它等的那个进程绑上端口之前就放弃。
-- **「已安装但没在跑」是单独的事实。** `discoverAgent` 现在分开抛 `agent/unavailable`（没装）、`agent/stopped`（装了，`agent.json` 写着 `port: null` / `stoppedAt`）和 `agent/state-unreadable`（撕裂读）；连接路径按**事实**分支，只有「没装」才走重装，`agent/stopped` 走重启。这条修的是 `SIGTERM` 之后一次完整 `npm install` 的误触发——那个本场景当初靠刻意 `SIGKILL` 绕开的 bug。
-- **窗口用尽不等于放弃。** 预算用完时主机进 `waiting`（不是 `error`），并挂一个低频探测（`maxReconnectDelayMs`，默认 30 s）只问 discovery 一次；主机回来就自动接上。同时**第二个 `dsh web` 起不来了**：`packages/remote-agent/src/state.ts` 的 `describeLiveSquatter` 在启动时发现同一 `DSH_HOME` 上已有活着的 `dsh`/`node` 就以具名原因拒绝启动。
-
-这一节现在只剩验收层自己的一条规则：
-
-- **它需要一台没有别的东西在管的主机，而这是两道门，不是一句叮嘱。** 另一个开着 `autoProvision` 的客户端会跟故障抢同一台主机，把 agent 重装成它自己的构建。第一道门是认证：三个故障场景都声明了 `requires.singleProcess`，主机上任何 `DSH_HOME` 里出现第二个 `dsh web` 就以 `environment-invalid` 拒绝（另一个 home 里的第二个进程通常就是操作者自己的 agent，所以按 home 判是默认，只有声明了这个要求才按整台机器判）。第二道是 agent 自己的启动检查：`describeLiveSquatter` 让同一 home 上的第二个 `dsh web` 起不来。`fault.restart-remote` 重启后等十二秒再数一遍进程，作为一道记录——`core.exclusive` 断言没有别人起过第二个。
-
-  这道计数曾经**永远不会失败**：它把每个进程的 `DSH_HOME` 和一个叫 `$DSH_HOME` 的变量比，而那个 `bash -s` 只设置了 `WP_HOME`，于是每个进程都和一个空字符串比较、每次都数出零个重复。名字眼熟就写了下来。修好之后它才真的在数，`fault-verbs.test.mjs` 用生成出来的脚本文本把这件事钉住——这是唯一不需要两台互相配合的客户端就能防住它的形状。
-
-## 转发
-
-`forward-publish` 是唯一一个负载造不了假的场景，所以它端到端驱动真实的 `ssh -L`。三条性质分开断言，因为它们分开失败：
-
-- **页面到达这里**，从 `http://127.0.0.1:<localPort>` 且深路径完整——这台机器上没别的东西应答那个端口；
-- **WebSocket upgrade 完成且帧到达**——单一个 `101` 只证明握手过了，帧才证明 socket 之后没被终止或改写，而那是 HMR 客户端体验到的「页面加载了但永远不更新」；
-- **重复发布是幂等的**——同一个本地端口回来，于是一次落了两次的点击不会漏掉一个 `ssh` 子进程。
-
-这三条各自的产品保障都在代码里，所以它们不是在测一个没有被设计的行为：端口选择优先用远端同号、撞号才换临时端口（`planLocalPort` in `packages/local-plugin/src/ssh/forward.ts`），撞号重试与规划重试都封顶在 `MAX_PORT_ATTEMPTS = 3` 且只对「本地端口被别人抢了」重试（`#publishPortOnce` in `packages/local-plugin/src/service.ts`）；幂等有两道——已 `listening` 且子进程还在就直接返回，并发发布再套一层 `singleFlight`（`publishPort` in 同一文件）；WebSocket 那一半没有产品代码可加，转发是裸 TCP，`ssh -L` 不解析 HTTP，帧能否到达完全由隧道决定。
-
-远端一侧是一个单 socket 的 Python fixture（`remote.serve-fixture`），因为两个服务器绑一个端口不可能，而转发的要义正是它承载 dev server 所说的一切协议。它结束前会把 fixture 停掉，好让下一次运行不继承一个被占的端口。（`python3` 在这台主机上本来就是认证的硬条件，见[认证检查什么](#认证检查什么)，所以这个 fixture 不额外声明它。）
-
-这一节到此为止：转发场景自己的性质就是上面三条。运行级的检查、`/tmp` 下的工作区约定与 `ui` 驱动契约分别住在[整个套件](#整个套件)与[写一个场景](#写一个场景)，它们与转发没有关系，只是写这个场景时恰好一起被想到了。
 
 ## 写一个场景
 
