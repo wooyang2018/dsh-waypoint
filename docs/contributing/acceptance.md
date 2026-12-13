@@ -443,7 +443,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 远端拒绝一个它服务不了的模型，拒绝被记下而不是被吞掉 | 已覆盖（拒绝那半边） | `model-selection-refused`：码与 `uiKey` 都对，且日志里没有 `model/selection`。**「触发器停在原来那个模型上」没有**——见「尚未找到自动化路径的其它行为」 |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
 | 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
-| 输入框里附上的文件到达远端会话 | **有场景，`native3` 上实测失败；根因已定位到输入框的准入决定，不在本仓库** | `attachment-roundtrip`，`native3`，运行 `2026-12-12T04-03-03-302Z-attachment-roundtrip`：49 项检查 44 通过 5 失败。**第一条失败就是根因**：`step13.ui.drop.intake` = `false`，`chips: []`，detail 是「the drop was dispatched but refused (see canAcceptDrop)」。后面三条（无 `user/message`、`attachmentParts: 0`）都是它的下游——提示从未被提交，所以 `#deliver` 从未运行。服务侧那一半已另行证明是对的（`draft-attachment-forward.test.ts`）。这条链的完整论证见「交接」一节 |
+| 输入框里附上的文件到达远端会话 | **有场景；`native3` 上仍失败，而两次被推翻的假设都记在「交接」一节** | `attachment-roundtrip`。这一条的历史比结论值得读：它先在 `native3` 上通过过（`final3-native3`，46/46，`attachmentParts: 3`），后又失败（`2026-12-12T04-03-03-302Z`，49 项 44 通过），而被当成根因的两条假设**都被后一轮证伪**——先是「`canAcceptDrop` 拒了拖放」，接着是「`ui.drop` 的 `intake: false` 说明输入框没收下文件」。后者错在**观测**上：`data-composer-chip` 只由 Lexical 的行内 chip 写，附件卡片是编辑器外的兄弟元素，所以那次运行一边报 `intake: false`、一边在截图里显示着 `attachment.txt · TXT 82B`。`ui.drop` 现在读的是卡片自己的文本，服务侧那一半由 `draft-attachment-forward.test.ts` 单独钉住。**当前失败的真实原因仍未确证**，条末列出的那三步（title → selection → permission）是下一轮的起点 |
 | 已发布的 dev server 端口在这里服务，含 WebSocket | 已覆盖 | `forward-publish` |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
 | 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
