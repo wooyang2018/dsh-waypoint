@@ -38,7 +38,7 @@ const event = { …, target: anchor, preventDefault() {…} }
 - window 级的 **bubble** 监听器**仍然触发了**（如果 `stopImmediatePropagation` 跑过，它不可能触发）；
 - `host/ports/publish` 一次也没被调用（`publishPort` 是唯一的 `await`，没被调用说明 `open()` 压根没进）。
 
-**那条一次性探针没有留下场景。** 现在的 `link-forward-click` 只证明**隧道那一半**——锚点渲染成 `target="_blank"`、`href` 精确等于远端地址、发布之后本机确实服务那个端口；它的标题自己就写着 *the click itself is not proven*。上面这三条观测要求的是一次**真的按下**，而驱动层没有「点一下但不要 `preventDefault`」这种 verb，所以它被记成人工验收步骤而不是代码（[acceptance.md](acceptance.md#尚未找到自动化路径的其它行为)）。不要把它读成「已经自动化了」。
+**那条一次性探针没有留下场景。** 现在的 `link-forward-click` 只证明**隧道那一半**——锚点渲染成 `target="_blank"`、`href` 精确等于远端地址、发布之后本机确实服务那个端口；它的标题自己就写着 *the click itself is not proven*。上面这三条观测要求的是一次**真的按下**，而驱动层没有「点一下但不要 `preventDefault`」这种 verb，所以它被记成人工验收步骤而不是代码（[open-items.md](open-items.md#验收覆盖的缺口)）。不要把它读成「已经自动化了」。
 
 而 `host/session/mirror` 在九次轮询里对同一个 id 一致地答出了主机，所以不是缓存里那个 `null`。四条候选死掉三条之后剩下的那个，就是「处理函数没跑」。
 
@@ -48,7 +48,7 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 `acceptance.md` 的判定机制设计得对：没有证据的 `met` 被拒、引用的产物必须存在、失败优先于悬而未决。问题不在机制，在**用法**——六条判定检查里，四条问的是产品已经在发布的事实（那行是不是绿的、菜单里有没有行、终端在不在远端、重复发布是不是同一个端口），而每一条都让整趟运行停在 `awaiting-judgement`，`suite.mjs` 把 4 折进 3，于是**带判定检查的场景永远不可能让套件返回 0**。
 
-**现在的规则**：判定是最后手段，写之前先问「产品把这件事发布成什么可观测的形态」。五条被换成精确断言之后，「全绿」第一次成为一个机器能给出的答案；余下那条原生文件选择的场景后来被**整个删除**（连同 `gate` 与 `keep-alive` 那套「停下等人」的语义；`--resume` 本身留着，它现在只用于把一份判定折进已经跑完的运行），因为它需要人在中途操作，而那不叫覆盖——见 `acceptance.md` 的「尚未找到自动化路径的其它行为」，那里现在写的是**人工验收步骤**，不是代码。
+**现在的规则**：判定是最后手段，写之前先问「产品把这件事发布成什么可观测的形态」。五条被换成精确断言之后，「全绿」第一次成为一个机器能给出的答案；余下那条原生文件选择的场景后来被**整个删除**（连同 `gate` 与 `keep-alive` 那套「停下等人」的语义；`--resume` 本身留着，它现在只用于把一份判定折进已经跑完的运行），因为它需要人在中途操作，而那不叫覆盖——见 [open-items.md](open-items.md#验收覆盖的缺口) 的「人工验收」一节，那里现在写的是**人工验收步骤**，不是代码。
 
 ### 需要人中途操作的检查，不要写成场景
 
@@ -62,7 +62,7 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 三处都修好、探针证明应用能在父进程退出八秒后仍答 `/json/version` 之后，结论仍然是把这条场景删掉：能力可以修，**「等人」这件事修不掉**。
 
-**现在的规则**：一条需要人在中途操作的检查，**一行代码都不写**——不留场景、不留 `manual` 标记、不留 `gate` 语义。它归入 `acceptance.md` 的「尚未找到自动化路径的其它行为」，写成用户直接操作界面的人工验收步骤。两个 `desktop` 修复作为孤立的好改动留下，理由见 `drivers/desktop.mjs`：shell 把地址交给系统浏览器之后，一次运行要重新附着一个新窗口，两处都需要。
+**现在的规则**：一条需要人在中途操作的检查，**一行代码都不写**——不留场景、不留 `manual` 标记、不留 `gate` 语义。它归入 [open-items.md](open-items.md#验收覆盖的缺口) 的「人工验收」一节，写成用户直接操作界面的人工验收步骤。两个 `desktop` 修复作为孤立的好改动留下，理由见 `drivers/desktop.mjs`：shell 把地址交给系统浏览器之后，一次运行要重新附着一个新窗口，两处都需要。
 
 ### 一条写了两遍而没人执行的规矩
 
@@ -101,11 +101,9 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 ### 手工装的远端 profile 让每次 resume 都失败
 
-用 `npm install` 往 `~/.dsh/profiles/web` 装 agent 并不等价于 `provisionRemoteAgent`：npm 把每一条 `peerDependencies` 落成真正的包，于是 `dsh-system-prompt` 在 DSH 核心已加载的那份之外，第二次注册 `deployment:persona-prefix`。
+这条的完整症状、两个手装痕迹的检查命令，以及为什么它读起来像「附件被拒」，写在 [testing.md 的「手工装的远端 profile」](testing.md#手工装的远端-profile-会让每次-resume-都失败)——那不是坑，是每个端到端运行之前要做的一次核对，所以它在测试那一页。
 
-它昂贵的地方是**什么都不像坏了**：profile 起来了，`health` 答得出，文本提示正常，坏的是每一次 Session resume（`resume failed: prompt section "deployment:persona-prefix" is already registered`）。镜像会话全走 resume，所以用户看到的是「转发给镜像会话的附件被拒绝」。
-
-**现在的规则**：agent 只经 pnpm 由 `provisionRemoteAgent` 安装；`ensureInstalled` 每次连接探测 `node_modules/@deepseek-ai/` 与 `package-lock.json` 这两个手装痕迹并告警点名主机。
+**这里只留它变成规则的那一句**：agent 只经 pnpm 由 `provisionRemoteAgent` 安装；`ensureInstalled` 每次连接探测 `node_modules/@deepseek-ai/` 与 `package-lock.json` 这两个手装痕迹并告警点名主机。
 
 ### 把 `lib` 的 `DOM` 开给 Node 工程
 
@@ -142,6 +140,50 @@ const event = { …, target: anchor, preventDefault() {…} }
 **现在的规则**：这类"只能通过它自己的产物才能验证"的检查，在不进真主机的层上钉住它**生成的文本**，而不是钉住它的语义。`scripts/acceptance/fault-verbs.test.mjs` 就是为此存在的：它 import `restartRemoteScript()`、断言比较的是 `$WP_HOME`、且 `$DSH_HOME` 不再出现在那条比较里。这是唯一不需要两台互相配合的客户端就能防住它的形状——一个语义级测试无论如何写都得先有两台真主机，而它会在那之前一直绿。
 
 **同一类错误的第二种形状**：检查本身对，但**读它的人**不存在。`forward.publish` 一直在算 `sameAsPrevious`，场景却没人断言它，于是"重复发布幂等"这条性质在文档里成立、在 verdict 里不存在。判据是一样的：主张要能在某一条 check 里被指出来，否则它只是散文。
+
+### 一个只被本地一侧证伪过的缺陷，根因在「选错了模型」而不在转发
+
+验收跑到过一条症状：附件 chip 与说明文案都在本地转写里，远端会话却**一个提示也没收到**。这条走了五轮，中途被两个错结论耽误过，两个的形状都值得留着。
+
+**当时看到什么。** 场景点工作区行上的 `+` 拿到一份 `LazyRemoteMirrorAgent` 草稿，拖进一个文件、发送。本地一切正常；远端会话日志只有三个事件（`permission/preset`、`sandbox/mode`、`approval/policy`），`promptCount: 0`、`attachmentParts: 0`，而**本地与远端都没有一条 error 或 warn**。在 `#sendPrompt` 周围加的探针**一行都没打印**。
+
+**两条弯路，都是「读到一个能解释症状的分支，就当成它被执行了」。**
+
+- **「`sendSession` 抛错并被静默吞掉」** —— 在 DSH 客户端源码里读到一处 `throw` 就当成了根因。被自己新增的浏览器控制台采集当场否证：`browser-console.json` 是空的。
+- **「`canAcceptDrop` 为假」** —— 一路追到 `useAccess('fileUploads/upload')`，推断它拒绝拖放。真机截图显示附件卡片就在输入框里（`attachment.txt · TXT 82B`），**那门是开的**。
+
+探针为什么一行都没打印，答案也不是「代码没执行」：`agent/pre-step` 上的提拔钩子第一行就把 `RemoteMirrorAgent` 与 `LazyRemoteMirrorAgent` 直接 `return next()`，所以 `#promoteNativeDraft` 对草稿**根本不会被调用**——它是「原生会话被拖进镜像工作区」那条路的处理器。那段代码在正确执行中被绕过了。
+
+**根因。** `#createBlankSession` 调 `#blankSelection(host.id)` 拿到一个选择，交给草稿的 `options`，**却没有写进 `PendingBlankSession.selection`**。物化时 `selectionForBlank` 读到 `undefined`，回落到 `this.#defaultSelection()`——**这台机器**的默认模型。把它转发给主机，主机拒绝：
+
+```
+LocalError: remote agent: model deepseek-official/deepseek-flash is not available on this remote host
+```
+
+这条拒绝发生在 `#applyDraftSelection` 里，而它排在 `#applyDraftPermission` **之前**，于是整条物化在这里中断；`#deliver` 的 rejection 走 `#reportBlank` → `reportBlankFailure`，那条 warn 在默认日志级别下不可见，**两侧都没有可读的证据**——这就是它活过几轮的原因。
+
+**现在的规则。** 两处一起改（`mirror/service.ts`）：`#createBlankSession` 把选择记进 `pending.selection`（`UNSTATED_SELECTION` 除外，它是「不转发」的占位）；`#blankSelection` 的**顺序**反过来——先问**主机自己的**目录，本机默认只作兜底。这个值不是显示用的默认值，而是一个要发给主机、由主机校验的选择，所以主机才是唯一权威：先问本机，等于让一台机器替另一台决定它能跑什么。
+
+**谁在守。** `lazy-session.test.ts` 的 `the selection a draft was opened under` 断言草稿带的是**主机报的**路由（撤掉修复时变红）；`mirror-draft-handoff.test.ts` 与 `remote-rename.test.ts` 的顺序断言各多了一句 `selection:`。真机判据在 `native3` 上量到 `promptCount 0→1`、`eventCount 3→17`、`attachmentParts 0→3`。
+
+**这一轮顺带补了两件观测。** harness 过去完全不看浏览器控制台，于是客户端异常在产物里是**零证据**；`drivers/page.mjs` 现在采 `console.error`、`console.warning`、`pageerror`、`requestfailed`（有界 300 条），`run.mjs` 写成 `browser-console.json`。`ui.drop` 过去只断言三个 drag 事件被派发，那个值在拖放**被忽略**时同样为真；它现在读附件卡片（`data-composer-chip` 只由 Lexical 的行内 chip 写，附件卡片是编辑器外的兄弟元素，所以早先按它去找是错的）。
+
+**还有一条方法论上的**：前两次诊断运行实际装的是**前一天打的 tarball**——跑了 `pnpm build` 却没重跑 `release-plugin.mjs`，于是探针一行都没出现，而当时读成了「路径没走到」。每次真机运行前确认 tarball 的 mtime 晚于源码，这条现在是 `package.fresh-archive` 检查。
+
+### 一次验收运行的现场记录（2026-12，两轮）
+
+这一条不是规则，是**交接记录**：一次套件跑完之后，哪些是产品缺陷、哪些是主机状态，以及重跑时容易踩什么。它会被下一次运行覆盖，所以只留结论，不留过程。
+
+**已修的两条产品缺陷**（都留在这里是为了记住形状，不是因为还开着）：
+
+| 缺陷 | 位置 | 证据 |
+|---|---|---|
+| 审批服务名写成 `userApproval` | 九处全部改为 `approval`（`remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具） | DSH 注册的是 `approval`：`#canSetApprovalPolicy()` 曾恒为 false，于是 agent 不公布 `session.approval`、`installMirroredApprovalPolicy` 静默返回空 disposer。两个方向都有断言，都验过在旧名字下会红 |
+| 空白会话的首条提示回退到硬编码 provider | `#blankSelection`（`22101a1`） | 同一次提交把 harness 的 `needsProvider` 门禁也删了——那道门只为此回退而存在 |
+
+**重跑时的四条**：一个 `dsh web` 一个 home（`env.certify` 会明确报出来）；tarball 必须比 `src` 新；远端 agent 要是这个 checkout 的构建；`autoProvision` 要关。前三条各有自己的检查，第四条是操作者的事——另一个客户端重连会把 agent 换回它自己的构建。
+
+**两轮的数字，别当成对照**：`m5` 在 43/44 时中止（`permission-preset` 等三条后来确认是断言写错或主机不可用）；`rerun2` 44/44 跑完、`40 pass / 3 fail / 1 environment-invalid`。剩下的两项都不是插件的缺陷：`blank-promotion` 是环境认证这一层的 `environment-invalid`，`attachment-roundtrip` 是上面那条已修的问题。**把这两个数字写在这里是为了让下一次不必重读日志，不是为了让你据此判断今天的代码**——要判断就跑一遍。
 
 ## 打包与发布
 
@@ -362,6 +404,24 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 **现在的规则**：旧 agent 与断连宿主机以同样的方式失败——写操作说它哪儿也没发生（`mirror/unsupported` 带「重装 agent」键），读操作报告失败而不是答一个空列表。
 
+### 审批队列曾经没有对账，通知会在取走时被销毁
+
+这是同一个心跳上挂着的两处缺陷，两者都读作「什么都没发生」。从一份已删除的评审归档里并过来，因为两处的形状都会重演。
+
+**审批队列缺三件套。** `question-bridge.ts` 有 `snapshot` 帧 → `#reconcile`（按远端 pending 集合关掉本地卡片）、过期墓碑（`QUESTION_EXPIRY_TTL_MS` / `MAX_QUESTION_EXPIRIES`）与队列条数上限；`approval-bridge.ts` **三件都没有**，于是排进 `#pendingApprovals` 的一条审批，如果远端已经不再 pending（远端 UI 先答了、或宿主重启丢了内存表），它会**永远留在队里**——下一次 flush 再为它开一张卡，而这张卡的答案会被远端以 `not pending` 拒绝。`grep -c "#reconcile\|expir" approval-bridge.ts` 曾经是 0。
+
+**通知在取走的那一刻消失。** `takeNotices()` 是**取空**语义（`this.#notices = []`），而客户端只显示 `notice.localSessionId === 当前会话` 的那几条，其余 `continue` 丢弃。于是用户在会话 A 时，属于会话 B 的「远端已归档 / 归档失败 / 重命名失败」会在**取走的那一刻**永久消失，`NOTICE_TTL_MS` 与 `MAX_PENDING_NOTICES` 根本来不及生效。
+
+**现在的规则**：审批流补 `snapshot` 帧 + `#reconcile` + 上限；通知按会话领取。**不动心跳本身**——500 ms 相对 `VISIBLE_SESSION_TTL_MS = 5 000` 是十倍裕度，那个比值是对的，错的是把队列与通知挂在「取走即销毁」的语义上。
+
+### 一个进程级的 FIFO 会让另一台主机看起来也变慢
+
+轮询曾经只有一道界（`MAX_CONCURRENT_POLLS = 4`，每进程），而隧道是每主机一条。`PollGate` 是 FIFO，所以一台慢主机上挂几十个会话时，**另一台正常主机的镜像要排在它们后面**。症状是「另一台也变慢」，而不是「这一台慢」——这条症状读起来完全不像并发上限，所以它会先被误判成隧道问题。
+
+**修法不是调大那个数字**（调大就会把隧道推向并发上限，而这正是 4 这个值的理由），是按主机分道：`23b1bdd` 落成 `PollGatePool`，一次轮询先取**它自己那台主机**的车道（`MAX_CONCURRENT_POLLS_PER_HOST = 2`），再取进程级的（4）。两个界都保留——只按主机分会放纵无限台主机，而事件循环与远端的日志读是共享的。**现在的数值与作用域表在 [connection.md §7.2](../internals/connection.md#72-数值上限各自的作用域)**。
+
+同一批改动还收敛了两处「两个副本今天一致、明天不一致」的字面量：`MAX_LISTED_ENTRIES` / `MAX_ENTRIES` 与 token 最短长度，都上移到 `@dsh-waypoint/protocol`，由 `scripts/check/check-limit-duplication.mjs` 守（在 `pretypecheck` 里：一个名字若在本地插件与远端 agent 两侧都声明，就必须从 protocol 导出并由两边 import）。它只比名字不比值，因为两个凑巧相等的数不是一条规则。
+
 ## 结构与度量：`mirror/service.ts`
 
 ### 七次「按名字拆分」
@@ -476,6 +536,8 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 这一节原本在 [architecture.md](../internals/architecture.md) 的 §4.1。它是「评估过、决定不做」的记录，与上面那些被否掉的方案同类，所以并到这里。**「没做」和「做不动」是两件事**，而两者在代码里长得一样——区分它们靠的是当时量过的数字，数字不写下来就会丢。
 
 **这张表有多少行不写在这里**（写这段话时是 7 行）：行数会随每一次「评估过」变化，而写死的数会在下次加一行时安静地过期。核对方法是数这张表本身的行。
+
+`mirror/service.ts` 还有三处**评估过、决定不动**的地方，从一份已删除的评审归档里并进来：它的**端口化**（只剩一条 type-only 边，运行时被擦除，而拆成结构化端口要多维护一份十个成员的声明）；`Mounting` 那 2671 行里 **`#mountRuntime`/`#ensureMirrorOnce` 的拆分**（两者共享 24 个可变字段，删任意单个方法都切不开——`architecture.md` §7.3 量过三十次重构的实际效果）；以及三份 `agentFor` 的**合并**（不成问题的是它们并不都走 `outdatedAgent`：三份各抛自己那一层的错，三个不同 code、三个不同类层级，所以能合的只是文案函数——合并前要先决定那三条路由该不该共用一次能力检查，那是行为问题不是整洁问题）。
 
 | 未做项 | 实测规模 | 为什么不做 |
 |---|---|---|

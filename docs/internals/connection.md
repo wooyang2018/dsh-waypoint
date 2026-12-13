@@ -1,6 +1,18 @@
 # 连接远端主机
 
-这页写给要改连接链路、或者正在排查「连不上」的开发者：从一次 `host/add` 到侧栏出现一个 `connected` 主机，中间只有五件事——发现、bootstrap、隧道、健康检查、重连，而每一次失败都落在其中一件上。重启、重装、切换模型环境这三个看起来相似的动作，差别也全在这里。
+这页写给要改连接链路、或者正在排查「连不上」的开发者：从一次 `host/add` 到侧栏出现一个 `connected` 主机，中间只有五件事——发现、bootstrap、隧道、健康检查、重连，而每一次失败都落在其中一件上。重启、重装、切换模型环境这三个看起来相似的动作，差别也全在这里；连上之后状态字段怎么流转、每道上限管多大范围，见 §7。
+
+## 本页导航
+
+| 你要做什么 | 从这节开始 |
+|---|---|
+| 看一遍从 `host/add` 到 `connected` 的全过程 | [1. 连接序列](#1-连接序列) |
+| 搞清「装了但没在跑」为什么是单独的事实 | [2. 发现：只读一个文件](#2-发现只读一个文件) |
+| 装不上时到底发生了什么 | [3. 装不了就说装不了：bootstrap 边界](#3-装不了就说装不了bootstrap-边界) |
+| 隧道为什么是一条 `-L`，什么时候多一条 `-R` | [4. 隧道](#4-隧道一条--l代理模式下再加一条--r) |
+| 主机掉线之后它怎么自己回来 | [5. 连接维持](#5-连接维持健康检查重连上限与降级边界) |
+| 分辨重启 / 重装 / 切模型环境 | [6. 重启与重装的差别](#6-重启与重装的差别) |
+| 卡片上的字段谁负责清、某个上限管多大范围 | [7. 主机状态机](#7-主机状态机哪个动作清什么以及每道上限管多大范围) |
 
 ## 1. 连接序列
 
@@ -129,5 +141,57 @@ return [
 - **重装**（`remote_host_provision`）是唯一会跑 `npm install` 和 `dsh plugin add` 的路径。它是**版本**差异需要的动作，也是重启路径报 `install/runtime-missing` 时卡片提供的动作。
 
 三者共享一个顺序约束：都先让远端写出新的状态文件，再让本地重新发现端点。端点（端口 + token）不是本地能算出来的东西，见 §2。
+
+## 7. 主机状态机：哪个动作清什么，以及每道上限管多大范围
+
+两件事都是**当前实现**，放在一起因为它们都回答「谁负责把卡片恢复成一致的」。前者是状态字段，后者是数值上限。
+
+### 7.1 动作 × 状态
+
+卡片上有十个动作，七个 `HostPhase`、二十九个 `HostDetail`，而每一格该清还是该置并不显然——漏清一格，卡片就会在断开后继续显示「retrying, attempt N」。这张表就是那件事的完整答案。
+
+`—` 表示该动作不碰这一项；「清」= 置空/置默认；「置」= 写一个新值。
+
+| 动作 | phase | detail | error / errorCode | retry | hostInfo | node | installBlocked | forwards |
+|---|---|---|---|---|---|---|---|---|
+| `add` | → discovering | — | — | — | — | — | — | — |
+| `connect`（成功） | → connected | 清 | 清 | 清 | 置 | — | — | — |
+| `connect`（失败） | → error | 保留（说明哪个阶段失败） | 置 | 清 | 清 | — | 永久失败则置 | 全清 |
+| `disconnect` | → disconnected | 清 | 清 | 清 | 清 | — | — | 全清 |
+| `refresh`（端口/token 变） | 走 `connect` | — | — | — | — | — | — | — |
+| `provision` | → installing | 置 preparing | 清 | 清 | 清 | — | 清 | 清 |
+| `upgrade` | → installing | 置 dshUpdating | 清 | 清 | — | — | — | — |
+| `restart` | → connecting | 置 restarting | 清 | 清 | 清 | — | — | 清 |
+| `restart`（失败） | → error | 保留 | 置 | 清 | 清 | — | — | 清 |
+| `setModelSource` | 走 `#applyModelEnvironment` | 置 reconcilingModel | 清 | 清 | 清 | — | — | 清 |
+| `installNode`（成功） | 不动 | 不动 | 不动 | 不动 | 不动 | 置 installed | 清 | — |
+| `installNode`（失败） | 不动 | 不动 | 不动 | 不动 | 不动 | 置 failed | — | — |
+| 健康检查失败 | → error | 保留 | 置；`isUnretryableAgentFailure` 为真则不重连 | 清 | 清 | — | — | 全清 |
+| 隧道自行退出 | → error | 置 reconnecting | 置 | 清 | — | — | — | 全清 |
+
+两格值得单独说明，因为它们曾经是缺陷的形状：
+
+- **`disconnect` 清 `detail` 与 `retry`。** 这两项描述的都是「在途或已排期的工作」，而断开的主机两样都没有。留着它们，卡片会先渲染 `retry`（「retrying, attempt N」）、再渲染上一次的 `installing`/`checkingAgent`——一个已经断开的卡片看起来正在忙。
+- **`restart`（失败）清字段**，并且**安排重连**。其余三个会在跟主机说话时失败的动作（`provision`、`upgrade`、`#applyModelEnvironment`）的 catch 都有 `#scheduleReconnect`；`restart` 曾经只有 `#markError` + `throw`，于是一次瞬时失败会把主机停在 `error` 等用户再点一次——而「不用再点一次」正是这个按钮存在的理由。永久原因（`install/runtime-missing` 转去重装）在它之前已经排除，`#scheduleReconnect` 自己也会在 `#installBlocked` 时拒绝。
+
+### 7.2 数值上限各自的作用域
+
+上限的作用域**各不相同**，把它们当成同一类数就会算错——把进程级的当成每主机的，会得出「这两台互不影响」的错误结论。
+
+| 作用域 | 常量 | 值 | 位置 | 谁能改 |
+|---|---|---|---|---|
+| 每进程 | `MAX_CONCURRENT_POLLS` | 4 | `mirror/poll-gate.ts`（`PollGatePool` 的进程级车道） | 代码 |
+| 每主机 | `MAX_CONCURRENT_POLLS_PER_HOST` | 2 | `mirror/poll-gate.ts`，`mirror/service.ts` 的 `#polls` 用一个 `PollGatePool` 同时施加两个界 | 代码 |
+| 每主机 | `MAX_FORWARDS` | 32 | `ssh/forward.ts`（两处强制），`service.ts` 的 `publishPort` | 代码 |
+| 每镜像 | `MIRROR_REPLAY_WINDOW` | 512 | `mirror/service.ts` | 代码 |
+| 每客户端（浏览器） | `STEADY_MS` / `HIDDEN_MS` / `MAX_BACKOFF_MS` | 500 / 5 000 / 8 000 ms | `client/promotion-poll.ts` | 代码 |
+| 每客户端（宿主侧表） | `VISIBLE_SESSION_TTL_MS` / `NOTICE_TTL_MS` / `MAX_PENDING_NOTICES` | 5 000 / 60 000 ms / 5 | `mirror/client-claim.ts` | 代码 |
+| 每远端进程 | `MAX_ENTRIES` / `MAX_DIRECTORY_ENTRIES` / `MAX_PAGE` / `MAX_LINE` | 2 000 / 500 / 1 MiB / 32 KiB | `remote-agent/src/files.ts` | 代码 |
+| 每会话（远端） | `MAX_QUESTION_EXPIRIES` / `QUESTION_EXPIRY_TTL_MS` | 64 / 15 min | `remote-agent/src/questions.ts` | 代码 |
+| 配置项（受 schema 约束） | `mirrorPollMs` / `mirrorMaxEvents` / `healthIntervalMs` / `reconnectWindowMs` / `provisionTimeoutMs` / `maxReconnectDelayMs` | 见 `config.ts` 的 `CONFIG_DEFAULTS` 与 `Config` 的 `min`/`max` | `local-plugin/src/config.ts` | 用户 |
+
+**轮询那两个界是有来历的**：拿掉每主机那个，一台慢主机上挂几十个会话时，另一台正常主机的镜像要排在它们后面，症状是「另一台也变慢」——读起来完全不像并发上限，所以会被误判成隧道问题。只按主机分而不留进程级那个也不行：事件循环与远端的日志读是共享的，无限台主机各自 poll 会压满它。
+
+核对这两张表：`grep -rn "^export const MAX_\|^const MAX_\|^export const [A-Z_]* = [0-9]" packages/*/src/**/*.ts` 重取数值，再逐个确认它属于哪一行；状态表按 `#setRuntime` 的调用点逐个数。
 
 相关页：[model-credentials.md](model-credentials.md)（key 落在哪台机器）、[workspaces.md](workspaces.md)（连接成功后侧栏才有的那些行）、[operations.md](../usage/operations.md)（运维视角的步骤与故障表）、[protocol.md](protocol.md)（`/health` 与版本规则的权威）。

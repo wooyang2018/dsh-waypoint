@@ -56,6 +56,7 @@
 | [适配新的 DSH 版本](contributing/adapting-to-dsh-releases.md) | 从一个已测试的 DSH 版本迁到下一个的完整清单 | 维护者 |
 | [架构评审](contributing/architecture-review.md) | 七条结构性结论、每个数值上限的作用域、主机动作与状态表、分阶段整改判据 | 维护者、准备动结构的人 |
 | [踩坑记录与历史决策](contributing/pitfalls.md) | 已经修掉的坑、量过又推翻的结论、被否掉的替代方案，以及明知的未做项 | 动手改机制之前先查一眼的人 |
+| [待办与验收覆盖的缺口](contributing/open-items.md) | 本仓库改得动但还没做的事（各自卡在谁、关闭判据），以及哪些行为今天没有机器证据、哪些只能人工验收 | 维护者、补场景的人 |
 | [看似死代码但不能删](contributing/dead-code.md) | 看起来没人引用却必须留下的符号，以及仍覆盖它的检查 | 维护者 |
 
 ## `design/` — 设计取舍

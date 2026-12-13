@@ -13,16 +13,16 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 ## 本页导航
 
-这页很长，因为「验收」这件事同时包含了运行器、驱动、场景、判定与人工兜底。按你手上的问题跳：
+这页很长，因为「验收」这件事同时包含了运行器、驱动、场景与判定。按你手上的问题跳：
 
 | 你要做什么 | 从这节开始 |
 |---|---|
 | 第一次跑，先确认这台机器配得上跑验收 | [为什么环境必须先被认证](#为什么环境必须先被认证) → [认证检查什么](#认证检查什么) |
 | 读懂一次运行的输出与退出码 | [退出码](#退出码) |
-| 知道一个场景到底能证明什么 | [驱动](#驱动) → [覆盖归属](#覆盖归属) |
+| 知道一个场景到底能证明什么 | [驱动](#驱动) → [场景表](#已有的场景) |
 | 写一个新场景 | [写一个场景](#写一个场景) → [场景锁](#场景锁) |
 | 判断某个行为该不该写成自动判定 | [判定检查，以及它们为什么有界](#判定检查以及它们为什么有界) |
-| 找不到自动化路径，只能人工确认 | [尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为) |
+| 想知道某个行为今天有没有证据 | [open-items.md](open-items.md#验收覆盖的缺口)（覆盖归属 + 缺口 + 人工验收步骤） |
 | 跑整个套件 / 跑桌面载体 | [整个套件](#整个套件) → [桌面载体](#桌面载体) |
 
 ## 为什么环境必须先被认证
@@ -123,7 +123,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-lazy` | `host` | 对一个镜像工作区打开空白会话只在本地创建会话、远端什么都不建，而镜像查询已经把它归属到它的主机——这正是「第一条消息还不存在时 dev server 链接就能转发」的原因 |
 | `terminal-remote` | `ui` | 在镜像会话里打开的终端是**远端**主机上的 shell：面板标题是 `Remote ·`，提示符停在远端工作区路径上 |
 | `session-archive` | `ui` | 对一个**已展开工作区里、轮次已结束的**镜像会话按 `Ctrl+Alt+A`，把它从**远端**列表移到归档集合，也就是 [sessions.md](../internals/sessions.md#8-归档重命名与-fork) §8 那条「本地到远端」的归档承诺。行按 `row: "created"`（`data-row-key`）定位，展开按 `aria-expanded="false"` 命中本场景自己的路径——两处都曾是「随便第一行」，在会话多于一个的工作区里会归档别人的会话 |
-| `session-archive-refused` | `ui` | 断连时按 `Ctrl+Alt+A`：那句「远端会话没能归档」到达页面（`ui.text` + `includePortals`，因为它是一条 portal 里的 toast），而那一行**没有变**（`ui.count` 的 `stableFor`）；`host.connect` 之后同一个动作成功，`session.list` 里那一条消失。失败那一半用**真实断连**造，不用注入一条会失败的路由——理由见[尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为)。它也钉住了「拒绝之后 `session.list` 仍列着它」，即那次失败**没有**打到远端 |
+| `session-archive-refused` | `ui` | 断连时按 `Ctrl+Alt+A`：那句「远端会话没能归档」到达页面（`ui.text` + `includePortals`，因为它是一条 portal 里的 toast），而那一行**没有变**（`ui.count` 的 `stableFor`）；`host.connect` 之后同一个动作成功，`session.list` 里那一条消失。失败那一半用**真实断连**造，不用注入一条会失败的路由——理由见[open-items.md](open-items.md#验收覆盖的缺口)。它也钉住了「拒绝之后 `session.list` 仍列着它」，即那次失败**没有**打到远端 |
 | `session-id-copy` | `ui` | 镜像会话的行菜单在 DSH 自己的 **Copy Session ID** 旁提供 **Copy remote Session ID**，两个不是同一个 id：新项把 host 的 `session.create` id 放进剪贴板，原生项放本地镜像的。`mirrorRemote: false` 让其它每一行都不进侧边栏，而一次提示才让这个会话有行——日志里没有轮的会话不列，所以这个场景声明 `requires.model` |
 | `session-fork` | `ui` | `Ctrl+Shift+F`（web 绑定；桌面载体是 `Ctrl+Alt+F`）从侧边栏 fork 打开着的镜像会话，**远端**目录恰好新增一个种子来自源前缀的子会话，侧边栏显示它那一行。跑在 `/tmp/waypoint-acceptance` 一次性 home 上，因为 fork 路由只存在于本构建的 agent 里；本地的切分、边界翻译与两个拒绝码由 `remote-refusals.test.ts` / `agent.test.ts` 的单元测试钉住，真实主机那一半由 `test-e2e/session-fork.e2e.ts` 钉住 |
 | `attachment-roundtrip` | `ui` | 拖到镜像会话输入框上的文件以文件分片出现在远端日志里——字节过了隧道，而远端引用的收据是它自己的 |
@@ -144,7 +144,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-model-first-turn` | `ui` | 菜单选一个模型、再发一条提示后，日志里有非空的 `model/selection` 且 `promptCount` 增加——菜单选择真的随轮次走了，而不只是一条本地偏好 |
 | `files-panel-remote` | `ui` | `remote.write` 在远端写一个带唯一标记的文件，右侧边栏的 **Workspace files** 列出它、打开后读到那个标记——面板读的是远端磁盘，不是本地空锚点 |
 | `terminal-input` | `ui` | 在远端终端里用 `ui.keyboard` 逐字键入 `echo WP-$((6*7))` 并回车，面板出现 `WP-42`。`terminal-remote` 只证明提示符在远端，这一条证明**按键到达了远端 PTY**——xterm 只转发真实按键，`fill` 永远到不了 |
-| `link-forward-click` | `ui` | 转写里那个远端 loopback 地址被渲染成 `target="_blank"` 的锚点、`href` 精确等于远端地址；同一端口经 `host/ports/publish` 发布后在本机服务 fixture 的内容与深路径。**点击那一半仍未证明**——它的标题写明了它只管隧道那一半，剩下的一半在[尚未找到自动化路径的其它行为](#点一个被转发的-dev-server-链接会真的在浏览器里打开它人工验收不写进代码) |
+| `link-forward-click` | `ui` | 转写里那个远端 loopback 地址被渲染成 `target="_blank"` 的锚点、`href` 精确等于远端地址；同一端口经 `host/ports/publish` 发布后在本机服务 fixture 的内容与深路径。**点击那一半仍未证明**——它的标题写明了它只管隧道那一半，剩下的一半在[open-items.md 的人工验收步骤](open-items.md#点一个被转发的-dev-server-链接会真的在浏览器里打开它) |
 | `blank-promotion` | `ui` | 侧栏 **New session** 建的空白会话是**本地**的：它扛过一次远端重启，并在第一条提示时被提升成镜像会话。`mirrorRemote: false` 让其余每一行都不进侧栏，`requires.model` 付那次真实调用 |
 | `desktop-carriers` | `desktop` | 桌面外壳把一个外部地址交给系统浏览器，而浏览器载体在那里是 `window.open`——两个宿主的载体面不同，且差异是**单向**的（桌面缺的东西在 Web 上测不出来） |
 | `draft-isolation` | `ui` | 一条没发出去的草稿属于**一个**会话：切走时它被隐藏，切回来时它还在。`requires.model` 因为要先把会话做出来 |
@@ -273,326 +273,11 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 1. **白名单。** 证据按命名字段收集。`env.mjs` 里的 `readAgentState` 命名它返回的字段，所以 `agent.json` 里的 bearer token 压根不被读；agent 自己的路由由主机上的一个 Python 进程调用，所以这台机器上不需要 token。
 2. **脱敏**（[`redact.mjs`](../../scripts/acceptance/redact.mjs)）作用于一切被打印或持久化的东西，包括按 key 名——`{ "token": "…" }` 一旦被解构看起来就是个普通词，所以 key 本身即是证据。
 
-## 尚未找到自动化路径的其它行为
+## 没有自动化路径的行为在哪里
 
-这一节列出**今天没有自动化覆盖**的行为，以及各自缺的是什么。判断标准很窄：不是「麻烦」，而是「这一轮已经把能试的路径都试过并失败」。
+哪些行为今天没有机器证据、各自试过哪些路、以及需要人按步骤确认的那几条，全部搬到 [open-items.md](open-items.md#验收覆盖的缺口) 的「验收覆盖的缺口」一节。这一页只留**怎么跑、怎么读、怎么加一个场景**——那两样东西的寿命不同：「已覆盖什么」每跑一轮都会变，而一条命令不变。
 
-**一条原则**：含 UI 交互的验收场景必须能由 agent 自己跑到结束并判定。一条需要人在中途操作才能完成的检查**不写进套件**——把它做成一个停在 `awaiting-judgement` 的场景，只会让整套永远无法报绿，而那并不是覆盖。
-
-### 镜像会话里「继续」让远端续上——人工验收，不写进代码
-
-**用户看到的行为**：在一个镜像到远端的会话里，上一轮跑完后点输入框的**继续**（或发送一个空内容的提示），远端那一轮的模型**接着上次的话**继续输出，而不是开一个新轮次、也不是什么都没发生。
-
-**为什么自动化不了**：服务层那一半已经钉住了——`mirror-continuation.test.ts` 断言空内容数组被转成 `continuation: true` 发往宿主机，删掉 `#sendContinuation` 那一行它会红。缺的是**看得见的那一半**：要证明远端真的续上了，得让远端的模型先跑到一个可续的状态，再观察它接着上次的上下文输出。这需要一个会说话、且能停在半途的模型，以及一次真实的轮次；场景驱动的 `/api` 层只能观察事件序列，而「续写的答案接得上」没有机器可读的判据——它是内容的连续性，不是状态字段。
-
-试过并失败的路径：
-
-| 尝试 | 结果 |
-|---|---|
-| 场景里发一条空 `content` 的提示，断言远端日志出现 `turn/start` | 能过，但 `turn/start` 只说明**有一轮开始了**，不说明它接的是上一轮。一个把续写当新轮次处理的实现同样能通过，所以这是假通过 |
-| 断言 `promptCount` 递增 | 同上：计数只证明"收到了什么"，不证明"接上了" |
-| 用一个空轮次当续写的对象 | 远端在没有东西可续时答 `session/agent-busy`——那是**拒绝**路径，已在服务层覆盖，证明不了成功路径 |
-
-**人工验收怎么做**（直接操作应用，不跑任何脚本）：
-
-1. 打开一个镜像会话，发一条会产生较长回答的提示，等它跑完。
-2. 点输入框旁的**继续**。
-3. 确认新输出**接着上一轮的思路**，而不是重新开始、也不是复述上一轮。
-4. 确认远端会话的轮次计数只加一（同一轮被续上，而不是新开一轮）。
-
-第 3 步是判据：前两步在一个把续写误当普通提示的实现里也会"看起来正常"。
-
-### 对一条远端路径点「打开」不会在本机打开它——人工验收，不写进代码
-
-**用户看到的行为**：在一个镜像会话里，对一条**远端**路径用「在文件管理器中显示 / 用默认应用打开」，本机**不打开任何东西**，而是看到一句点名宿主机的话（`"<path>" lives on <host>; open it there` 之类的形状）。
-
-**为什么自动化不了**：适配层那一半已经钉住了——`mirrored-session-world.test.ts` 的四例断言宿主路径被拒、镜像锚点下的路径被拒、本地路径照旧、远端路径不给应用，删掉 `installMirroredPathOpening` 会让四例都红。缺的是**入口那一步**：这个动作的触发器在 DSH 客户端里，而场景驱动的 `ui` verb 只认识它自己那套 role/selector；它至今没有任何 verb 去点「打开路径」那种菜单项，也没有一个可观测的产物能证明"本机的某个应用被要求打开了一个文件"——那正是 `link-forward-click` 那条已经付过代价的形状（点一下，看本机有没有真的动作）。
-
-试过并失败的路径：
-
-| 尝试 | 结果 |
-|---|---|
-| 只断言 `host/session/path` 之类路由抛错 | 那证明的是服务层拒绝，与上面的单元测试同一个层，不是用户可见的那一半 |
-| 点文件面板里那条路径的右键菜单项 | 需要先找到那个菜单项的稳定 selector；文件面板的行由 DSH 渲染，本仓库没有它的锚点，而按文本匹配会跟着八种 locale 走 |
-| 断言本机没有新进程被拉起 | 这是"证明缺席"，`acceptance.md` 已把它列为假通过的写法；而且一个已经开着的编辑器会让它永远通过 |
-
-**人工验收怎么做**（直接操作应用，不跑任何脚本）：
-
-1. 打开一个镜像会话，在文件面板或转写里找到一条**远端**路径。
-2. 对它点「在文件管理器中显示」或「用默认应用打开」。
-3. 确认本机**没有**任何窗口/应用被拉起。
-4. 确认页面上出现一句点名宿主机的话，而不是一个 `bad-request` 式的通用错误。
-5. 反过来做一次：对一条**本机**路径用同一个动作，确认本机的那个应用**正常打开**——这一半证明适配器没有把所有路径一起拒掉。
-
-第 5 步不能省：只验「远端被拒」的话，一个把功能整体关掉的实现同样能通过。
-
-### 点一个被转发的 dev server 链接会真的在浏览器里打开它——人工验收，不写进代码
-
-**用户看到的行为**：在一个镜像会话里，点转写中那个远端 loopback 地址（`http://localhost:5173/`、`http://127.0.0.1:<port>/` 这类形状），那个端口的页面**当场**就在本地打开（侧栏页签或新窗口，取决于修饰键与载体），而不是原生导航到一个在这台机器上什么都没有的地址，也不是第一次点击没反应、要再点一次。
-
-**为什么自动化不了**：`link-forward-click` 证明的是**隧道那一半**——锚点渲染成 `target="_blank"`、`href` 精确等于远端地址、发布之后本机确实服务那个端口与深路径；它的标题自己写着 *the click itself is not proven*。缺的是**真的按下**那一次：驱动层没有「点一下但不要 `preventDefault`」这种 verb，而任何对这个动作的观测都必须同时看到「拦截器跑了」「导航被压下了」「发布发生了」三件事——那正是这个缺陷当初的指纹（三条同时出现，而单元测试里一条都没触发，见 [pitfalls.md](pitfalls.md#单元测试构造的事件是真实点击从不产生的那个形状)）。
-
-试过并失败的路径：
-
-| 尝试 | 结果 |
-|---|---|
-| 按 handler 的单元测试断言（构造事件、anchor 放在 `target` 上） | 真实点击从不产生这个形状：转写渲染在 shadow root 里，跨过边界的点击被 retarget 成宿主元素，handler 在第一个守卫处就返回了——这正是它活了很久的原因 |
-| `page.mouse.click` 打那个锚点 | 点击确实发生了，但它真的会导航/开窗，于是断言只能"看本机有没有动作"，与下面那条同病 |
-| 断言本机进程数变多了 | Chrome 会把地址交给已在运行的实例然后自己退出，所以第二次投递永远读成 `none`；而且这是"证明缺席"，一个已经开着的浏览器窗口会让它永远通过 |
-
-**人工验收怎么做**（直接操作应用，不跑任何脚本）：
-
-1. 在一台已连接主机的镜像会话里，让远端起一个 dev server（`python3 -m http.server 5173` 之类），确认转写里出现了那个地址。
-2. 点它**一次**。
-3. 确认页面**当场**在本地打开，且地址栏是本机的 `127.0.0.1:<localPort>`，路径与远端打印的一致。
-4. 确认设置页那张主机的展开行里，该端口有一行 `listening` 的转发。
-5. 回到转写里再点**同一个**链接一次，确认本机端口号**没有变**，页签照旧能读——重复点击不该重启那个正在被读的 `ssh`。
-
-第 5 步是幂等那一半的人工对应物：没有它，一个每次都新开一条隧道的实现同样能通过前四步。
-
-
-
-**用户看到的行为**：在桌面应用里，把一个非图片文件（从系统文件对话框选中，而不是从浏览器上传）放进镜像会话的输入框，它会变成一个 `@<path>` 引用；发出后远端收到的是这个文件的内容。
-
-**为什么自动化不了**：preload 暴露了 `__DSH_HOST_PATHS__.pathFor(file)`，而它只对**由操作系统交给应用**的文件作答。`setInputFiles` 造的合成 `File` 会走上传分支——那证明的是浏览器那一半，不是 shell 那一半。所以选择必须经过原生对话框，而原生对话框没法从 Node 驱动。
-
-试过并失败的路径（都在真机上量过）：
-
-| 尝试 | 结果 |
-|---|---|
-| `page.setInputFiles` / 合成 `DataTransfer` | 走上传分支，证明不了 shell 分支 |
-| `dispatchEvent('click')` 点输入框 `+` 打开的 `/` 菜单里 **文件 file** 那一行 | 行高亮，选择器不开：合成事件没有用户激活 |
-| 同样的行改用 `page.mouse.click`（可信指针） | 原生 `打开` 对话框**确实弹出**（`#32770`），但文件还是得有人选 |
-| `windows_computer_use` 的 click / keypress 打向那个对话框 | `HOST_INPUT_DENIED`：桌面输入不允许指向 DSH 宿主窗口 |
-| 用 UIA `ValuePattern` 直接写「文件名」框 | 本机枚举不到那个 `Edit`（整棵子树遍历会超时），`NO_EDIT` |
-
-**人工验收怎么做**（直接操作应用，不跑任何脚本）。**这是人的待办，不是 agent 的**：下面每一步都由一个人在桌面窗口里点击，不由任何 agent 执行，也不需要跑任何脚本。agent 的职责到「写下这份清单并说明为什么自己做不到」为止；再往下它就会开始假装验证过了。
-
-1. 在桌面应用里打开一个镜像到远端的会话。
-2. 点输入框旁的 `+` → **文件 file** → 在系统对话框里选一个文本文件 → **打开**。
-3. 确认输入框里出现的是一个 `@路径` 引用 chip，**不是**一个上传的文件卡片。
-4. 发出这条消息，确认远端会话里收到的内容就是那个文件的正文。
-
-第 3 步是关键：引用 chip 说明 preload 的桥答了话（桌面分支）；上传卡片说明它没答（浏览器分支）。
-
-`AGENTS.md` 里有两句关于这件事的话仍然成立：agent 的桌面输入工具拒绝把 DSH host 窗口当目标（`HOST_INPUT_DENIED`），而 Windows 拒绝一个辅助进程对那个对话框调 `SetForegroundWindow`。
-
-### 其它
-
-以下每一项**不是人的待办**，是 agent 还没做成的事——缺的是环境或能力，不是缺一个人去点。写在这里是为了让「没覆盖」有名字，而不是把它们混进上面那份人的清单。
-
-- **审批到达本地卡片并把决定送回远端。** 缺的是一个**产品层**的决定，不是场景。DSH 0.2.2-rc.5 把审批服务注册成 `approval`（`declare module '@deepseek-ai/cordis' { interface Context { approval: ApprovalService } }`），而本仓库曾有九处代码查 `userApproval`；`ctx.get` 对没注册的名字答 `undefined`，于是 `#canSetApprovalPolicy()` 永远答 false、agent 从不广告 `session.approval`、`installMirroredApprovalPolicy` **静默返回空 disposer**。**已经改完**：服务名统一为 `approval`，两个方向都有断言（`patch-contract-coverage.test.ts` 的「a service name this repository has to guess right」、`agent.test.ts` 的同类用例），各自验过在旧名字下会红。peer 区间不需要动——`0.2.2-rc.2` 与 `0.2.2-rc.5` 两端都只注册 `approval`，所以整个支持范围原本都够不到，这不是一次基线迁移。剩下要做的只是**在真机上跑一遍**，那需要一台配好凭据、能让模型真的调一个写工具的主机。
-
-- **提问到达本地卡片。** 这一条试了八种假设，全部实测推翻：`mirrorRemote: false`（设成 `true` 结果相同）、能力守卫（`question.follow` 在 agent 广告的能力清单里）、路由路径（`/questions/events` 确实在已部署的包里）、agent 版本（换成 `1.5.1` 后结果相同）、本地流未连（`#syncHost` 是唯一调用者，`syncHostNow` 在镜像关闭时直接抛错——但镜像打开后卡片仍不出现）。**当前状态是可复现的观测，不是结论**：`ask_user_question` 被调用（`tool/call` 有 1 条），`tool/result` 永远是 0，页面无卡片，主机日志无 warning。
-
-- **重启后原生空白在第一次提示时被提拔。** 链路已经全部打通（`blank-promotion` 场景，见场景表）。它在本机仍报 `environment-invalid`，但原因**不再是插件缺陷，也不再是门禁**：当初让它在**每台**主机上都失败的那个缺陷——`#createBlankSession` 在 `#defaultSelection()` 为空时硬编码回退到 `deepseek-official`——已由 `22101a1` 修掉（本机默认 → 主机目录 `default` → `UNSTATED_SELECTION` 三档，最后一档让远端跑自己的路由），**同一次提交把 `needsProvider` 这道门也一起删了**：那道门存在的唯一理由是抓这个回退，回退没了它就没有可认证的对象。所以这一条现在的状态是「等一台能真的答一轮的主机」，与第一条（审批）同类；它不再声明任何 provider 门禁。
-
-- **旧 agent 上的拒绝**（重命名缺 `session.rename`、断连拒绝、已命名草稿不物化）。harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以跑不出缺能力的 agent；`autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、能被改回旧版本的主机。
-
-- **一次被远端拒绝的模型选择**——已覆盖，见 `model-selection-refused`。正向的一半（远端确实收下了选择，`session.snapshot` 的 `selectionSeq` 增长且 `promptCount` 仍为 0）由 `session-model-first-turn` 与 `model-catalog` 覆盖；反过来的那一半——客户端**真的收到一个它渲染得出的拒绝**——曾经没有路径，而现在由驱动层的 `expectError` 补上。留在这里的是那段历史里仍然成立的部分，以及**没有**被这条能力解决的那一截：
-
-  | 尝试 | 结果 |
-  |---|---|
-  | `ui.text` / `ui.attr` 读选择器的瞬时提示 | 读不到。DSH 的 `Toast` 渲染在 composer 卡片的 portal 里，`ui.*` 的 role/selector 只解析主文档；portal 是兄弟节点，按选择器找它就是找不到。**读法已补**：`ui.text` 现在接受 `includePortals: true`，把非 `<body>` 的顶层根**排在 `limit` 之前**读——只把它追加到 body 文本后面是不够的，composer 页面的 body 在任何可见文案之前就有几千字节脚本，一个 `limit` 会把追加的那段整个截掉，而读到的人只会说「屏幕上没有这句话」 |
-  | 断言 `host/session/model` 抛错 | **已解决。** `run.mjs` 原来把抛出的步骤一律记为场景失败，所以「预期内的拒绝」没有写法；现在步骤可以声明 `expectError: { code?, message? }`，抛错即通过、抛错内容不符仍失败、**该抛而没有抛也算失败**。`session.model` 接受任意 `provider/model`，所以一条不存在的模型就足以触发远端拒绝，不需要注入故障 |
-  | 让远端目录广告一个它装不了的模型 | 需要一台能改 provider 表的主机，且目录的 `models` 由远端 agent 自己报；场景声明 `autoProvision: false` 时改不了它，声明 `true` 会让远端 `dsh web` 重启一次 |
-  | 断开主机再点选择 | 断连时拒绝发生在 `#requireConnectedHost`，路径与"远端拒绝"不同，证明不了后者 |
-
-  结论：**服务层那一半已覆盖，UI 那一半判定为不可闭合。** `session.model` 指一个远端路由不了的 `provider/model`、步骤声明 `expectError: { code: … }`，这一半由 `model-selection-refused` 覆盖（见覆盖归属表）。剩下的是「拒绝之后用户在**选择器**里看到那句话」，而它需要一件互相矛盾的事，见下。
-
-**判定为不可闭合，两条互斥的路都试过。** 一条合法场景要让选择器里**列出**那一行、又让远端在选中时**拒绝**它：列出要求该 `provider/model` 出现在主机 `llm.listProviders()` 里，而 `session/model-unavailable` 只在它**不在**那份列表里时才产生。
-
-  2026-12-13 在 `native3` 上试过绕过这个互斥性的第二条路——**断开主机后点选择器**，让拒绝来自连接层（`#requireConnectedHost` 抛 `host/not-connected`，带 `ui: error.hostNotConnected`，而 selector 的 `catch` 会把它渲染成 toast）。前半段成立：菜单打开了、子菜单也打开了。**但断连时远端目录是空的**，客户端于是渲染自己的空态「暂无可用模型」，根本没有可点的行。**断连把可选项一起拿走了，而不是留下一个会被拒的选项**——这一路当场放弃，没有留下场景文件。
-
-  **后来那条互斥性被绕开了。** 那个名字今天属于另一个场景：`session-model-refused-ui` 确实存在，走的是「菜单列出模型 → 选一个主机服务不了的 → 读那句话」这条人的路径，靠 `ui.text` 的 `includePortals` 读到 portal 里的 toast（`404a17f`）。上一层那句「不可闭合」说的是**断连**这第二条路，不是这个名字——把两者读成一件事会让下一个人以为这个缺口还开着。
-
-  现在的覆盖分两层，两层都记在这里是为了下次不必重试：**服务层**——远端拒绝一个它服务不了的模型、拒绝不被记下——由 `model-selection-refused` 覆盖；**文案层**——被拒的选择在用户的语言里说出来、触发器不动——由 `packages/local-plugin/test/client/model-catalog-merge.test.ts` 的 `reports a refused pick in the user’s language and leaves the trigger alone` 覆盖。剩下的只有「那句话出现在**选择器**里」，而要造出它只能让主机报一个它随后拒绝的模型，那是篡改主机。
-
-   `ui.text` 的 `includePortals` 仍然保留并已在机制层验证过（见上表第一行），因为它解决的是「portal 里的句子读不到」这个真实缺陷。它**现在有了合法场景**：`session-archive-refused` 读的那句「远端会话没能归档」就是一个 portal 里的 toast，所以这个选项不再只是留着备用。机制层那一条是 [`ui-verbs.test.mjs`](../../scripts/acceptance/ui-verbs.test.mjs)：它用一个**真实 Chrome**页面（`findChromium()` 起的那一个，不是 DOM 替身）把三件事钉住——portal 里的句子在不开选项时**读不到**、开了之后**读得到且排在 `limit` 之前**（把实现改回「追加到 body 之后」，这条会红）、以及 portal 不会漏进一次没要求它的读。本机没有 Chrome/Edge 时它以**可见的 skip** 说明原因，而不是假装通过——`launch()` 的两个失败分支各有一条用例覆盖，因为一个从没被执行过的 skip 与一个假的通过没有区别。
-
-- **归档失败时那一行留在列表里**——**已覆盖，由 `session-archive-refused` 证明**，而且用的是一次真实故障。
-
-  这条原先被记成「判定为不可达」，理由是「远端 `archive` 返回错误而连接仍然活着」这一半走不到：`RemoteAgentClient.archiveSession(sessionId, stopActivity = true)` 的 `stopActivity` 默认为真，远端路由把它读成「停掉活动再归档」，于是 `WorkspaceActiveSessionError` 永远不会出现。那个论证只对了一半——它证明的是**那一种**失败不可达，而不是归档不会失败。真正会失败的是连接：`archiveRemoteFor` 经 `#withClient` → `#requireClient`，主机不在就是 `host/not-connected`，而用户会遇到的正是这一种。
-
-  所以场景断的是**连接**，不是路由：`host.disconnect`（`fault-verbs.mjs`）把主机放下，按 `Ctrl+Alt+A`，断言 toast 里那句话（`ui.text` + `includePortals`，因为 DSH 把 toast 渲染在 `body` 之外的 portal 里）与那一行**都没有变**（`ui.count` 的 `stableFor`），`host.connect` 之后同一个动作成功、`session.list` 里那一条消失。前后两半缺一不可：只有拒绝那半，证明不了被拒的是连接而不是这个动作本身；只有成功那半，`session-archive` 已经覆盖了。
-
-  **`fault.fail-route` 仍然不做，而它现在连「替代品」都不需要了。** 它要在远端 agent 里开一个「某条路由必定失败」的开关，读法只有两种：加一条谁都不用的诊断路由（协议面永久多一个名字与一份校验），或让它读一个只有测试会写、生产二进制里为测试存在的文件。两者都是为测试改产品，而且换来的是一条关于产品**产生不出来**的状态的断言。断连不同：它是真实可达性故障，产品侧不需要为它多一条路，而它触发的拒绝链条是产品自己写的——拦截器把 `not-connected` 与 `unsupported` 分开（`ArchiveSupport`），镜像服务排一条 `remoteArchiveFailed` 通知，客户端在 `host/session/open/claim` 心跳上把它渲染成 toast。
-
-  这条路顺带修出两个真实缺陷，两个都读作「什么都没发生」：断连时 `canArchiveRemote()` 读的是被断连清空的 `hostInfo`，于是归档被拒成 `error.remoteArchiveUnsupported`（「请更新远端 agent」）且**不排通知**；取消归档更糟——同一个 `false` 被当成「agent 不支持」，于是**只取消本地归档**，远端仍归档着、仍拒绝每一步模型调用，正是 `sessions.md` §8 明令禁止的「恢复了但已经死掉」。现在两者都按 `host/not-connected` 处理：归档照常转发并带着「请检查远端连接后重试」拒绝，取消归档**失败关闭**、什么都不写。`session-archive-remote-first` 的三条用例钉住这三件事，每一条都验过在旧行为下变红。
-
-  `ui.count` 的 `stableFor`（窗口内反复测量，任何变化即失败）是这一条能成立的前提：读得再准，也需要一个真实事件可以等，而这里的真实事件就是「归档被拒了」。**写下这些是为了下一个人不再把同一套论证重跑一遍，也不再去做那条注入。**
-
-## 覆盖归属
-
-假主机的替身证明不了这个插件：它只能证明插件被一个替身满足了，而 `scripts/e2e-review/` 早就找到过两个所有假件都放过的缺陷。这张表列出这些行为，以及**今天**由谁覆盖——不是计划中的。
-
-| 行为 | 覆盖率 | 在哪 |
-|---|---|---|
-| 镜像工作区行带着插件的面板渲染出来 | 已覆盖 | `settings-page` |
-| 移除镜像工作区保留远端工作区 | 已覆盖 | `workspace-remove` |
-| 工作区行能解释、同步、恢复、重命名并移除注册 | 已覆盖 | `settings-workspaces` |
-| 插件接受的提示到达远端日志 | 已覆盖 | `session-prompt` |
-| 远端 DSH 能重启且主机恢复 | 已覆盖 | `host-restart-recovery` |
-| 空白会话是惰性的：第一条提示之前没有远端会话 | 已覆盖 | `session-lazy` |
-| 镜像会话的模型菜单是远端主机的目录 | 已覆盖 | `model-catalog`、`model-menu` |
-| 远端拒绝一个它服务不了的模型，拒绝被记下而不是被吞掉 | 已覆盖（拒绝那半边） | `model-selection-refused`：码与 `uiKey` 都对，且日志里没有 `model/selection`。**「触发器停在原来那个模型上」没有**——见「尚未找到自动化路径的其它行为」 |
-| 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
-| 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
-| 归档失败时那一行留在列表里，并说出原因 | 已覆盖 | `session-archive-refused`：断连 → 快捷键 → portal 里那句话 + 行数在 3 s 窗口内不变；重连后同一个动作成功。**不是**注入一条失败路由，见上文 |
-| 断连时的取消归档失败关闭 | 已覆盖（服务层） | `session-archive-remote-first` 的 `keeps a disconnected host’s Session archived`；UI 那一半没有单独场景，因为它是同一条快捷键的反向动作 |
-| 输入框里附上的文件到达远端会话 | **已覆盖，`native3` 上实测通过** | `attachment-roundtrip`：`promptCount: 1`、`eventCount: 17`、`attachmentParts: 3`，`session.await` 等到了 `user/message`。修复前同一场景停在 `eventCount: 3`、`attachmentParts: 0`——两处代码都以为对方已经定下了草稿的模型路由，于是回落到本机默认并被主机拒绝。修复是 `e533ea5`，在 `native3` 上验证过（`attachment-roundtrip` 与 `blank-promotion` 都通过），单测是 `the selection a draft was opened under`。**被推翻的两条假设**与被自己仪器否证的那一条记在「交接」一节 |
-| tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
-| 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
-| 选中的模型确实随第一条提示被转发 | 已覆盖 | `session-model-first-turn`（非空 `model/selection` + `promptCount` 递增） |
-| 断开的主机拒绝 `+` 且不创建本地空白 | 已覆盖 | `workspace-dialog-nohost` 证明了「没有已连接主机时对话框以 Connect a remote host… 收尾」这一半；**「断开之后点 `+`」那一半仍未覆盖**，因为一个场景只能声明一次 `noHost`，而断开是一个运行期状态 |
-| 全局「新建会话」动作解析到当前远端工作区 | 已覆盖 | `new-session-global`：侧边栏顶部的 **新建会话** 在镜像工作区打开时仍走远端路径，且远端会话数不变（惰性）。**按钮的 accessible name 是「新建会话」，不是「新会话」**——后者是侧边栏顶部那个本地动作 |
-| 连点两次工作区的「新建会话」仍保持远端创建惰性 | 已覆盖 | `new-session-twice`：连点两次之后 `session.list { compare: true }` 仍答 `unchanged` |
-| 镜像会话里敲 `/` 出现远端命令 | 已覆盖 | `session-slash-menu`：点输入框的 **添加文件或调用指令** 打开 `/` 菜单，断言其中出现 **压缩 compact**、**目标 goal**、**下载日志 export** 三项——这些由远端 Agent 组合，本地菜单没有 |
-| 审批到达本地 UI 且决定回到远端 | **场景已写好并在 `native3` 上跑过；卡在凭据，不是卡在场景** | 新增 `session-approval-card`：先 `agent.info` 断言 `session.approval` **在能力清单里**（`native3` 实测 49 项，含 `session.approval`、`approval.follow`、`approval.answer`——这条正是审批服务名修复的直接证据），再设 `ask`、发一条要求写文件的提示、等卡片、点允许、断言远端日志有 `approval/asked` 与 `approval/decided`。`native3` 上的结果是**提示到达了远端而那一轮以 `MISSING_CREDENTIAL` 结束**：`llm-deepseek: no API key for provider route "deepseek-official"`。根因已查到最底层——该主机唯一的 provider 是 `tt-switch-50bd93b4-…`（`apiKeyEnv: TT_SWITCH_DEEPSEEK_HARNESS_…_API_KEY`），本机 TT Switch 代理在 `127.0.0.1:15721` **确实在监听**，但 `dsh web` 的进程环境里**没有那个变量**，所以没有任何路由可用。补它需要一台把 key 放进 `dsh web` 环境的机器，不是补一个 verb |
-| 提问到达本地卡片 | **未覆盖，同上** | 同样要模型主动调 `ask_user_question`，卡在同一个凭据上 |
-| 两个工作区的未发送草稿互相隔离 | 已覆盖 | `draft-isolation`：往第 0 行输入 `DRAFT-ONLY-IN-A`，切到第 1 行时 `ui.selected` 断言选中确实换了、输入框为空，切回第 0 行时草稿恢复。**「切换发生」由 `aria-selected` 证明**，所以「草稿被共享」与「点击没生效」不再混为一谈——这正是它第一次没被提交的原因 |
-| 重启后创建的原生空白在第一次提示时被提拔 | **有场景，但本机报 `environment-invalid`** | `blank-promotion`：经侧边栏「新建会话」创建空白、断言远端列表不动、重启宿主、从留下的 composer 发第一条提示。链路已全部打通（为此修了四个驱动缺陷，见该 commit）。如今它只缺一台能真的答一轮的主机：当初那条硬编码 `deepseek-official` 的回退已由 `22101a1` 修掉（见下一节）。**注意它不声明 provider 门禁**——`needsProvider` 随那修复一起被删除了；本机 `environment-invalid` 来自环境认证这一层，不是插件在编一个 provider |
-
-`workspace-dialog-nohost` 那一行值得读第二遍，因为它是「一行覆盖了一半」的例子：`requires.noHost` 让驱动**一开始就不注册**主机，所以「断开之后」这个运行期状态它到不了。那个 verb 现在有了（`host.disconnect` / `host.connect`，住在 `fault-verbs.mjs` 里），所以这一半只差一个场景：`workspace-dialog-nohost` 仍然只声明 `noHost`，两条路都还没有合并进一个场景。
-
-两条断言花了整整一轮试行、值得留着：
-
-- **归档作用于打开着的会话。** `Ctrl+Alt+A` 是会话自己的菜单宣传的快捷键，所以 `session-archive` 打开会话、发那个快捷键、然后问**远端**它是否还列着这个 id。更早的探针点了一行的动作按钮并数行数；侧边栏在两次读之间重渲染了，于是它产出了一个自信的错误答案——修的是断言，不是产品。
-- **附件是拖放进来的。** DOM 里的 `input[type="file"]`（另一个面）与 `+`（`/` 命令菜单）都不产生附件；`ui.drop` 造一个真的 `DataTransfer` 并派发鼠标会派发的那些事件。而这个探针断言的会话是**它自己**造成的，办法是在发送前后 diff 会话列表，因为「工作区里最新的会话」在任何被用过的宿主上都是别人的。
-
-### 交接：这一轮做到哪里，下一轮从哪里开始
-
-**这份不是给人的待办**（那是上一节）。它是给下一个接手验收的人或 agent 的现场记录：哪些是已确认的产品缺陷、哪些是环境问题、以及重跑时要注意什么。
-
-#### 已确认的产品缺陷（需要产品决定，不是补场景）
-
-前三条是这一轮整理时的状态。第一条**已在代码侧修掉**，留在表里是为了记住它长什么样，而不是因为它还开着；第二条同理；第三条仍开，但根因范围已缩小。
-
-| 缺陷 | 位置 | 证据 |
-|---|---|---|
-| 审批服务名不匹配 | **已修**：九处 `userApproval` 全部改为 `approval`（`remote-agent/src/service.ts` 两处、`local-plugin/src/remote/namespaces.ts`、`local-plugin/src/index.ts`、三个测试夹具） | DSH 注册的是 `approval`（在 `app.asar` 里解出 `dsh-user-approval/src/index.ts`：`interface Context { approval: ApprovalService }`；npm 上 `0.2.2-rc.2` 与 `rc.5` 两端都只注册它，零个 `userApproval`）。原来的后果是 `#canSetApprovalPolicy()` 恒 false → agent 不公布 `session.approval` → `installMirroredApprovalPolicy` 静默返回空 disposer。两个方向都有断言，且都验过在旧名字下会红 |
-| 空白会话的首条提示回退到硬编码 provider | **已修**（`22101a1`）：`#blankSelection` 现在是三档——本机 default-model 服务、**主机的**目录 `default`、最后 `UNSTATED_SELECTION`（一个不转发任何东西的占位，让远端跑自己的默认）。同一次提交把 harness 的 `needsProvider` 门禁也删了，因为那道门只为此回退而存在 | 当初一次一次性 profile 不组合 default-model 服务，而这台主机唯一凭据是 `tt-switch-…`，那一轮以 `llm-deepseek: no API key for provider route "deepseek-official"` 结束 |
-| 附件提示本地显示成功但远端从未收到 | `mirror/service.ts` 的 `LazyRemoteMirrorAgent` 路径：`agents.ts` 的 `#deliver` → `service.ts` 的 `#materializeBlankOnce` | 截图证明附件 chip 与文案都在本地转写里；远端会话日志**只有 3 个事件**（`permission/preset`、`sandbox/mode`、`approval/policy`），`promptCount: 0`。本地与远端日志**都没有 error/warn**。在 `#sendPrompt` 周围加的探针**一行都没打印**。**服务侧那一半已被单独证伪为缺陷来源**，见下一节 |
-
-#### 附件那条缺陷的根因（本轮定位，「探针为什么一行都没打印」的答案）
-
-**走错的分支。** 场景点的是工作区行上的 `+`，它拿到的是一份 `LazyRemoteMirrorAgent` 草稿。而 `agent/pre-step` 上的提拔钩子第一行就写：
-
-```ts
-if (agent instanceof RemoteMirrorAgent || agent instanceof LazyRemoteMirrorAgent) return next()
-```
-
-也就是说 `#promoteNativeDraft` 对草稿**根本不会被调用**——它是「原生会话被拖进镜像工作区」那条路的处理器。这解释了上一轮那个「探针一行都没打印」的观测：不是代码没执行，是那段代码在正确执行中被绕过了。
-
-**上一版把根因写在已经删除的代码上。** 这一节曾断言草稿的首条提示「把消息交给远端镜像的队列，**不经过** `#sendPrompt`」，并据此把待查的问题写成「`#mountRuntime` 搬队列与 `#deliver` 之间的竞态」。那个队列搬迁在 `e62dfab`（「让拥有该会话的宿主机拥有它的队列」）里**整段删除了**，而这节写于它之后一天。今天 `LazyRemoteMirrorAgent.send` → `#deliver` → `delegate.send` → `prompt` → `#sendPrompt` 是唯一路径，`#sendPrompt` 在草稿的首条提示上**一定会被调用**——`draft-attachment-forward.test.ts` 直接钉住了这一点。
-
-**服务侧已证明是对的。** `test/node/draft-attachment-forward.test.ts` 从草稿 `send()` 一条带 `file` 分片的提示，断言到达 `promptSession` 的内容里有那个分片、字节一致、显示名来自暂存引用，且文本分片与它并存。用例本身验过能抓到真缺陷：把 `#promptContent` 里 `forwardFilePart` 那一行改成丢弃，它立刻变红。
-
-**所以剩下的缺口在别处，而且不在本仓库里。** 这一轮没有停在本侧读代码，而是把 DSH 客户端自己的 `app.asar` 解出来读了那条路，**并在 `native3` 上真跑了四次**（2026-12-12）。结论分两半，一半被推翻、一半被坐实。
-
-**被推翻的一半：拖放没有被拒。** 原以为门在 `canAcceptDrop`——`InputBar.tsx` 里写死
-
-```ts
-canAcceptDrop = !uploadDenied && (subagent === null || continuable)
-  && !locked && !machineBusy && addFiles !== undefined
-```
-`uploadDenied = useAccess('fileUploads/upload') === false`。真跑之后这条假设是**错的**：`composer-with-attachment.png` 里附件卡片就在输入框内（`attachment.txt · TXT 82B`），`ui.text` 也读到了它。也就是说 `useAccess('fileUploads/upload')` 对镜像门面 Agent **不是 `false`**——否则 `canAcceptDrop` 为假、`addFiles` 根本不跑、卡片不会出现。**这个悬念到此为止：那门是开的。**
-
-**被坐实的一半：文件进了输入框，提示没发出去。** 同一次运行里：
-
-| 步 | 观测 |
-|---|---|
-| `step13` 拖放 | `dropped: true` |
-| `step14` 读页面 | `contains: true`，卡片与文件名都在 |
-| `step18` 远端列表 | 新会话**出现了** |
-| `step19` 远端日志 | 只有 `permission/preset`、`sandbox/mode`、`approval/policy`，**没有 `user/message`** |
-| `step20` 快照 | `eventCount: 3`、`attachmentParts: 0`、`promptCount: 0` |
-| 全程日志 | **没有任何插件 warn** |
-
-而 `#deliver` 失败会走 `reportBlankFailure` → `this.#log.warn(...)`。**没有 warn 说明 `#deliver` 没抛错，提示也没被提交** —— 失败发生在客户端提交那一刻之前，不是转发路径。
-
-**已修复。根因是「草稿打开时用的模型选择」与「物化时转发的选择」不是同一个。** 这一条跑了五轮才落地，中途我说过两个错结论（`sendSession` 抛错、`canAcceptDrop` 为假），三次都被下一次实测推翻——过程记在下面，因为那两次错法的形状比结论更有用。
-
-**真正的机制。** `#createBlankSession` 调 `#blankSelection(host.id)` 拿一个选择，把结果交给 `LazyRemoteMirrorAgent` 的 `options`，**却没有写进 `PendingBlankSession.selection`**。于是物化时 `selectionForBlank` 读到 `undefined`，回落到 `this.#defaultSelection()`——**这台机器**的默认模型。把它转发给主机，主机答：
-
-```
-LocalError: remote agent: model deepseek-official/deepseek-flash is not available on this remote host
-```
-
-这条拒绝发生在 `#applyDraftSelection` 里，而它排在 `#applyDraftPermission` **之前**，所以整条物化在这里中断：远端已有三个权限事件（那是 `#mountRuntime` 写的），提示从未被转发。而 `#deliver` 的 rejection 走 `#reportBlank` → `reportBlankFailure`，那条 warn 在默认日志级别下不可见——**两侧都没有可读的证据**，这就是它活过几轮的原因。
-
-**两处修复**（`packages/local-plugin/src/mirror/service.ts`）：
-
-1. `#createBlankSession` 把 `#blankSelection` 的结果记进 `pending.selection`（`UNSTATED_SELECTION` 除外——它是「不转发」的占位，存下来会发一对空的 provider/model）。
-2. `#blankSelection` 的**顺序反了**，一并调整：现在先问主机自己的目录，本机默认只作为兜底。这个值不是显示用的默认值，而是一个**要发给主机、由主机校验**的选择，所以主机才是唯一权威。先问本机等于让一台机器替另一台决定它能跑什么。
-
-**判据**（`native3`，2026-12-13）：
-
-| | 修复前 | 修复后 |
-|---|---|---|
-| `promptCount` | 0 | **1** |
-| `eventCount` | 3 | **17** |
-| `attachmentParts` | 0 | **3** |
-| `session.await` 等到 `user/message` | 否 | **是** |
-
-单测两层：`lazy-session.test.ts` 的 `the selection a draft was opened under` 断言草稿带的是**主机报的**路由（验过把修复撤掉时变红）；`mirror-draft-handoff.test.ts` 与 `remote-rename.test.ts` 的顺序断言各多了一句 `selection:`——选择现在排在 preset/approval/prompt 之前，因为它必须在提示之前落地，和那两个的理由相同。
-
-**两个错结论值得留着，因为它们的形状会重演：**
-
-- **「`sendSession` 抛错并被静默吞掉」** —— 我在 DSH 的客户端源码里读到一处 `throw`，就把它当成了根因。**被自己新增的浏览器控制台采集当场否证**（`browser-console.json` 为空）。教训是：读到一个能解释症状的代码分支，不等于它被执行了。
-- **「`canAcceptDrop` 是假」** —— 我一路追到 `useAccess('fileUploads/upload')`，推断它拒绝拖放。真机截图显示附件卡片就在输入框里，**门是开的**。同一类错误：把「一条能解释症状的路径」当成了「唯一路径」。
-
-还有一条方法论上的：前两次诊断运行实际装的是**昨天打的 tarball**——我跑了 `pnpm build` 却没重跑 `release-plugin.mjs`，于是探针一行都没出现而我以为是「路径没走到」。现在每次真机运行前都确认 tarball 的 mtime 晚于源码。
-
-**这轮同时补了一件本该早有的观测**：harness 过去完全不看浏览器控制台，于是客户端异常在这份产物里是**零证据**。现在 `drivers/page.mjs` 采 `console.error`、`console.warning`、`pageerror`、`requestfailed`（有界 300 条），`run.mjs` 把它们写成 `browser-console.json`。
-
-**`ui.drop` 的断言曾经帮着掩盖它**，这一轮一起改了：它过去只断言三个 drag 事件被派发，那个值在拖放**被忽略**时同样为真。现在它读附件卡片（见该 verb 的注释：`data-composer-chip` 只由 Lexical 的行内 chip 写，附件卡片是编辑器外的兄弟元素，所以曾经读它是错的——第一次改就踩了这个坑，`intake: false` 撞在一张有明显卡片的截图上，这正是「断言也要用真机验」的又一个例子）。
-
-#### 已修好的（本轮）
-
-| 提交 | 问题 |
-|---|---|
-| `5affb79` | `newestSourceMtime` 把 `assets/` 当源码，而那是构建产物目录，导致插件 tarball 永远显示过期 |
-| `5cda126` | `fault.restart-remote` 用 `kill -9` 后只 `sleep 2`，不验证旧进程是否真的终止 |
-| `1fd7ca2` | `fault.restart-remote` 启动新进程后**不写 `web.pid`**，于是下一次安装杀掉一个早已不存在的 pid 并启动第二个进程 —— 两个 `dsh web` 共用一个 `DSH_HOME`，后续所有 `ui` 场景报 `environment-invalid` |
-| `131ff05` | `ui.open-web-ui` **真的启动外部浏览器**来证明「交付到了外部载体」。`shell.openExternal` 会在操作者自己已登录的 Chrome 里打开一个验收用的 loopback 地址，那个地址随本次运行结束失效，标签页对着死掉的 `127.0.0.1` 一直重试——花的是操作者的账户，实测一次点击让 Chrome 进程数 52→60。现在只断言渲染进程的 `Page.frameRequestedNavigation`，一次浏览器都不起 |
-| `55b001b` | `permission-preset` 断言了一个不存在的菜单角色（`menuitemradio`，实测为无 role 的普通 `<button>`），并断言 `promptCount: 0`，而同一场景第 7 步就发过一条提示。两条都是断言写错，产品本身是好的 |
-
-#### 重跑时请注意
-
-- **一个 `dsh web` 一个 home。** 出问题先跑：
-  ```sh
-  ssh <host> 'for p in $(pgrep -f "dsh web"); do echo "$p $(tr "\0" "\n" < /proc/$p/environ | sed -n "s/^DSH_HOME=//p")"; done'
-  ```
-  两个进程共用主 home 时，`env.certify` 会明确报出来。
-- **tarball 必须比 `src` 新。** 跑之前 `pnpm build && node scripts/release/release-plugin.mjs`。`package.fresh-archive` 现在只比较 `src` 与 `package.json`（`assets/` 是产物，已排除）。
-- **远端 agent 要是这个 checkout 的构建。** `agent.json` 的 `agentVersion` 与实际运行进程可能不同：安装器重启后会写新的，但如果别的客户端把 profile 重装回它自己的版本，运行中的进程就是旧的而 `agent.json` 仍写着新的。两边都读一次。
-- **`autoProvision` 要关。** 主机的 `autoProvision: true` 会让别的客户端在重连时把 agent 换回它自己的构建。这份工作里它被重置过至少两次。
-
-#### 最近一次全量（未跑完，被中止）
-
-`test-results/acceptance/m5`，43/44 完成时中止。非通过的四项：
-
-- `attachment-roundtrip` —— 当时只能记成「缺口在场景或浏览器那一段」；**此后已定位并修复**（根因是草稿模型选择未随记录交出去，见「交接」一节），本轮 `native3` 上通过
-- `blank-promotion` —— `environment-invalid`，**当时**是 `needsProvider` 门禁（该门禁此后已随 `22101a1` 删除，见上）
-- `permission-preset` —— UI 等待超时（`menuitemradio`）
-- `settings-workspaces` —— 运行中报 `agent/unavailable`，主机在那一轮变得不可用
-
-后两条在更早的运行里是绿的，中止前的判断是主机状态问题而非断言问题，**但没有单独复验**，交接时请当作待确认。
-
-#### 本轮重跑（`test-results/acceptance/rerun2`，44/44 跑完）
-
-`40/44 pass, 3 fail, 1 environment-invalid`。与上一轮相比的两处变化，都是把「主机状态」和「断言写错」分开的结果：
-
-- `permission-preset` **单独复验后确认不是主机问题**，是两条断言写错，已修（`55b001b`），现在 50/50 通过。
-- `settings-workspaces` 单独看只剩 1 条 `agent/unavailable`，其余 72 条通过——上一轮那 3 条失败确实源自主机在运行中变得不可用。
-- `desktop-carriers` 通过，并且**不再启动外部浏览器**（`131ff05`）。
-
-剩余两项：
-
-- `blank-promotion` —— `environment-invalid`，**当时**是 `needsProvider` 门禁（该门禁此后已随 `22101a1` 删除，见上）。
-- `attachment-roundtrip` —— 当时仍失败；**此后已修复并通过**（见「交接」一节）
-
+这一节的搬迁有代价，认下来：`acceptance.md` 曾经是「验收」的全部，现在读者要在两页之间跳。换来的是这一页从 753 行降到约 430 行，而缺口那一页可以继续长——它的每一行本来就该被删掉，不该被重读。
 ## 整个套件
 
 ```sh
@@ -663,7 +348,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 ### 原生文件选择：不写进代码，人工验收
 
 桌面端把一个**被操作系统交给应用**的非图片文件变成 `@<path>` 引用而不是上传，preload 暴露的 `__DSH_HOST_PATHS__.pathFor(file)` 只对那种文件作答。这条路径**没有自动化场景**，理由和人工验收步骤写在
-[尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为) 一节：把它做成一个停在 `awaiting-judgement` 的场景，只会让整套永远无法报绿。
+[open-items.md](open-items.md#验收覆盖的缺口) 一节：把它做成一个停在 `awaiting-judgement` 的场景，只会让整套永远无法报绿。
 
 `ui.composer` 这个 verb 仍然存在，因为它断言的是**结果**而不是**怎么选**：它读输入框里有没有一个 `data-composer-chip="reference"` 标记、以及有没有任何非 `reference` 的 chip（上传分支）。两半都要看，因为单独任一半都能因为错误的原因成立——那条引用在编辑器文本里不是字面的 `@`，它渲染成装饰 chip，所以 `innerText` 里永远不含它，从文本猜会把一个正确的引用判成上传。
 
@@ -672,7 +357,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 - **它不能在 CI 里跑。** 它需要一台可达主机，而一旦场景声明 `requires.model` 还需要一个模型 key；两者本地托管是刻意的，和它替代掉的那个套件一样。
 - **桌面载体是两命令检查，不是场景。** 原生文件对话框没法从这个 harness 驱动（见上），所以选择由人完成。
 - **被注入的故障只有一类。** 重启或停掉远端 `dsh web` 有场景（`host-restart-recovery`、`host-restart-graceful`、`host-restart-nohup`），而隧道被丢、本地端口被占这两类还没有被注入过——`forward-*` 只证明转发本身，不证明那两条路。**不数场景条数**（数磁盘上的文件是唯一权威）。
-- **有一批行为没有自动化覆盖**，逐条列在[尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为)，每条都写明了试过哪些路径、各自失败在哪。**项数不写在这里**（数那一节的列表是唯一权威）——它们缺的是环境或驱动能力，不是缺一个人去点，而其中一条的理由这一轮变了（见该节：`expectError` 已补上，故障注入评估后不做）。
+- **有一批行为没有自动化覆盖**，逐条列在[open-items.md](open-items.md#验收覆盖的缺口)，每条都写明了试过哪些路径、各自失败在哪。**项数不写在这里**（数那一节的列表是唯一权威）——它们缺的是环境或驱动能力，不是缺一个人去点，而其中一条的理由这一轮变了（见该节：`expectError` 已补上，故障注入评估后不做）。
 - **有名字的控件按无障碍名寻址，没名字的只能按 CSS。** 每个 `ui` verb 默认按 role 加无障碍名解析（`args.selector` 是逃生口），所以一个没打标签的按钮会以「找不到」失败，而不是一次点错。反过来，有些行**压根没有名字**：插件自己的创建对话框把目的地渲染成只带 `<span>` 文本的 `<button>`，没有 `aria-label`、也没有 `role=treeitem`，于是场景按 class 选它。文件面板的行是 DSH 自己渲染的，所以那里连 class 都不是本仓库的：`files-panel-remote` 按 `li[data-files-entry="file"]` 加行文本选，**这条选择器没有任何检查在守**（`scenarios.test.mjs` 只核对 `dshwp-` 前缀的 class，因为只有那些是本仓库渲染的）。改到这类行时先照实跑一遍，别从名字上推断。
 - **`session-id-copy` 证明的是那个菜单项，不是它的缺席。** 「不是镜像的那一行不提供这个项」那一半停在接缝上：空白行压根没有右键目标，也没有任何 verb 能造出一个本地工作区、让它的 `+` 产出一个可供右键的普通本地会话。它的 `null`（本地）与空 id（草稿）两个答案归 `test/client/session-id-copy.test.ts` 管。
 - **没有轮次的会话没有行。** 侧边栏只在一个会话的日志里有内容之后才列它，所以任何要右键一个会话的 `ui` 场景都必须先发一条提示并声明 `requires.model`——`session-id-copy` 与 `session-archive` 都付了那次调用。

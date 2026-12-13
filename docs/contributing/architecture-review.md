@@ -44,7 +44,8 @@
 
 | 作用域 | 常量 | 值 | 位置 | 谁能改 |
 |---|---|---|---|---|
-| 每进程 | `MAX_CONCURRENT_POLLS` | 4 | `mirror/poll-gate.ts`（唯一实例：`mirror/service.ts` 的 `#polls`） | 代码 |
+| 每进程 | `MAX_CONCURRENT_POLLS` | 4 | `mirror/poll-gate.ts`（`PollGatePool` 的进程级车道） | 代码 |
+| 每主机 | `MAX_CONCURRENT_POLLS_PER_HOST` | 2 | `mirror/poll-gate.ts`，`mirror/service.ts` 的 `#polls` 用一个 `PollGatePool` 同时施加两个界 | 代码 |
 | 每主机 | `MAX_FORWARDS` | 32 | `ssh/forward.ts`（两处强制），`service.ts` 的 `publishPort` | 代码 |
 | 每镜像 | `MIRROR_REPLAY_WINDOW` | 512 | `mirror/service.ts` | 代码 |
 | 每客户端（浏览器） | `STEADY_MS` / `HIDDEN_MS` / `MAX_BACKOFF_MS` | 500 / 5 000 / 8 000 ms | `client/promotion-poll.ts` | 代码 |
@@ -53,20 +54,22 @@
 | 每会话（远端） | `MAX_QUESTION_EXPIRIES` / `QUESTION_EXPIRY_TTL_MS` | 64 / 15 min | `remote-agent/src/questions.ts` | 代码 |
 | 配置项（受 schema 约束） | `mirrorPollMs` / `mirrorMaxEvents` / `healthIntervalMs` / `reconnectWindowMs` / `provisionTimeoutMs` / `maxReconnectDelayMs` | 见 `config.ts` 的 `CONFIG_DEFAULTS` 与 `Config` 的 `min`/`max` | `local-plugin/src/config.ts` | 用户 |
 
-核对这张表：`grep -rn "^export const MAX_\|^const MAX_\|^export const [A-Z_]* = [0-9]" packages/*/src/**/*.ts`，再逐个确认它的实例化点是每进程还是每主机。
+核对这张表：`grep -rn "^export const MAX_\|^const MAX_\|^export const [A-Z_]* = [0-9]" packages/*/src/**/*.ts`，再逐个确认它的实例化点是每进程、每主机还是每镜像。
 
-### 1.1 已知的错配
+### 1.1 曾经的错配：一个进程级的 FIFO 饿死另一台主机（已修）
 
-**`MAX_CONCURRENT_POLLS` 是每进程，而隧道是每主机。** 后者不成立只在一处成本上看得见：`PollGate` 是 FIFO 且每进程 4 条车道，所以一台慢主机上挂 40 个会话时，**另一台正常主机的镜像要排在它们后面**。症状是"另一台也变慢"，而不是"这一台慢"——这条症状读起来完全不像并发上限，所以它会先被误判成隧道问题。
+**`MAX_CONCURRENT_POLLS` 原本是唯一的界，而隧道是每主机一条。** 后者不成立只在一处成本上看得见：`PollGate` 是 FIFO 且每进程 4 条车道，所以一台慢主机上挂 40 个会话时，**另一台正常主机的镜像要排在它们后面**。症状是「另一台也变慢」，而不是「这一台慢」——这条症状读起来完全不像并发上限，所以它会先被误判成隧道问题。
 
-修法不是调大这个数字（调大就会把隧道推向并发上限，这也正是 4 这个值的理由），而是按主机分道：每主机一个 `PollGate`，各 2–3 条，进程总量仍受约束。判据见 S2。
+**修法不是调大那个数字**（调大就会把隧道推向并发上限，这也正是 4 这个值的理由），而是按主机分道。`23b1bdd` 已经落成：一次轮询先取**它自己那台主机**的 `PollGate` 车道（`MAX_CONCURRENT_POLLS_PER_HOST = 2`），再取进程级的（4），两个界都保留——只按主机分会放纵无限台主机，而事件循环与远端的日志读是共享的。`poll-gate.ts` 的模块注释把两个界的理由都写在那儿了。
 
-### 1.2 必须收敛的重复字面量
+### 1.2 必须收敛的重复字面量（已收敛）
 
-「两个副本今天一致、明天不一致」的实例，两处：
+「两个副本今天一致、明天不一致」的两个实例，**都已在 `23b1bdd` 里收进 `@dsh-waypoint/protocol`**：
 
-- `MAX_LISTED_ENTRIES = 2_000`（`local-plugin/src/limits.ts`）与 `MAX_ENTRIES = 2_000`（`remote-agent/src/files.ts`）。`limits.ts` 的注释写着 "Both read this value so the cap cannot drift"——但 agent 侧**没有 import 它**，是独立字面量，注释描述的是一个尚未成立的事实。
-- token 最短长度：`local-plugin/src/service.ts` 的 `add()` 里写死 `< 16`，而 `remote-agent/src/auth.ts` 有 `MIN_TOKEN_LENGTH = 16`，前者没 import 后者。
+- `MAX_LISTED_ENTRIES` / `MAX_ENTRIES`（两侧都是 2 000）。`local-plugin/src/limits.ts` 现在从 protocol **再导出**它，`remote-agent/src/files.ts` 也读同一份，所以「Both read this value so the cap cannot drift」这句话终于是真的了——在此之前 agent 侧是独立字面量，注释描述的是一个尚未成立的事实。
+- token 最短长度。`local-plugin/src/service.ts` 与 `remote-agent/src/auth.ts` 都 import protocol 的 `MIN_TOKEN_LENGTH`，`add()` 里不再写死 `< 16`。
+
+守这件事的是 `scripts/check/check-limit-duplication.mjs`（在 `pretypecheck` 里）：一个名字如果在本地插件与远端 agent **两侧都**声明，就必须从 protocol 导出并由两边 import。它只比名字不比值，因为两个凑巧相等的数不是一条规则。
 
 ## 2. 命名空间分类是转写，不是判定（第 2 条）
 
@@ -233,7 +236,7 @@ Durable record 是最干净的一刀。它的依赖我逐个量过：`#config`�
 | 阶段 | 内容 | 判据 |
 |---|---|---|
 | S1 | 本页 + 三处文档漂移 | `check-docs-links`、`check-doc-symbols` 绿；三处数字与源码一致 |
-| S2 | 本页的上限表 + 重复字面量收敛 + 按主机分道的 `PollGate` | 新 check 有单测；"慢主机不饿死另一台"有用例 |
+| S2 | 本页的上限表 + 重复字面量收敛 + 按主机分道的 `PollGate` | ✅ `23b1bdd`。`check-limit-duplication.mjs` 有单测；"慢主机不饿死另一台"由 `PollGatePool` 的分道与它的用例钉住，见 §1.1 |
 | S3 | 为每个适配器补 `signatures` | 断言"每个 `REQUIRED_*` 都有同名 signatures 条目"；故意改错 arity 时红 |
 | S4 | 审批队列补对账；通知按会话领取 | 两条新单测：远端不再 pending 时队列被关；跨会话通知不丢 |
 | S5 | 未分类命名为拒绝 | 模拟未分类操作得到 `mirror/unsupported` 的单测 |

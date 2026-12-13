@@ -85,7 +85,7 @@ Two rules follow from that, and both have already been learned the hard way:
 - **A judged check is a last resort.** It caps the whole run below green (an open one exits 3, and the
   suite folds 4 into 3), so before writing one, look for the observation the product already publishes.
   If a check still needs a person, it belongs in
-  [docs/contributing/acceptance.md](docs/contributing/acceptance.md#尚未找到自动化路径的其它行为) with the automation
+  [docs/contributing/open-items.md](docs/contributing/open-items.md#验收覆盖的缺口) with the automation
   paths that were tried and how each failed — not silently left open.
 
 Never test against the user's primary DSH profile or a production remote `~/.dsh`. Use the isolated
@@ -287,6 +287,36 @@ and publishes it as the GitHub release body. A dated heading (`## 1.1.0 — 2026
 that match, and the Release workflow stops after build, typecheck, and test have all gone green. An
 `Unreleased` heading left in place at tag time fails the same way — the rename is a step, not a
 formality.
+
+## What a documentation page has to be
+
+Five rules. They apply to a new page under `docs/`, to a section added to an existing one, and to a
+rewrite. They were derived from `docs/contributing/`, which is where they are cheapest to check
+against a real page.
+
+1. **The opening says who the reader is, what question the page answers, and where to go next.** A
+   page that starts in the middle of its subject has no entry point. `development.md` and
+   `testing.md` open this way; the pages that did not are the ones nobody can skim.
+2. **One `##` answers one question, and its title works as a search key.** A heading that names a
+   topic the body already repeats everywhere (`## 故障`, `## 转发`) is unsearchable — every hit is a
+   false one. A heading that states the rule is (`## 一个故障场景要声明什么`). An agent navigates by
+   heading far more reliably than by reading, so the heading *is* the interface.
+3. **Anything that varies is not written into prose.** Counts, lists and current state point at
+   their one authority: the directory, the lock file, the table itself. The repository states this
+   rule twice and then broke it — `acceptance.md`'s scenario table drifted two rows from the disk,
+   and `testing.md` claimed 18 skipped cases above a table of 14. Both read as facts. When a count
+   is worth stating, state the command that recounts it.
+4. **Every claim carries a landing point**: a symbol name, a file, a test name, or a command. This
+   is what `check-docs-links.mjs` enforces for links, `check-doc-symbols.mjs` for `` `#member` ``
+   citations, and what `pitfalls.md`'s four-part entry — *what was seen → root cause → where it is
+   guarded now → who guards it* — turns from a habit into a format.
+5. **Record and reference are separate pages.** The log of one run, the conclusions that run
+   overturned, and the commits it produced belong beside the other fixed bugs. How to run it again
+   belongs in the page about running it. Mixed together, a reader cannot tell which half is still
+   current — and the half that is not is the half that sounds most specific.
+
+Rules 3 and 4 have machine enforcement in `development.md`'s "文档门禁" section; that section says
+how the gates work, this one says what to write before they are needed.
 
 ## Documentation map
 

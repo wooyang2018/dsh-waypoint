@@ -417,7 +417,7 @@ dialog, mirrored Session rows (rename, archive, unarchive, stop, fork, two turns
 and terminal, forwarded dev-server links, attachments, the `/` menu, and the model menu. The count lives
 on disk, not in this sentence: `ls scripts/acceptance/scenarios/*.scenario.json | wc -l`. One check needs
 a person — a native file picker, which no automation can complete — and
-[the human-only list](docs/contributing/acceptance.md#尚未找到自动化路径的其它行为) says exactly which and why.
+[the human-only list](docs/contributing/open-items.md#验收覆盖的缺口) says exactly which and why.
 
 ## Relationship to upstream
 
