@@ -44,23 +44,11 @@ service surface, or spans more than a few commits. Keep single-file fixes and do
 checkout. Commit outstanding work first — uncommitted files do not follow you into the new tree; the
 tooling keeps worktrees under `.agents/worktrees/<name>`.
 
-**`git reset --hard` is forbidden. Do not run it, in any checkout, for any reason.** It discards the
-*entire* working tree, not the file you were thinking about, and this repository is worked by more
-than one session at once: a checkout routinely holds uncommitted edits belonging to another line of
-work, which `git status` will show you and which you must leave alone. Those edits are the expensive
-case because they are unrecoverable — `reset --hard` overwrites files that were never in the object
-database, so there is no `reflog` entry and no dangling blob to recover from. The "only my own mess"
-reading is wrong exactly when it matters: you cannot know from `git status` whose work a dirty file
-is, and the answer is usually not yours.
-
-The weaker forms of the same mistake: prefer `git restore -- <path>` over a bare `git restore`, and
-never `git checkout -- .` or `git clean` without reading what it would remove first. If a checkout
-looks like it needs resetting, the real problem is usually that two lines of work share it — say so
-and use a worktree instead of clearing the other one's work.
-
-A clean tree is not a precondition for merging. `git merge --ff-only` works with unrelated
-uncommitted files present, and treating a non-empty `git status` as a blocker is the pressure that
-makes a reset look reasonable in the first place.
+**Never run `git reset --hard`, and never clear files you did not create.** A checkout here holds
+other sessions' uncommitted work, which `git status` cannot tell you is yours, and `reset --hard`
+destroys it beyond recovery: no reflog entry, no dangling blob, because those files were never in
+the object database. Prefer `git restore -- <path>`; if the tree looks like it needs resetting, use
+a worktree instead. A clean tree is not a precondition for `merge --ff-only`.
 
 ## Verification commands
 
