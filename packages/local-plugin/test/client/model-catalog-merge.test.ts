@@ -616,3 +616,54 @@ describe('installed merge commit path', () => {
     }, 'an unlisted model on a listed provider must not be advertised')
   })
 })
+
+describe('the directory object handed back to the picker', () => {
+  it('answers members this module does not override, because the Host reads them', async () => {
+    // A published build wrapped the Host's `ModelDirectory` in a two-key literal
+    // (`store`, `select`). Everything else vanished, and the picker calls exactly one
+    // of the vanished members to populate itself: the browser reported
+    // `TypeError: directory.load is not a function` and the menu never opened.
+    //
+    // The double below is a class, not an object literal, because that is what the bug
+    // was invisible to: an own-property double has no prototype to lose.
+    class HostDirectory {
+      loads = 0
+      readonly inner = {
+        state: { current: null, groups: [], failures: [], error: null, status: 'ready', routable: null },
+        getSnapshot() { return this.state },
+        set(next: never) { this.state = next },
+        subscribe() { return () => {} },
+      }
+      get store() { return this.inner }
+      /** The method the picker needs and the wrapper used to drop. */
+      async load() {
+        this.loads += 1
+        return this.inner.getSnapshot()
+      }
+      async select() { return { ok: true as const } }
+    }
+
+    const directory = new HostDirectory()
+    const resolver = { directoryFor: () => directory as never }
+    const ctx = {
+      inject(_keys: string[], callback: (scope: unknown) => void) {
+        callback({ modelDirectories: resolver })
+      },
+    }
+    const api = {
+      sessionMirror: async () => ({ hostId: 'h1', hostLabel: 'native1', remoteSessionId: 'r1' }),
+      modelCatalog: async () => catalog(),
+      setSessionModel: async () => ({ accepted: true as const }),
+    }
+    installModelCatalogMerge(ctx as never, api as never, t)
+
+    const wrapped = resolver.directoryFor('session-1') as unknown as {
+      load?: () => Promise<unknown>
+      select?: unknown
+    }
+    assert.equal(typeof wrapped.load, 'function', 'the loader survived the wrap')
+    assert.equal(typeof wrapped.select, 'function', 'and so did the pick, which is overridden')
+    await wrapped.load?.()
+    assert.equal(directory.loads, 1, 'calling it reaches the Host object, not a detached copy')
+  })
+})
