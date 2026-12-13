@@ -86,28 +86,20 @@ describe('reconnect policy', () => {
 })
 
 describe('isAwaitingReconnect', () => {
-  const scheduled = { attempt: 1, delayMs: 1_000 }
-
-  it('waits whenever a reconnect is scheduled, whatever the phase says', () => {
-    // The tunnel exit records `error` + `reconnecting`; a failed health check records
-    // `error` + whatever stage it was in (`checkingAgent`). Both schedule a retry, and
-    // both were answered `host/not-connected` before this asked about `retry` instead
-    // of about a detail string.
-    assert.equal(isAwaitingReconnect('error', scheduled), true, 'a scheduled retry is the whole answer')
+  it('waits for a host the plugin has not given up on, whatever phase an attempt parked it in', () => {
+    // The real observation: 726 consecutive reads saw `error` with `retry: null`
+    // while the reconnect timer was running. A predicate that consulted the phase
+    // answered "nothing is coming" for a host being retried at that moment.
+    assert.equal(isAwaitingReconnect('error', null), true, 'a failing attempt parks the phase in error')
+    assert.equal(isAwaitingReconnect('error', { attempt: 2, delayMs: 4_000 }), true)
+    assert.equal(isAwaitingReconnect('connecting', null), true)
+    assert.equal(isAwaitingReconnect('installing', null), true)
     assert.equal(isAwaitingReconnect('connected', null), true, 'a live host needs no wait')
   })
 
-  it('waits while an attempt is in progress even before one is scheduled', () => {
-    assert.equal(isAwaitingReconnect('connecting', null), true)
-    assert.equal(isAwaitingReconnect('installing', null), true)
-  })
-
-  it('does not wait when nothing is coming', () => {
-    // `disconnected` is a person's decision: waiting answers it slowly instead of
-    // honestly. `idle` never started, and `error` without a retry means the window is
-    // spent or the failure is permanent.
-    assert.equal(isAwaitingReconnect('disconnected', null), false)
-    assert.equal(isAwaitingReconnect('idle', null), false)
-    assert.equal(isAwaitingReconnect('error', null), false)
+  it('does not wait for a decision or for a host that never started', () => {
+    // These are the two states that are genuinely answers rather than delays.
+    assert.equal(isAwaitingReconnect('disconnected', null), false, "a person's decision")
+    assert.equal(isAwaitingReconnect('idle', null), false, 'nothing was ever started')
   })
 })

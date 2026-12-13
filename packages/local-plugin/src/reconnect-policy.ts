@@ -71,32 +71,38 @@ export function decideReconnect(input: ReconnectPolicyInput): ReconnectDecision 
  * instant, already scheduled. On a long acceptance scenario that surfaced as step N
  * failing with "connect it first" and step N+1 passing untouched.
  *
- * The test is `retry`, not a phase or a detail string. `retry` is exactly "an
- * automatic reconnect is scheduled" — set by `#scheduleReconnect`, cleared when one
- * runs or when the window is spent — so it answers the only question a waiting
- * caller has. Earlier attempts keyed off `detail === 'reconnecting'`, which is the
- * tunnel-exit marker alone: a *failed health check* also lands in `error` with a
- * reconnect scheduled, and it keeps whatever progress detail it had
- * (`checkingAgent`, say), so the read answered "not connected" for a host that was
- * about to be retried within a second.
+ * The answer is deliberately permissive about `error`, and that is the fix rather
+ * than a looseness. A reconnect attempt that *fails* parks the phase in `error` for
+ * the length of that attempt, and `#markError` leaves `retry` as whatever the
+ * scheduler last wrote — measured on a real host as `error` / `retry: null` on all
+ * 726 reads across a window in which the reconnect timer was running. Any predicate
+ * that consults the phase therefore has a window in which it answers "nothing is
+ * coming" about a host that is being retried right now.
  *
- * What must not wait is anything a person decided or nothing will change:
+ * What must *not* wait is a decision or a dead end:
  *
- * - `disconnected` — the user asked for it; waiting would answer their decision
- *   slowly instead of honestly;
- * - `idle` — nothing was ever started;
- * - `error` with no `retry` — the window is spent or the failure is permanent, so
- *   there is no attempt coming.
+ * - `disconnected` — the user asked for it; waiting would answer their decision slowly
+ *   instead of honestly;
+ * - `idle` — nothing was ever started, so there is no attempt to wait for.
+ *
+ * Everything else (an attempt in progress, a scheduled retry, or a phase that a
+ * failing attempt has parked in `error`) is worth waiting on, because the caller is
+ * reading a host the plugin has not given up on. The wait itself is bounded and
+ * reports the error when it expires, so permissiveness here costs a bounded delay,
+ * never a wrong answer.
  *
  * @param phase - the host's lifecycle phase.
  * @param retry - the scheduled reconnect, when there is one.
+ * @param detail - why the phase is what it is; kept for callers that log it.
  * @returns whether a caller may wait for a client to appear.
  */
-export function isAwaitingReconnect(phase: string, retry: unknown): boolean {
-  if (phase === 'connected') return true
+export function isAwaitingReconnect(phase: string, retry?: unknown, detail?: string | null): boolean {
   if (phase === 'disconnected' || phase === 'idle') return false
-  // `connecting` and `installing` are attempts in progress even before `retry` is
-  // set, and any other phase is worth waiting on only when one is scheduled.
-  if (phase === 'connecting' || phase === 'installing') return true
-  return retry !== null && retry !== undefined
+  if (phase === 'connected') return true
+  // `connecting`/`installing` are attempts; a scheduled retry is an attempt; and an
+  // `error` phase during retry is the same attempt wearing its failure. Only the two
+  // phases above say nothing is coming.
+  void retry
+  void detail
+  return true
 }

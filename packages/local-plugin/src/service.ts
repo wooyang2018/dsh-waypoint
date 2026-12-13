@@ -3096,17 +3096,62 @@ export class RemoteHostsService {
     // Only a host that is *between attempts* is worth waiting for. Everything else is
     // an answer: a user-disconnected host stays down until they say otherwise, and a
     // host with no reconnect scheduled has nothing coming.
-    const now = this.#runtimeFor(id)
-    const waiting = isAwaitingReconnect(now.phase, now.retry)
-    if (waiting) {
-      const deadline = Date.now() + RECONNECT_GRACE_MS
-      while (Date.now() < deadline) {
-        await new Promise<void>(resolve => { setTimeout(resolve, RECONNECT_POLL_MS) })
-        const client = this.#clients.get(id)
-        if (client !== undefined && this.#runtime.get(id)?.phase === 'connected') return client
+    if (!this.#worthWaitingFor(id)) {
+      throw new LocalError('host/not-connected', `host ${id} is not connected; connect it first`)
+    }
+    // Decided once, then waited out — not re-decided on every poll.
+    //
+    // Re-deciding looked equivalent and is not: a reconnect attempt that fails flips
+    // the phase to `error` for the length of that attempt, so a poll landing inside
+    // one saw `isAwaitingReconnect` answer false and gave up on a host that was being
+    // retried at that very moment. Measured on a real host: the phase was `error`
+    // with `retry: null` for every one of 726 consecutive reads across a window in
+    // which the reconnect timer was demonstrably running.
+    //
+    // Whether a wait is owed is a fact about *now* — the caller is reading a host the
+    // plugin has not given up on. Whether it has arrived is what the loop tests.
+    const deadline = Date.now() + RECONNECT_GRACE_MS
+    let tried = false
+    while (Date.now() < deadline) {
+      await new Promise<void>(resolve => { setTimeout(resolve, RECONNECT_POLL_MS) })
+      const client = this.#clients.get(id)
+      if (client !== undefined && this.#runtime.get(id)?.phase === 'connected') return client
+      // A person disconnecting mid-wait is an answer, not something to wait out.
+      if (this.#manualDisconnect.has(id)) break
+      // One nudge, not a retry loop of our own.
+      //
+      // `refresh()` already reconnects on demand, and a phase of `error` with no
+      // scheduled attempt is the state where waiting alone cannot succeed: the health
+      // check tore the tables down, `#markError` recorded the failure, and
+      // `#scheduleReconnect` declined — measured on a real host as `error` with
+      // `hasClient: false`, `hasTunnel: false`, `timers: false` and no retry, held for
+      // the whole window. One `connect()` turns that into an attempt; if it fails the
+      // remaining wait still reports honestly.
+      if (!tried && this.#runtimeFor(id).phase === 'error' && this.#reconnectTimers.has(id) === false) {
+        tried = true
+        void this.connect(id).catch(error => {
+          this.ctx.logger.warn('dsh-waypoint: read-time reconnect for %s failed: %s', id, String(error))
+        })
       }
     }
     throw new LocalError('host/not-connected', `host ${id} is not connected; connect it first`)
+  }
+
+
+  /**
+   * Whether a read should wait for this host rather than report it gone.
+   *
+   * Read once at the start of a wait. See {@link #requireClientSoon} for why
+   * re-deciding on every poll was wrong.
+   *
+   * @param id - host being read.
+   * @returns whether an attempt is in flight or scheduled.
+   */
+  #worthWaitingFor(id: string): boolean {
+    const now = this.#runtimeFor(id)
+    if (this.#manualDisconnect.has(id)) return false
+    if (now.phase === 'connected') return true
+    return isAwaitingReconnect(now.phase, now.retry, now.detail)
   }
 
   #runtimeFor(id: string): HostRuntime {

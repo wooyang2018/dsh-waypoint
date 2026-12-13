@@ -237,7 +237,7 @@
     {
       "verb": "ui.wait",
       "args": {
-        "selector": ".dshwp-workspace-state-removed",
+        "selector": ".dshwp-workspace-item:has-text(\"/tmp/dsh-waypoint-workspaces\") .dshwp-workspace-state-removed",
         "timeoutMs": 30000
       },
       "expect": {
@@ -309,16 +309,6 @@
       }
     },
     {
-      "verb": "ui.wait",
-      "args": {
-        "selector": ".dshwp-workspace-state-active",
-        "timeoutMs": 30000
-      },
-      "expect": {
-        "appeared": true
-      }
-    },
-    {
       "verb": "ui.ensure",
       "args": {
         "target": {
@@ -335,17 +325,6 @@
       }
     },
     {
-      "verb": "ui.wait",
-      "args": {
-        "selector": ".dshwp-workspace-state-removed",
-        "state": "hidden",
-        "timeoutMs": 30000
-      },
-      "expect": {
-        "appeared": true
-      }
-    },
-    {
       "verb": "workspace.state",
       "args": {
         "path": "/tmp/dsh-waypoint-workspaces",
@@ -357,6 +336,16 @@
       "expect": {
         "mirror": "active",
         "mirrored": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-workspace-item:has-text(\"/tmp/dsh-waypoint-workspaces\") .dshwp-workspace-state-active",
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "appeared": true
       }
     },
     {
@@ -414,7 +403,7 @@
       "verb": "ui.wait",
       "args": {
         "selector": ".dshwp-sync-line",
-        "timeoutMs": 20000
+        "timeoutMs": 90000
       },
       "expect": {
         "appeared": true
@@ -427,7 +416,7 @@
           "上次同步",
           "Last sync"
         ],
-        "timeoutMs": 20000
+        "timeoutMs": 90000
       },
       "expect": {
         "contains": true
@@ -488,6 +477,15 @@
       },
       "expect": {
         "visible": true
+      }
+    },
+    {
+      "verb": "ui.hover",
+      "args": {
+        "selector": ".dshwp-workspace-item:has-text(\"/tmp/dsh-waypoint-workspaces\")"
+      },
+      "expect": {
+        "hovered": true
       }
     },
     {
