@@ -293,7 +293,42 @@ export const UI_VERBS = {
     // has already established it, and repeating that guard inside a polling closure
     // is a check the type checker cannot carry across the boundary.
     const page = context.page
-    let text = (await page.innerText('body')).slice(0, limit)
+    // A toast renders into a portal: DSH mounts it as a sibling of `body`, so
+    // `innerText('body')` cannot see the sentence a refused action produced. That is
+    // why "the model pick was refused" had no assertion path at all — the wording
+    // existed, in a node the verb never read.
+    //
+    // Opt-in rather than always-on: a portal-hosted overlay can also carry text an
+    // ordinary step should not match (a settings dialog left open behind the
+    // composer), and silently widening every read is how a `contains` starts passing
+    // for the wrong reason. A scenario that wants the toast asks for it.
+    const includePortals = context.args.includePortals === true
+    const readText = async () => {
+      if (!includePortals) return (await page.innerText('body').catch(() => '')).slice(0, limit)
+      // Portal text goes FIRST, and it is the reason this option exists. DSH mounts a
+      // toast as a sibling of `body`, so `innerText('body')` never sees it — but
+      // simply appending that sibling to the body text does not work either: a
+      // composer page's body carries several kilobytes of script and inline state
+      // before any visible copy, so a `limit` truncated the appended toast away and
+      // the step read as "the sentence is not on screen" when it was.
+      //
+      // Reading the non-body roots first puts the transient, user-facing part of the
+      // page where the limit cannot eat it. `textContent` rather than `innerText`
+      // because a portal root may be positioned over the page and `innerText`
+      // collapses what it considers not rendered.
+      const portals = await page.evaluate(() => {
+        /** @type {any} */
+        const view = globalThis
+        const roots = [...view.document.documentElement.children].filter(node => node.tagName !== 'BODY')
+        return roots
+          .map(node => (node.innerText ?? node.textContent ?? '').trim())
+          .filter(text => text !== '')
+          .join('\n')
+      }).catch(() => '')
+      const body = await page.innerText('body').catch(() => '')
+      return `${portals}\n${body}`.slice(0, limit)
+    }
+    let text = await readText()
     const found = () => wanted.some(entry => text.includes(entry))
     // `args.reopen` re-opens a container during the wait.
     //
@@ -310,7 +345,7 @@ export const UI_VERBS = {
     let reopened = 0
     /** @returns {Promise<void>} */
     const poll = async () => {
-      text = (await page.innerText('body')).slice(0, limit)
+      text = await readText()
       if (reopen === undefined || found()) return
       const opener = target(context, reopen)
       // `isVisible` on a detached node resolves false rather than throwing, which is
@@ -319,7 +354,7 @@ export const UI_VERBS = {
         await opener.click({ timeout: 5_000 }).catch(() => {})
         reopened += 1
         await new Promise(done => setTimeout(done, 300))
-        text = (await page.innerText('body')).slice(0, limit)
+        text = await readText()
       }
     }
     while (wanted.length > 0 && !found() && Date.now() < deadline) {

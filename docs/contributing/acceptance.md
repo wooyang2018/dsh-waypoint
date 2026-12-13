@@ -372,12 +372,14 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
   | 尝试 | 结果 |
   |---|---|
-  | `ui.text` / `ui.attr` 读选择器的瞬时提示 | 读不到。DSH 的 `Toast` 渲染在 composer 卡片的 portal 里，`ui.*` 的 role/selector 只解析主文档；portal 是兄弟节点，按选择器找它就是找不到 |
+  | `ui.text` / `ui.attr` 读选择器的瞬时提示 | 读不到。DSH 的 `Toast` 渲染在 composer 卡片的 portal 里，`ui.*` 的 role/selector 只解析主文档；portal 是兄弟节点，按选择器找它就是找不到。**读法已补**：`ui.text` 现在接受 `includePortals: true`，把非 `<body>` 的顶层根**排在 `limit` 之前**读——只把它追加到 body 文本后面是不够的，composer 页面的 body 在任何可见文案之前就有几千字节脚本，一个 `limit` 会把追加的那段整个截掉，而读到的人只会说「屏幕上没有这句话」 |
   | 断言 `host/session/model` 抛错 | **已解决。** `run.mjs` 原来把抛出的步骤一律记为场景失败，所以「预期内的拒绝」没有写法；现在步骤可以声明 `expectError: { code?, message? }`，抛错即通过、抛错内容不符仍失败、**该抛而没有抛也算失败**。`session.model` 接受任意 `provider/model`，所以一条不存在的模型就足以触发远端拒绝，不需要注入故障 |
   | 让远端目录广告一个它装不了的模型 | 需要一台能改 provider 表的主机，且目录的 `models` 由远端 agent 自己报；场景声明 `autoProvision: false` 时改不了它，声明 `true` 会让远端 `dsh web` 重启一次 |
   | 断开主机再点选择 | 断连时拒绝发生在 `#requireConnectedHost`，路径与"远端拒绝"不同，证明不了后者 |
 
-  结论：**服务层那一半现在可写了**——`session.model` 指一个远端路由不了的 `provider/model`，步骤声明 `expectError: { code: … }`。仍缺的是**最后一步**：拒绝之后用户在**选择器**里看到那句话。那条提示渲染在 portal 中，而 `ui.*` 只解析主文档（上表第一行），所以它要么给 `ui.text` 加一个跨 portal 的读法，要么由 DSH 把提示放进主文档。**触发器停在原模型**这一半反倒是可读的（`ui.text` 读触发器标签不需要 portal），只是它证明的是「没变」——一个在动作从未发生时会立刻通过的断言，所以必须与「拒绝确实发生了」成对使用才有意义，而那一条现在有了。
+  结论：**服务层那一半现在可写了**——`session.model` 指一个远端路由不了的 `provider/model`，步骤声明 `expectError: { code: … }`。仍缺的是**最后一步**：拒绝之后用户在**选择器**里看到那句话。那条提示渲染在 portal 中，而 `ui.*` 只解析主文档（上表第一行），所以它要么给 `ui.text` 加一个跨 portal 的读法（**已加**，见上表第一行），要么由 DSH 把提示放进主文档。**这个读法本身没有单测，也没有一次真机证据**：`ui.text` 依赖真实 Playwright 页面，而本机无法启动 Chromium，所以它的正确性目前只由「DOM 结构如注释所述」支撑。第一次真正用到它的场景应当把结果写回这一行。
+
+**读法到位不等于这条闭合**：在 `native3` 上把它接到 `model-selection-refused` 试过两次都不成立——那条场景第 8 步走的是 `host/session/model` **路由**，不是点选择器，所以界面根本不渲染那句提示。要真正闭合，场景必须经 UI 选中一个远端路由不了的模型（打开模型菜单→选行→读 toast），而「让菜单列出一个远端装不了的模型」又回到下表第三行那个问题。**这条的剩余缺口是触发路径，不是读法。****触发器停在原模型**这一半反倒是可读的（`ui.text` 读触发器标签不需要 portal），只是它证明的是「没变」——一个在动作从未发生时会立刻通过的断言，所以必须与「拒绝确实发生了」成对使用才有意义，而那一条现在有了。
 - **归档失败时那一行留在列表里**。`session-archive` 覆盖成功的那一半（按下快捷键之后远端会话真的从 `session.list` 里消失）；失败的一半要求远端 `archive` 返回错误，同时行仍在。试过的：
 
   | 尝试 | 结果 |
