@@ -76,6 +76,7 @@ export const TERMINAL_CONTROLLER_METHOD_SIGNATURES: Readonly<Record<string, Stoc
   retain: { arity: 3, returnsPromise: false },
   attach: { arity: 3, returnsPromise: false },
   rename: { arity: 3, returnsPromise: false },
+  handBack: { arity: 3, returnsPromise: true },
   close: { arity: 2, returnsPromise: true },
 }
 

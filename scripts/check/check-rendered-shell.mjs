@@ -73,6 +73,36 @@ function available(program, args) {
 }
 
 /**
+ * Whether a `bash` on this host can actually parse a file it is given.
+ *
+ * "bash runs" and "bash reads this checkout's temp files" are different facts, and
+ * on Windows they diverge: `C:\Windows\System32\bash.exe` is the WSL launcher, so
+ * `bash -c 'exit 0'` succeeds while `bash -n C:\Users\…\script.sh` fails with
+ * "No such file or directory" — because the file is outside the Linux filesystem
+ * the WSL process sees. Probing with `-c exit 0` alone made every rendered script
+ * report an unparseable error the shell never read.
+ *
+ * The probe therefore parses a real file through the same path the gate uses, and
+ * a host that cannot is reported as not applicable rather than as broken output.
+ * Those hosts are gated by CI and by the Linux acceptance environment.
+ *
+ * @returns {boolean} true when `bash -n` can read a file in this checkout's temp directory.
+ */
+function bashCanParseFiles() {
+  if (!available('bash', ['-c', 'exit 0'])) return false
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-shell-probe-'))
+  try {
+    const probe = join(directory, 'probe.sh')
+    writeFileSync(probe, 'echo ok\n', 'utf8')
+    const result = spawnSync('bash', ['-n', probe], { stdio: 'ignore' })
+    // `bash -n` says nothing on success; a non-zero status with the file present is
+    // a genuine syntax complaint about `echo ok`, which cannot happen.
+    return result.status === 0
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+/**
  * Render every script the installer can produce.
  *
  * Imports the built package through its own entry point rather than a deep source path, so this
@@ -108,16 +138,13 @@ async function renderAll() {
 }
 
 /**
- * Parse one script with `bash -n`.
+ * Parse one already-written script with `bash -n`.
  *
+ * @param {string} file Path the caller wrote the script to.
  * @param {string} label What the artifact is, for the message.
- * @param {string} text The rendered script.
- * @param {string} directory Where to write it.
  * @returns {string | undefined} A problem description, or undefined when it parses.
  */
-function syntaxProblem(label, text, directory) {
-  const file = join(directory, `${label.replace(/[^a-z0-9]+/gi, '-')}.sh`)
-  writeFileSync(file, text, 'utf8')
+function syntaxProblem(file, label) {
   const result = spawnSync('bash', ['-n', file], { encoding: 'utf8' })
   if (result.status === 0) return undefined
   const detail = [result.stdout, result.stderr].filter(part => part.length > 0).join('\n').trim()
@@ -142,17 +169,34 @@ export async function renderedShellProblems(options = {}) {
   const shellcheck = []
   /** Whether `shellcheck` was present, which decides if the report means anything. */
   let ranShellcheck = false
+  /** Whether `bash -n` actually parsed a file here, as opposed to being absent or blind. */
+  let ranBash = false
   try {
+    // Two different facts, and they need different answers. A *missing* bash is a
+    // broken environment for a check whose whole job is parsing bash, so it fails.
+    // A bash that runs but cannot read this process's temp files — the WSL
+    // launcher on a Windows checkout — is a host limitation: failing there would
+    // report every script as unparseable without the shell having read one, and
+    // those hosts are covered by CI and the Linux acceptance run.
     const haveBash = available('bash', ['-c', 'exit 0'])
+    const bashReadsFiles = haveBash && bashCanParseFiles()
+    ranBash = bashReadsFiles
     const haveShellcheck = available('shellcheck', ['--version'])
     ranShellcheck = haveShellcheck
     for (const { label, text } of scripts) {
-      if (haveBash) {
-        const problem = syntaxProblem(label, text, directory)
+      const file = join(directory, `${label.replace(/[^a-z0-9]+/gi, '-')}.sh`)
+      // Written for whichever half is going to read it. It used to be written only
+      // by `syntaxProblem`, so the shellcheck branch silently depended on bash
+      // having run first — and on a host whose bash cannot see this directory, that
+      // left shellcheck analysing nothing while reporting no findings, which reads
+      // exactly like a clean pass.
+      const needsFile = bashReadsFiles || haveShellcheck
+      if (needsFile) writeFileSync(file, text, 'utf8')
+      if (bashReadsFiles) {
+        const problem = syntaxProblem(file, text)
         if (problem !== undefined) problems.push(problem)
       }
       if (haveShellcheck) {
-        const file = join(directory, `${label.replace(/[^a-z0-9]+/gi, '-')}.sh`)
         const result = spawnSync('shellcheck', ['--shell=bash', '--format=gcc', file], { encoding: 'utf8' })
         for (const line of result.stdout.split('\n')) {
           if (line.trim() !== '') shellcheck.push(`${label}: ${line}`)
@@ -163,7 +207,7 @@ export async function renderedShellProblems(options = {}) {
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
-  return { problems, shellcheck, ranShellcheck }
+  return { problems, shellcheck, ranShellcheck, ranBash }
 }
 
 /**

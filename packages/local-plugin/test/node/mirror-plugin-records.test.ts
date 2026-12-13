@@ -24,8 +24,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session'
-import type { PluginRecord, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import type { PluginRecord, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 
 import { eventRole, isMirrorLocalAppend, toSeedEvent } from '../../src/mirror/events.ts'
@@ -147,23 +147,22 @@ describe('a remote plugin record replayed from a snapshot', () => {
       await test.ctx.fiber.dispose()
     }
   })
-  it('produces a seed event the real Session constructor accepts', async () => {
+  it('produces a seed event DSH reads back as a record', async () => {
     // The seed never passes through `appendPluginRecord` — a Session created from a
     // whole log has no record commit in it — so the envelope field alone has to
-    // satisfy DSH. `assertSessionEventEnvelope` in `dsh-session` lists `ignorable`
-    // among the allowed keys and requires it to be `true` or absent; this asserts
-    // the consequence with the constructor that runs that check.
+    // satisfy DSH. `0.3.0-rc.1` made `Session` unconstructable from outside
+    // `dsh-session-store` (its constructor is private and `Session.create` is
+    // gone), so this asserts the half that is still public and still load-bearing:
+    // the reader DSH projects with answers the seeded envelope as a record.
     const seed = toSeedEvent(
       { seq: 7, time: REMOTE_EVENT_TIME, type: REMOTE_RECORD_TYPE, data: REMOTE_RECORD_DATA as never, ignorable: true },
       0,
       new Map([[7, 0]]),
     )
-    const restored = Session.create('probe-seed' as SessionId, [seed])
-    const [only] = restored.snapshotEvents()
-    assert.ok(only !== undefined)
-    assert.equal(only.type, REMOTE_RECORD_TYPE)
-    assert.equal((only as { ignorable?: unknown }).ignorable, true)
-    assert.equal(pluginRecordOf(only)?.type, REMOTE_RECORD_TYPE)
+    assert.equal(seed.type, REMOTE_RECORD_TYPE)
+    assert.equal((seed as { ignorable?: unknown }).ignorable, true)
+    assert.equal(pluginRecordOf(seed as unknown as SessionEvent)?.type, REMOTE_RECORD_TYPE)
+    assert.deepEqual(pluginRecordOf(seed as unknown as SessionEvent)?.data, REMOTE_RECORD_DATA)
   })
 })
 

@@ -657,23 +657,36 @@ export function harness(
 
   const store = {
     get: (id: string) => sessions.get(id),
-    create(id: string, options: { seed?: Snapshot['events']; meta?: Record<string, unknown> } = {}) {
-      assert.equal(sessions.has(id), false, `session ${id} created twice`)
-      const created = session(id, options.meta ?? {}, options.seed)
+    /**
+     * DSH `0.3.0-rc.1` split construction in two: `sessionData.create` owns the
+     * storage handle, and `sessions.prepare` builds the store-owned Session over
+     * it. The mirror calls both, so this double answers both — `prepare` builds
+     * from the handle `create` returned, which is what makes the pairing
+     * observable rather than each half passing on its own.
+     */
+    prepare(data: { id: string; meta: Record<string, unknown>; seed?: Snapshot['events'] }) {
+      assert.equal(sessions.has(data.id), false, `session ${data.id} created twice`)
+      const created = session(data.id, data.meta, data.seed)
       const append = created.append
       // The wrapper must forward `opts`: a replacement's `surfaceOp` travels
       // there, and dropping it made every placement assertion read an appended
       // event while the mirror had actually replaced a span.
-      created.append = (type, data, opts) => {
-        const seq = append(type, data, opts)
-        ctx.emit('session/event' as never, created as never, { type, data, ...opts ?? {}, seq } as never)
+      created.append = (type, data_, opts) => {
+        const seq = append(type, data_, opts)
+        ctx.emit('session/event' as never, created as never, { type, data: data_, ...opts ?? {}, seq } as never)
         return seq
       }
-      sessions.set(id, created)
+      sessions.set(data.id, created)
       return created
     },
     flush: async () => {},
   }
+  /** `sessionData.create`, answering a handle `prepare` can consume. */
+  ctx.provide('sessionData', {
+    async create(id: string, meta: Record<string, unknown> = {}, options: { seed?: Snapshot['events'] } = {}) {
+      return { id, meta, ...options.seed === undefined ? {} : { seed: options.seed } }
+    },
+  } as never)
 
   const workspaces = new Map<string, { id: string; anchor: string; title: string; attachSession(id: string): Promise<void> }>()
   const registry = {

@@ -102,13 +102,26 @@ export async function removalFixture(
   ctx.provide('sessions', {
     get: (id: string) => sessions.get(id),
     list: () => [...sessions.values()],
-    create(id: string, options: { seed?: SessionSnapshot['events']; meta?: Record<string, unknown> }) {
-      assert.equal(sessions.has(id), false, 'local history must not be duplicated')
-      const session = makeSession(id, options)
-      sessions.set(id, session)
+    /**
+     * `sessions.prepare`, not `create`.
+     *
+     * DSH `0.3.0-rc.1` split construction in two: `sessionData.create` owns the
+     * storage handle and its seed, and `prepare` builds the store-owned Session
+     * over it. The mirror calls both, so this fixture provides both halves.
+     */
+    prepare(data: { id: string; meta?: Record<string, unknown>; seed?: SessionSnapshot['events'] }) {
+      assert.equal(sessions.has(data.id), false, 'local history must not be duplicated')
+      const session = makeSession(data.id, { ...data.meta === undefined ? {} : { meta: data.meta }, ...data.seed === undefined ? {} : { seed: data.seed } })
+      sessions.set(data.id, session)
       return session
     },
     async flush() { flushEntered?.(); if (flushGate !== undefined) await flushGate },
+  } as never)
+  /** `sessionData.create`, answering a handle `prepare` consumes unchanged. */
+  ctx.provide('sessionData', {
+    async create(id: string, meta: Record<string, unknown> = {}, options: { seed?: SessionSnapshot['events'] } = {}) {
+      return { id, meta, ...options.seed === undefined ? {} : { seed: options.seed } }
+    },
   } as never)
   ctx.provide('agents', {
     enter(agent: { id: string; cancel(): void; send(message: unknown): void }) {

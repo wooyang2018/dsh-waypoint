@@ -175,7 +175,7 @@ const STOCK_SHAPES_UNDER_TEST: Readonly<Record<string, Readonly<Record<string, {
     list: { arity: 3, returnsPromise: true },
     changes: { arity: 3, returnsPromise: false },
   },
-  sessionFileReferences: { list: { arity: 3, returnsPromise: false } },
+  fileReferences: { remoteList: { arity: 3 } },
   sessionController: {
     updateQueue: { arity: 1, returnsPromise: false },
     rename: { arity: 1, returnsPromise: false },
@@ -296,10 +296,10 @@ const CASES: readonly Case[] = [
     ),
   },
   {
-    service: 'sessionFileReferences',
+    service: 'fileReferences',
     methods: REQUIRED_FILE_REFERENCE_METHODS,
     policy: 'throws',
-    install: service => installRemoteFileReferences(contextFor('sessionFileReferences', service), MIRRORS, HOSTS),
+    install: service => installRemoteFileReferences(contextFor('fileReferences', service), MIRRORS, HOSTS),
   },
   {
     service: 'sessionController',
@@ -651,7 +651,7 @@ describe('stock shape declarations cover their own required lists', () => {
     { service: 'workspaceFiles', required: REQUIRED_WORKSPACE_FILE_METHODS, table: WORKSPACE_FILE_METHOD_SIGNATURES },
     { service: 'terminalController', required: PATCHED_TERMINAL_METHODS, table: TERMINAL_CONTROLLER_METHOD_SIGNATURES },
     { service: 'sessionController (queue)', required: REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, table: SESSION_CONTROLLER_QUEUE_SIGNATURES },
-    { service: 'sessionFileReferences', required: REQUIRED_FILE_REFERENCE_METHODS, table: FILE_REFERENCE_METHOD_SIGNATURES },
+    { service: 'fileReferences', required: REQUIRED_FILE_REFERENCE_METHODS, table: FILE_REFERENCE_METHOD_SIGNATURES },
     { service: 'sessionSkillCatalog', required: REQUIRED_SKILL_CATALOG_METHODS, table: SKILL_CATALOG_METHOD_SIGNATURES },
     { service: 'workspaceRegistry', required: REQUIRED_WORKSPACE_REGISTRY_METHODS, table: WORKSPACE_REGISTRY_METHOD_SIGNATURES },
   ] as const
