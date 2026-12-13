@@ -251,7 +251,9 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 归档一个镜像会话必须打到远端，恢复也必须原路回来。**只装一个方向就是 bug**：DSH 的 `ArchivedSessionGate`（`@deepseek-ai/dsh-api-session-controller` 的 `archived-session-gate.ts`）会拒绝已归档会话的每一个 `agent/pre-step`，直到它被取消归档。所以一个只能归档、不能恢复的插件会留下"能正常打开、能看历史、却静默不说话"的镜像——最糟的结果，因为没有任何东西告诉用户原因。
 
-因此插件只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`canArchiveRemote`，`packages/local-plugin/src/mirror/service.ts`）。落后一个能力的 agent **拒绝**归档（`error.remoteArchiveUnsupported`）：注意这里不是"两个能力各管一半"——能力检查是**与**关系，因为单向可达这件事本身就不构成可用状态；而"只归档本地"会把这个拒绝伪装成成功，让这一台机器看不见一个在远端仍然活着的会话。
+因此插件只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`archiveSupport`，`packages/local-plugin/src/mirror/service.ts`）。落后一个能力的 agent **拒绝**归档（`error.remoteArchiveUnsupported`）：注意这里不是"两个能力各管一半"——能力检查是**与**关系，因为单向可达这件事本身就不构成可用状态；而"只归档本地"会把这个拒绝伪装成成功，让这一台机器看不见一个在远端仍然活着的会话。
+
+**这个答案有三个值，不是一个布尔。** `archiveSupport` 返回 `'ok' | 'not-connected' | 'unsupported'`，因为"主机连不上"与"这台 agent 不会归档"要用户做的事完全不同。它们曾经被压成同一个 `false`——`supportsAgent` 读的是运行时的 `hostInfo`，而断连会把它清空——后果有两个，都读作"什么都没发生"：断连时归档被拒成"请更新远端 agent"且**不排通知**，行不动也没有解释；取消归档更糟，同一个 `false` 被当成"不会恢复"，于是**只取消本地归档**，远端仍归档着、仍拒绝每一步模型步骤。现在归档在 `not-connected` 时照常转发，拿到真实的 `host/not-connected` 并以 `error.remoteArchiveFailed` 拒绝（文案就是"检查远端连接后重试"），同时排一条通知；取消归档则**失败关闭**，什么都不写。
 
 ### 拦截点在哪一层
 

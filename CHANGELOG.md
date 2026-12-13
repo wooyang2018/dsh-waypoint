@@ -100,19 +100,15 @@
 
 ### Changed
 
-- **A "make one remote route fail" switch is deliberately not built.** The archive-failure half of
-  `session-archive` — the remote declines, and the row stays where the user can see it — is the one gap
-  `expectError` did not close. The mechanism would be easy enough (write a route blacklist beside `agent.json`
-  over the existing SSH channel, have the agent consult it when dispatching), and that is exactly why the
-  decision is recorded instead of left as an obvious follow-up. It would put a diagnostic switch into the
-  production agent — consulted on a hot path, answering "no" on every request of every ordinary run — and, to
-  keep an older agent from reporting a *false pass* (a blacklist written where nobody reads it makes the
-  scenario pass because the archive succeeded), the agent would have to advertise the capability: a name in
-  `hostInfo`, in the protocol table and in the export-inventory gate. The benefit is one scenario whose
-  behaviour `session-archive-remote-first.test.ts` already proves against the real mirror service with only the
-  transport faked, and the part that scenario still could not reach — DSH's toast portal, which `ui.*` does not
-  resolve — is untouched by having the injector at all. See `docs/contributing/acceptance.md` and
-  `docs/contributing/pitfalls.md`, under "被否掉的替代方案".
+- **A "make one remote route fail" switch is deliberately not built — and no longer needed.** The
+  archive-failure half of `session-archive` — the remote declines, and the row stays where the user can see it —
+  is now covered by `session-archive-refused`, which produces the decline by **disconnecting the host** rather
+  than by injecting one. The injection would have put a diagnostic switch into the production agent, consulted on
+  a hot path and answering "no" on every request of every ordinary run, and to keep an older agent from reporting
+  a *false pass* the agent would have had to advertise the capability: a name in `hostInfo`, in the protocol
+  table and in the export-inventory gate. `host.disconnect` / `host.connect` cost none of that: every forwarded
+  operation already checks the connection first, so the refusal is the product's own. See
+  `docs/contributing/acceptance.md` and `docs/contributing/pitfalls.md`, under "被否掉的替代方案".
 
 - **A draft's permission preset, approval policy and model pick are recorded on the draft, not written into its
   log.** All three used to be appended to the blank Session's own log, on the argument that no remote Session
@@ -165,6 +161,23 @@
 
 ### Fixed
 
+- **A disconnected host is not an outdated agent, and the archive path said it was.** `canArchiveRemote` read
+  the runtime's cached health document, which a disconnect clears, so "cannot reach this host" and "this agent
+  cannot archive" were the same `false`. Two consequences, both reading as nothing happening: archiving a mirror
+  on a disconnected host was refused with `error.remoteArchiveUnsupported` ("update the remote agent") and queued
+  no notice at all, so the row did not move and nothing explained why; and unarchiving one took the *other*
+  branch — "this agent cannot restore" — and unarchived the local Session alone, leaving the remote archived and
+  still rejecting every model step, which is exactly the restored-but-dead mirror the remote-first order exists
+  to prevent. The answer is now three-valued (`ArchiveSupport = 'ok' | 'not-connected' | 'unsupported'`):
+  `not-connected` forwards the archive so the real `host/not-connected` refusal carries
+  `error.remoteArchiveFailed` ("check the remote connection and retry") and the matching notice, and it fails
+  closed on unarchive. `remote/workspace-rename.ts` had the same confusion — a disconnected rename told the user
+  to reinstall the agent — and now asks `hostInfoFor` before `supportsAgent`. The same three facts are pinned by
+  `session-archive-remote-first.test.ts` and `workspace-rename-remote-first.test.ts`.
+- **A failed archive no longer detaches the mirror it failed to archive.** `archiveRemoteFor` detached the local
+  mirror before asking the host, so a refusal left a row that was still in the list with no façade Agent behind
+  it: clicking it answered `resume failed … SessionPersistenceNotFoundError`, and the retry the refusal asks for
+  was against a conversation that could no longer open. The detach now happens only after the host accepted.
 - **The acceptance harness's duplicate-process check could never fail, and a missing `python3` was reported as a
   dead agent.** `fault.restart-remote` ends by counting `dsh web` processes that share the restarted host's
   `DSH_HOME`, and `core.exclusive` is the assertion every fault scenario leans on: another DSH client that sees

@@ -128,6 +128,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-lazy` | `host` | 对一个镜像工作区打开空白会话只在本地创建会话、远端什么都不建，而镜像查询已经把它归属到它的主机——这正是「第一条消息还不存在时 dev server 链接就能转发」的原因 |
 | `terminal-remote` | `ui` | 在镜像会话里打开的终端是**远端**主机上的 shell：面板标题是 `Remote ·`，提示符停在远端工作区路径上 |
 | `session-archive` | `ui` | 对一个**已展开工作区里、轮次已结束的**镜像会话按 `Ctrl+Alt+A`，把它从**远端**列表移到归档集合，也就是 [sessions.md](../internals/sessions.md#8-归档重命名与-fork) §8 那条「本地到远端」的归档承诺。行按 `row: "created"`（`data-row-key`）定位，展开按 `aria-expanded="false"` 命中本场景自己的路径——两处都曾是「随便第一行」，在会话多于一个的工作区里会归档别人的会话 |
+| `session-archive-refused` | `ui` | 断连时按 `Ctrl+Alt+A`：那句「远端会话没能归档」到达页面（`ui.text` + `includePortals`，因为它是一条 portal 里的 toast），而那一行**没有变**（`ui.count` 的 `stableFor`）；`host.connect` 之后同一个动作成功，`session.list` 里那一条消失。失败那一半用**真实断连**造，不用注入一条会失败的路由——理由见[尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为)。它也钉住了「拒绝之后 `session.list` 仍列着它」，即那次失败**没有**打到远端 |
 | `session-id-copy` | `ui` | 镜像会话的行菜单在 DSH 自己的 **Copy Session ID** 旁提供 **Copy remote Session ID**，两个不是同一个 id：新项把 host 的 `session.create` id 放进剪贴板，原生项放本地镜像的。`mirrorRemote: false` 让其它每一行都不进侧边栏，而一次提示才让这个会话有行——日志里没有轮的会话不列，所以这个场景声明 `requires.model` |
 | `session-fork` | `ui` | `Ctrl+Shift+F`（web 绑定；桌面载体是 `Ctrl+Alt+F`）从侧边栏 fork 打开着的镜像会话，**远端**目录恰好新增一个种子来自源前缀的子会话，侧边栏显示它那一行。跑在 `/tmp/waypoint-acceptance` 一次性 home 上，因为 fork 路由只存在于本构建的 agent 里；本地的切分、边界翻译与两个拒绝码由 `remote-refusals.test.ts` / `agent.test.ts` 的单元测试钉住，真实主机那一半由 `test-e2e/session-fork.e2e.ts` 钉住 |
 | `attachment-roundtrip` | `ui` | 拖到镜像会话输入框上的文件以文件分片出现在远端日志里——字节过了隧道，而远端引用的收据是它自己的 |
@@ -171,6 +172,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 这一节现在只剩验收层自己的规则：
 
 - **故障场景必须声明 `requires.fault`**，否则收尾的 `run.identity-stable` 会把它自己的重启判成失败。
+- **「故障」有两种，一种不需要 `requires.fault`。** 重启/停掉远端进程会改变 agent 的 pid，所以 `host-restart-*` 报 `skipped`；而 `host.disconnect` / `host.connect` 只动**本机那次运行自己的隧道**，远端进程与它的状态文件不变，`run.identity-stable` 于是仍然有效。把两者混为一谈会让人给断连场景也挂上 `requires.fault`，等于关掉了它在失败时最该有的那条检查。
 - **它需要一台没有别的东西在管的主机。** 另一个开着 `autoProvision` 的客户端会跟故障抢同一台主机，把 agent 重装成它自己的构建——那是 `certify` 的 `agentVersion` 门禁要拦的，不是这个场景能等的。写这个 verb 的时候它真发生过，所以 `fault.restart-remote` 重启后会数一次本 home 上的进程。那个计数现在是**观察者**而不是机制：agent 自己启动时会拒绝当第二个（`describeLiveSquatter`），等待因此从十二秒缩到三秒。
 - **所以两个重启场景用自己的一次性远端 home**（`remoteDshHome` 指到 `/tmp`，`agent: false` 让第一次 `host.wait-connected` 去部署）。每台可达测试主机上的生产 `~/.dsh` 都由一个桌面客户端管着，它在故障杀掉 agent 之后立刻按自己的 bundle 重连——故障场景在那上面测不了重启。**给故障场景挑一台专用主机，或者像这两个场景这样自带 home；不要靠生产 home。**
 
@@ -423,19 +425,25 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 
   结论：**服务层那一半已覆盖，UI 那一半判定为不可闭合。** `session.model` 指一个远端路由不了的 `provider/model`、步骤声明 `expectError: { code: … }`，这一半由 `model-selection-refused` 覆盖（见覆盖归属表）。剩下的是「拒绝之后用户在**选择器**里看到那句话」，而它需要一件互相矛盾的事，见下。
 
-**这条判定为不可闭合，不再是待办。** 触发一次「选择器里的拒绝」需要同时满足两件互斥的事：菜单里**列出**那一行，而远端在选中时**拒绝**它。前者要求该 `provider/model` 出现在主机自己的 `llm.listProviders()` 结果里（`#modelRouteIds` → `routableProviders` → 菜单的 `groups`），后者只在它**不在**同一份列表里时才触发（`isModelUnavailableError` 匹配的正是 `session/model-unavailable`，而那条错误由「请求的 provider/model 不在本主机目录里」产生）。两者不可能由同一份目录同时成立。要造出这种状态只能让主机**报告一个它随后拒绝的模型**，也就是篡改那台主机的 provider 表——那已经不是测这个仓库，而是在测一个坏掉的主机。
+**判定为不可闭合，两条互斥的路都试过。** 一条合法场景要让选择器里**列出**那一行、又让远端在选中时**拒绝**它：列出要求该 `provider/model` 出现在主机 `llm.listProviders()` 里，而 `session/model-unavailable` 只在它**不在**那份列表里时才产生。
 
-   `ui.text` 的 `includePortals` 仍然保留并已在机制层验证过（见上表第一行），因为它解决的是「portal 里的句子读不到」这个真实缺陷；只是**没有一个合法场景会用到它**。留在这段里是为了让下一个人先看到这条互斥性，而不是重新试一遍从路由到 UI 的接法。机制层那一条是 [`ui-verbs.test.mjs`](../../scripts/acceptance/ui-verbs.test.mjs)：它用一个**真实 Chrome**页面（`findChromium()` 起的那一个，不是 DOM 替身）把三件事钉住——portal 里的句子在不开选项时**读不到**、开了之后**读得到且排在 `limit` 之前**（把实现改回「追加到 body 之后」，这条会红）、以及 portal 不会漏进一次没要求它的读。本机没有 Chrome/Edge 时它以**可见的 skip** 说明原因，而不是假装通过——`launch()` 的两个失败分支各有一条用例覆盖，因为一个从没被执行过的 skip 与一个假的通过没有区别。
+  2026-12-13 在 `native3` 上试过绕过这个互斥性的第二条路——**断开主机后点选择器**，让拒绝来自连接层（`#requireConnectedHost` 抛 `host/not-connected`，带 `ui: error.hostNotConnected`，而 selector 的 `catch` 会把它渲染成 toast）。前半段成立：菜单打开了、子菜单也打开了。**但断连时远端目录是空的**，客户端于是渲染自己的空态「暂无可用模型」，根本没有可点的行。**断连把可选项一起拿走了，而不是留下一个会被拒的选项**——所以这一轮没有留下场景文件，`session-model-refused-ui` 已删除。
 
-- **归档失败时那一行留在列表里**——**判定为不可达，不再是待办**。`session-archive` 覆盖成功的那一半（按下快捷键之后远端会话真的从 `session.list` 里消失）。失败的一半要求远端 `archive` 返回错误而连接仍然活着，而这条路径在实现上走不到：
+  现在的覆盖分两层，两层都记在这里是为了下次不必重试：**服务层**——远端拒绝一个它服务不了的模型、拒绝不被记下——由 `model-selection-refused` 覆盖；**文案层**——被拒的选择在用户的语言里说出来、触发器不动——由 `packages/local-plugin/test/client/model-catalog-merge.test.ts` 的 `reports a refused pick in the user’s language and leaves the trigger alone` 覆盖。剩下的只有「那句话出现在**选择器**里」，而要造出它只能让主机报一个它随后拒绝的模型，那是篡改主机。
 
-  客户端 `RemoteAgentClient.archiveSession(sessionId, stopActivity = true)` 的 `stopActivity` **默认为真**，远端 `session-archive` 路由把它读成 `(body as { stopActivity?: unknown }).stopActivity !== false`，于是 `workspaceRegistry.archiveSession` 收到的是「停掉活动再归档」而不是「会话还活着就拒绝」。真正抛 `WorkspaceActiveSessionError` 的只有显式传 `false` 的调用方，而本仓库没有这样的调用方。
+   `ui.text` 的 `includePortals` 仍然保留并已在机制层验证过（见上表第一行），因为它解决的是「portal 里的句子读不到」这个真实缺陷。它**现在有了合法场景**：`session-archive-refused` 读的那句「远端会话没能归档」就是一个 portal 里的 toast，所以这个选项不再只是留着备用。机制层那一条是 [`ui-verbs.test.mjs`](../../scripts/acceptance/ui-verbs.test.mjs)：它用一个**真实 Chrome**页面（`findChromium()` 起的那一个，不是 DOM 替身）把三件事钉住——portal 里的句子在不开选项时**读不到**、开了之后**读得到且排在 `limit` 之前**（把实现改回「追加到 body 之后」，这条会红）、以及 portal 不会漏进一次没要求它的读。本机没有 Chrome/Edge 时它以**可见的 skip** 说明原因，而不是假装通过——`launch()` 的两个失败分支各有一条用例覆盖，因为一个从没被执行过的 skip 与一个假的通过没有区别。
 
-  本地这一侧也已经把「失败后行仍在」写成了结构保证，不需要场景去证：`remote/archive.ts` 的拦截器**先远端、后本地**，`archiveRemoteFor` 返回 `undefined` 时抛 `LocalError('agent/error', …, ui: error.remoteArchiveFailed)` 并且**不调用** `originalArchive`，所以「远端没归档成功」必然意味着「本地行没被藏起来」。这条性质由 `test/node/` 的安装器测试覆盖，不是靠观测。
+- **归档失败时那一行留在列表里**——**已覆盖，由 `session-archive-refused` 证明**，而且用的是一次真实故障。
 
-  因此「故障注入」在这里不是为了触发一个真实存在的失败，而是为了伪造一个产品不会产生的失败——这也是 `fault.fail-route` 判定不做的原因：它要么给协议面加一条谁都不用的诊断路由，要么在生产二进制里留一个只有测试会写的旁路，换来的却是一个关于**不可能发生的状态**的断言。`fault.restart-remote` 不同，它做的是真实故障（杀掉进程再让它起来），不需要产品配合。
+  这条原先被记成「判定为不可达」，理由是「远端 `archive` 返回错误而连接仍然活着」这一半走不到：`RemoteAgentClient.archiveSession(sessionId, stopActivity = true)` 的 `stopActivity` 默认为真，远端路由把它读成「停掉活动再归档」，于是 `WorkspaceActiveSessionError` 永远不会出现。那个论证只对了一半——它证明的是**那一种**失败不可达，而不是归档不会失败。真正会失败的是连接：`archiveRemoteFor` 经 `#withClient` → `#requireClient`，主机不在就是 `host/not-connected`，而用户会遇到的正是这一种。
 
-  先前几轮把它记成「缺一个能证明缺席的读」，那个判断只对了一半：`ui.count` 现在有 `stableFor`（窗口内反复测量，任何变化即失败），但读得再准，也没有一个真实事件可以等。**写下这些是为了下一个人不再把同一套论证重跑一遍。**
+  所以场景断的是**连接**，不是路由：`host.disconnect`（`fault-verbs.mjs`）把主机放下，按 `Ctrl+Alt+A`，断言 toast 里那句话（`ui.text` + `includePortals`，因为 DSH 把 toast 渲染在 `body` 之外的 portal 里）与那一行**都没有变**（`ui.count` 的 `stableFor`），`host.connect` 之后同一个动作成功、`session.list` 里那一条消失。前后两半缺一不可：只有拒绝那半，证明不了被拒的是连接而不是这个动作本身；只有成功那半，`session-archive` 已经覆盖了。
+
+  **`fault.fail-route` 仍然不做，而它现在连「替代品」都不需要了。** 它要在远端 agent 里开一个「某条路由必定失败」的开关，读法只有两种：加一条谁都不用的诊断路由（协议面永久多一个名字与一份校验），或让它读一个只有测试会写、生产二进制里为测试存在的文件。两者都是为测试改产品，而且换来的是一条关于产品**产生不出来**的状态的断言。断连不同：它是真实可达性故障，产品侧不需要为它多一条路，而它触发的拒绝链条是产品自己写的——拦截器把 `not-connected` 与 `unsupported` 分开（`ArchiveSupport`），镜像服务排一条 `remoteArchiveFailed` 通知，客户端在 `host/session/open/claim` 心跳上把它渲染成 toast。
+
+  这条路顺带修出两个真实缺陷，两个都读作「什么都没发生」：断连时 `canArchiveRemote()` 读的是被断连清空的 `hostInfo`，于是归档被拒成 `error.remoteArchiveUnsupported`（「请更新远端 agent」）且**不排通知**；取消归档更糟——同一个 `false` 被当成「agent 不支持」，于是**只取消本地归档**，远端仍归档着、仍拒绝每一步模型调用，正是 `sessions.md` §8 明令禁止的「恢复了但已经死掉」。现在两者都按 `host/not-connected` 处理：归档照常转发并带着「请检查远端连接后重试」拒绝，取消归档**失败关闭**、什么都不写。`session-archive-remote-first` 的三条用例钉住这三件事，每一条都验过在旧行为下变红。
+
+  `ui.count` 的 `stableFor`（窗口内反复测量，任何变化即失败）是这一条能成立的前提：读得再准，也需要一个真实事件可以等，而这里的真实事件就是「归档被拒了」。**写下这些是为了下一个人不再把同一套论证重跑一遍，也不再去做那条注入。**
 
 ## 覆盖归属
 
@@ -453,6 +461,8 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 远端拒绝一个它服务不了的模型，拒绝被记下而不是被吞掉 | 已覆盖（拒绝那半边） | `model-selection-refused`：码与 `uiKey` 都对，且日志里没有 `model/selection`。**「触发器停在原来那个模型上」没有**——见「尚未找到自动化路径的其它行为」 |
 | 远端终端开在远端主机上 | 已覆盖 | `terminal-remote` |
 | 归档镜像会话会归档远端那个 | 已覆盖 | `session-archive` |
+| 归档失败时那一行留在列表里，并说出原因 | 已覆盖 | `session-archive-refused`：断连 → 快捷键 → portal 里那句话 + 行数在 3 s 窗口内不变；重连后同一个动作成功。**不是**注入一条失败路由，见上文 |
+| 断连时的取消归档失败关闭 | 已覆盖（服务层） | `session-archive-remote-first` 的 `keeps a disconnected host’s Session archived`；UI 那一半没有单独场景，因为它是同一条快捷键的反向动作 |
 | 输入框里附上的文件到达远端会话 | **已覆盖，`native3` 上实测通过** | `attachment-roundtrip`：`promptCount: 1`、`eventCount: 17`、`attachmentParts: 3`，`session.await` 等到了 `user/message`。修复前同一场景停在 `eventCount: 3`、`attachmentParts: 0`——两处代码都以为对方已经定下了草稿的模型路由，于是回落到本机默认并被主机拒绝。修复是 `e533ea5`，在 `native3` 上验证过（`attachment-roundtrip` 与 `blank-promotion` 都通过），单测是 `the selection a draft was opened under`。**被推翻的两条假设**与被自己仪器否证的那一条记在「交接」一节 |
 | tarball 能装进 profile 并注册成 bundle | 已覆盖 | 每个 `host`/`ui` 运行都把打好的插件装进一次性 profile，装不上就失败；`package.clean-archive` 检查制品的嵌套模块与 fork 两类问题 |
 | 通过真实对话框创建远端工作区 | 已覆盖 | `workspace-create-dialog`。**原先未覆盖**，因为每个场景都走 `workspace.create` 路由 |
@@ -466,7 +476,7 @@ node scripts/acceptance/scenarios.lock.mjs --update    # 复核之后重写
 | 两个工作区的未发送草稿互相隔离 | 已覆盖 | `draft-isolation`：往第 0 行输入 `DRAFT-ONLY-IN-A`，切到第 1 行时 `ui.selected` 断言选中确实换了、输入框为空，切回第 0 行时草稿恢复。**「切换发生」由 `aria-selected` 证明**，所以「草稿被共享」与「点击没生效」不再混为一谈——这正是它第一次没被提交的原因 |
 | 重启后创建的原生空白在第一次提示时被提拔 | **有场景，但本机报 `environment-invalid`** | `blank-promotion`：经侧边栏「新建会话」创建空白、断言远端列表不动、重启宿主、从留下的 composer 发第一条提示。链路已全部打通（为此修了四个驱动缺陷，见该 commit）。如今它只缺一台能真的答一轮的主机：当初那条硬编码 `deepseek-official` 的回退已由 `22101a1` 修掉（见下一节）。**注意它不声明 provider 门禁**——`needsProvider` 随那修复一起被删除了；本机 `environment-invalid` 来自环境认证这一层，不是插件在编一个 provider |
 
-`workspace-dialog-nohost` 那一行值得读第二遍，因为它是「一行覆盖了一半」的例子：`requires.noHost` 让驱动**一开始就不注册**主机，所以「断开之后」这个运行期状态它到不了。要补那一半，需要一个能在场景中途断开主机的 verb——`fault.restart-remote` 的同类，但作用在连接而不是进程上。
+`workspace-dialog-nohost` 那一行值得读第二遍，因为它是「一行覆盖了一半」的例子：`requires.noHost` 让驱动**一开始就不注册**主机，所以「断开之后」这个运行期状态它到不了。那个 verb 现在有了（`host.disconnect` / `host.connect`，住在 `fault-verbs.mjs` 里），所以这一半只差一个场景：`workspace-dialog-nohost` 仍然只声明 `noHost`，两条路都还没有合并进一个场景。
 
 两条断言花了整整一轮试行、值得留着：
 
