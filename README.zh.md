@@ -165,7 +165,7 @@ node scripts/dev/install-local.mjs --profile web
 
 优先用相同端口号，这样 dev server 自己的绝对链接仍然可用。该端口在本机被占用时改用临时端口，设置页中该主机的行会警告：写死原端口的绝对 URL 会失效——请改用相对路径，或设置 dev server 的 base/origin。HMR 可用，因为转发承载原始 TCP，包含 WebSocket。
 
-已发布端口只存在内存里。DSH 重启或主机重连都不会保留，也不会堆出要清理的行：下一次点击会重新发布。设置页里该主机的展开行列出当前发布的内容。机制与边界见 [docs/internals/port-forwarding.md](docs/internals/port-forwarding.md)。
+发布过哪些端口记在主机记录上，所以重连会按它重建——**惰性**重建：设置页里该主机的展开行被显示时才建，而不是一连上就全拉起来。隧道本身留不下来（一条转发是一个 `ssh` 子进程），而且若原来的本地端口号已被占用，重建后可能落在另一个号上。每一行都带**取消发布**：没有它，重建出来的端口就再也删不掉了。机制与边界见 [docs/internals/port-forwarding.md](docs/internals/port-forwarding.md)。
 
 ## 移除本地镜像工作区
 

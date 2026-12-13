@@ -127,7 +127,7 @@
 | 远端读失败时镜像的 `@` 菜单退回本机文件 | 空菜单会断言远端项目没有文件，所以只记日志并保留本地答案（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 恰好落在镜像远端工作区里的本地路径被当成远端引用转发 | 归属先于拼写：远端菜单搜的就是那棵树，所以那里的路径算远端的；暂存附件仍可覆盖本地文件（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 落在所有镜像工作区之外的远端 `/cd` 在 POSIX 客户端被当成本地路径 | 没有工作区根认领它，就无法与本地路径区分；与文件菜单同一个边界（[mirror-host-resolution.md](mirror-host-resolution.md)） |
-| 远端缺 `fileReferences` provider 时镜像的 `@` 菜单退回本机文件 | 远端对"没有 provider"答的是 `request/invalid`（不是空列表），而本地适配器把**任何**失败折成本机列表并记一条点名主机的 warn——于是"远端没 provider"与"远端项目是空的"在菜单上看起来一样（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
+| 远端缺 `fileReferences` provider 时 `@` 菜单是**具名拒绝**，不是本机列表 | 远端对这种组合答 `request/invalid`；适配器据那句固定文案把它与『读失败』分开，给 `agent/unavailable` + 『重装 agent』的文案——一个永远不会服务这个菜单的组合，值得说的是原因而不是一个别的列表（[session-adapters.md](session-adapters.md#4-下行提示模型与取消)） |
 | 镜像会话的 goal、Team 模式与 job 名单路由需要较新的远端 agent | 每条路由按 capability 协商（`session.goals`、`session.team`、`session.jobs`）；老 agent 像断连主机一样被拒绝，而不是退回本地写或空名单（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 | 镜像会话拒绝 `jobs.kill`、子 agent 的 prompt 与 interrupt、消息反馈、会话反馈、实时工具结果 | 每一项都写远端进程拥有的状态：任务控制与子会话控制需要本版本没有的路由，反馈会写进没人对账的日志，实时工具值只存在于跑过那个工具的进程内存里（[sessions.md](sessions.md#3-门面-agentremotemirroragent)） |
 | 对镜像会话做 fork 需要较新的远端 agent | `session/fork` 按 capability 协商；老 agent 像断连主机一样被拒绝，而不是把重放切进一个没人能跑的子会话（[sessions.md](sessions.md#8-归档重命名与-fork)） |
@@ -147,29 +147,55 @@ sed -n '/^## 4\. 代价与已知限制/,/^## 5\./p' docs/internals/architecture.
 
 `grep '^| '` 会连表头一起数进来，所以后面那个 `grep -v` 是必需的——少了它，你数出的行里会多出两列表头，而那个数没有意义（它把表头当成了一条限制）。
 
-### 4.1 这 33 条里，哪些是墙，哪些只是我们还没做
+### 4.1 这 33 条各自的处置
 
-上表把两类东西写在了同一个形状里：**约束**（本仓库改不动）与**决定**（我们选了不做）。读者从「已知限制」这四个字里分不出它们，而它们的后续动作完全不同——前者只能写文档，后者是一张待办。一次 2026-12 的复核按「能不能靠改代码消掉」重判了一遍，判据只有一条：约束是否落在本仓库之外。
+上表把两类东西写在了同一个形状里：**约束**（本仓库改不动）与**决定**（我们选了不做）。读者从「已知限制」四个字里分不出它们，而后续动作完全不同——前者只能写文档，后者是一张待办。下表给每一条一个处置，行号是上表从上往下数的第几行（表头不算）。
 
-**为什么「需要一条协议」不构成理由。** 这条隧道两端都是本仓库的代码（`packages/protocol` 的路由表、`packages/remote-agent`、`packages/local-plugin`），`provisionRemoteAgent` 成对部署它们，每条路由都过 `AgentCapability` 协商。所以「加一条路由」等于「加一条我们自己的路由」，旧 agent 按能力降级；把它当成不可逾越的边界，是把第三方 API 的规则套在了自己的线上。上一轮复核正是这么错的，结论因此从「33 条无一能改」更正为下面三档。
+**为什么「需要一条协议」不构成理由。** 这条隧道两端都是本仓库的代码（`packages/protocol` 的路由表、`packages/remote-agent`、`packages/local-plugin`），`provisionRemoteAgent` 成对部署它们，每条路由都过 `AgentCapability` 协商。所以「加一条路由」等于「加一条我们自己的路由」，旧 agent 按能力降级。把它当成不可逾越的边界，是把第三方 API 的规则套在了自己的线上——上一轮复核正是这么错的。
 
-| 档 | 含义 | 行 |
+**但「路由在我们手里」不等于「消费方在我们手里」。** 有几条卡在 DSH 客户端或运行时才注册的服务上（第 30 行的 `sessionLogDownload` 在已安装依赖里根本不存在），这些如实归为「仓库外」，而不是继续乐观。
+
+| # | 处置 | 落点与代价 |
 |---|---|---|
-| **结构性的** | 缺的东西在仓库之外：第三方包的方法名、浏览器强制的策略、重启后已销毁的活对象、本仓库发不出去的基础设施 | 4、5、9、12、19、26、28（以及 16 的 iframe 一半） |
-| **我们还没做** | 两端都在我们手里，改得动；成本从「一个参数」到「一条新路由 + 一个适配器」不等 | 1、2、6、7、10、11、13、14、17、18、20、21、22、23、24、25、27、30、31、32、33（**7 的 `fs` 一半已在本轮修好**） |
-| **陈述已过期** | 表里那句话不再描述代码 | 已在上一轮改正（见 §4 表内的修订） |
+| 1 | **待办·中** 加一条分页读：`GET /sessions/:id/events?from=&count=`，`sessionPersistence.open().read` 已在用 | 挂载成本随历史增长；`seedWindow` 的「切在轮次边界」必须保留 |
+| 2 | **待办·中** `assertCanFollow` 先 `resolveLiveSession`（复用 `resolveAgent` 的 resume）再跟随；本地按**需**开流 | 必须按需，否则 40 行侧栏 = 40 个 agent |
+| 3 | **不做** 物化镜像（读穿缓存）是一个独立项目 | 同一份字节两个写者；所有 `remote/` 适配器变缓存 |
+| 4 | **仓库外** 方法名在 `@deepseek-ai/*` 包里 | 检测已可观测（`fileRouting: 'bypassed'`） |
+| 5 | **仓库外** 同上 | `workingDirectoryRouting: 'bypassed'` |
+| 6 | **已修** 缺 `type` 时先 `file.list` 探测：列得出是目录，列不出退回 `file` | `remote/fs.ts` 的 `probeDirectory`；`remote-fs.test.ts` 两例，撤掉即红 |
+| 7 | **已修** `fs` 的 `order` 补 `session` + `lastResolvedSession()` | `remote/fs.ts`；`remote-fs.test.ts` 两例，撤掉即红 |
+| 8 | **不做** 远端 profile 由我们写，但为每个 subagent backend 预组合会破坏远端启动 | 与 `reconcileModelEnvironment` 同一类风险 |
+| 9 | **仓库外** `result`/`dispose` 是重启后已销毁的活对象 | 近似折叠是**另一个事实**，代码明说不编 |
+| 10 | **待办·中** 子 agent 提示加图像/文件 part，复用 prompt 路由的 `#admitForwardedFile` | `startActivation` 多一条准入路径 + 自己的字节上限 |
+| 11 | **不做** `ctx.fs` 只改读是有意的 | 写远端要冲突规则；与第 3 条绑一起才有意义 |
+| 12 | **仓库外（表述已改）** 自建中继要本仓库发不出去的基础设施；**跳板机是支持的**——`sshBaseArgs` 只注入 `-o`、目标是别名，用户 ssh config 的 `ProxyJump` 会被尊重 | 见上表修订后的措辞 |
+| 13 | **待办·大，但一半是决定** Windows 远端不是 OS 约束，是 bash 渲染 + `uname` 闸 + `StartMode` 三处我们的决定 | 每个字节级脚本断言都要第二份渲染器 |
+| 14 | **待办·中，一半在仓库外** 预编译平台集在 `@lydell/node-pty`；「加载不了就整台主机没终端」是 `probePty()` 的全有全无分支 | 可选：`util-linux script` 兜底，或明说降级的 pipe 模式 |
+| 15 | **仓库外（表述已改）** 页面自己写出的 origin 是字节事实 | `planLocalPort` 已优先沿用远端号，只在本地被占时才换号 |
+| 16 | **仓库外** `X-Frame-Options` 由浏览器执行 | 剥离响应头 = 插件 MITM 且仍失混合内容与 framebusting；正确解法早已存在：`ForwardDelivery` 的载体回退 |
+| 17 | **已修** 发布意图记进 `HostRecord.publishedPorts`，卡片读行时惰性重建（一次两条）；新增 `host/ports/unpublish` 与卡片上的「取消发布」 | `service.ts` 的 `#rememberPublishedPort`/`#restoreForwards`/`unpublishPort`；`mirror-published-ports.test.ts` 四例 |
+| 18 | **不做** 通用链接化已被 `pitfalls.md` 否掉；窄版（只为 `127.0.0.1:port` 加链接）收益不抵重渲染与选中/复制的破坏 | — |
+| 19 | **仓库外** 老 agent 的能力集；`autoProvision` 默认会重装自愈 | 拒绝是正确行为 |
+| 20 | **待办·中** 命令「准入即答 + 结果走重放事件」，不再阻塞到 handler 结算 | 每个命令表面换形状；超时不再抛也会掩盖真卡死 |
+| 21 | **待办·中** 与第 1 条共用分页读：checkpoint 的 span 落空时按区间补取 | seed 多一次往返；本地表面出现窗口本不打算显示的历史 |
+| 22 | **已修** 远端读失败不再退回本机列表，答 `agent/error` 并点名主机；远端答「空」仍是空列表 | `remote/file-references.ts`；`remote-file-references.test.ts` 两例，撤掉即红 |
+| 23 | **待办·小** `#isRemoteMenuPath` 前加一道 `mintedHostForPath` 判别 | 与第 27 行的反向情形互换，并让菜单来源变成可见结果的依赖 |
+| 24 | **已修（随 7）** `fs` 与 `subprocess` 都已传会话证据；`working-directory` 用快照兜底 | 残余：POSIX 上本机同名文件仍按本机优先，这是有意的 |
+| 25 | **已修** 远端答「没有 provider」→ 具名拒绝 `agent/unavailable` +「重装 agent」 | 同第 22 条的落点 |
+| 26 | **仓库外** 能力协商；`autoProvision` 自愈 | — |
+| 27 | **待办·分档** `jobs.kill` 小且高频（先上，作 `session.job-kill`）；子 agent prompt/interrupt 需活子会话（有）；反馈与实时工具结果各需自己的有界流 | 分开上能力，旧 agent 逐项降级 |
+| 28 | **仓库外** `session.fork` 按能力协商 | — |
+| 29 | **仓库外** 两个可操作 code 已由 `mirror/refusals.ts` 保留，残余是 DSH 自己的文案表 | — |
+| 30 | **仓库外** `sessionLogDownload` 不在依赖里（运行时注册），`ui.*` 只解析主文档 | — |
+| 31 | **待办·中** 只读：`remote.schedule.list`（host 级）+ 设置页一段 | 第一个非按会话寻址的镜像面，需要 UI 归属 |
+| 32 | **已修正为协议注解** `spillPaths` 无任何本地消费点，它不是功能缺陷 | 见上表 |
+| 33 | **待办·中** `POST /sessions/:id/preset` + `session.preset` 能力，把具名拒绝改成转发 | 远端是否允许物化后换 preset 由 DSH 决定，需真机验证 |
 
-三条判得最不费劲、也最该先做的：
+**第 7 与第 24 条为什么能一条改掉一整类**：路径归属的第三层（「会话自己主机上的任何路径」）早就实现了（`mirror/path-owner.ts` 的 `session` 分支、`remoteContextForSessionPath`），`remote/subprocess.ts` 与 `remote/working-directory.ts` 都在用，**只有 `remote/fs.ts` 的 `order` 里没有 `session`**。DSH 的 `fs.resolve(path, opts: { cwd?, signal? })` 签名里没有会话，所以 `fs` 只能靠带 TTL 的 `lastResolvedSession()` 间接拿到——这是可用的近似而不是精确答案，把它写成「一行参数」会高估它。
 
-- **7 与 24 是同一个漏传的证据。** 路径归属的第三层（「会话自己主机上的任何路径」）早就实现了（`mirror/path-owner.ts` 的 `session` 分支、`AttributionReader.remoteContextForSessionPath`），`remote/subprocess.ts`（`order: ['claims','session','provenance']` 配 `lastResolvedSession()`）与 `remote/working-directory.ts`（`order: ['claims','session']` 配 `session.id`，注释里写着「这就是 `remote/fs.ts` 用的规则」）都在用，**只有 `remote/fs.ts` 的 `order` 里没有 `session`**；`#isRemoteMenuPath` 同样绕过了它。**已按此修好 `fs` 那一半并补了两条用例**（一条证明会话证据能把工作区之外的路径归到它自己的主机，一条证明没有证据时同一拼写仍读作本地），撤掉那两行会红。
-  - 但有一半改不动，必须说清：DSH 的 `fs.resolve(path, opts: { cwd?, signal? })` **签名里没有会话**。所以 `fs` 只能靠 `lastResolvedSession()`（一个带 TTL 的「最近解析过的会话」）间接拿到，那是可用的近似而不是精确答案；`working-directory` 与 `subprocess` 手里有真会话，那边才是精确的。把这条写成「一行参数」会高估它。
-  - 第 24 条仍有工作：`#isRemoteMenuPath` 走自己的 `remoteContextForRemotePath` 判断，要改成同一条 `attributeRemotePath` 调用才能真正共用这份证据。
-- **17 的「内存里」是决定，不是天条。** `#doConnect` 的注释自己写着「集合只在内存里，而重连不知道用户还要哪些」——后半句是 UX 缺口，不是技术缺口。把要发布的远端端口记进 `HostRecord`（`modelSource`、`autoProvision` 都是这么加的）、升 `HOST_STORE_VERSION`、在 `#doConnect` 之后惰性重建，就能让端口活过重连。**必须同时给一个「取消发布」入口**，否则正是那段注释担心的幽灵行。
-- **33 与它的邻居形状一致。** 远端 agent 本来就能 `ctx.get('agentPresets')`（`remote-agent/src/catalog.ts` 用它列 `/` 菜单），只是从没通过路由提供 `select`；而 `setForwardedApprovalPolicy` 已经把「拿会话的活 agent、调它的服务」这条路走通了。一条 `POST /sessions/:id/preset` + 一个适配器 + 一个 `session.preset` 能力，就能把「具名拒绝」变成转发。表里那句理由（「改了也只作用于这台机器」）反对的是**本地写**，不是转发——这是两个决定。
+**第 17 条为什么必须同时给「取消发布」**：`#doConnect` 的旧注释自己写着「重连不知道用户还要哪些」。把意图记下来回答了那个问题，但一条重建出来、用户却删不掉的端口会变成永久的幽灵行，记录还会在每次重启后重新造出它。所以移除入口与持久化是同一件事的两半。
 
-还有两条要纠正旧措辞，而不是新加待办：**13（Windows 远端）不是 OS 约束**，是 `renderBootstrapScript` 选 bash、`node.ts` 用 `uname` 挡、`StartMode` 只有 `systemd|nohup|none` 三个我们自己的决定；**14（node-pty）**只有一半在外面（`@lydell/node-pty` 的预编译平台集），而「绑定加载不了就整台主机没有终端」是 `remote-agent/src/pty.ts` 里 `probePty()` 的全有全无分支，我们自己的。
-
-这张表**不排期**：它只回答「这道墙是不是真的」。真要做时，行号就是入口。
+**这张表回答「这道墙是不是真的」，不排期。** 真要做时，行号就是入口；四组「已修」由 `test/node/` 的用例守着，撤掉代码即红。
 
 ## 5. 想改某处行为看哪里
 
