@@ -474,7 +474,7 @@ export const REPLAYED_PROJECTIONS = [
 ] as const
 
 /**
- * The Agent-addressed Remote namespaces a DSH `0.2.2-rc.5` host exposes.
+ * The Agent-addressed Remote namespaces a DSH `0.3.0-rc.1` host exposes.
  *
  * Derived from a live composition of that release: every Typert descriptor whose
  * `scope.context` is `agent` — the ones whose first wire argument is an Agent id,

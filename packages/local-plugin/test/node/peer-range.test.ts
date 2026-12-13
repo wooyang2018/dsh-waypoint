@@ -4,7 +4,7 @@
  *
  * `engines.dsh` and every `@deepseek-ai/dsh*` peer carry the same range:
  *
- *     >=0.2.2-rc.2 <0.3.0-0
+ *     >=0.2.2-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0
  *
  * DSH evaluates it with `semver.satisfies(runtime, range, { includePrerelease: true })`,
  * so every `0.2.x` prerelease inside the bounds passes. npm and pnpm use semver's
@@ -65,13 +65,22 @@ const VERSIONS: readonly { version: string; dsh: boolean; npm: boolean }[] = [
   { version: '0.2.2-rc.4', dsh: true, npm: true },
   { version: '0.2.2-rc.5', dsh: true, npm: true },
   { version: '0.2.2', dsh: true, npm: true },
-  // The next line: the harness would run it, the installer refuses it.
+  // The next line, still split between the evaluators: DSH reads the range with
+  // `includePrerelease`, so every `0.2.x` prerelease inside the first arm passes,
+  // while npm refuses it because no comparator sits on the `0.2.3` tuple. The second
+  // arm of the range starts at `0.3.0-rc.1`, which leaves this line out of it.
   { version: '0.2.3-alpha.1', dsh: true, npm: false },
   { version: '0.2.3-alpha.2', dsh: true, npm: false },
+  // The 0.3 line, supported and tested since the baseline moved to 0.3.0-rc.1.
+  // The second arm exists because npm admits a prerelease only when a comparator
+  // sits on the same tuple *and* carries a prerelease tag — `<0.4.0-0` alone
+  // refuses `0.3.0-rc.1` while admitting `0.3.0`.
+  { version: '0.3.0-rc.1', dsh: true, npm: true },
+  { version: '0.3.0', dsh: true, npm: true },
+  { version: '0.3.1', dsh: true, npm: true },
   // Outside the window entirely.
-  { version: '0.3.0-rc.1', dsh: false, npm: false },
-  { version: '0.3.0', dsh: false, npm: false },
-  { version: '0.3.1', dsh: false, npm: false },
+  { version: '0.4.0-rc.1', dsh: false, npm: false },
+  { version: '0.4.0', dsh: false, npm: false },
 ]
 
 interface Comparator {
@@ -188,8 +197,11 @@ describe('DSH dependency range', () => {
     })
 
     it(`${label} refuses the next minor line under both readings`, () => {
+      // An open ceiling is the failure this guards: the point of the upper bound is
+      // that a runtime nobody has run this plugin against is refused, so the line
+      // after the tested one must fail both evaluators. It moves with the baseline.
       const range = manifest.engines.dsh
-      for (const version of ['0.3.0-rc.1', '0.3.0', '0.3.1']) {
+      for (const version of ['0.4.0-rc.1', '0.4.0', '0.4.1']) {
         assert.equal(satisfies(version, range, true), false, `${version} must be refused under DSH rules`)
         assert.equal(satisfies(version, range, false), false, `${version} must be refused under npm rules`)
       }
