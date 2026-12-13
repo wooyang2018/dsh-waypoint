@@ -38,7 +38,7 @@
     "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
     "@deepseek-ai/dsh-workspace": "0.3.0-rc.1",
-    "@deepseek-ai/schemastery": "3.18.5",
+    "@deepseek-ai/schemastery": "3.20.0",
     "@playwright/test": "^1.64.1",
     "@types/node": "^24.10.0",
     "@types/react": "^18.3.27",

@@ -598,6 +598,8 @@ export class RemoteHostsService {
     this.#agentTools = next
     // Announce after the value is durable, so a listener that reads
     // `agentToolsEnabled()` sees what was just saved rather than the previous value.
+    // A listener failure must not turn a saved switch into a reported failure: the
+    // file is already the truth, and the next connect re-applies it.
     this.ctx.emit('dsh-waypoint/agent-tools-changed')
     return { ...next }
   }

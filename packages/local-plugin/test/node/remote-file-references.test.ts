@@ -64,7 +64,7 @@ function harness(options: {
 
   const fileReferences = {
     ctx: {},
-    list(agent: unknown, query: string, _signal?: AbortSignal) {
+    remoteList(agent: unknown, query: string, _signal?: AbortSignal) {
       localListed.push({ agent, query })
       return Promise.resolve(LOCAL_CANDIDATES)
     },
@@ -110,7 +110,7 @@ function harness(options: {
       warn(message: unknown, ...args: unknown[]) { warnings.push([message, ...args].map(String).join(' ')) },
     },
     get(key: string) {
-      if (key === 'sessionFileReferences') return options.service === false ? undefined : fileReferences
+      if (key === 'fileReferences') return options.service === false ? undefined : fileReferences
       return undefined
     },
   }
@@ -133,7 +133,7 @@ describe('remote file references', () => {
     const h = harness()
     const signal = new AbortController().signal
     try {
-      const listed = await h.fileReferences.list(h.agent, 'src/', signal) as unknown[]
+      const listed = await h.fileReferences.remoteList(h.agent, 'src/', signal) as unknown[]
       assert.deepEqual(listed, REMOTE_CANDIDATES, 'the remote provider\'s paths and kinds, in its order')
       assert.deepEqual(h.forwarded.map(entry => entry.request), [{ sessionId: 'remote-1', query: 'src/' }])
       assert.equal(h.forwarded[0]?.signal, signal, 'the caller\'s cancellation reaches the remote walk')
@@ -146,7 +146,7 @@ describe('remote file references', () => {
   it('keeps a directory candidate a directory', async () => {
     const h = harness()
     try {
-      const listed = await h.fileReferences.list(h.agent, '', undefined) as Array<{ path: string; kind: string }>
+      const listed = await h.fileReferences.remoteList(h.agent, '', undefined) as Array<{ path: string; kind: string }>
       assert.equal(listed.find(candidate => candidate.path.endsWith('/src'))?.kind, 'directory')
       assert.equal(h.forwarded[0]?.request.query, '', 'the menu\'s opening state is an empty query')
     } finally {
@@ -160,7 +160,7 @@ describe('remote file references', () => {
       // Path text means something to the remote provider and nothing here, so
       // none of it may be rewritten before it crosses the tunnel.
       for (const query of ['/data/home/', '../sibling/', 'C:\\work\\proj\\', 'src/../lib']) {
-        await h.fileReferences.list(h.agent, query, undefined)
+        await h.fileReferences.remoteList(h.agent, query, undefined)
         assert.equal(h.forwarded.at(-1)?.request.query, query, `query ${JSON.stringify(query)}`)
       }
     } finally {
@@ -171,7 +171,7 @@ describe('remote file references', () => {
   it('delegates for an ordinary local Session', async () => {
     const h = harness()
     try {
-      assert.deepEqual(await h.fileReferences.list(h.localAgent, 'src', undefined), LOCAL_CANDIDATES)
+      assert.deepEqual(await h.fileReferences.remoteList(h.localAgent, 'src', undefined), LOCAL_CANDIDATES)
       assert.deepEqual(h.forwarded, [])
     } finally {
       h.restore()
@@ -186,7 +186,7 @@ describe('remote file references', () => {
     const h = harness({ capability: 'unknown' })
     try {
       await assert.rejects(
-        h.fileReferences.list(h.agent, 'src', undefined),
+        h.fileReferences.remoteList(h.agent, 'src', undefined),
         (error: unknown) => error instanceof LocalError
           && error.ui?.key === 'error.agentOutdated'
           && /does not advertise file\.references/u.test(error.message),
@@ -202,7 +202,7 @@ describe('remote file references', () => {
     // by remote Session id, so there is nothing to forward to.
     const h = harness({ mirror: 'blank' })
     try {
-      assert.deepEqual(await h.fileReferences.list(h.agent, 'src', undefined), LOCAL_CANDIDATES)
+      assert.deepEqual(await h.fileReferences.remoteList(h.agent, 'src', undefined), LOCAL_CANDIDATES)
       assert.deepEqual(h.forwarded, [])
     } finally {
       h.restore()
@@ -218,7 +218,7 @@ describe('remote file references', () => {
     const h = harness({ failRemote: true })
     try {
       await assert.rejects(
-        h.fileReferences.list(h.agent, 'src', undefined),
+        h.fileReferences.remoteList(h.agent, 'src', undefined),
         (error: unknown) => {
           assert.ok(error instanceof LocalError)
           assert.equal(error.code, 'agent/error')
@@ -244,7 +244,7 @@ describe('remote file references', () => {
     const h = harness({ failRemote: 'no-provider' })
     try {
       await assert.rejects(
-        h.fileReferences.list(h.agent, 'src', undefined),
+        h.fileReferences.remoteList(h.agent, 'src', undefined),
         (error: unknown) => {
           assert.ok(error instanceof LocalError)
           assert.equal(error.code, 'agent/unavailable')
@@ -265,7 +265,7 @@ describe('remote file references', () => {
     // would make an empty project unopenable.
     const h = harness({ emptyRemote: true })
     try {
-      assert.deepEqual(await h.fileReferences.list(h.agent, 'src', undefined), [])
+      assert.deepEqual(await h.fileReferences.remoteList(h.agent, 'src', undefined), [])
       assert.deepEqual(h.localListed, [])
     } finally {
       h.restore()
@@ -275,7 +275,7 @@ describe('remote file references', () => {
   it('puts the stock method back', async () => {
     const h = harness()
     h.restore()
-    assert.deepEqual(await h.fileReferences.list(h.agent, 'src', undefined), LOCAL_CANDIDATES)
+    assert.deepEqual(await h.fileReferences.remoteList(h.agent, 'src', undefined), LOCAL_CANDIDATES)
     assert.deepEqual(h.forwarded, [])
     assert.deepEqual(h.localListed, [{ agent: h.agent, query: 'src' }])
   })

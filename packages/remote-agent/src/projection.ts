@@ -31,7 +31,14 @@ export interface WorkspaceLike {
   readonly updatedAt: string
 }
 
-/** Structural session header shape. */
+/**
+ * Structural session header shape.
+ *
+ * `origin` carries DSH's whole vocabulary rather than the one member this agent
+ * acts on. The wire field is a closed set, so narrowing it here would make a side
+ * conversation or a rewind child fail to project — and what fails is the session
+ * *list*, not one row: the guard rejects the whole answer.
+ */
 export interface SessionHeaderLike {
   readonly id: string
   readonly createdAt: number
@@ -44,9 +51,12 @@ export interface SessionHeaderLike {
    * is spelled as a union rather than `string` so a future value DSH adds fails the
    * build here instead of being silently narrowed downstream.
    */
-  readonly origin?: 'subagent' | 'side' | 'rewind'
+  readonly origin?: SessionOriginLike
   readonly parentSession?: string
 }
+
+/** DSH's `SessionOrigin`, restated structurally to avoid a nominal import. */
+export type SessionOriginLike = 'subagent' | 'side' | 'rewind'
 
 /** Project one workspace record. */
 export function projectWorkspace(workspace: WorkspaceLike): RemoteWorkspace {

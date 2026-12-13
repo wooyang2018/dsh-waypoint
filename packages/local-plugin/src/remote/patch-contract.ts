@@ -76,6 +76,7 @@ export const TERMINAL_CONTROLLER_METHOD_SIGNATURES: Readonly<Record<string, Stoc
   retain: { arity: 3, returnsPromise: false },
   attach: { arity: 3, returnsPromise: false },
   rename: { arity: 3, returnsPromise: false },
+  handBack: { arity: 3, returnsPromise: true },
   close: { arity: 2, returnsPromise: true },
 }
 
@@ -107,15 +108,16 @@ export const SESSION_CONTROLLER_RENAME_SIGNATURES: Readonly<Record<string, Stock
 /**
  * The `fork` method the fork forwarder replaces.
  *
- * `returnsPromise` is deliberately omitted. In `0.3.0-rc.1` the stock method is
- * `fork(request) { return this.commands.fork(request) }` — a plain method that
- * returns the inner promise, no longer declared `async`. `checkStockShape` reads a
- * promise off the `async` keyword and cannot see this shape, so declaring `true`
- * would report a shape mismatch on every start and leave mirror forking disabled;
- * declaring `false` would be a claim nobody verified. Omitting it is the honest
- * answer, and the replacement's own async-ness still matters — `checkReplacementShape`
- * covers that half, and it is why this replacement must stay a plain function
- * returning a promise rather than an `async` one.
+ * `returnsPromise` is deliberately omitted, for the same reason as
+ * {@link FILE_REFERENCE_METHOD_SIGNATURES}: `0.3.0-rc.1` reduced `fork` to
+ * `fork(request) { return this.commands.fork(request) }` — a plain method
+ * returning the inner promise, no longer declared `async`. `checkStockShape`
+ * sees a promise only through that keyword, so a declared `true` reports a
+ * mismatch on every start and leaves mirror forking silently disabled, which is
+ * this check's own failure mode inverted into a false alarm.
+ *
+ * The replacement's shape still matters: it must be a plain function returning a
+ * promise, never an `async` one, and `checkReplacementShape` covers that half.
  */
 export const SESSION_CONTROLLER_FORK_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   fork: { arity: 1 },
@@ -132,19 +134,18 @@ export const WORKSPACE_CONTROLLER_RENAME_SIGNATURES: Readonly<Record<string, Sto
 }
 
 /**
- * The `fileReferences` method the `@` menu replaces.
+ * The `fileReferences` method the `@` menu replaces, with its stock shape.
  *
- * `remoteList` rather than `list`: the service exposes `fileReferences/list` as
- * `@Remote('list') remoteList(…)`, and the Gateway resolves the *implementation*
- * name off the instance. Patching `list` would leave the browser reading the
- * stock `remoteList` — the adapter would install and do nothing.
+ * `remoteList` rather than `list`. `0.3.0-rc.1` declares
+ * `@Remote('list') remoteList(agent, query, signal): Promise<…>` as a plain
+ * method returning `this.list(…)`, and the Gateway resolves that *implementation*
+ * name off the instance — so patching `list` installs a method the browser's
+ * generated Remote never calls.
  *
- * The shape is synchronous-looking in the source (`remoteList` is declared
- * `: Promise<…>` without `async`, returning `this.list(…)`), so `returnsPromise`
- * is deliberately omitted rather than declared: `checkStockShape` detects a
- * promise by the `async` keyword and cannot see this shape. `list` on the
- * subclass is `async`, which is why this name — the one the Gateway actually
- * calls — is the one that must be patched.
+ * `returnsPromise` is omitted rather than declared. `checkStockShape` detects a
+ * promise by the `async` keyword and this method is not `async`; declaring
+ * `false` would be a claim nobody verified, and declaring `true` would report
+ * every start as a shape mismatch.
  */
 export const FILE_REFERENCE_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   remoteList: { arity: 3 },
@@ -298,12 +299,13 @@ export const REQUIRED_WORKING_DIRECTORY_METHODS = ['ensure', 'get', 'set'] as co
 /**
  * The `fileReferences` method the `@` menu adapter replaces.
  *
- * The service owns the `fileReferences` Remote namespace, so `remoteList` is the
- * single method the browser's `@` source reaches — the wire name is `list`, but
- * the Gateway resolves that to `remoteList` on the instance. A Host that renames
- * it must report "the remote menu is inactive" rather than let the stock method
- * answer: that one walks this machine's tree and would present it as the remote
- * project's files.
+ * The service owns the `fileReferences` Remote namespace, and `remoteList` is the
+ * implementation the Gateway resolves `fileReferences/list` to — the wire name
+ * `list` only names the base class's forwarding body, which `remoteList` calls
+ * after the Gateway has already picked `remoteList` off the instance. A Host that
+ * renames it must report "the remote menu is inactive" rather than let the stock
+ * method answer: that one walks this machine's tree and would present it as the
+ * remote project's files.
  */
 export const REQUIRED_FILE_REFERENCE_METHODS = ['remoteList'] as const
 

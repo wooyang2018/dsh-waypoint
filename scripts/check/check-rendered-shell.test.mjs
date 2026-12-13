@@ -45,13 +45,47 @@ function has(program, args) {
   return probe.status === 0
 }
 
+/**
+ * Whether this host's `bash` can parse a file this process wrote.
+ *
+ * `bash -c 'exit 0'` is not that question. On Windows it is answered by the WSL
+ * launcher, which runs — while `bash -n C:\…\x.sh` sees "No such file or
+ * directory", because the path is outside the Linux filesystem that process can
+ * reach. Every script would then be reported unparseable without the shell ever
+ * having read one, which is a false alarm, not a finding.
+ *
+ * So the probe parses a real file through the same path the gate uses. A host that
+ * cannot is skipped here rather than failed: those hosts are covered by CI and by
+ * the Linux acceptance environment.
+ *
+ * @returns {boolean} true when `bash -n` can read a file in this checkout's temp directory.
+ */
+function bashCanParseFiles() {
+  if (!has('bash', ['-c', 'exit 0'])) return false
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-shell-probe-'))
+  try {
+    const probe = join(directory, 'probe.sh')
+    writeFileSync(probe, 'echo ok\n', 'utf8')
+    return spawnSync('bash', ['-n', probe], { stdio: 'ignore' }).status === 0
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
 describe('rendered shell gate', () => {
-  it('parses every produced script in this checkout', async () => {
+  it('parses every produced script in this checkout', async (context) => {
     // The build has to exist: the check imports the installer's own entry point.
     // This case carries the gate now that it left `pretypecheck` — it is the only
     // thing that runs on a developer machine, where `pnpm typecheck` no longer
     // reaches this file at all.
-    const { problems } = await renderedShellProblems()
+    const { problems, ranBash } = await renderedShellProblems()
+    // A host whose `bash` cannot read this process's temp files ran no parse at
+    // all; asserting `problems` is empty there would report "no syntax errors"
+    // about a shell that never opened a file.
+    if (!ranBash) {
+      context.skip('this host\'s bash cannot parse files here; CI and the Linux acceptance run cover it')
+      return
+    }
     assert.deepEqual(problems, [], 'the committed generators must produce parseable bash')
   })
 
@@ -72,7 +106,7 @@ describe('rendered shell gate', () => {
     // could describe itself as blocking and still pass.
     const finding = "render.sh:7:5: warning: bar appears unused. [SC2034]"
     const blocked = renderedShellOutcome(
-      { problems: [], shellcheck: [finding], ranShellcheck: true },
+      { problems: [], shellcheck: [finding], ranShellcheck: true, ranBash: true },
       { onCi: false },
     )
     assert.equal(blocked.problems.length, 1, 'a finding must reach the blocking list')
@@ -91,7 +125,7 @@ describe('rendered shell gate', () => {
     // something in both positions rather than being pinned to one value.
     const finding = "render.sh:7:5: warning: bar appears unused. [SC2034]"
     const reported = renderedShellOutcome(
-      { problems: [], shellcheck: [finding], ranShellcheck: true },
+      { problems: [], shellcheck: [finding], ranShellcheck: true, ranBash: true },
       { onCi: false, blocking: false },
     )
     assert.deepEqual(reported.problems, [])
@@ -115,8 +149,8 @@ describe('rendered shell gate', () => {
   })
 
   it('catches a template that lost an escape', (context) => {
-    if (!has('bash', ['-c', 'exit 0'])) {
-      context.skip('no bash on this host')
+    if (!bashCanParseFiles()) {
+      context.skip('this host\'s bash cannot parse files here')
       return
     }
     const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-shell-gate-'))
@@ -137,7 +171,7 @@ describe('rendered shell gate', () => {
   it('states the limit of what bash -n proves', () => {
     // An unterminated heredoc parses. This assertion is documentation: it stops the
     // next reader from believing a green gate means the script is correct.
-    if (!has('bash', ['-c', 'exit 0'])) return
+    if (!bashCanParseFiles()) return
     const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-shell-limit-'))
     try {
       const heredoc = join(directory, 'heredoc.sh')

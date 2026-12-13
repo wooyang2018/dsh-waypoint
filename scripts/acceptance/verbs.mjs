@@ -133,6 +133,22 @@ function requireArg(value, label) {
 }
 
 /**
+ * The title a workspace registered at this path gets when the Host mints one.
+ *
+ * The Host names a workspace after its directory, which is the name every scenario
+ * then looks the row up by. Reusing a registration has to agree with that, or the two
+ * paths through `workspace.create` produce rows with different names.
+ *
+ * @param {string} path Remote absolute directory.
+ * @returns {string}
+ */
+function requirePathBasename(path) {
+  const name = path.replace(/\/+$/u, '').split('/').pop() ?? ''
+  if (name === '') throw new Error(`a remote path needs a directory name: ${JSON.stringify(path)}`)
+  return name
+}
+
+/**
  * A remote absolute path safe to place in a shell word.
  *
  * The paths come from the runner, but this is the one place a scenario string
@@ -712,7 +728,18 @@ export const CORE_VERBS = {
       const workspaceId = String(existing.workspaceId ?? '')
       context.scratch.workspaceId = workspaceId
       exact(context.checks, `${context.step}.core.registered`, 'the workspace registration returned a row', true, `reused ${workspaceId}`)
-      return { path, created: false, workspaceId, reused: true }
+      // A reused registration keeps whatever title a previous run left on it, and
+      // every later step in a scenario finds the row by that title — the sidebar's
+      // accessible name is the title, so a leftover `renamed-by-acceptance` makes a
+      // `ui.wait` for the directory name time out for a full minute while the row is
+      // right there. Restoring the name is what makes "create a workspace at this
+      // path" mean the same thing whether or not the path was already registered.
+      const wanted = requirePathBasename(path)
+      const current = String(existing.title ?? '')
+      if (current !== wanted) {
+        await api.call('host/workspace/rename', { hostId: api.hostId, workspaceId, title: wanted })
+      }
+      return { path, created: false, workspaceId, reused: true, titleRestored: current !== wanted }
     }
     const created = await api.createWorkspace(path)
     const workspaceId = String(created.workspaceId ?? '')

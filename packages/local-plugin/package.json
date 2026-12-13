@@ -113,7 +113,7 @@
     "@deepseek-ai/dsh-user-questions": ">=0.2.2-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
     "@deepseek-ai/dsh-workspace": ">=0.2.2-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
     "@deepseek-ai/dsh-workspace-changes": ">=0.2.2-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/schemastery": ">=3.18.0 <4.0.0",
+    "@deepseek-ai/schemastery": ">=3.20.0 <4.0.0",
     "react": ">=18.2.0 <19",
     "react-dom": ">=18.2.0 <19"
   },
@@ -161,6 +161,9 @@
       "optional": true
     },
     "@deepseek-ai/dsh-session": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session-store": {
       "optional": true
     },
     "@deepseek-ai/dsh-subprocess": {

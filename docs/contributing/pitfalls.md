@@ -473,6 +473,26 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 **现在的规则**：七段横幅标出这个类，模块注释不再重复那份清单而是指向横幅，两者因此不会漂移。
 
+### 一次「冷启动竞态」其实是一次上一轮运行留下的改名
+
+`settings-workspaces` 升级到 0.3 之后第一次跑，在 `ui.wait` 等侧栏 `treeitem` 名为
+`dsh-waypoint-workspaces` 上超时六十秒；紧接着同一条场景在同样的构建上连跑两次全过。看起来像页面首次加载的竞态。
+
+**看到的**：那次失败里 `step5` 报 `created: false`（复用了既有注册），而两次通过的运行都是
+`created: true`。`step13` 读到的 `title` 是 `renamed-by-acceptance`——上一轮某次没跑完的运行把名字改掉、
+没来得及删掉工作区就中断了。侧栏那一行的 accessible name 就是 title，所以断言找的是目录名，屏幕上坐着的是
+别人的名字，等多久都不会出现。
+
+**根因**：`workspace.create` 的两条路径产出了不同的行名。新建时 Host 用目录名命名，复用时不碰 title，
+于是「在某路径建一个工作区」这句话的含义取决于该路径之前有没有被注册过。场景后面每一步都按那个名字找行。
+
+**现在守在哪**：`workspace.create` 的复用分支用 `requirePathBasename` 把 title 恢复成 Host 会用的那个名字，
+`host/workspace/rename` 只在这一处不同的时候才调用。
+
+**教训**：同一场景在同一构建上「一次失败、两次通过」，先比的不是时序，而是**两次运行读到的状态是否相同**。
+这里能一眼分出来，是因为 `workspace.create` 已经把 `created` 如实报进了 observations——一个区分
+「新建」与「复用」的字段，比任何时间戳都有用。
+
 ## 被否掉的替代方案
 
 这些不是待办，是想过、量过、决定不做的。写在这里是因为它们迟早会被重新发现。

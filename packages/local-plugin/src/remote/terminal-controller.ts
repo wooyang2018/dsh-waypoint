@@ -244,6 +244,19 @@ async function openRemoteAgentTerminal(
   // The Host numbers every input frame; the remote PTY ignores the number today
   // but the shape is shared, so writes are counted here rather than sent as 0.
   let sequence = 0
+  /**
+   * Set once the Agent gives the terminal up.
+   *
+   * `release` means "stop using this terminal, the person owns it now" and is the
+   * only member here with no remote effect: the process keeps running on the host,
+   * and closing it would be the opposite of what was asked. Recording it makes the
+   * later calls on this handle refuse, which is what the stock handle does — an
+   * Agent that released a terminal must not keep writing into it.
+   */
+  let released = false
+  const requireAgent = (): void => {
+    if (released) throw Object.assign(new Error('the Agent released this terminal'), { code: 'terminal/unavailable' })
+  }
   return {
     id: info.id,
     // A remote PTY has no local pid; -1 is the conventional "no process here"
@@ -253,6 +266,7 @@ async function openRemoteAgentTerminal(
     revision: 0,
     changed: () => Promise.resolve(0),
     write: async (data: string) => {
+      requireAgent()
       sequence += 1
       await terminals.input(id, { type: 'write', sequence, data })
     },
