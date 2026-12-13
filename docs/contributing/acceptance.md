@@ -129,7 +129,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `session-id-copy` | `ui` | 镜像会话的行菜单在 DSH 自己的 **Copy Session ID** 旁提供 **Copy remote Session ID**，两个不是同一个 id：新项把 host 的 `session.create` id 放进剪贴板，原生项放本地镜像的。`mirrorRemote: false` 让其它每一行都不进侧边栏，而一次提示才让这个会话有行——日志里没有轮的会话不列，所以这个场景声明 `requires.model` |
 | `session-fork` | `ui` | `Ctrl+Shift+F`（web 绑定；桌面载体是 `Ctrl+Alt+F`）从侧边栏 fork 打开着的镜像会话，**远端**目录恰好新增一个种子来自源前缀的子会话，侧边栏显示它那一行。跑在 `/tmp/waypoint-acceptance` 一次性 home 上，因为 fork 路由只存在于本构建的 agent 里；本地的切分、边界翻译与两个拒绝码由 `remote-refusals.test.ts` / `agent.test.ts` 的单元测试钉住，真实主机那一半由 `test-e2e/session-fork.e2e.ts` 钉住 |
 | `attachment-roundtrip` | `ui` | 拖到镜像会话输入框上的文件以文件分片出现在远端日志里——字节过了隧道，而远端引用的收据是它自己的 |
-| `model-menu` | `ui` | 镜像会话输入框里的模型菜单把**远端**主机的模型作为可选行提供，选一个仍然不创建远端会话 |
+| `model-menu` | `ui` | 镜像会话输入框里的模型菜单把**远端**主机的模型作为可选行提供，选一个仍然不创建远端会话。这个菜单是**两层**：模型按钮先给 `menuitem`（模型 / 推理等级），点「模型」之后才有 `menuitemradio` 行，所以场景按这个顺序写，跳一步就只剩一个空菜单 |
 | `host-menu` | `ui` | 卡片 `⋯` 菜单提供 **安装远端 Node.js** 与 **重装远端 Agent**；点 **删除主机** 一次只把条目改成「确认移除？」而主机仍在（两次点击才真的删），Escape 关掉菜单后主机还在 |
 | `host-node-probe` | `ui` | 点 **安装远端 Node.js** 在一台已满足的主机上只探测：卡片写出「已满足要求」，agent pid 不变。这一条会撞上设置页的重挂载缺陷（见下），`ui.ensure` 与 `ui.text` 的 `reopen` 就是为它写的 |
 | `host-restart-nohup` | `ui` | 在 `nohup` 部署（本机宿主没有 `systemd --user` bus）上点 **重启远端 DSH**：卡片的错误行**不**出现，主机回到 `connected`，`agent.json` 的 pid **变了**而健康检查仍然 200——即那个按钮真的重启了这台主机，而不是像从前那样拒绝并让人去重装。它替换了 `host-restart-refusal`，后者记录的正是被修掉的那条行为 |
@@ -185,11 +185,11 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 远端一侧是一个单 socket 的 Python fixture（`remote.serve-fixture`），因为两个服务器绑一个端口不可能，而转发的要义正是它承载 dev server 所说的一切协议。它需要 `python3`——这个场景声明了，终端那个场景没有声明——并且场景结束前它被停掉，好让下一次运行不继承一个被占的端口。
 
-三件是 `ui` 驱动吃了亏才学会的，记在这里，因为每一件当时都表现为「控件不存在」而不是一个 UI 细节。**这三条是驱动契约，不是产品缺陷**——产品不知道测试怎么点它，所以它们住在 `scripts/acceptance/ui-verbs.mjs` 和这一页，只有这两个地方：
+三件是 `ui` 驱动吃了亏才学会的，记在这里，因为每一件当时都表现为「控件不存在」而不是一个 UI 细节。**这三条是驱动契约，不是产品缺陷**——产品不知道测试怎么点它，所以它们住在 `scripts/acceptance/ui-verbs.mjs`、这三句，以及 `scripts/acceptance/scenarios.test.mjs` 里那条执行它自己的门禁：
 
 - **侧边栏控件是悬停才出现的。** 一行的动作按钮只在悬停那一行时存在，所以一个不带 `ui.hover` 的点击什么也找不到。
 - **用无障碍名，不是文本。** 这些按钮带 `aria-label` 而几乎没有文本，所以 `hasText` 过滤器匹配不到任何东西；管用的是 `getByRole(role, { name })`。
-- **遮罩会叠。** 一张欢迎卡片压在一个预览提示上，关掉一个另一个还在盖着页面。所以 `ui.dismiss-overlays` 循环到某一趟什么都没关为止。
+- **遮罩会叠，而且每个 profile 都是新的。** 一张欢迎卡片压在一个预览提示上，关掉一个另一个还在盖着页面。所以 `ui.dismiss-overlays` 循环到某一趟什么都没关为止；又因为每个 profile 都是全新的 `DSH_HOME`，这些首次运行界面**每一次**都在，于是 `scenarios.test.mjs` 拒绝一个把别的 `ui.*` 步写在它前面的场景——这条规则是可执行的门禁，不是一条要记住的规矩。
 
 每次运行都以**场景不写**的五项检查收尾，见[每次运行都跑的检查](#每次运行都跑的检查)。
 
@@ -247,18 +247,9 @@ verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts
 | `ui.keyboard` | 逐字键入（可带回车） | 终端：xterm 只转发真实按键，`fill` 写进它的缓冲区而 PTY 永远收不到，症状读起来像「远端 shell 坏了」 |
 | `remote.write` | 在主机上写一个 fixture 文件 | 断言远端文件面板真的在读**远端**磁盘，而不是本地锚点 |
 
+**要在提示上断言，数 `promptCount`，不是 `userMessageCount`。** 后者数每一条 `user/message` 事件，而 DSH 每轮会注入三条 `<system-reminder>` 用户消息，于是一条提示答 4、两条答 6；`promptCount` 按 `data.source.kind` 过滤（`user` 是用户打的，`system` 是注入的提醒），这才是「发了两条提示」的意思。这个差是在真机上量到的：`promptCount: 1, userMessageCount: 4`。两个字段都来自 `session.snapshot`，定义与理由在 [`verbs.mjs`](../../scripts/acceptance/verbs.mjs) 的 `countPrompts`。
+
 一次运行把产物写进 `test-results/acceptance/<run>/`：`env.json`（认证过的事实）、`agent-state.json`、每一步一个 `stepN-<verb>.json`、`verdict.json` 与 `checks.json`，以及驱动暂存任何东西用的 `scratch.json`。`--out` 换目录；`--json` 把判定文档打到 stdout。
-
-### 写一个场景时踩过的事情
-
-这些都在真主机上量出来的，写在这里是因为每一次都先被读成了「控件不存在」。**它们是驱动契约，不是产品缺陷**——产品不知道测试怎么点它，所以它们只住在 `scripts/acceptance/ui-verbs.mjs` 和这一页：
-
-- **侧边栏控件是悬停才出现的。** 一行的动作按钮只在悬停那一行时存在，所以一个不带 `ui.hover` 的点击什么也找不到。
-- **遮罩会叠。** 一张欢迎卡片压在一个预览提示上，关掉一个另一个还在盖着页面。所以 `ui.dismiss-overlays` 循环到某一趟什么都没关为止。
-- **创建对话框的输入框按 `id` 寻址，不按 class。** `dshwp-workspace-add-dialog-name` / `-path` 是 `id`，它们的 class 是共享的 `dshwp-workspace-add-dialog-control`。按 class 会打到错的节点。两个输入框都有 `<label for>` 给的 accessible name，所以 `role=textbox` 加名字更稳。
-- **用无障碍名，不是文本——但有些行压根没有名字。** 侧边栏那些按钮带 `aria-label` 而几乎没有文本，所以 `hasText` 过滤器匹配不到任何东西，管用的是 `getByRole(role, { name })`。反过来的情况同样存在：对话框的目的地行、文件面板的文件行都是只带 `<span>` 文本的按钮，没有 `aria-label`、没有 `role=treeitem`，只能用 CSS（文件面板还得靠 `li[data-files-entry="file"][data-files-path="…"]`），场景里要说明这一点。一个没打标签的控件对 role+name 寻址是不可达的，这是 `## 这一层不做什么` 里的那条规则。
-- **模型菜单是两层。** 输入框的模型按钮先给 `menuitem`（模型 / 推理等级），选「模型」之后才有 `menuitemradio` 行。`model-menu` 已经把这两步按顺序写下来了。
-- **`session.snapshot.userMessageCount` 数的是 `user/message` 事件，不是提示。** DSH 每轮会注入三条 `<system-reminder>` 用户消息，于是一条提示答 4、两条答 6。要断言「两条提示」用 `promptCount`，它按 `data.source.kind` 过滤（`user` 是用户打的，`system` 是注入的提醒）。这个差是在真机上量到的：`promptCount: 1, userMessageCount: 4`。
 
 ## 判定检查，以及它们为什么有界
 
@@ -687,7 +678,7 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 - **桌面载体是两命令检查，不是场景。** 原生文件对话框没法从这个 harness 驱动（见上），所以选择由人完成。
 - **只有一种故障存在。** `host-restart-recovery` 重启远端 `dsh web`；隧道被丢与端口被占还没有被注入。
 - **有一批行为没有自动化覆盖**，逐条列在[尚未找到自动化路径的其它行为](#尚未找到自动化路径的其它行为)，每条都写明了试过哪些路径、各自失败在哪。**项数不写在这里**（数那一节的列表是唯一权威）——它们缺的是环境或驱动能力，不是缺一个人去点，而其中一条的理由这一轮变了（见该节：`expectError` 已补上，故障注入评估后不做）。
-- **一个没有无障碍名的控件是不可达的。** 每个 `ui` verb 都按 role 加无障碍名解析（CSS 选择器是逃生口），所以一个没打标签的按钮会以「找不到」失败，而不是一次点错。
+- **有名字的控件按无障碍名寻址，没名字的只能按 CSS。** 每个 `ui` verb 默认按 role 加无障碍名解析（`args.selector` 是逃生口），所以一个没打标签的按钮会以「找不到」失败，而不是一次点错。反过来，有些行**压根没有名字**：插件自己的创建对话框把目的地渲染成只带 `<span>` 文本的 `<button>`，没有 `aria-label`、也没有 `role=treeitem`，于是场景按 class 选它。文件面板的行是 DSH 自己渲染的，所以那里连 class 都不是本仓库的：`files-panel-remote` 按 `li[data-files-entry="file"]` 加行文本选，**这条选择器没有任何检查在守**（`scenarios.test.mjs` 只核对 `dshwp-` 前缀的 class，因为只有那些是本仓库渲染的）。改到这类行时先照实跑一遍，别从名字上推断。
 - **`session-id-copy` 证明的是那个菜单项，不是它的缺席。** 「不是镜像的那一行不提供这个项」那一半停在接缝上：空白行压根没有右键目标，也没有任何 verb 能造出一个本地工作区、让它的 `+` 产出一个可供右键的普通本地会话。它的 `null`（本地）与空 id（草稿）两个答案归 `test/client/session-id-copy.test.ts` 管。
 - **没有轮次的会话没有行。** 侧边栏只在一个会话的日志里有内容之后才列它，所以任何要右键一个会话的 `ui` 场景都必须先发一条提示并声明 `requires.model`——`session-id-copy` 与 `session-archive` 都付了那次调用。
 
