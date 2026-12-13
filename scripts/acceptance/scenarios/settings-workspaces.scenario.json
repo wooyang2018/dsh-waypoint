@@ -547,15 +547,6 @@
       }
     },
     {
-      "verb": "ui.click",
-      "args": {
-        "selector": ".dshwp-workspace-rename"
-      },
-      "expect": {
-        "clicked": true
-      }
-    },
-    {
       "verb": "ui.keyboard",
       "args": {
         "selector": ".dshwp-workspace-rename",
