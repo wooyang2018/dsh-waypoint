@@ -137,7 +137,7 @@ if (this.store[key]) throw new Error(`service "${name}" has been registered at <
 
 终端与文件用同一套机制：原生的 `terminal-controller` 那一行提供 `terminalController` 服务，`installRemoteTerminalController`（`packages/local-plugin/src/remote/terminal-controller.ts`）逐方法往那个服务上赋值。Host 的 Typert Gateway 是每次调用解析一次 Remote 方法，所以这次赋值能到达浏览器、Agent 和工具，不需要任何客户端代理。原生那一行是被打补丁，从不被替换或禁用：构建期 fork 客户端产物并禁用那一行的做法已经删掉，它让一次加载失败有机会让 Host 完全没有终端服务（[pitfalls.md](../contributing/pitfalls.md#构建期-fork-客户端产物)）。
 
-`installRemoteTerminalController` 每会话重定向网关的**全部十二个**终端方法（九个映射到 `RemoteTerminals`，三个见下），而 `RemoteTerminals`（`packages/local-plugin/src/remote/terminal.ts`）通过隧道的 `/terminals/*` 驱动远端 PTY。PTY 本身活在 agent 进程里：`packages/remote-agent/src/pty.ts` 加载 `@lydell/node-pty`（一个可选依赖，为 Linux x64/arm64 与 macOS 带预编译二进制），`RemoteTerminalManager.create` 直接 fork 登录 shell，所以没有 helper 程序、解释器或额外的控制描述符。这带来一个前提：主机平台需要有预编译二进制。没有的话，安装与会话照样工作，只有 **New terminal**（新建终端）失败，并给出一个点名平台的错误。
+`installRemoteTerminalController` 每会话重定向网关的**全部终端方法**——清单是 `PATCHED_TERMINAL_METHODS` 那个字面量，不是这里的一个数字：DSH 每加一个终端方法，数字就过时一次，而 `remote-terminal-controller.test.ts` 拿这份清单和 Host 自己生成的 typert 面对比，漏一个就红。其中绝大多数映射到 `RemoteTerminals`，剩下的见[下面那张表](#每会话映射答不了的四个方法)；`RemoteTerminals`（`packages/local-plugin/src/remote/terminal.ts`）通过隧道的 `/terminals/*` 驱动远端 PTY。PTY 本身活在 agent 进程里：`packages/remote-agent/src/pty.ts` 加载 `@lydell/node-pty`（一个可选依赖，为 Linux x64/arm64 与 macOS 带预编译二进制），`RemoteTerminalManager.create` 直接 fork 登录 shell，所以没有 helper 程序、解释器或额外的控制描述符。这带来一个前提：主机平台需要有预编译二进制。没有的话，安装与会话照样工作，只有 **New terminal**（新建终端）失败，并给出一个点名平台的错误。
 
 准入在 fork 之前。目录必须解析到某个已注册工作区或某个会话的工作目录之内（根路径从工作区注册表、活会话与会话持久化里读），显式的 `shellPath` 必须是登录 shell 或一个知名 POSIX shell。每一次打开、拒绝、退出、关闭都带着 pid、cwd 与 shell 记日志。一个 `terminalIdleTimeoutMs`（默认 30 分钟，`0` 关闭）内没有客户端输入的终端，由 agent 的清扫关掉，并发出一帧与 `close` 相同的最终 `state`。
 
@@ -151,15 +151,16 @@ Gateway 不会在安装器握住的那个实例上调用被补丁的方法。`pr
 
 所以一个捕获成 `controller.attach.bind(controller)` 的委托会把**安装时**的上下文冻住，那里 `invocation` 读出来是 `undefined`，而本地分支——那个委派给原生方法的分支——会抛 `Terminal attachment requires a Remote invocation`。这不是只在远端发生的失败：它打到每一个会话，因为镜像会话走的是另一个分支。安装器因此保持方法不绑定，并通过 `delegate(this, …)` 调用它们，转发 Gateway 给的任何 receiver（`delegate` in `packages/local-plugin/src/remote/terminal-controller.ts`）。服务状态（`config`、`owners`、`lifetime`）仍然通过那个可追踪代理解析到同一个实例。同一个约束在收件箱替换那里另有一份，见 [sessions.md](sessions.md#队列上的两条陷阱)。
 
-### 每会话映射答不了的三个方法
+### 每会话映射答不了的四个方法
 
-Host 的 `TerminalController` 暴露十二个方法；九个映射到远端 PTY 能做的事（`environment`、`shells`、`list`、`create`、`watch`、`retain`、`attach`、`rename`、`close`）。剩下三个需要一份朴素映射给不出的答案，每一个都靠**点名缺口**处理，而不是返回一个看起来合理的错答案：
+剩下四个方法需要一份朴素映射给不出的答案，每一个都靠**点名缺口**处理，而不是返回一个看起来合理的错答案：
 
 | 方法 | 镜像行为 | 为什么 |
 |---|---|---|
 | `openForAgent` | 通过远端 agent 分配 PTY，并在其上返回一个 `AgentTerminal` | 在镜像工作区里干活的 Agent 不该拿到本机的一个 shell |
 | `readScreen` | 以 `terminal/unavailable` 拒绝 | 屏幕是从本机 `@xterm/headless` 缓冲区渲染出来的，喂给它的是 Host 拥有的输出；远端 PTY 的帧从不进那个缓冲区，所以原生实现会返回一**空页**——而被 Agent 读成"命令什么都没打印" |
 | `inspectActivity` | 返回 `unknown` | 隧道上没有等价的前台探测；`unknown` 已经在契约里，并且让保留策略偏保守，而一个假的 `idle` 会回收一个还在干活的 shell |
+| `handBack` | 返回 `unavailable` | 「终端前台还是不是 shell 拥有」只在握着 PTY 的那台机器上观测得到，所以确认检查在这里跑不了。`unavailable` 是契约自己的措辞，也是保守的那一半：`returned` 会在远端什么都没确认的情况下告诉输入框 Agent 拿到了输入，`needs-confirmation` 则承诺一次永远不可能成功的重试 |
 
 `openForAgent` 返回的 `AgentTerminal` 把有远端含义的成员接好——`id`、`info`、`write`、`close`，加上 `revision`/`changed` 这一对、`drain` 与 `inspectForeground`——并出于与 `readScreen` 相同的理由拒绝 `read`、`mark` 与 `signal`。它的 `pid` 是 `-1`，因为本机没有进程可以报（`openRemoteAgentTerminal` in `packages/local-plugin/src/remote/terminal-controller.ts`）。
 

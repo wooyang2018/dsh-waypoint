@@ -26,7 +26,7 @@ import {
  * DSH's `delete.desc`, exactly as shipped, with `{name}` filled in.
  *
  * Copied from `dsh-client-ui-workspace/src/client/locales.ts` in the installed
- * application bundle (0.2.2-rc.5). Do not "fix" the punctuation.
+ * application bundle (0.3.0-rc.1). Do not "fix" the punctuation.
  */
 const DSH_DELETE_DESC = {
   en: (name: string) => `This removes “${name}” from the workspace list.`

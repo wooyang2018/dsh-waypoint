@@ -194,6 +194,12 @@
   `SessionStore.create` split into `sessionData.create` plus `sessions.prepare`, `appendPluginRecord`
   moved to `dsh-session-store`, cordis removed `ctx.root` in favour of `{ global: true }`, and
   `AgentTerminal` requires `release()`.
+  Two surfaces were re-read against the release rather than assumed. The workspace-delete copy patch
+  still matches: both `delete.desc` fragments — `Its sessions will appear under Ungrouped.` and
+  `其会话将显示在“未分组”下。` — and the curly quotes around `{name}` are byte-identical in
+  `0.3.0-rc.1`. The terminal face grew to thirteen methods, so `files-and-terminals.md`'s "the twelve
+  methods / nine map directly" counted a fact that had already drifted; it now points at
+  `PATCHED_TERMINAL_METHODS` instead of restating a number.
 - **A disconnected host is not an outdated agent, and the archive path said it was.** `canArchiveRemote` read
   the runtime's cached health document, which a disconnect clears, so "cannot reach this host" and "this agent
   cannot archive" were the same `false`. Two consequences, both reading as nothing happening: archiving a mirror
