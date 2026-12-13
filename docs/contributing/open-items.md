@@ -20,13 +20,13 @@
 
 | # | 一句话 | 落点 | 阻塞点 | 关闭判据 | 谁 |
 |---|---|---|---|---|---|
-| 1 | 超过 `mirrorMaxEvents` 的远端会话只镜像尾部；深取历史需要一条分页读路由 | `packages/protocol/src/routes.ts` + `remote-agent/src/service.ts`（`sessionPersistence.open().read` 已在用）+ `mirror/service.ts` 的 `#buildSeedWindow` | **需要一次产品决定**：镜像承诺的时间线是「最近 N 条」还是「整个会话」？`seedWindow` 硬性要求窗口切在完整轮次边界上，深取会让挂载成本随历史增长，并让本地投影包含「窗口本来不打算显示的历史」 | 一条用例：一个有 5000 条事件、窗口 2000 的会话，深取后仍从完整轮次开始；挂载耗时与历史长度无关（或明确接受它相关并写进文档） | |
-| 2 | 冷会话没有事件流，只能轮询 | `remote-agent/src/service.ts` 的 `assertCanFollow` + `mirror/service.ts` 的开流决策 | **需要一次策略决定**：什么事件触发 resume？能力已经有了——`resolveLiveAgent` 本来就会 resume 冷会话，所以这不是能不能做的问题；按挂载 resume 会让 40 行侧栏变成 40 个 agent | 一条用例：挂载 3 个冷会话产生 0 次 resume；打开其中一个恰好产生 1 次 | |
+| 1 | ~~超过 `mirrorMaxEvents` 的远端会话只镜像尾部~~ | — | **已关闭**：`GET /sessions/:id/event-page` 分页读 + `#deepenSeedWindow`，窗口由配置决定而非一次回复的大小 | 两条用例：可服务的主机只被索取缺口量；老 agent 不请求任何页 | — |
+| 2 | ~~冷会话没有事件流，只能轮询~~ | — | **已关闭**：`assertCanFollow` 先 resume；触发点是既有的可见性信号（`isVisible`），所以挂载不 resume、打开才 resume | 三条远端 + 三条本地用例，含「重复上报不重复开流」 | — |
 | 10 | `image` 部件在转发的子 agent 起始提示里仍被拒绝（`file` 部件已转发） | `packages/protocol/src/types.ts` 的 `SubagentPromptPart` + `remote-agent/src/service.ts` 的 `admitPromptContent` | **需要一次准入路径的决定**：`file` 走的是 `fileUploads.uploadStream` 存下的内容寻址引用，而 `image` 的内容块要 `admitPromptContent` 铸造的**归一化**引用，是另一次准入调用。要么把两条准入合成一条，要么给 image 单独一条 | 一条用例：带 image 部件的子 agent 起始提示到达远端，且子会话的第一个内容块能渲染出这张图（或明确记录「不做」并给出理由） | |
 | 13 | 不支持 Windows 远端 | `packages/installer/src/script.ts`、`node.ts` 的 `uname` 闸、`StartMode` | **需要验证环境**：这不是 OS 约束，是三处我们自己的决定（bash 渲染、`uname` 白名单、`systemd|nohup|none`）。但每个字节级脚本断言都要第二份渲染器，而本机没有可重复使用的 Windows 远端 | 一台 Windows 远端被接入验收并跑通 `env-certify` 与一个 `session-prompt` 场景 | |
-| 14 | 远端终端需要一个有 `node-pty` 预编译的 OS | `remote-agent/src/pty.ts` 的 `probePty` | **需要一次产品决定**：没有预编译二进制时，给出的应该是降级终端（`util-linux script` 兜底），还是一个具名的「这台主机没有终端」？现在的全有全无分支把两种答案混成了一种 | 一台无 prebuild 的 Linux 上：终端要么可用，要么以具名错误拒绝，两者之一被测试钉住 | |
-| 20 | 转发命令的结果可能晚于它自己的请求超时 | `remote/catalog.ts` 的 `executeCommand` + 命令结算路径 | **需要一次失败呈现的决定**：准入与结算分离之后，handler 可以跑几分钟而超时不再抛错，「卡住」就失去信号。要定的是超过 `mirrorCommandTimeoutMs` 之后界面显示什么 | 一条用例覆盖两种情形：「handler 超过超时仍完成」与「handler 真的卡死」，且后者在界面上可区分 | |
-| 21 | 压缩过的镜像只剩命令行，没有压缩卡片 | `mirror/events.ts` 的 `unplaceableCheckpoint` | 与第 1 条同一份工作：checkpoint 的 span 落空时按区间补取，而区间补取就是那条分页读 | 一条用例：checkpoint 的 span 在窗口之外时，补取后卡片仍被重建，而不是退化成命令行 | |
+| 14 | ~~远端终端需要一个有 `node-pty` 预编译的 OS~~ | — | **已关闭（决定了不降级）**：`terminal` 能力现在按 `probePty()` 广告，缺预编译时不给按钮；本地拒绝改说「这台主机没有预编译 node-pty」而不是「重装 agent」 | 三条用例：能开时广告、不能开时不广告、其余能力不受影响 | — |
+| 20 | ~~转发命令的结果可能晚于它自己的请求超时~~ | — | **已关闭**：超时不再报失败，改为 `running` + 一条点名命令与秒数的通知；慢与卡死因此可区分（前者终有 `command/done`）。准入即答不可行——`commandId` 在 registry 私有的 `mintCommandId` 里，只有结算才可见 | 三条用例：超时→running+通知、真失败仍失败、用户取消仍拒绝 | — |
+| 21 | 压缩过的镜像只剩命令行，没有压缩卡片 | `mirror/events.ts` 的 `unplaceableCheckpoint` + `mirror/service.ts` 的 `#appendEvent` | **一半已就位**：分页读（第 1 条）正是「按区间补取」所需的原语，但还没有消费者——补取必须发生在 `#appendEvent` 判定可放置之前，而那时 checkpoint 的 span 还没有被查过 | 一条用例：span 落在窗口外的 checkpoint 在补取后被重建为卡片，而不是退化成命令行 | |
 | 23 | ~~恰好落在镜像远端工作区里的本地路径被当成远端引用转发~~ | — | **已关闭**：`#isRemoteMenuPath` 现在先问 `mintedHostForPath`（`mirror/service.ts`），由 `mirror-menu-provenance.test.ts` 三例钉住 | — | — |
 | 27 | 镜像会话拒绝子 agent 的 prompt 与 interrupt、消息反馈、会话反馈、实时工具结果（`jobs.kill` 已转发） | `remote/namespaces.ts` + `remote-agent` 的新路由 | 三项各有不同的阻塞：子会话控制需要活子会话（远端有，缺路由——最接近可做）；反馈会与镜像重放争第二个写者，需要先定谁赢；实时工具结果需要自己的有界流与合并，否则会压满唯一那条隧道 | 每项一条用例，各自独立：子会话 prompt 到达远端；反馈不在本地写第二个副本；实时工具结果流有界且可取消 | |
 | 31 | ~~`schedule` 只读镜像~~ | — | **改判为仓库外**：安装的 DSH 0.2.2-rc.5 未注册任何 `schedule` 服务，远端没有可读的注册表。已移出本表，见 [architecture.md §4](../internals/architecture.md#4-被架构决定的边界) | DSH 提供 `schedule` 服务并出现在 `remoteNamespaceInventory` | — |

@@ -358,12 +358,11 @@ describe('a native draft promoted by its first prompt', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor, 'the fixture must mirror one workspace')
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(
-          id: string,
-          options: { meta: { cwd: string } },
+        prepare(
+          data: { id: string; meta: { cwd: string } },
         ): { id: string; append(type: string, data: unknown): number }
       }
-      const native = sessions.create('native-handoff', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-handoff', meta: { cwd: anchor } })
       native.append('permission/preset', { preset: 'workspace-write' })
       native.append('approval/policy', { policy: 'never' })
 

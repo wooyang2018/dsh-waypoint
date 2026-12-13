@@ -47,19 +47,26 @@ const BOOTSTRAP_OPTIONS = {
   profile: 'web',
   port: 0,
   dshHome: '/srv/dsh',
-  dshVersion: '0.2.2-rc.5',
+  dshVersion: '0.3.0-rc.1',
   pnpmVersion: '11.21.0',
   start: 'systemd',
   agentTarball: '/tmp/agent.tgz',
 } as const
 
 /**
- * Whether this host has a `bash` to parse with.
+ * Whether a `bash` on this host can parse a script this host can name.
  *
- * `spawnSync` reports a missing binary as `ENOENT` with no status, which is the
- * only condition treated as "cannot run here". Anything else — a non-zero exit,
- * a signal — is the check failing, and must not be silently skipped: that would
- * be the green-check-that-checks-nothing this repository has been bitten by.
+ * A missing binary is `ENOENT` with no status, which `spawnSync` reports as
+ * `error`. Anything else — a non-zero exit, a signal — is the check failing, and
+ * must not be silently skipped: that would be the green-check-that-checks-nothing
+ * this repository has been bitten by.
+ *
+ * Answering `-c 'exit 0'` is not the same as being usable. On Windows a Git Bash
+ * is on PATH and exits 0 for that probe, then reads `C:\…\script.sh` as a *bash*
+ * path and exits 127 — so every artifact below would be reported invalid because
+ * of the host's path spelling rather than because of the template. The probe is
+ * therefore a real parse of a file this host wrote: the only answer that means
+ * "the checks below can run here".
  */
 function bashAvailable(): boolean {
   const probe = spawnSync('bash', ['-c', 'exit 0'], { stdio: 'ignore' })
@@ -67,7 +74,15 @@ function bashAvailable(): boolean {
     if ((probe.error as NodeJS.ErrnoException).code === 'ENOENT') return false
     throw probe.error
   }
-  return probe.status === 0
+  if (probe.status !== 0) return false
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-bash-probe-'))
+  const file = join(directory, 'probe.sh')
+  try {
+    writeFileSync(file, 'echo ok\n', 'utf8')
+    return spawnSync('bash', ['-n', file], { stdio: 'ignore' }).status === 0
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 }
 
 const BASH = bashAvailable()
@@ -126,7 +141,7 @@ function expandedUnit(template: string): string {
     DSH_HOME: '/home/tester/.dsh',
     DSH_PREFIX: '/home/tester/.npm-global',
     DSH_NODE_BIN_DIR: '/home/tester/.nvm/versions/node/v22.19.0/bin',
-    DSH_VERSION: '0.2.2-rc.5',
+    DSH_VERSION: '0.3.0-rc.1',
     // Must be an existing executable: `verify` checks the `ExecStart` binary.
     DSH_BIN: '/usr/bin/true',
     PORT: '8787',
@@ -179,7 +194,7 @@ describe('rendered scripts parse as bash', { skip: BASH ? false : 'no bash on th
   it('the restart script', () => {
     parses(
       'renderRestartScript',
-      renderRestartScript({ profile: 'web', port: 0, dshHome: '/srv/dsh', dshVersion: '0.2.2-rc.5', start: 'systemd' }),
+      renderRestartScript({ profile: 'web', port: 0, dshHome: '/srv/dsh', dshVersion: '0.3.0-rc.1', start: 'systemd' }),
     )
   })
 

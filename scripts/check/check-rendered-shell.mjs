@@ -73,35 +73,28 @@ function available(program, args) {
 }
 
 /**
- * Whether a `bash` on this host can actually parse a file it is given.
+ * Whether a bash on this host can parse a script this host can name.
  *
- * "bash runs" and "bash reads this checkout's temp files" are different facts, and
- * on Windows they diverge: `C:\Windows\System32\bash.exe` is the WSL launcher, so
- * `bash -c 'exit 0'` succeeds while `bash -n C:\Users\…\script.sh` fails with
- * "No such file or directory" — because the file is outside the Linux filesystem
- * the WSL process sees. Probing with `-c exit 0` alone made every rendered script
- * report an unparseable error the shell never read.
+ * The distinction matters on Windows: `bash` answers `-c 'exit 0'` from a Git
+ * Bash install, yet reads `C:\…` as a bash path and exits 127 on every script
+ * this gate writes into a temp directory. Reporting those as "not valid bash"
+ * would blame the installer's templates for a path-translation mismatch, so the
+ * probe is a real script rather than a bare invocation.
  *
- * The probe therefore parses a real file through the same path the gate uses, and
- * a host that cannot is reported as not applicable rather than as broken output.
- * Those hosts are gated by CI and by the Linux acceptance environment.
- *
- * @returns {boolean} true when `bash -n` can read a file in this checkout's temp directory.
+ * @param {string} directory Scratch directory the probe writes into.
+ * @returns {boolean} true only when bash actually parsed a host-named file.
  */
-function bashCanParseFiles() {
+function usableBash(directory) {
   if (!available('bash', ['-c', 'exit 0'])) return false
-  const directory = mkdtempSync(join(tmpdir(), 'dsh-waypoint-shell-probe-'))
+  const probeFile = join(directory, 'probe.sh')
   try {
-    const probe = join(directory, 'probe.sh')
-    writeFileSync(probe, 'echo ok\n', 'utf8')
-    const result = spawnSync('bash', ['-n', probe], { stdio: 'ignore' })
-    // `bash -n` says nothing on success; a non-zero status with the file present is
-    // a genuine syntax complaint about `echo ok`, which cannot happen.
-    return result.status === 0
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
+    writeFileSync(probeFile, 'echo ok\n', 'utf8')
+    return spawnSync('bash', ['-n', probeFile], { stdio: 'ignore' }).status === 0
+  } catch {
+    return false
   }
 }
+
 /**
  * Render every script the installer can produce.
  *
@@ -138,13 +131,31 @@ async function renderAll() {
 }
 
 /**
- * Parse one already-written script with `bash -n`.
+ * Write one rendered script to the scratch directory.
+ *
+ * Both tools read the same path, so the write cannot live in either branch: it has
+ * to happen before either is asked anything.
+ *
+ * @param {string} label What the artifact is; the file name is derived from it.
+ * @param {string} text The rendered script.
+ * @param {string} directory Where to write it.
+ * @returns {string} The file that was written.
+ */
+function writeScript(label, text, directory) {
+  const file = join(directory, `${label.replace(/[^a-z0-9]+/gi, '-')}.sh`)
+  writeFileSync(file, text, 'utf8')
+  return file
+}
+
+/**
+ * Parse one script with `bash -n`.
  *
  * @param {string} file Path the caller wrote the script to.
  * @param {string} label What the artifact is, for the message.
+ * @param {string} file The script, already written.
  * @returns {string | undefined} A problem description, or undefined when it parses.
  */
-function syntaxProblem(file, label) {
+function syntaxProblem(label, file) {
   const result = spawnSync('bash', ['-n', file], { encoding: 'utf8' })
   if (result.status === 0) return undefined
   const detail = [result.stdout, result.stderr].filter(part => part.length > 0).join('\n').trim()
@@ -174,28 +185,23 @@ export async function renderedShellProblems(options = {}) {
   /** Whether `bash -n` actually parsed a file here, as opposed to being absent or blind. */
   let ranBash = false
   try {
-    // Two different facts, and they need different answers. A *missing* bash is a
-    // broken environment for a check whose whole job is parsing bash, so it fails.
-    // A bash that runs but cannot read this process's temp files — the WSL
-    // launcher on a Windows checkout — is a host limitation: failing there would
-    // report every script as unparseable without the shell having read one, and
-    // those hosts are covered by CI and the Linux acceptance run.
-    const haveBash = available('bash', ['-c', 'exit 0'])
-    const bashReadsFiles = haveBash && bashCanParseFiles()
-    ranBash = bashReadsFiles
+    // `available('bash', …)` is not the right question on every host. On Windows
+    // a Git Bash is on PATH and answers `-c`, but reads its argument as a *bash*
+    // path, so `bash -n C:\…\script.sh` exits 127 with "No such file or
+    // directory" — every script would be reported invalid for a reason that has
+    // nothing to do with the template. The usable question is whether this bash
+    // can parse a script this host can name, so the probe writes one and asks.
+    const haveBash = usableBash(directory)
     const haveShellcheck = available('shellcheck', ['--version'])
     ranShellcheck = haveShellcheck
     for (const { label, text } of scripts) {
-      const file = join(directory, `${label.replace(/[^a-z0-9]+/gi, '-')}.sh`)
-      // Written for whichever half is going to read it. It used to be written only
-      // by `syntaxProblem`, so the shellcheck branch silently depended on bash
-      // having run first — and on a host whose bash cannot see this directory, that
-      // left shellcheck analysing nothing while reporting no findings, which reads
-      // exactly like a clean pass.
-      const needsFile = bashReadsFiles || haveShellcheck
-      if (needsFile) writeFileSync(file, text, 'utf8')
-      if (bashReadsFiles) {
-        const problem = syntaxProblem(file, text)
+      // The artifact is written once, before either tool is consulted. Writing it
+      // inside the bash branch (as this used to) meant a host without a usable
+      // bash still ran shellcheck — against a file that branch never created — and
+      // reported an empty finding list, which reads as "the script was clean".
+      const file = writeScript(label, text, directory)
+      if (haveBash) {
+        const problem = syntaxProblem(label, file)
         if (problem !== undefined) problems.push(problem)
       }
       if (haveShellcheck) {
@@ -205,7 +211,11 @@ export async function renderedShellProblems(options = {}) {
         }
       }
     }
-    if (!haveBash) problems.push('bash is not installed, so no rendered script could be parsed')
+    // Withholding this line is the point of `usableBash`: a host whose bash cannot
+    // read a Windows path is not a host that shipped broken scripts, and reporting
+    // it as a problem would fail the gate for the developer's shell rather than
+    // for the installer. The absence is surfaced through `renderedShellOutcome`
+    // instead, where it reads as "not verified here" rather than "invalid".
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

@@ -878,6 +878,28 @@ function rosterOf(hosts: RemoteHostsService): Pick<RemoteHostsService, 'list' | 
 }
 
 /** Mirror remote sessions into local Sessions and custom Agents. */
+/**
+ * Whether a failed command round trip ran out of *waiting* rather than failed.
+ *
+ * The per-call bound aborts the fetch, and the abort reason travels up through
+ * `RemoteHostsService#remoteFailure` into a `LocalError` whose message carries it.
+ * Matching that sentence is unpleasant, but the alternatives are worse: the error
+ * class is shared with every other host failure, and the code is `agent/error`,
+ * which a genuine remote fault also uses. The sentence is written by this
+ * repository's own client, so it is a constant this codebase owns.
+ *
+ * @param error - whatever the round trip rejected with.
+ * @returns whether the wait, not the command, hit its limit.
+ */
+function isRequestTimeoutFailure(error: unknown): boolean {
+  let current: unknown = error
+  for (let depth = 0; depth < 4 && current !== undefined && current !== null; depth += 1) {
+    if (current instanceof Error && /request timed out after \d+ms/u.test(current.message)) return true
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
+}
+
 export class RemoteMirrorService {
   get #sessions(): Context['sessions'] {
     const value = this.#ctx.get('sessions')
@@ -2173,7 +2195,21 @@ export class RemoteMirrorService {
   #remountOnVisible(sessionId: string): void {
     if (this.#lastVisibleReported === sessionId) return
     this.#lastVisibleReported = sessionId
-    if (this.#runtimes.has(sessionId) || this.#attribution.recordForSession(sessionId) === undefined) return
+    if (this.#attribution.recordForSession(sessionId) === undefined) return
+    const mounted = this.#runtimes.get(sessionId)
+    if (mounted !== undefined) {
+      // Mounted but possibly cold: the host may have restarted since this mirror
+      // was built, and a cold Session answers `session/not-live` to a follow until
+      // something resumes it. *This* report is that something — the user just
+      // opened the Session — and doing it here rather than at mount is what keeps
+      // a sidebar of forty rows from resuming forty Agents.
+      //
+      // `#startStream` is idempotent for a live Session and cheap (no host call)
+      // when a stream already exists, so the common case of opening a hot Session
+      // costs nothing beyond this check.
+      if (!mounted.stopped) this.#startStream(mounted)
+      return
+    }
     void this.remountMirror(sessionId).catch(() => {
       // remountMirror logs and never rejects; this keeps a heartbeat from ever
       // becoming an unhandled rejection if that contract changes.
@@ -3055,6 +3091,30 @@ export class RemoteMirrorService {
       ui: error instanceof LocalError && error.ui !== undefined
         ? error.ui
         : { key: 'error.modelSelectionFailed' },
+    })
+  }
+
+  /**
+   * Tell the user a forwarded command is still running after its wait expired.
+   *
+   * The same channel a failed preset switch uses, and for the same reason: the
+   * composer's call has already returned by the time this is known, so there is no
+   * caller left to land a sentence on. Silence here is the reading that costs the
+   * most — the user saw their command "time out" and assumes it failed, while the
+   * host is still working and will append `command/done` shortly.
+   *
+   * @param localSessionId - the mirrored Session the line was sent for.
+   * @param line - the command line, so the notice can name it.
+   */
+  #reportCommandStillRunning(localSessionId: string, line: string): void {
+    const name = line.trim().split(/\s+/u)[0] ?? line.trim()
+    this.#queueNotice({
+      kind: 'mirrorPromptFailed',
+      localSessionId,
+      ui: {
+        key: 'error.mirrorCommandStillRunning',
+        params: { command: name, seconds: String(Math.round(this.#config.mirrorCommandTimeoutMs / 1_000)) },
+      },
     })
   }
 
@@ -4176,19 +4236,29 @@ export class RemoteMirrorService {
     const address = this.catalogAddressFor(localSessionId)
     if (address === undefined) throw new Error('this Session is not a remote mirror')
     const remoteSessionId = await this.remoteSessionForCommand(localSessionId)
-    return await this.#commandRunner.executeCommand(
-      address.hostId,
-      remoteSessionId,
-      line,
-      signal,
-      this.#config.mirrorCommandTimeoutMs,
-    )
+    try {
+      return await this.#commandRunner.executeCommand(
+        address.hostId,
+        remoteSessionId,
+        line,
+        signal,
+        this.#config.mirrorCommandTimeoutMs,
+      )
+    } catch (error) {
+      // The per-call bound limits *waiting*, not running. Reaching it while the
+      // host is still working used to surface as a failure and told the user their
+      // command had died, while the host's `command/done` was still coming and
+      // nothing later corrected that reading. `running` is what the wire has for
+      // it, and the notice is where the user hears it.
+      if (signal?.aborted === true || !isRequestTimeoutFailure(error)) throw error
+      this.#reportCommandStillRunning(localSessionId, line)
+      return { kind: 'running' }
+    }
   }
 
   /**
    * Resolve the remote composition a mirrored Session's catalogs answer from.
    *
-   * A materialized mirror names its remote Session, and the remote derives the
    * rest from its own observation — its working directory, its preset, and the
    * scoped layers that preset mounted. That is the whole point of forwarding:
    * the local side cannot reproduce those layers, so it must not try to guess
@@ -6125,7 +6195,16 @@ export class RemoteMirrorService {
       reuse = await this.#teardownStalled(existing)
     }
 
-    const snapshot = await this.#hosts.snapshot(host.id, remote.sessionId, this.#config.mirrorMaxEvents)
+    // Read *before* the anchor exists, as this did before pages were added. The
+    // order is load-bearing: a local removal that lands while the snapshot is in
+    // flight is what the `#anchorRemoved` check below is for, and creating the
+    // anchor first would make that check answer about a directory this call had
+    // just made.
+    const snapshot = await this.#deepenSeedWindow(
+      host.id,
+      remote.sessionId,
+      await this.#hosts.snapshot(host.id, remote.sessionId, this.#config.mirrorMaxEvents),
+    )
     const anchor = target.anchor
     await mkdir(anchor, { recursive: true })
     if (this.#anchorRemoved(host.id, anchor) || this.#disposed) return undefined
@@ -6217,6 +6296,58 @@ export class RemoteMirrorService {
    * @param remoteSessionId - the remote Session, for diagnostics only.
    * @returns the window and its tables, or undefined when the child cannot be seeded.
    */
+  /**
+   * Widen a truncated snapshot toward the configured window, page by page.
+   *
+   * A snapshot is bounded by one reply, so a Session longer than that bound comes
+   * back marked `truncated` and the mirror silently kept only the newest part of
+   * it. `mirrorMaxEvents` says how much history this side wants, and the paged read
+   * is what makes that a setting rather than a coincidence of reply size.
+   *
+   * The rule `seedWindow` enforces — a seed starts on a complete turn — is
+   * untouched: pages are read backwards and the *window* still decides its own
+   * boundary, so widening it can only move that boundary earlier, never into the
+   * middle of a turn.
+   *
+   * A host too old for the page route answers `agent/unavailable`; the truncated
+   * snapshot is then used as it is, which is exactly the behaviour before this
+   * method existed.
+   *
+   * @param hostId - host the Session lives on.
+   * @param remoteSessionId - remote Session being seeded.
+   * @param snapshot - the newest page, already fetched.
+   * @returns a snapshot at least as wide as the first one.
+   */
+  async #deepenSeedWindow(
+    hostId: string,
+    remoteSessionId: string,
+    snapshot: SessionSnapshot,
+  ): Promise<SessionSnapshot> {
+    const wanted = this.#config.mirrorMaxEvents
+    if (!snapshot.truncated || snapshot.events.length >= wanted) return snapshot
+    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return snapshot
+    let events = [...snapshot.events]
+    let oldest = events[0]?.seq ?? 0
+    // Bounded by `wanted` rather than by a page count: the loop stops when the
+    // window is deep enough, when the log runs out, or when a page adds nothing —
+    // the last of which is what keeps a host with an incomplete log from spinning.
+    while (events.length < wanted && oldest > 0) {
+      const count = Math.min(wanted - events.length, wanted)
+      let page
+      try {
+        page = await this.#hosts.eventPage(hostId, remoteSessionId, Math.max(oldest - count, 0), count)
+      } catch {
+        break
+      }
+      if (page.events.length === 0) break
+      const first = page.events[0]?.seq ?? oldest
+      if (first >= oldest) break
+      events = [...page.events, ...events]
+      oldest = first
+    }
+    return { ...snapshot, events, truncated: oldest > 0 }
+  }
+
   #buildSeedWindow(
     snapshot: SessionSnapshot,
     parentLocalId: string | undefined,

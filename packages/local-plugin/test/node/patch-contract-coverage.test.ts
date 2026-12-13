@@ -175,7 +175,7 @@ const STOCK_SHAPES_UNDER_TEST: Readonly<Record<string, Readonly<Record<string, {
     list: { arity: 3, returnsPromise: true },
     changes: { arity: 3, returnsPromise: false },
   },
-  fileReferences: { remoteList: { arity: 3 } },
+  fileReferences: { remoteList: { arity: 3, returnsPromise: false } },
   sessionController: {
     updateQueue: { arity: 1, returnsPromise: false },
     rename: { arity: 1, returnsPromise: false },

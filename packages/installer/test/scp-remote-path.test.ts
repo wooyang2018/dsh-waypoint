@@ -71,7 +71,15 @@ describe('scp remote path', () => {
     // What `scp -O` sends is one command string; the remote login shell splits
     // it. This runs that split with no host involved — the whole defect is
     // local to how the string is assembled.
-    const words = spawnSync('bash', ['-c', 'set -- scp -t /Users/John Smith/x.tgz; printf "%s|" "$@"'], { encoding: 'utf8' })
+    //
+    // Fed over stdin rather than `-c`: on MSYS the argument form is one extra
+    // round of expansion, which silently changed what the shell was asked to
+    // split and made this case report a shape the real protocol does not produce.
+    // `error !== undefined` is a missing bash, not "nothing to measure".
+    const words = spawnSync('bash', ['-s'], {
+      input: 'set -- scp -t /Users/John Smith/x.tgz; printf "%s|" "$@"',
+      encoding: 'utf8',
+    })
     if (words.error !== undefined) return
     assert.equal(
       words.stdout,
@@ -79,10 +87,13 @@ describe('scp remote path', () => {
       'the remote shell splits the unquoted path into two arguments',
     )
     // An apostrophe is worse than a split: the string is not parseable.
-    const quoted = spawnSync('bash', ['-c', "set -- scp -t /Users/John's/x.tgz"], { encoding: 'utf8' })
+    const quoted = spawnSync('bash', ['-s'], { input: "set -- scp -t /Users/John's/x.tgz", encoding: 'utf8' })
     assert.notEqual(quoted.status, 0, "an apostrophe in the path is a syntax error where the legacy protocol lands")
     // And a `$(…)` is not an argument at all — it is a command.
-    const expanded = spawnSync('bash', ['-c', 'set -- scp -t /srv/$(echo SUBSTITUTED)/x.tgz; printf "%s|" "$@"'], { encoding: 'utf8' })
+    const expanded = spawnSync('bash', ['-s'], {
+      input: 'set -- scp -t /srv/$(echo SUBSTITUTED)/x.tgz; printf "%s|" "$@"',
+      encoding: 'utf8',
+    })
     assert.equal(expanded.stdout, 'scp|-t|/srv/SUBSTITUTED/x.tgz|', 'the remote shell expands it')
   })
 

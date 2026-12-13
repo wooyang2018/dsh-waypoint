@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { agentTarballVersion, archiveIsStale, bundledAgentIn, newestSourceMtime } from './package-contract.mjs'
@@ -90,8 +90,9 @@ function pluginTarball(dir, agentVersion) {
   writeFileSync(join(outer, 'package', 'package.json'), '{"name":"dsh-waypoint"}\n')
   // `copyFileSync`, not `cp`: the fixture used to shell out to the POSIX utility,
   // which does not exist on a Windows checkout — the test failed with `spawnSync
-  // cp ENOENT` before it ever exercised the contract it exists for.
-  copyFileSync(agentTgz, join(outer, 'package', 'assets', basename(agentTgz)))
+  // cp ENOENT` before it ever exercised the contract it exists for. `tar` stays
+  // external because the case is about reading a real archive.
+  copyFileSync(agentTgz, join(outer, 'package', 'assets', `dsh-waypoint-agent-${agentVersion}.tgz`))
   const plugin = join(dir, 'dsh-waypoint-1.5.1.tgz')
   execFileSync('tar', ['-czf', plugin, '-C', outer, 'package'])
   return plugin

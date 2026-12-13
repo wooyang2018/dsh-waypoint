@@ -21,13 +21,25 @@ import { base64FlagSnippet, realPathSnippet, versionSortSnippet } from '../src/p
  * name in the same shell, which needs no `chmod`, no shebang and no `/bin/sh`,
  * and they behave identically on the MSYS bash a maintainer runs on Windows.
  *
+ * The script goes in over **stdin**, not as `bash -c <one argument>`. On MSYS a
+ * `-c` argument is one more round of expansion than a file receives, so the
+ * `awk` program's own `$i` and `$0` were expanded to nothing before awk ever saw
+ * them — every version-sort and base64 case then failed with an awk syntax error
+ * that looked like a bug in `src/portable.ts`. Feeding the same text on stdin is
+ * what a real invocation does (the prelude is concatenated into a script), and it
+ * behaves the same on every bash this repository is developed on.
+ *
  * @param shims - function definitions that replace GNU-only tools.
  * @param body - the fragment to run after them.
  * @returns stdout and the exit status.
  */
 function runUnix(shims: string, body: string): { stdout: string, stderr: string, status: number | null } {
   const script = `set -euo pipefail\n${shims}\n${body}\n`
-  const result = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { HOME: '/nonexistent', PATH: process.env['PATH'] ?? '' } })
+  const result = spawnSync('bash', ['-s'], {
+    input: script,
+    encoding: 'utf8',
+    env: { HOME: '/nonexistent', PATH: process.env['PATH'] ?? '' },
+  })
   if (result.error !== undefined) throw result.error
   return { stdout: result.stdout, stderr: result.stderr, status: result.status }
 }

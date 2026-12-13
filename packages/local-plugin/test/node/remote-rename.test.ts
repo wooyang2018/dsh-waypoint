@@ -209,9 +209,9 @@ describe('mirrored Session rename', () => {
     const f = await mounted()
     try {
       const store = f.ctx.get('sessions') as unknown as {
-        create(id: string, options: object): { snapshotEvents(): Array<{ type: string; data: unknown }> }
+        prepare(data: { id: string; meta: object }): { snapshotEvents(): Array<{ type: string; data: unknown }> }
       }
-      const native = store.create('session-native', {})
+      const native = store.prepare({ id: 'session-native', meta: {} })
 
       const accepted = await f.controller.rename({ sessionId: 'session-native', title: 'Local name' })
 

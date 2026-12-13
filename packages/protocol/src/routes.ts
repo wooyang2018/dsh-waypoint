@@ -48,6 +48,7 @@ export type AgentRoute =
   | { readonly kind: 'sessions' }
   | { readonly kind: 'session'; readonly sessionId: string }
   | { readonly kind: 'session-events'; readonly sessionId: string }
+  | { readonly kind: 'session-event-page'; readonly sessionId: string }
   | { readonly kind: 'session-assistant-events'; readonly sessionId: string }
   | { readonly kind: 'session-model'; readonly sessionId: string }
   | { readonly kind: 'session-approval'; readonly sessionId: string }
@@ -143,6 +144,7 @@ export function workspaceDeletePath(workspaceId: string): string {
  */
 export const SESSION_ROUTE_SUFFIXES = {
   events: 'session-events',
+  'event-page': 'session-event-page',
   'assistant-events': 'session-assistant-events',
   model: 'session-model',
   approval: 'session-approval',
@@ -368,6 +370,25 @@ export function sessionJobKillPath(sessionId: string, jobId: string): string {
 export function sessionEventsPath(sessionId: string, cursor?: number): string {
   const base = sessionSuffixPath(sessionId, 'events')
   return cursor === undefined ? base : `${base}?cursor=${encodeURIComponent(String(cursor))}`
+}
+
+/**
+ * One explicit page of a Session's durable log.
+ *
+ * Distinct from {@link sessionEventsPath}, which is the *live* stream: that one
+ * follows from a cursor and only answers for a Session this host has loaded, so it
+ * cannot be used to reach further back than the newest snapshot. This route reads
+ * the persisted log between two positions and answers immediately, which is what a
+ * deeper seed window and a re-placeable compaction span both need.
+ *
+ * @param sessionId - Session whose log is read.
+ * @param from - first sequence number to include.
+ * @param count - maximum number of events to return.
+ * @returns the absolute agent route.
+ */
+export function sessionEventPagePath(sessionId: string, from: number, count: number): string {
+  const base = sessionSuffixPath(sessionId, 'event-page')
+  return `${base}?from=${encodeURIComponent(String(from))}&count=${encodeURIComponent(String(count))}`
 }
 
 /** Path of one session's live Assistant stream. */

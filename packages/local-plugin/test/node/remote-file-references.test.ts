@@ -64,6 +64,10 @@ function harness(options: {
 
   const fileReferences = {
     ctx: {},
+    // DSH 0.3 renames the Remote method: `list` is registered as
+    // `@Remote('list') remoteList(...)`, so the Gateway resolves the
+    // implementation off the instance's `remoteList`. Patching `list` would
+    // install and do nothing.
     remoteList(agent: unknown, query: string, _signal?: AbortSignal) {
       localListed.push({ agent, query })
       return Promise.resolve(LOCAL_CANDIDATES)

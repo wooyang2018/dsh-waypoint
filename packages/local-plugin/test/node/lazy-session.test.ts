@@ -284,9 +284,9 @@ describe('lazy remote Session creation', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-retry', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-retry', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -325,9 +325,9 @@ describe('lazy remote Session creation', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-closed', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-closed', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -376,9 +376,9 @@ describe('lazy remote Session creation', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-host-retry', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-host-retry', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -410,9 +410,9 @@ describe('lazy remote Session creation', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-lost-target', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-lost-target', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -442,9 +442,9 @@ describe('lazy remote Session creation', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string; agentPreset: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string; agentPreset: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-preset', { meta: { cwd: anchor, agentPreset: 'ptc' } })
+      const native = sessions.prepare({ id: 'native-preset', meta: { cwd: anchor, agentPreset: 'ptc' } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -478,9 +478,9 @@ describe('lazy remote Session creation', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-remote-cleanup', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-remote-cleanup', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -508,9 +508,9 @@ describe('lazy remote Session creation', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-release', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-release', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -539,9 +539,9 @@ describe('lazy remote Session creation', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-multi', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-multi', meta: { cwd: anchor } })
       const nativeAgent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, nativeAgent)
       nativeAgent.ctx = agentScope.ctx
@@ -572,9 +572,9 @@ describe('lazy remote Session creation', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string; parentSession: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string; parentSession: string } }): { id: string; header: { cwd: string } }
       }
-      const child = sessions.create('native-child', { meta: { cwd: anchor, parentSession: 'parent' } })
+      const child = sessions.prepare({ id: 'native-child', meta: { cwd: anchor, parentSession: 'parent' } })
       const agent = { id: child.id, session: child, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -620,9 +620,9 @@ describe('lazy remote Session creation', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-failure', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-failure', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -670,9 +670,9 @@ describe('blank remote Session deduplication', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-retry', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-retry', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -707,9 +707,9 @@ describe('blank remote Session deduplication', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-host-retry', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-host-retry', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -741,9 +741,9 @@ describe('blank remote Session deduplication', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-lost-target', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-lost-target', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -773,9 +773,9 @@ describe('blank remote Session deduplication', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string; agentPreset: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string; agentPreset: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-preset', { meta: { cwd: anchor, agentPreset: 'ptc' } })
+      const native = sessions.prepare({ id: 'native-preset', meta: { cwd: anchor, agentPreset: 'ptc' } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -809,9 +809,9 @@ describe('blank remote Session deduplication', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-release', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-release', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -840,9 +840,9 @@ describe('blank remote Session deduplication', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-multi', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-multi', meta: { cwd: anchor } })
       const nativeAgent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, nativeAgent)
       nativeAgent.ctx = agentScope.ctx
@@ -873,9 +873,9 @@ describe('blank remote Session deduplication', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string; parentSession: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string; parentSession: string } }): { id: string; header: { cwd: string } }
       }
-      const child = sessions.create('native-child', { meta: { cwd: anchor, parentSession: 'parent' } })
+      const child = sessions.prepare({ id: 'native-child', meta: { cwd: anchor, parentSession: 'parent' } })
       const agent = { id: child.id, session: child, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -921,9 +921,9 @@ describe('blank remote Session deduplication', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-failure', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-failure', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -995,9 +995,9 @@ describe('native draft promotion', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-draft', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-draft', meta: { cwd: anchor } })
       const nativeAgent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, nativeAgent)
       nativeAgent.ctx = agentScope.ctx
@@ -1027,9 +1027,9 @@ describe('native draft promotion', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-retry', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-retry', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -1064,9 +1064,9 @@ describe('native draft promotion', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-host-retry', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-host-retry', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -1098,9 +1098,9 @@ describe('native draft promotion', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-lost-target', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-lost-target', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -1130,9 +1130,9 @@ describe('native draft promotion', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string; agentPreset: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string; agentPreset: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-preset', { meta: { cwd: anchor, agentPreset: 'ptc' } })
+      const native = sessions.prepare({ id: 'native-preset', meta: { cwd: anchor, agentPreset: 'ptc' } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -1166,9 +1166,9 @@ describe('native draft promotion', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-release', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-release', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -1197,9 +1197,9 @@ describe('native draft promotion', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-multi', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-multi', meta: { cwd: anchor } })
       const nativeAgent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, nativeAgent)
       nativeAgent.ctx = agentScope.ctx
@@ -1230,9 +1230,9 @@ describe('native draft promotion', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string; parentSession: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string; parentSession: string } }): { id: string; header: { cwd: string } }
       }
-      const child = sessions.create('native-child', { meta: { cwd: anchor, parentSession: 'parent' } })
+      const child = sessions.prepare({ id: 'native-child', meta: { cwd: anchor, parentSession: 'parent' } })
       const agent = { id: child.id, session: child, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
@@ -1278,9 +1278,9 @@ describe('native draft promotion', () => {
       const anchor = Object.values(state.workspaces)[0]?.anchor
       assert.ok(anchor)
       const sessions = test.ctx.get('sessions') as unknown as {
-        create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
+        prepare(data: { id: string; meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
-      const native = sessions.create('native-failure', { meta: { cwd: anchor } })
+      const native = sessions.prepare({ id: 'native-failure', meta: { cwd: anchor } })
       const agent = { id: native.id, session: native, ctx: test.ctx }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx

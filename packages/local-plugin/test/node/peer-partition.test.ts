@@ -70,6 +70,19 @@ const PEER_ONLY: Readonly<Record<string, 'root' | 'peer'>> = {
  */
 const REQUIRED_PEERS: readonly string[] = [
   '@deepseek-ai/dsh-api-terminal-controller',
+  /**
+   * `appendPluginRecord` lives here, and the mirror calls it to write its own
+   * plugin records into the host's log. DSH 0.3 moved it out of `dsh-session`,
+   * which is why this became a hard requirement rather than part of the
+   * always-present core the plugin could assume.
+   */
+  '@deepseek-ai/dsh-session-store',
+  /**
+   * The Session type the mirror's façade narrows to. Same move as the entry above:
+   * a profile that lacks it cannot compile the adapter at all, so a missing one
+   * must fail at load rather than degrade.
+   */
+  '@deepseek-ai/dsh-session-data',
   '@deepseek-ai/dsh-user-questions',
 ]
 

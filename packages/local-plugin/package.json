@@ -163,9 +163,6 @@
     "@deepseek-ai/dsh-session": {
       "optional": true
     },
-    "@deepseek-ai/dsh-session-store": {
-      "optional": true
-    },
     "@deepseek-ai/dsh-subprocess": {
       "optional": true
     },

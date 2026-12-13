@@ -236,7 +236,7 @@ export function provideSessionController(ctx: Context) {
  * shape — instead of restating the list and drifting from this one.
  */
 export const DEFAULT_CAPABILITIES: readonly string[] = [
-  'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
+  'health', 'host.info', 'session.list', 'session.snapshot', 'session.event-page', 'session.follow',
   'session.prompt', 'session.cancel', 'session.archive', 'session.rename', 'file.read',
   'llm.catalog', 'session.file-attachment', 'attachment.read',
   // The question bridge is optional, so the mirror only starts its stream
@@ -829,7 +829,13 @@ export function harness(
   const snapshots = new Map<string, Snapshot>()
   /** Events pushed to a live follower, keyed by remote Session id. */
   const liveEvents = new Map<string, RemoteSessionEvent[]>()
+  /** One entry per stream this fake host was asked to open, per remote Session. */
+  const streamOpens: string[] = []
   /** Pending wake-ups for `followSessionEvents` generators, per remote Session. */
+  const eventPageCalls: Array<{ sessionId: string; from: number; count: number }> = []
+  /** Pre-staged answers, consumed in order. */
+  const eventPages = new Map<string, Array<readonly { seq: number; time: string; type: string; data: unknown }[]>>()
+  /** Add one pre-staged page answer for a remote Session. */
   const liveWaiters = new Map<string, Set<() => void>>()
   /**
    * Question frames pushed to the open bridge stream.
@@ -903,6 +909,7 @@ export function harness(
     },
     async answerQuestion(): Promise<AcceptedResult> { return { accepted: true } },
     async *followSessionEvents(_hostId: string, sessionId: string, cursor: number, signal: AbortSignal) {
+      streamOpens.push(sessionId)
       // The live path is not the replay path: `#followStream` projects events
       // above `cursor` and advances `lastSeq` itself, so anything it skips is
       // skipped for good. A generator that ended immediately, as this one used
@@ -1038,6 +1045,17 @@ export function harness(
      * `undefined` for the answer models the registry's admission miss, which the
      * mirror must treat differently from a settled outcome.
      */
+    /** One explicit page of a fake durable log. */
+    async eventPage(_hostId: string, sessionId: string, from: number, count: number) {
+      eventPageCalls.push({ sessionId, from, count })
+      const next = (eventPages.get(sessionId) ?? []).shift()
+      if (next === undefined) return { events: [], nextSeq: from, more: false }
+      // The staged rows are the raw shape a fake log carries; the mirror reads them
+      // through the same accessors a real page uses, so the cast belongs here at
+      // the double's boundary rather than in every case that stages a page.
+      const events = next as unknown as readonly RemoteSessionEvent[]
+      return { events, nextSeq: (events.at(-1)?.seq ?? from) + 1, more: true }
+    },
     async executeCommand(hostId: string, sessionId: string, line: string): Promise<{ kind: 'settled'; commandId: string; result: { kind: 'success' } } | { kind: 'unknown' }> {
       commands.push({ hostId, sessionId, line })
       if (failCommand !== undefined) throw failCommand
@@ -1337,6 +1355,11 @@ export function harness(
     /** Refuse every forwarded command with this failure until it is cleared. */
     setFailCommand(value: Error | undefined) { failCommand = value },
     pinnedTitles,
+    streamOpens,
+    eventPageCalls,
+    setEventPages(sessionId: string, pages: Array<readonly { seq: number; time: string; type: string; data: unknown }[]>) {
+      eventPages.set(sessionId, [ ...pages ])
+    },
     subagentStarts,
     subagentObservations,
     subagentDisposals,

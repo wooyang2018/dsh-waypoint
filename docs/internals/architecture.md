@@ -121,6 +121,7 @@
 | 对镜像会话做 fork 需要较新的远端 agent | `session/fork` 只在远端能 fork 时被广告 |
 | 镜像会话上 `/export` 被拒绝，页头下载给出远端界面提示 | 卡在 DSH 客户端：`sessionLogDownload` 在已安装依赖里**根本不存在**（运行时才注册），而 `ui.*` 只解析主文档。路由在我们手里，消费方不在 |
 | `schedule` 不镜像 | **改判为仓库外**：安装的 DSH 0.2.2-rc.5 未注册任何 `schedule` 服务——把 `node_modules` 里所有 `super(ctx, "…")` 枚举一遍，没有 schedule。远端没有可读的注册表，`remote.schedule.*` 是浏览器侧的名字。DSH 提供该服务并出现在 `remoteNamespaceInventory` 之前，这里没有可做的事 |
+| 远端终端只在有预编译 `node-pty` 的平台上可用 | `@lydell/node-pty` 的预编译平台集由该包决定，本仓库造不出缺的那一份。它能做的是**说清楚**：`terminal` 能力按 `probePty()` 广告，于是缺预编译的主机根本不显示终端按钮，而本地拒绝点名「这台主机没有预编译 node-pty」而不是让人去重装一个没问题的 agent |
 
 **这张表有几行，数一遍即可**，不写死数字：行数会随每一次得到结论的边界变化，而写死的数会在下次加一行时安静地过期。
 
@@ -142,6 +143,8 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 | 用响应头剥离代理让页面能在侧栏渲染 | 那等于让插件替远端站点关掉它自己选的保护（`X-Frame-Options`），同时仍然过不了混合内容与 framebusting，还把用户 dev 流量变成插件 MITM。真正的解法早已存在并且更便宜：`ForwardDelivery` 的载体回退（sidebar → window → 系统浏览器） |
 | 为 `jobs.kill` 之外的拒绝补本地替代实现 | 剩余三项各自的理由不同：子会话的 prompt/interrupt 要活子会话（远端有，缺路由，属于待办）；反馈会与镜像重放争第二个写者；实时工具结果只存在于跑过那个工具的进程内存里 |
 | 给 fork 拒绝的两个残余情形补动作 | 两个可操作 code（`session/fork-unavailable`、`session/migration-required`）已由 `mirror/refusals.ts` 保留，侧栏按它们分支。残余的是 DSH 自己的文案表——仓库外那半改不动，仓库内那半不值一个补丁 |
+| 支持 Windows 远端 | 这**不是** OS 约束，是三处我们自己的决定：bootstrap 渲染成 POSIX bash、`node.ts` 用 `uname` 挡非 Linux/macOS、`StartMode` 只有 `systemd|nohup|none`。不做的理由是验证环境：`renderBootstrapScript` 的文本是字节敏感的，脚本测试逐字节比对，所以第二套渲染器要么配一台可重复使用的 Windows 远端，要么就是一段没人跑过的代码。把它写成"做不到"会掩盖这本来是个选择 |
+| 没有预编译 PTY 时降级成 pipe 模式 | 那会造出一个"看起来是终端、实际没有行编辑与颜色"的东西，比明说更糟。现在的行为是具名拒绝且不广告能力，代价是那台主机没有终端——用户知道为什么 |
 
 
 ## 7. 想改某处行为看哪里

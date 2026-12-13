@@ -512,7 +512,7 @@ describe('bootstrap rendering', () => {
       profile: 'web',
       port: 0,
       dshHome: '~/.dsh',
-      dshVersion: '0.2.2-rc.5',
+      dshVersion: '0.3.0-rc.1',
       pnpmVersion: '11.21.0',
       start: 'systemd' as const,
       agentTarball: '/tmp/a.tgz',
