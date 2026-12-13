@@ -24,12 +24,18 @@
  * implementation for the browser's generated Remote and for any in-process
  * caller alike. `remote/files.ts` documents the same mechanism.
  *
- * WHY A FAILURE DELEGATES INSTEAD OF ANSWERING EMPTY: a menu is an assertion
- * about what exists. An empty list would mean "this project has no files", which
- * is a false statement about the remote workspace and one the user is likely to
- * act on. The local list is wrong too, but visibly wrong: those paths do not
- * exist in the remote Session's log afterwards. The warning names the host, which
- * is what makes the fallback diagnosable rather than mysterious.
+ * WHY A FAILURE IS REFUSED RATHER THAN ANSWERED EMPTY, AND WHY IT NO LONGER
+ * DELEGATES: a menu is an assertion about what exists. An empty list would mean
+ * "this project has no files", which is a false statement about the remote
+ * workspace and one the user is likely to act on. Delegating to the local list
+ * was the earlier answer, and it was wrong for the same reason plus one more: it
+ * is not merely a different wrong list, it is a list of paths that exist *here*
+ * under a remote Session, so the user picks one and the prompt either forwards a
+ * path the host cannot resolve or reads this machine's bytes. A host that cannot
+ * answer now says so, with the two shapes worded apart: a composition with no
+ * provider (which will never serve this menu) and a host whose read failed.
+ * An empty answer is still an empty list, because "this project has no files" is
+ * a fact the remote can legitimately report.
  *
  * @module dsh-waypoint/remote/file-references
  */
@@ -140,21 +146,64 @@ export function installRemoteFileReferences(
       }
       return answer.candidates
     } catch (error) {
-      // Reaching here means the host advertised the capability and the call still
-      // failed — `supportsAgent` above already filtered unsupported hosts — so
-      // this is a real fault, reported at a level an operator will see. At
-      // `debug` the only symptom would be a local file list with nothing in the
-      // log to explain it.
+      // A failed remote read is not the same fact as an empty project, and folding
+      // the two together is what made this menu lie: the fallback below listed
+      // *this machine's* files under a remote Session, so a host that could not be
+      // asked looked exactly like a project with no files in it. The user then
+      // attributed a path to the remote that only exists here.
+      //
+      // Two shapes are separable at this point, and the third is not a failure at
+      // all:
+      //
+      // - a host that composes no provider answers `request/invalid` — nothing
+      //   will ever make that host serve a menu, so it is the same class as a
+      //   missing capability and gets the same named refusal;
+      // - any other failure means the host advertised `file.references` and the
+      //   call still failed (`supportsAgent` above already filtered the rest), so
+      //   it is reported as the host's fault rather than swallowed;
+      // - an empty answer is not an error and never reaches here: it is returned
+      //   as the empty list it is, so "this project has no files" stays sayable.
       ctx.logger.warn(
-        'dsh-waypoint: remote file references unavailable on %s; listing this machine\'s files: %s',
+        'dsh-waypoint: remote file references unavailable on %s: %s',
         mirror.hostId,
         String(error),
       )
-      return await originalList(agent, query, signal)
+      if (isMissingProvider(error)) {
+        throw new LocalError(
+          'agent/unavailable',
+          `the remote agent on ${mirror.hostId} serves no file references; reinstall it`,
+          { retryable: false, ui: { key: 'error.agentOutdated' } },
+        )
+      }
+      throw new LocalError(
+        'agent/error',
+        `the remote file menu on ${mirror.hostId} could not be read: ${String(error)}`,
+        { retryable: false, ui: { key: 'error.directoryUnreadable' } },
+      )
     }
   }
 
   return replaceMethods(service as unknown as object, { list })
+}
+
+/**
+ * Whether a failed remote file-reference read means "this host composes none".
+ *
+ * The agent answers that shape with `request/invalid` and a fixed sentence rather
+ * than with an empty list, and the two facts need different words on the page: a
+ * host with no provider will never serve this menu, while a host that failed did
+ * have one. Matching on the message is unpleasant, but the code alone cannot
+ * separate them — `request/invalid` is also what a malformed query produces — and
+ * the sentence is authored by our own agent in `remote-agent/src/file-references.ts`,
+ * so it is a constant this repository controls rather than a third party's prose.
+ *
+ * @param error - whatever the client threw.
+ * @returns whether the host said it composes no file-reference provider.
+ */
+function isMissingProvider(error: unknown): boolean {
+  const record = error as { code?: unknown; message?: unknown } | undefined
+  if (record?.code !== 'request/invalid') return false
+  return typeof record.message === 'string' && /composes no file-reference provider/u.test(record.message)
 }
 
 /**
