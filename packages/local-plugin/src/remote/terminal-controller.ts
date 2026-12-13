@@ -24,6 +24,7 @@ import type {
   TerminalCreateRequest,
   TerminalEnvironment,
   TerminalFrame,
+  TerminalHandBackOutcome,
   TerminalInput,
   TerminalRetentionFrame,
   TerminalScreenPage,
@@ -86,6 +87,7 @@ export function installRemoteTerminalController(
     openForAgent: controller.openForAgent,
     readScreen: controller.readScreen,
     inspectActivity: controller.inspectActivity,
+    handBack: controller.handBack,
   }
   const isMirror = (agent: Agent): boolean => terminals.isMirrored(String(agent.id))
   const isMirrorSession = (sessionId: SessionId): boolean => terminals.isMirrored(String(sessionId))
@@ -137,6 +139,16 @@ export function installRemoteTerminalController(
     },
     rename: function (this: TerminalController, agent: Agent, id: WebTerminalId, title: string): void | Promise<void> {
       return isMirror(agent) ? terminals.rename(String(id), title) : delegate(this, original.rename, [agent, id, title])
+    },
+    handBack: function (this: TerminalController, agent: Agent, id: WebTerminalId, confirmed: boolean): Promise<TerminalHandBackOutcome> {
+      if (!isMirror(agent)) return delegate(this, original.handBack, [agent, id, confirmed])
+      // The remote terminal's foreground process is observed on the host that owns
+      // the PTY, so the confirmation check cannot run here. Reporting `unavailable`
+      // is the contract's own word for "this terminal cannot be handed back", and it
+      // is the conservative half: `returned` would tell the composer the Agent owns
+      // input when nothing on the remote confirmed it, and `needs-confirmation`
+      // would promise a second call that could succeed when it cannot.
+      return Promise.resolve('unavailable' satisfies TerminalHandBackOutcome)
     },
     close: function (this: TerminalController, agent: Agent, id: WebTerminalId): Promise<void> {
       return isMirror(agent) ? terminals.close(String(id)) : delegate(this, original.close, [agent, id])
@@ -191,6 +203,7 @@ export const PATCHED_TERMINAL_METHODS = [
   'retain',
   'attach',
   'rename',
+  'handBack',
   'close',
 ] as const
 
