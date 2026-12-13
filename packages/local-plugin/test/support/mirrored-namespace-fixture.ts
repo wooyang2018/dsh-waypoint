@@ -75,6 +75,7 @@ export interface HostCalls {
   readonly goals: Array<{ hostId: string; sessionId: string; request: RemoteGoalRequest }>
   readonly team: Array<{ hostId: string; sessionId: string; enabled: boolean }>
   readonly jobs: Array<{ hostId: string; sessionId: string }>
+  readonly jobKills: Array<{ hostId: string; sessionId: string; jobId: string }>
   readonly jobOutput: Array<{ hostId: string; sessionId: string; jobId: string; from?: number }>
   /**
    * Forks forwarded to the host, with the boundary this side translated.
@@ -99,6 +100,8 @@ export interface MirroredNamespaceFixture {
   setJobOutput(frames: readonly RemoteJobFollowFrame[]): void
   /** Make the next forwarded goal operation reject, as a remote validation would. */
   setGoalFailure(error: Error | undefined): void
+  /** Refuse the next forwarded job kill with this failure. */
+  setJobKillFailure(error: Error | undefined): void
   /**
    * Make the next local goal mutation throw, as a stale reference does.
    *
@@ -209,7 +212,7 @@ export async function mirroredNamespaceFixture(
     'session.prompt', 'session.cancel', 'llm.catalog',
     ...options.forwarding === false
       ? []
-      : ['session.goals', 'session.goal-read', 'session.jobs', 'session.team', 'session.fork'],
+      : ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork'],
   ])
   await f.service.sync()
 
@@ -357,8 +360,9 @@ export async function mirroredNamespaceFixture(
   f.ctx.provide('sessionController', sessionController as never)
   f.ctx.provide('workspaceController', pinnedSessions as never)
 
-  const calls: HostCalls = { goals: [], team: [], jobs: [], jobOutput: [], forks: [] }
+  const calls: HostCalls = { goals: [], team: [], jobs: [], jobOutput: [], jobKills: [], forks: [] }
   let goalFailure: Error | undefined
+  let jobKillFailure: Error | undefined
   let localGoalFailure: Error | undefined
   let forkChildUnlisted = false
   let forkFailure: { code: string; message: string } | undefined
@@ -450,6 +454,17 @@ export async function mirroredNamespaceFixture(
       calls.jobOutput.push({ hostId, sessionId, jobId, ...from === undefined ? {} : { from } })
       for (const frame of output) yield frame
     },
+    /**
+     * One job kill forwarded to the fake host.
+     *
+     * Recorded rather than answered as a no-op so a case can prove the adapter
+     * *asked*: the local half of this feature is entirely about not signalling an
+     * id this process does not own.
+     */
+    async killJob(hostId: string, sessionId: string, jobId: string) {
+      calls.jobKills.push({ hostId, sessionId, jobId })
+      if (jobKillFailure !== undefined) throw jobKillFailure
+    },
   })
 
   const restorers = [
@@ -483,6 +498,7 @@ export async function mirroredNamespaceFixture(
     },
     restorers,
     setJobRoster(frames) { roster = frames },
+    setJobKillFailure(error) { jobKillFailure = error },
     setJobOutput(frames) { output = frames },
     setGoalFailure(error) { goalFailure = error },
     setLocalGoalFailure(error) { localGoalFailure = error },
@@ -500,7 +516,7 @@ export async function mirroredNamespaceFixture(
       f.setCapabilities([
         'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
         'session.prompt', 'session.cancel', 'llm.catalog',
-        ...enabled ? ['session.goals', 'session.goal-read', 'session.jobs', 'session.team', 'session.fork'] : [],
+        ...enabled ? ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork'] : [],
       ])
     },
     async teardown() {

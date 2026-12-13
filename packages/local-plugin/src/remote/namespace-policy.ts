@@ -171,29 +171,32 @@ export const MIRRORED_METHOD_POLICY = {
   'job/list': 'forward',
   'job/follow': 'forward',
   /** …and stopping a job needs that registry, not a local cancel. */
-  'job/kill': 'refuse',
+  'job/kill': 'forward',
   /** Child-Session control acts on live remote process state. */
   'subagents/prompt': 'refuse',
   'subagents/interruptByUser': 'refuse',
   /**
-   * A preset switch on a **materialized** mirror is refused, not delegated.
+   * A preset switch on a **materialized** mirror is forwarded, not refused.
    *
    * `agent-preset/selected` is a Session-log fact and the log belongs to the host,
-   * so picking a preset here would append a node the remote never wrote — and,
-   * because the preset is fixed when the remote Session is created, the choice could
-   * never take effect there either. `docs/internals/session-adapters.md` used to
-   * argue that DSH's own registry refuses this with `agent-preset/locked`; it does
-   * not, or not reliably: that refusal is decided from *this* process's view of a
-   * Session, and a mirror's "has it started" is a replay of the host's log, so the
-   * two need not agree. A guard that only usually fires is not a guard.
+   * so picking a preset here would append a node the remote never wrote. The
+   * earlier entry refused for that reason *and* because "the preset is fixed at
+   * creation" — which is not what the host does: its registry recomposes the Agent
+   * and appends the node, and when it declines (a Session that has already run a
+   * turn) it answers `agent-preset/locked`, a sentence worth showing. Refusing
+   * here replaced that sentence with "this mirror does not support it".
+   *
+   * The trap that made refusal look right is real and near: DSH decides "has it
+   * started" from the Session's own committed log, so a *local* guard reading a
+   * replay would be guessing. The fix is not to guard harder but to stop guessing —
+   * `forwardPreset` asks the host and carries its answer back.
    *
    * A **draft** keeps the stock method: its preset is chosen before any remote
    * Session exists, it lives in the local header, and it is consumed by
-   * `createSession`, which is the one place it can still mean something. So the
-   * operation is refused rather than the namespace delegated, and the installer
-   * delegates the draft case itself.
+   * `createSession`, which is the one place it can still mean something. The
+   * installer answers `not-mirror` for that case.
    */
-  'agentPresets/select': 'refuse',
+  'agentPresets/select': 'forward',
   // `subagents.startActivation` is deliberately absent: it is not a wire
   // endpoint. The Remote face of `subagents` exposes only the two refusals above
   // (`dsh-subagent/lib/typert.host.js`), so a start never arrives through the
@@ -325,12 +328,6 @@ export interface MirrorRefusal {
  * check each one against {@link policyFor} without a second classification.
  */
 export const MIRRORED_REFUSALS = {
-  'job/kill': {
-    reason: 'job-control',
-    message: 'this background job belongs to the process running the remote Session, '
-      + 'and mirrored task control is not forwarded yet; stop it in the remote DSH web UI',
-    ui: 'error.mirrorJobKillUnsupported',
-  },
   'subagents/prompt': {
     reason: 'subagent-control',
     message: 'the child Session is controlled by the process running the remote Session; '
@@ -342,13 +339,6 @@ export const MIRRORED_REFUSALS = {
     message: 'the child Session is controlled by the process running the remote Session; '
       + 'an interrupt issued here would land on nothing on that machine',
     ui: 'error.mirrorSubagentControlUnsupported',
-  },
-  'agentPresets/select': {
-    reason: 'agent-preset',
-    message: 'the preset of a Session that already exists on the remote host is fixed when that '
-      + 'Session is created, so switching it here would change only this machine; '
-      + 'start a new Session to run under a different preset',
-    ui: 'error.mirrorAgentPresetUnsupported',
   },
   'messageFeedback/put': {
     reason: 'message-feedback',    message: 'message feedback is written into the Session log, which only the process '

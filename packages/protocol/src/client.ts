@@ -24,12 +24,14 @@ import {
   sessionRenamePath,
   sessionWorkingDirectoryPath,
   sessionApprovalPath,
+  sessionPresetPath,
   sessionPath,
   sessionPromptPath,
   sessionUnarchivePath,
   sessionGoalsPath,
   sessionJobsPath,
   sessionJobFollowPath,
+  sessionJobKillPath,
   sessionTeamPath,
   sessionPendingPath,
   sessionQueuePath,
@@ -53,6 +55,7 @@ import type {
   RemoteSkillCatalogResult,
 } from './catalog.ts'
 import type {
+  AcceptedPreset,
   AcceptedResult,
   AttachmentReadRequest,
   AttachmentReadResult,
@@ -125,6 +128,7 @@ import type {
 } from './workspace-changes.ts'
 import { isRemoteChangesDiff, isRemoteChangesSummary } from './workspace-changes.ts'
 import {
+  isAcceptedPreset,
   isAcceptedResult,
   isRemoteApprovalFrame,
   isRemoteAssistantFrame,
@@ -326,6 +330,26 @@ export class RemoteAgentClient {
     await this.#request(sessionApprovalPath(sessionId), isAcceptedResult, {
       method: 'POST',
       body: request,
+    })
+  }
+
+  /**
+   * Switch one remote Session's agent preset.
+   *
+   * Returns the id the host committed rather than echoing the request: the
+   * host's registry may resolve or normalize it, and a caller that showed its own
+   * string would display a value no log contains. The host refuses a Session that
+   * has already started, and that refusal arrives as an ordinary protocol error
+   * for the caller to translate.
+   *
+   * @param sessionId - remote Session whose preset is changing.
+   * @param preset - preset id the host advertises.
+   * @returns the receipt carrying the committed id.
+   */
+  async selectPreset(sessionId: string, preset: string): Promise<AcceptedPreset> {
+    return await this.#request(sessionPresetPath(sessionId), isAcceptedPreset, {
+      method: 'POST',
+      body: { preset },
     })
   }
 
@@ -615,6 +639,21 @@ export class RemoteAgentClient {
     )) {
       yield frame
     }
+  }
+
+  /**
+   * Stop one job in the remote registry.
+   *
+   * The id names a child the remote process started, so there is nothing this
+   * side can signal: the request is forwarded and the registry answers. A host
+   * that composes a roster but no kill refuses with `request/invalid`, which the
+   * caller translates rather than guessing from the roster it already has.
+   * @param sessionId - remote Session the job belongs to.
+   * @param jobId - remote registry id.
+   * @returns the accepted receipt.
+   */
+  async killJob(sessionId: string, jobId: string): Promise<AcceptedResult> {
+    return await this.#request(sessionJobKillPath(sessionId, jobId), isAcceptedResult, { method: 'POST' })
   }
 
   /**

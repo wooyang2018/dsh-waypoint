@@ -197,19 +197,28 @@ function NodeReport({ report, t }: {
 interface ForwardedRowProps {
   readonly forwards: readonly PortForwardRuntime[]
   readonly t: Translate
+  /** Stop publishing one port, and record that a reconnect must not rebuild it. */
+  readonly onUnpublish: (remotePort: number) => void
+  readonly disabled: boolean
 }
 
 /**
  * The ports this host is currently publishing.
  *
- * Deliberately a read-only line rather than a card: publishing is initiated by
- * clicking a link inside a mirrored Session, so there is nothing here to fill
- * in, copy, or remove. The line exists because a failed bind and a local port
- * that differs from the remote one are both invisible otherwise, and both make
- * a page fail to load for a reason the user cannot guess.
+ * Publishing is initiated by clicking a link inside a mirrored Session, so there
+ * is nothing here to fill in or copy. The line exists because a failed bind and
+ * a local port that differs from the remote one are both invisible otherwise,
+ * and both make a page fail to load for a reason the user cannot guess.
+ *
+ * **Removal belongs here too, and that is not cosmetic.** The published set is
+ * recorded on the host record so a reconnect can rebuild it; without a way to
+ * remove one, every rebuilt port would be permanent and the recorded list would
+ * keep re-creating it after each restart. The row is the only place the user can
+ * see a port they did not intentionally publish, so it is where "stop publishing
+ * this one" has to live.
  */
 function ForwardedRow(props: ForwardedRowProps): JSX.Element | null {
-  const { forwards, t } = props
+  const { forwards, t, onUnpublish, disabled } = props
   if (forwards.length === 0) return null
   return (
     <div className="dshwp-field">
@@ -228,6 +237,15 @@ function ForwardedRow(props: ForwardedRowProps): JSX.Element | null {
             <code className="dshwp-forward-map">
               {`${String(forward.remotePort)} → ${forward.localPort === null ? '—' : String(forward.localPort)}`}
             </code>
+            <button
+              type="button"
+              className="dshwp-button dshwp-button-small"
+              disabled={disabled}
+              aria-label={`${t('ports.unpublish')} ${String(forward.remotePort)}`}
+              onClick={() => { onUnpublish(forward.remotePort) }}
+            >
+              {t('ports.unpublish')}
+            </button>
             {forward.error !== null && <span className="dshwp-forward-error">{forward.error}</span>}
             {/* Only worth a sentence when the two numbers differ: a page whose
                 absolute links name the remote port cannot resolve them through
@@ -551,7 +569,18 @@ export function HostCard({
 
       <section className="dshwp-group dshwp-group-flat">
         <div className="dshwp-group-body">
-          <ForwardedRow forwards={host.forwards ?? []} t={t} />
+          <ForwardedRow
+            forwards={host.forwards ?? []}
+            t={t}
+            disabled={busy !== null}
+            onUnpublish={remotePort => {
+              // `run` refreshes the host view on success, like every other action
+              // on this card, so the row disappears without a second call.
+              void run(`unpublish:${String(remotePort)}`, async () => {
+                await api.unpublishPort(host.id, remotePort)
+              })
+            }}
+          />
           <div className="dshwp-field">
             <span className="dshwp-field-label">{t('settings.localTunnel')}</span>
             <span className="dshwp-field-value">

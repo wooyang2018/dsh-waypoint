@@ -51,6 +51,7 @@ export type AgentRoute =
   | { readonly kind: 'session-assistant-events'; readonly sessionId: string }
   | { readonly kind: 'session-model'; readonly sessionId: string }
   | { readonly kind: 'session-approval'; readonly sessionId: string }
+  | { readonly kind: 'session-preset'; readonly sessionId: string }
   | { readonly kind: 'session-prompt'; readonly sessionId: string }
   | { readonly kind: 'session-cancel'; readonly sessionId: string }
   | { readonly kind: 'session-fork'; readonly sessionId: string }
@@ -66,6 +67,7 @@ export type AgentRoute =
   | { readonly kind: 'session-pending'; readonly sessionId: string }
   | { readonly kind: 'session-queue'; readonly sessionId: string }
   | { readonly kind: 'session-jobs'; readonly sessionId: string }
+  | { readonly kind: 'session-job-kill'; readonly sessionId: string; readonly jobId: string }
   | { readonly kind: 'session-job-follow'; readonly sessionId: string; readonly jobId: string }
   | { readonly kind: 'workspace-sessions'; readonly workspaceId: string }
   | { readonly kind: 'workspace-rename'; readonly workspaceId: string }
@@ -144,6 +146,7 @@ export const SESSION_ROUTE_SUFFIXES = {
   'assistant-events': 'session-assistant-events',
   model: 'session-model',
   approval: 'session-approval',
+  preset: 'session-preset',
   prompt: 'session-prompt',
   cancel: 'session-cancel',
   fork: 'session-fork',
@@ -185,6 +188,16 @@ export function sessionModelPath(sessionId: string): string {
  */
 export function sessionApprovalPath(sessionId: string): string {
   return sessionSuffixPath(sessionId, 'approval')
+}
+
+/**
+ * `/sessions/:id/preset` — switch one Session's agent preset on the host that owns it.
+ *
+ * @param sessionId - remote Session whose preset is changing.
+ * @returns the absolute agent route.
+ */
+export function sessionPresetPath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'preset')
 }
 
 /** Path that accepts a prompt for one session. */
@@ -338,6 +351,17 @@ export function sessionJobsPath(sessionId: string): string {
 export function sessionJobFollowPath(sessionId: string, jobId: string, from?: number): string {
   const base = `${sessionJobsPath(sessionId)}/${encodeURIComponent(jobId)}`
   return from === undefined ? base : `${base}?from=${encodeURIComponent(String(from))}`
+}
+
+/**
+ * `/sessions/:id/jobs/:jobId/kill` — stop one job on the host that owns it.
+ *
+ * @param sessionId - remote Session the job belongs to.
+ * @param jobId - job id in the host's registry.
+ * @returns the absolute agent route.
+ */
+export function sessionJobKillPath(sessionId: string, jobId: string): string {
+  return `${sessionJobFollowPath(sessionId, jobId)}/kill`
 }
 
 /** Path of one session's live event stream. */
@@ -527,6 +551,15 @@ function matchSessionRoute(pathname: string): AgentRoute | undefined {
     const childId = segment(parts[2] ?? '')
     if (sessionId === undefined || childId === undefined) return undefined
     return { kind: 'session-subagent', sessionId, childId }
+  }
+  // `/sessions/:id/jobs/:jobId/kill` — stop one job in the registry that owns it.
+  // Addressed under the parent Session because that is who owns the roster, and
+  // the job id is decoded like every other opaque segment.
+  if (parts.length === 4 && parts[1] === 'jobs' && parts[3] === 'kill') {
+    const sessionId = segment(parts[0] ?? '')
+    const jobId = segment(parts[2] ?? '')
+    if (sessionId === undefined || jobId === undefined) return undefined
+    return { kind: 'session-job-kill', sessionId, jobId }
   }
   if (parts.length === 4 && parts[1] === 'subagents' && parts[3] === 'dispose') {
     const sessionId = segment(parts[0] ?? '')

@@ -56,6 +56,7 @@ import {
   asQuestionAnswer,
   asRenameRequest,
   asApprovalPolicyRequest,
+  asPresetRequest,
   asSearchRequest,
   asSelectModelRequest,
   asSubagentStartRequest,
@@ -335,6 +336,11 @@ const AGENT_HANDLERS = {
       await streamJobOutput(ctx, service, req, res, route.sessionId, route.jobId, parseOffsetQuery(url.searchParams.get('from')))
     },
   }),
+  'session-job-kill': entry('session-job-kill', {
+    POST: async (route, _body, { service, res }) => {
+      sendJson(res, await service.killJob(route.sessionId, route.jobId))
+    },
+  }),
   'session-events': entry('session-events', {
     GET: async (route, { ctx, hostId, req, res, service, url }) => {
       let cursor: number
@@ -370,6 +376,11 @@ const AGENT_HANDLERS = {
   'session-approval': entry('session-approval', {
     POST: async (route, body, { service, res }) => {
       sendJson(res, await service.setApprovalPolicy(route.sessionId, asApprovalPolicyRequest(body)))
+    },
+  }),
+  'session-preset': entry('session-preset', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.selectPreset(route.sessionId, asPresetRequest(body)))
     },
   }),
   'session-prompt': entry('session-prompt', {

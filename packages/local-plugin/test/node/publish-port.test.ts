@@ -31,12 +31,25 @@ function record(overrides: Partial<HostRecord> = {}): HostRecord {
   }
 }
 
-describe('the published set is memory only', () => {
-  it('carries no forwarding intent on the record type', () => {
-    // The type is the statement of intent here: any durable field would have to
-    // be declared on it, and a compiled record shows none.
-    const serialized = JSON.stringify(record())
-    assert.doesNotMatch(serialized, /forwards/u)
+describe('the published set survives a reconnect, the tunnels do not', () => {
+  it('records the ports the user asked for, and never the tunnels themselves', () => {
+    // This used to assert the opposite — that the record carries no forwarding
+    // intent at all — and that was a *decision*, not a constraint: it made every
+    // published port vanish on reconnect, which `autoProvision` triggers on most
+    // connects. The live tunnel still cannot survive (it is an `ssh` child), so
+    // the record holds the intent — which ports — and nothing about the child.
+    const serialized = JSON.stringify(record({ publishedPorts: [5_173] }))
+    assert.match(serialized, /publishedPorts/u)
+    assert.doesNotMatch(serialized, /tunnel|child|pid|localPort/u, 'no runtime state is recorded')
+  })
+
+  it('accepts a record that predates the field, so an old registry still loads', () => {
+    // The field is optional on purpose: `HostStore` refuses a version mismatch
+    // outright, so a new required field would have made every existing
+    // `hosts.json` unloadable rather than merely incomplete.
+    const legacy = record()
+    assert.equal(legacy.publishedPorts, undefined)
+    assert.equal(JSON.stringify(legacy).includes('publishedPorts'), false)
   })
 
   it('exposes runtime rows on the view, which is what the panel reads', () => {

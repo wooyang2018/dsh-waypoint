@@ -62,6 +62,7 @@ export type HostApiEndpoint =
   | 'host/session/approval'
   | 'host/web-url'
   | 'host/ports/publish'
+  | 'host/ports/unpublish'
   | 'host/model-catalog'
   | 'host/session/mirror'
   | 'host/session/model'
@@ -456,6 +457,7 @@ export interface HostApiPayloads {
   'host/session/approval': { hostId: string; sessionId: string; policy: 'ask' | 'never' }
   'host/web-url': { hostId: string }
   'host/ports/publish': { hostId: string; remotePort: number }
+  'host/ports/unpublish': { hostId: string; remotePort: number }
   'host/model-catalog': { hostId: string }
   'host/session/mirror': { localSessionId: string }
   'host/session/model': {
@@ -523,6 +525,7 @@ export interface HostApiValues {
   'host/session/approval': AcceptedResult
   'host/web-url': WebUrlResult
   'host/ports/publish': PublishPortResult
+  'host/ports/unpublish': HostView
   'host/model-catalog': ModelCatalogResult
   'host/session/mirror': MirrorTarget
   'host/session/model': AcceptedResult

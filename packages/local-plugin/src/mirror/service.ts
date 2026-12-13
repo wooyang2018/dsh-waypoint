@@ -116,6 +116,7 @@ import type { ArchiveSupport } from './contracts.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type {
   ForwardOutcome,
+  ForwardedPreset,
   ForwardedSubagentStart,
   ForwardedSubagentSpec,
   ForwardedSubagentPromptPart,
@@ -5029,6 +5030,48 @@ export class RemoteMirrorService {
   }
 
   /**
+   * Switch one mirrored Session's agent preset on the host that owns it.
+   *
+   * The host's registry is the only authority here, and it is the only thing that
+   * can answer "is this switch still allowed": DSH refuses one on a Session that
+   * has already run a turn, decided from that host's own committed log. A local
+   * guess would read this machine's replay instead and the two need not agree —
+   * an earlier version of the adapter therefore refused every switch outright,
+   * which hid the real reason behind "this mirror does not support it".
+   *
+   * A draft keeps the stock method: its preset lives in the local header and is
+   * consumed by `createSession`, which is the one place it can still mean
+   * something.
+   *
+   * @param localSessionId - the mirrored Session whose preset is changing.
+   * @param preset - preset id the host advertises.
+   * @returns `not-mirror` for a Session this side does not mirror, `switched`
+   *   with the id the host committed, or `refused` with the host's own sentence.
+   * @throws when the host is not connected, or predates the route.
+   */
+  async forwardPreset(localSessionId: string, preset: string): Promise<ForwardedPreset> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined) return { kind: 'not-mirror' }
+    // A draft has no remote Session, so there is nothing to switch: its preset is
+    // chosen before any exists and travels with the creation request.
+    if (target.remoteSessionId === '') return { kind: 'not-mirror' }
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'session.preset')) {
+      throw outdatedAgent('agent preset', hostId, localSessionId)
+    }
+    try {
+      const receipt = await this.#hosts.selectPreset(hostId, target.remoteSessionId, preset)
+      return { kind: 'switched', preset: receipt.preset }
+    } catch (error) {
+      // The host's refusal is an answer, not a local failure. "This Session has
+      // already started" is exactly what the user needs to read, so it is carried
+      // out rather than turned into a generic mirror error.
+      const message = error instanceof Error ? error.message : String(error)
+      return { kind: 'refused', message, hostId }
+    }
+  }
+
+  /**
    * Translate the directory a caller asked a child to start in.
    *
    * DSH resolves a relative request against the parent, so an absent `cwd` needs
@@ -5509,6 +5552,33 @@ export class RemoteMirrorService {
    * @param signal - consumer cancellation.
    * @returns the remote frames, or undefined for a Session that is not mirrored.
    */
+  /**
+   * Stop one job in the host that owns it.
+   *
+   * A job id names a child the *remote* process started: its registry is the only
+   * thing that can signal it, and its `spillPaths` name files on that disk. The
+   * mirror used to refuse this outright, which told the user "this cannot be
+   * stopped" about a job that the host could stop perfectly well.
+   *
+   * @param localSessionId - mirrored Session the job belongs to.
+   * @param jobId - id in the owning host's registry.
+   * @returns `not-mirror` when this Session is not mirrored (the stock method then
+   *   owns it), `forwarded` once the host took the request.
+   * @throws when the host is not connected, or predates the route.
+   */
+  async forwardJobKill(localSessionId: string, jobId: string): Promise<'forwarded' | 'not-mirror'> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined) return 'not-mirror'
+    // A draft has no remote Session and therefore no remote job roster.
+    if (target.remoteSessionId === '') return 'not-mirror'
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'session.job-kill')) {
+      throw outdatedAgent('job kill', hostId, localSessionId)
+    }
+    await this.#hosts.killJob(hostId, target.remoteSessionId, jobId)
+    return 'forwarded'
+  }
+
   forwardJobOutput(
     localSessionId: string,
     jobId: string,

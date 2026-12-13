@@ -384,9 +384,15 @@ export function installRemoteFileSystem(
    * carries, so this is a passthrough rather than a mapping. An agent older than
    * the `type` field reports none, and `file` is what this adapter has always
    * answered for it — inventing a directory out of silence would be worse.
+   *
+   * `probe` is the way out of that silence when the caller can afford it: a
+   * listing succeeds exactly for a directory, so it separates the two cases an
+   * old agent collapses into one. Only the two stat entry points pass one, and
+   * only for an answer that carried no type at all — a stat that already names
+   * the type never pays for it.
    */
-  const statInfo = (result: RemoteFileStat): FsInfo => {
-    const type = result.type ?? 'file'
+  const statInfo = (result: RemoteFileStat, probed?: 'directory'): FsInfo => {
+    const type = result.type ?? probed ?? 'file'
     return {
       version: FsVersion(result.version),
       type,
@@ -396,11 +402,44 @@ export function installRemoteFileSystem(
     }
   }
 
+  /**
+   * Ask whether one remote path is a directory, for an agent too old to say.
+   *
+   * A successful listing is the only evidence available: `file.list` answers a
+   * directory and refuses a file, and the refusal is the ordinary
+   * `workspace-file/not-regular-file` an old agent already produces for a read.
+   * Any *other* failure is not evidence of anything, so it answers `undefined`
+   * and the caller keeps the historical `file`.
+   *
+   * @param hostId - the host the path is on.
+   * @param path - the remote absolute path.
+   * @param signal - caller cancellation.
+   * @returns `'directory'` when the path listed, otherwise undefined.
+   */
+  const probeDirectory = async (
+    hostId: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<'directory' | undefined> => {
+    try {
+      await agentFor(hosts, hostId, 'file.list').fileList(path, signal)
+      return 'directory'
+    } catch {
+      return undefined
+    }
+  }
+
   const stat = async (target: FsTarget, signal?: AbortSignal): Promise<FsInfo | undefined> => {
     const decoded = decodeTarget(target)
     if (decoded === undefined) return await original.stat(target, signal)
     const result = await reading(() => agentFor(hosts, decoded.hostId, 'file.stat').fileStat(decoded.remotePath, signal), decoded.remotePath)
-    return statInfo(result)
+    // An agent older than the `type` field cannot say what this is, and answering
+    // `file` for a directory makes a mount, a preview or a `.gitattributes` probe
+    // take the wrong branch. One listing settles it; see `probeDirectory`.
+    const probed = result.type === undefined
+      ? await probeDirectory(decoded.hostId, decoded.remotePath, signal)
+      : undefined
+    return statInfo(result, probed)
   }
 
   const lstat = async (path: string, opts?: { cwd?: string }, signal?: AbortSignal): Promise<FsPathInfo | undefined> => {
@@ -410,7 +449,10 @@ export function installRemoteFileSystem(
     const result = await reading(() => agentFor(hosts, decoded.hostId, 'file.stat').fileStat(decoded.remotePath, signal), decoded.remotePath)
     // The agent's stat follows the final component, so it can never report
     // `symlink`; the three values it can report are a subset of `FsPathInfo`'s.
-    return statInfo(result)
+    const probed = result.type === undefined
+      ? await probeDirectory(decoded.hostId, decoded.remotePath, signal)
+      : undefined
+    return statInfo(result, probed)
   }
 
   const readText = async (target: FsTarget, signal?: AbortSignal): Promise<string> => {

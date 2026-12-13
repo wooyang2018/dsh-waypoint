@@ -86,22 +86,41 @@ describe('mirrored Session jobs', () => {
     }
   })
 
-  it('refuses to kill a remote job, naming the reason', async () => {
+  it('forwards a kill to the registry that owns the job, never to the local one', async () => {
+    // The reason this is forwarded and not refused: a job id names a child the
+    // *remote* process started, so only that registry can signal it — and it can.
+    // Refusing read to the user as "this job cannot be stopped" about one the host
+    // would stop happily. The part that must stay true is the dangerous half: no
+    // local kill, because a local id could name an unrelated process here.
     const f = await mirroredNamespaceFixture()
     try {
-      assert.throws(
-        () => f.services.jobs.kill({ sessionId: f.localSessionId, jobId: 'bash-remote' }),
+      await f.services.jobs.kill({ sessionId: f.localSessionId, jobId: 'bash-remote' })
+      assert.deepEqual(f.calls.jobKills, [{
+        hostId: 'host-test',
+        sessionId: 'session-parent',
+        jobId: 'bash-remote',
+      }], 'the host was asked, with the remote Session id')
+      assert.equal(f.services.jobs.killCalls, 0, 'the local registry is never signalled for a mirror')
+    } finally {
+      await f.teardown()
+    }
+  })
+
+  it('carries the host\'s own refusal instead of claiming the job is gone', async () => {
+    // A host that composes a roster but no killable child answers `request/invalid`.
+    // That answer has to reach the caller: swallowing it would leave the row on
+    // screen with no explanation, and reporting success would be a lie.
+    const f = await mirroredNamespaceFixture()
+    f.setJobKillFailure(new LocalError('request/invalid', 'this host composes no job controller with kill'))
+    try {
+      await assert.rejects(
+        async () => await f.services.jobs.kill({ sessionId: f.localSessionId, jobId: 'bash-remote' }),
         (error: unknown) => {
-          assert.ok(error instanceof LocalError)
-          assert.equal(error.code, 'mirror/unsupported')
-          assert.equal(error.retryable, false)
-          assert.deepEqual(error.ui, { key: 'error.mirrorJobKillUnsupported' })
+          assert.equal((error as { code?: string }).code, 'request/invalid')
           return true
         },
       )
-      // Refusing is the point: a local kill would target an id this registry does
-      // not have, and a wrong id can stop an unrelated process.
-      assert.equal(f.services.jobs.killCalls, 0)
+      assert.equal(f.services.jobs.killCalls, 0, 'a refused forward must not fall through locally')
     } finally {
       await f.teardown()
     }
@@ -116,9 +135,10 @@ describe('mirrored Session jobs', () => {
       assert.deepEqual(f.calls.jobs, [])
       assert.deepEqual(roster, [{ type: 'rows', jobs: [{ ...REMOTE_JOB_VIEW, id: 'bash-local' }] }])
 
-      const killed = f.services.jobs.kill({ sessionId: local.sessionId, jobId: 'bash-local' })
+      const killed = await f.services.jobs.kill({ sessionId: local.sessionId, jobId: 'bash-local' })
       assert.deepEqual(killed, { outcome: 'requested', jobId: 'bash-local' })
       assert.equal(f.services.jobs.killCalls, 1)
+      assert.deepEqual(f.calls.jobKills, [], 'a local Session never reaches the host')
     } finally {
       await f.teardown()
     }

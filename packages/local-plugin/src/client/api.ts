@@ -79,11 +79,13 @@ export interface HostsApi {
   /**
    * Publish a remote loopback port on this machine's loopback.
    *
-   * Called by the click interceptor (`link-forwarding.ts`) and by nothing else:
-   * the published set is memory-only, so there is no list or remove verb to
-   * pair with it. Idempotent for a port that is already listening.
+   * Called by the click interceptor (`link-forwarding.ts`) and by the card's
+   * lazy restore. Idempotent for a port that is already listening; a port that
+   * starts listening is recorded on the host, so a reconnect rebuilds it.
    */
   readonly publishPort: (hostId: string, remotePort: number) => Promise<PublishPortResult>
+  /** Stop publishing one port, and stop a reconnect from rebuilding it. */
+  readonly unpublishPort: (hostId: string, remotePort: number) => Promise<HostView>
   /**
    * Probe the remote's Node.js and install nvm plus the latest LTS when the
    * probe says it is needed; a satisfied host installs nothing.
@@ -218,6 +220,7 @@ export function createHostsApi(ctx: Context): HostsApi {
     }),
     webUrl: hostId => call('host/web-url', { hostId }),
     publishPort: (hostId, remotePort) => call('host/ports/publish', { hostId, remotePort }),
+    unpublishPort: (hostId, remotePort) => call('host/ports/unpublish', { hostId, remotePort }),
     installNode: hostId => call('host/node-install', { hostId }),
     modelCatalog: hostId => call('host/model-catalog', { hostId }),
     sessionMirror: localSessionId => call('host/session/mirror', { localSessionId }),

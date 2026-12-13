@@ -21,6 +21,7 @@
 import { SHAPES } from './schema-fields.ts'
 import type { Field, Shape } from './schema-fields.ts'
 import type {
+  AcceptedPreset,
   AcceptedResult,
   ApiFailure,
   ApiSuccess,
@@ -314,6 +315,10 @@ export const isCreateSessionResult = guardFromShape(SHAPES.CreateSessionResult) 
 ) => value is CreateSessionResult
 
 /** Guard for `session.prompt` / `session.cancel`. */
+export const isAcceptedPreset = guardFromShape(SHAPES.AcceptedPreset) as (
+  value: unknown
+) => value is AcceptedPreset
+
 export const isAcceptedResult = guardFromShape(SHAPES.AcceptedResult) as (
   value: unknown,
 ) => value is AcceptedResult

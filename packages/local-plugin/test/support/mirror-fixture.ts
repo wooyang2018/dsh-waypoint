@@ -258,6 +258,10 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // an id refuse, which is what the capability's own case asserts — a case that
   // subtracts this one is the "host lacking a capability" shape.
   'session.prompt-identity',
+  // The agent-preset route. A fixture without it would make every forwarded
+  // switch answer "the host predates this route" instead of reaching the fake
+  // registry, which is the exact confusion the capability exists to avoid.
+  'session.preset',
 ]
 
 /**
@@ -590,6 +594,10 @@ export function harness(
   const continuations: Array<{ hostId: string; sessionId: string; requestId?: string }> = []
   /** Approval policies forwarded to the fake host. */
   const approvalPolicies: Array<{ hostId: string; sessionId: string; policy: string }> = []
+  /** Preset switches forwarded to the fake host. */
+  const presetSelections: Array<{ hostId: string; sessionId: string; preset: string }> = []
+  /** Refuse every `selectPreset` with this failure until it is cleared. */
+  let failSelectPreset: Error | undefined
   /** Slash commands the mirror forwarded to the fake host, in order. */
   const commands: Array<{ hostId: string; sessionId: string; line: string }> = []
   /** Lines the fake registry answers as unparsed, which is not a failure. */
@@ -984,6 +992,18 @@ export function harness(
       continuations.push({ hostId, sessionId, ...requestId === undefined ? {} : { requestId } })
       return { accepted: true }
     },
+    /**
+     * One agent-preset switch forwarded to the fake host.
+     *
+     * Recorded rather than answered as a no-op so a case can prove the adapter
+     * *asked* — the local half of this feature is entirely about not deciding from
+     * this machine's replay whether the switch is legal.
+     */
+    async selectPreset(hostId: string, sessionId: string, preset: string): Promise<{ preset: string }> {
+      if (failSelectPreset !== undefined) throw failSelectPreset
+      presetSelections.push({ hostId, sessionId, preset })
+      return { preset }
+    },
     /** One approval policy forwarded to the fake host. */
     async setApprovalPolicy(hostId: string, sessionId: string, policy: string): Promise<AcceptedResult> {
       approvalPolicies.push({ hostId, sessionId, policy })
@@ -1264,6 +1284,9 @@ export function harness(
     forks,
     continuations,
     approvalPolicies,
+    presetSelections,
+    /** Refuse `selectPreset` with this failure until it is cleared. */
+    setFailSelectPreset(value: Error | undefined) { failSelectPreset = value },
     commands,
     /** Answer these command lines as unparsed, as a host without that command would. */
     setUnknownCommands(lines: readonly string[]) {

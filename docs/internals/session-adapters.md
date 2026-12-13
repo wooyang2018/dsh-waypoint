@@ -69,7 +69,7 @@
 
 测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前账目（由 `namespace-policy.test.ts` 的 `keeps the counts the documentation states` 钉住，改数字时那条测试会先红）：`MIRRORED_NAMESPACE_POLICY` 15 条、`MIRRORED_METHOD_POLICY` 24 条，合并后声明 23 个命名空间，其中 10 个是被逐操作适配的（`agentPresets`、`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）。
 
-`agentPresets` 在这份清单里最容易被漏掉，因为它只在方法级出现一条（`agentPresets/select: 'refuse'`）；而它的效果正是下面 §3 那句「已实体化的镜像上换 preset 是一个具名拒绝」。
+`agentPresets` 在这份清单里最容易被漏掉，因为它只在方法级出现一条（`agentPresets/select: 'forward'`）；而它的效果正是下面 §3 那句「已实体化的镜像上换 preset 转发给宿主」。
 
 ## 3. Remote 命名空间分类表
 
@@ -80,7 +80,7 @@
 | `goals` | forward | `POST /sessions/:id/goals` 在拥有该会话的宿主机上执行，追加 `goal/change`；重放更新本地横幅。`goals.get` 保持投影读，`goals.remoteExportCreate`（`create` 的线上孪生）像其他变更一样转发。调用**形状**也是契约的一部分：原装方法是同步的，所以本机拥有的会话原样答回 `GoalView`（或同步抛 `GoalError`），只有镜像会话返回 promise。那个 promise 在它被创建的地方处理，所以一次拒绝会被记录、并且仍然到达 Gateway——绝不成为未处理的 rejection，因为 DSH 对它的回答是 `process.exit(1)` |
 | `goals`（`op: "get"`） | forward | 同一路由的读那一半，能力是 `session.goal-read`，只为一件事存在：宿主进程内的 `activation`。它**不**替换 `goals.get`——进程内的 `get` 必须保持同步（`dsh-tool-goal` 的 completion authority、`/goal` 命令、以及 round driver 的 `drivable()` 都同步调用它），而且必须继续答**本进程折叠出来的** `activation`，否则这条镜像会被自己的 round driver 当成可驱动的，于是两个驱动器同时跑。浏览器侧走 `host/session/goal` 读宿主的真实值（`client/mirror-goal-activation.ts`）；那条路由**只读**——goal 的状态永远来自本地重放，从这条路由取就成了第二个读者。折叠一旦 latch 只报一次 toast，不做自动重建：镜像会话不带持久化日志，重开会话就是从远端快照重新 seed，那正是修复需要做的全部 |
 | `job` | forward | `GET /sessions/:id/jobs` 流式返回宿主机自己的名册（`list`），`GET /sessions/:id/jobs/:jobId` 返回它的输出（`follow`） |
-| `job/kill` | refuse | 停一个作业需要拥有它的那个注册表；携带的 id 是远端的，而本版本没有用于任务控制的远端 id 路由 |
+| `job/kill` | forward | 停一个作业需要拥有它的那个注册表，而它现在有一条 `POST /sessions/:id/jobs/:jobId/kill`（`session.job-kill`）。本机**从不**发信号：那个 id 在这台机器上可能指向无关进程 |
 | `agentTeams` | forward | `POST /sessions/:id/team` 在宿主机上追加 `team/mode` |
 | `subagents/prompt`、`subagents/interruptByUser` | refuse | 子会话控制作用于活的远端进程状态；本地提示会往这个进程的收件箱里塞一段远端驱动的对话 |
 | 反馈类：`messageFeedback/put`、`messageFeedback/delete`、`sessionFeedback/record` | refuse | 反馈是写入会话日志，而日志的主人是另一台机器。本地记录会存在于任何地方之外。读（`messageFeedback/list`）是 `delegate`：那是"宿主机已经写下的东西"的读，本地答案是重放状态，凭空造一个更糟 |
@@ -89,7 +89,7 @@
 | `workspace/pinSession`、`workspace/unpinSession` | local-view | 置顶顺序是用户所坐那台机器的侧栏偏好；远端用户保留他们自己的集合 |
 | `workspace/archiveSession`、`workspace/unarchiveSession` | forward | 由 `packages/local-plugin/src/remote/archive.ts` 发往拥有该会话的宿主机，它替换注册表的方法，好让侧栏自己的按钮也走这条路；能归档的宿主机也必须能取消归档，否则镜像永远恢复不了（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `session`（除 `fork`） | delegate | 镜像自己的提示与取消传输。三个成员在这里**不**走转发，而是别处适配：`rename` 由 `packages/local-plugin/src/remote/rename.ts` 发往宿主机；`selectModel` **已转发**（`installMirroredModelSelection`，`packages/local-plugin/src/remote/namespaces.ts`，它安装的替换最终调到 `service.ts` 的 `#forwardSelection`），本地侧只负责让客户端看到同一个答案；`updateQueue` 由 `packages/local-plugin/src/remote/session-queue.ts` 接管，并**转发**到宿主机：队列是远端 Agent 的收件箱，条目 id 也是远端铸的，本地只负责让客户端在同一份数据上操作 |
-| 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 不再整体 `delegate`：`agentPresets/select` 对**已实体化**的镜像是一个具名拒绝（`packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredAgentPreset`），**草稿**仍走原装实现。原先的理由是「DSH 自己的注册表在会话开始过一轮之后以 `agent-preset/locked` 拒绝，所以不会悄悄发散」——那个锁是按**本进程**的看法判定的，而镜像「是否已开始」是远端日志的重放，两者可能不一致：一旦不一致，原装方法就会往远端拥有的日志里写一条 `agent-preset/selected`。只在这些判断恰好一致时才生效的守卫不算守卫，所以改成拒绝并说出事实；`dynamicCordisRunner`、`sessionReferenceResolver`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态；`schedule` 因为 `remote.schedule.*` 是一个宿主全局注册表，而不是按会话寻址的状态 |
+| 其余整体 delegate | delegate | `terminal`、`workspaceFiles`、`fileReferences`、`skills`、`directoryPicker` 在别处适配（[files-and-terminals.md](files-and-terminals.md#1-文件面板与单层拦截) 与 §9）或本质上属于本地；`commands` 由 `packages/local-plugin/src/remote/catalog.ts` 转发，它自己替换 `list` 与 `execute`；`fileUploads` 因为镜像转发提示的**字节**、让远端铸自己的收据，所以本地上传是正确的本地答案；`userQuestions` 因为提问经镜像自己的 host-API 路由到达本地卡片，本地 `answer` 会去解一个本进程并不持有的等待；`actionCards` 因为卡片动作派发到产生它的那个 Agent，而门面没有处理器，所以点击会响亮地失败；`agentPresets` 不再整体 `delegate`：`agentPresets/select` 对**已实体化**的镜像**转发**给宿主（`packages/local-plugin/src/remote/namespaces.ts` 的 `installMirroredAgentPreset` → `forwardPreset`），**草稿**仍走原装实现。它经历过两个错答案：先是 `delegate`，会让原装方法往远端拥有的日志里写一条 `agent-preset/selected`；再是「一律拒绝」，理由是「DSH 自己的注册表按本进程的看法判 `agent-preset/locked`，而镜像『是否已开始』是远端日志的重放，两者可能不一致」——那个陷阱是真的，但正确解法不是守得更严，而是不猜：把判断交给宿主，它的拒绝原样回到界面；`dynamicCordisRunner`、`sessionReferenceResolver`、`pluginRecommendations` 是本机自身组合上的读与检查器动作，都不携带会话状态；`schedule` 因为 `remote.schedule.*` 是一个宿主全局注册表，而不是按会话寻址的状态 |
 
 ### `selectModel` 为什么必须转发
 

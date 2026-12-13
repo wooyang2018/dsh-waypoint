@@ -262,10 +262,12 @@ is already taken here, an ephemeral port is used and the host's row in Settings 
 naming the original port will break — serve relative paths or set the dev server's base/origin. HMR
 works because the forward carries raw TCP, WebSocket included.
 
-Published ports live in memory only. They survive neither a DSH restart nor a host reconnect, and they
-do not accumulate rows you have to clean up: the next click republishes. The host's expanded row in
-Settings lists what is currently published. [docs/internals/port-forwarding.md](docs/internals/port-forwarding.md) explains
-the mechanism and the bounds.
+Which ports you published is recorded on the host, so a reconnect rebuilds them — lazily, when the
+host's expanded row in Settings is shown, not all at once on connect. The tunnels themselves cannot
+survive (a forward is an `ssh` child), and a rebuilt port may land on a different local number if the
+original is now busy. Each row carries a **Stop publishing** action; without one a rebuilt port would
+be permanent. [docs/internals/port-forwarding.md](docs/internals/port-forwarding.md) explains the
+mechanism and the bounds.
 
 ## Removing a local remote workspace
 

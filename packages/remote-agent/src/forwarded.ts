@@ -144,6 +144,13 @@ export interface ForwardedJobController {
     request: { readonly sessionId: string; readonly jobId: string; readonly from?: number },
     signal: AbortSignal,
   ): AsyncIterable<unknown>
+  /**
+   * Stop one job in this registry.
+   *
+   * Optional because a composition may compose a roster without a killable child,
+   * and the agent advertises `session.job-kill` only when this is present.
+   */
+  kill?(request: { readonly sessionId: string; readonly jobId: string }): Promise<unknown>
 }
 
 /**

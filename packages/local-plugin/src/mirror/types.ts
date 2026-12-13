@@ -54,6 +54,21 @@ export interface MirrorModelSelection {
 export type ForwardOutcome = 'forwarded' | 'draft' | 'not-mirror'
 
 /**
+ * What forwarding one agent-preset switch answered.
+ *
+ * Three states rather than a boolean because the three causes need three
+ * sentences: `not-mirror` keeps the stock method, `switched` reports the id the
+ * host committed (it may resolve an alias), and `refused` carries the host's own
+ * reason — a Session that has already started cannot switch its preset, and that
+ * is the remote registry's judgement of its own log rather than anything this
+ * machine could infer from a replay.
+ */
+export type ForwardedPreset =
+  | { readonly kind: 'not-mirror' }
+  | { readonly kind: 'switched'; readonly preset: string }
+  | { readonly kind: 'refused'; readonly message: string; readonly hostId: string }
+
+/**
  * The permission choices a draft hands to the host when it materializes.
  *
  * `PendingBlankSession` satisfies this as it stands, because a blank draft keeps

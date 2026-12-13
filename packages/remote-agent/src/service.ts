@@ -59,6 +59,7 @@ import {
   MAX_ATTACHMENT_READ_BYTES,
   PROTOCOL_VERSION,
   RemoteProtocolError,
+  type AcceptedPreset,
   type AcceptedResult,
   type RemoteApprovalRequest,
   type RemoteAssistantFrame,
@@ -505,6 +506,10 @@ export class RemoteAgentService {
         // — reconciliation must say it could not reach an authority.
         ...this.#goalsService() === undefined ? [] : ['session.goal-read' as const],
         ...this.#jobController() === undefined ? [] : ['session.jobs' as const],
+        // Separate from `session.jobs`: `list`/`follow` need only the roster, while
+        // a kill needs the method that owns the child. A host whose controller has
+        // a roster but no `kill` must not advertise stopping jobs it cannot stop.
+        ...typeof this.#jobController()?.kill === 'function' ? ['session.job-kill' as const] : [],
         ...this.#teamService() === undefined ? [] : ['session.team' as const],
         ...this.#workingDirectoryService() === undefined ? [] : ['session.working-directory' as const],
         // Conditional: the queue is this host's inbox, and editing it needs the
@@ -920,6 +925,16 @@ export class RemoteAgentService {
   async setApprovalPolicy(sessionId: string, policy: RemoteApprovalPolicy): Promise<AcceptedResult> {
     await setForwardedApprovalPolicy(this.ctx, sessionId, policy)
     return { accepted: true }
+  }
+
+  /**
+   * Switch one Session's agent preset, through this host's own registry.
+   * @param sessionId - Session whose preset is changing.
+   * @param preset - preset id this host advertises.
+   * @returns the preset id the host committed.
+   */
+  async selectPreset(sessionId: string, preset: string): Promise<AcceptedPreset> {
+    return { preset: await selectForwardedPreset(this.ctx, sessionId, preset) }
   }
 
   // --------------------------------------------------------------------------
@@ -1616,6 +1631,32 @@ export class RemoteAgentService {
       })
     }
     return controller.list({ sessionId }, signal) as AsyncIterable<RemoteJobListFrame>
+  }
+
+  /**
+   * Stop one job in this host's registry.
+   *
+   * Forwarded to the owner rather than rebuilt: the id names a child *that*
+   * process started, and the registry that can signal it lives there. A host
+   * whose controller has no `kill` refuses with the same shape its roster refusal
+   * uses, so the caller reads "this host cannot do it" rather than a generic
+   * failure.
+   *
+   * @param sessionId - Session the job belongs to.
+   * @param jobId - id in this host's registry.
+   * @returns the accepted receipt once the registry took the request.
+   */
+  async killJob(sessionId: string, jobId: string): Promise<AcceptedResult> {
+    const controller = this.#jobController()
+    if (controller === undefined || typeof controller.kill !== 'function') {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'this host composes no job controller with kill',
+        details: { sessionId, jobId },
+      })
+    }
+    await controller.kill({ sessionId, jobId })
+    return { accepted: true }
   }
 
   /**
@@ -2659,6 +2700,63 @@ export async function setForwardedApprovalPolicy(
       code: 'internal',
       message: messageOf(error) === '' ? `failed to record the approval policy of ${sessionId}` : messageOf(error),
       details: { sessionId },
+      cause: error,
+    })
+  }
+}
+
+/**
+ * Switch one Session's agent preset on this host.
+ *
+ * The registry's own `select` is the only writer of `agent-preset/selected`, and
+ * it recomposes the Agent as part of the switch — so calling it here is what makes
+ * the change a fact of *this* log rather than a mirror's guess. It also refuses a
+ * Session that has already started (`agent-preset/locked`); that refusal is
+ * translated rather than swallowed, because it is the answer the user needs
+ * ("this Session has begun") and not a route that is missing.
+ *
+ * @param ctx - host context owning the preset registry.
+ * @param sessionId - Session whose preset is changing.
+ * @param preset - preset id this host advertises.
+ * @returns the preset id the host committed.
+ * @throws RemoteProtocolError `agent-preset/locked` when the Session has started,
+ *   `request/invalid` when this composition has no registry or no such preset.
+ */
+export async function selectForwardedPreset(
+  ctx: Context,
+  sessionId: string,
+  preset: string,
+): Promise<string> {
+  const registry = ctx.get('agentPresets') as
+    | { select(agent: unknown, preset: string): Promise<string>; list?(): readonly { id: string }[] }
+    | undefined
+  if (registry === undefined || typeof registry.select !== 'function') {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'this host composes no agent-preset registry',
+      details: { sessionId },
+    })
+  }
+  const agent = await resolveLiveAgent(ctx, sessionId)
+  try {
+    return await registry.select(agent, preset)
+  } catch (error) {
+    const code = (error as { code?: unknown } | undefined)?.code
+    // `agent-preset/locked` is the answer, not a failure of this route: the
+    // registry refuses a switch on a Session that already ran a turn, which is
+    // exactly the sentence the caller should read.
+    if (code === 'agent-preset/locked') {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: messageOf(error) === '' ? `the preset of ${sessionId} is locked: this Session has already started` : messageOf(error),
+        details: { sessionId, preset, reason: 'locked' },
+        cause: error,
+      })
+    }
+    throw new RemoteProtocolError({
+      code: 'internal',
+      message: messageOf(error) === '' ? `failed to switch the preset of ${sessionId}` : messageOf(error),
+      details: { sessionId, preset },
       cause: error,
     })
   }

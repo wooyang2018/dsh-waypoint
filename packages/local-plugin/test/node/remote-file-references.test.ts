@@ -47,7 +47,14 @@ function harness(options: {
   readonly mirror?: 'live' | 'blank' | 'none'
   /** `unknown` models a host with no health document: not connected, or not resolved. */
   readonly capability?: 'file.references' | 'unknown'
-  readonly failRemote?: boolean
+  /**
+   * `true` fails the way a broken tunnel does; `'no-provider'` fails the way an
+   * agent with no `fileReferences` provider does, which is a different sentence
+   * on the page.
+   */
+  readonly failRemote?: boolean | 'no-provider'
+  /** Answer with an empty candidate list, the "this project has no files" shape. */
+  readonly emptyRemote?: boolean
   /** Omit the service entirely, as a composition without the package would. */
   readonly service?: boolean
 } = {}) {
@@ -82,6 +89,14 @@ function harness(options: {
         async fileReferences(request: { sessionId: string; query: string }, signal?: AbortSignal) {
           forwarded.push({ request, signal })
           if (options.failRemote === true) throw new Error('host unreachable')
+          if (options.failRemote === 'no-provider') {
+            // Exactly the shape `remote-agent/src/file-references.ts` answers.
+            throw Object.assign(
+              new Error('this host composes no file-reference provider'),
+              { code: 'request/invalid' },
+            )
+          }
+          if (options.emptyRemote === true) return { candidates: [] }
           return { candidates: REMOTE_CANDIDATES }
         },
       }
@@ -194,18 +209,64 @@ describe('remote file references', () => {
     }
   })
 
-  it('logs the host and delegates to the stock method when the remote read fails', async () => {
+  it('refuses a failed remote read instead of listing this machine\'s files', async () => {
+    // The earlier behaviour delegated to the stock provider here, which listed
+    // paths that exist on *this* machine under a remote Session. That is worse
+    // than an error: the user picks one and the prompt then either forwards a
+    // path the host cannot resolve or reads these bytes. A menu that cannot be
+    // read has to say so.
     const h = harness({ failRemote: true })
     try {
-      assert.deepEqual(
-        await h.fileReferences.list(h.agent, 'src', undefined),
-        LOCAL_CANDIDATES,
-        'a failed read falls back to the entries the user already had, not to an empty menu',
+      await assert.rejects(
+        h.fileReferences.list(h.agent, 'src', undefined),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.code, 'agent/error')
+          assert.equal(error.ui?.key, 'error.directoryUnreadable')
+          assert.match(error.message, /host-1/u, 'the message names the host')
+          return true
+        },
       )
-      assert.equal(h.localListed.length, 1, 'the stock implementation answered')
+      assert.deepEqual(h.localListed, [], 'this machine\'s tree is never listed')
       assert.equal(h.warnings.length, 1)
       assert.match(h.warnings[0] ?? '', /host-1/u, 'the warning names the host, which is what makes it diagnosable')
       assert.match(h.warnings[0] ?? '', /host unreachable/u, 'and the cause')
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('refuses a host that composes no provider with the outdated-agent wording', async () => {
+    // A different fact from a failed read, and the user acts on it differently:
+    // nothing will ever make this host serve a menu, so "reinstall it" is the
+    // sentence. The two are told apart by the agent's own `request/invalid`
+    // sentence, because `request/invalid` alone is also what a bad query yields.
+    const h = harness({ failRemote: 'no-provider' })
+    try {
+      await assert.rejects(
+        h.fileReferences.list(h.agent, 'src', undefined),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.code, 'agent/unavailable')
+          assert.equal(error.ui?.key, 'error.agentOutdated')
+          assert.match(error.message, /serves no file references/u)
+          return true
+        },
+      )
+      assert.deepEqual(h.localListed, [], 'no local fallback')
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('still answers an empty project with an empty list', async () => {
+    // The one shape that must NOT become a refusal: "this project has no files"
+    // is a fact the remote can legitimately report, and turning it into an error
+    // would make an empty project unopenable.
+    const h = harness({ emptyRemote: true })
+    try {
+      assert.deepEqual(await h.fileReferences.list(h.agent, 'src', undefined), [])
+      assert.deepEqual(h.localListed, [])
     } finally {
       h.restore()
     }

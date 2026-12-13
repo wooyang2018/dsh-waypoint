@@ -43,15 +43,21 @@ function fakeMirrors() {
 /**
  * One fake agent.
  *
- * @param kind - the type the agent reports. `undefined` is an agent older than
- *   the field, which sends no `type` at all.
+ * @param kind - the type the agent reports. The string `'none'` models an agent
+ *   older than the field, which sends no `type` at all. It is spelled `'none'`
+ *   rather than `undefined` because a defaulted parameter turns an explicit
+ *   `undefined` back into `'file'` — so `undefined` could never express the old
+ *   agent this harness documents, and a case that passed it silently tested the
+ *   current one instead.
  */
 function fakeHosts(
   text = 'line one\nline two',
   bytes = Buffer.from('hello'),
   missing = new Set<string>(),
-  kind: 'file' | 'directory' | 'other' | undefined = 'file',
+  kind: 'file' | 'directory' | 'other' | 'none' = 'file',
+  refuseList = false,
 ) {
+  const reported = kind === 'none' ? undefined : kind
   const calls: Array<{ op: string; path: string; offset?: number }> = []
   const hosts = {
     calls,
@@ -67,15 +73,15 @@ function fakeHosts(
           return Promise.resolve({
             absolutePath: path,
             version: 'v1',
-            ...kind === 'file' ? { bytes: bytes.length } : {},
+            ...reported === 'file' ? { bytes: bytes.length } : {},
             // `undefined` is omitted by JSON on the wire, which is what an older
             // agent's response looks like after validation.
-            ...kind === undefined ? {} : { type: kind },
+            ...reported === undefined ? {} : { type: reported },
           })
         },
         fileRead(path: string, offset = 1, limit = 200) {
           calls.push({ op: 'read', path, offset })
-          if (kind !== 'file') return Promise.reject(notRegularFile(path))
+          if (reported !== 'file') return Promise.reject(notRegularFile(path))
           const lines = text.split('\n')
           const slice = lines.slice(offset - 1, offset - 1 + limit)
           return Promise.resolve({
@@ -89,7 +95,7 @@ function fakeHosts(
         },
         fileBytes(path: string, offset = 0, length = 5_000_000) {
           calls.push({ op: 'bytes', path, offset })
-          if (kind !== 'file') return Promise.reject(notRegularFile(path))
+          if (reported !== 'file') return Promise.reject(notRegularFile(path))
           const slice = bytes.subarray(offset, offset + length)
           return Promise.resolve({
             absolutePath: path,
@@ -100,6 +106,9 @@ function fakeHosts(
           })
         },
         fileList(path: string) {
+          // A listing of a regular file is refused, which is the evidence the
+          // adapter's directory probe reads.
+          if (refuseList) return Promise.reject(notRegularFile(path))
           return Promise.resolve({
             path,
             entries: [{ name: 'a.txt', type: 'file' as const, size: 3 }],
@@ -390,6 +399,40 @@ describe('remote filesystem routing', () => {
       (error: any) => error.code === 'FS_TOO_LARGE',
     )
     restore()
+  })
+
+  it('reports a directory as a directory even when an old agent omits the type', async () => {
+    // An agent older than the `type` field answers a stat with no type at all.
+    // Answering `file` for a directory is not a harmless default: callers branch
+    // on it (a mount, a preview, a `.gitattributes` probe), so a directory that
+    // looks like a file sends them down the read path and fails there with a
+    // misleading code. A listing succeeds for exactly a directory, so it settles
+    // the question the stat left open.
+    const service = fakeFs()
+    const hosts = fakeHosts('x', Buffer.from('x'), new Set(), 'none')
+    const restore = install(service, hosts)
+    try {
+      const info = await service.stat(await service.resolve('src', { cwd: ANCHOR }))
+      assert.equal(info?.type, 'directory')
+    } finally {
+      restore()
+    }
+  })
+
+  it('keeps `file` for an old agent whose path does not list as a directory', async () => {
+    // The other half: a listing that fails is not evidence of a directory, and
+    // the historical answer has to survive so a real file is still readable.
+    const service = fakeFs()
+    // `'none'` reports no type *and* refuses a listing, the way an old agent
+    // refuses to list a regular file.
+    const hosts = fakeHosts('x', Buffer.from('x'), new Set(), 'none', true)
+    const restore = install(service, hosts)
+    try {
+      const info = await service.stat(await service.resolve('src/main.ts', { cwd: ANCHOR }))
+      assert.equal(info?.type, 'file')
+    } finally {
+      restore()
+    }
   })
 
   it('delegates a local target to the stock service', async () => {
