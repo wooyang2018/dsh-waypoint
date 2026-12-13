@@ -2883,7 +2883,6 @@ export class RemoteHostsService {
       since,
       attempt: this.#attempts.get(id) ?? 0,
       windowMs: this.config.reconnectWindowMs,
-      attemptLimit: this.config.provisionRetryLimit,
       maxDelayMs: this.config.maxReconnectDelayMs,
     })
     if (decision.kind === 'waiting') {

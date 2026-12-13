@@ -179,11 +179,30 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 **根因**是那个预算量错了对象。`provisionRetryLimit: 3` 配 1 s / 2 s / 4 s 指数退避，总量约**七秒**；而一个冷启动的远端 `dsh web` 要十秒左右才写出它的状态文件。预算在那个它等的进程绑上端口之前就已经用完，于是每一次正常重启都落在「放弃」这一侧，而按次数的上限还在说「你只试了三次」。运维知道的事是「这台机器重启要一分钟」——一句关于时钟的话——而一分钟里能塞几次尝试取决于每次尝试本身多慢，所以次数不是任何人真正持有的那个量。
 
-**现在守在哪**：预算换成 `reconnectWindowMs`（默认 120 000 ms），从**一段故障的第一次失败**起算，所以几次小抖动不会累加成一次放弃；`provisionRetryLimit` 保留为可选的次数上界，默认 `0` = 不设，且只能让预算更短。逻辑在 `packages/local-plugin/src/reconnect-policy.ts`。窗口用完也不再是死胡同：主机进 `waiting` 并挂一个低频探测，回来就自己接上。
+**现在守在哪**：预算换成 `reconnectWindowMs`（默认 120 000 ms），从**一段故障的第一次失败**起算，所以几次小抖动不会累加成一次放弃；`provisionRetryLimit` 随这次改动整个删掉了——次数上界表达不了「够不够一次重启」，留着只会把一个更短的预算带到修好之后。逻辑在 `packages/local-plugin/src/reconnect-policy.ts`。窗口用完也不再是死胡同：主机进 `waiting` 并挂一个低频探测，回来就自己接上。
 
 **谁在守**：`packages/local-plugin/test/node/reconnect-policy.test.ts` 与 `local.test.ts` 的默认值断言。
 
 **留给验收层的一课**：`scripts/acceptance/scenarios/` 里曾有两个场景为补偿这个预算而设 `provisionRetryLimit: 8`。它们随预算改名一起删掉了——新预算按时间计，8 次这个补丁反而会把 120 s 错误地缩短。一个场景里的数字如果是在补偿产品缺陷，缺陷修好之后它不会自己变干净，只会变成一个更难解释的余数。
+### 状态文件的形状不证明监听者还活着
+
+`isAgentLive` 只读文档：`port !== null` 且没有 `stoppedAt`，就回答「有监听者」。这个判断在一台真实主机上把整个重连预算花在了一个死端口上——`agent.json` 记着 `port: 40023, pid: 749387`，而那个 pid 早已不存在、机器上没有任何 `dsh web`。被信号杀死的进程没有机会回头改写自己的状态文件，所以文件会**永久**描述一个已经不存在的监听者。
+
+**为什么当初看着对**：`withStopped` 确实会写 `port: null` + `stoppedAt`，那是正常退出的样子。于是「有注记 = 已停」被当成完整判据，而它只覆盖了进程能自己走完关闭路径的那一半。
+
+**被推翻的第二条假设**（同一次排查）：优雅停机**必然**留下那条注记。也不是。`dispose()` 挂在 Cordis 的 effect 上，`SIGTERM` 未必走到它——实测 `port: 39927, stoppedAt: <none>`，进程照死不误。所以停机有两种形态，两种都必须能恢复。
+
+**现在的规则**：形状与存活分开。`isAgentLive` 保持只读文档（它判断不了别的），`isAgentReachable(state, alive)` 要求**主机自己**用 `kill -0` 回答 pid 还在不在，探针把答案作为 `ALIVE=` 行带回。两者都为真才算活着，否则报 `agent/stopped`——那是「装了但没在跑」，走重启而不是重装。
+
+**谁在守**：`test/node/agent-probe-codes.test.ts` 钉住两个谓词的差别；`host-restart-graceful` 在真机上跑**没有注记**的那一种形态，并断言 `pidChanged` 且 `agentVersionUnchanged`（换了进程、没换构建）。
+
+### 另一个 DSH 客户端会在故障场景里抢同一台主机
+
+不是代码缺陷，是这类测试的固有性质，但踩了两次：故障杀掉 agent 之后，一台开着 `autoProvision` 的桌面客户端会立刻按**它自己的** bundle 重连，把主机拉起来又改回去。于是一次「重启恢复了没有」的测量，量到的是客户端的行为。`native3` 的生产 `~/.dsh` 就是这样，换一台主机也没用——每台可达测试主机都跑着生产 home。
+
+**现在的规则**：重启类场景自带一次性远端 home（`remoteDshHome` 指向 `/tmp`，`agent: false` 让第一次 `host.wait-connected` 去部署），不要靠生产 home；agent 自己也拒绝在同一 `DSH_HOME` 上当第二个进程（`describeLiveSquatter`），所以「两个进程一个 `agent.json`」现在起不来，而不是事后数出来。
+
+**留给验收层的一课**：这类冲突不会表现为一条清楚的错误，而是表现为**假绿或假红**——`host.wait-connected` 曾在停机后 8 ms 就报 `connected`，因为它信了缓存的相位。所以那个 verb 现在要三样：相位是 `connected`、本地隧道端口在、以及主机上的 `/health` 真的答 200。
 
 ## 读取方向：远端事件到本地会话
 

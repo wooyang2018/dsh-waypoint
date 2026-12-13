@@ -15,7 +15,7 @@ import { describe, it } from 'node:test'
 import { decideReconnect } from '../../src/reconnect-policy.ts'
 
 /** The shipped defaults, restated so a change to either one fails here. */
-const DEFAULTS = { windowMs: 120_000, attemptLimit: 0, maxDelayMs: 30_000 } as const
+const DEFAULTS = { windowMs: 120_000, maxDelayMs: 30_000 } as const
 
 describe('reconnect policy', () => {
   it('keeps trying well past the seven seconds the attempt budget allowed', () => {
@@ -53,19 +53,19 @@ describe('reconnect policy', () => {
   })
 
   it('retries forever when the window is zero', () => {
-    // `reconnectWindowMs: 0` is the documented "never stop" setting, and it must
-    // not be confused with "no attempts": the attempt cap is separate.
+    // `reconnectWindowMs: 0` is the documented "never stop" setting. It is the
+    // only bound there is: an attempt cap used to exist alongside it and could
+    // only make the budget shorter, which is why it was not worth keeping.
     const decision = decideReconnect({ ...DEFAULTS, windowMs: 0, now: 10 * 24 * 3_600_000, since: 0, attempt: 40 })
     assert.equal(decision.kind, 'retry')
   })
 
-  it('still honours an attempt cap when a profile asks for one', () => {
-    // Kept for a profile that relied on the old key. It can only shorten the
-    // window, never extend it, which is why the two are checked together.
-    const capped = decideReconnect({ ...DEFAULTS, windowMs: 0, attemptLimit: 3, now: 0, since: 0, attempt: 3 })
-    assert.equal(capped.kind, 'waiting')
-    const underCap = decideReconnect({ ...DEFAULTS, windowMs: 0, attemptLimit: 3, now: 0, since: 0, attempt: 2 })
-    assert.equal(underCap.kind, 'retry')
+  it('has no attempt ceiling, however many tries a slow host needs', () => {
+    // The removed `provisionRetryLimit` would have stopped this at 3. A host whose
+    // window is still open keeps getting attempts, because the count is not what
+    // anyone knows about an outage.
+    const decision = decideReconnect({ ...DEFAULTS, now: 1_000, since: 0, attempt: 50 })
+    assert.equal(decision.kind, 'retry')
   })
 
   it('numbers the attempt it is about to make, not the one already spent', () => {

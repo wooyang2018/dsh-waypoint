@@ -164,7 +164,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 这个场景最初撞出三件事，而**它们现在都在代码里**，因为三件都属于产品行为而不是验收方法——把一个产品缺陷写成验收页上的特例，代价是下一次没人知道那张页才算数：
 
-- **重连预算以时间计，不以次数计。** `reconnectWindowMs`（默认 120 000 ms）量的是**一段故障**从第一次失败起持续多久；`provisionRetryLimit` 现在是可选的次数上限（默认 0 = 不设）。规则连同它的理由在 `packages/local-plugin/src/reconnect-policy.ts`，用例在 `reconnect-policy.test.ts`。旧规则是 3 次尝试加 1 s / 2 s / 4 s 退避（约七秒），比一次冷启动 `dsh web` 还短，所以从重启里回来的主机会在它等的那个进程绑上端口之前就放弃。
+- **重连预算以时间计，不以次数计。** `reconnectWindowMs`（默认 120 000 ms）量的是**一段故障**从第一次失败起持续多久；原先那个次数上限（`provisionRetryLimit`）已连同它一起删掉。规则连同它的理由在 `packages/local-plugin/src/reconnect-policy.ts`，用例在 `reconnect-policy.test.ts`。旧规则是 3 次尝试加 1 s / 2 s / 4 s 退避（约七秒），比一次冷启动 `dsh web` 还短，所以从重启里回来的主机会在它等的那个进程绑上端口之前就放弃。
 - **「已安装但没在跑」是单独的事实。** `discoverAgent` 现在分开抛 `agent/unavailable`（没装）、`agent/stopped`（装了，但没在听）和 `agent/state-unreadable`（撕裂读）；连接路径按**事实**分支，只有「没装」才走重装，`agent/stopped` 走重启。这条修的是 `SIGTERM` 之后一次完整 `npm install` 的误触发——那个本场景当初靠刻意 `SIGKILL` 绕开的 bug。`agent/stopped` 的判据里有一条是**主机自己**确认 pid 还活着（`isAgentReachable` in `packages/protocol/src/discovery.ts`）：被信号杀死的进程来不及写 `stoppedAt`，`agent.json` 会一直声称有个监听者，只看文档形状的判断会把它当成活的，于是把整个重连预算花在一个没人听的端口上。
 - **窗口用尽不等于放弃。** 预算用完时主机进 `waiting`（不是 `error`），并挂一个低频探测（`maxReconnectDelayMs`，默认 30 s）只问 discovery 一次；主机回来就自动接上。同时**第二个 `dsh web` 起不来了**：`packages/remote-agent/src/state.ts` 的 `describeLiveSquatter` 在启动时发现同一 `DSH_HOME` 上已有活着的 `dsh`/`node` 就以具名原因拒绝启动。
 

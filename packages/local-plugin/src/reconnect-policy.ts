@@ -25,8 +25,6 @@ export interface ReconnectPolicyInput {
   readonly attempt: number
   /** Allowed duration for one fault segment; `0` means no limit. */
   readonly windowMs: number
-  /** Optional cap on attempts in one segment; `0` means no cap. */
-  readonly attemptLimit: number
   /** Ceiling for the exponential backoff. */
   readonly maxDelayMs: number
 }
@@ -44,15 +42,20 @@ export type ReconnectDecision =
  * afternoon without one successful connection is one outage, so several small
  * ones cannot add up to an abandonment.
  *
- * @param input - clock, segment start, attempts spent, and the two bounds.
+ * There is deliberately no attempt ceiling. One existed (`provisionRetryLimit`)
+ * and it was wrong in a way that looked reasonable: an attempt count cannot
+ * distinguish "gave up too early because each try was slow" from "tried often
+ * enough", so a budget of three tries bought about seven seconds while a remote
+ * `dsh web` needs ten to write its state file. A duration is the thing an
+ * operator actually knows, so it is the only bound.
+ *
+ * @param input - clock, segment start, attempts spent, and the bounds.
  * @returns a retry with its delay, or the fact that the budget is spent.
  */
 export function decideReconnect(input: ReconnectPolicyInput): ReconnectDecision {
   const attempt = input.attempt + 1
   const spentMs = input.now - input.since
-  const spentWindow = input.windowMs > 0 && spentMs >= input.windowMs
-  const spentAttempts = input.attemptLimit > 0 && attempt > input.attemptLimit
-  if (spentWindow || spentAttempts) return { kind: 'waiting', attempt, spentMs }
+  if (input.windowMs > 0 && spentMs >= input.windowMs) return { kind: 'waiting', attempt, spentMs }
   // The exponent is capped before the shift so a host that somehow reaches a
   // large attempt count cannot compute `2 ** 900`.
   const delayMs = Math.min(1_000 * 2 ** Math.min(attempt - 1, 10), input.maxDelayMs)
