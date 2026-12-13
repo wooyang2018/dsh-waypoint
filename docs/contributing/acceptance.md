@@ -172,7 +172,9 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 这一节现在只剩验收层自己的规则：
 
 - **故障场景必须声明 `requires.fault`**，否则收尾的 `run.identity-stable` 会把它自己的重启判成失败。
-- **它需要一台没有别的东西在管的主机。** 另一个开着 `autoProvision` 的客户端会跟故障抢同一台主机，把 agent 重装成它自己的构建——那是 `requires.singleProcess` 与 `certify` 的 `agentVersion` 门禁要拦的，不是这个场景能等的。写这个 verb 的时候它真发生过，所以 `fault.restart-remote` 重启后等十二秒并数进程；现在那个计数是第二道保险，第一道在 agent 自己的启动检查里。
+- **它需要一台没有别的东西在管的主机，而这是两道门，不是一句叮嘱。** 另一个开着 `autoProvision` 的客户端会跟故障抢同一台主机，把 agent 重装成它自己的构建。第一道门是认证：三个故障场景都声明了 `requires.singleProcess`，主机上任何 `DSH_HOME` 里出现第二个 `dsh web` 就以 `environment-invalid` 拒绝（另一个 home 里的第二个进程通常就是操作者自己的 agent，所以按 home 判是默认，只有声明了这个要求才按整台机器判）。第二道是 agent 自己的启动检查：`describeLiveSquatter` 让同一 home 上的第二个 `dsh web` 起不来。`fault.restart-remote` 重启后等十二秒再数一遍进程，作为一道记录——`core.exclusive` 断言没有别人起过第二个。
+
+  这道计数曾经**永远不会失败**：它把每个进程的 `DSH_HOME` 和一个叫 `$DSH_HOME` 的变量比，而那个 `bash -s` 只设置了 `WP_HOME`，于是每个进程都和一个空字符串比较、每次都数出零个重复。名字眼熟就写了下来。修好之后它才真的在数，`fault-verbs.test.mjs` 用生成出来的脚本文本把这件事钉住——这是唯一不需要两台互相配合的客户端就能防住它的形状。
 
 ## 转发
 
@@ -186,21 +188,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 远端一侧是一个单 socket 的 Python fixture（`remote.serve-fixture`），因为两个服务器绑一个端口不可能，而转发的要义正是它承载 dev server 所说的一切协议。它结束前会把 fixture 停掉，好让下一次运行不继承一个被占的端口。（`python3` 在这台主机上本来就是认证的硬条件，见[认证检查什么](#认证检查什么)，所以这个 fixture 不额外声明它。）
 
-三件是 `ui` 驱动吃了亏才学会的，记在这里，因为每一件当时都表现为「控件不存在」而不是一个 UI 细节。**这三条是驱动契约，不是产品缺陷**——产品不知道测试怎么点它，所以它们住在 `scripts/acceptance/ui-verbs.mjs` 和这一页，只有这两个地方：
-
-- **侧边栏控件是悬停才出现的。** 一行的动作按钮只在悬停那一行时存在，所以一个不带 `ui.hover` 的点击什么也找不到。
-- **用无障碍名，不是文本。** 这些按钮带 `aria-label` 而几乎没有文本，所以 `hasText` 过滤器匹配不到任何东西；管用的是 `getByRole(role, { name })`。
-- **遮罩会叠。** 一张欢迎卡片压在一个预览提示上，关掉一个另一个还在盖着页面。所以 `ui.dismiss-overlays` 循环到某一趟什么都没关为止。
-
-每次运行都以**五项场景不写**的检查收尾。它们不属于任何一个场景，所以连 `agent` 驱动的运行也会跑前两项（它们不需要主机）：
-
-- **`package.clean-archive`** —— 打好的插件里没有嵌套的 `node_modules/`，也不夹带一个 terminal-controller fork。这是被删掉的 `install.spec.ts` 钉住的打包性质，搬到了每次运行本来就在测量的地方：制品。
-- **`package.fresh-archive`** —— 那个 tarball 比本 checkout 新。驱动装的是 `packages/local-plugin` 里最新的 tarball，所以跳过 `pnpm build` 的运行测的是一个更旧的插件；不检查这一条，一个已删掉的功能还能「通过」。
-- **`package.agent-build`** —— 主机上的 `waypoint-agent/agent-package.tgz` 就是本 checkout 打出来的那个构建。`agent.json` 记的是「装过什么」而不是「正在跑什么」，另一个客户端重连时会改写它；只有部署的那个包说了算。这一项与 `certify` 里的 `agentVersion` 门禁是一件事的两端：门禁拒绝不匹配的环境，这一项把结论写进每一份 verdict。
-- **`run.identity-stable`** —— 远端 agent 还是这次运行测量的那个构建。一次连接可能重装一个版本不同的 agent，而桌面应用每次连接都推自己的 bundle，所以 pid 变了意味着下一次运行会测到别的东西。声明了 `requires.fault` 的场景把它报成 `skipped`：pid 本来就该变。
-- **`run.process-hygiene`** —— 这次运行没在主机上多留一个 `dsh web`。这条现在是**兜底**，不是唯一防线：agent 自己启动时会读 `agent.json` 里的 pid，存活且仍是 `node`/`dsh` 就以具名错误拒绝启动（`describeLiveSquatter` in `packages/remote-agent/src/state.ts`）。所以走到这一步还能数出第二个，说明它是在那道闸看见之前起的——或者闸被绕过了。
-
-场景的远端工作区都在 `/tmp` 下，`workspace.create` 先按路径查已有注册、命中就复用，所以反复运行不会堆注册条目。**没有一个权威的路径清单可以抄**：每个场景自己声明它的路径，所以问「用的是哪个路径」时，`grep -rh '"/tmp/' scripts/acceptance/scenarios/` 才是答案，而这一页列一份名单只会再次过时。会话不被删除：运行报告它们的 id，而不是删掉自己没创建的数据。
+这一节到此为止：转发场景自己的性质就是上面三条。运行级的检查、`/tmp` 下的工作区约定与 `ui` 驱动契约分别住在[整个套件](#整个套件)与[写一个场景](#写一个场景)，它们与转发没有关系，只是写这个场景时恰好一起被想到了。
 
 ## 写一个场景
 
@@ -228,7 +216,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 }
 ```
 
-- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`python3`、`singleProcess`、`driver`、`model`、`fault`、`noHost`、`agentVersion`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒。`agentVersion` 通常**不写**：`run.mjs` 从最新打出的 agent 填它，理由见[认证检查什么](#认证检查什么)最后一条。
+- `requires` 是认证输入，也是全部词汇：`dshVersion`、`agent`、`singleProcess`、`driver`、`model`、`fault`、`noHost`、`agentVersion`，以及 `pluginConfig`（场景需要的插件设置，由驱动施加到一次性 profile 上）。没声明的要求不会被检查——这就是为什么一个要花一次模型调用的场景必须写 `model: true`，才能在没有 `--allow-model` 时被拒。`agentVersion` 通常**不写**：`run.mjs` 从最新打出的 agent 填它，理由见[认证检查什么](#认证检查什么)最后一条。`python3` 曾经也在这里，现在不再是：harness 缺了它什么都做不了，所以它是每个运行的条件而不是某个场景的条件。
 - `requires.noHost` 让驱动**不注册**那台 SSH 主机，于是只有「加主机之前」才存在的状态可达：空的发现列表、创建对话框结尾的 **Connect a remote host…**、一个没有任何镜像记录的一次性 home。它是 `requires` 而不是一步，因为驱动要一次性决定，而不是让场景去撤销一次自己没要求的 `host/add`。声明它的场景里 `hostApi.hostId` 是空串而不是抛错，于是需要主机的 verb 以自己的措辞失败，而不是报在驱动上。
 - `requires.pluginConfig.remoteDshHome` 换掉这次运行跟**哪个** agent 说话：`/tmp` 下的一个绝对路径会让插件在那边部署并使用一次性 home，而不是操作者的 `~/.dsh`，认证与每个 `agent.state` 步都读那个 home。当场景需要一个主机上并没有在跑的构建时用它——否则对象就是操作者自己的 agent，而一个往它里面装的场景没法跑两次而不被察觉。那个 home 必须在运行**之前**存在且是当前的（认证发生在驱动启动之前）；场景里的 `autoProvision` 只是不让连接时的对账变成一次安装。
 - `steps` 就是运行：`verb`、可选 `args`、可选 `expect`。
@@ -253,12 +241,14 @@ verb 住在四个合并成一张表的注册表里：[`verbs.mjs`](../../scripts
 
 一次运行把产物写进 `test-results/acceptance/<run>/`：`env.json`（认证过的事实）、`agent-state.json`、每一步一个 `stepN-<verb>.json`、`verdict.json` 与 `checks.json`，以及驱动暂存任何东西用的 `scratch.json`。`--out` 换目录；`--json` 把判定文档打到 stdout。
 
-### 写一个场景时踩过的四件事
+### 写一个场景时踩过的事情
 
-四件都在真主机上量出来的，写在这里是因为每一次都先被读成了「控件不存在」：
+这些都在真主机上量出来的，写在这里是因为每一次都先被读成了「控件不存在」。**它们是驱动契约，不是产品缺陷**——产品不知道测试怎么点它，所以它们只住在 `scripts/acceptance/ui-verbs.mjs` 和这一页：
 
+- **侧边栏控件是悬停才出现的。** 一行的动作按钮只在悬停那一行时存在，所以一个不带 `ui.hover` 的点击什么也找不到。
+- **遮罩会叠。** 一张欢迎卡片压在一个预览提示上，关掉一个另一个还在盖着页面。所以 `ui.dismiss-overlays` 循环到某一趟什么都没关为止。
 - **创建对话框的输入框按 `id` 寻址，不按 class。** `dshwp-workspace-add-dialog-name` / `-path` 是 `id`，它们的 class 是共享的 `dshwp-workspace-add-dialog-control`。按 class 会打到错的节点。两个输入框都有 `<label for>` 给的 accessible name，所以 `role=textbox` 加名字更稳。
-- **有些行没有 accessible name。** 对话框的目的地行、文件面板的文件行都是只带 `<span>` 文本的按钮，没有 `aria-label`、没有 `role=treeitem`。这些只能用 CSS（文件面板还得靠 `li[data-files-entry="file"][data-files-path="…"]`），并且场景里要说明这一点——`acceptance.md` 的另一条规则仍然成立：没有无障碍名的控件对 role+name 寻址是不可达的。
+- **用无障碍名，不是文本——但有些行压根没有名字。** 侧边栏那些按钮带 `aria-label` 而几乎没有文本，所以 `hasText` 过滤器匹配不到任何东西，管用的是 `getByRole(role, { name })`。反过来的情况同样存在：对话框的目的地行、文件面板的文件行都是只带 `<span>` 文本的按钮，没有 `aria-label`、没有 `role=treeitem`，只能用 CSS（文件面板还得靠 `li[data-files-entry="file"][data-files-path="…"]`），场景里要说明这一点。一个没打标签的控件对 role+name 寻址是不可达的，这是 `## 这一层不做什么` 里的那条规则。
 - **模型菜单是两层。** 输入框的模型按钮先给 `menuitem`（模型 / 推理等级），选「模型」之后才有 `menuitemradio` 行。`model-menu` 已经把这两步按顺序写下来了。
 - **`session.snapshot.userMessageCount` 数的是 `user/message` 事件，不是提示。** DSH 每轮会注入三条 `<system-reminder>` 用户消息，于是一条提示答 4、两条答 6。要断言「两条提示」用 `promptCount`，它按 `data.source.kind` 过滤（`user` 是用户打的，`system` 是注入的提醒）。这个差是在真机上量到的：`promptCount: 1, userMessageCount: 4`。
 
