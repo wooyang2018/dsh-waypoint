@@ -158,6 +158,18 @@
       }
     },
     {
+      "verb": "ui.keyboard",
+      "args": {
+        "selector": ".xterm-helper-textarea",
+        "text": "pwd",
+        "enter": true
+      },
+      "expect": {
+        "typed": true,
+        "entered": true
+      }
+    },
+    {
       "verb": "ui.text",
       "args": {
         "contains": "/tmp/dsh-waypoint-acceptance",

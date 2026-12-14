@@ -81,8 +81,14 @@ export const TERMINAL_CONTROLLER_METHOD_SIGNATURES: Readonly<Record<string, Stoc
    * terminal the mirror only borrowed would otherwise tell the host nothing. Three
    * arguments: the Agent, the terminal id, and whether the host's UI already
    * confirmed the hand-back.
+   *
+   * DSH 0.3 declares this a plain method that returns a promise rather than an
+   * `async` function. `returnsPromise` is measured as the `async` keyword here,
+   * so declaring `true` made `checkStockShape` report a shape change and skip the
+   * whole terminal adapter — the mirrored terminal then launched on the local
+   * machine.
    */
-  handBack: { arity: 3, returnsPromise: true },
+  handBack: { arity: 3, returnsPromise: false },
   rename: { arity: 3, returnsPromise: false },
   close: { arity: 2, returnsPromise: true },
 }

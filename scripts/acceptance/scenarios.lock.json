@@ -47,7 +47,7 @@
     "settings-remove-host-refused.scenario.json": "c8c799ef613ddbdf3ec2eac4bcefedf4845716f6b3727105b18931b08d313068",
     "settings-workspaces.scenario.json": "e703b07dd957b1201706ae40881f9ec84e3556418930b5a1b6b7fdfaf305e2fc",
     "terminal-input.scenario.json": "46ee4f583a7f48bdf3fed30cb47e3823c16633e2c736b71f99335edc3f9aa9f2",
-    "terminal-remote.scenario.json": "09f8b1746e89f4574eb76b27a46a1ff621d41e94ccfa8e6dfa379c1d903c9fda",
+    "terminal-remote.scenario.json": "90cc34f3fb3b632467f558c35437197008e971a1e7b3da1a61efcd67bf8de95e",
     "workspace-create-dialog.scenario.json": "58ccb3ae82f5447fff1985d9da085a1fc3a643c853147057004a5a742657d605",
     "workspace-dialog-nohost.scenario.json": "7cbe1ba574bd4a8621091eca733843cc40de2de0434c69bcf4964c8741650e90",
     "workspace-remove.scenario.json": "4057e4c9b71b87f57a406465603e49ef3244574d5e7710cdb04d437822ae9a3d"

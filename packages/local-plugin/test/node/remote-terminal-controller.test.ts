@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { installRemoteTerminalController, PATCHED_TERMINAL_METHODS } from '../../src/remote/terminal-controller.ts'
+import { checkStockShape, TERMINAL_CONTROLLER_METHOD_SIGNATURES } from '../../src/remote/patch-contract.ts'
 
 function fakeController() {
   const calls: string[] = []
@@ -260,6 +261,20 @@ describe('terminal patch coverage', () => {
 
     const missing = members.filter(name => !(PATCHED_TERMINAL_METHODS as readonly string[]).includes(name))
     assert.deepEqual(missing, [], 'every Host terminal method must be patched')
+  })
+
+  it('declares the stock shapes of every patched terminal method', async () => {
+    // `handBack` was declared `returnsPromise: true`, but DSH 0.3 writes it as a
+    // plain method that returns a promise instead of using the `async` keyword.
+    // `checkStockShape` measures the keyword, so the mismatch bypassed the whole
+    // terminal adapter and a mirrored Session opened a local shell. Check the
+    // declaration against the live class the Host actually installs, so the
+    // adapter cannot be disabled by a shape that is only wrong on paper.
+    const module = await import('@deepseek-ai/dsh-api-terminal-controller').catch(() => undefined)
+    const controller = module?.TerminalController
+    assert.ok(controller !== undefined, 'the Host terminal controller must be importable for the shape check')
+    const mismatches = checkStockShape(controller.prototype, TERMINAL_CONTROLLER_METHOD_SIGNATURES)
+    assert.deepEqual(mismatches.map(item => `${item.method}: expected ${item.expected.arity} args and ${String(item.expected.returnsPromise)} async, found ${item.actual.arity} and ${item.actual.shape}`), [])
   })
 
   it('restores every patched method, so unloading cannot leave a stale route', async () => {
