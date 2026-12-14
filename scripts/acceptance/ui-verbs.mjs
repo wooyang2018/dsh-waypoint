@@ -212,12 +212,32 @@ export const UI_VERBS = {
     const state = requested === 'hidden' || requested === 'detached' ? requested : 'visible'
     const locator = target(context, context.args)
     const appeared = await locator.waitFor({ state, timeout: timeoutMs }).then(() => true).catch(() => false)
+    // On a timeout, say what *is* on screen in the region this target lives in.
+    //
+    // "not visible within 300000ms" is the one fact the reader already had. A wait for
+    // `.dshwp-sync-line` that times out is either "the sync never finished" or "it
+    // finished and the line renders elsewhere", and those need opposite fixes — so the
+    // failure now carries the surrounding text.
+    /** @type {string} */
+    let observed = ''
+    if (!appeared && context.page !== undefined) {
+      // Read through the locator rather than a page-side `document` query: this module
+      // is type-checked by the scripts project, which has no DOM library — and a
+      // `evaluate` that reaches for `document` there is exactly the drift that project
+      // exists to catch.
+      observed = await context.page.locator('.dshwp-workspaces').first()
+        .innerText({ timeout: 2_000 })
+        .then(text => text.replace(/\s+/gu, ' ').trim().slice(0, 200))
+        .catch(() => '')
+    }
     exact(
       context.checks,
       `${context.step}.core.appeared`,
       state === 'visible' ? 'the target is visible' : `the target is ${state}`,
       appeared,
-      appeared ? state : `not ${state} within ${String(timeoutMs)}ms`,
+      appeared
+        ? state
+        : `not ${state} within ${String(timeoutMs)}ms${observed === '' ? '' : `; section read: ${observed}`}`,
     )
     return { appeared }
   },

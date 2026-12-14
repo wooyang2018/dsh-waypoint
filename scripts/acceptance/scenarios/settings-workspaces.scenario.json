@@ -515,38 +515,6 @@
       }
     },
     {
-      "verb": "ui.ensure",
-      "args": {
-        "target": {
-          "selector": ".dshwp-workspaces"
-        },
-        "opener": {
-          "selector": ".dshwp-host-row"
-        },
-        "attempts": 5,
-        "timeoutMs": 15000
-      },
-      "expect": {
-        "visible": true
-      }
-    },
-    {
-      "verb": "ui.ensure",
-      "args": {
-        "target": {
-          "selector": ".dshwp-workspaces"
-        },
-        "opener": {
-          "selector": ".dshwp-host-row"
-        },
-        "attempts": 5,
-        "timeoutMs": 15000
-      },
-      "expect": {
-        "visible": true
-      }
-    },
-    {
       "verb": "ui.keyboard",
       "args": {
         "selector": ".dshwp-workspace-rename",

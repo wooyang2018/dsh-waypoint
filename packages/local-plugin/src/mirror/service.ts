@@ -212,6 +212,22 @@ export function pollDelayMs(failures: number, pollMs: number): number {
 const NOT_FOUND_STOP_STREAK = 2
 
 /**
+ * How many Sessions one sync pass mirrors at a time.
+ *
+ * The pass used to await one Session after another, which is fine for a host with a
+ * handful and quadratic-feeling for one that has been used for a while: a manual sync
+ * over 391 Sessions did not finish inside the five minutes the acceptance step allows,
+ * and the step reported "the sync line never appeared" for a pass that was still
+ * running.
+ *
+ * Bounded rather than unbounded because each mirror may open a snapshot read, and a
+ * pass that fires 391 of those at once is a different kind of slow — it is the host
+ * being asked to do 391 things in the same instant. Four keeps the round trips
+ * overlapped without turning one pass into a burst.
+ */
+const MIRROR_PASS_CONCURRENCY = 4
+
+/**
  * How long the "archived on the host" notice stays quiet after one showing.
  *
  * The open heartbeat repeats every 500 ms, so the notice is keyed by Session and
@@ -604,6 +620,36 @@ function selectionFailed(cause: unknown): LocalError {
  * @param cause - whatever the forwarded call rejected with.
  * @returns the wire code, or undefined when this failure never carried one.
  */
+/**
+ * Run one async task per item with at most `limit` in flight.
+ *
+ * Deliberately not `Promise.all`: the point is to overlap a long list without asking
+ * the host to service the whole list at once. Order of completion does not matter —
+ * every caller here collects failures by id rather than by sequence.
+ *
+ * @param items - work in the order it should start.
+ * @param limit - how many run at a time; must be at least one.
+ * @param run - the task for one item.
+ * @returns once every item has finished, successfully or not.
+ */
+async function forEachConcurrently<T>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<void>,
+): Promise<void> {
+  const width = Math.max(1, Math.min(limit, items.length))
+  let next = 0
+  await Promise.all(Array.from({ length: width }, async () => {
+    for (;;) {
+      const index = next
+      next += 1
+      const item = items[index]
+      if (item === undefined) return
+      await run(item)
+    }
+  }))
+}
+
 function wireCodeOf(cause: unknown): string | undefined {
   const details = typeof cause === 'object' && cause !== null
     ? (cause as { details?: unknown }).details
@@ -1528,12 +1574,22 @@ export class RemoteMirrorService {
     // A pass that is queued but not started makes another tick redundant. A pass
     // that is already running is *not* a reason to drop this one: the caller
     // may be `start()` waiting for the first reconciliation.
+    // `#syncQueued` stays set until the pass has *finished*, not until it starts.
+    //
+    // It used to be cleared as the queued task began, which meant a running pass did
+    // not count as queued: the poll timer fires every `mirrorPollMs * 4` (6 s by
+    // default), so any pass that took longer than that queued another behind it, and
+    // another, without bound. A manual `syncHostNow` shares this chain and therefore
+    // waited behind the backlog — measured as a sync that never reported its line
+    // within the five minutes the acceptance step allows, on a host whose whole
+    // catalogue is 75 Sessions.
     if (this.#syncQueued) return
     this.#syncQueued = true
-    await this.#enqueueSync(async () => {
+    try {
+      await this.#enqueueSync(async () => { await this.#syncAllHosts() })
+    } finally {
       this.#syncQueued = false
-      await this.#syncAllHosts()
-    })
+    }
   }
 
   /**
@@ -4475,6 +4531,10 @@ export class RemoteMirrorService {
     const subagents = new Set<string>()
     const children: RemoteSessionSummary[] = []
     const failed: string[] = []
+    // Classify first, mirror after: the filters are pure bookkeeping, and folding them
+    // into the same loop as the work is what forced one Session to finish before the
+    // next could start.
+    const toMirror: { summary: RemoteSessionSummary, target: MirrorTarget }[] = []
     for (const summary of all.sessions) {
       if (this.isSessionWorkspaceRemoved(host.id, summary.workspaceId, summary.cwd)) continue
       if (this.#archivedMirror(host.id, summary.sessionId, archived)) {
@@ -4491,8 +4551,10 @@ export class RemoteMirrorService {
       // there is no row to place it in, and inventing one is what this pass no
       // longer does.
       if (target === undefined) continue
-      await this.#mirrorOne(host, summary, target, failed)
+      toMirror.push({ summary, target })
     }
+    await forEachConcurrently(toMirror, MIRROR_PASS_CONCURRENCY, async ({ summary, target }) =>
+      await this.#mirrorOne(host, summary, target, failed))
     await this.#mirrorSubagentDag(host, children, failed)
     await this.#pruneMirroredSubagents(host.id, subagents, archived)
     if (failed.length > 0) {
