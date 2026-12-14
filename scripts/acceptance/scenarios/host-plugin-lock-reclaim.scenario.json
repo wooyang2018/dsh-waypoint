@@ -87,6 +87,16 @@
         "httpStatus": 200,
         "ok": true
       }
+    },
+    {
+      "verb": "fault.stop-remote-gracefully",
+      "args": {
+        "forgetState": true
+      },
+      "expect": {
+        "stopped": true,
+        "stateForgotten": true
+      }
     }
   ]
 }

@@ -172,7 +172,16 @@ export const UI_VERBS = {
         await page.keyboard.press('Escape').catch(() => {})
         await page.waitForTimeout(150)
         const stillBlocking = await visibleDialogs(page)
-        if (stillBlocking === 0) break
+        if (stillBlocking === 0) {
+          // DSH 0.3 mounts the welcome notice after its settings load resolves,
+          // so "no dialog yet" on the first scan is not the same as "no dialog".
+          // Give a late one the same short window a person would wait in before
+          // concluding the page is clear.
+          await page.waitForTimeout(600)
+          if (await visibleDialogs(page) === 0) break
+          dismissed.push('late overlay')
+          continue
+        }
         dismissed.push('Escape')
         continue
       }
