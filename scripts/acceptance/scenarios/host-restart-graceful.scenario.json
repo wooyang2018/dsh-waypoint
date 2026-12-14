@@ -79,6 +79,12 @@
       }
     },
     {
+      "verb": "host.disconnect",
+      "expect": {
+        "disconnected": true
+      }
+    },
+    {
       "verb": "fault.stop-remote-gracefully",
       "args": {
         "forgetState": true
