@@ -1,13 +1,11 @@
 /**
  * The browser token the Open remote Web UI button carries.
  *
- * DSH 0.3 moved the launch-token URL out of `connection` and into the Token
- * plugin, which *publishes* it through `webserver/entry-url` instead of exposing
- * an `authenticatedUrl` method. Reading only the old member is silent, not
- * broken: the route still answers, the tunnel root still loads, and the remote
- * serves its own sign-in page — so a missing credential looked exactly like a
- * working button. The cases below pin both carriers and the refusals, because
- * "no URL" is a state this route must be able to say out loud.
+ * The Token plugin publishes the launch-token URL through `webserver/entry-url`
+ * as `{ label, url, open }` entries. Only an address on this listener's origin
+ * with exactly one non-empty `token` parameter is a browser credential. The cases
+ * below pin that carrier and each refusal, because "no URL" is a state this route
+ * must be able to say out loud.
  *
  * @module test/web-url
  */
@@ -42,9 +40,9 @@ interface Entry {
  * answered every emit would make the route look right even if it asked the wrong
  * question.
  *
- * @param options - the entries DSH publishes, and whether 0.2.2's member exists.
+ * @param options - the entries DSH publishes.
  */
-function context(options: { entries?: readonly Entry[]; authenticatedUrl?: (baseUrl: string) => string }) {
+function context(options: { entries?: readonly Entry[] }) {
   const warnings: string[] = []
   const webServer = { port: 37181, getOrigin: () => ORIGIN }
   const ctx = {
@@ -70,9 +68,6 @@ function context(options: { entries?: readonly Entry[]; authenticatedUrl?: (base
     off() {},
     get(key: string) {
       if (key === 'webServer') return webServer
-      if (key === 'connection') {
-        return options.authenticatedUrl === undefined ? undefined : { authenticatedUrl: options.authenticatedUrl }
-      }
       return undefined
     },
   }
@@ -88,20 +83,8 @@ async function agent(ctx: unknown): Promise<RemoteAgentService> {
 const PORTAL: Entry = { label: 'dsh web', url: `${ORIGIN}/?token=abc123`, open: true }
 
 describe('the Web UI path DSH publishes', () => {
-  it('carries the launch token a 0.3 host publishes', async () => {
-    // The regression this file exists for: before the fix every 0.3 host answered
-    // `/`, so the button opened the tunnel root and the remote asked for sign-in.
+  it('carries the launch token a host publishes', async () => {
     const { ctx } = context({ entries: [PORTAL] })
-    assert.deepEqual((await agent(ctx)).webUrl(), { path: '/?token=abc123' })
-  })
-
-  it('prefers the published entry over the removed member', async () => {
-    // A host that has both must not go back to the stale carrier: 0.2.2's member
-    // reads a launch token that 0.3 no longer maintains.
-    const { ctx } = context({
-      entries: [PORTAL],
-      authenticatedUrl: () => `${ORIGIN}/?token=stale`,
-    })
     assert.deepEqual((await agent(ctx)).webUrl(), { path: '/?token=abc123' })
   })
 
@@ -119,24 +102,10 @@ describe('the Web UI path DSH publishes', () => {
   })
 })
 
-describe('a host that only speaks 0.2.2', () => {
-  it('falls back to the member that release provides', async () => {
-    // This agent still supports 0.2.2, where `authenticatedUrl` is the only
-    // carrier: dropping it would break the older line while fixing the newer one.
-    const { ctx } = context({ authenticatedUrl: base => `${base}/?token=legacy` })
-    assert.deepEqual((await agent(ctx)).webUrl(), { path: '/?token=legacy' })
-  })
-
-  it('refuses a member that returns a URL with no token', async () => {
-    const { ctx } = context({ authenticatedUrl: base => `${base}/` })
-    assert.deepEqual((await agent(ctx)).webUrl(), { path: '/' })
-  })
-})
-
 describe('when no credential can be found', () => {
   it('answers the bare root and says why', async () => {
-    // A silent `/` is what made this hard to diagnose: the click works, a page
-    // loads, and only the remote's own sign-in form reveals that nothing carried.
+    // A silent `/` would make the click appear to work: a page loads, and only
+    // the remote's own sign-in form reveals that nothing carried.
     const { ctx, warnings } = context({})
     assert.deepEqual((await agent(ctx)).webUrl(), { path: '/' })
     assert.equal(warnings.length, 1, `expected one warning, got ${JSON.stringify(warnings)}`)

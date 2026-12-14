@@ -1,7 +1,7 @@
 /**
  * A local Session is only usable once it has been *announced*, not just entered.
  *
- * DSH 0.3 split Session construction in two, and the split is not cosmetic:
+ * Session construction is split in two, and the split is not cosmetic:
  * `sessions.enter(session)` puts the Session in the store and installs the append
  * hooks, and `sessions.announce(session)` dispatches `session/created`. Between the
  * two the Session is read-only — every `append` throws `cannot append before

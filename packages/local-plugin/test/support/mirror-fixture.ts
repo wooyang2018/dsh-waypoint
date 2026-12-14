@@ -668,11 +668,11 @@ export function harness(
   const store = {
     get: (id: string) => sessions.get(id),
     /**
-     * DSH `0.3.0-rc.1` split construction in two: `sessionData.create` owns the
-     * storage handle, and `sessions.prepare` builds the store-owned Session over
-     * it. The mirror calls both, so this double answers both — `prepare` builds
-     * from the handle `create` returned, which is what makes the pairing
-     * observable rather than each half passing on its own.
+     * Construction is split in two: `sessionData.create` owns the storage handle,
+     * and `sessions.prepare` builds the store-owned Session over it. The mirror
+     * calls both, so this double answers both — `prepare` builds from the handle
+     * `create` returned, which is what makes the pairing observable rather than
+     * each half passing on its own.
      */
     prepare(data: { id: string; meta: Record<string, unknown>; seed?: Snapshot['events'] }) {
       assert.equal(sessions.has(data.id), false, `session ${data.id} created twice`)
@@ -1323,10 +1323,11 @@ export function harness(
   /**
    * Build a local Session the way the real chain does, over this fixture's store.
    *
-   * DSH 0.3's `ctx.sessionData.create` + `Session.fromData` + `sessions.enter`
-   * need two Host services and a concrete class the double cannot satisfy, so the
-   * mirror takes a factory and the double supplies one that ends in the store's own
-   * `create` — the same call that already forwards `session/event` to the mirror.
+   * The `ctx.sessionData.create` + `Session.fromData` + `sessions.enter` chain
+   * needs two Host services and a concrete class the double cannot satisfy, so
+   * the mirror takes a factory and the double supplies one that ends in the
+   * store's own `create` — the same call that already forwards `session/event` to
+   * the mirror.
    */
   const sessionFactory = {
     async create(id: SessionId, meta: SessionHeaderMeta, seed?: readonly SessionEvent[]) {

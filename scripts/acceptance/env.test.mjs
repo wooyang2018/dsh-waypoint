@@ -33,7 +33,7 @@ function facts(overrides = {}) {
     nodeVersion: 'v26.13.1',
     npmPrefix: '/data/home/dev/.nvm/versions/node/v26.13.1',
     dshPath: '/data/home/dev/.nvm/versions/node/v26.13.1/bin/dsh',
-    dshVersion: '0.2.2-rc.5',
+    dshVersion: '0.3.0-rc.2',
     pnpm: '11.21.0',
     python: 'Python 3.11.6',
     git: 'git version 2.43.7',
@@ -53,11 +53,11 @@ function facts(overrides = {}) {
 
 /** @param {Partial<import('./env.mjs').AgentState>} [overrides] */
 function state(overrides = {}) {
-  return { present: true, agentVersion: '1.1.4', dshVersion: '0.2.2-rc.5', port: 38775, pid: 2363033, pidAlive: true, startedAt: '', ...overrides }
+  return { present: true, agentVersion: '1.1.4', dshVersion: '0.3.0-rc.2', port: 38775, pid: 2363033, pidAlive: true, startedAt: '', ...overrides }
 }
 
 test('a clean host certifies ok and still reports the nohup deployment', () => {
-  const result = certify(facts(), state(), { dshVersion: '0.2.2-rc.5', agent: true })
+  const result = certify(facts(), state(), { dshVersion: '0.3.0-rc.2', agent: true })
   assert.equal(result.status, 'ok')
   assert.deepEqual(result.problems, [])
   assert.match(result.warnings.join(' '), /nohup/u)
@@ -129,9 +129,9 @@ test('a version-manager shell that hides node is a hard stop', () => {
 })
 
 test('a dsh version that is not the build target is refused', () => {
-  const result = certify(facts({ dshVersion: '0.2.2-rc.3' }), state(), { dshVersion: '0.2.2-rc.5' })
+  const result = certify(facts({ dshVersion: '0.3.0-rc.1' }), state(), { dshVersion: '0.3.0-rc.2' })
   assert.equal(result.status, 'invalid')
-  assert.match(result.problems.join(' '), /!= required 0\.2\.2-rc\.5/u)
+  assert.match(result.problems.join(' '), /!= required 0\.3\.0-rc\.2/u)
 })
 
 test('an absent agent state is refused when the scenario needs the agent', () => {

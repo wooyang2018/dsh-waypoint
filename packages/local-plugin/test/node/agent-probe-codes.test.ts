@@ -25,7 +25,7 @@ const live = {
   startedAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:05.000Z',
   agentVersion: '1.5.1',
-  dshVersion: '0.2.2-rc.5',
+  dshVersion: '0.3.0-rc.2',
   url: 'http://127.0.0.1:41234',
 } as const
 

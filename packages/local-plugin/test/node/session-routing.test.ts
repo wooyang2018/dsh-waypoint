@@ -182,11 +182,11 @@ async function fixture() {
   /**
    * A factory that ends in this fixture's own `sessions.create`.
    *
-   * DSH 0.3 moved durable Session creation onto `sessionData.create`, and the
-   * mirror calls that whenever no factory was injected. Providing the real service
-   * here would mean reproducing `Session.fromData`'s whole expected shape, so the
-   * fixture takes the seam the mirror already offers and hands back the store's own
-   * Session — the same object `ctx.get('sessions')` answers with, which is what the
+   * Durable Session creation is `sessionData.create`, and the mirror calls that
+   * whenever no factory was injected. Providing the real service here would mean
+   * reproducing `Session.fromData`'s whole expected shape, so the fixture takes
+   * the seam the mirror already offers and hands back the store's own Session —
+   * the same object `ctx.get('sessions')` answers with, which is what the
    * cases below then look up.
    */
   const sessionFactory = {

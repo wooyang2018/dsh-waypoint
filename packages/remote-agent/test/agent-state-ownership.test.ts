@@ -47,7 +47,7 @@ function record(pid: number, extra: Partial<AgentState> = {}): AgentState {
     startedAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:05.000Z',
     agentVersion: '1.6.0',
-    dshVersion: '0.3.0-rc.1',
+    dshVersion: '0.3.0-rc.2',
     url: 'http://127.0.0.1:41234',
     ...extra,
   }

@@ -8,7 +8,7 @@ const BASE = {
   profile: 'web',
   port: 0,
   dshHome: '$HOME/.dsh',
-  dshVersion: '0.3.0-rc.1',
+  dshVersion: '0.3.0-rc.2',
 } as const
 
 describe('restart script', () => {

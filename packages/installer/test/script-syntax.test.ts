@@ -47,7 +47,7 @@ const BOOTSTRAP_OPTIONS = {
   profile: 'web',
   port: 0,
   dshHome: '/srv/dsh',
-  dshVersion: '0.3.0-rc.1',
+  dshVersion: '0.3.0-rc.2',
   pnpmVersion: '11.21.0',
   start: 'systemd',
   agentTarball: '/tmp/agent.tgz',
@@ -141,7 +141,7 @@ function expandedUnit(template: string): string {
     DSH_HOME: '/home/tester/.dsh',
     DSH_PREFIX: '/home/tester/.npm-global',
     DSH_NODE_BIN_DIR: '/home/tester/.nvm/versions/node/v22.19.0/bin',
-    DSH_VERSION: '0.3.0-rc.1',
+    DSH_VERSION: '0.3.0-rc.2',
     // Must be an existing executable: `verify` checks the `ExecStart` binary.
     DSH_BIN: '/usr/bin/true',
     PORT: '8787',
@@ -194,7 +194,7 @@ describe('rendered scripts parse as bash', { skip: BASH ? false : 'no bash on th
   it('the restart script', () => {
     parses(
       'renderRestartScript',
-      renderRestartScript({ profile: 'web', port: 0, dshHome: '/srv/dsh', dshVersion: '0.3.0-rc.1', start: 'systemd' }),
+      renderRestartScript({ profile: 'web', port: 0, dshHome: '/srv/dsh', dshVersion: '0.3.0-rc.2', start: 'systemd' }),
     )
   })
 

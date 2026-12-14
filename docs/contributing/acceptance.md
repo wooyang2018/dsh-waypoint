@@ -164,7 +164,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 {
   "id": "env-certify",
   "title": "A real SSH host is certifiable for acceptance runs",
-  "requires": { "dshVersion": "0.3.0-rc.1", "agent": true },
+  "requires": { "dshVersion": "0.3.0-rc.2", "agent": true },
   "steps": [
     { "verb": "env.certify" },
     {

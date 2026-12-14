@@ -504,11 +504,11 @@ export function WorkspaceSection({ api, t, host, busy, setBusy, onHostChanged }:
                 archived: String(archived),
               })
               : fill(t, 'settings.sessionsVisible', { count: String(workspace.sessionIds.length) })
-            // The menu offers only what this row and this agent can actually do: a
-            // removed row has no mirror to open, and an older agent cannot deliver a
-            // rename or a delete at all. Restore is the removed row's first entry —
-            // it is the one thing that row exists for, and a second button on the row
-            // repeated the menu without earning its width.
+            // The menu offers only what this row and its agent can actually do: a
+            // removed row has no mirror to open, and an agent that cannot deliver a
+            // rename or a delete does not offer them. Restore is the removed row's
+            // first entry — it is the one thing that row exists for, and a second
+            // button on the row repeated the menu without earning its width.
             const actions: MenuAction[] = []
             if (workspace.mirror === 'removed') {
               actions.push({

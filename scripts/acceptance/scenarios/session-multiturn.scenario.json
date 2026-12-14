@@ -2,7 +2,7 @@
   "id": "session-multiturn",
   "title": "Two prompts in a row reach the remote Session as exactly two user messages, with no duplicated echo",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "host",
     "model": true,

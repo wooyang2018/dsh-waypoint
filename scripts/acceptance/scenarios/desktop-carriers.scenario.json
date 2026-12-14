@@ -2,7 +2,7 @@
   "id": "desktop-carriers",
   "title": "The desktop shell delivers an external address where a browser would open a window",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "driver": "desktop",
     "agent": true,
     "pluginConfig": {

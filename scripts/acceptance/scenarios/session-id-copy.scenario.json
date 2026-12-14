@@ -2,7 +2,7 @@
   "id": "session-id-copy",
   "title": "A mirrored Session's row menu copies the id the host answers to, beside the local one",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

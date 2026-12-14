@@ -491,8 +491,8 @@ export class RemoteAgentService {
         'session.create',
         // Conditional like the four session-scoped writers: the route exists in
         // this build, but the cut is performed by the Host's own controller, so a
-        // profile whose controller cannot fork (an older DSH composition) must not
-        // advertise a capability the mirror would then trust.
+        // profile whose controller cannot fork must not advertise a capability
+        // the mirror would then trust.
         ...this.#canFork() ? ['session.fork' as const] : [],
         // Same argument as the fork above: the route is always here, but the
         // child is started by this profile's own `subagents` service, so a host
@@ -2135,19 +2135,10 @@ export class RemoteAgentService {
   /**
    * Browser-authenticated path of the remote DSH Web UI, relative to its origin.
    *
-   * DSH 0.3 moved the launch-token URL out of Connection and into the Token
-   * plugin, which *publishes* it through `webserver/entry-url` instead of
-   * exposing an `authenticatedUrl` method. Reading only the old member therefore
-   * answered `/` on every 0.3 host: the button opened the tunnel root, the remote
-   * served its sign-in page, and nothing said a credential had been left behind —
-   * a missing token looked exactly like a working button that lands on a login
-   * form.
-   *
-   * Both carriers are tried, newest first, because this agent still supports the
-   * 0.2.2 line where `connection.authenticatedUrl` is the only one. Only an
-   * address carrying exactly one non-empty `token` parameter is accepted: an
-   * entry contributed for another purpose must never be handed out as a
-   * credential.
+   * The Token plugin *publishes* the launch-token URL through
+   * `webserver/entry-url` as `{ label, url, open }` entries. Only an address
+   * carrying exactly one non-empty `token` parameter is accepted: an entry
+   * contributed for another purpose must never be handed out as a credential.
    *
    * The base is the listener origin rather than `webApp.getAdvertisedUrl()`. The
    * tunnel maps its local root onto this listener's root, so a `publicUrl`
@@ -2161,7 +2152,7 @@ export class RemoteAgentService {
       this.ctx.logger.warn('dsh-waypoint-agent: no Web UI URL before the listener binds: %s', String(error))
       return { path: '/' }
     }
-    const url = this.#publishedEntryUrl(origin) ?? this.#legacyAuthenticatedUrl(origin)
+    const url = this.#publishedEntryUrl(origin)
     if (url === undefined) {
       // Worth one line: the click will land on the remote's sign-in page, and the
       // operator's next question is why the plugin did not carry a token.
@@ -2182,13 +2173,6 @@ export class RemoteAgentService {
       if (candidate !== undefined) return candidate
     }
     return undefined
-  }
-
-  /** The 0.2.2 member that DSH 0.3 removed from `ctx.connection`. */
-  #legacyAuthenticatedUrl(origin: string): URL | undefined {
-    const connection = contextService<{ authenticatedUrl?: (baseUrl: string) => string }>(this.ctx, 'connection')
-    if (typeof connection?.authenticatedUrl !== 'function') return undefined
-    return launchTokenUrl(connection.authenticatedUrl(origin), origin)
   }
 
   // --------------------------------------------------------------------------

@@ -2,7 +2,7 @@
   "id": "workspace-remove",
   "title": "Removing a mirrored workspace from the sidebar leaves the remote workspace alone",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {

@@ -73,7 +73,7 @@ function serviceFor(ctx: unknown): RemoteAgentService {
     startedAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     agentVersion: '0.0.0-test',
-    dshVersion: '0.2.2-rc.5',
+    dshVersion: '0.3.0-rc.2',
     url: 'http://127.0.0.1:40001',
   }
   return new (RemoteAgentService as unknown as {

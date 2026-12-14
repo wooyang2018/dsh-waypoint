@@ -2,7 +2,7 @@
   "id": "settings-remove-host-refused",
   "title": "Confirming Remove host drops the registration and leaves the panel on its empty state",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {

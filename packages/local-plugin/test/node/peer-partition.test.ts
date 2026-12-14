@@ -72,9 +72,8 @@ const REQUIRED_PEERS: readonly string[] = [
   '@deepseek-ai/dsh-api-terminal-controller',
   /**
    * `appendPluginRecord` lives here, and the mirror calls it to write its own
-   * plugin records into the host's log. DSH 0.3 moved it out of `dsh-session`,
-   * which is why this became a hard requirement rather than part of the
-   * always-present core the plugin could assume.
+   * plugin records into the host's log. It is a hard requirement because the
+   * plugin cannot assume the package is part of the always-present core.
    */
   '@deepseek-ai/dsh-session-store',
   /**

@@ -35,7 +35,7 @@ class LocalError extends Error {
 }
 
 /** @type {import('./checks.mjs').Markers} */
-const markers = { manifest: '1.1.4', build: '1.1.4-dev-test', buildBase: '1.1.4', dshTarget: '0.2.2-rc.5', target: 'acceptance-host' }
+const markers = { manifest: '1.1.4', build: '1.1.4-dev-test', buildBase: '1.1.4', dshTarget: '0.3.0-rc.2', target: 'acceptance-host' }
 
 test('one failure outranks an open question', () => {
   const checks = createChecks()
@@ -117,7 +117,7 @@ test('expectations resolve markers, honour min, and report a missing observation
   applyExpect(
     checks,
     'step2.agent.state',
-    { agentVersion: '1.1.4', dshVersion: '0.2.2-rc.5', port: 38775, capabilities: ['session.prompt', 'approval.answer'] },
+    { agentVersion: '1.1.4', dshVersion: '0.3.0-rc.2', port: 38775, capabilities: ['session.prompt', 'approval.answer'] },
     { agentVersion: '$manifest', dshVersion: '$dshTarget', port: { min: 1024 }, capabilities: ['session.prompt'], absent: true },
     markers,
   )

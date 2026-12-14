@@ -2,26 +2,36 @@
 
 ## Unreleased
 
+### Changed
+
+- **Breaking: the plugin supports DSH 0.3 only.** `engines.dsh`,
+  `dsh.compatibility.dsh` and every DSH peer now carry the single range
+  `>=0.3.0-rc.1 <0.4.0-0`, with `0.3.0-rc.2` as the tested target. The 0.2 line
+  is no longer supported; the compatibility shims and their documentation are
+  gone. The supported baseline moves three coupled peers together (DSH packages,
+  `cordis` 4.2.0, `schemastery` 3.20.0).
+
+- **The `@` menu, terminal hand-back, tool switches and Session construction
+  follow the 0.3 service faces.** The file-reference adapter patches
+  `fileReferences.remoteList`; terminals forward `handBack` and implement
+  `release()`; tool switches re-register through `restrict({ deny })` instead of
+  a per-registration `when` predicate; Session creation uses `sessionData.create`
+  → `Session.fromData` → `sessions.enter` → `sessions.announce`; `appendPluginRecord`
+  is imported from `dsh-session-store`; and the agent route declares
+  `auth: 'anonymous'` while trusting its own bearer-token check.
+
 ### Fixed
 
 - **Open remote Web UI carries its launch token again, so the tab lands signed in
-  instead of on the host's sign-in page.** DSH 0.3 moved the launch-token URL out
-  of Connection and into the Token plugin, which *publishes* it through
-  `webserver/entry-url` rather than exposing `connection.authenticatedUrl`. The
-  agent still read only the removed member, so `/web-url` answered `{ path: "/" }`
-  on every 0.3 host: the button opened the tunnel root, the remote asked for
-  sign-in, and nothing anywhere said a credential had been left behind — a missing
-  token was indistinguishable from a working button with an unfamiliar landing
-  page. `webUrl()` now collects the published entry first and falls back to the
-  0.2.2 member, since this agent still supports that line; either candidate is
-  accepted only when it names this listener's origin and carries exactly one
-  non-empty `token`, and a host that publishes none now logs why instead of
-  answering `/` in silence. The base stays the listener origin rather than
-  `getAdvertisedUrl()`, because the tunnel fronts this listener's root and a
-  `publicUrl` path prefix would name one the tunnel does not serve.
-  `web-url.test.ts` pins both carriers and the four refusals (empty token, doubled
-  parameter, foreign origin, no credential at all); `desktop-carriers` is the
-  real-host half.
+  instead of on the host's sign-in page.** The Token plugin *publishes* the
+  launch-token URL through `webserver/entry-url` as `{ label, url, open }`
+  entries; `/web-url` answers `/` when no entry is found. Only an address naming
+  this listener's origin and carrying exactly one non-empty `token` is accepted.
+  The base stays the listener origin rather than `getAdvertisedUrl()`, because
+  the tunnel fronts this listener's root and a `publicUrl` path prefix would name
+  one the tunnel does not serve. `web-url.test.ts` pins the carrier and the four
+  refusals (empty token, doubled parameter, foreign origin, no credential at
+  all); `desktop-carriers` is the real-host half.
 
 - **A new mirrored session is published, not just stored.** DSH 0.3 split local
   Session construction in two, and the mirror called only the first half:

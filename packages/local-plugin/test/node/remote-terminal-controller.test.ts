@@ -26,9 +26,9 @@ function fakeController() {
     attach() { calls.push('local:attach'); return (async function* () { yield { type: 'state', sequence: 0, info, writable: true } })() },
     rename() { calls.push('local:rename') },
     close() { calls.push('local:close'); return Promise.resolve() },
-    // Added in DSH 0.3: handing a terminal back to the remote's own UI. The double
-    // records the call so a case can prove the mirror forwarded it rather than
-    // closing the terminal locally.
+    // Handing a terminal back to the remote's own UI. The double records the
+    // call so a case can prove the mirror forwarded it rather than closing the
+    // terminal locally.
     handBack() { calls.push('local:handBack'); return Promise.resolve('handed-back' as const) },
     openForAgent() { calls.push('local:openForAgent'); return Promise.resolve({ id: 'local-agent' }) },
     readScreen() { calls.push('local:readScreen'); return Promise.resolve({ text: 'local screen', totalLines: 1, lineBegin: 0, lineEnd: 1, truncated: false }) },

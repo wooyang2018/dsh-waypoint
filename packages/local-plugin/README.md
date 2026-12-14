@@ -29,18 +29,17 @@ The same three views in the dark theme:
 
 This plugin targets the official **DSH Desktop** application. Supported versions:
 
-- [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.3.0-rc.1`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)
+- [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.3.0-rc.2`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)
 - Plugin [`1.6.0`](https://www.npmjs.com/package/dsh-waypoint)
-- Remote DSH [`0.3.0-rc.1`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1) (tested; new installs follow the local DSH version)
+- Remote DSH [`0.3.0-rc.2`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) (tested; new installs follow the local DSH version)
 - Remote [Node.js `22.19+`](https://nodejs.org/en/download) on Linux/macOS
 - No interpreter is needed for **New terminal**: the PTY is forked inside the remote agent by
   `@lydell/node-pty`, whose prebuilt binary ships with the agent (Linux x64/arm64, macOS). A platform
   without one loses only **New terminal**, and the error names it.
 
-Other DSH GUI plugins, forks, modified clients, and other DSH versions have not been tested. The
-desktop client and the remote runtime are tested on `0.3.0-rc.1`; new remote installs follow the
-local DSH runtime version by default. Pin `remoteDshVersion` to override it. The package dependency
-range is permissive for installation only; it is not a support guarantee.
+Other DSH GUI plugins, forks, modified clients, and non-DSH GUIs have not been tested. This release
+supports the DSH 0.3 line (`0.3.0-rc.2` tested, range `>=0.3.0-rc.1 <0.4.0-0`); new remote installs
+follow the local DSH runtime version by default. Pin `remoteDshVersion` to override it.
 
 ## What it does
 

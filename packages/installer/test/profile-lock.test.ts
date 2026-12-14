@@ -28,7 +28,7 @@ function render(start: 'systemd' | 'nohup'): string {
     profile: 'web',
     port: 0,
     dshHome: '$HOME/.dsh',
-    dshVersion: '0.3.0-rc.1',
+    dshVersion: '0.3.0-rc.2',
     pnpmVersion: '11.21.0',
     start,
     agentTarball: '/tmp/a.tgz',

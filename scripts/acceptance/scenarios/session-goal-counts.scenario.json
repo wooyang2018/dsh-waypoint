@@ -2,7 +2,7 @@
   "id": "session-goal-counts",
   "title": "Every goal round a change claims is a round the mirrored transcript actually holds",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "host",
     "model": true,

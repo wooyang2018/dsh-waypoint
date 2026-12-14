@@ -154,11 +154,10 @@ describe('a remote plugin record replayed from a snapshot', () => {
     // satisfy DSH. `assertSessionEventEnvelope` in `dsh-session` lists `ignorable`
     // among the allowed keys and requires it to be `true` or absent.
     //
-    // This used to build a `Session` through the constructor. DSH 0.3 removed both
-    // `Session.create` and the store's `create`, and constructing one now needs the
-    // `sessionData` service to have written a header to storage first — a dependency
-    // this fixture has no reason to carry. `checkSessionLog` is the function that
-    // change made public, and it runs exactly the seed invariants the construction
+    // Building a `Session` needs the `sessionData` service to have written a
+    // header to storage first — a dependency this fixture has no reason to carry.
+    // `checkSessionLog` is the function that runs the seed invariants without
+    // constructing one.
     // path enforces, so the assertion keeps its subject without the scaffolding.
     const seed = toSeedEvent(
       { seq: 7, time: REMOTE_EVENT_TIME, type: REMOTE_RECORD_TYPE, data: REMOTE_RECORD_DATA as never, ignorable: true },

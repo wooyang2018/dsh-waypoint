@@ -76,11 +76,11 @@ export const TERMINAL_CONTROLLER_METHOD_SIGNATURES: Readonly<Record<string, Stoc
   retain: { arity: 3, returnsPromise: false },
   attach: { arity: 3, returnsPromise: false },
   /**
-   * Added in DSH 0.3: a terminal attached through a mirror can be handed back to
-   * the remote's own UI, and this plugin has to forward that rather than answer
-   * locally — closing a terminal the mirror only borrowed would otherwise tell the
-   * host nothing. Three arguments: the Agent, the terminal id, and whether the
-   * host's UI already confirmed the hand-back.
+   * A terminal attached through a mirror can be handed back to the remote's own
+   * UI, and this plugin forwards that rather than answering locally — closing a
+   * terminal the mirror only borrowed would otherwise tell the host nothing. Three
+   * arguments: the Agent, the terminal id, and whether the host's UI already
+   * confirmed the hand-back.
    */
   handBack: { arity: 3, returnsPromise: true },
   rename: { arity: 3, returnsPromise: false },
@@ -116,12 +116,10 @@ export const SESSION_CONTROLLER_RENAME_SIGNATURES: Readonly<Record<string, Stock
  * The `fork` method the fork forwarder replaces.
  *
  * `returnsPromise` is deliberately omitted, for the same reason as
- * {@link FILE_REFERENCE_METHOD_SIGNATURES}: `0.3.0-rc.1` reduced `fork` to
- * `fork(request) { return this.commands.fork(request) }` — a plain method
- * returning the inner promise, no longer declared `async`. `checkStockShape`
- * sees a promise only through that keyword, so a declared `true` reports a
- * mismatch on every start and leaves mirror forking silently disabled, which is
- * this check's own failure mode inverted into a false alarm.
+ * {@link FILE_REFERENCE_METHOD_SIGNATURES}: `fork(request)` is a plain method
+ * returning the inner promise, not an `async` method. `checkStockShape` sees a
+ * promise only through that keyword, so declaring `true` would report a mismatch
+ * on every start and leave mirror forking disabled.
  *
  * The replacement's shape still matters: it must be a plain function returning a
  * promise, never an `async` one, and `checkReplacementShape` covers that half.
@@ -143,16 +141,14 @@ export const WORKSPACE_CONTROLLER_RENAME_SIGNATURES: Readonly<Record<string, Sto
 /**
  * The `fileReferences` method the `@` menu replaces, with its stock shape.
  *
- * `remoteList` rather than `list`. `0.3.0-rc.1` declares
+ * `remoteList` rather than `list`. The class declares
  * `@Remote('list') remoteList(agent, query, signal): Promise<…>` as a plain
  * method returning `this.list(…)`, and the Gateway resolves that *implementation*
- * name off the instance — so patching `list` installs a method the browser's
+ * name off the instance — patching `list` would install a method the browser's
  * generated Remote never calls.
  *
- * `returnsPromise` is omitted rather than declared. `checkStockShape` detects a
- * promise by the `async` keyword and this method is not `async`; declaring
- * `false` would be a claim nobody verified, and declaring `true` would report
- * every start as a shape mismatch.
+ * `returnsPromise` is omitted rather than declared: `checkStockShape` detects a
+ * promise by the `async` keyword and this method is not `async`.
  */
 export const FILE_REFERENCE_METHOD_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   remoteList: { arity: 3 },

@@ -2,7 +2,7 @@
   "id": "attachment-roundtrip",
   "title": "A file dropped on a mirrored Session's composer reaches the remote Session",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

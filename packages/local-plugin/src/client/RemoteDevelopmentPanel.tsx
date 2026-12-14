@@ -383,7 +383,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
 
       {/* A bypassed routing surface is why a mirrored tree looks empty or a
           remote cwd is refused; saying so here beats leaving it in the log.
-          `?.` keeps a state snapshot from an older host renderable. */}
+          `?.` keeps a state snapshot renderable. */}
       {state !== null && (state.fileRouting?.status === 'bypassed' || state.workingDirectoryRouting?.status === 'bypassed') && (
         <div className="dshwp-detail dshwp-agent-outdated" role="status">
           {state.fileRouting?.status === 'bypassed' && <p>{t('settings.fileRoutingBypassed')}</p>}
