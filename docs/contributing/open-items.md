@@ -65,8 +65,8 @@
 | 全局「新建会话」动作解析到当前远端工作区 | 已覆盖 | `new-session-global`：侧边栏顶部的 **新建会话** 在镜像工作区打开时仍走远端路径，且远端会话数不变（惰性）。**按钮的 accessible name 是「新建会话」，不是「新会话」**——后者是侧边栏顶部那个本地动作 |
 | 连点两次工作区的「新建会话」仍保持远端创建惰性 | 已覆盖 | `new-session-twice`：连点两次之后 `session.list { compare: true }` 仍答 `unchanged` |
 | 镜像会话里敲 `/` 出现远端命令 | 已覆盖 | `session-slash-menu`：点输入框的 **添加文件或调用指令** 打开 `/` 菜单，断言其中出现 **压缩 compact**、**目标 goal**、**下载日志 export** 三项——这些由远端 Agent 组合，本地菜单没有 |
-| 审批到达本地 UI 且决定回到远端 | **场景已写好并在 `native3` 上跑过；卡在凭据，不是卡在场景** | `session-approval-card`：先 `agent.info` 断言 `session.approval` **在能力清单里**（能力名修复的直接证据），再设 `ask`、发一条要求写文件的提示、等卡片、点允许、断言远端日志有 `approval/asked` 与 `approval/decided`。`native3` 上那一轮以 `MISSING_CREDENTIAL` 结束：该主机唯一的 provider 是 `tt-switch-…`，本机代理在监听但 `dsh web` 的进程环境里没有那个变量。补它需要一台把 key 放进 `dsh web` 环境的机器 |
-| 提问到达本地卡片 | **未覆盖，同上** | 同样要模型主动调 `ask_user_question`，卡在同一个凭据上 |
+| 审批到达本地 UI 且决定回到远端 | 已覆盖 | `session-approval-card`：先 `agent.info` 断言 `session.approval` 在能力清单里（能力名修复的直接证据），再设成 `ask`、发一条让模型以 `danger-full-access` 越出工作区执行 bash 的提示（DSH 0.3 的 workspace-write 不再对工作区内写文件询问）、等卡片、点允许、断言远端日志有 `approval/asked` 与 `approval/decided`。`mirrorRemote: false` 下审批流现在在镜像挂载时附着；之前只在目录同步里打开，草稿路径永远收不到卡片 |
+| 提问到达本地卡片 | **未覆盖** | 需要模型主动调 `ask_user_question`；审批流那半的挂载修复让两个桥同时受益（`packages/local-plugin/test/node/approval-queue.test.ts` 钉住了挂载时两条流都开），但还没有一个 UI 场景把提问卡走完 |
 | 两个工作区的未发送草稿互相隔离 | 已覆盖 | `draft-isolation`：往第 0 行输入、切到第 1 行时 `ui.selected` 断言选中换了且输入框为空，切回来草稿恢复。**「切换发生」由 `aria-selected` 证明**，所以「草稿被共享」与「点击没生效」不再混为一谈 |
 | 重启后创建的原生空白在第一次提示时被提拔 | **有场景，但本机报 `environment-invalid`** | `blank-promotion`：经侧边栏「新建会话」创建空白、断言远端列表不动、重启宿主、从留下的 composer 发第一条提示。它不声明 provider 门禁——`needsProvider` 随 `22101a1` 一起删除了；本机 `environment-invalid` 来自环境认证这一层 |
 
@@ -181,9 +181,9 @@
 
 以下每条**不是人的待办**，是 agent 还没做成的事——缺的是环境或能力，不是缺一个人去点。
 
-- **审批到达本地卡片并把决定送回远端。** 缺的是一个**产品层**的决定，不是场景。DSH 把审批服务注册成 `approval`，而本仓库曾有九处代码查 `userApproval`；`ctx.get` 对没注册的名字答 `undefined`，于是 `#canSetApprovalPolicy()` 永远答 false、agent 从不广告 `session.approval`、`installMirroredApprovalPolicy` **静默返回空 disposer**。**已经改完**，两个方向都有断言。剩下要做的只是**在真机上跑一遍**，那需要一台配好凭据、能让模型真的调一个写工具的主机。
+- **审批到达本地卡片并把决定送回远端。** **已由 `session-approval-card` 在真机上覆盖**：先查 `session.approval` 在能力清单里（DSH 把审批服务注册成 `approval`，而本仓库曾有九处代码查 `userApproval`，`ctx.get` 对没注册的名字答 `undefined`，于是策略永远设不上、`session.approval` 从不被广告、`installMirroredApprovalPolicy` 静默返回空 disposer——**已经改完**），再设 `ask`、发一条让模型以 `danger-full-access` 越出工作区执行 bash 的提示（workspace-write 不对工作区内写文件询问，所以写文件那条提示在 0.3 上不再触发审批），等卡片、点允许，断言远端日志有 `approval/asked` 与 `approval/decided`。它还带出一条产品修复：`mirrorRemote: false` 下没有目录同步，审批流和提问流只作为 `#syncHost` 的副作用被打开，于是草稿路径永远收不到卡片；现在镜像挂载时也附着（`#ensureHostStreams`，`packages/local-plugin/src/mirror/service.ts`），`packages/local-plugin/test/node/approval-queue.test.ts` 用两条流各一例钉住。
 
-- **提问到达本地卡片。** 这一条试了八种假设，全部实测推翻：`mirrorRemote: false`（设成 `true` 结果相同）、能力守卫（`question.follow` 在 agent 广告的能力清单里）、路由路径（`/questions/events` 确实在已部署的包里）、agent 版本（换成 `1.5.1` 后结果相同）、本地流未连（`#syncHost` 是唯一调用者）。**当前状态是可复现的观测，不是结论**：`ask_user_question` 被调用（`tool/call` 有 1 条），`tool/result` 永远是 0，页面无卡片，主机日志无 warning。
+- **提问到达本地卡片。** 同一条挂载修复让提问桥也受益（它和审批流在同一个 `#ensureHostStreams` 里附着），但没有 UI 场景把提问卡走完。此前试过的八种假设（`mirrorRemote: true`、能力守卫、路由路径、agent 版本、本地流未连）里，「本地流未连」是唯一与「`ask_user_question` 被调用、`tool/result` 永远是 0、页面无卡片、主机日志无 warning」这个观测吻合的解释——审批流那次 UI 场景证明了这正是 0.3 上草稿路径的失效方式。要闭合它，需要一条让模型主动调 `ask_user_question` 并点掉卡片的场景。
 
 - **重启后原生空白在第一次提示时被提拔。** 链路已经全部打通（`blank-promotion` 场景）。它在本机仍报 `environment-invalid`，但原因**不再是插件缺陷，也不再是门禁**：当初让它在**每台**主机上都失败的那个缺陷——`#createBlankSession` 在 `#defaultSelection()` 为空时硬编码回退到 `deepseek-official`——已由 `22101a1` 修掉，**同一次提交把 `needsProvider` 那道门也一起删了**。所以这一条现在是「等一台能真的答一轮的主机」，与第一条同类。
 

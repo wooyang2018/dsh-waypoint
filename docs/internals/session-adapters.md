@@ -263,6 +263,8 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 `ensureStream(host)`（`packages/local-plugin/src/mirror/approval-bridge.ts`）每台主机一条流，用一个 `AbortController` 记在 map 里。分发是 fire-and-forget，所以 rejection **必须**在这里捕获：没有别的东西 await 这次调用，而一次未处理的 rejection 对 Node 来说是进程退出。失败只记一条 warn，流结束时就把它从 map 里摘掉——于是下一次 `ensureStream` 会重建它，这正是重连能自己恢复的原因。
 
+**流在镜像挂载时也附着，不只在对账时。** 两条流原来只在 `#syncHost`（`packages/local-plugin/src/mirror/service.ts`）里被打开，而 `mirrorRemote: false` 下 `start()` 在对账之前就返回了。开在镜像工作区里的草稿不需要目录对账就会物化并挂载，于是那条路径上的远端审批**没有流**：远端日志有 `approval/asked`，本地不出现卡片，工具调用一直挂着。现在 `#mountRuntime` 也调用 `#ensureHostStreams`（审批流与提问流一起，`ensureStream` 幂等），`packages/local-plugin/test/node/approval-queue.test.ts` 用 `mirrorRemote: false` 的 fixture 各钉了一例；真机上的证据是 `session-approval-card`。
+
 ### 没有订阅者时必须让位给 `next()`
 
 远端的 `approval/request` 监听器在认领请求前**必须先问有没有本地流连着**（`hasApprovalSubscriber()`，由 `attachApprovalStream()` 计数，`streamApprovals` 在打开流时登记、关闭时注销）。没有订阅者就 `return next()`，把请求交回瀑布链条。审批状态与认领逻辑在 `packages/remote-agent/src/approvals.ts` 的 `ApprovalBridge` 中，`service.ts` 只负责绑定 DSH 事件并委托它。
@@ -292,7 +294,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 `#dispatch`（`packages/local-plugin/src/mirror/approval-bridge.ts`）先查运行时。没有运行时意味着两件事：
 
 - 如果镜像记录存在、而它的工作区在本地被移除了，**直接返回**——拆掉本地镜像不该让之后的远端工具调用被拒。这个决定留给另一个客户端或远端的审批策略。
-- 否则**入队**（`#enqueue`）等挂载，`flush(record)` 在运行时出现时把队列交出去。"最早一次会话同步之前审批流就已经建立"是常态，所以这条队列不是兜底而是主路径。
+- 否则**入队**（`#enqueue`）等挂载，`flush(record)` 在运行时出现时把队列交出去。"最早一次会话同步之前审批流就已经建立"是常态，所以这条队列不是兜底而是主路径。挂载本身现在也会附着流（见上），所以入队不再是草稿路径上的唯一机会：审批先到、镜像后挂、流在挂载时跟上，队列把它交给刚出现的运行时。
 
 ### 可见性不是门
 
