@@ -472,6 +472,13 @@ describe('bootstrap rendering', () => {
     const none = fromOptions(parseArgs(['plan', '--target', 'example-host', '--start', 'none']), '/tmp/agent.tgz')
     assert.match(none, /start mode none/)
     assert.doesNotMatch(none, /systemctl --user enable/)
+    // `none` still installs into the profile before it declines to start a
+    // process, so the profile name must be assigned in this mode too. Without it
+    // `PROFILE_DIR="$DSH_HOME/profiles/$PROFILE"` aborts under `set -u` before
+    // `dsh plugin add` ever runs.
+    assert.match(none, /^PROFILE='web'$/mu)
+    assert.match(none, /^PROFILE_DIR="\$DSH_HOME\/profiles\/\$PROFILE"$/mu)
+    assert.doesNotMatch(none, /^PORT=/mu)
     const systemd = fromOptions(options, '/tmp/agent.tgz')
     assert.match(systemd, /systemctl --user restart dsh-waypoint-agent\.service/)
   })

@@ -68,15 +68,18 @@ export function renderBootstrapScript(options: BootstrapOptions): string {
   if (options.noProxy !== undefined) assertConfigSafe(options.noProxy, 'noProxy')
   const startBlock = renderStartBlock(options)
   const minimumNodeVersion = `${minimumNodeFloor().major}.${minimumNodeFloor().minor}.0`
-  // Emitted only where something reads them. shellcheck found all four of these
-  // assigned and unused in some configuration — `PROFILE` and `PORT` in
-  // `remoteStart: none`, the two model variables when the remote runs on its own
-  // credentials, `GLOBAL_PREFIX` always. An assignment left in place because
-  // "another mode reads it" is exactly the shape that hides a real orphan, so
-  // each one is conditional and `GLOBAL_PREFIX` is gone.
-  const profileLine = options.start === 'none'
-    ? ''
-    : `PROFILE=${shellLiteral(options.profile)}\n`
+  // Emitted only where something reads them. shellcheck found these assigned
+  // and unused in some configuration — `PORT` in `remoteStart: none`, the two
+  // model variables when the remote runs on its own credentials, `GLOBAL_PREFIX`
+  // always. An assignment left in place because "another mode reads it" is
+  // exactly the shape that hides a real orphan, so each one is conditional and
+  // `GLOBAL_PREFIX` is gone.
+  //
+  // `PROFILE` is read in every start mode: the profile is where the agent
+  // package is installed, which `none` still does before it declines to start a
+  // process. Omitting it made the generated script fail at `PROFILE_DIR=...`
+  // under `set -u` before the install ran.
+  const profileLine = `PROFILE=${shellLiteral(options.profile)}\n`
   // `none` starts nothing, so no port is passed to anything. The state-file
   // readout still prints a port, but it parses it out of `agent.json`.
   const portLine = options.start === 'none' ? '' : `PORT=${shellLiteral(String(options.port))}\n`
