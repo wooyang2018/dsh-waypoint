@@ -4496,7 +4496,9 @@ export class RemoteMirrorService {
    *
    * The last rung exists only for a reused draft whose `model/selection` is in its
    * own log; it is not a fallback for a materialized mirror, whose authoritative
-   * answer is the replayed event.
+   * answer is the replayed event. A caller deciding whether the host is already
+   * on a selection must pass `fallbackToOptions = false`: the Agent's options are
+   * this profile's guess when the remote log has never named a model.
    *
    * @param runtime - the mirror whose choice to read.
    * @param fallbackToOptions - whether the Agent's options may answer.
@@ -5248,10 +5250,15 @@ export class RemoteMirrorService {
     }
     const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
     const runtime = this.#runtimes.get(localSessionId)
-    // A pick the host is already on is not a second round trip. `selectionFor`
-    // answers with the in-flight pick first, so this also collapses a double
-    // click into the single forward the host will see.
-    if (runtime !== undefined && sameSelection(this.selectionFor(runtime), selection)) return true
+    // A pick the host is already on is not a second round trip. Read the
+    // host-owned record only: the Agent's `options` rung is this profile's
+    // fallback when the remote log has no selection yet (a mirror mounted from a
+    // snapshot without a `request/header` takes it from the local default or
+    // FALLBACK_MODEL), and treating that as the host's current choice dropped
+    // the pick before it was sent. A remote whose default differs then never
+    // recorded the selection, so nothing was replayed and the picker stayed on
+    // the placeholder.
+    if (runtime !== undefined && sameSelection(this.selectionFor(runtime, false), selection)) return true
     if (runtime === undefined) {
       // A materialized mirror with no mounted runtime cannot show the pick; the
       // remote still records it, and the next mount replays it. Nothing local is
