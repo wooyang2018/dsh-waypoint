@@ -4,6 +4,20 @@
 
 ### Fixed
 
+- **Creating a remote workspace works for a directory that does not exist yet, and
+  says why when it cannot.** `POST /workspaces` handed the path straight to DSH's
+  `workspaceRegistry.create`, which only accepts one it can `realpath`: a missing
+  directory threw a plain `Error`, the route layer flattened it into `internal`,
+  and the Settings page rendered that as "the remote agent is unavailable" — so
+  the one thing a person does at that field, naming a folder they have not made
+  yet, was the one thing that could not work. The agent now resolves the path
+  first (`workspace-path.ts`): `~` is expanded against the account's home, a
+  missing directory is created with `mkdir -p`, a path that is a file is
+  `workspace/not-a-directory` (404) and one the host cannot create is
+  `workspace/directory-unwritable` (500), each carrying `details.path`.
+  `workspace.test.ts` proves all three against the real registry shape, including
+  that a literal `~` never reaches it.
+
 - **A wedged remote profile lock no longer needs a person to clear it, and our own
   `dsh plugin add` can no longer leave one behind.** Three hosts were stuck on
   `agent/unavailable` at the same time — native1 for 1 h 09 m, devcloud 1 h 16 m,

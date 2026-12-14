@@ -112,6 +112,8 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `request/too-large` | 413 | 请求体超过该路由上限（256 KiB；`session.prompt` 与 `command.execute` 是 12 MiB —— `AGENT_PROMPT_BODY_BYTES`），或冷会话扫描触及了上限 |
 | `route/not-found` | 404 | 未知路径 |
 | `workspace/not-found` | 404 | 该工作区 id 未在主机上注册 |
+| `workspace/not-a-directory` | 404 | `POST /workspaces` 的路径在这台主机上存在但不是目录。`details: { path }`。不是 `request/invalid`：请求没有畸形，是那个位置放不下工作区 |
+| `workspace/directory-unwritable` | 500 | 那条路径不存在、而主机也建不出它（权限或空间）。`details: { path }`。与上一条分开，因为下一步不同：一个要换路径，一个要让那个账号能在该位置写 |
 | `session/not-found` | 404 | 会话既不在内存里也无法通过持久化解析出来 |
 | `session/not-live` | 409 | 对一个冷会话用了只适用于活会话的路由：`/sessions/:id/events` 与 `/sessions/:id/assistant-events`（跟随需要内存里的日志）。那些会向会话自己的日志追加的写路由——`/commands/execute`、`/sessions/:id/approval`、`/sessions/:id/goals`、`/sessions/:id/team`、`/sessions/:id/queue`、`/sessions/:id/rename`、`/sessions/:id/working-directory`——会先解析会话并在它冷的时候 resume 它，所以它们只有在会话根本无法在这台主机上被拥有时才答这个码。`POST /catalog/commands` 与 `POST /catalog/skills` 则刻意从日志记录下来的 preset 与目录冷答，这正是"会话被 resume 之前菜单就能组合出来"的原因 |
 | `session/agent-busy` | 409 | 一次生成续跑被拒绝：没有失败的轮可续，或收件箱里已有输入、续跑会跳过它。`retryable: true` —— 那一轮结束后同一个调用就会成功。`details: { sessionId }`，消息是主机自己的句子 |
@@ -490,6 +492,8 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 - **只在本地的写会被回滚。** 本地镜像行命名成 `<主机标签> · <远端标题>`，所以只写在这里的标题在下次读目录之前都与主机不一致——而如果客户端跟踪远端标题，那次读会把这一行改回去。两个答案都比拒绝更糟。
 - **删除意味着注销，不是抹除。** registry 保留目录与每一份会话日志；主机自己的那些会话会在 Ungrouped 下重新出现。所以一个只镜像被归属会话的客户端必须退掉它的镜像，而不是指望那些会话出现在某个桶里。
 - **未知 id 不是失败。** `{ "deleted": false }` 回答"registry 不再持有这个 id"，那正是调用方要的状态——另一个客户端可能先删了它。
+
+**创建是三条路由里唯一一条自己解析路径的**（`POST /workspaces`，`workspace-path.ts`）。DSH 的 `workspaceRegistry.create` 只接受能 `realpath` 的目录：它先 `realpathNormalize`、再 `stat().isDirectory()`，两条都不是 `RemoteProtocolError`，所以照原样转发会让"目录还不存在"落到兜底的 `internal`。这个插件每一个创建工作区的入口都写着"创建"，因此这条路由先展开 `~`、再 `mkdir -p`，把三种答案分开：目录就在那里（继续）、那里是个文件（`workspace/not-a-directory`）、主机建不出它（`workspace/directory-unwritable`）。
 
 ## 16. 安全说明
 

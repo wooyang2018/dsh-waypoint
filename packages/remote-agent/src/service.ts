@@ -109,6 +109,7 @@ import {
   type RemoteSessionEventPage,
 } from '@dsh-waypoint/protocol'
 import { isLoopbackAddress } from './auth.ts'
+import { prepareWorkspacePath } from './workspace-path.ts'
 import { SubagentReceipts, type ForwardedSubagentActivation } from './subagent-receipts.ts'
 import {
   resolveConfig,
@@ -687,12 +688,19 @@ export class RemoteAgentService {
     return { sessions: summaries, archivedSessionIds: [...archived] }
   }
 
-  /** Register a remote workspace over the agent API. */
+  /**
+   * Register a remote workspace over the agent API.
+   *
+   * The directory is resolved *here*, before the registry sees it, because DSH's
+   * `create` only accepts a path it can `realpath`: a directory that does not
+   * exist yet reached it as a plain `Error` (ENOENT), which the route layer
+   * flattened into `internal` and the Settings page rendered as "the remote agent
+   * is unavailable". Every workspace-creation surface this plugin owns presents
+   * itself as creating one, so "make the directory if it is absent" is the
+   * reading that matches what the user asked for.
+   */
   async createWorkspace(request: CreateWorkspaceRequest): Promise<RemoteWorkspace> {
-    const path = request.path.trim()
-    if (path === '') {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: 'workspace path must not be empty' })
-    }
+    const path = await prepareWorkspacePath(request.path)
     const workspace = await this.ctx.workspaceRegistry.create(path, request.title)
     return projectWorkspaces([workspace as never])[0]!
   }

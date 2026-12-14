@@ -74,6 +74,8 @@ export const UI_TEXT_KEYS = [
   'error.workspaceDeleteUnsupported',
   'error.agentError',
   'error.directoryUnreadable',
+  'error.workspaceNotADirectory',
+  'error.workspaceDirectoryUnwritable',
   'error.sshConfigUnreadable',
   'error.portInvalid',
   'error.portForwardFailed',
@@ -173,6 +175,8 @@ export const ERROR_CODE_KEYS = {
   // the attachment service rather than "unsupported operation".
   'mirror/attachments-unavailable': 'error.mirrorAttachmentServiceUnavailable',
   'directory/unreadable': 'error.directoryUnreadable',
+  'workspace/not-a-directory': 'error.workspaceNotADirectory',
+  'workspace/directory-unwritable': 'error.workspaceDirectoryUnwritable',
   // Discovery found no readable root config. A code rather than the host's own
   // sentence: the scan runs in the host process and cannot know the user's
   // locale, and rendering `cannot read <path>: EACCES …` verbatim would leak an

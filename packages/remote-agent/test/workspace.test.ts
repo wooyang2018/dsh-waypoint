@@ -13,13 +13,14 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 import { listenReachable } from '../../../scripts/test/listen.ts'
 
 import {
+  AGENT_ROUTES,
   PROTOCOL_VERSION,
   sessionArchivePath,
   sessionUnarchivePath,
@@ -104,12 +105,36 @@ function host(options: {
   }
   const archivedSessionIds = [...options.archived ?? []]
   const headers = options.headers ?? []
+  /**
+   * Register one more directory, recording the path the agent resolved.
+   *
+   * The real registry canonicalizes with `realpath`, so a stub that accepted any
+   * string would let an unresolved `~` look like a success. Tests read
+   * `created` to assert what actually reached this layer.
+   */
+  const created: string[] = []
+  let nextId = rows.size
   const webServer = { port: 0, getOrigin: () => 'http://127.0.0.1:0' }
   const ctx = {
     webServer,
     workspaceRegistry: {
       list: () => [...rows.values()],
       get: (id: string) => rows.get(id),
+      async create(path: string, title?: string) {
+        created.push(path)
+        const id = `workspace-${String(nextId++)}`
+        const row: FakeWorkspace = {
+          id,
+          path,
+          title: title ?? path,
+          sessionIds: [],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          async setTitle(next: string) { this.title = next },
+        }
+        rows.set(id, row)
+        return row
+      },
       delete: async (id: string) => rows.delete(id),
       archivedSessionIds,
       async archiveSession() {
@@ -139,7 +164,7 @@ function host(options: {
       return undefined
     },
   }
-  return { ctx, rows, archivedSessionIds }
+  return { ctx, rows, archivedSessionIds, created }
 }
 
 async function agentFor(h: ReturnType<typeof host>): Promise<RemoteAgentService> {
@@ -360,5 +385,68 @@ describe('workspace capabilities', () => {  it('advertises both registration mut
     assert.ok(capabilities.includes('workspace.rename'))
     assert.ok(capabilities.includes('workspace.delete'))
     assert.ok(capabilities.includes('session.archive-list'))
+  })
+})
+
+/**
+ * Creating a workspace is the one registration path a person drives by hand, and
+ * the directory it names usually does not exist yet.
+ *
+ * Every case below is one that reached the registry as a plain `Error` before
+ * `prepareWorkspacePath` existed, so the route answered `internal` and the
+ * Settings page said the remote agent was unavailable. The point of the harness
+ * is the resolved path the stub recorded: an unresolved `~` or a relative
+ * spelling would still "pass" a stub that accepted any string.
+ */
+describe('workspace creation resolves its directory first', () => {
+  it('creates a directory that does not exist and registers the absolute path', async () => {
+    const h = host({ workspaces: [] })
+    const service = await agentFor(h)
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-new-ws-'))
+    tempDirs.push(dir)
+    const target = join(dir, 'nested', 'project')
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      const response = await post(base, AGENT_ROUTES.workspaces, { path: target, title: 'project' }, service.token)
+      assert.equal(response.status, 200, await response.clone().text())
+      assert.deepEqual(h.created, [target])
+      // The directory really is there now: the agent, not the caller, made it.
+      assert.equal((await stat(target)).isDirectory(), true)
+    } finally { await stop() }
+  })
+
+  it('expands a leading ~ against the account home rather than rejecting it', async () => {
+    const h = host({ workspaces: [] })
+    const service = await agentFor(h)
+    const leaf = `dsh-waypoint-home-${String(Date.now())}`
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      const response = await post(base, AGENT_ROUTES.workspaces, { path: `~/${leaf}` }, service.token)
+      assert.equal(response.status, 200, await response.clone().text())
+      const resolved = h.created[0]
+      assert.equal(resolved?.includes('~'), false, 'the registry must never see a literal ~')
+      assert.equal(resolved, join(homedir(), leaf))
+    } finally {
+      await stop()
+      await rm(join(homedir(), leaf), { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a file with workspace/not-a-directory instead of internal', async () => {
+    const h = host({ workspaces: [] })
+    const service = await agentFor(h)
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-waypoint-file-ws-'))
+    tempDirs.push(dir)
+    const file = join(dir, 'notes.txt')
+    await writeFile(file, 'x')
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      const response = await post(base, AGENT_ROUTES.workspaces, { path: file }, service.token)
+      assert.equal(response.status, 404)
+      const body = await response.json() as { error: { code: string; retryable: boolean; details?: { path?: string } } }
+      assert.equal(body.error.code, 'workspace/not-a-directory')
+      assert.equal(body.error.retryable, false, 'a file never becomes a directory on retry')
+      assert.equal(body.error.details?.path, file)
+    } finally { await stop() }
   })
 })

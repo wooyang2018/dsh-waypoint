@@ -20,6 +20,23 @@ export const PROTOCOL_ERROR_CODES = [
   'request/too-large',
   'route/not-found',
   'workspace/not-found',
+  /**
+   * The path a registration named exists but is not a directory.
+   *
+   * Its own code rather than `request/invalid`: nothing about the request was
+   * malformed — the caller named a real path, and the answer is that a workspace
+   * can only own a directory. `details: { path }`.
+   */
+  'workspace/not-a-directory',
+  /**
+   * The directory a registration asked for could not be created.
+   *
+   * A permission or space failure on the owning host, not a bad request. Kept
+   * apart from `workspace/not-a-directory` because the fix differs: one needs a
+   * different path, the other needs the account allowed to write where it asked.
+   * `details: { path }`.
+   */
+  'workspace/directory-unwritable',
   'session/not-found',
   'session/not-live',
   /**
@@ -177,6 +194,9 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
       return 413
     case 'route/not-found':
     case 'workspace/not-found':
+    // A path that exists but cannot be a workspace is still "there is no usable
+    // directory there", which is what the caller asked for.
+    case 'workspace/not-a-directory':
     case 'session/not-found':
     case 'session/queue-item-not-found':
     case 'workspace-file/not-found':
@@ -200,6 +220,10 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'agent/not-ready':
     case 'git/unavailable':
       return 503
+    // The host exists and answered; the account could not write where it was
+    // told. Retrying the same path cannot help, and it is not the caller's fault.
+    case 'workspace/directory-unwritable':
+      return 500
     case 'subagent/unsupported':
       return 501
     case 'terminal/error':
