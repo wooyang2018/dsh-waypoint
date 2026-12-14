@@ -364,7 +364,7 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 `Promise.race` 的写法会诱导人先 `await` 本地答案、再决定要不要问远端。那条路在 Cordis 里直接抛 `next() called multiple times`：continuation 是一次性的。
 
-**现在的规则**：远端半边在任何 `await` 之前启动（`#startRemote`），本地答案随后只是与它赛跑；`delegated` 这种"本地不收，交给远端"的结局在双发下不能再调一次 `next()`，而要等**已经开始的那次**远端的答案。
+**现在的规则**：远端半边在任何 `await` 之前启动（`raceLocalAndRemote` 在构造 race 时立即启动 `next()`），本地答案随后只是与它赛跑；`delegated` 这种"本地不收，交给远端"的结局在双发下不能再调一次 `next()`，而要等**已经开始的那次**远端的答案。
 
 
 ### 被替换的方法不能 `bind`

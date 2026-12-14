@@ -10,7 +10,7 @@
  * - workspaces and Sessions (`listWorkspaces` … `renameSession`);
  * - prompts and forwarded attachments (`promptSession`, `#admitForwardedFile`,
  *   `readAttachment`);
- * - approvals (`approvalRequests` … `#askApproval`) and questions
+ * - approvals (`approvalRequests` … `answerApproval`) and questions
  *   (`questionRequests` … `askQuestion`) — both are one-shot events that must
  *   be replayed to a reconnecting bridge; the question half and its expiry
  *   tombstones live in `questions.ts`;
@@ -30,7 +30,6 @@
  * @module dsh-waypoint-agent/service
  */
 
-import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { resolve } from 'node:path'
@@ -148,7 +147,8 @@ import {
 } from './state.ts'
 import { AsyncQueue } from './queue.ts'
 import { QuestionBridge } from './questions.ts'
-import { raceLocalAndRemote, remoteUiAttached } from './fanout.ts'
+import { ApprovalBridge } from './approvals.ts'
+import { remoteUiAttached } from './fanout.ts'
 import { followLiveSession } from './stream.ts'
 import { AGENT_VERSION, resolveDshVersion } from './version.ts'
 import { RemoteTerminalManager, resolveLoginShell } from './terminal.ts'
@@ -188,11 +188,6 @@ function inspectProcess(pid: number): { readonly alive: boolean, readonly comman
   } catch {
     return { alive: true, command: '' }
   }
-}
-
-interface PendingApproval {
-  readonly request: RemoteApprovalRequest
-  resolve(outcome: ApprovalOutcome): void
 }
 
 /**
@@ -318,20 +313,8 @@ export class RemoteAgentService {
   readonly catalog: RemoteCatalogService
 
   #state: AgentState
-  readonly #approvalEvents = new EventEmitter()
-  readonly #pendingApprovals = new Map<string, PendingApproval>()
-  /**
-   * Approval streams a local bridge has attached.
-   *
-   * A token per stream rather than a count, so a socket that closes twice cannot
-   * double-decrement. This is the whole reason `#askApproval` may claim a request:
-   * with nobody attached, claiming it parks the remote turn behind a question the
-   * remote browser is no longer allowed to see (the waterfall is prepended, so its
-   * own answerer never runs). `QuestionBridge` learned this first; the approval
-   * side did not, and a remote tool call with the local plugin disconnected hung
-   * until someone cancelled it.
-   */
-  readonly #approvalStreams = new Set<object>()
+  /** Pending approvals, attached streams and their race with the remote UI. */
+  readonly #approvals: ApprovalBridge
   /**
    * Questions waiting for the local bridge, replayed on reconnect.
    *
@@ -352,6 +335,12 @@ export class RemoteAgentService {
   readonly #subagentReceipts = new SubagentReceipts()
 
   private constructor(ctx: Context, config: ResolvedConfig, state: AgentState, token: string, dshVersion: string) {
+    this.#approvals = new ApprovalBridge(config.approvalTimeoutMs, {
+      fanOut: () => config.dualAnswer !== 'local' && remoteUiAttached(ctx),
+      log: (message, ...args) => {
+        this.ctx.logger.debug(`dsh-waypoint-agent: ${message}`, ...args)
+      },
+    })
     this.#questions = new QuestionBridge(config.questionTimeoutMs, {
       fanOut: config.dualAnswer !== 'local' && remoteUiAttached(ctx),
       log: (message, ...args) => {
@@ -1272,23 +1261,17 @@ export class RemoteAgentService {
 
   /** Pending approval questions, replayed when a follower connects. */
   approvalRequests(): RemoteApprovalRequest[] {
-    return [...this.#pendingApprovals.values()].map(entry => entry.request)
+    return this.#approvals.requests()
   }
 
   /** Subscribe to new approval questions. */
   onApprovalRequest(listener: (request: RemoteApprovalRequest) => void): () => void {
-    this.#approvalEvents.on('request', listener)
-    return () => { this.#approvalEvents.off('request', listener) }
+    return this.#approvals.onRequest(listener)
   }
 
   /** Answer one pending approval. */
   answerApproval(id: string, outcome: ApprovalOutcome): AcceptedResult {
-    const pending = this.#pendingApprovals.get(id)
-    if (pending === undefined) {
-      throw new RemoteProtocolError({ code: 'request/invalid', message: `approval ${id} is not pending` })
-    }
-    pending.resolve(outcome)
-    return { accepted: true }
+    return this.#approvals.answer(id, outcome)
   }
 
   #bindApprovals(): void {
@@ -1303,135 +1286,11 @@ export class RemoteAgentService {
       () => this.ctx.on(
         'approval/request',
         async (request: ApprovalRequestEvent, next: () => Promise<ApprovalOutcome>) =>
-          this.#askApproval(request, next),
+          this.#approvals.ask(request, next),
         { prepend: true },
       ),
       'dsh-waypoint-agent: approval bridge',
     )
-  }
-
-  /**
-   * Bridge one approval to the local mirror, or hand it back to the remote UI.
-   *
-   * The first decision is the one that matters: **no attached stream means
-   * `next()`**. Claiming a request with nobody listening parks the remote turn
-   * behind a question that no human can be shown — this listener is prepended, so
-   * the chain's own answerer (the remote browser carrier) never runs — and the
-   * default `approvalTimeoutMs` is 0, so nothing ever releases it. That was the
-   * failure: with the local plugin disconnected, a remote tool call hung until it
-   * was cancelled by hand, and `docs/internals/protocol.md` already recorded the lesson for
-   * the question bridge without the approval side following it.
-   *
-   * Everything after the gate is unchanged, including the deliberate absence of a
-   * default clock: `unavailable` is the honest answer for "no answerer was
-   * reachable", and it is what the chain produces once this bridge steps aside.
-   * @param request - the pending approval.
-   * @param next - the waterfall's continuation; the chain answers when this bridge declines.
-   * @returns the outcome that claims or delegates the request.
-   */
-  #askApproval(request: ApprovalRequestEvent, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome> {
-    if (!this.hasApprovalSubscriber()) return next()
-    const id = randomUUID()
-    const projected: RemoteApprovalRequest = {
-      id,
-      sessionId: String(request.agent.id),
-      toolName: request.toolName,
-      ...request.callId === undefined ? {} : { callId: String(request.callId) },
-      ...request.reason === undefined ? {} : { reason: request.reason },
-      ...request.displayReason === undefined ? {} : { displayReason: request.displayReason },
-    }
-    // `settle` is captured out of the executor so the fan-out below can retire
-    // this card when a browser answers first. Without that call the pending
-    // record, its timer and its abort listener would outlive the decision.
-    let settle: (outcome: ApprovalOutcome) => void = () => {}
-    const local = new Promise<ApprovalOutcome>(resolve => {
-      let settled = false
-      // Declared before `finish`, because a listener of the emit below may answer
-      // synchronously through `answerApproval`, and `finish` clears this timer.
-      let timer: NodeJS.Timeout | undefined
-      const finish = (outcome: ApprovalOutcome): void => {
-        if (settled) return
-        settled = true
-        if (timer !== undefined) clearTimeout(timer)
-        request.signal?.removeEventListener('abort', onAbort)
-        this.#pendingApprovals.delete(id)
-        resolve(outcome)
-      }
-      settle = finish
-      const onAbort = (): void => { finish('cancelled') }
-      // No clock by default, because `dsh-user-approval` has none: its outcome
-      // vocabulary is about who answered, not how long they took, and
-      // `unavailable` means "no answerer was reachable" — which is exactly what
-      // a `next()` fall-through reports. A deployment may opt into a bound; it
-      // is the only case where a timer is the honest explanation.
-      this.#pendingApprovals.set(id, { request: projected, resolve: finish })
-      this.#approvalEvents.emit('request', projected)
-      const timeout = this.config.approvalTimeoutMs
-      timer = timeout > 0
-        ? setTimeout(() => { finish('unavailable') }, timeout)
-        : undefined
-      timer?.unref?.()
-      if (request.signal?.aborted === true) {
-        finish('cancelled')
-        return
-      }
-      request.signal?.addEventListener('abort', onAbort, { once: true })
-    })
-    // `'local'` is the arrangement this plugin shipped before fan-out, and it is
-    // also what an unprobeable Gateway falls back to — see `remoteUiAttached`.
-    if (this.config.dualAnswer === 'local' || !remoteUiAttached(this.ctx)) return local
-    return this.#raceWithRemoteUi({
-      request,
-      next,
-      local,
-      retire: outcome => { settle(outcome) },
-      isRefusal: outcome => outcome === 'unavailable',
-      label: `approval ${id}`,
-    })
-  }
-
-  /**
-   * Show one claimed request in the remote Web UI as well, and let the first
-   * answer win.
-   *
-   * Both bridges reach the same three-state conclusion — local first, remote
-   * first, or the remote half cannot answer — so the race is one function and
-   * the differences stay in the callers: what counts as a refusal, and what has
-   * to be retired when the other side wins.
-   *
-   * @param options - the request to fan out and the local card's handle.
-   * @returns the winning outcome, which settles the waterfall.
-   */
-  async #raceWithRemoteUi<T extends string>(options: {
-    readonly request: { signal?: AbortSignal }
-    readonly next: () => Promise<T>
-    readonly local: Promise<T>
-    readonly retire: (outcome: T) => void
-    readonly isRefusal: (outcome: T) => boolean
-    readonly label: string
-  }): Promise<T> {
-    const race = await raceLocalAndRemote({
-      request: options.request,
-      next: options.next,
-      local: options.local,
-      isRefusal: options.isRefusal,
-      log: (message, ...args) => {
-        this.ctx.logger.debug(`dsh-waypoint-agent: ${message}`, ...args)
-      },
-    }).catch(error => {
-      // The local card failing is a real failure of this bridge, not a refusal,
-      // and it must still leave the chain with an answer.
-      this.ctx.logger.warn(
-        'dsh-waypoint-agent: %s could not be answered locally: %s',
-        options.label,
-        String(error),
-      )
-      return { outcome: 'unavailable' as T, winner: 'local' as const }
-    })
-    // A browser answered, or the local wait ended without one: either way the
-    // local card is done and its record must not outlive this call.
-    if (race.winner === 'remote') options.retire(race.outcome)
-    return race.outcome
   }
 
 
@@ -1474,14 +1333,12 @@ export class RemoteAgentService {
    * @returns a disposer that removes this stream from the count.
    */
   attachApprovalStream(): () => void {
-    const token: object = {}
-    this.#approvalStreams.add(token)
-    return () => { this.#approvalStreams.delete(token) }
+    return this.#approvals.attachStream()
   }
 
   /** Whether any local bridge is attached and able to answer an approval. */
   hasApprovalSubscriber(): boolean {
-    return this.#approvalStreams.size > 0
+    return this.#approvals.hasSubscriber()
   }
 
   /** Whether any local bridge is attached and able to answer a question. */
