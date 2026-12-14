@@ -132,16 +132,31 @@
       }
     },
     {
-      "verb": "ui.click",
+      "verb": "ui.wait",
       "args": {
         "role": "menuitem",
         "name": [
           "模型",
           "Model"
         ],
-        "optional": true
+        "timeoutMs": 30000
       },
-      "expect": {}
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "模型",
+          "Model"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
     },
     {
       "verb": "ui.wait",
