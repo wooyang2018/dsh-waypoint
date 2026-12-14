@@ -54,6 +54,29 @@ describe('mirrored Session archive round trip', () => {
     } finally { await f.close() }
   })
 
+  it('archives a pending blank locally instead of reporting a remote failure', async () => {
+    // A blank has no remote Session until its first prompt, so there is nothing to
+    // forward — and nothing failed. `archiveRemoteFor` used to answer `undefined`
+    // for both "there was no remote Session" and "the remote archive failed", so the
+    // interposer refused, the local archive never ran, and the draft stayed in the
+    // Session list while every attempt to remove it produced a "check the remote
+    // connection" notice. Eleven such drafts survived in one real profile.
+    const f = await removalFixture()
+    f.hostB.phase = 'disconnected'
+    try {
+      await f.service.start()
+      const localWorkspaceId = f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId)!
+      const blank = await f.service.startBlankSession(f.host.id, { localWorkspaceId })
+
+      await f.registry.archiveSession(blank.localSessionId as never, { stopActivity: true })
+
+      assert.deepEqual(f.remoteArchived, [], 'a draft never had a remote Session to archive')
+      assert.equal(f.archivedSessionIds.includes(blank.localSessionId), true,
+        'the local archive is the whole job, and it has to happen')
+      assert.deepEqual(f.service.takeNotices(), [], 'nothing failed, so nothing may be reported')
+    } finally { await f.close() }
+  })
+
   it('never touches the remote for an ordinary local Session', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'

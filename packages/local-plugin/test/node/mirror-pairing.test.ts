@@ -384,6 +384,7 @@ describe('a refused prompt queues a notice the page can render', () => {
     try {
       // Drive the archive path directly: it is what queues this kind.
       const target = await test.service.archiveRemoteFor(test.record.localSessionId).catch(() => undefined)
+      assert.ok(target !== undefined, 'archiveRemoteFor reports an outcome rather than throwing')
       const notices = test.service.takeNotices()
       for (const notice of notices) {
         assert.ok(
@@ -397,8 +398,15 @@ describe('a refused prompt queues a notice the page can render', () => {
         }
       }
       // The call may legitimately succeed against this fixture; the assertion
-      // above is the shape check that matters either way.
-      assert.ok(target === undefined || typeof target === 'string')
+      // above is the shape check that matters either way. What it must never do is
+      // answer with nothing: the four outcomes are the contract the archive
+      // interposer branches on, and `undefined` was the shape that made a pending
+      // blank's successful abandon look like a failed remote archive.
+      assert.ok(
+        target.kind === 'archived' || target.kind === 'no-remote-session'
+        || target.kind === 'not-mirrored' || target.kind === 'failed',
+        `unexpected archive outcome: ${JSON.stringify(target)}`,
+      )
     } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
   })
 })

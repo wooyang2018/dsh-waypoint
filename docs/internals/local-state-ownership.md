@@ -82,7 +82,7 @@
 
 这也给出改造的方向：本地事实必须往第二、三层搬，而不是继续加进第一层。
 
-「本地无持久句柄」这一条是结构性的：`#createSeeded` 用 `sessions.create` 建会话，而只有 `dsh-agent-loop` 会打开持久化句柄，所以 DSH 自己的 `agents.resume()` 对镜像永远失败（`SessionPersistenceNotFoundError`）。这也是为什么插件必须是注册进 `ctx.agents` 的门面：[sessions.md](sessions.md) §8 的归档/恢复一整节都建立在这一点上。
+「本地无持久句柄」这一条是结构性的：`#createSeeded` 用 `#createSession` 建会话，而只有 `dsh-agent-loop` 会打开持久化句柄，所以 DSH 自己的 `agents.resume()` 对镜像永远失败（`SessionPersistenceNotFoundError`）。这也是为什么插件必须是注册进 `ctx.agents` 的门面：[sessions.md](sessions.md) §8 的归档/恢复一整节都建立在这一点上。
 
 ### 2.1 本地 Session 日志
 

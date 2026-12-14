@@ -8,7 +8,7 @@
 本地 DSH 进程                                      远端主机
 ┌──────────────────────────────────────┐        ┌────────────────────────────────┐
 │ workspaceRegistry.create(锚点)        │        │ dsh web (127.0.0.1:随机端口)    │
-│ sessions.create(seed=远端事件日志)     │ ssh -L │  └ dsh-waypoint-agent 路由      │
+│ 会话创建（seed=远端事件日志）          │ ssh -L │  └ dsh-waypoint-agent 路由      │
 │ agents.enter(RemoteMirrorAgent)       │◀──────▶│     /dsh-waypoint-agent/api/v1  │
 │ HostsApi ── /api/dsh-waypoint ──┐     │        │                                │
 │                                 ▼     │ ssh -R │ workspaces/sessions/PTY/files  │

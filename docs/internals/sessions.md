@@ -30,7 +30,7 @@
 
 | 组成 | 谁提供 | 作用 |
 |---|---|---|
-| 本地 `Session` 对象 | `sessions.create(localId, { seed, meta })` | 侧栏一行、可打开、可检索；历史来自 seed |
+| 本地 `Session` 对象 | `#createSession`（`packages/local-plugin/src/mirror/service.ts`）：`sessionData.create` → `Session.fromData` → `sessions.enter` → `sessions.announce` | 侧栏一行、可打开、可检索；历史来自 seed |
 | 门面 Agent | `RemoteMirrorAgent`（`packages/local-plugin/src/mirror/agents.ts`） | 会话控制器、输入框、状态栏调用的每一个 Agent 方法 |
 | 跟随循环 | `RemoteMirrorService`（`packages/local-plugin/src/mirror/service.ts`） | 轮询快照、跟随事件流、把远端事件写进本地日志 |
 
@@ -138,11 +138,21 @@
 | 远端已经存在的会话 | `sync()` 发现它 → `#ensureMirror` 直接建映射 |
 | cwd 落在镜像锚点下的原生新会话 | `agent/pre-step` 拦截 → `#promoteNativeDraft`（`packages/local-plugin/src/mirror/service.ts`）把它提升成远端会话 |
 
-前两种是"**本地先、首次提示时才开远端**"：`startBlankSession` 立刻用 `sessions.create` 建一个本地会话、装上 `LazyRemoteMirrorAgent`（`packages/local-plugin/src/mirror/agents.ts`），而远端的 `POST /sessions` 只在第一次 `send`/`steer` 时发生（`#materializeBlankOnce`，`packages/local-plugin/src/mirror/service.ts`）。这让"新建会话"变成瞬时动作，而不是把一个空 UI 停在慢远端上等一次网络往返。代价是草稿态必须在本地存在一小段时间，因此凡是"草稿没有远端对象"的规则（重命名、`/` 菜单、fork）都各有一条草稿分支。
+前两种是"**本地先、首次提示时才开远端**"：`startBlankSession` 立刻用 `#createSession` 建一个本地会话、装上 `LazyRemoteMirrorAgent`（`packages/local-plugin/src/mirror/agents.ts`），而远端的 `POST /sessions` 只在第一次 `send`/`steer` 时发生（`#materializeBlankOnce`，`packages/local-plugin/src/mirror/service.ts`）。这让"新建会话"变成瞬时动作，而不是把一个空 UI 停在慢远端上等一次网络往返。代价是草稿态必须在本地存在一小段时间，因此凡是"草稿没有远端对象"的规则（重命名、`/` 菜单、fork）都各有一条草稿分支。
 
 第三种是"**远端先、再补本地投影**"——正是"打开一个已存在的远端工作区"那种情况。这时本地没有任何用户输入，seed 全部来自远端快照。
 
 第四种是最微妙的一条：用户在一台**本地**工作区里新建会话，后来该工作区的 cwd 落进了某个镜像锚点。这条路径既不能简单拒绝（用户已经开始打字了），也不能不管（那些字会跑在错误的机器上）。所以它在 `agent/pre-step` 阶段被提升：网关把已产生的用户消息一并交给远端，远端会话从这些消息开始。提升是一次性的，`#promoteNativeDraft` 的注释解释了这个对象为什么必须按引用持有——提升过程中任何一次 `await` 之后，都必须重新检查它是否仍然有效，否则会提升出一个已被别的路径关掉的会话。
+
+### 建会话是四步，第四步就是“可见”
+
+DSH 0.3 把本地 `Session` 的构造拆成了四步，而且这四步没有一步是顺手的：`sessionData.create`（写头与存储句柄）→ `Session.fromData`（表面重放 + `mode` 要求的标记）→ `sessions.enter`（进入 store，拿到 detach disposer）→ `sessions.announce`（发出 `session/created`）。四步都在 `#createSession`（`packages/local-plugin/src/mirror/service.ts`）里，因为两条路径（草稿与 seed）都走它。
+
+**`enter` 不等于可见，而且这个差别是安静的。** 进入 store 后会话仍是只读的：任何 `append` 都报 `cannot append before session/created completes`；而 DSH 自己的会话控制器是听 `session/created` 才发 `api-session/added` 的，所以浏览器的会话列表（以及 `sessions.retain`）压根不知道这个 id 存在。只调 `enter` 时两件事同时坏掉，而两件都不点名原因：新草稿不出现在侧栏（点开它报 `sessions.retain: unknown session`），并且第一次投影的 `append` 报错——而投影路径把它 `catch` 进日志了，所以用户看到的是一段不再增长的对话。草稿创建路径连那个 `catch` 都没有，所以新草稿是直接消失。
+
+`announce` 失败时（`session/created` 的同步监听器抛错就是否决），`#createSession` 先调 detach 再重抛：一个进去了但永远不会被发布的会话，既不能追加也不会出现在任何列表里，是没有路径可以清理的残留。`session-announcement.test.ts` 钉住四个事实：草稿被 announce、复用不重复 announce、seed 路径也 announce、以及否决时不留条目。
+
+客户端那一半在 `client/blank-visibility.ts`：宿主答复 `host/session/blank` 与浏览器列表收到 `api-session/added` 是**两次投递**，而 `openSession` 走 `sessions.retain`，列表还没发布这个 id 时直接抛 `unknown session`。所以 `startBlankSession` 在答复前会等一下（有界，并且丢一次 `refresh()`），而打开失败与创建失败分成两句话（`toast.openSessionFailed` / `toast.createSessionFailed`）。
 
 ### 草稿态与已实体化的镜像
 
@@ -177,10 +187,10 @@
 
 ```ts
 const seed = filtered.map((event, index) => toSeedEvent(event, index, seqMap))
-session = this.#sessions.create(localId as SessionId, {
-  ...seed.length === 0 ? {} : { seed },
-  meta: { cwd: anchor, ...Number.isFinite(remoteCreatedAt) ? { createdAt: remoteCreatedAt } : {} },
-})
+session = (await this.#createSession(localId as SessionId, {
+  cwd: anchor,
+  ...Number.isFinite(remoteCreatedAt) ? { createdAt: remoteCreatedAt } : {},
+}, seed)).session
 ```
 
 种之前有两道过滤器，目的都不是"完整"，而是让本地历史**可渲染**：
@@ -204,7 +214,7 @@ session = this.#sessions.create(localId as SessionId, {
 
 seed 还会预热附件存储，因为 seed 是**唯一**会看到这些事件的路径：`lastSeq` 一旦越过它们，再也没有东西去取它们的字节。`seedAttachments`（`packages/local-plugin/src/mirror/attachments.ts`，调用点 `packages/local-plugin/src/mirror/service.ts`）在本地会话存在之前，用**实时路径也会用的**那个 `syncEventAttachments` 走一遍同一个过滤后窗口——这也是它接 host id 而不是接 runtime 的原因：此刻还没有 runtime。共用同一个函数不是洁癖，三条到达路径（实时流、快照重放、seed）如果各写一份，它们迟早会对"这个事件能不能携带附件"给出不同答案，而那类分歧的表现是"图片偶尔永久空白"。没有这一步，重启后打开的镜像会把历史里每张图片都显示成永久空白卡片。
 
-seed 还有一个不对称值得记住：它**不产生事件**。`sessions.create` 直接把一组事件交进去，所以任何依赖"看见事件"的机制都不会为这个窗口运行——重放标题的钉住逻辑（[session-adapters.md](session-adapters.md#10-分类表没有覆盖的缺口)）因此需要一个单独的 seed 入口，而附件的预热必须在创建之前手工走一遍。这两处都是同一个原因的两个后果：**seed 是一条绕过事件流的通道，所以绕过它的每一条副作用都要显式补上**。
+seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.create` 直接把一组事件交进去，所以任何依赖"看见事件"的机制都不会为这个窗口运行——重放标题的钉住逻辑（[session-adapters.md](session-adapters.md#10-分类表没有覆盖的缺口)）因此需要一个单独的 seed 入口，而附件的预热必须在创建之前手工走一遍。这两处都是同一个原因的两个后果：**seed 是一条绕过事件流的通道，所以绕过它的每一条副作用都要显式补上**。
 
 ## 6. 远端的归档集合不是本地归档集合
 
@@ -279,9 +289,15 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessions.crea
 
 **失败必须说出来，而不是安静地留着那一行。** 侧栏只对"有轮次在跑"这一类拒绝（`workspace/session-active`）渲染确认框，其余一律只 `console.warn`，所以拒绝本身到不了人眼前。因此镜像服务仍然排一条 `remoteArchiveFailed` 通知，在下一个 `host/session/open/claim` 心跳上投递（客户端本来就每秒轮询两次），带着稳定的 `ui` 键渲染成 toast。通知只存内存、只投递一次、有上限，所以一串失败不会变成一墙 toast。
 
+### “没有远端对象”不是“远端失败”
+
+`archiveRemoteFor` 的回答是**四值**而不是“远端 id 或空”（`RemoteArchiveOutcome`，`packages/local-plugin/src/mirror/contracts.ts`）：`archived`、`no-remote-session`、`not-mirrored`、`failed`。之前的 `undefined` 同时表示三件不同的事，而拦截点把三一律当成“两边都没归档”：于是**归档一个草稿**（一个还没发过消息、从来没有远端对象的会话）被报成远端失败，本地归档从未发生，而每次重试都换来一句“请检查远端连接”。一个真实的 profile 里因此积了 11 个这样的草稿：侧栏里看不见、也删不掉。
+
+四个值各自对应一个下一步：只有 `failed` 拒绝并排通知（行留着，用户能重试），其余三个都继续走本地归档——因为“远端没有东西可档”时，本地归档就是用户要的全部。`session-archive.test.ts` 里那条 `archives a pending blank locally instead of reporting a remote failure` 跑的是真装的拦截器，所以它证明的是侧栏那个动作，不是一个内部函数。
+
 ### 恢复要连 Agent 一起恢复
 
-镜像会话不带持久化日志：`#ensureMirrorOnce` 从远端快照在**内存**里种出它，而只有 `dsh-agent-loop` 会打开持久化句柄，所以建立镜像的那次 `sessions.create` 没写下任何 DSH 日后能 resume 的东西（`#sessions.flush` 只把事件派发给监听者，JSONL 后端只为它自己打开的会话持句柄）。
+镜像会话不带持久化日志：`#ensureMirrorOnce` 从远端快照在**内存**里种出它，而只有 `dsh-agent-loop` 会打开持久化句柄，所以建立镜像的那次 `#createSession` 没写下任何 DSH 日后能 resume 的东西（`#sessions.flush` 只把事件派发给监听者，JSONL 后端只为它自己打开的会话持句柄）。
 
 因此插件注册的门面 Agent 是 `agents.get` 对镜像的**唯一**答案——而归档会把它拆掉（`#stopRuntime`，在远端调用之前）。所以取消归档在返回前先调 `remountMirror`（`packages/local-plugin/src/mirror/service.ts`），而 `reportVisibleSession` 在客户端切到一个没有门面的镜像时重试挂载——这是唯一不跑在 `#syncHost` 内部的修复路径，于是一趟同步在别处挂掉也不会把它饿死。没有它，被恢复的那一行打开就是 `resume failed … SessionPersistenceNotFoundError`，读起来像历史丢了，其实只是没有 Agent 应答。
 

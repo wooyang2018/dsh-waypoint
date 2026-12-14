@@ -26,13 +26,40 @@ interface StartSessionOptions {
 }
 
 type BeforeOpen = (sessionId: string) => void
-type ArchiveSession = (sessionId: string) => Promise<void>
 
 interface WorkspaceService {
   startSession(workspaceId?: unknown, options?: StartSessionOptions): void
   openWorkspace?(workspaceId: unknown, beforeOpen?: BeforeOpen, options?: StartSessionOptions): Promise<unknown>
-  archiveSession?(sessionId: unknown, options?: { readonly stopActivity?: boolean }): Promise<void>
+  openSession?(sessionId: unknown): void
 }
+
+/**
+ * A Session the host created that this browser could not navigate to.
+ *
+ * Distinct from a creation failure because the two are different facts and want
+ * different words: one says nothing was made, the other says it was made and could
+ * not be shown. The previous single `try` reported both with
+ * `toast.createSessionFailed` ("Could not create a session on the remote
+ * workspace"), which was simply false for the second — and the user-visible cost is
+ * that they retry a creation that already worked, making another draft each time.
+ */
+class SessionOpenFailure extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = 'SessionOpenFailure'
+  }
+}
+
+/**
+ * What one routed new-session attempt did.
+ *
+ * `local` means "this workspace is not mirrored, use the native path"; `handled`
+ * means the remote side created the Session and this adapter opened it. Failures
+ * are thrown rather than encoded, and the two possible ones stay distinguishable by
+ * where they come from: the host refusing to create, or navigation throwing after
+ * the creation succeeded.
+ */
+type RouteOutcome = 'handled' | 'local'
 
 /** Install the sidebar routing adapter once per client mount. */
 export function installNativeWorkspaceRouting(ctx: Context, api: HostsApi, t: Translate): void {
@@ -43,10 +70,22 @@ export function installNativeWorkspaceRouting(ctx: Context, api: HostsApi, t: Tr
     ? workspace.openWorkspace.bind(workspace)
     : undefined
   if (originalOpen === undefined) return
-  const archiveSession: ArchiveSession = async sessionId => {
-    await workspace.archiveSession?.(sessionId, { stopActivity: true })
-  }
   let newSessionInFlight = false
+
+  /**
+   * Report one routed attempt's failure under its own name.
+   *
+   * Two sentences for two facts. `toast.createSessionFailed` was applied to both,
+   * so an open that failed said the Session could not be created — after the host
+   * had already created and announced it. The user's reasonable next move is to
+   * click again, which makes another draft.
+   */
+  const reportFailure = (error: unknown): void => {
+    const fallback = error instanceof SessionOpenFailure
+      ? t('toast.openSessionFailed')
+      : t('toast.createSessionFailed')
+    showToast(localizedError(t, error, fallback))
+  }
 
   workspace.startSession = (workspaceId, options) => {
     // The workspace-row + button passes only an explicit workspace id (and
@@ -55,13 +94,11 @@ export function installNativeWorkspaceRouting(ctx: Context, api: HostsApi, t: Tr
     const hasDraftOptions = options !== undefined
       && Object.keys(options).some(key => key !== 'agentPreset')
     if (workspaceId !== undefined && !hasDraftOptions) {
-      void route(api, String(workspaceId), undefined, options, archiveSession)
+      void route(api, String(workspaceId), undefined, options)
         .then(result => {
           if (result === 'local') originalStart(workspaceId, options)
         })
-        .catch(error => {
-          showToast(localizedError(t, error, t('toast.createSessionFailed')))
-        })
+        .catch(reportFailure)
       return
     }
     // Global New Session, and explicit startSession calls carrying draft
@@ -79,25 +116,47 @@ export function installNativeWorkspaceRouting(ctx: Context, api: HostsApi, t: Tr
     if (!newSessionInFlight || workspaceId === undefined) {
       return originalOpen(workspaceId, beforeOpen, options)
     }
-    return route(api, String(workspaceId), beforeOpen, options, archiveSession).then(result => {
+    return route(api, String(workspaceId), beforeOpen, options).then(result => {
       if (result === 'local') {
         return originalOpen(workspaceId, beforeOpen, options)
       }
       return undefined
     }).catch(error => {
-      showToast(localizedError(t, error, t('toast.createSessionFailed')))
+      reportFailure(error)
       throw error
     })
   }
 }
 
+/**
+ * Create one blank on the host and show it.
+ *
+ * The two steps are deliberately not one `try`: `startBlankSession` already waits for
+ * the browser's Session list to publish the id (`blank-visibility.ts`), so a failure
+ * after it is a failure to *navigate*, not to create. Reporting the second as the
+ * first was wrong twice over — it told the user nothing was created when something
+ * was, and the cleanup it ran archived a draft that the archive path could not
+ * actually retire, leaving rows nobody could see or remove.
+ *
+ * There is no cleanup on a failed open, on purpose. The draft is a real Session the
+ * host announced: it is in the list, it holds the preset the click asked for, and
+ * the next `+` in that workspace reuses it. Archiving it here would destroy work the
+ * user did not ask to discard to tidy up after a navigation the browser can retry by
+ * clicking the row.
+ *
+ * @param api - the browser API wrapper.
+ * @param localWorkspaceId - the mirrored workspace the click named.
+ * @param beforeOpen - native draft preparation; runs before navigation so the
+ *   conversation mounts with its prompt already in place.
+ * @param options - preset and draft options the click carried.
+ * @returns `handled`, or `local` when the workspace is not mirrored.
+ */
 async function route(
   api: HostsApi,
   localWorkspaceId: string,
   beforeOpen: BeforeOpen | undefined,
   options: StartSessionOptions | undefined,
-  archiveSession: ArchiveSession,
-): Promise<'handled' | 'local'> {
+): Promise<RouteOutcome> {
   const state = await api.state()
   const mirrored = state.mirroredWorkspaces.find(workspace => workspace.id === localWorkspaceId)
   if (mirrored === undefined) return 'local'
@@ -110,13 +169,15 @@ async function route(
     ...options?.agentPreset === undefined ? {} : { agentPreset: options.agentPreset },
   })
   try {
-    // The native draft callback prepares prompt/attachments; it must run
-    // before navigation so the blank is ready when the conversation mounts.
+    // The native draft callback prepares prompt/attachments; it must run before
+    // navigation so the blank is ready when the conversation mounts.
     beforeOpen?.(created.localSessionId)
     api.openSession(created.localSessionId)
   } catch (error) {
-    await archiveSession(created.localSessionId).catch(() => {})
-    throw error
+    // Named apart from a creation failure, and nothing is cleaned up: the draft is a
+    // real Session the host announced, it holds the preset this click asked for, and
+    // the next `+` in the workspace reuses it.
+    throw new SessionOpenFailure(error)
   }
   return 'handled'
 }

@@ -651,6 +651,16 @@ export function harness(
    * could not tell that order.
    */
   const order: string[] = []
+  /**
+   * Sessions this store was asked to announce, in order.
+   *
+   * `enter` alone does not publish a Session — DSH's `SessionStore` requires a
+   * separate `announce`, and only that emits `session/created`, which is what makes a
+   * new blank appear in a client's Session list and what lifts the read-only state
+   * `enter` installs. The double therefore has both halves, and this records the
+   * second one so a case can tell "entered and published" from "entered and stuck".
+   */
+  const announced: string[] = []
   /** When set, a forwarded rename fails so the remote-first path is observable. */
   let failRename: Error | undefined
   let workspaceSeq = 0
@@ -678,6 +688,21 @@ export function harness(
       }
       sessions.set(data.id, created)
       return created
+    },
+    /**
+     * Publish one entered Session, the second half of DSH's construction pair.
+     *
+     * The real store refuses a second announcement and emits `session/created`, which
+     * is the event a client's Session list is built from. Both halves are reproduced
+     * here: a case that asserted only `prepare` would pass against a mirror that never
+     * published, which is the defect this double now has to be able to see.
+     */
+    announce(session: { id: string }) {
+      const id = String(session.id)
+      assert.equal(announced.includes(id), false, `session ${id} announced twice`)
+      assert.equal(sessions.get(id), session, `session ${id} must be entered before it is announced`)
+      announced.push(id)
+      ctx.emit('session/created' as never, session as never)
     },
     flush: async () => {},
   }
@@ -1334,6 +1359,8 @@ export function harness(
     prompts,
     stateDir,
     sessions,
+    /** Sessions the mirror announced, in order — the half `enter` alone does not do. */
+    announced,
     attached,
     archived,
     unarchived,

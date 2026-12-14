@@ -138,6 +138,7 @@ export const zh = {
   'error.unknown': '操作失败，请查看日志',
   'toast.remoteUnavailable': '远端工作区当前不可用，未创建本地会话。请先恢复远端连接。',
   'toast.createSessionFailed': '无法在远端工作区创建会话',
+  'toast.openSessionFailed': '会话已创建，但无法打开它。请从侧边栏打开该草稿。',
   'settings.localTunnel': '本地隧道',
   'settings.groupModels': '远端模型',
   // Direction is part of the label: "9464 → 37229" alone never said which end
@@ -447,6 +448,7 @@ export const en: Record<CopyKey, string> = {
   'error.unknown': 'Operation failed; check the logs',
   'toast.remoteUnavailable': 'The remote workspace is unavailable; no local session was created. Restore the remote connection first.',
   'toast.createSessionFailed': 'Could not create a session on the remote workspace',
+  'toast.openSessionFailed': 'The session was created but could not be opened. Open the draft from the sidebar.',
   'settings.localTunnel': 'Local tunnel',
   'settings.groupModels': 'Remote models',
   // Direction is part of the label: "9464 → 37229" alone never said which end

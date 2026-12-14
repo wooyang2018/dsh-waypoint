@@ -41,6 +41,8 @@ export async function removalFixture(
   ctx.logger.warn = (...args: unknown[]) => { warnings.push(args) }
   const rows = new Map<string, ReturnType<typeof makeRow>>()
   const sessions = new Map<string, ReturnType<typeof makeSession>>()
+  /** Sessions the mirror announced, in order — the half `prepare` alone does not do. */
+  const announced: string[] = []
   const agents = new Map<string, { id: string; cancel(): void; send(message: unknown): void }>()
   const effects = { cancellations: 0, prompts: 0, snapshots: 0, archives: 0, unarchives: 0, starts: 0, aborts: 0 }
   /** Durable archive set, as the real registry keeps it. */
@@ -115,6 +117,19 @@ export async function removalFixture(
       const session = makeSession(data.id, { ...data.meta === undefined ? {} : { meta: data.meta }, ...data.seed === undefined ? {} : { seed: data.seed } })
       sessions.set(data.id, session)
       return session
+    },
+    /**
+     * `sessions.announce`, the second half of DSH 0.3's construction pair.
+     *
+     * `enter`/`prepare` alone leaves the Session entered but unpublished: nothing
+     * emits `session/created`, so no client list learns the id and every append
+     * refuses with "cannot append before session/created completes". The mirror
+     * announces each Session it creates, so the double has to accept that call and
+     * could not otherwise prove it happened.
+     */
+    announce(session: { id: string }) {
+      assert.equal(sessions.get(session.id), session, 'a Session must be prepared before it is announced')
+      announced.push(session.id)
     },
     async flush() { flushEntered?.(); if (flushGate !== undefined) await flushGate },
   } as never)
@@ -486,6 +501,8 @@ export async function removalFixture(
     gateSnapshots(gate: Promise<void>, entered: () => void) { snapshotGate = gate; snapshotEntered = entered },
     releaseSnapshots() { snapshotGate = undefined; snapshotEntered = undefined },
     gateFlush(gate: Promise<void>, entered: () => void) { flushGate = gate; flushEntered = entered },
+    /** Sessions this fixture was asked to announce, in order. */
+    announced,
     gateEvents(gate: Promise<void>) { eventGate = gate },
     async state() { return JSON.parse(await readFile(join(stateDir, 'mirrors.json'), 'utf8')) },
     /**

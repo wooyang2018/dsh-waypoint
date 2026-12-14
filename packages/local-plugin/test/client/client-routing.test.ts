@@ -2,7 +2,21 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { installNativeWorkspaceRouting } from '../../src/client/routing.ts'
 
-Object.defineProperty(globalThis, 'document', { value: { createElement: () => ({ style: {}, append() {}, remove() {} }), body: { append() {} } }, configurable: true })
+/** Toasts `showToast` appended during one case. */
+const toasts: string[] = []
+
+Object.defineProperty(globalThis, 'document', {
+  value: {
+    createElement: () => ({
+      style: {} as Record<string, string>,
+      textContent: '',
+      setAttribute() {},
+      remove() {},
+    }),
+    body: { append: (node: { textContent: string }) => { toasts.push(node.textContent) } },
+  },
+  configurable: true,
+})
 Object.defineProperty(globalThis, 'window', { value: { setTimeout: () => 0 }, configurable: true })
 
 interface ServiceMock {
@@ -33,6 +47,13 @@ async function settle(): Promise<void> {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     await new Promise(resolve => setTimeout(resolve, 0))
   }
+}
+
+/** Run one case with the toast recorder empty, and hand back what it captured. */
+async function toastsOf(run: () => Promise<void>): Promise<string[]> {
+  toasts.length = 0
+  await run()
+  return [...toasts]
 }
 
 describe('native new-session routing', () => {
@@ -136,7 +157,14 @@ describe('native new-session routing', () => {
     assert.equal(calls.prepared, 'local-session')
   })
 
-  it('archives the blank when beforeOpen fails', async () => {
+  it('keeps the blank when beforeOpen fails, instead of archiving it', async () => {
+    // `beforeOpen` is the native draft callback. When it throws, the Session the host
+    // already announced still exists, and it is the draft the user just asked for —
+    // so discarding it is not this adapter's decision to make. It used to archive
+    // as "cleanup", which failed silently for a pending blank (no remote Session to
+    // archive, read as a remote failure) and left a row nobody could remove. See
+    // `blank-visibility.test.ts` for the words, which are equally part of the fix:
+    // the failure was reported as "could not create a session".
     const archived: string[] = []
     const calls: { opened?: string } = {}
     const ctx = {
@@ -160,9 +188,47 @@ describe('native new-session routing', () => {
       openSession: (sessionId: string) => { calls.opened = sessionId },
     }
     installNativeWorkspaceRouting(ctx as never, api as never, (key: string) => key)
-    ctx.uiWorkspace.startSession(undefined)
-    await settle()
-    assert.deepEqual(archived, ['local-session'])
+    const reported = await toastsOf(async () => {
+      ctx.uiWorkspace.startSession(undefined)
+      await settle()
+    })
+    assert.deepEqual(archived, [], 'a created draft is kept')
+    assert.equal(calls.opened, undefined, 'and it was not opened')
+    // The words matter as much as the cleanup: creation succeeded, so the sentence
+    // may not say it did not. `toast.createSessionFailed` was applied here too, which
+    // sends the user back to a click that makes yet another draft.
+    assert.deepEqual(reported, ['toast.openSessionFailed'])
+  })
+
+  it('still says creation failed when creation is what failed', async () => {
+    // The other half of the pair: a host refusal is not an open failure, and the
+    // sentence has to distinguish them or the retry a person tries is the wrong one.
+    const calls: { opened?: string } = {}
+    const ctx = {
+      uiWorkspace: {
+        startSession(_workspaceId?: unknown, _options?: unknown): void {
+          void this.openWorkspace('local-workspace').catch(() => {})
+        },
+        async openWorkspace(
+          _workspaceId: unknown, _beforeOpen?: (sessionId: string) => void, _options?: unknown,
+        ): Promise<void> {},
+        openSession(sessionId: string) { calls.opened = sessionId },
+      },
+    }
+    const api = {
+      state: async () => ({
+        mirroredWorkspaces: [{ id: 'local-workspace', hostId: 'remote-host', title: 'Remote' }],
+        hosts: [{ id: 'remote-host', phase: 'connected' }],
+      }),
+      startBlankSession: async () => { throw new Error('host refused') },
+      openSession: (sessionId: string) => { calls.opened = sessionId },
+    }
+    installNativeWorkspaceRouting(ctx as never, api as never, (key: string) => key)
+    const reported = await toastsOf(async () => {
+      ctx.uiWorkspace.startSession(undefined)
+      await settle()
+    })
+    assert.deepEqual(reported, ['toast.createSessionFailed'])
     assert.equal(calls.opened, undefined)
   })
 

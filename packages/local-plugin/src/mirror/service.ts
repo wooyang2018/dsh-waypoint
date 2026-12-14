@@ -112,7 +112,7 @@ import {
 } from './projections.ts'
 import type { HostPhase, HostView } from '../hosts/types.ts'
 import type { HostNotice, MirrorWorkspaceState, SyncHostResult } from '../host-api/contract.ts'
-import type { ArchiveSupport } from './contracts.ts'
+import type { ArchiveSupport, RemoteArchiveOutcome } from './contracts.ts'
 import type { RemoteHostsService } from '../service.ts'
 import type {
   ForwardOutcome,
@@ -747,15 +747,24 @@ export const SYSTEM_LOCAL_FILES: MirrorLocalFiles = { stat, readFile }
  *
  * DSH 0.3 removed `SessionStore.create`: building a Session is now
  * `ctx.sessionData.create` (header and stored record), then `Session.fromData`
- * (surface replay and the marker `mode` requires), then `sessions.enter`
- * (publication). That chain reaches two Host services and a concrete class, none of
- * which a double can satisfy — its store holds fake Session records, not `Session`
- * objects — so the seam lives here, the way {@link MirrorLocalFiles} carries the
- * filesystem: one structural interface, a real default, and an injected double.
+ * (surface replay and the marker `mode` requires), then `sessions.enter` (entry)
+ * and `sessions.announce` (publication), which the mirror performs for both paths.
+ * That chain reaches two Host services and a concrete class, none of which a double
+ * can satisfy — its store holds fake Session records, not `Session` objects — so the
+ * seam lives here, the way {@link MirrorLocalFiles} carries the filesystem: one
+ * structural interface, a real default, and an injected double.
  */
 export interface MirrorSessionFactory {
   /**
-   * Create one local Session and publish it.
+   * Create one local Session and enter it into the store, without announcing it.
+   *
+   * Announcement is the caller's step ({@link RemoteMirrorService}'s `#createSession`)
+   * because it is the same step on both paths, and because a real store's `enter` and
+   * `announce` are deliberately separate: the detach disposer has to be held before
+   * `session/created` is dispatched, or a listener that throws leaks the entry.
+   * An implementation therefore returns its Session in the entered,
+   * pre-announcement state the real store produces — appends refused until the
+   * announcement completes.
    *
    * The Session type is erased to `unknown` in the returned pair on purpose. A real
    * implementation returns a `Session`, and every production call site narrows it back
@@ -767,7 +776,7 @@ export interface MirrorSessionFactory {
    * @param id - identity of the new Session.
    * @param meta - storage metadata the header is built from.
    * @param seed - replay events for a mirrored Session, contiguous from seq 0.
-   * @returns the live Session and the disposer that detaches it.
+   * @returns the entered Session and the disposer that detaches it.
    */
   readonly create: (
     id: SessionId,
@@ -956,7 +965,7 @@ export class RemoteMirrorService {
   /**
    * Create a local Session and publish it to the store.
    *
-   * DSH 0.3 removed `SessionStore.create`; building one is now three explicit steps,
+   * DSH 0.3 removed `SessionStore.create`; building one is now four explicit steps,
    * and each of them exists for a reason worth keeping in view:
    *
    * 1. `sessionData.create(id, meta)` builds the current-format header and writes the
@@ -966,8 +975,28 @@ export class RemoteMirrorService {
    *    appends the marker `mode` requires — `create` for new data, `restore` for
    *    opened stored data. Getting this wrong silently produces a log that reads as a
    *    restore of something that never existed.
-   * 3. `sessions.enter(session)` installs the publication hooks and makes it live. It
-   *    returns the detach disposer, which the caller owns.
+   * 3. `sessions.enter(session)` installs the publication hooks and puts it in the
+   *    store. It returns the detach disposer, which the caller owns. The Session is
+   *    still read-only: every append throws `cannot append before session/created
+   *    completes` until step 4.
+   * 4. `sessions.announce(session)` dispatches `session/created`. This is the step
+   *    that makes the Session visible — DSH's own Session controller listens for that
+   *    event and emits `api-session/added`, which is how the browser's Session list
+   *    (and therefore `sessions.retain`) learns the id exists.
+   *
+   * **Step 4 was missing.** Entering alone left every mirror Session unannounced, so
+   * two things failed at once and neither named its cause: the browser never received
+   * `api-session/added` for a new blank, and the first append to that blank threw the
+   * sentence above. For a mirrored Session the first append is a projection, which
+   * `#poll` catches and logs, so the visible symptom was a blank that did not appear
+   * in the sidebar and a conversation that never grew — with nothing in the log but a
+   * projection failure. The blank-creation path had no `catch` to swallow it at all,
+   * which is why new drafts disappeared rather than filling in.
+   *
+   * The two steps are separate in DSH on purpose, and the order is the point: a
+   * `session/created` listener that throws vetoes creation, so the caller must hold
+   * the detach disposer before dispatching. This method therefore detaches and
+   * rethrows when `announce` fails, leaving no entered-but-unpublished entry behind.
    *
    * @param id - identity of the new Session.
    * @param meta - storage metadata the header is built from.
@@ -979,10 +1008,42 @@ export class RemoteMirrorService {
     meta: SessionHeaderMeta,
     seed?: readonly SessionEvent[],
   ): Promise<{ session: Session; detach: () => void }> {
-    if (this.#sessionFactory !== undefined) {
-      const created = await this.#sessionFactory.create(id, meta, seed)
-      return { session: created.session as Session, detach: created.detach }
+    const created = await this.#enterSession(id, meta, seed)
+    const session = created.session as Session
+    try {
+      this.#sessions.announce(session)
+    } catch (error) {
+      // A throwing `session/created` listener vetoes creation. The entry exists but
+      // was never published, so it has to leave the store now: an unannounced Session
+      // cannot be appended to and will never appear in a client's list, which is a
+      // record no one can open or clean up.
+      try {
+        created.detach()
+      } catch (detachError) {
+        this.#log.debug('dsh-waypoint: detach after announce failed: %s', String(detachError))
+      }
+      throw error
     }
+    return { session, detach: created.detach }
+  }
+
+  /**
+   * Build one Session and enter it into the store, without announcing it.
+   *
+   * Split out of {@link #createSession} only so the injected factory and the real
+   * chain return the same pair; the announcement that follows is common to both.
+   *
+   * @param id - identity of the new Session.
+   * @param meta - storage metadata the header is built from.
+   * @param seed - replay events for a mirrored Session, contiguous from seq 0.
+   * @returns the entered Session and the disposer that detaches it.
+   */
+  async #enterSession(
+    id: SessionId,
+    meta: SessionHeaderMeta,
+    seed?: readonly SessionEvent[],
+  ): Promise<{ session: unknown; detach: () => void }> {
+    if (this.#sessionFactory !== undefined) return this.#sessionFactory.create(id, meta, seed)
     const data = await this.#sessionData.create(id, meta, {
       ...seed === undefined || seed.length === 0 ? {} : { seed },
     })
@@ -2737,7 +2798,7 @@ export class RemoteMirrorService {
    *
    * Archiving a mirror detaches that façade (`#stopRuntime`, from
    * {@link archiveRemoteFor}), and a mirrored Session has no persisted log to
-   * fall back on: `sessions.create` never writes one, so DSH's own
+   * fall back on: this Session was built here, not by an Agent loop, so DSH's own
    * `agents.resume()` fails with `SessionPersistenceNotFoundError` and the Web
    * surface shows `resume failed for session "…" (gateway/internal)`. Restoring
    * the archive flag therefore has to restore the Agent too, or the row comes
@@ -5978,16 +6039,25 @@ export class RemoteMirrorService {
    *
    * Called by the host-side archive interposer **before** anything is written
    * locally, so a failure here leaves the row where the user can retry it. A
-   * failure is reported, never thrown: the interposer reads `undefined` as "nothing
+   * failure is reported, never thrown: the interposer reads `failed` as "nothing
    * was archived anywhere" and refuses with the reason named, while the notice
    * queued here is what a person can actually read — the sidebar logs a refusal it
    * does not render.
+   *
+   * The answer is four-valued rather than "the remote id, or nothing", because
+   * "nothing" was three different facts. Archiving a **pending blank** — a draft the
+   * user created and then disposed of before sending anything — has no remote
+   * Session to forward to and no failure to report, but the old `undefined` made it
+   * look exactly like a remote archive that had failed: the interposer refused, the
+   * local archive never ran, and the draft stayed in the Session list while every
+   * attempt to remove it produced a "check the remote connection" notice.
+   *
    * @param localSessionId - the local mirror Session a user archived.
-   * @returns the remote Session id that was archived, when one was.
+   * @returns what this attempt did; see {@link RemoteArchiveOutcome}.
    */
-  async archiveRemoteFor(localSessionId: string): Promise<string | undefined> {
+  async archiveRemoteFor(localSessionId: string): Promise<RemoteArchiveOutcome> {
     const target = this.mirrorFor(localSessionId)
-    if (target === undefined) return undefined
+    if (target === undefined) return { kind: 'not-mirrored' }
     // Mark the draft before either branch runs. A first prompt may be
     // materializing right now — `createSession` in flight, or the mirror
     // mounting — and that work must stop instead of forwarding into a Session the
@@ -5999,9 +6069,11 @@ export class RemoteMirrorService {
     if (drafting !== undefined) drafting.abandoned = true
     if (target.remoteSessionId === '') {
       // A blank mirror has no remote Session yet. Drop the pending entry so the
-      // first prompt cannot materialize one after the user archived it.
+      // first prompt cannot materialize one after the user archived it. There is
+      // nothing to forward and nothing failed: the abandoned local Session is done,
+      // and the caller's local archive is the whole of the remaining work.
       this.#abandonBlank(localSessionId)
-      return undefined
+      return { kind: 'no-remote-session' }
     }
     try {
       // Remote first, and the local mirror is detached only once the host agreed.
@@ -6030,10 +6102,10 @@ export class RemoteMirrorService {
         remoteSessionId: target.remoteSessionId,
         ui: { key: 'error.remoteArchiveFailed' },
       })
-      return undefined
+      return { kind: 'failed' }
     }
     this.#stopRuntime(localSessionId)
-    return target.remoteSessionId
+    return { kind: 'archived', remoteSessionId: target.remoteSessionId }
   }
 
   /**
