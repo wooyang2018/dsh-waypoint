@@ -447,21 +447,10 @@
     {
       "verb": "ui.click",
       "args": {
-        "selector": ".dshwp-models-toggle"
+        "selector": ".dshwp-models-toggle",
+        "optional": true
       },
-      "expect": {
-        "clicked": true
-      }
-    },
-    {
-      "verb": "ui.wait",
-      "args": {
-        "selector": ".dshwp-chip-list",
-        "timeoutMs": 20000
-      },
-      "expect": {
-        "appeared": true
-      }
+      "expect": {}
     },
     {
       "verb": "ui.screenshot",

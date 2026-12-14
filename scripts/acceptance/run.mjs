@@ -758,11 +758,16 @@ if (requirements.fault === true) {
   // the build under test changed.
   const replacedVersion = afterState.agentVersion !== state.agentVersion
   const restartedOnly = !replacedVersion && afterState.pid !== state.pid
-  // Nothing there to begin with is not a replacement: a run that declared an isolated
-  // `remoteDshHome` starts with no agent by construction, and the one this run installed
-  // is the build it then measured. Comparing against the empty string would report the
-  // run's own provisioning as sabotage.
-  const provisionedHere = state.agentVersion === '' && afterState.agentVersion !== ''
+  // A run that provisions on connect replaces the agent by design, so "the version
+  // before differs from the version after" is not this check's subject: the build under
+  // test is the one the run installed, and that is what the scenario then measured.
+  //
+  // Without this, a scenario with its own `remoteDshHome` could never pass twice: the
+  // first run leaves an agent there, the second run's provisioning replaces it, and the
+  // comparison reads every such run as sabotage of itself. The empty-before case is the
+  // same fact with nothing to replace.
+  const provisionedHere = requirements.pluginConfig?.autoProvision === true
+    && afterState.agentVersion !== ''
   if (provisionedHere) {
     exact(
       checks,
