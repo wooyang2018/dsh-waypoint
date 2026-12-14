@@ -956,6 +956,14 @@ export const CORE_VERBS = {
         }).length
         return rounds < goalRoundsStarted
       })(),
+      // A question has no audit pair like an approval's asked/decided. The
+      // observable is the `tool/result` that closes the `ask_user_question` call:
+      // until the human answers, that call blocks and the log holds the
+      // `tool/call` with no result after it. Counting the results of the calls
+      // the log itself names is what lets a scenario tell "the model asked and
+      // nobody answered" (0) from "the answer came back" (1) without pinning the
+      // answer text, which is the model's to choose.
+      questionAnswered: countQuestionResults(events),
     }
   },
 
@@ -1428,6 +1436,39 @@ function countPrompts(events) {
     if (!isRecord(source)) return true
     return String(source.kind ?? 'user') === 'user'
   }).length
+}
+
+/**
+ * How many `tool/result` events close a call the remote logged as
+ * `ask_user_question`.
+ *
+ * The tool is named once, in the `tool/call` that opens it; a result carries only
+ * the `toolCallId` that pairs with it. Reading the pairing here is what makes the
+ * count a fact about questions rather than about tools in general, and it is also
+ * why this lives in the harness: a scenario should not reimplement the pairing.
+ *
+ * @param {readonly unknown[]} events Snapshot events.
+ * @returns {number} How many answered question calls the log holds.
+ */
+function countQuestionResults(events) {
+  /** @type {Set<string>} */
+  const questionCalls = new Set()
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== 'tool/call') continue
+    const data = isRecord(event.data) ? event.data : {}
+    if (String(data.name ?? '') !== 'ask_user_question') continue
+    const callId = data.callId
+    if (typeof callId === 'string' && callId !== '') questionCalls.add(callId)
+  }
+  const answered = new Set()
+  for (const event of events) {
+    if (!isRecord(event) || String(event.type ?? '') !== 'tool/result') continue
+    const data = isRecord(event.data) ? event.data : {}
+    const message = isRecord(data.message) ? data.message : {}
+    const callId = typeof message.toolCallId === 'string' ? message.toolCallId : ''
+    if (callId !== '' && questionCalls.has(callId)) answered.add(callId)
+  }
+  return answered.size
 }
 
 /**

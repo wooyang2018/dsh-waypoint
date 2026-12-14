@@ -1,0 +1,184 @@
+{
+  "id": "session-question-card",
+  "title": "A question the host raises reaches the mirror's card, and the answer travels back into the host's log",
+  "requires": {
+    "dshVersion": "0.3.0-rc.2",
+    "agent": true,
+    "driver": "ui",
+    "model": true,
+    "pluginConfig": {
+      "mirrorRemote": false
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "agent.state",
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "agentVersion": {
+          "matches": "^$buildBase"
+        }
+      }
+    },
+    {
+      "verb": "agent.info",
+      "expect": {
+        "capabilities": {
+          "includes": [
+            "question.follow",
+            "question.answer"
+          ]
+        }
+      }
+    },
+    {
+      "verb": "remote.mkdir",
+      "args": {
+        "path": "/tmp/dsh-waypoint-question"
+      },
+      "expect": {
+        "exists": true
+      }
+    },
+    {
+      "verb": "workspace.create",
+      "args": {
+        "path": "/tmp/dsh-waypoint-question"
+      },
+      "expect": {
+        "path": "/tmp/dsh-waypoint-question"
+      }
+    },
+    {
+      "verb": "session.create",
+      "expect": {
+        "mirrored": true
+      }
+    },
+    {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Use the ask_user_question tool to ask me exactly one question: \"Ready to continue?\" with two options \"Yes\" and \"No\". Do not call any other tool and do not describe it; just call ask_user_question, then wait for my answer."
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "tool/call"
+        ],
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-question",
+        "timeoutMs": 90000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "treeitem",
+        "name": "dsh-waypoint-question"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "row": "created",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "row": "created"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": "[data-question-key]",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.screenshot",
+      "args": {
+        "name": "question-card"
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[data-question-key] [data-option-row] button"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "selector": "[data-question-key] button:last-of-type"
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "tool/result"
+        ],
+        "timeoutMs": 120000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
+      "verb": "session.snapshot",
+      "args": {
+        "limit": 300
+      },
+      "expect": {
+        "questionAnswered": {
+          "min": 1
+        }
+      }
+    }
+  ]
+}

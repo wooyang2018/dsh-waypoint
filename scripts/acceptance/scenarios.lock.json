@@ -37,6 +37,7 @@
     "session-model-refused-ui.scenario.json": "d511bbadc12232dbaa759c6cf86419b82e9e7539e0619e6d84414657756df1f0",
     "session-multiturn.scenario.json": "101104365f88a51ecafd1ff8a5fa29cf36db6e5c4ee9a0b582cb555276dd3a86",
     "session-prompt.scenario.json": "7e0a196fb7573c440a5ca041ab9b326a2854e38047035e2e72b10b00f067856a",
+    "session-question-card.scenario.json": "8eb2f9aa84cf12d6ee0e7dc835cc3c4c8446da17896fef0e786e6ce05e1d6738",
     "session-row-rename.scenario.json": "9e5be3b1e5ed5df22eacbe8ba3b6d322a99d6bf6797077b1b4eb1b8486ae4784",
     "session-slash-menu.scenario.json": "fd0532173d2fafc02f2060132bbc6ce770f5a3fb065bee8498a0df03c5bc9411",
     "session-stop.scenario.json": "48882411cb54af708fee17f30ab3ceec2c603128c470ec52130b900e1054b097",
