@@ -407,6 +407,18 @@ if (agentVersion === false) {
   skipped(checks, 'package.agent-build', 'the host carries the agent build the plugin archive installs', 'the scenario declares agentVersion: false')
 } else if (!bundledAgent.ok) {
   skipped(checks, 'package.agent-build', 'the host carries the agent build the plugin archive installs', `${bundledAgent.error ?? 'no packed agent'}: run \`pnpm build\` and \`node scripts/release/release-plugin.mjs\``)
+} else if (facts.agentPackageVersion === '' && requirements.pluginConfig?.autoProvision === true) {
+  // A run that declared an isolated remote home starts with no agent package there by
+  // construction. Recording "the host carries the agent the archive installs" as a
+  // failure would fail the run for the empty state it asked for; what this check exists
+  // to catch — a host carrying a *different* build — is still caught below, because the
+  // post-run comparison reads the package this run installed.
+  skipped(
+    checks,
+    'package.agent-build',
+    'the host carries the agent build the plugin archive installs',
+    `nothing provisioned there yet; this run creates it (autoProvision) and ${bundledAgent.version} is what it installs`,
+  )
 } else {
   exact(
     checks,
@@ -746,7 +758,20 @@ if (requirements.fault === true) {
   // the build under test changed.
   const replacedVersion = afterState.agentVersion !== state.agentVersion
   const restartedOnly = !replacedVersion && afterState.pid !== state.pid
-  if (restartedOnly) {
+  // Nothing there to begin with is not a replacement: a run that declared an isolated
+  // `remoteDshHome` starts with no agent by construction, and the one this run installed
+  // is the build it then measured. Comparing against the empty string would report the
+  // run's own provisioning as sabotage.
+  const provisionedHere = state.agentVersion === '' && afterState.agentVersion !== ''
+  if (provisionedHere) {
+    exact(
+      checks,
+      'run.identity-stable',
+      'the remote agent was not replaced during the run',
+      true,
+      `provisioned by this run into ${String(remoteHome ?? '$HOME/.dsh')} (${String(afterState.agentVersion)})`,
+    )
+  } else if (restartedOnly) {
     skipped(
       checks,
       'run.identity-stable',
@@ -795,4 +820,3 @@ const rejected = settleJudged(checks, scenario, stringArg(args, 'judge', ''), ou
 if (rejected.length > 0) log(`rejected judgements or citations: ${rejected.join(', ')}`)
 
 finish(fold(checks), { 'scratch.json': scratch })
-

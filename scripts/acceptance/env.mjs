@@ -538,8 +538,21 @@ export function certify(facts, state, requirements) {
   }
 
   if (requirements.agent === true) {
-    if (!state.present) problems.push('the remote agent state file is absent: the host has never been provisioned')
-    else if (!state.pidAlive) problems.push(`agent.json records pid ${String(state.pid)}, which is not running`)
+    // A run that provisions on connect is about to create this state, so "never
+    // provisioned" is not a fact it will measure — it is a fact it will replace. This
+    // is the same exception the build comparison above takes, and for the same reason.
+    //
+    // Without it a scenario cannot declare a isolated remote home at all: a throwaway
+    // `remoteDshHome` starts empty by definition, so the gate refused every such run
+    // for the absence it was designed to create.
+    const replaces = requirements.pluginConfig?.autoProvision === true
+    if (!state.present) {
+      const message = 'the remote agent state file is absent: the host has never been provisioned'
+      if (replaces) warnings.push(`${message} (created on connect: the run provisions with autoProvision)`)
+      else problems.push(message)
+    } else if (!state.pidAlive) {
+      problems.push(`agent.json records pid ${String(state.pid)}, which is not running`)
+    }
   }
 
   return { status: problems.length === 0 ? 'ok' : 'invalid', problems, warnings }
