@@ -199,11 +199,14 @@ describe('answering a question on a mirrored Session', () => {
   it('refuses, because the bridge that forwarded the question holds the wait', () => {
     const questions = {
       calls: [] as string[],
-      answer(request: { sessionId: string }) { this.calls.push(request.sessionId); return true },
+      answer(agent: { id: string }, _callId: string, _answer: unknown) {
+        this.calls.push(agent.id)
+        return true
+      },
     }
     const mirrors = fakeMirrors()
     install({ userQuestions: questions }, installMirroredUserQuestionAnswer, mirrors)
-    assert.throws(() => questions.answer({ sessionId: 'mirror-1' }), (error: unknown) => {
+    assert.throws(() => questions.answer({ id: 'mirror-1' }, 'call-1', { answers: [] }), (error: unknown) => {
       assert.ok(error instanceof LocalError)
       assert.equal(error.code, 'mirror/unsupported')
       assert.match(error.message, /bridge/u)
@@ -215,11 +218,14 @@ describe('answering a question on a mirrored Session', () => {
   it('keeps the stock behaviour for a local Session', () => {
     const questions = {
       calls: [] as string[],
-      answer(request: { sessionId: string }) { this.calls.push(request.sessionId); return true },
+      answer(agent: { id: string }, _callId: string, _answer: unknown) {
+        this.calls.push(agent.id)
+        return true
+      },
     }
     const mirrors = fakeMirrors()
     install({ userQuestions: questions }, installMirroredUserQuestionAnswer, mirrors)
-    assert.equal(questions.answer({ sessionId: 'local-1' }), true)
+    assert.equal(questions.answer({ id: 'local-1' }, 'call-1', { answers: [] }), true)
     assert.deepEqual(questions.calls, ['local-1'])
   })
 })

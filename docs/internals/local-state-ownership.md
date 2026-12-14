@@ -157,6 +157,8 @@
 
 两个协作者的表也在这里：`ApprovalBridge` 的 `#pendingApprovals` / `#approvingApprovals` / `#approvalStreams`，`QuestionWaits` 的等待表，`ClientClaimState` 的 `#visibleSessions`（5 秒 TTL）、`#notices`（60 秒 TTL，上限 5 条）、`#openSessions`（60 秒，上限 8 条），以及 `WorkspaceAttribution` 的 `#mintedPaths`（上限 1024）、`#sessionHosts`、`#routingMisses`（上限 512）、`#lastResolved`（5 秒 TTL）。`#lastResolved` 这条特别值得警惕：它把「最近一次 sandbox policy 解析」当成「马上要跑的 Git 命令属于哪个会话」，5 秒之外一概不认。
 
+审计时还要把远端 agent 的协作者放在这里：`packages/remote-agent/src/approvals.ts` 的 `ApprovalBridge` 维护 `#pending`、`#streams` 和事件订阅，`questions.ts` 的 `QuestionBridge` 维护 `#pending`、`#expired`、`#streams`；它们都只活在远端进程内，不写入本地镜像日志，重启后由 DSH 当前进程重新认领。它们的 `#log` 只是诊断回调，不作为持久状态。
+
 ### 2.4 有意只属于本机的状态
 
 这组不是 bug，但排障时要能一眼排除，否则会被误读成「两边不一致」：

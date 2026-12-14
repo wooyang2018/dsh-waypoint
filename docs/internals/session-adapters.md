@@ -265,7 +265,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 没有订阅者时必须让位给 `next()`
 
-远端的 `#askApproval`（`packages/remote-agent/src/service.ts`）在认领一个 `approval/request` 之前**必须先问有没有本地流连着**（`hasApprovalSubscriber()`，由 `attachApprovalStream()` 计数，`streamApprovals` 在打开流时登记、关闭时注销）。没有订阅者就 `return next()`，把请求交回瀑布链条。
+远端的 `approval/request` 监听器在认领请求前**必须先问有没有本地流连着**（`hasApprovalSubscriber()`，由 `attachApprovalStream()` 计数，`streamApprovals` 在打开流时登记、关闭时注销）。没有订阅者就 `return next()`，把请求交回瀑布链条。审批状态与认领逻辑在 `packages/remote-agent/src/approvals.ts` 的 `ApprovalBridge` 中，`service.ts` 只负责绑定 DSH 事件并委托它。
 
 这条不是优化，是正确性：这个监听器是 `prepend` 的，所以它一认领，链条上原本的作答者（远端浏览器那条 carrier）就再也不会被调用，而 `approvalTimeoutMs` 默认是 0（DSH 本身没有定时器），于是远端的工具调用会**一直挂着**，直到有人手动取消。没有这道门，症状就是本地插件断开时，镜像会话里第一个需要审批的工具调用挂死。提问桥一直有这道门，两条桥现在对称，`packages/remote-agent/test/bridge-subscribers.test.ts` 把两条门都钉住了，包括"最后一个流断开后回到让位"和"同一 socket 关闭两次不会重复减"这两个边界。
 
@@ -275,7 +275,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 那道门只回答"有没有人在听"。它挡不住的另一种错误是**独占**：桥一认领，`dsh-api-remotes`（把同一个请求转给浏览器的那条监听者）就再也不会被调用，于是这次确认只出现在一侧。镜像会话是一段跑在别处的对话的**投影**，那次待确认的决定在本地与远端都成立，而这边无从知道用户此刻在看哪个窗口——所以默认（`dualAnswer: both`）改成两侧同时显示、先答者胜。
 
-`packages/remote-agent/src/fanout.ts` 是这条规则的全部实现，它依赖三个容易被改坏的点：
+`packages/remote-agent/src/fanout.ts` 是审批桥与提问桥共用的双发原语（`raceLocalAndRemote`），两侧只在本地委托/远端否决的判定与胜出后的清理回调上不同，它依赖三个容易被改坏的点：
 
 - **信号必须在 `next()` 之前替换。** `dsh-api-gateway` 的 `startRemoteEvent` 从链上交给它的那个对象读 `signal`，所以把子控制器赋到 `request.signal` 上才是"远端那张卡也能被这边收回"的唯一途径。abort 父信号会取消工具调用，那是另一件事。
 - **`next()` 的 rejection 必须当场挂上。** 收回卡片会让转发的事件 reject，而这次调用没有别的 await 者，一次未处理的 rejection 在 Node 里就是进程退出。

@@ -68,13 +68,13 @@ export function remoteUiAttached(ctx: Context): boolean {
 }
 
 /** One side's answer, tagged so a race can tell which produced it. */
-type Settled<T> =
-  | { readonly side: 'local'; readonly value: T }
-  | { readonly side: 'remote'; readonly value: T }
+type Settled<L, R> =
+  | { readonly side: 'local'; readonly value: L }
+  | { readonly side: 'remote'; readonly value: R }
   | { readonly side: 'remote-ended'; readonly error: unknown }
 
 /** What {@link raceLocalAndRemote} needs from its caller. */
-export interface FanoutOptions<T> {
+export interface FanoutOptions<L, R = L> {
   /**
    * The forwarded request whose `signal` is replaced.
    *
@@ -82,9 +82,9 @@ export interface FanoutOptions<T> {
    */
   readonly request: { signal?: AbortSignal }
   /** The waterfall's continuation — what reaches `dsh-api-remotes`. */
-  readonly next: () => Promise<T>
+  readonly next: () => Promise<R>
   /** The local mirror's answer. The caller starts this before it asks to race. */
-  readonly local: Promise<T>
+  readonly local: Promise<L>
   /**
    * Whether an outcome means "nobody answered", so the other side keeps waiting.
    *
@@ -92,16 +92,29 @@ export interface FanoutOptions<T> {
    * correct only for callers whose remote half cannot fail closed. Both bridges
    * pass one.
    */
-  readonly isRefusal?: (outcome: T) => boolean
+  readonly isRefusal?: (outcome: R) => boolean
+  /**
+   * Whether a local outcome means "this side cannot decide". A delegating
+   * question is one: its continuation was already started, so the race waits for
+   * that remote answer rather than withdrawing it and handing the caller a
+   * refusal nobody made.
+   */
+  readonly isLocalDelegation?: (outcome: L) => boolean
   /** Diagnostic sink; the caller supplies the agent's logger. */
   readonly log?: (message: string, ...args: unknown[]) => void
+  /**
+   * Run after whichever side wins, before this helper returns, so a caller can
+   * retire the losing half's record, timer or listener. A browser answer to a
+   * question means the local card is cancelled; a browser answer to an approval
+   * means its pending request is settled without an answer.
+   */
+  readonly onRemoteDecision?: (outcome: R) => void
 }
 
 /** The winning outcome and which side produced it. */
-export interface FanoutRace<T> {
-  readonly outcome: T
-  readonly winner: 'local' | 'remote'
-}
+export type FanoutRace<T> =
+  | { readonly outcome: T; readonly winner: 'local' }
+  | { readonly outcome: T; readonly winner: 'remote' }
 
 /**
  * Race one locally-answered request against the remote browser's copy of it.
@@ -117,7 +130,7 @@ export interface FanoutRace<T> {
  * @returns the winning outcome and which side produced it.
  * @throws whatever `local` rejected with, when the local side wins by failing.
  */
-export async function raceLocalAndRemote<T>(options: FanoutOptions<T>): Promise<FanoutRace<T>> {
+export async function raceLocalAndRemote<L, R = L>(options: FanoutOptions<L, R>): Promise<FanoutRace<L | R>> {
   const { request, next, local } = options
   const log = options.log ?? (() => {})
 
@@ -135,30 +148,42 @@ export async function raceLocalAndRemote<T>(options: FanoutOptions<T>): Promise<
     fanout.abort(new Error('answered in the local UI'))
   }
 
-  const remote = async (): Promise<T> => {
+  const remote = async (): Promise<R> => {
     // Assigned before `next()` so the projection reads the child, not the turn.
     request.signal = fanout.signal
     return await next()
   }
 
-  const settled: Promise<Settled<T>> = Promise.race([
-    remote().then(
-      (value): Settled<T> => ({ side: 'remote', value }),
+  const remoteSettled: Promise<Settled<L, R>> = remote().then(
+    (value): Settled<L, R> => ({ side: 'remote', value }),
       // A withdrawn event rejects here. That is the expected path when the local
       // side answers first, and an unhandled rejection would end this process.
-      (error): Settled<T> => ({ side: 'remote-ended', error }),
-    ),
-    local.then((value): Settled<T> => ({ side: 'local', value })),
+    (error): Settled<L, R> => ({ side: 'remote-ended', error }),
+  )
+  const settled: Promise<Settled<L, R>> = Promise.race([
+    remoteSettled,
+    local.then((value): Settled<L, R> => ({ side: 'local', value })),
   ])
 
   const first = await settled
 
   if (first.side === 'local') {
+    if (options.isLocalDelegation?.(first.value) === true) {
+      const remoteResult = await remoteSettled
+      if (remoteResult.side === 'remote' && options.isRefusal?.(remoteResult.value) !== true) {
+        options.onRemoteDecision?.(remoteResult.value)
+        return { outcome: remoteResult.value, winner: 'remote' }
+      }
+      // The remote half already started cannot answer either. Return the local
+      // outcome so the caller can name that failure without calling next() again.
+      return { outcome: first.value, winner: 'local' }
+    }
     withdraw()
     return { outcome: first.value, winner: 'local' }
   }
 
   if (first.side === 'remote' && options.isRefusal?.(first.value) !== true) {
+    options.onRemoteDecision?.(first.value)
     return { outcome: first.value, winner: 'remote' }
   }
 

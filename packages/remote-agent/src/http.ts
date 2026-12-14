@@ -22,6 +22,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import {
   AGENT_API_PREFIX,
   AGENT_PROMPT_BODY_BYTES,
+  AGENT_REQUEST_BODY_BYTES,
   HEADER_AGENT_VERSION,
   HEADER_HOST_ID,
   HEADER_PROTOCOL_VERSION,
@@ -193,7 +194,7 @@ export async function handleAgentRequest(
     if (method === 'POST') {
       const handle = entry.POST
       if (handle === undefined) throw methodNotAllowed(route.kind, 'POST')
-      const body = await readJsonBody(req, POST_BODY_LIMITS[route.kind] ?? 256 * 1024)
+      const body = await readJsonBody(req, POST_BODY_LIMITS[route.kind] ?? AGENT_REQUEST_BODY_BYTES)
       await handle(route, body, { ctx, service, req, res, url, hostId: parseHostId(req) })
       return
     }
@@ -813,11 +814,17 @@ function openSseStream(res: ServerResponse, options: ({
  * `session-unarchive` carry their whole request in the path, and `fetch` sends
  * neither a body nor a content type for them.
  *
+ * A declared length over the ceiling is refused before any body listener is
+ * attached. A missing, chunked or under-reported length still reaches the live
+ * stream, whose chunks are checked before they enter the buffer; once it is too
+ * large no further bytes are retained and the request is paused, so the rest
+ * of the upload is not read.
+ *
  * @param req - the request, positioned before its body.
  * @param maxBytes - ceiling for this route, from `POST_BODY_LIMITS`.
  * @returns the parsed body, or `{}` when the request carried none.
  */
-async function readJsonBody(req: IncomingMessage, maxBytes = 256 * 1024): Promise<unknown> {
+async function readJsonBody(req: IncomingMessage, maxBytes = AGENT_REQUEST_BODY_BYTES): Promise<unknown> {
   const contentType = firstHeader(req.headers['content-type']) ?? ''
   const mediaType = contentType.split(';')[0]?.trim().toLowerCase() ?? ''
   const hasBody = mediaType !== ''
@@ -827,22 +834,86 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 256 * 1024): Promis
       message: `content-type must be application/json, not ${JSON.stringify(mediaType)}`,
     })
   }
-  const chunks: Buffer[] = []
-  let bytes = 0
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    bytes += buffer.length
-    if (bytes > maxBytes) {
+  const declared = req.headers['content-length']
+  if (declared !== undefined) {
+    if (Array.isArray(declared) || !/^\d+$/u.test(declared.trim())) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'content-length must be a single non-negative integer' })
+    }
+    const length = Number(declared.trim())
+    if (!Number.isSafeInteger(length)) {
       throw new RemoteProtocolError({ code: 'request/too-large', message: `request body exceeds ${Math.round(maxBytes / 1024)} KiB` })
     }
-    chunks.push(buffer)
+    if (length > maxBytes) {
+      throw new RemoteProtocolError({ code: 'request/too-large', message: `request body exceeds ${Math.round(maxBytes / 1024)} KiB` })
+    }
   }
+  const chunks = await collectBody(req, maxBytes)
+  const bytes = chunks.reduce((total, chunk) => total + chunk.length, 0)
   if (bytes === 0) return {}
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch (error) {
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'request body must be JSON', cause: error })
   }
+}
+
+/**
+ * Collect one request body without retaining a chunk that crosses the ceiling.
+ *
+ * Listening explicitly rather than iterating lets the refusal pause the stream
+ * before another read is scheduled. The listeners are removed on every exit,
+ * including an oversized chunk and an aborted peer.
+ */
+function collectBody(req: IncomingMessage, maxBytes: number): Promise<Buffer[]> {
+  return new Promise<Buffer[]>((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let bytes = 0
+    let settled = false
+    const cleanup = (): void => {
+      req.off('data', onData)
+      req.off('end', onEnd)
+      req.off('error', onError)
+      req.off('aborted', onAborted)
+    }
+    const fail = (error: RemoteProtocolError): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      // Stop reading without closing the socket: the peer still needs to read
+      // the 413 response, while its remaining upload must not be consumed.
+      req.pause()
+      reject(error)
+    }
+    const onData = (chunk: Buffer | string): void => {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      bytes += buffer.length
+      if (bytes > maxBytes) {
+        fail(new RemoteProtocolError({
+          code: 'request/too-large',
+          message: `request body exceeds ${Math.round(maxBytes / 1024)} KiB`,
+        }))
+        return
+      }
+      chunks.push(buffer)
+    }
+    const onEnd = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(chunks)
+    }
+    const onError = (error: Error): void => {
+      fail(new RemoteProtocolError({ code: 'request/invalid', message: 'request body could not be read', cause: error }))
+    }
+    const onAborted = (): void => {
+      fail(new RemoteProtocolError({ code: 'request/invalid', message: 'request body was aborted' }))
+    }
+    req.on('data', onData)
+    req.on('end', onEnd)
+    req.on('error', onError)
+    req.on('aborted', onAborted)
+    req.resume()
+  })
 }
 
 /**
