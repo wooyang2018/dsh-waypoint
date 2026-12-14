@@ -109,7 +109,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `auth/invalid` | 401 | bearer token 错误 |
 | `auth/forbidden` | 403 | `loopbackOnly` 为 true 而对端不是 loopback |
 | `request/invalid` | 400 / 405 | 400：请求体、`limit`、游标或 host-id 头不合法。405：已知路径上用了错误方法，包括对只接受 POST 的路由发 GET |
-| `request/too-large` | 413 | 请求体超过该路由上限（256 KiB；`session.prompt` 与 `command.execute` 是 12 MiB —— `AGENT_PROMPT_BODY_BYTES`），或冷会话扫描触及了上限 |
+| `request/too-large` | 413 | 请求体超过该路由上限（默认 `AGENT_REQUEST_BODY_BYTES` = 256 KiB；`session.prompt` 与 `command.execute` 是 12 MiB —— `AGENT_PROMPT_BODY_BYTES`），或冷会话扫描触及了上限。声明的 `content-length` 超限在读取前拒绝；分块体按已读字节在越过上限时停止读取 |
 | `route/not-found` | 404 | 未知路径 |
 | `workspace/not-found` | 404 | 该工作区 id 未在主机上注册 |
 | `workspace/not-a-directory` | 404 | `POST /workspaces` 的路径在这台主机上存在但不是目录。`details: { path }`。不是 `request/invalid`：请求没有畸形，是那个位置放不下工作区 |
@@ -213,7 +213,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `POST` | `/terminals/:id/rename` | `{ "title": "…" }` | `{ "accepted": true }` |
 | `POST` | `/terminals/:id/close` | `{}` | `{ "accepted": true }` |
 
-`workspaceId` 与 `cwd` 互斥。一次提示要么带非空 `text`，要么带至少一个非文本的 `content` 部件——`image` 与 `file` 都算，且在有它们时 `text` 可以为空。提示**不携带模型选择**：`provider`/`model`/`reasoningEffort` 一旦出现在这个请求体里就会被拒（`request/invalid`），因为远端一看到它们就会再跑一次选模型，等于让每条消息重新定一次模型。模型是会话自己的状态，只由 `session-model` 路由写入。 `requestId` 必须是非空字符串：空串或非字符串会被拒绝（`request/invalid`），因为它会被记成 `source.rpcId` 然后什么也匹配不上，读起来就是"主机把这条提示弄丢了"。请求体上限 256 KiB，`session.prompt` 与 `command.execute` 是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，含 base64 附件）；超限返回 `request/too-large`。未知路径返回 JSON 的 `route/not-found` 信封。
+`workspaceId` 与 `cwd` 互斥。一次提示要么带非空 `text`，要么带至少一个非文本的 `content` 部件——`image` 与 `file` 都算，且在有它们时 `text` 可以为空。提示**不携带模型选择**：`provider`/`model`/`reasoningEffort` 一旦出现在这个请求体里就会被拒（`request/invalid`），因为远端一看到它们就会再跑一次选模型，等于让每条消息重新定一次模型。模型是会话自己的状态，只由 `session-model` 路由写入。 `requestId` 必须是非空字符串：空串或非字符串会被拒绝（`request/invalid`），因为它会被记成 `source.rpcId` 然后什么也匹配不上，读起来就是"主机把这条提示弄丢了"。请求体上限默认 `AGENT_REQUEST_BODY_BYTES`（256 KiB），`session.prompt` 与 `command.execute` 是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，含 base64 附件）；超限返回 `request/too-large`。未知路径返回 JSON 的 `route/not-found` 信封。
 
 已知路径上用错方法返回 `405` 加错误码 `request/invalid`。这覆盖"对只接受 POST 的路由发 GET"、"对读路由发 POST"，以及任何不是 `GET` 或 `POST` 的方法。于是客户端可以依赖方法检查，而不必把超时当成一种可能的答案。
 
@@ -581,7 +581,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 | 边界 | 值 | 由谁强制 |
 |---|---|---|
-| 请求体，任何路由 | 256 KiB | agent → `request/too-large` |
+| 请求体，任何路由 | 256 KiB（`AGENT_REQUEST_BODY_BYTES`） | agent → `request/too-large`；先检查 `content-length`，分块体在越过上限时停止读取 |
 | 请求体，`session.prompt` / `command.execute` | 12 MiB（`AGENT_PROMPT_BODY_BYTES`） | agent → `request/too-large` |
 | 本地插件转发的内联 `file` 部件 | 9 MiB 负载——`AGENT_PROMPT_BODY_BYTES * 3 / 4`，即该上限在 base64 的 4/3 之下的精确界 | 本地插件，让错误点名文件 |
 | `SessionSnapshot.events` | `defaultSnapshotEvents` 500，永不超过 `maxSnapshotEvents` 2 000（两者可配，≤ 10 000） | agent |
@@ -622,18 +622,18 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 一句话：**同一个问题在请求侧已被类型系统兜住，再加一层表只会多一处要同步的地方。**
 
-`index.ts` exports 251 symbols in total. They split into 129 contract symbols and 122 symbols that no other package consumes, of which 2 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
+`index.ts` exports 252 symbols in total. They split into 130 contract symbols and 122 symbols that no other package consumes, of which 2 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
 
-> **名单的口径，先读这一段。** 18 个分组里逐条列出的名字加起来是 **128** 个，而契约符号只有 **127** 个：`StartSubagentResult` 同时出现在"Sessions and prompts"（23 组里）与"Forwarded subagents"（4 组里），因为它是那两处语义都要用到的那一个名字。每组的小计各自等于它下面列出的名字数——`protocol-surface.test.mjs` 断言的正是这一条——但"18 组之和等于 127"这条更强的断言**没有任何检查在管**，这正是这个重复能长期活下去的原因。下面把重复项显式标出，不再声称每个名字只出现一次。
+> **名单的口径，先读这一段。** 各分组的小计等于它下面列出的名字数，但 `StartSubagentResult` 同时出现在"Sessions and prompts"与"Forwarded subagents"，因此分组之和并不等于唯一的契约符号数。这个重复在下面的分组里显式标出；`protocol-surface.test.mjs` 同时检查总集、分组小计和两份名单的一致性。
 
-**Import contract (129 symbols).** 由另一个包的**生产**代码通过具名导入消费，或通过 `RemoteAgentClient` 的签名到达。改动或移除其中任何一个都是跨包变更。纯类型导入与值导入计数完全相同——`import type { Foo }` 与 `import { type Foo }` 指名同一个依赖，消费者选了哪种拼写从不决定一个名字落到哪一组。测试文件不算消费者：一个只为拼 URL 而导入路径构造器的测试并不能让它成为契约的一部分。
+**Import contract (130 symbols).** 由另一个包的**生产**代码通过具名导入消费，或通过 `RemoteAgentClient` 的签名到达。改动或移除其中任何一个都是跨包变更。纯类型导入与值导入计数完全相同——`import type { Foo }` 与 `import { type Foo }` 指名同一个依赖，消费者选了哪种拼写从不决定一个名字落到哪一组。测试文件不算消费者：一个只为拼 URL 而导入路径构造器的测试并不能让它成为契约的一部分。
 
 - 版本与头 (9): `PROTOCOL_VERSION`, `AGENT_API_PREFIX`, `HEADER_PROTOCOL_VERSION`, `HEADER_SERVER_PROTOCOL_VERSION`, `HEADER_HOST_ID`, `HEADER_AGENT_VERSION`, `HEADER_REQUEST_ID`, `negotiateProtocol`, `parseProtocolHeader`
 - 客户端、路由与游标 (5): `RemoteAgentClient`, `matchAgentRoute`, `AgentRoute`, `EventCursor`, `parseCursorQuery`
 - 发现与凭据 (6): `AgentDiscoveryState`, `isAgentDiscoveryState`, `isAgentLive`, `isAgentReachable`, `MIN_TOKEN_LENGTH`, `isTokenLengthAcceptable`
 - 信封与错误 (3): `ApiSuccess`, `ApiFailure`, `RemoteProtocolError`
 - 主机与工作区 (8): `AgentCapability`, `HostInfo`, `RemoteWorkspace`, `CreateWorkspaceRequest`, `ListWorkspacesResult`, `RenameWorkspaceResult`, `RenameWorkspaceRequest`, `DeleteWorkspaceResult`
-- 会话与提示 (25): `RemoteSessionSummary`, `RemoteSessionEvent`, `RemoteSessionEventPage`, `SessionSnapshot`, `SessionStreamFrame`, `ListSessionsResult`, `RemoteAssistantFrame`, `AcceptedPreset`, `AcceptedResult`, `CreateSessionRequest`, `CreateSessionResult`, `PromptSessionRequest`, `PromptContentPart`, `PromptFilePart`, `PromptDeliveryMode`, `SelectModelRequest`, `AttachmentReadRequest`, `AttachmentReadResult`, `RenameSessionResult`, `ForkSessionRequest`, `ForkSessionResult`, `StartSubagentRequest`, `StartSubagentResult`（与"转发的子 agent"组重复）, `RemoteWorkingDirectoryResult`, `AGENT_PROMPT_BODY_BYTES`
+- 会话与提示 (26): `RemoteSessionSummary`, `RemoteSessionEvent`, `RemoteSessionEventPage`, `SessionSnapshot`, `SessionStreamFrame`, `ListSessionsResult`, `RemoteAssistantFrame`, `AcceptedPreset`, `AcceptedResult`, `CreateSessionRequest`, `CreateSessionResult`, `PromptSessionRequest`, `PromptContentPart`, `PromptFilePart`, `PromptDeliveryMode`, `SelectModelRequest`, `AttachmentReadRequest`, `AttachmentReadResult`, `RenameSessionResult`, `ForkSessionRequest`, `ForkSessionResult`, `StartSubagentRequest`, `StartSubagentResult`（与"转发的子 agent"组重复）, `RemoteWorkingDirectoryResult`, `AGENT_PROMPT_BODY_BYTES`, `AGENT_REQUEST_BODY_BYTES`
 - 远端目录 (7): `RemoteCommandCatalogResult`, `RemoteSkillCatalogResult`, `RemoteSkillEntry`, `RemoteCatalogRequest`, `RemoteCommandDescriptor`, `RemoteCommandExecuteRequest`, `isRemoteCommandAttachmentList`
 - 远端命令执行 (2): `RemoteCommandExecuteResult`, `RemoteCommandOutcome`
 - 远端命令部件 (1): `RemoteCommandAttachment`
