@@ -146,6 +146,16 @@ test('a state file naming a dead pid is refused', () => {
   assert.match(result.problems.join(' '), /is not running/u)
 })
 
+test('a throwaway home left with a dead pid is a warning when the run provisions on connect', () => {
+  // The home outlives the process: the next scenario finds yesterday's agent.json
+  // naming a pid that is gone. With autoProvision the connect replaces it, so the
+  // dead pid is not a fact the run will measure, exactly as an absent file is not.
+  const result = certify(facts(), state({ pidAlive: false }), { agent: true, pluginConfig: { autoProvision: true } })
+  assert.equal(result.status, 'ok')
+  assert.match(result.warnings.join(' '), /is not running/u)
+  assert.match(result.warnings.join(' '), /replaced on connect/u)
+})
+
 test('missing python3 refuses the host, whatever the scenario declares', () => {
   // The harness reads `agent.json`, calls the agent's own routes and restarts the
   // host through `python3` heredocs, and `run.mjs` calls `readAgentState` before

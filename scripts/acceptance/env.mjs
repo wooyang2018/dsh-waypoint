@@ -551,7 +551,13 @@ export function certify(facts, state, requirements) {
       if (replaces) warnings.push(`${message} (created on connect: the run provisions with autoProvision)`)
       else problems.push(message)
     } else if (!state.pidAlive) {
-      problems.push(`agent.json records pid ${String(state.pid)}, which is not running`)
+      // A throwaway home outlives its process: the next run finds the previous
+      // agent's state naming a pid that is gone. With autoProvision the connect
+      // that follows replaces the agent anyway, so this is not a fact the run
+      // will measure — the same reason an absent file is a warning there.
+      const message = `agent.json records pid ${String(state.pid)}, which is not running`
+      if (replaces) warnings.push(`${message} (replaced on connect: the run provisions with autoProvision)`)
+      else problems.push(message)
     }
   }
 
