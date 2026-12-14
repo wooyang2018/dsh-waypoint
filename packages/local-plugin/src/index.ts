@@ -22,7 +22,7 @@ import { installRemoteSandboxPolicy } from './remote/sandbox-policy.ts'
 import { installRemoteFileSystem } from './remote/fs.ts'
 import { installRemoteSubprocess } from './remote/subprocess.ts'
 import { installRemoteWorkspaceChanges, prefetchChangesSummary, RemoteChangesCache } from './remote/workspace-changes.ts'
-import { checkPatchContract, checkStockShape, describePatchContract, REQUIRED_COMMAND_METHODS, REQUIRED_FILE_REFERENCE_METHODS, REQUIRED_FS_METHODS, REQUIRED_SANDBOX_METHODS, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, REQUIRED_SKILL_CATALOG_METHODS, REQUIRED_SUBPROCESS_METHODS, REQUIRED_WORKING_DIRECTORY_METHODS, REQUIRED_WORKSPACE_CHANGES_METHODS, FILE_REFERENCE_METHOD_SIGNATURES, SESSION_CONTROLLER_QUEUE_SIGNATURES, SKILL_CATALOG_METHOD_SIGNATURES, TERMINAL_CONTROLLER_METHOD_SIGNATURES, UNMEASURABLE_STOCK_SHAPES, WORKSPACE_FILE_METHOD_SIGNATURES, type StockMethodSignature } from './remote/patch-contract.ts'
+import { checkPatchContract, checkStockShape, describePatchContract, REQUIRED_COMMAND_METHODS, REQUIRED_FILE_REFERENCE_METHODS, REQUIRED_FS_METHODS, REQUIRED_SANDBOX_METHODS, REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS, REQUIRED_SKILL_CATALOG_METHODS, REQUIRED_SUBPROCESS_METHODS, REQUIRED_WORKING_DIRECTORY_METHODS, REQUIRED_WORKSPACE_CHANGES_METHODS, COMMAND_SIGNATURES, FILE_REFERENCE_METHOD_SIGNATURES, SESSION_CONTROLLER_QUEUE_SIGNATURES, SKILL_CATALOG_METHOD_SIGNATURES, TERMINAL_CONTROLLER_METHOD_SIGNATURES, UNMEASURABLE_STOCK_SHAPES, WORKSPACE_FILE_METHOD_SIGNATURES, type StockMethodSignature } from './remote/patch-contract.ts'
 import { installRemoteTerminalController, PATCHED_TERMINAL_METHODS } from './remote/terminal-controller.ts'
 import { installRemoteCatalog } from './remote/catalog.ts'
 import { installRemoteWorkingDirectory } from './remote/working-directory.ts'
@@ -226,11 +226,7 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   // this plugin does. Each install names exactly one service, so the two can
   // never patch the same method twice and nest their calls.
   for (const [serviceName, methods, what, signatures] of [
-    // `undefined` for `commands`: a command catalog's two methods take a variable
-    // shape across releases (an options bag, a positional line), so it is checked by
-    // name only. Saying which one is unmeasured here is the point — an absent table
-    // is a decision, not an oversight.
-    ['commands', REQUIRED_COMMAND_METHODS, 'command', undefined],
+    ['commands', REQUIRED_COMMAND_METHODS, 'command', COMMAND_SIGNATURES],
     ['sessionSkillCatalog', REQUIRED_SKILL_CATALOG_METHODS, 'skill', SKILL_CATALOG_METHOD_SIGNATURES],
   ] as const) {
     ctx.inject([serviceName], child => {

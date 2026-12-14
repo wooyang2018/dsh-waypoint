@@ -60,7 +60,7 @@
 
 ## 3. 被替换的 Host 服务
 
-边界不在一个点上。`packages/local-plugin/src/index.ts` 在 **24 个** Host 服务上替换方法，**绝大多数**都过一道契约检查，这样一次重命名某个方法的 DSH 升级会被**报告**出来，而不是安静地什么都不路由（两个例外写在下面）。它们分四组。
+边界不在一个点上。`packages/local-plugin/src/index.ts` 在多个 Host 服务上替换方法，每个被补丁的服务都经过契约检查，这样一次重命名某个方法的 DSH 升级会被**报告**出来，而不是安静地什么都不路由。它们分四组。
 
 那个数字和这份名单**只在这里写一次**，其余页面链接过来——它此前在三处各写一遍（22、23、20 个 `REQUIRED_*`），而三处都不对。要核对时不要相信这份表：`grep -o "ctx.get('[a-zA-Z]*')" packages/local-plugin/src/remote/*.ts | sort -u` 加上 `index.ts` 里那两张表才是答案。
 
@@ -75,16 +75,17 @@
 
 替换可以保留原方法并委派：文件适配器对本地路径转发 `read`/`stat`，终端控制器对本地会话转给原实现。契约名单在 `packages/local-plugin/src/remote/patch-contract.ts`，每个 `REQUIRED_*` 常量列出某组适配要求活服务暴露的每个方法，`checkPatchContract()` 拿它和活服务比对。常量的**个数不写在这里**：`grep -c "^export const REQUIRED" packages/local-plugin/src/remote/patch-contract.ts` 是唯一权威，因为每加一个适配器它就会变，而写死的数字不会。
 
-每个适配器是否还按 `signatures` 校验形状，见 `UNMEASURABLE_STOCK_SHAPES`——五个服务的方法没有可量的运行时属性，那一半只有名字检查。
+每个适配器是否还按 `signatures` 校验形状见 `UNMEASURABLE_STOCK_SHAPES`。可以测量的服务用捕获到的签名表；不能测量的服务在表中写明原因，仍保留名字检查，不把名字检查冒充形状检查。
 
 **谁真正调用了 `checkPatchContract`，和名单本身一样重要**：**文件名里有检查逻辑不等于文件里有调用**。逐个文件数一遍调用点：
 
 | 文件 | 文件内调用 `checkPatchContract` 的次数 |
 |---|---|
-| `remote/namespaces.ts` | 12 |
+| `remote/namespaces.ts` | 13 |
 | `remote/archive.ts` | 1 |
 | `remote/rename.ts` | 1 |
 | `remote/workspace-rename.ts` | 1 |
+| `remote/sandbox-policy.ts` | 1 |
 | `remote/patch-contract.ts` | 1（函数定义本身） |
 | 其余 `remote/*.ts`，含 `files.ts`、`catalog.ts`、`file-references.ts`、`workspace-changes.ts`、`subprocess.ts`、`fs.ts`、`sandbox.ts`、`session-queue.ts`、`working-directory.ts`、`terminal-controller.ts` | **0** |
 
@@ -94,7 +95,7 @@
 
 - `files.ts`、`catalog.ts`、`file-references.ts`、`workspace-changes.ts`、`subprocess.ts`、`fs.ts`、`sandbox.ts`、`session-queue.ts`、`working-directory.ts`、`terminal-controller.ts` 全部由 `index.ts` 的 `installChecked` 这一个共享门代劳：它先 `checkPatchContract`、再 `logger.warn`、再安装、并把结果写进 `routing` 汇（`index.ts` 的 `installChecked`）。
 - `catalog.ts` 还多一层显式检查，写在 `index.ts` 的 `ctx.inject(['commands' | 'sessionSkillCatalog'], …)` 块里（`index.ts` 内联的 `!checkPatchContract(target, methods).active`），因为它要在装配期就决定是否打日志。
-- `sandbox-policy.ts` 自己判 `typeof service.resolve !== 'function'`，不走名单。
+- `sandbox-policy.ts` 使用 `REQUIRED_SANDBOX_POLICY_METHODS` 做契约检查，缺失或改名时会告警并不安装。
 - `tools` 只有**注册**，完全没有契约检查——它是本页唯一一个「替换表里有、契约检查里没有」的服务。
 - `archive.ts` 与 `rename.ts` 各自导出一个 `checkArchiveContract` / `checkRenameContract` 薄包装，`index.ts` 在安装前调用它们再告警。
 
@@ -216,7 +217,7 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 
 ### 9.2 导航：七段横幅
 
-这个类有 227 个成员、8 110 行，所以它靠七段横幅定位。两个数字会随着改动漂移，核对时用 `grep -c` 而不是这句——曾经有一个检查每次 `pnpm typecheck` 都打印实测值，但那个检查已经删除了（[pitfalls.md](../contributing/pitfalls.md#计量类预算全部拆除)）。每段说明它为什么存在、**入口方法**是哪些：
+这个类靠七段横幅定位；成员数和行数会随着改动漂移，核对时用 `grep` 而不是把它们写死在这段话里（[pitfalls.md](../contributing/pitfalls.md#计量类预算全部拆除)）。每段说明它为什么存在、**入口方法**是哪些：
 
 1. **Lifecycle** —— `start`、`dispose`、`syncHostNow`
 2. **Path attribution** —— `remoteContextForRemotePath` 等；改动前先读 [mirror-host-resolution.md](mirror-host-resolution.md)

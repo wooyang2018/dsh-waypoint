@@ -48,6 +48,7 @@ import {
   installMirroredMessageFeedback,
   installMirroredModelSelection,
   installMirroredPathOpening,
+  installMirroredPermissionPreset,
   installMirroredSessionFeedback,
   installMirroredSessionFork,
   installMirroredSubagentControl,
@@ -62,34 +63,44 @@ import {
 import {
   REQUIRED_AGENT_PRESET_METHODS,
   REQUIRED_AGENT_TEAM_METHODS,
+  REQUIRED_APPROVAL_POLICY_METHODS,
   checkPatchContract,
   REQUIRED_COMMAND_METHODS,
+  COMMAND_SIGNATURES,
   REQUIRED_FILE_REFERENCE_METHODS,
   REQUIRED_FS_METHODS,
   REQUIRED_GOAL_METHODS,
   REQUIRED_JOB_CONTROLLER_METHODS,
   REQUIRED_MESSAGE_FEEDBACK_METHODS,
+  REQUIRED_PERMISSION_PRESET_METHODS,
   REQUIRED_SANDBOX_METHODS,
+  REQUIRED_SANDBOX_POLICY_METHODS,
   REQUIRED_SESSION_CONTROLLER_QUEUE_METHODS,
   REQUIRED_SESSION_CONTROLLER_RENAME_METHODS,
+  REQUIRED_SESSION_CONTROLLER_MODEL_METHODS,
   REQUIRED_SESSION_FEEDBACK_METHODS,
   REQUIRED_SESSION_FORK_METHODS,
   REQUIRED_SKILL_CATALOG_METHODS,
   REQUIRED_SUBAGENT_METHODS,
   REQUIRED_SUBPROCESS_METHODS,
   REQUIRED_TOOL_RESULT_METHODS,
+  REQUIRED_USER_QUESTIONS_METHODS,
   REQUIRED_WORKING_DIRECTORY_METHODS,
   REQUIRED_WORKSPACE_CHANGES_METHODS,
   REQUIRED_WORKSPACE_CONTROLLER_RENAME_METHODS,
   REQUIRED_WORKSPACE_FILE_METHODS,
   REQUIRED_WORKSPACE_REGISTRY_METHODS,
   FILE_REFERENCE_METHOD_SIGNATURES,
+  APPROVAL_POLICY_SIGNATURES,
+  SESSION_CONTROLLER_MODEL_SIGNATURES,
+  USER_QUESTIONS_SIGNATURES,
   SESSION_CONTROLLER_QUEUE_SIGNATURES,
   SKILL_CATALOG_METHOD_SIGNATURES,
   TERMINAL_CONTROLLER_METHOD_SIGNATURES,
   UNMEASURABLE_STOCK_SHAPES,
   WORKSPACE_FILE_METHOD_SIGNATURES,
   WORKSPACE_REGISTRY_METHOD_SIGNATURES,
+  OPTIONAL_SESSION_CONTROLLER_PATH_METHODS,
 } from '../../src/remote/patch-contract.ts'
 import { installRemoteSessionRename } from '../../src/remote/rename.ts'
 import { installRemoteConfine } from '../../src/remote/sandbox.ts'
@@ -98,6 +109,7 @@ import { installRemoteSubprocess } from '../../src/remote/subprocess.ts'
 import { installRemoteWorkingDirectory } from '../../src/remote/working-directory.ts'
 import { installRemoteWorkspaceChanges } from '../../src/remote/workspace-changes.ts'
 import { installRemoteWorkspaceRename } from '../../src/remote/workspace-rename.ts'
+import { installRemoteSandboxPolicy } from '../../src/remote/sandbox-policy.ts'
 
 /**
  * A stand-in for a Host service method.
@@ -188,6 +200,12 @@ const STOCK_SHAPES_UNDER_TEST: Readonly<Record<string, Readonly<Record<string, {
   },
   workspaceController: { rename: { arity: 1, returnsPromise: false } },
   sessionSkillCatalog: { list: { arity: 2, returnsPromise: true } },
+  approval: { setPolicy: { arity: 2, returnsPromise: false } },
+  userQuestions: { answer: { arity: 3, returnsPromise: false } },
+  commands: {
+    list: { arity: 1, returnsPromise: false },
+    execute: { arity: 4, returnsPromise: true },
+  },
 }
 
 /** The methods whose identity changed between two snapshots. */
@@ -383,32 +401,44 @@ const CASES: readonly Case[] = [
   },
   {
     service: 'sessionController',
-    methods: ['selectModel'],
+    methods: REQUIRED_SESSION_CONTROLLER_MODEL_METHODS,
     policy: 'all-or-nothing',
     install: service => installMirroredModelSelection(contextFor('sessionController', service), MIRRORS),
   },
   {
     service: 'sessionController',
-    // Both halves of the native "open this path" pair are refused for a mirrored
-    // Session; neither is on a `REQUIRED_*` list because each is optional on the
-    // Host and the adapter installs only the ones it finds.
-    methods: ['openWorkspacePath', 'workspacePathApplications'],
+    methods: OPTIONAL_SESSION_CONTROLLER_PATH_METHODS,
     policy: 'per-optional',
     install: service => installMirroredPathOpening(contextFor('sessionController', service), MIRRORS),
   },
   {
     service: 'approval',
-    methods: ['setPolicy'],
+    methods: REQUIRED_APPROVAL_POLICY_METHODS,
     policy: 'all-or-nothing',
     install: service => installMirroredApprovalPolicy(contextFor('approval', service), MIRRORS),
   },
   {
     service: 'userQuestions',
-    methods: ['answer'],
-    // Binds `answer` before replacing it, so its absence throws rather than
-    // installing nothing — the throw is what a Host rename surfaces as.
-    policy: 'throws',
+    methods: REQUIRED_USER_QUESTIONS_METHODS,
+    policy: 'all-or-nothing',
     install: service => installMirroredUserQuestionAnswer(contextFor('userQuestions', service), MIRRORS),
+  },
+  {
+    service: 'permissionPresets',
+    methods: REQUIRED_PERMISSION_PRESET_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installMirroredPermissionPreset(contextFor('permissionPresets', service), {
+      setPermissionPresetOnHost: async () => 'forwarded',
+      reportPermissionFailure: () => {},
+    } as never),
+  },
+  {
+    service: 'sandboxPolicy',
+    methods: REQUIRED_SANDBOX_POLICY_METHODS,
+    policy: 'all-or-nothing',
+    install: service => installRemoteSandboxPolicy(contextFor('sandboxPolicy', service), {
+      noteSessionAnchor: () => {},
+    } as never),
   },
   {
     service: 'commands',
@@ -654,6 +684,10 @@ describe('stock shape declarations cover their own required lists', () => {
     { service: 'fileReferences', required: REQUIRED_FILE_REFERENCE_METHODS, table: FILE_REFERENCE_METHOD_SIGNATURES },
     { service: 'sessionSkillCatalog', required: REQUIRED_SKILL_CATALOG_METHODS, table: SKILL_CATALOG_METHOD_SIGNATURES },
     { service: 'workspaceRegistry', required: REQUIRED_WORKSPACE_REGISTRY_METHODS, table: WORKSPACE_REGISTRY_METHOD_SIGNATURES },
+    { service: 'sessionController (model)', required: REQUIRED_SESSION_CONTROLLER_MODEL_METHODS, table: SESSION_CONTROLLER_MODEL_SIGNATURES },
+    { service: 'approval', required: REQUIRED_APPROVAL_POLICY_METHODS, table: APPROVAL_POLICY_SIGNATURES },
+    { service: 'userQuestions', required: REQUIRED_USER_QUESTIONS_METHODS, table: USER_QUESTIONS_SIGNATURES },
+    { service: 'commands', required: REQUIRED_COMMAND_METHODS, table: COMMAND_SIGNATURES },
   ] as const
 
   it('declares a shape for every required method it says it measures', () => {

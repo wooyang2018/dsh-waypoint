@@ -135,6 +135,9 @@ export const SESSION_CONTROLLER_MODEL_SIGNATURES: Readonly<Record<string, StockM
   selectModel: { arity: 1, returnsPromise: false },
 }
 
+/** The `selectModel` method the model-selection forwarder replaces. */
+export const REQUIRED_SESSION_CONTROLLER_MODEL_METHODS = ['selectModel'] as const
+
 /** The `workspaceController.rename` method the workspace-rename interposer replaces. */
 export const WORKSPACE_CONTROLLER_RENAME_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
   rename: { arity: 1, returnsPromise: false },
@@ -183,6 +186,43 @@ export const WORKSPACE_REGISTRY_METHOD_SIGNATURES: Readonly<Record<string, Stock
 }
 
 /**
+ * The `approval` method the policy forwarder replaces.
+ *
+ * `approval` is the name `dsh-user-approval` registers the capability under;
+ * `userApproval` is only the package's old guess and makes the adapter install
+ * nothing. `setPolicy` is synchronous on the Host.
+ */
+export const REQUIRED_APPROVAL_POLICY_METHODS = ['setPolicy'] as const
+
+/** Stock shape of `ApprovalService.setPolicy`, captured from the pinned DSH release. */
+export const APPROVAL_POLICY_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  setPolicy: { arity: 2, returnsPromise: false },
+}
+
+/**
+ * The `permissionPresets` method the permission switch forwarder replaces.
+ *
+ * The permission-preset service is supplied by a deployment profile rather than
+ * by a class this package can import, so its shape is recorded as unmeasurable
+ * below and the name is still checked before installing.
+ */
+export const REQUIRED_PERMISSION_PRESET_METHODS = ['set'] as const
+
+/** The `userQuestions.answer` method the question-answer refusal replaces. */
+export const REQUIRED_USER_QUESTIONS_METHODS = ['answer'] as const
+
+/** Stock shape of `UserQuestionService.answer` in the pinned DSH release. */
+export const USER_QUESTIONS_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  answer: { arity: 3, returnsPromise: false },
+}
+
+/** The `sessionController` methods the path-opening refusal replaces, when present. */
+export const OPTIONAL_SESSION_CONTROLLER_PATH_METHODS = ['openWorkspacePath', 'workspacePathApplications'] as const
+
+/** The `sandboxPolicy` method the path-attribution registry observes. */
+export const REQUIRED_SANDBOX_POLICY_METHODS = ['resolve'] as const
+
+/**
  * Services whose stock shape **cannot** be checked, and why.
  *
  * This is the honest half of the coverage: `checkStockShape` compares
@@ -214,6 +254,8 @@ export const UNMEASURABLE_STOCK_SHAPES: Readonly<Record<string, string>> = {
   sandbox: 'SandboxProvider is abstract; confine is an abstract member',
   workingDirectory: 'composed as a plain object by the profile, with no class prototype to read',
   workspaceChanges: 'composed as a plain object by the profile, with no class prototype to read',
+  permissionPresets: 'composed by the permission-preset profile rather than by a class this package can import',
+  sandboxPolicy: 'composed as a plain object by the profile, with no prototype this package can inspect',
 }
 
 /**
@@ -282,6 +324,12 @@ export const REQUIRED_WORKSPACE_REGISTRY_METHODS = ['archiveSession', 'unarchive
  * run — which reads to a user as a broken command, not as a degraded mirror.
  */
 export const REQUIRED_COMMAND_METHODS = ['list', 'execute'] as const
+
+/** Stock shape of `CommandRuntime.list/execute`, captured from the pinned DSH release. */
+export const COMMAND_SIGNATURES: Readonly<Record<string, StockMethodSignature>> = {
+  list: { arity: 1, returnsPromise: false },
+  execute: { arity: 4, returnsPromise: true },
+}
 
 /**
  * The `sessionSkillCatalog` method the skill catalog bridge replaces.
