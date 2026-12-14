@@ -107,11 +107,10 @@
     {
       "verb": "ui.click",
       "args": {
-        "role": "button",
-        "name": [
-          "连接",
-          "Connect"
-        ]
+        "selector": "button.dshwp-icon-btn[aria-label=\"连接\"], button.dshwp-icon-btn[aria-label=\"Connect\"]"
+      },
+      "expect": {
+        "clicked": true
       }
     },
     {
