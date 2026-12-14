@@ -37,6 +37,7 @@ import { resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
+import type { WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import type { ApprovalRequestEvent } from '@deepseek-ai/dsh-user-approval/types'
 import type {
@@ -217,6 +218,32 @@ function messageOf(value: unknown): string {
     if (typeof message === 'string' && message !== '') return message
   }
   return String(value)
+}
+
+/**
+ * Accept one candidate launch URL only when it really authenticates a browser.
+ *
+ * The `token` parameter is what replaces the sign-in page, so a candidate without
+ * exactly one non-empty value is not a credential and must not be handed to the
+ * user as one. The origin check keeps a URL minted for some other authority out
+ * of a tunnel that would render it at the wrong one.
+ *
+ * @param candidate - a URL an entry or the legacy member supplied.
+ * @param origin - this listener's origin, which the tunnel fronts.
+ * @returns the parsed URL, or `undefined` when it carries no usable token.
+ */
+function launchTokenUrl(candidate: string, origin: string): URL | undefined {
+  let url: URL
+  let root: URL
+  try {
+    url = new URL(candidate)
+    root = new URL(origin)
+  } catch {
+    return undefined
+  }
+  if (url.origin !== root.origin || url.pathname !== root.pathname) return undefined
+  if (url.searchParams.getAll('token').length !== 1) return undefined
+  return url.searchParams.get('token') === '' ? undefined : url
 }
 
 
@@ -2105,18 +2132,63 @@ export class RemoteAgentService {
     })
   }
 
-  /** Browser-authenticated path of the remote DSH Web UI, relative to its origin. */
+  /**
+   * Browser-authenticated path of the remote DSH Web UI, relative to its origin.
+   *
+   * DSH 0.3 moved the launch-token URL out of Connection and into the Token
+   * plugin, which *publishes* it through `webserver/entry-url` instead of
+   * exposing an `authenticatedUrl` method. Reading only the old member therefore
+   * answered `/` on every 0.3 host: the button opened the tunnel root, the remote
+   * served its sign-in page, and nothing said a credential had been left behind —
+   * a missing token looked exactly like a working button that lands on a login
+   * form.
+   *
+   * Both carriers are tried, newest first, because this agent still supports the
+   * 0.2.2 line where `connection.authenticatedUrl` is the only one. Only an
+   * address carrying exactly one non-empty `token` parameter is accepted: an
+   * entry contributed for another purpose must never be handed out as a
+   * credential.
+   *
+   * The base is the listener origin rather than `webApp.getAdvertisedUrl()`. The
+   * tunnel maps its local root onto this listener's root, so a `publicUrl`
+   * carrying a path prefix would name a path the tunnel does not serve.
+   */
   webUrl(): WebUrlResult {
+    let origin: string
     try {
-      const connection = this.ctx.get('connection') as
-        | { authenticatedUrl?: (baseUrl: string) => string }
-        | undefined
-      if (connection?.authenticatedUrl === undefined) return { path: '/' }
-      const url = new URL(connection.authenticatedUrl(this.ctx.webServer.getOrigin()))
-      return { path: `${url.pathname}${url.search}` }
-    } catch {
+      origin = this.ctx.webServer.getOrigin()
+    } catch (error) {
+      this.ctx.logger.warn('dsh-waypoint-agent: no Web UI URL before the listener binds: %s', String(error))
       return { path: '/' }
     }
+    const url = this.#publishedEntryUrl(origin) ?? this.#legacyAuthenticatedUrl(origin)
+    if (url === undefined) {
+      // Worth one line: the click will land on the remote's sign-in page, and the
+      // operator's next question is why the plugin did not carry a token.
+      this.ctx.logger.warn(
+        'dsh-waypoint-agent: this host publishes no launch-token URL; the Web UI will ask for sign-in',
+      )
+      return { path: '/' }
+    }
+    return { path: `${url.pathname}${url.search}` }
+  }
+
+  /** The launch-token URL DSH publishes for its own Web UI, when it publishes one. */
+  #publishedEntryUrl(origin: string): URL | undefined {
+    const entries: WebEntryUrl[] = []
+    this.ctx.emit(this.ctx.webServer, 'webserver/entry-url', origin, entries)
+    for (const entry of entries) {
+      const candidate = launchTokenUrl(entry.url, origin)
+      if (candidate !== undefined) return candidate
+    }
+    return undefined
+  }
+
+  /** The 0.2.2 member that DSH 0.3 removed from `ctx.connection`. */
+  #legacyAuthenticatedUrl(origin: string): URL | undefined {
+    const connection = contextService<{ authenticatedUrl?: (baseUrl: string) => string }>(this.ctx, 'connection')
+    if (typeof connection?.authenticatedUrl !== 'function') return undefined
+    return launchTokenUrl(connection.authenticatedUrl(origin), origin)
   }
 
   // --------------------------------------------------------------------------

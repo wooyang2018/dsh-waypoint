@@ -4,6 +4,25 @@
 
 ### Fixed
 
+- **Open remote Web UI carries its launch token again, so the tab lands signed in
+  instead of on the host's sign-in page.** DSH 0.3 moved the launch-token URL out
+  of Connection and into the Token plugin, which *publishes* it through
+  `webserver/entry-url` rather than exposing `connection.authenticatedUrl`. The
+  agent still read only the removed member, so `/web-url` answered `{ path: "/" }`
+  on every 0.3 host: the button opened the tunnel root, the remote asked for
+  sign-in, and nothing anywhere said a credential had been left behind — a missing
+  token was indistinguishable from a working button with an unfamiliar landing
+  page. `webUrl()` now collects the published entry first and falls back to the
+  0.2.2 member, since this agent still supports that line; either candidate is
+  accepted only when it names this listener's origin and carries exactly one
+  non-empty `token`, and a host that publishes none now logs why instead of
+  answering `/` in silence. The base stays the listener origin rather than
+  `getAdvertisedUrl()`, because the tunnel fronts this listener's root and a
+  `publicUrl` path prefix would name one the tunnel does not serve.
+  `web-url.test.ts` pins both carriers and the four refusals (empty token, doubled
+  parameter, foreign origin, no credential at all); `desktop-carriers` is the
+  real-host half.
+
 - **A host stops reporting itself as stopped while its listener is still up.** Two
   `dsh web` processes on one `DSH_HOME` both write `agent.json`, and the startup
   guard only stopped the second one from *starting*: a process that exited while an
