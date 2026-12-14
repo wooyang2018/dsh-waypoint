@@ -13,6 +13,7 @@
     "host-disconnect.scenario.json": "8b27030ea0f567a2e3ea0931237bf5d5152dc303ab0dba0e5ef7b401b3f8f323",
     "host-menu.scenario.json": "6fae959a160c2dd0ad505928ec9b369f54cabe64a3382ddccc034aa020193ecf",
     "host-node-probe.scenario.json": "e4834639c00c6ef977dac4d1e965b4b10c430d696a6f2316d134c6042f8ef986",
+    "host-plugin-lock-reclaim.scenario.json": "4e7843691e9af63285b9dabf36dcbca5d6d94c158938720656adad77eadfd4b6",
     "host-restart-graceful.scenario.json": "4e8bd782228c69f0e3e9fcf7559670aadce52b89cda46c8b179d42f867511a0f",
     "host-restart-nohup.scenario.json": "e7bc360932894086309f1039392b0ba11f01d2455d714201b62f20d668ff83f9",
     "host-restart-recovery.scenario.json": "a729db88084e8be8943b2caed1c4ec127651e71d65e42fce38c9aca99f3c61c9",

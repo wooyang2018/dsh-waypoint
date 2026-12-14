@@ -98,6 +98,12 @@ describe('installer failure surfacing', () => {
     assert.equal(keyFor(25), 'error.agentInstallNoPnpm')
     assert.equal(keyFor(24), 'error.agentInstallDshMissing')
     assert.equal(keyFor(29), 'error.agentInstallProfileLocked')
+    // 29 and 32 are adjacent faults with opposite advice: 29 is another run's
+    // lock, which no retry clears; 32 is our own add timing out, after which a
+    // retry is exactly right. Sharing one message would send the operator to fix
+    // a lock that `timeout` already removed.
+    assert.equal(keyFor(32), 'error.agentInstallPluginAddTimeout')
+    assert.notEqual(keyFor(29), keyFor(32))
   })
 
   it('keeps the generic message for anything unmapped', () => {

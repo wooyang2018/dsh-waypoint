@@ -538,6 +538,12 @@ export function installerUi(error: unknown): UiText {
       // lock file another `dsh plugin` process still holds. Retrying changes
       // nothing, so the message has to name the lock rather than the network.
       return { key: 'error.agentInstallProfileLocked' }
+    case 'install/plugin-add-timeout':
+      // The opposite advice from the lock above, on purpose. That one is another
+      // run's lock, which no retry can clear; this one is our own add running out
+      // of time, and `timeout` stopped the whole process group, so the lock and
+      // the pnpm are already gone and a retry is exactly the right action.
+      return { key: 'error.agentInstallPluginAddTimeout' }
     case 'install/runtime-missing':
       // Only the restart path reports this: it deliberately installs nothing, so
       // the remedy is the reinstall action rather than a retry.

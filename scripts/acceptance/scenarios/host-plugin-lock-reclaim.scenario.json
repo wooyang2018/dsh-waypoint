@@ -1,0 +1,88 @@
+{
+  "id": "host-plugin-lock-reclaim",
+  "title": "A host wedged on its profile lock reconnects by itself instead of waiting for a person",
+  "requires": {
+    "dshVersion": "0.3.0-rc.1",
+    "agent": false,
+    "driver": "host",
+    "singleProcess": true,
+    "pluginConfig": {
+      "reconnect": true,
+      "mirrorRemote": false,
+      "healthIntervalMs": 3000,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-lock/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-lock/global",
+      "remoteStart": "nohup",
+      "copyModelKey": true
+    },
+    "fault": true
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 600000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "agent.state",
+      "args": {
+        "record": true
+      },
+      "expect": {
+        "present": true,
+        "pidAlive": true,
+        "port": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "fault.wedge-plugin-lock",
+      "args": {
+        "ageMinutes": 30
+      },
+      "expect": {
+        "holderPid": {
+          "min": 1
+        }
+      }
+    },
+    {
+      "verb": "host.disconnect",
+      "expect": {
+        "connected": false
+      }
+    },
+    {
+      "verb": "host.wait-connected",
+      "args": {
+        "timeoutMs": 600000
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "verb": "host.plugin-lock",
+      "expect": {
+        "lockPresent": false,
+        "holderAlive": false
+      }
+    },
+    {
+      "verb": "agent.health",
+      "expect": {
+        "httpStatus": 200,
+        "ok": true
+      }
+    }
+  ]
+}

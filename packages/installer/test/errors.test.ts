@@ -146,6 +146,7 @@ describe('bootstrap exit codes', () => {
       [24, 'check that node is on PATH'],
       [29, 'without progressing'],
       [25, 'is not usable; refusing to run dsh plugin add'],
+      [32, 'did not finish within'],
       [28, 'is still running; refusing to start a second dsh web'],
     ])
   })

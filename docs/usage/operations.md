@@ -317,7 +317,8 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | Node.js 安装以 unsupported-platform 失败 | 远端是 Windows，或其 CPU 架构没有官方 Node.js 构建 | 在远端手动装 Node.js 22.19+；只有 Linux 与 macOS 能被自动 provision |
 | Node.js 安装失败，说需要 git、curl 或 wget | 远端三者都没有 | 装其中一个（curl 通常就够）再跑一次该动作 |
 | 装了之后远端仍报旧 Node.js | 正在跑的 DSH 是用上一个运行时启动的 | 点 **Reinstall remote agent**；bootstrap 会优先用 nvm 的 Node.js 而不是更老的系统那个 |
-| Provision 以 `profile-locked` 失败 | 另一个 `dsh plugin` 进程握着 `profiles/<profile>/package.json.lock`，安装会永远等下去 | 结束锁文件指名的 pid，或在那个进程已退出后删掉锁。bootstrap 为一个活的持有者等 60 s，然后以这个错误失败而不是挂住 |
+| Provision 以 `profile-locked` 失败 | 另一个 `dsh plugin` 进程握着 `profiles/<profile>/package.json.lock`，安装会永远等下去 | 结束锁文件指名的 pid **和** `.plugin-manager/run.json` 里那个 pnpm（只杀前者不解决问题，锁是后者撑着的），或在两者都已退出后删掉锁。bootstrap 会先尝试回收：持有者活着、命令是包管理器、锁比 10 分钟更老、且 CPU 不再变化时它自己停掉那一对；判断不出来时为活着的持有者等 60 s，然后以这个错误失败而不是挂住 |
+| Provision 以 `plugin-add-timeout` 失败 | `dsh plugin add` 超过 300 s 上限，被安装器连同它启动的 pnpm 一起停掉了 | 直接重试：那把锁随进程一起消失，没有残留要清。反复超时说明该主机访问 npm registry 太慢，检查远端代理 |
 | 重启或切模型以 `runtime-missing` 失败 | 全局前缀里的 `dsh` 不见了，只有重装才能启动 host | 点 **Reinstall remote agent**。模型来源切换自己会回落到一次完整 provision |
 | 安装一直不结束，且没有安装器错误 | SSH 认证是交互式的，或远端缺 Node/npm | `ssh -o BatchMode=yes host true`；跑 `doctor`；看卡片 |
 | `remote agent state file was not found` | Auto-deploy 被关，或远端启动失败 | 点 **Reinstall remote agent**；查 `$DSH_HOME/waypoint-agent/web.log` |

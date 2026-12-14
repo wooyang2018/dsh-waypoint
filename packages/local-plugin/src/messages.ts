@@ -113,6 +113,7 @@ export const UI_TEXT_KEYS = [
   'error.agentInstallDshMissing',
   'error.agentInstallPrefixUnreadable',
   'error.agentInstallProfileLocked',
+  'error.agentInstallPluginAddTimeout',
   'error.agentInstallServiceRunning',
   'error.agentInstallOverlayFailed',
   'error.agentRuntimeMissing',

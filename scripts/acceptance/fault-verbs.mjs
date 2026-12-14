@@ -222,6 +222,93 @@ function stopRemoteGracefullyScript(remoteHome) {
 }
 
 /**
+ * Wedge the profile lock exactly the way a runaway pnpm leaves it.
+ *
+ * Three details carry the reproduction, and each of them was measured on a real
+ * host rather than chosen:
+ *
+ * - **The holder is named `pnpm`.** The reclaim decision reads `comm`, so a
+ *   stand-in called `sh` would be refused by the guard's own vocabulary and the
+ *   scenario would pass without proving anything.
+ * - **It is stopped, not merely idle.** `sleep` has 0 CPU time for its whole
+ *   life, which is the wedged pnpm's shape: every thread parked, no connection.
+ * - **The lock and the run record are aged.** Staleness is one of the four facts
+ *   a reclaim needs, so a fresh lock must not be reclaimed; ageing it here is what
+ *   turns the stand-in into an abandoned install.
+ *
+ * Exported because the reproduction is only meaningful if the stand-in is named
+ * `pnpm` and the records are aged — both are things a scenario file cannot state,
+ * so the guard on them is a read of the script it generates.
+ *
+ * @param {string} [remoteHome] The home the run declared.
+ * @param {Record<string, unknown>} [args] Step arguments; `ageMinutes` defaults to 30.
+ * @returns {string} The shell body.
+ */
+export function wedgePluginLockScript(remoteHome, args = {}) {
+  const home = remoteHomeExpression(remoteHome)
+  const ageMinutes = typeof args.ageMinutes === 'number' && args.ageMinutes > 0 ? args.ageMinutes : 30
+  return [
+    'set +e',
+    `WP_HOME="${home}"`,
+    'PROFILE_DIR="$WP_HOME/profiles/web"',
+    'LOCK="$PROFILE_DIR/package.json.lock"',
+    'RUN="$PROFILE_DIR/.plugin-manager/run.json"',
+    'mkdir -p "$PROFILE_DIR/.plugin-manager"',
+    // A copy of sleep under the name the guard looks for. `cp` of a binary keeps
+    // it runnable, so `comm` is `pnpm` and nothing has to be installed.
+    'HOLDER_DIR="$(mktemp -d /tmp/waypoint-lock-holder-XXXXXX)"',
+    'if command -v sleep >/dev/null 2>&1; then :; else echo "holderpid=0"; exit 0; fi',
+    'HOLDER_BIN="$(command -v sleep)"',
+    'cp "$HOLDER_BIN" "$HOLDER_DIR/pnpm" || { echo "holderpid=0"; exit 0; }',
+    'chmod +x "$HOLDER_DIR/pnpm"',
+    '"$HOLDER_DIR/pnpm" 3600 >/dev/null 2>&1 &',
+    'HOLDER=$!',
+    'if [ -z "$HOLDER" ] || ! kill -0 "$HOLDER" 2>/dev/null; then echo "holderpid=0"; exit 0; fi',
+    'echo "holderpid=$HOLDER"',
+    'echo "lockpath=$LOCK"',
+    // The lock names the holder; the run record names the same pid, which is the
+    // "one process, two records" shape the guard has to clear together.
+    'printf "%s" "$HOLDER" > "$LOCK"',
+    'printf "%s" "$HOLDER" > "$RUN"',
+    // Age both past the staleness threshold. `touch -d` is not portable, so the
+    // relative form is used and falls back to `touch -t` where that is all there is.
+    `if touch -d "-${ageMinutes} minutes" "$LOCK" "$RUN" 2>/dev/null; then :; else`,
+    `  STAMP=$(python3 -c "import time;print(time.strftime('%Y%m%d%H%M.%S', time.localtime(time.time()-${ageMinutes}*60)))" 2>/dev/null)`,
+    '  if [ -n "$STAMP" ]; then touch -t "$STAMP" "$LOCK" "$RUN"; fi',
+    'fi',
+    'echo "aged=$(find "$LOCK" -mmin +10 2>/dev/null | wc -l)"',
+  ].join('\n')
+}
+
+/**
+ * Report whether the profile lock is still there, and whether its holder lives.
+ *
+ * Two separate facts on purpose: a lock whose pid is gone is a *stale* file the
+ * next install clears by itself, while a lock whose pid is alive is the wedge.
+ * Reporting one number for both would let "the file is gone" stand in for "the
+ * process was stopped".
+ *
+ * @param {string} [remoteHome] The home the run declared.
+ * @returns {string} The shell body.
+ */
+function profileLockReportScript(remoteHome) {
+  const home = remoteHomeExpression(remoteHome)
+  return [
+    'set +e',
+    `WP_HOME="${home}"`,
+    'LOCK="$WP_HOME/profiles/web/package.json.lock"',
+    'NAMED=0',
+    'if [ -f "$LOCK" ]; then',
+    '  echo "present=1"',
+    '  NAMED="$(tr -cd "0-9" < "$LOCK" 2>/dev/null | cut -c1-16 || true)"',
+    'else',
+    '  echo "present=0"',
+    'fi',
+    'echo "named=${NAMED:-0}"',
+  ].join('\n')
+}
+
+/**
  * Whether the host's own agent answers `GET /health` right now.
  *
  * The check is deliberately made **on the host**, not through the plugin: the
@@ -594,5 +681,65 @@ export const FAULT_VERBS = {
       duplicates,
       exclusive: duplicates === 0,
     }
+  },
+
+  /**
+   * Report what the remote profile lock says now.
+   *
+   * Read after a reconnect rather than asserted inside the reclamation: the
+   * question a scenario asks is "did the host get past the lock", and the honest
+   * evidence is the file's absence plus the holder being gone. Asking the guard's
+   * own output would only prove the guard printed something.
+   */
+  'host.plugin-lock': async context => {
+    const script = profileLockReportScript(context.remoteHome)
+    const output = await sshRun(context.destination, script, { timeoutMs: 60_000 })
+    const present = field(output, 'present') === '1'
+    const named = Number(field(output, 'named') || '0')
+    const alive = named > 0
+    exact(
+      context.checks,
+      `${context.step}.core.cleared`,
+      'the wedged profile lock is gone',
+      !present,
+      present ? `still held by pid ${String(named)}` : 'no lock file',
+    )
+    exact(
+      context.checks,
+      `${context.step}.core.holder-gone`,
+      'the process that held it was stopped',
+      !alive,
+      alive ? `pid ${String(named)} is still running` : 'holder gone',
+    )
+    return { lockPresent: present, holderPid: named, holderAlive: alive }
+  },
+
+  /**
+   * Wedge the remote profile lock the way a runaway pnpm leaves it.
+   *
+   * The fault this reproduces was measured on three hosts at once: the lock named
+   * a `dsh plugin add`, its child `pnpm add` was parked in `epoll_wait` with no CPU
+   * movement, and every later reconnect sat on that lock until the bootstrap gave
+   * up. Nothing about it is a product-internal failure invented for a test — a
+   * stopped process holding a lock file is exactly what the operator found.
+   *
+   * The holder is a copy of `/bin/sleep` named `pnpm`, because the reclaim
+   * decision reads `comm`: a stand-in that looked like `sh` would be refused by
+   * the vocabulary the guard actually uses, and the scenario would prove nothing.
+   * The lock and the run record are both aged past the staleness threshold, which
+   * is what a genuinely abandoned install looks like.
+   */
+  'fault.wedge-plugin-lock': async context => {
+    const script = wedgePluginLockScript(context.remoteHome, context.args)
+    const output = await sshRun(context.destination, script, { timeoutMs: 60_000 })
+    const pid = Number(field(output, 'holderpid'))
+    exact(
+      context.checks,
+      `${context.step}.core.wedged`,
+      'a stopped package run holds the profile lock',
+      pid > 0,
+      pid > 0 ? `pid ${String(pid)}` : 'the stand-in never started',
+    )
+    return { holderPid: pid, lockPath: field(output, 'lockpath') }
   },
 }

@@ -26,11 +26,17 @@ The bootstrap script:
    existing corepack symlink that does not (used through `corepack prepare`), and only then an install —
    so a Node.js distribution's own dispatcher is not deleted out from under other projects;
 4. asks the remote profile's lock (`profiles/<profile>/package.json.lock`) before adding anything:
-   `dsh plugin add` would wait on a live holder with no bound, so the script waits 60 s and then fails
-   with `exit 29` (`install/profile-locked`) naming the pid, and removes a lock whose pid is dead;
-   it also clears `.plugin-manager/run.json` when its pid is gone or no longer names a `node`/`pnpm`
-   process, because `dsh` judges that record with `kill -0` alone and a recycled pid would block every
-   later add;
+   `dsh plugin add` would wait on a live holder with no bound, so the script first reclaims a holder it
+   can prove is wedged — pid alive, command is a `node`/`pnpm`/`dsh` process, lock older than
+   `STALE_LOCK_MINUTES`, and cumulative CPU unchanged across two samples — by stopping the lock's pid
+   **and** the pid in `.plugin-manager/run.json`, because the wedge is that pnpm and only stopping the
+   lock's holder leaves it in place. Anything it cannot judge it does not reclaim: it waits 60 s for a
+   live holder and then fails with `exit 29` (`install/profile-locked`) naming the pid, and removes a
+   lock whose pid is dead. It also runs the add itself under `timeout` (`PLUGIN_ADD_TIMEOUT_SECONDS`,
+   300 s), which signals the add's process group so the pnpm goes with it; that path fails with
+   `exit 32` (`install/plugin-add-timeout`) and is safe to retry. It also clears
+   `.plugin-manager/run.json` when its pid is gone or no longer names a `node`/`pnpm` process, because
+   `dsh` judges that record with `kill -0` alone and a recycled pid would block every later add;
 5. proves the install by running `dsh -V` and comparing it with the requested version;
 6. adds the agent tarball to the chosen remote profile;
 7. starts `dsh web` on `127.0.0.1` using that same global `dsh`, via a systemd user unit or `nohup`;

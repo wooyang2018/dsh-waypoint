@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A wedged remote profile lock no longer needs a person to clear it, and our own
+  `dsh plugin add` can no longer leave one behind.** Three hosts were stuck on
+  `agent/unavailable` at the same time — native1 for 1 h 09 m, devcloud 1 h 16 m,
+  native2 **20 h 16 m** — all on the same fault: `dsh plugin add` waits on
+  `profiles/<profile>/package.json.lock` with no bound of its own, and the lock
+  named a `dsh plugin` whose `pnpm add` child had stopped moving (every thread in
+  `epoll_wait`, no connection, a zero-byte `pnpm.log`). So killing the pid the lock
+  named fixed nothing: the pnpm kept the file. Two changes answer it. The add now
+  runs under `timeout` (`PLUGIN_ADD_TIMEOUT_SECONDS`, 300 s), which signals the
+  whole process group, so a pnpm can no longer outlive the script that started it;
+  that path fails with the new `install/plugin-add-timeout` (`exit 32`) and says a
+  retry is safe. And before waiting, the bootstrap reclaims a holder it can prove
+  is wedged — pid alive, command is a `node`/`pnpm`/`dsh` process, lock older than
+  `STALE_LOCK_MINUTES`, cumulative CPU unchanged across two samples — by stopping
+  that pid **and** the one `.plugin-manager/run.json` names. Anything it cannot
+  judge it does not touch: a holder that is working, a lock that is young, or a pid
+  that is some unrelated process leaves the old behaviour exactly as it was (wait
+  60 s, then `install/profile-locked` naming the pid). The rule lives in
+  `packages/installer/src/profile-lock.ts`; `profile-lock.test.ts` proves both
+  sides against real processes, and `host-plugin-lock-reclaim` proves recovery on a
+  real host.
+
 ## 1.6.0
 
 ### Added

@@ -70,6 +70,17 @@ export type InstallerErrorCode =
    * before the start block.
    */
   | 'install/overlay-write-failed'
+  /**
+   * `dsh plugin add` exceeded the ceiling the bootstrap puts on it.
+   *
+   * The add has no bound of its own, and a pnpm that outlives its parent keeps
+   * the profile lock until something stops it — measured on three real hosts,
+   * wedged from one hour to twenty, none of which could reconnect while the lock
+   * stood. The bound signals the add's whole process group, so the lock and the
+   * pnpm are gone with it: a retry is the right next action, which is why this is
+   * not a permanent failure.
+   */
+  | 'install/plugin-add-timeout'
 
 /** One bootstrap exit code and what it means. */
 export interface BootstrapExitCode {
@@ -126,6 +137,14 @@ export const EXIT = {
    * the next.
    */
   overlayWriteFailed: 31,
+  /**
+   * `dsh plugin add` ran past the ceiling the bootstrap sets on it.
+   *
+   * The bound exists so this run, rather than the SSH session, is the one that
+   * gives up: an add that outlived its supervisor leaves a pnpm holding the
+   * profile lock, which is the fault this number reports.
+   */
+  pluginAddTimeout: 32,
 } as const
 
 /**
@@ -188,6 +207,11 @@ export const BOOTSTRAP_EXIT_CODES: readonly BootstrapExitCode[] = [
     code: EXIT.overlayWriteFailed,
     installerCode: 'install/overlay-write-failed',
     message: 'the provider overlay could not be written, so the launcher would name a file that cannot be read',
+  },
+  {
+    code: EXIT.pluginAddTimeout,
+    installerCode: 'install/plugin-add-timeout',
+    message: '`dsh plugin add` did not finish within its bound, so it was stopped along with the pnpm it started',
   },
 ]
 

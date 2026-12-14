@@ -223,9 +223,11 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 ### profile 锁没有上限
 
-`dsh plugin add` 会等 `<profile>/package.json.lock`，自己没有任何上限。于是上一次运行只要 pnpm 完了而进程没退出，之后每一次安装都会卡在「安装中」直到十分钟的 bootstrap 超时，而且一句话都不说。
+`dsh plugin add` 会等 `<profile>/package.json.lock`，自己没有任何上限。于是上一次运行只要 pnpm 完了而进程没退出，之后每一次安装都会卡在「安装中」直到十分钟的 bootstrap 超时，而且一句话都不说。三台主机同时这样过：native1 1 小时 09 分、devcloud 1 小时 16 分、native2 20 小时 16 分，全部停在 `agent/unavailable`。抢锁的从来不是锁文件里那个 pid——锁记的是 `dsh plugin` 的 pid，真正不动的是它的 `pnpm add` 子进程（全线程 `epoll_wait`、零 TCP、`pnpm.log` 为 0 字节），所以只杀锁的 pid 修不好任何事。
 
-**现在的规则**：bootstrap 脚本先读那把锁，为活着的持有者等最多 60 s，然后以 `install/profile-locked`（`exit 29`）失败并点名那个 pid；pid 已经死掉的锁直接删掉。
+**现在的规则**：两件事。`dsh plugin add` 跑在 `timeout` 里（`PLUGIN_ADD_TIMEOUT_SECONDS`，300 s），它把子进程放进独立进程组、按组发信号，于是 pnpm 随 add 一起结束，不再有跑得比监督者更久的安装；超时以 `install/plugin-add-timeout`（`exit 32`）失败并说明可以重试。已经卡住的主机则靠回收：锁的 pid 活着、命令是包管理器、锁比 `STALE_LOCK_MINUTES`（10 分钟）更老、且两次采样累计 CPU 没有变化时，停掉锁的 pid **和** `run.json` 里那个 pnpm，然后才删锁；任何一项判断不出来就不回收，退回等 60 s 后以 `install/profile-locked`（`exit 29`）点名 pid。逻辑在 `packages/installer/src/profile-lock.ts`。
+
+**谁在守**：`packages/installer/test/profile-lock.test.ts` 在真实进程上证明「停掉的持有者被回收、在烧 CPU 的不动、新锁不动、不是包管理器的不动」；`host-plugin-lock-reclaim` 用真机证明一台被卡住的主机在连接时自己回到 `connected`。
 
 ### 一次失败的 `cat` 不等于主机已死
 

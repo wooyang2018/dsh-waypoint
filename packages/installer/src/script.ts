@@ -21,6 +21,7 @@ import {
   renderModelRoutesBlock,
   renderProxyEnvBlock,
 } from './prelude.ts'
+import { PLUGIN_ADD_TIMEOUT_SECONDS, renderProfileLockGuard } from './profile-lock.ts'
 import { shellLiteral, shellPath } from './shell.ts'
 import { renderSystemdUnit, type StartBlockOptions } from './unit.ts'
 import type { BootstrapOptions } from './bootstrap.ts'
@@ -99,7 +100,7 @@ STATE_FILE="$DSH_HOME/waypoint-agent/agent.json"
 WAIT_FOR_STATE=${options.start === 'none' ? 0 : 1}
 
 export DSH_HOME
-${nodePathPrelude()}
+${nodePathPrelude({ timeoutShim: true })}
 ${renderProxyEnvBlock(options)}
 
 mkdir -p "$DSH_HOME/waypoint-agent"
@@ -191,67 +192,7 @@ echo "dsh-waypoint: to run dsh in your own shell: export PATH=\\"$DSH_PREFIX/bin
 
 PROFILE_DIR="$DSH_HOME/profiles/$PROFILE"
 
-# \`dsh plugin add\` takes a lock beside the profile manifest and waits on it
-# without a bound. A previous run whose pnpm finished but never exited keeps
-# that lock for as long as its process lives, so the add would sit here until
-# this script's own ten-minute timeout — the card showing "installing" and
-# saying nothing else. Ask the lock first and answer in about a minute, naming
-# the pid that holds it: no retry can clear a lock, only a person can.
-PROFILE_LOCK="$PROFILE_DIR/package.json.lock"
-if [ -f "$PROFILE_LOCK" ]; then
-  LOCK_PID="$(tr -cd '0-9' < "$PROFILE_LOCK" 2>/dev/null | cut -c1-16 || true)"
-  if [ -n "$LOCK_PID" ] && ! kill -0 "$LOCK_PID" 2>/dev/null; then
-    # A lock whose owner is not running protects nothing. A SIGKILL leaves one
-    # behind, and the next add would otherwise wait on it forever.
-    echo "dsh-waypoint: removing $PROFILE_LOCK, left behind by pid $LOCK_PID which is not running"
-    rm -f "$PROFILE_LOCK"
-  fi
-fi
-if [ -f "$PROFILE_LOCK" ]; then
-  LOCK_PID="$(tr -cd '0-9' < "$PROFILE_LOCK" 2>/dev/null | cut -c1-16 || true)"
-  echo "dsh-waypoint: the profile is locked by pid \${LOCK_PID:-unknown}; waiting up to 60s"
-  LOCK_WAIT=0
-  while [ -f "$PROFILE_LOCK" ] && [ "$LOCK_WAIT" -lt 60 ]; do
-    sleep 1
-    LOCK_WAIT=$((LOCK_WAIT + 1))
-  done
-  if [ -f "$PROFILE_LOCK" ]; then
-    echo "dsh-waypoint: pid \${LOCK_PID:-unknown} has held $PROFILE_LOCK for 60s without progressing" >&2
-    echo "dsh-waypoint: dsh plugin add waits on that file forever; end that process, or delete the file once it is gone, then retry" >&2
-    exit ${EXIT.profileLocked}
-  fi
-fi
-
-# \`dsh plugin add\` refuses to start while \`.plugin-manager/run.json\` names a
-# package run it believes is alive, and it decides that with \`kill -0 <pid>\`.
-# That cannot tell a live pnpm from an unrelated process the kernel has since
-# given the same pid, so one killed pnpm poisons every later install for as long
-# as something else happens to hold that number: reproduced on a real host,
-# where the add answered "process 1528515 ... is still running" and never
-# spawned pnpm at all. Judge the record the way this script already judges
-# \`web.pid\` — a pid that is gone, or whose command is no longer node/pnpm,
-# protects nothing.
-RUN_RECORD="$PROFILE_DIR/.plugin-manager/run.json"
-if [ -f "$RUN_RECORD" ]; then
-  RUN_PID="$(tr -cd '0-9' < "$RUN_RECORD" 2>/dev/null | cut -c1-16 || true)"
-  RUN_STALE=0
-  if [ -z "$RUN_PID" ] || ! kill -0 "$RUN_PID" 2>/dev/null; then
-    RUN_STALE=1
-  elif command -v ps >/dev/null 2>&1; then
-    RUN_CMD="$(ps -p "$RUN_PID" -o comm= 2>/dev/null || true)"
-    case "$RUN_CMD" in
-      # An empty answer means \`ps\` could not name it; keep the record rather
-      # than delete the guard of a run that might still be writing.
-      '') RUN_STALE=0 ;;
-      *node*|*pnpm*) RUN_STALE=0 ;;
-      *) RUN_STALE=1 ;;
-    esac
-  fi
-  if [ "$RUN_STALE" -eq 1 ]; then
-    echo "dsh-waypoint: removing $RUN_RECORD, left behind by pid \${RUN_PID:-unknown} which is not a package run"
-    rm -f "$RUN_RECORD"
-  fi
-fi
+${renderProfileLockGuard()}
 
 echo "dsh-waypoint: adding plugin to profile $PROFILE"
 # A pnpm that answered during resolution must still answer here, because the
@@ -262,6 +203,16 @@ if ! $DSH_PNPM --version >/dev/null 2>&1; then
   echo "dsh-waypoint: install pnpm@$DSH_PNPM_VERSION into $DSH_PREFIX, or make $DSH_PNPM runnable (it resolved earlier in this run)" >&2
   exit ${EXIT.pnpmMissing}
 fi
+# \`dsh plugin add\` has no ceiling of its own, and a pnpm that outlives its parent
+# keeps the profile lock for as long as it lingers — which is how three hosts
+# ended up unable to reconnect for hours. \`timeout\` puts the add in its own
+# process group and signals the group, so the pnpm goes with it. The bound is
+# below this script's own ceiling on purpose: the add must give up first and say
+# why, rather than let the SSH session time out with the pnpm still running.
+PLUGIN_ADD_TIMEOUT=${PLUGIN_ADD_TIMEOUT_SECONDS}
+if [ "$DSH_TIMEOUT_SHIM" = "1" ]; then
+  echo "dsh-waypoint: no \\\`timeout\\\` on this host; the plugin add is unbounded" >&2
+fi
 # The upload path carries this run's timestamp, so the dependency spec differs
 # on every provisioning and "dsh plugin add" cannot treat it as already met.
 #
@@ -269,7 +220,17 @@ fi
 # then hangs inside pnpm (observed 9+ minutes, no output, killed by timeout),
 # leaving a half-written manifest. Re-adding a different spec replaces the
 # dependency without ever needing the removal step.
-"$DSH_BIN" plugin --profile "$PROFILE" add "$AGENT_TARBALL"
+ADD_STATUS=0
+timeout "$PLUGIN_ADD_TIMEOUT" "$DSH_BIN" plugin --profile "$PROFILE" add "$AGENT_TARBALL" || ADD_STATUS=$?
+if [ "$ADD_STATUS" -eq 124 ]; then
+  echo "dsh-waypoint: dsh plugin add did not finish within $PLUGIN_ADD_TIMEOUT seconds" >&2
+  echo "dsh-waypoint: the add and everything it started were stopped; the profile lock it held is gone with them" >&2
+  echo "dsh-waypoint: retrying is safe. If this repeats, the host is reaching the npm registry slowly" >&2
+  exit ${EXIT.pluginAddTimeout}
+fi
+if [ "$ADD_STATUS" -ne 0 ]; then
+  exit "$ADD_STATUS"
+fi
 
 echo "dsh-waypoint: starting dsh web"
 ${startBlock}

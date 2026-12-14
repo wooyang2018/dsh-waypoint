@@ -32,8 +32,14 @@ import { shellLiteral, shellPath } from './shell.ts'
  *
  * Not `export PATH` unconditionally: a shell that answers nothing must not
  * leave a half-built PATH behind.
+ *
+ * @param options.timeoutShim - emit whether `timeout` is real or the fallback
+ *   shim. Only the bootstrap reads it: it is the one script that bounds
+ *   `dsh plugin add`, and the shim cannot signal a process group, so a script
+ *   that does not bound anything has no use for the answer — and a variable
+ *   assigned and never read is exactly what shellcheck reports (SC2034).
  */
-export function nodePathPrelude(): string {
+export function nodePathPrelude(options: { readonly timeoutShim?: boolean } = {}): string {
   return `# The one definition of "which shell does this account actually use".
 #
 # Three call sites need it: the Node.js probe below, the proxy-environment probe
@@ -84,9 +90,16 @@ login_shell_node() {
   esac
 }
 
-if command -v timeout >/dev/null 2>&1; then :; else
+if command -v timeout >/dev/null 2>&1; then
+  # A real \`timeout\` runs its child in its own process group and signals the
+  # whole group, which is what makes the plugin-add bound also reach the pnpm it
+  # started. The shim below cannot do that, so the caller that depends on it has
+  # to know which one it got.
+  ${options.timeoutShim === true ? 'DSH_TIMEOUT_SHIM=0' : ':'}
+else
   # BusyBox-less hosts may lack timeout; run without the guard rather than fail.
   timeout() { shift; "$@"; }
+  ${options.timeoutShim === true ? 'DSH_TIMEOUT_SHIM=1' : ':'}
 fi
 find_login_shell
 login_shell_node

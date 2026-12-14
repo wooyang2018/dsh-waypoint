@@ -13,6 +13,8 @@
  * - `shell.ts` — `shellLiteral`, `shellPath`.
  * - `unit.ts` — `StartBlockOptions`, `renderSystemdUnit`.
  * - `prelude.ts` — the five preludes spliced into the front of a script.
+ * - `profile-lock.ts` — the guard that reclaims a wedged profile lock and then
+ *   waits on a live one for a bounded time.
  * - `script.ts` — `assertConfigSafe`, `renderBootstrapScript`, `renderStartBlock`.
  *
  * The rendered text is byte-for-byte significant: a template string that loses a
@@ -81,3 +83,12 @@ export {
   renderProxyEnvBlock,
 } from './prelude.ts'
 export { assertConfigSafe, fromOptions, renderBootstrapScript, renderStartBlock } from './script.ts'
+export {
+  PLUGIN_ADD_TIMEOUT_SECONDS,
+  PROFILE_LOCK_WAIT_SECONDS,
+  renderProfileLockGuard,
+  STALE_LOCK_CPU_SAMPLE_SECONDS,
+  STALE_LOCK_MINUTES,
+  STALE_LOCK_TERM_GRACE_SECONDS,
+} from './profile-lock.ts'
+export type { ProfileLockGuardOptions } from './profile-lock.ts'

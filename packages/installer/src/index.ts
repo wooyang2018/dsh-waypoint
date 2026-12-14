@@ -27,11 +27,18 @@ export {
   fromOptions,
   globalPrefixPrelude,
   nodePathPrelude,
+  PLUGIN_ADD_TIMEOUT_SECONDS,
+  PROFILE_LOCK_WAIT_SECONDS,
   renderBootstrapScript,
+  renderProfileLockGuard,
   renderSystemdUnit,
   shellLiteral,
   shellPath,
+  STALE_LOCK_CPU_SAMPLE_SECONDS,
+  STALE_LOCK_MINUTES,
+  STALE_LOCK_TERM_GRACE_SECONDS,
 } from './bootstrap.ts'
+export type { ProfileLockGuardOptions } from './bootstrap.ts'
 export {
   NVM_VERSION,
   NodeProvisionError,
