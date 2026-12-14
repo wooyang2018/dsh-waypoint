@@ -153,6 +153,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 | `new-session-twice` | `ui` | 在工作区行上连点两次「新建会话」后，主机上仍然什么都没有。这一条的可见面就是**惰性本身**，所以它不需要模型 |
 | `permission-preset` | `ui` | 在镜像会话里换权限预设，变更到达**执行它的那台主机**，而不是只改本地设置 |
 | `session-slash-menu` | `ui` | 镜像会话里的 `/` 菜单是**主机的**目录，不是这台机器的 |
+| `session-question-card` | `ui` | 让模型用 `ask_user_question` 问一个带两个选项的问题（`session.prompt` + `session.await` 等 `tool/call`）、在 `[data-question-key]` 卡片上选第一个选项并提交，断言远端日志里关闭那次调用的 `tool/result`——`session.snapshot` 的 `questionAnswered` 数的是「`tool/call` 里名字是 `ask_user_question`、其 `toolCallId` 在 `tool/result` 里出现」的对数，所以它不会被别的工具结果冒充 |
 | `session-approval-card` | `ui` | 先 `agent.info` 断言 `session.approval` 在能力清单里（能力名修复的直接证据），再设成 `ask`、发一条让模型以 `danger-full-access` 越出工作区执行 bash 的提示、等卡片、点允许，最后断言远端日志里有 `approval/asked` 与 `approval/decided`。DSH 0.3 的 workspace-write 不再对工作区内写文件询问，所以提示必须是越沙箱的那一种；`mirrorRemote: false` 下审批流改为在镜像挂载时附着（见 [session-adapters.md](../internals/session-adapters.md) §7），之前它只在目录同步里被打开，草稿路径永远收不到卡片 |
 | `session-model-refused-ui` | `ui` | 走人的那条路：打开镜像会话的模型菜单、选一个主机服务不了的模型、读那句话。它是 `ui.text` 的 `includePortals` 第一个真实用例（DSH 把 toast 挂在 `body` 之外的 portal 里），也与 `model-selection-refused` 互补——后者证明路由拒绝并不记下，这一条证明**选择器**里那半能渲染 |
 
