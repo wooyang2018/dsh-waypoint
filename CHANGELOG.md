@@ -4,6 +4,21 @@
 
 ### Fixed
 
+- **A host stops reporting itself as stopped while its listener is still up.** Two
+  `dsh web` processes on one `DSH_HOME` both write `agent.json`, and the startup
+  guard only stopped the second one from *starting*: a process that exited while an
+  older one kept serving still wrote its own ending on the way out — `port: null`,
+  its own pid, a `stoppedAt` note — straight over the survivor's record. Discovery
+  then answered `agent/stopped` for a host whose port every connected client was
+  still dialling, so it restarted the remote `dsh web` and dropped the run's tunnel,
+  which reads as a host that dies on its own at random intervals. `dispose` now reads
+  the file before writing and leaves alone a record that names a *different* owner
+  with no `stoppedAt` (`stateOwnedByOther` in `packages/remote-agent/src/state.ts`);
+  a record that says its owner stopped, or one that names this process, is still
+  replaced, so an ordinary exit keeps announcing itself.
+  `agent-state-ownership.test.ts` drives both sides through a real
+  `RemoteAgentService` and its own state file.
+
 - **Creating a remote workspace works for a directory that does not exist yet, and
   says why when it cannot.** `POST /workspaces` handed the path straight to DSH's
   `workspaceRegistry.create`, which only accepts one it can `realpath`: a missing

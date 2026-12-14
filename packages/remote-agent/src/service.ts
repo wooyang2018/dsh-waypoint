@@ -138,6 +138,8 @@ import {
 import {
   describeLiveSquatter,
   openState,
+  readState,
+  stateOwnedByOther,
   withListener,
   withStopped,
   writeState,
@@ -2229,6 +2231,19 @@ export class RemoteAgentService {
   async dispose(): Promise<void> {
     await this.terminals.dispose()
     try {
+      // A second process that already exited wrote its own final state over ours
+      // once (port:null, its pid, a stoppedAt note) while this listener was still
+      // up. Writing unconditionally would do the same back: the state file would
+      // name a stopped pid nobody is listening on while the port this process
+      // owns is what every connected client still dials.
+      const current = await readState(this.config.stateFile).catch(() => undefined)
+      if (current !== undefined && stateOwnedByOther(current, this.#state.pid)) {
+        this.ctx.logger.info(
+          'dsh-waypoint-agent: leaving state file alone; pid %d owns it now',
+          current.pid,
+        )
+        return
+      }
       this.#state = withStopped(this.#state)
       await writeState(this.config.stateFile, this.#state)
     } catch (error) {

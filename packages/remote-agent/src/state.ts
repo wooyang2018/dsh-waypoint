@@ -150,6 +150,29 @@ export function withStopped(state: AgentState, now = new Date().toISOString()): 
 }
 
 /**
+ * Whether a state file now names a live owner other than this process.
+ *
+ * The mirror image of {@link describeLiveSquatter}: that one keeps a *second*
+ * process from starting, this one keeps the *first* from erasing the second's
+ * record on the way out. A process that exited after this one started has
+ * already written its own final state over the file; writing ours unconditionally
+ * would then overwrite the survivor's port with `null` and make the host look
+ * stopped while the listener is still serving.
+ *
+ * A record whose owner has stopped is safe to replace — that is the ordinary
+ * restart, where the file should end up saying what this process did. A record
+ * naming this process is ours. Only a different, currently running owner is
+ * somebody else's to keep.
+ *
+ * @param current - the state file read just before this write, if any.
+ * @param self - this process's pid.
+ * @returns true when the file must be left alone.
+ */
+export function stateOwnedByOther(current: AgentState | undefined, self: number): boolean {
+  return current !== undefined && current.pid !== self && current.stoppedAt === undefined
+}
+
+/**
  * Why another `dsh web` on this `DSH_HOME` must not start.
  *
  * Two processes share one `agent.json`, and each rewrite clobbers the other: the
