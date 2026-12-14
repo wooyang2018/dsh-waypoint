@@ -407,17 +407,23 @@ if (agentVersion === false) {
   skipped(checks, 'package.agent-build', 'the host carries the agent build the plugin archive installs', 'the scenario declares agentVersion: false')
 } else if (!bundledAgent.ok) {
   skipped(checks, 'package.agent-build', 'the host carries the agent build the plugin archive installs', `${bundledAgent.error ?? 'no packed agent'}: run \`pnpm build\` and \`node scripts/release/release-plugin.mjs\``)
-} else if (facts.agentPackageVersion === '' && requirements.pluginConfig?.autoProvision === true) {
-  // A run that declared an isolated remote home starts with no agent package there by
-  // construction. Recording "the host carries the agent the archive installs" as a
-  // failure would fail the run for the empty state it asked for; what this check exists
-  // to catch — a host carrying a *different* build — is still caught below, because the
-  // post-run comparison reads the package this run installed.
+} else if (requirements.pluginConfig?.autoProvision === true
+  && facts.agentPackageVersion !== bundledAgent.version) {
+  // A run that provisions on connect replaces this package before it measures
+  // anything, so whatever is there now is not what the run reads — `certify()`
+  // already downgrades the same fact to a warning for this reason, and reporting it
+  // as a failure here made the two disagree about one host.
+  //
+  // The empty case is the one a throwaway remote home starts in, and an older
+  // build is what a second run against the same home finds. Both are the state this
+  // run is about to replace; what the check exists to catch — measuring a host that
+  // kept a different build — is caught after the run, by `run.identity-stable`
+  // reading the package this run installed.
   skipped(
     checks,
     'package.agent-build',
     'the host carries the agent build the plugin archive installs',
-    `nothing provisioned there yet; this run creates it (autoProvision) and ${bundledAgent.version} is what it installs`,
+    `${facts.agentPackageVersion || '<none>'} is replaced on connect (autoProvision); ${bundledAgent.version} is what this run installs`,
   )
 } else {
   exact(

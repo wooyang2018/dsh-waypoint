@@ -47,6 +47,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { appExecutable } from '../../lib/dsh-runtime.mjs'
+import { stageDevTarball } from '../../lib/dev-install.mjs'
 import { repoRoot } from '../../lib/paths.mjs'
 import { newestPluginTarball } from '../package-contract.mjs'
 import { redact } from '../redact.mjs'
@@ -119,6 +120,15 @@ async function freePort() {
 function installPlugin(home, pluginSpec) {
   const script = join(repoRoot, 'scripts', 'dev', 'install-local.mjs')
   if (!existsSync(script)) throw new Error(`desktop driver: ${script} is missing`)
+  // The hand-over path is installed as given, with no staging of its own — that is
+  // what makes the re-exec cheap, and it is also why the caller has to stage. The
+  // packed tarball lives in the checkout, and the profile would record
+  // `file:<checkout>/…`, which `install-local` refuses: that record outlives the
+  // worktree it came from, so the next install that has to materialise it fails
+  // with `ERR_PNPM_TARBALL_READ_LOCAL_TARBALL` on a path that can never come back.
+  // Staging into this run's throwaway home keeps the record durable for as long as
+  // the run lasts, which is all a scenario needs.
+  const staged = stageDevTarball({ source: pluginSpec, dshHome: home, profile: 'desktop' })
   try {
     execFileSync(process.execPath, [script, '--profile', 'desktop'], {
       cwd: repoRoot,
@@ -127,7 +137,7 @@ function installPlugin(home, pluginSpec) {
         DSH_HOME: home,
         // The script's own hand-over: the child installs this tarball and stages
         // nothing, which keeps the run measuring the build the caller named.
-        DSH_INSTALL_TARBALL: pluginSpec,
+        DSH_INSTALL_TARBALL: staged,
         E2E_INSTALL_SKIP_BUILD: '1',
       },
       stdio: 'pipe',

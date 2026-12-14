@@ -6,7 +6,11 @@
     "driver": "desktop",
     "agent": true,
     "pluginConfig": {
-      "mirrorRemote": false
+      "mirrorRemote": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-carriers/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-carriers/global",
+      "remoteStart": "nohup"
     }
   },
   "steps": [
@@ -73,6 +77,7 @@
       "expect": {
         "carrier": "desktop",
         "delivered": "external",
+        "carriesToken": true,
         "busySeen": true,
         "launchedExternalBrowser": true
       }
@@ -89,6 +94,7 @@
       "expect": {
         "carrier": "desktop",
         "delivered": "external",
+        "carriesToken": true,
         "busySeen": true,
         "launchedExternalBrowser": true
       }

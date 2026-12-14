@@ -133,3 +133,18 @@ test('a scenario that compares no agent build gets no check for it', async () =>
   const checks = await certifyWith([{ pid: '1', home: '/home/user00/.dsh', cwd: '/home/user00' }])
   assert.equal(checks.find(check => check.id === 'step1.core.agent-build'), undefined)
 })
+
+test('an agent build the run is about to replace is not a failed comparison', async () => {
+  // A scenario that declares `autoProvision` provisions the agent during the
+  // connect it performs, so whatever the pre-run probe reads is the state this run
+  // replaces — empty on a throwaway home, or the previous run's build on a second
+  // run against it. `certify()` already downgrades that fact to a warning; the
+  // step's own check must not turn it back into a failure.
+  const checks = await certifyWith(
+    [{ pid: '1', home: '/tmp/waypoint-carriers/dsh-home', cwd: '/tmp' }],
+    { agentVersion: '1.6.0-dev-new', pluginConfig: { autoProvision: true } },
+  )
+  const build = checks.find(check => check.id === 'step1.core.agent-build')
+  assert.equal(build?.status, 'skipped')
+  assert.match(String(build?.detail), /replaced on connect/u)
+})

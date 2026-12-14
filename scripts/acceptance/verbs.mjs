@@ -39,7 +39,7 @@
  *
  * @module scripts/acceptance/verbs
  */
-import { exact } from './checks.mjs'
+import { exact, skipped } from './checks.mjs'
 import { readAgentState, remoteHomeExpression } from './env.mjs'
 import { sshRun } from './env.mjs'
 import { FAULT_VERBS } from './fault-verbs.mjs'
@@ -328,8 +328,25 @@ export const CORE_VERBS = {
     // `run.mjs` refuses such an environment before any step runs, so this check
     // documents the comparison rather than making it — a scenario that reaches
     // here has already passed the gate.
+    //
+    // A run that provisions on connect replaces this package before measuring
+    // anything, so whatever is there now — nothing, for the throwaway home a
+    // scenario declares; the previous run's build, for the second run against that
+    // home — is not what this run reads. Comparing it against the archive would
+    // fail the step for having done what the scenario declared, and `certify()`
+    // already downgrades the same fact to a warning for this reason. What the
+    // check is for — measuring a host that kept a different build — is caught
+    // after the run by `run.identity-stable`, which reads the installed package.
     const wanted = context.requirements.agentVersion
-    if (wanted !== undefined) {
+    if (wanted !== undefined && facts.agentPackageVersion !== wanted
+      && context.requirements.pluginConfig?.autoProvision === true) {
+      skipped(
+        context.checks,
+        `${context.step}.core.agent-build`,
+        'the host carries the agent build this checkout packed',
+        `${facts.agentPackageVersion || '<none>'} is replaced on connect (autoProvision); ${wanted} is what this run installs`,
+      )
+    } else if (wanted !== undefined) {
       exact(
         context.checks,
         `${context.step}.core.agent-build`,
