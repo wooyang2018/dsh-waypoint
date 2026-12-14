@@ -206,6 +206,35 @@ export interface SessionRoutingPort {
 export type ArchiveSupport = 'ok' | 'not-connected' | 'unsupported'
 
 /**
+ * What one remote-archive attempt actually did.
+ *
+ * The previous answer was the archived remote Session id, or `undefined` — and
+ * `undefined` meant three different things at once: no mirror at all, a draft that
+ * never had a remote Session, and a genuine failure to archive one. The interposer
+ * read all three as "nothing was archived anywhere" and refused, which is why
+ * archiving a pending blank (a normal thing to do with a draft nobody sent) was
+ * reported as a remote failure and never archived locally. Eleven such drafts were
+ * left in one real profile, each one invisible in the sidebar and impossible to
+ * remove through it.
+ */
+export type RemoteArchiveOutcome =
+  /** The remote Session was archived and its mirror stopped. */
+  | { readonly kind: 'archived'; readonly remoteSessionId: string }
+  /**
+   * A pending blank was abandoned. Nothing existed on the host, so nothing was
+   * forwarded and nothing failed; the local archive is the whole job.
+   */
+  | { readonly kind: 'no-remote-session' }
+  /** No mirror owns this id, so this side had nothing to do. */
+  | { readonly kind: 'not-mirrored' }
+  /**
+   * A remote Session existed and could not be archived. Nothing was written
+   * anywhere and a notice was queued — refusing is the caller's job, so the row
+   * stays where the person can retry it.
+   */
+  | { readonly kind: 'failed' }
+
+/**
  * Archive and rename, as the host-side interposers need them.
  *
  * The `archiveSupport` question is asked before anything is written, and the
@@ -213,7 +242,7 @@ export type ArchiveSupport = 'ok' | 'not-connected' | 'unsupported'
  */
 export interface ArchivePort {
   /** Archive the remote Session behind one local mirror, and stop its mirror. */
-  archiveRemoteFor(localSessionId: string): Promise<string | undefined>
+  archiveRemoteFor(localSessionId: string): Promise<RemoteArchiveOutcome>
   /** Unarchive the remote Session behind one local mirror. */
   unarchiveRemoteFor(localSessionId: string): Promise<void>
   /**

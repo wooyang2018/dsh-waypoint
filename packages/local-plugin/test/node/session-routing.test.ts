@@ -96,6 +96,17 @@ async function fixture() {
       created.set(id, record)
       return record
     },
+    /**
+     * The store's second construction half, which the mirror always calls.
+     *
+     * Omitting it was invisible here — the mirror's own fixtures inject a Session
+     * factory, so only this file exercised the call — and the effect in production
+     * was the defect this suite exists for: an entered Session is not a published
+     * one, so nothing emits `session/created` and no client can open it.
+     */
+    announce(session: { id: string }) {
+      assert.equal(created.get(session.id), session, 'a Session is announced after it is created')
+    },
     flush: async () => {},
   } as never)
   ctx.provide('workspaceRegistry' as never, {

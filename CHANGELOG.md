@@ -23,6 +23,47 @@
   parameter, foreign origin, no credential at all); `desktop-carriers` is the
   real-host half.
 
+- **A new mirrored session is published, not just stored.** DSH 0.3 split local
+  Session construction in two, and the mirror called only the first half:
+  `sessions.enter` puts a Session in the store, while `sessions.announce` is what
+  emits `session/created` and lifts its read-only state. Nothing else called
+  `announce` anywhere in this repository, and the two halves are separate on purpose,
+  so the omission looked fine. It produced two failures that named neither cause. The
+  browser's Session list is built from `session/created`, so a new blank never reached
+  it: opening the draft answered `sessions.retain: unknown session <id>`, and
+  archiving that row failed too. And every `append` before the announcement throws
+  `cannot append before session/created completes` — for a promoted draft the first
+  append is a projection, which the poll path catches and logs, so the visible symptom
+  was a transcript that simply stopped growing. `#createSession` now enters, announces,
+  and detaches before rethrowing when a `session/created` listener vetoes the creation,
+  so a refused Session leaves no entry that can never be appended to or listed
+  (`session-announcement.test.ts`).
+
+- **A new session opens without racing its own notification, and a failed open no
+  longer claims the session was not created.** `host/session/blank` answers when the
+  host has announced the Session, while the browser's list learns the same id from
+  `api-session/added` on a second delivery — and `openSession` resolves through
+  `sessions.retain`, which **throws** for an id the list has not published. The
+  adapter navigated on the strength of the answer alone, so a healthy creation was
+  reported as a failure to create one. `startBlankSession` now waits, briefly and with
+  a `refresh()`, for the id to be addressable (`client/blank-visibility.ts`), and the
+  two failures are reported apart: `toast.openSessionFailed` for a Session that exists
+  but could not be shown, `toast.createSessionFailed` for one the host refused. The
+  adapter also no longer archives the draft when opening fails — the draft is real, it
+  carries the preset the click asked for, and the next `+` reuses it, whereas the
+  cleanup produced only a misleading notice and an unremovable row.
+
+- **A pending draft can be archived again.** Archiving a draft that has no remote
+  Session yet answered `undefined` from `archiveRemoteFor`, which the archive
+  interposer read as "nothing was archived anywhere" — the same value it uses for a
+  genuine remote failure. So the refusal fired, the local archive never ran, and the
+  draft stayed in the sidebar while every attempt to remove it produced "check the
+  remote connection and retry". Eleven such drafts accumulated in one real profile.
+  The answer is now four-valued (`RemoteArchiveOutcome`): `no-remote-session` and
+  `not-mirrored` continue to the local archive, only `failed` refuses, and
+  `session-archive.test.ts` proves it through the shipped interposer rather than the
+  service alone.
+
 - **A host stops reporting itself as stopped while its listener is still up.** Two
   `dsh web` processes on one `DSH_HOME` both write `agent.json`, and the startup
   guard only stopped the second one from *starting*: a process that exited while an

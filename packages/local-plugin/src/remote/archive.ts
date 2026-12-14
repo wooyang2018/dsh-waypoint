@@ -152,9 +152,15 @@ export function installRemoteSessionArchive(ctx: Context, mirrors: ArchivePort &
         // which is simply the truth.
         //
         // `archiveRemoteFor` never throws: it reports its own failure and answers
-        // `undefined`, so the refusal below is the one place a caller learns of it.
+        // `failed`, so the refusal below is the one place a caller learns of it.
+        //
+        // Anything but `failed` continues to the local archive, which is what makes
+        // this correct for a pending blank: there is no remote Session to forward to
+        // and nothing went wrong, so hiding the draft here is the user's whole
+        // request. Treating its answer as a remote failure was the defect — the row
+        // did not move and the notice told them to check a connection that was fine.
         const archived = await mirrors.archiveRemoteFor(id)
-        if (archived === undefined) {
+        if (archived.kind === 'failed') {
           // Nothing was archived anywhere. Refuse rather than return successfully:
           // the sidebar would otherwise leave the row in place with no explanation,
           // and this action's whole result is that row. The notice the mirror

@@ -33,6 +33,7 @@ import {
 import type { HostView, SshDiscoveryResult } from '../hosts/types.ts'
 import type { AgentToolSettings } from '../agent-tools.ts'
 import type { UiText } from '../messages.ts'
+import { awaitBlankVisible, type SessionListSource } from './blank-visibility.ts'
 
 /** Error surfaced by one host call. */
 export class RemoteUiError extends Error {
@@ -149,6 +150,20 @@ export interface HostsApi {
   }) => Promise<AcceptedResult>
 
   // --- Session creation and navigation (mirror UI) ---
+  /**
+   * Create a blank Session on a host, and wait until the browser can open it.
+   *
+   * The wait is part of the call rather than the caller's problem: the host answers
+   * as soon as it has announced the Session, while the browser's Session list learns
+   * the same id from `api-session/added` on a second delivery. `openSession` resolves
+   * through `sessions.retain`, which throws `unknown session <id>` for an id that
+   * delivery has not published yet, so a caller that opened immediately reported a
+   * healthy creation as a failed one. See `blank-visibility.ts`.
+   *
+   * The wait is best-effort: an id that never appears is not a creation failure and
+   * is not reported as one — the answer still carries the id, and the caller keeps the
+   * draft rather than archiving a Session nobody can see.
+   */
   readonly startBlankSession: (hostId: string, input: { localWorkspaceId?: string; workspaceId?: string; agentPreset?: string }) => Promise<{ localSessionId: string }>
   readonly claimOpenSession: (visibleSessionId?: string) => Promise<{
     localSessionId?: string
@@ -190,6 +205,24 @@ export interface HostsApi {
   readonly prompt: (hostId: string, sessionId: string, text: string, mode?: PromptDeliveryMode) => Promise<AcceptedResult>
   /** No caller: cancellation is issued by the mirror service, not the Settings page. */
   readonly cancel: (hostId: string, sessionId: string) => Promise<AcceptedResult>
+}
+
+/**
+ * The browser Session list, read through `get` rather than as a declared service.
+ *
+ * `sessions` is not in this plugin's `inject` list, and Cordis **throws** on a direct
+ * property read for a service the fiber did not declare — the failure mode
+ * `index.tsx` documents for `remote`. A composition that mounts this client without
+ * the Session controller (an older DSH, or a stripped profile) simply answers
+ * `undefined`, which the wait treats as "no list to wait for".
+ *
+ * @param ctx - the client root context.
+ * @returns the list source, or undefined when this composition has none.
+ */
+function sessionList(ctx: Context): SessionListSource | undefined {
+  const value = ctx.get('sessions') as Partial<SessionListSource> | undefined
+  if (value === undefined || value.list === undefined || typeof value.refresh !== 'function') return undefined
+  return value as SessionListSource
 }
 
 /** Build the API closure once per plugin mount. */
@@ -235,7 +268,16 @@ export function createHostsApi(ctx: Context): HostsApi {
       ...limit === undefined ? {} : { limit },
     }),
     createSession: (hostId, input) => call('host/session/create', { hostId, ...input }),
-    startBlankSession: (hostId, input) => call('host/session/blank', { hostId, ...input }),
+    startBlankSession: async (hostId, input) => {
+      const created = await call('host/session/blank', { hostId, ...input })
+      // Wait for the browser's own Session list to carry the id before answering.
+      // The host's answer and the list are two deliveries of two events; the caller
+      // navigates on the strength of this one. See `blank-visibility.ts` for the
+      // measured failure — `openSession` resolving through `sessions.retain`, which
+      // throws `unknown session` for an id the list has not published yet.
+      await awaitBlankVisible(sessionList(ctx), created.localSessionId)
+      return created
+    },
     claimOpenSession: visibleSessionId => call('host/session/open/claim',
       visibleSessionId === undefined ? undefined : { visibleSessionId }),
     openSession: sessionId => { ctx.uiWorkspace.openSession(sessionId as never) },

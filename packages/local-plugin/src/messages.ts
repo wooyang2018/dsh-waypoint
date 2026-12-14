@@ -134,6 +134,7 @@ export const UI_TEXT_KEYS = [
   'toast.remoteSessionArchived',
   'toast.mirrorGoalLatched',
   'toast.createSessionFailed',
+  'toast.openSessionFailed',
 ] as const
 
 export type UiTextKey = (typeof UI_TEXT_KEYS)[number]
