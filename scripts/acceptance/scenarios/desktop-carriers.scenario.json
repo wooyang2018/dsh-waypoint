@@ -78,6 +78,7 @@
         "carrier": "desktop",
         "delivered": "external",
         "carriesToken": true,
+        "dedicatedLoopback": true,
         "busySeen": true,
         "launchedExternalBrowser": true
       }
@@ -95,6 +96,7 @@
         "carrier": "desktop",
         "delivered": "external",
         "carriesToken": true,
+        "dedicatedLoopback": true,
         "busySeen": true,
         "launchedExternalBrowser": true
       }

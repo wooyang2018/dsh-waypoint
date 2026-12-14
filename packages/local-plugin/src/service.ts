@@ -97,7 +97,7 @@ import {
   type PortForwardRuntime,
   type SshDiscoveryResult,
 } from './hosts/types.ts'
-import { RemoteProvisioner, agentVersionDiffers, bundledAgentVersion, installerCodeOf, installerUi, isPermanentInstallFailure } from './remote/provisioner.ts'
+import { RemoteProvisioner, agentReconcileNeeded, agentVersionDiffers, bundledAgentVersion, installerCodeOf, installerUi, isPermanentInstallFailure } from './remote/provisioner.ts'
 import {
   MINIMUM_NODE_VERSION,
   installRemoteNode,
@@ -111,6 +111,8 @@ import { discoverAgent } from './ssh/probe.ts'
 import { parseSshTarget, validateHostLabel, type ParsedSshTarget } from './ssh/target.ts'
 import { PortForwardTunnel, MAX_FORWARDS, forwardProblem, localPortWasTaken, planLocalPort, portIsFree } from './ssh/forward.ts'
 import { Tunnel, allocateLocalPort } from './ssh/tunnel.ts'
+import { LoopbackHandoff } from './ssh/handoff.ts'
+import { allocateLoopbackEndpoint, isIpv4LoopbackLiteral } from './ssh/loopback.ts'
 import { dshUpdateFor, resolveLocalDshVersion } from './version.ts'
 
 /**
@@ -416,6 +418,17 @@ export class RemoteHostsService {
   readonly #records = new Map<string, HostRecord>()
   readonly #runtime = new Map<string, HostRuntime>()
   readonly #tunnels = new Map<string, Tunnel>()
+  /**
+   * Same-host handoff pages for opened Web UIs, one per connected host.
+   *
+   * The entry navigation from the local DSH page to the tunnel's dedicated
+   * loopback authority is cross-site; DSH's Host fence rejects it before the
+   * token redirect can land. A document on that same host (this listener, on a
+   * different port) makes the next hop same-site. Kept per tunnel so its
+   * allowed destination origin can never outlive the tunnel it names, and
+   * dropped with that tunnel in `#dropHandoff`.
+   */
+  readonly #handoffs = new Map<string, { readonly tunnel: Tunnel; readonly handoff: Promise<LoopbackHandoff> }>()
   /**
    * Forward-carrying ssh children, one per published port per host.
    *
@@ -1824,7 +1837,7 @@ export class RemoteHostsService {
   }
 
   /** Resolve the remote Web UI behind this host's tunnel. */
-  async webUrl(id: string): Promise<{ url: string }> {
+  async webUrl(id: string): Promise<{ readonly url: string; readonly hasLaunchToken: boolean }> {
     const client = await this.#requireClientSoon(id)
     const connected = this.#connected(id)
     if (connected === undefined) throw new LocalError('host/not-connected', `host ${id} is not connected`)
@@ -1834,7 +1847,82 @@ export class RemoteHostsService {
     } catch (error) {
       throw this.#remoteFailure(id, error)
     }
-    return { url: `${connected.tunnel.localUrl}${path.path}` }
+    const handoff = await this.#handoffFor(id, connected.tunnel)
+    let url: string
+    try {
+      url = handoff.entryUrl(path.path)
+    } catch (error) {
+      await this.#dropHandoff(id)
+      throw new LocalError('internal', 'the remote published an unusable Web UI path', { cause: error })
+    }
+    return {
+      url,
+      // A bare `/` is a valid address but signs the browser in only if it has a
+      // session cookie for this authority already. The button reports that fact
+      // so the settings page can warn instead of opening a sign-in page silently.
+      hasLaunchToken: /[?&]token=[^&]+/u.test(path.path),
+    }
+  }
+
+  /**
+   * The handoff listener for one live agent tunnel.
+   *
+   * Bound to the tunnel's own loopback host so the page and the Web UI are
+   * same-site, and allowed to navigate only to that tunnel's origin. One
+   * listener per tunnel: a reconnect allocates a new host or port, and an
+   * origin the tunnel no longer serves would be a destination the page must
+   * refuse instead of reuse.
+   */
+  async #handoffFor(id: string, tunnel: Tunnel): Promise<LoopbackHandoff> {
+    const existing = this.#handoffs.get(id)
+    if (existing !== undefined && existing.tunnel === tunnel) return await existing.handoff
+    // A superseded or removed entry is stopped off to the side: the listener is
+    // installed in this map synchronously below, so two concurrent `webUrl`
+    // calls share one listener instead of racing and leaking one. Disconnect
+    // takes the entry out before stopping it, and a bind that finishes after
+    // that finds its entry gone and stops itself.
+    const previous = this.#handoffs.get(id)
+    if (previous !== undefined) {
+      this.#handoffs.delete(id)
+      void previous.handoff.then(handoff => handoff.stop()).catch(() => {})
+    }
+    if (tunnel.localHost !== 'localhost' && !isIpv4LoopbackLiteral(tunnel.localHost)) {
+      throw new LocalError('internal', `tunnel host is not loopback: ${tunnel.localHost}`)
+    }
+    const handoff = LoopbackHandoff.start({
+      host: tunnel.localHost,
+      bindHost: tunnel.bindHost,
+      allowedOrigin: tunnel.localUrl,
+    })
+    const entry = { tunnel, handoff }
+    this.#handoffs.set(id, entry)
+    void handoff.then(started => {
+      if (this.#handoffs.get(id) !== entry) return started.stop()
+      return undefined
+    }).catch(() => {})
+    try {
+      const started = await handoff
+      // A disconnect that landed while the listener was binding took the entry
+      // out and scheduled its stop; handing its address out now would be a
+      // dead tab.
+      if (this.#handoffs.get(id) !== entry) throw new LocalError('host/not-connected', `host ${id} is not connected`)
+      return started
+    } catch (error) {
+      if (this.#handoffs.get(id) === entry) {
+        this.#handoffs.delete(id)
+        void handoff.then(started => started.stop()).catch(() => {})
+      }
+      throw error
+    }
+  }
+
+  /** Stop the handoff page belonging to one host's tunnel. */
+  async #dropHandoff(id: string): Promise<void> {
+    const entry = this.#handoffs.get(id)
+    if (entry === undefined) return
+    this.#handoffs.delete(id)
+    const handoff = await entry.handoff.catch(() => undefined)
+    await handoff?.stop()
   }
 
   /**
@@ -2010,10 +2098,15 @@ export class RemoteHostsService {
     // row went `idle` with "Address already in use" and the next click re-planned
     // the identical port, which is how a busy machine looked like a broken host.
     let localPort: number
+    let localHost: string
+    let bindHost: string
     // Ports already lost to another process during this publication.
     const taken = new Set<number>()
     try {
-      localPort = await this.#pickForwardPort(remotePort, taken)
+      const endpoint = await this.#pickForwardEndpoint(remotePort, taken)
+      localHost = endpoint.host
+      bindHost = endpoint.bindHost
+      localPort = endpoint.port
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       // A busy port is an ordinary answer, so this is not a warning — but it is
@@ -2036,7 +2129,7 @@ export class RemoteHostsService {
         const tunnel = await this.#startForward({
           sshBinary: this.config.sshBinary,
           target: parseSshTarget(record.sshTarget),
-          forwards: [{ localPort, remotePort }],
+          forwards: [{ localHost, bindHost, localPort, remotePort }],
           connectTimeoutMs: this.config.connectTimeoutMs,
           strictHostKeyChecking: this.config.strictHostKeyChecking,
           onExit: info => {
@@ -2053,10 +2146,11 @@ export class RemoteHostsService {
           return this.#forwardRow(id, remotePort)
         }
         const bound = tunnel.localPorts[0] ?? localPort
+        const boundHost = tunnel.localHosts[0] ?? localHost
         const map = this.#forwards.get(id) ?? new Map<number, PortForwardTunnel>()
         map.set(remotePort, tunnel)
         this.#forwards.set(id, map)
-        this.#setForwardRow(id, listeningForward(remotePort, bound))
+        this.#setForwardRow(id, listeningForward(remotePort, boundHost, bound))
         return this.#forwardRow(id, remotePort)
       } catch (error) {
         // Only the lost-race refusal is worth another port. Everything else — a
@@ -2087,7 +2181,10 @@ export class RemoteHostsService {
           remotePort,
         )
         try {
-          localPort = await this.#pickForwardPort(remotePort, taken)
+          const endpoint = await this.#pickForwardEndpoint(remotePort, taken, { host: localHost, bindHost })
+          localHost = endpoint.host
+          bindHost = endpoint.bindHost
+          localPort = endpoint.port
         } catch (planError) {
           const reason = planError instanceof Error ? planError.message : String(planError)
           this.#setForwardRow(id, idleForward(remotePort, reason))
@@ -2098,7 +2195,7 @@ export class RemoteHostsService {
   }
 
   /**
-   * Choose a local port for one forward, never one this publication already lost.
+   * Choose a dedicated loopback address and port for one forward.
    *
    * `planLocalPort` prefers the remote's own number, which is what keeps a dev
    * server's absolute links working, and falls back to an ephemeral one. Neither
@@ -2109,16 +2206,28 @@ export class RemoteHostsService {
    *
    * @param remotePort - the remote port being published.
    * @param taken - local ports this publication already lost.
-   * @returns a local port to try.
+   * The address is fresh for this publication and never `127.0.0.1`: browser
+   * cookies are partitioned by host, not by port, so every endpoint needs its
+   * own name to stay out of the shared cookie jar.
+   *
+   * @returns the local endpoint to try.
    */
-  async #pickForwardPort(remotePort: number, taken: ReadonlySet<number>): Promise<number> {
+  async #pickForwardEndpoint(
+    remotePort: number,
+    taken: ReadonlySet<number>,
+    existing?: { readonly host: string; readonly bindHost: string },
+  ): Promise<{ readonly host: string; readonly bindHost: string; readonly port: number }> {
+    const endpoint = existing ?? await allocateLoopbackEndpoint()
     for (;;) {
       const candidate = await this.#planLocalPort(
         remotePort,
-        port => portIsFree(port),
-        allocateLocalPort,
+        // A port this publication already lost must not come back as the
+        // preferred number on the server's own host: the probe now sees it free
+        // (the failed child closed it) and would loop forever.
+        async port => !taken.has(port) && await portIsFree(port, endpoint.bindHost),
+        () => allocateLocalPort(endpoint.bindHost),
       )
-      if (!taken.has(candidate)) return candidate
+      if (!taken.has(candidate)) return { host: endpoint.host, bindHost: endpoint.bindHost, port: candidate }
     }
   }
 
@@ -2317,6 +2426,9 @@ export class RemoteHostsService {
     for (const id of [...this.#reconnectTimers.keys()]) this.#clearReconnect(id)
     for (const id of [...this.#probeTimers.keys()]) this.#clearProbe(id)
     await Promise.all([...this.#tunnels.keys()].map(id => this.#stopTransport(id)))
+    // A handoff listener belongs to a tunnel that may already be gone from
+    // `#tunnels` (an exit or health failure drops the row first).
+    await Promise.all([...this.#handoffs.keys()].map(id => this.#dropHandoff(id)))
     // A forward whose host was already dropped from #tunnels would otherwise
     // keep a local port bound after shutdown.
     await Promise.all([...this.#forwards.keys()].map(id => this.#stopForwards(id)))
@@ -2602,7 +2714,7 @@ export class RemoteHostsService {
   async #reconcileAgentVersion(
     id: string,
     target: ParsedSshTarget,
-    health: { readonly agentVersion?: string },
+    health: { readonly agentVersion?: string; readonly capabilities?: readonly string[] },
     proxy: CredentialProxyAddress | undefined,
     proxyToken: string | undefined,
     direct: { readonly baseUrl: string; readonly apiKey: string } | undefined,
@@ -2613,17 +2725,21 @@ export class RemoteHostsService {
     // this build ships a different bundle: reinstalling is exactly the write the
     // setting exists to prevent.
     if (!this.#autoProvisionFor(this.#requireRecord(id))) return 'ready'
-    if (!agentVersionDiffers(health.agentVersion, expected)) return 'ready'
+    const needsReconcile = agentReconcileNeeded(health, expected)
+    const launchCapabilityMissing = needsReconcile && !agentVersionDiffers(health.agentVersion, expected)
+    if (!needsReconcile) return 'ready'
     // One attempt per connect cycle: #attempts already bounds reconnect loops,
     // and repeating a failed reinstall on every health tick would spin forever.
     if (this.#agentReconciled.has(id)) return 'ready'
     this.#agentReconciled.add(id)
     this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'agentInstalling' })
     this.ctx.logger.warn(
-      'dsh-waypoint: remote agent for %s is %s, this build ships %s; reinstalling',
-      id,
-      health.agentVersion ?? 'unknown',
-      expected ?? 'unknown',
+      launchCapabilityMissing
+        ? 'dsh-waypoint: remote agent for %s does not publish a launch-token Web UI URL; reinstalling'
+        : 'dsh-waypoint: remote agent for %s is %s, this build ships %s; reinstalling',
+      ...launchCapabilityMissing
+        ? [id]
+        : [id, health.agentVersion ?? 'unknown', expected ?? 'unknown'],
     )
     await tunnel.stop()
     try {
@@ -3019,6 +3135,7 @@ export class RemoteHostsService {
     this.#clients.delete(id)
     this.#tunnels.delete(id)
     this.#clearHealth(id)
+    void this.#dropHandoff(id)
     // The agent tunnel is the forward child's sibling, not its parent, but a
     // host with no agent connection must not keep publishing local ports.
     void this.#stopForwards(id)
@@ -3038,7 +3155,9 @@ export class RemoteHostsService {
       detail: 'reconnecting',
       forwards: this.#runtimeFor(id).forwards.map(forward => ({
         ...forward,
+        localHost: null,
         localPort: null,
+        url: null,
         phase: 'idle' as const,
         error: null,
       })),
@@ -3067,6 +3186,7 @@ export class RemoteHostsService {
       this.ctx.logger.warn('dsh-waypoint: health check %s failed: %s', id, String(error))
       const connected = this.#connected(id)
       await connected?.tunnel.stop()
+      await this.#dropHandoff(id)
       this.#tunnels.delete(id)
       this.#clients.delete(id)
       this.#clearHealth(id)
@@ -3233,6 +3353,7 @@ export class RemoteHostsService {
     const tunnel = this.#tunnels.get(id)
     this.#tunnels.delete(id)
     this.#clients.delete(id)
+    await this.#dropHandoff(id)
     // The forward children ride the same ssh account, so they die with the host
     // connection: leaving one behind would keep a local port bound for a host
     // the user just disconnected. `#stopForwards` also clears the rows, so the
@@ -3372,6 +3493,7 @@ export class RemoteHostsService {
       dshUpdate: this.#dshUpdateFor(health),
       retry: null,
       agentOutdated: !health.capabilities.includes('file.watch')
+        || !health.capabilities.includes('web.launch-token')
         // Any difference, not only an older version: a bundle can change
         // behaviour while its version stays the same.
         || agentVersionDiffers(health.agentVersion, bundledVersion),

@@ -15,7 +15,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
+import { Context, Service } from '@deepseek-ai/cordis'
+
 import { RemoteAgentService } from '../src/service.ts'
+import { publishedEntryUrl } from '../src/service.ts'
 
 const tempDirs: string[] = []
 
@@ -99,6 +102,67 @@ describe('the Web UI path DSH publishes', () => {
       ],
     })
     assert.deepEqual((await agent(ctx)).webUrl(), { path: '/?token=abc123' })
+  })
+})
+
+/**
+ * The same carrier through a real Cordis context.
+ *
+ * The hand-written context above answers the event because its `emit` pushes
+ * the entries directly. That cannot notice a dispatch that no real listener
+ * receives. The DSH Token plugin registers `ctx.on('webserver/entry-url', …)`
+ * from the root plugin scope while the agent emits with the `webServer` service
+ * as the subject; Cordis filters listeners by that subject's scope, so these
+ * cases build the real Context and check both directions.
+ */
+describe('a real Cordis host', () => {
+  /** A minimal real Service: scope filtering is carried by its prototype. */
+  class WebServer extends Service {
+    constructor(ctx: Context) {
+      super(ctx, 'webServer')
+    }
+
+    getOrigin(): string {
+      return ORIGIN
+    }
+  }
+
+  it('delivers the event to a plugin-scoped listener', async () => {
+    const root = new Context()
+    await root.plugin(WebServer)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await root.plugin({
+      inject: ['webServer'],
+      apply(ctx) {
+        ctx.on('webserver/entry-url', (baseUrl, entries) => {
+          entries.push({ label: 'dsh web', url: `${baseUrl}/?token=real`, open: true })
+        })
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const url = publishedEntryUrl(root, ORIGIN)
+    assert.equal(url?.href, `${ORIGIN}/?token=real`)
+  })
+
+  it('does not hand out an entry from a scope that does not serve this webServer', async () => {
+    // A listener registered in another isolated scope must not answer. The
+    // stub cannot express this: any emit implementation would deliver to the
+    // hand-written listener, while real Cordis filters on the Service scope.
+    const root = new Context()
+    await root.plugin(WebServer)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    root.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${baseUrl}/?token=root`, open: true })
+    })
+    const isolated = root.isolate('webServer')
+    await isolated.plugin(WebServer)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    isolated.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${baseUrl}/?token=isolated`, open: true })
+    })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(publishedEntryUrl(root, ORIGIN)?.href, `${ORIGIN}/?token=root`,
+      'the emitting service scope decides which listener answers')
   })
 })
 

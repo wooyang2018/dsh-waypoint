@@ -34,7 +34,13 @@ export function healthDocument(): Record<string, unknown> {
     loginShell: '/bin/bash',
     startedAt: '2026-01-01T00:00:00.000Z',
     protocolVersion: PROTOCOL_VERSION,
-    capabilities: ['health'],
+    capabilities: [
+      'health',
+      'file.watch',
+      // The shipped agent publishes this; a fixture naming the version this
+      // build ships must not trigger the capability reconcile unintendedly.
+      'web.launch-token',
+    ],
     workspaceCount: 0,
   }
 }
@@ -45,6 +51,11 @@ export async function fakeAgent(): Promise<{ url: string; close(): Promise<void>
     if (request.url === '/dsh-waypoint-agent/api/v1/health') {
       response.setHeader('content-type', 'application/json')
       response.end(JSON.stringify({ ok: true, protocolVersion: PROTOCOL_VERSION, data: healthDocument() }))
+      return
+    }
+    if (request.url === '/dsh-waypoint-agent/api/v1/web-url') {
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ ok: true, protocolVersion: PROTOCOL_VERSION, data: { path: '/?token=fixture-token' } }))
       return
     }
     response.statusCode = 404
@@ -126,6 +137,8 @@ export async function hostServiceFixture(overrides: {
     let stops = 0
     const tunnel = {
       localUrl: agent.url,
+      localHost: '127.0.0.1',
+      bindHost: '127.0.0.1',
       localPort: 51_000,
       pid: 4_242,
       stderr: '',
@@ -138,6 +151,7 @@ export async function hostServiceFixture(overrides: {
   const startForward = overrides.startForward ?? (async (options: PortForwardOptions) => {
     let stops = 0
     const child = {
+      localHosts: options.forwards.map(forward => forward.localHost),
       localPorts: options.forwards.map(forward => forward.localPort),
       pid: 4_243,
       stderr: '',

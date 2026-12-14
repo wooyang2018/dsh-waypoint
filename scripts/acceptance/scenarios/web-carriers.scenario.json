@@ -1,0 +1,94 @@
+{
+  "id": "web-carriers",
+  "title": "The web carrier opens the remote Web UI signed in on an isolated loopback authority, even when the shared 127.0.0.1 jar is huge",
+  "requires": {
+    "dshVersion": "0.3.0-rc.2",
+    "driver": "ui",
+    "agent": true,
+    "pluginConfig": {
+      "mirrorRemote": false,
+      "autoProvision": true,
+      "remoteDshHome": "/tmp/waypoint-carriers/dsh-home",
+      "remoteGlobalPrefix": "/tmp/waypoint-carriers/global",
+      "remoteStart": "nohup"
+    }
+  },
+  "steps": [
+    {
+      "verb": "env.certify"
+    },
+    {
+      "verb": "ui.dismiss-overlays"
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "账号菜单",
+          "Account menu"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "menuitem",
+        "name": [
+          "设置",
+          "Settings"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.click",
+      "args": {
+        "role": "button",
+        "name": [
+          "远程开发",
+          "Remote development"
+        ]
+      },
+      "expect": {
+        "clicked": true
+      }
+    },
+    {
+      "verb": "ui.wait",
+      "args": {
+        "selector": ".dshwp-dot-connected",
+        "timeoutMs": 60000
+      },
+      "expect": {
+        "appeared": true
+      }
+    },
+    {
+      "verb": "ui.open-web-ui",
+      "args": {
+        "expectCarrier": "web"
+      },
+      "expect": {
+        "carrier": "web",
+        "delivered": "window",
+        "carriesToken": true,
+        "dedicatedLoopback": true,
+        "loaded": true,
+        "busySeen": true
+      }
+    },
+    {
+      "verb": "state.view",
+      "expect": {
+        "connected": true,
+        "failed": false
+      }
+    }
+  ]
+}

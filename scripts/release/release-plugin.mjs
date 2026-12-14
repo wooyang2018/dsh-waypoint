@@ -20,6 +20,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { developmentVersion } from '../lib/dev-version.mjs'
+import { pluginBuildIdentity } from '../lib/build-verification.mjs'
 import { packOutputDirectory, packTarball } from '../lib/npm-pack.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
 import { printTarballPath, tarballName } from '../lib/tarball-path.mjs'
@@ -102,6 +103,19 @@ try {
   writeFileSync(join(staging, 'package.json'), `${JSON.stringify(published, null, 2)}\n`)
 
   copyFileSync(packTarball({ cwd: staging, destination: staging }), target)
+  // The packed plugin must carry exactly one agent tarball, and it must be the
+  // one this build produced (`assets/`). A repack after an agent source change
+  // without a rebuild otherwise ships the previous agent under the new plugin
+  // version, which no version check can see.
+  const identity = pluginBuildIdentity(target)
+  if (identity.version !== version) {
+    throw new Error(`release-plugin: packed version ${identity.version} does not match ${version}`)
+  }
+  const expectedAgent = readdirSync(join(pluginDir, 'assets'))
+    .find(name => /^dsh-waypoint-agent-.+\.tgz$/u.test(name))
+  if (expectedAgent !== undefined && identity.agentFile !== expectedAgent) {
+    throw new Error(`release-plugin: packed agent ${identity.agentFile} does not match the built asset ${expectedAgent}`)
+  }
   pruneDevelopmentBuilds(outDir, tarballName(version))
   // stdout carries the tarball path alone: callers consume it as
   // `TARBALL="$(node scripts/release/release-plugin.mjs)"`. Progress goes to stderr.

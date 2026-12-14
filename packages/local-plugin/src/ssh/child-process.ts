@@ -99,14 +99,15 @@ export class SshChild {
    * nothing on a successful bind, so a refused-connection-then-accepted is the
    * only evidence there is that the forward is up.
    *
+   * @param host - the local loopback address the child should have bound.
    * @param port - the local loopback port the child should have bound.
    * @param timeoutMs - how long to keep probing before giving up.
    */
-  static async awaitLoopbackPort(port: number, timeoutMs: number): Promise<void> {
+  static async awaitLoopbackPort(host: string, port: number, timeoutMs: number): Promise<void> {
     const deadline = Date.now() + timeoutMs
     for (;;) {
-      if (await tryConnect(port)) return
-      if (Date.now() >= deadline) throw new Error(`timed out waiting for 127.0.0.1:${String(port)}`)
+      if (await tryConnect(host, port)) return
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${host}:${String(port)}`)
       await new Promise(resolve => setTimeout(resolve, PORT_PROBE_INTERVAL_MS))
     }
   }
@@ -186,9 +187,9 @@ export class SshChild {
   }
 }
 
-function tryConnect(port: number): Promise<boolean> {
+function tryConnect(host: string, port: number): Promise<boolean> {
   return new Promise<boolean>(resolvePromise => {
-    const socket = connect({ host: '127.0.0.1', port })
+    const socket = connect({ host, port })
     const finish = (value: boolean): void => {
       socket.removeAllListeners()
       socket.destroy()

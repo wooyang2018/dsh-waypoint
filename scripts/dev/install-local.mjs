@@ -59,6 +59,7 @@ import {
   stageDevTarball,
 } from '../lib/dev-install.mjs'
 import { pnpmInvocation } from '../lib/package-manager.mjs'
+import { verifyInstalledBuild } from '../lib/build-verification.mjs'
 import { appExecutable, asarCliEntry, dshInvocation } from '../lib/dsh-runtime.mjs'
 import { repoRoot } from '../lib/paths.mjs'
 import { parseTarballPath } from '../lib/tarball-path.mjs'
@@ -341,6 +342,11 @@ function prepareProfile({ dshHome, profile, repair }) {
  * @param {{ dshHome: string, profile: string, staged: string }} options Target and the path installed.
  */
 function verifyInstall({ dshHome, profile, staged }) {
+  // Read the artifact's own manifest and embedded agent, not the version it was
+  // named after: a plugin repacked after a partial rebuild keeps the new plugin
+  // version and carries the old agent.
+  const identity = verifyInstalledBuild({ dshHome, profile, tarball: staged })
+  progress(`verified ${profile} installs dsh-waypoint ${identity.version} with ${identity.agentFile}`)
   const recorded = recordedSpec({ dshHome, profile })
   if (recorded === undefined || recorded.resolved === undefined) {
     progress(

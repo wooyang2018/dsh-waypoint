@@ -128,18 +128,29 @@ export const FORWARD_VERBS = {
     // verbs send, and the facade's escape hatch still names its endpoint.
     const value = await api.call('host/ports/publish', { hostId: api.hostId, remotePort })
     const forward = value.forward !== null && typeof value.forward === 'object'
-      ? /** @type {{ phase?: string, localPort?: number, remotePort?: number }} */ (value.forward)
+      ? /** @type {{ phase?: string, localHost?: string, localPort?: number, remotePort?: number, url?: string }} */ (value.forward)
       : undefined
     const phase = forward?.phase ?? 'missing'
     const localPort = typeof forward?.localPort === 'number' ? forward.localPort : 0
+    const localHost = typeof forward?.localHost === 'string' ? forward.localHost : ''
     exact(context.checks, `${context.step}.core.listening`, 'the plugin published the remote port', phase === 'listening', `${phase} on ${String(localPort)}`)
+    exact(
+      context.checks,
+      `${context.step}.core.dedicated-host`,
+      'the published endpoint has its own loopback host, not the shared 127.0.0.1 cookie jar',
+      localHost !== '' && localHost !== '127.0.0.1' && /^127(?:\.\d{1,3}){3}$/u.test(localHost),
+      localHost === '' ? 'no localHost' : localHost,
+    )
     const previous = context.scratch.localPort
+    const previousHost = context.scratch.localHost
     context.scratch.localPort = localPort
+    context.scratch.localHost = localHost
     return {
       phase,
+      localHost,
       localPort,
       remotePort,
-      sameAsPrevious: typeof previous === 'number' && previous === localPort,
+      sameAsPrevious: typeof previous === 'number' && previous === localPort && previousHost === localHost,
     }
   },
 
@@ -152,7 +163,8 @@ export const FORWARD_VERBS = {
    */
   'forward.http': async context => {
     const localPort = typeof context.scratch.localPort === 'number' ? context.scratch.localPort : 0
-    if (localPort === 0) throw new Error('forward.http needs a preceding forward.publish')
+    const localHost = typeof context.scratch.localHost === 'string' ? context.scratch.localHost : ''
+    if (localPort === 0 || localHost === '') throw new Error('forward.http needs a preceding forward.publish')
     const path = String(context.args.path ?? '/')
     const marker = String(context.args.marker ?? 'WP-FORWARD-OK')
     let status = 0
@@ -160,7 +172,7 @@ export const FORWARD_VERBS = {
     /** @type {string} */
     let failure = ''
     try {
-      const response = await fetch(`http://127.0.0.1:${String(localPort)}${path}`, { signal: AbortSignal.timeout(10_000) })
+      const response = await fetch(`http://${localHost}:${String(localPort)}${path}`, { signal: AbortSignal.timeout(10_000) })
       status = response.status
       body = await response.text()
     } catch (error) {
@@ -186,9 +198,10 @@ export const FORWARD_VERBS = {
    */
   'forward.upgrade': async context => {
     const localPort = typeof context.scratch.localPort === 'number' ? context.scratch.localPort : 0
-    if (localPort === 0) throw new Error('forward.upgrade needs a preceding forward.publish')
+    const localHost = typeof context.scratch.localHost === 'string' ? context.scratch.localHost : ''
+    if (localPort === 0 || localHost === '') throw new Error('forward.upgrade needs a preceding forward.publish')
     const result = await new Promise((resolveUpgrade) => {
-      const socket = connect({ host: '127.0.0.1', port: localPort })
+      const socket = connect({ host: localHost, port: localPort })
       let buffer = Buffer.alloc(0)
       const timer = setTimeout(() => {
         socket.destroy()
@@ -239,6 +252,7 @@ export const FORWARD_VERBS = {
     exact(context.checks, `${context.step}.core.stopped`, 'the remote fixture is gone', stopped, stopped ? 'stopped' : 'still running')
     context.scratch.fixturePort = undefined
     context.scratch.localPort = undefined
+    context.scratch.localHost = undefined
     return { stopped }
   },
 }

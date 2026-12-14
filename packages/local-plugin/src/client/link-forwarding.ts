@@ -320,7 +320,11 @@ async function open(
       discardClaimedWindow(held)
       return
     }
-    const rewritten = rewriteToLocal(url, forward.localPort)
+    if (forward.localHost === null) {
+      discardClaimedWindow(held)
+      return
+    }
+    const rewritten = rewriteToLocal(url, forward.localHost, forward.localPort)
     if (deliverForwardedUrl({ url: rewritten, carrier, held }) === 'sidebar') {
       guard.sidebarProven = true
     }

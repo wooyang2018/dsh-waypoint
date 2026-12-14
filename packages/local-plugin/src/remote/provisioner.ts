@@ -609,6 +609,28 @@ export function agentVersionDiffers(actual: string | undefined, expected: string
 }
 
 /**
+ * Whether a connected agent should be reconciled with this build.
+ *
+ * Two independent facts can be stale: the version (a build whose behaviour
+ * changed without a version bump), and the advertised capabilities (an agent
+ * whose code predates `webserver/entry-url` or another route this build uses).
+ * A host whose health omits `capabilities` is an old agent that does not report
+ * them; only a reported absence is treated as a capability gap here, because an
+ * absent list from a fixture is not evidence.
+ *
+ * @param health - the connected agent's health document.
+ * @param expectedVersion - the version this build ships.
+ * @returns true when one reinstall is warranted.
+ */
+export function agentReconcileNeeded(
+  health: { readonly agentVersion?: string; readonly capabilities?: readonly string[] },
+  expectedVersion: string | undefined,
+): boolean {
+  if (agentVersionDiffers(health.agentVersion, expectedVersion)) return true
+  return health.capabilities !== undefined && !health.capabilities.includes('web.launch-token')
+}
+
+/**
  * Report what a hand-installed profile looks like, or `undefined` when it is clean.
  *
  * Split from the probe so the decision is testable without SSH: the command

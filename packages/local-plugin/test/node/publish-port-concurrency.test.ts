@@ -142,6 +142,7 @@ describe('publishing one port twice', () => {
           })
         }
         return {
+          localHosts: options.forwards.map(forward => forward.localHost),
           localPorts: [localPort],
           pid: 4_243 + started.length,
           stderr: '',

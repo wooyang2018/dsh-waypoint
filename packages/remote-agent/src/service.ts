@@ -223,11 +223,11 @@ function messageOf(value: unknown): string {
  * user as one. The origin check keeps a URL minted for some other authority out
  * of a tunnel that would render it at the wrong one.
  *
- * @param candidate - a URL an entry or the legacy member supplied.
+ * @param candidate - a URL an entry supplied.
  * @param origin - this listener's origin, which the tunnel fronts.
  * @returns the parsed URL, or `undefined` when it carries no usable token.
  */
-function launchTokenUrl(candidate: string, origin: string): URL | undefined {
+export function launchTokenUrl(candidate: string, origin: string): URL | undefined {
   let url: URL
   let root: URL
   try {
@@ -239,6 +239,28 @@ function launchTokenUrl(candidate: string, origin: string): URL | undefined {
   if (url.origin !== root.origin || url.pathname !== root.pathname) return undefined
   if (url.searchParams.getAll('token').length !== 1) return undefined
   return url.searchParams.get('token') === '' ? undefined : url
+}
+
+/**
+ * Ask every plugin on this host for its browser entry URLs and return the
+ * launch-token URL of DSH's own Web UI, when one was published.
+ *
+ * A separate function rather than a private method so the real Cordis event
+ * dispatch — listener filtering by the `webServer` subject — can be exercised
+ * without constructing the whole agent service.
+ *
+ * @param ctx - the agent's Cordis context.
+ * @param origin - the listener origin the tunnel fronts.
+ * @returns the published URL, or undefined when no plugin contributed one.
+ */
+export function publishedEntryUrl(ctx: Context, origin: string): URL | undefined {
+  const entries: WebEntryUrl[] = []
+  ctx.emit(ctx.webServer, 'webserver/entry-url', origin, entries)
+  for (const entry of entries) {
+    const candidate = launchTokenUrl(entry.url, origin)
+    if (candidate !== undefined) return candidate
+  }
+  return undefined
 }
 
 
@@ -510,6 +532,7 @@ export class RemoteAgentService {
         'question.follow',
         'question.answer',
         'web.url',
+        'web.launch-token',
         'file.stat',
         'file.list',
         'file.read',
@@ -2023,13 +2046,7 @@ export class RemoteAgentService {
 
   /** The launch-token URL DSH publishes for its own Web UI, when it publishes one. */
   #publishedEntryUrl(origin: string): URL | undefined {
-    const entries: WebEntryUrl[] = []
-    this.ctx.emit(this.ctx.webServer, 'webserver/entry-url', origin, entries)
-    for (const entry of entries) {
-      const candidate = launchTokenUrl(entry.url, origin)
-      if (candidate !== undefined) return candidate
-    }
-    return undefined
+    return publishedEntryUrl(this.ctx, origin)
   }
 
   // --------------------------------------------------------------------------

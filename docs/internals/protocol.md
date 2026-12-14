@@ -437,7 +437,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 ## 12. Web URL 与启动令牌
 
-`/web-url` 返回远端 DSH origin 上的一个浏览器已认证路径。本地插件把 origin 改写成自己的隧道再打开结果。该路径含一个短时效启动令牌；本地插件从不记录也不存储它。
+`/web-url` 返回远端 DSH origin 上的一个浏览器已认证路径。本地插件把 origin 改写成自己的隧道，再返回一个同 host 的 handoff 地址（`ssh/handoff.ts`，目标路径与令牌在 fragment 里），由该页跳转到隧道 origin：浏览器对跨 host 的首次导航标 `Sec-Fetch-Site: cross-site`，DSH 的栅栏会在认证前拒绝，而同 host 文档发起的跳转是 `same-site`。该路径含一个短时效启动令牌；本地插件从不记录也不存储它。
 
 ## 13. 写面的保证
 

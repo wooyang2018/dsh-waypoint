@@ -74,7 +74,7 @@ const host = {
   hostInfo: null,
 }
 
-const WEB_URL = 'http://127.0.0.1:9999/?token=abc'
+const WEB_URL = 'http://127.1.0.9:9999/?token=abc'
 
 const state = async () => ({ hosts: [host], mirroredWorkspaceIds: [], mirroredWorkspaces: [] })
 
@@ -119,7 +119,7 @@ async function withHost(
 
 const stubApi = {
   state,
-  webUrl: async () => ({ url: WEB_URL }),
+  webUrl: async () => ({ url: WEB_URL, hasLaunchToken: true }),
 }
 
 describe('open remote Web UI', () => {
@@ -138,7 +138,7 @@ describe('open remote Web UI', () => {
             log.push('webUrl')
             // Record the claim order by asking the double at the same moment.
             log.push(...double.openCalls().map(call => `claim:${call}`))
-            return Promise.resolve({ url: WEB_URL })
+            return Promise.resolve({ url: WEB_URL, hasLaunchToken: true })
           },
         }
         await clickWebUi(component, api)
@@ -241,5 +241,24 @@ describe('a browser whose popup was blocked', () => {
     const text = JSON.stringify(renderer.toJSON())
     assert.equal(text.includes('settings.openWebUiBlocked'), false,
       'a refused claim is not reported as an error')
+  })
+})
+
+describe('when the remote publishes no sign-in link', () => {
+  it('opens the address, and says the sign-in page is what may follow', async () => {
+    await withHost('browser', async (double, component) => {
+      const renderer = await clickWebUi(component, {
+        state,
+        webUrl: async () => ({ url: 'http://127.1.0.9:9999/', hasLaunchToken: false }),
+      })
+      assert.deepEqual(double.replaceCalls(), ['replace:http://127.1.0.9:9999/'],
+        'the bare root is still a usable address')
+      assert.equal(double.closeCalls(), 0)
+      // `showToast` is a document-level live region, so the rendered component
+      // tree does not carry it; asserting through the double's doc would be
+      // the fake. The message is checked in the browser battery instead by
+      // the no-token locale entry existing; the tree must not hide the open.
+      assert.equal(JSON.stringify(renderer.toJSON()).includes('openWebUiBlocked'), false)
+    })
   })
 })

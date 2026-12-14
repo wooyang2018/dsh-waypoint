@@ -114,33 +114,33 @@ describe('parseLoopbackUrl refuses', () => {
 })
 
 describe('rewriteToLocal', () => {
-  it('always names 127.0.0.1, never localhost', () => {
+  it('always names the endpoint host, never localhost', () => {
     // `localhost` resolves to `::1` first on Windows, and the forward binds IPv4
     // loopback only, so a rewritten `localhost` would be refused exactly on the
     // machine this feature is most useful from.
     const target = parseLoopbackUrl('http://localhost:5173/')
     assert.ok(target !== undefined)
-    const rewritten = rewriteToLocal(target.url, 40_123)
-    assert.equal(rewritten, 'http://127.0.0.1:40123/')
+    const rewritten = rewriteToLocal(target.url, '127.9.8.7', 40_123)
+    assert.equal(rewritten, 'http://127.9.8.7:40123/')
     assert.doesNotMatch(rewritten, /localhost/u)
   })
 
   it('keeps the path, query and fragment', () => {
     const target = parseLoopbackUrl('http://localhost:5173/app/page?tab=2#section')
     assert.ok(target !== undefined)
-    assert.equal(rewriteToLocal(target.url, 5_173), 'http://127.0.0.1:5173/app/page?tab=2#section')
+    assert.equal(rewriteToLocal(target.url, '127.9.8.7', 5_173), 'http://127.9.8.7:5173/app/page?tab=2#section')
   })
 
   it('keeps the scheme', () => {
     const target = parseLoopbackUrl('https://localhost:3000/x')
     assert.ok(target !== undefined)
-    assert.equal(rewriteToLocal(target.url, 3_000), 'https://127.0.0.1:3000/x')
+    assert.equal(rewriteToLocal(target.url, '127.9.8.7', 3_000), 'https://127.9.8.7:3000/x')
   })
 
   it('does not mutate the address it was given', () => {
     const target = parseLoopbackUrl('http://localhost:5173/')
     assert.ok(target !== undefined)
-    rewriteToLocal(target.url, 40_000)
+    rewriteToLocal(target.url, '127.9.8.7', 40_000)
     assert.equal(target.url.href, 'http://localhost:5173/', 'the caller still holds the original address')
   })
 })

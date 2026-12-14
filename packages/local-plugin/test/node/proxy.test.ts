@@ -83,9 +83,9 @@ describe('tunnel reverse forwarding', () => {
       connectTimeoutMs: 10_000,
       strictHostKeyChecking: 'accept-new',
       reverseForward: { remotePort: 47_821, localPort: 55_000 },
-    }, 51_000)
+    }, '127.1.0.1', 51_000)
     assert.ok(args.includes('-R'))
     assert.ok(args.includes('127.0.0.1:47821:127.0.0.1:55000'))
-    assert.ok(args.includes('127.0.0.1:51000:127.0.0.1:40000'))
+    assert.ok(args.includes('127.1.0.1:51000:127.0.0.1:40000'))
   })
 })

@@ -325,7 +325,26 @@ export interface MirrorFileResult {
 
 /** Result of resolving the remote Web UI. */
 export interface WebUrlResult {
+  /**
+   * Address to open.
+   *
+   * A same-host **handoff** page (`/handoff`) whose fragment carries the
+   * tunnel-root path and launch token; its script navigates to the tunnel
+   * origin. Opening the tunnel authority directly from the local DSH page is
+   * `Sec-Fetch-Site: cross-site`, which DSH's browser-trust fence rejects
+   * before the launch token's redirect can load the UI; the handoff document
+   * makes the entry hop `same-site`. Still a loopback address on the tunnel's
+   * own host, never `127.0.0.1` when the tunnel has its own authority.
+   */
   readonly url: string
+  /**
+   * Whether the remote published a one-time launch token in this URL.
+   *
+   * False means the address is still valid but will land on the remote's
+   * sign-in page unless the browser already has a session cookie there. The
+   * Settings page shows that fact; the open itself is never blocked.
+   */
+  readonly hasLaunchToken: boolean
 }
 
 /** Result of publishing one remote loopback port. */

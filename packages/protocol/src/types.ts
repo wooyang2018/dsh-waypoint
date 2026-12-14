@@ -133,6 +133,18 @@ export type AgentCapability =
   | 'question.follow'
   | 'question.answer'
   | 'web.url'
+  /**
+   * `web.url` returns the browser launch-token URL DSH publishes for its own
+   * Web UI, when the host composes a web server and a token plugin that
+   * contributes one.
+   *
+   * Separate from `web.url` because the route existed before the launch URL
+   * did: an agent without this capability answers the bare `/` and the browser
+   * lands on the remote sign-in page. A client that wants the signed-in tab
+   * can therefore ask whether the remote should be reconciled before blaming
+   * the click.
+   */
+  | 'web.launch-token'
   | 'file.stat'
   | 'file.list'
   | 'file.read'

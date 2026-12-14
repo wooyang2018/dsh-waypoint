@@ -79,10 +79,10 @@ describe('tunnel argv', () => {
       remotePort: 41234,
       connectTimeoutMs: 15_000,
       strictHostKeyChecking: 'accept-new',
-    }, 51000)
+    }, '127.1.0.1', 51000)
     assert.ok(args.includes('-N'))
     assert.ok(args.includes('ExitOnForwardFailure=yes'))
-    assert.ok(args.includes('127.0.0.1:51000:127.0.0.1:41234'))
+    assert.ok(args.includes('127.1.0.1:51000:127.0.0.1:41234'))
     assert.equal(args[args.length - 1], 'alice@example-host')
     assert.ok(args.includes('2222'))
   })

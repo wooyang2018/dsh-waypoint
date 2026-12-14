@@ -1,9 +1,10 @@
 /**
  * One SSH local-forward tunnel to a remote agent.
  *
- * The tunnel binds `127.0.0.1` only and forwards to the remote agent's
- * loopback port. It never exposes a public interface and never starts a
- * shell on the remote side (`-N`).
+ * The tunnel binds a dedicated IPv4 loopback address and forwards to the remote
+ * agent's loopback port. It never exposes a public interface and never starts a
+ * shell on the remote side (`-N`). The dedicated address is what keeps the
+ * remote Web UI out of the browser's shared `127.0.0.1` cookie jar.
  *
  * @module dsh-waypoint/ssh/tunnel
  */
@@ -12,6 +13,7 @@ import { createServer } from 'node:net'
 import { LocalError } from '../errors.ts'
 import { SshChild } from './child-process.ts'
 import { resolveCommand } from './command.ts'
+import { allocateLoopbackEndpoint, isIpv4LoopbackLiteral } from './loopback.ts'
 import { baseSshArgs } from './probe.ts'
 import type { ParsedSshTarget } from './target.ts'
 
@@ -22,6 +24,8 @@ export interface TunnelOptions {
   readonly remotePort: number
   readonly connectTimeoutMs: number
   readonly strictHostKeyChecking: 'yes' | 'no' | 'ask' | 'accept-new'
+  /** Local IPv4 loopback address to bind; a fresh endpoint is allocated when absent. */
+  readonly localHost?: string
   /** Reverse forward used by the local model credential proxy. */
   readonly reverseForward?: { readonly remotePort: number; readonly localPort: number }
   /** Called once when an unexpected exit happens. */
@@ -29,7 +33,10 @@ export interface TunnelOptions {
 }
 
 /** Build the tunnel argv (exported for tests). */
-export function tunnelArgs(options: TunnelOptions, localPort: number): string[] {
+export function tunnelArgs(options: TunnelOptions, localHost: string, localPort: number): string[] {
+  if (!isIpv4LoopbackLiteral(localHost)) {
+    throw new LocalError('host/invalid', `local tunnel address must be an IPv4 loopback literal: ${localHost}`)
+  }
   if (!Number.isInteger(options.remotePort) || options.remotePort < 1 || options.remotePort > 65_535) {
     throw new LocalError('host/invalid', `remote agent port is invalid: ${String(options.remotePort)}`)
   }
@@ -40,7 +47,7 @@ export function tunnelArgs(options: TunnelOptions, localPort: number): string[] 
     }),
     '-N',
     '-o', 'ExitOnForwardFailure=yes',
-    '-L', `127.0.0.1:${localPort}:127.0.0.1:${options.remotePort}`,
+    '-L', `${localHost}:${localPort}:127.0.0.1:${options.remotePort}`,
     ...options.reverseForward === undefined ? [] : [
       '-R', `127.0.0.1:${options.reverseForward.remotePort}:127.0.0.1:${options.reverseForward.localPort}`,
     ],
@@ -48,12 +55,17 @@ export function tunnelArgs(options: TunnelOptions, localPort: number): string[] 
   ]
 }
 
-/** Ask the OS for one free loopback port. */
-export async function allocateLocalPort(): Promise<number> {
+/**
+ * Ask the OS for one free loopback port.
+ *
+ * @deprecated callers publishing a service should use
+ *   {@link allocateLoopbackEndpoint}; this remains for lower-level probing.
+ */
+export async function allocateLocalPort(host = '127.0.0.1'): Promise<number> {
   return new Promise<number>((resolve, reject) => {
     const server = createServer()
     server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(0, host, () => {
       const address = server.address()
       if (address === null || typeof address === 'string') {
         server.close()
@@ -72,22 +84,27 @@ export async function allocateLocalPort(): Promise<number> {
  * Re-exported from `child-process.ts` so this module's surface is unchanged;
  * nothing in the repository imports it.
  */
-export function waitForPort(port: number, timeoutMs: number): Promise<void> {
-  return SshChild.awaitLoopbackPort(port, timeoutMs)
+export function waitForPort(host: string, port: number, timeoutMs: number): Promise<void> {
+  return SshChild.awaitLoopbackPort(host, port, timeoutMs)
 }
 
 /** A started SSH tunnel. */
 export class Tunnel {
+  readonly localHost: string
+  /** The IPv4 loopback address `ssh` actually binds (differs from `localHost` for the `localhost` fallback). */
+  readonly bindHost: string
   readonly localPort: number
   readonly localUrl: string
 
   readonly #options: TunnelOptions
   readonly #child: SshChild
 
-  private constructor(options: TunnelOptions, localPort: number, child: SshChild) {
+  private constructor(options: TunnelOptions, localHost: string, boundHost: string, localPort: number, child: SshChild) {
     this.#options = options
+    this.localHost = localHost
+    this.bindHost = boundHost
     this.localPort = localPort
-    this.localUrl = `http://127.0.0.1:${localPort}`
+    this.localUrl = `http://${localHost}:${localPort}`
     this.#child = child
   }
 
@@ -95,9 +112,15 @@ export class Tunnel {
   static async start(options: TunnelOptions, attempts = 3): Promise<Tunnel> {
     let lastError: unknown
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-      const localPort = await allocateLocalPort()
+      const endpoint = options.localHost === undefined
+        ? await allocateLoopbackEndpoint()
+        : {
+          host: options.localHost,
+          bindHost: options.localHost,
+          port: await allocateLocalPort(options.localHost),
+        }
       const invocation = resolveCommand(options.sshBinary)
-      const child = SshChild.spawn(invocation, tunnelArgs(options, localPort), {
+      const child = SshChild.spawn(invocation, tunnelArgs(options, endpoint.bindHost, endpoint.port), {
         onExit: options.onExit,
         failure: {
           spawnFailed: error => new LocalError('ssh/tunnel-failed', `SSH tunnel failed to spawn: ${String(error)}`, { cause: error }),
@@ -107,7 +130,7 @@ export class Tunnel {
           ].join('')),
         },
       })
-      const tunnel = new Tunnel(options, localPort, child)
+      const tunnel = new Tunnel(options, endpoint.host, endpoint.bindHost, endpoint.port, child)
       try {
         await tunnel.#awaitReady()
         return tunnel
@@ -141,7 +164,7 @@ export class Tunnel {
 
   async #awaitReady(): Promise<void> {
     await Promise.race([
-      waitForPort(this.localPort, this.#options.connectTimeoutMs),
+      waitForPort(this.bindHost, this.localPort, this.#options.connectTimeoutMs),
       this.#child.failure(),
     ])
     // A port-forward is only useful if ssh is still alive after the bind.
