@@ -110,7 +110,8 @@ describe('question bridge subscriber gate', () => {
 /**
  * The approval side of the same rule, against a real service.
  *
- * `#askApproval` is private and the class has a private constructor, so the only
+ * `ApprovalBridge.ask` is reached through the registered waterfall and the
+ * service has a private constructor, so the only
  * honest way to reach it is through the waterfall it registers — which is also the
  * path production takes. `ctx.on` captures the handler instead of dispatching, so
  * the test calls exactly what the chain would.

@@ -41,6 +41,12 @@ import {
   checkStockShape,
   SESSION_CONTROLLER_FORK_SIGNATURES,
   SESSION_CONTROLLER_MODEL_SIGNATURES,
+  APPROVAL_POLICY_SIGNATURES,
+  REQUIRED_APPROVAL_POLICY_METHODS,
+  REQUIRED_PERMISSION_PRESET_METHODS,
+  REQUIRED_SESSION_CONTROLLER_MODEL_METHODS,
+  REQUIRED_USER_QUESTIONS_METHODS,
+  USER_QUESTIONS_SIGNATURES,
   REQUIRED_AGENT_PRESET_METHODS,
   REQUIRED_AGENT_TEAM_METHODS,
   REQUIRED_GOAL_METHODS,
@@ -855,7 +861,7 @@ export function installMirroredSessionFork(ctx: Context, mirrors: ForwardingPort
 export function installMirroredModelSelection(ctx: Context, mirrors: SessionLaunchPort): () => void {
   const controller = ctx.get('sessionController') as unknown as SessionControllerModelLike | undefined
   if (controller === undefined) return () => {}
-  const report = checkPatchContract(controller, ['selectModel'])
+  const report = checkPatchContract(controller, REQUIRED_SESSION_CONTROLLER_MODEL_METHODS)
   if (!report.active) {
     ctx.logger.warn(
       'dsh-waypoint: model forwarding is inactive (%s); a mirrored Session validates its pick against this Host',
@@ -920,11 +926,19 @@ export function installMirroredApprovalPolicy(
   // disposer for — so the adapter installs nothing and says nothing.
   const approvals = ctx.get('approval') as unknown as UserApprovalLike | undefined
   if (approvals === undefined) return () => {}
-  const report = checkPatchContract(approvals, ['setPolicy'])
+  const report = checkPatchContract(approvals, REQUIRED_APPROVAL_POLICY_METHODS)
   if (!report.active) {
     ctx.logger.warn(
       'dsh-waypoint: approval forwarding is inactive (%s); a mirrored Session records its policy locally',
       report.missing.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
+  const approvalShape = checkStockShape(approvals as unknown as object, APPROVAL_POLICY_SIGNATURES)
+  if (approvalShape.length > 0) {
+    ctx.logger.warn(
+      'dsh-waypoint: approval forwarding is inactive (the stock setPolicy changed shape: %s)',
+      approvalShape.map(item => item.method).join(', '),
     )
     return () => {}
   }
@@ -1008,7 +1022,7 @@ export function installMirroredPermissionPreset(
 ): () => void {
   const presets = ctx.get('permissionPresets') as unknown as PermissionPresetsLike | undefined
   if (presets === undefined) return () => {}
-  const report = checkPatchContract(presets, ['set'])
+  const report = checkPatchContract(presets, REQUIRED_PERMISSION_PRESET_METHODS)
   if (!report.active) {
     ctx.logger.warn(
       'dsh-waypoint: permission-preset forwarding is inactive (%s); a mirrored Session records its preset locally',
@@ -1101,12 +1115,35 @@ export function installMirroredPathOpening(ctx: Context, mirrors: PathAttributio
  * @returns a restorer; calling it twice is safe.
  */
 export function installMirroredUserQuestionAnswer(ctx: Context, mirrors: SessionRoutingPort): () => void {
-  const questions = ctx.get('userQuestions') as unknown as { answer(request: { readonly sessionId: string }): unknown } | undefined
+  const questions = ctx.get('userQuestions') as unknown as {
+    answer(agent: unknown, callId: unknown, answer: unknown): unknown
+  } | undefined
   if (questions === undefined) return () => {}
+  const report = checkPatchContract(questions, REQUIRED_USER_QUESTIONS_METHODS)
+  if (!report.active) {
+    ctx.logger.warn(
+      'dsh-waypoint: question-answer refusal is inactive (%s); a mirrored Session may write its answer locally',
+      report.missing.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
+  const questionShape = checkStockShape(questions as unknown as object, USER_QUESTIONS_SIGNATURES)
+  if (questionShape.length > 0) {
+    // The runtime method is `answer(agent, callId, answer)`. A shape change must
+    // leave the stock method in place rather than install a mis-addressed refusal.
+    ctx.logger.warn(
+      'dsh-waypoint: question-answer refusal is inactive (the stock answer changed shape: %s)',
+      questionShape.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
   const original = questions.answer.bind(questions)
   return replaceMethods(questions as unknown as object, {
-    answer: (request: { readonly sessionId: string }) => {
-      if (mirrors.mirrorFor(String(request.sessionId)) === undefined) return original(request)
+    answer: (agent: unknown, callId: unknown, answer: unknown) => {
+      const sessionId = sessionIdOf(agent)
+      if (sessionId === undefined || mirrors.mirrorFor(sessionId) === undefined) {
+        return original(agent, callId, answer)
+      }
       throw new LocalError(
         'mirror/unsupported',
         'userQuestions/answer: a mirrored Session answers its questions through the bridge that forwarded them',

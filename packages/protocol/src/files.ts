@@ -32,6 +32,17 @@ export const AGENT_PAGE_BYTES = 5_000_000
 export const MAX_LISTED_ENTRIES = 2_000
 
 /**
+ * Largest JSON body a POST route may carry unless it has its own ceiling.
+ *
+ * The agent checks a declared `content-length` against this value before it
+ * reads, and also applies it to a chunked body as the bytes arrive. Both the
+ * route default and the reader's default read this one constant: a limit only
+ * enforced after buffering is not a memory bound, and two default literals
+ * would let the route and its reader disagree about the request they accept.
+ */
+export const AGENT_REQUEST_BODY_BYTES = 256 * 1024
+
+/**
  * Largest JSON body a `session/prompt` or `command/execute` POST may carry.
  *
  * Both routes can carry base64 attachment bytes inline, so both read this one

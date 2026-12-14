@@ -17,7 +17,7 @@
 
   这两件事为什么只能靠字符串字面量、而不能用宿主导出的类型面去锁：本插件与宿主之间**有一部分接口在类型系统之外**，那是 `dsh-*` 包不导出可 import 的服务类型面造成的架构边界，不是这一页能解决的欠账。
 
-  同一份契约里还有一处**看起来像漏写、其实是没有东西可量**的清单：`UNMEASURABLE_STOCK_SHAPES`（`patch-contract.ts`）。它记着那些无法为方法写签名表的服务，每一个都带一段真实理由——`fs` / `subprocess` / `sandbox` 的基类是 `abstract class`，而 TypeScript 的 `abstract` 成员**不生成运行时属性**，原型上读不到 arity；`workingDirectory` / `workspaceChanges` 由 profile 组合成普通对象，没有类原型。还有一处是判定本身的边界：`checkStockShape` 用 `async` 关键字判断「是否返回 promise」，而 `WorkspaceRegistry.archiveSession` 是普通方法返回 promise，所以那张表把 `returnsPromise` **省略**而不是写成 `false`——写 `false` 会让每一次 DSH 发布都被判成形状变了。**「省略」表示无法判断，「false」表示判断过**，这个区别就是这份清单存在的理由。
+ 同一份契约里还有一处**看起来像漏写、其实是没有东西可量**的清单：`UNMEASURABLE_STOCK_SHAPES`（`patch-contract.ts`）。它记着那些无法为方法写签名表的服务，每一个都带一段真实理由——`fs` / `subprocess` / `sandbox` 的基类是 `abstract class`，而 TypeScript 的 `abstract` 成员**不生成运行时属性**，原型上读不到 arity；`workingDirectory` / `workspaceChanges`、`permissionPresets` / `sandboxPolicy` 由 profile 组合成普通对象，没有可读的类原型。还有一处是判定本身的边界：`checkStockShape` 用 `async` 关键字判断「是否返回 promise」，而 `WorkspaceRegistry.archiveSession` 是普通方法返回 promise，所以那张表把 `returnsPromise` **省略**而不是写成 `false`——写 `false` 会让每一次 DSH 发布都被判成形状变了。**「省略」表示无法判断，「false」表示判断过**，这个区别就是这份清单存在的理由。
 
 - **浏览器侧刻意没有 `workspaceFiles` 代理。** Host 的 Typert Gateway 每次调用都解析一个 Remote 方法（`prepareInvocation` 里那句 `Reflect.get(receiver, method)`），所以 `remote/files.ts` 里的宿主侧 adapter 已经够得到原生树、文档预览与搜索。客户端代理观察不到那次解析，而且它只能把 base64 字符串递给 `readBytes` 的调用方，而不是契约承诺的 `Uint8Array`。`remote/files.ts` 的头注释写明了这套机制。
 

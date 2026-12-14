@@ -28,6 +28,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { PathAttributionPort } from '../mirror/contracts.ts'
 import { replaceMethods } from './install.ts'
+import { checkPatchContract, REQUIRED_SANDBOX_POLICY_METHODS } from './patch-contract.ts'
 
 /** The slice of `ctx.sandboxPolicy` this installer replaces. */
 interface SandboxPolicyLike {
@@ -44,7 +45,14 @@ interface SandboxPolicyLike {
 export function installRemoteSandboxPolicy(ctx: Context, mirrors: PathAttributionPort): () => void {
   const service = ctx.get('sandboxPolicy') as unknown as SandboxPolicyLike | undefined
   if (service === undefined) return () => {}
-  if (typeof service.resolve !== 'function') return () => {}
+  const report = checkPatchContract(service as unknown as object, REQUIRED_SANDBOX_POLICY_METHODS)
+  if (!report.active) {
+    ctx.logger?.warn(
+      'dsh-waypoint: Session-to-host policy observation is inactive (%s); Git commands may be attributed to this machine',
+      report.missing.map(item => item.method).join(', '),
+    )
+    return () => {}
+  }
 
   const originalResolve = service.resolve.bind(service)
 

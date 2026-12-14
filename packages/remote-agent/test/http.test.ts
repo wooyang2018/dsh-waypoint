@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer, type Server } from 'node:http'
+import { createServer, request as httpRequest, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import {
+  AGENT_PROMPT_BODY_BYTES,
+  AGENT_REQUEST_BODY_BYTES,
   AGENT_ROUTES,
   RemoteAgentClient,
   matchAgentRoute,
@@ -719,6 +721,35 @@ describe('agent HTTP file and terminal surface', () => {
     assert.equal(archiveCalls.length, before, 'nothing reached the service')
   })
 
+  it('checks content-type before the declared body size', async () => {
+    const outcome = await new Promise<{ status: number; code: string | undefined }>((resolve, reject) => {
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port: (server.address() as AddressInfo).port,
+        path: sessionArchivePath('s1'),
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-dsh-waypoint-protocol': '1',
+          'content-type': 'text/plain',
+          'content-length': String(AGENT_REQUEST_BODY_BYTES + 1),
+        },
+      }, res => {
+        let text = ''
+        res.setEncoding('utf8')
+        res.on('data', chunk => { text += chunk })
+        res.on('end', () => {
+          const body = JSON.parse(text) as { error?: { code?: string } }
+          resolve({ status: res.statusCode ?? 0, code: body.error?.code })
+        })
+      })
+      req.on('error', reject)
+      req.write('{')
+    })
+    assert.equal(outcome.status, 400)
+    assert.equal(outcome.code, 'request/invalid')
+  })
+
   it('accepts a JSON content type with a charset parameter', async () => {
     const response = await fetch(`${baseUrl}${sessionArchivePath('s1')}`, {
       method: 'POST',
@@ -730,6 +761,149 @@ describe('agent HTTP file and terminal surface', () => {
       body: JSON.stringify({ stopActivity: true }),
     })
     assert.equal(response.status, 200)
+  })
+
+  it('refuses an over-limit declared body before reading it', async () => {
+    const before = archiveCalls.length
+    const outcome = await new Promise<{ status: number; code: string | undefined }>((resolve, reject) => {
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port: (server.address() as AddressInfo).port,
+        path: sessionArchivePath('s1'),
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-dsh-waypoint-protocol': '1',
+          'content-type': 'application/json',
+          'content-length': String(AGENT_REQUEST_BODY_BYTES + 1),
+        },
+      }, res => {
+        let text = ''
+        res.setEncoding('utf8')
+        res.on('data', chunk => { text += chunk })
+        res.on('end', () => {
+          const body = JSON.parse(text) as { error?: { code?: string } }
+          resolve({ status: res.statusCode ?? 0, code: body.error?.code })
+        })
+      })
+      req.on('error', reject)
+      // Never finish the body. A server that waits for it never answers, and
+      // the case times out rather than turning that into a false pass.
+      req.write('{')
+    })
+    assert.equal(outcome.status, 413)
+    assert.equal(outcome.code, 'request/too-large')
+    assert.equal(archiveCalls.length, before, 'the handler must not run')
+  })
+
+  it('refuses a chunked body at the ceiling without waiting for its end', async () => {
+    const before = archiveCalls.length
+    const outcome = await new Promise<{ status: number; code: string | undefined }>((resolve, reject) => {
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port: (server.address() as AddressInfo).port,
+        path: sessionArchivePath('s1'),
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-dsh-waypoint-protocol': '1',
+          'content-type': 'application/json',
+          'transfer-encoding': 'chunked',
+        },
+      }, res => {
+        let text = ''
+        res.setEncoding('utf8')
+        res.on('data', chunk => { text += chunk })
+        res.on('end', () => {
+          const body = JSON.parse(text) as { error?: { code?: string } }
+          resolve({ status: res.statusCode ?? 0, code: body.error?.code })
+        })
+      })
+      req.on('error', reject)
+      req.write(`{"padding":"${'a'.repeat(AGENT_REQUEST_BODY_BYTES + 1)}`)
+      // Deliberately no req.end(): the refusal has to come from the bytes
+      // already read, not from the end of the upload.
+    })
+    assert.equal(outcome.status, 413)
+    assert.equal(outcome.code, 'request/too-large')
+    assert.equal(archiveCalls.length, before)
+  })
+
+  it('enforces the default ceiling exactly, and the prompt route keeps its own', async () => {
+    const head = '{"stopActivity":true,"padding":"'
+    const tail = '"}'
+    const padding = 'a'.repeat(AGENT_REQUEST_BODY_BYTES - Buffer.byteLength(head) - Buffer.byteLength(tail))
+    const exact = `${head}${padding}${tail}`
+    assert.equal(Buffer.byteLength(exact), AGENT_REQUEST_BODY_BYTES)
+    const before = archiveCalls.length
+    const accepted = await fetch(`${baseUrl}${sessionArchivePath('s1')}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+        'content-type': 'application/json',
+      },
+      body: exact,
+    })
+    assert.equal(accepted.status, 200)
+    assert.equal(archiveCalls.length, before + 1)
+
+    const tooLarge = await fetch(`${baseUrl}${sessionArchivePath('s1')}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+        'content-type': 'application/json',
+      },
+      body: `${exact} `,
+    })
+    assert.equal(tooLarge.status, 413)
+    assert.equal(archiveCalls.length, before + 1)
+
+    const promptBody = JSON.stringify({ text: 'x'.repeat(AGENT_REQUEST_BODY_BYTES + 1024) })
+    const promptBefore = prompts.length
+    const prompt = await fetch(`${baseUrl}${sessionPromptPath('s1')}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-dsh-waypoint-protocol': '1',
+        'content-type': 'application/json',
+      },
+      body: promptBody,
+    })
+    assert.equal(prompt.status, 200)
+    assert.equal(prompts.length, promptBefore + 1)
+
+    // A declared length is enough: sending the actual 12 MiB body would race the
+    // early 413 against the upload and can surface as a reset instead of the
+    // protocol error this case is about.
+    const promptTooLarge = await new Promise<{ status: number; code: string | undefined }>((resolve, reject) => {
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port: (server.address() as AddressInfo).port,
+        path: sessionPromptPath('s1'),
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-dsh-waypoint-protocol': '1',
+          'content-type': 'application/json',
+          'content-length': String(AGENT_PROMPT_BODY_BYTES + 1),
+        },
+      }, res => {
+        let text = ''
+        res.setEncoding('utf8')
+        res.on('data', chunk => { text += chunk })
+        res.on('end', () => {
+          const body = JSON.parse(text) as { error?: { code?: string } }
+          resolve({ status: res.statusCode ?? 0, code: body.error?.code })
+        })
+      })
+      req.on('error', reject)
+      req.write('{')
+    })
+    assert.equal(promptTooLarge.status, 413)
+    assert.equal(promptTooLarge.code, 'request/too-large')
+    assert.equal(prompts.length, promptBefore + 1)
   })
 
   it('accepts a bodiless POST with no content type at all', async () => {
