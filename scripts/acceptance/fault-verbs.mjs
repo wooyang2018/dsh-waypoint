@@ -175,10 +175,15 @@ export function restartRemoteScript(remoteHome) {
  * will have to discover on its next attempt.
  *
  * @param {string} [remoteHome] The home the run declared.
+ * @param {Record<string, unknown>} [args] Step arguments; `forgetState: true`
+ *   removes the state file after the stop, so discovery reports
+ *   `agent/unavailable` and the auto-provisioning path (where the profile-lock
+ *   reclaim lives) is what recovers the host.
  * @returns {string} The shell body.
  */
-function stopRemoteGracefullyScript(remoteHome) {
+export function stopRemoteGracefullyScript(remoteHome, args = {}) {
   const home = remoteHomeExpression(remoteHome)
+  const forgetState = args.forgetState === true
   return [
     'set +e',
     `WP_HOME="${home}"`,
@@ -218,6 +223,12 @@ function stopRemoteGracefullyScript(remoteHome) {
     'print("notePid=%s" % (d.get("pid") or 0))',
     'print("noteVersion=%s" % (d.get("agentVersion") or ""))',
     'PY',
+    ...forgetState
+      // Without a state file discovery cannot tell "stopped" from "never
+      // provisioned", so the next reconnect takes the install path. That is the
+      // only path the profile-lock reclaim runs on.
+      ? ['rm -f "$AJ"', 'echo "forgot=1"']
+      : [],
   ].join('\n')
 }
 
@@ -439,7 +450,7 @@ export const FAULT_VERBS = {
    * which is what `host-restart-graceful` waits for.
    */
   'fault.stop-remote-gracefully': async context => {
-    const output = await sshRun(context.destination, stopRemoteGracefullyScript(context.remoteHome), { timeoutMs: 120_000 })
+    const output = await sshRun(context.destination, stopRemoteGracefullyScript(context.remoteHome, context.args), { timeoutMs: 120_000 })
     const noStart = field(output, 'nostart') === '1'
     const survived = field(output, 'survived')
     const stopped = field(output, 'stoppedAt')
@@ -477,6 +488,7 @@ export const FAULT_VERBS = {
       stopped: true,
       stoppedAtWritten: stopped !== '',
       portCleared: notePort === 'null',
+      stateForgotten: field(output, 'forgot') === '1',
       previousPid: Number(field(output, 'oldpid')),
       previousVersion: field(output, 'noteVersion'),
     }
