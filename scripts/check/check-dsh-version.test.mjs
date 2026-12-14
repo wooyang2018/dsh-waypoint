@@ -203,10 +203,10 @@ describe('an authority that cannot be read', () => {
 
 describe('what the check deliberately does not scan', () => {
   it('leaves a history document alone', () => {
-    // `pitfalls.md` records what was measured on a retired release. Rewriting those numbers would
-    // be editing history, and a rule that failed on them would be red permanently.
+    // `CHANGELOG.md` records what shipped in earlier versions. Rewriting those numbers would be
+    // editing history, and a rule that failed on them would be red permanently. Current support
+    // statements and mechanism pages, not the release log, are what the gate checks.
     const files = tree('1.2.3-rc.4')
-    files['docs/contributing/pitfalls.md'] = 'measured on 0.2.2-rc.5, and it broke\n'
     files['CHANGELOG.md'] = '## 1.0.0\n- the tested release moves to 0.2.2-rc.5\n'
     const { problems } = checkVersions({ ciText: CI, read: reader(files) })
     assert.deepEqual(problems, [])

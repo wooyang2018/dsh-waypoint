@@ -2,7 +2,7 @@
   "id": "session-archive",
   "title": "Archiving a mirrored Session in the sidebar archives the remote Session too",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

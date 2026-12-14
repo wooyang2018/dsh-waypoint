@@ -74,11 +74,10 @@ describe('Agent tools groups', () => {
   })
 
   it('registers every tool, then adds and removes each group on its switch', () => {
-    // DSH 0.3 has no per-definition `when` predicate: a tool reaches the model by
-    // being registered and stops reaching it by being disposed. That changed what
-    // "the Settings card turns a group off" means — it is a registration call now,
-    // not a condition evaluated later — so this case follows the switch by
-    // watching which names are live rather than by calling a predicate.
+    // A tool has no per-definition `when` predicate: it reaches the model by
+    // being registered and stops reaching it by being disposed. The Settings
+    // switch therefore follows which names are live, not a predicate evaluated
+    // later.
     const live = new Set<string>()
     const ctx = {
       logger: { warn() {}, info() {}, error() {}, debug() {} },
@@ -163,7 +162,7 @@ describe('Agent tools preferences', () => {
 describe('Agent tools through the service', () => {
   it('applies a switch live and survives a restart', async () => {
     const { home, stateDir, config } = await fixture()
-    const service = new RemoteHostsService(fakeContext(), config, { localDshVersion: '0.2.2-rc.5' })
+    const service = new RemoteHostsService(fakeContext(), config, { localDshVersion: '0.3.0-rc.2' })
     await service.start()
 
     assert.equal(service.agentToolsEnabled('workspaces'), true)
@@ -180,7 +179,7 @@ describe('Agent tools through the service', () => {
         { stateDir, sshConfigPath: join(home, 'ssh-config'), autoProvision: false },
         { DSH_HOME: home },
       ),
-      { localDshVersion: '0.2.2-rc.5' },
+      { localDshVersion: '0.3.0-rc.2' },
     )
     await reloaded.start()
     assert.deepEqual({ ...reloaded.state().agentTools }, { hosts: true, workspaces: false, sessions: true })
@@ -188,7 +187,7 @@ describe('Agent tools through the service', () => {
 
   it('rejects a non-boolean switch', async () => {
     const { config } = await fixture()
-    const service = new RemoteHostsService(fakeContext(), config, { localDshVersion: '0.2.2-rc.5' })
+    const service = new RemoteHostsService(fakeContext(), config, { localDshVersion: '0.3.0-rc.2' })
     await service.start()
     await assert.rejects(
       service.setAgentTools({ hosts: 'no' as unknown as boolean }),

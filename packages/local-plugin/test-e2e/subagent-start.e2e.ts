@@ -198,7 +198,7 @@ async function main(): Promise<void> {
     { logger: { info() {}, warn() {}, error() {}, debug() {} } } as never,
     config,
     {
-      localDshVersion: '0.2.2-rc.5',
+      localDshVersion: '0.3.0-rc.2',
       // Only the model-gated case prompts, and its key lives in this process and
       // dies with the throwaway home.
       ...wantsModel ? { resolveModelKey: async () => process.env.DEEPSEEK_API_KEY } : {},

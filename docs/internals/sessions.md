@@ -146,7 +146,7 @@
 
 ### 建会话是四步，第四步就是“可见”
 
-DSH 0.3 把本地 `Session` 的构造拆成了四步，而且这四步没有一步是顺手的：`sessionData.create`（写头与存储句柄）→ `Session.fromData`（表面重放 + `mode` 要求的标记）→ `sessions.enter`（进入 store，拿到 detach disposer）→ `sessions.announce`（发出 `session/created`）。四步都在 `#createSession`（`packages/local-plugin/src/mirror/service.ts`）里，因为两条路径（草稿与 seed）都走它。
+本地 `Session` 的构造是四步：`sessionData.create`（写头与存储句柄）→ `Session.fromData`（表面重放 + `mode` 要求的标记）→ `sessions.enter`（进入 store，拿到 detach disposer）→ `sessions.announce`（发出 `session/created`）。四步都在 `#createSession`（`packages/local-plugin/src/mirror/service.ts`）里，因为两条路径（草稿与 seed）都走它。
 
 **`enter` 不等于可见，而且这个差别是安静的。** 进入 store 后会话仍是只读的：任何 `append` 都报 `cannot append before session/created completes`；而 DSH 自己的会话控制器是听 `session/created` 才发 `api-session/added` 的，所以浏览器的会话列表（以及 `sessions.retain`）压根不知道这个 id 存在。只调 `enter` 时两件事同时坏掉，而两件都不点名原因：新草稿不出现在侧栏（点开它报 `sessions.retain: unknown session`），并且第一次投影的 `append` 报错——而投影路径把它 `catch` 进日志了，所以用户看到的是一段不再增长的对话。草稿创建路径连那个 `catch` 都没有，所以新草稿是直接消失。
 

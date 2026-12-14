@@ -2,7 +2,7 @@
   "id": "session-slash-menu",
   "title": "The / menu in a mirrored Session is the host's catalog, not this machine's",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {

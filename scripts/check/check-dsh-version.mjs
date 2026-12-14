@@ -2,27 +2,17 @@
  * Fail when a place that must track the tested DSH release still names another.
  *
  * `docs/contributing/adapting-to-dsh-releases.md` §5 lists the places an exact DSH version is
- * written. It was maintained by hand, and a hand-maintained list of "where the version lives" is
- * the one list nobody re-reads at the moment it matters: the baseline move is already several
- * edits deep by then. The 0.3.0-rc.1 move then shipped with the support matrix, a script's
- * `DEFAULT_VERSION` and this file's own predecessor *all* still naming 0.2.2-rc.5, and every one
- * of them was found by a person reading prose rather than by a failure.
+ * written, and this check enforces them. The current tree supports the 0.3 line only: the exact
+ * target is CI's `DSH_TARGET`, while every support statement and every installation default must
+ * agree with it.
  *
  * ## Why an explicit site table rather than "grep for the old version"
  *
- * The repository deliberately contains the retired version in more places than it may contain the
- * current one:
- *
- * - `CHANGELOG.md`, `pitfalls.md`, `architecture.md`, `session-adapters.md` and `open-items.md`
- *   record what was *measured* on 0.2.2-rc.5. Rewriting those numbers would be editing history.
- * - `peer-range.test.ts` pins each evaluator's verdict for every published runtime, so its table
- *   must keep the 0.2.2 entries: they are assertions about a range, not a baseline declaration.
- * - `test-e2e/*` and several doubles pass a version as an *input*, where any value behaves the same.
- *
- * A rule that failed on "the old version appears" would therefore be red permanently and would be
- * switched off within a week. So each site is declared with the shape it takes, and the check
- * enforces that shape: a site whose pattern no longer matches is a failure, because that is how a
- * site silently stops being checked.
+ * Historical release notes and tests that deliberately exercise a rejected version contain a
+ * version other than the current target; a rule that failed on every occurrence would be red
+ * permanently and would be switched off within a week. So each site is declared with the shape it
+ * takes, and the check enforces that shape: a site whose pattern no longer matches is a failure,
+ * because that is how a site silently stops being checked.
  *
  * @module scripts/check/check-dsh-version
  */
@@ -35,9 +25,8 @@ import { repoRoot } from '../lib/paths.mjs'
 /**
  * Any semver version, prerelease included.
  *
- * `0.2.2-rc.5` and `0.3.0` must both match: the authority's own value is a prerelease today, and
- * a `\d+\.\d+\.\d+` pattern that silently failed to match it would report "no version found"
- * rather than the drift it exists to catch.
+ * The authority may itself be a prerelease, and a `\d+\.\d+\.\d+` pattern that silently failed to
+ * match it would report "no version found" rather than the drift it exists to catch.
  */
 const VERSION = String.raw`\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?`
 
@@ -181,24 +170,16 @@ const MENTION_SITES = [
 ]
 
 /**
- * Places that deliberately keep the retired version, with the reason each one is exempt.
+ * Places that deliberately keep another version, with the reason each one is exempt.
  *
- * Declared rather than silently skipped so the next person editing this check can see that the
- * exclusion was a decision, and can read why before "fixing" it. Nothing here is scanned, so an
- * entry that no longer needs its exemption costs nothing but a stale comment — the opposite
- * trade-off from a false positive, which would get the whole gate turned off.
+ * Only the released changelog is exempt: its numbers are the record of what shipped. Current
+ * mechanism pages and the peer-range test now describe the 0.3 line, so they are checked like any
+ * other support statement.
  *
  * @type {Readonly<Record<string, string>>}
  */
 const EXEMPT = {
   'CHANGELOG.md': 'narrates released versions; its numbers are the record of what shipped',
-  'docs/contributing/pitfalls.md': 'records what was measured on the retired release',
-  'docs/contributing/open-items.md': 'records the release an observation was made on',
-  'docs/internals/architecture.md': 'records why a decision was made, naming the release it was made on',
-  'docs/internals/session-adapters.md': 'records a measurement taken against the retired release',
-  'docs/contributing/adapting-to-dsh-releases.md': '§4 tabulates evaluator verdicts for every published runtime',
-  'packages/local-plugin/test/node/peer-range.test.ts': 'pins each evaluator verdict per published runtime, not one baseline',
-  'scripts/acceptance/env.test.mjs': 'passes versions as fixture inputs, where any value behaves the same',
 }
 
 /**

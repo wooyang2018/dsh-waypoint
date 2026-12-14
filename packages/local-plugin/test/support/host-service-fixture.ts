@@ -28,7 +28,7 @@ export function healthDocument(): Record<string, unknown> {
     hostname: 'example-host',
     platform: 'linux',
     arch: 'x64',
-    dshVersion: '0.2.2-rc.5',
+    dshVersion: '0.3.0-rc.2',
     agentVersion: '1.3.0',
     home: '/home/alice',
     loginShell: '/bin/bash',
@@ -150,7 +150,7 @@ export async function hostServiceFixture(overrides: {
     get: () => undefined,
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   } as never, config, {
-    localDshVersion: '0.2.2-rc.5',
+    localDshVersion: '0.3.0-rc.2',
     resolveModelKey: async () => undefined,
     startTunnel,
     startForward,

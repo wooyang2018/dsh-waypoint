@@ -745,14 +745,14 @@ export const SYSTEM_LOCAL_FILES: MirrorLocalFiles = { stat, readFile }
 /**
  * How the mirror builds one local Session, and what a double has to answer.
  *
- * DSH 0.3 removed `SessionStore.create`: building a Session is now
- * `ctx.sessionData.create` (header and stored record), then `Session.fromData`
- * (surface replay and the marker `mode` requires), then `sessions.enter` (entry)
- * and `sessions.announce` (publication), which the mirror performs for both paths.
- * That chain reaches two Host services and a concrete class, none of which a double
- * can satisfy — its store holds fake Session records, not `Session` objects — so the
- * seam lives here, the way {@link MirrorLocalFiles} carries the filesystem: one
- * structural interface, a real default, and an injected double.
+ * Building a Session is `ctx.sessionData.create` (header and stored record), then
+ * `Session.fromData` (surface replay and the marker `mode` requires), then
+ * `sessions.enter` (entry) and `sessions.announce` (publication), which the mirror
+ * performs for both paths. That chain reaches two Host services and a concrete
+ * class, none of which a double can satisfy — its store holds fake Session records,
+ * not `Session` objects — so the seam lives here, the way
+ * {@link MirrorLocalFiles} carries the filesystem: one structural interface, a real
+ * default, and an injected double.
  */
 export interface MirrorSessionFactory {
   /**
@@ -965,35 +965,26 @@ export class RemoteMirrorService {
   /**
    * Create a local Session and publish it to the store.
    *
-   * DSH 0.3 removed `SessionStore.create`; building one is now four explicit steps,
-   * and each of them exists for a reason worth keeping in view:
+   * Building one is four explicit steps, and each exists for a reason:
    *
    * 1. `sessionData.create(id, meta)` builds the current-format header and writes the
-   *    stored record. It is the same call that used to happen inside the store, now
-   *    reachable without one.
+   *    stored record.
    * 2. `Session.fromData(data, { mode })` replays the data through the surface and
    *    appends the marker `mode` requires — `create` for new data, `restore` for
-   *    opened stored data. Getting this wrong silently produces a log that reads as a
-   *    restore of something that never existed.
+   *    opened stored data. Getting this wrong leaves a log that reads as a restore
+   *    of something that never existed.
    * 3. `sessions.enter(session)` installs the publication hooks and puts it in the
    *    store. It returns the detach disposer, which the caller owns. The Session is
    *    still read-only: every append throws `cannot append before session/created
    *    completes` until step 4.
-   * 4. `sessions.announce(session)` dispatches `session/created`. This is the step
-   *    that makes the Session visible — DSH's own Session controller listens for that
-   *    event and emits `api-session/added`, which is how the browser's Session list
-   *    (and therefore `sessions.retain`) learns the id exists.
+   * 4. `sessions.announce(session)` dispatches `session/created`. This step makes
+   *    the Session visible — DSH's Session controller listens for that event and
+   *    emits `api-session/added`, which is how the browser's Session list (and
+   *    therefore `sessions.retain`) learns the id exists. Until it runs, the browser
+   *    never receives `api-session/added`, and the first append — for a mirrored
+   *    Session, its first projection — throws.
    *
-   * **Step 4 was missing.** Entering alone left every mirror Session unannounced, so
-   * two things failed at once and neither named its cause: the browser never received
-   * `api-session/added` for a new blank, and the first append to that blank threw the
-   * sentence above. For a mirrored Session the first append is a projection, which
-   * `#poll` catches and logs, so the visible symptom was a blank that did not appear
-   * in the sidebar and a conversation that never grew — with nothing in the log but a
-   * projection failure. The blank-creation path had no `catch` to swallow it at all,
-   * which is why new drafts disappeared rather than filling in.
-   *
-   * The two steps are separate in DSH on purpose, and the order is the point: a
+   * The two steps are separate on purpose, and the order is the point: a
    * `session/created` listener that throws vetoes creation, so the caller must hold
    * the detach disposer before dispatching. This method therefore detaches and
    * rethrows when `announce` fails, leaving no entered-but-unpublished entry behind.

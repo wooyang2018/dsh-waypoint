@@ -80,7 +80,7 @@ async function certifyWith(processes, requirements = {}) {
       nodeVersion: 'v22',
       npmPrefix: '/usr/lib/node_modules',
       dshPath: '/usr/bin/dsh',
-      dshVersion: '0.2.2-rc.5',
+      dshVersion: '0.3.0-rc.2',
       pnpm: '11.21.0',
       python: 'Python 3.11',
       git: 'git version 2.43',

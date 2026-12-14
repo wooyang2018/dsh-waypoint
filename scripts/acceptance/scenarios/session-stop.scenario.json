@@ -2,7 +2,7 @@
   "id": "session-stop",
   "title": "The composer's Stop ends a running turn: the remote log closes the turn and the composer returns to idle",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "model": true,

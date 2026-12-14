@@ -108,9 +108,9 @@ export async function removalFixture(
     /**
      * `sessions.prepare`, not `create`.
      *
-     * DSH `0.3.0-rc.1` split construction in two: `sessionData.create` owns the
-     * storage handle and its seed, and `prepare` builds the store-owned Session
-     * over it. The mirror calls both, so this fixture provides both halves.
+     * Construction is split in two: `sessionData.create` owns the storage handle
+     * and its seed, and `prepare` builds the store-owned Session over it. The
+     * mirror calls both, so this fixture provides both halves.
      */
     prepare(data: { id: string; meta?: Record<string, unknown>; seed?: SessionSnapshot['events'] }) {
       assert.equal(sessions.has(data.id), false, 'local history must not be duplicated')
@@ -119,7 +119,7 @@ export async function removalFixture(
       return session
     },
     /**
-     * `sessions.announce`, the second half of DSH 0.3's construction pair.
+     * `sessions.announce`, the second half of the construction pair.
      *
      * `enter`/`prepare` alone leaves the Session entered but unpublished: nothing
      * emits `session/created`, so no client list learns the id and every append

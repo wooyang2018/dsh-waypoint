@@ -2,7 +2,7 @@
   "id": "session-prompt",
   "title": "A prompt accepted by the local Host reaches the remote Session's log",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "host",
     "model": true,

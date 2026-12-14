@@ -43,7 +43,7 @@ export type EventRole = 'remote-surface' | 'local-only' | 'bookkeeping'
 /** Types that are remote transaction bookkeeping rather than conversation. */
 const BOOKKEEPING_TYPES: readonly string[] = [
   /**
-   * A decision recorded against an action card, added in DSH 0.3.
+   * A decision recorded against an action card.
    *
    * Bookkeeping rather than a transcript node for the same reason
    * `approval/decided` is: the card itself is rendered from the tool call that
@@ -125,7 +125,7 @@ const BOOKKEEPING_TYPES: readonly string[] = [
   'web/deepseek-search-llm-request',
   'working-directory/change',
   /**
-   * A workspace root change, added in DSH 0.3.
+   * A workspace root change.
    *
    * Bookkeeping beside `working-directory/change` and for the same reason: it is
    * remote fact the panel reads, not a transcript node. The difference is what it

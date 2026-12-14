@@ -71,7 +71,7 @@ async function fixture(provisioner?: RemoteProvisioner) {
   )
   const fake = fakeProvisioner()
   const service = new RemoteHostsService(fakeContext(), config, {
-    localDshVersion: '0.2.2-rc.5',
+    localDshVersion: '0.3.0-rc.2',
     resolveModelKey: async () => 'sk-local-test',
     provisioner: provisioner ?? fake.provisioner,
     // The fixture host is unreachable, so the readiness probe can never answer.
@@ -139,7 +139,7 @@ describe('restart remote DSH', () => {
       },
     } as unknown as RemoteProvisioner
     const service = new RemoteHostsService(fakeContext(), config, {
-      localDshVersion: '0.2.2-rc.5',
+      localDshVersion: '0.3.0-rc.2',
       resolveModelKey: async () => 'sk-local-test',
       provisioner,
       restartReadyTimeoutMs: 0,
@@ -175,7 +175,7 @@ describe('host state after an action fails', () => {
       ensureInstalled: async () => {},
     } as unknown as RemoteProvisioner
     const service = new RemoteHostsService(fakeContext(), config, {
-      localDshVersion: '0.2.2-rc.5',
+      localDshVersion: '0.3.0-rc.2',
       resolveModelKey: async () => 'sk-local-test',
       provisioner,
       restartReadyTimeoutMs: 0,
@@ -219,7 +219,7 @@ describe('host state after an action fails', () => {
       ensureInstalled: async () => {},
     } as unknown as RemoteProvisioner
     const service = new RemoteHostsService(fakeContext(), config, {
-      localDshVersion: '0.2.2-rc.5',
+      localDshVersion: '0.3.0-rc.2',
       resolveModelKey: async () => 'sk-local-test',
       provisioner: failing,
       restartReadyTimeoutMs: 0,
@@ -270,7 +270,7 @@ describe('the paused-provisioning surface', () => {
     )
     const provisioner = { restartRemote: async () => {}, ensureInstalled: async () => {} } as unknown as RemoteProvisioner
     const service = new RemoteHostsService(fakeContext(), config, {
-      localDshVersion: '0.2.2-rc.5',
+      localDshVersion: '0.3.0-rc.2',
       resolveModelKey: async () => 'sk-local-test',
       provisioner,
       restartReadyTimeoutMs: 0,

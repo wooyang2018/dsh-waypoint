@@ -2,7 +2,7 @@
   "id": "host-disconnect",
   "title": "Disconnecting a host drops its forwards, and connecting it again brings the session back",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui",
     "pluginConfig": {

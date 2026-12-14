@@ -136,7 +136,7 @@ fi
 # The state file names the process that wrote it; a stale one would report the
 # instance that is about to be replaced as ready.
 rm -f "$STATE_FILE"
-PATH="\${NODE_BIN_DIR:+$NODE_BIN_DIR:}$PREFIX/bin:$PATH" DSH_HOME="$DSHP_HOME" DSH_WAYPOINT_DSH_VERSION=0.2.2-rc.5 \\
+PATH="\${NODE_BIN_DIR:+$NODE_BIN_DIR:}$PREFIX/bin:$PATH" DSH_HOME="$DSHP_HOME" DSH_WAYPOINT_DSH_VERSION=0.3.0-rc.2 \\
   nohup "$PREFIX/bin/dsh" web --host 127.0.0.1 --port 0 --no-open > "$DSHP_HOME/waypoint-agent/web.log" 2>&1 &
 echo $! > "$PID_FILE"
 i=0
@@ -175,7 +175,7 @@ async function main(): Promise<void> {
     { logger: { info() {}, warn() {}, error() {}, debug() {} } } as never,
     config,
     {
-      localDshVersion: '0.2.2-rc.5',
+      localDshVersion: '0.3.0-rc.2',
       resolveModelKey: async () => undefined,
     },
   )

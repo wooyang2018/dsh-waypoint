@@ -35,7 +35,7 @@ for pkg in node_modules/@deepseek-ai/*; do
 done
 ```
 
-- **一个包不一样，不自动是我们的问题。** 比文件：`rc.3 → rc.5` 里唯一相关的包 `dsh-api-remotes` 只有 `client.js` 不同；它的 `lib/index.js`，也就是我们打补丁的那个服务端，逐字节相同。
+- **一个包不一样，不自动是我们的问题。** 比文件即可判断差异是不是我们打补丁的那一层；只有同一层 `lib/` 改变，才需要读具体方法契约。
 - **`lib/` 相同是很强的「什么都不用做」证据。** 耦合点是本插件要打补丁的方法清单，不是产物形状——第 3 步那个例外除外。
 
 ## 2. 确认这个发布在 npm 上是完整的
@@ -54,7 +54,7 @@ console.log(names.join("\n"))
 done
 ```
 
-有两个 peer 不跟 DSH 一起编号。`cordis` 在 `pin-dsh-overrides.mjs` 里硬编码成 `4.1.0`，对着一个 `>=4.0.5 <4.2.0` 的 peer——这一线动了，两者一起改。`schemastery` 在这里不钉版本，但插件 peer 的是 `>=3.18.0 <4.0.0`：读新运行时实际解析到的那个，不是根 manifest 声明的（钉的是 `3.18.5`，lockfile 里是 `3.19.0`）。
+有两个 peer 不跟 DSH 一起编号。`cordis` 在 `pin-dsh-overrides.mjs` 里是 `4.2.0`，对着一个 `>=4.2.0 <4.3.0` 的 peer——这一线动了，两者一起改。`schemastery` 在这里不钉版本，但插件 peer 的是 `>=3.20.0 <4.0.0`：读新运行时实际解析到的那个，不是根 manifest 声明的，以 lockfile 为准。
 
 ## 3. 确认被打补丁的方法清单仍然成立
 
@@ -70,7 +70,7 @@ done
 
 **`PATCHED_TERMINAL_METHODS` 被检查两次。** `remote-terminal-controller.test.ts` 把这份清单与 Host 生成的 typert 面对比，于是新增的一个终端方法在那里失败，而不是静默跑在本地 PTY 上；它的 `ctx.inject` 还把同一份清单过一遍 `checkPatchContract()`，所以被改名的方法同样会被记录。测试失败时，把方法加进去并决定它能不能远端作答；永远不要把它从对比里删掉。
 
-**`search` 不是一项要求。** 一个早于它的 Host 对其余每个文件操作都还能用，所以 `remote/files.ts` 用自己的、可追踪的恢复器把它加上，而不是列在这里——列在这里的话，一个没有它的 Host 会被报成坏的。
+**`search` 不是一项要求。** 没有它的 Host 对其余每个文件操作都还能用，所以 `remote/files.ts` 用自己的、可追踪的恢复器把它加上，而不是列在这里——列在这里的话，一个没有它的 Host 会被报成坏的。
 
 所以一次基线搬迁之后要一趟手工过：文件面板、一个远端终端、Forge 面板，以及在镜像会话上做一次归档/取消归档往返，而不是一次绿的单元套件。真实主机的验收 harness（`scripts/acceptance/`，见 [acceptance.md](acceptance.md)）负责场景覆盖得了的部分，它的迁移表写明它不覆盖什么。
 
@@ -92,19 +92,13 @@ zh: '其会话将显示在“未分组”下。'
 
 同一处还依赖 DSH 用弯引号把工作区名字包起来（`“{name}”`）。若换了引号样式，模态框不会被改写，症状是镜像工作区删除了却显示"会话将进入未分组"。
 
-## 4. 在这一线成为基线之前，不要动 peer 范围
+## 4. 支持范围：只跟随 0.3
 
-`engines.dsh` 与每一条 `@deepseek-ai/dsh*` peer 都写着 `>=0.2.2-rc.2 <0.3.0-0`，而两个求值器对它读法不同。**DSH** 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`），把范围内的每个 `0.2.x` 预发布都放进来。**npm 与 pnpm** 用 semver 的默认行为：`X.Y.Z` 的预发布只有在某个比较算子正好落在同一个元组*且*带预发布标签时才被接受。
+`engines.dsh`、`dsh.compatibility.dsh` 与每一条 `@deepseek-ai/dsh*` peer 都写着同一个单段范围：
 
-| 运行时 | DSH 的判定 | npm 的判定 |
-|---|---|---|
-| `0.2.2-rc.2` … `0.2.2-rc.5`、`0.2.2` | ✅ | ✅ |
-| `0.2.3-alpha.1`、`0.2.3-alpha.2` | ✅ | ❌ |
-| `0.3.0-rc.1`、`0.3.0` | ❌ | ❌ |
+    >=0.3.0-rc.1 <0.4.0-0
 
-范围放宽到覆盖 `0.2.3-alpha.*` 会让事情更糟：npm 把可选范围里的每条 DSH peer 解析成**最高**匹配，于是接受那些预发布会把 `dsh-api-terminal-controller@0.2.3-alpha.2` 拉进 `0.2.2-rc.5` 的安装里，一条本来装得干净的线开始装不上。它还同时需要 Cordis `~4.2.0-alpha.1` 与 schemastery `~3.20.0-alpha.1`——三个耦合的 peer 一起来。
-
-这个窄口径的代价是诚实的：一个 `0.2.3-alpha.*` 用户没法 `npm install` 本插件，尽管 DSH 自己的门会接受它。DSH 用 pnpm 装插件（`execa(command ?? 'pnpm')`），pnpm 对 peer 冲突只警告，所以真实安装路径不受影响。只在这一线成为被测基线时才动这个范围，而且三个 peer 一起动；`packages/local-plugin/test/node/peer-range.test.ts` 按已发布运行时逐个钉住每个求值器的判定。
+DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）；npm 与 pnpm 用 semver 的默认行为，`0.3.0-rc.*` 只有在比较算子落在同一元组且带预发布标签时才被接受，所以下界写成 `0.3.0-rc.1`。0.2.x 不再在范围内：本插件的 `dsh-session-store`、`dsh-session-data` 导入在 0.2 线不存在。移动基线时同时移动三个耦合 peer（`cordis`、`schemastery` 和 DSH 版本线），`packages/local-plugin/test/node/peer-range.test.ts` 逐条钉住两个求值器对每个本线版本的判定。
 
 ## 5. 挪动目标
 
@@ -126,13 +120,11 @@ node scripts/check/check-dsh-version.mjs
 
 | 类别 | 落点 | 判定 |
 |---|---|---|
-| 字面钉 | `installer/src/options.ts` 的默认值**与** `HELP`、`provisioner.ts` 的 `FALLBACK_REMOTE_DSH_VERSION`、`namespace-policy.ts` 里那句散文式钉版、`scripts/dev/capture-stock-shapes.mjs` 的 `DEFAULT_VERSION`、`scripts/test/provision-host-agent.mjs` 的默认值 | 必须**精确等于** |
+| 字面钉 | `installer/src/options.ts` 的默认值**与** `HELP`、`provisioner.ts` 的 `FALLBACK_REMOTE_DSH_VERSION`、`namespace-policy.ts` 里的散文式钉版、`scripts/dev/capture-stock-shapes.mjs` 的 `DEFAULT_VERSION`、`scripts/test/provision-host-agent.mjs` 的默认值 | 必须**精确等于** |
 | 支持矩阵与示例 | `README.md`、`README.zh.md`、`packages/local-plugin/README.md`、`SECURITY.md`、`CONTRIBUTING.md`、`RELEASING.md`、`examples/local-plugin.patch.yml` | 每一处**形状**（徽章标签、徽章链接的 tag、`remoteDshVersion` 示例）都必须等于，不是"文件里出现过就行" |
-| 声明不扫 | `CHANGELOG.md`、`pitfalls.md`、`open-items.md`、`architecture.md`、`session-adapters.md`、本页 §4 的范围表、`peer-range.test.ts` 的 `VERSIONS`、`acceptance/env.test.mjs` | 豁免，理由写在 `EXEMPT` 里 |
+| 声明不扫 | `CHANGELOG.md`（已发布段落记录了当时版本） | 豁免，理由写在 `EXEMPT` 里 |
 
-第三类为什么豁免：它们记的是**在某个发布上量到的事实**（改了就成篡改历史），或者按已发布运行时逐条钉住判定（`peer-range.test.ts` 的表必须留着 0.2.2 的条目，它断言的是范围而不是基线）。所以门禁是**显式站点表**，不是"grep 旧版本号"——后者会永久红，一周内就会被关掉。
-
-两种结构性失败同样是**硬失败**，别嫌它吵：站点文件不存在（清单与磁盘漂移），或某个站点的正则匹配不到（那一行被重写，于是这个钉**静默地不再被检查**）。后者正是这道门禁存在的理由：0.3.0-rc.1 那次搬迁，支持矩阵、一个脚本的 `DEFAULT_VERSION`、以及清单本身全都还写着 0.2.2-rc.5，每一处都是靠人眼读散文发现的。
+门禁是**显式站点表**，不是"grep 旧版本号"；两种结构性失败同样是**硬失败**：站点文件不存在（清单与磁盘漂移），或某个站点的正则匹配不到（那一行被重写，于是这个钉静默地不再被检查）。
 
 > `docs/usage/operations.md` 曾被列在这份清单里，但它其实没有字面版本钉，已从站点表移除。
 

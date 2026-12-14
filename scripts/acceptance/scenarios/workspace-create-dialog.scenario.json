@@ -2,7 +2,7 @@
   "id": "workspace-create-dialog",
   "title": "The sidebar's + opens the plugin's create dialog, and a remote workspace created through it is mirrored",
   "requires": {
-    "dshVersion": "0.3.0-rc.1",
+    "dshVersion": "0.3.0-rc.2",
     "agent": true,
     "driver": "ui"
   },

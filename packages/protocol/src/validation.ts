@@ -370,9 +370,7 @@ export function isForkSessionResult(value: unknown): value is ForkSessionResult 
  *
  * The child id is a remote Session id, so it is required and non-empty for the
  * same reason a fork's is: it is the address the local side mirrors and the
- * client opens. The name is display text and stays optional in the guard even
- * though this release always sends one — an older host that names no child must
- * not make a working start look malformed.
+ * client opens. The name is display text and stays optional in the guard.
  */
 export function isStartSubagentResult(value: unknown): value is StartSubagentResult {
   return isRecord(value) && isString(value.childId) && value.childId !== ''

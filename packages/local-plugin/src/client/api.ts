@@ -213,8 +213,8 @@ export interface HostsApi {
  * `sessions` is not in this plugin's `inject` list, and Cordis **throws** on a direct
  * property read for a service the fiber did not declare — the failure mode
  * `index.tsx` documents for `remote`. A composition that mounts this client without
- * the Session controller (an older DSH, or a stripped profile) simply answers
- * `undefined`, which the wait treats as "no list to wait for".
+ * the Session controller simply answers `undefined`, which the wait treats as "no
+ * list to wait for".
  *
  * @param ctx - the client root context.
  * @returns the list source, or undefined when this composition has none.

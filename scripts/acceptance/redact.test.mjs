@@ -62,6 +62,6 @@ test('walks nested values so a wrapper cannot hide a secret', () => {
 })
 
 test('leaves ordinary host facts untouched', () => {
-  const facts = 'os=TencentOS Server 4.2\nnode=v26.13.1\ndsh=0.2.2-rc.5\n'
+  const facts = 'os=TencentOS Server 4.2\nnode=v26.13.1\ndsh=0.3.0-rc.2\n'
   assert.equal(redact(facts), facts)
 })

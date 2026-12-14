@@ -65,7 +65,7 @@ async function fixture() {
   )
   const fake = fakeProvisioner()
   const service = new RemoteHostsService(fakeContext(), config, {
-    localDshVersion: '0.2.2-rc.5',
+    localDshVersion: '0.3.0-rc.2',
     resolveModelKey: async () => 'sk-local-test',
     provisioner: fake.provisioner,
   })
@@ -128,7 +128,7 @@ describe('model source switch', () => {
       },
     } as unknown as RemoteProvisioner
     const service = new RemoteHostsService(fakeContext(), config, {
-      localDshVersion: '0.2.2-rc.5',
+      localDshVersion: '0.3.0-rc.2',
       resolveModelKey: async () => 'sk-local-test',
       provisioner,
     })
@@ -151,7 +151,7 @@ describe('model source switch', () => {
     )
     const fake = fakeProvisioner()
     const service = new RemoteHostsService(fakeContext(), config, {
-      localDshVersion: '0.2.2-rc.5',
+      localDshVersion: '0.3.0-rc.2',
       resolveModelKey: async () => undefined,
       provisioner: fake.provisioner,
     })

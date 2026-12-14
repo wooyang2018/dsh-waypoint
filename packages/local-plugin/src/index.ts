@@ -264,12 +264,12 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
 
   installRemoteToolGuards(ctx)
   ctx.inject(['tools'], child => {
-    // DSH `0.3.0-rc.1` removed the per-registration step-time condition these
-    // switches used to ride, so visibility is re-applied on demand instead of
-    // being read by the tool registry on each model step. `registerRemoteTools`
-    // owns the registrations and listens for `dsh-waypoint/agent-tools-changed`,
-    // so nothing here has to hand it a listener or dispose it: the effect Cordis
-    // owns removes every registration when this plugin unloads.
+    // The tool registry has no per-registration step-time condition, so visibility
+    // is re-applied on demand instead of being read by the registry on each model
+    // step. `registerRemoteTools` owns the registrations and listens for
+    // `dsh-waypoint/agent-tools-changed`, so nothing here has to hand it a listener
+    // or dispose it: the effect Cordis owns removes every registration when this
+    // plugin unloads.
     registerRemoteTools(child, service)
   })
 

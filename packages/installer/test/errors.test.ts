@@ -23,7 +23,7 @@ function scriptedExitCodes(): number[] {
     profile: 'web',
     port: 0,
     dshHome: '/srv/dsh',
-    dshVersion: '0.3.0-rc.1',
+    dshVersion: '0.3.0-rc.2',
     pnpmVersion: '11.21.0',
     start: 'systemd',
     agentTarball: '/tmp/a.tgz',
@@ -32,7 +32,7 @@ function scriptedExitCodes(): number[] {
     profile: 'web',
     port: 0,
     dshHome: '/srv/dsh',
-    dshVersion: '0.3.0-rc.1',
+    dshVersion: '0.3.0-rc.2',
     start: 'systemd',
   })
   const codes = new Set<number>()
@@ -93,7 +93,7 @@ describe('bootstrap exit codes', () => {
     profile: 'web',
     port: 0,
     dshHome: '/srv/dsh',
-    dshVersion: '0.3.0-rc.1',
+    dshVersion: '0.3.0-rc.2',
     pnpmVersion: '11.21.0',
     start: 'systemd',
     agentTarball: '/tmp/a.tgz',
@@ -102,7 +102,7 @@ describe('bootstrap exit codes', () => {
     profile: 'web',
     port: 0,
     dshHome: '/srv/dsh',
-    dshVersion: '0.3.0-rc.1',
+    dshVersion: '0.3.0-rc.2',
     start: 'systemd',
   })
 

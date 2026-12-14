@@ -139,7 +139,7 @@ describe('config', () => {
 
   it('leaves remoteDshVersion empty for local-runtime provisioning', () => {
     assert.equal(resolveConfig({}).remoteDshVersion, '')
-    assert.equal(resolveConfig({ remoteDshVersion: ' 0.2.2-rc.2 ' }).remoteDshVersion, '0.2.2-rc.2')
+    assert.equal(resolveConfig({ remoteDshVersion: ' 0.3.0-rc.1 ' }).remoteDshVersion, '0.3.0-rc.1')
   })
 
   it('leaves the remote global prefix to npm unless one is configured', () => {

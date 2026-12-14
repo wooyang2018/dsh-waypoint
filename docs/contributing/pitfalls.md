@@ -207,11 +207,11 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 **现在的规则**：`scripts/lib/registry.mjs` 是这条判定的唯一一份，`release-preflight.mjs` 与 `publish-local.mjs` 都从它 import。`unknown` **立即中止**并原样打印 stderr，退出码 `UNVERIFIED_EXIT`（3）——与 1 分开，因为 1 意思是「重跑一次」，而 3 的意思是不许自动重跑。空 stderr 不算 absence：命令失败了却什么都没说，是「没问到」。
 
-### 放宽 peer 范围实测更糟
+### 依赖范围只随被测的 0.3 线移动
 
-把范围放宽到覆盖 `0.2.3-alpha.*` 实现过、测量过，结果让事情更糟：npm 把可选范围里的每条 DSH peer 解析成**最高**匹配，于是接受那些预发布会把 `dsh-api-terminal-controller@0.2.3-alpha.2` 拉进 `0.2.2-rc.5` 的安装里，一条本来装得干净的线开始装不上。它还同时需要 Cordis 与 schemastery 的 `-alpha` 版本——三个耦合的 peer 一起来。
+依赖范围是 `>=0.3.0-rc.1 <0.4.0-0`。放宽到旧线或相邻预发布会让 npm 把可选 peer 解析到另一条线的最高版本，与当前安装树不兼容；同时移动 DSH、Cordis 与 schemastery 三个耦合 peer。
 
-**现在的规则**：只在一线成为被测基线时才动这个范围，而且三个 peer 一起动；`peer-range.test.ts` 按已发布运行时逐个钉住每个求值器的判定。
+**现在的规则**：只支持 0.3 线，`peer-range.test.ts` 在两个求值器下逐条钉住接受与拒绝的版本。
 
 ### 页面用行号指代码
 
@@ -266,19 +266,17 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 **留给验收层的一课**：这类冲突不会表现为一条清楚的错误，而是表现为**假绿或假红**——`host.wait-connected` 曾在停机后 8 ms 就报 `connected`，因为它信了缓存的相位。所以那个 verb 现在要三样：相位是 `connected`、本地隧道端口在、以及主机上的 `/health` 真的答 200。
 
-### DSH 换了个地方发布启动令牌，而旧读法静默地答 `/`
+### 启动令牌只认 `webserver/entry-url` 这一处来源
 
-「Open remote Web UI」点了能打开，但页面上是远端 DSH 自己的登录页。看起来像动作正常、只是远端没登录，于是去查认证。
+「Open remote Web UI」点了能打开，但页面上是远端 DSH 自己的登录页——看起来像远端没登录，实际是路径没带凭据。
 
-**根因**：0.3 把 `/web-url` 要的那串地址从 `connection` 挪到了 Token 插件。Connection 删掉了 `authenticatedUrl`，改由 `webserver/entry-url` 事件发布（`{ label, url, open }`），于是那句 `connection?.authenticatedUrl === undefined → return { path: '/' }` 在 0.3 上对**每台主机**都走了兜底分支。按钮打开的是隧道根，远端当然给登录页。
+**根因**：`/web-url` 要的那串地址由 Token 插件通过 `webserver/entry-url` 事件发布（`{ label, url, open }`），不是 `connection` 上的成员。读错来源会对每台主机都走兜底分支，打开隧道根，于是落在远端登录页。
 
-**为什么难发现**：三种失败——成员不存在、调用抛错、主机真的没有令牌——在旧代码里归到同一个 `return { path: '/' }`，没有一个字进日志。它不红也不报错，看起来完全像「按钮工作、远端要登录」；而 `GET /` 的 401 与 `GET /?token=…` 的 303 也只有在真机上 curl 一次才分得清。
+**为什么难发现**：成员不存在、调用抛错、主机真的没有令牌，最后都落到同一个 `return { path: '/' }`，没有一个字进日志；`GET /` 的 401 与 `GET /?token=…` 的 303 只有真机上 curl 才分得清。
 
-**现在的规则**：先收 `webserver/entry-url`，收不到再回退 `connection.authenticatedUrl`（agent 仍支持 0.2.2 那一线）。两种候选都必须与本 listener 同源、`token` 恰好一个且非空，否则不当凭据交出去；一个都找不到时打一条 warning，而不是无声答 `/`。
+**现在的规则**：只收 `webserver/entry-url`；候选必须与本 listener 同源、`token` 恰好一个且非空，否则不当凭据交出去；一个都找不到时打一条 warning，而不是无声答 `/`。
 
-**谁在守**：`packages/remote-agent/test/web-url.test.ts` 钉住两条载体与四种拒绝（空 token、重复参数、异源、完全没有）；真机那半是 `desktop-carriers`，它的两次点击都断言地址里带 `token=`。
-
-**教训**：一个「可选成员缺失就降级」的兜底，会在对方**换了个地方提供同一件事**时永远走降级分支。降级分支要么留一行日志，要么就得有测试证明它没被走到。
+**谁在守**：`packages/remote-agent/test/web-url.test.ts` 钉住这一载体与四种拒绝（空 token、重复参数、异源、完全没有）；真机那半是 `desktop-carriers`，它的两次点击都断言地址里带 `token=`。
 
 ## 读取方向：远端事件到本地会话
 

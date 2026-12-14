@@ -417,7 +417,7 @@ describe('an agent that cannot serve the mutations', () => {
       const config = resolveConfig({ stateDir, sshConfigPath: join(home, 'ssh-config'), autoProvision: false }, { DSH_HOME: home })
       const service = new RemoteHostsService({
         logger: { info() {}, warn() {}, error() {}, debug() {} },
-      } as never, config, { localDshVersion: '0.2.2-rc.5' })
+      } as never, config, { localDshVersion: '0.3.0-rc.2' })
       await service.start()
       try {
         // An unconnected host reports no capabilities, which is the same answer an

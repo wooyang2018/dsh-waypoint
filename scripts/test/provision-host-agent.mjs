@@ -63,7 +63,7 @@ const result = await provisionRemoteAgent({
   profile,
   port: 0,
   dshHome,
-  dshVersion: process.env.WP_PROVISION_DSH ?? '0.3.0-rc.1',
+  dshVersion: process.env.WP_PROVISION_DSH ?? '0.3.0-rc.2',
   pnpmVersion: process.env.WP_PROVISION_PNPM ?? '11.21.0',
   start,
   timeoutMs: 600_000,

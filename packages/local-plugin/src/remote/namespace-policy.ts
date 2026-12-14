@@ -77,13 +77,14 @@ export const MIRRORED_NAMESPACE_POLICY = {
    */
   workspace: 'delegate',
   /**
-   * Schedule is host-global and deliberately not adapted.
+   * Schedule is a Host-wide registry and stays on the local Host.
    *
-   * `remote.schedule.*` is not addressed by Session at all: it is one registry per
-   * host, and a mirrored Session's own schedules live on the remote. Mirroring it
-   * means mirroring the schedule catalog *and* its `schedule/changed` stream,
-   * which is a feature of its own. Listed here so the omission is discoverable
-   * rather than looking like an oversight.
+   * The `schedule` service exists in DSH 0.3, but its Remote surface is not
+   * Session-addressed: it is one registry per Host, and the browser filters the
+   * catalog down to the Session it displays. A mirrored Session's own schedules
+   * live on the remote Host; adapting this means mirroring the catalog and its
+   * `schedule/changed` stream, which is not implemented yet. Recorded here so the
+   * gap is a deliberate decision rather than a silent default.
    */
   schedule: 'delegate',
   /** Already adapted by `remote/terminal-controller.ts`. */
@@ -474,7 +475,7 @@ export const REPLAYED_PROJECTIONS = [
 ] as const
 
 /**
- * The Agent-addressed Remote namespaces a DSH `0.3.0-rc.1` host exposes.
+ * The Agent-addressed Remote namespaces a DSH `0.3.0-rc.2` host exposes.
  *
  * Derived from a live composition of that release: every Typert descriptor whose
  * `scope.context` is `agent` — the ones whose first wire argument is an Agent id,
