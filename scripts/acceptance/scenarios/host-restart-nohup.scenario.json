@@ -129,10 +129,22 @@
     },
     {
       "verb": "agent.state",
+      "args": {
+        "until": {
+          "pidChanged": true,
+          "port": {
+            "min": 1
+          }
+        },
+        "timeoutMs": 60000
+      },
       "expect": {
         "present": true,
         "pidAlive": true,
-        "pidChanged": true
+        "pidChanged": true,
+        "port": {
+          "min": 1
+        }
       }
     },
     {

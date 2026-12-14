@@ -379,13 +379,37 @@ export const CORE_VERBS = {
    * can name a pid that no longer exists.
    */
   'agent.state': async context => {
-    // A scenario with an isolated remote home must read the agent it talks to,
-    // not the operator's own: the file under `~/.dsh` describes a different
-    // process entirely.
-    const state = await readAgentState(
+    // A read is a snapshot, not a wait. A restarting process publishes its state
+    // file before it has bound its port, and a UI that reports "connected" while
+    // the agent is still coming up made the step after the click read that
+    // half-written state: pid new, port 0. A scenario that needs the replacement
+    // as a settled fact passes `args.until`, the same shape `session.list` uses.
+    /** @type {Record<string, unknown>} */
+    const until = context.args.until !== undefined && typeof context.args.until === 'object' && context.args.until !== null
+      ? /** @type {Record<string, unknown>} */ (context.args.until)
+      : {}
+    const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 0
+    const deadline = Date.now() + timeoutMs
+    let state = await readAgentState(
       context.destination,
       context.remoteHome === undefined ? {} : { remoteHome: context.remoteHome },
     )
+    for (;;) {
+      const settled = Object.entries(until).every(([key, value]) => {
+        if (key === 'pidChanged') return typeof context.scratch.agentPid !== 'number' || state.pid !== context.scratch.agentPid
+        const field = /** @type {Record<string, unknown>} */ (state)[key]
+        if (typeof value === 'object' && value !== null && 'min' in value) {
+          return typeof field === 'number' && field >= Number(/** @type {{ min: number }} */ (value).min)
+        }
+        return field === value
+      })
+      if (settled || Date.now() >= deadline) break
+      await new Promise(done => setTimeout(done, 500))
+      state = await readAgentState(
+        context.destination,
+        context.remoteHome === undefined ? {} : { remoteHome: context.remoteHome },
+      )
+    }
     context.state = state
     // `record`/`compare` are the shape `session.count` already uses, and they are
     // what makes "the restart replaced the process" observable: the step before a
