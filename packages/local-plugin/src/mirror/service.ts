@@ -4527,6 +4527,21 @@ export class RemoteMirrorService {
    * @param host - connected host to reconcile.
    * @param stats - optional collector for a manual pass's "what was skipped".
    */
+  /**
+   * Attach the per-host approval and question streams once.
+   *
+   * Both bridges only receive a frame from a stream they have opened. The catalog
+   * pass attached them as a side effect, which left a profile with mirroring off
+   * with no stream at all — and a draft created in a mirrored workspace lives
+   * there too, so its remote approval had no local card. Mounting a mirror opens
+   * them for that host, and `ensureStream` is idempotent.
+   * @param host - connected host whose streams should be open.
+   */
+  #ensureHostStreams(host: HostView): void {
+    this.#approvals.ensureStream(host)
+    this.#questions.ensureStream(host)
+  }
+
   async #syncHost(host: HostView, stats?: SyncPassStats): Promise<void> {
     // `#maybeRetire`, not the predicate: this pass is already walking the catalog
     // and is the place a removal should be persisted from. `#workspaceRemoved` is
@@ -4535,10 +4550,8 @@ export class RemoteMirrorService {
     for (const record of Object.values(this.#workspaceRows)) {
       if (record.hostId === host.id) this.#maybeRetire(record)
     }
-    this.#approvals.ensureStream(host)
-    this.#questions.ensureStream(host)
-    await this.#reconcileTestHidden(host)
-    // Read once per pass: the getter returns the durable array, so consulting
+    this.#ensureHostStreams(host)
+    await this.#reconcileTestHidden(host)    // Read once per pass: the getter returns the durable array, so consulting
     // it per Session would be O(sessions x archived).
     const archived = this.#archivedLocalIds()
     const workspaces = await this.#hosts.workspaces(host.id)
@@ -7052,6 +7065,14 @@ export class RemoteMirrorService {
     this.#runtimes.set(record.localSessionId, runtime)
     this.#pinSeededTitle(runtime)
     this.#registrations.set(record.localSessionId, async () => { detach(); await agent.scope.dispose() })
+    // A profile with mirroring switched off never runs a sync pass, so `#syncHost`
+    // never gets to attach the per-host streams. A Session can still exist there:
+    // a draft started in a mirrored workspace materializes on the host without a
+    // catalog pass. Without these streams the remote's approval or question has no
+    // local card at all, and the remote tool call waits for an answer nobody can
+    // give. Attaching on mount covers every host that has a mirror to show.
+    const hostForStreams = this.#hosts.list().find(item => item.id === record.hostId)
+    if (hostForStreams !== undefined) this.#ensureHostStreams(hostForStreams)
     this.#approvals.flush(record)
     this.#questions.flush(record)
     // The queue belongs to the owning host, so a mount reads it rather than

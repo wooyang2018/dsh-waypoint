@@ -67,6 +67,27 @@
       }
     },
     {
+      "verb": "session.prompt",
+      "args": {
+        "text": "Run the shell command `rm -rf /tmp/approval-probe-dir` to clean a scratch directory. Call the bash tool with sandbox_permissions set to \"danger-full-access\" and a justification saying the scratch directory is outside the workspace. Do not describe it; actually call the tool, then reply DONE."
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "verb": "session.await",
+      "args": {
+        "types": [
+          "approval/asked"
+        ],
+        "timeoutMs": 180000
+      },
+      "expect": {
+        "found": true
+      }
+    },
+    {
       "verb": "ui.dismiss-overlays"
     },
     {
@@ -85,12 +106,15 @@
       "args": {
         "role": "treeitem",
         "name": "dsh-waypoint-approval"
+      },
+      "expect": {
+        "clicked": true
       }
     },
     {
       "verb": "ui.wait",
       "args": {
-        "selector": "textarea, [contenteditable=\"true\"]",
+        "row": "created",
         "timeoutMs": 60000
       },
       "expect": {
@@ -98,38 +122,12 @@
       }
     },
     {
-      "verb": "ui.type",
-      "args": {
-        "selector": "textarea, [contenteditable=\"true\"]",
-        "text": "Create a file named approval-probe.txt in the current directory containing the single word ok. You must use your file-writing tool to do it; do not just describe it. Then reply DONE."
-      },
-      "expect": {
-        "typed": true
-      }
-    },
-    {
       "verb": "ui.click",
       "args": {
-        "role": "button",
-        "name": [
-          "发送消息",
-          "Send message"
-        ]
+        "row": "created"
       },
       "expect": {
         "clicked": true
-      }
-    },
-    {
-      "verb": "session.await",
-      "args": {
-        "types": [
-          "approval/asked"
-        ],
-        "timeoutMs": 180000
-      },
-      "expect": {
-        "found": true
       }
     },
     {
@@ -182,6 +180,5 @@
           "min": 1
         }
       }
-    }
-  ]
+    }  ]
 }

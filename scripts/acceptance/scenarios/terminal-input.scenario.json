@@ -155,7 +155,7 @@
     {
       "verb": "ui.text",
       "args": {
-        "contains": "/tmp/dsh-waypoint-sessions",
+        "contains": "Remote · dsh-waypoint-sessions",
         "timeoutMs": 90000,
         "limit": 12000
       },
@@ -167,6 +167,29 @@
       "verb": "ui.screenshot",
       "args": {
         "name": "remote-prompt"
+      }
+    },
+    {
+      "verb": "ui.keyboard",
+      "args": {
+        "selector": ".xterm-helper-textarea",
+        "text": "pwd",
+        "enter": true
+      },
+      "expect": {
+        "typed": true,
+        "entered": true
+      }
+    },
+    {
+      "verb": "ui.text",
+      "args": {
+        "contains": "/tmp/dsh-waypoint-sessions",
+        "timeoutMs": 60000,
+        "limit": 12000
+      },
+      "expect": {
+        "contains": true
       }
     },
     {
