@@ -3,7 +3,7 @@
   "files": {
     "attachment-roundtrip.scenario.json": "7496f707d636e8bcbf9130fb1e8119a9244a9aed6404d89a1498112d0728e109",
     "blank-promotion.scenario.json": "489b09e85e75042850cdca11ce7e1d49d8a7f6329f8a09437356ddaaefca7978",
-    "desktop-carriers.scenario.json": "7bcad75e64069002bd3065b4237a8d800a65f6734f8bae45e21a8d0ae23ccdb9",
+    "desktop-carriers.scenario.json": "7484cdf3335eaca5f80e0c74333748f43d1704cc1548ecfd45cf69dcdd471296",
     "draft-isolation.scenario.json": "e7bf9b684d5ff2e18f27fee861ff4ede2b44a7f687bd4752383997e2e6da74c9",
     "env-certify.scenario.json": "540dd5b7a70cad1ac91b7358f8714eb5571ddc3f1a16d7d35b655aaf18316a55",
     "files-panel-remote.scenario.json": "7d97318c430a1a2a7734818f71a39478f40a1a6c44b4cb03415a7a42ec61626b",
@@ -49,6 +49,7 @@
     "settings-workspaces.scenario.json": "e703b07dd957b1201706ae40881f9ec84e3556418930b5a1b6b7fdfaf305e2fc",
     "terminal-input.scenario.json": "5f5f371dfa67e189ef2c1b36af9b3347b23b9fe792c4262d133e63b5bf4422bf",
     "terminal-remote.scenario.json": "90cc34f3fb3b632467f558c35437197008e971a1e7b3da1a61efcd67bf8de95e",
+    "web-carriers.scenario.json": "da05975ae255e38a0e6872c63f58a8cddc1be52d67d15b62975c55f9d958a239",
     "workspace-create-dialog.scenario.json": "58ccb3ae82f5447fff1985d9da085a1fc3a643c853147057004a5a742657d605",
     "workspace-dialog-nohost.scenario.json": "7cbe1ba574bd4a8621091eca733843cc40de2de0434c69bcf4964c8741650e90",
     "workspace-remove.scenario.json": "4057e4c9b71b87f57a406465603e49ef3244574d5e7710cdb04d437822ae9a3d"

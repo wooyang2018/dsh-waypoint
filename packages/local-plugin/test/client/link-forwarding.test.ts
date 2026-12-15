@@ -129,6 +129,7 @@ function harness(options: {
   readonly sessionId?: string | undefined
   readonly hostId?: string | null
   readonly localPort?: number | null
+  readonly localHost?: string | null
   readonly publishThrows?: boolean
   readonly mirrorThrows?: boolean
   /** `false` leaves the cache cold, so the click itself has to ask. */
@@ -192,11 +193,13 @@ function harness(options: {
       calls.push(`publish:${host}:${String(remotePort)}`)
       if (options.publishThrows === true) throw new Error('local port 5173 is already in use')
       const localPort = options.localPort === undefined ? remotePort : options.localPort
+      const localHost = options.localHost === undefined ? '127.0.0.1' : options.localHost
       return {
         forward: {
           remotePort,
+          localHost: localPort === null ? null : localHost,
           localPort,
-          url: localPort === null ? null : `http://127.0.0.1:${String(localPort)}/`,
+          url: localPort === null ? null : `http://${localHost ?? '127.0.0.1'}:${String(localPort)}/`,
           phase: localPort === null ? 'error' as const : 'listening' as const,
           error: localPort === null ? 'local port 5173 is already in use' : null,
         },

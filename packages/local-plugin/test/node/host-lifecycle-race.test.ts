@@ -27,6 +27,8 @@ describe('connect racing dispose', () => {
         await control.service!.dispose()
         return {
           localUrl: control.agentUrl!,
+          localHost: '127.0.0.1',
+          bindHost: '127.0.0.1',
           localPort: 51_000,
           pid: 4_242,
           stderr: '',

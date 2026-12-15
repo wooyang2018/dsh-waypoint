@@ -73,11 +73,11 @@ async function devServer(): Promise<number> {
 }
 
 /**
- * A stand-in for `ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>`.
+ * A stand-in for `ssh -N -L <localHost>:<local>:127.0.0.1:<remote>`.
  *
  * @returns the bound local port.
  */
-async function forward(localPort: number, remotePort: number): Promise<number> {
+async function forward(localHost: string, localPort: number, remotePort: number): Promise<number> {
   const server = createServer(client => {
     const upstream = connect({ host: '127.0.0.1', port: remotePort })
     client.pipe(upstream)
@@ -88,7 +88,7 @@ async function forward(localPort: number, remotePort: number): Promise<number> {
     client.once('close', () => { upstream.destroy() })
     upstream.once('close', () => { client.destroy() })
   })
-  await new Promise<void>(resolve => { server.listen(localPort, '127.0.0.1', () => { resolve() }) })
+  await new Promise<void>(resolve => { server.listen(localPort, localHost, () => { resolve() }) })
   cleanup.push(async () => { await new Promise<void>(resolve => { server.close(() => { resolve() }) }) })
   return (server.address() as AddressInfo).port
 }
@@ -96,15 +96,16 @@ async function forward(localPort: number, remotePort: number): Promise<number> {
 describe('a forwarded port carries a dev server', () => {
   it('serves HTTP and completes a WebSocket upgrade through the forward', async () => {
     const remotePort = await devServer()
-    const localPort = await forward(await allocateLocalPort(), remotePort)
+    const localHost = '127.1.0.1'
+    const localPort = await forward(localHost, await allocateLocalPort(localHost), remotePort)
     assert.notEqual(localPort, remotePort, 'the two ends are distinct ports in this fixture')
 
-    const page = await fetch(`http://127.0.0.1:${String(localPort)}/`)
+    const page = await fetch(`http://${localHost}:${String(localPort)}/`)
     const body = await page.text()
     assert.equal(page.status, 200)
     assert.match(body, /remote-dev-server/u, 'the page crossed the forward unchanged')
 
-    const upgrade = await upgradeOnce(localPort, 'hello-from-remote')
+    const upgrade = await upgradeOnce(localHost, localPort, 'hello-from-remote')
     // A 101 proves the forward neither terminated nor rewrote the upgrade: the
     // HMR client is exactly this connection.
     assert.match(upgrade.status, /101/u)
@@ -113,23 +114,24 @@ describe('a forwarded port carries a dev server', () => {
 
   it('releases the local port when the forward stops', async () => {
     const remotePort = await devServer()
-    const localPort = await allocateLocalPort()
+    const localHost = '127.1.0.1'
+    const localPort = await allocateLocalPort(localHost)
     const server = createServer(client => {
       const upstream = connect({ host: '127.0.0.1', port: remotePort })
       client.pipe(upstream)
       upstream.pipe(client)
     })
-    await new Promise<void>(resolve => { server.listen(localPort, '127.0.0.1', () => { resolve() }) })
-    assert.equal(await portIsFree(localPort), false)
+    await new Promise<void>(resolve => { server.listen(localPort, localHost, () => { resolve() }) })
+    assert.equal(await portIsFree(localPort, localHost), false)
     await new Promise<void>(resolve => { server.close(() => { resolve() }) })
-    assert.equal(await portIsFree(localPort), true, 'a removed forward must not keep the local port bound')
+    assert.equal(await portIsFree(localPort, localHost), true, 'a removed forward must not keep the local port bound')
   })
 })
 
 /** Perform one WebSocket handshake and read one frame through the forward. */
-function upgradeOnce(port: number, expected: string): Promise<{ status: string; data: string }> {
+function upgradeOnce(host: string, port: number, expected: string): Promise<{ status: string; data: string }> {
   return new Promise((resolve, reject) => {
-    const socket = connect({ host: '127.0.0.1', port })
+    const socket = connect({ host, port })
     let buffer = Buffer.alloc(0)
     const timer = setTimeout(() => {
       socket.destroy()
@@ -143,7 +145,7 @@ function upgradeOnce(port: number, expected: string): Promise<{ status: string; 
     socket.once('connect', () => {
       socket.write([
         'GET /hmr HTTP/1.1',
-        `Host: 127.0.0.1:${String(port)}`,
+        `Host: ${host}:${String(port)}`,
         'Upgrade: websocket',
         'Connection: Upgrade',
         'Sec-WebSocket-Version: 13',
@@ -190,7 +192,7 @@ describe('PortForwardTunnel readiness', () => {
         PortForwardTunnel.start({
           sshBinary: script,
           target: parseSshTarget('127.0.0.1:1'),
-          forwards: [{ localPort: await allocateLocalPort(), remotePort: 5_173 }],
+          forwards: [{ localHost: '127.1.0.1', localPort: await allocateLocalPort('127.1.0.1'), remotePort: 5_173 }],
           connectTimeoutMs: 5_000,
           strictHostKeyChecking: 'no',
         }),
@@ -210,7 +212,7 @@ describe('PortForwardTunnel readiness', () => {
         PortForwardTunnel.start({
           sshBinary: script,
           target: parseSshTarget('127.0.0.1:1'),
-          forwards: [{ localPort: await allocateLocalPort(), remotePort: 5_173 }],
+          forwards: [{ localHost: '127.1.0.1', localPort: await allocateLocalPort('127.1.0.1'), remotePort: 5_173 }],
           connectTimeoutMs: 5_000,
           strictHostKeyChecking: 'no',
         }),
@@ -229,7 +231,7 @@ describe('PortForwardTunnel readiness', () => {
       PortForwardTunnel.start({
         sshBinary: 'dshwp-no-such-ssh-binary',
         target: parseSshTarget('127.0.0.1:1'),
-        forwards: [{ localPort: await allocateLocalPort(), remotePort: 5_173 }],
+        forwards: [{ localHost: '127.1.0.1', localPort: await allocateLocalPort('127.1.0.1'), remotePort: 5_173 }],
         connectTimeoutMs: 2_000,
         strictHostKeyChecking: 'no',
       }),

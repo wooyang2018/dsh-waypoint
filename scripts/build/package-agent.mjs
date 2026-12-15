@@ -23,6 +23,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writ
 import { basename, join } from 'node:path'
 import { agentVersionDeclaration } from '../lib/agent-version.mjs'
 import { developmentVersion } from '../lib/dev-version.mjs'
+import { agentBundleFreshness } from '../lib/build-verification.mjs'
 import { packTarball } from '../lib/npm-pack.mjs'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
 
@@ -36,6 +37,15 @@ const version = release ? manifest.version : developmentVersion(manifest.version
 const built = join(agentDir, 'lib', 'index.js')
 if (!existsSync(built)) {
   throw new Error('dsh-waypoint-agent is not built; run `pnpm --filter dsh-waypoint-agent build` first')
+}
+// The version guard below only proves the bundle declares a version. A bundle
+// built before the last source change declares the same version and ships the
+// old behaviour. This is the comparison that notices.
+const freshness = agentBundleFreshness({ agentDir, built })
+if (freshness.stale) {
+  throw new Error(
+    'the built agent bundle predates its sources; rebuild the agent (`pnpm --filter dsh-waypoint-agent build`) before packing',
+  )
 }
 // The declaration, not a substring: a bundle built for 1.2.30 contains "1.2.3",
 // so `includes` let a stale build through the guard written to catch one.

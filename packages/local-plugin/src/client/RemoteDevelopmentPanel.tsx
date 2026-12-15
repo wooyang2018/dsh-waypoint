@@ -16,6 +16,7 @@ import type { HostsApi } from './api.ts'
 import { localizedCode, localizedError } from './errors.ts'
 import { fill } from './fill.ts'
 import type { Translate } from './locale.ts'
+import { showToast } from './toast.ts'
 import { claimForwardWindow, desktopShellPresent, discardClaimedWindow, navigateToShell, steerClaimedWindow } from './open-browser.ts'
 import type { MenuAction } from './HostActionMenu.tsx'
 import { HostCard, isNodeRunning } from './panel-host-card.tsx'
@@ -146,8 +147,11 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
   /**
    * Open the remote DSH Web UI in a browser tab.
    *
-   * The URL points at the SSH tunnel's local port and already carries the
-   * browser token, so the tab lands signed in on the remote host.
+   * The URL is the tunnel host's same-host handoff page (`ssh/handoff.ts`); its
+   * fragment names the tunnel root and the browser token, and the page
+   * navigates on to the remote UI, so the tab lands signed in. Opening the
+   * tunnel authority directly from this local DSH page would be a cross-site
+   * navigation that DSH's browser-trust fence rejects.
    *
    * That URL is a Host call, and `window.open` is allowed only while the
    * click's transient activation survives. Opening it once the lookup answers
@@ -185,12 +189,21 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     const held = typeof window === 'undefined' ? undefined : claimForwardWindow()
     setBusy(key)
     try {
-      const { url } = await api.webUrl(host.id)
+      const { url, hasLaunchToken } = await api.webUrl(host.id)
       if (!steerClaimedWindow(held, url)) {
         discardClaimedWindow(held)
         // No handle means the browser or the shell refused one. Only the shell
         // has a second carrier, and there the navigation *is* the external tab.
         if (shell) navigateToShell(url)
+      }
+      if (!hasLaunchToken) {
+        // Presentation only: a toast that cannot mount must not turn a delivered
+        // tab into a failed lookup and close it.
+        try {
+          showToast(t('settings.openWebUiNoToken'))
+        } catch {
+          // The page still opened; the message is supplementary.
+        }
       }
     } catch {
       discardClaimedWindow(held)

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { InstallerError, NodeProvisionError, installerErrorForExit } from '@dsh-waypoint/installer'
 import { LocalError } from '../../src/errors.ts'
-import { agentVersionDiffers, agentVersionMatches, agentVersionTransition, installerCodeOf, installerUi, isPermanentInstallFailure, resolveRemoteDshVersion } from '../../src/remote/provisioner.ts'
+import { agentReconcileNeeded, agentVersionDiffers, agentVersionMatches, agentVersionTransition, installerCodeOf, installerUi, isPermanentInstallFailure, resolveRemoteDshVersion } from '../../src/remote/provisioner.ts'
 
 describe('agent install target', () => {
   it('never prefers a registry package over the bundled tarball', async () => {
@@ -42,6 +42,15 @@ describe('agent install target', () => {
     assert.equal(agentVersionTransition('0.2.9', 200, '0.2.10', true, undefined), 'mismatch')
     assert.equal(agentVersionTransition('0.2.9', 200, '0.2.10', false, undefined), 'wait')
     assert.equal(agentVersionTransition('0.2.10', 200, '0.2.10', true, 100), 'ready')
+  })
+
+  it('asks for a reinstall when the version agrees but the launch-token capability is absent', () => {
+    assert.equal(agentReconcileNeeded({ agentVersion: '1.6.0', capabilities: ['web.url'] }, '1.6.0'), true)
+    assert.equal(agentReconcileNeeded({ agentVersion: '1.6.0', capabilities: ['web.url', 'web.launch-token'] }, '1.6.0'), false)
+    assert.equal(agentReconcileNeeded({ agentVersion: '1.6.0' }, '1.6.0'), false,
+      'a health document with no capability list is not evidence of a missing capability')
+    assert.equal(agentReconcileNeeded({ agentVersion: '1.5.0', capabilities: ['web.launch-token'] }, '1.6.0'), true,
+      'a version difference alone still triggers the reinstall')
   })
 })
 

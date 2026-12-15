@@ -345,6 +345,8 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 
 **第二只仪器是 CDP，现在也是唯一的。** 渲染进程的 `Page.frameRequestedNavigation` 在客户端**请示**导航时触发，发生在主进程 `will-navigate` 取消它之前，带着完整地址——这是本进程能看到那个 URL 的最后一刻。`Page.enable` 打开它。所以 `desktop` 那一侧断言两件分开的事：地址被请示过（`core.carrier`），并且应用**没有**跟过去（`core.not-navigated`，页面没关、也没有一次被应用的导航）——后者正是「送到了别的载体上」的反面。
 
+`web` 侧现在还会等弹窗真正落在 DSH 上，并读它的文案与标题：地址只要带上了 token 就能通过 `token` 断言，而 DSH 的跨站栅栏与远端登录页都会给出一个「URL 正确、正文不是应用」的页面。`loaded` 因此拒绝 `forbidden`、登录页文案与 HTTP 431；`navigationChain` 记录经过的 origin+path（不带查询与片段，免得把令盘写进观测），因为令牌在 handoff 页的 fragment 与换取请求里，最终地址是 `/`。
+
 `launchedExternalBrowser` 报告的是这个 verb **要求**了什么（`external` 是外壳的投递归属，由那次被请示的导航作证），而不是它真的起了什么进程。真去开一个外部浏览器是刻意不做的：它花的是操作者的账户，而且那个地址在本次运行结束后就不再可用，任何自动化断言都只能观察到「一个死掉的标签页」。
 
 ### 原生文件选择：不写进代码，人工验收

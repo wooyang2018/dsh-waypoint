@@ -23,7 +23,7 @@
 两个性质是承重的，而且都不可配置：
 
 - **远端那一头是字面量 `127.0.0.1`。** 一个用户可给的主机名会把这里变成通往远端内网的代理，所以没有任何请求字段、工具参数或配置值能到达那个位置。
-- **本地那端是 `127.0.0.1`，而且 URL 也这么写。** `-L` 只绑一个地址，而 Windows 上 `localhost` 先解析到 `::1`，转发会被拒。`forwardUrl` in `packages/local-plugin/src/hosts/types.ts` 因此拼出 `http://127.0.0.1:<port>/`，客户端从不自己组这个字符串。
+- **本地那端是每条转发自己独占的 loopback address，而且 URL 也这么写。** 浏览器 Cookie 按 host 而不是端口分区，所以每条转发由 `ssh/loopback.ts` 分配一个随机的 `127/8` 地址，`forwardUrl`（`packages/local-plugin/src/hosts/types.ts`）从 `localHost` 与该端口拼出 URL，客户端从不自己组这个字符串。`localhost` 只在整台机器拒绝所有 alias 时作为 authority，绑定地址仍是 IPv4 字面量，Windows 上不会落到 `::1`。
 
 它是**与 agent 隧道分开的另一个子进程**（`Tunnel`，见 [connection.md §4](connection.md#4-隧道一条--l代理模式下再加一条--r)），这是刻意的：agent 隧道承载镜像跟随的事件流，为了加一条 `-L` 去重启它，会让每一个镜像会话都闪一下。
 
@@ -60,13 +60,15 @@
 2. 它从一份**缓存**里读当前会话的镜像目标，而这份缓存每秒刷新一次（`REFRESH_MS = 1_000`，`packages/local-plugin/src/client/link-forwarding.ts`），来源是 `host/session/mirror`（对一个普通本地会话答 `null`）。缓存存在是因为 `preventDefault()` 只在事件派发期间有效，而 Host 查找是一次网络往返。缓存**冷**不是丢掉这次点击的理由：处理函数先调 `preventDefault()`、问 Host、然后要么转发、要么把被它压掉的导航重放一遍（`nativeNavigation`）。改成延后决定，会让第一次点击原生导航、只有第二次才转发——正是这个功能要消灭的那种手工重试。缓存也**不是**一次性的：一个会话可以先在本地、再被提升成镜像，所以过期的 `null` 会在下一次轮询被覆写，而不是钉死在页面整个生命期里。
 3. 所有可能以「一个窗口」收场的东西都在**发布端口之前**决定，此时点击还在派发中。处理函数同步读载体——`ctx.sidebarRight` 加 `ctx.sidebarRightTabs.get('browser')`，也就是 `openTab` 会查的那次注册表查找——并问 `forwardNeedsWindow`（`packages/local-plugin/src/client/open-browser.ts`）这次点击是否必须占住一个空白窗口。要求自己一个页签的修饰键必须；任何侧栏不能证明自己会接受这个 URL 的 profile 也必须：完全没有那一栏、Web profile（那里 `ui-sidebar-browser` 是禁用的，所以那一栏存在但没有 `browser` 页签类型），或者一个在有一次打开落地之前读不到的注册表。一旦注册表报出了那种类型，它就**不**必须——这正是稳态里没有「刚建就被关掉的占位页签」的原因。
 4. `publishPort` 于是成了唯一一个 `await`。它之后的交付被限制在三个忽略瞬时激活的动作：`openTab`、在被占窗口上 `location.replace`、以及端口最终没起来时的 `close`。那段代码里没有任何路径调 `window.open`——在 await 之后打开的窗口会被浏览器拒绝，而且不给出页面能观察到的错误，那正是这个设计要消灭的「点了没反应」——而 `openTab` 抛异常时会退回被占的窗口，而不是逃出处理函数。设置里的 **Open remote Web UI** 动作用的是同一个「先占后导」的形状，绕着它自己的 `host/web-url` 往返。
+
+**Web UI 还多一跳。** 隧道使用独立的 loopback authority 之后，从本机 DSH 页面直接导航过去是 cross-site，会被 DSH 的浏览器栅栏拒绝；端口不同也仍是同一个 site。`host/web-url` 因此返回的是隧道 host 上另一个端口提供的 handoff 页（`ssh/handoff.ts`），目标路径与启动令牌放在 fragment 里，由该页的脚本 `location.replace` 到隧道 origin——同 host 文档发起的下一跳是 `same-site`。handoff 服务随每条隧道创建与停止，不缓存、不带来源、不放任意跳转；这个 URL 也用于桌面外壳的 `shell.openExternal`（外部浏览器同样经这一跳）。
 5. 上面三个动作都失败之后还有一条**只在桌面外壳里**才走的第四种交付：普通导航。这条补充是必须的，因为桌面应用对 `window.open` 的回答永远是 `deny`——`lib/main.js` 里那个主窗口的 `setWindowOpenHandler` 不区分 URL 地返回 `{ action: 'deny' }`，只把 http(s) 地址转手给 `shell.openExternal`。于是「占住一个空白窗口」在应用里**必然**拿到 `null`，只靠这个句柄交付的动作在桌面端等于什么都不做：按钮转一下就恢复，没有标签页，也没有报错。这是 v1.4.0 引入先占后导之后留下的桌面端缺陷，1.5.0 之后才被发现并修掉；现在的判据是「载体在不在」，不看那个返回值（见 `packages/local-plugin/src/client/open-browser.ts`）。
 
 同一条导航之所以能替代那个句柄，是因为主窗口的 `will-navigate` 会把任何不属于应用自身 origin 的 http(s) 地址拦下并交给 `shell.openExternal`——落点与占住的窗口本该打开的是同一个外部浏览器。它不需要瞬时激活（`location.assign` 就是一次普通导航），所以放在最后、而且只在 `desktopShellPresent()` 为真时才用：在普通浏览器（Web profile）里，同一个调用会把 DSH 页面整个换成转发地址，把应用弄丢。判定条件是「存在真实的 `dshDesktop.browser` 产品桥」，而不是「这个全局对象存在」，因为只有主 frame 才拿到完整桥，Web 侧连 preload 都没有。
 
 两条路径共用这一层兜底：`deliverForwardedUrl`（转写里的链接）与 `RemoteDevelopmentPanel.tsx` 的 `openWebUi`。
 
-`rewriteToLocal`（`packages/local-plugin/src/client/loopback-url.ts`）保留 scheme、路径、查询与片段，并且总是把主机写成 `127.0.0.1`。保留 scheme 是因为转发承载的是原始 TCP：一个 `https:` 的 dev server 保有自己的 TLS。主机写法固定是因为 Windows 上 `localhost` 先解析到 `::1`，而只绑 IPv4 的那次绑定会拒绝它。
+`rewriteToLocal`（`packages/local-plugin/src/client/loopback-url.ts`）保留 scheme、路径、查询与片段，并把主机写成该转发行的 `localHost`。保留 scheme 是因为转发承载的是原始 TCP：一个 `https:` 的 dev server 保有自己的 TLS。
 
 有一个解析细节值得说，因为它看起来像 bug 而不是：`new URL('localhost:5173')` **会成功**，并给出 scheme `localhost:` 和一个空主机，传一个 base 参数也改不了。dev server 天天打印带不上 scheme 的地址，所以 `packages/local-plugin/src/client/loopback-url.ts` 先跑一个 `host:port` 模式、补上 `http://` 再解析。那个 `\d{1,5}` 的端口尾巴是把 `mailto:` 和 `javascript:` 挡在外面的东西。
 

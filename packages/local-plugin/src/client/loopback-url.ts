@@ -42,6 +42,14 @@ export interface LoopbackTarget {
  */
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '0.0.0.0', '::1'])
 
+/** Whether a normalized hostname is any IPv4 loopback literal (`127/8`). */
+function isIpv4Loopback(hostname: string): boolean {
+  const parts = hostname.split('.')
+  return parts.length === 4
+    && parts[0] === '127'
+    && parts.every(part => /^(0|[1-9]\d{0,2})$/u.test(part) && Number(part) <= 255)
+}
+
 /**
  * Schemes a dev server actually serves; anything else is not ours to rewrite.
  */
@@ -105,7 +113,8 @@ export function parseLoopbackUrl(href: string): LoopbackTarget | undefined {
     return undefined
   }
   if (!ALLOWED_PROTOCOLS.has(url.protocol)) return undefined
-  if (!LOOPBACK_HOSTS.has(normalizeHost(url.hostname))) return undefined
+  const hostname = normalizeHost(url.hostname)
+  if (!LOOPBACK_HOSTS.has(hostname) && !isIpv4Loopback(hostname)) return undefined
   // An empty port means the scheme default (80/443). That is a web address, not
   // a dev server, and forwarding it would grab a privileged-looking port on
   // this machine for no reason.
@@ -118,7 +127,7 @@ export function parseLoopbackUrl(href: string): LoopbackTarget | undefined {
 /**
  * Point an address at a published local port.
  *
- * `127.0.0.1`, never `localhost`: the forward binds IPv4 loopback only, and
+ * the endpoint's dedicated IPv4 loopback literal, never `localhost`: the forward binds one IPv4 loopback address, and
  * `localhost` resolves to `::1` first on Windows, where it would be refused.
  * The scheme is preserved because a forward carries raw TCP — an `https:` dev
  * server keeps its TLS and the sidebar browser keeps validating it.
@@ -126,9 +135,9 @@ export function parseLoopbackUrl(href: string): LoopbackTarget | undefined {
  * Path, query and fragment are preserved: a link to a specific page of the dev
  * server must land on that page, not on its root.
  */
-export function rewriteToLocal(url: URL, localPort: number): string {
+export function rewriteToLocal(url: URL, localHost: string, localPort: number): string {
   const next = new URL(url.href)
-  next.hostname = '127.0.0.1'
+  next.hostname = localHost
   next.port = String(localPort)
   return next.href
 }

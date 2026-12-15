@@ -53,10 +53,11 @@ describe('the published set survives a reconnect, the tunnels do not', () => {
   })
 
   it('exposes runtime rows on the view, which is what the panel reads', () => {
-    const runtime = { ...idleRuntime(), forwards: [listeningForward(5_173, 40_123)] }
+    const runtime = { ...idleRuntime(), forwards: [listeningForward(5_173, '127.9.8.7', 40_123)] }
     const view = toHostView(record(), runtime, 'direct')
     assert.deepEqual(view.forwards.map(forward => forward.remotePort), [5_173])
-    assert.equal(view.forwards[0]?.url, 'http://127.0.0.1:40123/')
+    assert.equal(view.forwards[0]?.localHost, '127.9.8.7')
+    assert.equal(view.forwards[0]?.url, 'http://127.9.8.7:40123/')
   })
 })
 

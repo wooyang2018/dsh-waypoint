@@ -26,10 +26,13 @@
  * @module scripts/acceptance/ui-verbs.test
  */
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import { test } from 'node:test'
 
 import { chromium } from '@playwright/test'
 
+import { LoopbackHandoff } from '../../packages/local-plugin/src/ssh/handoff.ts'
+import { allocateLoopbackHost } from '../../packages/local-plugin/src/ssh/loopback.ts'
 import { findChromium } from './drivers/host.mjs'
 import { UI_VERBS } from './ui-verbs.mjs'
 
@@ -236,5 +239,186 @@ test('a portal does not leak into an ordinary read', async t => {
     assert.equal(String(ordinary.text).includes(TOAST), false, 'a portal sentence must not leak')
   } finally {
     await started.browser.close()
+  }
+})
+
+test('cookies stored for 127.0.0.1 are never sent to another loopback authority', async t => {
+  // The HTTP 431 that motivated per-endpoint hosts: a browser profile carries a
+  // huge jar for 127.0.0.1 (every DSH port ever visited shares it), and a tunnel
+  // that still advertises 127.0.0.1 inherits it. Proving the failure means
+  // sending a request to the shared authority and to a dedicated one and reading
+  // what the server actually received — a cookie-jar assertion is the only
+  // observation that cannot pass without the separation.
+  /** @type {{ host: string, cookies: string }[]} */
+  const received = []
+  /** @param {import('node:http').IncomingMessage} request @param {import('node:http').ServerResponse} response */
+  const handler = (request, response) => {
+    received.push({ host: request.headers.host ?? '', cookies: request.headers.cookie ?? '' })
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end('<html><body>ok</body></html>')
+  }
+  const shared = createServer(handler)
+  await new Promise(resolve => { shared.listen(0, '127.0.0.1', () => resolve(null)) })
+  const port = /** @type {import('node:net').AddressInfo} */ (shared.address()).port
+  const dedicatedHost = '127.9.8.7'
+  const dedicated = createServer(handler)
+  const bound = await new Promise(resolve => {
+    dedicated.once('error', () => resolve(false))
+    dedicated.listen(port, dedicatedHost, () => resolve(true))
+  })
+  if (bound !== true) {
+    t.skip(`this machine cannot bind ${dedicatedHost}; macOS needs an lo0 alias`)
+    await new Promise(resolve => { shared.close(() => resolve(null)) })
+    return
+  }
+  const started = await launch()
+  skipWhenNoBrowser(started, t)
+  try {
+    const context = await started.browser.newContext()
+    await context.addCookies([{
+      name: 'dsh-auth-shared',
+      value: 'x'.repeat(256),
+      domain: '127.0.0.1',
+      path: '/',
+      httpOnly: true,
+      sameSite: /** @type {'Lax'} */ ('Lax'),
+    }])
+    // Browsers resolve every 127/8 literal to the loopback interface; the host
+    // itself is what partitions cookies. Only the shared authority should carry
+    // the jar.
+    const page = await context.newPage()
+    await page.goto(`http://127.0.0.1:${String(port)}/`, { waitUntil: 'domcontentloaded' })
+    await page.goto(`http://${dedicatedHost}:${String(port)}/check`, { waitUntil: 'domcontentloaded' })
+    const sharedRequest = received.find(entry => entry.host.startsWith('127.0.0.1'))
+    const dedicatedRequest = received.find(entry => entry.host.startsWith(dedicatedHost))
+    assert.ok(sharedRequest !== undefined && sharedRequest.cookies.includes('dsh-auth-shared'),
+      'the shared authority really carried the accumulated cookie, or the case proves nothing')
+    assert.ok(dedicatedRequest !== undefined, 'the dedicated authority answered')
+    assert.equal(dedicatedRequest.cookies, '', 'the request through the dedicated authority carried no jar')
+    await context.close()
+  } finally {
+    await started.browser.close()
+    await new Promise(resolve => { shared.close(() => resolve(null)) })
+    await new Promise(resolve => { dedicated.close(() => resolve(null)) })
+  }
+})
+
+test('a same-host handoff makes the Web UI entry same-site for DSH', async t => {
+  // The isolation fix moved the tunnel to its own loopback authority, but an
+  // entry navigation from the local DSH page at 127.0.0.1 to that authority is
+  // cross-site. DSH's browser-trust fence rejects such a request with
+  // `forbidden` before the token exchange's redirect can load the UI. The
+  // plugin's handoff page is served on the tunnel host and navigates on, so
+  // the browser marks the request from that document same-site. This case
+  // reproduces both halves against a mock with the same fence:
+  //
+  // - direct open → target sees `cross-site` and answers 403;
+  // - handoff open → target sees `same-site`, the token exchange sets the
+  //   session cookie, and the UI loads after its 303 redirect.
+  const alias = await allocateLoopbackHost()
+  if (alias === undefined) {
+    t.skip('this machine cannot bind a non-127.0.0.1 loopback address; macOS needs an lo0 alias')
+    return
+  }
+  /** @type {{ url: string, secFetchSite: string, cookies: string }[]} */
+  const seen = []
+  const target = createServer((request, response) => {
+    seen.push({
+      url: request.url ?? '',
+      secFetchSite: request.headers['sec-fetch-site'] ?? '',
+      cookies: request.headers.cookie ?? '',
+    })
+    if (request.headers['sec-fetch-site'] === 'cross-site') {
+      response.writeHead(403, { 'content-type': 'text/plain' })
+      response.end('forbidden')
+      return
+    }
+    if ((request.url ?? '').startsWith('/?token=')) {
+      // Same shape as DSH's launch-token exchange: the 303 sets the session
+      // cookie for this authority and redirects to the root.
+      response.writeHead(303, {
+        location: './',
+        'set-cookie': 'dsh-auth-probe=1; Path=/; HttpOnly; SameSite=Lax',
+        'content-type': 'text/plain',
+      })
+      response.end()
+      return
+    }
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end('<html><head><title>DeepSeek Harness</title></head><body>新会话 工作区</body></html>')
+  })
+  await new Promise(resolve => { target.listen(0, alias, () => resolve(null)) })
+  const targetPort = /** @type {import('node:net').AddressInfo} */ (target.address()).port
+  const targetOrigin = `http://${alias}:${String(targetPort)}`
+
+  const opener = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    // The test installs the click handler, so each phase can choose the address
+    // the real gesture opens. A click is what makes the popup allowed.
+    response.end('<html><body><button id="go">go</button></body></html>')
+  })
+  await new Promise(resolve => { opener.listen(0, '127.0.0.1', () => resolve(null)) })
+  const openerPort = /** @type {import('node:net').AddressInfo} */ (opener.address()).port
+
+  const started = await launch()
+  skipWhenNoBrowser(started, t)
+  /** @type {import('../../packages/local-plugin/src/ssh/handoff.ts').LoopbackHandoff | undefined} */
+  let handoff
+  try {
+    // 1. Direct open: the browser marks the initial navigation cross-site, and
+    //    the mock's fence is what the real DSH fence does.
+    {
+      const context = await started.browser.newContext()
+      const page = await context.newPage()
+      await page.goto(`http://127.0.0.1:${String(openerPort)}/`)
+      await page.evaluate(url => {
+        /** @type {any} */ (globalThis).document.getElementById('go').onclick = () => {
+          /** @type {any} */ (globalThis).open(url, '_blank', 'noopener')
+        }
+      }, `${targetOrigin}/?token=probe-token`)
+      const popupPromise = page.waitForEvent('popup', { timeout: 5000 }).catch(() => null)
+      await page.click('#go')
+      const popup = await popupPromise
+      assert.ok(popup !== null, 'the direct opening produced a popup')
+      await popup.waitForLoadState('domcontentloaded').catch(() => {})
+      const direct = seen.at(-1)
+      assert.equal(direct?.secFetchSite, 'cross-site', 'the first entry request is cross-site')
+      assert.equal((await popup.innerText('body').catch(() => '')).trim(), 'forbidden')
+      await context.close()
+      seen.length = 0
+    }
+
+    // 2. Handoff open: the same click carries the handoff address instead.
+    handoff = await LoopbackHandoff.start({ host: alias, allowedOrigin: targetOrigin })
+    const context = await started.browser.newContext()
+    const page = await context.newPage()
+    await page.goto(`http://127.0.0.1:${String(openerPort)}/`)
+    await page.evaluate(url => {
+      /** @type {any} */ (globalThis).document.getElementById('go').onclick = () => {
+        /** @type {any} */ (globalThis).open(url, '_blank', 'noopener')
+      }
+    }, handoff.entryUrl('/?token=probe-token'))
+    const popupPromise = page.waitForEvent('popup', { timeout: 5000 }).catch(() => null)
+    await page.click('#go')
+    const popup = await popupPromise
+    assert.ok(popup !== null, 'the handoff opening produced a popup')
+    await popup.waitForURL(url => url.pathname === '/' && !url.searchParams.has('token'), { timeout: 10_000 })
+    await popup.waitForLoadState('domcontentloaded').catch(() => {})
+    assert.equal(await popup.title(), 'DeepSeek Harness', 'the UI loaded rather than a fence or sign-in page')
+    assert.match(await popup.innerText('body'), /新会话/u)
+    const tokenRequest = seen.find(entry => entry.url.startsWith('/?token='))
+    const rootRequest = seen.find(entry => entry.url === '/')
+    assert.equal(tokenRequest?.secFetchSite, 'same-site', 'the handoff document made the token hop same-site')
+    assert.equal(rootRequest?.secFetchSite, 'same-site', 'the redirected root is same-site too')
+    assert.ok(rootRequest?.cookies.includes('dsh-auth-probe=1') === true, 'the token exchange set the session cookie')
+    // The helper's request never carried the token: it lives in the fragment,
+    // which the browser does not send to the server.
+    assert.equal(seen.some(entry => entry.cookies.includes('token=')), false)
+    await context.close()
+  } finally {
+    await handoff?.stop()
+    await started.browser.close()
+    await new Promise(resolve => { target.close(() => resolve(null)) })
+    await new Promise(resolve => { opener.close(() => resolve(null)) })
   }
 })

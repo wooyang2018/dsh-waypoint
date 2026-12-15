@@ -182,6 +182,8 @@ export const zh = {
   // never replaces the one the account already has.
   'settings.installNode': '安装远端 Node.js',
   'settings.openWebUi': '打开远端 Web UI',
+  'settings.openWebUiNoToken':
+    '远端没有发布登录链接：已在同一个浏览器里登录过这台主机时可以直接打开，否则会先看到登录页。重新安装远端 Agent 可恢复携带令牌的入口。',
   'settings.autoForwarded': '已自动转发',
   'ports.mismatch': '本地端口是 {local}，远端是 {remote}：页面里写死 {remote} 的绝对链接会失效，请让 dev server 改用相对路径或设置 base/origin。',
   'ports.openFailed': '无法打开地址',
@@ -491,6 +493,8 @@ export const en: Record<CopyKey, string> = {
   // and never replaces the one the account already has.
   'settings.installNode': 'Install remote Node.js',
   'settings.openWebUi': 'Open remote Web UI',
+  'settings.openWebUiNoToken':
+    'The remote published no sign-in link: this works if the browser is already signed in to the host, otherwise it opens the sign-in page. Reinstall the remote agent to restore the tokenized entry.',
   'settings.autoForwarded': 'Auto-forwarded',
   'ports.mismatch': 'Local port is {local} but the remote one is {remote}, so absolute links that name {remote} will break. Serve relative paths or set the dev server base/origin.',
   'ports.openFailed': 'Could not open the address',

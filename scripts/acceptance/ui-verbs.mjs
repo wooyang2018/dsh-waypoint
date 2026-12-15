@@ -1272,15 +1272,41 @@ export const UI_VERBS = {
     const attemptedNavigations = []
     /** @type {string[]} */
     const attemptedPopups = []
+    /** @type {import('@playwright/test').Page[]} */
+    const popupPages = []
     /** @type {string[]} */
     const requestedNavigations = []
+    /** URLs the opened window navigated through, in arrival order. */
+    /** @type {string[]} */
+    const popupNavigations = []
     let pageClosed = false
     page.on('request', request => {
       const url = request.url()
-      if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) return
+      // Any 127/8 loopback endpoint, not only the shared 127.0.0.1: the plugin
+      // publishes each tunnel on its own alias so cookies stay isolated.
+      if (!/^http:\/\/127\.\d+\.\d+\.\d+:\d+\//.test(url)) return
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) attemptedNavigations.push(url)
     })
-    page.on('popup', popup => { attemptedPopups.push(popup.url()) })
+    page.on('popup', popup => {
+      attemptedPopups.push(popup.url())
+      popupPages.push(popup)
+      // A successful launch is a chain: the claimed window loads the plugin's
+      // same-host handoff document, which navigates to `/?token=…`, which
+      // redirects to `/`. The token is in the handoff URL's fragment and in
+      // the token request, never in the final address, so the chain is
+      // collected as it happens.
+      popup.on('framenavigated', frame => {
+        if (frame === popup.mainFrame()) popupNavigations.push(frame.url())
+      })
+      popup.on('request', request => {
+        try {
+          if (request.isNavigationRequest()) popupNavigations.push(request.url())
+        } catch {
+          // A popup requested before its frame exists has no frame to ask
+          // about; its later navigations arrive through the frame event.
+        }
+      })
+    })
     page.on('close', () => { pageClosed = true })
     let cdp = null
     try {
@@ -1319,13 +1345,27 @@ export const UI_VERBS = {
       // `dispatchEvent` runs the listeners the component registered, with the
       // modifiers on the event, which is exactly what the handler reads. It is the
       // one mechanism here that does not depend on where the window sits on screen.
-      const dispatched = await candidate.dispatchEvent('click', modifier
-        ? { ctrlKey: true, metaKey: true }
-        : {}).then(() => true).catch((error) => {
+      // The web carrier needs a *trusted* gesture: the handler claims the tab
+      // with `window.open` before its first await, and a synthetic DOM click is
+      // not user activation, so the browser blocks the popup and no carrier is
+      // left. The shell instead needs `dispatchEvent`, because its cancelled
+      // navigation would make `click()` wait forever (see above).
+      const deliveredClick = expectCarrier === 'web'
+        ? await candidate.click({
+          timeout: 15_000,
+          noWaitAfter: true,
+          modifiers: modifier ? ['Control'] : [],
+        }).then(() => true).catch((error) => {
+          failure = redact(String(error)).slice(0, 200)
+          return false
+        })
+        : await candidate.dispatchEvent('click', modifier
+          ? { ctrlKey: true, metaKey: true }
+          : {}).then(() => true).catch((error) => {
         failure = redact(String(error)).slice(0, 200)
         return false
       })
-      clicked = dispatched
+      clicked = deliveredClick
 
       // Sample the busy marker immediately: the action sets it synchronously in the
       // click handler and clears it when the Host call settles, so a later check
@@ -1343,7 +1383,16 @@ export const UI_VERBS = {
     // would report the working case as broken.
     const deadline = Date.now() + timeoutMs
     for (;;) {
-      if (attemptedNavigations.length > 0 || attemptedPopups.length > 0 || requestedNavigations.length > 0) break
+      // A browser popup opens as `about:blank` (the claimed window) and is steered
+      // to its address after the host lookup answers. Waiting for the popup event
+      // alone read the placeholder URL (`about:blank`) and called a working open
+      // tokenless; the address is observable only once the steer lands.
+      const popupReady = popupPages.some(popup => {
+        const address = popup.url()
+        return address !== '' && address !== 'about:blank'
+      })
+      if (attemptedNavigations.length > 0 || (attemptedPopups.length > 0 && popupReady)
+        || requestedNavigations.length > 0) break
       if (expectCarrier !== 'desktop' && page.isClosed()) {
         pageClosed = true
         break
@@ -1357,15 +1406,61 @@ export const UI_VERBS = {
     const launchedExternalBrowser = expectCarrier === 'desktop' && requestedNavigations.length > 0
 
     const navigation = attemptedNavigations.at(-1) ?? ''
-    const popup = attemptedPopups.at(-1) ?? ''
+    // Re-read now that the steer has had time to land. `attemptedPopups` holds the
+    // address at popup-open time, which is the placeholder.
+    const landedPopup = popupPages.at(-1)
+    const popup = landedPopup === undefined ? (attemptedPopups.at(-1) ?? '') : landedPopup.url()
     // The address the shell was asked for, and the one a *browser* carrier was
     // asked for, are now two different signals: on the shell the renderer's request
     // is the only one that survives the main process's cancellation, and on a
     // browser the `request` event is the one Playwright issues.
     const requested = requestedNavigations.at(-1) ?? ''
     const deliveredAddress = expectCarrier === 'desktop' ? requested : (popup !== '' ? popup : navigation)
-    const carriesToken = deliveredAddress !== ''
-      ? /[?&]token=/u.test(deliveredAddress)
+    // The web carrier opens a real popup, so the page itself is observable. A
+    // 431 from accumulated 127.0.0.1 cookies still produces a URL with a token
+    // and would pass the address assertions alone; this reads what loaded.
+    let popupText = ''
+    let popupTitle = ''
+    if (landedPopup !== undefined && expectCarrier === 'web') {
+      // The window may still be showing the handoff document when this reads,
+      // so wait until it has reached the DSH root without a token query.
+      await landedPopup.waitForURL(url =>
+        url.pathname === '/' && !url.searchParams.has('token'), { timeout: timeoutMs })
+        .catch(() => {})
+      await landedPopup.waitForLoadState('domcontentloaded', { timeout: timeoutMs }).catch(() => {})
+      popupText = await landedPopup.innerText('body').catch(async () => await landedPopup.content().catch(() => ''))
+      popupTitle = await landedPopup.title().catch(() => '')
+    }
+    // A `forbidden` body (DSH's cross-site fence) and the remote sign-in page
+    // both arrive with a non-empty body on a URL that looks right; only the
+    // application's own copy distinguishes them from the loaded UI.
+    const uiText = /新会话|New session|工作区|Workspace|选择一个工作区|Select a workspace|探索未至之境/u
+    const loaded = expectCarrier === 'desktop'
+      ? null
+      : landedPopup !== undefined && popupText !== ''
+        && !/431\b|Request Header Fields Too Large/u.test(popupText)
+        && !/Connect to this Host|dsh web authentication required/u.test(popupText)
+        && (uiText.test(popupText) || popupTitle === 'DeepSeek Harness')
+    // The remote Web UI must be reached on the tunnel's own loopback authority.
+    // A 127.0.0.1 address from this button is the shared cookie jar that caused
+    // the 431, so the scenario proves both the token and the isolated host.
+    const tunnelHost = (() => {
+      try { return new URL(deliveredAddress).hostname } catch { return '' }
+    })()
+    const dedicatedLoopback = /^127\.\d+\.\d+\.\d+$/u.test(tunnelHost) && tunnelHost !== '127.0.0.1'
+      || tunnelHost === 'localhost'
+    // The web carrier's final URL is `/`: the token was consumed by the
+    // handoff and the token exchange, so the final address is not where a token
+    // can be observed. The navigation chain is, and a fragment keeps it out of
+    // the request line.
+    const tokenEvidence = expectCarrier === 'desktop'
+      ? deliveredAddress
+      : [deliveredAddress, ...popupNavigations].join(' ')
+    const carriesToken = tokenEvidence !== ''
+      ? /[?&]token=/u.test(tokenEvidence)
+        || popupNavigations.some(url => {
+          try { return new URL(url).hash.includes('token=') } catch { return false }
+        })
       : null
     const delivered = expectCarrier === 'desktop'
       ? (launchedExternalBrowser ? 'external' : 'none')
@@ -1421,6 +1516,18 @@ export const UI_VERBS = {
         carriesToken ? 'token present' : `no token= in ${JSON.stringify(deliveredAddress.slice(0, 80))}`,
       )
     }
+    // Only the web carrier has a landed page this process can read. On the shell
+    // the address is handed to the OS browser and leaves the process; the
+    // scenario's desktop expectation does not ask for `loaded`.
+    if (expectCarrier === 'web') {
+      exact(
+        context.checks,
+        `${context.step}.core.loaded`,
+        'the opened page loaded the remote UI rather than an HTTP 431/error',
+        loaded === true,
+        popupText === '' ? 'popup loaded no readable text' : popupText.slice(0, 120),
+      )
+    }
     return {
       carrier: expectCarrier,
       delivered,
@@ -1429,6 +1536,20 @@ export const UI_VERBS = {
       requested,
       popup,
       carriesToken,
+      dedicatedLoopback,
+      loaded,
+      popupText: popupText.slice(0, 200),
+      popupTitle: popupTitle.slice(0, 120),
+      // Origins and paths only: the token lives in a query or fragment, and an
+      // observation is persisted.
+      navigationChain: popupNavigations.map(url => {
+        try {
+          const parsed = new URL(url)
+          return `${parsed.origin}${parsed.pathname}`
+        } catch {
+          return 'invalid'
+        }
+      }),
       busySeen,
       pageClosed,
       modifiers: modifier ? ['Control'] : [],

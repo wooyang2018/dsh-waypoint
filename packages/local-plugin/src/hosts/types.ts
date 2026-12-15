@@ -112,14 +112,15 @@ export interface HostRecord {
  */
 export interface PortForwardRuntime {
   readonly remotePort: number
+  /** Local IPv4 loopback address this endpoint owns. */
+  readonly localHost: string | null
   /** Bound local port, or null while it is not listening. */
   readonly localPort: number | null
   /**
-   * `http://127.0.0.1:<localPort>/`, or null while nothing is bound.
+   * `http://<localHost>:<localPort>/`, or null while nothing is bound.
    *
-   * Resolved here rather than in the client so the loopback spelling lives in
-   * one place: a forward binds IPv4 only, and `localhost` resolves to `::1`
-   * first on Windows, where it would be refused.
+   * Resolved here rather than in the client so the endpoint's browser authority
+   * is named in one place.
    */
   readonly url: string | null
   readonly phase: 'idle' | 'listening' | 'error'
@@ -389,16 +390,16 @@ export function toHostView(
 /**
  * The URL a forwarded port is opened at.
  *
- * `127.0.0.1`, never `localhost`: the forward binds IPv4 loopback, and
- * `localhost` resolves to `::1` first on Windows, where it would be refused.
+ * the endpoint's dedicated `127/8` literal (or `localhost` on a machine that
+ * refuses every alias), never a spelling the client guessed.
  */
-export function forwardUrl(localPort: number): string {
-  return `http://127.0.0.1:${String(localPort)}/`
+export function forwardUrl(localHost: string, localPort: number): string {
+  return `http://${localHost}:${String(localPort)}/`
 }
 
 /** One runtime row for a listening forward. */
-export function listeningForward(remotePort: number, localPort: number): PortForwardRuntime {
-  return { remotePort, localPort, url: forwardUrl(localPort), phase: 'listening', error: null }
+export function listeningForward(remotePort: number, localHost: string, localPort: number): PortForwardRuntime {
+  return { remotePort, localHost, localPort, url: forwardUrl(localHost, localPort), phase: 'listening', error: null }
 }
 
 /**
@@ -410,6 +411,7 @@ export function listeningForward(remotePort: number, localPort: number): PortFor
 export function idleForward(remotePort: number, error: string | null = null): PortForwardRuntime {
   return {
     remotePort,
+    localHost: null,
     localPort: null,
     url: null,
     phase: error === null ? 'idle' : 'error',
