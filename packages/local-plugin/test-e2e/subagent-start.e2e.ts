@@ -277,6 +277,45 @@ async function main(): Promise<void> {
   check('the child reports itself as a subagent of the parent', summary?.origin === 'subagent', String(summary?.origin))
   check('the child names the parent Session', summary?.parentSession === parent, String(summary?.parentSession))
 
+  // 2b. Forwarded child control and feedback on the same real wire. The routes
+  //     carry the browser's complete request; the host's own services validate
+  //     it and answer with their own result unions.
+  const capabilities = health.capabilities
+  check('the host advertises subagent.prompt', capabilities.includes('subagent.prompt'))
+  check('the host advertises subagent.interrupt', capabilities.includes('subagent.interrupt'))
+  check('the host advertises session.message-feedback', capabilities.includes('session.message-feedback'))
+  check('the host advertises session.feedback', capabilities.includes('session.feedback'))
+
+  const forwardedPrompt = await service.promptRemoteSubagent(added.id, parent, spawned.childId, {
+    requestId: 'e2e-child-prompt-1',
+    delivery: 'queue',
+    content: [{ type: 'text', text: 'Continue, child.' }],
+    clientTimeZone: 'UTC',
+  })
+  check('a forwarded child prompt answers the host inbox message id', typeof forwardedPrompt.messageId === 'string' && forwardedPrompt.messageId !== '', JSON.stringify(forwardedPrompt))
+  const acceptedPrompt = await service.interruptRemoteSubagent(added.id, parent, spawned.childId)
+  check('a forwarded child interrupt answers accepted', acceptedPrompt.accepted === true, JSON.stringify(acceptedPrompt))
+  const wrongParent = await service
+    .promptRemoteSubagent(added.id, parent, 'session-never-started', {
+      requestId: 'e2e-child-prompt-missing',
+      delivery: 'queue',
+      content: [{ type: 'text', text: 'Nowhere.' }],
+    })
+    .then(() => 'accepted', (error: unknown) => String(remoteCodeOf(error) ?? error))
+  check('a prompt addressed to a child that does not exist is refused from the host', wrongParent !== 'accepted', wrongParent)
+
+  const recorded = await service.recordSessionFeedback(added.id, parent, { text: 'e2e session feedback', category: 'task-result' })
+  check('session feedback is recorded on the host Session log', recorded.ok === true && recorded.value.recorded === true, JSON.stringify(recorded))
+  const afterFeedback = await client.snapshotSession(parent, { limit: 500 })
+  const feedbackTypes = afterFeedback.events.map(event => event.type)
+  check('the remote log carries the recorded feedback event', feedbackTypes.includes('feedback/record'), feedbackTypes.join(', '))
+  const absentMessage = await service.putMessageFeedback(added.id, parent, {
+    messageId: 'e2e-message-never-written',
+    rating: 'positive',
+    ifVersion: null,
+  })
+  check('message feedback for a missing message answers the host business failure', absentMessage.ok === false && absentMessage.error.code === 'target-not-found', JSON.stringify(absentMessage))
+
   // 3. A backend this profile never composed is named, not floored into a generic
   //    failure: the caller's next move differs (compose the backend) from every
   //    other refusal.
