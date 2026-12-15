@@ -249,6 +249,10 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // instead of reaching the fake admission — and a case that subtracts exactly
   // this one is the mixed-version host the capability exists to describe.
   'subagent.files',
+  // Images are admitted through a separate path on the host
+  // (`attachments.admitPromptContent`), so a fixture without it would make
+  // every start carrying an image answer "the host predates this route".
+  'subagent.images',
   // The approval-policy route. A draft's approval choice is handed over at
   // materialization through this route, and its pre-flight refuses a host that does
   // not advertise it — a fixture without it would make every draft hand-off fail as

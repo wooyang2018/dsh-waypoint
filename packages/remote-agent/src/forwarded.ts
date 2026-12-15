@@ -78,6 +78,25 @@ export interface ForwardedAttachmentStore {
 }
 
 /**
+ * The slice of the Host's attachment admission a forwarded image needs.
+ *
+ * Separate from {@link ForwardedFileUploads} on purpose: a file's bytes are
+ * staged through `fileUploads` and cited by a content-addressed file reference,
+ * while an encoded image is normalized by `attachments.admitPromptContent`,
+ * which returns the durable `ImageAttachmentRef` a child's content block cites.
+ * The two are independent admission paths, and a composition may have one
+ * without the other.
+ */
+export interface ForwardedAttachmentAdmission {
+  /**
+   * Admit encoded prompt content and replace each image with its durable
+   * reference. Text, stored file references and stored image references pass
+   * through unchanged; the agent only hands it encoded image parts.
+   */
+  admitPromptContent(content: readonly unknown[]): Promise<readonly unknown[]>
+}
+
+/**
  * The slice of this Host's goal service a forwarded operation calls.
  *
  * Declared structurally rather than imported for the same reason

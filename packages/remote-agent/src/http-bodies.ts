@@ -322,17 +322,20 @@ export function asForkRequest(value: unknown): { atSeq?: number; allowMigration?
 const SUBAGENT_NAME = /^[a-z][a-z0-9-]{0,31}$/u
 /** Registered backend names are lower-case ids such as `spawn`, `fork`, `dsh-sdk`. */
 const SUBAGENT_PROVIDER = /^[a-z][a-z0-9-]*$/u
+/** Raster image media types DSH's attachment admission accepts. */
+const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
 /**
  * Read one subagent start request.
  *
- * A prompt is text, or a file's bytes. The file case exists because the service
- * now admits those bytes through the same `fileUploads.uploadStream` call the
- * prompt route makes, and answers DSH with the durable reference that admission
- * stored rather than the receipt `sessionController.prompt` would resolve — a
- * child's first message is a `ContentBlock`, not a wire prompt. An `image` part
- * stays refused: it needs the *normalized* reference `admitPromptContent`
- * mints, which is a different admission call and not part of this route.
+ * A prompt is text, a file's bytes or an encoded image. The file case exists
+ * because the service admits those bytes through the same
+ * `fileUploads.uploadStream` call the prompt route makes, and answers DSH with
+ * the durable reference that admission stored rather than the receipt
+ * `sessionController.prompt` would resolve — a child's first message is a
+ * `ContentBlock`, not a wire prompt. An `image` part travels as canonical
+ * base64 plus an allowed media type: the host admits it through
+ * `attachments.admitPromptContent` and cites the normalized reference it mints.
  *
  * The provider name is not checked against this host's registry here — the
  * service answers `subagent/unknown-provider` with the name it was given, which
@@ -375,19 +378,37 @@ export function asSubagentStartRequest(value: unknown): StartSubagentRequest {
       })
       continue
     }
+    if (record.type === 'image') {
+      if (typeof record.data !== 'string' || record.data === '') {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'image part is invalid' })
+      }
+      if (typeof record.mediaType !== 'string' || !IMAGE_MEDIA_TYPES.has(record.mediaType)) {
+        throw new RemoteProtocolError({
+          code: 'request/invalid',
+          message: 'image part requires a mediaType of image/png, image/jpeg, image/webp or image/gif',
+        })
+      }
+      prompt.push({
+        type: 'image',
+        data: record.data,
+        mediaType: record.mediaType,
+        ...typeof record.name === 'string' ? { name: record.name } : {},
+      })
+      continue
+    }
     if (record.type !== 'text' || typeof record.text !== 'string') {
       throw new RemoteProtocolError({
         code: 'request/invalid',
-        message: 'subagent prompts carry text and file parts only',
+        message: 'subagent prompts carry text, file and image parts only',
       })
     }
     prompt.push({ type: 'text', text: record.text })
   }
-  // A file alone is a prompt: it carries something for the child to read, which
-  // is the whole reason a start may carry one.
-  const carriesContent = prompt.some(part => part.type === 'file' || part.text.trim() !== '')
+  // A file or image alone is a prompt: it carries something for the child to
+  // inspect, which is the whole reason a start may carry one.
+  const carriesContent = prompt.some(part => part.type !== 'text' || part.text.trim() !== '')
   if (!carriesContent) {
-    throw new RemoteProtocolError({ code: 'request/invalid', message: 'prompt must carry visible text or a file' })
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'prompt must carry visible text or an attachment' })
   }
   const name = body.name
   if (name !== undefined && (typeof name !== 'string' || !SUBAGENT_NAME.test(name) || name === 'lead')) {

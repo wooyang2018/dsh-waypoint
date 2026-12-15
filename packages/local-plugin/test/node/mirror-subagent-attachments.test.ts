@@ -153,4 +153,131 @@ describe('a forwarded subagent prompt carrying a file', () => {
       assert.deepEqual(test.subagentStarts, [], 'nothing is asked of an agent that cannot carry the bytes')
     }, DEFAULT_CAPABILITIES.filter(capability => capability !== 'subagent.files'))
   })
+
+  it('carries an image part as base64 bytes plus its media type', async () => {
+    await withMounted(async test => {
+      const data = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])
+      const staged = stagedImage('shot.png', data, 'image/png')
+      test.setLocalAttachment(staged.attachment, { data, mediaType: 'image/png', name: 'shot.png' })
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, {
+        provider: 'fork',
+        label: 'Screenshot handoff',
+        prompt: [
+          { type: 'text', text: 'look at the screenshot' },
+          { type: 'image', ...staged },
+        ],
+        delivery: 'caller',
+      })
+      assert.ok(started !== undefined)
+      assert.deepEqual(test.subagentStarts[0]?.request.prompt, [
+        { type: 'text', text: 'look at the screenshot' },
+        { type: 'image', data: data.toString('base64'), mediaType: 'image/png', name: 'shot.png' },
+      ], 'the image travels as base64 with the media type the local store verified')
+    })
+  })
+
+  it('forwards one attachment identity only once across image parts', async () => {
+    await withMounted(async test => {
+      const data = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 4, 5])
+      const staged = stagedImage('twice.png', data, 'image/png')
+      test.setLocalAttachment(staged.attachment, { data, mediaType: 'image/png', name: 'twice.png' })
+      const started = await test.service.forwardSubagentStart(test.record.localSessionId, {
+        provider: 'fork',
+        label: 'Screenshot handoff',
+        prompt: [
+          { type: 'image', ...staged },
+          { type: 'image', ...staged },
+        ],
+        delivery: 'caller',
+      })
+      assert.ok(started !== undefined)
+      assert.deepEqual(test.subagentStarts[0]?.request.prompt, [
+        { type: 'image', data: data.toString('base64'), mediaType: 'image/png', name: 'twice.png' },
+      ])
+    })
+  })
+
+  it('names the reinstall when the host cannot admit an image at all', async () => {
+    await withMounted(async test => {
+      const data = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 6])
+      const staged = stagedImage('shot.png', data, 'image/png')
+      test.setLocalAttachment(staged.attachment, { data, mediaType: 'image/png', name: 'shot.png' })
+      await assert.rejects(
+        test.service.forwardSubagentStart(test.record.localSessionId, {
+          provider: 'fork',
+          label: 'Screenshot handoff',
+          prompt: [{ type: 'image', ...staged }],
+          delivery: 'caller',
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.code, 'mirror/unsupported')
+          assert.match(error.message, /predates this route/u)
+          assert.deepEqual(error.ui, { key: 'error.agentOutdated' })
+          return true
+        },
+      )
+      assert.deepEqual(test.subagentStarts, [], 'nothing is asked of an agent that cannot carry the image')
+    }, DEFAULT_CAPABILITIES.filter(capability => capability !== 'subagent.images'))
+  })
+
+  it('refuses an image whose store entry carries no media type', async () => {
+    await withMounted(async test => {
+      const data = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 7])
+      const staged = stagedImage('untyped.png', data, undefined)
+      test.setLocalAttachment(staged.attachment, { data, name: 'untyped.png' })
+      await assert.rejects(
+        test.service.forwardSubagentStart(test.record.localSessionId, {
+          provider: 'fork',
+          label: 'Screenshot handoff',
+          prompt: [{ type: 'image', ...staged }],
+          delivery: 'caller',
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.code, 'request/invalid')
+          assert.match(error.message, /no media type/u)
+          assert.deepEqual(error.ui, { key: 'error.mirrorImageMediaTypeMissing' })
+          return true
+        },
+      )
+      assert.deepEqual(test.subagentStarts, [], 'an image with no media type never leaves this side')
+    })
+  })
+
+  it('refuses an image part that names no staged attachment', async () => {
+    await withMounted(async test => {
+      await assert.rejects(
+        test.service.forwardSubagentStart(test.record.localSessionId, {
+          provider: 'fork',
+          label: 'Screenshot handoff',
+          prompt: [{ type: 'image' }],
+          delivery: 'caller',
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.code, 'request/invalid')
+          assert.match(error.message, /an image part carries no attachment/u)
+          assert.deepEqual(error.ui, { key: 'error.mirrorAttachmentNotStaged' })
+          return true
+        },
+      )
+      assert.deepEqual(test.subagentStarts, [])
+    })
+  })
 })
+
+/** One staged local image, as the composer saw it. */
+function stagedImage(name: string, data: Buffer, mediaType: string | undefined) {
+  return {
+    attachment: {
+      attachmentId: `sha256:${'d'.repeat(64)}`,
+      name,
+      bytes: data.byteLength,
+      ...mediaType === undefined ? {} : { mediaType },
+      width: 1,
+      height: 1,
+    },
+    name,
+  }
+}

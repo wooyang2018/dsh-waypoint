@@ -161,12 +161,12 @@ describe('a mirrored Session starting a subagent', () => {
     })
   })
 
-  it('refuses an image, whose content block this route cannot mint', async () => {
+  it('refuses an image part with no staged attachment', async () => {
     await withMounted(async test => {
-      // A file part is forwarded now; an image is not, and the two are not the
-      // same gap. An image block cites a *normalized* reference, which is a
-      // different admission call than the one this route shares with the prompt
-      // path, so the refusal names the kind rather than the route.
+      // An image now has an admission path (see
+      // `mirror-subagent-attachments.test.ts`); a bare `{ type: 'image' }`
+      // carries nothing the local store could read, so it is refused before
+      // anything crosses.
       await assert.rejects(
         test.service.forwardSubagentStart(test.record.localSessionId, {
           ...SPEC,
@@ -174,12 +174,30 @@ describe('a mirrored Session starting a subagent', () => {
         }),
         (error: unknown) => {
           assert.ok(error instanceof LocalError)
-          assert.equal(error.code, 'mirror/unsupported')
-          assert.match(error.message, /a image part|an image part/u)
+          assert.equal(error.code, 'request/invalid')
+          assert.match(error.message, /an image part carries no attachment/u)
           return true
         },
       )
       assert.deepEqual(test.subagentStarts, [], 'a prompt the host cannot carry never leaves this side')
+    })
+  })
+
+  it('refuses a part kind this route has no admission path for', async () => {
+    await withMounted(async test => {
+      await assert.rejects(
+        test.service.forwardSubagentStart(test.record.localSessionId, {
+          ...SPEC,
+          prompt: [{ type: 'audio', data: 'AAAA' }],
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.code, 'mirror/unsupported')
+          assert.match(error.message, /text, file and image parts/u)
+          return true
+        },
+      )
+      assert.deepEqual(test.subagentStarts, [])
     })
   })
 

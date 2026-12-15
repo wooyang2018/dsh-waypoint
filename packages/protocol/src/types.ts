@@ -95,6 +95,21 @@ export type AgentCapability =
    * the same pre-flight `session.file-attachment` exists for on the prompt route.
    */
   | 'subagent.files'
+  /**
+   * The agent's `POST /sessions/:id/subagents` admits `image` prompt parts.
+   *
+   * Separate from `subagent.files` because image admission is a different fact:
+   * a file's bytes go through `fileUploads.uploadStream` and arrive as a
+   * content-addressed reference, while an image goes through
+   * `attachments.admitPromptContent` and arrives as a normalized reference. A
+   * host can have one path without the other. An agent one release behind has
+   * the start route and refuses the image inside it, and it advertises
+   * `subagent.start` either way — so a client that could not see this one would
+   * send a start whose image the host rejects, after the local transcript had
+   * already accepted the child. Seeing it is what lets the client refuse the
+   * image *before* sending.
+   */
+  | 'subagent.images'
   | 'session.prompt'
   /**
    * The agent records a prompt's caller-supplied `requestId` as the durable
@@ -818,7 +833,7 @@ export interface ForkSessionResult {
 }
 
 /**
- * One block of a subagent's first prompt: text, or a file's bytes.
+ * One block of a subagent's first prompt: text, a file's bytes, or an image.
  *
  * A file part carries the payload {@link PromptFilePart} carries — canonical
  * base64 and an optional display name — for the reason stated there: a receipt
@@ -828,12 +843,14 @@ export interface ForkSessionResult {
  *
  * This route refused bytes outright until the start route grew that admission
  * step. It has one now, shared with the prompt route, which is why a `file` part
- * survives here instead of being turned away. An image does not: its content
- * block needs a *normalized* reference, which is a different admission call than
- * the one this route shares, and it is not part of this change.
+ * survives here instead of being turned away. An image travels too: its content
+ * block needs a *normalized* reference, which the host mints through
+ * `attachments.admitPromptContent` rather than the file admission call — a
+ * separate path advertised as `subagent.images`.
  */
 export type SubagentPromptPart =
   | { readonly type: 'text'; readonly text: string }
+  | PromptImagePart
   | PromptFilePart
 
 /**
