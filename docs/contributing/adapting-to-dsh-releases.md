@@ -176,8 +176,7 @@ pnpm build && pnpm typecheck && pnpm test && node scripts/release/release-plugin
 
 两处不随 DSH 版本变、因此写在这里的结论：
 
-- **一个被拒绝的句柄不等于没有载体。** 桌面端 `window.open` 必然返回 `null`，把返回值当成「能不能打开」的答案会让动作退化成「关掉刚被拒绝的占位窗口」——按钮转了、停了、什么都没发生。这是 v1.4.0 引入「先占后导」后、直到 v1.5.0 之后才被用户发现的缺陷。
-- **测试桩必须能表达两个宿主。** 只测「弹窗没被拦的浏览器」的桩，对桌面端零证据力。`packages/local-plugin/test/support/host-double.ts` 是这条的唯一实现；端到端那一侧是 `scripts/acceptance/drivers/desktop.mjs` 与 `--driver desktop`。
+- **一个被拒绝的句柄不等于没有载体。** 桌面端 `window.open` 必然返回 `null`，把返回值当成「能不能打开」的答案会让动作退化成「关掉刚被拒绝的占位窗口」——按钮转了、停了、什么都没发生。**测试桩必须能表达两个宿主。** 只测「弹窗没被拦的浏览器」的桩，对桌面端零证据力。`packages/local-plugin/test/support/host-double.ts` 是这条的唯一实现；端到端那一侧是 `scripts/acceptance/drivers/desktop.mjs` 与 `--driver desktop`。
 
 ## 8. 记下来
 

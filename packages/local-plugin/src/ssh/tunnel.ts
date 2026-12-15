@@ -9,11 +9,10 @@
  * @module dsh-waypoint/ssh/tunnel
  */
 
-import { createServer } from 'node:net'
 import { LocalError } from '../errors.ts'
 import { SshChild } from './child-process.ts'
 import { resolveCommand } from './command.ts'
-import { allocateLoopbackEndpoint, isIpv4LoopbackLiteral } from './loopback.ts'
+import { allocateLoopbackEndpoint, allocateLoopbackPort, isIpv4LoopbackLiteral } from './loopback.ts'
 import { baseSshArgs } from './probe.ts'
 import type { ParsedSshTarget } from './target.ts'
 
@@ -55,39 +54,6 @@ export function tunnelArgs(options: TunnelOptions, localHost: string, localPort:
   ]
 }
 
-/**
- * Ask the OS for one free loopback port.
- *
- * @deprecated callers publishing a service should use
- *   {@link allocateLoopbackEndpoint}; this remains for lower-level probing.
- */
-export async function allocateLocalPort(host = '127.0.0.1'): Promise<number> {
-  return new Promise<number>((resolve, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(0, host, () => {
-      const address = server.address()
-      if (address === null || typeof address === 'string') {
-        server.close()
-        reject(new Error('could not allocate a loopback port'))
-        return
-      }
-      const port = address.port
-      server.close(error => (error === undefined ? resolve(port) : reject(error)))
-    })
-  })
-}
-
-/**
- * Wait until a loopback port accepts a TCP connection.
- *
- * Re-exported from `child-process.ts` so this module's surface is unchanged;
- * nothing in the repository imports it.
- */
-export function waitForPort(host: string, port: number, timeoutMs: number): Promise<void> {
-  return SshChild.awaitLoopbackPort(host, port, timeoutMs)
-}
-
 /** A started SSH tunnel. */
 export class Tunnel {
   readonly localHost: string
@@ -117,7 +83,7 @@ export class Tunnel {
         : {
           host: options.localHost,
           bindHost: options.localHost,
-          port: await allocateLocalPort(options.localHost),
+          port: await allocateLoopbackPort(options.localHost),
         }
       const invocation = resolveCommand(options.sshBinary)
       const child = SshChild.spawn(invocation, tunnelArgs(options, endpoint.bindHost, endpoint.port), {
@@ -164,7 +130,7 @@ export class Tunnel {
 
   async #awaitReady(): Promise<void> {
     await Promise.race([
-      waitForPort(this.bindHost, this.localPort, this.#options.connectTimeoutMs),
+      SshChild.awaitLoopbackPort(this.bindHost, this.localPort, this.#options.connectTimeoutMs),
       this.#child.failure(),
     ])
     // A port-forward is only useful if ssh is still alive after the bind.

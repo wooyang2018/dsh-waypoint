@@ -1,15 +1,10 @@
 /**
  * `ui.text` reads the portal a toast renders into, and does not read it by accident.
  *
- * The verb's whole job is "is this sentence on screen". It used to read
- * `innerText('body')`, which is the *document body* only — and DSH mounts a toast
- * as a sibling of `body`, so the one sentence a refused action produces was in a
- * node the verb never looked at. That is why "the model pick was refused" had no
- * assertion path while the wording existed all along in `locale.ts`.
- *
- * `includePortals: true` widens the read. Two things about it are load-bearing
- * and neither is observable from the source alone, which is why these cases run a
- * real browser instead of a DOM double:
+ * The verb's whole job is "is this sentence on screen". DSH mounts a toast as a
+ * sibling of `body`, so a body-only read misses the sentence a refused action
+ * produces. `includePortals: true` widens the read. Two properties are
+ * load-bearing:
  *
  * - the portal text has to arrive **before** the body text inside `limit`, because
  *   a composer page carries kilobytes of inline script before any visible copy and
@@ -166,9 +161,7 @@ test('a machine with no browser skips visibly instead of passing', async () => {
   // machine) and launching failing (a candidate exists but cannot start).
   //
   // The decision is read off the result directly rather than through
-  // `skipWhenNoBrowser`, because that helper *skips the calling test* — calling it
-  // here made this case skip itself, which is a test that proves nothing dressed as
-  // a test that proves something.
+  // `skipWhenNoBrowser`, because that helper *skips the calling test*.
   const unresolvable = await launch({ resolve: () => { throw new Error('no Chrome or Edge found: install one') } })
   assert.deepEqual(unresolvable, { reason: 'no Chrome or Edge found: install one' })
 
@@ -217,7 +210,8 @@ test('the portal text survives a limit that the body alone would exhaust', async
     // Ordering is the thing being proven, and length is what shows it: the read was
     // truncated to the limit and still led with the portal, so the portal cannot
     // have been appended after the body.
-    assert.equal(String(observed.text).length, 200, 'the read was truncated by the limit')
+    const body = String(observed.text)
+    assert.equal(body.length, 200, 'the read was truncated by the limit')
     assert.ok(String(observed.text).startsWith(TOAST), 'the portal is read first, where the limit cannot eat it')
   } finally {
     await started.browser.close()
@@ -243,12 +237,8 @@ test('a portal does not leak into an ordinary read', async t => {
 })
 
 test('cookies stored for 127.0.0.1 are never sent to another loopback authority', async t => {
-  // The HTTP 431 that motivated per-endpoint hosts: a browser profile carries a
-  // huge jar for 127.0.0.1 (every DSH port ever visited shares it), and a tunnel
-  // that still advertises 127.0.0.1 inherits it. Proving the failure means
-  // sending a request to the shared authority and to a dedicated one and reading
-  // what the server actually received — a cookie-jar assertion is the only
-  // observation that cannot pass without the separation.
+  // Each published endpoint gets its own loopback authority, so a long-lived
+  // browser jar for 127.0.0.1 is not sent to another tunnel's page.
   /** @type {{ host: string, cookies: string }[]} */
   const received = []
   /** @param {import('node:http').IncomingMessage} request @param {import('node:http').ServerResponse} response */
@@ -304,14 +294,11 @@ test('cookies stored for 127.0.0.1 are never sent to another loopback authority'
 })
 
 test('a same-host handoff makes the Web UI entry same-site for DSH', async t => {
-  // The isolation fix moved the tunnel to its own loopback authority, but an
-  // entry navigation from the local DSH page at 127.0.0.1 to that authority is
-  // cross-site. DSH's browser-trust fence rejects such a request with
-  // `forbidden` before the token exchange's redirect can load the UI. The
-  // plugin's handoff page is served on the tunnel host and navigates on, so
-  // the browser marks the request from that document same-site. This case
-  // reproduces both halves against a mock with the same fence:
-  //
+  // A local DSH page at 127.0.0.1 navigating directly to a tunnel's dedicated
+  // authority is cross-site, which DSH's browser-trust fence rejects. The
+  // handoff page is served on that authority and navigates on, so the browser
+  // marks the hop same-site. This case reproduces both halves against a mock
+  // with the same fence:
   // - direct open → target sees `cross-site` and answers 403;
   // - handoff open → target sees `same-site`, the token exchange sets the
   //   session cookie, and the UI loads after its 303 redirect.

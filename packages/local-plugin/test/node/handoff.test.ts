@@ -23,9 +23,12 @@ describe('handoff document', () => {
     assert.match(document, /location\.replace\(target\.href\)/u)
   })
 
-  it('serves only the page, without caching or a referrer', async () => {
+  it('serves only the page, without caching or a referrer', async t => {
     const host = await allocateLoopbackHost()
-    if (host === undefined) return
+    if (host === undefined) {
+      t.skip('this machine cannot bind a non-127.0.0.1 loopback address')
+      return
+    }
     const handoff = await LoopbackHandoff.start({ host, allowedOrigin: `http://${host}:49001` })
     try {
       const page = await fetch(`${handoff.origin}/handoff`)
@@ -49,9 +52,12 @@ describe('handoff document', () => {
     }
   })
 
-  it('puts the destination in the fragment and refuses a path that is not root-relative', async () => {
+  it('puts the destination in the fragment and refuses a path that is not root-relative', async t => {
     const host = await allocateLoopbackHost()
-    if (host === undefined) return
+    if (host === undefined) {
+      t.skip('this machine cannot bind a non-127.0.0.1 loopback address')
+      return
+    }
     const handoff = await LoopbackHandoff.start({ host, allowedOrigin: `http://${host}:49001` })
     try {
       const url = new URL(handoff.entryUrl('/?token=abc'))

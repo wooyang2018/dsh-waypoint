@@ -193,9 +193,8 @@ export function discardClaimedWindow(held: Window | null | undefined): void {
  * The distinction is load-bearing because the shell denies every `window.open`:
  * its main window installs `setWindowOpenHandler` that answers
  * `{ action: 'deny' }` for any URL and routes http(s) to `shell.openExternal`
- * instead. A claim there therefore always answers `null`, which is why an
- * action that trusted the handle alone — the Settings page's Open remote Web UI
- * did — appeared to do nothing at all when clicked.
+ * instead. A claim there therefore always answers `null`, so callers must
+ * decide delivery from the carrier available, not from the returned handle.
  */
 export function desktopShellPresent(): boolean {
   const desktop = (globalThis as { dshDesktop?: { browser?: { acquire?: unknown } } }).dshDesktop
@@ -279,19 +278,23 @@ export function deliverForwardedUrl(options: {
  *
  * A modifier (`ctrl`/`meta`/`shift`) and `target=_blank` mean "not this page",
  * so the sidebar — which can only take over the pane beside the conversation —
- * is not a candidate at all. That leaves the claimed window as the only carrier
- * that honours the request, and it is `null` in exactly the environment where
- * every claim is refused (the desktop shell). Leaving the address undelivered
- * there makes a ctrl-click do nothing at all, which is the same broken gesture
- * the Settings button had.
+ * is not a candidate at all. That leaves the claimed window as the carrier that
+ * honours the request, and it is `null` in exactly the environment where every
+ * claim is refused (the desktop shell). Leaving the address undelivered there
+ * makes the command do nothing at all.
  *
  * The shell's navigation is a whole-page one, so it cannot honour "new tab"
  * either — but it hands the address to `shell.openExternal`, and an external
  * browser opening a URL is a new tab from the user's point of view. It is the
  * last resort, not the first choice: a delivered claim is still preferred
- * because it keeps the address inside the application.
+ * because it keeps the address inside the application. A claim that cannot be
+ * steered is closed before the fallback is attempted, and a browser without a
+ * popup gets no navigation because that would replace the DSH page.
  *
- * @param options - the rewritten URL and the window the click claimed.
+ * This also carries the Settings page's **Open remote Web UI** action, which
+ * has no sidebar candidate and must use the same host rules.
+ *
+ * @param options - the address, and the window the click claimed.
  * @returns where the address landed.
  */
 export function deliverNewTab(options: {
@@ -300,6 +303,7 @@ export function deliverNewTab(options: {
 }): ForwardDelivery {
   const { url, held } = options
   if (steerClaimedWindow(held, url)) return 'window'
+  discardClaimedWindow(held)
   if (desktopShellPresent() && navigateToShell(url)) return 'external'
   return 'none'
 }

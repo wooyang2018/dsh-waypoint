@@ -31,12 +31,7 @@
 
 `HostRuntime.forwards`/`HostView.forwards` 是**运行时**的一半：每个已发布端口一行，带 `listening` 或 `error`，描述的是一个活着的 `ssh` 子进程，所以它一分一秒都留不下来。
 
-**存下来的是意图。** `HostRecord.publishedPorts` 记着「用户发布过哪些远端端口」，`isHostRecord` 逐项校验（每项必须是 1–65535 的整数）。这一条曾经反着写：那时的理由是「点击是端口被发布的唯一途径，所以一次重启没法知道用户还想要其中哪几个——持久化这一组会产出没人要、也没有 UI 能删掉的行」。前半句是真的，后半句是**当时没有建那半个 UI**，而不是建不了；代价是每次重连都丢掉全部发布行，而 `autoProvision` 在多数连接上都会重连。
-
-现在两半都有：
-
-- 一条 `listening` 的转发被记进 `publishedPorts`；一条失败的**不**记，否则一个本地端口被占就会变成每次重连都重建的永久行。
-- 重建是**惰性**的，发生在卡片读 `forwards()` 的那一刻（`#restoreForwards`，一次两条）。不在 `#doConnect` 里做：一台记了三十个端口的主机若在连接时全部拉起，会在每次重连——包括 provision 触发的那几次——生出三十个 `ssh` 子进程。
+**存下来的是意图。** `HostRecord.publishedPorts` 记着「用户发布过哪些远端端口」，`isHostRecord` 逐项校验（每项必须是 1–65535 的整数）。重建是惰性的：一条 `listening` 的转发被记进 `publishedPorts`，一条失败的**不**记，否则一个本地端口被占就会变成每次重连都重建的永久行。重建发生在卡片读 `forwards()` 的那一刻（`#restoreForwards`，一次两条），不在 `#doConnect` 里做：一台记了三十个端口的主机若在连接时全部拉起，会在每次重连——包括 provision 触发的那几次——生出三十个 `ssh` 子进程。
 - `host/ports/unpublish` 与卡片上的**取消发布**移除一个端口，同时把它从记录里删掉。这不是配套功能而是前提：一条重建出来、用户却删不掉的端口会变成永久的幽灵行，记录还会在每次重启后重新造出它。
 
 `publishedPorts` 是**可选**字段，不是一次 schema 升级：`HostStore` 对 `HOST_STORE_VERSION` 不符是直接拒绝的，所以一个必填新字段会让每一份既有的 `hosts.json` 整个加载不了，而不是仅仅缺一个值。
@@ -62,9 +57,7 @@
 4. `publishPort` 于是成了唯一一个 `await`。它之后的交付被限制在三个忽略瞬时激活的动作：`openTab`、在被占窗口上 `location.replace`、以及端口最终没起来时的 `close`。那段代码里没有任何路径调 `window.open`——在 await 之后打开的窗口会被浏览器拒绝，而且不给出页面能观察到的错误，那正是这个设计要消灭的「点了没反应」——而 `openTab` 抛异常时会退回被占的窗口，而不是逃出处理函数。设置里的 **Open remote Web UI** 动作用的是同一个「先占后导」的形状，绕着它自己的 `host/web-url` 往返。
 
 **Web UI 多一跳。** 隧道有独立的 loopback authority，从本机 DSH 页面直接导航过去是 cross-site，会被 DSH 的浏览器栅栏拒绝；端口不同也仍是同一个 site。`host/web-url` 返回隧道 host 上另一个端口提供的 handoff 页（`ssh/handoff.ts`），目标路径与启动令牌放在 fragment 里，由该页的脚本 `location.replace` 到隧道 origin——同 host 文档发起的下一跳是 `same-site`。handoff 服务随每条隧道创建与停止，不缓存、不带来源、不放任意跳转；这个 URL 也用于桌面外壳的 `shell.openExternal`。
-5. 上面三个动作都失败之后还有一条**只在桌面外壳里**才走的第四种交付：普通导航。这条补充是必须的，因为桌面应用对 `window.open` 的回答永远是 `deny`——`lib/main.js` 里那个主窗口的 `setWindowOpenHandler` 不区分 URL 地返回 `{ action: 'deny' }`，只把 http(s) 地址转手给 `shell.openExternal`。于是「占住一个空白窗口」在应用里**必然**拿到 `null`，只靠这个句柄交付的动作在桌面端等于什么都不做：按钮转一下就恢复，没有标签页，也没有报错。这是 v1.4.0 引入先占后导之后留下的桌面端缺陷，1.5.0 之后才被发现并修掉；现在的判据是「载体在不在」，不看那个返回值（见 `packages/local-plugin/src/client/open-browser.ts`）。
-
-同一条导航之所以能替代那个句柄，是因为主窗口的 `will-navigate` 会把任何不属于应用自身 origin 的 http(s) 地址拦下并交给 `shell.openExternal`——落点与占住的窗口本该打开的是同一个外部浏览器。它不需要瞬时激活（`location.assign` 就是一次普通导航），所以放在最后、而且只在 `desktopShellPresent()` 为真时才用：在普通浏览器（Web profile）里，同一个调用会把 DSH 页面整个换成转发地址，把应用弄丢。判定条件是「存在真实的 `dshDesktop.browser` 产品桥」，而不是「这个全局对象存在」，因为只有主 frame 才拿到完整桥，Web 侧连 preload 都没有。
+5. 上面三个动作都失败之后还有一条**只在桌面外壳里**才走的第四种交付：普通导航。桌面应用的主窗口对 `window.open` 一律返回 `{ action: 'deny' }`，只把 http(s) 地址转手给 `shell.openExternal`，所以占位窗口在应用里必然拿到 `null`。主窗口的 `will-navigate` 会把任何不属于应用自身 origin 的 http(s) 地址拦下并交给 `shell.openExternal`——落点与占住的窗口本该打开的是同一个外部浏览器。它不需要瞬时激活（`location.assign` 就是一次普通导航），所以放在最后、而且只在 `desktopShellPresent()` 为真时才用：在普通浏览器（Web profile）里，同一个调用会把 DSH 页面整个换成转发地址，把应用弄丢。判定条件是「存在真实的 `dshDesktop.browser` 产品桥」，而不是「这个全局对象存在」，因为只有主 frame 才拿到完整桥，Web 侧连 preload 都没有（见 `packages/local-plugin/src/client/open-browser.ts`）。
 
 两条路径共用这一层兜底：`deliverForwardedUrl`（转写里的链接）与 `RemoteDevelopmentPanel.tsx` 的 `openWebUi`。
 

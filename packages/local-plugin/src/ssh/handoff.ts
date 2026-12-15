@@ -114,16 +114,12 @@ export function handoffDocument(allowedOrigin: string): string {
 
 /** One running handoff listener. */
 export class LoopbackHandoff {
-  readonly host: string
-  readonly port: number
   readonly origin: string
   readonly #server: Server
   #stopped: Promise<void> | undefined
 
-  private constructor(host: string, port: number, server: Server) {
-    this.host = host
-    this.port = port
-    this.origin = `http://${host}:${String(port)}`
+  private constructor(origin: string, server: Server) {
+    this.origin = origin
     this.#server = server
   }
 
@@ -169,7 +165,7 @@ export class LoopbackHandoff {
       await new Promise<void>(resolve => server.close(() => resolve()))
       throw new Error('handoff listener bound without a TCP port')
     }
-    return new LoopbackHandoff(host, (address as AddressInfo).port, server)
+    return new LoopbackHandoff(`http://${host}:${String((address as AddressInfo).port)}`, server)
   }
 
   /**

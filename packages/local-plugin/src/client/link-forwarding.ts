@@ -43,9 +43,7 @@
  * whether this click needs one (a sidebar that has proved it can take the
  * address needs none), the window is claimed in the handler, and afterwards the
  * address is only steered into it, the window is closed, or the sidebar takes
- * the URL. Nothing that runs after the publish calls `window.open` — including
- * the two paths that used to: a profile whose sidebar exists without a
- * `browser` tab type, and a modifier asking for a tab of its own.
+ * the URL. Nothing that runs after the publish calls `window.open`.
  *
  * @module dsh-waypoint/client/link-forwarding
  */
@@ -53,7 +51,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { HostsApi } from './api.ts'
 import { isSameOrigin, parseLoopbackUrl, rewriteToLocal } from './loopback-url.ts'
-import type { Translate } from './locale.ts'
 import {
   claimForwardWindow,
   deliverForwardedUrl,
@@ -85,9 +82,8 @@ interface SidebarGuard {
  *
  * @returns the disposer Cordis runs on unload.
  */
-export function installLoopbackLinkRouting(ctx: Context, api: HostsApi, t: Translate): void {
+export function installLoopbackLinkRouting(ctx: Context, api: HostsApi): void {
   if (typeof document === 'undefined') return
-  void t // reserved for a future failure message; keeps the signature stable
 
   /** Session id → host id (mirrored) or null (local). Absent means unknown. */
   const targets = new Map<string, MirrorTarget>()
@@ -264,10 +260,9 @@ function readCarrier(ctx: Context, newTab: boolean): ForwardCarrier {
  * answered. A modifier and a `target` are honoured because the user pressed them
  * and the anchor asked for them; anything else is a same-tab navigation.
  *
- * The shell's own navigation is the fourth carrier, and it is why the "new tab"
- * branch is not allowed to end at `steerClaimedWindow`: that call answers false
- * for a refused claim, which in the desktop shell is *every* claim, so a
- * ctrl-click there would otherwise publish a forward and then open nothing.
+ * A refused claim in the desktop shell is the ordinary case: steering alone
+ * would drop the click there. `deliverNewTab` applies the same carrier choice
+ * as the Settings action.
  *
  * @param held - the window the click claimed, when it claimed one.
  */
@@ -287,13 +282,7 @@ function nativeNavigation(
     }
     // The claimed window is the tab this click asked for: steering it is legal
     // after the await. Without one, the browser refused to open a window for
-    // this click at all, so a `window.open` here would be refused too — and it
-    // would be the post-await call the two-phase split exists to remove.
-    //
-    // `deliverNewTab` rather than a bare `steerClaimedWindow`, because the
-    // refused claim is the normal case in the desktop shell: steering alone
-    // would drop the click there, which is the same silent no-op the Settings
-    // button had.
+    // this click at all, so a `window.open` here would be refused too.
     deliverNewTab({ url: href, held })
   }
 }

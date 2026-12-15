@@ -124,9 +124,9 @@ import { mergeAliasGroups } from './ssh/alias-groups.ts'
 import { discoverAgent } from './ssh/probe.ts'
 import { parseSshTarget, validateHostLabel, type ParsedSshTarget } from './ssh/target.ts'
 import { PortForwardTunnel, MAX_FORWARDS, forwardProblem, localPortWasTaken, planLocalPort, portIsFree } from './ssh/forward.ts'
-import { Tunnel, allocateLocalPort } from './ssh/tunnel.ts'
+import { Tunnel } from './ssh/tunnel.ts'
 import { LoopbackHandoff } from './ssh/handoff.ts'
-import { allocateLoopbackEndpoint, isIpv4LoopbackLiteral } from './ssh/loopback.ts'
+import { allocateLoopbackEndpoint, allocateLoopbackPort, isIpv4LoopbackLiteral } from './ssh/loopback.ts'
 import { dshUpdateFor, resolveLocalDshVersion } from './version.ts'
 
 /**
@@ -2335,7 +2335,7 @@ export class RemoteHostsService {
         // preferred number on the server's own host: the probe now sees it free
         // (the failed child closed it) and would loop forever.
         async port => !taken.has(port) && await portIsFree(port, endpoint.bindHost),
-        () => allocateLocalPort(endpoint.bindHost),
+        () => allocateLoopbackPort(endpoint.bindHost),
       )
       if (!taken.has(candidate)) return { host: endpoint.host, bindHost: endpoint.bindHost, port: candidate }
     }

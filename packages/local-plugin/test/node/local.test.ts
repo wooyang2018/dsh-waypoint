@@ -11,7 +11,8 @@ import { HostStore, isHostRecord } from '../../src/hosts/store.ts'
 import type { HostRecord } from '../../src/hosts/types.ts'
 import { discoveryCommand, shellQuote } from '../../src/ssh/probe.ts'
 import { parseSshTarget, validateHostLabel } from '../../src/ssh/target.ts'
-import { allocateLocalPort, tunnelArgs } from '../../src/ssh/tunnel.ts'
+import { tunnelArgs } from '../../src/ssh/tunnel.ts'
+import { allocateLoopbackPort } from '../../src/ssh/loopback.ts'
 
 const tempDirs: string[] = []
 
@@ -88,7 +89,7 @@ describe('tunnel argv', () => {
   })
 
   it('allocates a usable loopback port', async () => {
-    const port = await allocateLocalPort()
+    const port = await allocateLoopbackPort('127.0.0.1')
     assert.ok(port > 0 && port < 65_536)
   })
 })

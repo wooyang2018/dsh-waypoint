@@ -74,7 +74,7 @@ export function apply(ctx: Context): void {
   installWorkspaceAddMenu(ctx, api, t, {
     servesSidebarFlow: () => workspaceFlow.occupies('sidebar.workspaces.directoryFlow'),
   })
-  installLoopbackLinkRouting(ctx, api, t)
+  installLoopbackLinkRouting(ctx, api)
   installMirrorCommandRefusals(ctx, api, t)
   // The goal banner's activation read. Durable goal state already arrives in the
   // projection; only `activation` exists solely in the host's process, and a

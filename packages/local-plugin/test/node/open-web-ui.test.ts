@@ -236,7 +236,7 @@ describe('a browser whose popup was blocked', () => {
     assert.deepEqual(calls, ['open:'],
       'the claim was refused and a browser has no second carrier, so the address is never handed over')
     const text = JSON.stringify(renderer.toJSON())
-    assert.equal(text.includes('settings.openWebUiBlocked'), false,
-      'a refused claim is not reported as an error')
+    assert.equal(text.includes(WEB_URL), false,
+      'a refused claim must not render the address into the component tree')
   })
 })

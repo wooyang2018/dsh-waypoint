@@ -17,7 +17,7 @@ import { localizedCode, localizedError } from './errors.ts'
 import { fill } from './fill.ts'
 import type { Translate } from './locale.ts'
 import { showToast } from './toast.ts'
-import { claimForwardWindow, desktopShellPresent, discardClaimedWindow, navigateToShell, steerClaimedWindow } from './open-browser.ts'
+import { claimForwardWindow, deliverNewTab, discardClaimedWindow } from './open-browser.ts'
 import type { MenuAction } from './HostActionMenu.tsx'
 import { HostCard, isNodeRunning } from './panel-host-card.tsx'
 import { AgentToolsCard } from './panel-agent-tools.tsx'
@@ -48,17 +48,6 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    * remote Session mid-turn.
    */
   const [pendingModelSource, setPendingModelSource] = useState<{ hostId: string; source: 'proxy' | 'direct' } | null>(null)
-  /**
-   * Whether this component is still mounted.
-   *
-   * The listing requests outlive a Settings visit, and a late response used to
-   * call setState on a torn-down component.
-   */
-  const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
   /**
    * Catalogue per host, for the lifetime of this page visit: the one fact the model
    * band needs from its parent, because a reference list must not refetch on every
@@ -145,7 +134,7 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
   }
 
   /**
-   * Open the remote DSH Web UI in a browser tab.
+   * Open the remote DSH Web UI.
    *
    * The URL is the tunnel host's same-host handoff page (`ssh/handoff.ts`); its
    * fragment names the tunnel root and the browser token, and the page
@@ -157,21 +146,11 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    * click's transient activation survives. Opening it once the lookup answers
    * is refused without an error — the tab never appears and the button reads as
    * broken — so the tab is claimed while the click is being dispatched and
-   * steered to the URL afterwards. `location.replace` needs no activation, and
-   * the claim is the same one the transcript's link path uses.
-   *
-   * A refused claim is not an exotic case, and it is not only a popup blocker:
-   * the DSH desktop shell denies **every** `window.open` from its main window
-   * (`setWindowOpenHandler` answers `{ action: 'deny' }` for all URLs and sends
-   * http(s) to `shell.openExternal` instead). The handle there is therefore
-   * always `null`, so an implementation that only steered a handle did nothing
-   * at all — the button spun and stopped. The shell does accept a plain
-   * navigation: its `will-navigate` handler cancels an http(s) address that is
-   * not the app's own origin and hands it to `shell.openExternal`, which is the
-   * same external tab the claim would have produced. That path needs no
-   * activation, so it is the correct fallback — and it is restricted to the
-   * shell, because in an ordinary browser profile the same call would replace
-   * the DSH page with the forwarded address.
+   * steered to the URL afterwards. `deliverNewTab` owns the carrier choice:
+   * the claimed window first, then the desktop shell's navigation carrier when
+   * the claim was refused, and nothing in a browser profile without a popup.
+   * The desktop shell denies every `window.open` and turns external http(s)
+   * navigation into `shell.openExternal`, so its tab is always the fallback.
    *
    * `noreferrer` is not reproduced, and nothing is lost by that: the first
    * navigation sends this page's loopback origin as `Referer`, and the token
@@ -182,20 +161,12 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
    */
   async function openWebUi(host: HostView): Promise<void> {
     const key = `web:${host.id}`
-    // Both facts describe this page rather than the address, so they are read
-    // before the first `await`, alongside the claim.
-    const shell = desktopShellPresent()
     // Nothing below this line may call `window.open`: the first `await` follows.
     const held = typeof window === 'undefined' ? undefined : claimForwardWindow()
     setBusy(key)
     try {
       const { url } = await api.webUrl(host.id)
-      if (!steerClaimedWindow(held, url)) {
-        discardClaimedWindow(held)
-        // No handle means the browser or the shell refused one. Only the shell
-        // has a second carrier, and there the navigation *is* the external tab.
-        if (shell) navigateToShell(url)
-      }
+      deliverNewTab({ url, held })
     } catch (failure) {
       discardClaimedWindow(held)
       try {

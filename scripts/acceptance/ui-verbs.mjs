@@ -1207,19 +1207,12 @@ export const UI_VERBS = {
    * it: that event carries the full address, and it is the last moment this
    * process can see the URL at all.
    *
-   * Nothing here starts a browser, and that is a correction rather than a
-   * simplification. The earlier shape counted OS browser processes appearing
-   * after the click, which on a developer's machine means `shell.openExternal`
-   * opens *their* signed-in Chrome at a loopback address that stops answering
-   * the moment the run tears its tunnel down. The tab then retries a dead
-   * `127.0.0.1` origin until it is closed, on an account the run has no business
-   * spending. The count was also the weaker instrument: Chrome hands the address
-   * to the instance it already runs and exits, so the second delivery read as
-   * `none`.
-   *
-   * `launchedExternalBrowser` therefore reports what this verb *asked for* —
-   * `external` is the shell's delivery decision, evidenced by the requested
-   * navigation — and never spawns a browser.
+   * Nothing here starts a browser: `launchedExternalBrowser` reports what this
+   * verb *asked for* — `external` is the shell's delivery decision, evidenced
+   * by the requested navigation — and never spawns one. Counting OS browser
+   * processes would also be weaker (Chrome hands the address to its running
+   * instance and exits) and would point the operator's own signed-in browser
+   * at a loopback origin that dies when the run tears its tunnel down.
    */
   'ui.open-web-ui': async context => {
     if (context.page === undefined) throw new Error('ui.open-web-ui needs the ui driver')
@@ -1238,32 +1231,17 @@ export const UI_VERBS = {
     const modifier = context.args.modifier === 'ctrl'
     const timeoutMs = typeof context.args.timeoutMs === 'number' ? context.args.timeoutMs : 30_000
 
-    // How the shell's delivery is observed, since the first three attempts at it
-    // were all wrong, and the fourth was worse than wrong.
+    // How the shell's delivery is observed. The client calls `location.assign(url)`;
+    // the main window's `will-navigate` cancels the navigation and calls
+    // `shell.openExternal`, so nothing durable is left inside this process: no
+    // request event, no popup, no closed page.
     //
-    // The client calls `location.assign(url)`; the main window's `will-navigate`
-    // cancels the navigation and calls `shell.openExternal`; the OS opens a
-    // browser. From inside this process that leaves **nothing**:
-    //
-    // - no `request` event — Chromium never issues one for a navigation the main
-    //   process cancels in `will-navigate`;
-    // - no popup — `window.open` was never called;
-    // - no closed page — the application and its window stay exactly as they were;
-    // - no patched `location.assign` — `location`'s methods are
-    //   `[LegacyUnforgeable]`, so the instance property is neither writable nor
-    //   configurable, and a prototype patch records a call the product never makes.
-    //
-    // An earlier version therefore counted OS browser processes appearing after
-    // the click. That instrument was weak *and* corrosive: Chrome hands the address
-    // to the instance it already runs and exits, so a second delivery read as
-    // `none`; and the process it did start was the operator's own signed-in
-    // browser, pointed at a loopback origin that stops answering as soon as the run
-    // tears its tunnel down.
-    //
-    // What is left is the renderer's `Page.frameRequestedNavigation`: emitted when
-    // the client asks to navigate, before the main process decides, carrying the
-    // full address. It is the last moment this process can see the URL, and
-    // `Page.enable` is what turns it on.
+    // The renderer's `Page.frameRequestedNavigation` is emitted when the client
+    // asks to navigate, before the main process decides, carrying the full
+    // address. `Page.enable` is what turns it on. Counting OS browser processes
+    // would be weaker (Chrome hands the address to its running instance and
+    // exits) and would point the operator's own signed-in browser at a loopback
+    // origin that dies when the run tears its tunnel down.
     //
     // The browser-side observers stay for the `web` carrier and for the negative
     // half of the shell assertion ("no popup, no navigation" is what proves the
@@ -1328,28 +1306,14 @@ export const UI_VERBS = {
         : page.locator('[data-dshwp-host]', { hasText: hostLabel }).getByRole('button', { name }).first()
       if (!await candidate.isVisible().catch(() => false)) continue
 
-      // The delivery *starts* a navigation the shell cancels in the main process,
-      // and a cancelled navigation never reaches a terminal state, so every
-      // completion-oriented API hangs: `click()` waits for the navigation it began
-      // (and `noWaitAfter` does not help, because the wait is on the frame's
-      // navigation state rather than on the click's promise). Measured twice: a
-      // browser launched both times while `click` reported a timeout — a successful
-      // gesture described by a failed report.
-      //
       // Dispatch the gesture on the node instead of driving the pointer at a
-      // coordinate. A real pointer needs the window to be visible and the element
-      // to have a box, and after a delivery the OS browser owns the foreground —
-      // measured as `the Web UI action has no box (not rendered in this viewport)`
-      // on the second click while that same click still launched a browser.
-      //
+      // coordinate: a shell delivery cancels the navigation this click starts,
+      // so a completion-oriented click can wait forever, and the element may
+      // not even have a box while the OS browser owns the foreground.
       // `dispatchEvent` runs the listeners the component registered, with the
-      // modifiers on the event, which is exactly what the handler reads. It is the
-      // one mechanism here that does not depend on where the window sits on screen.
-      // The web carrier needs a *trusted* gesture: the handler claims the tab
-      // with `window.open` before its first await, and a synthetic DOM click is
-      // not user activation, so the browser blocks the popup and no carrier is
-      // left. The shell instead needs `dispatchEvent`, because its cancelled
-      // navigation would make `click()` wait forever (see above).
+      // modifiers on the event. The web carrier needs a *trusted* gesture: the
+      // handler claims the tab with `window.open` before its first await, and a
+      // synthetic DOM click is not user activation.
       const deliveredClick = expectCarrier === 'web'
         ? await candidate.click({
           timeout: 15_000,
@@ -1410,10 +1374,8 @@ export const UI_VERBS = {
     // address at popup-open time, which is the placeholder.
     const landedPopup = popupPages.at(-1)
     const popup = landedPopup === undefined ? (attemptedPopups.at(-1) ?? '') : landedPopup.url()
-    // The address the shell was asked for, and the one a *browser* carrier was
-    // asked for, are now two different signals: on the shell the renderer's request
-    // is the only one that survives the main process's cancellation, and on a
-    // browser the `request` event is the one Playwright issues.
+    // Whatever the shell claims, only the renderer's navigation request is
+    // observable here: a browser popup's `request` event is the counterpart.
     const requested = requestedNavigations.at(-1) ?? ''
     const deliveredAddress = expectCarrier === 'desktop' ? requested : (popup !== '' ? popup : navigation)
     // The web carrier opens a real popup, so read what actually loaded: an

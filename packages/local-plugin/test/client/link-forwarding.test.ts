@@ -132,8 +132,6 @@ function harness(options: {
   readonly localHost?: string | null
   readonly publishThrows?: boolean
   readonly mirrorThrows?: boolean
-  /** `false` leaves the cache cold, so the click itself has to ask. */
-  readonly settlePoll?: boolean
   /** `true` supplies the `sidebarRight` face every non-Web profile has. */
   readonly sidebar?: boolean
   /** `true` makes the tab registry report the `browser` kind it is asked for. */
@@ -142,6 +140,8 @@ function harness(options: {
   readonly openTabThrows?: boolean
   /** `true` makes `window.open` answer `null`, the way a blocked popup does. */
   readonly blockWindows?: boolean
+  /** `true` makes the claimed window's `location.replace` throw. */
+  readonly replaceThrows?: boolean
   /** `true` exposes the desktop shell's `dshDesktop.browser` product bridge. */
   readonly desktop?: boolean
 } = {}): Harness {
@@ -173,7 +173,12 @@ function harness(options: {
         if (options.blockWindows === true) return null
         const win: FakeWindow = {
           opener: { notClearedYet: true },
-          location: { replace: (target: string) => { calls.push(`window.replace:${target}`) } },
+          location: {
+            replace: (target: string) => {
+              calls.push(`window.replace:${target}`)
+              if (options.replaceThrows === true) throw new Error('window was closed')
+            },
+          },
           close: () => { calls.push('window.close') },
         }
         windows.push(win)
@@ -240,7 +245,7 @@ function harness(options: {
     configurable: true,
   })
   try {
-    installLoopbackLinkRouting(ctx as never, api as never, (key: string) => key)
+    installLoopbackLinkRouting(ctx as never, api as never)
   } finally {
     Object.defineProperty(globalThis, 'setTimeout', { value: originalSetTimeout, configurable: true })
   }
@@ -291,7 +296,7 @@ describe('the first click already forwards', () => {
     // forward happens on that same click — requiring a second click would have
     // reintroduced exactly the manual step this feature replaces. The window is
     // claimed before the lookup, because activation does not survive it.
-    const h = harness({ settlePoll: false })
+    const h = harness()
     const { event, prevented } = click('http://localhost:5173/app')
     h.fire(event)
     await h.settle()
@@ -306,7 +311,7 @@ describe('the first click already forwards', () => {
   it('replays the native navigation when the Session turns out to be local', async () => {
     // Held, then released: the click still lands where the user pointed, and the
     // window claimed for a forward that will not happen is closed.
-    const h = harness({ hostId: null, settlePoll: false })
+    const h = harness({ hostId: null })
     const { event, prevented } = click('http://localhost:5173/docs')
     h.fire(event)
     await h.settle()
@@ -662,7 +667,7 @@ describe('navigation that must stay native', () => {
     // Without a Session there is no host to publish on, and asking would be a
     // request with no subject. The control is the same click with a Session,
     // which is held while the host answers.
-    const withSession = harness({ settlePoll: false })
+    const withSession = harness()
     const same = click('http://localhost:5173/')
     withSession.fire(same.event)
     await withSession.settle()
@@ -748,11 +753,25 @@ describe('failures', () => {
     )
   })
 
+  it('closes the claimed window when steering throws, then tries the shell', async () => {
+    const h = harness({ desktop: true, replaceThrows: true })
+    await h.settle()
+    h.fire(click('http://localhost:5173/app').event)
+    await h.settle()
+    assert.deepEqual(steps(h), [
+      'window.open:',
+      'publish:host-1:5173',
+      'window.replace:http://127.0.0.1:5173/app',
+      'window.close',
+      'navigate:http://127.0.0.1:5173/app',
+    ])
+  })
+
   it('replays the native navigation when the mirror lookup fails', async () => {
     // A failed lookup says nothing about whether this Session is mirrored, so
     // the click is held and then released: the user still reaches the address
     // they pointed at, and no forward is created on a guess.
-    const h = harness({ mirrorThrows: true, settlePoll: false })
+    const h = harness({ mirrorThrows: true })
     const { event, prevented } = click('http://localhost:5173/docs')
     h.fire(event)
     await h.settle()
@@ -816,7 +835,7 @@ describe('a click that crosses a shadow boundary', () => {
    * this file drives it.
    */
   it('finds the anchor through composedPath when the target is retargeted to the host', async () => {
-    const h = harness({ settlePoll: true })
+    const h = harness()
     await h.settle()
     const anchor = new StubElement({ href: 'http://localhost:5173/shadow/app' })
     /** The host element the listener is handed instead of the anchor. */
@@ -844,7 +863,7 @@ describe('a click that crosses a shadow boundary', () => {
   it('falls back to closest() for an event that carries no path', async () => {
     // Every other case in this file builds its event rather than dispatching one,
     // so `composedPath()` is absent or empty. That path must keep working.
-    const h = harness({ settlePoll: true })
+    const h = harness()
     await h.settle()
     const { event, prevented } = click('http://localhost:5173/no-path')
     assert.equal(typeof (event as { composedPath?: unknown }).composedPath, 'undefined')
