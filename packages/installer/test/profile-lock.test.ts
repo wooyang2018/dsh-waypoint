@@ -226,7 +226,9 @@ function startPackageRun(behaviour: 'idle' | 'spin'): number {
   // The idle case must not burn CPU at all, or the guard's "is it working?"
   // sample would see progress; `sleep` is what a parked pnpm actually does. The
   // busy case has to move its cumulative CPU time within the sample window.
-  const body = behaviour === 'idle' ? 'exec sleep 600' : 'while :; do :; done'
+  // The idle case keeps the shell as the process's `comm` (`pnpm`) so the guard
+  // recognises it as a package run; `exec sleep` would rename it to `sleep`.
+  const body = behaviour === 'idle' ? 'while :; do sleep 600; done' : 'while :; do :; done'
   writeFileSync(binary, `#!/bin/sh\n${body}\n`)
   chmodSync(binary, 0o755)
   const child = spawnSync(SHELL ?? 'sh', ['-c', `"${binary}" >/dev/null 2>&1 & echo $!`], { encoding: 'utf8' })

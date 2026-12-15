@@ -96,7 +96,7 @@ async function forward(localHost: string, localPort: number, remotePort: number)
 describe('a forwarded port carries a dev server', () => {
   it('serves HTTP and completes a WebSocket upgrade through the forward', async () => {
     const remotePort = await devServer()
-    const localHost = '127.1.0.1'
+    const localHost = '127.0.0.1'
     const localPort = await forward(localHost, await allocateLoopbackPort(localHost), remotePort)
     assert.notEqual(localPort, remotePort, 'the two ends are distinct ports in this fixture')
 
@@ -114,7 +114,7 @@ describe('a forwarded port carries a dev server', () => {
 
   it('releases the local port when the forward stops', async () => {
     const remotePort = await devServer()
-    const localHost = '127.1.0.1'
+    const localHost = '127.0.0.1'
     const localPort = await allocateLoopbackPort(localHost)
     const server = createServer(client => {
       const upstream = connect({ host: '127.0.0.1', port: remotePort })
@@ -192,7 +192,7 @@ describe('PortForwardTunnel readiness', () => {
         PortForwardTunnel.start({
           sshBinary: script,
           target: parseSshTarget('127.0.0.1:1'),
-          forwards: [{ localHost: '127.1.0.1', localPort: await allocateLoopbackPort('127.1.0.1'), remotePort: 5_173 }],
+          forwards: [{ localHost: '127.0.0.1', localPort: await allocateLoopbackPort('127.0.0.1'), remotePort: 5_173 }],
           connectTimeoutMs: 5_000,
           strictHostKeyChecking: 'no',
         }),
@@ -212,7 +212,7 @@ describe('PortForwardTunnel readiness', () => {
         PortForwardTunnel.start({
           sshBinary: script,
           target: parseSshTarget('127.0.0.1:1'),
-          forwards: [{ localHost: '127.1.0.1', localPort: await allocateLoopbackPort('127.1.0.1'), remotePort: 5_173 }],
+          forwards: [{ localHost: '127.0.0.1', localPort: await allocateLoopbackPort('127.0.0.1'), remotePort: 5_173 }],
           connectTimeoutMs: 5_000,
           strictHostKeyChecking: 'no',
         }),
@@ -231,7 +231,7 @@ describe('PortForwardTunnel readiness', () => {
       PortForwardTunnel.start({
         sshBinary: 'dshwp-no-such-ssh-binary',
         target: parseSshTarget('127.0.0.1:1'),
-        forwards: [{ localHost: '127.1.0.1', localPort: await allocateLoopbackPort('127.1.0.1'), remotePort: 5_173 }],
+        forwards: [{ localHost: '127.0.0.1', localPort: await allocateLoopbackPort('127.0.0.1'), remotePort: 5_173 }],
         connectTimeoutMs: 2_000,
         strictHostKeyChecking: 'no',
       }),

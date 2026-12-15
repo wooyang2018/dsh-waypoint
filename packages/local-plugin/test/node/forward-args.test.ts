@@ -110,7 +110,7 @@ describe('local port probe', () => {
   it('reports a bound port as unavailable and a closed one as free', async () => {
     const { createServer } = await import('node:net')
     const server = createServer()
-    const host = '127.1.0.1'
+    const host = '127.0.0.1'
     await new Promise<void>(resolve => { server.listen(0, host, () => { resolve() }) })
     const address = server.address()
     assert.ok(address !== null && typeof address !== 'string')
