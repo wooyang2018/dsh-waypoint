@@ -5,7 +5,7 @@
 - **状态**：v1，由 `dsh-waypoint-agent` 与 `@dsh-waypoint/protocol` 实现
 - **传输**：HTTP/1.1 走一条 SSH 本地转发；流式帧用 Server-Sent Events
 - **编码**：JSON 信封；UTF-8
-- **范围**：主机、工作区、会话的投影，一小块会话与工作区的写面，一个只读的远端文件系统（文本按行窗口、二进制按 base64 字节窗口），以及 PTY 终端。文件系统面**按设计**返回文件内容，终端面会把任意命令敲进远端的登录 shell。两者对任何持有 bearer token 的人都可达，所以这个 token 等价于远端主机上的 shell 访问：信任边界是 token 加 loopback 绑定，**不是**命令白名单。
+- **范围**：主机、工作区、会话的投影，一小块会话与工作区的写面，一个只读的远端文件系统（文本按行窗口、二进制按 base64 字节窗口），PTY 终端，以及 Schedule 管理（目录、递送历史与投递）。文件系统面**按设计**返回文件内容，终端面会把任意命令敲进远端的登录 shell。两者对任何持有 bearer token 的人都可达，所以这个 token 等价于远端主机上的 shell 访问：信任边界是 token 加 loopback 绑定，**不是**命令白名单。
 
 ## 本页导航
 
@@ -140,6 +140,8 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `changes/unavailable` | 409 | 那个会话那一轮的变更摘要或比较不再（或尚不）可用 |
 | `terminal/unavailable` | 409 | PTY 分配或输入指向了一个未知、已关闭或已不再运行的 PTY。`POST /terminals/:id/close` 是刻意的例外：对这台主机不持有的 id 也答 `{ "accepted": true }`，所以调用方可以关两次 |
 | `terminal/error` | 500 | PTY 分配或控制通道失败 |
+| `schedule/input-invalid` | 400 | 远端 Host 的 Schedule 规则校验拒绝了请求；`details` 保留 Host 自己的 `code`（如 `not_future`、`invalid_rule`），浏览器据此给出可操作的改正提示 |
+| `schedule/target-archived` | 409 | Schedule 的目标 Session 已归档。`details: { sessionId }`；换目标或先取消归档，重试原请求不会成功 |
 | `internal` | 500 | agent 内部意外失败 |
 
 上表就是完整的 `PROTOCOL_ERROR_CODES` 列表；客户端不认识的错误码按 `internal` 报告，所以新增一个是客户端可见的变更。
@@ -172,6 +174,8 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `GET` | `/terminals/:id/attach` | SSE 的 `event: frame` 终端帧；主机拒绝的 attach（未知、已关闭、未运行）在流打开之前用 JSON 错误信封答 `terminal/unavailable` |
 | `GET` | `/sessions/:id/pending` | `RemoteSessionPending`：队列两档与 plan 的只读投影 |
 | `GET` | `/sessions/:id/subagents/:childId` | `SubagentObservation`：一个转发出去的子 agent 的现状 |
+| `GET` | `/schedule/catalog` | Host 的全部 Schedule 条目（`ScheduleCatalogEntry[]`），不激活目标 Session |
+| `GET` | `/schedule/events` | SSE 的 `ready` / `changed` 帧；只表示注册表变了，不携带任务数据，另有 `event: heartbeat` 保活 |
 
 写路由用 `POST` 加 JSON 体：
 
@@ -212,7 +216,20 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `POST` | `/terminals/:id/input` | `{ "type": "write", "data": "…" }` 或 `{ "type": "resize", "cols": 100, "rows": 30 }` | `{ "accepted": true }` |
 | `POST` | `/terminals/:id/rename` | `{ "title": "…" }` | `{ "accepted": true }` |
 | `POST` | `/terminals/:id/close` | `{}` | `{ "accepted": true }` |
+| `POST` | `/schedule/list` | `{ "active"?, "limit"?, "offset"? }` | `{ items, shown, total, limit, offset }`，按 Host 自己的排序 |
+| `POST` | `/schedule/view` | `{ "id": "…" }` | `ScheduleCatalogEntry`，或 `{ id, code: "schedule_not_found" }` |
+| `POST` | `/schedule/history` | `{ "id": "…", "limit": 1..100, "before"? }` | 一页递送记录，或 `schedule_not_found` / `delivery_cursor_not_found` |
+| `POST` | `/schedule/create` | `ScheduleCreateRequest`：`title`、`prompt`、`timing`、可选 `target` | `ScheduleCatalogEntry`；`timing` 原样交给 Host 的 Schedule 服务校验 |
+| `POST` | `/schedule/edit` | `{ "id", "action": "update", "patch", "expectedUpdatedAt"? }` 或 `{ "id", "action": "delete" }` | 更新后的条目、`{ id, deleted: true }`、`schedule_not_found` 或 `schedule_conflict` |
+| `POST` | `/schedule/run` | `{ "id": "…" }` | 提交后的条目、`schedule_not_found` 或 `schedule_execution_pending` |
+| `POST` | `/schedule/delete-inactive` | `{}` | `{ deleted }`：这个 Host 删掉了多少个 ended 任务 |
+| `POST` | `/schedule/delivery-limits` | `{}` | `{ newSessionIntervalSeconds }` |
 
+### Schedule 的合并视图与逐任务归属
+
+远端 Host 的 Schedule 仍是它自己的注册表：隧道路由只透传管理调用，不把任务复制进这台机器的注册表。浏览器把 `ctx.remote.schedule` 的方法在本地包一层（`packages/local-plugin/src/client/schedule-merge.ts`）：`catalog` 合并本机与所有已连接且支持 `schedule.manage` 的 Host，`create` 按目标的镜像 Session 或镜像锚点目录决定属于哪台 Host，带合成 id（`waypoint-remote-schedule:<host>:<task>`）的 view/history/edit/run 走所属 Host，普通 id 原样交给原装实现。`deleteInactive` 先清远端、成功后才清本机；`deliveryLimits` 取各注册表的最大值。合成 id 里的 Session 引用由 Host 侧路由器（`packages/local-plugin/src/remote/schedule.ts`）映射成本地镜像 id。远端任务的变化通过 agent 的 `/schedule/events` 流回到本机，转发为 `schedule/changed`，浏览器的原装管理器据此重新读取合并后的目录。
+
+能力 `schedule.manage` 与 `schedule.events` 只在 Host 真正组合了 Schedule 服务时才被广告。缺任一能力的远端不会出现在合并结果里；对它的管理调用以 `mirror/unsupported` 拒绝，而不是伪装成本地任务。`schedule/input-invalid` 与 `schedule/target-archived` 由远端 Schedule 服务产生，经本地失败信封的 `details.remoteCode` 保留，让浏览器原装界面继续按 Host 的校验码给出改正提示。
 `workspaceId` 与 `cwd` 互斥。一次提示要么带非空 `text`，要么带至少一个非文本的 `content` 部件——`image` 与 `file` 都算，且在有它们时 `text` 可以为空。提示**不携带模型选择**：`provider`/`model`/`reasoningEffort` 一旦出现在这个请求体里就会被拒（`request/invalid`），因为远端一看到它们就会再跑一次选模型，等于让每条消息重新定一次模型。模型是会话自己的状态，只由 `session-model` 路由写入。 `requestId` 必须是非空字符串：空串或非字符串会被拒绝（`request/invalid`），因为它会被记成 `source.rpcId` 然后什么也匹配不上，读起来就是"主机把这条提示弄丢了"。请求体上限 256 KiB，`session.prompt` 与 `command.execute` 是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，含 base64 附件）；超限返回 `request/too-large`。未知路径返回 JSON 的 `route/not-found` 信封。
 
 已知路径上用错方法返回 `405` 加错误码 `request/invalid`。这覆盖"对只接受 POST 的路由发 GET"、"对读路由发 POST"，以及任何不是 `GET` 或 `POST` 的方法。于是客户端可以依赖方法检查，而不必把超时当成一种可能的答案。
@@ -597,6 +614,8 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 | 终端空闲关闭 | `terminalIdleTimeoutMs` 1 800 000 ms；`0` 关闭；清扫间隔是 `idle/4`，钳到 10 ms–60 s | agent 配置 |
 | 审批 / 提问等待 | `approvalTimeoutMs` 与 `questionTimeoutMs` 为 0 —— 无限等待；各自 ≤ 86 400 000 ms | agent 配置 |
 | 流保活 | `heartbeatMs` 15 000（1 000–300 000） | agent 配置 |
+| Schedule 列表 | `limit` 1–500、默认 100，`offset` 非负整数 | Host 的 `list`；agent 只透传 |
+| Schedule 历史 | `limit` 1–100，整数 | agent 与 Host 各检查一次 |
 
 ## 18. 包表面：契约与内部
 
@@ -622,43 +641,22 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 一句话：**同一个问题在请求侧已被类型系统兜住，再加一层表只会多一处要同步的地方。**
 
-`index.ts` exports 251 symbols in total. They split into 129 contract symbols and 122 symbols that no other package consumes, of which 2 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
+`index.ts` exports 288 symbols in total. They split into 149 contract symbols and 139 symbols that no other package consumes, of which 4 are referenced nowhere at all（下面三段的段落标记 `Import contract (… symbols)`、`Internal (… symbols)`、`Used inside … (…)`、`Referenced nowhere (…)` 是门禁解析的锚点，改文案时不要动它们）。名单里的每个名字都在上面注明的分组里逐条列出；`scripts/check/protocol-surface.mjs` 从源码树重算这些数字，增删一个导出时跑它，两者不一致会有测试失败。
 
-> **名单的口径，先读这一段。** 18 个分组里逐条列出的名字加起来是 **128** 个，而契约符号只有 **127** 个：`StartSubagentResult` 同时出现在"Sessions and prompts"（23 组里）与"Forwarded subagents"（4 组里），因为它是那两处语义都要用到的那一个名字。每组的小计各自等于它下面列出的名字数——`protocol-surface.test.mjs` 断言的正是这一条——但"18 组之和等于 127"这条更强的断言**没有任何检查在管**，这正是这个重复能长期活下去的原因。下面把重复项显式标出，不再声称每个名字只出现一次。
+> **名单的口径。** 每个导出的名字只出现在一个分组里；分组名和每个名字的大小写都以 `scripts/check/protocol-surface.mjs` 的重算结果为准。
 
-**Import contract (129 symbols).** 由另一个包的**生产**代码通过具名导入消费，或通过 `RemoteAgentClient` 的签名到达。改动或移除其中任何一个都是跨包变更。纯类型导入与值导入计数完全相同——`import type { Foo }` 与 `import { type Foo }` 指名同一个依赖，消费者选了哪种拼写从不决定一个名字落到哪一组。测试文件不算消费者：一个只为拼 URL 而导入路径构造器的测试并不能让它成为契约的一部分。
+**Import contract (149 symbols).** 由另一个包的**生产**代码通过具名导入消费，或通过 `RemoteAgentClient` 的签名到达。改动或移除其中任何一个都是跨包变更。纯类型导入与值导入计数完全相同——`import type { Foo }` 与 `import { type Foo }` 指名同一个依赖，消费者选了哪种拼写从不决定一个名字落到哪一组。测试文件不算消费者：一个只为拼 **Import contract (149 symbols).** 由另一个包的**生产**代码通过具名导入消费，或通过 `RemoteAgentClient` 的签名到达。改动或移除其中任何一个都是跨包变更。纯类型导入与值导入计数完全相同——`import type { Foo }` 与 `import { type Foo }` 指名同一个依赖，消费者选了哪种拼写从不决定一个名字落到哪一组。测试文件不算消费者：一个只为拼 URL 而导入路径构造器的测试并不能让它成为契约的一部分。
 
-- 版本与头 (9): `PROTOCOL_VERSION`, `AGENT_API_PREFIX`, `HEADER_PROTOCOL_VERSION`, `HEADER_SERVER_PROTOCOL_VERSION`, `HEADER_HOST_ID`, `HEADER_AGENT_VERSION`, `HEADER_REQUEST_ID`, `negotiateProtocol`, `parseProtocolHeader`
-- 客户端、路由与游标 (5): `RemoteAgentClient`, `matchAgentRoute`, `AgentRoute`, `EventCursor`, `parseCursorQuery`
-- 发现与凭据 (6): `AgentDiscoveryState`, `isAgentDiscoveryState`, `isAgentLive`, `isAgentReachable`, `MIN_TOKEN_LENGTH`, `isTokenLengthAcceptable`
-- 信封与错误 (3): `ApiSuccess`, `ApiFailure`, `RemoteProtocolError`
-- 主机与工作区 (8): `AgentCapability`, `HostInfo`, `RemoteWorkspace`, `CreateWorkspaceRequest`, `ListWorkspacesResult`, `RenameWorkspaceResult`, `RenameWorkspaceRequest`, `DeleteWorkspaceResult`
-- 会话与提示 (25): `RemoteSessionSummary`, `RemoteSessionEvent`, `RemoteSessionEventPage`, `SessionSnapshot`, `SessionStreamFrame`, `ListSessionsResult`, `RemoteAssistantFrame`, `AcceptedPreset`, `AcceptedResult`, `CreateSessionRequest`, `CreateSessionResult`, `PromptSessionRequest`, `PromptContentPart`, `PromptFilePart`, `PromptDeliveryMode`, `SelectModelRequest`, `AttachmentReadRequest`, `AttachmentReadResult`, `RenameSessionResult`, `ForkSessionRequest`, `ForkSessionResult`, `StartSubagentRequest`, `StartSubagentResult`（与"转发的子 agent"组重复）, `RemoteWorkingDirectoryResult`, `AGENT_PROMPT_BODY_BYTES`
-- 远端目录 (7): `RemoteCommandCatalogResult`, `RemoteSkillCatalogResult`, `RemoteSkillEntry`, `RemoteCatalogRequest`, `RemoteCommandDescriptor`, `RemoteCommandExecuteRequest`, `isRemoteCommandAttachmentList`
-- 远端命令执行 (2): `RemoteCommandExecuteResult`, `RemoteCommandOutcome`
-- 远端命令部件 (1): `RemoteCommandAttachment`
-- 文件 (16): `AGENT_PAGE_BYTES`, `MAX_ATTACHMENT_READ_BYTES`, `MAX_LISTED_ENTRIES`, `RemoteFileReferenceRequest`, `RemoteFileReferenceResult`, `RemoteFileStat`, `RemoteFileText`, `RemoteFileBytes`, `RemoteFileEntry`, `RemoteFileListing`, `RemoteFileReferenceCandidate`, `RemoteFileWatchFrame`, `RemoteDirectoryListing`, `RemoteFileSearchRequest`, `RemoteFileSearchResult`, `RemoteFileSearchMatch`
-- Git (3): `AGENT_STREAM_BYTES`, `RemoteGitRequest`, `RemoteGitResult`
-- 审查数据 (4): `RemoteWorkspaceChangesSummary`, `RemoteWorkspaceFileDiff`, `RemoteChangesSummaryRequest`, `RemoteChangesDiffRequest`
-- 终端 (7): `RemoteTerminalCreateRequest`, `RemoteTerminalFrame`, `RemoteTerminalInfo`, `RemoteTerminalInput`, `AGENT_TERMINAL_BUFFER_BYTES`, `AGENT_TERMINAL_MAX_COLS`, `AGENT_TERMINAL_MAX_ROWS`
-- 模型 (5): `ModelCatalogResult`, `RemoteModel`, `RemoteModelFailure`, `RemoteModelGroup`, `RemoteModelReasoning`
-- 审批、JSON 与 Web UI (6): `ApprovalOutcome`, `RemoteApprovalPolicy`, `RemoteApprovalFrame`, `RemoteApprovalRequest`, `JsonValue`, `WebUrlResult`
-- 提问 (5): `RemoteQuestionAnswerItem`, `RemoteQuestionFrame`, `RemoteQuestionItem`, `RemoteQuestionOutcome`, `RemoteQuestionRequest`
-- 转发的会话状态与 job 流 (13): `RemoteGoalRequest`, `RemoteGoalResult`, `RemoteGoalView`, `RemoteGoalRef`, `RemoteGoalBlockReason`, `RemoteTeamModeRequest`, `RemoteTeamModeResult`, `RemoteJobListFrame`, `RemoteJobFollowFrame`, `RemoteSessionPending`, `RemoteQueueMutationRequest`, `RemoteQueueMutationResult`, `RemoteQueueTextBlock`
-- 转发的子 agent (5): `StartSubagentResult`（与"会话与提示"组重复，同一名字）, `SubagentObservation`, `SubagentResultValue`, `SubagentStopReason`, `SubagentPromptPart`
+- 契约导出 (149): `AGENT_API_PREFIX`, `AGENT_PAGE_BYTES`, `AGENT_PROMPT_BODY_BYTES`, `AGENT_STREAM_BYTES`, `AGENT_TERMINAL_BUFFER_BYTES`, `AGENT_TERMINAL_MAX_COLS`, `AGENT_TERMINAL_MAX_ROWS`, `AcceptedPreset`, `AcceptedResult`, `AgentCapability`, `AgentDiscoveryState`, `AgentRoute`, `ApiFailure`, `ApiSuccess`, `ApprovalOutcome`, `AttachmentReadRequest`, `AttachmentReadResult`, `CreateSessionRequest`, `CreateSessionResult`, `CreateWorkspaceRequest`, `DeleteWorkspaceResult`, `EventCursor`, `ForkSessionRequest`, `ForkSessionResult`, `HEADER_AGENT_VERSION`, `HEADER_HOST_ID`, `HEADER_PROTOCOL_VERSION`, `HEADER_REQUEST_ID`, `HEADER_SERVER_PROTOCOL_VERSION`, `HostInfo`, `JsonValue`, `ListSessionsResult`, `ListWorkspacesResult`, `MAX_ATTACHMENT_READ_BYTES`, `MAX_LISTED_ENTRIES`, `MIN_TOKEN_LENGTH`, `ModelCatalogResult`, `PROTOCOL_VERSION`, `PromptContentPart`, `PromptDeliveryMode`, `PromptFilePart`, `PromptSessionRequest`, `RemoteAgentClient`, `RemoteApprovalFrame`, `RemoteApprovalPolicy`, `RemoteApprovalRequest`, `RemoteAssistantFrame`, `RemoteCatalogRequest`, `RemoteChangesDiffRequest`, `RemoteChangesSummaryRequest`, `RemoteCommandAttachment`, `RemoteCommandCatalogResult`, `RemoteCommandDescriptor`, `RemoteCommandExecuteRequest`, `RemoteCommandExecuteResult`, `RemoteCommandOutcome`, `RemoteDirectoryListing`, `RemoteFileBytes`, `RemoteFileEntry`, `RemoteFileListing`, `RemoteFileReferenceCandidate`, `RemoteFileReferenceRequest`, `RemoteFileReferenceResult`, `RemoteFileSearchMatch`, `RemoteFileSearchRequest`, `RemoteFileSearchResult`, `RemoteFileStat`, `RemoteFileText`, `RemoteFileWatchFrame`, `RemoteGitRequest`, `RemoteGitResult`, `RemoteGoalBlockReason`, `RemoteGoalRef`, `RemoteGoalRequest`, `RemoteGoalResult`, `RemoteGoalView`, `RemoteJobFollowFrame`, `RemoteJobListFrame`, `RemoteModel`, `RemoteModelFailure`, `RemoteModelGroup`, `RemoteModelReasoning`, `RemoteProtocolError`, `RemoteQuestionAnswerItem`, `RemoteQuestionFrame`, `RemoteQuestionItem`, `RemoteQuestionOutcome`, `RemoteQuestionRequest`, `RemoteQueueMutationRequest`, `RemoteQueueMutationResult`, `RemoteQueueTextBlock`, `RemoteScheduleCreateRequest`, `RemoteScheduleDeleteInactiveResult`, `RemoteScheduleDeliveryLimits`, `RemoteScheduleEditRequest`, `RemoteScheduleEditResult`, `RemoteScheduleEntry`, `RemoteScheduleEventFrame`, `RemoteScheduleHistoryRequest`, `RemoteScheduleHistoryResult`, `RemoteScheduleListRequest`, `RemoteScheduleListResult`, `RemoteSchedulePatch`, `RemoteScheduleRunResult`, `RemoteScheduleSessionCreate`, `RemoteScheduleTarget`, `RemoteScheduleTargetRequest`, `RemoteScheduleViewRequest`, `RemoteScheduleViewResult`, `RemoteSessionEvent`, `RemoteSessionEventPage`, `RemoteSessionPending`, `RemoteSessionSummary`, `RemoteSkillCatalogResult`, `RemoteSkillEntry`, `RemoteTeamModeRequest`, `RemoteTeamModeResult`, `RemoteTerminalCreateRequest`, `RemoteTerminalFrame`, `RemoteTerminalInfo`, `RemoteTerminalInput`, `RemoteWorkingDirectoryResult`, `RemoteWorkspace`, `RemoteWorkspaceChangesSummary`, `RemoteWorkspaceFileDiff`, `RenameSessionResult`, `RenameWorkspaceRequest`, `RenameWorkspaceResult`, `SelectModelRequest`, `SessionSnapshot`, `SessionStreamFrame`, `StartSubagentRequest`, `StartSubagentResult`, `SubagentObservation`, `SubagentPromptPart`, `SubagentResultValue`, `SubagentStopReason`, `WebUrlResult`, `isAgentDiscoveryState`, `isAgentLive`, `isAgentReachable`, `isRemoteCommandAttachmentList`, `isTokenLengthAcceptable`, `matchAgentRoute`, `negotiateProtocol`, `parseCursorQuery`, `parseProtocolHeader`, `parseRemoteScheduleId`, `remoteScheduleId`
 
-**Internal (122 symbols).** 从 `index.ts` 导出但没有任何其他包消费。把它们当私有的：它们不携带跨包保证，`packages/protocol/src` 之外的任何地方都不该开始导入它们，除非先提升到上面的契约里。
+**Internal (139 symbols).** 从 `index.ts` 导出但没有任何其他包消费。把它们当私有的：它们不携带跨包保证，`packages/protocol/src` 之外的任何地方都不该开始导入它们，除非先提升到上面的契约里。
 
-*Used inside `packages/protocol/src` (122).*
+*Used inside `packages/protocol/src` (135).*
 
-- 守卫 (51): `isAcceptedPreset`, `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`, `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isForkSessionResult`, `isHostInfoValue`, `isListSessionsResult`, `isListWorkspacesResult`, `isModelCatalogResult`, `isProtocolSupported`, `isRecord`, `isRemoteApprovalFrame`, `isRemoteAssistantFrame`, `isRemoteChangesDiff`, `isRemoteChangesSummary`, `isRemoteCommandCatalogResult`, `isRemoteCommandExecuteResult`, `isRemoteDirectoryListing`, `isRemoteFileBytes`, `isRemoteFileListing`, `isRemoteFileReferenceResult`, `isRemoteFileSearchResult`, `isRemoteFileStat`, `isRemoteFileText`, `isRemoteFileWatchFrame`, `isRemoteGitResult`, `isRemoteGoalResult`, `isRemoteJobFollowFrame`, `isRemoteJobListFrame`, `isRemoteQuestionFrame`, `isRemoteQueueMutationResult`, `isRemoteSessionEventPage`, `isRemoteSessionPending`, `isRemoteSkillCatalogResult`, `isRemoteTeamModeResult`, `isRemoteTerminalFrame`, `isRemoteTerminalInfo`, `isRemoteTerminalListResult`, `isRemoteWorkingDirectoryResult`, `isRemoteWorkspace`, `isRenameSessionResult`, `isRenameWorkspaceResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`, `isStartSubagentResult`, `isSubagentObservation`, `isWebUrlResult`
-- 路径构造器 (30): `AGENT_ROUTES`, `directoryListPath`, `fileWatchPath`, `sessionArchivePath`, `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionForkPath`, `sessionGoalsPath`, `sessionJobFollowPath`, `sessionJobsPath`, `sessionModelPath`, `sessionPath`, `sessionPendingPath`, `sessionPromptPath`, `sessionQueuePath`, `sessionRenamePath`, `sessionSubagentStartPath`, `sessionSubagentPath`, `sessionSubagentDisposePath`, `sessionTeamPath`, `sessionUnarchivePath`, `sessionWorkingDirectoryPath`, `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`, `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
-- 包内使用的类型、常量与函数 (39): `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `httpStatusForCode`, `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`, `PROTOCOL_ERROR_CODES`, `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`, `RemoteAgentClientOptions`, `RemoteCommandInput`, `RemoteDirectoryEntry`, `RemoteFailure`, `RemoteFileSearchEntryType`, `RemoteGoalActivation`, `RemoteGoalOperation`, `RemoteGoalPhase`, `RemoteJobChannel`, `RemoteJobChunk`, `RemoteJobOutput`, `RemoteJobStatus`, `RemoteJobView`, `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionOption`, `RemoteQueueAction`, `RemoteReasoningEffort`, `RemoteTerminalListResult`, `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`, `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetApprovalPolicyRequest`, `SseMessage`, `parseSseStream`
+- 包内使用的导出 (135): `AGENT_ROUTES`, `CursorAcceptance`, `DEFAULT_REQUEST_TIMEOUT_MS`, `DISCOVERY_STATE_VERSION`, `JsonPrimitive`, `MAX_SUPPORTED_PROTOCOL_VERSION`, `MIN_SUPPORTED_PROTOCOL_VERSION`, `PROTOCOL_ERROR_CODES`, `PromptImagePart`, `ProtocolErrorCode`, `ProtocolNegotiation`, `RemoteAgentClientOptions`, `RemoteCommandInput`, `RemoteDirectoryEntry`, `RemoteFailure`, `RemoteFileSearchEntryType`, `RemoteGoalActivation`, `RemoteGoalOperation`, `RemoteGoalPhase`, `RemoteJobChannel`, `RemoteJobChunk`, `RemoteJobOutput`, `RemoteJobStatus`, `RemoteJobView`, `RemoteModelCatalog`, `RemoteProtocolErrorInit`, `RemoteQuestionOption`, `RemoteQueueAction`, `RemoteReasoningEffort`, `RemoteScheduleDeliveryRecord`, `RemoteScheduleHistoryPage`, `RemoteScheduleMiss`, `RemoteScheduleReceipt`, `RemoteScheduleRetention`, `RemoteTerminalListResult`, `RemoteTerminalShell`, `RemoteWorkingDirectoryRequest`, `RemoteWorkspaceChangedFile`, `RemoteWorkspaceDiffHunk`, `SessionSnapshotOptions`, `SessionStreamEndReason`, `SetApprovalPolicyRequest`, `SseMessage`, `directoryListPath`, `fileWatchPath`, `httpStatusForCode`, `isAcceptedPreset`, `isAcceptedResult`, `isApiFailure`, `isAttachmentReadResult`, `isCreateSessionResult`, `isCursor`, `isDeleteWorkspaceResult`, `isForkSessionResult`, `isHostInfoValue`, `isListSessionsResult`, `isListWorkspacesResult`, `isModelCatalogResult`, `isProtocolSupported`, `isRecord`, `isRemoteApprovalFrame`, `isRemoteAssistantFrame`, `isRemoteChangesDiff`, `isRemoteChangesSummary`, `isRemoteCommandCatalogResult`, `isRemoteCommandExecuteResult`, `isRemoteDirectoryListing`, `isRemoteFileBytes`, `isRemoteFileListing`, `isRemoteFileReferenceResult`, `isRemoteFileSearchResult`, `isRemoteFileStat`, `isRemoteFileText`, `isRemoteFileWatchFrame`, `isRemoteGitResult`, `isRemoteGoalResult`, `isRemoteJobFollowFrame`, `isRemoteJobListFrame`, `isRemoteQuestionFrame`, `isRemoteQueueMutationResult`, `isRemoteScheduleCatalog`, `isRemoteScheduleDeleteInactive`, `isRemoteScheduleDeliveryLimits`, `isRemoteScheduleEditResult`, `isRemoteScheduleEntry`, `isRemoteScheduleEventFrame`, `isRemoteScheduleHistoryResult`, `isRemoteScheduleListResult`, `isRemoteScheduleRunResult`, `isRemoteScheduleViewResult`, `isRemoteSessionEventPage`, `isRemoteSessionPending`, `isRemoteSkillCatalogResult`, `isRemoteTeamModeResult`, `isRemoteTerminalFrame`, `isRemoteTerminalInfo`, `isRemoteTerminalListResult`, `isRemoteWorkingDirectoryResult`, `isRemoteWorkspace`, `isRenameSessionResult`, `isRenameWorkspaceResult`, `isRetryableCode`, `isSessionSnapshot`, `isSessionStreamFrame`, `isStartSubagentResult`, `isSubagentObservation`, `isWebUrlResult`, `parseSseStream`, `sessionArchivePath`, `sessionAssistantEventsPath`, `sessionCancelPath`, `sessionEventsPath`, `sessionForkPath`, `sessionGoalsPath`, `sessionJobFollowPath`, `sessionJobsPath`, `sessionModelPath`, `sessionPath`, `sessionPendingPath`, `sessionPromptPath`, `sessionQueuePath`, `sessionRenamePath`, `sessionSubagentDisposePath`, `sessionSubagentPath`, `sessionSubagentStartPath`, `sessionTeamPath`, `sessionUnarchivePath`, `sessionWorkingDirectoryPath`, `terminalAttachPath`, `terminalClosePath`, `terminalInputPath`, `terminalRenamePath`, `workspaceDeletePath`, `workspaceRenamePath`, `workspaceSessionsPath`
 
-*Referenced nowhere (2).*
+*Referenced nowhere (4).*
 
-- `ApiEnvelope`, `isApiSuccess`
+- 未引用 (4): `ApiEnvelope`, `isApiSuccess`, `isRemoteScheduleMiss`, `scheduleCatalogPath`
 
-`ApiEnvelope` is 这两个里唯一一个连本包内都无人指名的：它是 `ApiSuccess<T> | ApiFailure` 的联合别名，`isApiSuccess` 则没有任何模块调用，但它作为 `isApiFailure` 守卫对的正面一半被导出，而客户端对每个请求都用后者。拆开一对守卫比留一个没人用的守卫读起来更糟，所以两个都留着。
-
-相关页：[architecture.md](architecture.md)、[configuration.md](../usage/configuration.md)、[operations.md](../usage/operations.md)、[development.md](../contributing/development.md)、[adapting-to-dsh-releases.md](../contributing/adapting-to-dsh-releases.md)
+[configuration.md](../usage/configuration.md)、[operations.md](../usage/operations.md)、[development.md](../contributing/development.md)、[adapting-to-dsh-releases.md](../contributing/adapting-to-dsh-releases.md)

@@ -25,12 +25,10 @@ import { installRemoteSubprocess } from '../../src/remote/subprocess.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
 import { harness } from '../support/mirror-fixture.ts'
 
-/** One host, one catch-all workspace: nothing real names a path below it. */
+/** One host with an ungrouped session: nothing real names a path below it. */
 const ungroupedCatalog = {
   hosts: [{ id: 'host-a', label: 'a', phase: 'connected' as const }],
-  perHost: {
-    'host-a': [{ workspaceId: 'ungrouped:home', path: '/data/home/user00', title: 'home' }],
-  },
+  perHost: { 'host-a': [] },
 }
 
 /** Two hosts serving the same absolute directory, which no string can separate. */
@@ -51,6 +49,13 @@ type Catalog = typeof ungroupedCatalog | typeof tiedCatalog
 async function mounted(catalog: Catalog) {
   const fixture = harness()
   fixture.setRemoteCatalog(catalog)
+  if (catalog === ungroupedCatalog) {
+    fixture.setRemote([{
+      sessionId: 'session-parent', workspaceId: null, cwd: '/data/home/user00',
+      createdAt: '2026-10-25T10:00:00.000Z', live: true, eventCount: 4,
+    }])
+    fixture.setSnapshot('session-parent', { cursor: 0, live: false, truncated: false, events: [] })
+  }
   await fixture.service.sync()
   return fixture
 }
@@ -60,7 +65,8 @@ async function anchorOf(fixture: ReturnType<typeof harness>, hostId: string): Pr
   const state = await fixture.state() as unknown as {
     workspaces: Record<string, { hostId: string; anchor: string }>
   }
-  const record = Object.values(state.workspaces).find(workspace => workspace.hostId === hostId)
+  const records = Object.values(state.workspaces).filter(workspace => workspace.hostId === hostId)
+  const record = records.find(workspace => (workspace as { kind?: string }).kind === 'workspace') ?? records[0]
   assert.ok(record !== undefined, `no workspace record for ${hostId}`)
   return record.anchor
 }

@@ -86,6 +86,18 @@ import type {
   RemoteTerminalInfo,
   RemoteTerminalListResult,
 } from './terminal.ts'
+import type {
+  RemoteScheduleDeleteInactiveResult,
+  RemoteScheduleDeliveryLimits,
+  RemoteScheduleEditResult,
+  RemoteScheduleEntry,
+  RemoteScheduleEventFrame,
+  RemoteScheduleHistoryResult,
+  RemoteScheduleListResult,
+  RemoteScheduleMiss,
+  RemoteScheduleRunResult,
+  RemoteScheduleViewResult,
+} from './schedule.ts'
 
 /** True for a non-array object. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -963,4 +975,101 @@ export function isRemoteAssistantFrame(value: unknown): value is RemoteAssistant
   if (outcome.kind === 'abandoned') return true
   if (outcome.kind !== 'committed') return false
   return isString(outcome.eventType) && typeof outcome.seq === 'number'
+}
+
+/** Whether a value names a Schedule target the host can report. */
+function isScheduleTarget(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  if (value.kind === 'session') return isString(value.sessionId) && value.sessionId !== ''
+  if (value.kind !== 'new_once' && value.kind !== 'new') return false
+  if (value.kind === 'new_once' && (!isString(value.sessionId) || value.sessionId === '')) return false
+  const create = value.create
+  return isRecord(create)
+    && (create.cwd === undefined || isString(create.cwd))
+    && (create.agentPreset === undefined || isString(create.agentPreset))
+}
+
+/** Guard for one task the manager lists or views. */
+export function isRemoteScheduleEntry(value: unknown): value is RemoteScheduleEntry {
+  if (!isRecord(value) || !isString(value.id) || value.id === '') return false
+  if (!isString(value.kind) || !isString(value.title) || !isString(value.prompt)) return false
+  if (!isString(value.scheduledAt)) return false
+  if (value.status !== 'active' && value.status !== 'paused' && value.status !== 'ended') return false
+  if (!isScheduleTarget(value.target)) return false
+  if (!Array.isArray(value.involvedSessionIds) || !isStringArray(value.involvedSessionIds)) return false
+  if (value.lastDelivery !== undefined) {
+    const receipt = value.lastDelivery
+    if (!isRecord(receipt)) return false
+    if (!isString(receipt.scheduledAt) || !isString(receipt.deliveredAt)) return false
+    if (!isString(receipt.messageId) || !isString(receipt.targetSessionId)) return false
+  }
+  return true
+}
+
+/** Guard for a task lookup miss. */
+export function isRemoteScheduleMiss(value: unknown): value is RemoteScheduleMiss {
+  return isRecord(value)
+    && isString(value.id)
+    && (value.code === 'schedule_not_found' || value.code === 'delivery_cursor_not_found')
+}
+
+/** Guard for a single-task view result. */
+export function isRemoteScheduleViewResult(value: unknown): value is RemoteScheduleViewResult {
+  return isRemoteScheduleEntry(value)
+    || (isRecord(value) && isString(value.id) && value.code === 'schedule_not_found')
+}
+
+/** Guard for one page of the Host-wide task list. */
+export function isRemoteScheduleListResult(value: unknown): value is RemoteScheduleListResult {
+  if (!isRecord(value) || !Array.isArray(value.items)) return false
+  if (!value.items.every(isRemoteScheduleEntry)) return false
+  return typeof value.shown === 'number'
+    && typeof value.total === 'number'
+    && typeof value.limit === 'number'
+    && typeof value.offset === 'number'
+}
+
+/** Guard for one saved-delivery page or its miss. */
+export function isRemoteScheduleHistoryResult(value: unknown): value is RemoteScheduleHistoryResult {
+  if (!isRecord(value) || !isString(value.id)) return false
+  if (value.code === 'schedule_not_found' || value.code === 'delivery_cursor_not_found') return true
+  if (!Array.isArray(value.records) || !value.records.every(isRecord)) return false
+  return typeof value.earlierRecordsUnavailable === 'boolean'
+    && typeof value.earlierRecordsPruned === 'boolean'
+    && isRecord(value.retention)
+}
+
+/** Guard for the Schedule invalidation stream. */
+export function isRemoteScheduleEventFrame(value: unknown): value is RemoteScheduleEventFrame {
+  return isRecord(value) && (value.type === 'ready' || value.type === 'changed')
+}
+
+/** Guard for the complete Schedule task list. */
+export function isRemoteScheduleCatalog(value: unknown): value is RemoteScheduleEntry[] {
+  return Array.isArray(value) && value.every(isRemoteScheduleEntry)
+}
+
+/** Guard for one edit or deletion result. */
+export function isRemoteScheduleEditResult(value: unknown): value is RemoteScheduleEditResult {
+  if (isRemoteScheduleEntry(value)) return true
+  if (!isRecord(value) || !isString(value.id)) return false
+  if (value.deleted === true) return true
+  return value.code === 'schedule_not_found' || value.code === 'schedule_conflict'
+}
+
+/** Guard for one immediate-run result. */
+export function isRemoteScheduleRunResult(value: unknown): value is RemoteScheduleRunResult {
+  if (isRemoteScheduleEntry(value)) return true
+  if (!isRecord(value) || !isString(value.id)) return false
+  return value.code === 'schedule_not_found' || value.code === 'schedule_execution_pending'
+}
+
+/** Guard for an ended-task clear result. */
+export function isRemoteScheduleDeleteInactive(value: unknown): value is RemoteScheduleDeleteInactiveResult {
+  return isRecord(value) && typeof value.deleted === 'number'
+}
+
+/** Guard for the Host's delivery limits. */
+export function isRemoteScheduleDeliveryLimits(value: unknown): value is RemoteScheduleDeliveryLimits {
+  return isRecord(value) && typeof value.newSessionIntervalSeconds === 'number'
 }

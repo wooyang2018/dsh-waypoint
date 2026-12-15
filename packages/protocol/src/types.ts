@@ -36,6 +36,10 @@ export type AgentCapability =
    * the directory and every session log; only the registration goes.
    */
   | 'workspace.delete'
+  /** The agent serves the Schedule management routes for the Host's registry. */
+  | 'schedule.manage'
+  /** The agent streams Schedule invalidation frames for the Host's registry. */
+  | 'schedule.events'
   | 'session.list'
   | 'session.snapshot'
   | 'session.follow'

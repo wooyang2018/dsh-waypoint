@@ -19,6 +19,14 @@ import type {
   PromptDeliveryMode,
   RemoteCommandExecuteResult,
   RemoteGoalView,
+  RemoteScheduleCreateRequest,
+  RemoteScheduleEditRequest,
+  RemoteScheduleEditResult,
+  RemoteScheduleEntry,
+  RemoteScheduleHistoryResult,
+  RemoteScheduleRunResult,
+  RemoteScheduleTargetRequest,
+  RemoteScheduleViewResult,
   RemoteSessionSummary,
   RemoteWorkspace,
   RenameWorkspaceResult,
@@ -74,6 +82,15 @@ export type HostApiEndpoint =
   | 'host/files/stat'
   | 'host/files/bytes'
   | 'host/files/search'
+  | 'schedule/catalog'
+  | 'schedule/route'
+  | 'schedule/view'
+  | 'schedule/history'
+  | 'schedule/create'
+  | 'schedule/edit'
+  | 'schedule/run'
+  | 'schedule/delete-inactive'
+  | 'schedule/delivery-limits'
 
 /** One active mirrored workspace, exposed for UI copy decisions. */
 export interface MirroredWorkspace {
@@ -480,6 +497,16 @@ export interface HostApiPayloads {
     includeHidden?: boolean
     respectGitignore?: boolean
   }
+  /** Every task this manager shows: local tasks first, then one block per connected host. */
+  'schedule/catalog': undefined
+  'schedule/route': { target?: RemoteScheduleTargetRequest }
+  'schedule/view': { id: string }
+  'schedule/history': { id: string; limit: number; before?: string }
+  'schedule/create': { hostId: string; request: RemoteScheduleCreateRequest }
+  'schedule/edit': RemoteScheduleEditRequest
+  'schedule/run': { id: string }
+  'schedule/delete-inactive': undefined
+  'schedule/delivery-limits': undefined
 }
 
 /** Values returned by each endpoint. */
@@ -537,4 +564,13 @@ export interface HostApiValues {
   'host/files/stat': MirrorFileResult
   'host/files/bytes': MirrorFileResult
   'host/files/search': MirrorFileResult
+  'schedule/catalog': readonly RemoteScheduleEntry[]
+  'schedule/route': { readonly kind: 'local' } | { readonly kind: 'host'; readonly hostId: string }
+  'schedule/view': RemoteScheduleViewResult
+  'schedule/history': RemoteScheduleHistoryResult
+  'schedule/create': RemoteScheduleEntry
+  'schedule/edit': RemoteScheduleEditResult
+  'schedule/run': RemoteScheduleRunResult
+  'schedule/delete-inactive': { readonly deleted: number }
+  'schedule/delivery-limits': { readonly newSessionIntervalSeconds?: number }
 }

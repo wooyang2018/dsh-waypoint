@@ -372,6 +372,18 @@ export interface WorkspaceMirrorPort {
   isTestHidden(remoteWorkspaceId: string, remotePath: string): boolean
   /** Find the local mirror workspace for one remote workspace. */
   localWorkspaceId(hostId: string, remoteWorkspaceId: string): string | undefined
+  /** Find the mirror for one remote Session without creating it. */
+  localSessionId(hostId: string, remoteSessionId: string): string | undefined
+  /** Every mirrored place record of one host, with its anchor and root. */
+  mirroredPlaces(hostId: string): Array<{
+    readonly kind: 'workspace' | 'ungrouped'
+    readonly anchor: string
+    readonly remoteRoot: string | undefined
+    readonly remoteWorkspaceId: string | undefined
+    readonly fromWorkspaceId: string | undefined
+  }>
+  /** Whether a local anchor belongs to a record the user removed. */
+  isAnchorRemoved(hostId: string, anchor: string): boolean
   /**
    * The host and remote registration behind one *local* workspace id.
    *

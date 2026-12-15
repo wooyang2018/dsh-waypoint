@@ -24,6 +24,11 @@ import type {
   SessionRoutingPort,
   WorkspaceMirrorPort,
 } from '../mirror/contracts.ts'
+import { RemoteScheduleRouter, type ScheduleMirrorPort } from '../remote/schedule.ts'
+import type {
+  RemoteScheduleCreateRequest,
+  RemoteScheduleTargetRequest,
+} from '@dsh-waypoint/protocol'
 import { listRemoteDirectories } from '../remote/directory.ts'
 import { listLocalDirectories } from '../remote/local-directory.ts'
 import {
@@ -495,6 +500,89 @@ const HANDLERS: EndpointHandlers = {
   'host/files/read': filesHandler('host/files/read'),
   'host/files/stat': filesHandler('host/files/stat'),
   'host/files/bytes': filesHandler('host/files/bytes'),
+  'schedule/route': ({ service, mirrors, payload }) => {
+    const body = payload === undefined ? {} : requireRecord(payload)
+    const target = optionalScheduleTarget(body.target)
+    return scheduleRouter(service, mirrors).routeForCreate(target === undefined ? {} : { target })
+  },
+  'schedule/catalog': async ({ service, mirrors }) => {
+    const router = scheduleRouter(service, mirrors)
+    const parts = await Promise.all(router.scheduleHosts().map(hostId => router.catalogOf(hostId)))
+    return parts.flat()
+  },
+  'schedule/view': ({ service, mirrors, payload }) =>
+    scheduleRouter(service, mirrors).view(requireStringField(payload, 'id')),
+  'schedule/history': ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const limit = body.limit
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new LocalError('request/invalid', 'schedule history limit must be an integer from 1 through 100')
+    }
+    const before = optionalStringField(body, 'before')
+    return scheduleRouter(service, mirrors).history(requireStringField(body, 'id'), {
+      limit,
+      ...before === undefined ? {} : { before },
+    })
+  },
+  'schedule/create': ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const request = requireRecord(body.request) as unknown as RemoteScheduleCreateRequest
+    return scheduleRouter(service, mirrors).create(requireStringField(body, 'hostId'), request)
+  },
+  'schedule/edit': ({ service, mirrors, payload }) => {
+    const body = requireRecord(payload)
+    const id = requireStringField(body, 'id')
+    const action = body.action
+    if (action !== 'update' && action !== 'delete') {
+      throw new LocalError('request/invalid', 'schedule edit action must be update or delete')
+    }
+    const expected = body.expectedUpdatedAt
+    if (expected !== undefined && expected !== null && typeof expected !== 'string') {
+      throw new LocalError('request/invalid', 'schedule expectedUpdatedAt must be a string or null')
+    }
+    const expectedUpdatedAt = expected === undefined ? {} : { expectedUpdatedAt: expected as string | null }
+    if (action === 'delete') {
+      return scheduleRouter(service, mirrors).edit(id, { action: 'delete', ...expectedUpdatedAt })
+    }
+    return scheduleRouter(service, mirrors).edit(id, {
+      action: 'update',
+      patch: requireRecord(body.patch) as never,
+      ...expectedUpdatedAt,
+    })
+  },
+  'schedule/run': ({ service, mirrors, payload }) =>
+    scheduleRouter(service, mirrors).run(requireStringField(payload, 'id')),
+  'schedule/delete-inactive': async ({ service, mirrors }) => {
+    const router = scheduleRouter(service, mirrors)
+    let deleted = 0
+    for (const hostId of router.scheduleHosts()) deleted += (await router.deleteInactive(hostId)).deleted
+    return { deleted }
+  },
+  'schedule/delivery-limits': async ({ service, mirrors }) => {
+    const router = scheduleRouter(service, mirrors)
+    const hostIds = router.scheduleHosts()
+    if (hostIds.length === 0) return {}
+    const limits = await Promise.all(hostIds.map(hostId => router.deliveryLimits(hostId)))
+    return { newSessionIntervalSeconds: Math.max(...limits.map(limit => limit.newSessionIntervalSeconds)) }
+  },
+}
+
+/** The Schedule router over the live registry and mirror ports. */
+function scheduleRouter(service: RemoteHostsService, mirrors: MirrorPorts | undefined): RemoteScheduleRouter {
+  return new RemoteScheduleRouter(service, mirrors as ScheduleMirrorPort | undefined)
+}
+
+/** Validate the optional target a create-route request carries. */
+function optionalScheduleTarget(value: unknown): RemoteScheduleTargetRequest | undefined {
+  if (value === undefined || value === null) return undefined
+  const target = requireRecord(value)
+  if (target.kind !== 'session' && target.kind !== 'new_once' && target.kind !== 'new') {
+    throw new LocalError('request/invalid', 'schedule target kind must be session, new_once or new')
+  }
+  if (target.kind === 'session' && requireStringField(target, 'sessionId') === '') {
+    throw new LocalError('request/invalid', 'schedule session target needs a sessionId')
+  }
+  return target as unknown as RemoteScheduleTargetRequest
 }
 
 async function dispatch(

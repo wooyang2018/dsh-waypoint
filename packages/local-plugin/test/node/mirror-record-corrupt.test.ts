@@ -84,7 +84,7 @@ describe('a mirror record this build cannot use', () => {
   it('refuses to re-map every Session over a version it does not know', async () => {
     const test = await mounted()
     try {
-      await restartWith(test, raw => raw.replace(/"version":\s*1/u, '"version": 99'))
+      await restartWith(test, raw => raw.replace(/"version":\s*2/u, '"version": 99'))
       const second = test.newService()
       await second.start()
       try {

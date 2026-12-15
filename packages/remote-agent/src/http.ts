@@ -55,6 +55,11 @@ import {
   asPromptRequest,
   asQuestionAnswer,
   asRenameRequest,
+  asScheduleCreateRequest,
+  asScheduleEditRequest,
+  asScheduleHistoryRequest,
+  asScheduleListRequest,
+  asScheduleViewRequest,
   asApprovalPolicyRequest,
   asPresetRequest,
   asSearchRequest,
@@ -71,6 +76,7 @@ import {
 } from './http-bodies.ts'
 import { parseBearer, tokensEqual } from './auth.ts'
 import { entry, type RouteHandlers } from './handler-table.ts'
+import { followSchedule, scheduleCall } from './schedule.ts'
 import { listDirectories, listFile, readBytes, readText, statFile, watchFile } from './files.ts'
 import { searchFiles } from './search.ts'
 import { listFileReferences } from './file-references.ts'
@@ -543,6 +549,62 @@ const AGENT_HANDLERS = {
       sendJson(res, await service.catalog.execute(asCommandExecuteRequest(body), watchCancellation(req, res)))
     },
   }),
+  'schedule-catalog': entry('schedule-catalog', {
+    GET: async (_route, { ctx, res }) => {
+      sendJson(res, await scheduleCall(ctx, service => service.catalog()))
+    },
+  }),
+  'schedule-list': entry('schedule-list', {
+    POST: async (_route, body, { ctx, res }) => {
+      const request = asScheduleListRequest(body)
+      sendJson(res, await scheduleCall(ctx, service => service.remoteList(request)))
+    },
+  }),
+  'schedule-view': entry('schedule-view', {
+    POST: async (_route, body, { ctx, res }) => {
+      const request = asScheduleViewRequest(body)
+      sendJson(res, await scheduleCall(ctx, service => service.view(request)))
+    },
+  }),
+  'schedule-history': entry('schedule-history', {
+    POST: async (_route, body, { ctx, res }) => {
+      const request = asScheduleHistoryRequest(body)
+      sendJson(res, await scheduleCall(ctx, service => service.remoteHistory(request)))
+    },
+  }),
+  'schedule-create': entry('schedule-create', {
+    POST: async (_route, body, { ctx, res }) => {
+      const request = asScheduleCreateRequest(body)
+      sendJson(res, await scheduleCall(ctx, service => service.remoteCreate(request)))
+    },
+  }),
+  'schedule-edit': entry('schedule-edit', {
+    POST: async (_route, body, { ctx, res }) => {
+      const request = asScheduleEditRequest(body)
+      sendJson(res, await scheduleCall(ctx, service => service.remoteEdit(request)))
+    },
+  }),
+  'schedule-run': entry('schedule-run', {
+    POST: async (_route, body, { ctx, res }) => {
+      const request = asScheduleViewRequest(body)
+      sendJson(res, await scheduleCall(ctx, service => service.run(request)))
+    },
+  }),
+  'schedule-delete-inactive': entry('schedule-delete-inactive', {
+    POST: async (_route, _body, { ctx, res }) => {
+      sendJson(res, await scheduleCall(ctx, service => service.deleteInactive()))
+    },
+  }),
+  'schedule-delivery-limits': entry('schedule-delivery-limits', {
+    GET: (_route, { ctx, res }) => {
+      sendJson(res, scheduleCall(ctx, service => service.deliveryLimits()))
+    },
+  }),
+  'schedule-events': entry('schedule-events', {
+    GET: async (_route, { ctx, req, res, service }) => {
+      await streamScheduleEvents(ctx, req, res, service.config.heartbeatMs)
+    },
+  }),
   'changes-diff': entry('changes-diff', {
     POST: async (_route, body, { ctx, req, res }) => {
       sendJson(res, await diffFor(ctx, asChangesDiffRequest(body), watchCancellation(req, res)))
@@ -873,6 +935,52 @@ function streamQuestions(service: RemoteAgentService, req: IncomingMessage, res:
   }
   req.on('close', close)
   req.on('error', close)
+}
+
+/**
+ * Stream Schedule invalidation frames for the Host's registry.
+ *
+ * The first frame is pulled before headers are written, so a host without a
+ * Schedule service answers with a normal failure instead of an empty stream.
+ * After `ready`, only "changed" travels: the browser refetches through the
+ * management routes rather than receiving task data on the stream.
+ */
+async function streamScheduleEvents(
+  ctx: Context,
+  req: IncomingMessage,
+  res: ServerResponse,
+  heartbeatMs: number,
+): Promise<void> {
+  const controller = new AbortController()
+  const onClose = (): void => { controller.abort() }
+  req.on('close', onClose)
+  const iterator = followSchedule(ctx, controller.signal)[Symbol.asyncIterator]()
+  let first: IteratorResult<{ readonly type: 'ready' | 'changed' }>
+  try {
+    first = await iterator.next()
+  } catch (error) {
+    req.off('close', onClose)
+    await iterator.return?.(undefined)
+    throw error
+  }
+  const sse = openSseStream(res, { cache: 'no-store', keepalive: 'event', intervalMs: heartbeatMs })
+  try {
+    if (!first.done) sse.write(first.value.type, first.value)
+    for (;;) {
+      const next = await iterator.next()
+      if (next.done) break
+      if (res.writableEnded) break
+      sse.write(next.value.type, next.value)
+    }
+    sse.close()
+  } catch (error) {
+    ctx.logger.warn('dsh-waypoint-agent: schedule stream failed: %s', String(error))
+    sse.close()
+  } finally {
+    req.off('close', onClose)
+    controller.abort()
+    await iterator.return?.(undefined)
+  }
 }
 
 /**

@@ -128,6 +128,7 @@ import {
   type ForwardedTeamService,
   type ForwardedWorkingDirectoryService,
 } from './forwarded.ts'
+import { scheduleService } from './schedule.ts'
 import {
   findWorkspaceId,
   projectSession,
@@ -560,6 +561,12 @@ export class RemoteAgentService {
         ...typeof this.#jobController()?.kill === 'function' ? ['session.job-kill' as const] : [],
         ...this.#teamService() === undefined ? [] : ['session.team' as const],
         ...this.#workingDirectoryService() === undefined ? [] : ['session.working-directory' as const],
+        // A host that composes no Schedule registry cannot answer for one, and
+        // the manager must not offer a manager tab that only fails on use.
+        ...scheduleService(this.ctx) === undefined ? [] : ['schedule.manage' as const],
+        // Separate from management: a host can store tasks and have no change
+        // stream, and a client that expects invalidation must know that.
+        ...scheduleService(this.ctx) === undefined ? [] : ['schedule.events' as const],
         // Conditional: the queue is this host's inbox, and editing it needs the
         // controller that owns it. A profile without one must not invite a write.
         ...this.ctx.get('sessionController') === undefined ? [] : ['session.queue' as const],

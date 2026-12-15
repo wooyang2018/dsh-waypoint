@@ -154,12 +154,6 @@ describe('mirrored namespace policy', () => {
     }
   })
 
-  it('declares Schedule as an intentional omission', () => {
-    // Host-global, not Session-addressed: adapting it is a feature of its own
-    // (design §6.5). What this pins is that the omission is *recorded*.
-    assert.equal(policyFor('schedule'), 'delegate')
-  })
-
   it('never classifies a replayed projection, so no code path can rewrite one', () => {
     // Todos, permission presets, plan mode, agent preset and model selection all
     // arrive in the event log and are already correct on a mirror. Naming them as
@@ -184,9 +178,9 @@ describe('mirrored namespace policy', () => {
     //
     // A change here means the page's table needs the same change in the same
     // commit. Do not "fix" this by editing these numbers alone.
-    assert.equal(Object.keys(MIRRORED_NAMESPACE_POLICY).length, 15, 'MIRRORED_NAMESPACE_POLICY entries')
+    assert.equal(Object.keys(MIRRORED_NAMESPACE_POLICY).length, 14, 'MIRRORED_NAMESPACE_POLICY entries')
     assert.equal(Object.keys(MIRRORED_METHOD_POLICY).length, 24, 'MIRRORED_METHOD_POLICY entries')
-    assert.equal(declaredNamespaces().length, 23, 'declared namespaces')
+    assert.equal(declaredNamespaces().length, 22, 'declared namespaces')
     assert.equal(adaptedNamespaces().length, 10, 'namespaces adapted per operation')
   })
 

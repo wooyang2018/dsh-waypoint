@@ -4,9 +4,9 @@
  * Three layers, and the order is the rule (`docs/internals/mirror-host-resolution.md`): a
  * real workspace claims the path, or two tie and only the Session can settle it,
  * or no real workspace names it and the Session's own host answers through any
- * record. The catch-all record a Session started in an uncovered directory gets
- * exists to host that Session — it must never answer "which workspace owns this
- * path", or `/data/home/user00` claims every project beneath it.
+ * record. An ungrouped home exists to host Sessions the host leaves outside
+ * every workspace — it must never answer "which workspace owns this path", or
+ * `/data/home/user00` claims every project beneath it.
  *
  * Read-only by construction: the records arrive through a closure, and the
  * predicate that decides whether one was removed is the caller's, because that
@@ -131,27 +131,20 @@ export class WorkspaceAttribution {
   }
 
   /**
-   * Whether a workspace record is a real remote workspace rather than the
-   * catch-all created for a Session that started in an uncovered directory.
+   * Whether a record is a real remote workspace rather than an ungrouped home.
    *
-   * An `ungrouped` record names no remote workspace, and its `remoteRoot` is
-   * whatever directory that Session began in — often an entire home directory.
-   * It exists to host Sessions and to appear in the sidebar; it names no
-   * checkout, so it must never answer "which workspace does this remote path
+   * An ungrouped home's `remoteRoot` is whatever directory its Sessions live
+   * in — often an entire home directory. It exists to host Sessions; it names
+   * no checkout, so it must never answer "which workspace does this remote path
    * belong to". Treating it as an ordinary root is what let `/data/home/user00`
    * claim every project beneath it on every host.
    *
-   * Both markers are checked because the record shape differs by origin: a
-   * synthesized record carries no remote workspace id, while one discovered from
-   * a remote listing keeps the `ungrouped:` id it was registered under.
-   *
-   * @param record - the workspace record to classify.
+   * @param record - the record to classify.
    * @returns whether the record describes a real remote workspace.
    */
   #isRealWorkspace(record: WorkspaceRecord): boolean {
     if (record.remoteRoot === undefined) return false
-    if (record.remoteWorkspaceId === null) return false
-    return !record.remoteWorkspaceId.startsWith('ungrouped:')
+    return record.kind === 'workspace'
   }
 
   /**
@@ -176,14 +169,14 @@ export class WorkspaceAttribution {
   }
 
   /**
-   * The workspace a Session's own remote path resolves to, catch-all records included.
+   * The workspace a Session's own remote path resolves to, ungrouped homes included.
    *
    * `remoteContextForRemotePath` answers "which of this host's *real* workspaces
    * mirrors the path" — the right question for attribution, and the wrong one for
-   * a Session that started inside an `ungrouped` record: no real workspace names
-   * that directory, yet the Session demonstrably lives there. The host comes from
-   * the Session (layer 3), and only then is that one host asked. The path never
-   * picks a host.
+   * a Session living in an ungrouped home: no real workspace names that
+   * directory, yet the Session demonstrably lives there. The host comes from the
+   * Session (layer 3), and only then is that one host asked. The path never picks
+   * a host.
    *
    * @param sessionId - the Session the work is for.
    * @param path - an absolute POSIX path in some host's execution world.
@@ -200,12 +193,12 @@ export class WorkspaceAttribution {
   }
 
   /**
-   * The longest workspace root on one host that covers a remote path.
+   * The longest record root on one host that covers a remote path.
    *
    * @param path - an absolute POSIX path in that host's execution world.
    * @param hostId - the host whose records may answer.
-   * @param includeUngrouped - whether catch-all records may answer too.
-   * @returns the covering workspace, when one exists.
+   * @param includeUngrouped - whether ungrouped homes may answer too.
+   * @returns the covering record's context, when one exists.
    */
   contextForPathOnHost(path: string, hostId: string, includeUngrouped: boolean): RemoteFileContext | undefined {
     if (!isRemoteAbsolute(path)) return undefined
