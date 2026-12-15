@@ -141,7 +141,6 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 | 为每个 subagent backend 预组合远端 profile | 远端 profile 确实由我们写（`packages/installer` 的 overlay），但把每个 backend 都塞进去会让远端启动变成一个兼容矩阵；猜错一次就是远端 `dsh web` 起不来，而那正是 `reconcileModelEnvironment` 已经在防的一类故障 |
 | `ctx.fs` 的写方法也转发到远端 | 写远端文件要一次远端路径校验加一条冲突规则（远端版本 vs 本地编辑），而锚点目录在本机是空的——一个在锚点上打开编辑器的人会把文件写进一个假目录。它与上一条绑在一起才有意义 |
 | 用响应头剥离代理让页面能在侧栏渲染 | 那等于让插件替远端站点关掉它自己选的保护（`X-Frame-Options`），同时仍然过不了混合内容与 framebusting，还把用户 dev 流量变成插件 MITM。真正的解法早已存在并且更便宜：`ForwardDelivery` 的载体回退（sidebar → window → 系统浏览器） |
-| 为 `jobs.kill` 之外的拒绝补本地替代实现 | 剩余三项各自的理由不同：子会话的 prompt/interrupt 要活子会话（远端有，缺路由，属于待办）；反馈会与镜像重放争第二个写者；实时工具结果只存在于跑过那个工具的进程内存里 |
 | 镜像会话转发实时工具结果（`toolResults/watch`） | 明确不做：镜像转写已经重放持久化的 `tool/result`，工具卡片本来就会显示结果；`watch` 只是 trajectory inspector 的实时视图，读的是跑过那个工具的进程内存里的临时 JSON 值，不持久，也不是历史。所以对镜像会话它仍以空流结束，这是决定而不是未完成 |
 | 给 fork 拒绝的两个残余情形补动作 | 两个可操作 code（`session/fork-unavailable`、`session/migration-required`）已由 `mirror/refusals.ts` 保留，侧栏按它们分支。残余的是 DSH 自己的文案表——仓库外那半改不动，仓库内那半不值一个补丁 |
 | 支持 Windows 远端 | 明确不支持，不是待办：bootstrap 只渲染 POSIX bash、`node.ts` 的 `uname` 白名单只收 Linux/macOS、`StartMode` 只有 POSIX 的 `systemd|nohup|none`、远端路径命名空间也是 POSIX 的。这里没有可重复的 Windows 远端验证环境，也不会再建第二份渲染器 |

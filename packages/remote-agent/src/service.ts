@@ -90,7 +90,16 @@ import {
   type SessionStreamFrame,
   type StartSubagentRequest,
   type StartSubagentResult,
+  type SubagentInterruptReceipt,
   type SubagentObservation,
+  type SubagentPromptReceipt,
+  type SubagentPromptRequest,
+  type RemoteMessageFeedbackDeleteRequest,
+  type RemoteMessageFeedbackDeleteResult,
+  type RemoteMessageFeedbackPutRequest,
+  type RemoteMessageFeedbackPutResult,
+  type RemoteSessionFeedbackRequest,
+  type RemoteSessionFeedbackResult,
   type RemoteApprovalPolicy,
   type WebUrlResult,
   type AttachmentReadRequest,
@@ -124,7 +133,10 @@ import {
   type ForwardedFileUploads,
   type ForwardedGoalService,
   type ForwardedJobController,
+  type ForwardedMessageFeedback,
   type ForwardedPlanModeService,
+  type ForwardedSessionFeedback,
+  type ForwardedSubagentControl,
   type ForwardedTeamService,
   type ForwardedWorkingDirectoryService,
 } from './forwarded.ts'
@@ -526,6 +538,17 @@ export class RemoteAgentService {
         ...this.#canStartSubagent() && this.#attachmentAdmission() !== undefined
           ? ['subagent.images' as const]
           : [],
+        // Child control is two verbs over the host's own process state: a
+        // continuation prompt targets the child's live inbox, and an interrupt
+        // cancels the child's live turn. Each is advertised only when its method
+        // exists, because a release can expose one without the other.
+        ...typeof this.#subagentControl()?.prompt === 'function' ? ['subagent.prompt' as const] : [],
+        ...typeof this.#subagentControl()?.interruptByUser === 'function' ? ['subagent.interrupt' as const] : [],
+        // Feedback writes append to the Session log the host owns. Advertised
+        // only when the service composes the write, so a client refuses before
+        // sending instead of learning about a missing service from a 500.
+        ...this.#messageFeedbackService() === undefined ? [] : ['session.message-feedback' as const],
+        ...this.#sessionFeedbackService() === undefined ? [] : ['session.feedback' as const],
         ...this.#canSetApprovalPolicy() ? ['session.approval' as const] : [],
         'session.prompt',
         // Unconditional: the route is always here, and so is the field this
@@ -623,6 +646,34 @@ export class RemoteAgentService {
   #canStartSubagent(): boolean {
     const subagents = this.ctx.get('subagents') as { startActivation?: unknown } | undefined
     return typeof subagents?.startActivation === 'function'
+  }
+
+  /**
+   * The subagent control methods, when this profile's `subagents` service has
+   * them. A profile may compose a runtime that can prompt and interrupt but not
+   * start, or the reverse, so the two control methods are checked by their own
+   * presence rather than folded into {@link #canStartSubagent}.
+   */
+  #subagentControl(): ForwardedSubagentControl | undefined {
+    const subagents = this.ctx.get('subagents') as ForwardedSubagentControl | undefined
+    if (subagents === undefined) return undefined
+    return typeof subagents.prompt === 'function' || typeof subagents.interruptByUser === 'function'
+      ? subagents
+      : undefined
+  }
+
+  /** The Host's per-message feedback service, when this profile composes it. */
+  #messageFeedbackService(): ForwardedMessageFeedback | undefined {
+    const feedback = contextService<ForwardedMessageFeedback>(this.ctx, 'messageFeedback')
+    return feedback !== undefined && typeof feedback.put === 'function' && typeof feedback.delete === 'function'
+      ? feedback
+      : undefined
+  }
+
+  /** The Host's Session-level feedback service, when this profile composes it. */
+  #sessionFeedbackService(): ForwardedSessionFeedback | undefined {
+    const feedback = contextService<ForwardedSessionFeedback>(this.ctx, 'sessionFeedback')
+    return feedback !== undefined && typeof feedback.record === 'function' ? feedback : undefined
   }
 
   /**
@@ -897,6 +948,69 @@ export class RemoteAgentService {
    */
   async disposeSubagent(sessionId: string, childId: string): Promise<void> {
     await disposeForwardedSubagent(this.#subagentReceipts, sessionId, childId)
+  }
+
+  /**
+   * Deliver one browser-authored message to a continuable child on this host.
+   *
+   * Delegates to {@link promptForwardedSubagent}, so the parent-child
+   * verification and the error vocabulary are shared with the module-level test
+   * that proves them. The host's own `prompt` admits image parts into its
+   * attachment store; this route performs no admission of its own.
+   *
+   * @param sessionId - remote parent Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   * @param request - identity, delivery, content and optional browser zone.
+   * @param signal - caller cancellation, forwarded to the host.
+   * @returns the accepted message's inbox identity.
+   */
+  promptSubagent(
+    sessionId: string,
+    childId: string,
+    request: SubagentPromptRequest,
+    signal?: AbortSignal,
+  ): Promise<SubagentPromptReceipt> {
+    return promptForwardedSubagent(this.ctx, sessionId, childId, request, signal)
+  }
+
+  /**
+   * Interrupt a running child's turn on this host.
+   *
+   * @param sessionId - remote parent Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   * @returns the host's admission receipt.
+   */
+  interruptSubagent(sessionId: string, childId: string): Promise<SubagentInterruptReceipt> {
+    return interruptForwardedSubagent(this.ctx, sessionId, childId)
+  }
+
+  /**
+   * Create or replace per-message feedback on a remote Session.
+   *
+   * The result is passed through verbatim — the host's own strict union,
+   * including a version conflict with the authoritative item.
+   */
+  putMessageFeedback(
+    sessionId: string,
+    request: RemoteMessageFeedbackPutRequest,
+  ): Promise<RemoteMessageFeedbackPutResult> {
+    return putForwardedMessageFeedback(this.ctx, sessionId, request)
+  }
+
+  /** Delete per-message feedback on a remote Session, passing the host's result through. */
+  deleteMessageFeedback(
+    sessionId: string,
+    request: RemoteMessageFeedbackDeleteRequest,
+  ): Promise<RemoteMessageFeedbackDeleteResult> {
+    return deleteForwardedMessageFeedback(this.ctx, sessionId, request)
+  }
+
+  /** Record Session-level feedback on a remote Session, passing the host's result through. */
+  recordSessionFeedback(
+    sessionId: string,
+    request: RemoteSessionFeedbackRequest,
+  ): Promise<RemoteSessionFeedbackResult> {
+    return recordForwardedSessionFeedback(this.ctx, sessionId, request)
   }
 
   /**
@@ -2833,6 +2947,302 @@ function unknownSubagentProvider(provider: string, sessionId: string): RemotePro
     code: 'subagent/unknown-provider',
     message: `this host composes no subagent backend named "${provider}"; no child was started for ${sessionId}`,
     details: { sessionId, provider },
+  })
+}
+
+/**
+ * Verify that a forwarded child belongs to the parent the route names.
+ *
+ * DSH's `subagents.prompt` authorizes the target through the child's own
+ * creation ancestry, but it never sees the parent this route carries; an
+ * address that named the wrong parent would otherwise be accepted and land on a
+ * child the caller was not authorized for. The header is the durable statement
+ * of that relationship, so a live child is read from `ctx.sessions` and a cold
+ * one from persistence without resuming it.
+ *
+ * @param ctx - host context carrying `sessions` and `sessionPersistence`.
+ * @param parentSessionId - parent Session named by the route.
+ * @param childId - child Session named by the route.
+ * @throws RemoteProtocolError `subagent/not-resumable` when the host holds no
+ *   such child, or `subagent/unauthorized` when the child's durable parent is
+ *   another Session.
+ */
+async function assertSubagentChild(
+  ctx: Context,
+  parentSessionId: string,
+  childId: string,
+): Promise<void> {
+  const sessions = ctx.get('sessions') as
+    | { get?(id: SessionId): { readonly header: SessionHeader } | undefined }
+    | undefined
+  const live = sessions?.get?.(childId as SessionId)
+  let header: SessionHeader | undefined = live?.header
+  if (header === undefined) {
+    const persistence = ctx.get('sessionPersistence') as
+      | { stat?(id: SessionId): Promise<{ readonly header: SessionHeader } | undefined> }
+      | undefined
+    if (typeof persistence?.stat === 'function') {
+      try {
+        header = (await persistence.stat(childId as SessionId))?.header
+      } catch {
+        header = undefined
+      }
+    }
+  }
+  if (header === undefined) {
+    throw new RemoteProtocolError({
+      code: 'subagent/not-resumable',
+      message: `subagent ${childId} is not available on this host`,
+      details: { childSessionId: childId },
+    })
+  }
+  if (String(header.parentSession ?? '') !== parentSessionId) {
+    throw new RemoteProtocolError({
+      code: 'subagent/unauthorized',
+      message: `subagent ${childId} is not a child of ${parentSessionId}`,
+      details: { childSessionId: childId },
+    })
+  }
+}
+
+/** The subagent control methods this composition provides, or undefined. */
+function subagentControlOf(ctx: Context): ForwardedSubagentControl | undefined {
+  return contextService<ForwardedSubagentControl>(ctx, 'subagents')
+}
+
+/**
+ * Deliver one browser-authored message to a continuable child on this host.
+ *
+ * The image parts travel as encoded bytes and are admitted by the host's own
+ * `subagents.prompt` (which calls `admitPromptContent`), so this function never
+ * pre-admits: doing so would mint a reference its own call cannot resolve. A
+ * `file` part is refused here because DSH's subagent prompt content union is
+ * text and image only, and silently dropping it would send a prompt missing
+ * what the caller attached.
+ *
+ * @param ctx - host context carrying `subagents`.
+ * @param parentSessionId - parent Session named by the route.
+ * @param childId - child Session named by the route.
+ * @param request - identity, delivery, content and optional browser zone.
+ * @param signal - caller cancellation, forwarded to the host.
+ * @returns the accepted message's inbox identity.
+ * @throws RemoteProtocolError for an incapable host, a wrong parent, or a
+ *   refusal translated into the subagent error vocabulary.
+ */
+export async function promptForwardedSubagent(
+  ctx: Context,
+  parentSessionId: string,
+  childId: string,
+  request: SubagentPromptRequest,
+  signal?: AbortSignal,
+): Promise<SubagentPromptReceipt> {
+  const control = subagentControlOf(ctx)
+  if (typeof control?.prompt !== 'function') {
+    throw new RemoteProtocolError({
+      code: 'subagent/unsupported',
+      message: `this host's DSH cannot prompt a subagent; nothing was sent to ${childId}`,
+      details: { childSessionId: childId },
+    })
+  }
+  if (request.content.some(part => (part as { type?: unknown }).type === 'file')) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'subagent prompts carry text and image parts only; a file part cannot be forwarded',
+    })
+  }
+  await assertSubagentChild(ctx, parentSessionId, childId)
+  try {
+    const receipt = await control.prompt(
+      { ...request, childSessionId: childId },
+      signal ?? new AbortController().signal,
+    )
+    return { messageId: String(receipt.messageId) }
+  } catch (error) {
+    throw translateSubagentPromptError(error, childId, signal)
+  }
+}
+
+/**
+ * Interrupt a running child's turn on this host.
+ *
+ * DSH's `interruptByUser` is synchronous; wrapping the value in a resolved
+ * promise keeps the route's shape uniform. An absent service or missing child
+ * is refused before anything is called, for the same reason as a prompt.
+ *
+ * @param ctx - host context carrying `subagents`.
+ * @param parentSessionId - parent Session named by the route.
+ * @param childId - child Session named by the route.
+ * @returns the host's admission receipt.
+ */
+export async function interruptForwardedSubagent(
+  ctx: Context,
+  parentSessionId: string,
+  childId: string,
+): Promise<SubagentInterruptReceipt> {
+  const control = subagentControlOf(ctx)
+  if (typeof control?.interruptByUser !== 'function') {
+    throw new RemoteProtocolError({
+      code: 'subagent/unsupported',
+      message: `this host's DSH cannot interrupt a subagent; nothing was sent to ${childId}`,
+      details: { childSessionId: childId },
+    })
+  }
+  await assertSubagentChild(ctx, parentSessionId, childId)
+  try {
+    await control.interruptByUser(childId)
+    return { accepted: true }
+  } catch (error) {
+    throw translateSubagentInterruptError(error, childId)
+  }
+}
+
+/** Map one host refusal from `subagents.prompt` into this protocol's codes. */
+function translateSubagentPromptError(
+  error: unknown,
+  childId: string,
+  signal: AbortSignal | undefined,
+): unknown {
+  if (error instanceof RemoteProtocolError) return error
+  const code = remoteErrorCode(error)
+  const message = messageOf(error)
+  if (signal?.aborted === true || code === 'gateway/cancelled') {
+    return new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'subagent prompt was cancelled',
+      details: { childSessionId: childId },
+      cause: error,
+    })
+  }
+  if (code === 'gateway/bad-request') {
+    return new RemoteProtocolError({
+      code: 'request/invalid',
+      message: message === '' ? 'invalid subagent prompt request' : message,
+      details: { childSessionId: childId },
+      cause: error,
+    })
+  }
+  if (
+    code === 'subagent/not-resumable'
+    || code === 'subagent/unauthorized'
+    || code === 'subagent/delivery-unavailable'
+    || code === 'subagent/attachment-invalid'
+    || code === 'subagent/invalid-time-zone'
+  ) {
+    return new RemoteProtocolError({
+      code,
+      message: message === '' ? 'the subagent prompt was refused' : message,
+      details: { childSessionId: childId },
+      cause: error,
+    })
+  }
+  return new RemoteProtocolError({
+    code: 'internal',
+    message: message === '' ? `failed to prompt subagent ${childId}` : message,
+    details: { childSessionId: childId },
+    cause: error,
+  })
+}
+
+/** Map one host refusal from `subagents.interruptByUser` into this protocol's codes. */
+function translateSubagentInterruptError(error: unknown, childId: string): unknown {
+  if (error instanceof RemoteProtocolError) return error
+  const code = remoteErrorCode(error)
+  const message = messageOf(error)
+  if (code === 'gateway/bad-request') {
+    return new RemoteProtocolError({
+      code: 'request/invalid',
+      message: message === '' ? 'invalid subagent interrupt request' : message,
+      details: { childSessionId: childId },
+      cause: error,
+    })
+  }
+  return new RemoteProtocolError({
+    code: 'internal',
+    message: message === '' ? `failed to interrupt subagent ${childId}` : message,
+    details: { childSessionId: childId },
+    cause: error,
+  })
+}
+
+/**
+ * Create or replace per-message feedback on a remote Session.
+ *
+ * The host's result is passed through verbatim, including a business failure
+ * such as `version-conflict` with its authoritative item: that union is DSH's
+ * vocabulary, and the local side branches on it to let the user retry against
+ * the current value.
+ */
+export async function putForwardedMessageFeedback(
+  ctx: Context,
+  sessionId: string,
+  request: RemoteMessageFeedbackPutRequest,
+): Promise<RemoteMessageFeedbackPutResult> {
+  const feedback = contextService<ForwardedMessageFeedback>(ctx, 'messageFeedback')
+  if (feedback === undefined || typeof feedback.put !== 'function') {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'this host composes no message-feedback service',
+      details: { sessionId },
+    })
+  }
+  try {
+    return await feedback.put({ ...request, sessionId }) as RemoteMessageFeedbackPutResult
+  } catch (error) {
+    throw messageFeedbackError(error, sessionId)
+  }
+}
+
+/** Delete per-message feedback on a remote Session, passing the host's result through. */
+export async function deleteForwardedMessageFeedback(
+  ctx: Context,
+  sessionId: string,
+  request: RemoteMessageFeedbackDeleteRequest,
+): Promise<RemoteMessageFeedbackDeleteResult> {
+  const feedback = contextService<ForwardedMessageFeedback>(ctx, 'messageFeedback')
+  if (feedback === undefined || typeof feedback.delete !== 'function') {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'this host composes no message-feedback service',
+      details: { sessionId },
+    })
+  }
+  try {
+    return await feedback.delete({ ...request, sessionId }) as RemoteMessageFeedbackDeleteResult
+  } catch (error) {
+    throw messageFeedbackError(error, sessionId)
+  }
+}
+
+/** Record Session-level feedback on a remote Session, passing the host's result through. */
+export async function recordForwardedSessionFeedback(
+  ctx: Context,
+  sessionId: string,
+  request: RemoteSessionFeedbackRequest,
+): Promise<RemoteSessionFeedbackResult> {
+  const feedback = contextService<ForwardedSessionFeedback>(ctx, 'sessionFeedback')
+  if (feedback === undefined || typeof feedback.record !== 'function') {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'this host composes no session-feedback service',
+      details: { sessionId },
+    })
+  }
+  try {
+    return await feedback.record({ ...request, sessionId }) as RemoteSessionFeedbackResult
+  } catch (error) {
+    throw messageFeedbackError(error, sessionId)
+  }
+}
+
+/** A thrown feedback-service failure: a genuine fault, keeping the host's sentence. */
+function messageFeedbackError(error: unknown, sessionId: string): unknown {
+  if (error instanceof RemoteProtocolError) return error
+  const message = messageOf(error)
+  return new RemoteProtocolError({
+    code: 'internal',
+    message: message === '' ? `feedback operation failed for session ${sessionId}` : message,
+    details: { sessionId },
+    cause: error,
   })
 }
 

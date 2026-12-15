@@ -132,6 +132,42 @@ export const PROTOCOL_ERROR_CODES = [
    */
   'subagent/unknown-child',
   /**
+   * The addressed child cannot take a continuation.
+   *
+   * DSH answers this for a one-shot child, a child with no continuation state,
+   * or one whose log cannot be restored. Retrying the same prompt cannot help.
+   */
+  'subagent/not-resumable',
+  /**
+   * The child exists but its inbox cannot admit the message now.
+   *
+   * A draining or closing activation, a reached concurrency limit, or a
+   * persistence failure on the owning host. The caller may retry once the
+   * condition clears.
+   */
+  'subagent/delivery-unavailable',
+  /**
+   * The child's model refused the content, or image admission failed.
+   *
+   * Kept apart from `request/invalid`: the request was well formed, and the
+   * host's own reason says whether the image bytes or the model's capability
+   * was the problem.
+   */
+  'subagent/attachment-invalid',
+  /**
+   * The child is not a member of the tree the address names.
+   *
+   * DSH verifies the parent-child relationship on the host; this code reports
+   * that verification failed, not that the address was malformed.
+   */
+  'subagent/unauthorized',
+  /**
+   * A browser-supplied time zone is neither UTC nor a canonical IANA name.
+   *
+   * `details.value` names the rejected string.
+   */
+  'subagent/invalid-time-zone',
+  /**
    * The remote rejected a working-directory change: the path is empty or
    * otherwise malformed.
    */
@@ -195,6 +231,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'auth/invalid':
       return 401
     case 'auth/forbidden':
+    case 'subagent/unauthorized':
       return 403
     case 'request/invalid':
     case 'session/model-unavailable':
@@ -202,6 +239,8 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'working-directory/invalid':
     case 'git/rejected':
     case 'schedule/input-invalid':
+    case 'subagent/attachment-invalid':
+    case 'subagent/invalid-time-zone':
       return 400
     case 'request/too-large':
       return 413
@@ -227,6 +266,8 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'session/fork-unavailable':
     case 'session/migration-required':
     case 'subagent/refused':
+    case 'subagent/not-resumable':
+    case 'subagent/delivery-unavailable':
     case 'changes/unavailable':
     case 'terminal/unavailable':
     case 'schedule/target-archived':

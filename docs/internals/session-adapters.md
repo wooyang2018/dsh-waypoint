@@ -67,7 +67,7 @@
 
 为什么操作级要有自己的表：`job: 'forward'` 这个命名空间级默认是一个长期邀请。`job` 转发名册、拒绝 `kill`，而一个新增 `job/restart` 的版本不该因为"它的命名空间是 forward"就继承转发。所以被适配的命名空间被**逐个操作**枚举，新出现的东西落到 `uncoveredEndpoints` 而不是落进一个默认值。一个整命名空间只有一种策略的才进 `MIRRORED_NAMESPACE_POLICY`，被转发或被拒绝的命名空间**故意**不出现在那里。
 
-测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前账目（由 `namespace-policy.test.ts` 的 `keeps the counts the documentation states` 钉住，改数字时那条测试会先红）：`MIRRORED_NAMESPACE_POLICY` 15 条、`MIRRORED_METHOD_POLICY` 24 条，合并后声明 23 个命名空间，其中 10 个是被逐操作适配的（`agentPresets`、`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）。
+测试那一半钉住了本版本的 Agent 寻址清单（`HOST_REMOTE_NAMESPACES`，由 `scope.context === 'agent'` 导出），并在一个名字出现却没有策略时失败。当前账目（由 `namespace-policy.test.ts` 的 `keeps the counts the documentation states` 钉住，改数字时那条测试会先红）：`MIRRORED_NAMESPACE_POLICY` 15 条、`MIRRORED_METHOD_POLICY` 25 条，合并后声明 23 个命名空间，其中 10 个是被逐操作适配的（`agentPresets`、`agentTeams`、`goals`、`job`、`messageFeedback`、`session`、`sessionFeedback`、`subagents`、`toolResults`、`workspace`）。
 
 `agentPresets` 在这份清单里最容易被漏掉，因为它只在方法级出现一条（`agentPresets/select: 'forward'`）；而它的效果正是下面 §3 那句「已实体化的镜像上换 preset 转发给宿主」。
 
@@ -82,8 +82,9 @@
 | `job` | forward | `GET /sessions/:id/jobs` 流式返回宿主机自己的名册（`list`），`GET /sessions/:id/jobs/:jobId` 返回它的输出（`follow`） |
 | `job/kill` | forward | 停一个作业需要拥有它的那个注册表，而它现在有一条 `POST /sessions/:id/jobs/:jobId/kill`（`session.job-kill`）。本机**从不**发信号：那个 id 在这台机器上可能指向无关进程 |
 | `agentTeams` | forward | `POST /sessions/:id/team` 在宿主机上追加 `team/mode` |
-| `subagents/prompt`、`subagents/interruptByUser` | refuse | 子会话控制作用于活的远端进程状态；本地提示会往这个进程的收件箱里塞一段远端驱动的对话 |
-| 反馈类：`messageFeedback/put`、`messageFeedback/delete`、`sessionFeedback/record` | refuse | 反馈是写入会话日志，而日志的主人是另一台机器。本地记录会存在于任何地方之外。读（`messageFeedback/list`）是 `delegate`：那是"宿主机已经写下的东西"的读，本地答案是重放状态，凭空造一个更糟 |
+| `subagents/prompt`、`subagents/interruptByUser` | forward | 子会话控制作用于活的远端进程状态（收件箱与当前轮次）；本地提示会往这个进程的收件箱里塞一段远端驱动的对话。已实体化的镜像转发到拥有父会话的宿主机（`POST /sessions/:id/subagents/:childId/prompt` 与 `/interrupt`，能力 `subagent.prompt` / `subagent.interrupt`），草稿与本地会话保持原装实现 |
+| `subagents/selectModelByUser` | refuse | 为子会话选模型还没转发——它需要自己的路由，而这里的模型选择器只作用于本会话；显式拒绝而不是留成未分类 |
+| 反馈类：`messageFeedback/put`、`messageFeedback/delete`、`sessionFeedback/record` | forward | 反馈是写入会话日志，而日志的主人是另一台机器；已实体化的镜像把写发给宿主（`/sessions/:id/message-feedback`、`/message-feedback/delete`、`/feedback`，能力 `session.message-feedback`、`session.feedback`），结果联合原样回来（含 `version-conflict` 与 `session-not-found`）；草稿与本地会话保持原装实现。读（`messageFeedback/list`）是 `delegate`：那是“宿主机已经写下的东西”的读，本地答案是重放状态，凭空造一个更糟 |
 | `toolResults/watch` | refuse（空流） | 明确决定不转发：镜像转写已经重放持久化的 `tool/result`，工具卡片会显示结果；这个流只用于 trajectory inspector 的实时视图，读的是跑过那个工具的进程内存里的临时 JSON 值，不持久、也不是历史。流不带着帧就结束是契约表达"没有更多活值"的方式，不是待办 |
 | `session/fork` | forward | `POST /sessions/:id/fork` 让宿主机从**它的**日志里切出子会话，带上源预设与工作区；返回的远端子会话在本地 fork 作答之前就被镜像，而本地 `atSeq` 先被翻译成远端编号（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `workspace/pinSession`、`workspace/unpinSession` | local-view | 置顶顺序是用户所坐那台机器的侧栏偏好；远端用户保留他们自己的集合 |
@@ -391,7 +392,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 远端跑它自己的定义并把生命周期写进它自己的日志；两个事件经 [session-events.md](session-events.md#2-前置两条流加一个-poll) 回来，由 `dsh-client-ui-chat` 的命令节点渲染，所以本地侧什么也不合成。两条本地规则随之适用：
 
-- **`export` 与 `feedback` 对已实体化的镜像被拒绝。** 两者都作用于会话日志，而这一侧的副本是一份没有持久化日志在背后的投影：`/export` 的浏览器那一半按**本地**会话 id 从一个读持久化的路由下载（对一个种出来的镜像答 `session not found`），而这里的 `feedback/record` 永远到不了远端、并会在下一次重建时消失。拒绝文案点名远端 DSH web UI；浏览器那一半还拦截标题菜单的 Download 与 Feedback 项以及裸的 `/feedback` 对话框（`packages/local-plugin/src/client/mirror-command-refusals.ts`）。草稿的日志仍然是这台机器的，所以两者在那里照常工作。
+- **`export` 对已实体化的镜像被拒绝，`feedback` 转发到宿主机。** 两者都作用于会话日志，而这一侧的副本是一份没有持久化日志在背后的投影：`/export` 的浏览器那一半按**本地**会话 id 从一个读持久化的路由下载（对一个种出来的镜像答 `session not found`），所以它保持拒绝，文案点名远端 DSH web UI；浏览器那一半还拦截标题菜单的 Download 项（`packages/local-plugin/src/client/mirror-command-refusals.ts`）。`/feedback` 现在经 `/commands/execute` 在拥有日志的宿主机上执行，`feedback/record` 随重放回来；标题菜单的 Feedback 项与裸的 `/feedback` 对话框也不再被客户端拦截。草稿的日志仍然是这台机器的，所以两者在那里照常工作。
 - **`command/done` 的 `sourceEventSeq` 在远端编号里**，而命令节点把它采纳为它跟随的那条事件，所以 `remapRemoteEvent` 它改写进这份日志、并在目标未知时丢掉它（`commandDoneData`，`packages/local-plugin/src/mirror/events.ts`）。原样通过会让一条命令引用"本地恰好带那个 seq 的事件"——一个存在的、错误的、且不会被任何检查发现的答案。
 
 两条规则共享同一个判据：**凡是指向日志位置的值，都必须翻译；翻译不了就要丢，而不是猜。**
@@ -404,8 +405,8 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 这一段的行为由四个判断决定，它们按顺序发生，每个只回答一个问题，混起来读会得出错误结论。
 
-- **主机没广告 `session.catalog` 或 `session.command` → 拒绝。** `addressOf` 取到地址后调 `requireCapability`，主机没有广告那个能力就抛 `agent/unavailable`，`ui` 键是 `error.agentOutdated`，文案点名主机与那个能力。一个镜像会话的目录只有一个来源，所以本地注册表不能当替身：一份属于这台机器的菜单挂在远端会话下面，正是这套分类要消灭的分歧；主机掉线到没有健康文档时 `supportsAgent` 同样答否，落进同一个拒绝，因为不确定不是猜测的理由。`/export` 与 `/feedback` 不经过这道门——它们在它**之前**就按"日志属于谁"判断：已实体化的镜像拒绝，草稿保持本地。
-- **`mirrorRemoteCatalog: false` → 委托。** `addressOf` 第一步就返回 `undefined`，三个方法走原装实现（`packages/local-plugin/src/config.ts`，默认 `true`）。这是配置意图而不是能力协商：运维人员关掉的是转发本身，所以连拒绝也不该发生。例外与能力门那一类相同：`/export` 与 `/feedback` 在 `addressOf` 之前就判过了，所以关掉开关不会让一个已实体化的镜像重新获得本地执行。
+- **主机没广告 `session.catalog` 或 `session.command` → 拒绝。** `addressOf` 取到地址后调 `requireCapability`，主机没有广告那个能力就抛 `agent/unavailable`，`ui` 键是 `error.agentOutdated`，文案点名主机与那个能力。一个镜像会话的目录只有一个来源，所以本地注册表不能当替身：一份属于这台机器的菜单挂在远端会话下面，正是这套分类要消灭的分歧；主机掉线到没有健康文档时 `supportsAgent` 同样答否，落进同一个拒绝，因为不确定不是猜测的理由。`/export` 不经过这道门——它在它**之前**就按"日志属于谁"判断：已实体化的镜像拒绝，草稿保持本地。`/feedback` 也走命令路由的转发，因此同样受能力门与开关约束，已实体化镜像没有本地执行的回退。
+- **`mirrorRemoteCatalog: false` → 委托。** `addressOf` 第一步就返回 `undefined`，三个方法走原装实现（`packages/local-plugin/src/config.ts`，默认 `true`）。这是配置意图而不是能力协商：运维人员关掉的是转发本身，所以连拒绝也不该发生。例外是 `/export`：它在 `addressOf` 之前就判过了，所以关掉开关不会让一个已实体化的镜像重新获得本地执行；`/feedback` 与其它命令一样，开关关闭时委托给本地实现。
 - **没有镜像记录的会话 → 委托。** `catalogAddressFor` 答 `undefined` 时，这条会话的日志就在这台机器上，原装答案本来就是对的。**草稿不在这里。** 草稿有记录，按预设与远端根转发（`requestFor` 在没有 `remoteSessionId` 时发的就是 `agentPreset` 与 `cwd`），远端用它们解析那个预设的常设组合而不创建任何东西——打开一个 `/` 菜单不该在另一台机器上造出一个会话。
 - **能力在、但读取失败 → 记一条 warn 后落回。** 这条回退只有两条读路径有：`commands.list` 与 `sessionSkillCatalog.list` 各自 `catch` 之后记一条 warn（`remote command catalog unavailable` / `remote skill catalog unavailable`），再调原装方法。`commands.execute` **没有**回退，它的失败原样传播。（远端答"准入未命中"——这条命令不存在，或那一行解析不了——是另一回事：方法返回 `undefined`，浏览器据此退化成纯文本提示。那不是回退到本地实现，而是转达远端的答案。）
 
@@ -415,15 +416,13 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 ### 客户端那一半：为什么还要一层拒绝
 
-服务侧的拒绝覆盖"命令真的到达了服务"的情形，但 `/export` 与 `/feedback` 各有一个**纯浏览器**的半边，它们根本不经过服务方法：`/export` 的页面端按本地会话 id 起一次下载，而标题菜单的 Download 项与 Feedback 对话框走的是客户端自己的入口。所以客户端也装了一层（`installMirrorCommandRefusals`，`packages/local-plugin/src/client/mirror-command-refusals.ts`），拦三类触发点：
+服务侧的拒绝覆盖"命令真的到达了服务"的情形，但 `/export` 还有一个**纯浏览器**的半边，它根本不经过服务方法：`/export` 的页面端按本地会话 id 起一次下载，标题菜单的 Download 项也走客户端自己的入口。所以客户端也装了一层（`installMirrorCommandRefusals`，`packages/local-plugin/src/client/mirror-command-refusals.ts`），拦一个触发点：
 
-- 标题菜单的 **Feedback** 项，它调 `feedbackUi.openSession`；
-- 输入框里的裸 `/feedback`，它的客户端装饰会打开同一个对话框；
 - 标题菜单的 **Download** 项与 `/export` 的下载半边。
 
-这层用 `ctx.inject(['feedbackUi'], …)` 而不是硬依赖，所以一个没有组合 `feedbackUi` 的部署不会因为插件而加载失败——拒绝是"如果你有这个入口，我拦住它"，不是"我必须先有这个入口"。它拦的每一个入口都有自己的文案，点名远端 DSH web UI，因为这几条的唯一正确操作是去那台机器上做。
+这层用 `ctx.inject(['sessionLogDownload'], …)` 而不是硬依赖，所以一个没有组合该服务的部署不会因为插件而加载失败——拒绝是"如果你有这个入口，我拦住它"，不是"我必须先有这个入口"。它拦的入口有自己的文案，点名远端 DSH web UI，因为这条的唯一正确操作是去那台机器上做。
 
-**为什么服务侧与客户端两侧都要有，而不是只留一侧**：只留服务侧，`feedbackUi.openSession` 会在本地打开一个对话框，而用户提交后写入一个不存在的日志（或者更糟，写入本地投影）；只留客户端侧，任何绕过 UI 的调用者（脚本、另一个插件、一个后续版本的新入口）都会成功。两侧都有，且两侧的拒绝文案指向同一处，才是完整的。
+**为什么服务侧与客户端两侧都要有，而不是只留一侧**：只留服务侧，`sessionLogDownload.download` 会在本地读一个不存在的日志；只留客户端侧，任何绕过 UI 的调用者（脚本、另一个插件、一个后续版本的新入口）都会成功。两侧都有，且两侧的拒绝文案指向同一处，才是完整的。反馈不再属于这一节：它的写现在转发给宿主，所以对话框和裸 `/feedback` 在镜像上照常工作。
 
 ### 这一节怎么被验证
 
@@ -431,8 +430,8 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 | 层 | 证明什么 | 在哪 |
 |---|---|---|
-| 单元 | 哪个实现作答（转发 / 委托）、能力门、开关、草稿按预设寻址、两条读失败后的 warn 回退、`/export` 与 `/feedback` 的拒绝 | `test/node/remote-catalog.test.ts` |
-| 单元 | 客户端那一层拒绝（三个触发点，各带自己的文案） | `test/client/mirror-command-refusals.test.ts` |
+| 单元 | 哪个实现作答（转发 / 委托）、能力门、开关、草稿按预设寻址、两条读失败后的 warn 回退、`/export` 的拒绝与 `/feedback` 的转发 | `test/node/remote-catalog.test.ts` |
+| 单元 | 客户端那一层拒绝（Download 一个触发点，带自己的文案，以及 Feedback 对话框照常打开） | `test/client/mirror-command-refusals.test.ts` |
 | 端到端（无页面） | 带附件的命令：字节过真隧道、远端铸自己的收据、三条拒绝路径 | `test-e2e/command-attachments.e2e.ts` |
 | 验收（真主机 + 真浏览器） | 在镜像会话的输入框里敲 `/`，菜单里出现**只有远端才有**的命令 | `session-slash-menu` |
 

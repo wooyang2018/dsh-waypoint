@@ -52,23 +52,20 @@ import { replaceMethods } from './install.ts'
  * `command/executed` and fetches by the local session id, while the local Host's
  * ZIP route reads a *persisted* log. A seeded mirror has none, so the download
  * fails with `session not found` — and where one exists it ships this machine's
- * projection rather than the remote's authoritative log. `/feedback` appends a
- * `feedback/record` event to the local projection only: the remote never sees it
- * and a rebuild (workspace re-add, prune, another machine) discards it.
+ * projection rather than the remote's authoritative log. It is refused with a
+ * message naming the remote DSH web UI, the one place where the action can
+ * actually be performed. A draft mirror has no remote Session yet and its log
+ * belongs to this machine, so it keeps the local behaviour.
  *
- * Both are refused with a message naming the remote DSH web UI, the one place
- * where the action can actually be performed. A draft mirror has no remote
- * Session yet and its log belongs to this machine, so it keeps the local
- * behaviour.
+ * `/feedback` used to be refused here too; it now runs on the host through
+ * `/commands/execute`, so only the export remains.
  */
-const MIRROR_REFUSED_COMMANDS: ReadonlySet<string> = new Set(['export', 'feedback'])
+const MIRROR_REFUSED_COMMANDS: ReadonlySet<string> = new Set(['export'])
 
 /** Why one refused command cannot run here, phrased as the next action. */
-const MIRROR_REFUSED_TEXT: Readonly<Record<'export' | 'feedback', string>> = {
+const MIRROR_REFUSED_TEXT: Readonly<Record<'export', string>> = {
   export: 'the Session log download reads the log from the machine that owns this Session, '
     + 'and a mirrored Session does not keep one here; open this Session in the remote DSH web UI to export it',
-  feedback: 'session feedback is written into the Session log on the machine that owns this '
-    + 'Session, which a mirrored Session does not have here; submit it in the remote DSH web UI',
 }
 
 /** How long one resolved catalog answer is reused, in milliseconds. */
@@ -362,7 +359,7 @@ export function installRemoteCatalog(
           // describe and it keeps the local behaviour.
           const mirror = mirrors.mirrorFor(sessionId)
           if (mirror !== undefined && mirror.remoteSessionId !== '') {
-            return refuseMirroredCommand(name as 'export' | 'feedback')
+            return refuseMirroredCommand(name as 'export')
           }
           return originalExecute(agent, line, attachments, signal)
         }
@@ -484,7 +481,7 @@ export function installRemoteCatalog(
  * @returns the execution result to answer with.
  */
 function refuseMirroredCommand(
-  name: 'export' | 'feedback',
+  name: 'export',
 ): { readonly commandId: string; readonly result: { readonly kind: 'error'; readonly text: string } } {
   return {
     commandId: `refused-${name}`,

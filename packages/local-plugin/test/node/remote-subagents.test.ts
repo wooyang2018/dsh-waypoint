@@ -80,6 +80,14 @@ function fakeMirrors(options: {
     async stopForwardedSubagent(start: { remoteSessionId: string }) {
       stopped.push(start.remoteSessionId)
     },
+    forwardSubagentPrompt: async (childId: string) => {
+      forwardedTo.push({ sessionId: childId, spec: { op: 'prompt' } })
+      return { messageId: 'forwarded-message' }
+    },
+    forwardSubagentInterrupt: async (childId: string) => {
+      forwardedTo.push({ sessionId: childId, spec: { op: 'interrupt' } })
+      return { accepted: true }
+    },
   }
   return mirrors
 }
@@ -151,18 +159,22 @@ describe('subagent start forwarding', () => {
     assert.deepEqual(mirrors.forwardedTo, [])
   })
 
-  it('keeps refusing child control on a mirrored child', async () => {
+  it('forwards child control on a mirrored child', async () => {
     const subagents = fakeSubagents()
     const mirrors = fakeMirrors()
     install(subagents, mirrors)
-    assert.throws(() => subagents.prompt({ childSessionId: 'mirror-1' }), (error: any) => {
-      assert.equal(error.code, 'mirror/unsupported')
-      return true
+    const receipt = await subagents.prompt({
+      childSessionId: 'mirror-1',
+      requestId: 'r1',
+      delivery: 'queue',
+      content: [{ type: 'text', text: 'go' }],
     })
-    assert.throws(() => subagents.interruptByUser('mirror-1'), (error: any) => {
-      assert.equal(error.code, 'mirror/unsupported')
-      return true
-    })
-    assert.deepEqual(subagents.calls, [], 'neither refusal reached the stock implementation')
+    assert.deepEqual(receipt, { messageId: 'forwarded-message' })
+    assert.deepEqual(await subagents.interruptByUser('mirror-1'), { accepted: true })
+    assert.deepEqual(subagents.calls, [], 'neither forwarded call reached the stock implementation')
+    assert.deepEqual(mirrors.forwardedTo, [
+      { sessionId: 'mirror-1', spec: { op: 'prompt' } },
+      { sessionId: 'mirror-1', spec: { op: 'interrupt' } },
+    ])
   })
 })

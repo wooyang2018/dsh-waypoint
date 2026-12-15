@@ -62,9 +62,13 @@ import {
   asScheduleListRequest,
   asScheduleViewRequest,
   asApprovalPolicyRequest,
+  asMessageFeedbackDeleteRequest,
+  asMessageFeedbackPutRequest,
   asPresetRequest,
   asSearchRequest,
   asSelectModelRequest,
+  asSessionFeedbackRequest,
+  asSubagentPromptRequest,
   asSubagentStartRequest,
   asTeamModeRequest,
   asTerminalCreate,
@@ -107,6 +111,9 @@ const POST_BODY_LIMITS: Partial<Record<AgentRoute['kind'], number>> = {
   // reads the same ceiling rather than the 256 KiB default — which would refuse
   // a file the prompt route still sends, at a size that names no user file.
   'session-subagents': AGENT_PROMPT_BODY_BYTES,
+  // A continuation prompt can carry an image's base64 bytes for the same
+  // reason a prompt does, so it uses the same ceiling.
+  'session-subagent-prompt': AGENT_PROMPT_BODY_BYTES,
 }
 
 /** The one sentence every wrong-method request gets. */
@@ -435,6 +442,35 @@ const AGENT_HANDLERS = {
     POST: async (route, _body, { service, res }) => {
       await service.disposeSubagent(route.sessionId, route.childId)
       sendJson(res, { accepted: true })
+    },
+  }),
+  'session-subagent-prompt': entry('session-subagent-prompt', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.promptSubagent(
+        route.sessionId,
+        route.childId,
+        asSubagentPromptRequest(body),
+      ))
+    },
+  }),
+  'session-subagent-interrupt': entry('session-subagent-interrupt', {
+    POST: async (route, _body, { service, res }) => {
+      sendJson(res, await service.interruptSubagent(route.sessionId, route.childId))
+    },
+  }),
+  'session-message-feedback': entry('session-message-feedback', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.putMessageFeedback(route.sessionId, asMessageFeedbackPutRequest(body)))
+    },
+  }),
+  'session-message-feedback-delete': entry('session-message-feedback-delete', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.deleteMessageFeedback(route.sessionId, asMessageFeedbackDeleteRequest(body)))
+    },
+  }),
+  'session-feedback': entry('session-feedback', {
+    POST: async (route, body, { service, res }) => {
+      sendJson(res, await service.recordSessionFeedback(route.sessionId, asSessionFeedbackRequest(body)))
     },
   }),
   'session-goals': entry('session-goals', {

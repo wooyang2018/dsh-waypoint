@@ -733,6 +733,22 @@ export interface ForwardedSubagentPromptPart {
   readonly [key: string]: unknown
 }
 
+/**
+ * One continuation prompt a mirrored child receives, as DSH handed it over.
+ *
+ * Text is the child's message text; an image part names the local attachment
+ * the composer staged, which `forwardSubagentPrompt` reads from the local store
+ * and carries as encoded bytes. `requestId`, `delivery` and `clientTimeZone`
+ * travel unchanged, so the host persists the identity the client minted and the
+ * zone it sampled.
+ */
+export interface ForwardedSubagentPrompt {
+  readonly requestId: string
+  readonly delivery: 'queue' | 'steer'
+  readonly content: readonly ForwardedSubagentPromptPart[]
+  readonly clientTimeZone?: string
+}
+
 /** One child this side started on a host, as the interposer needs it. */
 export interface ForwardedSubagentStart {
   /** Host that owns the child. */

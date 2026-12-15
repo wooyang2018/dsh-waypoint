@@ -45,9 +45,17 @@ import type {
   RemoteGoalRequest,
   RemoteGoalResult,
   RemoteGoalView,
+  RemoteMessageFeedbackDeleteRequest,
+  RemoteMessageFeedbackDeleteResult,
+  RemoteMessageFeedbackPutRequest,
+  RemoteMessageFeedbackPutResult,
   RemoteSessionPending,
+  RemoteSessionFeedbackRequest,
+  RemoteSessionFeedbackResult,
   RemoteJobFollowFrame,
   RemoteJobListFrame,
+  SubagentInterruptReceipt,
+  SubagentPromptReceipt,
   SubagentResultValue,
 } from '@dsh-waypoint/protocol'
 import type {
@@ -55,6 +63,7 @@ import type {
   ForwardedPreset,
   ForwardedSubagentSpec,
   ForwardedSubagentStart,
+  ForwardedSubagentPrompt,
   MirrorModelSelection,
   MirrorQueueMutationRequest,
   MirrorQueueMutationValue,
@@ -285,6 +294,44 @@ export interface ForwardingPort {
    * leaves DSH's own local start in place.
    */
   forwardSubagentStart(localSessionId: string, spec: ForwardedSubagentSpec): Promise<ForwardedSubagentStart | undefined>
+  /**
+   * Deliver one browser-authored message to a mirrored child on its host.
+   *
+   * `undefined` means the child is not a materialized mirror, which leaves the
+   * stock local prompt in place. A materialized child forwards and returns the
+   * host's inbox receipt.
+   */
+  forwardSubagentPrompt(
+    localChildId: string,
+    request: ForwardedSubagentPrompt,
+  ): Promise<SubagentPromptReceipt | undefined>
+  /**
+   * Interrupt a running mirrored child's turn on its host.
+   *
+   * `undefined` means the child is not a materialized mirror; the adapter then
+   * keeps DSH's synchronous local interrupt.
+   */
+  forwardSubagentInterrupt(localChildId: string): Promise<SubagentInterruptReceipt | undefined>
+  /**
+   * Write per-message feedback on the host that owns the mirrored Session.
+   *
+   * `undefined` means the Session is not a materialized mirror (a local Session
+   * or a draft), so the caller keeps the stock write.
+   */
+  forwardMessageFeedbackPut(
+    localSessionId: string,
+    request: RemoteMessageFeedbackPutRequest,
+  ): Promise<RemoteMessageFeedbackPutResult | undefined>
+  /** Delete per-message feedback on the host that owns the mirrored Session. */
+  forwardMessageFeedbackDelete(
+    localSessionId: string,
+    request: RemoteMessageFeedbackDeleteRequest,
+  ): Promise<RemoteMessageFeedbackDeleteResult | undefined>
+  /** Record Session-level feedback on the host that owns the mirrored Session. */
+  forwardSessionFeedback(
+    localSessionId: string,
+    request: RemoteSessionFeedbackRequest,
+  ): Promise<RemoteSessionFeedbackResult | undefined>
   /** Wait for one forwarded child's mirrored turn to end, and report what it said. */
   awaitForwardedSubagent(start: ForwardedSubagentStart): Promise<SubagentResultValue>
   /** Cancel one forwarded child on its host and settle the promise its caller holds. */

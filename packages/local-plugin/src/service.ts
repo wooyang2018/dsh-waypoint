@@ -77,7 +77,16 @@ import {
   type SessionStreamFrame,
   type StartSubagentRequest,
   type StartSubagentResult,
+  type SubagentInterruptReceipt,
   type SubagentObservation,
+  type SubagentPromptReceipt,
+  type SubagentPromptRequest,
+  type RemoteMessageFeedbackDeleteRequest,
+  type RemoteMessageFeedbackDeleteResult,
+  type RemoteMessageFeedbackPutRequest,
+  type RemoteMessageFeedbackPutResult,
+  type RemoteSessionFeedbackRequest,
+  type RemoteSessionFeedbackResult,
   type RemoteApprovalPolicy,
   type WebUrlResult,
 } from '@dsh-waypoint/protocol'
@@ -1850,6 +1859,65 @@ export class RemoteHostsService {
    */
   async disposeRemoteSubagent(id: string, sessionId: string, childId: string): Promise<void> {
     await this.#withClient(id, client => client.disposeSubagent(sessionId, childId))
+  }
+
+  /**
+   * Deliver one message to a continuable child on its host.
+   *
+   * @param id - host id.
+   * @param sessionId - remote parent Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   * @param request - identity, delivery, content and optional browser zone.
+   * @param signal - caller cancellation.
+   * @returns the accepted message's inbox identity.
+   */
+  async promptRemoteSubagent(
+    id: string,
+    sessionId: string,
+    childId: string,
+    request: SubagentPromptRequest,
+    signal?: AbortSignal,
+  ): Promise<SubagentPromptReceipt> {
+    return this.#withClient(id, client => client.promptSubagent(sessionId, childId, request, signal))
+  }
+
+  /**
+   * Interrupt a running child's turn on its host.
+   *
+   * @param id - host id.
+   * @param sessionId - remote parent Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   * @returns the host's admission receipt.
+   */
+  async interruptRemoteSubagent(id: string, sessionId: string, childId: string): Promise<SubagentInterruptReceipt> {
+    return this.#withClient(id, client => client.interruptSubagent(sessionId, childId))
+  }
+
+  /** Create or replace per-message feedback on a remote Session. */
+  async putMessageFeedback(
+    id: string,
+    sessionId: string,
+    request: RemoteMessageFeedbackPutRequest,
+  ): Promise<RemoteMessageFeedbackPutResult> {
+    return this.#withClient(id, client => client.putMessageFeedback(sessionId, request))
+  }
+
+  /** Delete per-message feedback on a remote Session. */
+  async deleteMessageFeedback(
+    id: string,
+    sessionId: string,
+    request: RemoteMessageFeedbackDeleteRequest,
+  ): Promise<RemoteMessageFeedbackDeleteResult> {
+    return this.#withClient(id, client => client.deleteMessageFeedback(sessionId, request))
+  }
+
+  /** Record Session-level feedback on a remote Session. */
+  async recordSessionFeedback(
+    id: string,
+    sessionId: string,
+    request: RemoteSessionFeedbackRequest,
+  ): Promise<RemoteSessionFeedbackResult> {
+    return this.#withClient(id, client => client.recordSessionFeedback(sessionId, request))
   }
 
   /**

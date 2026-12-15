@@ -1,24 +1,17 @@
 /**
- * Refuse the two "about this Session" actions a mirrored Session cannot own.
+ * Refuse `/export` on a mirrored Session, where the local copy has no persisted log.
  *
- * `/export` and `feedback` both read or write the Session log, and a mirrored
- * Session's log lives on the machine that runs the conversation: the local copy
- * is a projection with no persisted log behind it. Running them here fails —
- * the ZIP download answers `session not found`, and a feedback record lands in a
- * projection the next rebuild discards — so the honest answer is to say where
- * the action works and do nothing.
+ * `/export` reads the Session log, and a mirrored Session's log lives on the
+ * machine that runs the conversation: the local copy is a projection with no
+ * persisted log behind it, so the ZIP download answers `session not found`. The
+ * honest answer is to say where the action works and do nothing.
  *
- * Three surfaces reach these actions without a command line, and none of them
- * passes through the Host's command executor:
- *
- * - the header menu's **Feedback** item, which calls `feedbackUi.openSession`;
- * - a bare `/feedback` in the composer, whose client decoration opens the same
- *   dialog;
- * - the header menu's **Download** item, which calls `sessionLogDownload.download`
- *   directly.
- *
- * Typed `/feedback <text>` and `/export` are refused on the Host instead (see
- * `remote/catalog.ts`); this module covers the surfaces the Host never sees.
+ * The header menu's **Download** item reaches this action without a command line
+ * and does not pass through the Host's command executor; this module covers that
+ * surface. Typed `/export` is refused on the Host instead (see
+ * `remote/catalog.ts`). Feedback used to be refused here too because its record
+ * had nowhere to go; it is now forwarded to the host, so the dialog opens as it
+ * does for a local Session and its writes travel to the owner of the log.
  *
  * @module dsh-waypoint/client/mirror-command-refusals
  */
@@ -29,11 +22,6 @@ import type { HostsApi } from './api.ts'
 import type { Translate } from './locale.ts'
 import { formatUiText } from './errors.ts'
 import { showToast } from './toast.ts'
-
-/** The feedback dialog opener another client plugin provides. */
-interface FeedbackUiLike {
-  openSession(sessionId: string): void
-}
 
 /** The download controller another client plugin provides. */
 interface DownloadControllerLike {
@@ -66,28 +54,6 @@ function onAnotherMachine(target: MirrorTarget): boolean {
  * @param t - locale face for the toast text.
  */
 export function installMirrorCommandRefusals(ctx: Context, api: HostsApi, t: Translate): void {
-  ctx.inject(['feedbackUi'], scope => {
-    const ui = (scope as unknown as { feedbackUi?: FeedbackUiLike }).feedbackUi
-    if (ui === undefined || typeof ui.openSession !== 'function') return
-    const original = ui.openSession.bind(ui)
-    scope.effect(() => {
-      ui.openSession = (sessionId: string) => {
-        void api.sessionMirror(String(sessionId))
-          .then(target => {
-            if (onAnotherMachine(target)) {
-              showToast(formatUiText(t, {
-                key: 'error.mirrorSessionFeedbackUnsupported',
-                params: { host: target?.hostLabel ?? '' },
-              }))
-              return
-            }
-            original(sessionId)
-          })
-          .catch(() => { original(sessionId) })
-      }
-      return () => { ui.openSession = original }
-    }, 'dsh-waypoint: refuse session feedback for mirrors')
-  })
   ctx.inject(['sessionLogDownload'], scope => {
     const controller = (scope as unknown as { sessionLogDownload?: DownloadControllerLike }).sessionLogDownload
     if (controller === undefined || typeof controller.download !== 'function') return

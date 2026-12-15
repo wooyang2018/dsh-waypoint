@@ -84,6 +84,21 @@ export interface HostCalls {
    * names a seq in its own projection, and the host cuts its own log.
    */
   readonly forks: Array<{ hostId: string; sessionId: string; atSeq?: number; allowMigration?: boolean }>
+  /** Continuation prompts forwarded to the fake host. */
+  readonly subagentPrompts: Array<{
+    hostId: string
+    sessionId: string
+    childId: string
+    request: { requestId: string; delivery: 'queue' | 'steer'; content: readonly unknown[]; clientTimeZone?: string }
+  }>
+  /** Interrupts forwarded to the fake host. */
+  readonly subagentInterrupts: Array<{ hostId: string; sessionId: string; childId: string }>
+  /** Message-feedback puts forwarded to the fake host. */
+  readonly messageFeedbackPuts: Array<{ hostId: string; sessionId: string; request: Record<string, unknown> }>
+  /** Message-feedback deletes forwarded to the fake host. */
+  readonly messageFeedbackDeletes: Array<{ hostId: string; sessionId: string; request: Record<string, unknown> }>
+  /** Session-feedback records forwarded to the fake host. */
+  readonly sessionFeedbackRecords: Array<{ hostId: string; sessionId: string; request: Record<string, unknown> }>
 }
 
 export interface MirroredNamespaceFixture {
@@ -123,6 +138,15 @@ export interface MirroredNamespaceFixture {
   setForkChildUnlisted(unlisted: boolean): void
   /** Take the owning host offline, as a dropped tunnel does. */
   setHostPhase(phase: 'connected' | 'disconnected'): void
+  /** Make the next forwarded subagent prompt fail with this error. */
+  setSubagentPromptFailure(error: Error | undefined): void
+  setSubagentInterruptFailure(error: Error | undefined): void
+  setMessageFeedbackFailure(error: Error | undefined): void
+  setSessionFeedbackFailure(error: Error | undefined): void
+  setMessageFeedbackAnswer(answer: unknown): void
+  setSessionFeedbackAnswer(answer: unknown): void
+  /** Register local attachment bytes under the object a prompt part carries. */
+  setLocalAttachment(ref: unknown, value: { data: Uint8Array; mediaType?: string; name?: string }): void
   /** Hand one event to the mirror's live follower for the parent Session. */
   pushEvent(event: Omit<RemoteSessionEvent, 'time'>): void
   /** Run exactly one poll so the pushed event is projected. */
@@ -156,7 +180,13 @@ export interface MirroredNamespaceFixture {
     }
     readonly subagents: {
       calls: string[]
-      prompt(request: { childSessionId: string }): unknown
+      prompt(request: {
+        readonly childSessionId: string
+        readonly requestId?: string
+        readonly delivery?: 'queue' | 'steer'
+        readonly content?: readonly { readonly type: string; readonly [key: string]: unknown }[]
+        readonly clientTimeZone?: string
+      }): unknown
       interruptByUser(childSessionId: string): unknown
       startActivation(spec: { parent?: { session?: { id?: string } } }): Promise<unknown>
     }
@@ -212,7 +242,8 @@ export async function mirroredNamespaceFixture(
     'session.prompt', 'session.cancel', 'llm.catalog',
     ...options.forwarding === false
       ? []
-      : ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork'],
+      : ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork',
+          'subagent.prompt', 'subagent.interrupt', 'session.message-feedback', 'session.feedback'],
   ])
   await f.service.sync()
 
@@ -283,7 +314,10 @@ export async function mirroredNamespaceFixture(
   const subagentCalls: string[] = []
   const subagents = {
     calls: subagentCalls,
-    prompt: (request: { childSessionId: string }) => { subagentCalls.push('prompt'); return { accepted: true, child: request.childSessionId } },
+    prompt: (request: { childSessionId: string; requestId?: string; delivery?: 'queue' | 'steer'; content?: readonly unknown[]; clientTimeZone?: string }) => {
+      subagentCalls.push('prompt')
+      return { accepted: true, child: request.childSessionId }
+    },
     interruptByUser: (childSessionId: string) => { subagentCalls.push('interrupt'); return { accepted: true, child: childSessionId } },
     startActivation: async (spec: { parent?: { session?: { id?: string } } }) => {
       subagentCalls.push(`start:${spec.parent?.session?.id}`)
@@ -360,13 +394,23 @@ export async function mirroredNamespaceFixture(
   f.ctx.provide('sessionController', sessionController as never)
   f.ctx.provide('workspaceController', pinnedSessions as never)
 
-  const calls: HostCalls = { goals: [], team: [], jobs: [], jobOutput: [], jobKills: [], forks: [] }
+  const calls: HostCalls = {
+    goals: [], team: [], jobs: [], jobOutput: [], jobKills: [], forks: [],
+    subagentPrompts: [], subagentInterrupts: [],
+    messageFeedbackPuts: [], messageFeedbackDeletes: [], sessionFeedbackRecords: [],
+  }
   let goalFailure: Error | undefined
   let jobKillFailure: Error | undefined
   let localGoalFailure: Error | undefined
   let forkChildUnlisted = false
   let forkFailure: { code: string; message: string } | undefined
   let forkSeq = 0
+  let subagentPromptFailure: Error | undefined
+  let subagentInterruptFailure: Error | undefined
+  let messageFeedbackFailure: Error | undefined
+  let sessionFeedbackFailure: Error | undefined
+  let messageFeedbackAnswer: unknown
+  let sessionFeedbackAnswer: unknown
   Object.assign(f.hosts as unknown as object, {
     /**
      * Cut a child the way the owning host does, then publish it.
@@ -465,6 +509,49 @@ export async function mirroredNamespaceFixture(
       calls.jobKills.push({ hostId, sessionId, jobId })
       if (jobKillFailure !== undefined) throw jobKillFailure
     },
+    /** One continuation prompt forwarded to the fake child. */
+    async promptRemoteSubagent(
+      hostId: string,
+      sessionId: string,
+      childId: string,
+      request: { requestId: string; delivery: 'queue' | 'steer'; content: readonly unknown[]; clientTimeZone?: string },
+    ) {
+      calls.subagentPrompts.push({ hostId, sessionId, childId, request })
+      if (subagentPromptFailure !== undefined) throw subagentPromptFailure
+      return { messageId: `child-message-${String(calls.subagentPrompts.length)}` }
+    },
+    async interruptRemoteSubagent(hostId: string, sessionId: string, childId: string) {
+      calls.subagentInterrupts.push({ hostId, sessionId, childId })
+      if (subagentInterruptFailure !== undefined) throw subagentInterruptFailure
+      return { accepted: true }
+    },
+    async putMessageFeedback(hostId: string, sessionId: string, request: Record<string, unknown>) {
+      calls.messageFeedbackPuts.push({ hostId, sessionId, request })
+      if (messageFeedbackFailure !== undefined) throw messageFeedbackFailure
+      if (messageFeedbackAnswer !== undefined) return messageFeedbackAnswer
+      return {
+        ok: true,
+        value: {
+          messageId: String(request.messageId),
+          rating: request.rating,
+          version: 'forwarded-version',
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      }
+    },
+    async deleteMessageFeedback(hostId: string, sessionId: string, request: Record<string, unknown>) {
+      calls.messageFeedbackDeletes.push({ hostId, sessionId, request })
+      if (messageFeedbackFailure !== undefined) throw messageFeedbackFailure
+      if (messageFeedbackAnswer !== undefined) return messageFeedbackAnswer
+      return { ok: true, value: { absent: true } }
+    },
+    async recordSessionFeedback(hostId: string, sessionId: string, request: Record<string, unknown>) {
+      calls.sessionFeedbackRecords.push({ hostId, sessionId, request })
+      if (sessionFeedbackFailure !== undefined) throw sessionFeedbackFailure
+      if (sessionFeedbackAnswer !== undefined) return sessionFeedbackAnswer
+      return { ok: true, value: { recorded: true } }
+    },
   })
 
   const restorers = [
@@ -504,6 +591,15 @@ export async function mirroredNamespaceFixture(
     setLocalGoalFailure(error) { localGoalFailure = error },
     setForkChildUnlisted(unlisted) { forkChildUnlisted = unlisted },
     setForkFailure(failure) { forkFailure = failure },
+    setSubagentPromptFailure(error: Error | undefined) { subagentPromptFailure = error },
+    setSubagentInterruptFailure(error: Error | undefined) { subagentInterruptFailure = error },
+    setMessageFeedbackFailure(error: Error | undefined) { messageFeedbackFailure = error },
+    setSessionFeedbackFailure(error: Error | undefined) { sessionFeedbackFailure = error },
+    setMessageFeedbackAnswer(answer: unknown) { messageFeedbackAnswer = answer },
+    setSessionFeedbackAnswer(answer: unknown) { sessionFeedbackAnswer = answer },
+    setLocalAttachment(ref: unknown, value: { data: Uint8Array; mediaType?: string; name?: string }) {
+      f.setLocalAttachment(ref, value)
+    },
     setHostPhase(phase) { f.setHostPhase(phase) },
     pushEvent(event) { f.pushEvent('session-parent', event) },
     async poll() { await f.poll('session-parent') },
@@ -516,7 +612,10 @@ export async function mirroredNamespaceFixture(
       f.setCapabilities([
         'health', 'host.info', 'session.list', 'session.snapshot', 'session.follow',
         'session.prompt', 'session.cancel', 'llm.catalog',
-        ...enabled ? ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork'] : [],
+        ...enabled
+          ? ['session.goals', 'session.goal-read', 'session.jobs', 'session.job-kill', 'session.team', 'session.fork',
+            'subagent.prompt', 'subagent.interrupt', 'session.message-feedback', 'session.feedback']
+          : [],
       ])
     },
     async teardown() {
