@@ -5450,7 +5450,7 @@ export class RemoteMirrorService {
       {
         requestId: request.requestId,
         delivery: request.delivery,
-        content: content as readonly SubagentPromptContentPart[],
+        content,
         ...request.clientTimeZone === undefined ? {} : { clientTimeZone: request.clientTimeZone },
       },
     )
