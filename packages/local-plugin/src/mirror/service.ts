@@ -793,7 +793,11 @@ export interface MirrorSessionFactory {
  * cannot cross the tunnel — the host admits the bytes into its own store and
  * cites its own reference (see `PromptFilePart` and `#admitForwardedFileReference`
  * on the agent). That is the same admission the prompt route performs, which is
- * why this route no longer has to refuse a file outright.
+ * why this route no longer has to refuse a file outright. A staged `image` is
+ * read the same way and forwarded as base64 plus its media type: the host
+ * normalizes it through `attachments.admitPromptContent` and cites the
+ * normalized reference it mints, so the two attachment kinds keep their
+ * separate admission paths.
  *
  * Two refusals, both before anything crosses:
  *
@@ -802,14 +806,12 @@ export interface MirrorSessionFactory {
  *   otherwise serves, which reads as a broken plugin rather than as an agent one
  *   release behind — so the capability is what this checks, and the refusal is
  *   the same `outdatedAgent` every other forwarded route raises.
+ * - A host without `subagent.images` likewise cannot admit an image, so an
+ *   image is refused before sending rather than rejected on the host after the
+ *   child has already been requested.
  * - A file over the forward limit fails here with the limit named. The number is
  *   `MAX_FORWARDED_FILE_BYTES`, derived from the agent's own body cap, so raising
  *   the cap moves both ends together.
- *
- * An `image` part is still refused, and says so by name: an image's content
- * block cites a *normalized* reference, which is a different admission call than
- * the one this route shares, and pretending otherwise would store bytes nothing
- * could render.
  *
  * @param prompt - the activation spec's prompt, as DSH handed it over.
  * @param hostId - host the start is going to, for the capability check.
@@ -827,7 +829,7 @@ async function subagentPromptParts(
   localSessionId: string,
 ): Promise<readonly StartSubagentRequest['prompt'][number][]> {
   const parts: StartSubagentRequest['prompt'][number][] = []
-  /** Object ids already forwarded, so one file is never carried twice. */
+  /** Object ids already forwarded, so one attachment is never carried twice. */
   const forwarded = new Set<string>()
   for (const part of prompt) {
     if (part.type === 'text') {
@@ -835,10 +837,10 @@ async function subagentPromptParts(
       parts.push({ type: 'text', text: part.text })
       continue
     }
-    if (part.type !== 'file') {
+    if (part.type !== 'file' && part.type !== 'image') {
       throw new LocalError(
         'mirror/unsupported',
-        `subagent start: a mirrored Session can forward text and file parts; a ${part.type} part has no admission path on the host`,
+        `subagent start: a mirrored Session can forward text, file and image parts; a ${part.type} part has no admission path on the host`,
         { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
       )
     }
@@ -850,12 +852,13 @@ async function subagentPromptParts(
         ui: { key: 'error.mirrorAttachmentServiceUnavailable' },
       })
     }
-    if (!hosts.supportsAgent(hostId, 'subagent.files')) {
+    const isImage = part.type === 'image'
+    if (!hosts.supportsAgent(hostId, isImage ? 'subagent.images' : 'subagent.files')) {
       throw outdatedAgent('subagent start', hostId, localSessionId)
     }
     const attachment = part.attachment
     if (attachment === undefined) {
-      throw new LocalError('request/invalid', 'subagent start: a file part carries no attachment', {
+      throw new LocalError('request/invalid', `subagent start: ${isImage ? 'an image' : 'a file'} part carries no attachment`, {
         retryable: false,
         ui: { key: 'error.mirrorAttachmentNotStaged' },
       })
@@ -864,6 +867,17 @@ async function subagentPromptParts(
     const identity = attachmentIdentity(attachment)
     if (identity !== undefined && forwarded.has(identity)) continue
     if (identity !== undefined) forwarded.add(identity)
+    if (isImage) {
+      const image = await forwardImagePart({ attachment, ...part.name === undefined ? {} : { name: part.name } }, store)
+      if (image.type !== 'image') {
+        throw new LocalError('mirror/unsupported', 'subagent start: the local attachment store answered a non-image part', {
+          retryable: false,
+          ui: { key: 'error.mirrorUnsupported' },
+        })
+      }
+      parts.push(image)
+      continue
+    }
     const data = await readAllBytes(
       store.readFileStream(attachment),
       MAX_FORWARDED_FILE_BYTES,

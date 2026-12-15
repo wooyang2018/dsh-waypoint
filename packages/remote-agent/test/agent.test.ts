@@ -565,6 +565,7 @@ function subagentHost(options: {
   readonly withoutRegistry?: boolean
   readonly refuse?: 'DUPLICATE_CHILD' | 'UNAUTHORIZED' | 'UNSUPPORTED_CAPABILITY' | 'PROVIDER_CHANGED'
     | 'NO_PROVIDER' | 'WORKING_DIRECTORY_NOT_FOUND' | 'WORKING_DIRECTORY_INVALID'
+    | 'MODEL_DOES_NOT_SUPPORT_IMAGES'
     | 'unknown'
   readonly parent?: unknown
 } = {}) {
@@ -717,6 +718,108 @@ describe('forwarded subagent start', () => {
       return true
     })
   })
+
+  it('admits every image as one batch and cites the normalized references in order', async () => {
+    const host = subagentHost()
+    const admitted: unknown[][] = []
+    const started = await startForwardedSubagent(
+      host.ctx,
+      'session-remote',
+      {
+        ...SUBAGENT_REQUEST,
+        prompt: [
+          { type: 'text', text: 'describe the screenshots' },
+          { type: 'image', data: 'QUJD', mediaType: 'image/png', name: 'one.png' },
+          { type: 'image', data: 'REVG', mediaType: 'image/jpeg' },
+        ],
+      },
+      receipts,
+      undefined,
+      async (_sessionId, images) => {
+        admitted.push(images.map(image => ({ ...image })))
+        return images.map((image, index) => ({
+          attachmentId: `sha256:${String(index).repeat(64)}`,
+          mediaType: image.mediaType,
+          bytes: Buffer.from(image.data, 'base64').byteLength,
+          width: 1,
+          height: 1,
+        }))
+      },
+    )
+    assert.equal(started.childId, 'session-child')
+    assert.deepEqual(admitted, [[
+      { data: 'QUJD', mediaType: 'image/png', name: 'one.png' },
+      { data: 'REVG', mediaType: 'image/jpeg' },
+    ]], 'all images travel in one admission call, with their media types and names')
+    const spec = host.starts[0] as Record<string, unknown>
+    const prompt = spec.prompt as Array<Record<string, unknown>>
+    assert.deepEqual(prompt.map(block => block.type), ['text', 'image', 'image'])
+    assert.deepEqual(prompt[1], {
+      type: 'image',
+      attachment: {
+        attachmentId: `sha256:${'0'.repeat(64)}`,
+        mediaType: 'image/png',
+        bytes: 3,
+        width: 1,
+        height: 1,
+      },
+    }, 'the child cites the normalized reference, never the base64 bytes')
+    assert.equal(prompt[2]?.attachment instanceof Object, true)
+  })
+
+  it('refuses an image when the caller supplies no image admission', async () => {
+    const host = subagentHost()
+    await assert.rejects(start(host.ctx, {
+      ...SUBAGENT_REQUEST,
+      prompt: [{ type: 'image', data: 'QUJD', mediaType: 'image/png' }],
+    }), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/unsupported')
+      assert.match(error.message, /cannot admit a forwarded image/u)
+      return true
+    })
+    assert.deepEqual(host.starts, [], 'nothing is started without an admission path')
+  })
+
+  it('refuses image admission that answers the wrong number of references', async () => {
+    const host = subagentHost()
+    await assert.rejects(startForwardedSubagent(
+      host.ctx,
+      'session-remote',
+      {
+        ...SUBAGENT_REQUEST,
+        prompt: [{ type: 'image', data: 'QUJD', mediaType: 'image/png' }],
+      },
+      receipts,
+      undefined,
+      async () => [],
+    ), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'internal')
+      return true
+    })
+    assert.deepEqual(host.starts, [])
+  })
+
+  it('keeps a model that cannot read images as a named subagent refusal', async () => {
+    const host = subagentHost({ refuse: 'MODEL_DOES_NOT_SUPPORT_IMAGES' })
+    await assert.rejects(startForwardedSubagent(
+      host.ctx,
+      'session-remote',
+      {
+        ...SUBAGENT_REQUEST,
+        prompt: [{ type: 'image', data: 'QUJD', mediaType: 'image/png' }],
+      },
+      receipts,
+      undefined,
+      async (_sessionId, images) => images.map(() => ({ attachmentId: 'sha256:x' })),
+    ), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'subagent/refused')
+      assert.match(error.message, /MODEL_DOES_NOT_SUPPORT_IMAGES/u)
+      return true
+    })
+  })
 })
 
 describe('subagent start body', () => {
@@ -734,21 +837,45 @@ describe('subagent start body', () => {
     })
   })
 
-  it('refuses an image, whose admission this route does not share', () => {
-    // A file part is accepted (see `subagent-attachments.test.ts`); an image is
-    // not. Its content block cites a normalized reference minted by
-    // `admitPromptContent` — a different call than the `uploadStream` this route
-    // shares with the prompt path — so accepting the bytes here would hand DSH
-    // something it cannot render.
+  it('accepts an image part with the bytes, media type and name', () => {
+    assert.deepEqual(asSubagentStartRequest({
+      provider: 'fork',
+      label: 'Handoff',
+      prompt: [{ type: 'image', data: 'QUJD', mediaType: 'image/png', name: 'shot.png' }],
+      delivery: 'caller',
+    }).prompt, [{ type: 'image', data: 'QUJD', mediaType: 'image/png', name: 'shot.png' }])
+  })
+
+  it('refuses an image with an unsupported media type or malformed bytes', () => {
     assert.throws(() => asSubagentStartRequest({
       provider: 'fork',
       label: 'Handoff',
-      prompt: [{ type: 'image', data: 'AAAA', mediaType: 'image/png' }],
+      prompt: [{ type: 'image', data: 'QUJD', mediaType: 'image/svg+xml' }],
       delivery: 'caller',
     }), (error: unknown) => {
       assert.ok(error instanceof RemoteProtocolError)
       assert.equal(error.code, 'request/invalid')
-      assert.match(error.message, /text and file parts only/u)
+      assert.match(error.message, /image\/png, image\/jpeg, image\/webp or image\/gif/u)
+      return true
+    })
+    assert.throws(() => asSubagentStartRequest({
+      provider: 'fork',
+      label: 'Handoff',
+      prompt: [{ type: 'image', data: '', mediaType: 'image/png' }],
+      delivery: 'caller',
+    }), /image part is invalid/u)
+  })
+
+  it('refuses an unknown prompt part type by name', () => {
+    assert.throws(() => asSubagentStartRequest({
+      provider: 'fork',
+      label: 'Handoff',
+      prompt: [{ type: 'audio', data: 'QUJD' }],
+      delivery: 'caller',
+    }), (error: unknown) => {
+      assert.ok(error instanceof RemoteProtocolError)
+      assert.equal(error.code, 'request/invalid')
+      assert.match(error.message, /text, file and image parts only/u)
       return true
     })
   })

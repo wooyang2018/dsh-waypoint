@@ -119,6 +119,7 @@ import {
 } from './config.ts'
 import {
   contextService,
+  type ForwardedAttachmentAdmission,
   type ForwardedAttachmentStore,
   type ForwardedFileUploads,
   type ForwardedGoalService,
@@ -517,6 +518,14 @@ export class RemoteAgentService {
         ...this.#canStartSubagent() && this.#fileUploadsService() !== undefined
           ? ['subagent.files' as const]
           : [],
+        // Its own capability because image admission is a separate fact: an
+        // image goes through `attachments.admitPromptContent` and arrives as a
+        // normalized reference, while a file goes through `fileUploads`. A
+        // host can compose one without the other, and an older agent has the
+        // start route and refuses the image inside it.
+        ...this.#canStartSubagent() && this.#attachmentAdmission() !== undefined
+          ? ['subagent.images' as const]
+          : [],
         ...this.#canSetApprovalPolicy() ? ['session.approval' as const] : [],
         'session.prompt',
         // Unconditional: the route is always here, and so is the field this
@@ -858,6 +867,7 @@ export class RemoteAgentService {
       request,
       this.#subagentReceipts,
       (session, data, name) => this.#admitForwardedFileReference(session, data, name),
+      (session, images) => this.#admitForwardedImages(session, images),
     )
   }
 
@@ -1154,6 +1164,68 @@ export class RemoteAgentService {
   }
 
   /**
+   * Admit forwarded images as one prompt batch and answer their normalized
+   * references, in the order the child's message cites them.
+   *
+   * `attachments.admitPromptContent` is the only admission that mints the
+   * normalized `ImageAttachmentRef` a child's `image` block can name. It also
+   * owns the per-message count and aggregate-byte limits, which is why every
+   * image of the start goes through one call rather than one call per part:
+   * admitting them separately would let a message past a limit the host
+   * enforces per message. The service answers with content parts in the same
+   * order, so the agent extracts the reference half and gives that to DSH.
+   *
+   * @param sessionId - Session the forwarded start targets.
+   * @param images - encoded image parts in prompt order.
+   * @returns the normalized image references in the same order.
+   */
+  async #admitForwardedImages(
+    sessionId: string,
+    images: readonly ForwardedImageInput[],
+  ): Promise<readonly unknown[]> {
+    const attachments = this.#attachmentAdmission()
+    if (attachments === undefined) {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'this host cannot admit forwarded image attachments',
+        details: { sessionId },
+      })
+    }
+    let admitted: readonly unknown[]
+    try {
+      admitted = await attachments.admitPromptContent(images.map(image => ({
+        type: 'image',
+        data: image.data,
+        mediaType: image.mediaType,
+        ...image.name === undefined ? {} : { name: image.name },
+      })))
+    } catch (error) {
+      throw translateForwardedImageError(error, sessionId)
+    }
+    if (!Array.isArray(admitted) || admitted.length !== images.length) {
+      throw new RemoteProtocolError({
+        code: 'internal',
+        message: `this host's attachment admission returned ${Array.isArray(admitted) ? String(admitted.length) : 'no'} `
+          + `references for ${String(images.length)} forwarded images`,
+        details: { sessionId },
+      })
+    }
+    return admitted.map((part) => {
+      if (typeof part !== 'object' || part === null
+        || (part as { type?: unknown }).type !== 'image'
+        || typeof (part as { attachment?: unknown }).attachment !== 'object'
+        || (part as { attachment?: unknown }).attachment === null) {
+        throw new RemoteProtocolError({
+          code: 'internal',
+          message: 'this host\'s attachment admission returned a non-image content part for a forwarded image',
+          details: { sessionId },
+        })
+      }
+      return (part as { attachment: unknown }).attachment
+    })
+  }
+
+  /**
    * One forwarded file's promotion into this host's attachment store.
    *
    * Shared by {@link RemoteAgentService.#admitForwardedFile} and
@@ -1210,6 +1282,21 @@ export class RemoteAgentService {
    */
   #attachmentStore(): ForwardedAttachmentStore | undefined {
     return contextService<ForwardedAttachmentStore>(this.ctx, 'attachments')
+  }
+
+  /**
+   * The Host's attachment service when it can admit prompt images.
+   *
+   * Same lookup as {@link #attachmentStore}; only the method the forwarded
+   * start needs decides whether the service can serve that route, so a host
+   * whose store predates `admitPromptContent` does not advertise images it
+   * cannot admit.
+   */
+  #attachmentAdmission(): ForwardedAttachmentAdmission | undefined {
+    const service = contextService<Partial<ForwardedAttachmentAdmission>>(this.ctx, 'attachments')
+    return typeof service?.admitPromptContent === 'function'
+      ? service as ForwardedAttachmentAdmission
+      : undefined
   }
 
   /**
@@ -2525,6 +2612,22 @@ export type AdmitForwardedFileReference = (
   name: string | undefined,
 ) => Promise<unknown>
 
+/** One forwarded image for a start: canonical base64 plus the declared media type. */
+export interface ForwardedImageInput {
+  readonly data: string
+  readonly mediaType: string
+  readonly name?: string
+}
+
+/**
+ * Admits a start's forwarded images as one batch and answers the normalized
+ * references the child's content blocks cite, in the same order.
+ */
+export type AdmitForwardedImages = (
+  sessionId: string,
+  images: readonly ForwardedImageInput[],
+) => Promise<readonly unknown[]>
+
 /**
  * Start one subagent under a Session on this host.
  *
@@ -2544,6 +2647,11 @@ export type AdmitForwardedFileReference = (
  *   because the admission lives on {@link RemoteAgentService}, which owns the
  *   `fileUploads` lookup and the refusal translation; a caller without one may
  *   only send text, which is what the module-level tests exercise.
+ * @param admitImages - admits every forwarded image of the start through this
+ *   host's `attachments.admitPromptContent` and answers the normalized
+ *   references in prompt order. Separate from `admitFile` because the two are
+ *   different admission paths, and optional for the same reason: a caller
+ *   without one can still send text and files.
  * @returns the child's Session id, the name DSH assigned it, and its first message.
  * @throws RemoteProtocolError for an incapable host, an unknown backend, a
  *   refused start, a parent that cannot be resolved, or a file this host will not
@@ -2555,6 +2663,7 @@ export async function startForwardedSubagent(
   request: StartSubagentRequest,
   receipts: SubagentReceipts,
   admitFile?: AdmitForwardedFileReference,
+  admitImages?: AdmitForwardedImages,
 ): Promise<StartSubagentResult> {
   const subagents = ctx.get('subagents') as ForwardedSubagentRuntime | undefined
   if (subagents === undefined || typeof subagents.startActivation !== 'function') {
@@ -2575,8 +2684,39 @@ export async function startForwardedSubagent(
   // Text is passed through as it arrived; a file is admitted here, after the
   // backend check and before the parent is resolved, because admission is the
   // step that may resume a cold parent.
+  // Images of one start are admitted as one batch before any of them is cited,
+  // because the host's per-message count and byte limits apply to the batch.
+  const imageParts = request.prompt.filter(
+    (part): part is Extract<StartSubagentRequest['prompt'][number], { type: 'image' }> => part.type === 'image',
+  )
+  let imageRefs: readonly unknown[] = []
+  if (imageParts.length > 0) {
+    if (admitImages === undefined) {
+      throw new RemoteProtocolError({
+        code: 'subagent/unsupported',
+        message: 'this host cannot admit a forwarded image for a subagent prompt',
+        details: { sessionId },
+      })
+    }
+    imageRefs = await admitImages(sessionId, imageParts.map(part => ({
+      data: part.data,
+      mediaType: part.mediaType,
+      ...part.name === undefined ? {} : { name: part.name },
+    })))
+    if (imageRefs.length !== imageParts.length) {
+      throw new RemoteProtocolError({
+        code: 'internal',
+        message: `this host returned ${String(imageRefs.length)} image references for ${String(imageParts.length)} forwarded images`,
+        details: { sessionId },
+      })
+    }
+  }
+  let nextImage = 0
   const prompt = await Promise.all(request.prompt.map(async (part) => {
     if (part.type === 'text') return { type: 'text' as const, text: part.text }
+    if (part.type === 'image') {
+      return { type: 'image' as const, attachment: imageRefs[nextImage++] }
+    }
     if (admitFile === undefined) {
       throw new RemoteProtocolError({
         code: 'subagent/unsupported',
@@ -2729,7 +2869,8 @@ function translateSubagentStartError(
     })
   }
   if (code === 'DUPLICATE_CHILD' || code === 'UNAUTHORIZED' || code === 'UNSUPPORTED_CAPABILITY'
-    || code === 'PROVIDER_CHANGED' || code === 'CONTINUATION_UNAVAILABLE') {
+    || code === 'PROVIDER_CHANGED' || code === 'CONTINUATION_UNAVAILABLE'
+    || code === 'MODEL_DOES_NOT_SUPPORT_IMAGES') {
     return new RemoteProtocolError({
       code: 'subagent/refused',
       message: message === '' ? `this host refused to start a subagent for ${sessionId}` : message,
@@ -2984,6 +3125,50 @@ function remoteErrorCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null) return undefined
   const code = (error as { code?: unknown }).code
   return typeof code === 'string' ? code : undefined
+}
+
+/**
+ * Translate a host attachment admission refusal into a named protocol error.
+ *
+ * DSH answers an inadmissible image with an `AttachmentError` carrying a stable
+ * code: non-canonical base64, an unsupported type, a per-image or per-batch
+ * limit. Its own sentence says which, so it travels; the code maps onto the
+ * protocol vocabulary so a caller can tell an oversized payload (`request/too-large`)
+ * from a malformed one (`request/invalid`). Any error that is already a
+ * protocol error is passed through unchanged.
+ *
+ * @param error - whatever `admitPromptContent` rejected with.
+ * @param sessionId - Session the forwarded start targets.
+ * @returns the error to throw.
+ */
+function translateForwardedImageError(error: unknown, sessionId: string): unknown {
+  if (error instanceof RemoteProtocolError) return error
+  const code = remoteErrorCode(error)
+  const message = messageOf(error)
+  if (code === 'IMAGE_TOO_LARGE' || code === 'IMAGES_TOO_LARGE'
+    || code === 'IMAGE_TOO_MANY_PIXELS' || code === 'IMAGE_DIMENSION_TOO_LARGE'
+    || code === 'IMAGE_REQUEST_TOO_LARGE') {
+    return new RemoteProtocolError({
+      code: 'request/too-large',
+      message: message === '' ? 'the forwarded image exceeds this host\'s attachment limit' : message,
+      details: { sessionId, reason: code },
+      cause: error,
+    })
+  }
+  if (code !== undefined && code !== '') {
+    return new RemoteProtocolError({
+      code: 'request/invalid',
+      message: message === '' ? 'the forwarded image was refused by this host\'s attachment admission' : message,
+      details: { sessionId, reason: code },
+      cause: error,
+    })
+  }
+  return new RemoteProtocolError({
+    code: 'internal',
+    message: message === '' ? 'the forwarded image could not be admitted on this host' : message,
+    details: { sessionId },
+    cause: error,
+  })
 }
 
 /**

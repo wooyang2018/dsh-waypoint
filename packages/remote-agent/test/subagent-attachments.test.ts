@@ -47,9 +47,14 @@ after(async () => {
  * the route must hand DSH the second. `startActivation` records the prompt it
  * was given so a case can prove a *reference* reached it.
  */
-function host() {
+function host(options: {
+  readonly withoutAttachments?: boolean
+  /** Error the attachment admission throws, when the case measures a refusal. */
+  readonly refuseImage?: Error
+} = {}) {
   const starts: Array<{ readonly prompt: readonly Record<string, unknown>[] }> = []
   const uploadedFiles: Array<{ readonly data: string; readonly name?: string }> = []
+  const admittedImages: Array<readonly Record<string, unknown>[]> = []
   const staged = new Map<string, unknown>()
   let receiptSeq = 0
 
@@ -97,6 +102,28 @@ function host() {
     },
   }
 
+  const attachments = {
+    async admitPromptContent(content: readonly Record<string, unknown>[]) {
+      if (options.refuseImage !== undefined) throw options.refuseImage
+      admittedImages.push(content)
+      return content.map((part, index) => {
+        if (part.type !== 'image') return part
+        const bytes = Buffer.from(String(part.data), 'base64').byteLength
+        return {
+          type: 'image',
+          attachment: {
+            attachmentId: `sha256:${String(index + 1).repeat(64).slice(0, 64)}`,
+            mediaType: part.mediaType,
+            bytes,
+            width: 1,
+            height: 1,
+            ...typeof part.name === 'string' ? { name: part.name } : {},
+          },
+        }
+      })
+    },
+  }
+
   const session = { id: 'session-remote', append() {}, header: { cwd: '/srv' } }
   const webServer = { port: 0, getOrigin: () => 'http://127.0.0.1:0' }
   // `resolveLiveAgent` looks the parent up through `ctx.get('sessionController')`,
@@ -129,12 +156,13 @@ function host() {
       if (key === 'subagents') return subagents
       if (key === 'agents') return agents
       if (key === 'sessionController') return sessionController
+      if (key === 'attachments' && options.withoutAttachments !== true) return attachments
       return undefined
     },
     webServer,
   }
 
-  return { ctx, starts, uploadedFiles, staged }
+  return { ctx, starts, uploadedFiles, staged, admittedImages }
 }
 
 async function agentFor(h: ReturnType<typeof host>): Promise<RemoteAgentService> {
@@ -268,10 +296,82 @@ describe('forwarding a file into a subagent start', () => {
     }
   })
 
-  it('advertises the capability only when this host can stage a file', async () => {
+  it('advertises file and image admission when this host composes both services', async () => {
     const h = host()
     const service = await agentFor(h)
     assert.ok(service.hostInfo('h').capabilities.includes('subagent.files'))
+    assert.ok(service.hostInfo('h').capabilities.includes('subagent.images'))
     assert.ok(service.hostInfo('h').capabilities.includes('subagent.start'))
+  })
+
+  it('advertises image admission only when the attachment service can admit images', async () => {
+    const h = host({ withoutAttachments: true })
+    const service = await agentFor(h)
+    assert.equal(service.hostInfo('h').capabilities.includes('subagent.images'), false)
+    assert.ok(service.hostInfo('h').capabilities.includes('subagent.start'), 'a start without images still works')
+    assert.ok(service.hostInfo('h').capabilities.includes('subagent.files'), 'file admission is independent')
+  })
+})
+
+describe('forwarding an image into a subagent start', () => {
+  it('admits the encoded image and hands the child a normalized reference', async () => {
+    const h = host()
+    const service = await agentFor(h)
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])
+      const response = await startSubagent(base, service.token, request([
+        { type: 'text', text: 'look at the screenshot' },
+        { type: 'image', data: bytes.toString('base64'), mediaType: 'image/png', name: 'shot.png' },
+      ]))
+      assert.equal(
+        response.status,
+        200,
+        `expected 200, got ${String(response.status)}: ${await response.clone().text()}`,
+      )
+      assert.deepEqual(h.admittedImages, [[
+        { type: 'image', data: bytes.toString('base64'), mediaType: 'image/png', name: 'shot.png' },
+      ]], 'base64 bytes reach the attachment admission, not the upload service')
+      assert.deepEqual(h.uploadedFiles, [], 'the file upload path is not used for an image')
+      const prompt = h.starts[0]?.prompt ?? []
+      assert.deepEqual(prompt.map(block => block.type), ['text', 'image'])
+      const image = prompt.find(block => block.type === 'image')
+      assert.ok(image !== undefined)
+      const attachment = image.attachment as {
+        attachmentId?: unknown
+        mediaType?: unknown
+        bytes?: unknown
+        name?: unknown
+      }
+      assert.equal(typeof attachment.attachmentId, 'string')
+      assert.equal(attachment.mediaType, 'image/png')
+      assert.equal(attachment.bytes, bytes.byteLength)
+      assert.equal(attachment.name, 'shot.png')
+      assert.equal('data' in image, false, 'the child never receives the encoded bytes')
+    } finally {
+      await stop()
+    }
+  })
+
+  it('turns an admission refusal into a named protocol error without starting a child', async () => {
+    const h = host({
+      refuseImage: Object.assign(new Error('Image upload is not canonical base64.'), {
+        code: 'INVALID_IMAGE_BASE64',
+      }),
+    })
+    const service = await agentFor(h)
+    const { base, stop } = await serve(service, h.ctx)
+    try {
+      const response = await startSubagent(base, service.token, request([
+        { type: 'image', data: '!!!!!!!!', mediaType: 'image/png' },
+      ]))
+      assert.equal(response.status, 400)
+      const body = await response.json() as { error?: { code?: string; message?: string } }
+      assert.equal(body.error?.code, 'request/invalid')
+      assert.match(String(body.error?.message), /canonical base64/u)
+      assert.deepEqual(h.starts, [], 'the child is not started when its image is refused')
+    } finally {
+      await stop()
+    }
   })
 })
