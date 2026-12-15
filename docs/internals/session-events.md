@@ -163,7 +163,7 @@ runtime.record.lastSeq = event.seq + 1
 
 ### 每个洞都落成一条记录
 
-每个洞都被记下来而不是丢掉：本地会话日志里一条 `plugin:dsh-waypoint/log-gap` 记录，携带 `{ reason: 'gap' | 'event-skipped' | 'diverged' | 'record-behind', fromSeq, toSeq }`，由 `#noteGap`（`packages/local-plugin/src/mirror/service.ts`）、`#noteSkipped` 与 `#appendPlaceholder` 写入，后者在测试替身无法接受插件记录时退化成一条警告。一次在一个事件上抛出的投影被记为 `event-skipped` 并带上它的类型，因为"一条静默消失的消息"与"模型从没发过那条消息"是无法区分的。
+每个洞都被记下来而不是丢掉：本地会话日志里一条 `plugin:dsh-waypoint/log-gap` 记录，携带 `{ reason: 'gap' | 'event-skipped' | 'diverged' | 'record-behind', fromSeq, toSeq }`，由 `#noteGap`（`packages/local-plugin/src/mirror/service.ts`）、`#noteSkipped` 与 `#appendPlaceholder` 经注入的 `MirrorRecordWriter` 写入；写入失败时退化成一条警告。一次在一个事件上抛出的投影被记为 `event-skipped` 并带上它的类型，因为"一条静默消失的消息"与"模型从没发过那条消息"是无法区分的。
 
 注意 `event-skipped` 的作用域是**一个事件**：本地投影拒绝一条事件不该冻结它之后的每一条。所以重放循环在每条事件上单独 try，跳过的同时把 seq 记进 `runtime.skippedRemoteSeqs`，继续走——代价是这条日志里少一条消息，收益是镜像仍然活着，而洞里写着原因。
 
@@ -171,7 +171,7 @@ runtime.record.lastSeq = event.seq + 1
 
 它有两类正当的沉默，都写在它的前置检查里：被跳过的事件（`skippedRemoteSeqs` 里有它）已经由 `#noteSkipped` 报过，不重复；而被 `isInjectedContext` 或 `unplaceableCheckpoint` 丢掉的是一条**设计上**不追加的事件，所以它记 debug 而不是警告。区分"按设计被过滤"与"意外没有落地"是这条检查存在的全部价值——没有它，一个正常工作的镜像会在每次压缩后警告一次，那条警告就再也没人看了。
 
-`#appendPlaceholder` 还有一条降级链：先试 `appendPluginRecord`，失败时区分"真 `Session`"与"测试替身"——替身只实现公开表面，所以第一次必然失败（`isSessionLike` 判断）。只有真 `Session` 也写不进去时，才退化成一条警告。**一条丢失的洞记录不该让镜像停下**，但它也不该安静：一个连"历史有个洞"都写不下来的日志，下一次挂载会从头重放，而那次重放会再遇到同一个洞。
+`#appendPlaceholder` 使用注入的 `MirrorRecordWriter`：生产实现调用 DSH 的 `appendPluginRecord`，测试夹具提供自己的写入器记录到测试日志。写入失败只退化成一条警告，不按对象形状猜测 Session 是否是测试替身。**一条丢失的洞记录不该让镜像停下**，但它也不该安静：一个连"历史有个洞"都写不下来的日志，下一次挂载会从头重放，而那次重放会再遇到同一个洞。
 
 ### 发散是唯一会让镜像停下的情况
 
@@ -276,11 +276,11 @@ runtime.record.lastSeq = event.seq + 1
 
 那张"丢弃"清单就是 `INJECTED_CONTEXT_SOURCES`（`packages/local-plugin/src/mirror/events.ts`）本身，它是一份显式名单而不是一条推断规则：加一个名字才会弄坏重放。它另有一条结构性半条——`ContextForm` 声明为 `instructions`/`catalog`/`snapshot` 的来源同样丢弃——于是将来新增的常驻上下文生产者自动被覆盖，而不需要有人想起来改这张表。
 
-### 修复之后：报告一次就够了
+### latch 后的处理：报告一次
 
-有了正确的输入，折叠就不会再错；但已经在用户机器上错掉的日志（历史版本写下的那份）重放必然重现同一个错误，而 `applyGoalProjection` 会 latch 第一条折不进去的事件，**此后任何追加它都不再消费**。
+正确的输入是严格折叠不发生 latch 的前提；`applyGoalProjection` 遇到第一条折不进去的事件会锁进 `failure`，**此后任何追加都不再消费**。
 
-关键在于：**根因是我们这边的过滤器，远端日志本身是好的。** 所以修好的过滤器重新折一遍，就会干净地折过去——而这一步不需要专门的机制，因为镜像会话**不带持久化日志**（`sessions.md` §8）：重新打开它就是从远端快照重新 seed、重新折叠。这正好就是"修好它"所需要的全部动作。
+关键在于：**重放输入决定折叠结果，远端日志本身是好的。** 修正过滤器后重新折叠就能干净地折过去——不需要专门的机制，因为镜像会话**不带持久化日志**（`sessions.md` §8）：重新打开它就是从远端快照重新 seed、重新折叠。
 
 于是这里不做两件事：
 
@@ -308,7 +308,7 @@ runtime.record.lastSeq = event.seq + 1
 
 ### seed 与流式的差别
 
-一份快照窗口可能从一条替换链的中间开始，所以 `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把每条替换都改成追加——但检查点例外，那样它就不再是替换了。区间仍被窗口持有的检查点会被放置；区间已丢的会在 seed 前按区间补取：`#mergeCompactionSpansIntoSeed`（`packages/local-plugin/src/mirror/service.ts`）在 `#deepenSeedWindow` 之后、`#buildSeedWindow` 之前扫描检查点，对快照里缺失的远端 seq 用同一条 `session.event-page` 路由、同一份 `mirrorMaxEvents` 预算分页读全，按 seq 排序并回后重跑 `seedWindow` 的完整轮边界——边界够不到区间起点或预算不足就保留原来的丢弃，所以一次压缩很久之后才打开的镜像仍只在区间可证明时显示卡片。流式路径（`#projectEventLocked`，`packages/local-plugin/src/mirror/service.ts`）走的是活的 `/compact` 那条：检查点当前不能放置时，先在同一把投影锁内调用 `#backfillCompactionSpan` 只补缺失区间；页面必须连续覆盖整个区间，任何缺失、非连续、超预算、故意跳过的 seq 或抓取失败都不追加任何事件、直接按今天的规则丢弃，也不把检查点记成 skipped。补取成功后把整段远端区间记进 `runtime.backfilledSpans`，`spanInsideWindow`（`packages/local-plugin/src/mirror/event-projector.ts`）在 `replayWindow` 之外也接受落在已证明补取区间内的替换，且 `adoptSnapshotSequence` 会丢掉与 `nextSeq` 相交或在其后的已证明区间。老 agent 没有 `session.event-page` 能力时不发任何请求，行为不变。
+一份快照窗口可能从一条替换链的中间开始，所以 `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把每条替换都改成追加——但检查点例外，那样它就不再是替换了。区间仍被窗口持有的检查点会被放置；区间已丢的会在 seed 前按区间补取：`#mergeCompactionSpansIntoSeed`（`packages/local-plugin/src/mirror/service.ts`）在 `#deepenSeedWindow` 之后、`#buildSeedWindow` 之前扫描检查点，对快照里缺失的远端 seq 用同一条 `session.event-page` 路由、同一份 `mirrorMaxEvents` 预算分页读全，按 seq 排序并回后重跑 `seedWindow` 的完整轮边界——边界够不到区间起点或预算不足就保留原来的丢弃，所以一次压缩很久之后才打开的镜像仍只在区间可证明时显示卡片。流式路径（`#projectEventLocked`，`packages/local-plugin/src/mirror/service.ts`）走的是活的 `/compact` 那条：检查点当前不能放置时，先在同一把投影锁内调用 `#backfillCompactionSpan` 只补缺失区间；页面必须连续覆盖整个区间，任何缺失、非连续、超预算、故意跳过的 seq 或抓取失败都不追加任何事件、直接按今天的规则丢弃，也不把检查点记成 skipped。补取成功后把整段远端区间记进 `runtime.backfilledSpans`，`spanInsideWindow`（`packages/local-plugin/src/mirror/event-projector.ts`）在 `replayWindow` 之外也接受落在已证明补取区间内的替换，且 `adoptSnapshotSequence` 会丢掉与 `nextSeq` 相交或在其后的已证明区间。`session.event-page` 是当前支持线的必需能力；连接中的 agent 不广告它时，历史补取会以 `outdatedAgent` 明确拒绝，不再静默保留被截断的快照。
 
 两条路径的差别不是实现选择而是可达信息不同：seed 时没有运行时映射，只有快照窗口；流式时映射就是刚被这次事件推进的那张表，并且检查点之前可以先用 `#backfillCompactionSpan` 把缺失区间补进这张表。所以 seed 一侧用 `unplaceableCheckpoint` 判断"这份窗口能不能证明区间"，流式一侧用 `#spanInsideWindow` 与补取后的 `localSpan` 判断"这张表能不能证明区间在窗口内、且本地真的持有可替换的节点"。
 

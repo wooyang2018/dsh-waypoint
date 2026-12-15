@@ -13,7 +13,7 @@
 - **`packages/local-plugin/src/remote/patch-contract.ts` 把每个被打补丁服务的方法名写成字符串字面量。** 所以没有任何引用搜索能把它们和 `remote/*.ts` 里的赋值、或和 Host 自己的声明连起来。这份重复就是重点，而它守的是两件不同的事，别混为一谈：
 
   1. **活服务面还在不在。** `checkPatchContract()` 只做 `Reflect.get(service, method)`，问的是 Host 某个发布是否改了名。改名的代价是一行 `dsh-waypoint: … is bypassed (…)` 日志，而不是静默的空操作。谁调它——运行时组与文件组由 `index.ts` 的 `installChecked` 代查，其余安装器各自直接调用——**不在这页枚举**：完整名单是 `grep checkPatchContract` 的输出，散文列一遍就会漏（`workspace-rename.ts` 就曾被漏掉）。
-  2. **安装器有没有真的赋值。** 上面那件事它**答不了**：删掉 `files.ts` 里一个 `readBytes` 赋值、把名字留在名单里，活服务照样暴露 `readBytes`，检查照样通过，而那个方法从此静默走本地实现——Settings 卡片还会显示 active。守这件事的是 `test/node/patch-contract-coverage.test.ts`：它用替身跑每个安装器，比对「装完之后哪些方法身份变了」与 `REQUIRED_*`，要求 `替换集 ∪ kept ∪ added === 名单`。`kept` 只用于 `subprocess.resolveExecutable`（要求在场但只换 `spawn`），`added` 只用于 `workspaceFiles.search`（老 Host 没有就新增）。**仍覆盖它的检查**：`test/node/patch-contract-coverage.test.ts`、`test/node/patch-contract-shape.test.ts`（`checkReplacementShape` 的同步/异步形状守卫）、`test/node/remote-terminal-controller.test.ts`（`PATCHED_TERMINAL_METHODS` 对 Host 生成的 typert 面）。
+  2. **安装器有没有真的赋值。** 上面那件事它**答不了**：删掉 `files.ts` 里一个 `readBytes` 赋值、把名字留在名单里，活服务照样暴露 `readBytes`，检查照样通过，而那个方法从此静默走本地实现——Settings 卡片还会显示 active。守这件事的是 `test/node/patch-contract-coverage.test.ts`：它用替身跑每个安装器，比对「装完之后哪些方法身份变了」与 `REQUIRED_*`，要求 `替换集 ∪ kept === 名单`。`kept` 只用于 `subprocess.resolveExecutable`（要求在场但只换 `spawn`）。**仍覆盖它的检查**：`test/node/patch-contract-coverage.test.ts`、`test/node/patch-contract-shape.test.ts`（`checkReplacementShape` 的同步/异步形状守卫）、`test/node/remote-terminal-controller.test.ts`（`PATCHED_TERMINAL_METHODS` 对 Host 生成的 typert 面）。
 
   这两件事为什么只能靠字符串字面量、而不能用宿主导出的类型面去锁：本插件与宿主之间**有一部分接口在类型系统之外**，那是 `dsh-*` 包不导出可 import 的服务类型面造成的架构边界，不是这一页能解决的欠账。
 

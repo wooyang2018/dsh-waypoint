@@ -192,15 +192,14 @@ describe('the queue a mirrored Session shows', () => {
     }
   })
 
-  it('falls back to the replayed projection when the host cannot answer', async () => {
-    // An old agent, or a composition whose host has no route: the mirror still
-    // knows the queue the host last wrote into the log, which is what a
-    // disconnected client shows.
+  it('refuses a connected host that does not advertise session.pending', async () => {
     const view = await mountedRunning()
     try {
       view.test.setCapabilities(['health', 'host.info', 'session.list', 'session.snapshot', 'session.follow', 'session.prompt', 'session.cancel'])
       view.test.setPending(view.remoteSessionId, pendingWith(queuedMessage('ignored-1', 'the host would have said this')))
       await view.poll([...HISTORY, ...OPEN])
+      assert.ok(view.test.debugLines.some(line => /pending queue read.*predates this route/u.test(line)),
+        'the missing capability is reported at debug by the best-effort poll read')
       assert.equal(view.agent.inbox.nextTurn.length, 0, 'an unadvertised route is not guessed at')
     } finally {
       await view.dispose()

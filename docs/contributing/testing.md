@@ -12,7 +12,7 @@
 | 平台缺口 | [这台机器证明不了的东西](#这台机器证明不了的东西) | 你本地绿了但实际没跑的那些用例 |
 | CI | [CI 跑什么](#ci-跑什么) | 三个 job 各守什么，以及 `scripts/` 只在 ubuntu 上有证据 |
 | 真实主机 | [在真实主机上跑](#在真实主机上跑) | 跑之前必须知道的几类失败 |
-| 回归 | [端口转发](#端口转发) · [镜像回归](#镜像回归) · [镜像会话里的压缩](#镜像会话里的压缩) | 几个曾经坏过、现在有专门检查的地方 |
+| 回归 | [端口转发](#端口转发) · [镜像回归](#镜像回归) · [镜像会话里的压缩](#镜像会话里的压缩) | 几个有专门检查的地方 |
 
 ## 目录
 
@@ -90,7 +90,7 @@ node scripts/test/test-sandbox.mjs
 
 `local-plugin` 是**按世界切分**的：某个 `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外；一个测试文件都没有；某个工程的 `include` 不再命名它读的那个世界。最后一种是**两边都绿、无人检查**的那种失败模式。runner 的 glob 是 `test/**/*.test.ts`，与门禁同形。
 
-其余三个库包（`protocol`、`remote-agent`、`installer`）是**单 `test/` 目录**的形状：它们各须有一个 `tsconfig.test.json`，其 program 覆盖该目录下每一个 `*.test.ts`，且该工程必须真的被包自己的 `typecheck` 脚本执行——一个没人跑过的工程和没有工程是同一种绿灯（这三包曾经只 `include: ["src"]`，代价见 [pitfalls.md](pitfalls.md#36-个测试文件从未进过任何-tsc-program)）。注意它们必须在 `include` 里同时带上 `src`：只写 `test` 会让 `src/index.ts` 的 `declare module` 增强不在程序内，于是 `ctx.webServer` 凭空不见了。
+其余三个库包（`protocol`、`remote-agent`、`installer`）是**单 `test/` 目录**的形状：它们各须有一个 `tsconfig.test.json`，其 program 覆盖该目录下每一个 `*.test.ts`，且该工程必须真的被包自己的 `typecheck` 脚本执行——一个没人跑过的工程和没有工程是同一种绿灯。注意它们必须在 `include` 里同时带上 `src`：只写 `test` 会让 `src/index.ts` 的 `declare module` 增强不在程序内，于是 `ctx.webServer` 凭空不见了。
 
 套件在 `node --import tsx --test "test/**/*.test.ts"` 下跑。`tsx` 是承重的：`test/node/mirror-question-anchor.test.ts` import 了 `@deepseek-ai/dsh-user-questions/src/projection.ts`，而 Node 自己的类型剥离拒绝 `node_modules` 下的文件（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`）。`test/types/dsh-user-questions-projection.d.ts` 让 `tsc` 读得到那个 import 而不把依赖源码拉进程序；等 DSH 出了构建过的 `./projection`，再把这份声明、`paths` 条目与 `tsx` 依赖一起删。
 
@@ -155,7 +155,7 @@ Windows 开发机上跑这套件时会跳过**一批**用例（下表逐条列�
 
 #### 渲染出来的 shell 怎么被校验
 
-`packages/installer` 是一个模板字符串生成器：约 500 行 bash 由 TypeScript 字面量拼出来。在 `script-syntax.test.ts` 与 `check-rendered-shell.mjs` 存在之前，**没有任何东西执行或甚至解析过这份产物**——六个测试文件用正则断言渲染出的*文本*，那证明某一行被写出来了，对「这份脚本是不是脚本」什么也没说。两道闸门，刻意分开：
+`packages/installer` 是一个模板字符串生成器，bash 由 TypeScript 字面量拼出来。`script-syntax.test.ts` 与 `check-rendered-shell.mjs` 分别检查生成的脚本能否被解析、能否通过 shellcheck 的行为检查；两道闸门，刻意分开：
 
 - `bash -n` **阻断**，从 `check-rendered-shell.mjs` 跑——它由 `pnpm test` 驱动，不再挂在 `pretypecheck` 上（那个链要的是每次提交都便宜的检查，而这一项要 spawn 解析器，实测 3 秒，占了整条链的四分之三）。它解析而不执行，所以能看见模板丢了转义——不配对的 `case`、没闭合的引号、被 TypeScript 插值掉的 `$(…)`。这类错误渲染出来像像样的散文，然后在操作人员等完 SSH 与上传之后在主机上失败。
 - `shellcheck` **阻断**（`SHELLCHECK_BLOCKING` 是 `true`；CI 有独立 step 装好工具再跑它，本地有工具时 `pnpm test` 一并报）。它看得见 `bash -n` 看不见的行为类问题，并且在真实 runner 上读完一次报告之后被翻成了阻断。机器上没有 `shellcheck` 时这一半会跳过而不是变红——所以「报告是空的」和「没有报告」必须能分辨，`check-rendered-shell.mjs` 把这一点单独打印出来。

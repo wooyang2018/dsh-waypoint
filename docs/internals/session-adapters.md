@@ -59,7 +59,7 @@
 ### 两条被测试钉住的性质
 
 - **拒绝是一个具名错误。** 每一次拒绝都是一个 `LocalError`，码为 `mirror/unsupported`、`retryable: false`、并带自己那个来自 `messages.ts` 的 `ui` 键，所以文案点名了操作、也说清了该去哪里做。用户无法据此行动的拒绝，并不比它替换掉的那次静默写入更好。DSH 的 gateway 只把一个错误的 `message` 带过 Remote 边界，所以今天可见的拒绝文字就是那条 message；`ui` 键是客户端格式化器用来本地化的东西。
-- **旧 agent 与断连宿主机以同样的方式失败。** 两者都意味着远端状态无法到达，所以两者都**拒绝**：写操作说它哪儿也没发生（`mirror/unsupported` 带既有的"重装 agent"键），读操作报告失败而不是答一个空列表。回退到原装本地实现正是这套分类要消除的分歧——一个本地目标横幅与一份自信的空名册，恰恰是用户会据以行动的两个错误答案。
+- **缺少能力的 agent 与断连宿主机以同样的方式失败。** 两者都意味着远端状态无法到达，所以两者都**拒绝**：写操作说它哪儿也没发生（`mirror/unsupported` 带既有的"重装 agent"键），读操作报告失败而不是答一个空列表。回退到原装本地实现正是这套分类要消除的分歧——一个本地目标横幅与一份自信的空名册，恰恰是用户会据以行动的两个错误答案。
 
 ### 运行时的两行告警
 
@@ -102,7 +102,7 @@
 
 `subagents.startActivation` **不是**线上端点（`subagents` 的 Remote 面是 `prompt` 与 `interruptByUser`），所以一次启动根本无法经 Gateway 到达——调用者在这个进程里持有活的父 Agent。它在服务实例上被拦截，`REQUIRED_SUBAGENT_METHODS`（`packages/local-plugin/src/remote/patch-contract.ts`）是那份意图的记录处；在这里放一条 `forward` 会声称一个宿主机并不暴露的表面。
 
-**被转发的子会话是一个句柄，不是一个会话。** 一次启动在宿主机上创建一个 `SubagentActivation`，那个对象除身份外还有两个动词。`result` 是 DSH 的**计算出来的**契约值——最后一段非空助手内容、暂存的 `structured` 载荷、在拆卸时决定的停止原因——所以这一侧去**观察**它（`GET …/subagents/:childId`），而不是从镜像日志里折叠出来，因为镜像日志是一个滑动窗口，不是 DSH 计算的东西。`dispose` 关闭的是**那个激活**（`POST …/dispose`），不是一次会话取消，而这个区别是可见的：DSH 拒绝为已经结束的子会话取消，而关闭一个已结束的激活正是它承诺的合法释放。因为句柄活在宿主机进程里，一次重启就丢了它——此时答案是 `subagent/unknown-child`，本地侧把它转成 `subagent/receipt-lost`：DSH 对丢失捕获的契约是一个被拒绝的结果，绝不合成一个值。只有早于 `subagent.control` 的 agent 仍回退到会话取消，且仅因为那样的宿主机没有激活可关。
+**被转发的子会话是一个句柄，不是一个会话。** 一次启动在宿主机上创建一个 `SubagentActivation`，那个对象除身份外还有两个动词。`result` 是 DSH 的**计算出来的**契约值——最后一段非空助手内容、暂存的 `structured` 载荷、在拆卸时决定的停止原因——所以这一侧去**观察**它（`GET …/subagents/:childId`），而不是从镜像日志里折叠出来，因为镜像日志是一个滑动窗口，不是 DSH 计算的东西。`dispose` 关闭的是**那个激活**（`POST …/dispose`），不是一次会话取消，而这个区别是可见的：DSH 拒绝为已经结束的子会话取消，而关闭一个已结束的激活正是它承诺的合法释放。因为句柄活在宿主机进程里，一次重启就丢了它——此时答案是 `subagent/unknown-child`，本地侧把它转成 `subagent/receipt-lost`：DSH 对丢失捕获的契约是一个被拒绝的结果，绝不合成一个值。连接中的 agent 没有 `subagent.control` 时明确拒绝并提示重装，不再用会话取消冒充关闭激活。
 
 ## 4. 下行提示、模型与取消
 
@@ -120,12 +120,12 @@
 
 `installSelection`（`packages/local-plugin/src/mirror/service.ts`）是两个入口共用的那个操作：宿主自己的 `sessionController.selectModel`（被 `remote/namespaces.ts` 拦截）与客户端模型目录提交所走的 `host/session/model` 路由。它按状态分两支：
 
-- **草稿**还没有远端会话，所以选择记在空白会话自己的日志里（`model/selection`），**物化时**转发一次，且在第一条提示之前——`#applyDraftSelection` 与「草稿标题」用同一个时机、同一种失败上报。
+- **草稿**还没有远端会话，所以选择记在草稿记录上（`PendingBlankSession.selection`），**物化时**转发一次，且在第一条提示之前——`#applyDraftSelection` 与「草稿标题」用同一个时机、同一种失败上报。
 - **已物化**的镜像只转发，**不写本地日志**。远端把它记进自己的日志，重放回来的 `model/selection` 就是这一侧此后持有的答案。往返期间选择器显示的是 `runtime.pendingSelection`（飞行中的那一份），回显落地即清空。
 
 被拒的选择**不会**被记下来：主机没采纳的选择，这一侧也不显示成已采纳，失败带着稳定的 `ui` 键 `error.modelSelectionFailed` 回到点它的那个人（目录代理把它渲染成选择器自己的瞬时提示）。重试不是这里的答案——提示不携带选择，所以一次失败就是这次选择失败，重发提示不会让主机采纳它。
 
-图片、模型选择与沙箱模式各自也有一条本地事件 → 远端调用的旁路（`#onLocalSessionEvent`，`packages/local-plugin/src/mirror/service.ts`），而**这三条现在都不再转发**，理由各不相同：
+图片、模型选择与沙箱模式各自也有本地事件 → 远端调用的路径，而**这三条都不转发本地事件本身**，理由各不相同：
 
 - `sandbox/mode` 不转发。把任意本地追加推给主机会让这台机器最后一次重放到的值盖掉另一台客户端刚切的值。切换本身走 `setPermissionPresetOnHost`：预设是 `permission/preset`、`sandbox/mode`、`approval/policy` 三个键，而主机的 `/permission <preset>` 命令会一次写完这三个，所以转发的是那行命令，重放把三个事件带回来。
 - `model/selection` 不转发（`installSelection` 已经问过主机，再转发就是一次选择发两次），只同步 Agent 的 `options`——那是一个被复用的草稿在被物化时带进日志的那条节点所需要的。
@@ -162,7 +162,7 @@
 
 同一个顺序约束对任何附件入口都成立：把附件上传交给一个先解析 Agent 再上传的实现，会让冷会话上的第一次提示永远失败。修法在**调用方**而不是被调方，因为只有调用方知道"这个会话即将被 resume"（[pitfalls.md](../contributing/pitfalls.md#附件准入发生在-resume-之前)）。
 
-两个边界随之而来。没有 `session.file-attachment` 的 agent 在发出任何东西之前就被拒绝——较旧的 agent 会丢掉那个部件，而本地对话已经显示消息被接受了。而提示体上限是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，`packages/protocol/src/files.ts`），所以应用 base64 之后，一个内联文件最多接近 9 MiB（`MAX_FORWARDED_FILE_BYTES`，`packages/local-plugin/src/limits.ts`，取 12 MiB 的四分之三）；插件自己检查这件事，所以失败点名的是那个文件，不是线上尺寸。
+两个边界随之而来。没有 `session.file-attachment` 的 agent 在发出任何东西之前就被拒绝——缺少该能力的 agent 会丢掉那个部件，而本地对话已经显示消息被接受了。而提示体上限是 12 MiB（`AGENT_PROMPT_BODY_BYTES`，`packages/protocol/src/files.ts`），所以应用 base64 之后，一个内联文件最多接近 9 MiB（`MAX_FORWARDED_FILE_BYTES`，`packages/local-plugin/src/limits.ts`，取 12 MiB 的四分之三）；插件自己检查这件事，所以失败点名的是那个文件，不是线上尺寸。
 
 两端必须用**同一个**上限：把它们分开写（一个按载荷字节、一个按编码字节）意味着只抬高一边会让一件提示路径仍能发送的文件在这里被无故拒绝，而那种拒绝的用户可见形式是"这个文件莫名其妙传不上去"。
 
@@ -412,7 +412,7 @@ references.push({ source: 'reference', ref: formatFileMention({ path: relative, 
 
 读可以降级而写不可以，理由是代价不对称。一次读取失败是一次可重试的故障，不是关于这台主机的结论；而菜单是个发现界面，把它变成弹窗比让用户看到一份可能过期、也可能不完整的菜单更糟——重新打开菜单就会再取一次，用户还能继续操作。执行不能这样：命令已经转发出去，落回本地只会在错误的地方再跑一次，而用户看到的是成功。**一次假装成功的执行不可用，一份可能过期的菜单仍然可用**，所以这里只降级读。
 
-这与 §3 那两条规则同向而不是例外，因为两类失败本来就不是同一件事。§3 说的是远端状态无法到达——旧 agent 没有那条路由，或主机掉线到没有健康文档——两者都是关于这台主机的**结论**，此时本地没有诚实的答案，所以**拒绝**，读操作也照此报告失败而不是答一个空列表。这里降级的那一类不同：能力在、主机在，只是这一次调用失败了，那是一次传输故障，而不是结论。所以被拒绝的恰好是**能力缺失**那一类，被降级的是**调用失败**那一类。
+这与 §3 那两条规则同向而不是例外，因为两类失败本来就不是同一件事。§3 说的是远端状态无法到达——agent 没有那条能力，或主机掉线到没有健康文档——两者都是关于这台主机的**结论**，此时本地没有诚实的答案，所以**拒绝**，读操作也照此报告失败而不是答一个空列表。这里降级的那一类不同：能力在、主机在，只是这一次调用失败了，那是一次传输故障，而不是结论。所以被拒绝的恰好是**能力缺失**那一类，被降级的是**调用失败**那一类。
 
 ### 客户端那一半：为什么还要一层拒绝
 
@@ -463,7 +463,7 @@ seed 需要单独一个入口，因为 seed 不产生事件：钉住重放标题
 
 原装方法拿**本机**的注册表校验选择，然后写本机的默认模型；客户端的目录合并只在模型选择器这一处掩盖了它。镜像会话把选择发往 `POST /sessions/:id/model`（`#forwardSelection` → `RemoteHostsService.selectModel`），重放的 `model/selection` 更新这边。它列在这份清单里，因为一个读者可能正是从"表没覆盖的东西"入手。
 
-**转发只有一处，而且不再随提示走。** 已物化的镜像由 `installSelection` 转发一次、本地不写；草稿把选择记在自己的日志里，由物化时的 `#applyDraftSelection` 在**第一条提示之前**转发一次。提示体里不带 provider/model：远端自己的 `promptSession` 只要看到这两个字段就会再跑一次它的 `selectModel`，于是每条消息都成了模型选择的第二个写者，值还是这台机器上次重放到的那个——另一台客户端换过模型之后就悄悄回退（这条契约由 `mirror-selection-forward.test.ts` 的 `sends the following prompt with no selection on it` 钉住）。
+**转发只有一处，而且不随提示走。** 已物化的镜像由 `installSelection` 转发一次、本地不写；草稿把选择记在草稿记录上，由物化时的 `#applyDraftSelection` 在**第一条提示之前**转发一次。提示体里不带 provider/model：远端自己的 `promptSession` 只要看到这两个字段就会再跑一次它的 `selectModel`，于是每条消息都成了模型选择的第二个写者，值还是这台机器上次重放到的那个——另一台客户端换过模型之后就悄悄回退（这条契约由 `mirror-selection-forward.test.ts` 的 `sends the following prompt with no selection on it` 钉住）。
 
 ### 缺口四：`approval.setPolicy` 已转发
 

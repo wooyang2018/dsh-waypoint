@@ -34,6 +34,7 @@ import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
 import type { HostView } from '../../src/hosts/types.ts'
 import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
+import type { MirrorRecordWriter } from '../../src/mirror/events.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
 import { recordArchived, recordUnarchived } from './archive-bookkeeping.ts'
 
@@ -1477,8 +1478,13 @@ export function harness(
     },
   }
 
-  const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform)
-  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform)
+  const recordWriter: MirrorRecordWriter = {
+    append(session, type, data) {
+      (session as unknown as FakeSession).appendRecord(type, data as RecordedEvent['data'])
+    },
+  }
+  const service = new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform, recordWriter)
+  const newService = (): RemoteMirrorService => new RemoteMirrorService(ctx, hostsService, config, clock, localFiles, sessionFactory, platform, recordWriter)
 
   return {
     service,

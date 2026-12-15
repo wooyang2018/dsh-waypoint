@@ -137,12 +137,14 @@ describe('remote workspace changes', () => {
     restore()
   })
 
-  it('skips the prefetch when the agent lacks the capability', async () => {
+  it('reports the missing capability instead of silently skipping the prefetch', async () => {
     const hosts = fakeHosts({ supports: false })
     const cache = new RemoteChangesCache()
-    await prefetchChangesSummary(hosts as any, cache, 'sess-1', TARGET)
+    const warnings: string[] = []
+    await prefetchChangesSummary(hosts as any, cache, 'sess-1', TARGET, message => warnings.push(message))
     assert.equal(cache.get('sess-1', TURN), undefined)
     assert.equal(hosts.summaryCalls.length, 0)
+    assert.ok(warnings.some(message => message.includes('workspace.changes')), 'the refusal names the missing capability')
   })
 
   it('caches the summary without consulting changesTurns', async () => {

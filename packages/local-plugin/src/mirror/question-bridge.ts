@@ -85,18 +85,20 @@ export class QuestionBridge {
 
   ensureStream(host: HostView): void {
     if (this.#questionStreams.has(host.id)) return
-    // An agent that cannot answer has nothing to say; the remote browser keeps
-    // the question and this host behaves exactly as it did before the bridge.
-    // A hosts service that cannot answer the capability question at all (a test
-    // double, or a host whose info has not arrived) is treated the same way:
-    // the bridge is an addition, never a reason to fail a sync pass.
     let supported = false
     try {
       supported = this.#hosts.supportsAgent(host.id, 'question.follow')
     } catch {
       supported = false
     }
-    if (!supported) return
+    if (!supported) {
+      const message = 'question.follow capability is absent; reinstall the remote agent'
+      if (this.#questionStreamWarnings.get(host.id) !== message) {
+        this.#questionStreamWarnings.set(host.id, message)
+        this.#ctx.logger.warn('dsh-waypoint: question stream %s not opened: %s', host.id, message)
+      }
+      return
+    }
     const controller = new AbortController()
     this.#questionStreams.set(host.id, controller)
     void (async () => {

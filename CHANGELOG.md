@@ -40,6 +40,8 @@
 
 ### Changed
 
+- **Compatibility shims and historical current-state prose are removed while the DSH 0.3 line stays supported.** The retired `mirrorSessions` config key is rejected with a message naming `mirrorRemote`; `workspaceFiles.search` is part of the required host contract; plugin-record writes go through an injected writer instead of probing Session shape; and connected agents missing unconditional capabilities (`session.event-page`, `session.pending`, `subagent.control`) are refused as outdated instead of silently degrading. The remote agent now advertises `session.preset`, and current internals/usage docs describe only the present implementation.
+
 - **Two non-support decisions are now recorded as final, not pending.** Windows
   remotes are explicitly unsupported, and a mirrored Session deliberately does
   not forward live tool results: its transcript already replays persisted

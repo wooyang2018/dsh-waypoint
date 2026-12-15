@@ -58,8 +58,6 @@
     mirrorProviderIds: []
 
     mirrorRemote: true
-    # Legacy alias for mirrorRemote; mirrorRemote wins when both are set.
-    # mirrorSessions: true
     # Master switch for click-to-forward of dev-server ports.
     portForwarding: true
     mirrorPollMs: 1500

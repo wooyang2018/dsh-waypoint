@@ -12,8 +12,8 @@
  * `seedWindow` still decides where a seed may start, so widening can only move
  * that boundary earlier — never into the middle of a turn.
  *
- * A host too old for the page route keeps the old behaviour exactly, which is the
- * control case below.
+ * A host without the page capability is refused explicitly instead of silently
+ * keeping only the truncated snapshot.
  *
  * @module test/mirror-deep-seed
  */
@@ -47,7 +47,7 @@ function tail(end: number, count: number): Array<{ seq: number; time: string; ty
 }
 
 /** One mounted mirror whose host can serve pages. */
-async function mounted(options: { readonly pages?: boolean } = {}) {
+async function mounted(options: { readonly pageCapability?: boolean } = {}) {
   // The snapshot must be plainly shorter than `mirrorMaxEvents` (default 2000),
   // because widening only runs for a truncated window that is short of it.
   const test = harness()
@@ -59,12 +59,11 @@ async function mounted(options: { readonly pages?: boolean } = {}) {
     truncated: true,
     events,
   })
-  if (options.pages !== false) {
+  if (options.pageCapability !== false) {
     // The fake serves the 100 events immediately before the snapshot's oldest.
     test.setEventPages(parent.sessionId, [tail(99, 100)])
   } else {
-    // An agent one release behind: the route does not exist, so the capability is
-    // withheld and the widening step must not be attempted at all.
+    // An agent without the page capability is refused explicitly during seeding.
     test.setCapabilities(
       DEFAULT_CAPABILITIES.filter(capability => capability !== 'session.event-page'),
     )
@@ -89,12 +88,12 @@ describe('a truncated seed', () => {
     }
   })
 
-  it('keeps the truncated snapshot when the host predates the route', async () => {
-    // The control: an older agent must behave exactly as it did before pages
-    // existed, rather than failing the mount while trying to widen.
-    const test = await mounted({ pages: false })
+  it('refuses a host without session.event-page instead of keeping a truncated seed', async () => {
+    const test = await mounted({ pageCapability: false })
     try {
-      assert.deepEqual(test.eventPageCalls, [], 'no page was requested of a host that cannot serve one')
+      assert.ok(test.warnings.some(line => /predates this route/u.test(line)),
+        'the seeding refusal reaches the host warning')
+      assert.deepEqual(test.eventPageCalls, [], 'the capability check refuses before any page request')
     } finally {
       await test.service.dispose()
       await test.ctx.fiber.dispose()

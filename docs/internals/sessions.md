@@ -100,8 +100,8 @@
 
 - **断连时看到的是上一次重放的队列**，没有就是空。它在联网时也成立，只是迟一个 poll。
 - **入队多一次往返**。`#sendPrompt` 会等 `promptSession` 回来才继续，而队列的可见性靠随后的 pending 读，所以感知延迟是一次 RTT，不是 `mirrorPollMs`（默认 1.5 s）。
-- **远端 Web UI 与本机的队列是同一份数据**，所以在远端改一条、本机一个 poll 内跟着变；反过来也一样。这是旧设计做不到的，也是它当初看起来"够用"的原因：只有一台客户端时，两份队列永远同步。
-- **旧版本 agent 没有 `session.pending` / `session.queue`**：读回落到重放投影，写直接拒绝并指名"queue edit"，而不是悄悄改一份本地副本。
+- **远端 Web UI 与本机的队列是同一份数据**，所以在远端改一条、本机一个 poll 内跟着变；反过来也一样。只有一台客户端时，两份队列也永远同步。
+- **连接中的 agent 没有 `session.pending` / `session.queue`**：读在能力缺失时明确拒绝并提示重装 agent；断连时仍回落到重放投影，写直接拒绝并指名"queue edit"，而不是悄悄改一份本地副本。
 
 ### 队列上的两条陷阱
 
@@ -236,7 +236,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 |---|---|---|
 | 有 `session.archive-list` 且会话在集合里 | `true` | 提示在本地被拒（点名"远端已归档"），打开时一条冷却过的一次性通知 |
 | 有 `session.archive-list` 且会话不在集合里 | 字段被删除（不是 `false`） | 一切照常；若是刚从归档恢复，下一次同步就清掉了标志 |
-| 没有 `session.archive-list`（旧 agent） | 原样保留既有值 | 提示照常在宿主机那边失败，理由是宿主机给的、用户看不懂的那一条 |
+| 没有 `session.archive-list` | 原样保留既有值 | 提示照常在宿主机那边失败，理由是宿主机给的、用户看不懂的那一条 |
 
 删除字段而不是写 `false` 有一个实际后果：记录形状因此能表达"我不知道"，而 `false` 只能表达"我知道它没归档"。第三种状态之所以必须存在，是因为把"不知道"读成"没归档"会让一次本地拒绝消失——那正是这个机制要修的症状。
 
@@ -266,7 +266,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 
 因此插件只向**同时**宣告 `session.archive` 与 `session.unarchive` 的宿主转发归档（`archiveSupport`，`packages/local-plugin/src/mirror/service.ts`）。落后一个能力的 agent **拒绝**归档（`error.remoteArchiveUnsupported`）：注意这里不是"两个能力各管一半"——能力检查是**与**关系，因为单向可达这件事本身就不构成可用状态；而"只归档本地"会把这个拒绝伪装成成功，让这一台机器看不见一个在远端仍然活着的会话。
 
-**这个答案有三个值，不是一个布尔。** `archiveSupport` 返回 `'ok' | 'not-connected' | 'unsupported'`，因为"主机连不上"与"这台 agent 不会归档"要用户做的事完全不同。它们曾经被压成同一个 `false`——`supportsAgent` 读的是运行时的 `hostInfo`，而断连会把它清空——后果有两个，都读作"什么都没发生"：断连时归档被拒成"请更新远端 agent"且**不排通知**，行不动也没有解释；取消归档更糟，同一个 `false` 被当成"不会恢复"，于是**只取消本地归档**，远端仍归档着、仍拒绝每一步模型步骤。现在归档在 `not-connected` 时照常转发，拿到真实的 `host/not-connected` 并以 `error.remoteArchiveFailed` 拒绝（文案就是"检查远端连接后重试"），同时排一条通知；取消归档则**失败关闭**，什么都不写。
+**这个答案有三个值，不是一个布尔。** `archiveSupport` 返回 `'ok' | 'not-connected' | 'unsupported'`，因为"主机连不上"与"这台 agent 不会归档"要用户做的事完全不同。`supportsAgent` 读的是运行时的 `hostInfo`，而断连会把它清空，所以残缺的布尔答案会把两种事实混在一起：断连被拒成"请更新远端 agent"，取消归档则可能只取消本地归档，远端仍归档并拒绝每一步模型步骤。归档在 `not-connected` 时照常转发，拿到真实的 `host/not-connected` 并以 `error.remoteArchiveFailed` 拒绝，同时排一条通知；取消归档则**失败关闭**，什么都不写。
 
 ### 拦截点在哪一层
 
@@ -286,13 +286,13 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 - **归档**：**先打远端**，成功之后才写本地。这是刻意反过来的一步，理由是这两半并不独立：把本地那一行藏起来，正是让镜像既无法重试、也从此看不见的动作。先藏再转发，一次失败的远端归档就留下了一个"这里已归档、那边还活着还在跑"的会话——和这一步想消除的分叉一模一样，只是换了个方向。让远端先决定，失败就只是"行还在"，而那是事实。
 - **取消归档**：先打远端，再写本地，最后才是门面的恢复。远端恢复不了就保持本地归档并向用户报错——绝不出现"恢复了但已经死掉"的对话。
 
-这个顺序让两个方向都以**同一种方式**失败：拒绝，且什么都不改。它取代了原先"归档 fail-open、取消归档 fail-closed"的非对称——那个非对称的前提是归档必须先写本地。现在归档失败时行还在，用户能看见也能再点一次。
+这个顺序让两个方向都以**同一种方式**失败：拒绝，且什么都不改。归档失败时行还在，用户能看见也能再点一次。
 
 **失败必须说出来，而不是安静地留着那一行。** 侧栏只对"有轮次在跑"这一类拒绝（`workspace/session-active`）渲染确认框，其余一律只 `console.warn`，所以拒绝本身到不了人眼前。因此镜像服务仍然排一条 `remoteArchiveFailed` 通知，在下一个 `host/session/open/claim` 心跳上投递（客户端本来就每秒轮询两次），带着稳定的 `ui` 键渲染成 toast。通知只存内存、只投递一次、有上限，所以一串失败不会变成一墙 toast。
 
 ### “没有远端对象”不是“远端失败”
 
-`archiveRemoteFor` 的回答是**四值**而不是“远端 id 或空”（`RemoteArchiveOutcome`，`packages/local-plugin/src/mirror/contracts.ts`）：`archived`、`no-remote-session`、`not-mirrored`、`failed`。之前的 `undefined` 同时表示三件不同的事，而拦截点把三一律当成“两边都没归档”：于是**归档一个草稿**（一个还没发过消息、从来没有远端对象的会话）被报成远端失败，本地归档从未发生，而每次重试都换来一句“请检查远端连接”。一个真实的 profile 里因此积了 11 个这样的草稿：侧栏里看不见、也删不掉。
+`archiveRemoteFor` 的回答是**四值**而不是“远端 id 或空”（`RemoteArchiveOutcome`，`packages/local-plugin/src/mirror/contracts.ts`）：`archived`、`no-remote-session`、`not-mirrored`、`failed`。拦截点按这个四值分支，只有 `failed` 才拒绝并排通知，其余三个继续本地归档，因为“远端没有东西可档”时本地归档就是用户要的全部。
 
 四个值各自对应一个下一步：只有 `failed` 拒绝并排通知（行留着，用户能重试），其余三个都继续走本地归档——因为“远端没有东西可档”时，本地归档就是用户要的全部。`session-archive.test.ts` 里那条 `archives a pending blank locally instead of reporting a remote failure` 跑的是真装的拦截器，所以它证明的是侧栏那个动作，不是一个内部函数。
 
@@ -322,7 +322,7 @@ seed 还有一个不对称值得记住：它**不产生事件**。`sessionData.c
 
 ### 重命名：远端先，但本地绝不先
 
-`sessionController.rename` 会把 `session/title` 追加到控制器持有的那个会话上，对镜像来说就是本地副本：侧栏立刻变，远端 Web UI 保留旧名，而这次重命名只活到本地日志被重建为止——重加工作区、剪掉镜像、或者换台机器，都会把远端的标题带回来。没有哪里看起来不对，所以它不被注意：投影**确实**变了。这正是这类 bug 的典型形状：一次成功的本地写入，用户当场看到效果，然后在几天后的某次重建里消失。
+`sessionController.rename` 会把 `session/title` 追加到控制器持有的那个会话上，对镜像来说就是本地副本：侧栏立刻变，远端 Web UI 保留旧名，而这次重命名只活到本地日志被重建为止——重加工作区、剪掉镜像、或者换台机器，都会把远端的标题带回来。本地写入看起来成功，但会在重建时消失。
 
 `installRemoteSessionRename`（`packages/local-plugin/src/remote/rename.ts`）替换活实例上的 `sessionController.rename`，与本节给归档、以及 [files-and-terminals.md](files-and-terminals.md#2-原生文件面板为什么一层拦截就够) 给文件记录的是同一层单层插值。重命名动作解析到那个方法，所以没有客户端适配器能看到它。
 
@@ -371,14 +371,14 @@ fork 不是复制一份日志。DSH 的 `session/fork`（`@deepseek-ai/dsh-api-s
 | 动作 | 单元/夹具 | 真主机无页面 | 真主机 + 真浏览器 |
 |---|---|---|---|
 | 归档 / 取消归档 | `test/node/session-archive.test.ts`（15 条：两个方向的顺序、能力门、失败通知、重启后不重建） | — | `session-archive`（按 `Ctrl+Alt+A` 后问**远端**列表）、`session-unarchive` |
-| 重命名 | `test/node/remote-rename.test.ts`（11 条：转发、收敛、被拒时不动本地、草稿标题与交接、空标题拒绝、旧 agent 拒绝、断连拒绝、已命名草稿在旧 agent 上不物化、重建后种子标题、不记空洞） | — | `session-row-rename`（行菜单改名，断言 `session/title` 事件来自远端日志） |
+| 重命名 | `test/node/remote-rename.test.ts`（11 条：转发、收敛、被拒时不动本地、草稿标题与交接、空标题拒绝、缺少能力时拒绝、断连拒绝、已命名草稿在缺少能力时不物化、重建后种子标题、不记空洞） | — | `session-row-rename`（行菜单改名，断言 `session/title` 事件来自远端日志） |
 | fork | `test/node/remote-refusals.test.ts`、`mirror-subagent-start.test.ts`（边界翻译与两个拒绝码） | `test-e2e/session-fork.e2e.ts`（默认边界、显式 `atSeq`、两个拒绝码过线） | `session-fork`（`Ctrl+Shift+F`，断言远端恰好新增一个子会话） |
 
 fork 是唯一三层都有的，因为它的失败模式恰好住在三层之间：本地切分对不对只有单测答得出，管道通不通只有 e2e 答得出，而「按了那个快捷键之后用户看到什么」只有验收答得出。另外两个不需要无页面的那一层，因为它们的实际写入就是一次请求，没有中间态可测。
 
 **重命名有一个至今只在单元层的半边**：`session-row-rename` 证明行菜单改名会到达远端日志，而「远端拒绝之后本地标题不动」这条只在 `remote-rename.test.ts` 里。要端到端证明它需要一个会拒绝的远端（例如同时被另一个客户端改名），目前没有稳定构造，所以它是**已知的覆盖缺口**，不是遗漏。
 
-**能力缺失的拒绝没有验收层。** 「旧 agent 拒绝改名」「断连拒绝改名」「已命名草稿在旧 agent 上不物化」这三条同样只在单元层：验收 harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以它跑不出一个缺 `session.rename` 的 agent，而 `autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、可被改回旧版本的主机。
+**能力缺失的拒绝没有验收层。** 「缺少能力时拒绝改名」「断连拒绝改名」「已命名草稿在缺少能力时不物化」这三条同样只在单元层：验收 harness 断言 agent 版本匹配当前构建（`agentVersion.matches ^$buildBase`）并按 `autoProvision` 装上当前构建的 agent，所以它跑不出一个缺 `session.rename` 的 agent，而 `autoProvision: false` 的主机只能读、不能改。缺的不是一个场景文件，而是一台专用的、可被改回旧版本的主机。
 
 
 ## 9. 相关页

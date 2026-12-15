@@ -8,6 +8,7 @@ import type { RemoteApprovalRequest, RemoteQuestionOutcome, RemoteQuestionReques
 import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
 import { RemoteMirrorService, type MirrorClock } from '../../src/mirror/service.ts'
+import type { MirrorRecordWriter } from '../../src/mirror/events.ts'
 import { installRemoteSessionArchive } from '../../src/remote/archive.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
 import { recordArchived, recordUnarchived } from './archive-bookkeeping.ts'
@@ -59,11 +60,17 @@ export async function removalFixture(
     async setTitle(next: string) { this.title = next },
   })
   const makeSession = (id: string, options: { seed?: SessionSnapshot['events']; meta?: Record<string, unknown> }) => {
-    const events: Array<{ seq: number; type: string; data?: unknown }> = (options.seed ?? []).map(event => ({ ...event }))
+    const events: Array<{ seq: number; type: string; data?: unknown; ignorable?: boolean }> = (options.seed ?? []).map(event => ({ ...event }))
     return {
       id, header: { id, version: 4, createdAt: Date.now(), isSeeded: false, ...options.meta }, seq: events.length,
       snapshotEvents: () => events,
       append(type: string, data: unknown) { const seq = events.length; events.push({ seq, type, data }); this.seq++; return seq },
+      appendRecord(type: string, data: unknown) {
+        const seq = events.length
+        events.push({ seq, type, data, ignorable: true })
+        this.seq++
+        return seq
+      },
     }
   }
   const registry = {
@@ -428,7 +435,12 @@ export async function removalFixture(
     },
   }
 
-  let service = new RemoteMirrorService(ctx, hosts, config, options.clock, undefined, sessionFactory)
+  const recordWriter: MirrorRecordWriter = {
+    append(session, type, data) {
+      (session as unknown as { appendRecord(type: string, data: unknown): number }).appendRecord(type, data)
+    },
+  }
+  let service = new RemoteMirrorService(ctx, hosts, config, options.clock, undefined, sessionFactory, process.platform, recordWriter)
   /**
    * Install the real archive interposer over the fake registry.
    *
@@ -519,7 +531,7 @@ export async function removalFixture(
     async restart(beforeStart?: () => Promise<void>) {
       await service.dispose()
       await beforeStart?.()
-      service = new RemoteMirrorService(ctx, hosts, config, options.clock, undefined, sessionFactory)
+      service = new RemoteMirrorService(ctx, hosts, config, options.clock, undefined, sessionFactory, process.platform, recordWriter)
       uninstallArchive()
       uninstallArchive = installRemoteSessionArchive(ctx, service)
       await service.start()

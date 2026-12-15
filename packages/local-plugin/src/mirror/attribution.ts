@@ -17,10 +17,9 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { RemoteSessionEvent } from '@dsh-waypoint/protocol'
 import { anchorContains, isRemoteAbsolute, remoteRootContains } from './anchor-path.ts'
-import { canonicalPath, isSessionLike } from './events.ts'
+import { canonicalPath, SYSTEM_RECORD_WRITER, type MirrorRecordWriter } from './events.ts'
 import type { RemoteFileContext, RoutingMiss } from './contracts.ts'
 import type { MirrorClock, MirrorRecord, MirrorRuntime, WorkspaceRecord } from './types.ts'
 
@@ -71,6 +70,8 @@ const ROUTING_RECORD = 'plugin:dsh-waypoint/routing-miss' as const
 export interface AttributionDeps {
   readonly ctx: Context
   readonly clock: MirrorClock
+  /** Plugin-record writer; production uses DSH's own record API. */
+  readonly recordWriter?: MirrorRecordWriter
   /** The workspace records to attribute against, in table order. */
   readonly records: () => WorkspaceRecord[]
   /** The Session records to attribute a Session id through. */
@@ -85,6 +86,7 @@ export interface AttributionDeps {
 export class WorkspaceAttribution {
   readonly #ctx: Context
   readonly #clock: MirrorClock
+  readonly #recordWriter: MirrorRecordWriter
   readonly #records: AttributionDeps['records']
   readonly #sessionRecords: AttributionDeps['sessionRecords']
   readonly #runtimes: AttributionDeps['runtimes']
@@ -106,6 +108,7 @@ export class WorkspaceAttribution {
   constructor(deps: AttributionDeps) {
     this.#ctx = deps.ctx
     this.#clock = deps.clock
+    this.#recordWriter = deps.recordWriter ?? SYSTEM_RECORD_WRITER
     this.#records = deps.records
     this.#sessionRecords = deps.sessionRecords
     this.#runtimes = deps.runtimes
@@ -308,21 +311,9 @@ export class WorkspaceAttribution {
       if (hostId !== runtime.record.hostId) continue
       const detail = { operation: miss.operation, path: miss.path, base: miss.base }
       try {
-        appendPluginRecord(runtime.session, ROUTING_RECORD, detail)
+        this.#recordWriter.append(runtime.session, ROUTING_RECORD, detail)
         return
       } catch (error) {
-        // Same reasoning as `#appendPlaceholder`: a real Session cannot fail here for
-        // a reason this fallback could fix, and a double implements only the public
-        // surface. A diagnostic that quietly fails is worse than none.
-        if (!isSessionLike(runtime.session)) {
-          try {
-            const append = runtime.session.append.bind(runtime.session) as (...args: unknown[]) => unknown
-            append(ROUTING_RECORD, detail)
-            return
-          } catch {
-            // Fall through to the warning below.
-          }
-        }
         this.#ctx.logger.warn(
           'dsh-waypoint: could not record a routing miss for %s: %s',
           runtime.record.remoteSessionId,

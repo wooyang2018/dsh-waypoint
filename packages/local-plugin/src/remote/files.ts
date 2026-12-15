@@ -63,7 +63,7 @@ import {
   type PathApi,
   type RemoteFileTarget,
 } from './remote-path.ts'
-import { addMethod, replaceMethods } from './install.ts'
+import { replaceMethods } from './install.ts'
 
 /** The two path namespaces one mirrored-workspace path is resolved in. */
 export interface RemotePathNamespaces {
@@ -111,7 +111,7 @@ export function installRemoteWorkspaceFiles(
   const originalStat = service.stat.bind(service)
   const originalList = service.list.bind(service)
   const originalChanges = service.changes.bind(service)
-  const originalSearch = typeof service.search === 'function' ? service.search.bind(service) : undefined
+  const originalSearch = service.search.bind(service)
   // Each implementation is typed from the service contract, which is what keeps
   // the parameter shapes after the assignment is replaced by a local.
   const read: WorkspaceFilesLike['read'] = async (scope, path, range, signal) => {
@@ -171,15 +171,9 @@ export function installRemoteWorkspaceFiles(
   // The agent receives an absolute root rather than a Session identity: it holds
   // no mirror state, and a request carrying only a query would let it search
   // whatever directory it happened to default to.
-  const search: NonNullable<WorkspaceFilesLike['search']> = async (scope, request, signal) => {
+  const search: WorkspaceFilesLike['search'] = async (scope, request, signal) => {
     const target = targetOf(mirrors, paths, platform, scope.workspaceRoot, '')
-    if (target === undefined) {
-      // A local workspace keeps the stock behaviour when the service offers one;
-      // on a build without `search` there is nothing to fall back to, and
-      // answering with an empty result would misreport "no matches".
-      if (originalSearch !== undefined) return originalSearch(scope, request, signal)
-      throw new LocalError('request/invalid', 'workspace search is unavailable in this DSH build')
-    }
+    if (target === undefined) return originalSearch(scope, request, signal)
     return agentFor(hosts, target.hostId, 'file.search').fileSearch(
       { ...request, path: target.remotePath },
       signal,
@@ -197,18 +191,7 @@ export function installRemoteWorkspaceFiles(
     })
   }
 
-  const restore = replaceMethods(service as unknown as object, { read, readBytes, stat, list, changes })
-  // `search` is the one method this adapter may have to ADD: a Host build that
-  // predates it has no slot to replace, and answering mirrored searches with the
-  // local anchor would report "no results" forever. `replaceMethods` refuses a
-  // missing name by design, so the addition has its own tracked restorer.
-  const restoreSearch = service.search === undefined
-    ? addMethod(service as unknown as object, 'search', search)
-    : replaceMethods(service as unknown as object, { search })
-  return () => {
-    restore()
-    restoreSearch()
-  }
+  return replaceMethods(service as unknown as object, { read, readBytes, stat, list, changes, search })
 }
 
 interface WorkspaceFilesLike {
@@ -217,7 +200,7 @@ interface WorkspaceFilesLike {
   stat(scope: { workspaceRoot: string }, path: string, signal: AbortSignal): Promise<WorkspaceFileStat>
   list(scope: { workspaceRoot: string }, path: string, signal: AbortSignal): Promise<WorkspaceDirectoryListing>
   changes(scope: { workspaceRoot: string }, path: string, signal: AbortSignal): AsyncIterable<WorkspaceFileWatchFrame>
-  search?(
+  search(
     scope: { workspaceRoot: string },
     request: RemoteFileSearchRequest,
     signal: AbortSignal,

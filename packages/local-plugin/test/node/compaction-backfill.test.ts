@@ -234,7 +234,7 @@ describe('compaction backfill on the replay path', () => {
     }
   })
 
-  it('asks nothing of an agent without session.event-page and drops the checkpoint', async () => {
+  it('refuses the history read when the agent lacks session.event-page', async () => {
     const test = harness()
     test.setCapabilities(DEFAULT_CAPABILITIES.filter(capability => capability !== 'session.event-page'))
     const { local } = await mounted(test, TAIL)
@@ -246,12 +246,9 @@ describe('compaction backfill on the replay path', () => {
         ...turn(11, 19, 'later'),
       ]))
       await test.poll(parent.sessionId)
-      assert.deepEqual(test.eventPageCalls, [], 'an old agent receives no page request')
-      const events = local.snapshotEvents()
-      assert.deepEqual(checkpointsOf(events), [], 'the checkpoint keeps today\'s drop')
-      assert.ok(events.some(event => event.type === 'command/run'), 'the command line still arrives')
-      assert.ok(events.some(event => event.type === 'user/message'
-        && JSON.stringify(event.data).includes('later')), 'later events advance')
+      assert.deepEqual(test.eventPageCalls, [], 'the capability check refuses before any page request')
+      assert.ok(test.warnings.some(line => /predates this route/u.test(line)), 'the refusal is reported')
+      assert.deepEqual(checkpointsOf(local.snapshotEvents()), [], 'no partial checkpoint is appended')
     } finally {
       await dispose(test)
     }

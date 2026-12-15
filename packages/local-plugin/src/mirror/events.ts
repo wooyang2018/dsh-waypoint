@@ -496,6 +496,18 @@ import type { PluginRecordType, Session, SessionEvent } from '@deepseek-ai/dsh-s
 import { isLocalAbsolutePath } from './anchor-path.ts'
 import type { MirrorAgent, MirrorModelSelection, MirrorRuntime } from './types.ts'
 
+/** The one write path for plugin records, injectable for test doubles. */
+export interface MirrorRecordWriter {
+  append(session: Session, type: PluginRecordType, data: unknown): void
+}
+
+/** Production record writer: DSH's own record API. */
+export const SYSTEM_RECORD_WRITER: MirrorRecordWriter = {
+  append: (session, type, data) => {
+    appendPluginRecord(session, type, data)
+  },
+}
+
 /** Re-exported so a caller that already imports this module keeps its import path. */
 export { canonicalPath, key, readAllBytes, safe } from './util.ts'
 export { isLocalAbsolutePath }
@@ -798,32 +810,6 @@ export function localQuestionHeader(events: readonly RemoteSessionEvent[]): Sess
 }
 
 /**
- * Whether an object answers the members a real `Session` exposes.
- *
- * `appendPluginRecord` is the correct way to write a plugin record, but it
- * reaches a `Session` private, so it only works on a real instance. The mirror
- * also runs against doubles in its own tests, which implement the public
- * surface and nothing else; this tells the two apart without an `instanceof`
- * that a duplicated module instance would defeat.
- *
- * @param value the candidate Session.
- * @returns true when the object looks like a full `Session`.
- */
-export function isSessionLike(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) return false
-  const candidate = value as {
-    append?: unknown
-    snapshotEvents?: unknown
-    requestHeader?: unknown
-    readonly seq?: unknown
-  }
-  return typeof candidate.append === 'function'
-    && typeof candidate.snapshotEvents === 'function'
-    && typeof candidate.requestHeader === 'function'
-    && typeof candidate.seq === 'number'
-}
-
-/**
  * Whether a remote event is a compaction checkpoint: a surface replacement that
  * carries the summary into the visible transcript.
  *
@@ -1006,6 +992,7 @@ export function appendRemoteEvent(
   session: Session,
   event: RemoteSessionEvent,
   runtime: MirrorRuntime,
+  recordWriter: MirrorRecordWriter = SYSTEM_RECORD_WRITER,
 ): number | undefined {
   // Pairing, and why it now only removes an entry.
   //
@@ -1046,7 +1033,7 @@ export function appendRemoteEvent(
     // `ignorable: true`, so a bare `append` produces a log that reads as replayed
     // while every projection folded from those records stays permanently empty —
     // the `worktree` projection is one, and nothing reports the difference.
-    commitPluginRecord(session, event.type, event.data)
+    commitPluginRecord(session, event.type, event.data, recordWriter)
   } else {
     append(event.type, event.data)
   }
@@ -1076,15 +1063,13 @@ export function appendRemoteEvent(
  * @param type - the remote record's `plugin:` name.
  * @param data - the remote record's payload.
  */
-function commitPluginRecord(session: Session, type: string, data: unknown): void {
-  try {
-    appendPluginRecord(session, type as PluginRecordType, data)
-  } catch (error) {
-    if (isSessionLike(session)) throw error
-    const record = session as unknown as { appendRecord?: (type: string, data: unknown) => number }
-    if (record.appendRecord === undefined) throw error
-    record.appendRecord(type, data)
-  }
+function commitPluginRecord(
+  session: Session,
+  type: string,
+  data: unknown,
+  recordWriter: MirrorRecordWriter,
+): void {
+  recordWriter.append(session, type as PluginRecordType, data)
 }
 
 

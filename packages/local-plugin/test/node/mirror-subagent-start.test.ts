@@ -294,7 +294,7 @@ describe('a mirrored Session starting a subagent', () => {
     })
   })
 
-  it('degrades to a Session cancel only for an agent that predates the control route', async () => {
+  it('refuses to stop a child when the agent lacks the control route', async () => {
     await withMounted(async test => {
       const started = await test.service.forwardSubagentStart(test.record.localSessionId, SPEC)
       assert.ok(started !== undefined)
@@ -307,8 +307,16 @@ describe('a mirrored Session starting a subagent', () => {
         assert.match(error.message, /cannot report a forwarded child's result/u)
         return true
       })
-      await test.service.stopForwardedSubagent(started)
-      assert.deepEqual(test.cancelled, [started.remoteSessionId], 'the only stop such a host has')
+      await assert.rejects(
+        test.service.stopForwardedSubagent(started),
+        (error: unknown) => {
+          assert.ok(error instanceof LocalError)
+          assert.equal(error.code, 'mirror/unsupported')
+          assert.equal(error.ui?.key, 'error.agentOutdated')
+          return true
+        },
+      )
+      assert.deepEqual(test.cancelled, [], 'a Session cancel is not a substitute for teardown')
     })
   })
 

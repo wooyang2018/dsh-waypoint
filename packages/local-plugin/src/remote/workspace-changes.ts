@@ -156,12 +156,16 @@ export async function prefetchChangesSummary(
   cache: RemoteChangesCache,
   localSessionId: string,
   target: RemoteChangeTarget,
+  reportWarning?: (message: string) => void,
 ): Promise<void> {
   // A replay can carry the same turn more than once (the recorder replaces an
   // earlier announcement for a turn), and a reconnect can replay a turn already
   // fetched. Either way one round trip is enough.
   if (cache.get(localSessionId, target.turn) !== undefined) return
-  if (!hosts.supportsAgent(target.hostId, 'workspace.changes')) return
+  if (!hosts.supportsAgent(target.hostId, 'workspace.changes')) {
+    reportWarning?.(`dsh-waypoint: ${target.hostId} does not advertise workspace.changes; reinstall the remote agent`)
+    return
+  }
   const controller = new AbortController()
   const timer = setTimeout(() => { controller.abort() }, PREFETCH_TIMEOUT_MS)
   try {

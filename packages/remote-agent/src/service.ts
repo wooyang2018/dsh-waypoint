@@ -560,6 +560,7 @@ export class RemoteAgentService {
         'session.unarchive',
         'session.archive-list',
         'session.rename',
+        'session.preset',
         'approval.follow',
         'approval.answer',
         'question.follow',
