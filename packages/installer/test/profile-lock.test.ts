@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -211,27 +211,26 @@ function stamp(when: Date): string {
 /**
  * Start a background process the guard will judge purely by what it *is*.
  *
- * `comm` is what the guard reads, so an `sh` loop started from a file named
- * nothing in particular would be judged on the name `sh`. Copying the
- * interpreter under the name `pnpm` is how a real host looks: the wedged process
- * measured on three of them had `comm` `png…`/`node`, and the guard's vocabulary
- * is about *that*, not about a marker this test invents.
+ * The guard's vocabulary is process names: `node`, `pnpm` or `dsh`. A shell
+ * script named `pnpm` reports its interpreter as `comm` on macOS, which is why
+ * this starts Node directly, so the process the guard sees is `node` on every
+ * runner. The wedged process measured on three hosts had `comm` `pnpm`/`node`,
+ * so this is the same class of process the guard is meant to judge.
  *
  * @param behaviour - idle forever, or spin.
  * @returns the pid.
  */
 function startPackageRun(behaviour: 'idle' | 'spin'): number {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-waypoint-pnpm-'))
-  const binary = join(dir, 'pnpm')
   // The idle case must not burn CPU at all, or the guard's "is it working?"
   // sample would see progress; `sleep` is what a parked pnpm actually does. The
   // busy case has to move its cumulative CPU time within the sample window.
-  // The idle case keeps the shell as the process's `comm` (`pnpm`) so the guard
-  // recognises it as a package run; `exec sleep` would rename it to `sleep`.
-  const body = behaviour === 'idle' ? 'while :; do sleep 600; done' : 'while :; do :; done'
-  writeFileSync(binary, `#!/bin/sh\n${body}\n`)
-  chmodSync(binary, 0o755)
-  const child = spawnSync(SHELL ?? 'sh', ['-c', `"${binary}" >/dev/null 2>&1 & echo $!`], { encoding: 'utf8' })
+  const code = behaviour === 'idle' ? 'setInterval(function () {}, 1000)'
+    : 'for (;;) {}'
+  const child = spawnSync(
+    SHELL ?? 'sh',
+    ['-c', `"${process.execPath}" -e '${code}' >/dev/null 2>&1 & echo $!`],
+    { encoding: 'utf8' },
+  )
   const pid = Number(child.stdout.trim())
   assert.ok(pid > 0, 'could not start a package-run stand-in')
   return pid
@@ -397,9 +396,17 @@ describe('profile lock guard against real processes', { skip }, () => {
     }
   })
 
-  it('runs the add under a real timeout, so a wedged pnpm cannot outlive it', () => {
+  it('runs the add under a real timeout, so a wedged pnpm cannot outlive it', (t) => {
     // Rule one, proved the only way it can be: a child that never returns is
     // stopped when the bound expires, rather than left holding the profile.
+    // macOS ships no `timeout` binary unless coreutils is installed; the product
+    // falls back to its shim there, so this case only applies where the bound
+    // really runs.
+    const hasTimeout = spawnSync(commandPath('bash'), ['-c', 'command -v timeout'], { encoding: 'utf8' })
+    if (hasTimeout.status !== 0) {
+      t.skip('this host has no `timeout` command; the installer falls back to its shim')
+      return
+    }
     const script = [
       'set -uo pipefail',
       'PLUGIN_ADD_TIMEOUT=1',
