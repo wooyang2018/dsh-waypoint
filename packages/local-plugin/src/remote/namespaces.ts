@@ -30,11 +30,12 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { RemoteFeedbackCategory } from '@dsh-waypoint/protocol'
 import { LocalError } from '../errors.ts'
 import type { ForwardingPort, PathAttributionPort, SessionLaunchPort, SessionRoutingPort } from '../mirror/contracts.ts'
 import type { ForwardOutcome } from '../mirror/types.ts'
 import { replaceMethods } from './install.ts'
-import { mirrorRefusal, remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './namespace-policy.ts'
+import { remoteNamespaceInventory, unclassifiedNamespaces, uncoveredEndpoints } from './namespace-policy.ts'
 import {
   checkPatchContract,
   checkReplacementShape,
@@ -467,13 +468,14 @@ export function installMirroredJobs(ctx: Context, mirrors: ForwardingPort & Sess
 }
 
 /**
- * Refuse child-Session control on a mirrored Session, and start its children on
- * the host that owns it.
+ * Forward child-Session control on a mirrored child, and start children on the
+ * host that owns the parent.
  *
- * A forwarded prompt would need a route addressed by child Session; a local one
- * delivers into the mirrored child's inbox, which is this process's queue for a
- * conversation the remote drives. Neither is acceptable, so the operation is
- * refused with a reason that says where to do it instead.
+ * A local prompt delivers into the mirrored child's inbox, which is this
+ * process's queue for a conversation the remote drives; the child's queue and
+ * its live turn live in the process that owns the parent Session, so `prompt`
+ * and `interruptByUser` travel there. A draft child belongs to this machine and
+ * keeps the stock implementation, as does any Session that is not a mirror.
  *
  * A *start* is the opposite problem: the child has to exist, and creating it here
  * binds it to this machine — its directory is the empty anchor and its tools are
@@ -516,21 +518,40 @@ export function installMirroredSubagentControl(
     return parent !== undefined && mirrors.mirrorFor(String(parent)) !== undefined
   }
   return replaceMethods(subagents as unknown as object, {
-    prompt: (request: { readonly childSessionId: string }) => {
-      if (!mirrored(String(request.childSessionId))) return original.prompt(request)
-      throw mirrorRefusal('subagents/prompt', {
-        namespace: 'subagents',
-        method: 'prompt',
-        localSessionId: String(request.childSessionId),
+    prompt: (
+      request: {
+        readonly childSessionId: string
+        readonly requestId: string
+        readonly delivery: 'queue' | 'steer'
+        readonly content: readonly { readonly type: string; readonly [key: string]: unknown }[]
+        readonly clientTimeZone?: string
+      },
+    ) => {
+      const childId = String(request.childSessionId)
+      if (!mirrored(childId)) return original.prompt(request)
+      // The mirrored branch returns a promise; a materialized child forwards and
+      // a draft keeps the stock local prompt. A request that names no requestId
+      // still declares one here — DSH's client mints it before the call.
+      return mirrors.forwardSubagentPrompt(childId, {
+        requestId: request.requestId,
+        delivery: request.delivery,
+        content: request.content.map(part => ({
+          ...part,
+          ...part.type === 'text' ? { text: typeof part.text === 'string' ? part.text : '' } : {},
+        })),
+        ...request.clientTimeZone === undefined ? {} : { clientTimeZone: request.clientTimeZone },
+      }).then(receipt => {
+        if (receipt === undefined) return original.prompt(request)
+        return receipt
       })
     },
     interruptByUser: (childSessionId: string) => {
       if (!mirrored(String(childSessionId))) return original.interruptByUser(childSessionId)
-      throw mirrorRefusal('subagents/interruptByUser', {
-        namespace: 'subagents',
-        method: 'interruptByUser',
-        localSessionId: String(childSessionId),
-      })
+      // A mirrored branch returns a promise; the stock interrupt stays
+      // synchronous for everything else, so the adapter's return type is the
+      // union DSH callers already accept (the gateway awaits either).
+      return mirrors.forwardSubagentInterrupt(String(childSessionId)).then(receipt =>
+        receipt ?? original.interruptByUser(childSessionId))
     },
     /**
      * Start a child on the host that owns the parent Session.
@@ -579,23 +600,27 @@ export function installMirroredSubagentControl(
 }
 
 /**
- * Refuse message-feedback writes on a mirrored Session.
+ * Forward message-feedback writes for a materialized mirror.
  *
  * The service writes through Session persistence rather than through a live Agent,
- * so it *could* write — into this machine's copy of a log whose owner is elsewhere.
- * The record would then exist only here, and nothing would reconcile it. Refusing
- * is reversible; a wrong record is not.
+ * so a local write would land in this machine's projection of a log whose owner
+ * is elsewhere. The host owns that log, so a materialized mirror forwards the
+ * write and passes the host's strict result back; a draft has no remote Session
+ * yet and keeps the stock local write.
  * @param ctx - host context owning the service.
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
  */
-export function installMirroredMessageFeedback(ctx: Context, mirrors: SessionRoutingPort): () => void {
+export function installMirroredMessageFeedback(
+  ctx: Context,
+  mirrors: ForwardingPort & SessionRoutingPort,
+): () => void {
   const feedback = ctx.get('messageFeedback') as unknown as MessageFeedbackServiceLike | undefined
   if (feedback === undefined) return () => {}
   const report = checkPatchContract(feedback, REQUIRED_MESSAGE_FEEDBACK_METHODS)
   if (!report.active) {
     ctx.logger.warn(
-      'dsh-waypoint: feedback refusals are inactive (%s); a mirrored Session writes feedback into the local log',
+      'dsh-waypoint: feedback forwarding is inactive (%s); a mirrored Session writes feedback into the local log',
       report.missing.map(item => item.method).join(', '),
     )
     return () => {}
@@ -605,70 +630,77 @@ export function installMirroredMessageFeedback(ctx: Context, mirrors: SessionRou
     delete: feedback.delete.bind(feedback),
   }
   return replaceMethods(feedback as unknown as object, {
-    put: (request: { readonly sessionId: string }) => {
-      if (mirrors.mirrorFor(String(request.sessionId)) === undefined) return original.put(request)
-      throw mirrorRefusal('messageFeedback/put', {
-        namespace: 'messageFeedback',
-        method: 'put',
-        localSessionId: String(request.sessionId),
-      })
+    put: (request: {
+      readonly sessionId: string
+      readonly messageId: string
+      readonly rating: 'positive' | 'negative'
+      readonly note?: string
+      readonly category?: RemoteFeedbackCategory
+      readonly ifVersion: string | null
+      readonly [key: string]: unknown
+    }) => {
+      const target = mirrors.mirrorFor(String(request.sessionId))
+      if (target === undefined || target.remoteSessionId === '') return original.put(request)
+      return mirrors.forwardMessageFeedbackPut(String(request.sessionId), request)
+        .then(result => result ?? original.put(request))
     },
-    delete: (request: { readonly sessionId: string }) => {
-      if (mirrors.mirrorFor(String(request.sessionId)) === undefined) return original.delete(request)
-      throw mirrorRefusal('messageFeedback/delete', {
-        namespace: 'messageFeedback',
-        method: 'delete',
-        localSessionId: String(request.sessionId),
-      })
+    delete: (request: {
+      readonly sessionId: string
+      readonly messageId: string
+      readonly ifVersion: string
+      readonly [key: string]: unknown
+    }) => {
+      const target = mirrors.mirrorFor(String(request.sessionId))
+      if (target === undefined || target.remoteSessionId === '') return original.delete(request)
+      return mirrors.forwardMessageFeedbackDelete(String(request.sessionId), request)
+        .then(result => result ?? original.delete(request))
     },
   })
 }
 
 /**
- * Refuse Session-level feedback on a materialized mirror.
+ * Forward Session-level feedback on a materialized mirror.
  *
  * `sessionFeedback.record` appends a `feedback/record` event through the live
- * Session store, so it *can* write — into this machine's projection of a log
- * whose owner is elsewhere. The record would then exist only here, vanish on the
- * next rebuild, and never reach the remote telemetry it exists to authorize.
- *
- * The answer is a business failure rather than a thrown `LocalError`: the Web
- * feedback dialog publishes a business failure as its failure toast and keeps the
- * draft, while a rejected Remote call would leave the form stuck submitting. A
- * draft mirror has no remote Session yet and its log is this machine's, so it
- * keeps the local record.
+ * Session store, so a local write would land in this machine's projection of a
+ * log whose owner is elsewhere and vanish on the next rebuild. A materialized
+ * mirror forwards to the host and returns its result union verbatim — including
+ * `session-not-found` when the host has no live Session — because the Web
+ * feedback dialog renders a business failure as its failure toast while keeping
+ * the draft. A draft has no remote Session yet and its log is this machine's, so
+ * it keeps the local record.
  *
  * @param ctx - host context owning the service.
  * @param mirrors - mirror registry.
  * @returns a restorer; calling it twice is safe.
  */
-export function installMirroredSessionFeedback(ctx: Context, mirrors: SessionRoutingPort): () => void {
+export function installMirroredSessionFeedback(
+  ctx: Context,
+  mirrors: ForwardingPort & SessionRoutingPort,
+): () => void {
   const feedback = ctx.get('sessionFeedback') as unknown as SessionFeedbackServiceLike | undefined
   if (feedback === undefined) return () => {}
   const report = checkPatchContract(feedback, REQUIRED_SESSION_FEEDBACK_METHODS)
   if (!report.active) {
     ctx.logger.warn(
-      'dsh-waypoint: session-feedback refusal is inactive (%s); a mirrored Session writes feedback into the local log',
+      'dsh-waypoint: session-feedback forwarding is inactive (%s); a mirrored Session writes feedback into the local log',
       report.missing.map(item => item.method).join(', '),
     )
     return () => {}
   }
   const original = feedback.record.bind(feedback)
   return replaceMethods(feedback as unknown as object, {
-    record: (request: { readonly sessionId: string; readonly text?: string; readonly category?: string }) => {
+    record: (request: {
+      readonly sessionId: string
+      readonly text?: string
+      readonly category?: RemoteFeedbackCategory
+      readonly [key: string]: unknown
+    }) => {
       const sessionId = String(request.sessionId)
       const target = mirrors.mirrorFor(sessionId)
       if (target === undefined || target.remoteSessionId === '') return original(request)
-      // The Result contract is a strict union: its failure arm fixes `code` to
-      // `'session-not-found'` and carries no message field. An explanation cannot
-      // travel on this channel at all — the dialog renders `FAILURE_COPY[code] ??
-      // 'error.generic'`, a localized generic sentence, and keeps the draft
-      // because this is a business failure rather than a throw. Answering with any
-      // other code would fail that union instead of refusing.
-      return Promise.resolve({
-        ok: false,
-        error: { code: 'session-not-found', sessionId },
-      })
+      return mirrors.forwardSessionFeedback(sessionId, request)
+        .then(result => result ?? original(request))
     },
   })
 }

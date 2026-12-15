@@ -163,8 +163,17 @@ export const MIRRORED_METHOD_POLICY = {
   /** …and stopping a job needs that registry, not a local cancel. */
   'job/kill': 'forward',
   /** Child-Session control acts on live remote process state. */
-  'subagents/prompt': 'refuse',
-  'subagents/interruptByUser': 'refuse',
+  'subagents/prompt': 'forward',
+  'subagents/interruptByUser': 'forward',
+  /**
+   * Selecting a child's model is not forwarded yet.
+   *
+   * It would be a third route over the same live child state, and no caller
+   * here selects a child's model through the façade: the picker this mirror
+   * shows is the Session's own. Refusing keeps the surface explicit instead of
+   * leaving it uncovered; the remote agent still serves no route for it.
+   */
+  'subagents/selectModelByUser': 'refuse',
   /**
    * A preset switch on a **materialized** mirror is forwarded, not refused.
    *
@@ -196,8 +205,8 @@ export const MIRRORED_METHOD_POLICY = {
   // that does not exist, and `uncoveredEndpoints` would never prove it either
   // way.
   /** Feedback is a write into the Session log the remote owns… */
-  'messageFeedback/put': 'refuse',
-  'messageFeedback/delete': 'refuse',
+  'messageFeedback/put': 'forward',
+  'messageFeedback/delete': 'forward',
   /** …while reading the local log answers honestly ("none recorded here"). */
   'messageFeedback/list': 'delegate',
   /**
@@ -205,7 +214,7 @@ export const MIRRORED_METHOD_POLICY = {
    * `feedback/record` to the Session log the remote owns; on a mirror that log is
    * a projection a rebuild discards.
    */
-  'sessionFeedback/record': 'refuse',
+  'sessionFeedback/record': 'forward',
   /** Live tool values exist only in the process that ran the tool. */
   'toolResults/watch': 'refuse',
   /**
@@ -318,40 +327,11 @@ export interface MirrorRefusal {
  * check each one against {@link policyFor} without a second classification.
  */
 export const MIRRORED_REFUSALS = {
-  'subagents/prompt': {
+  'subagents/selectModelByUser': {
     reason: 'subagent-control',
-    message: 'the child Session is controlled by the process running the remote Session; '
-      + 'a message sent from here would create a local child the remote never runs',
+    message: 'selecting a subagent child model is not forwarded through a mirrored Session yet; '
+      + 'choose it in the remote DSH web UI',
     ui: 'error.mirrorSubagentControlUnsupported',
-  },
-  'subagents/interruptByUser': {
-    reason: 'subagent-control',
-    message: 'the child Session is controlled by the process running the remote Session; '
-      + 'an interrupt issued here would land on nothing on that machine',
-    ui: 'error.mirrorSubagentControlUnsupported',
-  },
-  'messageFeedback/put': {
-    reason: 'message-feedback',    message: 'message feedback is written into the Session log, which only the process '
-      + 'running the conversation can append to; nothing was recorded',
-    ui: 'error.mirrorFeedbackUnsupported',
-  },
-  'messageFeedback/delete': {
-    reason: 'message-feedback',
-    message: 'message feedback is written into the Session log, which only the process '
-      + 'running the conversation can append to; nothing was removed',
-    ui: 'error.mirrorFeedbackUnsupported',
-  },
-  // Returned by the `sessionFeedback.record` adapter as a business failure rather
-  // than thrown: the Web feedback dialog renders that as its failure toast and
-  // keeps the draft, which a rejected Remote call would not. The adapter answers
-  // `{ ok: false, error: { code: 'session-not-found', sessionId } }` from
-  // `namespaces.ts`, whose Result union fixes that code and carries no message —
-  // so this entry's `message` and `ui` reach a log line, never that dialog.
-  'sessionFeedback/record': {
-    reason: 'session-feedback',
-    message: 'session feedback is written into the Session log, which only the process '
-      + 'running the conversation can append to; submit it in the remote DSH web UI',
-    ui: 'error.mirrorSessionFeedbackUnsupported',
   },
 } as const satisfies Record<string, MirrorRefusal>
 

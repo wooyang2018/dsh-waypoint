@@ -11,15 +11,24 @@ import type {
   AcceptedResult,
   PromptContentPart,
   RemoteAgentClient,
+  RemoteMessageFeedbackDeleteRequest,
+  RemoteMessageFeedbackDeleteResult,
+  RemoteMessageFeedbackPutRequest,
+  RemoteMessageFeedbackPutResult,
   RemoteQueueMutationRequest,
   RemoteQuestionFrame,
   RemoteSessionEvent,
+  RemoteSessionFeedbackRequest,
+  RemoteSessionFeedbackResult,
   RemoteSessionPending,
   RemoteSessionSummary,
   RemoteWorkspace,
   SessionSnapshot,
   StartSubagentRequest,
+  SubagentInterruptReceipt,
   SubagentObservation,
+  SubagentPromptReceipt,
+  SubagentPromptRequest,
 } from '@dsh-waypoint/protocol'
 import type { ResolvedConfig } from '../../src/config.ts'
 import { LocalError } from '../../src/errors.ts'
@@ -263,6 +272,11 @@ export const DEFAULT_CAPABILITIES: readonly string[] = [
   // an id refuse, which is what the capability's own case asserts — a case that
   // subtracts this one is the "host lacking a capability" shape.
   'session.prompt-identity',
+  // Forwarded subagent control and feedback. A fixture without them would make
+  // every forwarded write answer "the host predates this route" instead of
+  // reaching the fake host, which is the exact confusion the capability keys
+  // exist to avoid.
+  'subagent.prompt', 'subagent.interrupt', 'session.message-feedback', 'session.feedback',
   // The agent-preset route. A fixture without it would make every forwarded
   // switch answer "the host predates this route" instead of reaching the fake
   // registry, which is the exact confusion the capability exists to avoid.
@@ -615,6 +629,45 @@ export function harness(
   const forks: Array<{ hostId: string; sessionId: string; atSeq?: number }> = []
   /** Subagent starts forwarded to the fake host, with the request this side sent. */
   const subagentStarts: Array<{ hostId: string; sessionId: string; request: StartSubagentRequest }> = []
+  /** Continuation prompts forwarded to a fake host, with the request this side sent. */
+  const subagentPrompts: Array<{
+    hostId: string
+    sessionId: string
+    childId: string
+    request: SubagentPromptRequest
+  }> = []
+  /** Interrupts forwarded to a fake host, in order. */
+  const subagentInterrupts: Array<{ hostId: string; sessionId: string; childId: string }> = []
+  /** When set, a forwarded continuation prompt fails with this error. */
+  let failSubagentPrompt: Error | undefined
+  /** When set, a forwarded interrupt fails with this error. */
+  let failSubagentInterrupt: Error | undefined
+  /** Message-feedback puts forwarded to a fake host, in order. */
+  const messageFeedbackPuts: Array<{
+    hostId: string
+    sessionId: string
+    request: RemoteMessageFeedbackPutRequest
+  }> = []
+  /** Message-feedback deletes forwarded to a fake host, in order. */
+  const messageFeedbackDeletes: Array<{
+    hostId: string
+    sessionId: string
+    request: RemoteMessageFeedbackDeleteRequest
+  }> = []
+  /** Session-feedback records forwarded to a fake host, in order. */
+  const sessionFeedbackRecords: Array<{
+    hostId: string
+    sessionId: string
+    request: RemoteSessionFeedbackRequest
+  }> = []
+  /** When set, a forwarded message-feedback write fails with this error. */
+  let failMessageFeedback: Error | undefined
+  /** When set, a forwarded Session-feedback record fails with this error. */
+  let failSessionFeedback: Error | undefined
+  /** What a forwarded message-feedback write answers; undefined returns a synthetic item. */
+  let messageFeedbackAnswer: RemoteMessageFeedbackPutResult | RemoteMessageFeedbackDeleteResult | undefined
+  /** What a forwarded Session-feedback record answers; undefined records it as success. */
+  let sessionFeedbackAnswer: RemoteSessionFeedbackResult | undefined
   /** When set, a forwarded subagent start fails with this error instead of a child. */
   let failSubagentStart: Error | undefined
   /** When set, cancelling a remote Session fails, as DSH refuses an idle one. */
@@ -1152,6 +1205,79 @@ export function harness(
       return { childId, name: 'agent-1', messageId: 'message-1' }
     },
     /**
+     * Deliver one continuation prompt to a fake child.
+     *
+     * Recorded whole, so a case can prove the identity, delivery, zone and image
+     * bytes this side forwarded, rather than only that some route was called.
+     */
+    async promptRemoteSubagent(
+      hostId: string,
+      sessionId: string,
+      childId: string,
+      request: SubagentPromptRequest,
+    ): Promise<SubagentPromptReceipt> {
+      subagentPrompts.push({ hostId, sessionId, childId, request })
+      if (failSubagentPrompt !== undefined) throw failSubagentPrompt
+      return { messageId: `prompt-${String(subagentPrompts.length)}` }
+    },
+    /** Interrupt a fake child; recorded so the parent address is observable. */
+    async interruptRemoteSubagent(
+      hostId: string,
+      sessionId: string,
+      childId: string,
+    ): Promise<SubagentInterruptReceipt> {
+      subagentInterrupts.push({ hostId, sessionId, childId })
+      if (failSubagentInterrupt !== undefined) throw failSubagentInterrupt
+      return { accepted: true }
+    },
+    /** Record one forwarded message-feedback write. */
+    async putMessageFeedback(
+      hostId: string,
+      sessionId: string,
+      request: RemoteMessageFeedbackPutRequest,
+    ): Promise<RemoteMessageFeedbackPutResult> {
+      messageFeedbackPuts.push({ hostId, sessionId, request })
+      if (failMessageFeedback !== undefined) throw failMessageFeedback
+      if (messageFeedbackAnswer !== undefined && 'value' in messageFeedbackAnswer) {
+        return messageFeedbackAnswer as RemoteMessageFeedbackPutResult
+      }
+      return {
+        ok: true,
+        value: {
+          messageId: request.messageId,
+          rating: request.rating,
+          ...request.note === undefined ? {} : { note: request.note },
+          ...request.category === undefined ? {} : { category: request.category },
+          version: 'forwarded-version',
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      }
+    },
+    /** Record one forwarded message-feedback delete. */
+    async deleteMessageFeedback(
+      hostId: string,
+      sessionId: string,
+      request: RemoteMessageFeedbackDeleteRequest,
+    ): Promise<RemoteMessageFeedbackDeleteResult> {
+      messageFeedbackDeletes.push({ hostId, sessionId, request })
+      if (failMessageFeedback !== undefined) throw failMessageFeedback
+      if (messageFeedbackAnswer !== undefined) {
+        return messageFeedbackAnswer as RemoteMessageFeedbackDeleteResult
+      }
+      return { ok: true, value: { absent: true } }
+    },
+    /** Record one forwarded Session-feedback record. */
+    async recordSessionFeedback(
+      hostId: string,
+      sessionId: string,
+      request: RemoteSessionFeedbackRequest,
+    ): Promise<RemoteSessionFeedbackResult> {
+      sessionFeedbackRecords.push({ hostId, sessionId, request })
+      if (failSessionFeedback !== undefined) throw failSessionFeedback
+      return sessionFeedbackAnswer ?? { ok: true, value: { recorded: true } }
+    },
+    /**
      * Report one activation the fake host holds.
      *
      * A real host keeps the handle a start created, so the answer is a state and
@@ -1389,6 +1515,19 @@ export function harness(
       eventPages.set(sessionId, [ ...pages ])
     },
     subagentStarts,
+    subagentPrompts,
+    subagentInterrupts,
+    messageFeedbackPuts,
+    messageFeedbackDeletes,
+    sessionFeedbackRecords,
+    setFailSubagentPrompt(value: Error | undefined) { failSubagentPrompt = value },
+    setFailSubagentInterrupt(value: Error | undefined) { failSubagentInterrupt = value },
+    setFailMessageFeedback(value: Error | undefined) { failMessageFeedback = value },
+    setFailSessionFeedback(value: Error | undefined) { failSessionFeedback = value },
+    setMessageFeedbackAnswer(value: RemoteMessageFeedbackPutResult | RemoteMessageFeedbackDeleteResult | undefined) {
+      messageFeedbackAnswer = value
+    },
+    setSessionFeedbackAnswer(value: RemoteSessionFeedbackResult | undefined) { sessionFeedbackAnswer = value },
     subagentObservations,
     subagentDisposals,
     setFailSubagentStart(value: Error | undefined) { failSubagentStart = value },

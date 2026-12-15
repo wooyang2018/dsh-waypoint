@@ -327,25 +327,21 @@ describe('remote command execution', () => {
     }
   })
 
-  it('refuses the Session-log commands on a materialized mirror', async () => {
-    // Both commands act on the Session log, and this machine's copy is a
-    // projection: `/export` would 404 on the missing persisted log and
-    // `/feedback` would append an event the next rebuild discards. Refusing with
-    // the remote UI named is the only answer that neither lies nor loses data.
+  it('refuses /export on a materialized mirror but forwards /feedback', async () => {
+    // `/export` acts on the Session log, and this machine's copy is a
+    // projection: it would 404 on the missing persisted log. `/feedback` writes
+    // through the host's command route, where the Session log actually lives.
     const h = harness()
     try {
       const exported = await h.commands.execute(h.agent, '/export', [], new AbortController().signal) as
         | { commandId: string; result: { kind: string; text?: string } }
         | undefined
-      const feedback = await h.commands.execute(h.agent, '/feedback nice', [], new AbortController().signal) as
-        | { commandId: string; result: { kind: string; text?: string } }
-        | undefined
       assert.equal(exported?.result.kind, 'error')
       assert.match(exported?.result.text ?? '', /remote DSH web UI/)
-      assert.equal(feedback?.result.kind, 'error')
-      assert.match(feedback?.result.text ?? '', /remote DSH web UI/)
-      assert.deepEqual(h.localExecuteCalls, [], 'neither command may run locally for a mirror')
-      assert.equal(h.host.executions.length, 0, 'neither command may be forwarded either')
+      await h.commands.execute(h.agent, '/feedback nice', [], new AbortController().signal)
+      assert.deepEqual(h.localExecuteCalls, [], '/export must not run locally for a mirror')
+      assert.equal(h.host.executions.length, 1, 'feedback is forwarded to the host that owns the log')
+      assert.equal(h.host.executions[0]?.line, '/feedback nice')
     } finally {
       h.restore()
     }

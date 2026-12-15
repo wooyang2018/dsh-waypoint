@@ -1,15 +1,16 @@
 /**
- * Refusing `/export` and session-level feedback on a mirrored Session.
+ * Refusing `/export` on a mirrored Session, and leaving feedback to the host.
  *
- * The two actions reach the browser through services this plugin does not own —
- * the feedback dialog opener and the export download controller — and neither
- * passes through the Host's command executor. That is why the refusal has a
- * client half: without it, the header menu and a bare `/feedback` would still
- * record into (or download from) a projection the remote never sees.
+ * `/export` reaches the browser through the export download controller, which
+ * does not pass through the Host's command executor: without a client-side
+ * refusal the header menu would download from a projection the remote never
+ * keeps. Feedback used to be refused here too; its writes now travel to the
+ * host, so the dialog opens for a materialized mirror as it does for a local
+ * Session, and the Host-side forwarding decides where the record lands.
  *
  * These cases drive the patched services at the seam the patch works at: a
- * known materialized mirror must be refused with a toast, anything the lookup
- * cannot prove mirrored must fall through to the stock behaviour.
+ * known materialized mirror must be refused for export with a toast, anything
+ * the lookup cannot prove mirrored must fall through to the stock behaviour.
  */
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
@@ -89,12 +90,12 @@ function harness(mirror: 'live' | 'draft' | 'none' | 'error') {
 }
 
 describe('session feedback on a mirrored Session', () => {
-  it('refuses the dialog with a toast naming the remote UI', async () => {
+  it('opens the dialog for a materialized mirror now that feedback is forwarded', async () => {
     const h = harness('live')
     h.feedbackUi.openSession('session-mirror')
     await settle()
-    assert.deepEqual(toasts, ['error.mirrorSessionFeedbackUnsupported'])
-    assert.deepEqual(h.calls, [], 'the dialog must not open')
+    assert.deepEqual(toasts, [])
+    assert.deepEqual(h.calls, ['feedback:session-mirror'])
   })
 
   it('opens the dialog for an ordinary local Session', async () => {

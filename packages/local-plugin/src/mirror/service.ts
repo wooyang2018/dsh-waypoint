@@ -62,8 +62,17 @@ import type {
   PromptFilePart,
   StartSubagentRequest,
   StartSubagentResult,
+  SubagentInterruptReceipt,
   SubagentObservation,
+  SubagentPromptContentPart,
+  SubagentPromptReceipt,
   SubagentResultValue,
+  RemoteMessageFeedbackDeleteRequest,
+  RemoteMessageFeedbackDeleteResult,
+  RemoteMessageFeedbackPutRequest,
+  RemoteMessageFeedbackPutResult,
+  RemoteSessionFeedbackRequest,
+  RemoteSessionFeedbackResult,
 } from '@dsh-waypoint/protocol'
 import { resolveDshHome, type ResolvedConfig } from '../config.ts'
 import { LocalError, asLocalError } from '../errors.ts'
@@ -119,6 +128,7 @@ import type {
   ForwardedPreset,
   ForwardedSubagentStart,
   ForwardedSubagentSpec,
+  ForwardedSubagentPrompt,
   ForwardedSubagentPromptPart,
   DraftPermissionHandoff,
   MirrorModelSelection,
@@ -5387,6 +5397,239 @@ export class RemoteMirrorService {
   }
 
   /**
+   * Deliver one browser-authored message to a mirrored child on its host.
+   *
+   * The child's inbox lives in the process that owns its parent, so a local
+   * prompt would deliver into this machine's queue for a conversation the remote
+   * drives. Text parts still resolve local `@` references the way a normal
+   * prompt does — a path typed here names a file only this machine holds — and
+   * image parts travel as encoded bytes read from the local attachment store;
+   * the host admits them into its own store. A file part is refused before
+   * sending because the continuation route has no file admission.
+   *
+   * @param localChildId - the mirrored child Session the message targets.
+   * @param request - identity, delivery, content and optional browser zone.
+   * @returns the host's inbox receipt, or undefined when the child is not a
+   *   materialized mirror (the caller keeps the stock local prompt).
+   * @throws LocalError for a draft child, an agent that predates the route, or
+   *   a host that refuses the message.
+   */
+  async forwardSubagentPrompt(
+    localChildId: string,
+    request: ForwardedSubagentPrompt,
+  ): Promise<SubagentPromptReceipt | undefined> {
+    const target = this.mirrorFor(localChildId)
+    if (target === undefined || target.remoteSessionId === '') return undefined
+    const hostId = this.#requireConnectedHost(localChildId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'subagent.prompt')) {
+      throw outdatedAgent('subagent prompt', hostId, localChildId)
+    }
+    const parentRecord = this.#localRecordFor(target)
+    const parentRemoteSessionId = parentRecord === undefined
+      ? undefined
+      : this.mirrorFor(parentRecord)?.remoteSessionId
+    if (parentRemoteSessionId === undefined || parentRemoteSessionId === '') {
+      // The route is addressed under the parent, and guessing one would send the
+      // prompt to a tree the child does not belong to. Say what is missing.
+      throw new LocalError(
+        'mirror/unsupported',
+        `subagent prompt: the parent of mirrored child ${localChildId} is not available on this side; `
+          + 'no message was sent',
+        {
+          retryable: false,
+          ui: { key: 'error.mirrorUnsupported' },
+          details: { localSessionId: localChildId, hostId },
+        },
+      )
+    }
+    const content = await this.#continuationContent(request, localChildId, parentRecord)
+    return this.#hosts.promptRemoteSubagent(
+      hostId,
+      parentRemoteSessionId,
+      target.remoteSessionId,
+      {
+        requestId: request.requestId,
+        delivery: request.delivery,
+        content: content as readonly SubagentPromptContentPart[],
+        ...request.clientTimeZone === undefined ? {} : { clientTimeZone: request.clientTimeZone },
+      },
+    )
+  }
+
+  /**
+   * Read one continuation's content as protocol parts.
+   *
+   * Text parts run through the same `@`-reference resolution a normal prompt
+   * uses; a missing runtime means no local path context to resolve against, so
+   * text travels as written. Image parts read the local attachment store and
+   * carry bytes; a `file` part has no arm in DSH's subagent content union and is
+   * refused with a sentence naming it.
+   */
+  async #continuationContent(
+    request: ForwardedSubagentPrompt,
+    localChildId: string,
+    parentLocalId: string | undefined,
+  ): Promise<SubagentPromptContentPart[]> {
+    const attachments = this.#attachmentStore
+    const forwarded = new Set<string>()
+    const runtime = this.runtimeForLocalSession(localChildId)
+      ?? (parentLocalId === undefined ? undefined : this.runtimeForLocalSession(parentLocalId))
+    const content: SubagentPromptContentPart[] = []
+    for (const part of request.content) {
+      if (part.type === 'text') {
+        const text = part.text ?? ''
+        if (runtime === undefined) {
+          content.push({ type: 'text', text })
+          continue
+        }
+        const resolved = await this.#resolveTextReferences(text, runtime, forwarded)
+        if (resolved.files.length > 0) {
+          throw new LocalError(
+            'mirror/unsupported',
+            'subagent prompt: a local @path reference cannot be forwarded to a subagent; '
+              + 'attach the file or reference it by path in the prompt text instead',
+            { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
+          )
+        }
+        if (resolved.text !== '') content.push({ type: 'text', text: resolved.text })
+        continue
+      }
+      if (part.type === 'image') {
+        if (attachments === undefined) {
+          throw new LocalError('mirror/attachments-unavailable', 'this installation composes no attachment service', {
+            retryable: false,
+            ui: { key: 'error.mirrorAttachmentServiceUnavailable' },
+          })
+        }
+        const forwardedPart = await forwardImagePart(
+          { attachment: part.attachment, ...part.name === undefined ? {} : { name: part.name } },
+          attachments,
+        )
+        if (forwardedPart.type === 'image') content.push(forwardedPart)
+        continue
+      }
+      if (part.type === 'file') {
+        throw new LocalError(
+          'mirror/unsupported',
+          'subagent prompt: a file attachment cannot be forwarded to a subagent; '
+            + 'send the text and image parts only',
+          { retryable: false, ui: { key: 'error.mirrorUnsupported' } },
+        )
+      }
+      throw new LocalError('request/invalid', `subagent prompt: unsupported content part "${part.type}"`, {
+        retryable: false,
+        ui: { key: 'error.mirrorUnsupported' },
+      })
+    }
+    return content
+  }
+
+  /** The local parent record of a child mirror, if the record names one. */
+  #localRecordFor(target: { hostId: string; remoteSessionId: string }): string | undefined {
+    return Object.values(this.#sessionRows)
+      .find(entry => entry.hostId === target.hostId && entry.remoteSessionId === target.remoteSessionId)
+      ?.parentSessionId
+  }
+
+  /**
+   * Interrupt a running mirrored child's turn on its host.
+   *
+   * @param localChildId - the mirrored child Session to interrupt.
+   * @returns the host's admission receipt, or undefined when the child is not a
+   *   materialized mirror (the caller keeps DSH's synchronous local interrupt).
+   * @throws LocalError for a draft child, an agent that predates the route, or
+   *   a host that refuses the interrupt.
+   */
+  async forwardSubagentInterrupt(localChildId: string): Promise<SubagentInterruptReceipt | undefined> {
+    const target = this.mirrorFor(localChildId)
+    if (target === undefined || target.remoteSessionId === '') return undefined
+    const hostId = this.#requireConnectedHost(localChildId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'subagent.interrupt')) {
+      throw outdatedAgent('subagent interrupt', hostId, localChildId)
+    }
+    const parentRecord = this.#localRecordFor(target)
+    const parentRemoteSessionId = parentRecord === undefined
+      ? undefined
+      : this.mirrorFor(parentRecord)?.remoteSessionId
+    if (parentRemoteSessionId === undefined || parentRemoteSessionId === '') {
+      throw new LocalError(
+        'mirror/unsupported',
+        `subagent interrupt: the parent of mirrored child ${localChildId} is not available on this side; `
+          + 'nothing was interrupted',
+        {
+          retryable: false,
+          ui: { key: 'error.mirrorUnsupported' },
+          details: { localSessionId: localChildId, hostId },
+        },
+      )
+    }
+    return this.#hosts.interruptRemoteSubagent(hostId, parentRemoteSessionId, target.remoteSessionId)
+  }
+
+  /**
+   * Write one message-feedback value on the host that owns the Session.
+   *
+   * A local Session and a draft keep the stock write: the draft's log is this
+   * machine's. A materialized mirror forwards, and a host that predates the
+   * route refuses rather than writing into this machine's projection.
+   *
+   * @param localSessionId - local mirror the caller addressed.
+   * @param request - target message, desired value and observed version.
+   * @returns the host's strict result, or undefined when the Session is not a
+   *   materialized mirror (the caller keeps the stock method).
+   */
+  async forwardMessageFeedbackPut(
+    localSessionId: string,
+    request: RemoteMessageFeedbackPutRequest,
+  ): Promise<RemoteMessageFeedbackPutResult | undefined> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined || target.remoteSessionId === '') return undefined
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'session.message-feedback')) {
+      throw outdatedAgent('message feedback', hostId, localSessionId)
+    }
+    return this.#hosts.putMessageFeedback(hostId, target.remoteSessionId, request)
+  }
+
+  /**
+   * Delete one message-feedback value on the host that owns the Session.
+   *
+   * @param localSessionId - local mirror the caller addressed.
+   * @param request - target message and observed version.
+   */
+  async forwardMessageFeedbackDelete(
+    localSessionId: string,
+    request: RemoteMessageFeedbackDeleteRequest,
+  ): Promise<RemoteMessageFeedbackDeleteResult | undefined> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined || target.remoteSessionId === '') return undefined
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'session.message-feedback')) {
+      throw outdatedAgent('message feedback', hostId, localSessionId)
+    }
+    return this.#hosts.deleteMessageFeedback(hostId, target.remoteSessionId, request)
+  }
+
+  /**
+   * Record one Session-level remark on the host that owns the Session.
+   *
+   * @param localSessionId - local mirror the caller addressed.
+   * @param request - optional remark and category.
+   */
+  async forwardSessionFeedback(
+    localSessionId: string,
+    request: RemoteSessionFeedbackRequest,
+  ): Promise<RemoteSessionFeedbackResult | undefined> {
+    const target = this.mirrorFor(localSessionId)
+    if (target === undefined || target.remoteSessionId === '') return undefined
+    const hostId = this.#requireConnectedHost(localSessionId, target.hostId)
+    if (!this.#hosts.supportsAgent(hostId, 'session.feedback')) {
+      throw outdatedAgent('session feedback', hostId, localSessionId)
+    }
+    return this.#hosts.recordSessionFeedback(hostId, target.remoteSessionId, request)
+  }
+
+  /**
    * Install one model selection on the Session that owns it.
    *
    * The one operation behind both entry points — the Host's own
@@ -6848,7 +7091,7 @@ export class RemoteMirrorService {
     const { events, seqMap, questionAnchor } = built
     let session: Session
     try {
-      const seed = events.map((event, index) => toSeedEvent(event, index, seqMap))
+      const seed = events.map((event, index) => toSeedEvent(event, index, seqMap, localId))
       // The anchor must precede every `tool/call` in the folded log, so it goes
       // first. It is a local-only event: it is never sent to the remote and
       // carries no remote seq, which is why it is not in `seqMap`.
@@ -8083,7 +8326,7 @@ export class RemoteMirrorService {
         && this.#spanInsideWindow(runtime, event)) {
         mappedSeq = appendRemoteEvent(
           runtime.session,
-          remapRemoteEvent(event, runtime.remoteToLocalSeq, runtime.skippedRemoteSeqs),
+          remapRemoteEvent(event, runtime.remoteToLocalSeq, runtime.skippedRemoteSeqs, runtime.record.localSessionId),
           runtime,
         )
       }

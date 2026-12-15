@@ -35,32 +35,6 @@ function refusesWith(error: unknown, key: string): true {
 }
 
 describe('mirrored Session refusals', () => {
-  it('refuses to prompt a mirrored child Session', async () => {
-    const f = await mirroredNamespaceFixture()
-    try {
-      assert.throws(
-        () => f.services.subagents.prompt({ childSessionId: f.childSessionId }),
-        (error: unknown) => refusesWith(error, 'error.mirrorSubagentControlUnsupported'),
-      )
-      assert.deepEqual(f.services.subagents.calls, [], 'the local child must not receive the message')
-    } finally {
-      await f.teardown()
-    }
-  })
-
-  it('refuses to interrupt a mirrored child Session', async () => {
-    const f = await mirroredNamespaceFixture()
-    try {
-      assert.throws(
-        () => f.services.subagents.interruptByUser(f.childSessionId),
-        (error: unknown) => refusesWith(error, 'error.mirrorSubagentControlUnsupported'),
-      )
-      assert.deepEqual(f.services.subagents.calls, [])
-    } finally {
-      await f.teardown()
-    }
-  })
-
   it('still controls a child Session that is not mirrored', async () => {
     const f = await mirroredNamespaceFixture()
     try {
@@ -72,52 +46,12 @@ describe('mirrored Session refusals', () => {
     }
   })
 
-  it('refuses to record message feedback for a mirrored Session', async () => {
-    const f = await mirroredNamespaceFixture()
-    try {
-      assert.throws(
-        () => f.services.feedback.put({ sessionId: f.localSessionId }),
-        (error: unknown) => refusesWith(error, 'error.mirrorFeedbackUnsupported'),
-      )
-      assert.throws(
-        () => f.services.feedback.delete({ sessionId: f.localSessionId }),
-        (error: unknown) => refusesWith(error, 'error.mirrorFeedbackUnsupported'),
-      )
-      assert.deepEqual(f.services.feedback.calls, [], 'no feedback event reaches the local log')
-    } finally {
-      await f.teardown()
-    }
-  })
-
   it('records feedback for a Session that is not mirrored', async () => {
     const f = await mirroredNamespaceFixture()
     try {
       f.services.feedback.put({ sessionId: 'session-native' })
       f.services.feedback.delete({ sessionId: 'session-native' })
       assert.deepEqual(f.services.feedback.calls, ['put', 'delete'])
-    } finally {
-      await f.teardown()
-    }
-  })
-
-  it('refuses session-level feedback on a mirrored Session', async () => {
-    // `/feedback` and the header dialog record through `sessionFeedback.record`,
-    // which appends to the Session log. On a mirror that log is a projection, so
-    // recording here would acknowledge a remark the remote never sees and the
-    // next rebuild discards. A business failure (not a throw) is the shape the
-    // Web dialog renders as its failure toast while keeping the draft.
-    const f = await mirroredNamespaceFixture()
-    try {
-      const result = await f.services.sessionFeedback.record({
-        sessionId: f.localSessionId,
-        text: 'the remote is slow',
-      }) as { ok: boolean; error?: { code: string } }
-      assert.equal(result.ok, false)
-      // The result type is a strict union whose failure arm admits only
-      // `session-not-found`; the dialog turns any code into its own localized
-      // generic sentence, so there is no place to carry a mirror-specific message.
-      assert.equal(result.error?.code, 'session-not-found')
-      assert.deepEqual(f.services.sessionFeedback.calls, [], 'no feedback event reaches the local log')
     } finally {
       await f.teardown()
     }

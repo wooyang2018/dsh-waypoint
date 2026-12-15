@@ -137,15 +137,24 @@ describe('mirrored namespace policy', () => {
 
   it('keeps a service-level start out of the wire table', () => {
     // Child control acts on that child's live process, which this side can read
-    // but not own — so both are refused through the Gateway. A *start* has no
-    // wire face at all: the caller holds the live parent Agent in this process,
-    // so it is intercepted on the service instance and recorded as a patch
-    // contract instead. A `forward` entry here would claim a route that the
-    // Host's Typert registry does not expose.
-    assert.equal(policyFor('subagents', 'prompt'), 'refuse')
-    assert.equal(policyFor('subagents', 'interruptByUser'), 'refuse')
+    // but not own — so both are forwarded through the Gateway. Select-model is
+    // the one verb with no forwarded route yet and stays refused explicitly. A
+    // *start* has no wire face at all: the caller holds the live parent Agent in
+    // this process, so it is intercepted on the service instance and recorded as
+    // a patch contract instead. A `forward` entry here would claim a route that
+    // the Host's Typert registry does not expose.
+    assert.equal(policyFor('subagents', 'prompt'), 'forward')
+    assert.equal(policyFor('subagents', 'interruptByUser'), 'forward')
+    assert.equal(policyFor('subagents', 'selectModelByUser'), 'refuse')
     assert.equal(policyFor('subagents', 'startActivation'), undefined)
     assert.ok(REQUIRED_SUBAGENT_METHODS.includes('startActivation'))
+  })
+
+  it('forwards feedback writes and the child control verbs', () => {
+    assert.equal(policyFor('messageFeedback', 'put'), 'forward')
+    assert.equal(policyFor('messageFeedback', 'delete'), 'forward')
+    assert.equal(policyFor('messageFeedback', 'list'), 'delegate')
+    assert.equal(policyFor('sessionFeedback', 'record'), 'forward')
   })
 
   it('leaves the namespaces another adapter already routes', () => {
@@ -179,7 +188,7 @@ describe('mirrored namespace policy', () => {
     // A change here means the page's table needs the same change in the same
     // commit. Do not "fix" this by editing these numbers alone.
     assert.equal(Object.keys(MIRRORED_NAMESPACE_POLICY).length, 14, 'MIRRORED_NAMESPACE_POLICY entries')
-    assert.equal(Object.keys(MIRRORED_METHOD_POLICY).length, 24, 'MIRRORED_METHOD_POLICY entries')
+    assert.equal(Object.keys(MIRRORED_METHOD_POLICY).length, 25, 'MIRRORED_METHOD_POLICY entries')
     assert.equal(declaredNamespaces().length, 22, 'declared namespaces')
     assert.equal(adaptedNamespaces().length, 10, 'namespaces adapted per operation')
   })

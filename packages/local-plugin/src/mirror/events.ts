@@ -549,6 +549,7 @@ export function remapRemoteEvent(
   event: RemoteSessionEvent,
   remoteToLocal: ReadonlyMap<number, number>,
   skipped: ReadonlySet<number> = new Set(),
+  localSessionId?: string,
 ): RemoteSessionEvent {
   // A replacement is reproducible only when some of its remote range is still in
   // this log and none of what it cites was skipped. Otherwise replaying it could
@@ -579,9 +580,11 @@ export function remapRemoteEvent(
       : { op: 'replace', startSeq: span.startSeq, endSeq: span.endSeq }
 
   const data = degraded === undefined
-    ? event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data
+    ? feedbackEventData(event, localSessionId).data
+      ?? (event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data)
     : mergeDegraded(
-      event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data,
+      feedbackEventData(event, localSessionId).data
+        ?? (event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data),
       degraded,
     )
 
@@ -624,6 +627,34 @@ export function commandDoneData(
   const rest = { ...record }
   delete rest.sourceEventSeq
   return { data: mapped === undefined ? rest : { ...rest, sourceEventSeq: mapped } }
+}
+
+/**
+ * Rewrite a replayed feedback event's `sessionId` into this log's Session id.
+ *
+ * DSH's `MessageFeedbackService.currentItems` folds feedback only for events
+ * whose `data.sessionId` equals the Session being read (`event.data.sessionId ===
+ * sessionId`). A replayed remote event carries the *remote* Session id, which
+ * is a different string from this mirror's local Session id, so leaving it
+ * unchanged makes the local fold discard every replayed rating: the feedback
+ * would be written on the host, replayed, and never visible in the mirror's own
+ * fold. Only the two message-feedback events carry a `sessionId`; `feedback/record`
+ * has none and travels unchanged.
+ *
+ * @param event - event about to be appended locally.
+ * @param localSessionId - this mirror's local Session id, when the caller knows it.
+ * @returns a `data` override, or nothing when this event needs no rewrite.
+ */
+export function feedbackEventData(
+  event: RemoteSessionEvent,
+  localSessionId: string | undefined,
+): { data?: unknown } {
+  if (localSessionId === undefined || localSessionId === '') return {}
+  if (event.type !== 'feedback/message-put' && event.type !== 'feedback/message-delete') return {}
+  if (typeof event.data !== 'object' || event.data === null || Array.isArray(event.data)) return {}
+  const record = event.data as Record<string, unknown>
+  if (typeof record.sessionId !== 'string' || record.sessionId === localSessionId) return {}
+  return { data: { ...record, sessionId: localSessionId } }
 }
 
 /** Attach the degradation marker without discarding the payload. */
@@ -1061,6 +1092,7 @@ export function toSeedEvent(
   event: RemoteSessionEvent,
   seq: number,
   map: ReadonlyMap<number, number>,
+  localSessionId?: string,
 ): SessionEvent {
   // A seeded tail may start in the middle of a replacement chain. Replaying a
   // remote replacement can then target a node that was dropped with the prefix
@@ -1085,7 +1117,8 @@ export function toSeedEvent(
     seq,
     type: event.type,
     time: event.time,
-    data: event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data,
+    data: feedbackEventData(event, localSessionId)?.data
+      ?? (event.type === 'compaction/summary' ? trimmedCompactionSummary(event.data) : event.data),
     ...surfaceOp === undefined ? {} : { surfaceOp },
     ...sourceEventSeqs === undefined || sourceEventSeqs.length === 0 ? {} : { sourceEventSeqs },
     // A seeded remote plugin record is still a record, and the envelope field is
