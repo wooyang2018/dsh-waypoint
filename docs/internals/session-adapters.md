@@ -84,7 +84,7 @@
 | `agentTeams` | forward | `POST /sessions/:id/team` 在宿主机上追加 `team/mode` |
 | `subagents/prompt`、`subagents/interruptByUser` | refuse | 子会话控制作用于活的远端进程状态；本地提示会往这个进程的收件箱里塞一段远端驱动的对话 |
 | 反馈类：`messageFeedback/put`、`messageFeedback/delete`、`sessionFeedback/record` | refuse | 反馈是写入会话日志，而日志的主人是另一台机器。本地记录会存在于任何地方之外。读（`messageFeedback/list`）是 `delegate`：那是"宿主机已经写下的东西"的读，本地答案是重放状态，凭空造一个更糟 |
-| `toolResults/watch` | refuse（空流） | 活的工具值只存在于跑过那个工具的那个进程的内存里。流不带着帧就结束，这是契约表达"没有更多活值"的方式 |
+| `toolResults/watch` | refuse（空流） | 明确决定不转发：镜像转写已经重放持久化的 `tool/result`，工具卡片会显示结果；这个流只用于 trajectory inspector 的实时视图，读的是跑过那个工具的进程内存里的临时 JSON 值，不持久、也不是历史。流不带着帧就结束是契约表达"没有更多活值"的方式，不是待办 |
 | `session/fork` | forward | `POST /sessions/:id/fork` 让宿主机从**它的**日志里切出子会话，带上源预设与工作区；返回的远端子会话在本地 fork 作答之前就被镜像，而本地 `atSeq` 先被翻译成远端编号（[sessions.md](sessions.md#8-归档重命名与-fork)） |
 | `workspace/pinSession`、`workspace/unpinSession` | local-view | 置顶顺序是用户所坐那台机器的侧栏偏好；远端用户保留他们自己的集合 |
 | `workspace/archiveSession`、`workspace/unarchiveSession` | forward | 由 `packages/local-plugin/src/remote/archive.ts` 发往拥有该会话的宿主机，它替换注册表的方法，好让侧栏自己的按钮也走这条路；能归档的宿主机也必须能取消归档，否则镜像永远恢复不了（[sessions.md](sessions.md#8-归档重命名与-fork)） |
