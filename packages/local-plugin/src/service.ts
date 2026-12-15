@@ -53,6 +53,20 @@ import {
   type RenameWorkspaceResult,
   type RemoteGoalRequest,
   type RemoteGoalResult,
+  type RemoteScheduleCreateRequest,
+  type RemoteScheduleDeleteInactiveResult,
+  type RemoteScheduleDeliveryLimits,
+  type RemoteScheduleEditRequest,
+  type RemoteScheduleEditResult,
+  type RemoteScheduleEntry,
+  type RemoteScheduleEventFrame,
+  type RemoteScheduleHistoryRequest,
+  type RemoteScheduleHistoryResult,
+  type RemoteScheduleListRequest,
+  type RemoteScheduleListResult,
+  type RemoteScheduleRunResult,
+  type RemoteScheduleViewRequest,
+  type RemoteScheduleViewResult,
   type RemoteJobFollowFrame,
   type RemoteJobListFrame,
   type RemoteQueueMutationRequest,
@@ -224,6 +238,12 @@ declare module '@deepseek-ai/cordis' {
      * @mode sync
      */
     'dsh-waypoint/agent-tools-changed'(): void
+    /**
+     * A connected Host's Schedule registry changed. Re-emitted locally so the
+     * browser's stock Schedule manager refetches its merged catalog.
+     * @mode sync
+     */
+    'schedule/changed'(): void
   }
 }
 
@@ -491,6 +511,16 @@ export class RemoteHostsService {
    * only recovery was a person clicking Connect.
    */
   readonly #probeTimers = new Map<string, NodeJS.Timeout>()
+  /**
+   * One Schedule invalidation stream per connected host that advertises it.
+   *
+   * A change on a remote host must reach this browser as `schedule/changed`:
+   * the stock manager listens to that forwarded event and otherwise never
+   * refetches. The map is the only owner of each stream's abort controller, so
+   * a disconnect, a transport teardown and `dispose` all end it in the one
+   * place that knows about it.
+   */
+  readonly #scheduleStreams = new Map<string, AbortController>()
   /**
    * Hosts whose provisioning failed for a reason a retry cannot change.
    *
@@ -1565,6 +1595,81 @@ export class RemoteHostsService {
     return this.#runtimeFor(id).hostInfo?.capabilities.includes(capability) === true
   }
 
+  /**
+   * Require a connected host that advertises Schedule management.
+   *
+   * A host without the capability is refused with a named error: the caller
+   * asked for that host's registry and there is no other registry that could
+   * answer for it.
+   */
+  async #scheduleClient(id: string): Promise<RemoteAgentClient> {
+    const client = await this.#requireClientSoon(id)
+    if (!this.supportsAgent(id, 'schedule.manage')) {
+      throw new LocalError('mirror/unsupported', `the remote agent on ${id} cannot manage Schedule tasks`, {
+        retryable: false,
+        ui: { key: 'error.agentOutdated' },
+        details: { hostId: id },
+      })
+    }
+    return client
+  }
+
+  async scheduleCatalog(id: string): Promise<RemoteScheduleEntry[]> {
+    const client = await this.#scheduleClient(id)
+    try { return await client.scheduleCatalog() } catch (error) { throw this.#remoteFailure(id, error) }
+  }
+
+  async scheduleList(id: string, request: RemoteScheduleListRequest): Promise<RemoteScheduleListResult> {
+    const client = await this.#scheduleClient(id)
+    try { return await client.scheduleList(request) } catch (error) { throw this.#remoteFailure(id, error) }
+  }
+
+  async scheduleView(id: string, request: RemoteScheduleViewRequest): Promise<RemoteScheduleViewResult> {
+    const client = await this.#scheduleClient(id)
+    try { return await client.scheduleView(request) } catch (error) { throw this.#remoteFailure(id, error) }
+  }
+
+  async scheduleHistory(id: string, request: RemoteScheduleHistoryRequest): Promise<RemoteScheduleHistoryResult> {
+    const client = await this.#scheduleClient(id)
+    try { return await client.scheduleHistory(request) } catch (error) { throw this.#remoteFailure(id, error) }
+  }
+
+  async scheduleCreate(id: string, request: RemoteScheduleCreateRequest): Promise<RemoteScheduleEntry> {
+    const client = await this.#scheduleClient(id)
+    try { return await client.scheduleCreate(request) } catch (error) { throw this.#remoteFailure(id, error) }
+  }
+
+  async scheduleEdit(id: string, request: RemoteScheduleEditRequest): Promise<RemoteScheduleEditResult> {
+    const client = await this.#scheduleClient(id)
+    try { return await client.scheduleEdit(request) } catch (error) { throw this.#remoteFailure(id, error) }
+  }
+
+  async scheduleRun(id: string, request: RemoteScheduleViewRequest): Promise<RemoteScheduleRunResult> {
+    const client = await this.#scheduleClient(id)
+    try { return await client.scheduleRun(request) } catch (error) { throw this.#remoteFailure(id, error) }
+  }
+
+  async scheduleDeleteInactive(id: string): Promise<RemoteScheduleDeleteInactiveResult> {
+    const client = await this.#scheduleClient(id)
+    try { return await client.scheduleDeleteInactive() } catch (error) { throw this.#remoteFailure(id, error) }
+  }
+
+  async scheduleDeliveryLimits(id: string): Promise<RemoteScheduleDeliveryLimits> {
+    const client = await this.#scheduleClient(id)
+    try { return await client.scheduleDeliveryLimits() } catch (error) { throw this.#remoteFailure(id, error) }
+  }
+
+  /** Follow Schedule invalidation frames from one host. */
+  async *followSchedule(id: string, signal: AbortSignal): AsyncGenerator<RemoteScheduleEventFrame> {
+    if (!this.supportsAgent(id, 'schedule.events')) return
+    const client = await this.#requireClientSoon(id)
+    try {
+      yield* client.followSchedule(signal)
+    } catch (error) {
+      throw this.#remoteFailure(id, error)
+    }
+  }
+
   /** Follow remote approval questions for one host. */
   async *followApprovals(id: string, signal: AbortSignal): AsyncGenerator<RemoteApprovalFrame> {
     const client = await this.#requireClientSoon(id)
@@ -2437,6 +2542,7 @@ export class RemoteHostsService {
     // A forward whose host was already dropped from #tunnels would otherwise
     // keep a local port bound after shutdown.
     await Promise.all([...this.#forwards.keys()].map(id => this.#stopForwards(id)))
+    for (const id of [...this.#scheduleStreams.keys()]) this.#stopScheduleStream(id)
     await this.#proxy?.stop()
     this.#proxy = undefined
     this.#proxyAddress = undefined
@@ -3191,6 +3297,7 @@ export class RemoteHostsService {
       this.#tunnels.delete(id)
       this.#clients.delete(id)
       this.#clearHealth(id)
+      this.#stopScheduleStream(id)
       this.#markError(id, new LocalError(
         'agent/unavailable',
         `remote agent health check failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -3351,6 +3458,7 @@ export class RemoteHostsService {
 
   async #stopTransport(id: string): Promise<void> {
     this.#clearHealth(id)
+    this.#stopScheduleStream(id)
     const tunnel = this.#tunnels.get(id)
     this.#tunnels.delete(id)
     this.#clients.delete(id)
@@ -3361,6 +3469,43 @@ export class RemoteHostsService {
     // panel stops advertising a page nothing can load.
     await this.#stopForwards(id)
     await tunnel?.stop()
+  }
+
+  /**
+   * Start following a host's Schedule invalidations when it advertises them.
+   *
+   * Called from the two moments a host may newly qualify: a successful connect
+   * and a successful health exchange (which is also how a reconciled agent that
+   * gained Schedule support becomes known). One stream per host; a host that
+   * drops loses its stream in `#stopTransport` and the health-failure branch,
+   * and the next connect starts a fresh one.
+   */
+  #ensureScheduleStream(id: string): void {
+    if (this.#disposed || this.#scheduleStreams.has(id)) return
+    if (!this.supportsAgent(id, 'schedule.events')) return
+    const controller = new AbortController()
+    this.#scheduleStreams.set(id, controller)
+    void (async () => {
+      try {
+        for await (const frame of this.followSchedule(id, controller.signal)) {
+          if (frame.type === 'changed') this.ctx.emit('schedule/changed')
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          this.ctx.logger.warn('dsh-waypoint: schedule stream %s failed: %s', id, String(error))
+        }
+      } finally {
+        if (this.#scheduleStreams.get(id) === controller) this.#scheduleStreams.delete(id)
+      }
+    })()
+  }
+
+  /** End one host's Schedule invalidation stream. */
+  #stopScheduleStream(id: string): void {
+    const controller = this.#scheduleStreams.get(id)
+    if (controller === undefined) return
+    this.#scheduleStreams.delete(id)
+    controller.abort()
   }
 
   #requireRecord(id: string): HostRecord {
@@ -3501,6 +3646,7 @@ export class RemoteHostsService {
       // phase shows in the list and the model-key source has its own line.
       detail: null,
     })
+    this.#ensureScheduleStream(id)
   }
 
   #dshUpdateFor(health: HostInfo): HostRuntime['dshUpdate'] {

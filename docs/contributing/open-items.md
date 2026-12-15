@@ -29,7 +29,6 @@
 | 21 | 压缩过的镜像只剩命令行，没有压缩卡片 | `mirror/events.ts` 的 `unplaceableCheckpoint` + `mirror/service.ts` 的 `#appendEvent` | **一半已就位**：分页读（第 1 条）正是「按区间补取」所需的原语，但还没有消费者——补取必须发生在 `#appendEvent` 判定可放置之前，而那时 checkpoint 的 span 还没有被查过 | 一条用例：span 落在窗口外的 checkpoint 在补取后被重建为卡片，而不是退化成命令行 | |
 | 23 | ~~恰好落在镜像远端工作区里的本地路径被当成远端引用转发~~ | — | **已关闭**：`#isRemoteMenuPath` 现在先问 `mintedHostForPath`（`mirror/service.ts`），由 `mirror-menu-provenance.test.ts` 三例钉住 | — | — |
 | 27 | 镜像会话拒绝子 agent 的 prompt 与 interrupt、消息反馈、会话反馈、实时工具结果（`jobs.kill` 已转发） | `remote/namespaces.ts` + `remote-agent` 的新路由 | 三项各有不同的阻塞：子会话控制需要活子会话（远端有，缺路由——最接近可做）；反馈会与镜像重放争第二个写者，需要先定谁赢；实时工具结果需要自己的有界流与合并，否则会压满唯一那条隧道 | 每项一条用例，各自独立：子会话 prompt 到达远端；反馈不在本地写第二个副本；实时工具结果流有界且可取消 | |
-| 31 | `schedule` 未镜像 | `remote/namespace-policy.ts` 的 `schedule: 'delegate'` | 宿主全局注册表，按会话过滤只发生在浏览器侧；要镜像的是整个目录与 `schedule/changed` 流，而非只读状态 | 一条场景：镜像会话的 `schedule` 读写在远端生效且不触碰本机注册表 | |
 
 ## 验收覆盖的缺口
 

@@ -72,7 +72,7 @@ describe('remote path resolution', () => {
       { id: 'host-exact', label: 'exact', phase: 'connected' as const },
     ],
     perHost: {
-      'host-broad': [{ workspaceId: 'ungrouped:home', path: '/data/home/user00', title: 'home' }],
+      'host-broad': [],
       'host-exact': [{ workspaceId: 'checkout', path: '/data/home/user00/project', title: 'project' }],
     },
   }
@@ -80,6 +80,8 @@ describe('remote path resolution', () => {
   async function mounted() {
     const fixture = harness()
     fixture.setRemoteCatalog(catalog)
+    fixture.setRemote([{ ...parent, workspaceId: null, cwd: '/data/home/user00' }])
+    fixture.setSnapshot(parent.sessionId, snapshotOf([]))
     await fixture.service.sync()
     return fixture
   }
@@ -87,9 +89,10 @@ describe('remote path resolution', () => {
   /** The local anchor of the workspace the catalog mounted on one host. */
   async function anchorOf(fixture: ReturnType<typeof harness>, hostId: string): Promise<string> {
     const state = await fixture.state() as unknown as {
-      workspaces: Record<string, { hostId: string; anchor: string }>
+      workspaces: Record<string, { hostId: string; anchor: string; kind: string }>
     }
-    const record = Object.values(state.workspaces).find(workspace => workspace.hostId === hostId)
+    const records = Object.values(state.workspaces).filter(workspace => workspace.hostId === hostId)
+    const record = records.find(workspace => workspace.kind === 'workspace') ?? records[0]
     assert.ok(record !== undefined, `no workspace record for ${hostId}`)
     // Attribution answers a *canonical* anchor, and the two spellings differ wherever
     // this machine's temp directory is a link — macOS `/var` is `/private/var`, and
@@ -120,12 +123,8 @@ describe('remote path resolution', () => {
    */
   async function mountedCatchAll(events: ReturnType<typeof remoteEvent>[]) {
     const fixture = harness()
-    fixture.setRemoteCatalog({
-      perHost: {
-        'host-test': [{ workspaceId: 'ungrouped:home', path: '/data/home/user00', title: 'home' }],
-      },
-    })
-    fixture.setRemote([{ ...parent, workspaceId: 'ungrouped:home' }])
+    fixture.setRemoteCatalog({ perHost: { 'host-test': [] } })
+    fixture.setRemote([{ ...parent, workspaceId: null, cwd: '/data/home/user00' }])
     fixture.setSnapshot(parent.sessionId, snapshotOf(events))
     await fixture.service.start()
     return fixture
@@ -163,13 +162,10 @@ describe('remote path resolution', () => {
 
   it('keeps ungrouped workspaces out of attribution but not out of confinement', async () => {
     const fixture = harness()
-    // Only an ungrouped root claims the path.
-    fixture.setRemoteCatalog({
-      hosts: [{ id: 'host-a', label: 'a', phase: 'connected' as const }],
-      perHost: {
-        'host-a': [{ workspaceId: 'ungrouped:home', path: '/data/home/user00', title: 'home' }],
-      },
-    })
+    // Only an ungrouped home encloses the path.
+    fixture.setRemoteCatalog({ perHost: { 'host-test': [] } })
+    fixture.setRemote([{ ...parent, workspaceId: null, cwd: '/data/home/user00' }])
+    fixture.setSnapshot(parent.sessionId, snapshotOf([]))
     await fixture.service.sync()
 
     // It hosts Sessions; it does not name a checkout, so it never answers "whose
@@ -268,14 +264,11 @@ describe('remote path resolution', () => {
     // is inside that host's world. Without this layer a Session that started in a
     // home directory could not resolve its own paths at all.
     const fixture = harness()
-    fixture.setRemoteCatalog({
-      hosts: [{ id: 'host-a', label: 'a', phase: 'connected' as const }],
-      perHost: {
-        'host-a': [{ workspaceId: 'ungrouped:home', path: '/data/home/user00', title: 'home' }],
-      },
-    })
+    fixture.setRemoteCatalog({ perHost: { 'host-test': [] } })
+    fixture.setRemote([{ ...parent, workspaceId: null, cwd: '/data/home/user00' }])
+    fixture.setSnapshot(parent.sessionId, snapshotOf([]))
     await fixture.service.sync()
-    fixture.service.noteSessionAnchor('session-on-a', await anchorOf(fixture, 'host-a'))
+    fixture.service.noteSessionAnchor('session-on-a', await anchorOf(fixture, 'host-test'))
 
     assert.deepEqual(
       fixture.service.remotePathClaimants('/data/home/user00/other'),
@@ -284,7 +277,7 @@ describe('remote path resolution', () => {
     )
     assert.equal(
       fixture.service.hostForRemotePathOnBehalfOf('/data/home/user00/other', 'session-on-a'),
-      'host-a',
+      'host-test',
     )
     assert.equal(
       fixture.service.remoteContextForSessionPath('session-on-a', '/data/home/user00/other')?.remoteRoot,
@@ -414,28 +407,25 @@ describe('remote path resolution', () => {
     // workspace it came from. This is the one place a catch-all may answer, and it
     // only confirms that the path is still inside the host that produced it.
     const fixture = harness()
-    fixture.setRemoteCatalog({
-      hosts: [{ id: 'host-a', label: 'a', phase: 'connected' as const }],
-      perHost: {
-        'host-a': [{ workspaceId: 'ungrouped:home', path: '/data/home/user00', title: 'home' }],
-      },
-    })
+    fixture.setRemoteCatalog({ perHost: { 'host-test': [] } })
+    fixture.setRemote([{ ...parent, workspaceId: null, cwd: '/data/home/user00' }])
+    fixture.setSnapshot(parent.sessionId, snapshotOf([]))
     await fixture.service.sync()
 
     assert.equal(fixture.service.mintedContextForPath('/data/home/user00/other'), undefined)
 
-    fixture.service.noteMintedRemotePath('/data/home/user00/other', 'host-a')
+    fixture.service.noteMintedRemotePath('/data/home/user00/other', 'host-test')
     assert.deepEqual(
       fixture.service.mintedContextForPath('/data/home/user00/other'),
       {
-        hostId: 'host-a',
+        hostId: 'host-test',
         remoteRoot: '/data/home/user00',
-        anchor: await anchorOf(fixture, 'host-a'),
+        anchor: await anchorOf(fixture, 'host-test'),
       },
     )
     // Provenance did not loosen the string-only question.
     assert.equal(
-      fixture.service.remoteContextForRemotePath('/data/home/user00/other', 'host-a'),
+      fixture.service.remoteContextForRemotePath('/data/home/user00/other', 'host-test'),
       undefined,
     )
   })

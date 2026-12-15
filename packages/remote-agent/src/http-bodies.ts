@@ -35,6 +35,11 @@ import type {
   RemoteTerminalInput,
   StartSubagentRequest,
   SubagentPromptPart,
+  RemoteScheduleCreateRequest,
+  RemoteScheduleEditRequest,
+  RemoteScheduleHistoryRequest,
+  RemoteScheduleListRequest,
+  RemoteScheduleViewRequest,
 } from '@dsh-waypoint/protocol'
 import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 import type { RemoteAgentService } from './service.ts'
@@ -119,6 +124,85 @@ export function asWorkspaceRequest(value: unknown): { path: string; title?: stri
     throw new RemoteProtocolError({ code: 'request/invalid', message: 'title must be a string' })
   }
   return { path: body.path.trim(), ...body.title === undefined ? {} : { title: body.title } }
+}
+
+/** Require one non-empty string identity field. */
+function scheduleId(body: Record<string, unknown>, name = 'id'): string {
+  const value = body[name]
+  if (typeof value !== 'string' || value === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: `${name} must be a non-empty string` })
+  }
+  return value
+}
+
+/** Validate the page bounds the Schedule manager sends. */
+export function asScheduleListRequest(value: unknown): RemoteScheduleListRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const body = value as Record<string, unknown>
+  if (body.active !== undefined && typeof body.active !== 'boolean') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'active must be a boolean' })
+  }
+  if (body.limit !== undefined) {
+    if (typeof body.limit !== 'number' || !Number.isInteger(body.limit) || body.limit < 1 || body.limit > 500) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'limit must be an integer from 1 through 500' })
+    }
+  }
+  if (body.offset !== undefined) {
+    if (typeof body.offset !== 'number' || !Number.isInteger(body.offset) || body.offset < 0) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: 'offset must be a non-negative integer' })
+    }
+  }
+  return body as RemoteScheduleListRequest
+}
+
+/** One task identity. */
+export function asScheduleViewRequest(value: unknown): RemoteScheduleViewRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  return { id: scheduleId(value as Record<string, unknown>) }
+}
+
+/** One history page request. */
+export function asScheduleHistoryRequest(value: unknown): RemoteScheduleHistoryRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const body = value as Record<string, unknown>
+  if (typeof body.limit !== 'number' || !Number.isInteger(body.limit) || body.limit < 1 || body.limit > 100) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'limit must be an integer from 1 through 100' })
+  }
+  if (body.before !== undefined && typeof body.before !== 'string') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'before must be a string' })
+  }
+  return { ...body, id: scheduleId(body) } as RemoteScheduleHistoryRequest
+}
+
+/** The create body the manager sends. Rule fields stay opaque to this agent. */
+export function asScheduleCreateRequest(value: unknown): RemoteScheduleCreateRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  return value as RemoteScheduleCreateRequest
+}
+
+/** One update or delete operation. */
+export function asScheduleEditRequest(value: unknown): RemoteScheduleEditRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const body = value as Record<string, unknown>
+  const id = scheduleId(body)
+  if (body.action === 'delete') return { ...body, id } as RemoteScheduleEditRequest
+  if (body.action !== 'update') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'action must be update or delete' })
+  }
+  if (typeof body.patch !== 'object' || body.patch === null || Array.isArray(body.patch)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'patch must be a JSON object' })
+  }
+  return { ...body, id } as RemoteScheduleEditRequest
 }
 
 export function asCreateRequest(value: unknown): { workspaceId?: string; cwd?: string; agentPreset?: string } {

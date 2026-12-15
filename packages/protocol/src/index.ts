@@ -101,6 +101,32 @@ export type {
   RemoteWorkingDirectoryRequest,
   RemoteWorkingDirectoryResult,
 } from './session-state.ts'
+export { parseRemoteScheduleId, remoteScheduleId } from './schedule.ts'
+export type {
+  RemoteScheduleCreateRequest,
+  RemoteScheduleDeleteInactiveResult,
+  RemoteScheduleDeliveryLimits,
+  RemoteScheduleDeliveryRecord,
+  RemoteScheduleEditRequest,
+  RemoteScheduleEditResult,
+  RemoteScheduleEntry,
+  RemoteScheduleEventFrame,
+  RemoteScheduleHistoryPage,
+  RemoteScheduleHistoryRequest,
+  RemoteScheduleHistoryResult,
+  RemoteScheduleListRequest,
+  RemoteScheduleListResult,
+  RemoteScheduleMiss,
+  RemoteSchedulePatch,
+  RemoteScheduleReceipt,
+  RemoteScheduleRetention,
+  RemoteScheduleRunResult,
+  RemoteScheduleSessionCreate,
+  RemoteScheduleTarget,
+  RemoteScheduleTargetRequest,
+  RemoteScheduleViewRequest,
+  RemoteScheduleViewResult,
+} from './schedule.ts'
 export type {
   RemoteJobChannel,
   RemoteJobChunk,
@@ -198,6 +224,7 @@ export type { CursorAcceptance } from './cursor.ts'
 export {
   AGENT_ROUTES,
   matchAgentRoute,
+  scheduleCatalogPath,
   sessionArchivePath,
   sessionAssistantEventsPath,
   sessionCancelPath,
@@ -283,6 +310,17 @@ export {
   isRemoteGitResult,
   isAgentDiscoveryState,
   isRemoteAssistantFrame,
+  isRemoteScheduleCatalog,
+  isRemoteScheduleDeleteInactive,
+  isRemoteScheduleDeliveryLimits,
+  isRemoteScheduleEditResult,
+  isRemoteScheduleEntry,
+  isRemoteScheduleEventFrame,
+  isRemoteScheduleHistoryResult,
+  isRemoteScheduleListResult,
+  isRemoteScheduleMiss,
+  isRemoteScheduleRunResult,
+  isRemoteScheduleViewResult,
 } from './validation.ts'
 
 export { RemoteAgentClient } from './client.ts'

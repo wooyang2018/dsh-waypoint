@@ -20,6 +20,7 @@ import { installModelCatalogMerge } from './model-catalog-merge.ts'
 import { installLoopbackLinkRouting } from './link-forwarding.ts'
 import { installMirrorCommandRefusals } from './mirror-command-refusals.ts'
 import { installMirrorGoalActivation, type RemoteGoalsCarrier } from './mirror-goal-activation.ts'
+import { installScheduleMerge, type RemoteScheduleCarrier } from './schedule-merge.ts'
 import { installSessionIdCopy } from './session-id-copy.ts'
 import { NS, en, zh, type LocaleFace } from './locale.ts'
 import { installPromotionPoll } from './promotion-poll.ts'
@@ -99,6 +100,18 @@ export function apply(ctx: Context): void {
       const dispose = installMirrorGoalActivation(scoped.remote, api)
       return () => dispose?.()
     }, 'dsh-waypoint: mirror goal activation')
+    // The stock Schedule UI reaches its Host through `remote.schedule`. The
+    // namespace service is its own Cordis service (`remote.schedule`), so the
+    // injection names it alongside `remote`; without it the browser resolves
+    // the property through a context that did not inject the namespace and
+    // throws. This outer `inject` keeps the whole wrapper optional.
+    ctx.inject(['remote', 'remote.schedule'], inner => {
+      const remoteSchedule = (inner as { 'remote.schedule'?: RemoteScheduleCarrier })['remote.schedule']
+      inner.effect(() => {
+        const dispose = installScheduleMerge(remoteSchedule, api)
+        return () => dispose?.()
+      }, 'dsh-waypoint: merged Schedule')
+    })
   })
   installSessionIdCopy(ctx, api, t)
   ctx.effect(() => installWorkspaceDeleteCopy(api), 'dsh-waypoint: mirrored workspace delete copy')

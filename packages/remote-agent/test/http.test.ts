@@ -1128,6 +1128,16 @@ describe('every agent route answers its own method', () => {
     'terminal-input': { path: terminalInputPath('t1'), method: 'POST' },
     'terminal-rename': { path: terminalRenamePath('t1'), method: 'POST' },
     'terminal-close': { path: terminalClosePath('t1'), method: 'POST' },
+    'schedule-catalog': { path: AGENT_ROUTES.scheduleCatalog, method: 'GET' },
+    'schedule-list': { path: AGENT_ROUTES.scheduleList, method: 'POST' },
+    'schedule-view': { path: AGENT_ROUTES.scheduleView, method: 'POST' },
+    'schedule-history': { path: AGENT_ROUTES.scheduleHistory, method: 'POST' },
+    'schedule-create': { path: AGENT_ROUTES.scheduleCreate, method: 'POST' },
+    'schedule-edit': { path: AGENT_ROUTES.scheduleEdit, method: 'POST' },
+    'schedule-run': { path: AGENT_ROUTES.scheduleRun, method: 'POST' },
+    'schedule-delete-inactive': { path: AGENT_ROUTES.scheduleDeleteInactive, method: 'POST' },
+    'schedule-delivery-limits': { path: AGENT_ROUTES.scheduleDeliveryLimits, method: 'GET' },
+    'schedule-events': { path: AGENT_ROUTES.scheduleEvents, method: 'GET' },
   } satisfies Readonly<Record<AgentRoute['kind'], { path: string, method: 'GET' | 'POST' }>>
 
   /** The narrowest host that survives every handler being dispatched. */
@@ -1263,8 +1273,22 @@ describe('every agent route answers its own method', () => {
   })
 
   it('probes one request per kind and never sees 405', async () => {
+    const schedule = {
+      catalog: async () => [],
+      view: async () => ({ id: 's1', code: 'schedule_not_found' as const }),
+      remoteList: async () => ({ items: [], shown: 0, total: 0, limit: 100, offset: 0 }),
+      remoteHistory: async () => ({ id: 's1', code: 'schedule_not_found' as const }),
+      remoteCreate: async () => ({ id: 's1' }),
+      remoteEdit: async () => ({ id: 's1', deleted: true as const }),
+      run: async () => ({ id: 's1', code: 'schedule_not_found' as const }),
+      deleteInactive: async () => ({ deleted: 0 }),
+      deliveryLimits: () => ({ newSessionIntervalSeconds: 1 }),
+    }
     const server = createServer((req, res) => {
-      void handleAgentRequest({ logger: { warn() {} } } as never, probeService(), req, res)
+      void handleAgentRequest(
+        { logger: { warn() {} }, get: (key: string) => key === 'schedule' ? schedule : undefined } as never,
+        probeService(), req, res,
+      )
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`

@@ -38,7 +38,22 @@ export const AGENT_ROUTES = {
   catalogCommands: `${AGENT_API_PREFIX}/catalog/commands`,
   catalogSkills: `${AGENT_API_PREFIX}/catalog/skills`,
   commandExecute: `${AGENT_API_PREFIX}/commands/execute`,
+  scheduleCatalog: `${AGENT_API_PREFIX}/schedule/catalog`,
+  scheduleList: `${AGENT_API_PREFIX}/schedule/list`,
+  scheduleView: `${AGENT_API_PREFIX}/schedule/view`,
+  scheduleHistory: `${AGENT_API_PREFIX}/schedule/history`,
+  scheduleCreate: `${AGENT_API_PREFIX}/schedule/create`,
+  scheduleEdit: `${AGENT_API_PREFIX}/schedule/edit`,
+  scheduleRun: `${AGENT_API_PREFIX}/schedule/run`,
+  scheduleDeleteInactive: `${AGENT_API_PREFIX}/schedule/delete-inactive`,
+  scheduleDeliveryLimits: `${AGENT_API_PREFIX}/schedule/delivery-limits`,
+  scheduleEvents: `${AGENT_API_PREFIX}/schedule/events`,
 } as const
+
+/** Path of the Host-wide Schedule task catalog. */
+export function scheduleCatalogPath(): string {
+  return AGENT_ROUTES.scheduleCatalog
+}
 
 /** One decoded agent route. */
 export type AgentRoute =
@@ -94,6 +109,16 @@ export type AgentRoute =
   | { readonly kind: 'catalog-commands' }
   | { readonly kind: 'catalog-skills' }
   | { readonly kind: 'command-execute' }
+  | { readonly kind: 'schedule-catalog' }
+  | { readonly kind: 'schedule-list' }
+  | { readonly kind: 'schedule-view' }
+  | { readonly kind: 'schedule-history' }
+  | { readonly kind: 'schedule-create' }
+  | { readonly kind: 'schedule-edit' }
+  | { readonly kind: 'schedule-run' }
+  | { readonly kind: 'schedule-delete-inactive' }
+  | { readonly kind: 'schedule-delivery-limits' }
+  | { readonly kind: 'schedule-events' }
   | { readonly kind: 'terminals' }
   | { readonly kind: 'terminal-attach'; readonly terminalId: string }
   | { readonly kind: 'terminal-input'; readonly terminalId: string }
@@ -487,6 +512,16 @@ const STATIC_ROUTES = {
   [AGENT_ROUTES.catalogCommands]: { kind: 'catalog-commands' },
   [AGENT_ROUTES.catalogSkills]: { kind: 'catalog-skills' },
   [AGENT_ROUTES.commandExecute]: { kind: 'command-execute' },
+  [AGENT_ROUTES.scheduleCatalog]: { kind: 'schedule-catalog' },
+  [AGENT_ROUTES.scheduleList]: { kind: 'schedule-list' },
+  [AGENT_ROUTES.scheduleView]: { kind: 'schedule-view' },
+  [AGENT_ROUTES.scheduleHistory]: { kind: 'schedule-history' },
+  [AGENT_ROUTES.scheduleCreate]: { kind: 'schedule-create' },
+  [AGENT_ROUTES.scheduleEdit]: { kind: 'schedule-edit' },
+  [AGENT_ROUTES.scheduleRun]: { kind: 'schedule-run' },
+  [AGENT_ROUTES.scheduleDeleteInactive]: { kind: 'schedule-delete-inactive' },
+  [AGENT_ROUTES.scheduleDeliveryLimits]: { kind: 'schedule-delivery-limits' },
+  [AGENT_ROUTES.scheduleEvents]: { kind: 'schedule-events' },
   [AGENT_ROUTES.terminals]: { kind: 'terminals' },
 } as const satisfies Record<(typeof AGENT_ROUTES)[keyof typeof AGENT_ROUTES], AgentRoute>
 

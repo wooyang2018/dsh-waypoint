@@ -11,7 +11,7 @@
  * - the read is right, because the fact arrives in the replayed event log
  *   (`goals.get`, todos, permission presets, plan mode, agent preset, model);
  * - the read is wrong or empty, because the fact exists only in the remote
- *   process (the job roster, Team state, Schedule);
+ *   process (the job roster, Team state);
  * - the write succeeds locally and never reaches the remote (goal mutations,
  *   Team mode, subagent control, message feedback) — a data-loss trap, because
  *   the local state is not merely lost later, it is *wrong now* and drives
@@ -76,17 +76,6 @@ export const MIRRORED_NAMESPACE_POLICY = {
    * entry, which would claim the namespace itself is not served locally.
    */
   workspace: 'delegate',
-  /**
-   * Schedule is a Host-wide registry and stays on the local Host.
-   *
-   * The `schedule` service exists in DSH 0.3, but its Remote surface is not
-   * Session-addressed: it is one registry per Host, and the browser filters the
-   * catalog down to the Session it displays. A mirrored Session's own schedules
-   * live on the remote Host; adapting this means mirroring the catalog and its
-   * `schedule/changed` stream, which is not implemented yet. Recorded here so the
-   * gap is a deliberate decision rather than a silent default.
-   */
-  schedule: 'delegate',
   /** Already adapted by `remote/terminal-controller.ts`. */
   terminal: 'delegate',
   /** Already adapted by `remote/files.ts`. */
@@ -488,7 +477,7 @@ export const REPLAYED_PROJECTIONS = [
  *
  * The namespaces a mirrored Session also reaches through a *Session id*
  * (`subagents`, `messageFeedback`, `toolResults`, `job`, `workspace`, `session`,
- * `schedule`, `skills`, `workspaceFiles`, `directoryPicker`) are not in this list:
+ * `skills`, `workspaceFiles`, `directoryPicker`) are not in this list:
  * they are addressed by Session, so the design's own table — not this
  * enumeration — is what keeps them classified.
  */

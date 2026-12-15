@@ -184,7 +184,7 @@ describe('mirror Agent integration', () => {
     const test = harness()
     test.ctx.provide('connection', { fetch: { register: () => async () => {} } } as never)
     test.ctx.provide('credentials', { resolve: async () => undefined } as never)
-    await writeFile(join(test.stateDir, 'mirrors.json'), JSON.stringify({ version: 1, sessions: {
+    await writeFile(join(test.stateDir, 'mirrors.json'), JSON.stringify({ version: 2, sessions: {
       'host:remote': { hostId: 'host', remoteSessionId: 'remote', localSessionId: 'persisted-mirror' },
     }, workspaces: {}, testHidden: [] }))
     const starting = apply(test.ctx, { stateDir: test.stateDir, mirrorRemote: false, autoProvision: false, copyModelKey: false })
@@ -196,7 +196,7 @@ describe('mirror Agent integration', () => {
 
   it('blocks native resume for a persisted mirror from the beginning of startup', async () => {
     const test = harness()
-    await writeFile(join(test.stateDir, 'mirrors.json'), JSON.stringify({ version: 1, sessions: {
+    await writeFile(join(test.stateDir, 'mirrors.json'), JSON.stringify({ version: 2, sessions: {
       'host:remote': { hostId: 'host', remoteSessionId: 'remote', localSessionId: 'persisted-mirror' },
     }, workspaces: {}, testHidden: [] }))
     const starting = test.service.start()

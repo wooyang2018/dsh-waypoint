@@ -129,6 +129,34 @@ import type {
   RemoteWorkspaceFileDiff,
 } from './workspace-changes.ts'
 import { isRemoteChangesDiff, isRemoteChangesSummary } from './workspace-changes.ts'
+import type {
+  RemoteScheduleCreateRequest,
+  RemoteScheduleDeleteInactiveResult,
+  RemoteScheduleDeliveryLimits,
+  RemoteScheduleEditRequest,
+  RemoteScheduleEditResult,
+  RemoteScheduleEntry,
+  RemoteScheduleEventFrame,
+  RemoteScheduleHistoryRequest,
+  RemoteScheduleHistoryResult,
+  RemoteScheduleListRequest,
+  RemoteScheduleListResult,
+  RemoteScheduleRunResult,
+  RemoteScheduleViewRequest,
+  RemoteScheduleViewResult,
+} from './schedule.ts'
+import {
+  isRemoteScheduleCatalog,
+  isRemoteScheduleEntry,
+  isRemoteScheduleEventFrame,
+  isRemoteScheduleHistoryResult,
+  isRemoteScheduleListResult,
+  isRemoteScheduleViewResult,
+  isRemoteScheduleDeleteInactive,
+  isRemoteScheduleDeliveryLimits,
+  isRemoteScheduleEditResult,
+  isRemoteScheduleRunResult,
+} from './validation.ts'
 import {
   isAcceptedPreset,
   isAcceptedResult,
@@ -319,6 +347,70 @@ export class RemoteAgentClient {
    */
   deleteWorkspace(workspaceId: string): Promise<DeleteWorkspaceResult> {
     return this.#request(workspaceDeletePath(workspaceId), isDeleteWorkspaceResult, { method: 'POST', body: {} })
+  }
+
+  /** Every Schedule task the remote Host stores. */
+  scheduleCatalog(): Promise<RemoteScheduleEntry[]> {
+    return this.#request(AGENT_ROUTES.scheduleCatalog, isRemoteScheduleCatalog, { method: 'GET' })
+  }
+
+  /** One page of the remote Host's Schedule tasks. */
+  scheduleList(request: RemoteScheduleListRequest): Promise<RemoteScheduleListResult> {
+    return this.#request(AGENT_ROUTES.scheduleList, isRemoteScheduleListResult, { method: 'POST', body: request })
+  }
+
+  /** One remote Schedule task, or its miss. */
+  scheduleView(request: RemoteScheduleViewRequest): Promise<RemoteScheduleViewResult> {
+    return this.#request(AGENT_ROUTES.scheduleView, isRemoteScheduleViewResult, { method: 'POST', body: request })
+  }
+
+  /** One page of saved deliveries for a remote Schedule task. */
+  scheduleHistory(request: RemoteScheduleHistoryRequest): Promise<RemoteScheduleHistoryResult> {
+    return this.#request(AGENT_ROUTES.scheduleHistory, isRemoteScheduleHistoryResult, { method: 'POST', body: request })
+  }
+
+  /** Create one task in the remote Host's registry. */
+  scheduleCreate(request: RemoteScheduleCreateRequest): Promise<RemoteScheduleEntry> {
+    return this.#request(AGENT_ROUTES.scheduleCreate, isRemoteScheduleEntry, { method: 'POST', body: request })
+  }
+
+  /** Update or delete one remote Schedule task. */
+  scheduleEdit(request: RemoteScheduleEditRequest): Promise<RemoteScheduleEditResult> {
+    return this.#request<RemoteScheduleEditResult>(AGENT_ROUTES.scheduleEdit, isRemoteScheduleEditResult, {
+      method: 'POST',
+      body: request,
+    })
+  }
+
+  /** Queue one remote Schedule task for immediate delivery. */
+  scheduleRun(request: RemoteScheduleViewRequest): Promise<RemoteScheduleRunResult> {
+    return this.#request<RemoteScheduleRunResult>(AGENT_ROUTES.scheduleRun, isRemoteScheduleRunResult, {
+      method: 'POST',
+      body: request,
+    })
+  }
+
+  /** Clear the remote Host's ended tasks. */
+  scheduleDeleteInactive(): Promise<RemoteScheduleDeleteInactiveResult> {
+    return this.#request<RemoteScheduleDeleteInactiveResult>(
+      AGENT_ROUTES.scheduleDeleteInactive,
+      isRemoteScheduleDeleteInactive,
+      { method: 'POST', body: {} },
+    )
+  }
+
+  /** The remote Host's minimum new-Session delivery interval. */
+  scheduleDeliveryLimits(): Promise<RemoteScheduleDeliveryLimits> {
+    return this.#request<RemoteScheduleDeliveryLimits>(
+      AGENT_ROUTES.scheduleDeliveryLimits,
+      isRemoteScheduleDeliveryLimits,
+      { method: 'GET' },
+    )
+  }
+
+  /** Follow Schedule invalidation frames for the remote Host's registry. */
+  async *followSchedule(signal: AbortSignal): AsyncGenerator<RemoteScheduleEventFrame> {
+    yield* this.#openFrames(AGENT_ROUTES.scheduleEvents, signal, isRemoteScheduleEventFrame, 'Schedule', true)
   }
 
   /** Create a remote session in a workspace or directory. */

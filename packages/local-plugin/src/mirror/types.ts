@@ -92,7 +92,6 @@ export interface MirrorRecord {
   readonly hostId: string
   readonly remoteSessionId: string
   localSessionId: string
-  readonly remoteWorkspaceId: string | null
   readonly anchor: string
   /** Local parent Session id when this record mirrors a remote subagent child. */
   readonly parentSessionId?: string
@@ -486,15 +485,29 @@ export const SYSTEM_CLOCK: MirrorClock = {
 }
 
 /**
- * One locally mirrored remote workspace.
+ * One locally mirrored remote place.
  *
- * Declared here rather than in the service because attribution reads it: a
- * path is answered from these records, and a module that decides which host a
- * path belongs to should not have to name the class that also polls.
+ * A record is one of two kinds. A `workspace` record mirrors a registration on
+ * the host: it owns a local Workspace row that the sidebar lists and groups its
+ * Sessions under. An `ungrouped` record is the local home of top-level Sessions
+ * the host leaves outside every workspace: it owns no Workspace row, its
+ * Sessions appear under DSH's Ungrouped bucket, and it only gives path
+ * attribution a root for a Session whose host is already known.
  */
 export interface WorkspaceRecord {
   readonly hostId: string
-  readonly remoteWorkspaceId: string | null
+  /** The remote registration for a `workspace`; the host-chosen key for an `ungrouped` home. */
+  readonly remoteWorkspaceId: string
+  /** The host's own registration id; present only on a `workspace` record. */
+  readonly registrationId?: string
+  /** Whether this record is a sidebar Workspace or the home of ungrouped Sessions. */
+  readonly kind: 'workspace' | 'ungrouped'
+  /**
+   * The registration whose Sessions this ungrouped home holds because the host
+   * deleted it. A restore attaches them to that registration again; a home for
+   * Sessions the host never attributed carries no such link.
+   */
+  fromWorkspaceId?: string
   localWorkspaceId?: string
   /** A native local removal pauses discovery until an explicit remote workspace add. */
   removed?: boolean
@@ -505,9 +518,8 @@ export interface WorkspaceRecord {
   /**
    * The remote title this record was last seen under.
    *
-   * Absent for records written before this field existed, which is what keeps a
-   * user's local rename safe: only a title that actually changed on the host
-   * rewrites the local row. A rename performed here sets it explicitly.
+   * Only a title that actually changed on the host rewrites the local row. A
+   * rename performed here sets it explicitly.
    */
   remoteTitle?: string
   readonly updatedAt: string

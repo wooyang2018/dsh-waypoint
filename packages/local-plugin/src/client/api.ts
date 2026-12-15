@@ -10,6 +10,13 @@ import type {
   AcceptedResult,
   ModelCatalogResult,
   PromptDeliveryMode,
+  RemoteScheduleCreateRequest,
+  RemoteScheduleEditRequest,
+  RemoteScheduleEntry,
+  RemoteScheduleHistoryResult,
+  RemoteScheduleRunResult,
+  RemoteScheduleTargetRequest,
+  RemoteScheduleViewResult,
   RemoteWorkspace,
   SessionSnapshot,
 } from '@dsh-waypoint/protocol'
@@ -205,6 +212,18 @@ export interface HostsApi {
   readonly prompt: (hostId: string, sessionId: string, text: string, mode?: PromptDeliveryMode) => Promise<AcceptedResult>
   /** No caller: cancellation is issued by the mirror service, not the Settings page. */
   readonly cancel: (hostId: string, sessionId: string) => Promise<AcceptedResult>
+  // --- Merged Schedule manager (browser wrapper over the stock Schedule UI) ---
+  readonly scheduleRoute: (input: { target?: RemoteScheduleTargetRequest }) => Promise<
+    { readonly kind: 'local' } | { readonly kind: 'host'; readonly hostId: string }
+  >
+  readonly scheduleCatalog: () => Promise<readonly RemoteScheduleEntry[]>
+  readonly scheduleView: (id: string) => Promise<RemoteScheduleViewResult>
+  readonly scheduleHistory: (request: { id: string; limit: number; before?: string }) => Promise<RemoteScheduleHistoryResult>
+  readonly scheduleCreate: (hostId: string, request: RemoteScheduleCreateRequest) => Promise<RemoteScheduleEntry>
+  readonly scheduleEdit: (request: RemoteScheduleEditRequest) => Promise<import('@dsh-waypoint/protocol').RemoteScheduleEditResult>
+  readonly scheduleRun: (id: string) => Promise<RemoteScheduleRunResult>
+  readonly scheduleDeleteInactive: () => Promise<{ readonly deleted: number }>
+  readonly scheduleDeliveryLimits: () => Promise<{ readonly newSessionIntervalSeconds?: number }>
 }
 
 /**
@@ -303,6 +322,15 @@ export function createHostsApi(ctx: Context): HostsApi {
       ...mode === undefined ? {} : { mode },
     }),
     cancel: (hostId, sessionId) => call('host/session/cancel', { hostId, sessionId }),
+    scheduleRoute: input => call('schedule/route', input),
+    scheduleCatalog: () => call('schedule/catalog', undefined),
+    scheduleView: id => call('schedule/view', { id }),
+    scheduleHistory: request => call('schedule/history', request),
+    scheduleCreate: (hostId, request) => call('schedule/create', { hostId, request }),
+    scheduleEdit: request => call('schedule/edit', request),
+    scheduleRun: id => call('schedule/run', { id }),
+    scheduleDeleteInactive: () => call('schedule/delete-inactive', undefined),
+    scheduleDeliveryLimits: () => call('schedule/delivery-limits', undefined),
   }
 }
 

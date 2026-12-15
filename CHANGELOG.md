@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Schedule tasks from every connected Host now share the stock Schedule
+  manager.** Each task stays in its owning Host registry; the browser merges
+  catalogs, routes edits and runs by a synthetic task id, clears ended tasks
+  remote-first, and takes the largest new-session interval across registries.
+  `schedule/changed` from a Host refreshes the merged view, and Schedule
+  validation refusals keep their original codes across the tunnel.
+
 - **Breaking: the plugin supports DSH 0.3 only.** `engines.dsh`,
   `dsh.compatibility.dsh` and every DSH peer now carry the single range
   `>=0.3.0-rc.1 <0.4.0-0`, with `0.3.0-rc.2` as the tested target. The 0.2 line

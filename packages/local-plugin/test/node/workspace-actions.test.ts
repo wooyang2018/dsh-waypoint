@@ -142,7 +142,7 @@ describe('mirror state and restore', () => {
 })
 
 describe('remote removal of a workspace registration', () => {
-  it('drops the mirror bindings, hides the old rows, and re-seeds a restore from the remote log', async () => {
+  it('keeps the Sessions in an ungrouped home and reuses them when the workspace returns', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     try {
@@ -151,32 +151,28 @@ describe('remote removal of a workspace registration', () => {
       const localSessionId = f.service.localSessionId(f.host.id, 'remote-session')!
       await f.service.remoteWorkspaceGone(f.host.id, f.workspace.workspaceId)
       assert.equal(f.registry.get(localWorkspaceId), undefined, 'the local row is removed')
-      // The mirror binding goes, so nothing can resurrect this projection...
-      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
-      assert.equal((await f.state()).sessions[`${f.host.id}:remote-session`], undefined)
-      // ...and the local row is hidden. DSH has no way to delete a Session, so an
-      // archive is what takes it out of the sidebar; the record is what decides
-      // whether it is ever reused.
-      assert.ok(f.archivedSessionIds.includes(localSessionId))
-      assert.ok(f.sessions.has(localSessionId))
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localSessionId)
+      assert.equal(f.archivedSessionIds.includes(localSessionId), false)
+      assert.equal(f.sessions.has(localSessionId), true)
+      const moved = (await f.state()).sessions[`${f.host.id}:remote-session`]
+      assert.ok(moved !== undefined)
       const state = await f.state()
       assert.equal(state.workspaces[`${f.host.id}:${f.workspace.workspaceId}`].removed, true)
       assert.equal(f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path), 'removed')
+      assert.ok(Object.values(state.workspaces).some(record => (record as { kind?: string; anchor?: string }).kind === 'ungrouped' && (record as { anchor?: string }).anchor === moved.anchor))
+      assert.equal(f.rows.size, 0, 'the ungrouped home owns no local workspace row')
 
-      // An explicit add re-seeds from the remote log: a fresh projection, not the
-      // archived one.
+      // An explicit add puts the same Sessions back under the restored row.
       await f.add()
-      const fresh = f.service.localSessionId(f.host.id, 'remote-session')
-      assert.ok(fresh !== undefined)
-      assert.notEqual(fresh, localSessionId, 'a restore seeds a fresh projection instead of reusing the dropped one')
-      assert.equal(f.archivedSessionIds.includes(fresh), false)
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localSessionId)
+      assert.equal(f.archivedSessionIds.includes(localSessionId), false)
       assert.equal(f.service.mirrorState(f.host.id, f.workspace.workspaceId, f.workspace.path), 'active')
     } finally { await f.close() }
   })
 })
 
 describe('an unattributed remote Session', () => {
-  it('is never mirrored, even when asked for on demand', async () => {
+  it('is mirrored under its host ungrouped home, with no local workspace row', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     f.setWorkspaces([])
@@ -191,11 +187,11 @@ describe('an unattributed remote Session', () => {
     f.snapshots.set('ungrouped-session', snapshotFor(f.host.id, 'ungrouped-session', '', '/tmp/scratch'))
     try {
       await f.service.start()
-      // No UI path creates a remote Session without a workspace, so one is never
-      // given a local row — there is no compatibility branch for old records either.
-      assert.equal(await f.service.ensureRemoteSession(f.host.id, 'ungrouped-session'), undefined)
-      assert.equal(f.rows.size, 0)
-      assert.equal(f.service.localSessionId(f.host.id, 'ungrouped-session'), undefined)
+      const localId = await f.service.ensureRemoteSession(f.host.id, 'ungrouped-session')
+      assert.ok(localId !== undefined)
+      assert.equal(f.rows.size, 0, 'an ungrouped home creates no local workspace')
+      const state = await f.state()
+      assert.ok(Object.values(state.workspaces).some(record => (record as { kind?: string }).kind === 'ungrouped'))
     } finally { await f.close() }
   })
 })

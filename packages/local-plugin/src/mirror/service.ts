@@ -175,7 +175,7 @@ import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow,
  * The re-exports this file carried while those three still pointed here are gone.
  */
 
-const MIRROR_VERSION = 1
+const MIRROR_VERSION = 2
 
 /**
  * Longest a mirror waits between polls after repeated failures.
@@ -1753,7 +1753,7 @@ export class RemoteMirrorService {
     if (!this.#rosterPopulated) return
     const known = new Set(roster.map(host => host.id))
     const orphaned = Object.values(this.#workspaceRows).filter(record =>
-      !known.has(record.hostId) && !this.#workspaceRemoved(record))
+      record.kind === 'workspace' && !known.has(record.hostId) && !this.#workspaceRemoved(record))
     if (orphaned.length === 0) return
     for (const record of orphaned) {
       try {
@@ -1809,7 +1809,7 @@ export class RemoteMirrorService {
   #mirrorCounts(hostId: string): { workspaces: number; sessions: number } {
     let workspaces = 0
     for (const record of Object.values(this.#workspaceRows)) {
-      if (record.hostId !== hostId || record.removed === true || record.localWorkspaceId === undefined) continue
+      if (record.kind !== 'workspace' || record.hostId !== hostId || record.removed === true || record.localWorkspaceId === undefined) continue
       if (this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId) === undefined) continue
       workspaces += 1
     }
@@ -2382,9 +2382,8 @@ export class RemoteMirrorService {
    */
   remoteWorkspaceFor(localWorkspaceId: string): { hostId: string; remoteWorkspaceId: string } | undefined {
     for (const record of Object.values(this.#workspaceRows)) {
-      if (record.localWorkspaceId !== localWorkspaceId) continue
-      if (record.remoteWorkspaceId === null || record.remoteWorkspaceId === '') continue
-      if (this.#workspaceRemoved(record)) return undefined
+      if (record.kind !== 'workspace' || record.localWorkspaceId !== localWorkspaceId) continue
+      if (record.removed === true) return undefined
       return { hostId: record.hostId, remoteWorkspaceId: record.remoteWorkspaceId }
     }
     return undefined
@@ -2406,7 +2405,7 @@ export class RemoteMirrorService {
    */
   mirrorState(hostId: string, remoteWorkspaceId: string, remotePath: string): MirrorWorkspaceState {
     const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
-    if (record === undefined) {
+    if (record === undefined || record.kind !== 'workspace') {
       return this.isWorkspaceRemoved(hostId, remoteWorkspaceId, remotePath) ? 'removed' : 'unmirrored'
     }
     if (this.#workspaceRemoved(record)) return 'removed'
@@ -2423,16 +2422,13 @@ export class RemoteMirrorService {
   // ==========================================================================
 
   /**
-   * Retire the local mirror of a workspace the host no longer registers.
+   * Retire the local Workspace row of a registration the host no longer has.
    *
-   * The host's own delete keeps the directory and every session log and moves its
-   * sessions to Ungrouped there — which this side does not mirror, so there is no
-   * row for them here. What is left is the mirror, and it is dropped rather than
-   * kept: the mirror records go (so a later restore seeds fresh projections from
-   * the remote log instead of resurrecting these), the local rows are archived —
-   * DSH exposes no way to delete a Session outright, and archiving is what removes
-   * one from the sidebar — and the workspace record is marked removed so a later
-   * catalog cannot resurrect a registration the user did not re-add.
+   * The host's delete keeps the directory and every Session log, and its Sessions
+   * move to Ungrouped there. Their mirrors stay: the local Workspace row goes,
+   * each Session keeping its mapping and history enters the host's ungrouped
+   * home, and the record is marked removed so a later catalog cannot bring the
+   * registration back on its own. A restore reuses those mappings.
    *
    * Runs after the remote delete has already succeeded, so every step is
    * best-effort: a local failure is logged and left to the next pass, because
@@ -2442,26 +2438,9 @@ export class RemoteMirrorService {
    */
   async remoteWorkspaceGone(hostId: string, remoteWorkspaceId: string): Promise<void> {
     const record = this.#workspaceRows[key(hostId, remoteWorkspaceId)]
-    if (record === undefined) return
+    if (record === undefined || record.kind !== 'workspace') return
     record.removed = true
-    try {
-      await this.#detachAnchor(record)
-    } catch (error) {
-      this.#log.warn('dsh-waypoint: could not detach workspace %s: %s', remoteWorkspaceId, String(error))
-    }
-    for (const [ref, session] of Object.entries(this.#sessionRows)) {
-      if (session.hostId !== hostId || session.anchor !== record.anchor) continue
-      // `#archive` rather than a literal delete: the local Session store has no
-      // delete verb, and an archived row is what keeps it out of the sidebar until
-      // the plugin's own re-seed replaces it.
-      try {
-        await this.#archive(session.localSessionId as SessionId)
-      } catch (error) {
-        this.#log.warn('dsh-waypoint: could not archive mirror %s: %s', session.localSessionId, String(error))
-      }
-      delete this.#sessionRows[ref]
-      this.#archivedNotices.delete(session.localSessionId)
-    }
+    await this.#moveSessionsToUngrouped(hostId, record)
     try {
       await this.#deleteLocalWorkspace(record)
     } catch (error) {
@@ -2472,6 +2451,80 @@ export class RemoteMirrorService {
     } catch (error) {
       this.#log.warn('dsh-waypoint: could not persist workspace removal %s: %s', remoteWorkspaceId, String(error))
     }
+  }
+
+  /**
+   * Detach one host's retired workspace Sessions and give them an ungrouped home.
+   *
+   * The home names the registration it came from so a restore knows exactly
+   * which Sessions to attach back. Sessions keep their ids and records; only
+   * the attachment each had to the Workspace row goes.
+   * @param hostId - host whose workspace Sessions are moving.
+   * @param record - the workspace being retired.
+   */
+  async #moveSessionsToUngrouped(hostId: string, record: WorkspaceRecord): Promise<void> {
+    const sessions = Object.values(this.#sessionRows).filter(
+      session => session.hostId === hostId && session.anchor === record.anchor,
+    )
+    if (sessions.length === 0) return
+    const remoteId = `removed:${record.remoteWorkspaceId}`
+    const ref = key(hostId, remoteId)
+    if (this.#workspaceRows[ref] === undefined) {
+      this.#workspaceRows[ref] = {
+        hostId,
+        remoteWorkspaceId: remoteId,
+        kind: 'ungrouped',
+        fromWorkspaceId: record.remoteWorkspaceId,
+        anchor: record.anchor,
+        ...record.remoteRoot === undefined ? {} : { remoteRoot: record.remoteRoot },
+        title: record.title,
+        updatedAt: this.#clock.stamp(),
+      }
+    }
+    const workspace = record.localWorkspaceId === undefined
+      ? undefined
+      : this.#workspaceRegistry.get(record.localWorkspaceId as WorkspaceId)
+    for (const session of sessions) {
+      this.#sessionRows[key(session.hostId, session.remoteSessionId)] = { ...session, anchor: record.anchor }
+      if (workspace !== undefined) {
+        try {
+          await workspace.detachSession(session.localSessionId as SessionId)
+        } catch (error) {
+          this.#log.warn('dsh-waypoint: could not detach mirror %s from its workspace: %s', session.localSessionId, String(error))
+        }
+      }
+    }
+  }
+
+  /**
+   * The ungrouped home for one host and the remote directory its Sessions use.
+   *
+   * Keyed by a digest of the remote path, so equal paths on two hosts never
+   * collide and the key is not a path spelling. The record owns no local
+   * Workspace: its Sessions attach to none, and DSH lists them under Ungrouped.
+   * @param hostId - host owning the Sessions.
+   * @param remoteRoot - remote directory those Sessions live in.
+   * @returns the home's key and anchor.
+   */
+  async #ensureUngroupedHome(hostId: string, remoteRoot?: string): Promise<{ key: string; anchor: string }> {
+    const remoteId = remoteRoot === undefined
+      ? 'none'
+      : `path-${createHash('sha1').update(remoteRoot).digest('hex').slice(0, 16)}`
+    const ref = key(hostId, remoteId)
+    const existing = this.#workspaceRows[ref]
+    if (existing !== undefined) return { key: ref, anchor: existing.anchor }
+    const anchor = join(this.#config.stateDir, 'anchors', safe(hostId), 'ungrouped', remoteId)
+    await mkdir(anchor, { recursive: true })
+    this.#workspaceRows[ref] = {
+      hostId,
+      remoteWorkspaceId: remoteId,
+      kind: 'ungrouped',
+      anchor,
+      ...remoteRoot === undefined ? {} : { remoteRoot },
+      title: hostId,
+      updatedAt: this.#clock.stamp(),
+    }
+    return { key: ref, anchor }
   }
 
   /**
@@ -2529,7 +2582,7 @@ export class RemoteMirrorService {
 
   /** A removed local workspace can only be resumed through an explicit add. */
   isWorkspaceRemoved(hostId: string, remoteWorkspaceId?: string, remoteRoot?: string): boolean {
-    return Object.values(this.#workspaceRows).some(record => record.hostId === hostId
+    return Object.values(this.#workspaceRows).some(record => record.kind === 'workspace' && record.hostId === hostId
       && (remoteWorkspaceId !== undefined && record.remoteWorkspaceId === remoteWorkspaceId
         || remoteRoot !== undefined && record.remoteRoot === remoteRoot)
       && this.#workspaceRemoved(record))
@@ -2545,9 +2598,34 @@ export class RemoteMirrorService {
       && this.isWorkspaceRemoved(hostId, remoteWorkspaceId)) return true
     if (cwd === undefined || cwd === null) return false
     return Object.values(this.#workspaceRows).some(record => {
-      if (record.hostId !== hostId || record.remoteRoot === undefined || !this.#workspaceRemoved(record)) return false
+      if (record.kind !== 'workspace' || record.hostId !== hostId) return false
+      if (record.remoteRoot === undefined || !this.#workspaceRemoved(record)) return false
       return remoteRootContains(record.remoteRoot, cwd)
     })
+  }
+
+  /** One host's mirrored places, for schedule target mapping. */
+  mirroredPlaces(hostId: string): Array<{
+    readonly kind: 'workspace' | 'ungrouped'
+    readonly anchor: string
+    readonly remoteRoot: string | undefined
+    readonly remoteWorkspaceId: string | undefined
+    readonly fromWorkspaceId: string | undefined
+  }> {
+    return Object.values(this.#workspaceRows)
+      .filter(record => record.hostId === hostId)
+      .map(record => ({
+        kind: record.kind,
+        anchor: record.anchor,
+        remoteRoot: record.remoteRoot,
+        remoteWorkspaceId: record.kind === 'workspace' ? record.remoteWorkspaceId : undefined,
+        fromWorkspaceId: record.kind === 'ungrouped' ? record.fromWorkspaceId : undefined,
+      }))
+  }
+
+  /** Whether a local anchor currently belongs to a removed record. */
+  isAnchorRemoved(hostId: string, anchor: string): boolean {
+    return this.#anchorRemoved(hostId, anchor)
   }
 
   #anchorRemoved(hostId: string, anchor: string): boolean {
@@ -2619,10 +2697,10 @@ export class RemoteMirrorService {
 
   async #runRetirement(record: WorkspaceRecord): Promise<void> {
     await this.#detachAnchor(record)
-    // Keep the local history but hide its rows from the sidebar. The workspace
-    // row is already gone, so leaving these sessions active makes the browser
-    // group them under the synthetic "ungrouped" bucket. Archive only after
-    // the mirror agents are detached: stopActivity must not reach the remote.
+    // Keep the local history but hide its rows from the sidebar. The user
+    // removed the Workspace, so its sessions go out of the sidebar with it;
+    // archive only after the mirror agents are detached, since stopActivity
+    // must not reach the remote.
     for (const session of Object.values(this.#sessionRows)) {
       if (session.hostId !== record.hostId || session.anchor !== record.anchor) continue
       await this.#archive(session.localSessionId as SessionId)
@@ -2669,11 +2747,10 @@ export class RemoteMirrorService {
   async #restoreWorkspace(hostId: string, remote: RemoteWorkspace): Promise<void> {
     const ref = key(hostId, remote.workspaceId)
     const match = this.#workspaceRows[ref] ?? Object.values(this.#workspaceRows).find(record =>
-      record.hostId === hostId && record.remoteRoot === remote.path
-      && (record.remoteWorkspaceId === null || this.#workspaceRemoved(record)))
+      record.hostId === hostId && record.remoteRoot === remote.path && this.#workspaceRemoved(record))
     if (match === undefined || !this.#workspaceRemoved(match)) return
-    // Let the removal finish archiving first. Its archive loop would otherwise
-    // land after the unarchive below and leave the restored mirrors archived.
+    // Let the removal finish first: its move of Sessions to the ungrouped home
+    // would otherwise land after the move back below.
     await this.#retirements.get(`${hostId}\u0000${match.anchor}`)
     // Explicit add may register a cwd or replace a remote workspace id. Keep its
     // anchor and local Session ids, rather than duplicating history.
@@ -2687,26 +2764,85 @@ export class RemoteMirrorService {
       localWorkspaceId: undefined, removed: false,
       remoteTitle: remote.title, title: `${label} · ${remote.title}`,
     }
-    for (const [sessionRef, session] of Object.entries(this.#sessionRows)) {
-      if (session.hostId === hostId && session.anchor === match.anchor) {
-        this.#sessionRows[sessionRef] = { ...session, remoteWorkspaceId: remote.workspaceId }
-        // Local-only, like the archive side: re-adding a workspace must not
-        // reach into the remote host. A mirror archived by an earlier delete is
-        // restored locally, and the sync below decides what to remount.
-        this.#localOnlyUnarchives.add(session.localSessionId)
-        try {
-          await this.#workspaceRegistry.unarchiveSession(session.localSessionId as SessionId)
-        } catch {
-          // The local Session may no longer exist; the next sync will skip it.
-        } finally {
-          this.#localOnlyUnarchives.delete(session.localSessionId)
-        }
-      }
-    }
-    await this.#saveCritical()
     const host = this.#roster.list().find(item => item.id === hostId && item.phase === 'connected')
     if (host !== undefined) await this.#ensureWorkspace(host, remote)
+    await this.#reattachUngroupedSessions(hostId, remote.workspaceId, remote.path, match.anchor)
+    await this.#saveCritical()
     await this.sync()
+  }
+
+  /**
+   * Move one host's Sessions living under a remote root back to its restored workspace.
+   *
+   * These are the Sessions the workspace's removal put in the ungrouped home.
+   * Their records and local ids stay; attachment to the restored row lets the
+   * next sync remount whichever of them are active again.
+   * @param hostId - host whose workspace is back.
+   * @param remoteWorkspaceId - restored registration.
+   * @param remotePath - the registration's directory.
+   * @param anchor - the workspace's anchor.
+   */
+  async #reattachUngroupedSessions(
+    hostId: string,
+    remoteWorkspaceId: string,
+    remotePath: string,
+    anchor: string,
+  ): Promise<void> {
+    const workspace = this.#workspaceRegistry.get(
+      (this.#workspaceRows[key(hostId, remoteWorkspaceId)]?.localWorkspaceId ?? '') as WorkspaceId,
+    )
+    if (workspace === undefined) return
+    const homes = Object.entries(this.#workspaceRows).filter(([, record]) =>
+      record.hostId === hostId && record.kind === 'ungrouped'
+      && (record.fromWorkspaceId === remoteWorkspaceId || record.remoteRoot === remotePath))
+    for (const [sessionRef, session] of Object.entries(this.#sessionRows)) {
+      if (session.hostId !== hostId) continue
+      const home = homes.find(([, record]) => record.anchor === session.anchor)
+      if (home === undefined && session.anchor !== anchor) continue
+      this.#sessionRows[sessionRef] = { ...session, anchor }
+      try {
+        await workspace.attachSession(session.localSessionId as SessionId)
+      } catch (error) {
+        this.#log.warn('dsh-waypoint: could not attach restored mirror %s: %s', session.localSessionId, String(error))
+      }
+      // Local-only, like the archive side: re-adding a workspace must not
+      // reach into the remote host. A mirror archived by the removal is
+      // restored locally, and the sync below decides what to remount.
+      this.#localOnlyUnarchives.add(session.localSessionId)
+      try {
+        await this.#workspaceRegistry.unarchiveSession(session.localSessionId as SessionId)
+      } catch {
+        // The local Session may no longer exist; the next sync will skip it.
+      } finally {
+        this.#localOnlyUnarchives.delete(session.localSessionId)
+      }
+    }
+    for (const [ref] of homes) delete this.#workspaceRows[ref]
+  }
+
+  /**
+   * Attach the Sessions of an ungrouped home to the workspace just registered
+   * at that home's directory. The home record is dropped; the Sessions keep
+   * their records and ids.
+   * @param hostId - host whose Sessions are being grouped.
+   * @param home - the ungrouped home that held them.
+   * @param anchor - the new workspace's anchor.
+   * @param workspace - the new local workspace row.
+   */
+  async #adoptUngroupedSessions(hostId: string, home: WorkspaceRecord, workspace: Workspace): Promise<void> {
+    for (const session of Object.values(this.#sessionRows)) {
+      if (session.hostId !== hostId || session.anchor !== home.anchor) continue
+      try {
+        await workspace.attachSession(session.localSessionId as SessionId)
+      } catch (error) {
+        this.#log.warn('dsh-waypoint: could not attach mirror %s to its restored workspace: %s', session.localSessionId, String(error))
+      }
+    }
+    for (const [ref, record] of Object.entries(this.#workspaceRows)) {
+      if (record.kind === 'ungrouped' && record.hostId === hostId && record.anchor === home.anchor) {
+        delete this.#workspaceRows[ref]
+      }
+    }
   }
 
   async #deleteLocalWorkspace(record: WorkspaceRecord): Promise<void> {
@@ -2775,13 +2911,11 @@ export class RemoteMirrorService {
       if (parent === undefined) return undefined
       return (await this.#ensureMirror(host, summary, { anchor: parent.anchor }, parent.localSessionId))?.localSessionId
     }
-    // A Session the host leaves outside every workspace is not mirrored: there is
-    // no local row to put it in, and no path in the app creates one — `host/
-    // session/create` with a bare cwd has no UI caller (the model-facing tool
-    // creates on the host and never mirrors), and starting a session always names
-    // a workspace. The rule has one shape, and no allow-on-disk exception beside
-    // it: a Session without a workspace has no home here.
-    return undefined
+    // A top-level Session the host leaves outside every workspace still belongs
+    // in the sidebar: it enters its host's ungrouped home, keyed by the remote
+    // directory it lives in.
+    const home = await this.#ensureUngroupedHome(hostId, summary.cwd ?? undefined)
+    return (await this.#ensureMirror(host, summary, { anchor: home.anchor }))?.localSessionId
   }
 
   /**
@@ -3956,7 +4090,6 @@ export class RemoteMirrorService {
         hostId: pending.hostId,
         remoteSessionId,
         localSessionId: pending.localSessionId,
-        remoteWorkspaceId: pending.remoteWorkspaceId,
         anchor: pending.anchor,
         lastSeq: 0,
         localSeqAtLastSeq: 0,
@@ -4516,14 +4649,12 @@ export class RemoteMirrorService {
   /**
    * Reconcile one host's catalog into local mirrors.
    *
-   * A Session is mirrored **only** when the host attributes it to a registered
-   * workspace (`summary.workspaceId`). Nothing is inferred from `cwd`: a Session
-   * that runs in a subdirectory of a workspace still belongs to that workspace on
-   * the host, and a Session the host keeps outside every workspace belongs
-   * *nowhere* here — the Settings page counts sessions per workspace, and this
-   * sidebar has no row to put an unattributed one in. Both rules come from the
-   * same place: the host's own attribution is the fact; guessing a home for a
-   * Session would be this side inventing one.
+   * Every top-level Session is mirrored. One the host attributes to a registered
+   * workspace attaches to that workspace's local row; one the host leaves outside
+   * every workspace enters the host's ungrouped home and appears under DSH's
+   * Ungrouped bucket. Nothing is inferred from `cwd`: the host's own `workspaceId`
+   * is the fact for attribution, and only an unattributed Session uses `cwd` to
+   * pick its ungrouped home.
    * @param host - connected host to reconcile.
    * @param stats - optional collector for a manual pass's "what was skipped".
    */
@@ -4613,10 +4744,21 @@ export class RemoteMirrorService {
         children.push(summary)
         continue
       }
-      const target = summary.workspaceId === null ? undefined : byId.get(summary.workspaceId)
-      // Unattributed, or attributed to a workspace this pass could not mirror:
-      // there is no row to place it in, and inventing one is what this pass no
-      // longer does.
+      let target: { anchor: string } | undefined
+      if (summary.workspaceId === null) {
+        target = { anchor: (await this.#ensureUngroupedHome(host.id, summary.cwd ?? undefined)).anchor }
+      } else {
+        const existing = this.#sessionRows[key(host.id, summary.sessionId)]
+        const workspace = byId.get(summary.workspaceId)
+        // A Session already living in an ungrouped home keeps that anchor: its
+        // local header cwd is the home's directory, and DSH attaches a Session
+        // only to a Workspace at that exact directory.
+        const home = existing === undefined ? undefined : Object.values(this.#workspaceRows).find(record =>
+          record.kind === 'ungrouped' && record.hostId === host.id && record.anchor === existing.anchor)
+        target = home !== undefined ? { anchor: home.anchor } : workspace
+      }
+      // A Session attributed to a workspace this pass could not mirror has no
+      // row to attach to; it is retried on the next pass, not moved elsewhere.
       if (target === undefined) continue
       toMirror.push({ summary, target })
     }
@@ -4788,16 +4930,11 @@ export class RemoteMirrorService {
     }
     if (!changed) return
     for (const [ref, workspace] of Object.entries(this.#workspaceRows)) {
-      if (workspace.hostId !== hostId || workspace.remoteWorkspaceId !== null) continue
+      if (workspace.hostId !== hostId || workspace.kind !== 'ungrouped') continue
       const used = Object.values(this.#sessionRows).some(
         session => session.hostId === hostId && session.anchor === workspace.anchor,
       )
-      if (used || workspace.removed) continue
-      try {
-        await this.#deleteLocalWorkspace(workspace)
-      } catch {
-        // The local row may already be gone; dropping the mirror record is enough.
-      }
+      if (used) continue
       delete this.#workspaceRows[ref]
     }
     await this.#saveCritical()
@@ -4811,7 +4948,7 @@ export class RemoteMirrorService {
   async #reconcileTestHidden(host: HostView): Promise<void> {
     let changed = false
     const entries = Object.entries(this.#workspaceRows)
-      .filter(([, record]) => record.hostId === host.id)
+      .filter(([, record]) => record.hostId === host.id && record.kind === 'workspace')
     for (const [ref, record] of entries) {
       const hidden = record.remoteRoot !== undefined
         && isTestHidden(record.remoteRoot, record.remoteWorkspaceId ?? '', this.#testVisibility)
@@ -4867,6 +5004,35 @@ export class RemoteMirrorService {
     if (this.isWorkspaceRemoved(host.id, remote.workspaceId, remote.path)) return undefined
     const ref = key(host.id, remote.workspaceId)
     const existing = this.#workspaceRows[ref]
+    const home = existing === undefined
+      ? Object.values(this.#workspaceRows).find(record =>
+        record.hostId === host.id && record.kind === 'ungrouped' && record.remoteRoot === remote.path)
+      : undefined
+    if (home !== undefined) {
+      // The host registered a directory that only had ungrouped Sessions so far:
+      // their Sessions keep their ids and records, and their local header cwd is
+      // already this home's anchor, so the workspace reuses that anchor and they
+      // attach to it without being seeded again.
+      const anchor = home.anchor
+      await mkdir(anchor, { recursive: true })
+      const title = `${host.label} · ${remote.title}`
+      const workspace = await this.#workspaceRegistry.create(anchor, title)
+      const record: WorkspaceRecord = {
+        hostId: host.id,
+        remoteWorkspaceId: remote.workspaceId,
+        kind: 'workspace',
+        localWorkspaceId: String(workspace.id),
+        anchor,
+        remoteRoot: remote.path,
+        title,
+        remoteTitle: remote.title,
+        updatedAt: this.#clock.stamp(),
+      }
+      this.#workspaceRows[ref] = record
+      await this.#adoptUngroupedSessions(host.id, home, workspace)
+      await this.#saveCritical()
+      return workspace
+    }
     if (existing !== undefined) {
       if (this.#workspaceRemoved(existing)) return undefined
       if (existing.remoteRoot === undefined) {
@@ -4898,6 +5064,7 @@ export class RemoteMirrorService {
     this.#workspaceRows[ref] = {
       hostId: host.id,
       remoteWorkspaceId: remote.workspaceId,
+      kind: 'workspace',
       localWorkspaceId: String(workspace.id),
       anchor,
       remoteRoot: remote.path,
@@ -6736,7 +6903,6 @@ export class RemoteMirrorService {
           hostId: host.id,
           remoteSessionId: remote.sessionId,
           localSessionId: localId,
-          remoteWorkspaceId: remote.workspaceId,
           anchor,
           ...parentLocalId === undefined ? {} : { parentSessionId: parentLocalId },
           lastSeq: (seedEndSeq ?? snapshot.cursor - 1) + 1,
@@ -6745,7 +6911,6 @@ export class RemoteMirrorService {
         }
       : {
           ...existing,
-          remoteWorkspaceId: remote.workspaceId,
           anchor,
           ...parentLocalId === undefined ? {} : { parentSessionId: parentLocalId },
           lastSeq: (seedEndSeq ?? snapshot.cursor - 1) + 1,

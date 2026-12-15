@@ -293,7 +293,7 @@ describe('local remote-workspace removal', () => {
     } finally { pollGate.resolve(); streamGate.resolve(); await f.close() }
   })
 
-  it('only mirrors a Session once the host attributes it to a registered workspace', async () => {
+  it('mirrors an unattributed Session under Ungrouped and moves it when the host attributes it', async () => {
     const f = await removalFixture()
     f.hostB.phase = 'disconnected'
     f.setWorkspaces([])
@@ -306,19 +306,20 @@ describe('local remote-workspace removal', () => {
       events: [{ seq: 0, type: 'subagent/descriptor', time: 0, data: { version: 3 } }], cursor: 1 })
     try {
       await f.service.start()
-      // No workspace row, and no separate bucket invented for it: the Settings page
-      // counts Sessions per workspace, and this sidebar has nowhere to put one the
-      // host itself does not attribute.
+      // No local workspace row is invented for the unattributed Session: it
+      // appears in the sidebar's Ungrouped bucket and owns only an ungrouped home.
       assert.equal(f.rows.size, 0)
-      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), undefined)
-      // The host now attributes it and registers the workspace, which is the only
-      // thing that makes it mirrorable — and the row it lands in is the host's own.
+      const localId = f.service.localSessionId(f.host.id, 'remote-session')
+      assert.ok(localId !== undefined)
+      assert.ok(Object.values((await f.state()).workspaces).some(record => (record as { kind?: string }).kind === 'ungrouped'))
+      // The host now attributes it and registers the workspace: the same local
+      // projection moves under the host's own row rather than being duplicated.
       f.setWorkspaces([f.workspace])
       f.setCatalog([{ ...parent, workspaceId: f.workspace.workspaceId }, child])
       await f.service.sync()
       assert.equal(f.rows.size, 1)
       const localIds = [...f.sessions.keys()]
-      assert.equal(localIds.length, 2, 'the Session and its child each get one local projection')
+      assert.equal(f.service.localSessionId(f.host.id, 'remote-session'), localId)
       assert.equal(f.agents.size, 2)
       assert.equal(f.service.localWorkspaceId(f.host.id, f.workspace.workspaceId), [...f.rows.keys()][0])
       await f.service.sync()

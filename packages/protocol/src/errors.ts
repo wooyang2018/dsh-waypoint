@@ -45,6 +45,10 @@ export const PROTOCOL_ERROR_CODES = [
    * `details: { path }`.
    */
   'workspace/directory-unwritable',
+  /** The Host's Schedule service rejected the request values. `details.code` carries its code. */
+  'schedule/input-invalid',
+  /** A delivery target Session is archived on the Host. `details.sessionId` names it. */
+  'schedule/target-archived',
   'session/not-found',
   'session/not-live',
   /**
@@ -197,6 +201,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'session/title-invalid':
     case 'working-directory/invalid':
     case 'git/rejected':
+    case 'schedule/input-invalid':
       return 400
     case 'request/too-large':
       return 413
@@ -224,6 +229,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'subagent/refused':
     case 'changes/unavailable':
     case 'terminal/unavailable':
+    case 'schedule/target-archived':
       return 409
     case 'agent/not-ready':
     case 'web/launch-url-unavailable':
