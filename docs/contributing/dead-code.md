@@ -82,4 +82,4 @@
 
 五个问题里任何一个答「是」，就说得出后果再动手；说不出来，就不删。
 
-相关页：[development.md](development.md)、[testing.md](testing.md)、[acceptance.md](acceptance.md)、[architecture.md](../internals/architecture.md)
+相关页：[development.md](development.md)、[acceptance.md](acceptance.md)、[architecture.md](../internals/architecture.md)

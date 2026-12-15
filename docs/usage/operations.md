@@ -196,7 +196,7 @@ Provision 要求 Node.js 22.19+ 且**从不**自己装一个。下载并解包�
 
 ## 6. 测试与 CI 的工作区可见性
 
-测试工作区用 `$DSH_HOME/waypoint/test-visibility.json`（隐藏的路径与 id），绝不通过设置控件或 agent 工具。这个清单在每趟镜像时应用。[testing.md](../contributing/testing.md) 讲两种受支持的流程：后端测试用"创建时即隐藏"，UI 测试用"先可见后隐藏"。
+测试工作区用 `$DSH_HOME/waypoint/test-visibility.json`（隐藏的路径与 id），绝不通过设置控件或 agent 工具。这个清单在每趟镜像时应用；两种受支持的流程——后端测试在创建前隐藏，UI 测试先可见、结束后再隐藏——见 [workspaces.md](../internals/workspaces.md#7-测试可见性条目)。
 
 ## 7. 模型的凭据落点
 
@@ -357,4 +357,4 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 
 `dsh-waypoint` 是一个 fork，而改名改掉了 DSH 持久化的每一个身份，所以两者是两套独立安装：移除上游 bundle（`dsh plugin --profile <desktop|web> remove dsh-remote-local-plugin`，否则两边会各注册一个 **Remote development** 段）、搬走主机注册表（DSH 关闭时 `mv "$DSH_HOME/remote" "$DSH_HOME/waypoint"`），并在每台远端主机上停掉旧的 `dsh-remote-agent.service`。[README.md](../../README.md#relationship-to-upstream) 并排列出这些身份，[THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) 给出署名；远端清理遵循 §11 的顺序。
 
-相关页：[architecture.md](../internals/architecture.md)、[configuration.md](configuration.md)、[security.md](security.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[files-and-terminals.md](../internals/files-and-terminals.md)、[port-forwarding.md](../internals/port-forwarding.md)、[model-credentials.md](../internals/model-credentials.md)、[protocol.md](../internals/protocol.md)、[testing.md](../contributing/testing.md)
+相关页：[architecture.md](../internals/architecture.md)、[configuration.md](configuration.md)、[security.md](security.md)、[connection.md](../internals/connection.md)、[workspaces.md](../internals/workspaces.md)、[sessions.md](../internals/sessions.md)、[session-events.md](../internals/session-events.md)、[files-and-terminals.md](../internals/files-and-terminals.md)、[port-forwarding.md](../internals/port-forwarding.md)、[model-credentials.md](../internals/model-credentials.md)、[protocol.md](../internals/protocol.md)、[development.md](../contributing/development.md)

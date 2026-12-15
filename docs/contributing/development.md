@@ -1,6 +1,6 @@
 # 开发
 
-这页写给在这个仓库里改代码的人，回答两件事：构建为什么必须排在类型检查前面，以及构建、检查、发布各脚本各自归在哪一格。机制本身在 [architecture.md](../internals/architecture.md)；验证分层在 [testing.md](testing.md)。
+这页写给在这个仓库里改代码的人，回答两件事：构建为什么必须排在类型检查前面，以及构建、检查、发布各脚本各自归在哪一格。机制本身在 [architecture.md](../internals/architecture.md)；测试工程与本地套件见下文，真实主机验收见 [acceptance.md](acceptance.md)。
 
 ## 本页导航
 
@@ -89,6 +89,14 @@ pnpm verify     # build + test
 
 `pnpm typecheck` 与 `pnpm test` 刻意是**根**脚本：`pnpm -r` 不含根包，所以 `pnpm -r typecheck` 会把 `scripts/` 整个跳过。CI 跑的就是根形式（`.github/workflows/ci.yml`）。
 
+## 测试目录与工程
+
+`packages/local-plugin/test/` 按执行世界切分：`test/node/` 放 import 闭包停在本机这一侧的用例，`test/client/` 放闭包伸到 `src/client` DOM 层的用例，`test/support/` 放两边共用的 fixture 与 harness（不放用例），`test/types/` 放依赖深层 import 需要的 ambient 声明。其余三个包各有一个 `test/` 目录。`scripts/check/check-test-projects.mjs` 在 `pretypecheck` 中检查每个 `*.test.ts` 落在正确的工程里，且工程被包自己的 `typecheck` 执行；具体包含规则写在 `AGENTS.md` 的 Test files 一段。平台跳过的用例以 `pnpm test` 每次打印的跳过原因为准，不在这里抄清单。
+
+## 渲染出来的 shell 怎么被校验
+
+`packages/installer` 用 TypeScript 模板字符串生成 bash。`bash -n` 由 `scripts/check/check-rendered-shell.mjs` 在 `pnpm test` 中运行，解析而不执行，能抓住未配对的 `case`、未闭合的引号与被插值掉的 `$(…)`；`shellcheck` 是第二道门，CI 单独安装后运行，本地有工具时 `pnpm test` 一并报告。没有 `shellcheck` 时这一半跳过并单独打印，不等同于零发现。两道门都看不见 heredoc 与控制流语义，所以行为问题仍由安装器测试与真实主机覆盖。
+
 ## scripts 目录
 
 构建、发布与检查工具。几乎全是普通 `.mjs`，这样包的 `build` 脚本不需要 TypeScript loader 也能跑它（两个例外是 TypeScript：`scripts/test/listen.ts` 与被它 import 的测试）；`scripts/tsconfig.json` 用 `allowJs` + `checkJs` 把整个目录纳入类型检查——不用改写成 `.ts`，而 `noUnusedLocals` 照样生效。
@@ -104,7 +112,7 @@ pnpm verify     # build + test
 | `dev/` | 改这台机器：往 profile 装东西、重钉依赖版本。 |
 | `test/` | 起一个真实的 DSH host，或把验收脚本需要的 DSH 模块闭包抽出来。 |
 | `acceptance/` | 真实主机 harness：认证、驱动、verb 注册表、场景与 suite（[acceptance.md](acceptance.md)）。 |
-| `e2e-review/` | 一个由操作者拷到远端主机上在那里跑的 bundle（见 [testing.md](testing.md)）。 |
+| `e2e-review/` | 一个由操作者拷到远端主机上在那里跑的 bundle（用法见 [run.mjs](../../scripts/e2e-review/run.mjs) 与 [bundle-adapters.mjs](../../scripts/e2e-review/bundle-adapters.mjs)）。 |
 
 `lib/`——共享模块：
 
@@ -139,7 +147,7 @@ pnpm verify     # build + test
 | `check-docs-links.mjs` | 文档里的相对链接或 `page.md#anchor` 片段解析不到时失败；`README.md`、`README.zh.md` 或 `docs/README.md` 不再链接 `docs/` 下的某页时失败；用行号指代码时失败（规则见[文档门禁](#文档门禁)） |
 | `check-path-decisions.mjs` | 在 `mirror/anchor-path.ts` 之外用裸 `/` 前缀判断来决定路径命名空间时失败（这条许可不再被使用时也失败） |
 | `check-doc-symbols.mjs` | 文档**与源码注释**里 `` `#member` `` 形式的引用点名了一个不存在的成员时失败（链接门禁只认 markdown 链接，看不见这种写法；两处共用同一份成员集合） |
-| `check-rendered-shell.mjs` | **跑在 `pnpm test`，不在 `pretypecheck`**：渲染出的 bash 过不了 `bash -n` 时失败；装了 shellcheck 时一并报它（规则见[渲染出来的 shell 怎么被校验](testing.md#渲染出来的-shell-怎么被校验)） |
+| `check-rendered-shell.mjs` | **跑在 `pnpm test`，不在 `pretypecheck`**：渲染出的 bash 过不了 `bash -n` 时失败；装了 shellcheck 时一并报它（规则见[渲染出来的 shell 怎么被校验](#渲染出来的-shell-怎么被校验)） |
 | `check-type-assertions.mjs` | 生产代码里出现类型断言时失败（写死的类型谎话绕过了检查，`as const` 这类白名单除外） |
 | `protocol-surface.mjs` | 重算 `docs/internals/protocol.md` 公布的导出清单（`protocol-surface.test.mjs` 是报警器） |
 
@@ -295,4 +303,4 @@ tarball 路径只往 stdout 打，别的都不打，因为调用方是这么消�
 
 这套逻辑在构建脚本（纯 JavaScript）一侧是 `scripts/lib/package-manager.mjs`，在安装器一侧是 `packages/installer/src/npm.ts`。两边都找不到入口时回落到裸命令名，所以 POSIX 系统的行为一点没变。两半各有自己的测试：`packages/installer/test/npm.test.ts` 与 `scripts/lib/package-manager.test.mjs`。
 
-相关页：[architecture.md](../internals/architecture.md)、[testing.md](testing.md)、[acceptance.md](acceptance.md)、[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)
+相关页：[architecture.md](../internals/architecture.md)、[acceptance.md](acceptance.md)、[adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)

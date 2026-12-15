@@ -50,8 +50,7 @@
 
 | 页面 | 回答什么问题 | 写给谁 |
 |---|---|---|
-| [开发](contributing/development.md) | 工作区布局、构建脚本、文档门禁、Windows 包管理器 shim | 贡献者 |
-| [测试](contributing/testing.md) | 从隔离沙箱到真实主机运行的每一层验证，以及 CI 的三个 job | 贡献者 |
+| [开发](contributing/development.md) | 工作区布局、构建脚本、测试工程、文档门禁、Windows 包管理器 shim | 贡献者 |
 | [验收运行](contributing/acceptance.md) | 真实主机上的验收 harness：运行前怎么认证主机，为什么环境故障不能报成产品故障 | 有 SSH 主机的贡献者 |
 | [适配新的 DSH 版本](contributing/adapting-to-dsh-releases.md) | 从一个已测试的 DSH 版本迁到下一个的完整清单 | 维护者 |
 | [踩坑记录与历史决策](contributing/pitfalls.md) | 已经修掉的坑、量过又推翻的结论、被否掉的替代方案，以及明知的未做项 | 动手改机制之前先查一眼的人 |

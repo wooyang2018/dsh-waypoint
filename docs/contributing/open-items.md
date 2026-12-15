@@ -232,4 +232,4 @@
 - `contributing/acceptance.md` 回答「怎么跑、怎么读、怎么加一个场景」；**这里**回答「哪些行为今天没有机器证据」。一条待办关闭时删行；一条覆盖缺口被覆盖时，把它从缺口列表移到覆盖归属表。
 - 如果一条待办曾是一个机制页上的断言，关闭时改那里。
 
-相关页：[acceptance.md](acceptance.md)（怎么跑验收、怎么加一个场景）、[pitfalls.md](pitfalls.md)（已经修掉的坑与明知的未做项——那些**不是**待办，别在这里重开）、[testing.md](testing.md)（每一层验证怎么跑）、[architecture.md](../internals/architecture.md)（边界与决定的出处）。
+相关页：[acceptance.md](acceptance.md)（怎么跑验收、怎么加一个场景）、[development.md](development.md)（本地测试与构建）、[pitfalls.md](pitfalls.md)（已经修掉的坑与明知的未做项——那些**不是**待办，别在这里重开）、[architecture.md](../internals/architecture.md)（边界与决定的出处）。

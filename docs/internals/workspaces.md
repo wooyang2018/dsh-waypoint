@@ -88,8 +88,10 @@ export interface SyncHostResult {
 
 `$DSH_HOME/waypoint/test-visibility.json` 是让一次测试把它的临时工作区挡在侧栏之外的唯一办法，而它在**每一个 pass** 都重新应用，不只在创建时：`#reconcileTestHidden`（`packages/local-plugin/src/mirror/service.ts`）把每条记录的 `remoteRoot` 与工作区 id 对着清单匹配，归档命中工作区的本地会话行、退役本地工作区行本身、把记录记进 `state.testHidden`，并计入 `hiddenWorkspaces`。删掉条目会取消归档那些会话并让下一次 pass 重建那一行——数据只是被藏起来，从不被删掉，所以审查者仍然能打开它。
 
+清单的两种写法取决于测试要不要看见侧栏：后端、API 与协议测试在创建远端工作区**之前**把路径写进 `hiddenPaths`，本地因此不注册工作区和镜像会话；需要点击界面的测试先正常创建并运行，结束后再按远端工作区 id 或精确路径写进清单，下一轮同步会归档本地会话并移除本地行。清单只存在于测试 profile，正常 profile 没有这个文件，也没有对应的设置项或 agent 工具。
+
 ## 8. 不再指向任何东西的记录
 
 `#pruneDetachedSessions` 丢掉本地会话已经不存在的会话映射，但一次**全部**映射都未命中的 pass 会先对着磁盘上的归档确认一遍：一个还没 hydrate 的注册表与「用户把所有东西都删了」看起来完全一样，而按这个误读删掉绑定，会丢掉绑定所指向的历史。被剪掉的记录是这个服务唯一会忘掉的东西；工作区其余的一切——锚点、标题、远端路径——都在 `mirrors.json` 里长期保留。
 
-相关页：[files-and-terminals.md](files-and-terminals.md)（锚点为空带来的那层拦截）、[sessions.md](sessions.md)（镜像会话本身的生命周期）、[operations.md](../usage/operations.md)（运维侧的添加与移除步骤）、[testing.md](../contributing/testing.md)（test-visibility 的完整规则）。
+相关页：[files-and-terminals.md](files-and-terminals.md)（锚点为空带来的那层拦截）、[sessions.md](sessions.md)（镜像会话本身的生命周期）、[operations.md](../usage/operations.md)（运维侧的添加与移除步骤）。
