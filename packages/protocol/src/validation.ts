@@ -46,8 +46,15 @@ import type {
   SessionSnapshot,
   SessionStreamFrame,
   StartSubagentResult,
+  SubagentInterruptReceipt,
   SubagentObservation,
+  SubagentPromptReceipt,
   SubagentStopReason,
+  RemoteMessageFeedbackDeleteResult,
+  RemoteMessageFeedbackFailure,
+  RemoteMessageFeedbackItem,
+  RemoteMessageFeedbackPutResult,
+  RemoteSessionFeedbackResult,
   WebUrlResult,
 } from './types.ts'
 import type {
@@ -415,6 +422,103 @@ const SUBAGENT_STOP_REASONS: ReadonlySet<SubagentStopReason> = new Set([
   'max-tokens',
   'refusal',
 ])
+
+/**
+ * Guard for `subagent.prompt`.
+ *
+ * The receipt is the accepted message's inbox identity; an empty one would
+ * address nothing, so it is required and non-empty for the same reason a fork's
+ * child id is.
+ */
+export function isSubagentPromptReceipt(value: unknown): value is SubagentPromptReceipt {
+  return isRecord(value) && isString(value.messageId) && value.messageId !== ''
+}
+
+/**
+ * Guard for `subagent.interrupt`.
+ *
+ * The only success arm DSH defines is `{ accepted: true }`; a false or missing
+ * flag would report an interrupt that was never admitted.
+ */
+export function isSubagentInterruptReceipt(value: unknown): value is SubagentInterruptReceipt {
+  return isRecord(value) && value.accepted === true
+}
+
+/** One per-message feedback item, with the fields a caller branches on. */
+function isMessageFeedbackItem(value: unknown): value is RemoteMessageFeedbackItem {
+  return isRecord(value)
+    && isString(value.messageId) && value.messageId !== ''
+    && (value.rating === 'positive' || value.rating === 'negative')
+    && isString(value.version) && value.version !== ''
+    && typeof value.createdAt === 'number'
+    && typeof value.updatedAt === 'number'
+}
+
+/**
+ * Whether a value is a DSH message-feedback business failure.
+ *
+ * Unknown fields and an unknown future code are accepted: the host owns this
+ * vocabulary, and rejecting a code this client has not seen would turn a
+ * business failure into a protocol error. The fields of the codes this release
+ * knows are checked so a malformed payload cannot masquerade as a refusal.
+ */
+function isMessageFeedbackFailure(value: unknown): value is RemoteMessageFeedbackFailure {
+  if (!isRecord(value) || !isString(value.code) || value.code === '') return false
+  if (value.code === 'session-not-found') return isString(value.sessionId)
+  if (value.code === 'target-not-found') return isString(value.sessionId) && isString(value.messageId)
+  if (value.code === 'version-conflict') {
+    return value.current === null || isMessageFeedbackItem(value.current)
+  }
+  if (value.code === 'note-blank') return true
+  if (value.code === 'note-too-large') {
+    return typeof value.maxBytes === 'number' && typeof value.actualBytes === 'number'
+  }
+  return true
+}
+
+/**
+ * Guard for `messageFeedback.put`.
+ *
+ * A success carries the complete current item; a failure is DSH's stable
+ * business union, including `version-conflict` with the authoritative item.
+ */
+export function isRemoteMessageFeedbackPutResult(value: unknown): value is RemoteMessageFeedbackPutResult {
+  if (!isRecord(value)) return false
+  if (value.ok === true) return isMessageFeedbackItem(value.value)
+  if (value.ok === false) return isMessageFeedbackFailure(value.error)
+  return false
+}
+
+/** Guard for `messageFeedback.delete`: `absent: true` or a business failure. */
+export function isRemoteMessageFeedbackDeleteResult(value: unknown): value is RemoteMessageFeedbackDeleteResult {
+  if (!isRecord(value)) return false
+  if (value.ok === true) {
+    return isRecord(value.value) && value.value.absent === true
+  }
+  if (value.ok === false) return isMessageFeedbackFailure(value.error)
+  return false
+}
+
+/**
+ * Guard for `sessionFeedback.record`.
+ *
+ * A success records `recorded: true`; a failure carries `code` and, for the one
+ * code this release knows, the Session id. A future code stays a failure rather
+ * than becoming a protocol error, for the same reason the message-feedback
+ * guard accepts one.
+ */
+export function isRemoteSessionFeedbackResult(value: unknown): value is RemoteSessionFeedbackResult {
+  if (!isRecord(value)) return false
+  if (value.ok === true) {
+    return isRecord(value.value) && value.value.recorded === true
+  }
+  if (value.ok === false) {
+    if (!isRecord(value.error) || !isString(value.error.code) || value.error.code === '') return false
+    if (value.error.code === 'session-not-found') return isString(value.error.sessionId)
+    return true
+  }
+  return false
+}
 
 /**
  * Guard for `workspace.rename`.

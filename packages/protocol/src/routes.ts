@@ -74,6 +74,11 @@ export type AgentRoute =
   | { readonly kind: 'session-subagents'; readonly sessionId: string }
   | { readonly kind: 'session-subagent'; readonly sessionId: string; readonly childId: string }
   | { readonly kind: 'session-subagent-dispose'; readonly sessionId: string; readonly childId: string }
+  | { readonly kind: 'session-subagent-prompt'; readonly sessionId: string; readonly childId: string }
+  | { readonly kind: 'session-subagent-interrupt'; readonly sessionId: string; readonly childId: string }
+  | { readonly kind: 'session-message-feedback'; readonly sessionId: string }
+  | { readonly kind: 'session-message-feedback-delete'; readonly sessionId: string }
+  | { readonly kind: 'session-feedback'; readonly sessionId: string }
   | { readonly kind: 'session-archive'; readonly sessionId: string }
   | { readonly kind: 'session-unarchive'; readonly sessionId: string }
   | { readonly kind: 'session-rename'; readonly sessionId: string }
@@ -178,6 +183,8 @@ export const SESSION_ROUTE_SUFFIXES = {
   cancel: 'session-cancel',
   fork: 'session-fork',
   subagents: 'session-subagents',
+  'message-feedback': 'session-message-feedback',
+  feedback: 'session-feedback',
   archive: 'session-archive',
   unarchive: 'session-unarchive',
   rename: 'session-rename',
@@ -273,6 +280,37 @@ export function sessionSubagentPath(sessionId: string, childId: string): string 
 /** Path that closes one forwarded child's activation. */
 export function sessionSubagentDisposePath(sessionId: string, childId: string): string {
   return `${sessionSubagentPath(sessionId, childId)}/dispose`
+}
+
+/**
+ * Path that delivers one browser-authored message to a continuable child.
+ *
+ * Addressed under the parent Session, like the child's activation: the parent
+ * is the tree root DSH resolves the child under, and the host validates the
+ * pair rather than trusting the caller's child id alone.
+ */
+export function sessionSubagentPromptPath(sessionId: string, childId: string): string {
+  return `${sessionSubagentPath(sessionId, childId)}/prompt`
+}
+
+/** Path that interrupts a running child's turn on the host that owns it. */
+export function sessionSubagentInterruptPath(sessionId: string, childId: string): string {
+  return `${sessionSubagentPath(sessionId, childId)}/interrupt`
+}
+
+/** Path that creates or replaces per-message feedback on a remote Session. */
+export function sessionMessageFeedbackPath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'message-feedback')
+}
+
+/** Path that deletes per-message feedback on a remote Session. */
+export function sessionMessageFeedbackDeletePath(sessionId: string): string {
+  return `${sessionMessageFeedbackPath(sessionId)}/delete`
+}
+
+/** Path that records Session-level feedback on a remote Session. */
+export function sessionFeedbackPath(sessionId: string): string {
+  return sessionSuffixPath(sessionId, 'feedback')
 }
 
 /** Path that archives one remote session. */
@@ -622,6 +660,23 @@ function matchSessionRoute(pathname: string): AgentRoute | undefined {
     const childId = segment(parts[2] ?? '')
     if (sessionId === undefined || childId === undefined) return undefined
     return { kind: 'session-subagent-dispose', sessionId, childId }
+  }
+  if (parts.length === 4 && parts[1] === 'subagents' && parts[3] === 'prompt') {
+    const sessionId = segment(parts[0] ?? '')
+    const childId = segment(parts[2] ?? '')
+    if (sessionId === undefined || childId === undefined) return undefined
+    return { kind: 'session-subagent-prompt', sessionId, childId }
+  }
+  if (parts.length === 4 && parts[1] === 'subagents' && parts[3] === 'interrupt') {
+    const sessionId = segment(parts[0] ?? '')
+    const childId = segment(parts[2] ?? '')
+    if (sessionId === undefined || childId === undefined) return undefined
+    return { kind: 'session-subagent-interrupt', sessionId, childId }
+  }
+  if (parts.length === 3 && parts[1] === 'message-feedback' && parts[2] === 'delete') {
+    const sessionId = segment(parts[0] ?? '')
+    if (sessionId === undefined) return undefined
+    return { kind: 'session-message-feedback-delete', sessionId }
   }
   return undefined
 }

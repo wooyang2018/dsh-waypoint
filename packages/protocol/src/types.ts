@@ -95,6 +95,40 @@ export type AgentCapability =
    * the same pre-flight `session.file-attachment` exists for on the prompt route.
    */
   | 'subagent.files'
+  /**
+   * The agent serves `/sessions/:id/subagents/:childId/prompt`, delivering a
+   * browser-authored message to a continuable child on the host that owns it.
+   *
+   * A forwarded prompt is not a local inbox write: the child's queue lives in
+   * the remote process, and its model runs in that execution world. Advertised
+   * only when the host's own `subagents` service can prompt a child.
+   */
+  | 'subagent.prompt'
+  /**
+   * The agent serves `/sessions/:id/subagents/:childId/interrupt`, cancelling a
+   * running child's turn on the host that owns it.
+   *
+   * A child's live turn is remote process state: an interrupt issued here would
+   * land on nothing on that machine. Advertised only when the host's
+   * `subagents` service can interrupt a child.
+   */
+  | 'subagent.interrupt'
+  /**
+   * The agent serves `/sessions/:id/message-feedback`, writing per-message
+   * feedback into the remote Session log.
+   *
+   * Feedback is a Session-log fact; on a mirror that log belongs to the host, so
+   * the write has to travel or be refused. Advertised only when the host's
+   * `messageFeedback` service composes the write.
+   */
+  | 'session.message-feedback'
+  /**
+   * The agent serves `/sessions/:id/feedback`, recording Session-level feedback
+   * in the remote Session log.
+   *
+   * Advertised only when the host's `sessionFeedback` service composes `record`.
+   */
+  | 'session.feedback'
   | 'session.prompt'
   /**
    * The agent records a prompt's caller-supplied `requestId` as the durable
@@ -915,6 +949,123 @@ export type SubagentObservation =
   | { readonly state: 'running' }
   | { readonly state: 'settled'; readonly result: SubagentResultValue }
   | { readonly state: 'failed'; readonly message: string }
+
+/**
+ * One block of a subagent continuation prompt.
+ *
+ * Text and image parts are the two DSH's `SubagentPromptRequest` accepts: the
+ * host admits image parts into its own attachment store, so a durable reference
+ * never crosses the wire. A `file` part is not forwarded — the continuation
+ * route has no file admission — and is refused before sending.
+ */
+export type SubagentPromptContentPart =
+  | { readonly type: 'text'; readonly text: string }
+  | PromptImagePart
+
+/**
+ * Request to deliver one message to a continuable subagent.
+ *
+ * The fields mirror DSH's `SubagentPromptRequest` minus `childSessionId`, which
+ * the route's path carries. `requestId` is the caller's own identity persisted
+ * on the accepted message, and `delivery` chooses whether the message queues a
+ * later turn or targets the nearest step.
+ */
+export interface SubagentPromptRequest {
+  readonly requestId: string
+  readonly delivery: 'queue' | 'steer'
+  readonly content: readonly SubagentPromptContentPart[]
+  /** Optional browser zone sampled for this exact human prompt. */
+  readonly clientTimeZone?: string
+}
+
+/** Inbox identity returned once a child accepts one message. */
+export interface SubagentPromptReceipt {
+  readonly messageId: string
+}
+
+/** Uniform acknowledgement that one interrupt request was admitted. */
+export interface SubagentInterruptReceipt {
+  readonly accepted: true
+}
+
+/** Feedback category ids; durable log vocabulary shared with DSH. */
+export type RemoteFeedbackCategory =
+  | 'task-result'
+  | 'instruction-following'
+  | 'product-interaction'
+  | 'service-stability'
+  | 'resource-cost'
+  | 'security-privacy-permission'
+  | 'other'
+
+/**
+ * Request to create or replace per-message feedback on a remote Session.
+ *
+ * `ifVersion` is an opaque compare-and-set token; `null` requires that no item
+ * exists yet. The host validates the item; this type only frames it.
+ */
+export interface RemoteMessageFeedbackPutRequest {
+  readonly messageId: string
+  readonly rating: 'positive' | 'negative'
+  readonly note?: string
+  readonly category?: RemoteFeedbackCategory
+  readonly ifVersion: string | null
+}
+
+/** Request to delete per-message feedback after observing its current version. */
+export interface RemoteMessageFeedbackDeleteRequest {
+  readonly messageId: string
+  readonly ifVersion: string
+}
+
+/** One current per-message feedback value. */
+export interface RemoteMessageFeedbackItem {
+  readonly messageId: string
+  readonly rating: 'positive' | 'negative'
+  readonly note?: string
+  readonly category?: RemoteFeedbackCategory
+  readonly version: string
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** A business failure of a message-feedback operation, in DSH's own vocabulary. */
+export interface RemoteMessageFeedbackFailure {
+  readonly code:
+    | 'session-not-found'
+    | 'target-not-found'
+    | 'version-conflict'
+    | 'note-blank'
+    | 'note-too-large'
+  readonly sessionId?: string
+  readonly messageId?: string
+  /** Present on `version-conflict`: the authoritative item, or null when none exists. */
+  readonly current?: RemoteMessageFeedbackItem | null
+  /** Present on `note-too-large`. */
+  readonly maxBytes?: number
+  readonly actualBytes?: number
+}
+
+/** Result returned by the forwarded message-feedback `put`. */
+export type RemoteMessageFeedbackPutResult =
+  | { readonly ok: true; readonly value: RemoteMessageFeedbackItem }
+  | { readonly ok: false; readonly error: RemoteMessageFeedbackFailure }
+
+/** Result returned by the forwarded message-feedback `delete`. */
+export type RemoteMessageFeedbackDeleteResult =
+  | { readonly ok: true; readonly value: { readonly absent: true } }
+  | { readonly ok: false; readonly error: RemoteMessageFeedbackFailure }
+
+/** Request to record Session-level feedback on a remote Session. */
+export interface RemoteSessionFeedbackRequest {
+  readonly text?: string
+  readonly category?: RemoteFeedbackCategory
+}
+
+/** Result returned by the forwarded Session-feedback `record`. */
+export type RemoteSessionFeedbackResult =
+  | { readonly ok: true; readonly value: { readonly recorded: true } }
+  | { readonly ok: false; readonly error: { readonly code: 'session-not-found'; readonly sessionId: string } }
 
 /** Delivery mode for a remote prompt. */
 export type PromptDeliveryMode = 'queue' | 'steer'

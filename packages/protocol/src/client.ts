@@ -18,6 +18,11 @@ import {
   sessionSubagentStartPath,
   sessionSubagentPath,
   sessionSubagentDisposePath,
+  sessionSubagentPromptPath,
+  sessionSubagentInterruptPath,
+  sessionMessageFeedbackPath,
+  sessionMessageFeedbackDeletePath,
+  sessionFeedbackPath,
   sessionArchivePath,
   sessionEventPagePath,
   sessionEventsPath,
@@ -88,7 +93,16 @@ import type {
   SessionStreamFrame,
   StartSubagentRequest,
   StartSubagentResult,
+  SubagentInterruptReceipt,
   SubagentObservation,
+  SubagentPromptReceipt,
+  SubagentPromptRequest,
+  RemoteMessageFeedbackDeleteRequest,
+  RemoteMessageFeedbackDeleteResult,
+  RemoteMessageFeedbackPutRequest,
+  RemoteMessageFeedbackPutResult,
+  RemoteSessionFeedbackRequest,
+  RemoteSessionFeedbackResult,
   WebUrlResult,
 } from './types.ts'
 import type {
@@ -170,6 +184,11 @@ import {
   isForkSessionResult,
   isStartSubagentResult,
   isSubagentObservation,
+  isSubagentPromptReceipt,
+  isSubagentInterruptReceipt,
+  isRemoteMessageFeedbackPutResult,
+  isRemoteMessageFeedbackDeleteResult,
+  isRemoteSessionFeedbackResult,
   isHostInfoValue,
   isListSessionsResult,
   isListWorkspacesResult,
@@ -567,6 +586,101 @@ export class RemoteAgentClient {
    */
   async disposeSubagent(sessionId: string, childId: string): Promise<void> {
     await this.#request(sessionSubagentDisposePath(sessionId, childId), isAcceptedResult, { method: 'POST' })
+  }
+
+  /**
+   * Deliver one browser-authored message to a continuable child on its host.
+   *
+   * The request is forwarded whole — see `promptSession` — so a field added to
+   * the interface reaches the host without a second edit here. The host validates
+   * the parent-child address and admits image parts into its own store.
+   *
+   * @param sessionId - remote parent Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   * @param request - identity, delivery, content and optional browser zone.
+   * @param signal - caller cancellation, forwarded with the prompt.
+   * @returns the accepted message's inbox identity.
+   */
+  promptSubagent(
+    sessionId: string,
+    childId: string,
+    request: SubagentPromptRequest,
+    signal?: AbortSignal,
+  ): Promise<SubagentPromptReceipt> {
+    return this.#request(sessionSubagentPromptPath(sessionId, childId), isSubagentPromptReceipt, {
+      method: 'POST',
+      body: request,
+      ...signal === undefined ? {} : { signal },
+    })
+  }
+
+  /**
+   * Interrupt a running child's turn on its host.
+   *
+   * @param sessionId - remote parent Session that owns the child.
+   * @param childId - the child Session id the start answered with.
+   * @returns the host's admission receipt.
+   */
+  interruptSubagent(
+    sessionId: string,
+    childId: string,
+  ): Promise<SubagentInterruptReceipt> {
+    return this.#request(sessionSubagentInterruptPath(sessionId, childId), isSubagentInterruptReceipt, {
+      method: 'POST',
+      body: {},
+    })
+  }
+
+  /**
+   * Create or replace per-message feedback on a remote Session.
+   *
+   * The result is a strict DSH business union, not a thrown refusal: a
+   * version conflict carries the authoritative item so the caller can retry
+   * against what the host actually holds.
+   *
+   * @param sessionId - remote Session that owns the target message.
+   * @param request - target, desired value and observed item version.
+   */
+  putMessageFeedback(
+    sessionId: string,
+    request: RemoteMessageFeedbackPutRequest,
+  ): Promise<RemoteMessageFeedbackPutResult> {
+    return this.#request(sessionMessageFeedbackPath(sessionId), isRemoteMessageFeedbackPutResult, {
+      method: 'POST',
+      body: request,
+    })
+  }
+
+  /**
+   * Delete per-message feedback on a remote Session.
+   *
+   * @param sessionId - remote Session that owns the feedback.
+   * @param request - message and observed item version.
+   */
+  deleteMessageFeedback(
+    sessionId: string,
+    request: RemoteMessageFeedbackDeleteRequest,
+  ): Promise<RemoteMessageFeedbackDeleteResult> {
+    return this.#request(sessionMessageFeedbackDeletePath(sessionId), isRemoteMessageFeedbackDeleteResult, {
+      method: 'POST',
+      body: request,
+    })
+  }
+
+  /**
+   * Record Session-level feedback on a remote Session.
+   *
+   * @param sessionId - remote Session the remark describes.
+   * @param request - optional remark and category.
+   */
+  recordSessionFeedback(
+    sessionId: string,
+    request: RemoteSessionFeedbackRequest,
+  ): Promise<RemoteSessionFeedbackResult> {
+    return this.#request(sessionFeedbackPath(sessionId), isRemoteSessionFeedbackResult, {
+      method: 'POST',
+      body: request,
+    })
   }
 
   /** Archive a remote session so it no longer appears in the workspace list. */

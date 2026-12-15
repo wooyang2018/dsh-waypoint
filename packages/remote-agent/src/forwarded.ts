@@ -162,6 +162,61 @@ export interface ForwardedJobController {
 }
 
 /**
+ * The slice of this Host's `subagents` service a forwarded continuation calls.
+ *
+ * Declared structurally for the same reason as the rest: a profile that composes
+ * no subagent runtime must still load this agent for sessions and terminals, so
+ * a value import of `dsh-subagent` would crash it. `prompt` and `interruptByUser`
+ * are the two control verbs DSH exposes through its Remote face — the start
+ * verbs stay in-process — and each is optional because a release may expose one
+ * without the other; the capability advertisement names exactly the methods
+ * present.
+ */
+export interface ForwardedSubagentControl {
+  prompt?(request: {
+    readonly requestId: string
+    readonly childSessionId: string
+    readonly delivery: 'queue' | 'steer'
+    readonly content: readonly unknown[]
+    readonly clientTimeZone?: string
+  }, signal?: AbortSignal): Promise<{ readonly messageId: string }>
+  interruptByUser?(childSessionId: string): { readonly accepted: true } | Promise<{ readonly accepted: true }>
+}
+
+/**
+ * The slice of this Host's `messageFeedback` service a forwarded write calls.
+ *
+ * Both writes are strict-result operations: a business rejection is a value in
+ * the reply, not a thrown error, and that value travels back verbatim. The
+ * service may be absent on a profile that composes no feedback; `ctx.get`
+ * answers `undefined` and the capability advertisement omits it.
+ */
+export interface ForwardedMessageFeedback {
+  put(request: {
+    readonly sessionId: string
+    readonly messageId: string
+    readonly rating: 'positive' | 'negative'
+    readonly note?: string
+    readonly category?: string
+    readonly ifVersion: string | null
+  }): Promise<unknown>
+  delete(request: {
+    readonly sessionId: string
+    readonly messageId: string
+    readonly ifVersion: string
+  }): Promise<unknown>
+}
+
+/** The slice of this Host's `sessionFeedback` service a forwarded write calls. */
+export interface ForwardedSessionFeedback {
+  record(request: {
+    readonly sessionId: string
+    readonly text?: string
+    readonly category?: string
+  }): Promise<unknown>
+}
+
+/**
  * Read one of those services, or `undefined` when this profile omits it.
  *
  * `ctx.get` rather than the property accessor for every case: a profile that omits

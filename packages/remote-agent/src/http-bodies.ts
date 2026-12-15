@@ -27,13 +27,18 @@ import type {
   RemoteFileSearchRequest,
   RemoteGitRequest,
   RemoteGoalRequest,
+  RemoteMessageFeedbackDeleteRequest,
+  RemoteMessageFeedbackPutRequest,
+  RemoteFeedbackCategory,
   RemoteApprovalPolicy,
   RemoteQueueMutationRequest,
   RemoteQueueTextBlock,
+  RemoteSessionFeedbackRequest,
   RemoteTeamModeRequest,
   RemoteTerminalCreateRequest,
   RemoteTerminalInput,
   StartSubagentRequest,
+  SubagentPromptRequest,
   SubagentPromptPart,
   RemoteScheduleCreateRequest,
   RemoteScheduleEditRequest,
@@ -422,6 +427,154 @@ export function asSubagentStartRequest(value: unknown): StartSubagentRequest {
     ...agentPreset === undefined ? {} : { agentPreset },
     ...maxDepth === undefined ? {} : { maxDepth },
     ...outputSchema === undefined ? {} : { outputSchema: outputSchema as Record<string, unknown> },
+  }
+}
+
+/**
+ * Read one subagent continuation prompt.
+ *
+ * The body is DSH's own `SubagentPromptRequest` minus `childSessionId`, which
+ * the route's path carries. Text and image parts are admitted by the host's
+ * `subagents.prompt` itself; a `file` part is refused here with a sentence that
+ * names why, because DSH's subagent prompt content union has no file arm and a
+ * silently dropped attachment would send a prompt missing what the caller
+ * intended.
+ */
+export function asSubagentPromptRequest(value: unknown): SubagentPromptRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const body = value as Record<string, unknown>
+  if (typeof body.requestId !== 'string' || body.requestId === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'requestId must be a non-empty string' })
+  }
+  if (body.delivery !== 'queue' && body.delivery !== 'steer') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'delivery must be queue or steer' })
+  }
+  if (!Array.isArray(body.content)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'content must be an array' })
+  }
+  const content = body.content.map((part, index) => {
+    if (typeof part !== 'object' || part === null || Array.isArray(part)) {
+      throw new RemoteProtocolError({ code: 'request/invalid', message: `content[${String(index)}] must be an object` })
+    }
+    const record = part as Record<string, unknown>
+    if (record.type === 'text') {
+      if (typeof record.text !== 'string') {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'text content part is invalid' })
+      }
+      return { type: 'text' as const, text: record.text }
+    }
+    if (record.type === 'image') {
+      if (typeof record.data !== 'string') {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'image part is invalid' })
+      }
+      const mediaType = typeof record.mediaType === 'string' ? record.mediaType : inferImageMediaType(record.data)
+      if (mediaType === undefined) {
+        throw new RemoteProtocolError({ code: 'request/invalid', message: 'image part is invalid' })
+      }
+      return {
+        type: 'image' as const,
+        data: record.data,
+        mediaType,
+        ...typeof record.name === 'string' ? { name: record.name } : {},
+      }
+    }
+    if (record.type === 'file') {
+      throw new RemoteProtocolError({
+        code: 'request/invalid',
+        message: 'subagent prompts carry text and image parts only; a file part cannot be forwarded',
+      })
+    }
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'unsupported content part' })
+  })
+  if (body.clientTimeZone !== undefined && typeof body.clientTimeZone !== 'string') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'clientTimeZone must be a string' })
+  }
+  return {
+    requestId: body.requestId,
+    delivery: body.delivery,
+    content,
+    ...typeof body.clientTimeZone === 'string' ? { clientTimeZone: body.clientTimeZone } : {},
+  }
+}
+
+/**
+ * Read one per-message feedback write, for `put` or `delete`.
+ *
+ * Fields beyond the ones this release knows are passed through: DSH owns the
+ * service, and a newer host may add a field that an older client must not strip.
+ * The guards here only establish what the route needs to address and what the
+ * service would otherwise reject with a generic failure.
+ */
+export function asMessageFeedbackPutRequest(value: unknown): RemoteMessageFeedbackPutRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const body = value as Record<string, unknown>
+  if (typeof body.messageId !== 'string' || body.messageId === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'messageId must be a non-empty string' })
+  }
+  if (body.rating !== 'positive' && body.rating !== 'negative') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'rating must be positive or negative' })
+  }
+  if (body.note !== undefined && typeof body.note !== 'string') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'note must be a string' })
+  }
+  if (body.category !== undefined && typeof body.category !== 'string') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'category must be a string' })
+  }
+  if (body.ifVersion !== null && (typeof body.ifVersion !== 'string' || body.ifVersion === '')) {
+    throw new RemoteProtocolError({
+      code: 'request/invalid',
+      message: 'ifVersion must be a non-empty string or null',
+    })
+  }
+  return {
+    ...body,
+    messageId: body.messageId,
+    rating: body.rating,
+    ...typeof body.category === 'string' ? { category: body.category as RemoteFeedbackCategory } : {},
+    ifVersion: body.ifVersion,
+  }
+}
+
+/** Read one per-message feedback delete: the target and its observed version. */
+export function asMessageFeedbackDeleteRequest(value: unknown): RemoteMessageFeedbackDeleteRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const body = value as Record<string, unknown>
+  if (typeof body.messageId !== 'string' || body.messageId === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'messageId must be a non-empty string' })
+  }
+  if (typeof body.ifVersion !== 'string' || body.ifVersion === '') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'ifVersion must be a non-empty string' })
+  }
+  return { ...body, messageId: body.messageId, ifVersion: body.ifVersion }
+}
+
+/**
+ * Read one Session-level feedback record.
+ *
+ * Blank text is not refused here: DSH records it as absent, and the host's own
+ * service is the authority on what a blank remark means.
+ */
+export function asSessionFeedbackRequest(value: unknown): RemoteSessionFeedbackRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'body must be a JSON object' })
+  }
+  const body = value as Record<string, unknown>
+  if (body.text !== undefined && typeof body.text !== 'string') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'text must be a string' })
+  }
+  if (body.category !== undefined && typeof body.category !== 'string') {
+    throw new RemoteProtocolError({ code: 'request/invalid', message: 'category must be a string' })
+  }
+  return {
+    ...body,
+    ...typeof body.text === 'string' ? { text: body.text } : {},
+    ...typeof body.category === 'string' ? { category: body.category as RemoteFeedbackCategory } : {},
   }
 }
 
