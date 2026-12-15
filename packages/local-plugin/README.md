@@ -30,7 +30,7 @@ The same three views in the dark theme:
 This plugin targets the official **DSH Desktop** application. Supported versions:
 
 - [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.3.0-rc.2`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)
-- Plugin [`1.6.0`](https://www.npmjs.com/package/dsh-waypoint)
+- Plugin [`2.0.0`](https://www.npmjs.com/package/dsh-waypoint)
 - Remote DSH [`0.3.0-rc.2`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) (tested; new installs follow the local DSH version)
 - Remote [Node.js `22.19+`](https://nodejs.org/en/download) on Linux/macOS
 - No interpreter is needed for **New terminal**: the PTY is forked inside the remote agent by
@@ -87,7 +87,7 @@ If npmjs.com resolves an older `latest` tag for a newly published release, insta
 version instead:
 
 ```text
-dsh-waypoint@1.6.0
+dsh-waypoint@2.0.0
 ```
 
 Keep this pinned version in sync with each release.
