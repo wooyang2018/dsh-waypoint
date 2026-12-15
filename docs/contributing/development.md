@@ -54,7 +54,7 @@ pnpm --filter @dsh-waypoint/installer build    # 只重建一个包
 
 ## 什么时候该写一个 check
 
-`scripts/check/` 下每个脚本都是一次事故的纪念碑，而且每次事故带来的修法都是「再写一个检查，塞进 `pretypecheck` 链」。这条链现在串着 7 个检查，每加一个的代价不是那 30 行，而是每个贡献者每次 `pnpm typecheck` 都多付一次全树扫描——另外还有一个（`check-rendered-shell.mjs`）因为要 spawn 解析器而被移到了 `pnpm test`。所以在动手写之前，按这个顺序问：
+`scripts/check/` 下每个脚本都是一次事故的纪念碑，而且每次事故带来的修法都是「再写一个检查，塞进 `pretypecheck` 链」。这条链每加一个检查的代价不是那 30 行，而是每个贡献者每次 `pnpm typecheck` 都多付一次全树扫描——当前有哪些检查以 `package.json` 的 `pretypecheck` 为准，另外还有一个（`check-rendered-shell.mjs`）因为要 spawn 解析器而被移到了 `pnpm test`。所以在动手写之前，按这个顺序问：
 
 1. **能不能让编译器说？** 联合类型到某个值的映射，写成 `Record<Union, X>`，加一个取值不写一行就是 `tsc` 报错——比测试更早、更准，而且重命名时测试要人跟着改，类型不用。范本是 `client/panel-host-card.tsx` 的 `PHASE_KEYS` 与 `client/panel-classes.ts`；反例是它之前那套「拼类名 + 用测试证明拼得全」，同一个问题被解决了两次，一次对一次错。
 2. **能不能喂给真正的工具？** `check-rendered-shell.mjs` 把生成出来的 bash 交给 `bash -n` 与 shellcheck，而不是用正则猜它像不像 bash。能执行、能解析的，就别用文本匹配近似它。
@@ -135,8 +135,8 @@ pnpm verify     # build + test
 | 脚本 | 做什么 |
 |---|---|
 | `check-workspace-libs.mjs` | 包的 `lib/` 缺失或比 `src` 旧时失败 |
-| `check-test-projects.mjs` | `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外时失败；一个测试文件都没有时失败；某个工程的 `include` 不再命名它读的那个世界时失败 |
-| `check-docs-links.mjs` | 文档里的相对链接或 `page.md#anchor` 片段解析不到时失败；任一 README 不再链接 `docs/` 下的某页时失败；用行号指代码时失败（规则见[文档门禁](#文档门禁)） |
+| `check-test-projects.mjs` | `local-plugin` 的 `*.test.ts` 落在 `test/node/` 与 `test/client/` 之外时失败；其余三个包缺少覆盖其 `test/` 的 `tsconfig.test.json`（或该工程未被包自己的 `typecheck` 执行）时失败 |
+| `check-docs-links.mjs` | 文档里的相对链接或 `page.md#anchor` 片段解析不到时失败；`README.md`、`README.zh.md` 或 `docs/README.md` 不再链接 `docs/` 下的某页时失败；用行号指代码时失败（规则见[文档门禁](#文档门禁)） |
 | `check-path-decisions.mjs` | 在 `mirror/anchor-path.ts` 之外用裸 `/` 前缀判断来决定路径命名空间时失败（这条许可不再被使用时也失败） |
 | `check-doc-symbols.mjs` | 文档**与源码注释**里 `` `#member` `` 形式的引用点名了一个不存在的成员时失败（链接门禁只认 markdown 链接，看不见这种写法；两处共用同一份成员集合） |
 | `check-rendered-shell.mjs` | **跑在 `pnpm test`，不在 `pretypecheck`**：渲染出的 bash 过不了 `bash -n` 时失败；装了 shellcheck 时一并报它（规则见[渲染出来的 shell 怎么被校验](testing.md#渲染出来的-shell-怎么被校验)） |
@@ -193,11 +193,11 @@ node ../../scripts/build/build-host.mjs --entry src/bin.ts --out lib/cli.js --cl
 
 ## 文档门禁
 
-`scripts/check/check-docs-links.mjs` 同样跑在 `pretypecheck` 里。完整的顺序是 `check-workspace-libs.mjs` → `check-test-projects.mjs` → 它 → `check-doc-symbols.mjs` → `check-path-decisions.mjs` → `check-type-assertions.mjs` → `check-limit-duplication.mjs` → `pnpm typecheck:scripts`；顺序写在 `package.json` 的 `pretypecheck` 里，以那里为准。它读树、不写盘，退出码就是结论：有问题时逐条打印 `文件:行 → 目标（原因）`，一条问题都没有时打印 `docs links: N documents, M links and anchors resolve`。
+`scripts/check/check-docs-links.mjs` 同样跑在 `pretypecheck` 里。完整的门禁顺序写在 `package.json` 的 `pretypecheck` 脚本里，以那里为准（本页不再抄一遍，因为新增或删掉一个 check 时这份拷贝不会跟着变）。它读树、不写盘，退出码就是结论：有问题时逐条打印 `文件:行 → 目标（原因）`，一条问题都没有时打印 `docs links: N documents, M links and anchors resolve`。
 
 它守四条约束，任一条破了 `pnpm typecheck` 就红：
 
-1. **`docs/` 下每个 `.md` 都必须被 `README.md` 与 `README.zh.md` 同时链接。** 缺一页就是「新页面发出去却没人找得到」，而这正是 `AGENTS.md` 说「`README.md` 列出每一篇文档」的那句断言的机器版本。两个索引文件是 `INDEX_DOCUMENTS` 里的那两个，别只改一边。
+1. **`docs/` 下每个 `.md` 都必须被 `README.md`、`README.zh.md` 与 `docs/README.md` 同时链接。** 缺一页就是「新页面发出去却没人找得到」，而这正是 `AGENTS.md` 说「`README.md` 列出每一篇文档」的那句断言的机器版本。三个索引文件写在 `INDEX_DOCUMENTS` 里，别只改一边。
 2. **相对链接与 `page.md#anchor` 片段必须解析。** 目标文件必须存在；带锚点时，锚点按 GitHub 的 slug 规则去对目标文件自己的标题。规则是：小写 → 去掉反引号 → 丢掉所有不是「字母/数字/空格/`_`/`-`」的字符 → 每个空格变一个 `-`。用 `\p{L}` 而不是 ASCII 是刻意的：中文标题要保留。**一个空格变一个连字符，而不是把连续空格压成一个**——标点两边的空格去掉后会留下两个空格，GitHub 的 slugger 在那里就留 `--`。所以带标点的中文标题，别凭直觉拼锚点。
 3. **被链接的 markdown 必须落在扫描范围内**（`docs/` 或 `.github/`，或 `ROOT_DOCUMENTS` 白名单里的根文件）。一个没人扫的 markdown 文件没有锚点表，指向它的锚点无法验证；改写这句限制之前，那种「改了标题、链接静默通过」的漏洞就还在。
 4. **不许用行号指代码。** 完整路径带行号、或只写一个裸行号的两种拼法都算错误：

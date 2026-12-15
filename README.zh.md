@@ -254,7 +254,7 @@ pnpm verify
 node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir .e2e/judgements
 ```
 
-这些场景大多在真实浏览器里点真实控件，对着一台真实 SSH 主机、跑在一次性的 `DSH_HOME` 里：主机卡片与设置页、**经真正的对话框**创建工作区、镜像会话的行（重命名、归档、取消归档、停止、fork、两轮），远端文件面板与终端，转写里被转发的 dev server 链接，附件，以及模型菜单。**条数写在磁盘上，不写在这句话里**——`ls scripts/acceptance/scenarios/*.scenario.json | wc -l` 才是权威。只有一条需要人——原生文件选择，没有任何自动化能完成它——[需要人手的清单](docs/contributing/open-items.md#验收覆盖的缺口)写明是哪一条以及为什么。
+这些场景大多在真实浏览器里点真实控件，对着一台真实 SSH 主机、跑在一次性的 `DSH_HOME` 里：主机卡片与设置页、**经真正的对话框**创建工作区、镜像会话的行（重命名、归档、取消归档、停止、fork、两轮），远端文件面板与终端，转写里被转发的 dev server 链接，附件，以及模型菜单。**条数写在磁盘上，不写在这句话里**——`ls scripts/acceptance/scenarios/*.scenario.json | wc -l` 才是权威。需要人按步骤确认的检查都列在[人工验收清单](docs/contributing/open-items.md#验收覆盖的缺口)，各自写明手工步骤和为什么没有自动化。
 
 ## 与上游的关系
 
@@ -293,7 +293,6 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [会话适配器](docs/internals/session-adapters.md)——Remote 命名空间分类、下行提示、审批、提问，以及由远端作答的 `/` 菜单
 - [文件与终端](docs/internals/files-and-terminals.md)——文件列表、搜索、Git、`@` 菜单与 PTY 如何到达远端主机
 - [端口转发](docs/internals/port-forwarding.md)——点击一个 loopback 链接如何打开远端 dev server
-- [适配新的 DSH 发布](docs/contributing/adapting-to-dsh-releases.md) §7——桌面外壳的能力表（每次挪基线都要对 `app.asar` 重核），以及唯一可靠的区分办法
 - [模型凭据](docs/internals/model-credentials.md)——模型密钥放在哪台机器上，远端被告知了什么
 - [Wire protocol](docs/internals/protocol.md)——路由、信封、错误表、数值边界，以及机器校验的导出清单
 - [镜像路径的主机归属](docs/internals/mirror-host-resolution.md)——为什么远端路径不指向某台主机、为什么歧义被拒绝而不是猜测，以及 `spawn git ENOENT` 到底是什么
@@ -304,7 +303,7 @@ node scripts/acceptance/suite.mjs --target <ssh-alias> --allow-model --judge-dir
 - [开发](docs/contributing/development.md)——工作区布局、构建脚本与文档门禁
 - [测试](docs/contributing/testing.md)——从隔离沙箱到真实主机运行的每一层验证
 - [验收运行](docs/contributing/acceptance.md)——运行前如何认证真实主机，以及为什么环境故障不能报成产品故障
-- [适配新的 DSH 版本](docs/contributing/adapting-to-dsh-releases.md)
+- [适配新的 DSH 版本](docs/contributing/adapting-to-dsh-releases.md)——迁移被测的 DSH 发布，包括每次挪基线都要对 `app.asar` 重核的桌面外壳能力表
 - [踩坑记录与历史决策](docs/contributing/pitfalls.md)——已经修掉的坑、量过又推翻的结论、被否掉的替代方案，以及明知的未做项；动某处机制之前先查一眼
 - [待办](docs/contributing/open-items.md)——还没做的事、各自卡在谁、以及关闭它的那条断言；它与机制页分开是刻意的：限制是永久的、决定只用论证一次，而这些行会被认领、会被删掉
 - [看似死代码但不能删](docs/contributing/dead-code.md)——看起来是死代码却不能删的条目，以及仍覆盖每一条的检查

@@ -29,9 +29,10 @@ resolved — not which files changed.
 ## Reporting back
 
 Write the reply, a plan submitted for review included, in the language the user wrote in; the
-repository's files stay English. End every reply with one line naming the branch, whether
-`git status --porcelain` is empty, and any commit the remote does not have yet: an unpushed commit is
-state the user has to act on, and "is it merged and clean?" is a question they should not have to ask.
+repository's root files stay English and the pages under `docs/` stay Chinese. End every reply with
+one line naming the branch, whether `git status --porcelain` is empty, and any commit the remote does
+not have yet: an unpushed commit is state the user has to act on, and "is it merged and clean?" is a
+question they should not have to ask.
 
 ## Where to work
 
@@ -73,8 +74,8 @@ member" error. [docs/contributing/development.md](docs/contributing/development.
 The order is: real-host acceptance scenario driving the real UI → real-host end-to-end script with no
 page → unit test against the real service with a stubbed transport → unit test against a double. A
 behaviour a person can see belongs in `scripts/acceptance/scenarios/` with a `ui` driver before it
-belongs anywhere else; a route or contract belongs in `test/node/`; a double is for what needs no host,
-never for what merely would be easier there.
+belongs anywhere else; a route or contract belongs in `packages/local-plugin/test/node/`; a double is
+for what needs no host, never for what merely would be easier there.
 
 Two rules follow from that, and both have already been learned the hard way:
 
@@ -216,14 +217,14 @@ Test files are kebab-case: `alias-groups.test.ts`, not `alias_groups.test.ts`. F
 same rule (`mirror-fixture.ts`). Follow kebab for anything new; rename an old file while you are
 already editing it, rather than in a sweep.
 
-`test/` is fully covered by `pnpm typecheck`, in two projects, split by directory, and neither has an
-`exclude` list. `test/node/` holds the tests whose import closure stays on this machine's side;
-`tsconfig.test.json` checks it — and `test/support/`, whose six fixtures only the Node side imports —
-under the base (Node) libraries, which is why a double whose shape drifts from its service fails the
-build. `test/client/` holds the tests whose closure reaches `src/client`'s DOM layer
-(`link-forwarding`, `workspace-delete-copy`, `mirror-command-refusals`, `i18n`, `client-routing`,
-`model-catalog-merge`, `error-copy`, `settings-link`); `tsconfig.test.dom.json` extends the *client*
-config and checks it. `test/types/` holds an ambient declaration a dependency's deep import needs.
+`packages/local-plugin/test/` is fully covered by `pnpm typecheck`, in two projects, split by
+directory, and neither has an `exclude` list. `test/node/` holds the tests whose import closure stays
+on this machine's side; `tsconfig.test.json` checks it — and `test/support/` — under the base (Node)
+libraries, which is why a double whose shape drifts from its service fails the build. `test/client/`
+holds the tests whose closure reaches `src/client`'s DOM layer; `tsconfig.test.dom.json` extends the
+*client* config and checks it. `test/types/` holds an ambient declaration a dependency's deep import
+needs. The other three packages (`protocol`, `remote-agent`, `installer`) each keep one `test/`
+directory, checked by their own `tsconfig.test.json`.
 
 The directory is the declaration, so a new test belongs where its imports put it: if the Node project
 reports a DOM name, the file is in the wrong directory, not missing a library. Never give the Node
@@ -233,24 +234,25 @@ green check. `test/support/` never contains test cases.
 `scripts/check/check-test-projects.mjs` runs from `pretypecheck` and fails when a `*.test.ts` sits
 outside `test/node/` and `test/client/`, or when a project no longer names the world it reads: a file
 that no project checks is indistinguishable from a green one, which is how three of them went untyped
-before. The runner's glob is `test/**/*.test.ts`, the same shape as the gate. `test-e2e/` has its own
-`tsconfig.test-e2e.json` for assertions that need real types.
+before. `local-plugin` runs `test/**/*.test.ts`; the three library packages run `test/*.test.ts`.
+`test-e2e/` has its own `tsconfig.test-e2e.json` for assertions that need real types.
 
 The suite runs under `node --import tsx --test`. `tsx` is load-bearing:
-`test/node/mirror-question-anchor.test.ts` imports `@deepseek-ai/dsh-user-questions/src/projection.ts`,
-and Node's own type stripping refuses files under `node_modules`
-(`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). `test/types/` is what keeps that source out of `tsc`'s
-program; delete it and the `paths` entry together once DSH ships a built `./projection`.
+`packages/local-plugin/test/node/mirror-question-anchor.test.ts` imports
+`@deepseek-ai/dsh-user-questions/src/projection.ts`, and Node's own type stripping refuses files under
+`node_modules` (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). `packages/local-plugin/test/types/` is
+what keeps that source out of `tsc`'s program; delete it and the `paths` entry together once DSH ships a
+built `./projection`.
 
 Keep test workspaces (and their sessions) out of the sidebar with the test-only manifest at
 `$DSH_HOME/waypoint/test-visibility.json`. Hide them rather than deleting them, so the data stays
 available for review. The manifest format, when to hide at creation versus after the run, and the
 focused mirror regression checks are in [docs/contributing/testing.md](docs/contributing/testing.md).
 
-CI runs a `verify` job against the DSH version in `.github/workflows/ci.yml` → `DSH_TARGET`, plus a
-`verify-macos` job that runs the local-plugin and remote-agent suites there against the committed
+CI runs a `verify` job against the DSH version in `.github/workflows/ci.yml` → `DSH_TARGET`, plus
+`verify-macos` and `verify-windows` jobs that run the package suites there against the committed
 lockfile. The acceptance harness (`scripts/acceptance/`) needs a reachable SSH host and never runs in
-either; both are described in [docs/contributing/testing.md](docs/contributing/testing.md) and
+any of them; that split is described in [docs/contributing/testing.md](docs/contributing/testing.md) and
 [docs/contributing/acceptance.md](docs/contributing/acceptance.md).
 
 ## Adapting to a new DSH release
@@ -316,8 +318,8 @@ against a real page.
    belongs in the page about running it. Mixed together, a reader cannot tell which half is still
    current — and the half that is not is the half that sounds most specific.
 
-Rules 3 and 4 have machine enforcement in `development.md`'s "文档门禁" section; that section says
-how the gates work, this one says what to write before they are needed.
+Rule 4 is partly machine-enforced by the gates in `development.md`'s "文档门禁" section; that section
+says how the gates work, this one says what to write before they are needed.
 
 ## Documentation map
 
@@ -328,8 +330,9 @@ it, while the mechanism pages under `docs/` are Chinese-only — a change to one
 a change to a README needs both files. The code, comments, and every root-level document except the
 Chinese README stay English.
 `scripts/check/check-docs-links.mjs` runs from `pretypecheck` and fails when a relative link or an
-`#anchor` does not resolve, or when either README stops naming a page under `docs/` — so a new page is
-unfindable only until the next `pnpm typecheck`.
+`#anchor` does not resolve, or when any of the three index pages (`README.md`, `README.zh.md`,
+`docs/README.md`) stops naming a page under `docs/` — so a new page is unfindable only until the next
+`pnpm typecheck`.
 
 The documents an agent reaches for while working in this repository:
 
@@ -361,6 +364,8 @@ The documents an agent reaches for while working in this repository:
   host, and why it never is: read this before touching
   `remoteContextForRemotePath`, `remotePathClaimants`, or anything that turns
   a `cwd` into a host.
+- `docs/internals/local-state-ownership.md` — what a mirrored Session keeps locally, what a rebuild
+  loses, the six conflict sources, and the questions to answer before adding local state.
 - `docs/contributing/testing.md` — every verification layer, from the isolated sandbox to real-host runs. Read
   [Running against a real host](docs/contributing/testing.md#在真实主机上跑) before an end-to-end run:
   the desktop's own provisioning and the tunnel-only credentials both fail in ways that look like bugs
@@ -389,9 +394,10 @@ and name the check that still covers it; a deletion with no such check is not a 
 ## Scripts
 
 `scripts/` is type-checked and tested like the packages: `scripts/tsconfig.json` runs `allowJs` +
-`checkJs` over the whole directory, and `scripts/**/*.test.mjs` run under `node --test`. The root
-`pnpm typecheck` and `pnpm test` include both; `pnpm -r typecheck` and `pnpm -r test` do **not**,
-because `pnpm -r` skips the root package. CI runs the root form for that reason.
+`checkJs` over the directory (except generated `e2e-review/adapters`), and `scripts/**/*.test.mjs` and
+`scripts/**/*.test.ts` run under `node --test`. The root `pnpm typecheck` and `pnpm test` include
+both; `pnpm -r typecheck` and `pnpm -r test` do **not**, because `pnpm -r` skips the root package. CI
+runs the root form for that reason.
 
 Two contracts there are load-bearing and easy to break:
 

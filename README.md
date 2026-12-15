@@ -415,9 +415,9 @@ Most of the scenarios drive real clicks in a real browser, against a real SSH ho
 `DSH_HOME`: the host card and Settings panel, workspace creation through the actual
 dialog, mirrored Session rows (rename, archive, unarchive, stop, fork, two turns), the remote file panel
 and terminal, forwarded dev-server links, attachments, the `/` menu, and the model menu. The count lives
-on disk, not in this sentence: `ls scripts/acceptance/scenarios/*.scenario.json | wc -l`. One check needs
-a person — a native file picker, which no automation can complete — and
-[the human-only list](docs/contributing/open-items.md#验收覆盖的缺口) says exactly which and why.
+on disk, not in this sentence: `ls scripts/acceptance/scenarios/*.scenario.json | wc -l`. The checks
+that need a person are listed in [the human-only list](docs/contributing/open-items.md#验收覆盖的缺口),
+each with its manual steps and why no automation exists.
 
 ## Relationship to upstream
 
@@ -445,7 +445,7 @@ for moving the host registry and cleaning up the old `dsh-remote-agent.service` 
 ## Documentation
 
 The pages under `docs/` are written in Chinese; [docs/README.md](docs/README.md) is their index, with a
-one-line summary per page, three entry points (install, change code, troubleshoot), and the same
+one-line summary per page, four entry points (install, change code, troubleshoot, migrate), and the same
 four-directory split used here. This list names every page so the repository needs only one place to
 look.
 
@@ -478,8 +478,6 @@ look.
 - [Files and terminals](docs/internals/files-and-terminals.md) — how file listing, search, Git, the `@` menu and
   the PTY reach the remote machine
 - [Port forwarding](docs/internals/port-forwarding.md) — how clicking a loopback link opens a remote dev server
-- [Adapting to DSH releases](docs/contributing/adapting-to-dsh-releases.md) §7 — the desktop shell's capability
-  table, re-checked against `app.asar` on every baseline move, and the one reliable way to detect the shell
 - [Model credentials](docs/internals/model-credentials.md) — which machine holds the model key, and what the
   remote is told
 - [Wire protocol](docs/internals/protocol.md) — routes, envelopes, the error table, bounds, and the
@@ -496,7 +494,8 @@ look.
 - [Testing](docs/contributing/testing.md) — every verification layer, from the isolated sandbox to real-host runs
 - [Acceptance runs](docs/contributing/acceptance.md) — certifying a real host before a run, and why an
   environment failure must not be reported as a product failure
-- [Adapting to a new DSH release](docs/contributing/adapting-to-dsh-releases.md)
+- [Adapting to a new DSH release](docs/contributing/adapting-to-dsh-releases.md) — moving the tested DSH release,
+  including the desktop shell's capability table, re-checked against `app.asar` on every baseline move
 - [Pitfalls and historical decisions](docs/contributing/pitfalls.md) — the bugs that were fixed, the numbers that
   were measured and overturned, the alternatives that were rejected, and what is knowingly not built. Read it
   before changing a mechanism: the thing you are about to try may already have been tried

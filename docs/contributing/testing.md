@@ -1,6 +1,6 @@
 # 测试
 
-这页写给在这个仓库里验证行为的人，回答一个问题：从最便宜的层到真实主机，每一层能证明什么、不能证明什么。开始任何端到端运行之前，先读[在真实主机上跑](#在真实主机上跑)——那里有三种失败，长得跟本插件的 bug 一模一样。
+这页写给在这个仓库里验证行为的人，回答一个问题：从最便宜的层到真实主机，每一层能证明什么、不能证明什么。开始任何端到端运行之前，先读[在真实主机上跑](#在真实主机上跑)——那里的失败长得跟本插件的 bug 一模一样。
 
 ## 本页怎么用
 
@@ -11,7 +11,7 @@
 | 单元 / 客户端 | [目录](#目录) · [自动化套件](#自动化套件) | 契约与接线，不需要主机 |
 | 平台缺口 | [这台机器证明不了的东西](#这台机器证明不了的东西) | 你本地绿了但实际没跑的那些用例 |
 | CI | [CI 跑什么](#ci-跑什么) | 三个 job 各守什么，以及 `scripts/` 只在 ubuntu 上有证据 |
-| 真实主机 | [在真实主机上跑](#在真实主机上跑) | 跑之前必须知道的三类失败 |
+| 真实主机 | [在真实主机上跑](#在真实主机上跑) | 跑之前必须知道的几类失败 |
 | 回归 | [端口转发](#端口转发) · [镜像回归](#镜像回归) · [镜像会话里的压缩](#镜像会话里的压缩) | 几个曾经坏过、现在有专门检查的地方 |
 
 ## 目录
@@ -80,9 +80,11 @@ node scripts/test/test-sandbox.mjs
 | `test/support/` | 被 Node 工程 `include` | fixture 与 harness；**永远不放测试用例** |
 | `test/types/` | 通过 `paths` | 某个依赖的深层 import 需要的 ambient 声明 |
 
+本页与 `AGENTS.md` 里不带包前缀的 `test/...` 路径都指 `packages/local-plugin/test/...`；另外三个包的用例在各自的 `packages/<name>/test/`。
+
 新测试的归属由它的 import 决定：如果 Node 工程报了一个 DOM 名字，那就是文件放错了目录，而不是缺一个库。给 Node 工程开 `lib: DOM` 会把这唯一一道「host 代码里不许出现 `document`」的守卫变成绿灯。`test/client/` 只是类型检查上的切分，不是运行时切分：那些测试仍然在 Node 下执行，所以放在那里的测试运行时不能碰 `document`。
 
-`test/support/` 现在共 10 个文件，其中 6 个是 `*-fixture.ts`（`client-bundle-fixture`、`host-service-fixture`、`mirror-fixture`、`mirrored-namespace-fixture`、`session-queue-fixture`、`workspace-removal-fixture`），另外四个是两个 host 替身（`host-double.ts`、`client-bundle-guard.ts`）、一个 harness（`question-bridge-harness.ts`）与一份簿记（`archive-bookkeeping.ts`）。只有 Node 一侧 import 它们，所以它们由 `tsconfig.test.json` 按基础（Node）库检查——一个替身的形状与其服务漂移时，构建就红。
+`test/support/` 里的 fixture 与 harness 供 Node 与 client 两侧的测试共同 import（例如 `test/client/clipboard.test.ts` 用 `host-double.ts`），所以它们由 `tsconfig.test.json` 按基础（Node）库检查——一个替身的形状与其服务漂移时，构建就红。这里不放测试用例。
 
 `scripts/check/check-test-projects.mjs` 在 `pnpm typecheck` 里失败的情形分两类。
 
@@ -146,8 +148,10 @@ Windows 开发机上跑这套件时会跳过**一批**用例（下表逐条列�
 2. `node scripts/dev/pin-dsh-overrides.mjs "$DSH_TARGET"` —— 把每个已安装的 DSH 包与 peer 重钉到目标版本。脚本通过 `pnpm list` 发现包，所以它需要第 1 步的树。
 3. `pnpm install --no-frozen-lockfile` —— 解析重钉后的树；刻意在 lockfile 之外。
 4. 断言解析出来的 `@deepseek-ai/dsh-session` 版本等于 `DSH_TARGET`，免得一个静默失败的 override 让整个 job 在错误的树上通过。
-5. `pnpm -r build`，然后跑**根**的 `pnpm typecheck` 与 `pnpm test`。根形式不是 `pnpm -r`：`-r` 跳过根包，而 `scripts/` 的 `checkJs` 与 `scripts/**/*.test.mjs` 就在根包里（`pretypecheck` 还跑 workspace-lib、测试工程、文档链接、文档符号、路径决策、类型断言与上限重复这几道门禁）。然后是渲染脚本的 shellcheck 报告、密钥扫描与可安装 bundle。
-6. `node scripts/check/check-rendered-shell.mjs` 之前会先 `apt-get install shellcheck`：不依赖 runner 预装，因为一个在工具缺失时悄悄变空的报告，正是这个仓库反复被咬的那类绿灯。
+5. `pnpm -r build`，然后跑**根**的 `pnpm typecheck` 与 `pnpm test`。根形式不是 `pnpm -r`：`-r` 跳过根包，而 `scripts/` 的 `checkJs` 与 `scripts/**/*.test.mjs` 就在根包里（`pretypecheck` 的步骤清单以 `package.json` 为准）。
+6. 装 `shellcheck` 后跑 `node scripts/check/check-rendered-shell.mjs`：不依赖 runner 预装，因为一个在工具缺失时悄悄变空的报告，正是这个仓库反复被咬的那类绿灯。渲染脚本的 `bash -n` 那一半由 `pnpm test` 里的 `check-rendered-shell.test.mjs` 驱动。
+7. 密钥扫描与可安装 bundle 打包。
+8. 把两个 tarball 作为 `dsh-waypoint-<DSH_TARGET>` 制品上传，保留 30 天。
 
 #### 渲染出来的 shell 怎么被校验
 
@@ -159,8 +163,6 @@ Windows 开发机上跑这套件时会跳过**一批**用例（下表逐条列�
 **`bash -n` 的边界必须记住：它抓不到未闭合的 heredoc，也抓不到任何"问题在行为而非语法"的错误。** 那个在 `set -e` 下因 `&&` 列表返回 1 而中止整个安装脚本的缺陷，语法完全合法。`scripts/check/check-rendered-shell.test.mjs` 里有一条用例专门断言这个边界，免得下一个人把绿灯读成「脚本是对的」。
 
 `renderSystemdUnit` 产出的是 unit 文件而不是 shell，所以它被排除在两道闸门之外：`Description=…（…）` 不是 bash 语句，喂给 `bash -n` 只会因为与安装器无关的理由失败。
-
-7. 把两个 tarball 作为 `dsh-waypoint-<DSH_TARGET>` 制品上传，保留 30 天。
 
 `verify-macos` 覆盖第三个平台，那是维护者的 Windows 机器与 ubuntu job 都没法代表的：`pnpm install --frozen-lockfile`、`pnpm -r build`，然后 `pnpm -F dsh-waypoint test`、`pnpm -F dsh-waypoint-agent test`，以及 `pnpm -F @dsh-waypoint/installer test`——最后这个包渲出来的 bash 就是产品，一个 GNU-only 的 flag（`sort -V`、`readlink -f`、`base64 -d`）在 ubuntu 上看不见，只在 macOS 上断。它不重钉、不上传、不跑密钥扫描。
 
@@ -184,7 +186,7 @@ npx node@22.19.0 --import tsx --import ../../scripts/test/keep-alive.mjs \
 
 ## 在真实主机上跑
 
-这套设置有三个属性会让天真的端到端尝试失败，而三者产生的失败都看起来像本插件的缺陷。在把任何结果读成代码 bug 之前先核对它们。
+这套设置有几个属性会让天真的端到端尝试失败，而它们产生的失败都看起来像本插件的缺陷。在把任何结果读成代码 bug 之前先核对它们。
 
 ### 手工装的远端 profile 会让每次 resume 都失败
 

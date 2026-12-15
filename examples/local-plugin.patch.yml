@@ -21,8 +21,8 @@
     healthIntervalMs: 15000
     reconnect: true
     maxReconnectDelayMs: 30000
-    # Automatic reconnect attempts before the card stops and waits for a person.
-    provisionRetryLimit: 3
+    # A fault segment may last this long before auto-reconnect stops; 0 retries forever.
+    reconnectWindowMs: 120000
     strictHostKeyChecking: accept-new
 
     autoProvision: true
@@ -58,6 +58,8 @@
     mirrorProviderIds: []
 
     mirrorRemote: true
+    # Legacy alias for mirrorRemote; mirrorRemote wins when both are set.
+    # mirrorSessions: true
     # Master switch for click-to-forward of dev-server ports.
     portForwarding: true
     mirrorPollMs: 1500

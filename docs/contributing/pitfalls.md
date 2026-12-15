@@ -501,7 +501,7 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 ### 把远端 `/api` 整体代理过来
 
-让浏览器直接对着远端 URL 跑，看起来最省事。它被否掉的原因不在协议，在**身份**：DSH 的会话装配器、工具卡片、队列、审批桥都以本地 `Agent` 实例为键，远端会话在本地进程里根本没有这样的实例，于是所有「这个会话是什么状态」的问题都会得到一个本地答案，而那个答案是编的。现在的投影方案见 [architecture.md](../internals/architecture.md#8-三条贯穿全局的取舍)。
+让浏览器直接对着远端 URL 跑，看起来最省事。它被否掉的原因不在协议，在**身份**：DSH 的会话装配器、工具卡片、队列、审批桥都以本地 `Agent` 实例为键，远端会话在本地进程里根本没有这样的实例，于是所有「这个会话是什么状态」的问题都会得到一个本地答案，而那个答案是编的。现在的投影方案见 [architecture.md](../internals/architecture.md#7-三条贯穿全局的取舍)。
 
 ### 浏览器侧再拦一层文件代理
 
@@ -549,14 +549,14 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 
 **这张表有多少行不写在这里**（写这段话时是 7 行）：行数会随每一次「评估过」变化，而写死的数会在下次加一行时安静地过期。核对方法是数这张表本身的行。
 
-`mirror/service.ts` 还有三处**评估过、决定不动**的地方，从一份已删除的评审归档里并进来：它的**端口化**（只剩一条 type-only 边，运行时被擦除，而拆成结构化端口要多维护一份十个成员的声明）；`Mounting` 那 2671 行里 **`#mountRuntime`/`#ensureMirrorOnce` 的拆分**（两者共享 24 个可变字段，删任意单个方法都切不开——`architecture.md` §7.3 量过三十次重构的实际效果）；以及三份 `agentFor` 的**合并**（不成问题的是它们并不都走 `outdatedAgent`：三份各抛自己那一层的错，三个不同 code、三个不同类层级，所以能合的只是文案函数——合并前要先决定那三条路由该不该共用一次能力检查，那是行为问题不是整洁问题）。
+`mirror/service.ts` 还有三处**评估过、决定不动**的地方，从一份已删除的评审归档里并进来：它的**端口化**（只剩一条 type-only 边，运行时被擦除，而拆成结构化端口要多维护一份十个成员的声明）；`Mounting` 那 2671 行里 **`#mountRuntime`/`#ensureMirrorOnce` 的拆分**（两者共享 24 个可变字段，删任意单个方法都切不开——`architecture.md` §8.3 量过三十次重构的实际效果）；以及三份 `agentFor` 的**合并**（不成问题的是它们并不都走 `outdatedAgent`：三份各抛自己那一层的错，三个不同 code、三个不同类层级，所以能合的只是文案函数——合并前要先决定那三条路由该不该共用一次能力检查，那是行为问题不是整洁问题）。
 
 | 未做项 | 实测规模 | 为什么不做 |
 |---|---|---|
 | `mirrorSessions` 的**粒度** | 一个键，两个使用者（`start()` 的总开关与 `syncHostNow()` 的拒绝） | 名字已改成 `mirrorRemote`（旧名保留为弃用别名），因为它管的是**整套远端投影**：关掉它，工作区行、定时对账与手动同步一起停。但**「只要工作区行、不要会话」仍然做不到**，那需要把 `#syncHost` 里会话镜像那半单独门控，属于新功能而非改名。改名时的坑值得记着：`Config` 是 `z.object` 且没有 `.strict()`，未知键会被静默丢弃，所以旧名必须**继续出现在 schema 里**并在 `resolveConfig` 里作为回退读入——否则一个设了 `false` 的 profile 会在升级后安静地恢复成默认 `true` |
 | `mirror/service.ts` 的读者/写入者端口化 | 只剩 **一条** type-only 边：`import type { RemoteMirrorService } from './service.ts'`（`mirror/agents.ts`，构造参数用）。`client-claim.ts` 与 `attribution.ts` 已经改成从 `types.ts` 取 `MirrorClock`，不再指回 `service.ts` | 两条理由中的一条已经不成立，另一条仍然成立。**不成立的那条**是「那是对公开面的改动」：`contracts.ts` 里的端口不在包入口里（入口只导出 `Config`、`LocalConfig`、`RemoteHostsService`、`HOST_API_PATH`、`apply`），所以端口化不是公开面变更。**成立的那条**是代价与收益：类型边在运行时被擦除，零成本；而拆成结构化端口要多维护一个有 10 个成员的第二份声明，且 `SessionLaunchPort` 也已经带着 `installSelection` |
 | 三份 `agentFor` 复制（`remote/fs.ts`、`remote/files.ts`、`remote/working-directory.ts`） | 三处各一份同名 helper，调用点 6 / 6 / 3 | **它们并没有都走 `outdatedAgent`**，这条曾经写反过：三份各自抛自己那一层的错——`FsError('FS_IO_ERROR')`、`LocalError('agent/unavailable')`、`RemoteWorkingDirectoryError('WORKING_DIRECTORY_UNAVAILABLE')`，三个不同 code、三个不同类层级；`files.ts` 那份连 `hostId` 都不进消息。所以能合的不是这三份 helper，而是三份共用的那一个文案函数，因为**抛什么是各适配器的返回契约**，不是风格。合并前要先决定这三条路由该不该共用一个能力检查，那是行为问题不是整洁问题 |
-| `remote-agent/service.ts` 的单类拆分 | 2730 行、71 个方法（48 public / 23 private），**零行 HTTP** | 这条的实测规模曾经写错过：HTTP 侧早已独立成 `http.ts`（1158 行，`Record<kind, …>` + `satisfies` 覆盖 54 个 kind），所以那个文件里没有一行分发器；六个有独立状态的东西（`fanout`、`state`、`queue`、`pty`、`terminal`、`stream`）也已经搬走。剩下的是状态机本身，与 `mirror/service.ts` 同性质——按 [architecture.md](../internals/architecture.md#93-这个文件值得哪种改动) 的标准，它没有可搬的独立状态 |
+| `remote-agent/service.ts` 的单类拆分 | 2730 行、71 个方法（48 public / 23 private），**零行 HTTP** | 这条的实测规模曾经写错过：HTTP 侧早已独立成 `http.ts`（1158 行，`Record<kind, …>` + `satisfies` 覆盖 54 个 kind），所以那个文件里没有一行分发器；六个有独立状态的东西（`fanout`、`state`、`queue`、`pty`、`terminal`、`stream`）也已经搬走。剩下的是状态机本身，与 `mirror/service.ts` 同性质——按 [architecture.md](../internals/architecture.md#83-这个文件值得哪种改动) 的标准，它没有可搬的独立状态 |
 | `workspace-add.ts` 的手写 DOM → React | **1221 行 / 55 处 `document.*`**，另有 74 处元素方法调用与 67 处属性写入；39 个用例中**只有 7 个**直接断言 DOM 结构 | 这是一个独立项目，不是待办。改成 React 会把 `test/client/fake-dom.ts` 那套替身整套换掉，做之前要先回答「值不值得」，而不是顺手排进某个批次。两处旧数字（1195 行、17 个用例）都过期了：行数是文件增长，而 17 当年数是**那个测试文件**的用例数，不是断言 DOM 结构的用例数 |
 | `remote-agent` 三处 SSE 缓冲上限 `2_048` 合并成一个常量 | `AsyncQueue` 构造器的默认参数、`followLiveSession` 与 `followAssistantFrames` 各自传值 | 三个值相同不是一条规则：它们分别是「任意流的默认容量」与两条具体流的容量，改一条流只该动那一条。`check-limit-duplication.mjs` 只比较**两侧同名**的 `const`，这三个都在 agent 一侧且不进它的视野，所以没有检查会因为这次合并而变绿——合并唯一的收益是少两个字面量，代价是把局部改动放大成全局改动 |
 | `attachment.read` 的流式化 | 已有 **32 MiB 上限**止血（`MAX_ATTACHMENT_READ_BYTES`，两侧各拒绝一次），但整份缓冲仍在内存里：读满 → `Buffer.concat` → `toString('base64')` ≈ 32 MiB + 43 MiB | 上限让最坏情况有界；流式化是一次协议改动，收益在极端场景。**可复用的先例已经存在**——文件侧的分页读（`AGENT_PAGE_BYTES = 5_000_000`）与 SSE 分帧，所以「一次协议改动」比当年估的略轻，但今天没有超过 32 MiB 的附件需求，仍然不做 |
