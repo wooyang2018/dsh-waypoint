@@ -76,7 +76,7 @@ export interface Config {
    * A mirrored Session is a *view* of a conversation running on this Host, so
    * showing the pending decision in both places is the honest arrangement:
    * exactly one of them is the user's, and nothing here can know which. The
-   * cost of the old exclusivity was that opening the remote Web UI showed no
+ * cost of exclusivity was that opening the remote Web UI showed no
    * card at all — the request had already been claimed here.
    */
   readonly dualAnswer?: DualAnswerScope

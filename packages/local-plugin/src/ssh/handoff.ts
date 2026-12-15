@@ -3,13 +3,9 @@
  * tunnel's own authority.
  *
  * A tunnel's Web UI lives on a dedicated loopback host so it does not share the
- * `127.0.0.1` cookie jar, but opening that host directly from the DSH page at
- * `127.0.0.1` is a cross-site navigation. DSH's browser-trust fence rejects a
- * request carrying `Sec-Fetch-Site: cross-site` before its token exchange's
- * redirect can load the UI (the exchange itself runs earlier and still issues
- * the cookie, so the next request is the one that answers `forbidden`). The
- * browser marks that first request by its initiator, and no popup flag or
- * redirect changes the initiator.
+ * `127.0.0.1` cookie jar. Opening that host directly from the DSH page at
+ * `127.0.0.1` is a cross-site navigation, which DSH's browser-trust fence
+ * rejects before its token exchange's redirect can load the UI.
  *
  * What does change it is a document already on the target host. This module
  * serves one tiny page on the tunnel's own loopback host, at a different port,
@@ -21,7 +17,7 @@
  *
  * The destination travels in the fragment, so the helper server never receives
  * the launch token. Its page refuses every origin but the tunnel this instance
- * was created for, and accepts only a root path with at most one non-empty
+ * was created for, and accepts only a root path with exactly one non-empty
  * `token` parameter: there is no open redirect to point elsewhere. It stores no
  * secret, uses no server-side state per launch, and is reachable only from this
  * machine's loopback interface.
@@ -104,7 +100,7 @@ export function handoffDocument(allowedOrigin: string): string {
     return;
   }
   const tokens = target.searchParams.getAll('token');
-  if (tokens.length > 1 || (tokens.length === 1 && tokens[0] === '')) {
+  if (tokens.length !== 1 || tokens[0] === '') {
     fail();
     return;
   }
@@ -186,6 +182,20 @@ export class LoopbackHandoff {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('#')
       || path.includes('\n') || path.includes('\r')) {
       throw new Error(`handoff path must be a root-relative path: ${JSON.stringify(path)}`)
+    }
+    let target: URL
+    try {
+      target = new URL(path, 'http://handoff.invalid')
+    } catch {
+      throw new Error(`handoff path must be a root-relative path: ${JSON.stringify(path)}`)
+    }
+    if (target.origin !== 'http://handoff.invalid' || target.pathname !== '/'
+      || target.username !== '' || target.password !== '') {
+      throw new Error(`handoff path must be a root-relative path: ${JSON.stringify(path)}`)
+    }
+    const tokens = target.searchParams.getAll('token')
+    if (tokens.length !== 1 || tokens[0] === '') {
+      throw new Error(`handoff path must carry one non-empty launch token: ${JSON.stringify(path)}`)
     }
     return `${this.origin}${HANDOFF_PATH}#${path}`
   }

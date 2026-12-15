@@ -266,46 +266,6 @@ LocalError: remote agent: model deepseek-official/deepseek-flash is not availabl
 
 **留给验收层的一课**：这类冲突不会表现为一条清楚的错误，而是表现为**假绿或假红**——`host.wait-connected` 曾在停机后 8 ms 就报 `connected`，因为它信了缓存的相位。所以那个 verb 现在要三样：相位是 `connected`、本地隧道端口在、以及主机上的 `/health` 真的答 200。
 
-### 启动令牌只认 `webserver/entry-url` 这一处来源
-
-「Open remote Web UI」点了能打开，但页面上是远端 DSH 自己的登录页——看起来像远端没登录，实际是路径没带凭据。
-
-**根因**：`/web-url` 要的那串地址由 Token 插件通过 `webserver/entry-url` 事件发布（`{ label, url, open }`），不是 `connection` 上的成员。读错来源会对每台主机都走兜底分支，打开隧道根，于是落在远端登录页。
-
-**为什么难发现**：成员不存在、调用抛错、主机真的没有令牌，最后都落到同一个 `return { path: '/' }`，没有一个字进日志；`GET /` 的 401 与 `GET /?token=…` 的 303 只有真机上 curl 才分得清。
-
-**现在的规则**：只收 `webserver/entry-url`；候选必须与本 listener 同源、`token` 恰好一个且非空，否则不当凭据交出去；一个都找不到时打一条 warning，而不是无声答 `/`。
-
-**谁在守**：`packages/remote-agent/test/web-url.test.ts` 钉住这一载体与四种拒绝（空 token、重复参数、异源、完全没有）；真机那半是 `desktop-carriers`，它的两次点击都断言地址里带 `token=`。
-
-### 一个版本号相同的远端 agent 仍可能是旧行为
-
-「Open remote Web UI」曾稳定返回 `/?token=…` 的同一份代码，在某台主机上又变回 `/`，而 agent 版本号与本地打包的版本完全一致。`web-url` 能力的修复已经进了源码，远端却还在跑修之前的 bundle：开发版本每次构建会换版本，但如果旧 agent 是由更早一次安装留下的，版本比较只看 `agentVersion` 这一个字符串，就无法区分它和新构建。
-
-同一类缺陷还有第二层：插件包里的 agent tarball 是按 `pnpm build` 时 `assets/` 里已有的那个打包的。只重建了插件、没重建 agent 就重新 `release-plugin`，插件版本会变新，内嵌 agent 还是旧的，光比较版本同样看不出来。
-
-**现在的规则**：agent 的 health 明确公布 `web.launch-token`，`agentReconcileNeeded` 用它和版本一起决定是否重装；打包器拒绝比源码旧的 agent bundle；插件打包器核对内嵌 agent 与本次 `assets/` 一致；`install-local.mjs` 从 profile 里读回已装的插件版本与内嵌 agent，与暂存的 tarball 不符就失败，而不是只打印「已安装」。
-
-**谁在守**：`packages/local-plugin/test/node/provisioner.test.ts` 的 `agentReconcileNeeded` 用例；`scripts/lib/build-verification.test.mjs` 的两个 fixture tarball；真机入口仍是 `desktop-carriers` 的 `carriesToken`。
-
-### Cookie 不按端口隔离，所以每个本地端点要独占一个 authority
-
-浏览器只按 host 分 Cookie，不按端口。插件把每条 agent 隧道和每个 dev server 转发都发布在 `127.0.0.1` 的不同端口上，这些页面于是共用一个 Cookie 桶。DSH 的 `dsh-auth-*` 会话 Cookie 有 30 天生命期，主机和端口换得越多，桶越大；超过 Node 默认请求头上限后，浏览器在 Node 收到请求前就被 431 拒绝，插件一行代码都跑不到。
-
-**现在的规则**：`ssh/loopback.ts` 为每个端点分配一个随机的 `127/8` 本地地址（`localhost` 只在整台机器拒绝所有 alias 时作为 authority，绑定地址仍是 IPv4 字面量），`tunnelArgs`、`forwardArgs`、`forwardUrl` 与就绪探测都使用同一个分配结果；不读、不删用户浏览器里的任何 Cookie。
-
-**谁在守**：`packages/local-plugin/test/node/forward-args.test.ts`、`forward-transport.test.ts`；`scripts/acceptance/ui-verbs.test.mjs` 用真实 Chromium 证明给 `127.0.0.1` 塞入的 Cookie 不会被发到它的 authority；`web-carriers` 断言打开的远端页面真的加载。
-
-### 独立的 loopback authority 让入口变成 cross-site
-
-修掉 431 之后，「Open remote Web UI」在浏览器里打开的是一个非 `127.0.0.1` 的 loopback 地址——而它由本机 DSH 页面（`127.0.0.1:<port>`）里的一次 `window.open` 发起。浏览器按 initiator 给这次导航标上 `Sec-Fetch-Site: cross-site`，端口不改变 site。DSH 的浏览器信任栅栏（`dsh-client-connection` 的 `isTrustedApiRequest`，在 `webserver/authorize`）在认证之前就拒绝 cross-site，返回 403 正文 `forbidden`。启动令牌的换取在更早的 `webserver/request` 监听里执行、能成功发出 303 与 `Set-Cookie dsh-auth-<hash(authority)>`，但重定向后的根请求仍是 cross-site，于是页面停在 `forbidden`——看起来像令牌没生效，实际上令牌已经生效，只是站不对。
-
-试过的绕过都不改变 initiator：`noopener`、`noreferrer`、先 `about:blank` 再 `location.replace`、断开 opener、关闭窗口并由别处 steer、anchor/form/`target=_blank`、204/Meta refresh、data URL、sandbox iframe。同源 302 也不改，因为重定向沿用原 initiator。只有**已经加载在目标 host 上的文档**发起的导航会被标成 `same-site`。
-
-**现在的规则**：`ssh/handoff.ts` 为每条 agent 隧道启动一个只绑 loopback 的小 HTTP 服务，监听在与隧道**同一个 host** 的另一个端口上，只提供 `/handoff`。`host/web-url` 返回的是它的地址，目标路径与令牌放在 fragment 里（不进入 helper 的请求行与日志）。helper 的脚本只接受同 origin、根路径、至多一个非空 `token`，然后 `location.replace` 到隧道 origin；目标收到的就是 `same-site`。helper 随隧道建、随隧道停，不缓存、不引用来源、不放任意跳转。
-
-**谁在守**：`packages/local-plugin/test/node/handoff.test.ts` 钉住 helper 提供的页面与四种拒绝；`scripts/acceptance/ui-verbs.test.mjs` 用真实 Chromium 和带同样栅栏的 mock 证明：直开得到 `cross-site`/403，经 handoff 得到 `same-site`、303 发 cookie、UI 加载；真机由 `web-carriers` 的 `loaded` 与 `navigationChain` 证明。
-
 ## 读取方向：远端事件到本地会话
 
 ### 按位置重建序号映射
@@ -558,16 +518,6 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 ### 在浏览器里「替换」sidebar-browser
 
 `sidebarRightTabs.register` 是一个每种类型一个槽的注册表，body 按定义自己的 id 派发，所以「替换」浏览器意味着把它的整个 UI 在构建期 fork 一遍重写。这条路由本仓库为终端试过、后来又删掉了，没有任何收益。端口转发才是绕开它的那个办法（[port-forwarding.md](../internals/port-forwarding.md)）。
-
-### 把「占住一个窗口」当成交付的唯一途径
-
-`window.open` 的返回值曾被当成「能不能打开」的答案：拿到句柄就 `location.replace` 过去，拿到 `null` 就当作弹窗被拦、安静结束。这个读法在浏览器里成立，在**桌面应用里不成立**——主窗口的 `setWindowOpenHandler` 无差别 `deny`，句柄永远 `null`，于是「Open remote Web UI」在桌面端点了没反应，而同一份代码在 Web profile 里是好的。这是 v1.4.0 引入先占后导（commit `349f2b9`）之后留下的缺陷，直到 1.5.0 之后才被发现。
-
-教训不是「再加一次 `window.open`」——await 之后那次同样会被拒——而是**一个被拒绝的句柄不等于没有载体**：主窗口的 `will-navigate` 会把外部 http(s) 地址转给 `shell.openExternal`，这就是桌面外壳的第二个载体，而且不需要瞬时激活。它只在 `dshDesktop.browser` 这个产品桥存在时才可用，因为普通浏览器里同一调用会导航走整个 DSH 页面。见 [port-forwarding.md](../internals/port-forwarding.md) §4 第 5 步。
-
-回归为 `open-web-ui.test.ts` 与 `link-forwarding.test.ts` 里的 `a refused claim inside the desktop shell` 组：把兜底删掉，两组各有一条用例变红；端到端那一侧是 `--driver desktop` 的 `desktop-carriers` 场景。
-
-同一缺陷在转写链接上有第二个入口：`ctrl`/`meta`/`shift` 点击或 `target=_blank` 会跳过侧栏（它满足不了「新标签页」）直接 steer 已占窗口，而桌面端那个窗口永远是 `null`，于是「发布了一个端口、然后什么也没打开」。修法是 `deliverNewTab`，两条路径共用。
 
 ### 同一个能力在两个宿主上失败方式不同，而测试只认识其中一个
 

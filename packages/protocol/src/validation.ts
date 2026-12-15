@@ -425,7 +425,17 @@ export const isDeleteWorkspaceResult = guardFromShape(SHAPES.DeleteWorkspaceResu
 
 /** Guard for `web.url`. */
 export function isWebUrlResult(value: unknown): value is WebUrlResult {
-  return isRecord(value) && isString(value.path) && value.path.startsWith('/')
+  if (!isRecord(value) || !isString(value.path) || !value.path.startsWith('/')
+    || value.path.startsWith('//')) return false
+  let url: URL
+  try {
+    url = new URL(value.path, 'http://web-url.invalid')
+  } catch {
+    return false
+  }
+  return url.origin === 'http://web-url.invalid' && url.pathname === '/' && url.hash === ''
+    && url.searchParams.getAll('token').length === 1
+    && url.searchParams.get('token') !== ''
 }
 
 /**

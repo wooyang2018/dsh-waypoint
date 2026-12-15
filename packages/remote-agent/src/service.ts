@@ -532,7 +532,6 @@ export class RemoteAgentService {
         'question.follow',
         'question.answer',
         'web.url',
-        'web.launch-token',
         'file.stat',
         'file.list',
         'file.read',
@@ -2023,23 +2022,26 @@ export class RemoteAgentService {
    * The base is the listener origin rather than `webApp.getAdvertisedUrl()`. The
    * tunnel maps its local root onto this listener's root, so a `publicUrl`
    * carrying a path prefix would name a path the tunnel does not serve.
+   *
+   * @throws RemoteProtocolError when DSH publishes no launch-token URL.
    */
   webUrl(): WebUrlResult {
     let origin: string
     try {
       origin = this.ctx.webServer.getOrigin()
     } catch (error) {
-      this.ctx.logger.warn('dsh-waypoint-agent: no Web UI URL before the listener binds: %s', String(error))
-      return { path: '/' }
+      throw new RemoteProtocolError({
+        code: 'web/launch-url-unavailable',
+        message: 'this host publishes no launch-token Web UI URL before the listener binds',
+        cause: error,
+      })
     }
     const url = this.#publishedEntryUrl(origin)
     if (url === undefined) {
-      // Worth one line: the click will land on the remote's sign-in page, and the
-      // operator's next question is why the plugin did not carry a token.
-      this.ctx.logger.warn(
-        'dsh-waypoint-agent: this host publishes no launch-token URL; the Web UI will ask for sign-in',
-      )
-      return { path: '/' }
+      throw new RemoteProtocolError({
+        code: 'web/launch-url-unavailable',
+        message: 'this host publishes no launch-token Web UI URL',
+      })
     }
     return { path: `${url.pathname}${url.search}` }
   }

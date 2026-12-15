@@ -336,8 +336,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 | 安装失败并点名 npm 全局前缀 | npm 为该账户写不了 `<prefix>/lib/node_modules` 或 `<prefix>/bin`，或 `npm prefix -g` 什么都没打印 | 把 `remoteGlobalPrefix` 设成你拥有的目录（例如 `~/npm-global`）再试。这里刻意没有回退的安装位置。`doctor` 区分那两个写入目标 |
 | 操作者自己的 shell 里找不到 `dsh` | 全局前缀不在那个 shell 的 `PATH` 上 | 自己把安装日志打印的 `export PATH=…` 那行加进该 shell 的启动文件；安装器从不编辑它们 |
 | 切 Node.js 版本后远端 DSH 停止启动 | nvm/Volta 挪了全局前缀，单元里烘死的 `dsh` 路径没了 | 点 **Reinstall remote agent**；`doctor` 显示 `global_dsh` 与 `login_path_has_dsh` |
-| 打开远端 Web UI 显示 **HTTP ERROR 431** | 浏览器把历史上每条发布在 `127.0.0.1` 上的 DSH 隧道的 `dsh-auth-*` Cookie 累积在同一个 host 下，请求头超过 Node 限额 | 更新本插件后重连主机：每条隧道现在发布在自己的 loopback authority 上，不再读取那个共享桶。DSH 自己开在 `127.0.0.1` 上的页面仍共用该桶，需要在浏览器里清一次它的站点数据 |
-| 打开远端 Web UI 落在远端登录页，但设置页没有「未发布登录链接」提示 | 这是一台更老的 agent，它返回的 `/` 或者入口本身就需要登录 | 让连接流程重装 agent（版本或 `web.launch-token` 能力触发）；手动维护的主机需自己更新 |
+| 打开远端 Web UI 时提示远端没有发布 Web UI 启动链接 | 远端 DSH 没有通过 `webserver/entry-url` 发布启动令牌 URL，或远端 agent 版本与本构建不同 | 让连接流程重装版本不同的 agent；手动维护的主机需自己更新。插件不会打开远端登录页 |
 | agent 端口乱跳 / 主机反复重连 | 两个 `dsh web` 进程写同一个 `agent.json` | 每个 `DSH_HOME` 只留一个；`doctor` 报 `dsh_web_processes`。现在**第二个进程会拒绝启动**：agent 启动时会看 `agent.json` 里的 pid，存活且仍是 `node`/`dsh` 就以具名错误退出，并把原因写进 `web.log`。所以再看到两个进程，说明第二次启动发生在那个文件被写坏之后——先停监督单元再 kill 任何东西，然后清状态；§11 有那个不会把主机卡住的顺序 |
 | 被代理的主机上模型菜单一个本地 provider 都不给 | 发布的 overlay 没有生效 | 把 `modelRouteIds` 与 `$DSH_HOME/waypoint-agent/model-routes.json` 对比；被拒的 `--patch` 会在那里露出。重装远端 agent |
 | 日志写着 `"…" is inside a mirrored workspace but no Session attributed it to a host; running it on this machine instead` | 一条 Git 命令被指向某条镜像记录覆盖的路径，但本进程里没有任何东西能说出它的主机 | 该命令于是跑在这台机器上，所以变更卡片可能是空的，或命令以 "cannot change to …" 失败。把那个目录作为工作区打开一次（表里随即点名它的主机）再试；告警按路径记录。见 [mirror-host-resolution.md](../internals/mirror-host-resolution.md) |

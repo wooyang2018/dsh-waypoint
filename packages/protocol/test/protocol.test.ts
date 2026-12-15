@@ -8,6 +8,7 @@ import {
   PROTOCOL_VERSION,
   RemoteAgentClient,
   RemoteProtocolError,
+  isWebUrlResult,
   isRemoteQuestionFrame,
   isSubagentObservation,
   negotiateProtocol,
@@ -179,6 +180,15 @@ describe('route table', () => {
  * refusal. Each gets its own status so a proxy log and the panel agree.
  */
 describe('subagent error taxonomy', () => {
+  it('only accepts a web URL with one non-empty launch token', () => {
+    assert.equal(isWebUrlResult({ path: '/?token=abc' }), true)
+    for (const path of ['/', '/?token=', '/?token=a&token=b', '/docs?token=a', 'http://host/?token=a']) {
+      assert.equal(isWebUrlResult({ path }), false, path)
+    }
+    assert.equal(httpStatusForCode('web/launch-url-unavailable'), 503)
+    assert.equal(isRetryableCode('web/launch-url-unavailable'), false)
+  })
+
   it('separates an unknown backend from an incapable host and a refusal', () => {
     assert.equal(httpStatusForCode('subagent/unknown-provider'), 404)
     assert.equal(httpStatusForCode('subagent/unsupported'), 501)

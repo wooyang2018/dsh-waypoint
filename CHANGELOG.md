@@ -22,45 +22,26 @@
 
 ### Fixed
 
-- **Opening the remote Web UI no longer lands on HTTP 431 in a long-lived browser
-  profile.** Browser cookies partition by host, not by port, so every DSH Web UI
-  and forwarded dev server the plugin ever published on `127.0.0.1` accumulated
-  its `dsh-auth-*` cookie in one jar; past Node's header limit the browser got
-  431 before any handler ran. Each tunnel and forwarded endpoint now binds and
-  advertises its own loopback authority (`ssh/loopback.ts`), with `localhost` as
-  the authority when a host refuses every `127/8` alias, so the remote UI never
-  inherits that jar. That dedicated authority made the entry navigation from the
-  local DSH page cross-site, which DSH's browser-trust fence rejects with 403
-  `forbidden` after the launch token's 303; `host/web-url` now returns a
-  same-host handoff page (`ssh/handoff.ts`) that makes the hop to the Web UI
-  `same-site`. The web carrier acceptance asserts the opened page is the real UI
-  on its own loopback authority, and a real-browser test with the same fence
-  proves both the 403 and the handoff fix, plus that cookies stored for
-  `127.0.0.1` are not sent to the new authority.
+- **The remote Web UI opens through a same-host handoff.** Every tunnel and
+  forwarded endpoint has its own loopback authority (`ssh/loopback.ts`), so its
+  `dsh-auth-*` cookies stay out of the shared `127.0.0.1` jar and each tunnel is
+  reached on `localhost` when a host refuses every `127/8` alias. `host/web-url`
+  returns a handoff page on that same host (`ssh/handoff.ts`) whose fragment
+  carries the tunnel root and launch token, making the hop to the Web UI
+  `same-site` for DSH's browser-trust fence.
 
-- **A stale remote agent can no longer hide behind a current agent version.**
-  The agent advertises `web.launch-token` when it reads DSH's
-  `webserver/entry-url`; an auto-provisioned host whose version matches the
-  bundled one but whose capability is absent is reconciled and reinstalled. The
-  Settings page warns when the remote answered a bare `/` because no launch link
-  was published.
+- **Open remote Web UI requires a published launch link.** `GET /web-url` returns
+  a root path with exactly one non-empty `token`, published through
+  `webserver/entry-url`; without one it fails with
+  `503 web/launch-url-unavailable`. The Settings action reports that failure
+  instead of opening the remote sign-in page, and the previously returned bare
+  `/` path is gone.
 
 - **Agent packaging and dev installs prove which agent they ship.** The packer
   refuses an agent bundle older than its sources, the plugin packer checks its
   embedded agent matches the built asset, and `install-local.mjs` reads the
   installed plugin and embedded agent back from the profile and fails when they
   differ from the staged tarball.
-
-- **Open remote Web UI carries its launch token again, so the tab lands signed in
-  instead of on the host's sign-in page.** The Token plugin *publishes* the
-  launch-token URL through `webserver/entry-url` as `{ label, url, open }`
-  entries; `/web-url` answers `/` when no entry is found. Only an address naming
-  this listener's origin and carrying exactly one non-empty `token` is accepted.
-  The base stays the listener origin rather than `getAdvertisedUrl()`, because
-  the tunnel fronts this listener's root and a `publicUrl` path prefix would name
-  one the tunnel does not serve. `web-url.test.ts` pins the carrier and the four
-  refusals (empty token, doubled parameter, foreign origin, no credential at
-  all); `desktop-carriers` is the real-host half.
 
 - **A new mirrored session is published, not just stored.** DSH 0.3 split local
   Session construction in two, and the mirror called only the first half:

@@ -1385,8 +1385,8 @@ export const UI_VERBS = {
     for (;;) {
       // A browser popup opens as `about:blank` (the claimed window) and is steered
       // to its address after the host lookup answers. Waiting for the popup event
-      // alone read the placeholder URL (`about:blank`) and called a working open
-      // tokenless; the address is observable only once the steer lands.
+      // alone read the placeholder URL (`about:blank`); the address is observable
+      // only once the steer lands.
       const popupReady = popupPages.some(popup => {
         const address = popup.url()
         return address !== '' && address !== 'about:blank'
@@ -1416,9 +1416,8 @@ export const UI_VERBS = {
     // browser the `request` event is the one Playwright issues.
     const requested = requestedNavigations.at(-1) ?? ''
     const deliveredAddress = expectCarrier === 'desktop' ? requested : (popup !== '' ? popup : navigation)
-    // The web carrier opens a real popup, so the page itself is observable. A
-    // 431 from accumulated 127.0.0.1 cookies still produces a URL with a token
-    // and would pass the address assertions alone; this reads what loaded.
+    // The web carrier opens a real popup, so read what actually loaded: an
+    // address can carry the token while the page is a fence or sign-in screen.
     let popupText = ''
     let popupTitle = ''
     if (landedPopup !== undefined && expectCarrier === 'web') {
@@ -1441,18 +1440,14 @@ export const UI_VERBS = {
         && !/431\b|Request Header Fields Too Large/u.test(popupText)
         && !/Connect to this Host|dsh web authentication required/u.test(popupText)
         && (uiText.test(popupText) || popupTitle === 'DeepSeek Harness')
-    // The remote Web UI must be reached on the tunnel's own loopback authority.
-    // A 127.0.0.1 address from this button is the shared cookie jar that caused
-    // the 431, so the scenario proves both the token and the isolated host.
+    // The remote Web UI is reached on the tunnel's own loopback authority.
     const tunnelHost = (() => {
       try { return new URL(deliveredAddress).hostname } catch { return '' }
     })()
     const dedicatedLoopback = /^127\.\d+\.\d+\.\d+$/u.test(tunnelHost) && tunnelHost !== '127.0.0.1'
       || tunnelHost === 'localhost'
-    // The web carrier's final URL is `/`: the token was consumed by the
-    // handoff and the token exchange, so the final address is not where a token
-    // can be observed. The navigation chain is, and a fragment keeps it out of
-    // the request line.
+    // The web carrier's final URL is `/`: the handoff and the token exchange
+    // consume the token, so the navigation chain is the evidence.
     const tokenEvidence = expectCarrier === 'desktop'
       ? deliveredAddress
       : [deliveredAddress, ...popupNavigations].join(' ')

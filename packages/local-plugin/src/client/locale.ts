@@ -60,6 +60,7 @@ export const zh = {
   'error.remoteTerminalUnavailable': '这台远端主机没有为它的平台预编译 node-pty，所以不提供终端；换一个该 OS/架构的构建，或直接在远端用 shell。',
   'error.mirrorCommandStillRunning': '{command} 已经发出，远端跑了 {seconds} 秒还没结束——它仍在运行，结果会随日志重放出现，不必重发。',
   'error.agentError': '远端 Agent 返回错误',
+  'error.webLaunchUnavailable': '远端没有发布可用的 Web UI 启动链接；请重装远端 Agent 后重试。',
   'error.directoryUnreadable': '无法读取远端目录',
   'error.workspaceNotADirectory': '这条路径在主机上是个文件，而不是目录——工作区只能拥有一个目录。',
   'error.workspaceDirectoryUnwritable': '主机上没能创建这个目录。请确认那个账号可以在该位置写文件，或换一个路径。',
@@ -182,8 +183,7 @@ export const zh = {
   // never replaces the one the account already has.
   'settings.installNode': '安装远端 Node.js',
   'settings.openWebUi': '打开远端 Web UI',
-  'settings.openWebUiNoToken':
-    '远端没有发布登录链接：已在同一个浏览器里登录过这台主机时可以直接打开，否则会先看到登录页。重新安装远端 Agent 可恢复携带令牌的入口。',
+  'settings.openWebUiFailed': '无法打开远端 Web UI，请确认主机已连接后重试。',
   'settings.autoForwarded': '已自动转发',
   'ports.mismatch': '本地端口是 {local}，远端是 {remote}：页面里写死 {remote} 的绝对链接会失效，请让 dev server 改用相对路径或设置 base/origin。',
   'ports.openFailed': '无法打开地址',
@@ -368,6 +368,7 @@ export const en: Record<CopyKey, string> = {
   'error.remoteTerminalUnavailable': 'This remote host has no prebuilt node-pty for its platform, so it serves no terminal. Install a build for that OS/arch, or use a shell on the host directly.',
   'error.mirrorCommandStillRunning': '{command} was sent and the remote has been running it for {seconds}s. It is still working; the result will appear here as the log replays, so there is no need to send it again.',
   'error.agentError': 'Remote agent returned an error',
+  'error.webLaunchUnavailable': 'The remote published no Web UI launch link; reinstall the remote agent and try again.',
   'error.directoryUnreadable': 'Could not read the remote directory',
   'error.workspaceNotADirectory': 'That path is a file on the host, not a folder — a workspace can only own a directory.',
   'error.workspaceDirectoryUnwritable': 'The host could not create that directory. Check that the account may write there, or choose another path.',
@@ -493,8 +494,7 @@ export const en: Record<CopyKey, string> = {
   // and never replaces the one the account already has.
   'settings.installNode': 'Install remote Node.js',
   'settings.openWebUi': 'Open remote Web UI',
-  'settings.openWebUiNoToken':
-    'The remote published no sign-in link: this works if the browser is already signed in to the host, otherwise it opens the sign-in page. Reinstall the remote agent to restore the tokenized entry.',
+  'settings.openWebUiFailed': 'Could not open the remote Web UI; confirm the host is connected and try again.',
   'settings.autoForwarded': 'Auto-forwarded',
   'ports.mismatch': 'Local port is {local} but the remote one is {remote}, so absolute links that name {remote} will break. Serve relative paths or set the dev server base/origin.',
   'ports.openFailed': 'Could not open the address',

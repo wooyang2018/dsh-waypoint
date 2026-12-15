@@ -73,6 +73,7 @@ export const UI_TEXT_KEYS = [
   'error.workspaceRenameFailed',
   'error.workspaceDeleteUnsupported',
   'error.agentError',
+  'error.webLaunchUnavailable',
   'error.directoryUnreadable',
   'error.workspaceNotADirectory',
   'error.workspaceDirectoryUnwritable',
@@ -168,6 +169,7 @@ export const ERROR_CODE_KEYS = {
   'agent/stopped': 'error.agentStopped',
   'agent/state-unreadable': 'error.agentStateUnreadable',
   'agent/error': 'error.agentError',
+  'web/launch-url-unavailable': 'error.webLaunchUnavailable',
   // The specific key is preferred by the throwing site; this is the fallback
   // for a caller that only has the code, and it still says the operation is
   // not available for a mirrored Session rather than "operation failed".

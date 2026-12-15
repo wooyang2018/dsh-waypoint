@@ -37,16 +37,20 @@ export function healthDocument(): Record<string, unknown> {
     capabilities: [
       'health',
       'file.watch',
-      // The shipped agent publishes this; a fixture naming the version this
-      // build ships must not trigger the capability reconcile unintendedly.
-      'web.launch-token',
+      // The shipped agent advertises this; it keeps the version check in the
+      // fixture from reporting the installed agent as outdated.
+      'web.url',
     ],
     workspaceCount: 0,
   }
 }
 
-/** A stand-in agent answering `GET <prefix>/health`. */
-export async function fakeAgent(): Promise<{ url: string; close(): Promise<void> }> {
+/** A stand-in agent answering `GET <prefix>/health` and `/web-url`. */
+export async function fakeAgent(options: {
+  readonly webUrl?: Record<string, unknown>
+  /** A protocol failure for `/web-url` instead of a successful answer. */
+  readonly webUrlError?: { readonly code: string; readonly message: string }
+} = {}): Promise<{ url: string; close(): Promise<void> }> {
   const server = createServer((request, response) => {
     if (request.url === '/dsh-waypoint-agent/api/v1/health') {
       response.setHeader('content-type', 'application/json')
@@ -55,7 +59,21 @@ export async function fakeAgent(): Promise<{ url: string; close(): Promise<void>
     }
     if (request.url === '/dsh-waypoint-agent/api/v1/web-url') {
       response.setHeader('content-type', 'application/json')
-      response.end(JSON.stringify({ ok: true, protocolVersion: PROTOCOL_VERSION, data: { path: '/?token=fixture-token' } }))
+      if (options.webUrlError !== undefined) {
+        response.statusCode = 503
+        response.end(JSON.stringify({
+          ok: false,
+          protocolVersion: PROTOCOL_VERSION,
+          serverTime: new Date().toISOString(),
+          error: { ...options.webUrlError, retryable: false },
+        }))
+        return
+      }
+      response.end(JSON.stringify({
+        ok: true,
+        protocolVersion: PROTOCOL_VERSION,
+        data: options.webUrl ?? { path: '/?token=fixture-token' },
+      }))
       return
     }
     response.statusCode = 404
@@ -104,6 +122,10 @@ export interface HostServiceFixture {
  * it can decide what lands in the middle of it.
  */
 export async function hostServiceFixture(overrides: {
+  /** The `/web-url` answer; the default carries one launch token. */
+  readonly webUrl?: Record<string, unknown>
+  /** A protocol failure for `/web-url` instead of a successful answer. */
+  readonly webUrlError?: { readonly code: string; readonly message: string }
   readonly startTunnel?: (options: TunnelOptions) => Promise<Tunnel>
   readonly startForward?: (options: PortForwardOptions) => Promise<PortForwardTunnel>
   /**
@@ -130,7 +152,10 @@ export async function hostServiceFixture(overrides: {
     probeTimeoutMs: 1_000,
     connectTimeoutMs: 1_000,
   }, { DSH_HOME: home })
-  const agent = await fakeAgent()
+  const agent = await fakeAgent({
+    ...overrides.webUrl === undefined ? {} : { webUrl: overrides.webUrl },
+    ...overrides.webUrlError === undefined ? {} : { webUrlError: overrides.webUrlError },
+  })
   const tunnels: RecordedTunnel[] = []
   const forwards: RecordedForward[] = []
   const startTunnel = overrides.startTunnel ?? (async () => {

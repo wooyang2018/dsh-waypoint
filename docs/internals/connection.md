@@ -104,13 +104,13 @@ return [
 
 （`tunnelArgs` in `packages/local-plugin/src/ssh/tunnel.ts`）
 
-`-L` 是读路径：从本地 `RemoteAgentClient` 打 `http://<localHost>:<localPort>`，打到的就是远端 agent。每个端点用独立 host 而不是只在 `127.0.0.1` 上换端口，因为浏览器 Cookie 按 host 而不是端口分区——共用 `127.0.0.1` 会让每个历史隧道的 `dsh-auth-*` Cookie 累积到超过 Node 的请求头上限，先得到 431（[pitfalls.md](../contributing/pitfalls.md#cookie-不按端口隔离所以每个本地端点要独占一个-authority)）。`-R` 只在本地 key 代理模式下出现（见 [model-credentials.md](model-credentials.md)）。`Tunnel.start` 先向系统要一个空闲 loopback 端口，再等到真的能连上，并且额外确认一次子进程还活着——一个「能接受连接但 `ssh` 立刻退出」的端口，正是假「就绪」最常见的形状（`Tunnel.start` in `packages/local-plugin/src/ssh/tunnel.ts`，默认重试 3 次）。
+`-L` 是读路径：从本地 `RemoteAgentClient` 打 `http://<localHost>:<localPort>`，打到的就是远端 agent。每个端点用独立 host 而不是只在 `127.0.0.1` 上换端口，因为浏览器 Cookie 按 host 而不是端口分区；共用一个 host 会让不同隧道的 `dsh-auth-*` Cookie 落在同一个桶里。`-R` 只在本地 key 代理模式下出现（见 [model-credentials.md](model-credentials.md)）。`Tunnel.start` 先向系统要一个空闲 loopback 端口，再等到真的能连上，并且额外确认一次子进程还活着——一个「能接受连接但 `ssh` 立刻退出」的端口，正是假「就绪」最常见的形状（`Tunnel.start` in `packages/local-plugin/src/ssh/tunnel.ts`，默认重试 3 次）。
 
-`Tunnel` 还暴露 `localHost`（浏览器 authority）与 `bindHost`（`ssh -L` 实际绑的 IPv4 字面量）；两者只在整台机器拒绝所有 alias、authority 退回 `localhost` 时不同。**Open remote Web UI** 的入口先落在同 host 的 handoff 页上（`ssh/handoff.ts`，一个随隧道启动、随隧道停止的 loopback HTTP 服务），由该文档 `location.replace` 到 `http://<localHost>:<localPort>/?token=…`：浏览器按 initiator 标 `Sec-Fetch-Site`，从本机 `127.0.0.1` 页面直开是 `cross-site`，会被 DSH 的栅栏在认证前拒绝；同 host 文档发起的跳转是 `same-site`。令牌只放在 handoff URL 的 fragment 里，不经过 helper 的请求。详见 [pitfalls.md](../contributing/pitfalls.md#独立的-loopback-authority-让入口变成-cross-site)。
+`Tunnel` 还暴露 `localHost`（浏览器 authority）与 `bindHost`（`ssh -L` 实际绑的 IPv4 字面量）；两者只在整台机器拒绝所有 alias、authority 退回 `localhost` 时不同。**Open remote Web UI** 的入口是同 host 的 handoff 页（`ssh/handoff.ts`，一个随隧道启动、随隧道停止的 loopback HTTP 服务），由该文档 `location.replace` 到 `http://<localHost>:<localPort>/?token=…`。浏览器直开非本机 DSH origin 的隧道地址会标 `Sec-Fetch-Site: cross-site`，DSH 的栅栏在认证前拒绝；同 host 文档发起的跳转是 `same-site`。令牌只放在 handoff URL 的 fragment 里，不经过 helper 的请求。
 
 隧道起来之后，`#doConnect` 用一次健康检查收尾，然后做两件只在连接之后才有意义的事。两件都受主机的自动部署开关约束：运维手工维护的主机不该因为本 profile 变了就被改写，可见的后果是这类主机保留自己的 agent 构建和自己的 provider。
 
-- **`#reconcileAgentVersion`**：远端 agent 版本与本构建打包的版本**不相等**（不是「更旧」）时，或者 health 的 capabilities 明确缺少 `web.launch-token` 时，重装一次（`agentReconcileNeeded` in `packages/local-plugin/src/remote/provisioner.ts`）。注释写了理由：一个 bundle 可以改行为而不改版本，而「稍微旧一点没关系」这个假设正是让过期的 `cordis.patch.yml` 一直生效的原因（`#reconcileAgentVersion` in `packages/local-plugin/src/service.ts`）。
+- **`#reconcileAgentVersion`**：远端 agent 版本与本构建打包的版本**不相等**（不是「更旧」）时，重装一次（`agentVersionDiffers` in `packages/local-plugin/src/remote/provisioner.ts`）。比较按相等而不是排序：bundle 可以在版本号不变时改变行为（`#reconcileAgentVersion` in `packages/local-plugin/src/service.ts`）。
 - **`#reconcileModelEnvironment`**：把远端报告的 `modelBaseUrl`、`DEEPSEEK_API_KEY` 的 sha256 指纹，以及远端活注册表公布的 provider id（`modelRouteIds`）与本 profile 公布的做比较，不一致就**重启**远端 agent——环境变量和 `--patch` overlay 只在启动时读，所以对一个运行时和包都还对的主机做安装，是白花几分钟。`#compareModelRoutes` 只在报告与 overlay 不一致时回答 `mismatch`，所以一个不报 route 的老 agent 仍然能用（`#reconcileModelEnvironment`、`#compareModelRoutes` in `packages/local-plugin/src/service.ts`）。远端只回 key 的指纹，从不回 key 本身（`hostInfo` in `packages/remote-agent/src/service.ts`）。
 
 两者都由 `#agentReconciled` / `#modelReconciled` 限制成每个连接周期各一次，所以健康检查的心跳不可能把对账变成重装循环。

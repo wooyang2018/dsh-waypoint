@@ -189,26 +189,20 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
     const held = typeof window === 'undefined' ? undefined : claimForwardWindow()
     setBusy(key)
     try {
-      const { url, hasLaunchToken } = await api.webUrl(host.id)
+      const { url } = await api.webUrl(host.id)
       if (!steerClaimedWindow(held, url)) {
         discardClaimedWindow(held)
         // No handle means the browser or the shell refused one. Only the shell
         // has a second carrier, and there the navigation *is* the external tab.
         if (shell) navigateToShell(url)
       }
-      if (!hasLaunchToken) {
-        // Presentation only: a toast that cannot mount must not turn a delivered
-        // tab into a failed lookup and close it.
-        try {
-          showToast(t('settings.openWebUiNoToken'))
-        } catch {
-          // The page still opened; the message is supplementary.
-        }
-      }
-    } catch {
+    } catch (failure) {
       discardClaimedWindow(held)
-      // Nothing to show: the page has no banner area by design, and a failure
-      // here means the host is not reachable, which its row already states.
+      try {
+        showToast(localizedError(t, failure, t('settings.openWebUiFailed')))
+      } catch {
+        // A failed lookup still closes the tab; the row already carries the host state.
+      }
     } finally {
       setBusy(null)
     }

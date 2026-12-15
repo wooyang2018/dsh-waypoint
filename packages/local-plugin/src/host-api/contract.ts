@@ -337,14 +337,6 @@ export interface WebUrlResult {
    * own host, never `127.0.0.1` when the tunnel has its own authority.
    */
   readonly url: string
-  /**
-   * Whether the remote published a one-time launch token in this URL.
-   *
-   * False means the address is still valid but will land on the remote's
-   * sign-in page unless the browser already has a session cookie there. The
-   * Settings page shows that fact; the open itself is never blocked.
-   */
-  readonly hasLaunchToken: boolean
 }
 
 /** Result of publishing one remote loopback port. */

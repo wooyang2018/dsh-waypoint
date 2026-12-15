@@ -44,6 +44,8 @@ export type LocalErrorCode =
    */
   | 'agent/state-unreadable'
   | 'agent/error'
+  /** The remote published no launch-token Web UI URL to open. */
+  | 'web/launch-url-unavailable'
   /**
    * A Remote operation a mirrored Session cannot answer honestly.
    *

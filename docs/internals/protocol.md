@@ -130,6 +130,7 @@ x-dsh-waypoint-request-id: <回显或生成>
 | `working-directory/invalid` | 400 | 拥有该会话的服务把路径判为不合法（空或格式错误）。请求体守卫对空字符串先答 `request/invalid`；这个码的存在是为了让服务自己的词汇原样传出去。`details: { sessionId, path }` |
 | `working-directory/not-found` | 404 | 主机解析出的路径不存在，或不是目录。`details: { sessionId, path }` |
 | `agent/not-ready` | 503 | agent 还没有绑定的 web 监听器。它在挂载期间抛出，所以客户端通常观察不到它作为响应出现 |
+| `web/launch-url-unavailable` | 503 | 远端 DSH 没有通过 `webserver/entry-url` 发布启动令牌 URL。路由本身存在；调用方不打开登录页，而是报错并提示重装远端 agent |
 | `workspace-file/not-found` | 404 | `files/*` 的目标不存在，或 stat 不到 |
 | `workspace-file/not-regular-file` | 404 | 目标存在但是目录或其他非普通文件。`details.kind` 是 `directory` 或 `other` |
 | `workspace-file/not-text` | 404 | `files/read` 解出的某一页里有 NUL 字节，所以它不是文本 |
@@ -437,7 +438,7 @@ data: {"type":"end","cursor":4,"reason":"session-closed"}
 
 ## 12. Web URL 与启动令牌
 
-`/web-url` 返回远端 DSH origin 上的一个浏览器已认证路径。本地插件把 origin 改写成自己的隧道，再返回一个同 host 的 handoff 地址（`ssh/handoff.ts`，目标路径与令牌在 fragment 里），由该页跳转到隧道 origin：浏览器对跨 host 的首次导航标 `Sec-Fetch-Site: cross-site`，DSH 的栅栏会在认证前拒绝，而同 host 文档发起的跳转是 `same-site`。该路径含一个短时效启动令牌；本地插件从不记录也不存储它。
+`/web-url` 返回远端 DSH origin 上的根路径加恰好一个非空 `token`。DSH 没有发布启动链接时，路由答 `503 web/launch-url-unavailable`，不返回裸 `/`。本地插件把 origin 改写成自己的隧道，并返回一个同 host 的 handoff 地址（`ssh/handoff.ts`，目标路径与令牌在 fragment 里），由该页跳转到隧道 origin：浏览器对跨 host 的首次导航标 `Sec-Fetch-Site: cross-site`，DSH 的栅栏会在认证前拒绝，而同 host 文档发起的跳转是 `same-site`。该路径含一个短时效启动令牌；本地插件从不记录也不存储它。
 
 ## 13. 写面的保证
 

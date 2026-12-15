@@ -65,6 +65,10 @@ describe('handoff document', () => {
       for (const bad of ['', 'http://127.9.8.7:1/?token=x', '//evil.example/', '/#x', '/\n', 'relative']) {
         assert.throws(() => handoff.entryUrl(bad), /root-relative/u)
       }
+      assert.throws(() => handoff.entryUrl('/?token=one&token=two'), /one non-empty launch token/u)
+      for (const missing of ['/', '/?token=']) {
+        assert.throws(() => handoff.entryUrl(missing), /one non-empty launch token/u)
+      }
     } finally {
       await handoff.stop()
     }
@@ -88,7 +92,7 @@ describe('webUrl handoff', () => {
     try {
       await fixture.service.connect(fixture.hostId)
       const answer = await fixture.service.webUrl(fixture.hostId)
-      assert.equal(answer.hasLaunchToken, true)
+      assert.deepEqual(Object.keys(answer), ['url'], 'the answer is only the address to open')
       const entry = new URL(answer.url)
       assert.equal(entry.pathname, '/handoff')
       assert.equal(entry.search, '')
@@ -107,6 +111,35 @@ describe('webUrl handoff', () => {
 
       await fixture.service.disconnect(fixture.hostId)
       await assert.rejects(fetch(entry.href), /fetch failed|ECONNREFUSED/u)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('refuses a remote answer without a launch token', async () => {
+    const fixture = await hostServiceFixture({ webUrl: { path: '/?token=' } })
+    try {
+      await fixture.service.connect(fixture.hostId)
+      await assert.rejects(fixture.service.webUrl(fixture.hostId), /unexpected response shape/u)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('maps an unpublished launch link to a localized refusal', async () => {
+    const fixture = await hostServiceFixture({
+      webUrlError: { code: 'web/launch-url-unavailable', message: 'no launch link' },
+    })
+    try {
+      await fixture.service.connect(fixture.hostId)
+      await assert.rejects(
+        fixture.service.webUrl(fixture.hostId),
+        (error: unknown) => {
+          const failure = error as { code?: string; ui?: { key?: string } }
+          return failure.code === 'web/launch-url-unavailable'
+            && failure.ui?.key === 'error.webLaunchUnavailable'
+        },
+      )
     } finally {
       await fixture.close()
     }

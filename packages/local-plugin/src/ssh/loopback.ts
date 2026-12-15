@@ -4,16 +4,13 @@
  * Ports do not partition browser cookies: `http://127.0.0.1:5173` and
  * `http://127.0.0.1:9000` are the same cookie jar. Every DSH Web UI and every
  * forwarded dev server sharing `127.0.0.1` therefore accumulates cookies in one
- * bucket, and a browser that has collected enough `dsh-auth-*` cookies sends a
- * Cookie header larger than Node's default limit — an HTTP 431 before any of our
- * handlers runs. The fix is a distinct loopback address per published endpoint.
+ * bucket, so each published endpoint gets a distinct loopback address.
  *
  * The address stays inside loopback. It is not a security boundary: all of
  * `127/8` reaches this machine on a stack that routes it (Linux and Windows do;
  * macOS needs an `lo0` alias). It is the browser's origin boundary that makes
  * the isolation work. A host that refuses every alias still gets `localhost` as
- * its browser authority (never the `127.0.0.1` DSH itself uses), never a silent
- * return to the shared cookie bucket.
+ * its browser authority (never the `127.0.0.1` DSH itself uses).
  *
  * @module dsh-waypoint/ssh/loopback
  */

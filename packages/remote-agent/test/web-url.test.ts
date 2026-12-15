@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 
 import { Context, Service } from '@deepseek-ai/cordis'
+import { RemoteProtocolError } from '@dsh-waypoint/protocol'
 
 import { RemoteAgentService } from '../src/service.ts'
 import { publishedEntryUrl } from '../src/service.ts'
@@ -167,20 +168,19 @@ describe('a real Cordis host', () => {
 })
 
 describe('when no credential can be found', () => {
-  it('answers the bare root and says why', async () => {
-    // A silent `/` would make the click appear to work: a page loads, and only
-    // the remote's own sign-in form reveals that nothing carried.
-    const { ctx, warnings } = context({})
-    assert.deepEqual((await agent(ctx)).webUrl(), { path: '/' })
-    assert.equal(warnings.length, 1, `expected one warning, got ${JSON.stringify(warnings)}`)
-    assert.match(warnings[0]!, /no launch-token URL/u)
+  const unavailable = (error: unknown) =>
+    error instanceof RemoteProtocolError && error.code === 'web/launch-url-unavailable'
+
+  it('fails when this host publishes no launch link', async () => {
+    const { ctx } = context({})
+    await assert.rejects(async () => (await agent(ctx)).webUrl(), unavailable)
   })
 
   it('refuses an entry whose token is present but empty', async () => {
     // `?token=` passes a naive `includes('token=')` check and authenticates
     // nothing, so an empty value has to be rejected by value, not by presence.
     const { ctx } = context({ entries: [{ label: 'dsh web', url: `${ORIGIN}/?token=`, open: true }] })
-    assert.deepEqual((await agent(ctx)).webUrl(), { path: '/' })
+    await assert.rejects(async () => (await agent(ctx)).webUrl(), unavailable)
   })
 
   it('refuses an entry carrying the parameter twice', async () => {
@@ -189,7 +189,7 @@ describe('when no credential can be found', () => {
     const { ctx } = context({
       entries: [{ label: 'dsh web', url: `${ORIGIN}/?token=one&token=two`, open: true }],
     })
-    assert.deepEqual((await agent(ctx)).webUrl(), { path: '/' })
+    await assert.rejects(async () => (await agent(ctx)).webUrl(), unavailable)
   })
 
   it('refuses a token minted for another origin', async () => {
@@ -198,6 +198,6 @@ describe('when no credential can be found', () => {
     const { ctx } = context({
       entries: [{ label: 'dsh web', url: 'https://app.example/?token=abc123', open: true }],
     })
-    assert.deepEqual((await agent(ctx)).webUrl(), { path: '/' })
+    await assert.rejects(async () => (await agent(ctx)).webUrl(), unavailable)
   })
 })

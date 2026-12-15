@@ -97,7 +97,7 @@ import {
   type PortForwardRuntime,
   type SshDiscoveryResult,
 } from './hosts/types.ts'
-import { RemoteProvisioner, agentReconcileNeeded, agentVersionDiffers, bundledAgentVersion, installerCodeOf, installerUi, isPermanentInstallFailure } from './remote/provisioner.ts'
+import { RemoteProvisioner, agentVersionDiffers, bundledAgentVersion, installerCodeOf, installerUi, isPermanentInstallFailure } from './remote/provisioner.ts'
 import {
   MINIMUM_NODE_VERSION,
   installRemoteNode,
@@ -371,6 +371,14 @@ type ReconcileResult = 'ready' | 'restarted'
 export function remoteFailureFor(error: unknown): LocalError {
   if (error instanceof LocalError) return error
   if (error instanceof RemoteProtocolError) {
+    if (error.code === 'web/launch-url-unavailable') {
+      return new LocalError('web/launch-url-unavailable', `remote agent: ${error.message}`, {
+        details: { remoteCode: error.code, ...error.details },
+        retryable: false,
+        cause: error,
+        ui: { key: 'error.webLaunchUnavailable' },
+      })
+    }
     return new LocalError('agent/error', `remote agent: ${error.message}`, {
       details: { remoteCode: error.code, ...error.details },
       retryable: error.retryable,
@@ -1836,8 +1844,8 @@ export class RemoteHostsService {
     return this.#withClient(id, client => client.renameSession(sessionId, title))
   }
 
-  /** Resolve the remote Web UI behind this host's tunnel. */
-  async webUrl(id: string): Promise<{ readonly url: string; readonly hasLaunchToken: boolean }> {
+  /** Resolve the same-host handoff URL for the remote Web UI behind this host's tunnel. */
+  async webUrl(id: string): Promise<{ readonly url: string }> {
     const client = await this.#requireClientSoon(id)
     const connected = this.#connected(id)
     if (connected === undefined) throw new LocalError('host/not-connected', `host ${id} is not connected`)
@@ -1853,15 +1861,12 @@ export class RemoteHostsService {
       url = handoff.entryUrl(path.path)
     } catch (error) {
       await this.#dropHandoff(id)
-      throw new LocalError('internal', 'the remote published an unusable Web UI path', { cause: error })
+      throw new LocalError('web/launch-url-unavailable', 'the remote published no usable launch-token Web UI path', {
+        cause: error,
+        ui: { key: 'error.webLaunchUnavailable' },
+      })
     }
-    return {
-      url,
-      // A bare `/` is a valid address but signs the browser in only if it has a
-      // session cookie for this authority already. The button reports that fact
-      // so the settings page can warn instead of opening a sign-in page silently.
-      hasLaunchToken: /[?&]token=[^&]+/u.test(path.path),
-    }
+    return { url }
   }
 
   /**
@@ -2725,21 +2730,17 @@ export class RemoteHostsService {
     // this build ships a different bundle: reinstalling is exactly the write the
     // setting exists to prevent.
     if (!this.#autoProvisionFor(this.#requireRecord(id))) return 'ready'
-    const needsReconcile = agentReconcileNeeded(health, expected)
-    const launchCapabilityMissing = needsReconcile && !agentVersionDiffers(health.agentVersion, expected)
-    if (!needsReconcile) return 'ready'
+    if (!agentVersionDiffers(health.agentVersion, expected)) return 'ready'
     // One attempt per connect cycle: #attempts already bounds reconnect loops,
     // and repeating a failed reinstall on every health tick would spin forever.
     if (this.#agentReconciled.has(id)) return 'ready'
     this.#agentReconciled.add(id)
     this.#setRuntime(id, { ...this.#runtimeFor(id), detail: 'agentInstalling' })
     this.ctx.logger.warn(
-      launchCapabilityMissing
-        ? 'dsh-waypoint: remote agent for %s does not publish a launch-token Web UI URL; reinstalling'
-        : 'dsh-waypoint: remote agent for %s is %s, this build ships %s; reinstalling',
-      ...launchCapabilityMissing
-        ? [id]
-        : [id, health.agentVersion ?? 'unknown', expected ?? 'unknown'],
+      'dsh-waypoint: remote agent for %s is %s, this build ships %s; reinstalling',
+      id,
+      health.agentVersion ?? 'unknown',
+      expected ?? 'unknown',
     )
     await tunnel.stop()
     try {
@@ -3493,7 +3494,6 @@ export class RemoteHostsService {
       dshUpdate: this.#dshUpdateFor(health),
       retry: null,
       agentOutdated: !health.capabilities.includes('file.watch')
-        || !health.capabilities.includes('web.launch-token')
         // Any difference, not only an older version: a bundle can change
         // behaviour while its version stays the same.
         || agentVersionDiffers(health.agentVersion, bundledVersion),

@@ -216,7 +216,7 @@ export function desktopShellPresent(): boolean {
  * why the caller asks {@link desktopShellPresent} first rather than treating a
  * missing handle as permission to navigate.
  *
- * @param url - an `http://127.0.0.1:<port>/` address from `host/web-url`.
+ * @param url - the same-host handoff address from `host/web-url`.
  * @returns true when the navigation was requested; false when this page has no
  *   location to navigate, or the assignment threw.
  */

@@ -19,6 +19,14 @@ export const PROTOCOL_ERROR_CODES = [
   'request/invalid',
   'request/too-large',
   'route/not-found',
+  /**
+   * The remote DSH did not publish a launch-token Web UI URL.
+   *
+   * The route is present and the Web UI may still require sign-in; the
+   * launch-token URL is the only entry this plugin opens. Retrying cannot make
+   * the host publish one, so the caller reports it instead of opening a page.
+   */
+  'web/launch-url-unavailable',
   'workspace/not-found',
   /**
    * The path a registration named exists but is not a directory.
@@ -218,6 +226,7 @@ export function httpStatusForCode(code: ProtocolErrorCode): number {
     case 'terminal/unavailable':
       return 409
     case 'agent/not-ready':
+    case 'web/launch-url-unavailable':
     case 'git/unavailable':
       return 503
     // The host exists and answered; the account could not write where it was

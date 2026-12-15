@@ -119,7 +119,7 @@ async function withHost(
 
 const stubApi = {
   state,
-  webUrl: async () => ({ url: WEB_URL, hasLaunchToken: true }),
+  webUrl: async () => ({ url: WEB_URL }),
 }
 
 describe('open remote Web UI', () => {
@@ -138,7 +138,7 @@ describe('open remote Web UI', () => {
             log.push('webUrl')
             // Record the claim order by asking the double at the same moment.
             log.push(...double.openCalls().map(call => `claim:${call}`))
-            return Promise.resolve({ url: WEB_URL, hasLaunchToken: true })
+            return Promise.resolve({ url: WEB_URL })
           },
         }
         await clickWebUi(component, api)
@@ -178,7 +178,7 @@ describe('open remote Web UI', () => {
     })
   })
 
-  it('closes the claimed tab when the URL lookup fails, and says nothing', async () => {
+  it('closes the claimed tab when the URL lookup fails', async () => {
     await withHost('browser', async (double, component) => {
       const renderer = await clickWebUi(component, {
         state,
@@ -186,12 +186,9 @@ describe('open remote Web UI', () => {
       })
       assert.deepEqual(double.openCalls(), ['open:'], 'nothing may be opened with a URL the host never gave')
       assert.equal(double.closeCalls(), 1, 'the claimed tab is closed, not left blank')
-      // The panel has no banner area: a host that cannot serve the URL is already
-      // visible in its own row, so the click stays silent instead of duplicating
-      // that state above the list.
       const text = JSON.stringify(renderer.toJSON())
       assert.equal(text.includes('is not connected'), false,
-        `a failed lookup must not surface as page text, got: ${text.slice(0, 400)}`)
+        `host prose must not surface inside the component tree, got: ${text.slice(0, 400)}`)
     })
   })
 
@@ -241,24 +238,5 @@ describe('a browser whose popup was blocked', () => {
     const text = JSON.stringify(renderer.toJSON())
     assert.equal(text.includes('settings.openWebUiBlocked'), false,
       'a refused claim is not reported as an error')
-  })
-})
-
-describe('when the remote publishes no sign-in link', () => {
-  it('opens the address, and says the sign-in page is what may follow', async () => {
-    await withHost('browser', async (double, component) => {
-      const renderer = await clickWebUi(component, {
-        state,
-        webUrl: async () => ({ url: 'http://127.1.0.9:9999/', hasLaunchToken: false }),
-      })
-      assert.deepEqual(double.replaceCalls(), ['replace:http://127.1.0.9:9999/'],
-        'the bare root is still a usable address')
-      assert.equal(double.closeCalls(), 0)
-      // `showToast` is a document-level live region, so the rendered component
-      // tree does not carry it; asserting through the double's doc would be
-      // the fake. The message is checked in the browser battery instead by
-      // the no-token locale entry existing; the tree must not hide the open.
-      assert.equal(JSON.stringify(renderer.toJSON()).includes('openWebUiBlocked'), false)
-    })
   })
 })

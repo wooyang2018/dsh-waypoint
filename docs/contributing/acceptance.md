@@ -335,17 +335,13 @@ node scripts/acceptance/run.mjs --target <alias> --driver desktop --scenario des
 
 插件经**受支持的路径**进入那个 profile：`dsh plugin --profile desktop add` 在参数解析阶段就被拒，所以 driver 跑 `scripts/dev/install-local.mjs`（它 import 了导出函数 `runCli` 并传 `manageDesktopProfile`），把 `DSH_HOME` 指向临时 home、`DSH_INSTALL_TARBALL` 指向待测构建——那是脚本自己文档化的移交方式。
 
-### `ui.open-web-ui`：一个只有桌面能回答的问题
+### `ui.open-web-ui`：两个载体如何交付同 host handoff
 
-**Open remote Web UI** 解析出一个隧道地址，然后必须把它送到某处，而两个载体的答案不同：浏览器开一个窗口（Playwright 看得见），桌面外壳**拒绝每一个 `window.open`** 并把 http(s) 导航转成 `shell.openExternal`（本进程看不见）。
+**Open remote Web UI** 解析出隧道 host 上的 handoff 地址，再把它送到载体：浏览器开一个窗口（Playwright 看得见），桌面外壳**拒绝每一个 `window.open`** 并把 http(s) 导航转成 `shell.openExternal`（本进程看不见）。
 
-所以这个 verb 断言**每个载体可观测的后果**，而不是「出现了标签页」：`desktop` 要求发出了一次带正确 URL 的导航，`web` 要求一个弹窗且**禁止**导航。两个方向都断言，因为「另一个载体不该被用到」正是缺陷的形状——桌面端在修好之前，那个动作既没弹窗也没导航，只是安静地什么都不做。
+所以这个 verb 断言**每个载体可观测的后果**：`desktop` 要求发出一次带正确 URL 的导航，`web` 要求一个弹窗且**禁止**导航。载体只通过既定的 UI 动作触发，不启动外部浏览器；`desktop` 侧用 CDP 的 `Page.frameRequestedNavigation` 读渲染进程请示的地址，并断言应用本身没有跟过去（`core.carrier`、`core.not-navigated`）。
 
-**这个 verb 不启动任何浏览器，这是修正而不是简化。** 之前它靠「点击后 OS 浏览器进程数有没有变」来判断投递，于是 `shell.openExternal` 会在操作者自己的机器上打开**他自己已登录的 Chrome**，指向一个 loopback 地址——那个地址随本次运行的隧道拆除而失效，标签页会一直对着死掉的 `127.0.0.1` 重试，花的是操作者的账户。这个计数本身也更弱：Chrome 会把地址交给已在运行的实例然后退出，第二次投递因此被读成 `none`。
-
-**第二只仪器是 CDP，现在也是唯一的。** 渲染进程的 `Page.frameRequestedNavigation` 在客户端**请示**导航时触发，发生在主进程 `will-navigate` 取消它之前，带着完整地址——这是本进程能看到那个 URL 的最后一刻。`Page.enable` 打开它。所以 `desktop` 那一侧断言两件分开的事：地址被请示过（`core.carrier`），并且应用**没有**跟过去（`core.not-navigated`，页面没关、也没有一次被应用的导航）——后者正是「送到了别的载体上」的反面。
-
-`web` 侧现在还会等弹窗真正落在 DSH 上，并读它的文案与标题：地址只要带上了 token 就能通过 `token` 断言，而 DSH 的跨站栅栏与远端登录页都会给出一个「URL 正确、正文不是应用」的页面。`loaded` 因此拒绝 `forbidden`、登录页文案与 HTTP 431；`navigationChain` 记录经过的 origin+path（不带查询与片段，免得把令盘写进观测），因为令牌在 handoff 页的 fragment 与换取请求里，最终地址是 `/`。
+`web` 侧等弹窗落在 DSH 上，读它的文案与标题：`loaded` 只接受真实应用界面，拒绝跨站栅栏的 `forbidden` 和远端登录页；`navigationChain` 记录经过的 origin+path，证明先到同 host 的 handoff 页，再由令牌换取到根路径 `/`。令牌只在 handoff 页的 fragment 与换取请求里，最终地址不带查询。
 
 `launchedExternalBrowser` 报告的是这个 verb **要求**了什么（`external` 是外壳的投递归属，由那次被请示的导航作证），而不是它真的起了什么进程。真去开一个外部浏览器是刻意不做的：它花的是操作者的账户，而且那个地址在本次运行结束后就不再可用，任何自动化断言都只能观察到「一个死掉的标签页」。
 
