@@ -29,6 +29,13 @@
 
 ### Fixed
 
+- **A truncated seed no longer replays inbox splices whose queue state precedes the window.**
+  DSH validates a seed's `inbox` projection as one log folded from empty queues; a truncated
+  window that kept a removal splice without the insertion it removed rejected the whole
+  Session. `seedableInboxEvents` now folds the remaining splices against the queue the window
+  can prove and drops only those that cannot apply (`mirror-seed-window.test.ts`,
+  `mirror-queued-input.test.ts`).
+
 - **The remote Web UI opens through a same-host handoff.** Every tunnel and
   forwarded endpoint has its own loopback authority (`ssh/loopback.ts`), so its
   `dsh-auth-*` cookies stay out of the shared `127.0.0.1` jar and each tunnel is

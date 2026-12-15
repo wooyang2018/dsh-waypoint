@@ -134,7 +134,7 @@ import type {
   RemoteChangeTarget,
   WorkspaceRecord,
 } from './types.ts'
-import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow,
+import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow, seedableInboxEvents,
   attachmentIdentity,
   canonicalPath,
   declaresTimedQuestions,
@@ -6695,8 +6695,16 @@ export class RemoteMirrorService {
     // projection it feeds permanently empty with nothing reporting it. `toSeedEvent`
     // carries its `ignorable` marker onto the seed, which is what makes DSH read the
     // seeded node as a record rather than an unrecognised required event.
-    const seedable = seedEvents.filter(event =>
+    const seedableBeforeQueueCheck = seedEvents.filter(event =>
       !isInjectedContext(event) && eventRole(event.type) !== 'local-only')
+    const seedable = seedableInboxEvents(seedableBeforeQueueCheck)
+    if (seedable.length !== seedableBeforeQueueCheck.length) {
+      this.#log.warn(
+        'dsh-waypoint: dropped %d inbox splice(s) from the seed window of %s; their queue state precedes the window',
+        seedableBeforeQueueCheck.length - seedable.length,
+        remoteSessionId,
+      )
+    }
     const seedMap = new Map(seedable.map((event, index) => [event.seq, index]))
     const filtered = seedable.filter(event =>
       !(isCompactionCheckpoint(event) && localSpan(event, seedMap) === undefined))
@@ -6848,7 +6856,7 @@ export class RemoteMirrorService {
       const remoteCreatedAt = Date.parse(remote.createdAt)
       // A mirrored Session keeps the remote's creation instant so the two logs sort the
       // same way, and a subagent mirror keeps its parent. The seed is the folded remote
-      // history; see {@link #createSession} for why this is three steps now.
+      // history; see {@link #createSession} for why this is four steps now.
       session = (await this.#createSession(localId as SessionId, {
         cwd: anchor,
         createdAt: Number.isFinite(remoteCreatedAt) ? remoteCreatedAt : Date.now(),

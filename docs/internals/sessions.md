@@ -193,12 +193,13 @@ session = (await this.#createSession(localId as SessionId, {
 }, seed)).session
 ```
 
-种之前有两道过滤器，目的都不是"完整"，而是让本地历史**可渲染**：
+种之前有三道过滤器，目的都不是"完整"，而是让本地历史**可渲染**：
 
 - `isInjectedContext`（`packages/local-plugin/src/mirror/events.ts`）只丢**远端注入的上下文**，而判定方式是一份**白名单**：`user/message` 的 `source.kind` 落在 `INJECTED_CONTEXT_SOURCES` 里才丢，或者结构上声明了 `form` 为 `instructions` / `catalog` / `snapshot` 才丢；`source` 缺失、`kind: 'user'`、`kind: 'compact-checkpoint'`、以及这个版本从没见过的 kind 一律保留。把远端注入的合成消息重放进本地对话，既污染提示、也可能让镜像卡在超大消息上，所以这些要丢；但**「不是人写的」不等于「不是对话」**——goal 轮次、`tool-goal`、`agent-message`、`webhook` 这些都有卡片，丢掉它们等于丢一段可见的对话。实现细节值得看一眼：`user/message` 分支先判检查点再判来源，因为检查点借用了同一个 `surfaceOp` 形状却不是注入——它共享形状而不共享含义。
 
   这个函数按**来源**判定，不按类型分类：`agent/inbox/spliced` 与压缩括号 `compaction/start`/`end` 都在保留一侧，理由各不相同（队列是远端事实、压缩括号是轨迹与统计面板渲染所必需，见 [session-events.md](session-events.md)）。按来源判断是刻意的——一个按类型列举的函数，正是下一个读代码的人会把新类型往里加的入口。压缩**不是**注入上下文：检查点与 `compaction/summary` 正是聊天里命令卡片渲染的来源，两者都保留。
 - `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把替换（replacement）改成追加，只有一个例外。远端替换区间定义在远端 seq 空间里，而镜像可能裁掉了前缀、也可能跳过了事件，逐字重放会让本地表面投影指向一个已不存在的节点，甚至毒化整个表面投影。例外是"本窗口仍持有其区间的压缩检查点"：它被作为 `replace` 放在该区间在本地的交集上（`localSpan`，`packages/local-plugin/src/mirror/events.ts`），这样它才仍是替换而不是一条普通用户气泡。这个判断针对的是 `toSeedEvent` 拿到的**同一张过滤后**的表，所以一个区间只剩下被丢掉的注入上下文的检查点会被丢弃，而不是降级成 `append`——append 进来的检查点不再是替换，客户端的 `compactSource` 就不认识它了，摘要会变成一条普通用户气泡，比只有命令卡片更糟。
+- `seedableInboxEvents`（`packages/local-plugin/src/mirror/events.ts`）从截断的 seed 窗口里丢掉无法从空队列按顺序折叠的 `agent/inbox/spliced`。截断可能切掉入队 splice 却留下随后的出队 splice；DSH 的 `inbox` 投影把整份 seed 当一条日志校验，出现 `start + removedCount > 队列长度` 就拒绝整个 Session。保留下来的 splice 按本地这份窗口实际能证明的队列折叠，后续仍然合法的 splice 不受影响。
 
 当远端日志超过 `mirrorMaxEvents`（默认 2 000）时，快照只保留尾部并带 `truncated=true`，此时由 `seedWindow`（`packages/local-plugin/src/mirror/events.ts`）挑窗口，三种取法：
 

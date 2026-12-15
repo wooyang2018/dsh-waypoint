@@ -70,11 +70,25 @@ function projectInbox(session: ProjectedSession): Record<'next-turn' | 'next-ste
   for (const event of session.snapshotEvents()) {
     if (event.type !== 'agent/inbox/spliced') continue
     const data = (event.data ?? {}) as { target?: unknown; start?: unknown; removedCount?: unknown; inserted?: unknown[] }
-    const target = data.target === 'next-step' ? 'next-step' : 'next-turn'
+    if (data.target !== 'next-turn' && data.target !== 'next-step') {
+      throw new Error('invalid persisted inbox splice: unknown target')
+    }
+    const target = data.target
     const list = queues[target]
-    const startAt = typeof data.start === 'number' ? data.start : list.length
-    const removed = typeof data.removedCount === 'number' ? data.removedCount : 0
-    list.splice(startAt, removed, ...(Array.isArray(data.inserted) ? data.inserted : []))
+    const startAt = data.start
+    const removed = data.removedCount === undefined ? 0 : data.removedCount
+    if (!Number.isSafeInteger(startAt) || (startAt as number) < 0 || (startAt as number) > list.length
+      || !Number.isSafeInteger(removed) || (removed as number) < 0
+      || (startAt as number) + (removed as number) > list.length || !Array.isArray(data.inserted)) {
+      throw new Error('invalid persisted inbox splice')
+    }
+    list.splice(startAt as number, removed as number, ...data.inserted)
+    const ids = new Set<string>()
+    for (const message of [...queues['next-turn'], ...queues['next-step']]) {
+      const id = (message as { id?: unknown }).id
+      if (typeof id !== 'string' || ids.has(id)) throw new Error('invalid persisted inbox splice: duplicate message')
+      ids.add(id)
+    }
   }
   return queues
 }
@@ -272,6 +286,57 @@ describe('the pending queue after a restart', () => {
     } finally {
       await view.test.service.dispose()
       await view.test.ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('inbox history cut by a truncated seed', () => {
+  it('keeps the queue fold valid without the splice whose prefix was trimmed', async () => {
+    const test = harness()
+    provideInboxProjection(test)
+    test.setRemote([parent])
+    test.setSnapshot(parent.sessionId, {
+      cursor: 8,
+      live: false,
+      truncated: true,
+      events: [
+        { seq: 3, time: Date.parse('2026-11-27T00:00:00.000Z'), type: 'turn/start', data: { turn: 2 } },
+        {
+          seq: 4,
+          time: Date.parse('2026-11-27T00:00:00.000Z'),
+          type: 'agent/inbox/spliced',
+          data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] },
+        },
+        {
+          seq: 5,
+          time: Date.parse('2026-11-27T00:00:00.000Z'),
+          type: 'agent/inbox/spliced',
+          data: { target: 'next-turn', start: 0, inserted: [queued('after-cut', 'still queued')] },
+        },
+        { ...end(2, 6), time: Date.parse('2026-11-27T00:00:00.000Z') },
+      ],
+    })
+    await test.service.start()
+    try {
+      const record = Object.values((await test.state()).sessions)
+        .find(candidate => candidate.remoteSessionId === parent.sessionId)
+      assert.ok(record !== undefined, 'the remote session was mirrored')
+      const local = test.sessions.get(record.localSessionId)
+      assert.ok(local !== undefined, 'the local mirror session exists')
+      const seeded = local.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced')
+      assert.deepEqual(
+        seeded.map(event => (event.data as { inserted?: unknown[] }).inserted?.length ?? null),
+        [1],
+        'only the splice whose queue state this window contains is replayed',
+      )
+      assert.deepEqual(
+        projectInbox(local)['next-turn'].map(item => (item as { id?: unknown }).id),
+        ['after-cut'],
+        'the seeded queue folds to the state the window can prove',
+      )
+    } finally {
+      await test.service.dispose()
+      await test.ctx.fiber.dispose()
     }
   })
 })

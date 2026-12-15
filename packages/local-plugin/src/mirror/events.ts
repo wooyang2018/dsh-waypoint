@@ -371,6 +371,80 @@ export function seedWindow(snapshot: {
 }
 
 /**
+ * Drop inbox splices that cannot apply to the queue state the seed starts with.
+ *
+ * A truncated seed begins at a complete turn, which can be after the splice that
+ * inserted a queued message and before the splice that consumed it. DSH folds
+ * `agent/inbox/spliced` against the log's starting empty queues, so replaying
+ * that trailing removal rejects the whole seed instead of showing the history.
+ * The live replay path already skips an event the projection refuses; the seed
+ * has to make the same omission before constructing the Session, because a seed
+ * is validated as one log with no per-event recovery.
+ *
+ * Fold the candidate splices in order and keep only those whose queue operation
+ * is valid. Dropping an invalid splice is conservative: the later splices are
+ * folded against the queue this local log can prove, not against state from a
+ * prefix the window does not contain.
+ *
+ * @param events - the seed's events, in their final order.
+ * @returns the events with unplaceable or malformed inbox splices removed.
+ */
+export function seedableInboxEvents(events: readonly RemoteSessionEvent[]): RemoteSessionEvent[] {
+  const queues: Record<'next-turn' | 'next-step', unknown[]> = {
+    'next-turn': [],
+    'next-step': [],
+  }
+  const kept: RemoteSessionEvent[] = []
+  for (const event of events) {
+    if (event.type !== 'agent/inbox/spliced') {
+      kept.push(event)
+      continue
+    }
+    const data = event.data
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) continue
+    const splice = data as {
+      target?: unknown
+      start?: unknown
+      removedCount?: unknown
+      inserted?: unknown
+    }
+    if (splice.target !== 'next-turn' && splice.target !== 'next-step') continue
+    if (!Number.isSafeInteger(splice.start) || (splice.start as number) < 0) continue
+    const start = splice.start as number
+    const removedCount = splice.removedCount === undefined ? 0 : splice.removedCount
+    if (!Number.isSafeInteger(removedCount) || (removedCount as number) < 0) continue
+    if (!Array.isArray(splice.inserted)) continue
+    const queue = queues[splice.target]
+    if (start + (removedCount as number) > queue.length) continue
+    if (!splice.inserted.every(message =>
+      typeof message === 'object' && message !== null && typeof (message as { id?: unknown }).id === 'string')) continue
+    const next = [
+      ...queue.slice(0, start),
+      ...splice.inserted,
+      ...queue.slice(start + (removedCount as number)),
+    ]
+    const other = queues[splice.target === 'next-turn' ? 'next-step' : 'next-turn']
+    const ids = new Set<string>()
+    let duplicate = false
+    for (const message of [next, other]) {
+      for (const item of message) {
+        const id = (item as { id: string }).id
+        if (ids.has(id)) {
+          duplicate = true
+          break
+        }
+        ids.add(id)
+      }
+      if (duplicate) break
+    }
+    if (duplicate) continue
+    queues[splice.target] = next
+    kept.push(event)
+  }
+  return kept
+}
+
+/**
  * Event projection and prompt matching for the native remote-session mirror.
  *
  * These are the pure parts of `mirror/service.ts`: they take their input as
