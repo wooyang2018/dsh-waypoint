@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { RemoteScheduleRouter, parseRemoteScheduleId } from '../../src/remote/schedule.ts'
 import type { RemoteHostsService } from '../../src/service.ts'
@@ -107,13 +108,16 @@ describe('remote Schedule router', () => {
   })
 
   it('maps a remote directory below a mirrored anchor back below the local anchor', async () => {
+    // The local anchor is a path on this machine, so its spelling follows the
+    // platform the way `path.join` in the router does.
+    const anchor = process.platform === 'win32' ? 'C:\\anchor' : '/anchor'
     const hosts = {
       list: () => [{ id: 'host-a', phase: 'connected' }],
       supportsAgent: () => true,
       scheduleCatalog: async () => [entry('task-1', { target: { kind: 'new_once', sessionId: 'reserved-1', create: { cwd: '/remote/root/sub/dir' } } })],
     } as unknown as RemoteHostsService
     const mirrors = {
-      mirroredPlaces: () => [{ kind: 'workspace' as const, anchor: 'C:\\\\anchor', remoteRoot: '/remote/root' }],
+      mirroredPlaces: () => [{ kind: 'workspace' as const, anchor, remoteRoot: '/remote/root' }],
       isAnchorRemoved: () => false,
       localSessionId: () => undefined,
     } as unknown as ScheduleMirrorPort
@@ -121,7 +125,7 @@ describe('remote Schedule router', () => {
     const list = await router.catalogOf('host-a')
     assert.equal(list[0]?.target.kind, 'new_once')
     if (list[0]?.target.kind === 'new_once') {
-      assert.equal(list[0].target.create.cwd, 'C:\\anchor\\sub\\dir')
+      assert.equal(list[0].target.create.cwd, join(anchor, 'sub', 'dir'))
     }
   })
 
