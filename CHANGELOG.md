@@ -27,6 +27,13 @@
   is imported from `dsh-session-store`; and the agent route declares
   `auth: 'anonymous'` while trusting its own bearer-token check.
 
+- **Two non-support decisions are now recorded as final, not pending.** Windows
+  remotes are explicitly unsupported, and a mirrored Session deliberately does
+  not forward live tool results: its transcript already replays persisted
+  `tool/result` events for the tool cards, while `sessionToolResults.watch` is a
+  trajectory-inspector view over process memory that is neither durable nor
+  history.
+
 ### Fixed
 
 - **A truncated seed no longer replays inbox splices whose queue state precedes the window.**

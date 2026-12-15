@@ -142,8 +142,9 @@ sed -n '/^## 4\. 被架构决定的边界/,/^## 5\./p' docs/internals/architectu
 | `ctx.fs` 的写方法也转发到远端 | 写远端文件要一次远端路径校验加一条冲突规则（远端版本 vs 本地编辑），而锚点目录在本机是空的——一个在锚点上打开编辑器的人会把文件写进一个假目录。它与上一条绑在一起才有意义 |
 | 用响应头剥离代理让页面能在侧栏渲染 | 那等于让插件替远端站点关掉它自己选的保护（`X-Frame-Options`），同时仍然过不了混合内容与 framebusting，还把用户 dev 流量变成插件 MITM。真正的解法早已存在并且更便宜：`ForwardDelivery` 的载体回退（sidebar → window → 系统浏览器） |
 | 为 `jobs.kill` 之外的拒绝补本地替代实现 | 剩余三项各自的理由不同：子会话的 prompt/interrupt 要活子会话（远端有，缺路由，属于待办）；反馈会与镜像重放争第二个写者；实时工具结果只存在于跑过那个工具的进程内存里 |
+| 镜像会话转发实时工具结果（`toolResults/watch`） | 明确不做：镜像转写已经重放持久化的 `tool/result`，工具卡片本来就会显示结果；`watch` 只是 trajectory inspector 的实时视图，读的是跑过那个工具的进程内存里的临时 JSON 值，不持久，也不是历史。所以对镜像会话它仍以空流结束，这是决定而不是未完成 |
 | 给 fork 拒绝的两个残余情形补动作 | 两个可操作 code（`session/fork-unavailable`、`session/migration-required`）已由 `mirror/refusals.ts` 保留，侧栏按它们分支。残余的是 DSH 自己的文案表——仓库外那半改不动，仓库内那半不值一个补丁 |
-| 支持 Windows 远端 | 这**不是** OS 约束，是三处我们自己的决定：bootstrap 渲染成 POSIX bash、`node.ts` 用 `uname` 挡非 Linux/macOS、`StartMode` 只有 `systemd|nohup|none`。不做的理由是验证环境：`renderBootstrapScript` 的文本是字节敏感的，脚本测试逐字节比对，所以第二套渲染器要么配一台可重复使用的 Windows 远端，要么就是一段没人跑过的代码。把它写成"做不到"会掩盖这本来是个选择 |
+| 支持 Windows 远端 | 明确不支持，不是待办：bootstrap 只渲染 POSIX bash、`node.ts` 的 `uname` 白名单只收 Linux/macOS、`StartMode` 只有 POSIX 的 `systemd|nohup|none`、远端路径命名空间也是 POSIX 的。这里没有可重复的 Windows 远端验证环境，也不会再建第二份渲染器 |
 | 没有预编译 PTY 时降级成 pipe 模式 | 那会造出一个"看起来是终端、实际没有行编辑与颜色"的东西，比明说更糟。现在的行为是具名拒绝且不广告能力，代价是那台主机没有终端——用户知道为什么 |
 
 

@@ -314,7 +314,7 @@ node packages/installer/lib/cli.js install --target user@host --global-prefix ~/
 |---|---|---|
 | **Installing** 一直不结束，或卡片显示 **Still waiting for remote DSH Web…** | 远端 DSH web host 没写出它的状态文件 | 查 `systemctl --user status dsh-waypoint-agent` 与 `~/.dsh/waypoint-agent/web.log`。Node.js 经账户的 shell 发现，provision 从不安装它；想要时用 `⋯` → **Install remote Node.js** 装 nvm 加最新 LTS。bootstrap 失败就重装 |
 | 安装停下来说找不到 Node.js，卡片也停止重试 | Provision 从不安装运行时，而永久性原因不再循环 | 用 `⋯` → **Install remote Node.js**（先探测，然后 nvm 加最新 LTS，不碰 shell 文件），再 **Reinstall remote agent**。或者自己在该账户里装 Node.js 22.19+ 再重装 |
-| Node.js 安装以 unsupported-platform 失败 | 远端是 Windows，或其 CPU 架构没有官方 Node.js 构建 | 在远端手动装 Node.js 22.19+；只有 Linux 与 macOS 能被自动 provision |
+| Node.js 安装以 unsupported-platform 失败 | 远端是 Windows（Windows 远端不受支持），或其 CPU 架构没有官方 Node.js 构建 | Windows 远端请换用 Linux 或 macOS；其它受支持平台在远端手动装 Node.js 22.19+ 再重装 |
 | Node.js 安装失败，说需要 git、curl 或 wget | 远端三者都没有 | 装其中一个（curl 通常就够）再跑一次该动作 |
 | 装了之后远端仍报旧 Node.js | 正在跑的 DSH 是用上一个运行时启动的 | 点 **Reinstall remote agent**；bootstrap 会优先用 nvm 的 Node.js 而不是更老的系统那个 |
 | Provision 以 `profile-locked` 失败 | 另一个 `dsh plugin` 进程握着 `profiles/<profile>/package.json.lock`，安装会永远等下去 | 结束锁文件指名的 pid **和** `.plugin-manager/run.json` 里那个 pnpm（只杀前者不解决问题，锁是后者撑着的），或在两者都已退出后删掉锁。bootstrap 会先尝试回收：持有者活着、命令是包管理器、锁比 10 分钟更老、且 CPU 不再变化时它自己停掉那一对；判断不出来时为活着的持有者等 60 s，然后以这个错误失败而不是挂住 |
