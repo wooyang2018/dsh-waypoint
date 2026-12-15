@@ -437,4 +437,4 @@ pnpm -F dsh-waypoint test        # 它就在 pnpm test 里
 
 端到端脚本清单现在在 [acceptance.md](acceptance.md#端到端脚本)，那里还写着每个脚本唯一能证明的东西。
 
-相关页：[acceptance.md](acceptance.md)、[development.md](development.md)、[dead-code.md](dead-code.md)
+相关页：[acceptance.md](acceptance.md)、[development.md](development.md)

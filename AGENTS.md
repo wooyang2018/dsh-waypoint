@@ -393,8 +393,8 @@ The documents an agent reaches for while working in this repository:
 
 ## Deleting what looks dead
 
-Before removing a symbol that no reference search finds, check [docs/contributing/dead-code.md](docs/contributing/dead-code.md)
-and name the check that still covers it; a deletion with no such check is not a cleanup.
+Before removing a symbol that no reference search finds, name the test, type check, or runtime
+consequence that shows the deletion is safe; a reference search alone is not a cleanup.
 
 ## Scripts
 

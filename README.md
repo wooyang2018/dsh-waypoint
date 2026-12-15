@@ -502,8 +502,6 @@ look.
 - [Open items](docs/contributing/open-items.md) — what is still not done, what each item turns on, and the
   assertion that closes it. Separate from the internals pages on purpose: a limitation is permanent, a decision is
   argued once, and these rows get claimed and closed
-- [Dead-looking code that must stay](docs/contributing/dead-code.md) — the things that look like dead code but must
-  not be deleted, and the check that still covers each one
 - [Design records](docs/design/remote-catalog-bridge.md) — **`docs/design/`**, the two pages kept
   because nothing else records their reasoning: [the remote catalogs for mirrored
   Sessions](docs/design/remote-catalog-bridge.md) and [`@` file references](docs/design/remote-file-references.md)

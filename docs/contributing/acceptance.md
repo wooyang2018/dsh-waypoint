@@ -437,4 +437,4 @@ pnpm test:e2e:attachments
 
 第一条里的显示名是这条路径最容易漏的一处：浏览器的 file part 只带收据，所以名字必须从收据命名的那条引用上读。`remote-catalog.test.ts` 提交浏览器提交的同一形状，没有 `name`。
 
-相关页：[testing.md](testing.md)、[development.md](development.md)、[operations.md](../usage/operations.md)、[dead-code.md](dead-code.md)
+相关页：[testing.md](testing.md)、[development.md](development.md)、[operations.md](../usage/operations.md)

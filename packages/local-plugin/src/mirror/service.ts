@@ -7851,9 +7851,8 @@ export class RemoteMirrorService {
    * Session with it, which it never did — the wrong claim is what would have led
    * someone to add a second caller next to the timer.
    *
-   * Kept rather than removed: it is not dead code, it is a test seam, and
-   * `docs/contributing/dead-code.md` asks for the check that still covers a symbol
-   * before it goes. That check is `test/support/mirror-fixture.ts`'s `poll()` —
+   * Kept rather than removed: it is not dead code, it is a test seam. That check
+   * is `test/support/mirror-fixture.ts`'s `poll()` —
    * every mirror suite drives its polls through it — plus the direct callers in
    * `mirror-poll-backoff`, `mirror-projection-lock`, `mirror-replay-duplicate` and
    * `mirror-continuation`. Deleting it would mean deleting the way determinism is

@@ -93,6 +93,16 @@ const event = { …, target: anchor, preventDefault() {…} }
 
 **现在的规则**：每个包一个覆盖该目录全部 `*.test.ts` 的测试工程，且必须真的被包自己的 `typecheck` 脚本执行——一个没人跑过的工程和没有工程是同一种绿灯。工程必须在 `include` 里同时带上 `src`，否则 `src/index.ts` 的 `declare module` 增强不在程序内，`ctx.webServer` 会凭空不见。`scripts/check/check-test-projects.mjs` 从 `pretypecheck` 守这条形状。
 
+### 一个没人调用的类，三份文档写着它承重，三个单测全绿
+
+**看到的**：`mirror/event-projector.ts` 里的 `ProjectionTables` 声称是「`lastSeq` 唯一前进的地方」，而生产侧对它零引用，service 另有 `#advancePosition`、`#skipEvent`、`#adoptSnapshotSequence` 三份实现，且责任不同：类在自己内部写 `remoteToLocalSeq`，service 则在 `#appendEvent` 里写，位置推进在追加之后。
+
+**根因**：三份机制文档把它写成承重结构，加上三个单测全绿，于是没有人删。测试证明的是一个不被调用的类能正确移动表，而不是这套机制正确。
+
+**现在守在哪**：`mirror-projection-lock.test.ts` 从事件计数与持久化位置断言行为，从不经过这个类。类已在 `6b2c78c` 删除。
+
+**谁在守**：`test/node/mirror-projection-lock.test.ts`。
+
 ### 故意 `unref` 的定时器把整个文件取消
 
 预载 `keep-alive.mjs` 之前，产品故意 `unref` 的定时器在测试里从不触发，事件循环被排空，`node --test` 以「Promise resolution is still pending but the event loop has already resolved」取消**整个文件**——那就是「CI 红、本地绿」当时的样子。
@@ -561,4 +571,4 @@ Gateway 在**每次调用**的视图上调用 Remote 方法（`receiverContext.e
 | `remote-agent` 三处 SSE 缓冲上限 `2_048` 合并成一个常量 | `AsyncQueue` 构造器的默认参数、`followLiveSession` 与 `followAssistantFrames` 各自传值 | 三个值相同不是一条规则：它们分别是「任意流的默认容量」与两条具体流的容量，改一条流只该动那一条。`check-limit-duplication.mjs` 只比较**两侧同名**的 `const`，这三个都在 agent 一侧且不进它的视野，所以没有检查会因为这次合并而变绿——合并唯一的收益是少两个字面量，代价是把局部改动放大成全局改动 |
 | `attachment.read` 的流式化 | 已有 **32 MiB 上限**止血（`MAX_ATTACHMENT_READ_BYTES`，两侧各拒绝一次），但整份缓冲仍在内存里：读满 → `Buffer.concat` → `toString('base64')` ≈ 32 MiB + 43 MiB | 上限让最坏情况有界；流式化是一次协议改动，收益在极端场景。**可复用的先例已经存在**——文件侧的分页读（`AGENT_PAGE_BYTES = 5_000_000`）与 SSE 分帧，所以「一次协议改动」比当年估的略轻，但今天没有超过 32 MiB 的附件需求，仍然不做 |
 
-相关页：[dead-code.md](dead-code.md)（看起来没人引用却必须留下的符号）、[testing.md](testing.md)（每一层验证怎么跑）、[development.md](development.md)（构建、打包与文档门禁）。
+相关页：[testing.md](testing.md)（每一层验证怎么跑）、[development.md](development.md)（构建、打包与文档门禁）。

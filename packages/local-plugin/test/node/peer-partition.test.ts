@@ -9,12 +9,11 @@
  * a missing dev entry may break nothing at all, which is why a green typecheck
  * is not evidence that one is unnecessary.
  *
- * What no test covered: *which* entries are peer-only, and which two peers are
- * non-optional. Those numbers were prose in `docs/contributing/dead-code.md`,
- * and that page had already got them wrong once — it said six peer-only entries
- * where there were eight, and it missed that `@deepseek-ai/schemastery` is a
- * real run-time import rather than a type-only one. A count in prose is a fact
- * nobody re-derives, so it rots quietly.
+ * What no test covered: *which* entries are peer-only, and which peers are
+ * non-optional. Those numbers were prose that had already got them wrong once:
+ * six peer-only entries where there were eight, and `@deepseek-ai/schemastery`
+ * read as type-only when it is a real run-time import. A count in prose is a
+ * fact nobody re-derives, so it rots quietly.
  *
  * The sets are asserted here instead, which turns "add a dependency" into a
  * visible decision: a new peer-only entry fails until it is listed below with
