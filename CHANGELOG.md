@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A forwarded subagent start can carry an `image` part.** The part is admitted
+  on the owning host through `attachments.admitPromptContent`, which mints the
+  normalized reference the child's first content block cites; the `file` path
+  stays on `fileUploads.uploadStream`. A separate `subagent.images` capability
+  is advertised only when the host can start subagents and its attachments
+  service exposes the admission, so a client refuses an image before sending to
+  an agent that predates it instead of after the local transcript accepted the
+  child.
+
+- **Mirrored Sessions now forward child prompts and interrupts, and message and
+  Session feedback.** New parent-addressed routes
+  (`/sessions/:id/subagents/:childId/prompt` and `/interrupt`) carry the
+  browser's complete request to the host's own `subagents` service; the host
+  checks the child's durable parent before delivering, admits images itself and
+  refuses `file` parts. Feedback writes (`/message-feedback`,
+  `/message-feedback/delete`, `/feedback`) pass the host's business result
+  through unchanged, including `version-conflict`; replayed
+  `feedback/message-*` events rewrite `data.sessionId` to the local Session id
+  so the local fold keeps them, and the client no longer blocks the feedback
+  dialog or `/feedback` while `/export` stays refused. Each verb advertises its
+  own capability and a host that lacks it is reported as outdated instead of
+  falling back to a local write.
+
+### Fixed
+
+- **A compaction checkpoint whose replace span lies outside the mirror window
+  is rebuilt as a card.** `#projectEvent` now backfills the missing span through
+  `event-page` under the projection lock, bounded by `mirrorMaxEvents`, before
+  `#appendEvent` decides placement. The whole span is validated and appended
+  atomically without moving `lastSeq` or the running state; an incomplete,
+  over-budget or failed fetch drops the checkpoint as before and never stalls
+  later events. Proven historical ranges are kept in `backfilledSpans` so the
+  restored window is not stretched backwards.
+
+### Changed
+
+- **Two non-support decisions are now recorded as final, not pending.** Windows
+  remotes are explicitly unsupported, and a mirrored Session deliberately does
+  not forward live tool results: its transcript already replays persisted
+  `tool/result` events for the tool cards, while `sessionToolResults.watch` is a
+  trajectory-inspector view over process memory that is neither durable nor
+  history.
+
 ## 2.0.0
 
 ### Changed
@@ -26,13 +73,6 @@
   → `Session.fromData` → `sessions.enter` → `sessions.announce`; `appendPluginRecord`
   is imported from `dsh-session-store`; and the agent route declares
   `auth: 'anonymous'` while trusting its own bearer-token check.
-
-- **Two non-support decisions are now recorded as final, not pending.** Windows
-  remotes are explicitly unsupported, and a mirrored Session deliberately does
-  not forward live tool results: its transcript already replays persisted
-  `tool/result` events for the tool cards, while `sessionToolResults.watch` is a
-  trajectory-inspector view over process memory that is neither durable nor
-  history.
 
 ### Fixed
 
