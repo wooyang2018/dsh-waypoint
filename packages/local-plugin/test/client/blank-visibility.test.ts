@@ -67,6 +67,41 @@ describe('waiting for a new blank to become addressable', () => {
     assert.equal(source.refreshes > 0, true, 'the pull is what recovers a lost push')
   })
 
+  it('does not shorten the wait when an unrelated Session appears', async () => {
+    // A list change for another Session is not evidence about this one. If the wait
+    // reused one already-resolved promise, the remaining attempts would fire
+    // back-to-back and the budget of seconds would collapse into one tick.
+    const source = listSource()
+    const budget = { attempts: 3, intervalMs: 200 }
+    const originalRefresh = source.refresh.bind(source)
+    let scheduled = false
+    source.refresh = async () => {
+      await originalRefresh()
+      if (scheduled) return
+      scheduled = true
+      // Publish while the first interval is actually running (after the wait
+      // subscribed), so this is the case that used to wake it prematurely.
+      setTimeout(() => { source.publish('session-other') }, 5)
+    }
+    const waiting = awaitBlankVisible(source, 'session-new', budget)
+    await new Promise<void>(resolve => setTimeout(resolve, 60))
+    assert.equal(source.refreshes, 1, 'the first interval is still running; no extra pulls yet')
+    source.publish('session-new')
+    assert.equal(await waiting, true)
+  })
+
+  it('wakes early when the target id is published', async () => {
+    // The push path: the id arriving mid-interval resolves the wait at once, not
+    // after the full 1 s interval.
+    const source = listSource()
+    const budget = { attempts: 5, intervalMs: 1_000 }
+    const started = Date.now()
+    const waiting = awaitBlankVisible(source, 'session-new', budget)
+    setTimeout(() => { source.publish('session-new') }, 20)
+    assert.equal(await waiting, true)
+    assert.ok(Date.now() - started < 500, 'a published id must not wait out the interval')
+  })
+
   it('gives up rather than hanging when the id never appears', async () => {
     const source = listSource()
     assert.equal(await awaitBlankVisible(source, 'session-never', FAST), false)

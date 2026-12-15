@@ -36,6 +36,12 @@
   can prove and drops only those that cannot apply (`mirror-seed-window.test.ts`,
   `mirror-queued-input.test.ts`).
 
+- **Waiting for a new session to become addressable is no longer shortened by an unrelated
+  Session appearing.** `awaitBlankVisible` shared one wake subscription across every attempt,
+  so the first list change of any kind resolved it once and made every later attempt fire
+  back-to-back; each attempt now waits for its own target id or interval
+  (`blank-visibility.test.ts`).
+
 - **The remote Web UI opens through a same-host handoff.** Every tunnel and
   forwarded endpoint has its own loopback authority (`ssh/loopback.ts`), so its
   `dsh-auth-*` cookies stay out of the shared `127.0.0.1` jar and each tunnel is

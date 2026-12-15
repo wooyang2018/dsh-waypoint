@@ -12,7 +12,7 @@
  * failure to create a Session.
  *
  * That is why this is a wait rather than a retry around `openSession`: the id is
- * valid, the creation succeeded, and what is missing is one list refresh.
+ * valid, the creation succeeded, and what is missing is the list carrying it.
  *
  * The wait is bounded and degrades quietly. Without a `sessions` service — a
  * composition that mounts this plugin's client without the Session controller —
@@ -23,7 +23,7 @@
  */
 
 /**
- * The read side of the browser's Session list, and its one refresh call.
+ * The read side of the browser's Session list, and its refresh call.
  *
  * Structurally narrowed to what the wait uses rather than to `ISessions`: the real
  * object is a `ClientSessions`, but a test needs to publish a snapshot without
@@ -60,13 +60,47 @@ function published(source: SessionListSource, sessionId: string): boolean {
 }
 
 /**
+ * Wait one interval for the target id to be published, or for the interval to end.
+ *
+ * A fresh wait per attempt: a subscription created once would keep its `wake`
+ * resolved after the first list change of any kind, so every later
+ * `Promise.race` would return immediately and the remaining attempts would fire
+ * back-to-back instead of pacing the wait. Only the target id ends the wait
+ * early; an unrelated Session appearing is not a reason to skip the interval.
+ * The timer is cleared on early wake-up, so a resolved wait leaves nothing behind.
+ *
+ * @param source - the Session list.
+ * @param sessionId - the id this wait is for.
+ * @param intervalMs - the longest this wait may last.
+ * @returns nothing; re-check `published` afterwards.
+ */
+function waitForChange(source: SessionListSource, sessionId: string, intervalMs: number): Promise<void> {
+  return new Promise<void>(resolve => {
+    let settled = false
+    let unsubscribe: () => void = () => {}
+    const done = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      unsubscribe()
+      resolve()
+    }
+    const timer = setTimeout(done, intervalMs)
+    unsubscribe = source.list.subscribe(() => {
+      if (published(source, sessionId)) done()
+    })
+  })
+}
+
+/**
  * Wait, briefly, for one Session id to appear in the browser's Session list.
  *
  * The first check is synchronous and free, because the common case — a host answer
  * that arrived after its own notification — needs no wait at all. Only an absent id
- * pays for a `refresh()` and for the subscription that resolves the wait as soon as
- * the list publishes, which is what keeps a fast delivery from costing the full
- * budget.
+ * pays for a `refresh()` and then waits for the subscription to resolve early when
+ * the list publishes the target, which keeps a fast delivery from costing the full
+ * budget. Each attempt re-checks and re-subscribes; a list change for any other
+ * Session does not shorten the interval.
  *
  * @param source - the Session list, or `undefined` when this composition has none.
  * @param sessionId - the local Session the host just created.
@@ -82,27 +116,15 @@ export async function awaitBlankVisible(
   if (source === undefined) return false
   if (published(source, sessionId)) return true
 
-  // One subscription for the whole wait rather than one per attempt: the notice
-  // that matters is "the list changed", and it can only change this answer once.
-  let wake: (() => void) | undefined
-  const changed = new Promise<void>(resolve => { wake = resolve })
-  const unsubscribe = source.list.subscribe(() => { wake?.() })
-  try {
-    for (let attempt = 0; attempt < budget.attempts; attempt += 1) {
-      // A refresh on every attempt, because the missing notice may be the one the
-      // list never received: `refresh()` is the pull that fills a lost push.
-      await source.refresh().catch(() => {})
-      if (published(source, sessionId)) return true
-      if (attempt + 1 >= budget.attempts) return false
-      // Either a publish or the interval ends this attempt; whichever comes first.
-      await Promise.race([
-        changed,
-        new Promise<void>(resolve => { setTimeout(resolve, budget.intervalMs) }),
-      ])
-      if (published(source, sessionId)) return true
-    }
-    return published(source, sessionId)
-  } finally {
-    unsubscribe()
+  for (let attempt = 0; attempt < budget.attempts; attempt += 1) {
+    // A refresh on every attempt, because the missing notice may be the one the
+    // list never received: `refresh()` is the pull that fills a lost push.
+    await source.refresh().catch(() => {})
+    if (published(source, sessionId)) return true
+    if (attempt + 1 >= budget.attempts) return false
+    // Either the target id or the interval ends this attempt; whichever comes first.
+    // A fresh wait each iteration keeps one list change from shortening later ones.
+    await waitForChange(source, sessionId, budget.intervalMs)
   }
+  return published(source, sessionId)
 }

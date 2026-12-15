@@ -152,7 +152,7 @@
 
 `announce` 失败时（`session/created` 的同步监听器抛错就是否决），`#createSession` 先调 detach 再重抛：一个进去了但永远不会被发布的会话，既不能追加也不会出现在任何列表里，是没有路径可以清理的残留。`session-announcement.test.ts` 钉住四个事实：草稿被 announce、复用不重复 announce、seed 路径也 announce、以及否决时不留条目。
 
-客户端那一半在 `client/blank-visibility.ts`：宿主答复 `host/session/blank` 与浏览器列表收到 `api-session/added` 是**两次投递**，而 `openSession` 走 `sessions.retain`，列表还没发布这个 id 时直接抛 `unknown session`。所以 `startBlankSession` 在答复前会等一下（有界，并且丢一次 `refresh()`），而打开失败与创建失败分成两句话（`toast.openSessionFailed` / `toast.createSessionFailed`）。
+客户端那一半在 `client/blank-visibility.ts`：宿主答复 `host/session/blank` 与浏览器列表收到 `api-session/added` 是**两次投递**，而 `openSession` 走 `sessions.retain`，列表还没发布这个 id 时直接抛 `unknown session`。所以 `startBlankSession` 在答复前会等一下（有界，每轮尝试先 `refresh()` 一次、再等目标 id 出现或间隔到期），而打开失败与创建失败分成两句话（`toast.openSessionFailed` / `toast.createSessionFailed`）。
 
 ### 草稿态与已实体化的镜像
 
