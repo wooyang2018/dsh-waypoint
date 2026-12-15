@@ -264,6 +264,11 @@ moving the version (run `node scripts/check/check-dsh-version.mjs` in place of r
 places), what each compatibility failure means, and the baseline-move traps — lives in
 [docs/contributing/adapting-to-dsh-releases.md](docs/contributing/adapting-to-dsh-releases.md).
 
+For a bump use `node scripts/release/adapt-dsh.mjs check <version> [--probe]` and then
+`node scripts/release/adapt-dsh.mjs bump <version>`; the tool moves the mechanical pins and reports
+what needs judgement, while source compatibility, copy strings, method lists, support ranges, tags,
+and real-host acceptance remain an agent's or maintainer's decision.
+
 Two things are easy to get wrong and worth stating here:
 
 - `scripts/dev/pin-dsh-overrides.mjs` rewrites `overrides` **only**, and rebuilds that list from the

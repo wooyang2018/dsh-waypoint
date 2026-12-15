@@ -66,7 +66,8 @@ function tree(version) {
       + `[**${version}**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version})（已测试） |\n`
       + `    # remoteDshVersion: ${version}  # 固定\n`,
     'packages/local-plugin/README.md':
-      `- DSH [\`${version}\`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version})\n`,
+      `- DSH [\`${version}\`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version})\n`
+      + `supports the DSH 0.3 line (\`${version}\` tested, range \`>=0.3.0-rc.1 <0.4.0-0\`)\n`,
     'SECURITY.md':
       `The supported client is [DSH](https://github.com/deepseek-ai/deepseek-harness) `
       + `[\`${version}\`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version})\n`,

@@ -24,7 +24,7 @@
  * @module scripts/dev/capture-stock-shapes
  */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -39,19 +39,19 @@ const DEFAULT_VERSION = '0.3.0-rc.2'
  * that renamed one shows up here as a failed import rather than as a silently empty
  * table.
  */
-const SERVICES = [
-  { service: 'workspaceFiles', module: '@deepseek-ai/dsh-api-workspace-files', exported: undefined },
-  { service: 'subprocess', module: '@deepseek-ai/dsh-subprocess', exported: undefined },
-  { service: 'sandbox', module: '@deepseek-ai/dsh-sandbox', exported: undefined },
-  { service: 'fs', module: '@deepseek-ai/dsh-fs', exported: undefined },
-  { service: 'terminalController', module: '@deepseek-ai/dsh-api-terminal-controller', exported: undefined },
-  { service: 'workingDirectory', module: '@deepseek-ai/dsh-agent', exported: undefined },
+export const SERVICES = [
+  { service: 'workspaceFiles', module: '@deepseek-ai/dsh-api-workspace-files', exported: 'WorkspaceFiles' },
+  { service: 'subprocess', module: '@deepseek-ai/dsh-subprocess', exported: 'SubprocessRuntime' },
+  { service: 'sandbox', module: '@deepseek-ai/dsh-sandbox', exported: 'SandboxProvider' },
+  { service: 'fs', module: '@deepseek-ai/dsh-fs', exported: 'FileSystem' },
+  { service: 'terminalController', module: '@deepseek-ai/dsh-api-terminal-controller', exported: 'TerminalController' },
+  { service: 'workingDirectory', module: '@deepseek-ai/dsh-working-directory', exported: 'WorkingDirectoryService' },
   { service: 'workspaceChanges', module: '@deepseek-ai/dsh-workspace-changes', exported: undefined },
-  { service: 'sessionController', module: '@deepseek-ai/dsh-api-session-controller', exported: undefined },
+  { service: 'sessionController', module: '@deepseek-ai/dsh-api-session-controller', exported: 'SessionController' },
   { service: 'workspaceRegistry', module: '@deepseek-ai/dsh-workspace', exported: 'WorkspaceRegistry' },
   { service: 'workspaceController', module: '@deepseek-ai/dsh-api-workspace-controller', exported: 'WorkspaceController' },
-  { service: 'userApproval', module: '@deepseek-ai/dsh-user-approval', exported: undefined },
-  { service: 'userQuestions', module: '@deepseek-ai/dsh-user-questions', exported: undefined },
+  { service: 'userApproval', module: '@deepseek-ai/dsh-user-approval', exported: 'ApprovalService' },
+  { service: 'userQuestions', module: '@deepseek-ai/dsh-user-questions', exported: 'UserQuestionService' },
 ]
 
 /**
@@ -137,9 +137,14 @@ function classOf(module, exported) {
  * Capture every service's shapes.
  *
  * @param {string} [version] DSH release to read.
+ * @param {Record<string, string>} [installedPackages] Installed package name to
+ *   package directory, read instead of fetching tarballs. The adaptation probe
+ *   passes the throwaway profile's hoisted tree, so a package's own dependencies
+ *   resolve.
  * @returns {Promise<Array<{ service: string, module: string, exported?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }> }>>} one entry per service.
  */
-export async function capture(version = DEFAULT_VERSION) {
+export async function capture(version = DEFAULT_VERSION, installedPackages) {
+  if (installedPackages !== undefined) return captureInstalled(installedPackages)
   const scratch = mkdtempSync(join(tmpdir(), 'dshwp-shapes-'))
   /** @type {Array<{ service: string, module: string, exported?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }> }>} */
   const captured = []
@@ -169,6 +174,43 @@ export async function capture(version = DEFAULT_VERSION) {
 }
 
 /**
+ * Capture every service's shapes from an installed `@deepseek-ai` directory.
+ *
+ * @param {Record<string, string>} installedPackages Installed package name to package directory.
+ * @returns {Promise<Array<{ service: string, module: string, exported?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }> }>>} one entry per service.
+ */
+async function captureInstalled(installedPackages) {
+  /** @type {Array<{ service: string, module: string, exported?: string, shapes?: Record<string, { arity: number, returnsPromise: boolean }> }>} */
+  const captured = []
+  for (const entry of SERVICES) {
+    const root = installedPackages[entry.module]
+    if (root === undefined) {
+      captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported } })
+      continue
+    }
+    const manifestPath = join(root, 'package.json')
+    if (!existsSync(manifestPath)) {
+      captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported } })
+      continue
+    }
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    const main = typeof manifest.main === 'string' ? manifest.main : 'index.js'
+    try {
+      const module = await import(pathToFileURL(join(root, main)).href)
+      const cls = classOf(module, entry.exported)
+      if (cls === undefined) {
+        captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported } })
+        continue
+      }
+      captured.push({ service: entry.service, module: entry.module, exported: entry.exported ?? cls.name, shapes: shapesOf(cls.prototype) })
+    } catch {
+      captured.push({ service: entry.service, module: entry.module, ...entry.exported === undefined ? {} : { exported: entry.exported } })
+    }
+  }
+  return captured
+}
+
+/**
  * Render the captured table as source, for pasting into `patch-contract.ts`.
  *
  * Only methods the plugin's `REQUIRED_*` lists name are emitted: a full prototype is
@@ -177,9 +219,10 @@ export async function capture(version = DEFAULT_VERSION) {
  *
  * @param {Awaited<ReturnType<typeof capture>>} captured what {@link capture} returned.
  * @param {Record<string, readonly string[]>} required `REQUIRED_*` constants, by service.
+ * @param {string} [version] the DSH release the capture came from.
  * @returns {string} the source text.
  */
-export function render(captured, required) {
+export function render(captured, required, version = DEFAULT_VERSION) {
   const lines = ['// Captured from the pinned DSH release by `scripts/dev/capture-stock-shapes.mjs`.', '']
   for (const entry of captured) {
     const methods = required[entry.service]
@@ -188,7 +231,7 @@ export function render(captured, required) {
     for (const method of methods) {
       const shape = entry.shapes[method]
       if (shape === undefined) {
-        lines.push(`  // ${method}: not present on ${entry.module}@${DEFAULT_VERSION}`)
+        lines.push(`  // ${method}: not present on ${entry.module}@${version}`)
         continue
       }
       lines.push(`  ${method}: { arity: ${String(shape.arity)}, returnsPromise: ${String(shape.returnsPromise)} },`)

@@ -2,37 +2,35 @@
 
 这页写给维护者，回答一个问题：把仓库钉的那个 DSH 版本往前挪一格，要按什么顺序做，每一步失败说明什么。DSH 是预发布阶段的移动靶，没有任何东西会自动升级：提交的基线加 CI 的 `DSH_TARGET` 钉住一个测过的版本，这页讲的就是这个钉子怎么挪。
 
+机械检查与基线搬运走 `node scripts/release/adapt-dsh.mjs check <version> [--probe]` 和
+`node scripts/release/adapt-dsh.mjs bump <version>`（也可用 `pnpm dsh:check`、`pnpm dsh:bump`）。
+`check` 只读：报告渠道、npm 完整性、支持范围、GitHub tag、将改写的站点与残留旧版本；`--probe`
+在系统临时目录建一次性 profile，核对文案、终端面和方法形状；`--compare-libs` 加比构建产物。
+`bump` 只就地移动声明的版本站点、workspace 钉版和三个 manifest 的 DSH devDependency，再重新生成
+lockfile 并跑版本门禁。源码兼容、测试期望、`DSH_COPY`、`PATCHED_TERMINAL_METHODS`、peer 范围、
+桌面外壳能力与真实主机验收仍需 agent 或维护者判断；下面各节说明它们为什么不能自动化。
+
 ## 1. 先测量，再决定
 
 有过两个自信的错误答案，都是量错了对象：「这个版本不兼容」，以及「有个包不一样所以有活要干」。
 
-**先看渠道。** `npm view @deepseek-ai/dsh dist-tags --json`。`alpha` 不是多数用户在跑的——这不改变这一线要不要适配，只改变 peer 范围该有多保守。
+**先看渠道。** `check` 会打印 `@deepseek-ai/dsh` 的 dist-tags。`alpha` 不是多数用户在跑的——这不改变这一线要不要适配，只改变 peer 范围该有多保守。
 
-**跑得起来吗，插件装得进去吗？** 先装运行时，再装插件。一个只有插件的空目录不是测试：npm 会编出一个没有真实 profile 会有的可选 peer 解析结果，然后报一个在跑 DSH 的机器上根本不会发生的冲突。
+**跑得起来吗，插件装得进去吗？** `check <version> --probe` 在临时目录按仓库的 `overrides` 先装运行
+时、再装可选的插件包（`--plugin-tarball <tgz>`）；它沿用真实 profile 的前两个键，并加
+`dangerouslyAllowAllBuilds` 以免一次性探针停在原生依赖的构建脚本上。一个只有插件的空目录不是测试：
+npm 会编出一个没有真实 profile 会有的可选 peer 解析结果，然后报一个在跑 DSH 的机器上根本不会
+发生的冲突。
 
 ```sh
-mkdir /tmp/probe && cd /tmp/probe
-printf '{"name":"profile","private":true}' > package.json
-printf 'autoInstallPeers: false\nnodeLinker: hoisted\ndangerouslyAllowAllBuilds: true\n' > pnpm-workspace.yaml
-
-pnpm add '@deepseek-ai/dsh@<new-version>'      # 真实运行时
-pnpm add /path/to/dsh-waypoint-<version>.tgz   # 我们的 bundle，走 DSH 走的那条路
+node scripts/release/adapt-dsh.mjs check <new-version> --probe --plugin-tarball /path/to/dsh-waypoint-<version>.tgz
 ```
 
-前两个键与真实 profile 一致；第三个只是别让一次性的探针在 DSH 原生依赖的 `ERR_PNPM_IGNORED_BUILDS` 上停下。
-
-**变了什么？** 不是版本号暗示的东西，也不是 changelog 提到的东西——比构建产物：
+**变了什么？** 不是版本号暗示的东西，也不是 changelog 提到的东西——比构建产物。
+`--compare-libs` 把当前目标与候选版本各装进临时目录，按包的 `lib/` 文件哈希差集报告。
 
 ```sh
-# 包 A = 我们支持的那个发布的一份旧安装，包 B = 新的那份
-for pkg in node_modules/@deepseek-ai/*; do
-  n=$(basename "$pkg")
-  a="old/node_modules/@deepseek-ai/$n/lib"; b="new/node_modules/@deepseek-ai/$n/lib"
-  [ -d "$a" ] && [ -d "$b" ] || continue
-  ha=$(find "$a" -type f -exec sha256sum {} + | sort -k2 | sha256sum)
-  hb=$(find "$b" -type f -exec sha256sum {} + | sort -k2 | sha256sum)
-  [ "$ha" = "$hb" ] || echo "DIFFERS: $n"
-done
+node scripts/release/adapt-dsh.mjs check <new-version> --probe --compare-libs --json
 ```
 
 - **一个包不一样，不自动是我们的问题。** 比文件即可判断差异是不是我们打补丁的那一层；只有同一层 `lib/` 改变，才需要读具体方法契约。
@@ -41,17 +39,11 @@ done
 ## 2. 确认这个发布在 npm 上是完整的
 
 workspace 碰到的每一个包都必须在新版本上存在，否则安装会在中途以很费解的方式失败。
+`check` 和 `bump` 都会逐个核对 `pnpm-workspace.yaml` 的 `overrides` 里的所有 DSH 包；`unknown`
+（网络或认证失败）不算存在。
 
 ```sh
-node -e '
-const { readFileSync } = require("node:fs")
-const yaml = readFileSync("pnpm-workspace.yaml", "utf8")
-const names = [...yaml.matchAll(/^  .(@deepseek-ai\/[a-z0-9-]+).:/gmu)]
-  .map(m => m[1]).filter(n => n !== "@deepseek-ai/cordis")
-console.log(names.join("\n"))
-' | while read -r name; do
-  npm view "$name@<new-version>" version >/dev/null 2>&1 || echo "MISSING: $name"
-done
+node scripts/release/adapt-dsh.mjs check <new-version>
 ```
 
 有两个 peer 不跟 DSH 一起编号。`cordis` 在 `pin-dsh-overrides.mjs` 里是 `4.2.0`，对着一个 `>=4.2.0 <4.3.0` 的 peer——这一线动了，两者一起改。`schemastery` 在这里不钉版本，但插件 peer 的是 `>=3.20.0 <4.0.0`：读新运行时实际解析到的那个，不是根 manifest 声明的，以 lockfile 为准。
@@ -70,6 +62,9 @@ done
 
 **`PATCHED_TERMINAL_METHODS` 被检查两次。** `remote-terminal-controller.test.ts` 把这份清单与 Host 生成的 typert 面对比，于是新增的一个终端方法在那里失败，而不是静默跑在本地 PTY 上；它的 `ctx.inject` 还把同一份清单过一遍 `checkPatchContract()`，所以被改名的方法同样会被记录。测试失败时，把方法加进去并决定它能不能远端作答；永远不要把它从对比里删掉。
 
+`check --probe` 也会把目标版本的 typert 面与这份清单对比，并核对已声明的方法形状；它会把已声明但
+未被捕获的服务、已声明但未声明形状的方法标为未验证，这些需要 agent 或维护者判断。
+
 **`search` 不是一项要求。** 没有它的 Host 对其余每个文件操作都还能用，所以 `remote/files.ts` 用自己的、可追踪的恢复器把它加上，而不是列在这里——列在这里的话，一个没有它的 Host 会被报成坏的。
 
 所以一次基线搬迁之后要一趟手工过：文件面板、一个远端终端、Forge 面板，以及在镜像会话上做一次归档/取消归档往返，而不是一次绿的单元套件。真实主机的验收 harness（`scripts/acceptance/`，见 [acceptance.md](acceptance.md)）负责场景覆盖得了的部分，它的迁移表写明它不覆盖什么。
@@ -81,14 +76,18 @@ done
 - 该包的 `locale/*.json` 只有 `{"meta":…}`，那句文案在打包后的字典里；
 - `@deepseek-ai/dsh-client-locale/src/client/index.ts` 的 `register()` 在同一 namespace 已有该 locale 时**直接抛错**（`locale namespace "…" already has locale "…"`），它的 disposer 也只删除自己注册的那一份。
 
-所以升级时要人工核对 `DSH_COPY` 里的四条字面量——两种语言各一段 `claim` 与一段 `replacement`——是否仍然对得上：
+所以升级时要核对 `DSH_COPY` 里的四条字面量——两种语言各一段 `claim` 与一段 `replacement`——是否
+仍然对得上。`check --probe` 会从目标运行时的 `locales.ts` 读 `delete.desc`，对照两条 `claim` 与
+引号假设；不一致时标为需要 agent 判断，`replacement` 仍由我们决定：
 
 ```
 en: 'Its sessions will appear under Ungrouped.'
 zh: '其会话将显示在“未分组”下。'
 ```
 
-核对方法：从已安装应用的 `app.asar` 里读 `dsh/node_modules/@deepseek-ai/dsh-client-ui-workspace/src/client/locales.ts`，看 `delete.desc` 的 `en` 与 `zh` 值。`workspace-delete-copy.test.ts` 的输入是这段真实全文，所以拼写一变测试就会红——**那是我们要的信号，不要靠改期望值把它压掉**。
+核对来源是 `dsh-client-ui-workspace/src/client/locales.ts` 的 `delete.desc`（`en` 与 `zh` 值），
+已安装应用里它在 `app.asar` 的同一路径下。`workspace-delete-copy.test.ts` 的输入是这段真实全文，
+所以拼写一变测试就会红——**那是我们要的信号，不要靠改期望值把它压掉**。
 
 同一处还依赖 DSH 用弯引号把工作区名字包起来（`“{name}”`）。若换了引号样式，模态框不会被改写，症状是镜像工作区删除了却显示"会话将进入未分组"。
 
@@ -103,20 +102,25 @@ DSH 用 `includePrerelease: true`（`dsh-app-boot` 里的 `unmetRequirements`）
 ## 5. 挪动目标
 
 ```sh
-pnpm install --frozen-lockfile          # 提交的 lock 仍须装得干净
-node scripts/dev/pin-dsh-overrides.mjs <new-version>
-pnpm install --no-frozen-lockfile       # 在 lock 之外解析，和 CI 一样
+node scripts/release/adapt-dsh.mjs check <new-version> --probe
+node scripts/release/adapt-dsh.mjs bump <new-version> --dry-run
 ```
 
-然后 `git checkout pnpm-workspace.yaml pnpm-lock.yaml`。这就是 CI 每次做的事，所以在一个没提交的目标上绿的 CI 就是继续下去的信号。
+`check` 不改 checkout，回答「这个目标在现有树上会出什么问题」；`bump --dry-run` 列出将改写的站点。
+CI 的临时试钉仍由 `scripts/dev/pin-dsh-overrides.mjs` 完成：它从已安装的树重建 `overrides`，
+可能增删成员，所以只用于 CI，不用来搬提交的基线。
 
 **然后挪版本：跑这道门禁，不要靠读清单。**
 
 ```sh
+node scripts/release/adapt-dsh.mjs bump <new-version>
 node scripts/check/check-dsh-version.mjs
 ```
 
-它把 `.github/workflows/ci.yml` 的 `env.DSH_TARGET` 当成唯一权威，逐个核对每个必须跟着它走的落点，失败时点名文件、行号、当前值与应有的值。它会进 `pretypecheck`，所以 `pnpm typecheck` 就会跑到。
+`bump` 改完声明站点与钉版后删除并重新生成 `pnpm-lock.yaml`，核对新版本出现、旧版本为 `0`，然后
+再跑版本门禁；它不改源码、测试期望或 peer 范围。门禁把 `.github/workflows/ci.yml` 的
+`env.DSH_TARGET` 当成唯一权威，逐个核对每个必须跟着它走的落点，失败时点名文件、行号、当前值与
+应有的值。它会进 `pretypecheck`，所以 `pnpm typecheck` 就会跑到。
 
 | 类别 | 落点 | 判定 |
 |---|---|---|
@@ -145,13 +149,18 @@ pnpm build && pnpm typecheck && pnpm test && node scripts/release/release-plugin
 
 ## 6. 搬动提交的基线
 
-`pnpm-workspace.yaml` 与 `pnpm-lock.yaml` 承载基线。三个陷阱：
+`pnpm-workspace.yaml` 与 `pnpm-lock.yaml` 承载基线。`bump` 固化三件事：
 
-- **就地改字符串；不要让脚本重建清单。** `pin-dsh-overrides.mjs` 从**已安装的树**重写 `overrides`，所以跑它可能增删条目。查找替换能保住成员固定——确认数量没变（今天 72：71 个 `@deepseek-ai/dsh-*` 加 `cordis`）。
-- **`pnpm install --lockfile-only` 不会重新解析。** 它报 `Already up to date` 并把旧版本留在 lockfile 里，于是 `--frozen-lockfile` 对着一个陈旧的树通过。删掉 `pnpm-lock.yaml` 重新生成，然后确认 `grep -c '<new-version>' pnpm-lock.yaml` 非零、旧版本为 `0`。
-- **漏掉一个 manifest，lockfile 就会留着旧版本。** 一条残留条目意味着某个 `package.json` 还声明着它：`git grep -n '<old-version>' -- '*package.json'`。
+- **就地改字符串，不重建清单。** 它只替换匹配形状里的版本号，`overrides` 与
+  `minimumReleaseAgeExclude` 的成员集合和 `cordis` 不变。
+- **删除 `pnpm-lock.yaml` 后重新解析。** `pnpm install --lockfile-only` 报 `Already up to date` 并
+  留下旧版本。`bump` 删除后运行 `pnpm install --no-frozen-lockfile`，再核对新版本出现、旧版本为 `0`、
+  `@deepseek-ai/dsh-session` 解析到新版本。
+- **`pnpm-workspace.yaml` 与三个 manifest 一起改。** `bump` 改 CI、声明站点、workspace 两份版本清单和
+  根/插件/agent 的 DSH devDependency；其余仍含旧版本的文件在结果里列出来供 agent 审阅。
 
-脚本只重写 `overrides`，所以 `minimumReleaseAgeExclude` 会留着旧字符串——两份清单都要扫一遍，并同步 `devDependencies` 里的钉版，它们在安装时会被 override 掉，但会误导下一个读的人。然后 `pnpm install --frozen-lockfile` 和 [§5](#5-挪动目标) 的那条链。
+任何待改文件有未提交改动时 `bump` 拒绝覆盖。它不改 `CHANGELOG.md`，也不处理 [§5](#5-挪动目标)
+的验证、测试期望和 [§7](#7-重新确认桌面外壳的能力面) 的桌面核对；完成后运行那条验证链。
 
 ## 7. 重新确认桌面外壳的能力面
 

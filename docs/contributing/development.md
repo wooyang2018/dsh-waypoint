@@ -148,6 +148,7 @@ pnpm verify     # build + test
 | 脚本 | 做什么 |
 |---|---|
 | `release-plugin.mjs` | 打可安装的插件 tarball（`--out` 换目录）；只在 stdout 打印它的路径 |
+| `adapt-dsh.mjs` | 适配新 DSH 版本：`check` 做机械检查，`bump` 搬基线；判断项留给人或 agent（见 [adapting-to-dsh-releases.md](adapting-to-dsh-releases.md)） |
 | `release-preflight.mjs` | 发布前必须通过的每一项检查 |
 | `release-notes.mjs` | 打印 CHANGELOG 里当前版本那一节 |
 | `publish-local.mjs` | 发布到 npm，并逐个验证 tarball 可下载 |
