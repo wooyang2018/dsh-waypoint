@@ -369,9 +369,11 @@ describe('profile lock guard against real processes', { skip }, () => {
   it('leaves a young lock alone even when its holder looks idle', () => {
     // Age is the other half of "no live install could match": any add this script
     // starts is bounded well below the staleness threshold.
+    // `find -mmin +0` matches a file of any age on GNU find, so the fresh case
+    // needs a real threshold rather than the fast suite's zero.
     const fresh = startPackageRun('idle')
     try {
-      const run = runGuard({ lockPid: fresh, lockAgeMinutes: 0, thresholds: { waitSeconds: 1 } })
+      const run = runGuard({ lockPid: fresh, lockAgeMinutes: 0, thresholds: { waitSeconds: 1, staleMinutes: 10 } })
       assert.equal(run.lockExists, true, 'a fresh lock is not evidence of anything')
       assert.equal(run.status, 29)
       assert.equal(run.holderAlive, true, 'a fresh holder must survive')
