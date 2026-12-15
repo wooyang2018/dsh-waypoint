@@ -308,9 +308,9 @@ runtime.record.lastSeq = event.seq + 1
 
 ### seed 与流式的差别
 
-一份快照窗口可能从一条替换链的中间开始，所以 `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把每条替换都改成追加——但检查点例外，那样它就不再是替换了。区间仍被窗口持有的检查点会被放置；区间已丢的会被丢弃，所以一次压缩很久之后才打开的镜像只显示命令行。流式路径（`#appendEvent`，`packages/local-plugin/src/mirror/service.ts`）是活的 `/compact` 走的那条，它从运行时的映射里放置检查点。
+一份快照窗口可能从一条替换链的中间开始，所以 `toSeedEvent`（`packages/local-plugin/src/mirror/events.ts`）把每条替换都改成追加——但检查点例外，那样它就不再是替换了。区间仍被窗口持有的检查点会被放置；区间已丢的会在 seed 前按区间补取：`#mergeCompactionSpansIntoSeed`（`packages/local-plugin/src/mirror/service.ts`）在 `#deepenSeedWindow` 之后、`#buildSeedWindow` 之前扫描检查点，对快照里缺失的远端 seq 用同一条 `session.event-page` 路由、同一份 `mirrorMaxEvents` 预算分页读全，按 seq 排序并回后重跑 `seedWindow` 的完整轮边界——边界够不到区间起点或预算不足就保留原来的丢弃，所以一次压缩很久之后才打开的镜像仍只在区间可证明时显示卡片。流式路径（`#projectEventLocked`，`packages/local-plugin/src/mirror/service.ts`）走的是活的 `/compact` 那条：检查点当前不能放置时，先在同一把投影锁内调用 `#backfillCompactionSpan` 只补缺失区间；页面必须连续覆盖整个区间，任何缺失、非连续、超预算、故意跳过的 seq 或抓取失败都不追加任何事件、直接按今天的规则丢弃，也不把检查点记成 skipped。补取成功后把整段远端区间记进 `runtime.backfilledSpans`，`spanInsideWindow`（`packages/local-plugin/src/mirror/event-projector.ts`）在 `replayWindow` 之外也接受落在已证明补取区间内的替换，且 `adoptSnapshotSequence` 会丢掉与 `nextSeq` 相交或在其后的已证明区间。老 agent 没有 `session.event-page` 能力时不发任何请求，行为不变。
 
-两条路径的差别不是实现选择而是可达信息不同：seed 时没有运行时映射，只有快照窗口；流式时映射就是刚被这次事件推进的那张表。所以 `unplaceableCheckpoint` 只在 seed 一侧被当作"丢弃"的信号使用，流式一侧用的是 `#spanInsideWindow`——前者问"这份窗口能不能证明区间"，后者问"这张表能不能证明区间在窗口内"。
+两条路径的差别不是实现选择而是可达信息不同：seed 时没有运行时映射，只有快照窗口；流式时映射就是刚被这次事件推进的那张表，并且检查点之前可以先用 `#backfillCompactionSpan` 把缺失区间补进这张表。所以 seed 一侧用 `unplaceableCheckpoint` 判断"这份窗口能不能证明区间"，流式一侧用 `#spanInsideWindow` 与补取后的 `localSpan` 判断"这张表能不能证明区间在窗口内、且本地真的持有可替换的节点"。
 
 两个路径都遵守同一条更早的规则：**先取字节，再做投影**。`#prefetchChanges` 与 `prefetchAttachments` 在 `#appendEvent` 之前跑，因为卡片的 `summary()` 读是同步的、而 `HistoricalImageCache` 对失败的条目只删不重试。一次发生在消息可见之后的取字节，会让那张图片在整个会话余下的生命里保持空白。这条顺序不是优化，它是"摘要一旦可见就已经在手边"这句话成立的原因。
 
@@ -321,8 +321,8 @@ runtime.record.lastSeq = event.seq + 1
 | 条件 | 结果 |
 |---|---|
 | 检查点的区间与本地日志有交集，且区间在恢复窗口之内 | 卡片：摘要替代那段历史，与远端一致 |
-| 区间与本地日志无交集（窗口丢了那段历史） | 只有命令行，消息不被替换——比错误地替换掉别的历史好 |
-| 区间非空但伸到恢复窗口之外 | 同上：`#spanInsideWindow` 拒绝放置，而非只替换一部分 |
+| 区间与本地日志无交集（窗口丢了那段历史） | 补取成功且区间在已证明范围内时是卡片；否则只有命令行 |
+| 区间非空但伸到恢复窗口之外 | 补取成功且区间在已证明范围内时是卡片；否则 `#spanInsideWindow` 拒绝放置，而非只替换一部分 |
 | 远端 agent 早于压缩事件支持 | 只有命令行，且永远不会出现卡片 |
 
 第四行的降级是能力协商而不是 bug：这条路径不检查能力，而是让"远端根本不发那些事件"自然产生同样的结果——一条从没到达的事件不需要被解释。这也是为什么这里没有 `session.compaction` 之类的门：**事件的缺席本身就是协商**。

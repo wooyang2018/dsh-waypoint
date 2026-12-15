@@ -274,6 +274,17 @@ export interface MirrorRuntime {
    */
   replayWindow?: { readonly first: number; readonly last: number }
   /**
+   * Historical remote ranges this mount proved by backfilling their events.
+   *
+   * `replayWindow` describes the contiguous tail a re-attach restored; a
+   * compaction checkpoint whose span reaches before that tail used to be refused
+   * even after its missing events had been fetched from the host's explicit page
+   * route. Each entry is a remote range whose every event this mount has seen
+   * (mapped, or filtered by design), so a replacement wholly inside one can be
+   * placed without stretching `replayWindow` backwards.
+   */
+  backfilledSpans: { first: number; last: number }[]
+  /**
    * Assistant end frames waiting for the local seq their remote seq maps to.
    *
    * An end frame carries the **remote** seq, and the mapping may not have reached

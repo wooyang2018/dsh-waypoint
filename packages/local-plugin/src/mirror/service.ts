@@ -47,6 +47,7 @@ import type { Workspace, WorkspaceId, WorkspaceDomainState } from '@deepseek-ai/
 import type {
   RemoteAssistantFrame,
   RemoteSessionEvent,
+  RemoteSessionEventPage,
   RemoteSessionSummary,
   RemoteCommandExecuteResult,
   RemoteGoalRequest,
@@ -157,6 +158,7 @@ import { FALLBACK_MODEL, UNSTATED_SELECTION, appendRemoteEvent, seedWindow, seed
   messageRpcId,
   modelOptions,
   promptParts,
+  replacementResolves,
   remapRemoteEvent,
   safe,
   toSeedEvent,
@@ -400,6 +402,54 @@ const MIRROR_REPLAY_WINDOW = 512
  * rather than the whole mount.
  */
 const PENDING_ASSISTANT_ENDS_LIMIT = 64
+
+/**
+ * The remote replace span of one event, when it is a well-formed bound range.
+ *
+ * A checkpoint is only meaningful as a replacement over a range, and a
+ * malformed span has nothing to backfill. The caller treats absence as "not a
+ * span", exactly as {@link localSpan} does.
+ *
+ * @param event - remote event about to be replayed.
+ * @returns the replace bounds in remote numbering, or undefined.
+ */
+function replaceSpanOf(event: RemoteSessionEvent): { startSeq: number; endSeq: number } | undefined {
+  const op = event.surfaceOp
+  if (typeof op !== 'object' || op === null || op.op !== 'replace') return undefined
+  if (!Number.isSafeInteger(op.startSeq) || !Number.isSafeInteger(op.endSeq)) return undefined
+  if (op.startSeq > op.endSeq) return undefined
+  return { startSeq: op.startSeq, endSeq: op.endSeq }
+}
+
+/**
+ * The contiguous remote ranges of `span` that are absent from `present`.
+ *
+ * Used by both backfill paths to ask for exactly what is missing: events
+ * already mapped (or already present in a seed snapshot) are never requested
+ * again, and a range that would exceed `budget` is abandoned before a request.
+ *
+ * @param span - remote replace bounds.
+ * @param present - remote seqs already held locally.
+ * @param budget - most missing seqs this caller may fetch.
+ * @returns the missing runs, or undefined when the budget cannot cover them.
+ */
+function missingRemoteRanges(
+  span: { readonly startSeq: number; readonly endSeq: number },
+  present: ReadonlySet<number>,
+  budget: number,
+): Array<{ first: number; last: number }> | undefined {
+  const ranges: Array<{ first: number; last: number }> = []
+  let missing = 0
+  for (let seq = span.startSeq; seq <= span.endSeq; seq += 1) {
+    if (present.has(seq)) continue
+    missing += 1
+    if (missing > budget) return undefined
+    const last = ranges.at(-1)
+    if (last !== undefined && last.last + 1 === seq) last.last = seq
+    else ranges.push({ first: seq, last: seq })
+  }
+  return ranges
+}
 
 /**
  * Take the contiguous tail of a replay table, for storage.
@@ -6526,10 +6576,14 @@ export class RemoteMirrorService {
     // flight is what the `#anchorRemoved` check below is for, and creating the
     // anchor first would make that check answer about a directory this call had
     // just made.
-    const snapshot = await this.#deepenSeedWindow(
+    const snapshot = await this.#mergeCompactionSpansIntoSeed(
       host.id,
       remote.sessionId,
-      await this.#hosts.snapshot(host.id, remote.sessionId, this.#config.mirrorMaxEvents),
+      await this.#deepenSeedWindow(
+        host.id,
+        remote.sessionId,
+        await this.#hosts.snapshot(host.id, remote.sessionId, this.#config.mirrorMaxEvents),
+      ),
     )
     const anchor = target.anchor
     await mkdir(anchor, { recursive: true })
@@ -6672,6 +6726,145 @@ export class RemoteMirrorService {
       oldest = first
     }
     return { ...snapshot, events, truncated: oldest > 0 }
+  }
+
+  /**
+   * Fetch the missing remote events of one replace range, bounded and staged.
+   *
+   * Shared by the live backfill and the seed merge. A page holds a contiguous
+   * slice of the durable log, so the missing runs are read run by run, in order,
+   * until every seq in each run is present. Nothing is returned unless all of
+   * them were read: a partial range would let a checkpoint replace only part of
+   * what it summarised, or make a seed claim history it does not hold. A host
+   * too old for the page route, a failed request, a page that makes no progress,
+   * or a budget shortfall all answer nothing.
+   *
+   * @param hostId - host the Session lives on.
+   * @param remoteSessionId - remote Session being read.
+   * @param ranges - missing remote ranges, ascending and disjoint.
+   * @param budget - most remote events this read may request in total.
+   * @returns the fetched events in ascending seq order, or undefined.
+   */
+  async #fetchRemoteSpanEvents(
+    hostId: string,
+    remoteSessionId: string,
+    ranges: readonly { first: number; last: number }[],
+    budget: number,
+  ): Promise<RemoteSessionEvent[] | undefined> {
+    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return undefined
+    const needed = ranges.reduce((sum, range) => sum + (range.last - range.first + 1), 0)
+    if (needed > budget) return undefined
+    const staged = new Map<number, RemoteSessionEvent>()
+    for (const range of ranges) {
+      let from = range.first
+      while (from <= range.last) {
+        const remaining = range.last - from + 1
+        const allowance = budget - staged.size
+        if (allowance <= 0) return undefined
+        const count = Math.min(remaining, allowance)
+        let page: RemoteSessionEventPage
+        try {
+          page = await this.#hosts.eventPage(hostId, remoteSessionId, from, count)
+        } catch (error) {
+          this.#log.warn(
+            'dsh-waypoint: could not read remote events %s–%s of %s for a compaction span: %s',
+            String(from),
+            String(range.last),
+            remoteSessionId,
+            error instanceof Error ? error.message : String(error),
+          )
+          return undefined
+        }
+        if (page.events.length === 0) return undefined
+        let furthest = from - 1
+        for (const event of page.events) {
+          if (event.seq < from || event.seq > range.last) continue
+          if (!staged.has(event.seq)) {
+            if (staged.size >= budget) return undefined
+            staged.set(event.seq, event)
+          }
+          furthest = Math.max(furthest, event.seq)
+        }
+        if (furthest < from) return undefined
+        const next = Math.max(page.nextSeq, furthest + 1)
+        if (next <= from) return undefined
+        if (next > range.last) break
+        if (!page.more) return undefined
+        from = next
+      }
+    }
+    const events: RemoteSessionEvent[] = []
+    for (const range of ranges) {
+      for (let seq = range.first; seq <= range.last; seq += 1) {
+        const event = staged.get(seq)
+        if (event === undefined) return undefined
+        events.push(event)
+      }
+    }
+    return events
+  }
+
+  /**
+   * Merge the events a seed's compaction checkpoint needs but its window lost.
+   *
+   * Opening a long compressed Session serves only its newest tail, so a
+   * checkpoint whose replace span reaches before that tail used to be dropped and
+   * the mirror showed only the command line. The host's explicit page route is
+   * the same one `#deepenSeedWindow` uses; here it fills just the seqs a
+   * checkpoint cites that the snapshot does not hold, and only when every one of
+   * them can be read inside `mirrorMaxEvents`. The merged events are sorted by
+   * seq so `seedWindow` still decides its complete-turn boundary, and a boundary
+   * or budget that cannot reach the span start leaves today's drop in place.
+   *
+   * @param hostId - host the Session lives on.
+   * @param remoteSessionId - remote Session being seeded.
+   * @param snapshot - the (possibly deepened) snapshot.
+   * @returns the snapshot, widened only when a checkpoint span was completed.
+   */
+  async #mergeCompactionSpansIntoSeed(
+    hostId: string,
+    remoteSessionId: string,
+    snapshot: SessionSnapshot,
+  ): Promise<SessionSnapshot> {
+    const present = new Set(snapshot.events.map(event => event.seq))
+    const candidates: Array<{ event: RemoteSessionEvent; span: { startSeq: number; endSeq: number } }> = []
+    for (const event of snapshot.events) {
+      if (!isCompactionCheckpoint(event)) continue
+      const span = replaceSpanOf(event)
+      if (span === undefined) continue
+      if (missingRemoteRanges(span, present, this.#config.mirrorMaxEvents)?.length === 0) continue
+      candidates.push({ event, span })
+    }
+    // No checkpoint needs any seq the snapshot lacks: an ordinary seed must not
+    // touch the host capability probe at all (and some compositions have no such
+    // probe to call).
+    if (candidates.length === 0) return snapshot
+    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return snapshot
+    let budget = this.#config.mirrorMaxEvents
+    let merged = [...snapshot.events]
+    let changed = false
+    for (const { span } of candidates) {
+      const ranges = missingRemoteRanges(span, present, budget)
+      if (ranges === undefined || ranges.length === 0) continue
+      const fetched = await this.#fetchRemoteSpanEvents(hostId, remoteSessionId, ranges, budget)
+      if (fetched === undefined) continue
+      const additions = fetched.filter(item => !present.has(item.seq))
+      if (additions.length === 0) continue
+      const candidate = [...merged, ...additions].sort((left, right) => left.seq - right.seq)
+      // `seedWindow` may still drop the opening partial turn of a truncated seed.
+      // A boundary that cannot reach the span start would leave only part of the
+      // checkpoint's range in the seed, so it keeps today's drop instead.
+      const windowed = seedWindow({ ...snapshot, events: candidate })
+      if ((windowed.events[0]?.seq ?? 0) > span.startSeq) continue
+      merged = candidate
+      for (const item of additions) present.add(item.seq)
+      budget -= additions.length
+      changed = true
+    }
+    if (!changed) return snapshot
+    // The merge filled a span inside the window, not the window's missing
+    // prefix; `deepen` and `seedWindow` still own the start boundary.
+    return { ...snapshot, events: merged }
   }
 
   #buildSeedWindow(
@@ -7216,6 +7409,7 @@ export class RemoteMirrorService {
       pending: undefined,
       waiters: [],
       skippedRemoteSeqs: new Set(),
+      backfilledSpans: [],
       noiseWarned: false,
       changesTurns: new Map(seededChanges),
       expiredQuestions: new Set(),
@@ -7754,45 +7948,67 @@ export class RemoteMirrorService {
     runtime: MirrorRuntime,
     event: RemoteSessionEvent,
   ): Promise<'duplicate' | 'past-gap' | 'projected' | 'skipped'> {
-    return this.#projectionStep(runtime, async () => {
-      // Re-read both guards inside the lock: another pass may have consumed this seq
-      // or advanced the floor past it while this one waited for a lane.
-      if (runtime.stopped || this.#disposed) return 'duplicate' as const
-      if (event.seq < runtime.record.lastSeq) return 'duplicate' as const
-      if (event.seq !== runtime.record.lastSeq) {
-        // A gap is not a failure, and `lastError` is the field that says "the mirror's
-        // last reported failure" — the poll clears it on every successful pass and uses
-        // it to suppress a repeating warning, so writing a gap there made a healthy
-        // mirror look like a failing one and left the string behind for good once the
-        // stream returned. The caller decides what to do about the hole; this answers
-        // only that one is there.
-        return 'past-gap' as const
-      }
-      // Where the local log stood before this event. `#appendEvent` appends through the
-      // Session, so the delta is exactly "did a node get placed".
-      const localBefore = runtime.session.seq
-      let skipped = false
-      try {
-        // Fetch first, then project, on every path: the card's `summary()` read is
-        // synchronous and the image loader does not retry a miss, so the bytes have to
-        // be in the local store before any client can observe the event. The stream
-        // skipped both for a while, which is how a live `read_image` result could end
-        // up permanently blank.
-        await this.#prefetchChanges(runtime, event)
-        await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
-        this.#appendEvent(runtime, event)
-      } catch (error) {
-        // One event the local projection rejects must not freeze every event after it.
-        // Skipping keeps the mirror live; the transcript records the hole so the loss
-        // is visible rather than silent.
-        skipped = true
-        this.#noteSkipped(runtime, event, error)
-      }
-      this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
-      if (skipped) this.#skipEvent(runtime, event.seq)
-      else this.#advancePosition(runtime, event)
-      return skipped ? 'skipped' as const : 'projected' as const
-    })
+    return this.#projectionStep(runtime, () => this.#projectEventLocked(runtime, event))
+  }
+
+  /**
+   * The projection step, run with this mirror's lock already held.
+   *
+   * Split from {@link #projectEvent} so a compaction backfill can happen inside
+   * the same critical section — before `#appendEvent` decides placement — without
+   * re-entering the non-reentrant lock. Nothing here may call `#projectEvent` or
+   * `#projectionStep`.
+   *
+   * @param runtime the mirror being advanced.
+   * @param event the remote event to consider.
+   * @returns what happened, for the caller to log or stop accordingly.
+   */
+  async #projectEventLocked(
+    runtime: MirrorRuntime,
+    event: RemoteSessionEvent,
+  ): Promise<'duplicate' | 'past-gap' | 'projected' | 'skipped'> {
+    // Re-read both guards inside the lock: another pass may have consumed this seq
+    // or advanced the floor past it while this one waited for a lane.
+    if (runtime.stopped || this.#disposed) return 'duplicate' as const
+    if (event.seq < runtime.record.lastSeq) return 'duplicate' as const
+    if (event.seq !== runtime.record.lastSeq) {
+      // A gap is not a failure, and `lastError` is the field that says "the mirror's
+      // last reported failure" — the poll clears it on every successful pass and uses
+      // it to suppress a repeating warning, so writing a gap there made a healthy
+      // mirror look like a failing one and left the string behind for good once the
+      // stream returned. The caller decides what to do about the hole; this answers
+      // only that one is there.
+      return 'past-gap' as const
+    }
+    if (isCompactionCheckpoint(event) && replaceSpanOf(event) !== undefined
+      && (!replacementResolves(event, runtime.remoteToLocalSeq) || !this.#spanInsideWindow(runtime, event))
+      && !this.#spanAlreadyBackfilled(runtime, event)) {
+      await this.#backfillCompactionSpan(runtime, event)
+    }
+    // Where the local log stood before this event. `#appendEvent` appends through the
+    // Session, so the delta is exactly "did a node get placed".
+    const localBefore = runtime.session.seq
+    let skipped = false
+    try {
+      // Fetch first, then project, on every path: the card's `summary()` read is
+      // synchronous and the image loader does not retry a miss, so the bytes have to
+      // be in the local store before any client can observe the event. The stream
+      // skipped both for a while, which is how a live `read_image` result could end
+      // up permanently blank.
+      await this.#prefetchChanges(runtime, event)
+      await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
+      this.#appendEvent(runtime, event)
+    } catch (error) {
+      // One event the local projection rejects must not freeze every event after it.
+      // Skipping keeps the mirror live; the transcript records the hole so the loss
+      // is visible rather than silent.
+      skipped = true
+      this.#noteSkipped(runtime, event, error)
+    }
+    this.#noteProjection(runtime, event, runtime.session.seq > localBefore)
+    if (skipped) this.#skipEvent(runtime, event.seq)
+    else this.#advancePosition(runtime, event)
+    return skipped ? 'skipped' as const : 'projected' as const
   }
 
   async #projectionStep<T>(runtime: MirrorRuntime, work: () => Promise<T>): Promise<T> {
@@ -8164,6 +8380,185 @@ export class RemoteMirrorService {
         )
       })
     }
+  }
+
+  /**
+   * Rebuild a compaction checkpoint whose replace span lies outside this mount's
+   * proved range by fetching the missing remote events first.
+   *
+   * Runs inside the projection lock, before `#appendEvent` chooses whether the
+   * checkpoint can be placed. A host too old for the page route is left untouched;
+   * a failed, incomplete, over-budget or deliberately skipped range appends
+   * nothing and lets the checkpoint take today's drop. Everything fetched is
+   * validated and staged before a single local append, so a partial page can
+   * never leave half a card's history in the transcript.
+   *
+   * @param runtime - the mirror about to project the checkpoint.
+   * @param checkpoint - the compaction checkpoint event.
+   */
+  async #backfillCompactionSpan(runtime: MirrorRuntime, checkpoint: RemoteSessionEvent): Promise<void> {
+    if (runtime.stopped || this.#disposed) return
+    const span = replaceSpanOf(checkpoint)
+    if (span === undefined) return
+    const hostId = runtime.record.hostId
+    const remoteSessionId = runtime.record.remoteSessionId
+    if (!this.#hosts.supportsAgent(hostId, 'session.event-page')) return
+    for (let seq = span.startSeq; seq <= span.endSeq; seq += 1) {
+      if (runtime.skippedRemoteSeqs.has(seq)) {
+        this.#log.debug(
+          'dsh-waypoint: not backfilling compaction span %s–%s of %s: seq %s was deliberately skipped',
+          String(span.startSeq),
+          String(span.endSeq),
+          remoteSessionId,
+          String(seq),
+        )
+        return
+      }
+    }
+    const present = new Set(runtime.remoteToLocalSeq.keys())
+    const budget = this.#config.mirrorMaxEvents
+    const ranges = missingRemoteRanges(span, present, budget)
+    if (ranges === undefined) {
+      this.#log.warn(
+        'dsh-waypoint: compaction span %s–%s of %s exceeds the backfill budget (%d events)',
+        String(span.startSeq),
+        String(span.endSeq),
+        remoteSessionId,
+        budget,
+      )
+      return
+    }
+    if (ranges.length === 0) return
+    const fetched = await this.#fetchRemoteSpanEvents(hostId, remoteSessionId, ranges, budget)
+    if (fetched === undefined) return
+    // Every event the checkpoint names must now be accounted for: already mapped,
+    // or fetched in full. Anything else means the page could not prove the span.
+    const fetchedSeqs = new Set(fetched.map(event => event.seq))
+    for (let seq = span.startSeq; seq <= span.endSeq; seq += 1) {
+      if (!present.has(seq) && !fetchedSeqs.has(seq)) {
+        this.#log.warn(
+          'dsh-waypoint: compaction span %s–%s of %s is incomplete (missing remote seq %s); keeping the command line only',
+          String(span.startSeq),
+          String(span.endSeq),
+          remoteSessionId,
+          String(seq),
+        )
+        return
+      }
+    }
+    const selected = fetched.filter(event =>
+      !isInjectedContext(event) && eventRole(event.type) !== 'local-only')
+    // A surface replacement can only be laid over a log that holds at least one
+    // node from the span; a span made only of injected context or local-only
+    // records has nothing to replace and is dropped rather than appended.
+    const prospective = new Map(runtime.remoteToLocalSeq)
+    let nextLocal = localSeq(runtime.session)
+    for (const event of selected) {
+      if (!prospective.has(event.seq)) prospective.set(event.seq, nextLocal)
+      nextLocal += 1
+    }
+    if (localSpan(checkpoint, prospective) === undefined) {
+      this.#log.debug(
+        'dsh-waypoint: compaction span %s–%s of %s holds no placeable local node; keeping the command line only',
+        String(span.startSeq),
+        String(span.endSeq),
+        remoteSessionId,
+      )
+      return
+    }
+    try {
+      for (const event of selected) {
+        await this.#prefetchChanges(runtime, event)
+        await prefetchAttachments(this.#forAttachments(), this.#hosts, runtime, event)
+      }
+    } catch (error) {
+      this.#log.warn(
+        'dsh-waypoint: could not prefetch compaction span %s–%s of %s: %s',
+        String(span.startSeq),
+        String(span.endSeq),
+        remoteSessionId,
+        error instanceof Error ? error.message : String(error),
+      )
+      return
+    }
+    for (const event of selected) {
+      this.#attribution.noteReplayedDirectory(hostId, event)
+      runtime.applyingRemote = true
+      let mappedSeq: number | undefined
+      const before = runtime.session.seq
+      try {
+        mappedSeq = appendRemoteEvent(
+          runtime.session,
+          remapRemoteEvent(event, runtime.remoteToLocalSeq, runtime.skippedRemoteSeqs),
+          runtime,
+        )
+      } catch (error) {
+        this.#log.warn(
+          'dsh-waypoint: could not append backfilled remote %s (seq %s) of %s: %s',
+          event.type,
+          String(event.seq),
+          remoteSessionId,
+          error instanceof Error ? error.message : String(error),
+        )
+        return
+      } finally {
+        runtime.applyingRemote = false
+      }
+      const after = runtime.session.seq
+      if (event.type === 'workspace/changes') {
+        const turn = (event.data as { turn?: unknown } | undefined)?.turn
+        const local = mappedSeq ?? (after > before ? after - 1 : undefined)
+        if (typeof turn === 'number' && local !== undefined) runtime.changesTurns.set(local, turn)
+      }
+      if (mappedSeq !== undefined) runtime.remoteToLocalSeq.set(event.seq, mappedSeq)
+      else if (after > before) runtime.remoteToLocalSeq.set(event.seq, after - 1)
+    }
+    // The transcript now holds remote nodes older than `lastSeq`; without this
+    // the next mount would read them as content the record failed to account for.
+    this.#markPlaced(runtime.record, runtime.session)
+    this.#recordBackfilledSpan(runtime, span)
+  }
+
+  /**
+   * Remember a remote range this mount proved by backfilling every event in it.
+   *
+   * Ranges are merged when they touch so `spanInsideWindow` answers over the
+   * union without the list growing per compaction.
+   *
+   * @param runtime - the mirror that proved the range.
+   * @param span - remote replace bounds whose every seq was fetched or held.
+   */
+  #recordBackfilledSpan(runtime: MirrorRuntime, span: { startSeq: number; endSeq: number }): void {
+    const ranges = [...(runtime.backfilledSpans ?? []), { first: span.startSeq, last: span.endSeq }]
+      .sort((left, right) => left.first - right.first)
+    const merged: { first: number; last: number }[] = []
+    for (const range of ranges) {
+      const last = merged.at(-1)
+      if (last !== undefined && range.first <= last.last + 1) {
+        last.last = Math.max(last.last, range.last)
+      } else {
+        merged.push({ ...range })
+      }
+    }
+    runtime.backfilledSpans = merged
+  }
+
+  /**
+   * Whether this event's replace span is already inside a proved backfilled range.
+   *
+   * A checkpoint that was rebuilt once — or whose fetched events were appended
+   * by a previous attempt — must not be fetched again on a later replay.
+   *
+   * @param runtime - the mirror that would place the event.
+   * @param event - the checkpoint about to be replayed.
+   * @returns true when the span already lies inside a proven backfilled range.
+   */
+  #spanAlreadyBackfilled(runtime: MirrorRuntime, event: RemoteSessionEvent): boolean {
+    const span = replaceSpanOf(event)
+    if (span === undefined) return false
+    return (runtime.backfilledSpans ?? []).some(
+      range => span.startSeq >= range.first && span.endSeq <= range.last,
+    )
   }
 
   #onLocalSessionEvent(session: Session, event: SessionEvent): void {

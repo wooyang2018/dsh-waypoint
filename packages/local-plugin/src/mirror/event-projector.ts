@@ -96,6 +96,15 @@ export function adoptSnapshotSequence(runtime: MirrorRuntime, nextSeq: number): 
   for (const seq of [...runtime.pendingAssistantEnds.keys()]) {
     if (seq >= nextSeq) runtime.pendingAssistantEnds.delete(seq)
   }
+  // A proven historical range is the same kind of claim as the table above: the
+  // range says every remote event in it was seen by this mount, and a snapshot
+  // jump to a later position leaves the numbering that range described behind.
+  // A range that reaches the new position is no longer proved in full, so it is
+  // dropped whole rather than trimmed — a partial range would claim events the
+  // jump skipped.
+  if (runtime.backfilledSpans !== undefined) {
+    runtime.backfilledSpans = runtime.backfilledSpans.filter(range => range.last < nextSeq)
+  }
   runtime.replayWindow = undefined
 }
 
@@ -117,7 +126,15 @@ export function spanInsideWindow(runtime: MirrorRuntime, event: RemoteSessionEve
   if (window === undefined) return true
   const span = event.surfaceOp
   if (typeof span !== 'object') return true
-  return span.startSeq >= window.first && span.endSeq <= window.last
+  if (span.startSeq >= window.first && span.endSeq <= window.last) return true
+  // A span whose missing events were fetched and appended by a complete
+  // backfill is proved over that range even though `replayWindow` still starts
+  // at the restored tail. The range is recorded whole, so extending the window
+  // is unnecessary — and wrong, because it would claim everything between the
+  // restored tail and the backfilled span on one compaction's word.
+  return (runtime.backfilledSpans ?? []).some(
+    range => span.startSeq >= range.first && span.endSeq <= range.last,
+  )
 }
 
 /**
