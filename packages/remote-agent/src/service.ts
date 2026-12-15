@@ -2177,6 +2177,7 @@ export class RemoteAgentService {
       // owns is what every connected client still dials.
       const current = await readState(this.config.stateFile).catch(() => undefined)
       if (current !== undefined && stateOwnedByOther(current, this.#state.pid)) {
+        // Only the state write is skipped; terminals above are already disposed.
         this.ctx.logger.info(
           'dsh-waypoint-agent: leaving state file alone; pid %d owns it now',
           current.pid,

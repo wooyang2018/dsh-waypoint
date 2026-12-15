@@ -85,7 +85,10 @@ function stubContext(): { ctx: unknown; warnings: string[] } {
 }
 
 describe('a state record belongs to the process it names', () => {
-  it('is not ours while a different owner is still running', () => {
+  it('is not ours when it names a different pid with no recorded stop', () => {
+    // The predicate reads only `stoppedAt`; liveness is `describeLiveSquatter`'s
+    // job (it takes a probe). A killed owner also leaves no `stoppedAt`, and this
+    // guard still keeps that record for the startup probe to classify.
     assert.equal(stateOwnedByOther(record(4242), process.pid), true)
   })
 
@@ -105,8 +108,8 @@ describe('a state record belongs to the process it names', () => {
   })
 })
 
-describe('an exiting process leaves a live owner alone', () => {
-  it('keeps the state file a different, running owner wrote', async () => {
+describe('an exiting process leaves another owner record alone', () => {
+  it('keeps the state file written by a different owner', async () => {
     // The measured collision, in order: our listener binds and writes its state,
     // the second process starts and exits, and *its* dispose overwrites the file
     // with its own stopped record — after which the first process exits and, before

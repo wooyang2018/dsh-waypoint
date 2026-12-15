@@ -150,19 +150,24 @@ export function withStopped(state: AgentState, now = new Date().toISOString()): 
 }
 
 /**
- * Whether a state file now names a live owner other than this process.
+ * Whether a state file names another owner that has not recorded its own stop.
  *
  * The mirror image of {@link describeLiveSquatter}: that one keeps a *second*
  * process from starting, this one keeps the *first* from erasing the second's
- * record on the way out. A process that exited after this one started has
- * already written its own final state over the file; writing ours unconditionally
- * would then overwrite the survivor's port with `null` and make the host look
- * stopped while the listener is still serving.
+ * record on the way out. A process that exited while this one still served wrote
+ * its own final state over the file; writing ours unconditionally would then
+ * overwrite the survivor's port with `null` and make the host look stopped while
+ * the listener is still serving.
  *
  * A record whose owner has stopped is safe to replace — that is the ordinary
  * restart, where the file should end up saying what this process did. A record
- * naming this process is ours. Only a different, currently running owner is
- * somebody else's to keep.
+ * naming this process is ours. Only a record naming a different pid with no
+ * `stoppedAt` is somebody else's to keep.
+ *
+ * This predicate reads only `stoppedAt`; it does not probe whether the other pid
+ * is still alive. That judgement belongs to {@link describeLiveSquatter}, which
+ * takes a `probe` for it. A record left by a killed process has no `stoppedAt`,
+ * so it is kept here; the next startup probe classifies that pid as dead.
  *
  * @param current - the state file read just before this write, if any.
  * @param self - this process's pid.
