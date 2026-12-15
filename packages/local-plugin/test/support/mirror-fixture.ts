@@ -585,6 +585,8 @@ export function harness(
   let failUpdateQueue: Error | undefined
   /** Failure the fake host answers `snapshot` with, while one is set. */
   let failSnapshot: Error | undefined
+  /** Failure the fake host answers `eventPage` with, while one is set. */
+  let failEventPage: Error | undefined
   let failEnter = false
   let createdPreset: string | undefined
   const attached: string[] = []
@@ -1073,6 +1075,7 @@ export function harness(
     /** One explicit page of a fake durable log. */
     async eventPage(_hostId: string, sessionId: string, from: number, count: number) {
       eventPageCalls.push({ sessionId, from, count })
+      if (failEventPage !== undefined) throw failEventPage
       const next = (eventPages.get(sessionId) ?? []).shift()
       if (next === undefined) return { events: [], nextSeq: from, more: false }
       // The staged rows are the raw shape a fake log carries; the mirror reads them
@@ -1388,6 +1391,10 @@ export function harness(
     setEventPages(sessionId: string, pages: Array<readonly { seq: number; time: string; type: string; data: unknown }[]>) {
       eventPages.set(sessionId, [ ...pages ])
     },
+    /** Refuse every `eventPage` with this failure until it is cleared. */
+    setEventPageFailure(value: Error | undefined) { failEventPage = value },
+    /** Change the configured history window for the next call. */
+    setMirrorMaxEvents(value: number) { (config as { mirrorMaxEvents: number }).mirrorMaxEvents = value },
     subagentStarts,
     subagentObservations,
     subagentDisposals,
