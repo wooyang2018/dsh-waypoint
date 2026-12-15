@@ -11,6 +11,8 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --scenario env-certif
 node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/acceptance/<run>/judgement.json
 ```
 
+`run.mjs` 与 `suite.mjs` 默认先构建并打包当前 checkout，再开始任何主机探测：先后执行工作区的 `pnpm -r build` 与 `scripts/release/release-plugin.mjs`，把选中的插件归档连同 mtime 复制到本次产物的 `artifact/` 目录，构建输出写入 `build.log`。因此手边没有新 tarball、或源码改过而 `lib/` 还是旧的，都不再需要先手工构建。`suite.mjs` 只构建一次，所有场景共用同一份归档。`--no-build` 改用 checkout 中现有最新归档，`--plugin-spec <tgz>` 改用指定归档；两者都跳过构建，但后面的陈旧检查仍会执行。
+
 ## 本页导航
 
 这页很长，因为「验收」这件事同时包含了运行器、驱动、场景与判定。按你手上的问题跳：
@@ -68,7 +70,7 @@ node scripts/acceptance/run.mjs --target <ssh-destination> --judge test-results/
 
 报告但不阻塞的：缺 `systemd --user` bus（部署是 `nohup`）、`/tmp` 空间偏低、进程列表为空时压根没有 `dsh web` 在跑，以及 `agent.json` 记着一个与磁盘上那个包不同的构建。
 
-最后一行判的是**包**，不是 `agent.json`：状态文件记的是「装的时候是什么」，另一个客户端重连会把它改写，所以两处都读而只有包作准。期望值取自这次要装的**插件归档**——驱动装的是最新的 `packages/local-plugin/*.tgz`，插件推给主机的是那个归档里的 agent 条目，版本从条目名读——而不是 `packages/local-plugin/assets/`：`pnpm build` 会刷新后者，只有 `release-plugin.mjs` 才把插件重新打一遍，所以「重 build 但没重打包」的 checkout 带的是上一份 agent，拿 `assets/` 去比恰好会把这种构建判成干净的。
+最后一行判的是**包**，不是 `agent.json`：状态文件记的是「装的时候是什么」，另一个客户端重连会把它改写，所以两处都读而只有包作准。期望值取自这次要装的**插件归档**——运行器把本次构建的归档快照传给驱动，插件推给主机的是那个归档里的 agent 条目，版本从条目名读——而不是 `packages/local-plugin/assets/`：`pnpm build` 会刷新后者，只有 `release-plugin.mjs` 才把插件重新打一遍，所以「重 build 但没重打包」的 checkout 带的是上一份 agent，拿 `assets/` 去比恰好会把这种构建判成干净的。
 
 `requires.agentVersion` 由 `run.mjs` 从那个归档填入，不写进场景文件。场景自己写它只为钉一个旧构建（会以 `scenarios.lock.json` 的 diff 进评审），写 `false` 是「测部署本身」的退出，而 `pluginConfig.autoProvision: true` 把旧包降级成 warning：那种运行按设计会在连接时把 agent 对账成这个构建，所以旧包不是它将测量的事实，而是它将替换的事实。
 
@@ -304,7 +306,7 @@ node scripts/acceptance/suite.mjs --target <host> --skip forward-publish --out t
 有**五项检查不写在任何场景里**：它们是运行本身的性质，不是某个场景的断言。前三项在步骤之前跑，后两项在之后；前两项不需要主机，所以连 `agent` 驱动的运行也会跑它们。
 
 - **`package.clean-archive`** —— 打好的插件里没有嵌套的 `node_modules/`，也不夹带一个 terminal-controller fork。这是被删掉的 `install.spec.ts` 钉住的打包性质，搬到了每次运行本来就在测量的地方：制品。
-- **`package.fresh-archive`** —— 那个 tarball 比本 checkout 新。驱动装的是 `packages/local-plugin` 里最新的 tarball，所以跳过 `pnpm build` 的运行测的是一个更旧的插件；不检查这一条，一个已删掉的功能还能「通过」。
+- **`package.fresh-archive`** —— 归档比全部工作区源码新，各包 `lib/` 不陈旧，且归档里的 agent 就是 `packages/local-plugin/assets/` 当前构建的那一个。`run.mjs` 默认先构建再检查；用 `--no-build` 或 `--plugin-spec` 跳过构建时，这一项仍会判出陈旧或混用的归档。
 - **`package.agent-build`** —— 主机上的 `waypoint-agent/agent-package.tgz` 就是本 checkout 打出来的那个构建。`agent.json` 记的是「装过什么」而不是「正在跑什么」，另一个客户端重连时会改写它；只有部署的那个包说了算。这一项与 `certify` 里的 `agentVersion` 门禁是一件事的两端：门禁拒绝不匹配的环境，这一项把结论写进每一份 verdict。checkout 没跑过 `pnpm build` 时它是 `skipped` 而不是 `pass`，因为「没有产物」不是「产物一致」。同一条比较在 `env-certify` 里还有一份 `env.certify` 步的 `core.agent-build`，所以那台主机能不能用，一次 `--scenario env-certify` 就答完了。
 - **`run.identity-stable`** —— 远端 agent 还是这次运行测量的那个构建。一次连接可能重装一个版本不同的 agent，而桌面应用每次连接都推自己的 bundle，所以 pid 变了意味着下一次运行会测到别的东西。声明了 `requires.fault` 的场景把它报成 `skipped`：pid 本来就该变。
   **但故障有两种，只有一种要声明 `requires.fault`。** 重启或停掉远端进程会改变 agent 的 pid，那是 `host-restart-*` 与 `session-fork`；而 `host.disconnect` / `host.connect` 只动**本机这次运行自己的隧道**，远端进程与它的状态文件都不变，这一条于是仍然有效——`session-archive-refused` 就靠它证明断连那次归档确实没打到远端。给断连场景也挂上 `requires.fault`，等于关掉了这一条在它失败时最该抓的那个东西。

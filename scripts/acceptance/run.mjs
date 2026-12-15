@@ -29,11 +29,12 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { readManifest, repoRoot } from '../lib/paths.mjs'
+import { BuildPreparationError, prepareAcceptanceArtifact } from './build.mjs'
 import { applyExpect, applyJudgement, createChecks, exact, expandMarkers, fold, judged, skipped, tally, thrownError } from './checks.mjs'
 import { hostApi, startHost } from './drivers/host.mjs'
 import { startDesktop } from './drivers/desktop.mjs'
 import { certify, probe, readAgentState } from './env.mjs'
-import { archiveIsStale, bundledAgentIn, inspectPluginTarball, newestSourceMtime } from './package-contract.mjs'
+import { archiveFreshnessProblems, bundledAgentIn, inspectPluginTarball } from './package-contract.mjs'
 import { validateCitation } from './evidence.mjs'
 import { redact, redactDeep } from './redact.mjs'
 import { VERBS } from './verbs.mjs'
@@ -165,7 +166,8 @@ const args = parseArgs(process.argv.slice(2))
 if (args.help === true) {
   process.stdout.write(
     'usage: run.mjs --target <ssh-destination> [--scenario <id>] [--driver agent|host|ui] [--profile web]\n'
-    + '                     [--out <dir>] [--json] [--force] [--judge <file>] [--allow-model]\n',
+    + '                     [--out <dir>] [--json] [--force] [--judge <file>] [--allow-model]\n'
+    + '                     [--no-build] [--plugin-spec <tgz>]\n',
   )
   process.exit(0)
 }
@@ -287,10 +289,47 @@ const dshTarget = requirements.dshVersion
   ?? String(manifest.devDependencies?.['@deepseek-ai/dsh-session'] ?? '')
 const stamp = new Date().toISOString().replace(/[:.]/gu, '-')
 const runId = `${stamp}-${scenarioId}`
+const requestedOutDir = resolve(stringArg(args, 'out', join(repoRoot, 'test-results', 'acceptance', runId)))
+const noBuild = args['no-build'] === true
+const requestedPluginSpec = stringArg(args, 'plugin-spec', '')
+/** @type {{ tarball: string, logPath: string, mode: 'built' | 'skipped' | 'provided' } | undefined} */
+let prepared
+if (noBuild && requestedPluginSpec !== '') {
+  process.stderr.write('run.mjs: --no-build and --plugin-spec cannot be used together\n')
+  process.exit(2)
+}
+try {
+  prepared = await prepareAcceptanceArtifact({
+    outDir: requestedOutDir,
+    noBuild,
+    pluginSpec: requestedPluginSpec === '' ? undefined : requestedPluginSpec,
+  })
+} catch (error) {
+  const stage = error instanceof BuildPreparationError ? error.stage : 'artifact'
+  const message = redact(error instanceof Error ? error.message : String(error))
+  process.stderr.write(`run.mjs: acceptance ${stage} failed: ${message}\n`)
+  if (args.json === true) {
+    process.stdout.write(`${JSON.stringify({
+      runId,
+      scenario: scenarioId,
+      target,
+      driver,
+      verdict: 'environment-invalid',
+      tally: { total: 0, pass: 0, fail: 0, inconclusive: 0, skipped: 0 },
+      checks: [],
+      identity: {},
+      environment: { status: 'invalid', problems: [`acceptance ${stage} failed: ${message}`], warnings: [] },
+      evidence: [],
+    }, null, 2)}\n`)
+  }
+  process.exit(2)
+}
+const artifactSnapshot = prepared.tarball
+const buildLogPath = prepared.logPath
 // The remote agent must match the build this run installs and measures, which a
 // development build stamps differently from the manifest; the tarball name is the
 // only place that version exists.
-const tarball = inspectPluginTarball()
+const tarball = inspectPluginTarball(artifactSnapshot)
 const buildVersion = tarball.tarball === undefined
   ? String(manifest.version)
   : (/([0-9][^/\\]*)\.tgz$/u.exec(tarball.tarball)?.[1] ?? String(manifest.version))
@@ -324,7 +363,7 @@ if (agentVersion !== false) requirements.agentVersion = agentVersion
 else delete requirements.agentVersion
 const agentTarget = agentVersion === false ? '<opted out>' : String(agentVersion)
 
-const outDir = resolve(stringArg(args, 'out', join(repoRoot, 'test-results', 'acceptance', runId)))
+const outDir = requestedOutDir
 mkdirSync(outDir, { recursive: true })
 const logPath = join(outDir, 'run.log')
 
@@ -350,6 +389,8 @@ function writeArtifact(name, value) {
 }
 
 log(`scenario=${scenarioId} driver=${driver} target=${target} profile=${profile}`)
+log(`artifact mode=${prepared.mode} tarball=${artifactSnapshot}`)
+log(`build log=${buildLogPath}`)
 log(`identity manifest=${markers.manifest} dshTarget=${markers.dshTarget} agent=${agentTarget}`)
 
 /** @type {EnvFacts} */
@@ -435,25 +476,18 @@ if (agentVersion === false) {
   )
 }
 
-// The artifact has to be *this checkout's* build. The driver installs the newest
-// tarball in `packages/local-plugin`, so a run that skipped `pnpm build` measures
-// an older plugin — and the agent it provisions is the one that tarball carries,
-// which is how a scenario can silently pass against a feature that is not there.
-const pluginDir = join(repoRoot, 'packages', 'local-plugin')
-if (tarball.tarball === undefined) {
-  skipped(checks, 'package.fresh-archive', 'the packed plugin is newer than this checkout', 'no plugin tarball was present to inspect')
-} else {
-  const stale = archiveIsStale(tarball.tarball, newestSourceMtime(pluginDir))
-  exact(
-    checks,
-    'package.fresh-archive',
-    'the packed plugin is newer than this checkout',
-    !stale,
-    stale
-      ? 'the newest tarball predates packages/local-plugin/src; run pnpm build then node scripts/release/release-plugin.mjs'
-      : 'fresh',
-  )
-}
+// The artifact has to be *this checkout's* build. The default preparation builds
+// and packs first; a run that explicitly skips it is allowed to check an older
+// archive for diagnosis, but the verdict still names it stale. Timestamps alone
+// are not enough: the workspace libs and the packed agent are compared too.
+const freshness = archiveFreshnessProblems({ tarball: artifactSnapshot })
+exact(
+  checks,
+  'package.fresh-archive',
+  'the packed plugin is this checkout\'s current build',
+  freshness.length === 0,
+  freshness.length === 0 ? `fresh (${prepared.mode})` : freshness.join('; '),
+)
 
 /**
  * Print the run: JSON when asked, a readable summary otherwise.
@@ -569,7 +603,7 @@ function finish(verdict, extra = {}) {
     checks,
     identity: { ...markers, agentTarget, agent: { agentVersion: state.agentVersion, dshVersion: state.dshVersion, pid: state.pid } },
     environment,
-    evidence: [logPath, join(outDir, 'env.json'), join(outDir, 'agent-state.json')],
+    evidence: [logPath, buildLogPath, join(outDir, 'env.json'), join(outDir, 'agent-state.json')],
   }
   writeArtifact('verdict.json', document)
   writeFileSync(join(outDir, 'checks.json'), `${JSON.stringify(redactDeep(checks), null, 2)}\n`)
@@ -596,8 +630,8 @@ const addHost = requirements.noHost !== true
 const host = driver === 'agent'
   ? undefined
   : driver === 'desktop'
-    ? await startDesktop({ target, pluginConfig: requirements.pluginConfig, addHost })
-    : await startHost({ target, pluginConfig: requirements.pluginConfig, addHost })
+    ? await startDesktop({ target, pluginSpec: artifactSnapshot, pluginConfig: requirements.pluginConfig, addHost })
+    : await startHost({ target, pluginSpec: artifactSnapshot, pluginConfig: requirements.pluginConfig, addHost })
 // A resolver, not the page: `session.restart-host` replaces the driver's page, and
 // a facade holding the old one fails every later call against a closed target.
 const api = host === undefined ? undefined : await hostApi(() => host.page)

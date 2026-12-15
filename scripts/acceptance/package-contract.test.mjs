@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { agentTarballVersion, archiveIsStale, bundledAgentIn, newestSourceMtime } from './package-contract.mjs'
+import { agentTarballVersion, archiveFreshnessProblems, archiveIsStale, bundledAgentIn, newestSourceMtime } from './package-contract.mjs'
 
 /** One throwaway package directory with a source file and a tarball. */
 function fixture() {
@@ -138,4 +138,48 @@ test('an agent version comes out of the file name and nothing else', () => {
   // the packed `AGENT_VERSION` against it before the file is written.
   assert.equal(agentTarballVersion('package/assets/dsh-waypoint-agent-1.5.1.tgz'), '1.5.1')
   assert.equal(agentTarballVersion('dsh-waypoint-1.5.1.tgz'), '')
+})
+
+test('a fresh timestamp does not hide stale workspace builds or a different packed agent', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dshwp-freshness-problems-'))
+  try {
+    const root = join(dir, 'root')
+    const pluginDir = join(root, 'packages', 'local-plugin')
+    mkdirSync(join(pluginDir, 'assets'), { recursive: true })
+    const tarball = join(dir, 'plugin.tgz')
+    writeFileSync(tarball, 'not a real archive')
+    utimesSync(tarball, new Date(4_000_000), new Date(4_000_000))
+    const problems = archiveFreshnessProblems({
+      tarball,
+      root,
+      workspaceProblems: [{ name: 'dsh-waypoint', relative: 'lib/index.js', reason: 'stale' }],
+      bundledAgent: { ok: true, version: '1.6.0-dev-new' },
+    })
+    assert.ok(problems.some(problem => /lib\/index\.js is stale/u.test(problem)))
+    assert.ok(problems.some(problem => /no built agent archive/u.test(problem)))
+
+    const oldAgent = join(pluginDir, 'assets', 'dsh-waypoint-agent-1.6.0-dev-old.tgz')
+    writeFileSync(oldAgent, '')
+    utimesSync(oldAgent, new Date(3_000_000), new Date(3_000_000))
+    const mismatch = archiveFreshnessProblems({
+      tarball,
+      root,
+      workspaceProblems: [],
+      bundledAgent: { ok: true, version: '1.6.0-dev-new' },
+    })
+    assert.ok(mismatch.some(problem => /carries agent .*build produced/u.test(problem)))
+
+    const newAgent = join(pluginDir, 'assets', 'dsh-waypoint-agent-1.6.0-dev-new.tgz')
+    writeFileSync(newAgent, '')
+    utimesSync(newAgent, new Date(5_000_000), new Date(5_000_000))
+    const clean = archiveFreshnessProblems({
+      tarball,
+      root,
+      workspaceProblems: [],
+      bundledAgent: { ok: true, version: '1.6.0-dev-new' },
+    })
+    assert.deepEqual(clean, [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

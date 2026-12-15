@@ -34,6 +34,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { repoRoot } from '../lib/paths.mjs'
+import { BuildPreparationError, prepareAcceptanceArtifact } from './build.mjs'
 import { redact, redactDeep } from './redact.mjs'
 
 /** Where the scenarios live. */
@@ -91,7 +92,7 @@ function splitList(value) {
 
 const args = parseArgs(process.argv.slice(2))
 if (args.help === true) {
-  process.stdout.write('usage: suite.mjs --target <ssh-alias> [--only a,b] [--skip c] [--allow-model] [--json]\n')
+  process.stdout.write('usage: suite.mjs --target <ssh-alias> [--only a,b] [--skip c] [--allow-model] [--json] [--no-build] [--plugin-spec <tgz>]\n')
   process.exit(0)
 }
 const target = typeof args.target === 'string' ? args.target : ''
@@ -122,6 +123,26 @@ const judgeDir = typeof args['judge-dir'] === 'string' ? resolve(args['judge-dir
 const stamp = new Date().toISOString().replace(/[:.]/gu, '-')
 const suiteDir = resolve(typeof args.out === 'string' ? args.out : join(repoRoot, 'test-results', 'acceptance', `suite-${stamp}`))
 mkdirSync(suiteDir, { recursive: true })
+const selected = scenarios.filter(scenario =>
+  (only === undefined || only.has(String(scenario.id)))
+  && !skip.has(String(scenario.id))
+  && (scenario.requires?.model !== true || allowModel))
+
+/** @type {{ tarball: string, logPath: string, mode: 'built' | 'skipped' | 'provided' } | undefined} */
+let prepared
+if (selected.length > 0) {
+  try {
+    prepared = await prepareAcceptanceArtifact({
+      outDir: suiteDir,
+      noBuild: args['no-build'] === true,
+      pluginSpec: typeof args['plugin-spec'] === 'string' ? args['plugin-spec'] : undefined,
+    })
+  } catch (error) {
+    const stage = error instanceof BuildPreparationError ? error.stage : 'artifact'
+    process.stderr.write(`suite.mjs: acceptance ${stage} failed: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exit(2)
+  }
+}
 
 /**
  * @typedef {object} Row
@@ -148,7 +169,13 @@ for (const scenario of scenarios) {
   }
 
   const runDir = join(suiteDir, id)
-  const argv = [join(repoRoot, 'scripts', 'acceptance', 'run.mjs'), '--target', target, '--scenario', id, '--out', runDir]
+  const argv = [
+    join(repoRoot, 'scripts', 'acceptance', 'run.mjs'),
+    '--target', target,
+    '--scenario', id,
+    '--out', runDir,
+    '--plugin-spec', /** @type {{ tarball: string }} */ (prepared).tarball,
+  ]
   if (allowModel && scenario.requires?.model === true) argv.push('--allow-model')
   process.stdout.write(`\n=== ${id} ===\n`)
   const code = await new Promise((resolveCode) => {

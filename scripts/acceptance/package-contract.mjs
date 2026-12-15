@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { repoRoot } from '../lib/paths.mjs'
+import { workspaceLibProblems } from '../check/check-workspace-libs.mjs'
 
 /** The plugin package whose tarball is under test. */
 const PLUGIN_DIR = join(repoRoot, 'packages', 'local-plugin')
@@ -79,13 +80,14 @@ export function bundledAgentIn(tarball) {
  * A development build carries a `-dev-<stamp>` version, so the manifest cannot name
  * it; modification time is the only ordering that survives that.
  *
+ * @param {string} [pluginDir] Directory holding the plugin archives.
  * @returns {string | undefined}
  */
-export function newestPluginTarball() {
-  if (!existsSync(PLUGIN_DIR)) return undefined
-  const candidates = readdirSync(PLUGIN_DIR)
+export function newestPluginTarball(pluginDir = PLUGIN_DIR) {
+  if (!existsSync(pluginDir)) return undefined
+  const candidates = readdirSync(pluginDir)
     .filter(name => /^dsh-waypoint-.*\.tgz$/u.test(name))
-    .map(name => join(PLUGIN_DIR, name))
+    .map(name => join(pluginDir, name))
     .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)
   return candidates[0]
 }
@@ -103,12 +105,15 @@ export function newestPluginTarball() {
  * every `host`/`ui` scenario refused to run with "the newest tarball predates
  * packages/local-plugin/src" while `src` had not changed for half an hour.
  *
- * @param {string} pluginDir The plugin package directory.
+ * @param {string | readonly string[]} pluginDir Or several inputs whose newest file counts.
  * @returns {number} Epoch milliseconds, 0 when the directory does not exist.
  */
 export function newestSourceMtime(pluginDir) {
   /** @type {string[]} */
-  const stack = [join(pluginDir, 'src'), join(pluginDir, 'package.json')]
+  const inputs = typeof pluginDir === 'string'
+    ? [join(pluginDir, 'src'), join(pluginDir, 'package.json')]
+    : [...pluginDir]
+  const stack = [...inputs]
   let newest = 0
   while (stack.length > 0) {
     const path = stack.pop()
@@ -124,6 +129,90 @@ export function newestSourceMtime(pluginDir) {
     newest = Math.max(newest, stat.mtimeMs)
   }
   return newest
+}
+
+/**
+ * The newest source input of any workspace package, not just the plugin's own.
+ *
+ * The plugin bundles `protocol` and the installer, and its build packs the
+ * `remote-agent`. A change in one of those packages makes the old plugin archive
+ * stale even when nothing under `packages/local-plugin/src` moved.
+ *
+ * @param {string} root Repository root.
+ * @returns {number} Epoch milliseconds, 0 when no sources exist.
+ */
+export function workspaceSourceMtime(root = repoRoot) {
+  const packagesDir = join(root, 'packages')
+  if (!existsSync(packagesDir)) return 0
+  const inputs = []
+  for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const dir = join(packagesDir, entry.name)
+    inputs.push(join(dir, 'src'), join(dir, 'package.json'))
+  }
+  return newestSourceMtime(inputs)
+}
+
+/**
+ * The version of the newest agent archive the checkout build produced.
+ *
+ * `package-agent.mjs` refreshes `assets/` on every build. The packed plugin must
+ * carry that exact agent; otherwise a rebuild followed by a stale repack (or a
+ * hand-supplied plugin archive) installs a different remote half.
+ *
+ * @param {string} [assetsDir] The plugin's `assets/` directory.
+ * @returns {string | undefined} Agent version, or undefined when no build exists.
+ */
+export function builtAgentVersion(assetsDir = join(PLUGIN_DIR, 'assets')) {
+  if (!existsSync(assetsDir)) return undefined
+  const newest = readdirSync(assetsDir)
+    .filter(name => /^dsh-waypoint-agent-.+\.tgz$/u.test(name))
+    .map(name => ({ name, mtime: statSync(join(assetsDir, name)).mtimeMs }))
+    .sort((left, right) => right.mtime - left.mtime)[0]
+  return newest === undefined ? undefined : agentTarballVersion(newest.name)
+}
+
+/**
+ * Why an archive is not this checkout's current build, if it is not.
+ *
+ * Timestamps alone miss the exact failure that motivated automatic preparation:
+ * `pnpm build` refreshes `lib/` and `assets/`, then repacking an older archive or
+ * skipping the pack leaves a tarball that looks newer than the plugin's own
+ * sources while its contents and the workspace builds disagree. Both facts are
+ * checked here so `--no-build` and `--plugin-spec` cannot silently measure a
+ * mixed build.
+ *
+ * @param {object} options
+ * @param {string} options.tarball Plugin archive to inspect.
+ * @param {string} [options.root] Repository root.
+ * @param {{ name: string, relative: string, reason: string }[]} [options.workspaceProblems] Precomputed lib check.
+ * @param {{ ok: boolean, version: string, error?: string }} [options.bundledAgent] Precomputed archive agent.
+ * @returns {string[]} Human-readable problems; empty means fresh.
+ */
+export function archiveFreshnessProblems(options) {
+  const root = options.root ?? repoRoot
+  const problems = []
+  if (!existsSync(options.tarball)) {
+    problems.push(`plugin archive does not exist: ${options.tarball}`)
+    return problems
+  }
+  if (archiveIsStale(options.tarball, workspaceSourceMtime(root))) {
+    problems.push('the plugin archive predates workspace sources')
+  }
+  const workspaceProblems = options.workspaceProblems ?? workspaceLibProblems({ root })
+  for (const problem of workspaceProblems) {
+    problems.push(`${problem.name} ${problem.relative} is ${problem.reason}`)
+  }
+  const bundled = options.bundledAgent ?? bundledAgentIn(options.tarball)
+  const built = builtAgentVersion(join(root, 'packages', 'local-plugin', 'assets'))
+  if (built === undefined) {
+    problems.push('no built agent archive exists in packages/local-plugin/assets')
+  } else if (!bundled.ok) {
+    problems.push(bundled.error ?? 'the plugin archive carries no usable agent')
+  } else if (bundled.version !== built) {
+    problems.push(`the plugin archive carries agent ${bundled.version}, the checkout build produced ${built}`)
+  }
+  return problems
 }
 
 /**
